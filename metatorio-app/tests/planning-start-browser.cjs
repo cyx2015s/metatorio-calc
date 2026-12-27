@@ -38,7 +38,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
       }
       const result = await invoke(command, args);
       if (command !== 'dispatch') return result;
-      const action = args.message.action?.action;
+      const action = args.message.action?.action?.table;
       const goal = action?.target?.add;
       const input = action?.['external-input']?.add;
       const edit = action?.target?.['set-amount'];
@@ -65,7 +65,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
         if (window.holdWrite) await new Promise(resolve => { window.resumeWrite = resolve; });
         f.targets.find(t => t.id === edit.target).amount = edit.amount;
       }
-      if (action?.solve === 'auto-plan') {
+      if (args.message.scope === 'edit' && args.message.action.action.solve === 'auto-plan') {
         if (window.failEmptyPlan) {
           window.failEmptyPlan = false;
           throw {code: 'auto-plan-not-solved', message: 'HiGHS returned status: ModelEmpty',
@@ -211,7 +211,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
   await waitFor(async () => (await factory()).external_inputs.length === 2);
   assert.deepEqual((await factory()).external_inputs.map(i => i.penalty), [0, 0]);
   assert.deepEqual(await page.evaluate(() => window.__layoutCalls.filter(c => c.command === 'dispatch')
-    .map(c => c.args.message.action?.action?.['external-input']).filter(Boolean)), [
+    .map(c => c.args.message.action?.action?.table?.['external-input']).filter(Boolean)), [
     {'set-prices': {prices: [{flow: 'Electricity', penalty: 0}, {flow: 'Heat', penalty: 0}]}},
   ]);
   await start.getByText('已设 2 项').waitFor();

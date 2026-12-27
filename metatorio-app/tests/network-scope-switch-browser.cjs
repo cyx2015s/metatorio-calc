@@ -15,13 +15,14 @@ withBrowser({ port: 5224 }, async (browser, url) => {
     if(command==='solve_universe')return {project:args.project,universe:args.universe,revision,status:{status:'solved',cost:0,mechanics:[],flows:[]},report:{}};
     if(command==='dispatch'&&args.message.action?.action){
      const {project:p,factory:f,action:a}=args.message.action,project=doc.projects.find(pj=>pj.id===p),factory=project?.factories.find(fa=>fa.id===f);
+     const table=a.table;
      const created={mechanics:[],universes:[],targets:[],external_inputs:[]};
      if(a['add-universe']) {const id=next++;project.universes.push({id,name:a['add-universe'].name,mechanics:[],targets:[],external_inputs:[],target_expressions:[],strict_source:true,strict_sink:false});created.universes.push(id);}
-     else if(a['mechanic-list']?.add){const id=next++;factory.mechanics.push({id,enabled:true,mechanic:{type:a['mechanic-list'].add.kind,item:{id:'iron-plate',quality:'normal'}}});created.mechanics.push(id);}
-     else if(a.target?.add){const id=next++;factory.targets.push({id,...a.target.add});created.targets.push(id);}
-     else if(a['external-input']?.add){const id=next++;factory.external_inputs.push({...a['external-input'].add,id});created.external_inputs.push(id);}
-     else if(a.target?.['set-amount']){const v=a.target['set-amount'];factory.targets.find(t=>t.id===v.target).amount=v.amount;}
-     else if(a['external-input']?.['set-penalty']){const v=a['external-input']['set-penalty'];factory.external_inputs.find(i=>i.id===v.input).penalty=v.penalty;}
+     else if(a['add-mechanic']){const id=next++;factory.mechanics.push({id,enabled:true,mechanic:{type:a['add-mechanic'].kind,item:{id:'iron-plate',quality:'normal'}}});created.mechanics.push(id);}
+     else if(table?.target?.add){const id=next++;factory.targets.push({id,...table.target.add});created.targets.push(id);}
+     else if(table?.['external-input']?.add){const id=next++;factory.external_inputs.push({...table['external-input'].add,id});created.external_inputs.push(id);}
+     else if(table?.target?.['set-amount']){const v=table.target['set-amount'];factory.targets.find(t=>t.id===v.target).amount=v.amount;}
+     else if(table?.['external-input']?.['set-penalty']){const v=table['external-input']['set-penalty'];factory.external_inputs.find(i=>i.id===v.input).penalty=v.penalty;}
      else return raw(command,args);
      return {revision:++revision,changed:true,created,commands:[],history:{can_undo:true,can_redo:false}};
     }

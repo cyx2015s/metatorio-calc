@@ -22,10 +22,10 @@ fn ordinary(action: FactoryAction) -> AppMessage {
     }
 }
 fn expression(action: TargetExpressionAction) -> AppMessage {
-    ordinary(FactoryAction::TargetExpression(action))
+    ordinary(FactoryAction::Table(TableAction::TargetExpression(action)))
 }
 fn external(action: ExternalInputAction) -> AppMessage {
-    ordinary(FactoryAction::ExternalInput(action))
+    ordinary(FactoryAction::Table(TableAction::ExternalInput(action)))
 }
 fn located(action: UniverseAction) -> AppMessage {
     AppMessage::Universe {
@@ -198,7 +198,7 @@ fn expression_flows_are_unique_per_equation_even_offline() {
     ));
     check(
         UNIVERSE,
-        |action| located(UniverseAction::TargetExpression(action)),
+        |action| located(UniverseAction::Table(TableAction::TargetExpression(action))),
         &remote,
     );
 }
@@ -207,9 +207,8 @@ fn expression_flows_are_unique_per_equation_even_offline() {
 fn add_shortcuts_and_located_terms_preserve_created_ids_recompute_and_noop() {
     let mut state = RuntimeState::new(base()).unwrap();
     let receipt = state
-        .dispatch(ordinary(FactoryAction::Target(TargetAction::add(
-            DualVar::Electricity,
-            -1.0,
+        .dispatch(ordinary(FactoryAction::Table(TableAction::Target(
+            TargetAction::add(DualVar::Electricity, -1.0),
         ))))
         .unwrap();
     let target = receipt.created.targets[0];
@@ -220,34 +219,36 @@ fn add_shortcuts_and_located_terms_preserve_created_ids_recompute_and_noop() {
             factory: F
         }
     )));
-    let duplicate = ordinary(FactoryAction::Target(TargetAction::Add {
-        id: Some(target),
-        flow: DualVar::Heat,
-        amount: 0.0,
-    }));
+    let duplicate = ordinary(FactoryAction::Table(TableAction::Target(
+        TargetAction::Add {
+            id: Some(target),
+            flow: DualVar::Heat,
+            amount: 0.0,
+        },
+    )));
     assert_eq!(
         state.dispatch(duplicate).unwrap_err(),
         RuntimeError::DuplicateId("目标")
     );
     let expression = state
-        .dispatch(located(UniverseAction::TargetExpression(
-            TargetExpressionAction::Add {
+        .dispatch(located(UniverseAction::Table(
+            TableAction::TargetExpression(TargetExpressionAction::Add {
                 id: None,
                 constant: 1.0,
                 terms: vec![],
-            },
+            }),
         )))
         .unwrap()
         .created
         .target_expressions[0];
     let receipt = state
-        .dispatch(located(UniverseAction::TargetExpression(
-            TargetExpressionAction::AddTerm {
+        .dispatch(located(UniverseAction::Table(
+            TableAction::TargetExpression(TargetExpressionAction::AddTerm {
                 id: None,
                 expression,
                 flow: space(DualVar::Heat),
                 coefficient: 1.0,
-            },
+            }),
         )))
         .unwrap();
     assert!(receipt.commands.iter().any(|c| matches!(
@@ -259,13 +260,13 @@ fn add_shortcuts_and_located_terms_preserve_created_ids_recompute_and_noop() {
     )));
     let term = receipt.created.target_terms[0];
     let set = |coefficient| {
-        located(UniverseAction::TargetExpression(
+        located(UniverseAction::Table(TableAction::TargetExpression(
             TargetExpressionAction::SetTermCoefficient {
                 expression,
                 term,
                 coefficient,
             },
-        ))
+        )))
     };
     let noop = state.dispatch(set(1.0)).unwrap();
     assert!(!noop.changed && noop.commands.is_empty() && noop.revision == receipt.revision);
@@ -290,9 +291,9 @@ fn add_shortcuts_and_located_terms_preserve_created_ids_recompute_and_noop() {
     check(&state, -2.);
     state.undo().unwrap();
     check(&state, 1.);
-    let remove = located(UniverseAction::TargetExpression(
+    let remove = located(UniverseAction::Table(TableAction::TargetExpression(
         TargetExpressionAction::RemoveTerm { expression, term },
-    ));
+    )));
     state.dispatch(remove.clone()).unwrap();
     assert_eq!(
         state.read_scope(P, UNIVERSE).unwrap().term_count(0),
@@ -318,9 +319,9 @@ fn duplicate_flow_precedes_duplicate_id_and_missing_row_errors_keep_their_order(
     state.dispatch(add(10, DualVar::Electricity)).unwrap();
     state.dispatch(add(11, DualVar::Heat)).unwrap();
     state
-        .dispatch(located(UniverseAction::ExternalInput(
+        .dispatch(located(UniverseAction::Table(TableAction::ExternalInput(
             ExternalInputAction::add(space(DualVar::Heat), 0.0),
-        )))
+        ))))
         .unwrap();
     let before = state.read_snapshot();
     let alias = state.dispatch(add(10, DualVar::HeatSupply)).unwrap();
@@ -342,12 +343,12 @@ fn duplicate_flow_precedes_duplicate_id_and_missing_row_errors_keep_their_order(
     assert!(
         matches!(state.dispatch(missing),Err(RuntimeError::InvalidValue(s)) if s.contains("#11"))
     );
-    let missing = located(UniverseAction::ExternalInput(
+    let missing = located(UniverseAction::Table(TableAction::ExternalInput(
         ExternalInputAction::SetFlow {
             input,
             flow: space(DualVar::Heat),
         },
-    ));
+    )));
     assert_eq!(
         state.dispatch(missing).unwrap_err(),
         RuntimeError::InvalidOperation("找不到物品")
@@ -383,18 +384,18 @@ fn every_insertion_path_rejects_nonfinite_values_without_publishing() {
         coefficient: f64::NEG_INFINITY,
     };
     for message in [
-        ordinary(FactoryAction::Target(TargetAction::Add {
-            id: None,
-            flow: DualVar::Heat,
-            amount: f64::NAN,
-        })),
-        ordinary(FactoryAction::Target(TargetAction::add(
-            DualVar::Heat,
-            f64::INFINITY,
+        ordinary(FactoryAction::Table(TableAction::Target(
+            TargetAction::Add {
+                id: None,
+                flow: DualVar::Heat,
+                amount: f64::NAN,
+            },
         ))),
-        located(UniverseAction::Target(TargetAction::add(
-            space(DualVar::Heat),
-            f64::NAN,
+        ordinary(FactoryAction::Table(TableAction::Target(
+            TargetAction::add(DualVar::Heat, f64::INFINITY),
+        ))),
+        located(UniverseAction::Table(TableAction::Target(
+            TargetAction::add(space(DualVar::Heat), f64::NAN),
         ))),
         expression(TargetExpressionAction::Add {
             id: None,
@@ -599,19 +600,19 @@ fn each_rebound_leaf_invalidates_drafts_even_if_the_numbers_match() {
         constant: 1.,
         terms,
     });
-    use UniverseAction as A;
+
     // Both terms share a file ID. Changing the first to the second's flow
     // must still see the other entity and leave the original row untouched.
     let mut state = RuntimeState::new(doc.clone()).unwrap();
     let before = state.read_snapshot();
     assert_eq!(
         state
-            .dispatch(located(A::TargetExpression(
-                TargetExpressionAction::SetTermFlow {
+            .dispatch(located(UniverseAction::Table(
+                TableAction::TargetExpression(TargetExpressionAction::SetTermFlow {
                     expression,
                     term,
                     flow: space(DualVar::Electricity),
-                }
+                })
             )))
             .unwrap_err(),
         RuntimeError::DuplicateExpressionFlow
@@ -620,30 +621,46 @@ fn each_rebound_leaf_invalidates_drafts_even_if_the_numbers_match() {
 
     for (reorder, remove, draft) in [
         (
-            A::Target(TargetAction::Reorder {
+            UniverseAction::Table(TableAction::Target(TargetAction::Reorder {
                 target,
                 position: 1,
-            }),
-            A::Target(TargetAction::Remove { target }),
-            A::Target(TargetAction::SetAmount { target, amount: 5. }),
+            })),
+            UniverseAction::Table(TableAction::Target(TargetAction::Remove { target })),
+            UniverseAction::Table(TableAction::Target(TargetAction::SetAmount {
+                target,
+                amount: 5.,
+            })),
         ),
         (
-            A::ExternalInput(ExternalInputAction::Reorder { input, position: 1 }),
-            A::ExternalInput(ExternalInputAction::Remove { input }),
-            A::ExternalInput(ExternalInputAction::SetPenalty { input, penalty: 5. }),
-        ),
-        (
-            A::TargetExpression(TargetExpressionAction::ReorderTerm {
-                expression,
-                term,
+            UniverseAction::Table(TableAction::ExternalInput(ExternalInputAction::Reorder {
+                input,
                 position: 1,
-            }),
-            A::TargetExpression(TargetExpressionAction::RemoveTerm { expression, term }),
-            A::TargetExpression(TargetExpressionAction::SetTermCoefficient {
-                expression,
-                term,
-                coefficient: 5.,
-            }),
+            })),
+            UniverseAction::Table(TableAction::ExternalInput(ExternalInputAction::Remove {
+                input,
+            })),
+            UniverseAction::Table(TableAction::ExternalInput(
+                ExternalInputAction::SetPenalty { input, penalty: 5. },
+            )),
+        ),
+        (
+            UniverseAction::Table(TableAction::TargetExpression(
+                TargetExpressionAction::ReorderTerm {
+                    expression,
+                    term,
+                    position: 1,
+                },
+            )),
+            UniverseAction::Table(TableAction::TargetExpression(
+                TargetExpressionAction::RemoveTerm { expression, term },
+            )),
+            UniverseAction::Table(TableAction::TargetExpression(
+                TargetExpressionAction::SetTermCoefficient {
+                    expression,
+                    term,
+                    coefficient: 5.,
+                },
+            )),
         ),
     ] {
         for change in [reorder, remove] {
@@ -696,9 +713,13 @@ fn renaming_and_editing_a_constant_and_a_term_keep_independent_guards() {
             runtime
                 .dispatch_checked(
                     &old,
-                    ordinary(FactoryAction::SetName {
-                        name: format!("工厂 {i}")
-                    })
+                    AppMessage::edit(
+                        P,
+                        F,
+                        ScopeAction::SetName {
+                            name: format!("工厂 {i}")
+                        }
+                    )
                 )
                 .unwrap()
                 .changed

@@ -128,7 +128,13 @@ async fn universe_dispatch_repairs_compatibility_and_clamps_before_recompute() {
         add_configured(&mut doc);
         let concrete = host(doc);
         let app: Arc<dyn Host> = concrete.clone();
-        let message=serde_json::from_value(json!({"scope":"universe","action":{"project":1,"universe":3,"action":{"mechanic":{"mechanic":20,"action":action}}}})).unwrap();
+        let message = serde_json::from_value(json!({
+            "scope":"edit", "action":{
+                "project":1, "target":{"universe":3},
+                "action":{"mechanic":{"mechanic":20,"action":action}}
+            }
+        }))
+        .unwrap();
         let response = app::dispatch(&app, message).await.unwrap();
         assert!(matches!(
             response.universe_solve.unwrap().status,
@@ -157,7 +163,7 @@ async fn universe_dispatch_repairs_compatibility_and_clamps_before_recompute() {
 #[tokio::test]
 async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_lock() {
     use metatorio_runtime::{
-        AppMessage, TargetAction, TargetId, UniverseAction, analysis::AnalysisScope,
+        AppMessage, TableAction, TargetAction, TargetId, UniverseAction, analysis::AnalysisScope,
     };
 
     let project = ProjectId(1);
@@ -193,10 +199,12 @@ async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_l
                         .dispatch(AppMessage::Universe {
                             project,
                             universe,
-                            action: UniverseAction::Target(TargetAction::SetAmount {
-                                target: TargetId(10),
-                                amount: 2.,
-                            }),
+                            action: UniverseAction::Table(TableAction::Target(
+                                TargetAction::SetAmount {
+                                    target: TargetId(10),
+                                    amount: 2.,
+                                },
+                            )),
                         })
                         .unwrap();
                 }

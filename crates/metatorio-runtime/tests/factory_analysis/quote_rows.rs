@@ -60,16 +60,19 @@ fn model() -> Runtime {
     rt.dispatch(AppMessage::Factory {
         project: PROJECT,
         factory: FACTORY,
-        action: FactoryAction::ExternalInput(ExternalInputAction::add(DualVar::Electricity, 1e-6)),
+        action: FactoryAction::Table(TableAction::ExternalInput(ExternalInputAction::add(
+            DualVar::Electricity,
+            1e-6,
+        ))),
     })
     .unwrap();
     rt.dispatch(AppMessage::Universe {
         project: PROJECT,
         universe: UNIVERSE,
-        action: UniverseAction::ExternalInput(ExternalInputAction::add(
+        action: UniverseAction::Table(TableAction::ExternalInput(ExternalInputAction::add(
             LocatedDualVar::new(Location::planet("nauvis"), DualVar::Electricity),
             1e-6,
-        )),
+        ))),
     })
     .unwrap();
     rt

@@ -78,32 +78,28 @@ fn fixture(rows: usize) -> AppDocument {
 fn temperature(row: MechanicId, input: i32) -> AppMessage {
     let action = MechanicAction::SetTemperature(TemperatureEdit::Input(Some(input)));
     if row == LOCAL {
-        return AppMessage::Universe {
-            project: P,
-            universe: U,
-            action: UniverseAction::Mechanic {
+        return AppMessage::edit(
+            P,
+            U,
+            ScopeAction::Mechanic {
                 mechanic: row,
                 action,
             },
-        };
+        );
     }
     let (project, factory) = if row == OTHER { (Q, G) } else { (P, F) };
-    AppMessage::Factory {
+    AppMessage::edit(
         project,
         factory,
-        action: FactoryAction::Mechanic {
+        ScopeAction::Mechanic {
             mechanic: row,
             action,
         },
-    }
+    )
 }
 
 fn list(edit: MechanicListAction) -> AppMessage {
-    AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::MechanicList(edit),
-    }
+    AppMessage::edit(P, F, ScopeAction::MechanicList(edit))
 }
 
 fn planning(count: usize) -> ProjectAction {

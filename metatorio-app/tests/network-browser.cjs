@@ -423,7 +423,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
     await card.getByRole('switch', {name: '启用机制', exact: true}).waitFor();
     await ready();
     assert.ok((await page.evaluate(() => window.__layoutCalls.filter(c => c.command === 'dispatch')))
-      .some(call => call.args.message.action.factory === 2 && call.args.message.action.action['mechanic-list']?.['set-enabled']?.mechanic === 1));
+      .some(call => call.args.message.scope === 'edit' && call.args.message.action.target.factory === 2 && call.args.message.action.action['mechanic-list']?.['set-enabled']?.mechanic === 1));
     await card.getByRole('switch', {name: '启用机制', exact: true}).click();
     await ready();
     // The second member must remain the editor target when an edit changes

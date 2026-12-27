@@ -4,6 +4,7 @@ use metatorio_core::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::analysis::AnalysisScope;
 use crate::document::{
     AutoBeaconPlan, BeaconLayoutStrategy, InfiniteTechLevel, MechanicKind, RecipeProductivity,
     TimeScale,
@@ -34,6 +35,13 @@ pub enum AppMessage {
         project: ProjectId,
         action: ProjectAction,
     },
+    /// 在两类工厂上语义一致的操作只带一个有类型的地址。
+    Edit {
+        project: ProjectId,
+        target: AnalysisScope,
+        action: ScopeAction,
+    },
+    /// 只有普通工厂能接受不带地点的流与本地环境编辑。
     Factory {
         project: ProjectId,
         factory: FactoryId,
@@ -73,6 +81,14 @@ pub enum AppMessage {
 }
 
 impl AppMessage {
+    pub fn edit(project: ProjectId, target: impl Into<AnalysisScope>, action: ScopeAction) -> Self {
+        Self::Edit {
+            project,
+            target: target.into(),
+            action,
+        }
+    }
+
     /// The scope owner for acquiring a game context or an editor guard.
     /// Application commands and history have separate lifetime checks.
     pub fn project(&self) -> Option<ProjectId> {
@@ -82,6 +98,7 @@ impl AppMessage {
             | Self::Settings { project, .. }
             | Self::Inspection { project, .. }
             | Self::DisableIncompatible { project, .. }
+            | Self::Edit { project, .. }
             | Self::Factory { project, .. }
             | Self::Universe { project, .. } => Some(*project),
         }
@@ -252,10 +269,6 @@ pub enum ProjectAction {
         universe: UniverseId,
         position: usize,
     },
-    RenameUniverse {
-        universe: UniverseId,
-        name: String,
-    },
     SetValue(
         #[serde(deserialize_with = "crate::settings::wire::deserialize_edit")]
         #[schemars(schema_with = "crate::settings::wire::edit_schema")]
@@ -367,11 +380,11 @@ pub struct BudgetEdit {
     pub expected: Option<Vec<crate::analysis::Budget>>,
 }
 
-/// 对某个工厂文档的改动。
+/// 直接寻址同一作用域内的组件。位置专属的动作由各自入口处理。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub enum FactoryAction {
+pub enum ScopeAction {
     SetBudgets(
         #[serde(deserialize_with = "named_input")]
         #[cfg_attr(feature = "specta", specta(type = BudgetEdit))]
@@ -386,22 +399,6 @@ pub enum FactoryAction {
     SetStrictSink {
         strict: bool,
     },
-    Context(FactoryContextAction),
-    Target(
-        #[serde(deserialize_with = "tables::edit")]
-        #[cfg_attr(feature = "specta", specta(type = TargetAction))]
-        TargetAction,
-    ),
-    TargetExpression(
-        #[serde(deserialize_with = "tables::edit")]
-        #[cfg_attr(feature = "specta", specta(type = TargetExpressionAction))]
-        TargetExpressionAction,
-    ),
-    ExternalInput(
-        #[serde(deserialize_with = "tables::edit")]
-        #[cfg_attr(feature = "specta", specta(type = ExternalInputAction))]
-        ExternalInputAction,
-    ),
     MechanicList(MechanicListAction),
     ReplaceMechanic(
         #[serde(deserialize_with = "named_input")]
@@ -418,36 +415,77 @@ pub enum FactoryAction {
     Solve(SolveAction),
 }
 
-/// 宇宙工厂的动作。
+/// 外供、目标和表达式的读写共享同一套动作。F 由入口确定，
+/// 普通流与带地点流在解码和类型检查时就已区分。
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    rename_all = "kebab-case",
+    deny_unknown_fields,
+    bound(deserialize = "F: Deserialize<'de>")
+)]
+pub enum TableAction<F = DualVar> {
+    Target(
+        #[serde(deserialize_with = "tables::edit")]
+        #[cfg_attr(feature = "specta", specta(type = TargetAction<F>))]
+        TargetAction<F>,
+    ),
+    TargetExpression(
+        #[serde(deserialize_with = "tables::edit")]
+        #[cfg_attr(feature = "specta", specta(type = TargetExpressionAction<F>))]
+        TargetExpressionAction<F>,
+    ),
+    ExternalInput(
+        #[serde(deserialize_with = "tables::edit")]
+        #[cfg_attr(feature = "specta", specta(type = ExternalInputAction<F>))]
+        ExternalInputAction<F>,
+    ),
+}
+
+/// 新增与首次配置共享一次事务。地点由所属工厂的类型决定。
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct NewMechanic {
+    pub kind: MechanicKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial: Option<MechanicAction>,
+}
+
+impl NewMechanic {
+    pub fn new(kind: MechanicKind) -> Self {
+        Self {
+            kind,
+            initial: None,
+        }
+    }
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum FactoryAction {
+    Context(FactoryContextAction),
+    Table(TableAction<DualVar>),
+    AddMechanic(
+        #[serde(deserialize_with = "named_input")]
+        #[cfg_attr(feature = "specta", specta(type = NewMechanic))]
+        NewMechanic,
+    ),
+}
+
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum UniverseAction {
-    SetBudgets(
+    Table(TableAction<LocatedDualVar>),
+    AddMechanic {
+        location: Location,
         #[serde(deserialize_with = "named_input")]
-        #[cfg_attr(feature = "specta", specta(type = BudgetEdit))]
-        BudgetEdit,
-    ),
-    Solve(SolveAction),
-    Cleanup(CleanupAction),
-    ExternalInput(
-        #[serde(deserialize_with = "tables::edit")]
-        #[cfg_attr(feature = "specta", specta(type = ExternalInputAction<LocatedDualVar>))]
-        ExternalInputAction<LocatedDualVar>,
-    ),
-    Target(
-        #[serde(deserialize_with = "tables::edit")]
-        #[cfg_attr(feature = "specta", specta(type = TargetAction<LocatedDualVar>))]
-        TargetAction<LocatedDualVar>,
-    ),
-    TargetExpression(
-        #[serde(deserialize_with = "tables::edit")]
-        #[cfg_attr(feature = "specta", specta(type = TargetExpressionAction<LocatedDualVar>))]
-        TargetExpressionAction<LocatedDualVar>,
-    ),
-    /// 与普通工厂共用相同的行身份、排序与编辑历史。
-    MechanicList(MechanicListAction),
-    /// 添加一个星球 -> 太空的火箭发运。
+        #[cfg_attr(feature = "specta", specta(type = NewMechanic))]
+        mechanic: NewMechanic,
+    },
+    /// 在行星发运到轨道。
     AddRocketExport {
         location: Location,
         item: IdWithQuality,
@@ -457,32 +495,14 @@ pub enum UniverseAction {
         location: Location,
         item: IdWithQuality,
     },
-    SetStrictSource {
-        strict: bool,
-    },
-    SetStrictSink {
-        strict: bool,
-    },
     SetMechanicLocation {
         mechanic: MechanicId,
         location: Location,
     },
-    ReplaceMechanic(
-        #[serde(deserialize_with = "named_input")]
-        #[cfg_attr(feature = "specta", specta(type = MechanicReplacement))]
-        MechanicReplacement,
-    ),
-    /// 编辑生产或运输行上的字段。
-    Mechanic {
-        mechanic: MechanicId,
-        #[serde(deserialize_with = "named_input")]
-        #[cfg_attr(feature = "specta", specta(type = MechanicAction))]
-        action: MechanicAction,
-    },
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FactoryContextAction {
     SetPlanet {
@@ -503,16 +523,6 @@ pub enum FactoryContextAction {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum MechanicListAction {
-    /// Initial selection uses the same role checks and machine preferences
-    /// as an edit. The new entity has no independently publishable blank state.
-    Add {
-        kind: MechanicKind,
-        /// Required for a local row in a universe, absent in ordinary factories.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        location: Option<Location>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        initial: Option<MechanicAction>,
-    },
     /// One exact permutation, used when dragging a merged group.
     SetOrder {
         mechanics: Vec<MechanicId>,
@@ -534,20 +544,12 @@ pub enum MechanicListAction {
 }
 
 impl MechanicListAction {
-    pub fn add(kind: MechanicKind) -> Self {
-        Self::Add {
-            kind,
-            location: None,
-            initial: None,
-        }
-    }
-
     pub(crate) fn row(&self) -> Option<MechanicId> {
         match self {
             Self::Remove { mechanic }
             | Self::Clone { mechanic }
             | Self::SetEnabled { mechanic, .. } => Some(*mechanic),
-            Self::Add { .. } | Self::Reorder { .. } | Self::SetOrder { .. } => None,
+            Self::Reorder { .. } | Self::SetOrder { .. } => None,
         }
     }
 }
@@ -936,10 +938,10 @@ mod tests {
 
     #[test]
     fn nested_mechanic_message_roundtrips_as_tagged_json() {
-        let message = AppMessage::Factory {
+        let message = AppMessage::Edit {
             project: ProjectId(1),
-            factory: FactoryId(2),
-            action: FactoryAction::Mechanic {
+            target: AnalysisScope::Factory(FactoryId(2)),
+            action: ScopeAction::Mechanic {
                 mechanic: MechanicId(3),
                 action: MechanicAction::Module(ModuleAction::SetModuleSlot {
                     slot: 1,
@@ -948,7 +950,8 @@ mod tests {
             },
         };
         let encoded = serde_json::to_value(&message).unwrap();
-        assert_eq!(encoded["scope"], "factory");
+        assert_eq!(encoded["scope"], "edit");
+        assert_eq!(encoded["action"]["target"]["factory"], 2);
         assert_eq!(
             encoded["action"]["action"]["mechanic"]["action"]["module"]["set-module-slot"]["slot"],
             1
@@ -958,22 +961,46 @@ mod tests {
     }
 
     #[test]
-    fn old_planner_operations_have_distinct_document_messages() {
-        let actions = [
-            FactoryAction::Target(TargetAction::SetAmount {
-                target: TargetId(1),
-                amount: 60.0,
-            }),
-            FactoryAction::ExternalInput(ExternalInputAction::SetPenalty {
-                input: ExternalInputId(2),
-                penalty: 1.0,
-            }),
-            FactoryAction::MechanicList(MechanicListAction::Reorder {
-                mechanic: MechanicId(3),
-                position: 0,
-            }),
-            FactoryAction::Solve(SolveAction::AutoPlan),
-        ];
-        assert_eq!(actions.len(), 4);
+    fn messages_pair_actions_with_their_exact_destination() {
+        use serde_json::json;
+        let scope = |ty: &str, id: &str, action: serde_json::Value| {
+            json!({
+                "scope":ty,"action":{"project":1,(id):2,"action":action}
+            })
+        };
+        let local = |a| scope("factory", "factory", a);
+        let located = |a| scope("universe", "universe", a);
+        let add = json!({"add-mechanic":{"kind":"recipe"}});
+        let orbit =
+            json!({"add-mechanic":{"location":{"kind":"space"},"mechanic":{"kind":"recipe"}}});
+        let set = |flow| json!({"table":{"target":{"set-flow":{"target":3,"flow":flow}}}});
+        let item = serde_json::to_value(DualVar::Heat).unwrap();
+        let at = serde_json::to_value(LocatedDualVar::new(Location::Space, DualVar::Heat)).unwrap();
+        for value in [
+            local(add.clone()),
+            located(orbit.clone()),
+            local(set(item.clone())),
+            located(set(at.clone())),
+        ] {
+            let message: AppMessage = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(message).unwrap(), value);
+        }
+        for value in [
+            local(orbit),
+            located(add),
+            located(set(item)),
+            local(set(at)),
+            local(json!({"add-mechanic":{"kind":"recipe","location":{"kind":"space"}}})),
+            local(json!({"set-name":{"name":"old"}})),
+            located(json!({"set-name":{"name":"old"}})),
+            local(json!({"mechanic-list":{"add":{"kind":"recipe"}}})),
+            local(json!({"target":{"set-amount":{"target":3,"amount":60}}})),
+            json!({"scope":"project","action":{"project":1,"action":{"rename-universe":{"universe":2,"name":"old"}}}}),
+        ] {
+            assert!(
+                serde_json::from_value::<AppMessage>(value.clone()).is_err(),
+                "{value}"
+            );
+        }
     }
 }

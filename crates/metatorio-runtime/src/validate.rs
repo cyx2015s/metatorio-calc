@@ -24,6 +24,7 @@ use crate::message::{
     TemperatureEdit,
 };
 use crate::state::RuntimeError;
+use crate::{ScopeAction, TableAction, analysis::AnalysisScope};
 
 mod category;
 mod module_edit;
@@ -51,6 +52,24 @@ pub fn validate_message(store: &PrototypeStore, message: &AppMessage) -> Result<
         AppMessage::Settings { .. }
         | AppMessage::Inspection { .. }
         | AppMessage::DisableIncompatible { .. } => Ok(()),
+        AppMessage::Edit { target, action, .. } => match action {
+            ScopeAction::SetBudgets(edit) => validate_budgets(
+                store,
+                &edit.budgets,
+                matches!(target, AnalysisScope::Universe(_)),
+            ),
+            ScopeAction::Mechanic { action, .. } => validate_mechanic(store, action),
+            ScopeAction::ReplaceMechanic(row) => row
+                .fields
+                .iter()
+                .try_for_each(|edit| validate_mechanic(store, edit)),
+            ScopeAction::MechanicList(_)
+            | ScopeAction::Solve(_)
+            | ScopeAction::Cleanup(_)
+            | ScopeAction::SetStrictSource { .. }
+            | ScopeAction::SetStrictSink { .. }
+            | ScopeAction::SetName { .. } => Ok(()),
+        },
         AppMessage::Factory { action, .. } => validate_factory(store, action),
         AppMessage::Universe { action, .. } => validate_universe(store, action),
     }
@@ -180,23 +199,17 @@ fn validate_universe(
         require_flow(store, &flow.flow)
     };
     match action {
-        UniverseAction::SetBudgets(edit) => validate_budgets(store, &edit.budgets, true),
-        UniverseAction::MechanicList(action) => validate_list(store, action, true),
+        UniverseAction::AddMechanic { location, mechanic } => {
+            validate_location(store, location)?;
+            validate_initial(store, mechanic)
+        }
+        UniverseAction::Table(action) => check_table(action, located),
         UniverseAction::SetMechanicLocation { location, .. } => validate_location(store, location),
         UniverseAction::AddRocketExport { location, item }
         | UniverseAction::AddOrbitalDrop { location, item } => {
             validate_location(store, location)?;
             require_id(store, PrototypeGroup::Item, "物品", item)
         }
-        UniverseAction::Mechanic { action, .. } => validate_mechanic(store, action),
-        UniverseAction::ReplaceMechanic(row) => row
-            .fields
-            .iter()
-            .try_for_each(|edit| validate_mechanic(store, edit)),
-        UniverseAction::Target(action) => check_target(action, located),
-        UniverseAction::TargetExpression(action) => check_expression(action, located),
-        UniverseAction::ExternalInput(action) => check_input(action, located),
-        _ => Ok(()),
     }
 }
 
@@ -497,7 +510,8 @@ pub(crate) fn validate_beacon_plan(
 
 fn validate_factory(store: &PrototypeStore, action: &FactoryAction) -> Result<(), RuntimeError> {
     match action {
-        FactoryAction::SetBudgets(edit) => validate_budgets(store, &edit.budgets, false),
+        FactoryAction::AddMechanic(new) => validate_initial(store, new),
+        FactoryAction::Table(action) => check_table(action, |flow| require_flow(store, flow)),
         FactoryAction::Context(context) => match context {
             FactoryContextAction::SetPlanet { planet } => match planet {
                 Some(planet) => require(store, PrototypeGroup::Planet, "星球", planet),
@@ -508,21 +522,6 @@ fn validate_factory(store: &PrototypeStore, action: &FactoryAction) -> Result<()
                 None => Ok(()),
             },
         },
-        FactoryAction::MechanicList(action) => validate_list(store, action, false),
-        FactoryAction::Mechanic { action, .. } => validate_mechanic(store, action),
-        FactoryAction::ReplaceMechanic(row) => row
-            .fields
-            .iter()
-            .try_for_each(|edit| validate_mechanic(store, edit)),
-        FactoryAction::Target(action) => check_target(action, |flow| require_flow(store, flow)),
-        FactoryAction::TargetExpression(action) => {
-            check_expression(action, |flow| require_flow(store, flow))
-        }
-        FactoryAction::ExternalInput(action) => {
-            check_input(action, |flow| require_flow(store, flow))
-        }
-
-        _ => Ok(()),
     }
 }
 
@@ -555,6 +554,17 @@ pub(crate) fn require_flow(store: &PrototypeStore, flow: &DualVar) -> Result<(),
 
 // A game-specific flow check is the only difference between an ordinary and
 // a located edit. Deletion, reordering and scalar edits contain no new flow.
+fn check_table<F>(
+    action: &TableAction<F>,
+    check: impl Fn(&F) -> Result<(), RuntimeError>,
+) -> Result<(), RuntimeError> {
+    match action {
+        TableAction::Target(edit) => check_target(edit, check),
+        TableAction::TargetExpression(edit) => check_expression(edit, check),
+        TableAction::ExternalInput(edit) => check_input(edit, check),
+    }
+}
+
 fn check_target<F>(
     action: &TargetAction<F>,
     check: impl Fn(&F) -> Result<(), RuntimeError>,
@@ -619,24 +629,9 @@ pub(crate) fn validate_heat_temperature(
     Ok(())
 }
 
-fn validate_list(
-    store: &PrototypeStore,
-    action: &crate::MechanicListAction,
-    located: bool,
-) -> Result<(), RuntimeError> {
-    if let crate::MechanicListAction::Add {
-        initial, location, ..
-    } = action
-    {
-        if located != location.is_some() {
-            return Err(RuntimeError::InvalidOperation("机制地点与工厂类型不匹配"));
-        }
-        if let Some(location) = location {
-            validate_location(store, location)?;
-        }
-        if let Some(field) = initial {
-            validate_mechanic(store, field)?;
-        }
+fn validate_initial(store: &PrototypeStore, new: &crate::NewMechanic) -> Result<(), RuntimeError> {
+    if let Some(field) = &new.initial {
+        validate_mechanic(store, field)?;
     }
     Ok(())
 }
@@ -1054,14 +1049,14 @@ mod tests {
     }
 
     fn mechanic_action(action: MechanicAction) -> AppMessage {
-        AppMessage::Factory {
-            project: crate::id::ProjectId(1),
-            factory: crate::id::FactoryId(1),
-            action: FactoryAction::Mechanic {
+        AppMessage::edit(
+            crate::id::ProjectId(1),
+            crate::id::FactoryId(1),
+            crate::ScopeAction::Mechanic {
                 mechanic: crate::id::MechanicId(1),
                 action,
             },
-        }
+        )
     }
 
     #[test]
@@ -1256,10 +1251,14 @@ mod tests {
             name: name.to_string(),
             temperature: [15, 15],
         };
-        let target = |flow| factory(FactoryAction::Target(TargetAction::add(flow, 1.0)));
+        let target = |flow| {
+            factory(FactoryAction::Table(crate::TableAction::Target(
+                TargetAction::add(flow, 1.0),
+            )))
+        };
         let input = |flow| {
-            factory(FactoryAction::ExternalInput(ExternalInputAction::add(
-                flow, 1.0,
+            factory(FactoryAction::Table(crate::TableAction::ExternalInput(
+                ExternalInputAction::add(flow, 1.0),
             )))
         };
         assert!(validate_message(&store, &target(item("coal"))).is_ok());
@@ -1291,30 +1290,36 @@ mod tests {
 
         // A reserved document key does not change validation.
         for (name, ok) in [("coal", true), ("not-a-real-item", false)] {
-            let reserved = factory(FactoryAction::Target(TargetAction::Add {
-                id: Some(crate::TargetId(1)),
-                flow: item(name),
-                amount: 1.,
-            }));
+            let reserved = factory(FactoryAction::Table(crate::TableAction::Target(
+                TargetAction::Add {
+                    id: Some(crate::TargetId(1)),
+                    flow: item(name),
+                    amount: 1.,
+                },
+            )));
             assert_eq!(validate_message(&store, &reserved).is_ok(), ok);
         }
-        let bad = factory(FactoryAction::Target(TargetAction::SetFlow {
-            target: crate::id::TargetId(1),
-            flow: item("not-a-real-item"),
-        }));
+        let bad = factory(FactoryAction::Table(crate::TableAction::Target(
+            TargetAction::SetFlow {
+                target: crate::id::TargetId(1),
+                flow: item("not-a-real-item"),
+            },
+        )));
         assert!(validate_message(&store, &bad).is_err());
 
         // ExternalInput::Add / SetFlow。
         assert!(validate_message(&store, &input(item("not-a-real-item"))).is_err());
-        let bad = factory(FactoryAction::ExternalInput(ExternalInputAction::SetFlow {
-            input: crate::id::ExternalInputId(1),
-            flow: item("not-a-real-item"),
-        }));
+        let bad = factory(FactoryAction::Table(crate::TableAction::ExternalInput(
+            ExternalInputAction::SetFlow {
+                input: crate::id::ExternalInputId(1),
+                flow: item("not-a-real-item"),
+            },
+        )));
         assert!(validate_message(&store, &bad).is_err());
 
         // 目标表达式：**每一个 term** 的流都要查（表达式的项就是目标的一部分）。
         let expression = |flow| {
-            factory(FactoryAction::TargetExpression(
+            factory(FactoryAction::Table(crate::TableAction::TargetExpression(
                 TargetExpressionAction::Add {
                     id: None,
                     constant: 0.,
@@ -1331,17 +1336,17 @@ mod tests {
                         },
                     ],
                 },
-            ))
+            )))
         };
         assert!(validate_message(&store, &expression(item("coal"))).is_ok());
         assert!(validate_message(&store, &expression(item("not-a-real-item"))).is_err());
-        let bad = factory(FactoryAction::TargetExpression(
+        let bad = factory(FactoryAction::Table(crate::TableAction::TargetExpression(
             TargetExpressionAction::SetTermFlow {
                 expression: crate::id::TargetExpressionId(1),
                 term: crate::id::TargetTermId(1),
                 flow: fluid("not-a-real-fluid"),
             },
-        ));
+        )));
         assert!(validate_message(&store, &bad).is_err());
     }
 
@@ -1407,14 +1412,14 @@ mod tests {
             runtime.install_context("game".into(), PrototypeStore::load(&data).unwrap());
             for (id, allowed) in [(3, extract), (4, dispose)] {
                 let before = runtime.state().read_snapshot();
-                let result = runtime.dispatch(AppMessage::Factory {
-                    project: crate::ProjectId(1),
-                    factory: crate::FactoryId(2),
-                    action: FactoryAction::Mechanic {
+                let result = runtime.dispatch(AppMessage::edit(
+                    crate::ProjectId(1),
+                    crate::FactoryId(2),
+                    crate::ScopeAction::Mechanic {
                         mechanic: crate::MechanicId(id),
                         action: MechanicAction::SetTile(tile.into()),
                     },
-                });
+                ));
                 assert_eq!(result.is_ok(), allowed, "{tile} at row {id}: {result:?}");
                 if allowed {
                     let rows = runtime

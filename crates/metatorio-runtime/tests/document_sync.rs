@@ -28,11 +28,11 @@ fn state(n: u64) -> RuntimeState {
 }
 
 fn factory(action: MechanicListAction) -> AppMessage {
-    AppMessage::Factory {
-        project: ProjectId(1),
-        factory: FactoryId(2),
-        action: FactoryAction::MechanicList(action),
-    }
+    AppMessage::edit(
+        ProjectId(1),
+        FactoryId(2),
+        ScopeAction::MechanicList(action),
+    )
 }
 
 fn enabled(id: u64, enabled: bool) -> AppMessage {
@@ -291,52 +291,56 @@ fn scalar_cells_match_full_publication_for_both_scopes_and_history() {
     let term = TargetTermId(14);
     let mut s = scalar_state();
     for message in [
-        here(FactoryAction::Target(TargetAction::SetAmount {
-            target,
-            amount: 2.5,
-        })),
-        there(UniverseAction::Target(TargetAction::SetAmount {
-            target,
-            amount: 2.5,
-        })),
-        here(FactoryAction::ExternalInput(
+        here(FactoryAction::Table(TableAction::Target(
+            TargetAction::SetAmount {
+                target,
+                amount: 2.5,
+            },
+        ))),
+        there(UniverseAction::Table(TableAction::Target(
+            TargetAction::SetAmount {
+                target,
+                amount: 2.5,
+            },
+        ))),
+        here(FactoryAction::Table(TableAction::ExternalInput(
             ExternalInputAction::SetPenalty {
                 input,
                 penalty: 0.0,
             },
-        )),
-        there(UniverseAction::ExternalInput(
+        ))),
+        there(UniverseAction::Table(TableAction::ExternalInput(
             ExternalInputAction::SetPenalty {
                 input,
                 penalty: 0.0,
             },
-        )),
-        here(FactoryAction::TargetExpression(
+        ))),
+        here(FactoryAction::Table(TableAction::TargetExpression(
             TargetExpressionAction::SetConstant {
                 expression,
                 constant: 0.0,
             },
-        )),
-        there(UniverseAction::TargetExpression(
+        ))),
+        there(UniverseAction::Table(TableAction::TargetExpression(
             TargetExpressionAction::SetConstant {
                 expression,
                 constant: 0.0,
             },
-        )),
-        here(FactoryAction::TargetExpression(
+        ))),
+        here(FactoryAction::Table(TableAction::TargetExpression(
             TargetExpressionAction::SetTermCoefficient {
                 expression,
                 term,
                 coefficient: -2.0,
             },
-        )),
-        there(UniverseAction::TargetExpression(
+        ))),
+        there(UniverseAction::Table(TableAction::TargetExpression(
             TargetExpressionAction::SetTermCoefficient {
                 expression,
                 term,
                 coefficient: -2.0,
             },
-        )),
+        ))),
     ] {
         let before = s.read_snapshot();
         assert!(s.dispatch(message.clone()).unwrap().changed);
@@ -358,10 +362,12 @@ fn pinned_scalar_combines_only_the_same_address_across_missed_commits() {
     let price = |penalty| AppMessage::Universe {
         project: ProjectId(1),
         universe: UniverseId(3),
-        action: UniverseAction::ExternalInput(ExternalInputAction::SetPenalty {
-            input: ExternalInputId(6),
-            penalty,
-        }),
+        action: UniverseAction::Table(TableAction::ExternalInput(
+            ExternalInputAction::SetPenalty {
+                input: ExternalInputId(6),
+                penalty,
+            },
+        )),
     };
     let mut r = Runtime::new();
     r.replace_workspace(scalar_state()).unwrap();
@@ -391,10 +397,10 @@ fn pinned_scalar_combines_only_the_same_address_across_missed_commits() {
     r.dispatch(AppMessage::Universe {
         project: ProjectId(1),
         universe: UniverseId(3),
-        action: UniverseAction::Target(TargetAction::SetAmount {
+        action: UniverseAction::Table(TableAction::Target(TargetAction::SetAmount {
             target: TargetId(8),
             amount: 3.0,
-        }),
+        })),
     })
     .unwrap();
     verify(r.state(), &fresh, "full");
@@ -402,10 +408,10 @@ fn pinned_scalar_combines_only_the_same_address_across_missed_commits() {
     r.dispatch(AppMessage::Universe {
         project: ProjectId(1),
         universe: UniverseId(3),
-        action: UniverseAction::ExternalInput(ExternalInputAction::Reorder {
+        action: UniverseAction::Table(TableAction::ExternalInput(ExternalInputAction::Reorder {
             input: ExternalInputId(6),
             position: 0,
-        }),
+        })),
     })
     .unwrap();
     r.dispatch(price(4.0)).unwrap();
@@ -430,14 +436,14 @@ fn either_scope_and_history_navigation_match_fresh_snapshots() {
     // Revisiting a history slot retires the revision that used to occupy it.
     verify(&s, &start, "full");
     let redone = s.read_snapshot();
-    s.dispatch(AppMessage::Universe {
-        project: ProjectId(1),
-        universe: UniverseId(3),
-        action: UniverseAction::MechanicList(MechanicListAction::SetEnabled {
+    s.dispatch(AppMessage::edit(
+        ProjectId(1),
+        UniverseId(3),
+        ScopeAction::MechanicList(MechanicListAction::SetEnabled {
             mechanic: MechanicId(4),
             enabled: false,
         }),
-    })
+    ))
     .unwrap();
     verify(&s, &redone, "universe-row");
     let old_branch = s.read_snapshot();
@@ -453,16 +459,18 @@ fn filling_empty_module_slots_is_one_edit_and_can_be_replayed() {
     use metatorio_core::IdWithQuality;
     let mut s = state(3);
     let original = s.read_snapshot();
-    let slot = |slot| AppMessage::Factory {
-        project: ProjectId(1),
-        factory: FactoryId(2),
-        action: FactoryAction::Mechanic {
-            mechanic: MechanicId(11),
-            action: MechanicAction::Module(ModuleAction::SetModuleSlot {
-                slot,
-                module: Some(IdWithQuality::new("speed-module", "normal")),
-            }),
-        },
+    let slot = |slot| {
+        AppMessage::edit(
+            ProjectId(1),
+            FactoryId(2),
+            ScopeAction::Mechanic {
+                mechanic: MechanicId(11),
+                action: MechanicAction::Module(ModuleAction::SetModuleSlot {
+                    slot,
+                    module: Some(IdWithQuality::new("speed-module", "normal")),
+                }),
+            },
+        )
     };
     for invalid in [usize::MAX, 2 * usize::from(u16::MAX)] {
         assert!(s.dispatch(slot(invalid)).is_err());
@@ -526,14 +534,14 @@ fn structural_changes_and_simultaneous_edits_cannot_be_lost() {
             mechanic: MechanicId(10),
         }),
         enabled(10, false),
-        AppMessage::Universe {
-            project: ProjectId(1),
-            universe: UniverseId(3),
-            action: UniverseAction::MechanicList(MechanicListAction::SetEnabled {
+        AppMessage::edit(
+            ProjectId(1),
+            UniverseId(3),
+            ScopeAction::MechanicList(MechanicListAction::SetEnabled {
                 mechanic: MechanicId(4),
                 enabled: false,
             }),
-        },
+        ),
     ] {
         let mut s = seed.clone();
         s.dispatch(enabled(11, false)).unwrap();
@@ -685,14 +693,14 @@ fn session_edits_can_bridge_one_row_but_not_a_different_row_or_structure() {
     verify(&s, &restored, "full");
     let mixed = s.read_snapshot();
     annotate(&mut s, 5);
-    s.dispatch(AppMessage::Universe {
-        project: ProjectId(1),
-        universe: UniverseId(3),
-        action: UniverseAction::MechanicList(MechanicListAction::SetEnabled {
+    s.dispatch(AppMessage::edit(
+        ProjectId(1),
+        UniverseId(3),
+        ScopeAction::MechanicList(MechanicListAction::SetEnabled {
             mechanic: MechanicId(4),
             enabled: false,
         }),
-    })
+    ))
     .unwrap();
     annotate(&mut s, 6);
     verify(&s, &mixed, "universe-row");
@@ -802,10 +810,10 @@ fn reversible_rows_match_full_checkpoints_across_eviction_and_branches() {
                                 position: 0,
                             })
                         }
-                        10 => AppMessage::Universe {
-                            project: p,
+                        10 => AppMessage::edit(
+                            p,
                             universe,
-                            action: UniverseAction::MechanicList(MechanicListAction::SetEnabled {
+                            ScopeAction::MechanicList(MechanicListAction::SetEnabled {
                                 mechanic: MechanicId(4),
                                 enabled: !view
                                     .scope(p, AnalysisScope::Universe(universe))
@@ -813,7 +821,7 @@ fn reversible_rows_match_full_checkpoints_across_eviction_and_branches() {
                                     .row(0)
                                     .enabled,
                             }),
-                        },
+                        ),
                         _ => enabled(mechanic.0, !row.enabled),
                     };
                     let result = s.dispatch(message).unwrap();
@@ -939,12 +947,20 @@ fn solve_stamps_cover_both_scope_types_without_touching_unaffected_siblings() {
     let [none, all] = [[false; 3], [true; 3]];
     let local = [true, false, false];
     let remote = [false, true, false];
-    edit(here(FactoryAction::SetName { name: "f".into() }), none);
     edit(
-        project(ProjectAction::RenameUniverse {
-            universe: UniverseId(3),
-            name: "u".into(),
-        }),
+        AppMessage::edit(
+            ProjectId(1),
+            FactoryId(2),
+            ScopeAction::SetName { name: "f".into() },
+        ),
+        none,
+    );
+    edit(
+        AppMessage::edit(
+            ProjectId(1),
+            UniverseId(3),
+            ScopeAction::SetName { name: "u".into() },
+        ),
         none,
     );
     edit(
@@ -961,29 +977,31 @@ fn solve_stamps_cover_both_scope_types_without_touching_unaffected_siblings() {
         none,
     );
     edit(
-        there(UniverseAction::ExternalInput(
+        there(UniverseAction::Table(TableAction::ExternalInput(
             ExternalInputAction::Reorder {
                 input: ExternalInputId(5),
                 position: 1,
             },
-        )),
+        ))),
         none,
     );
     edit(
-        there(UniverseAction::ExternalInput(
+        there(UniverseAction::Table(TableAction::ExternalInput(
             ExternalInputAction::SetPenalty {
                 input: ExternalInputId(5),
                 penalty: 8.0,
             },
-        )),
+        ))),
         remote,
     );
     edit(enabled(10, false), local);
     edit(
-        here(FactoryAction::Target(TargetAction::SetAmount {
-            target: TargetId(8),
-            amount: 2.0,
-        })),
+        here(FactoryAction::Table(TableAction::Target(
+            TargetAction::SetAmount {
+                target: TargetId(8),
+                amount: 2.0,
+            },
+        ))),
         local,
     );
     edit(
@@ -994,17 +1012,25 @@ fn solve_stamps_cover_both_scope_types_without_touching_unaffected_siblings() {
     );
     let budgets = || serde_json::from_value(json!([{"metric":"machines","max":2}])).unwrap();
     edit(
-        here(FactoryAction::SetBudgets(metatorio_runtime::BudgetEdit {
-            budgets: budgets(),
-            expected: None,
-        })),
+        AppMessage::edit(
+            ProjectId(1),
+            FactoryId(2),
+            ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
+                budgets: budgets(),
+                expected: None,
+            }),
+        ),
         local,
     );
     edit(
-        there(UniverseAction::SetBudgets(metatorio_runtime::BudgetEdit {
-            budgets: budgets(),
-            expected: None,
-        })),
+        AppMessage::edit(
+            ProjectId(1),
+            UniverseId(3),
+            ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
+                budgets: budgets(),
+                expected: None,
+            }),
+        ),
         remote,
     );
     edit(

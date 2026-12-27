@@ -105,7 +105,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5269)}, async (browser, url
         state.dispatches.push(structuredClone(a));
         // The layout fixture treats every dispatch as an edit. A factory
         // cache miss requests a read-only solve with no new revision.
-        if (a.message.scope === 'factory' && a.message.action.action.solve === 'recompute') {
+        if (a.message.scope === 'edit' && a.message.action.target.factory != null && a.message.action.action.solve === 'recompute') {
           return {revision:state.revision, changed:false, created:{}, commands:[], history:(await base('sync_document', {base:null})).history};
         }
       }
@@ -148,7 +148,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5269)}, async (browser, url
   const last = () => page.evaluate(() => window.exchangeFixture.calls.at(-1));
   const dispatches = () => page.evaluate(() => window.exchangeFixture.dispatches);
   const recompute = factory => ({
-    expected:null, message:{scope:'factory', action:{project:1, factory, action:{solve:'recompute'}}},
+    expected:null, message:{scope:'edit', action:{project:1, target:{factory}, action:{solve:'recompute'}}},
   });
   const hold = async () => {
     await page.evaluate(() => { Object.assign(window.exchangeFixture, {hold:true, release:null}); });

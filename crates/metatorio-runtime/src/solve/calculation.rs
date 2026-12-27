@@ -293,17 +293,19 @@ mod tests {
         compare(&mut rt, 29.);
         edit(
             &mut rt,
-            FactoryAction::Target(TargetAction::SetAmount {
+            FactoryAction::Table(crate::TableAction::Target(TargetAction::SetAmount {
                 target: TargetId(4),
                 amount: 6.,
-            }),
+            })),
         );
         edit(
             &mut rt,
-            FactoryAction::TargetExpression(TargetExpressionAction::SetConstant {
-                expression: TargetExpressionId(6),
-                constant: 6.,
-            }),
+            FactoryAction::Table(crate::TableAction::TargetExpression(
+                TargetExpressionAction::SetConstant {
+                    expression: TargetExpressionId(6),
+                    constant: 6.,
+                },
+            )),
         );
         let saved = job(&rt);
         let Input::Targets { base, values, .. } = &saved.table else {
@@ -317,10 +319,12 @@ mod tests {
         compare(&mut rt, 56.);
         edit(
             &mut rt,
-            FactoryAction::ExternalInput(ExternalInputAction::SetPenalty {
-                input: ExternalInputId(9),
-                penalty: 9.,
-            }),
+            FactoryAction::Table(crate::TableAction::ExternalInput(
+                ExternalInputAction::SetPenalty {
+                    input: ExternalInputId(9),
+                    penalty: 9.,
+                },
+            )),
         );
         assert!(matches!(job(&rt).table, Input::Full(_)));
         compare(&mut rt, 84.);
@@ -328,11 +332,13 @@ mod tests {
             .unwrap();
         edit(
             &mut rt,
-            FactoryAction::TargetExpression(TargetExpressionAction::SetTermCoefficient {
-                expression: TargetExpressionId(6),
-                term: crate::TargetTermId(7),
-                coefficient: 1.,
-            }),
+            FactoryAction::Table(crate::TableAction::TargetExpression(
+                TargetExpressionAction::SetTermCoefficient {
+                    expression: TargetExpressionId(6),
+                    term: crate::TargetTermId(7),
+                    coefficient: 1.,
+                },
+            )),
         );
         assert!(matches!(job(&rt).table, Input::Full(_)));
         compare(&mut rt, 77.);
@@ -350,7 +356,7 @@ mod tests {
         compare(&mut rt, 29.);
         edit(
             &mut rt,
-            FactoryAction::MechanicList(MechanicListAction::add(MechanicKind::Recipe)),
+            FactoryAction::AddMechanic(crate::NewMechanic::new(MechanicKind::Recipe)),
         );
         let mechanic = rt
             .state
@@ -358,10 +364,12 @@ mod tests {
             .unwrap()
             .row(0)
             .id;
-        edit(
-            &mut rt,
-            FactoryAction::MechanicList(MechanicListAction::Remove { mechanic }),
-        );
+        rt.dispatch(AppMessage::edit(
+            P,
+            F,
+            crate::ScopeAction::MechanicList(MechanicListAction::Remove { mechanic }),
+        ))
+        .unwrap();
         // Two coalesced edits restore the contents, not the old storage.
         assert!(matches!(job(&rt).table, Input::Full(_)));
         compare(&mut rt, 29.);
@@ -373,18 +381,18 @@ mod tests {
         let mut rt = runtime();
         edit(
             &mut rt,
-            FactoryAction::Target(TargetAction::SetFlow {
+            FactoryAction::Table(crate::TableAction::Target(TargetAction::SetFlow {
                 target: TargetId(5),
                 flow: DualVar::Heat,
-            }),
+            })),
         );
         compare(&mut rt, 29.);
         edit(
             &mut rt,
-            FactoryAction::Target(TargetAction::SetAmount {
+            FactoryAction::Table(crate::TableAction::Target(TargetAction::SetAmount {
                 target: TargetId(5),
                 amount: 1.,
-            }),
+            })),
         );
         let Input::Targets { base, values } = job(&rt).table else {
             panic!("expected the compact numerical path")
@@ -402,11 +410,13 @@ mod tests {
         let mut rt = runtime();
         compare(&mut rt, 29.);
         assert!(matches!(job(&rt).table, Input::Targets { .. }));
-        edit(
-            &mut rt,
+        rt.dispatch(AppMessage::edit(
+            P,
+            F,
             serde_json::from_value(json!({"set-budgets":{"budgets":[{"metric":"cost","max":1.}]}}))
                 .unwrap(),
-        );
+        ))
+        .unwrap();
         assert!(matches!(job(&rt).table, Input::Full(_)));
         assert!(matches!(
             rt.solve_factory(P, F).unwrap().status,

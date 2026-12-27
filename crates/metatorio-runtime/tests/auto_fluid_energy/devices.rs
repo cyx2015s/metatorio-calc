@@ -171,17 +171,17 @@ fn mines_boilers_and_reactors_pay_for_the_same_physical_fuel() {
     );
 
     // A strict sink cannot discard heat either. Spent fluid needs an outlet.
-    rt.dispatch(AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::SetStrictSink { strict: true },
-    })
+    rt.dispatch(AppMessage::edit(
+        P,
+        F,
+        ScopeAction::SetStrictSink { strict: true },
+    ))
     .unwrap();
-    rt.dispatch(AppMessage::Universe {
-        project: P,
-        universe: U,
-        action: UniverseAction::SetStrictSink { strict: true },
-    })
+    rt.dispatch(AppMessage::edit(
+        P,
+        U,
+        ScopeAction::SetStrictSink { strict: true },
+    ))
     .unwrap();
     assert!(rt.auto_plan(P, F).is_err());
     assert!(rt.auto_plan_universe(P, U).is_err());

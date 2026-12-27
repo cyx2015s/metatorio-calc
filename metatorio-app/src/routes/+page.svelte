@@ -824,18 +824,9 @@
   }
 
   function handleDisableStrictSink() {
-    if (!project || !factory) return;
-    if (universe) {
-      runtime
-        .dispatchUniverse(project.id, universe.id, {
-          "set-strict-sink": { strict: false },
-        })
-        .then(() => showNotice("已关闭严格消耗"))
-        .catch(() => {});
-      return;
-    }
+    if (!actions) return;
     runtime
-      .setStrictSink(false)
+      .setStrictSink(false, actions.commands.scope)
       .then(() => showNotice("已关闭严格消耗"))
       .catch(() => {});
   }
@@ -1270,6 +1261,23 @@
 
 <svelte:window onkeydown={handleGlobalKeydown} />
 
+{#snippet strictControls(owner: MechanicScope, source: boolean, sink: boolean)}
+  <label class="check">
+    <input
+      type="checkbox"
+      checked={source}
+      onchange={(e) => runtime.setStrictSource(e.currentTarget.checked, owner).catch(() => {})}
+    />严格供给（只允许环境资源与指定输入）
+  </label>
+  <label class="check">
+    <input
+      type="checkbox"
+      checked={sink}
+      onchange={(e) => runtime.setStrictSink(e.currentTarget.checked, owner).catch(() => {})}
+    />严格消耗（未出现在目标中的物品必须配平）
+  </label>
+{/snippet}
+
 {#snippet planButton()}
   <button
     class="btn"
@@ -1393,26 +1401,7 @@
                     onChange={(location) => (runtime.universeAddLocation = location)}
                   />
                 </div>
-                <label class="check">
-                  <input
-                    type="checkbox"
-                    checked={universe.strict_source}
-                    onchange={(e) =>
-                      runtime.dispatchUniverse(project!.id, universe.id, {
-                        "set-strict-source": { strict: e.currentTarget.checked },
-                      })}
-                  />严格供给（只允许环境资源与指定输入）
-                </label>
-                <label class="check">
-                  <input
-                    type="checkbox"
-                    checked={universe.strict_sink}
-                    onchange={(e) =>
-                      runtime.dispatchUniverse(project!.id, universe.id, {
-                        "set-strict-sink": { strict: e.currentTarget.checked },
-                      })}
-                  />严格消耗（未出现在目标中的物品必须配平）
-                </label>
+                {@render strictControls(actions.commands.scope, factory.strict_source, factory.strict_sink)}
               </details>
             {:else}
               <details class="panel">
@@ -1488,28 +1477,7 @@
                     >×</button>
                   {/if}
                 </div>
-                <label class="check">
-                  <input
-                    type="checkbox"
-                    checked={factory.strict_source}
-                    onchange={(event) =>
-                      runtime
-                        .setStrictSource((event.currentTarget as HTMLInputElement).checked)
-                        .catch(() => {})}
-                  />
-                  严格供给（只允许环境资源与指定输入）
-                </label>
-                <label class="check">
-                  <input
-                    type="checkbox"
-                    checked={factory.strict_sink}
-                    onchange={(event) =>
-                      runtime
-                        .setStrictSink((event.currentTarget as HTMLInputElement).checked)
-                        .catch(() => {})}
-                  />
-                  严格消耗（未出现在目标中的物品必须配平）
-                </label>
+                {@render strictControls(actions.commands.scope, factory.strict_source, factory.strict_sink)}
               </details>
             {/if}
             {#key actions?.commands.scope}

@@ -227,10 +227,12 @@ function installServer({fixture, games}) {
       const { message } = args;
       const action = message.action?.action;
       const list = action?.['mechanic-list'];
-      if (games && message.scope === 'universe') {
-        const u = project.universes.find(u => u.id === message.action.universe);
-        const move = action['external-input']?.reorder;
-        const price = action['external-input']?.['set-penalty'];
+      const universe = message.scope === 'universe' ? message.action.universe
+        : message.scope === 'edit' ? message.action.target.universe : undefined;
+      if (games && universe != null) {
+        const u = project.universes.find(u => u.id === universe);
+        const move = action.table?.['external-input']?.reorder;
+        const price = action.table?.['external-input']?.['set-penalty'];
         const cargo = action['add-rocket-export'] ?? action['add-orbital-drop'];
         const receipt = {revision, history, changed:false, commands:[], created:{mechanics:[]}};
         if (price) {
@@ -634,7 +636,7 @@ async function scalarEdits(browser, url) {
   const {page, close} = await open(browser, url, 8, null, true);
   const result = await page.evaluate(async () => {
     const {runtime:r} = window.__syncProbe, s = window.__server;
-    const price = penalty => r.dispatchUniverse(1, 7, {'external-input':{'set-penalty':{input:71,penalty}}});
+    const price = penalty => r.setExternalInputPenalty(71, penalty, {project:1, factory:7, kind:'universe'});
     await r.selectUniverse(7);
     const before = r.document.projects[0], old = r.selectedUniverse;
     const wait = s.delay('solve_universe');
@@ -664,8 +666,8 @@ async function universeEdits(browser, url) {
   const {page, close} = await open(browser, url, 8, null, true);
   const state = await page.evaluate(async () => {
     const {runtime:r} = window.__syncProbe, s = window.__server;
-    const move = input => r.dispatchUniverse(1, 7, {'external-input':{reorder:{input,position:1}}});
-    const strict = value => r.dispatchUniverse(1, 7, {'set-strict-source':{strict:value}});
+    const move = input => r.dispatchUniverse(1, 7, {table:{'external-input':{reorder:{input,position:1}}}});
+    const strict = value => r.setStrictSource(value, {project:1, factory:7, kind:'universe'});
     const result = () => [r.universeSolve?.status.cost, r.universeSolving];
     // First visit. Reordering distinct sources commits a document revision
     // but neither changes the numerical generation nor requests another LP.

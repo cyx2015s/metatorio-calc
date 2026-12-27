@@ -1,10 +1,17 @@
 //! Commands are edits, not partial save documents. A reset is always explicit.
 use metatorio_runtime::{
-    AppMessage, ApplicationAction, FactoryAction, FactoryContextAction, ModuleAction,
-    ProjectAction, UniverseAction,
+    AppMessage, ApplicationAction, FactoryContextAction, ModuleAction, ProjectAction, ScopeAction,
+    TableAction,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+
+type LocatedTable = TableAction<metatorio_core::LocatedDualVar>;
+fn common(target: Value, action: Value) -> serde_json::Result<AppMessage> {
+    serde_json::from_value(
+        json!({"scope":"edit","action":{"project":1,"target":target,"action":action}}),
+    )
+}
 
 fn nullable<T: DeserializeOwned>(mut wire: Value, field: &str) {
     let payload = wire.as_object().unwrap().keys().next().unwrap().clone();
@@ -61,28 +68,28 @@ fn inspection_scope_cannot_be_implicitly_widened_to_project_defaults() {
 #[test]
 fn optional_budget_guard_stays_optional_but_unknown_plan_input_is_rejected() {
     let mut wire = json!({"set-budgets":{"budgets":[]}});
-    assert!(serde_json::from_value::<FactoryAction>(wire.clone()).is_ok());
-    assert!(serde_json::from_value::<UniverseAction>(wire.clone()).is_ok());
+    assert!(common(json!({"factory":2}), wire.clone()).is_ok());
+    assert!(common(json!({"universe":3}), wire.clone()).is_ok());
     wire["set-budgets"]["plan"] = json!([]);
-    assert!(serde_json::from_value::<FactoryAction>(wire.clone()).is_err());
-    assert!(serde_json::from_value::<UniverseAction>(wire).is_err());
+    assert!(common(json!({"factory":2}), wire.clone()).is_err());
+    assert!(common(json!({"universe":3}), wire).is_err());
 }
 
 #[test]
 fn budget_edits_and_guards_require_the_same_named_bounds_as_analysis() {
     let limit = json!({"metric":"cost","max":13});
     let mut edit = json!({"set-budgets":{"budgets":[limit],"expected":[limit]}});
-    assert!(serde_json::from_value::<FactoryAction>(edit.clone()).is_ok());
-    assert!(serde_json::from_value::<UniverseAction>(edit.clone()).is_ok());
+    assert!(common(json!({"factory":2}), edit.clone()).is_ok());
+    assert!(common(json!({"universe":3}), edit.clone()).is_ok());
     for field in ["budgets", "expected"] {
         edit["set-budgets"][field][0] = json!(["cost", 13, null, null]);
-        assert!(serde_json::from_value::<FactoryAction>(edit.clone()).is_err());
-        assert!(serde_json::from_value::<UniverseAction>(edit.clone()).is_err());
+        assert!(common(json!({"factory":2}), edit.clone()).is_err());
+        assert!(common(json!({"universe":3}), edit.clone()).is_err());
         edit["set-budgets"][field][0] = limit.clone();
     }
     edit["set-budgets"]["expected"] = Value::Null;
-    assert!(serde_json::from_value::<FactoryAction>(edit.clone()).is_ok());
-    assert!(serde_json::from_value::<UniverseAction>(edit).is_ok());
+    assert!(common(json!({"factory":2}), edit.clone()).is_ok());
+    assert!(common(json!({"universe":3}), edit).is_ok());
 }
 
 #[test]
@@ -168,10 +175,13 @@ fn mcp_schema_requires_the_key_and_still_advertises_null() {
 fn replacement_and_scalar_edits_share_the_same_strict_wire_roles() {
     let machine = json!({"set-machine":{"id":"turbine","quality":"normal"}});
     let wire = json!({"replace-mechanic":{"mechanic":3,"kind":"generator","fields":[machine,{"set-temperature":{"input":165}}]}});
-    let ground: FactoryAction = serde_json::from_value(wire.clone()).unwrap();
-    let orbit: UniverseAction = serde_json::from_value(wire.clone()).unwrap();
-    assert_eq!(serde_json::to_value(ground).unwrap(), wire);
-    assert_eq!(serde_json::to_value(orbit).unwrap(), wire);
+    for target in [json!({"factory":2}), json!({"universe":3})] {
+        let decoded = common(target, wire.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(decoded).unwrap()["action"]["action"],
+            wire
+        );
+    }
     for bad in [
         json!({"set-local-mechanic":{"mechanic":3,"mechanic_json":"{}"}}),
         json!({"replace-mechanic":{"mechanic":3,"kind":"solar"}}),
@@ -180,14 +190,8 @@ fn replacement_and_scalar_edits_share_the_same_strict_wire_roles() {
         json!({"mechanic":{"mechanic":3,"action":{"reactor":{"set-reactor":{"reactor":{"id":"reactor","quality":"normal"}}}}}}),
         json!({"set-transport-item":{"mechanic":3,"item":{"id":"iron-ore","quality":"normal"}}}),
     ] {
-        assert!(
-            serde_json::from_value::<FactoryAction>(bad.clone()).is_err(),
-            "{bad}"
-        );
-        assert!(
-            serde_json::from_value::<UniverseAction>(bad.clone()).is_err(),
-            "{bad}"
-        );
+        assert!(common(json!({"factory":2}), bad.clone()).is_err(), "{bad}");
+        assert!(common(json!({"universe":3}), bad.clone()).is_err(), "{bad}");
     }
     for bad in [
         json!({"set-machine":{"id":"turbine","quality":"normal","rank":3}}),
@@ -205,11 +209,11 @@ fn replacement_and_scalar_edits_share_the_same_strict_wire_roles() {
             json!({"replace-mechanic":{"mechanic":3,"kind":"generator","fields":[bad]}}),
         ] {
             assert!(
-                serde_json::from_value::<FactoryAction>(wire.clone()).is_err(),
+                common(json!({"factory":2}), wire.clone()).is_err(),
                 "{wire}"
             );
             assert!(
-                serde_json::from_value::<UniverseAction>(wire.clone()).is_err(),
+                common(json!({"universe":3}), wire.clone()).is_err(),
                 "{wire}"
             );
         }
@@ -246,11 +250,11 @@ fn flow_actions_keep_named_fields_and_distinguish_located_flows() {
         }
     }
     let space = json!({"location":{"kind":"space"},"flow":"Electricity"});
-    check::<FactoryAction>(json!("Electricity"));
-    check::<UniverseAction>(space.clone());
+    check::<TableAction>(json!("Electricity"));
+    check::<LocatedTable>(space.clone());
     let wrong_site = |flow: Value| json!({"target-expression":{"add":{"constant":1,"terms":[{"flow":flow,"coefficient":1}]}}});
-    assert!(serde_json::from_value::<FactoryAction>(wrong_site(space)).is_err());
-    assert!(serde_json::from_value::<UniverseAction>(wrong_site(json!("Electricity"))).is_err());
+    assert!(serde_json::from_value::<TableAction>(wrong_site(space)).is_err());
+    assert!(serde_json::from_value::<LocatedTable>(wrong_site(json!("Electricity"))).is_err());
 }
 
 #[test]
@@ -262,11 +266,11 @@ fn edit_rows_require_named_payloads() {
         json!({"target":{"add":{"flow":"Electricity","amount":1},"remove":{"target":7}}}),
     ] {
         assert!(
-            serde_json::from_value::<FactoryAction>(bad.clone()).is_err(),
+            serde_json::from_value::<TableAction>(bad.clone()).is_err(),
             "{bad}"
         );
         assert!(
-            serde_json::from_str::<FactoryAction>(&bad.to_string()).is_err(),
+            serde_json::from_str::<TableAction>(&bad.to_string()).is_err(),
             "{bad}"
         );
     }
@@ -284,7 +288,7 @@ fn universe_edits_never_assume_a_missing_site_means_space() {
             json!({"external-input":{"set-prices":{"prices":[{"flow":flow,"penalty":1}]}}}),
         ] {
             assert!(
-                serde_json::from_value::<UniverseAction>(bad.clone()).is_err(),
+                serde_json::from_value::<LocatedTable>(bad.clone()).is_err(),
                 "{bad}"
             );
         }
@@ -321,10 +325,10 @@ fn misspelled_flow_qualifiers_cannot_change_a_table_edit() {
         json!({"external-input":{"set-flow":{"input":7,"flow":flow}}}),
         json!({"target-expression":{"add-term":{"expression":7,"flow":flow,"coefficient":1}}}),
     ] {
-        rejects_field::<FactoryAction>(bad, "rank");
+        rejects_field::<TableAction>(bad, "rank");
     }
     let located = json!({"location":{"kind":"space"},"flow":"Electricity","surface":"mars"});
-    rejects_field::<UniverseAction>(
+    rejects_field::<LocatedTable>(
         json!({"target":{"set-flow":{"target":8,"flow":located}}}),
         "surface",
     );
@@ -346,6 +350,7 @@ fn debug_flag_survives_legacy_files_without_a_live_edit_command() {
 
 #[test]
 fn retired_flow_shapes_and_cleanup_alias_are_rejected() {
+    assert!(serde_json::from_value::<ScopeAction>(json!({"cleanup":"remove-unsolvable"})).is_err());
     for bad in [
         json!({"flow":{"add-to-target":{"flow":"Electricity","amount":1}}}),
         json!({"flow":{"add-to-external-input":{"flow":"Electricity","penalty":1}}}),
@@ -353,10 +358,9 @@ fn retired_flow_shapes_and_cleanup_alias_are_rejected() {
         json!({"external-input":{"add":{"input":{"flow":"Electricity","penalty":1}}}}),
         json!({"target-expression":{"add":{"expression":{"constant":1,"terms":[]}}}}),
         json!({"target-expression":{"add-term":{"expression":1,"term":{"flow":"Electricity","coefficient":1}}}}),
-        json!({"cleanup":"remove-unsolvable"}),
     ] {
         assert!(
-            serde_json::from_value::<FactoryAction>(bad.clone()).is_err(),
+            serde_json::from_value::<TableAction>(bad.clone()).is_err(),
             "{bad}"
         );
     }
@@ -367,10 +371,9 @@ fn retired_flow_shapes_and_cleanup_alias_are_rejected() {
         json!({"set-external-prices":{"prices":[{"flow":space,"penalty":1}]}}),
         json!("add-target-expression"),
         json!({"add-target-expression-term":{"expression":1,"flow":space}}),
-        json!({"cleanup":"remove-unsolvable"}),
     ] {
         assert!(
-            serde_json::from_value::<UniverseAction>(bad.clone()).is_err(),
+            serde_json::from_value::<LocatedTable>(bad.clone()).is_err(),
             "{bad}"
         );
     }

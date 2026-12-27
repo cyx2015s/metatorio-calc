@@ -298,16 +298,18 @@ fn a_limited_warm_source_and_a_hot_source_can_split_the_same_exchanger_duty() {
         factory: F,
         action,
     };
-    rt.dispatch(message(FactoryAction::ExternalInput(
+    rt.dispatch(message(FactoryAction::Table(TableAction::ExternalInput(
         ExternalInputAction::Add {
             id: Some(ExternalInputId(42)),
             flow: heat(10000.),
             penalty: 2. / MW,
         },
-    )))
+    ))))
     .unwrap();
-    rt.dispatch(message(FactoryAction::SetBudgets(
-        metatorio_runtime::BudgetEdit {
+    rt.dispatch(AppMessage::edit(
+        P,
+        F,
+        ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
             expected: None,
             budgets: vec![Budget {
                 metric: Indicator::Supply(Resource {
@@ -318,8 +320,8 @@ fn a_limited_warm_source_and_a_hot_source_can_split_the_same_exchanger_duty() {
                 max: Some(30.),
                 penalty: None,
             }],
-        },
-    )))
+        }),
+    ))
     .unwrap();
     rt.auto_plan(P, F).unwrap();
     let SolveStatus::Solved {
@@ -466,10 +468,10 @@ fn check_ungraded_input(solver: metatorio_solver::LpSolver) {
         location: None,
     });
     for limit in [4., 3.] {
-        rt.dispatch(AppMessage::Factory {
-            project: P,
-            factory: F,
-            action: FactoryAction::SetBudgets(metatorio_runtime::BudgetEdit {
+        rt.dispatch(AppMessage::edit(
+            P,
+            F,
+            ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
                 expected: None,
                 budgets: vec![Budget {
                     metric: metric.clone(),
@@ -478,7 +480,7 @@ fn check_ungraded_input(solver: metatorio_solver::LpSolver) {
                     penalty: None,
                 }],
             }),
-        })
+        ))
         .unwrap();
         if limit == 4. {
             assert!(matches!(solve(&mut rt), SolveStatus::Solved { .. }));

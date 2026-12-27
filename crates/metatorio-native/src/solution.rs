@@ -55,7 +55,7 @@ impl ResultView {
     pub fn new(solution: Solution<'_>) -> Self {
         let (scope, revision, report, readings) = match solution {
             Solution::Factory(r) => (
-                Scope::factory(r.project, r.factory),
+                Scope::new(r.project, r.factory),
                 r.revision,
                 &r.report,
                 match &r.status {
@@ -79,7 +79,7 @@ impl ResultView {
                 },
             ),
             Solution::Universe(r) => (
-                Scope::universe(r.project, r.universe),
+                Scope::new(r.project, r.universe),
                 r.revision,
                 &r.report,
                 match &r.status {

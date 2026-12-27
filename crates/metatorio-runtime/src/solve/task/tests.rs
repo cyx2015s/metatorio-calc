@@ -46,11 +46,11 @@ fn captured_scopes_keep_their_own_settings_and_lazy_graph_across_reinstall() {
     let original = r.state.export_project(P).unwrap();
     let store = r.context_arc(P).unwrap();
     let effective = |scope| original.resolved_inputs(Some(scope), &store).unwrap();
-    r.dispatch(AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::SetStrictSource { strict: false },
-    })
+    r.dispatch(AppMessage::edit(
+        P,
+        F,
+        crate::ScopeAction::SetStrictSource { strict: false },
+    ))
     .unwrap();
     r.install_context("game".into(), catalog());
 
@@ -173,20 +173,16 @@ fn pinned_plans_tolerate_sibling_edits_but_keep_the_full_source_check() {
     })
     .unwrap();
     let factory = r.factory_task(P, F).unwrap().resolve().unwrap();
-    let change = |factory, action| AppMessage::Factory {
-        project: P,
-        factory,
-        action,
-    };
+    let change = |factory: FactoryId, action| AppMessage::edit(P, factory, action);
     r.dispatch(change(
         FactoryId(4),
-        FactoryAction::SetStrictSource { strict: true },
+        crate::ScopeAction::SetStrictSource { strict: true },
     ))
     .unwrap();
     assert!(factory.current(&r));
     r.dispatch(change(
         F,
-        FactoryAction::SetName {
+        crate::ScopeAction::SetName {
             name: "edited".into(),
         },
     ))

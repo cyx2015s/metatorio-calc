@@ -81,34 +81,32 @@ fn edits(n: u64) -> [AppMessage; 6] {
     let expression = TargetExpressionId(10);
     let term = TargetTermId(n);
     [
-        factory(FactoryAction::Target(TargetAction::SetAmount {
-            target,
-            amount: 2.,
-        })),
-        universe(UniverseAction::Target(TargetAction::SetAmount {
-            target,
-            amount: 2.,
-        })),
-        factory(FactoryAction::ExternalInput(
+        factory(FactoryAction::Table(TableAction::Target(
+            TargetAction::SetAmount { target, amount: 2. },
+        ))),
+        universe(UniverseAction::Table(TableAction::Target(
+            TargetAction::SetAmount { target, amount: 2. },
+        ))),
+        factory(FactoryAction::Table(TableAction::ExternalInput(
             ExternalInputAction::SetPenalty { input, penalty: 2. },
-        )),
-        universe(UniverseAction::ExternalInput(
+        ))),
+        universe(UniverseAction::Table(TableAction::ExternalInput(
             ExternalInputAction::SetPenalty { input, penalty: 2. },
-        )),
-        factory(FactoryAction::TargetExpression(
+        ))),
+        factory(FactoryAction::Table(TableAction::TargetExpression(
             TargetExpressionAction::SetTermCoefficient {
                 expression,
                 term,
                 coefficient: 2.,
             },
-        )),
-        universe(UniverseAction::TargetExpression(
+        ))),
+        universe(UniverseAction::Table(TableAction::TargetExpression(
             TargetExpressionAction::SetTermCoefficient {
                 expression,
                 term,
                 coefficient: 2.,
             },
-        )),
+        ))),
     ]
 }
 
@@ -159,14 +157,16 @@ fn a_price_or_quantity_follows_its_row_across_a_move_and_rejects_a_changed_resou
     let located = r.state().read_scope(P, UNIVERSE).unwrap().entity();
     let first_target = r.state().child_entity(scope, target).unwrap();
     let first_price = r.state().child_entity(located, input).unwrap();
-    r.dispatch(factory(FactoryAction::Target(TargetAction::Reorder {
-        target,
-        position: 1,
-    })))
+    r.dispatch(factory(FactoryAction::Table(TableAction::Target(
+        TargetAction::Reorder {
+            target,
+            position: 1,
+        },
+    ))))
     .unwrap();
-    r.dispatch(universe(UniverseAction::ExternalInput(
+    r.dispatch(universe(UniverseAction::Table(TableAction::ExternalInput(
         ExternalInputAction::Reorder { input, position: 1 },
-    )))
+    ))))
     .unwrap();
     let draft = edits(10);
     r.dispatch_checked(&guard, draft[0].clone()).unwrap();
@@ -183,16 +183,18 @@ fn a_price_or_quantity_follows_its_row_across_a_move_and_rejects_a_changed_resou
         (Some(&Location::Space), &DualVar::Electricity, 2.)
     );
     let current = r.edit_guard(P).unwrap();
-    r.dispatch(factory(FactoryAction::Target(TargetAction::SetFlow {
-        target,
-        flow: DualVar::Custom {
-            name: "other".into(),
+    r.dispatch(factory(FactoryAction::Table(TableAction::Target(
+        TargetAction::SetFlow {
+            target,
+            flow: DualVar::Custom {
+                name: "other".into(),
+            },
         },
-    })))
+    ))))
     .unwrap();
-    r.dispatch(universe(UniverseAction::ExternalInput(
+    r.dispatch(universe(UniverseAction::Table(TableAction::ExternalInput(
         ExternalInputAction::Remove { input },
-    )))
+    ))))
     .unwrap();
     r.undo().unwrap();
     r.undo().unwrap();

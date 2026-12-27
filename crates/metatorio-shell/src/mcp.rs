@@ -51,7 +51,7 @@ use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_runtime::document::AutoBeaconPlan;
 use metatorio_runtime::message::{
     AppMessage, ExternalInputAction, ExternalPrice, FactoryAction, FactoryContextAction,
-    FactoryTemplate, PlanningAction, ProjectAction, TargetAction,
+    FactoryTemplate, PlanningAction, ProjectAction, TableAction, TargetAction,
 };
 use metatorio_runtime::{FactoryId, ProjectId};
 
@@ -86,14 +86,17 @@ use planning::PlanningRead;
 /// `dispatch`（逃生通道）的参数：一份原始 `AppMessage` JSON。
 #[derive(Debug, serde::Deserialize, JsonSchema)]
 struct DispatchParams {
-    /// 序列化的 `AppMessage`（**相邻标签**：`scope` 选分支，其余字段——包括
-    /// `project` / `factory`——都在 `action` 里面）：
+    /// 相邻标签的 AppMessage。用 edit 修改两种工厂的共用字段、编辑机制或求解。
+    /// 用 factory / universe 新建机制或编辑表格。项目和工厂编号均位于 action 内。
     ///
     /// - `{ "scope": "application", "action": { "new-project": { "name": "…" } } }`
     /// - `{ "scope": "settings", "action": { "project": 1, "target": { "factory": 2 }, "action": { "set": { "set-value": { "field": "mining_productivity", "value": 0.5 } } } } }`
     /// - `{ "scope": "inspection", "action": { "project": 1, "target": null, "field": "equipment.details@1", "action": { "set": { "json": "true" } } } }`
     /// - `{ "scope": "project", "action": { "project": 1, "action": { "add-factory": { "name": "…", "template": "empty" } } } }`
-    /// - `{ "scope": "factory", "action": { "project": 1, "factory": 2, "action": { "target": { "add": { "flow": { "Item": { "id": "iron-plate", "quality": "normal" } }, "amount": 60.0 } } } } }`
+    /// - `{ "scope": "edit", "action": { "project": 1, "target": { "universe": 3 }, "action": { "set-name": { "name": "Orbit" } } } }`
+    /// - `{ "scope": "edit", "action": { "project": 1, "target": { "factory": 2 }, "action": { "solve": "recompute" } } }`
+    /// - `{ "scope": "universe", "action": { "project": 1, "universe": 3, "action": { "table": { "target": { "set-amount": { "target": 4, "amount": 10.0 } } } } } }`
+    /// - `{ "scope": "factory", "action": { "project": 1, "factory": 2, "action": { "table": { "target": { "add": { "flow": { "Item": { "id": "iron-plate", "quality": "normal" } }, "amount": 60.0 } } } } } }`
     ///
     /// 清空上下文、品质上限、星球、表面或插件槽时，字段值必须显式传 `null`。
     /// `action` 与界面走 IPC 时发的是同一个值；完整消息集见 `metatorio-runtime`
@@ -210,8 +213,8 @@ impl MetatorioMcp {
         description = "把一条 AppMessage 转发给切向量化（Metatorio）规划 runtime\
         （项目 / 工厂 / 机制 / 求解），返回新的 revision。这是**万能逃生通道**，任何\
         规划动作都能用它完成。  \
-        返回里 `created` 是本次调用新建对象的 id（不用再读一次），`solve` 是命令触发\
-        求解时的结构化结果，`errors` 非空时 `isError` 为真（命令跑了但失败了）。  \
+        返回里 `created` 是本次调用新建对象的 id。普通与宇宙工厂的结果分别见 `solve` 和\
+        `universe_solve`。`errors` 非空时 `isError` 为真。  \
         `new-project` 同时创建一个默认空工厂，id 分别位于 `created.projects` 与 `created.factories`。  \
         **所有流量都是「每秒」**；项目的 time-scale 只影响界面显示。  \
         传 `request_id` 让重试幂等（同一个 id 只应用一次，重复调用回放上次的载荷）。  \
@@ -1528,12 +1531,18 @@ fn auto_plan_body_messages(
             },
         });
     }
-    for (flow, amount) in targets {
+    let mut table = |action| {
         messages.push(AppMessage::Factory {
             project,
             factory,
-            action: FactoryAction::Target(TargetAction::add(flow.clone(), *amount)),
+            action: FactoryAction::Table(action),
         });
+    };
+    for (flow, amount) in targets {
+        table(TableAction::Target(TargetAction::add(
+            flow.clone(),
+            *amount,
+        )));
     }
     if !params.external_inputs.is_empty() {
         let prices = params
@@ -1544,11 +1553,9 @@ fn auto_plan_body_messages(
                 penalty: input.penalty.unwrap_or(1.0),
             })
             .collect();
-        messages.push(AppMessage::Factory {
-            project,
-            factory,
-            action: FactoryAction::ExternalInput(ExternalInputAction::SetPrices { prices }),
-        });
+        table(TableAction::ExternalInput(ExternalInputAction::SetPrices {
+            prices,
+        }));
     }
     if let Some(modules) = &params.modules {
         if modules.best {
@@ -2472,7 +2479,7 @@ mod tests {
 
     /// `auto_plan` 的消息序列：顺序与形状就是这个工具的契约——星球/品质在目标
     /// 之前（决定求解环境）、`best` 在剔除之前（否则剔除被整体替换覆盖）、
-    /// 插件塔逐条 append（索引即序号）、最后必须触发 `solve: auto-plan`。
+    /// 插件塔逐条 append。配置序列里不能启动求解，须等真实 ID 分配并提交后再发起。
     #[test]
     fn auto_plan_body_messages_are_ordered_and_complete() {
         let params = AutoPlanParams {
@@ -2551,20 +2558,20 @@ mod tests {
         );
         // 目标是「物品 + 品质 + 每秒速率」，两个目标各一条消息。
         assert_eq!(
-            encoded[2]["action"]["action"]["target"]["add"]["flow"]["Item"]["id"],
+            encoded[2]["action"]["action"]["table"]["target"]["add"]["flow"]["Item"]["id"],
             "iron-plate"
         );
         assert_eq!(
-            encoded[2]["action"]["action"]["target"]["add"]["amount"],
+            encoded[2]["action"]["action"]["table"]["target"]["add"]["amount"],
             serde_json::json!(60.0)
         );
         assert_eq!(
-            encoded[3]["action"]["action"]["target"]["add"]["flow"]["Item"]["quality"],
+            encoded[3]["action"]["action"]["table"]["target"]["add"]["flow"]["Item"]["quality"],
             "legendary"
         );
         // 外部输入：penalty 省略时默认 1.0（严格供给下靠它声明原料来源）。
         assert_eq!(
-            encoded[4]["action"]["action"]["external-input"]["set-prices"]["prices"][0]["penalty"],
+            encoded[4]["action"]["action"]["table"]["external-input"]["set-prices"]["prices"][0]["penalty"],
             serde_json::json!(1.0)
         );
         // best 用工厂主品质（modules.quality 省略），且在剔除之前。
@@ -2593,8 +2600,8 @@ mod tests {
         // verifies a real run, write-back and two-step undo/redo.
         assert!(!messages.iter().any(|m| matches!(
             m,
-            AppMessage::Factory {
-                action: FactoryAction::Solve(_),
+            AppMessage::Edit {
+                action: metatorio_runtime::ScopeAction::Solve(_),
                 ..
             }
         )));
@@ -3178,21 +3185,76 @@ mod tests {
             "完整 schema 应当是 30 KB 量级，实际 {} 字节",
             text.len()
         );
-        // 完整 schema 应直接列出可用的目标字段编辑。
-        assert!(
-            text.contains("set-amount") && text.contains("set-term-coefficient"),
-            "动作名应当在 schema 里直接可见"
-        );
+        // Both the shared edits and scope-specific tables must stay visible.
+        for operation in [
+            "set-amount",
+            "set-term-coefficient",
+            "add-mechanic",
+            "table",
+            "set-order",
+        ] {
+            assert!(
+                text.contains(&format!(r#""{operation}""#)),
+                "missing {operation}"
+            );
+        }
+        // Clients copy the examples from tools/list. Exercise the published
+        // JSON itself, so a stale spelling cannot survive a message migration.
+        let help = schema["properties"]["message"]["description"]
+            .as_str()
+            .unwrap();
+        let mut examples = std::collections::BTreeSet::new();
+        for example in help.split('`').filter(|s| s.starts_with('{')) {
+            let value: serde_json::Value = serde_json::from_str(example).unwrap();
+            let parsed: DispatchParams = serde_json::from_value(serde_json::json!({
+                "message": value,
+            }))
+            .unwrap_or_else(|e| panic!("{example}: {e}"));
+            assert_eq!(serde_json::to_value(parsed.message).unwrap(), value);
+            examples.insert(value["scope"].as_str().unwrap().to_owned());
+        }
+        for scope in ["edit", "factory", "universe"] {
+            assert!(
+                examples.contains(scope),
+                "missing dispatch example for {scope}"
+            );
+        }
+
         // 全部 scope 都在（schemars 派生，不存在手写清单漂移）。
         for scope in [
             "application",
             "project",
             "factory",
             "universe",
+            "edit",
             "settings",
+            "inspection",
+            "disable-incompatible",
             "history",
         ] {
-            assert!(text.contains(scope), "schema 里缺少 scope {scope}");
+            assert!(
+                text.contains(&format!(r#""{scope}""#)),
+                "schema 里缺少 scope {scope}"
+            );
+        }
+    }
+
+    #[test]
+    fn dispatch_rejects_old_edits_and_misrouted_table_actions() {
+        use serde_json::json;
+        for message in [
+            json!({"scope":"factory","action":{"project":1,"factory":2,"action":{"solve":"recompute"}}}),
+            json!({"scope":"project","action":{"project":1,"action":{"rename-universe":{"universe":3,"name":"x"}}}}),
+            json!({"scope":"universe","action":{"project":1,"universe":3,"action":{"target":{"set-amount":{"target":4,"amount":2.}}}}}),
+            json!({"scope":"edit","action":{"project":1,"target":{"universe":3},"action":{
+                "table":{"target":{"set-amount":{"target":4,"amount":2.}}}
+            }}}),
+            json!({"scope":"edit","action":{"project":1,"target":{"factory":2},"action":{
+                "mechanic-list":{"add":{"kind":"recipe"}}
+            }}}),
+        ] {
+            let result = serde_json::from_value::<DispatchParams>(json!({"message":message}));
+            assert!(result.is_err(), "unexpectedly accepted {message}");
         }
     }
 

@@ -80,48 +80,56 @@ fn runtime(case: Case) -> Runtime {
 fn edits(case: Case) -> [AppMessage; 2] {
     let (a, b) = match case {
         Case::TermOrder => (
-            FactoryAction::TargetExpression(TargetExpressionAction::ReorderTerm {
-                expression: TargetExpressionId(5),
-                term: TargetTermId(7),
-                position: 0,
-            }),
-            UniverseAction::TargetExpression(TargetExpressionAction::ReorderTerm {
-                expression: TargetExpressionId(15),
-                term: TargetTermId(17),
-                position: 0,
-            }),
+            FactoryAction::Table(TableAction::TargetExpression(
+                TargetExpressionAction::ReorderTerm {
+                    expression: TargetExpressionId(5),
+                    term: TargetTermId(7),
+                    position: 0,
+                },
+            )),
+            UniverseAction::Table(TableAction::TargetExpression(
+                TargetExpressionAction::ReorderTerm {
+                    expression: TargetExpressionId(15),
+                    term: TargetTermId(17),
+                    position: 0,
+                },
+            )),
         ),
         Case::Coefficient => (
-            FactoryAction::TargetExpression(TargetExpressionAction::SetTermCoefficient {
-                expression: TargetExpressionId(5),
-                term: TargetTermId(6),
-                coefficient: 1.,
-            }),
-            UniverseAction::TargetExpression(TargetExpressionAction::SetTermCoefficient {
-                expression: TargetExpressionId(15),
-                term: TargetTermId(16),
-                coefficient: 1.,
-            }),
+            FactoryAction::Table(TableAction::TargetExpression(
+                TargetExpressionAction::SetTermCoefficient {
+                    expression: TargetExpressionId(5),
+                    term: TargetTermId(6),
+                    coefficient: 1.,
+                },
+            )),
+            UniverseAction::Table(TableAction::TargetExpression(
+                TargetExpressionAction::SetTermCoefficient {
+                    expression: TargetExpressionId(15),
+                    term: TargetTermId(16),
+                    coefficient: 1.,
+                },
+            )),
         ),
         Case::Sum(_) => (
-            FactoryAction::Target(TargetAction::Reorder {
+            FactoryAction::Table(TableAction::Target(TargetAction::Reorder {
                 target: TargetId(6),
                 position: 3,
-            }),
-            UniverseAction::Target(TargetAction::Reorder {
+            })),
+            UniverseAction::Table(TableAction::Target(TargetAction::Reorder {
                 target: TargetId(16),
                 position: 3,
-            }),
+            })),
         ),
         Case::Prices => (
-            FactoryAction::ExternalInput(ExternalInputAction::Reorder {
+            FactoryAction::Table(TableAction::ExternalInput(ExternalInputAction::Reorder {
                 input: ExternalInputId(5),
                 position: 0,
-            }),
-            UniverseAction::ExternalInput(ExternalInputAction::Reorder {
+            })),
+            UniverseAction::Table(TableAction::ExternalInput(ExternalInputAction::Reorder {
                 input: ExternalInputId(15),
                 position: 0,
-            }),
+            })),
         ),
     };
     [

@@ -23,14 +23,11 @@ export type MechanicKind = Wire.MechanicKind;
 export type MechanicAction = Variant<Wire.MechanicAction_Deserialize>;
 export type ModuleAction = Variant<Wire.ModuleAction_Deserialize>;
 export type PlanningAction = Variant<Wire.PlanningAction_Deserialize>;
-export type TableAction<F> =
-  | { target: Wire.TargetAction_Deserialize<F> }
-  | { "target-expression": Wire.TargetExpressionAction_Deserialize<F> }
-  | { "external-input": Wire.ExternalInputAction_Deserialize<F> };
+export type TableAction<F> = Wire.TableAction_Deserialize<F>;
+export type ScopeAction = Variant<Wire.ScopeAction_Deserialize>;
 export type SolveAction = Wire.SolveAction;
 export type CleanupAction = Wire.CleanupAction;
 export type FactoryContextAction = Variant<Wire.FactoryContextAction_Deserialize>;
-export type FactoryAction = Variant<Wire.FactoryAction_Deserialize>;
 export type UniverseAction = Variant<Wire.UniverseAction_Deserialize>;
 export type AppMessage = Variant<Wire.AppMessage_Deserialize>;
 export type PlanningPreferences = Wire.PlanningPreferences_Serialize;

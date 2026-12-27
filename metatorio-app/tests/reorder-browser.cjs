@@ -23,7 +23,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5227)}, async (browser, ur
         }
         return snapshot;
       }
-      const edit = command === 'dispatch' && args.message.action?.action?.['external-input'];
+      const edit = command === 'dispatch' && args.message.action?.action?.table?.['external-input'];
       if (!edit?.reorder && !edit?.['set-order']) return invoke(command, args);
       window.__reorderWrites.push(JSON.parse(JSON.stringify(args)));
       if (window.__reorderWrites.length === 1) await new Promise(resolve => window.__releaseReorder = resolve);
@@ -54,7 +54,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5227)}, async (browser, ur
   assert.deepEqual(reordered.lists, [[14, 13, 12, 11], [11, 12, 13, 14]]);
   assert.equal(reordered.writes.length, 1);
   assert.deepEqual(reordered.writes[0].message, {scope: 'factory', action: {project: 1, factory: 2,
-    action: {'external-input': {'set-order': {inputs: [14, 13, 12, 11]}}}}});
+    action: {table: {'external-input': {'set-order': {inputs: [14, 13, 12, 11]}}}}}});
   assert.equal(reordered.writes[0].expected.revision, 0);
 
   // Keyboard stop is itself a consider event. A cancelled drag must not
@@ -83,7 +83,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5227)}, async (browser, ur
   assert.equal(fresh.writes.length, 3);
   assert.deepEqual(fresh.writes.slice(1).map(w => w.expected.revision), [2, 2]);
   assert.equal(fresh.writes[1].message.action.factory, 3);
-  assert.deepEqual(fresh.writes[1].message.action.action, {'external-input': {reorder: {input: 11, position: 1}}});
+  assert.deepEqual(fresh.writes[1].message.action.action.table, {'external-input': {reorder: {input: 11, position: 1}}});
   assert.deepEqual(fresh.list, [[12, 12], [11, 99], [13, 13], [14, 14]]);
   assert.deepEqual(await rows.evaluateAll(items => items.map(e => Number(e.dataset.externalInputId))), [12, 11, 13, 14]);
   const count = await page.evaluate(async () => {

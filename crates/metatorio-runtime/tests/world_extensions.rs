@@ -35,11 +35,7 @@ fn session() -> RuntimeState {
 }
 
 fn change(action: MechanicListAction) -> AppMessage {
-    AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::MechanicList(action),
-    }
+    AppMessage::edit(P, F, ScopeAction::MechanicList(action))
 }
 
 fn entities(s: &RuntimeState) -> (Entity, Entity, Entity) {
@@ -402,11 +398,11 @@ fn duplicating_subtrees_rekeys_files_and_remaps_only_internal_pins() {
     assert_eq!(s.world().get::<Pin>(scope), Some(&Pin(new_row)));
     assert_eq!(s.world().get::<Pin>(new_row), Some(&Pin(scope)));
     let second = s
-        .dispatch(AppMessage::Universe {
-            project: P,
-            universe: cloned,
-            action: UniverseAction::MechanicList(MechanicListAction::Clone { mechanic: row }),
-        })
+        .dispatch(AppMessage::edit(
+            P,
+            cloned,
+            ScopeAction::MechanicList(MechanicListAction::Clone { mechanic: row }),
+        ))
         .unwrap()
         .created
         .mechanics[0];

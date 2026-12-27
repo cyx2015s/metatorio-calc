@@ -1,6 +1,6 @@
 use metatorio_data::store::PrototypeStore;
 #[cfg(feature = "highs")]
-use metatorio_runtime::message::{PlanningAction, ProjectAction, UniverseAction};
+use metatorio_runtime::message::{PlanningAction, ProjectAction};
 use metatorio_runtime::{
     analysis::AnalysisScope,
     document::AppDocument,
@@ -107,8 +107,8 @@ fn edit_side_effects_parity() {
         json!({"id":3,"mechanics":[{"id":20,"mechanic":{"type":"local","location":location(),"mechanic":blank}}]}),
     );
     let action = json!({"set-machine":{"id":"assembler","quality":"normal"}});
-    let a=r.dispatch(serde_json::from_value::<AppMessage>(json!({"scope":"factory","action":{"project":1,"factory":2,"action":{"mechanic":{"mechanic":10,"action":action}}}})).unwrap()).unwrap();
-    let b=r.dispatch(serde_json::from_value::<AppMessage>(json!({"scope":"universe","action":{"project":1,"universe":3,"action":{"mechanic":{"mechanic":20,"action":action}}}})).unwrap()).unwrap();
+    let a=r.dispatch(serde_json::from_value::<AppMessage>(json!({"scope":"edit","action":{"project":1,"target": {"factory": 2},"action":{"mechanic":{"mechanic":10,"action":action}}}})).unwrap()).unwrap();
+    let b=r.dispatch(serde_json::from_value::<AppMessage>(json!({"scope":"edit","action":{"project":1,"target": {"universe": 3},"action":{"mechanic":{"mechanic":20,"action":action}}}})).unwrap()).unwrap();
     let project = ProjectId(1);
     let factory = FactoryId(2);
     let universe = UniverseId(3);
@@ -217,13 +217,15 @@ fn rare_transfer_candidate_parity() {
         }),
     })
     .unwrap();
-    r.dispatch(AppMessage::Universe {
-        project: ProjectId(1),
-        universe: UniverseId(3),
-        action: UniverseAction::MechanicList(metatorio_runtime::MechanicListAction::Remove {
-            mechanic: metatorio_runtime::MechanicId(20),
-        }),
-    })
+    r.dispatch(AppMessage::edit(
+        ProjectId(1),
+        UniverseId(3),
+        metatorio_runtime::ScopeAction::MechanicList(
+            metatorio_runtime::MechanicListAction::Remove {
+                mechanic: metatorio_runtime::MechanicId(20),
+            },
+        ),
+    ))
     .unwrap();
     let after = r.auto_plan_universe(ProjectId(1), UniverseId(3));
     println!(
@@ -264,9 +266,9 @@ fn stale_universe_snapshot_rejects_writeback_but_ignores_unrelated_factory_chang
     let snapshot = runtime
         .universe_snapshot_inputs(ProjectId(1), UniverseId(3))
         .unwrap();
-    runtime.dispatch(serde_json::from_value(json!({"scope":"factory","action":{"project":1,"factory":2,"action":{"set-name":{"name":"other"}}}})).unwrap()).unwrap();
+    runtime.dispatch(serde_json::from_value(json!({"scope":"edit","action":{"project":1,"target": {"factory": 2},"action":{"set-name":{"name":"other"}}}})).unwrap()).unwrap();
     assert!(runtime.universe_document_matches(&snapshot));
-    runtime.dispatch(serde_json::from_value(json!({"scope":"universe","action":{"project":1,"universe":3,"action":{"set-strict-source":{"strict":true}}}})).unwrap()).unwrap();
+    runtime.dispatch(serde_json::from_value(json!({"scope":"edit","action":{"project":1,"target": {"universe": 3},"action":{"set-strict-source":{"strict":true}}}})).unwrap()).unwrap();
     assert!(!runtime.universe_document_matches(&snapshot));
 }
 

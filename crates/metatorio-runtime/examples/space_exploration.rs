@@ -4,9 +4,9 @@
 use metatorio_core::{DualVar, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    AppDocument, AppMessage, ExternalInput, ExternalInputId, FactoryAction, FactoryDocument,
-    FactoryId, FactorySettings, FlowTarget, HistoryAction, PlanningAction, ProjectAction,
-    ProjectDocument, ProjectId, ProjectSettings, Runtime, SolveStatus, TargetId,
+    AppDocument, AppMessage, ExternalInput, ExternalInputId, FactoryDocument, FactoryId,
+    FactorySettings, FlowTarget, HistoryAction, PlanningAction, ProjectAction, ProjectDocument,
+    ProjectId, ProjectSettings, Runtime, SolveStatus, TargetId,
     analysis::{AnalysisQuery, AnalysisResult, AnalysisScope, Indicator, RecipeStatus, Resource},
     write_document_file,
 };
@@ -500,10 +500,10 @@ fn verify_script_inputs(
         "../../../example/extensions/se-script-inputs.json"
     ))?;
     let before = runtime.state().read_snapshot().export_document();
-    runtime.dispatch(AppMessage::Factory {
-        project: ProjectId(1),
+    runtime.dispatch(AppMessage::edit(
+        ProjectId(1),
         factory,
-        action: FactoryAction::SetBudgets(metatorio_runtime::BudgetEdit {
+        metatorio_runtime::ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
             expected: Some(vec![]),
             budgets: vec![Budget {
                 metric: Indicator::Linear(Box::new(metric)),
@@ -512,7 +512,7 @@ fn verify_script_inputs(
                 penalty: Some(100.),
             }],
         }),
-    })?;
+    ))?;
     let report = runtime
         .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(factory))?
         .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})?;

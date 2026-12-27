@@ -43,7 +43,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
       if (command !== 'dispatch' || !mutation) return invoke(command, args);
 
       const { message, expected } = args;
-      const mechanic = message.scope === 'universe' ? local.mechanic.mechanic
+      if (message.scope !== 'edit') throw Error('expected a scoped module edit');
+      const mechanic = message.action.target.universe === 7 ? local.mechanic.mechanic
         : project.factories[0].mechanics.find(entry => entry.id === mutation.mechanic).mechanic;
       const action = mutation.action.module;
       game.attempts.push(structuredClone({ expected, message, action }));
@@ -189,8 +190,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   await panel.getByText('已粘贴插件配置').waitFor();
   const writes = await attempts();
   assert.equal(writes.length, before + 3);
-  assert.deepEqual(writes.at(-1).message, { scope: 'universe', action: {
-    project: 1, universe: 7, action: { mechanic: { mechanic: 101, action: {
+  assert.deepEqual(writes.at(-1).message, { scope: 'edit', action: {
+    project: 1, target: { universe: 7 }, action: { mechanic: { mechanic: 101, action: {
       module: { 'replace-config': { config: filled } },
     } } },
   } }, 'original clipboard survives target truncation and later edits');

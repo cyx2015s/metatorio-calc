@@ -33,13 +33,13 @@ fn async_selection_matches_the_synchronous_transaction_across_sibling_edits() {
         .unwrap();
         let notification = best(target);
         let work = task(&r, target);
-        r.dispatch(AppMessage::Factory {
-            project: P,
-            factory: FactoryId(3),
-            action: FactoryAction::SetName {
+        r.dispatch(AppMessage::edit(
+            P,
+            FactoryId(3),
+            ScopeAction::SetName {
                 name: "sibling".into(),
             },
-        })
+        ))
         .unwrap();
         let prepared = work.resolve().unwrap();
         let original = r.state().read_snapshot();

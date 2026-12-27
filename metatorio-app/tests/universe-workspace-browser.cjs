@@ -45,14 +45,20 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      return {project:1,universe:7,status:{status:'solved',cost:12.345,mechanics:u.mechanics.map(e=>({mechanic:e.id,location:e.mechanic.location,amount:0.5,cost:4,rate:0.5})),flows:u.targets.map(t=>({flow:t.flow,amount:t.amount,rate:t.amount}))}};
     }
     if(command==='universe_preview')return {mechanics:u.mechanics.map(e=>({id:e.id,error:null,flows:e.mechanic.type==='rocket-export'?[{flow:{location:e.mechanic.location,flow},amount:-1,rate:-1},{flow:{location:{kind:'space'},flow},amount:1,rate:1}]:e.mechanic.type==='orbital-drop'?[{flow:{location:{kind:'space'},flow},amount:-1,rate:-1},{flow:{location:e.mechanic.location,flow},amount:1,rate:1}]:[{flow:{location:e.mechanic.location,flow},amount:e.id===102?-1:1,rate:1}]})),sources:[{location:planet('nauvis'),flow},{location:planet('fulgora'),flow},{location:{kind:'space'},flow}]};
-    if(command==='dispatch'&&args.message.scope==='universe'){
+    if(command==='dispatch'&&(args.message.scope==='universe'
+       || (args.message.scope==='edit' && args.message.action.target.universe != null))){
+     const owner=args.message.scope==='edit'?args.message.action.target.universe:args.message.action.universe;
+     if(owner!==u.id || args.message.action.project!==1)throw Error('wrong universe');
      const message=JSON.parse(JSON.stringify(args.message)),a=message.action.action;window.__universeWrites.push(message);const created=[];
      for(const type of ['rocket-export','orbital-drop']) if(a[`add-${type}`]){const entry={id:next++,enabled:true,mechanic:{type,...a[`add-${type}`]}};created.push(entry.id);u.mechanics.push(entry);}
-     const list=a['mechanic-list'], external=a['external-input']??{}, target=a.target??{}, expr=a['target-expression']??{};
+     const list=a['mechanic-list'], table=a.table;
+     const external=table?.['external-input']??{}, target=table?.target??{}, expr=table?.['target-expression']??{};
+     if(list && args.message.scope!=='edit')throw Error('unscoped mechanism list edit');
+     if((table || a['add-mechanic']) && args.message.scope!=='universe')throw Error('missing located edit');
      if ((external.reorder || external['set-order'] || target.reorder || expr['reorder-term']) && args.expected?.revision !== revision)
        throw Error('stale table drag');
-     if(list?.add){
-      const {location,initial}=list.add, entry=local(next++,location);
+     if(a['add-mechanic']){
+      const {location,mechanic:{initial}}=a['add-mechanic'], entry=local(next++,location);
       if(initial)entry.mechanic.mechanic.recipe=initial['set-recipe'];
       created.push(entry.id);u.mechanics.push(entry);
      }
@@ -144,13 +150,13 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs.length===2));
   assert.ok(await page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs.every(i=>i.penalty===0&&i.flow.location.name==='nauvis')));
   assert.equal(await inputsPanel.getByRole('button',{name:'已接入免费电力与热量',exact:true}).isDisabled(),true);
-  assert.deepEqual(await page.evaluate(()=>window.__universeWrites.at(-1).action.action), {
+  assert.deepEqual(await page.evaluate(()=>window.__universeWrites.at(-1).action.action.table), {
     'external-input': {'set-prices': {prices: ['Electricity','Heat'].map(flow => ({flow: {location: {kind: 'planet', name: 'nauvis'}, flow}, penalty: 0}))}},
   });
-  const beforeInputReorder=await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action['external-input']?.reorder).length);
+  const beforeInputReorder=await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action.table?.['external-input']?.reorder).length);
   const inputRows=inputsPanel.locator('.input-row:not(.implicit)');await waitFor(async()=>(await inputRows.count())===2);await inputRows.first().focus();await page.keyboard.press('Space');await page.keyboard.press('ArrowDown');await page.keyboard.press('Space');
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs[0].flow.flow==='Heat'));
-  assert.equal(await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action['external-input']?.reorder).length),beforeInputReorder+1);
+  assert.equal(await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action.table?.['external-input']?.reorder).length),beforeInputReorder+1);
   const editHeat = inputRows.first().locator('.flow-ref .hover-icon');
   const temperature = page.locator('.direct-panel').getByRole('spinbutton');
   const applyHeat = page.locator('.direct-panel').getByRole('button',{name:'添加',exact:true});
@@ -204,7 +210,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   }
   assert.deepEqual(await page.evaluate(count=>window.__universeWrites.slice(count),beforeOrders),
     [[...allInputs].reverse(),allInputs].map(rows=>({scope:'universe',action:{project:1,universe:7,
-      action:{'external-input':{'set-order':{inputs:rows.map(row=>row.id)}}}}})));
+      action:{table:{'external-input':{'set-order':{inputs:rows.map(row=>row.id)}}}}}})));
   const rocket=page.locator('[data-mechanic-id="103"]');
   // Existing cargo edits use the same item action as local mechanisms. The
   // transport row keeps its location and does not acquire an item-launch mode.
@@ -216,7 +222,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
     await picker.waitFor({state:'detached'});
     await rocket.getByRole('button',{name:`更换火箭发运：${label}`,exact:true}).waitFor();
     const edit=await page.evaluate(()=>window.__universeWrites.at(-1));
-    assert.deepEqual(edit,{scope:'universe',action:{project:1,universe:7,action:{
+    assert.deepEqual(edit,{scope:'edit',action:{project:1,target:{universe:7},action:{
       mechanic:{mechanic:103,action:{'set-item':{id,quality:'normal'}}},
     }}});
   }
@@ -226,7 +232,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await page.getByTitle('移除塔内插件',{exact:true}).click();
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].mechanics[0].mechanic.mechanic.module_config.beacons[0].modules.length===0));
   const moduleWrite=await page.evaluate(()=>window.__universeWrites.find(w=>w.action.action.mechanic?.action.module?.['remove-beacon-module']));
-  assert.deepEqual(moduleWrite,{scope:'universe',action:{project:1,universe:7,action:{mechanic:{mechanic:101,action:{module:{'remove-beacon-module':{beacon:0,module:0}}}}}}});
+  assert.deepEqual(moduleWrite,{scope:'edit',action:{project:1,target:{universe:7},action:{mechanic:{mechanic:101,action:{module:{'remove-beacon-module':{beacon:0,module:0}}}}}}});
   assert.equal(await page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].factories)),ordinaryBeforeModuleEdit);
   await page.keyboard.press('Escape');
   const solvesBefore=await page.evaluate(()=>window.__universeSolves);
@@ -243,10 +249,10 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await page.getByLabel('期望温度下限（℃）').fill('120');await page.getByLabel('期望温度下限（℃）').press('Tab');
   await waitFor(async()=>page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].universes[0].targets[0].flow.flow.Fluid.temperature)==='[100,120]'));
   await waitFor(async()=>page.evaluate(()=>JSON.stringify(window.__publishedUniverse()?.targets[0].flow.flow.Fluid.temperature)==='[100,120]'));
-  const beforeTargetReorder=await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action.target?.reorder).length);
+  const beforeTargetReorder=await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action.table?.target?.reorder).length);
   await page.locator('.targets-panel .rows > .row-item').first().focus();await page.keyboard.press('Space');await page.keyboard.press('ArrowDown');await page.keyboard.press('Space');
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].targets[0].id===202));
-  assert.equal(await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action.target?.reorder).length),beforeTargetReorder+1);
+  assert.equal(await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action.table?.target?.reorder).length),beforeTargetReorder+1);
   await page.locator('.targets-panel .flow-ref').first().locator('.hover-icon').click();
   await page.getByRole('textbox',{name:'搜索原型'}).waitFor();await page.keyboard.press('Escape');
   await page.mouse.move(1200,80);await page.getByRole('tooltip').waitFor({state:'detached'});
@@ -358,11 +364,11 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await page.locator('.targets-panel .row-item').first().locator('.hover-icon').first().click({button:'right'});
   const beforeSuggestion=await page.evaluate(()=>window.__universeWrites.length);
   await page.getByRole('button',{name:'添加',exact:true}).click();
-  await waitFor(async()=>page.evaluate(()=>window.__universeWrites.some(w=>w.action.action['mechanic-list']?.add?.initial)));
+  await waitFor(async()=>page.evaluate(()=>window.__universeWrites.some(w=>w.action.action['add-mechanic']?.mechanic.initial)));
   assert.equal(await page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].mechanics.at(-1).mechanic.location.kind),'space');
   await page.getByRole('button',{name:'✓ 已添加',exact:true}).waitFor();
   assert.deepEqual(await page.evaluate(n=>window.__universeWrites.slice(n).map(w=>w.action.action),beforeSuggestion),
-    [{'mechanic-list':{add:{kind:'recipe',location:{kind:'space'},initial:{'set-recipe':{id:'iron-plate',quality:'normal'}}}}}]);
+    [{'add-mechanic':{location:{kind:'space'},mechanic:{kind:'recipe',initial:{'set-recipe':{id:'iron-plate',quality:'normal'}}}}}]);
   await page.getByRole('button',{name:'关闭',exact:true}).click();
   // Stage 2 cross-view verification: universe scope strip filters both list & network, and SolvePanel traces flows.
   const scopeStrip = page.getByRole('group', { name: '宇宙星球快速筛选', exact: true });

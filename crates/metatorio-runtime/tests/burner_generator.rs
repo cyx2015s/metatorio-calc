@@ -160,11 +160,11 @@ fn spent_fuel_requires_a_sink_on_both_sides_of_the_compatibility_link() {
     rt.dispatch(AppMessage::Factory {
         project: P,
         factory: F,
-        action: FactoryAction::Target(TargetAction::Add {
+        action: FactoryAction::Table(TableAction::Target(TargetAction::Add {
             id: Some(TargetId(100)),
             flow: DualVar::Electricity,
             amount: 111_000_000.,
-        }),
+        })),
     })
     .unwrap();
     assert!(matches!(

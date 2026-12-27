@@ -193,15 +193,11 @@ pub fn document(rows: usize) -> AppDocument {
 
 pub fn cycle(rows: usize, round: usize) -> [(&'static str, AppMessage); 5] {
     let even = round.is_multiple_of(2);
-    let factory = |action| AppMessage::Factory {
-        project: ProjectId(1),
-        factory: FactoryId(2),
-        action,
-    };
+    let edit = |action| AppMessage::edit(ProjectId(1), FactoryId(2), action);
     [
         (
             "temperature",
-            factory(FactoryAction::Mechanic {
+            edit(ScopeAction::Mechanic {
                 mechanic: MechanicId(10),
                 action: MechanicAction::SetTemperature(TemperatureEdit::Input(Some(if even {
                     35
@@ -212,16 +208,14 @@ pub fn cycle(rows: usize, round: usize) -> [(&'static str, AppMessage); 5] {
         ),
         (
             "enabled",
-            factory(FactoryAction::MechanicList(
-                MechanicListAction::SetEnabled {
-                    mechanic: MechanicId(9 + rows as u64),
-                    enabled: !even,
-                },
-            )),
+            edit(ScopeAction::MechanicList(MechanicListAction::SetEnabled {
+                mechanic: MechanicId(9 + rows as u64),
+                enabled: !even,
+            })),
         ),
         (
             "modules",
-            factory(FactoryAction::Mechanic {
+            edit(ScopeAction::Mechanic {
                 mechanic: MechanicId(11),
                 action: MechanicAction::Module(ModuleAction::SetModuleSlot {
                     slot: 0,

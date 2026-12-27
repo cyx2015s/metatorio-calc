@@ -67,21 +67,14 @@ fn document(row: Value) -> AppDocument {
     }]})).unwrap()
 }
 
-fn factory(action: FactoryAction) -> AppMessage {
-    AppMessage::Factory {
-        project: P,
-        factory: F,
-        action,
-    }
+#[cfg(feature = "highs")]
+fn factory(action: ScopeAction) -> AppMessage {
+    AppMessage::edit(P, F, action)
 }
 
 #[cfg(feature = "highs")]
-fn universe(action: UniverseAction) -> AppMessage {
-    AppMessage::Universe {
-        project: P,
-        universe: U,
-        action,
-    }
+fn universe(action: ScopeAction) -> AppMessage {
+    AppMessage::edit(P, U, action)
 }
 
 fn project(action: ProjectAction) -> AppMessage {
@@ -140,13 +133,13 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
             key,
         );
         reject(
-            rt.dispatch(factory(FactoryAction::MechanicList(
+            rt.dispatch(factory(ScopeAction::MechanicList(
                 MechanicListAction::Clone { mechanic: ROW },
             ))),
             key,
         );
         reject(
-            rt.dispatch(universe(UniverseAction::MechanicList(
+            rt.dispatch(universe(ScopeAction::MechanicList(
                 MechanicListAction::Clone { mechanic: LOCAL },
             ))),
             key,
@@ -174,7 +167,7 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
         }
         let disabled = rt.state().clone();
         reject(
-            rt.dispatch(factory(FactoryAction::MechanicList(
+            rt.dispatch(factory(ScopeAction::MechanicList(
                 MechanicListAction::SetEnabled {
                     mechanic: ROW,
                     enabled: true,
@@ -183,7 +176,7 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
             key,
         );
         reject(
-            rt.dispatch(universe(UniverseAction::MechanicList(
+            rt.dispatch(universe(ScopeAction::MechanicList(
                 MechanicListAction::SetEnabled {
                     mechanic: LOCAL,
                     enabled: true,
@@ -197,7 +190,7 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
             else {
                 unreachable!()
             };
-            universe(UniverseAction::ReplaceMechanic(MechanicReplacement {
+            universe(ScopeAction::ReplaceMechanic(MechanicReplacement {
                 mechanic: LOCAL,
                 kind: MechanicKind::Recipe,
                 fields: vec![
@@ -212,7 +205,7 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
         reject(rt.dispatch(edit(&stale)), key);
         assert_eq!(*rt.state(), disabled);
         rt.dispatch(edit(&recipe("assemble", "upgraded"))).unwrap();
-        rt.dispatch(universe(UniverseAction::MechanicList(
+        rt.dispatch(universe(ScopeAction::MechanicList(
             MechanicListAction::SetEnabled {
                 mechanic: LOCAL,
                 enabled: true,
@@ -282,7 +275,11 @@ fn old_references_can_be_removed_without_unlocking_or_aliasing_them() {
         assert!(rt.dispatch(project(action)).unwrap().changed);
     }
     // The placeable item retains its name. Only the old entity was retired.
-    let target = |flow| factory(FactoryAction::Target(TargetAction::add(flow, 1.)));
+    let target = |flow| AppMessage::Factory {
+        project: P,
+        factory: F,
+        action: FactoryAction::Table(TableAction::Target(TargetAction::add(flow, 1.))),
+    };
     reject(
         rt.dispatch(target(DualVar::Entity("press".into()))),
         "upgraded",

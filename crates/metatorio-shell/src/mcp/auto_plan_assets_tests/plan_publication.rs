@@ -1,7 +1,10 @@
 //! Force a real edit between publication and the read-only re-solve.
 //! The numerical job and the planner use independent per-factory queues.
 use super::*;
-use metatorio_runtime::{Runtime, SettingAction, TargetAction, TargetId, analysis::AnalysisScope};
+use metatorio_runtime::{
+    Runtime, ScopeAction, SettingAction, SolveAction, TableAction, TargetAction, TargetId,
+    analysis::AnalysisScope,
+};
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -78,11 +81,7 @@ async fn run_with_edit(edit: AppMessage, direct: bool) -> (Value, metatorio_runt
     let request = tokio::time::timeout(Duration::from_secs(15), async {
         ready.await.unwrap();
         if direct {
-            let message = AppMessage::Factory {
-                project: P,
-                factory: F,
-                action: FactoryAction::Solve(metatorio_runtime::SolveAction::AutoPlan),
-            };
+            let message = AppMessage::edit(P, F, ScopeAction::Solve(SolveAction::AutoPlan));
             let submit = || {
                 mcp.dispatch(Parameters(
                     serde_json::from_value(json!({
@@ -144,10 +143,10 @@ async fn direct_dispatch_keeps_current_solve_and_replays_the_commit() {
         AppMessage::Factory {
             project: P,
             factory: F,
-            action: FactoryAction::Target(TargetAction::SetAmount {
+            action: FactoryAction::Table(TableAction::Target(TargetAction::SetAmount {
                 target: TargetId(3),
                 amount: 4.0,
-            }),
+            })),
         },
         true,
     )
@@ -165,10 +164,10 @@ async fn changed_target_cannot_replace_the_requested_plan() {
     let (status, solve) = after_write(AppMessage::Factory {
         project: P,
         factory: F,
-        action: FactoryAction::Target(TargetAction::SetAmount {
+        action: FactoryAction::Table(TableAction::Target(TargetAction::SetAmount {
             target: TargetId(3),
             amount: 3.0,
-        }),
+        })),
     })
     .await;
     let SolveStatus::Solved { flows, .. } = solve.status else {
@@ -203,13 +202,13 @@ fn assert_stale(status: &Value) {
 
 #[tokio::test]
 async fn metadata_edit_keeps_the_plan_and_report() {
-    let (status, solve) = after_write(AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::SetName {
+    let (status, solve) = after_write(AppMessage::edit(
+        P,
+        F,
+        ScopeAction::SetName {
             name: "rename".into(),
         },
-    })
+    ))
     .await;
     assert_eq!(status["status"], "done", "{status}");
     assert_eq!(status["current"], true);

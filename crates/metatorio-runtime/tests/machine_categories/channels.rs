@@ -146,23 +146,23 @@ fn physical_counts_ignore_shares_zero_rows_and_non_receivers() {
 
 fn edit(drill: bool, action: ModuleAction) -> AppMessage {
     if drill {
-        AppMessage::Universe {
-            project: P,
-            universe: U,
-            action: UniverseAction::Mechanic {
+        AppMessage::edit(
+            P,
+            U,
+            ScopeAction::Mechanic {
                 mechanic: MechanicId(5),
                 action: MechanicAction::Module(action),
             },
-        }
+        )
     } else {
-        AppMessage::Factory {
-            project: P,
-            factory: F,
-            action: FactoryAction::Mechanic {
+        AppMessage::edit(
+            P,
+            F,
+            ScopeAction::Mechanic {
                 mechanic: MechanicId(4),
                 action: MechanicAction::Module(action),
             },
-        }
+        )
     }
 }
 

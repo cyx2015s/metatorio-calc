@@ -37,28 +37,35 @@ fn runtime() -> Runtime {
 }
 
 fn create(scope: AnalysisScope, location: Option<Location>, initial: MechanicAction) -> AppMessage {
-    let change = MechanicListAction::Add {
+    let mechanic = NewMechanic {
         kind: MechanicKind::Recipe,
-        location,
         initial: Some(initial),
     };
     let msg = match scope {
-        AnalysisScope::Factory(factory) => AppMessage::Factory {
-            project: P,
-            factory,
-            action: FactoryAction::MechanicList(change),
-        },
+        AnalysisScope::Factory(factory) => {
+            assert!(location.is_none());
+            AppMessage::Factory {
+                project: P,
+                factory,
+                action: FactoryAction::AddMechanic(mechanic),
+            }
+        }
         AnalysisScope::Universe(universe) => AppMessage::Universe {
             project: P,
             universe,
-            action: UniverseAction::MechanicList(change),
+            action: UniverseAction::AddMechanic {
+                location: location.unwrap(),
+                mechanic,
+            },
         },
     };
     let wire = serde_json::to_value(&msg).unwrap();
-    assert_eq!(
-        wire["action"]["action"]["mechanic-list"]["add"]["kind"],
-        "recipe"
-    );
+    let add = &wire["action"]["action"]["add-mechanic"];
+    let record = match scope {
+        AnalysisScope::Factory(_) => add,
+        AnalysisScope::Universe(_) => &add["mechanic"],
+    };
+    assert_eq!(record["kind"], "recipe");
     serde_json::from_value(wire).unwrap()
 }
 
@@ -166,10 +173,15 @@ fn failed_selection_neither_publishes_a_blank_nor_consumes_its_key() {
             MechanicAction::SetItem(IdWithQuality::from("gear")),
         );
         assert!(rt.dispatch_checked(&guard, invalid).is_err());
-        assert!(
-            rt.dispatch_checked(&guard, create(scope, bad, choose()))
-                .is_err()
-        );
+        // A wrong location shape is now impossible to construct in Rust.
+        let mut wire = serde_json::to_value(create(scope, location.clone(), choose())).unwrap();
+        let add = &mut wire["action"]["action"]["add-mechanic"];
+        if let Some(site) = bad {
+            add["location"] = json!(site);
+        } else {
+            assert!(add.as_object_mut().unwrap().remove("location").is_some());
+        }
+        assert!(serde_json::from_value::<AppMessage>(wire).is_err());
         assert_eq!(rt.state().revision, before.revision());
         assert_eq!(
             rt.state().read_snapshot().export_document(),

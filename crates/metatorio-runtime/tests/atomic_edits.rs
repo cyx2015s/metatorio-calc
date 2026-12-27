@@ -50,23 +50,23 @@ fn with_preference(quality: &str) -> Runtime {
 
 fn edit(universe: bool, action: MechanicAction) -> AppMessage {
     if universe {
-        AppMessage::Universe {
-            project: P,
-            universe: U,
-            action: UniverseAction::Mechanic {
+        AppMessage::edit(
+            P,
+            U,
+            ScopeAction::Mechanic {
                 mechanic: MechanicId(5),
                 action,
             },
-        }
+        )
     } else {
-        AppMessage::Factory {
-            project: P,
-            factory: F,
-            action: FactoryAction::Mechanic {
+        AppMessage::edit(
+            P,
+            F,
+            ScopeAction::Mechanic {
                 mechanic: MechanicId(4),
                 action,
             },
-        }
+        )
     }
 }
 
@@ -236,9 +236,9 @@ fn a_supply_edit_that_raises_quality_publishes_both_changes_at_once() {
     let msg = AppMessage::Factory {
         project: P,
         factory: F,
-        action: FactoryAction::ExternalInput(ExternalInputAction::SetPrices {
+        action: FactoryAction::Table(TableAction::ExternalInput(ExternalInputAction::SetPrices {
             prices: vec![price.clone()],
-        }),
+        })),
     };
     let result = r.dispatch(msg).unwrap();
     assert_eq!(result.revision, 1);

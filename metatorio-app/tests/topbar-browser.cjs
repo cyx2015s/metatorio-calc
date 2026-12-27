@@ -27,8 +27,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5298) }, async (browser, 
   });
   const button = name => page.getByRole('button', { name, exact: true });
   const menu = page.locator('.factory-menu');
-  const lastAction = () => page.evaluate(() =>
-    window.__layoutCalls.filter(c => c.command === 'dispatch').at(-1)?.args.message.action);
+  const lastMessage = () => page.evaluate(() =>
+    window.__layoutCalls.filter(c => c.command === 'dispatch').at(-1)?.args.message);
   const capture = async label => {
     if (process.env.SITE_TEST_DIR) await page.locator('.appbar').screenshot({
       path: process.env.SITE_TEST_DIR + '/bar-' + label + '.png',
@@ -45,10 +45,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5298) }, async (browser, 
     assert.equal(await field.inputValue(), name);
     await field.fill(name + '二');
     await field.press('Enter');
-    await waitFor(async () => JSON.stringify(await lastAction() ?? {}).includes(name + '二'));
-    const action = await lastAction();
-    if (name === '轨道') assert.deepEqual(action.action['rename-universe'], { universe: 3, name: '轨道二' });
-    else assert.equal(action.factory, 3);
+    await waitFor(async () => JSON.stringify(await lastMessage() ?? {}).includes(name + '二'));
+    assert.deepEqual(await lastMessage(), {scope: 'edit', action: {
+      project: 1, target: name === '轨道' ? {universe: 3} : {factory: 3}, action: {'set-name': {name: name + '二'}},
+    }});
     assert.equal(await page.locator('.ftab.active').innerText(), '起点');
   }
   await button('工厂操作').click();
@@ -59,7 +59,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5298) }, async (browser, 
   await editor.getByText(/对「布局验证」/).waitFor();
   if (process.env.SITE_TEST_DIR) await editor.screenshot({ path: process.env.SITE_TEST_DIR + '/milestones.png' });
   await editor.locator('.milestone input').uncheck();
-  await waitFor(async () => (await lastAction())?.action['set-milestone-unlocked']?.unlocked === false);
+  await waitFor(async () => (await lastMessage())?.action.action['set-milestone-unlocked']?.unlocked === false);
   await editor.getByText('+ 添加里程碑').click();
   await page.getByText('选择里程碑', { exact: true }).first().waitFor();
   await page.keyboard.press('Escape');

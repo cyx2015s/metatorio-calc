@@ -31,14 +31,9 @@ fn fixture(first: u64) -> Runtime {
 
 fn order(scope: AnalysisScope, ids: &[u64]) -> AppMessage {
     let action = json!({"mechanic-list":{"set-order":{"mechanics":ids}}});
-    serde_json::from_value(match scope {
-        AnalysisScope::Factory(id) => {
-            json!({"scope":"factory","action":{"project":P,"factory":id,"action":action}})
-        }
-        AnalysisScope::Universe(id) => {
-            json!({"scope":"universe","action":{"project":P,"universe":id,"action":action}})
-        }
-    })
+    serde_json::from_value(
+        json!({"scope":"edit","action":{"project":P,"target":scope,"action":action}}),
+    )
     .unwrap()
 }
 

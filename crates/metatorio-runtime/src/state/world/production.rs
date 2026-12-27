@@ -150,7 +150,7 @@ impl Edit<'_> {
         entry: &T,
         initial: Option<MechanicAction>,
         store: Option<&PrototypeStore>,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<Outcome, RuntimeError> {
         let owner = self.world.owner(p, Some(s))?;
         let id = append(&mut self.world.w, owner, entry, self.rev, None);
         if let Some(field) = initial {
@@ -168,7 +168,9 @@ impl Edit<'_> {
         // change, never a single-row patch against a nonexistent prior row.
         quality::add_row(&mut self.world.w, owner, id);
         self.rows_changed(s, owner, true);
-        Ok(())
+        let mut outcome = Outcome::solve(p, s);
+        outcome.created.mechanic(entry.key());
+        Ok(outcome)
     }
 
     pub(in crate::state) fn remove_mechanic(&mut self, key: row::Key) -> Result<(), RuntimeError> {

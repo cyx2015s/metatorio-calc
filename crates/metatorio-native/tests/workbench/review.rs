@@ -210,11 +210,11 @@ fn a_competing_edit_before_the_worker_invalidates_confirmation_and_clears_select
     assert_eq!(ui.session.pending(), 1);
     let host = ui.session.host();
     // The confirmation has not acquired the lock. A peer disables #11.
-    let peer = Scope::factory(ProjectId(1), FactoryId(2)).toggle(MechanicId(11), false);
+    let peer = Scope::new(ProjectId(1), FactoryId(2)).toggle(MechanicId(11), false);
     ui.workers.block_on(app::dispatch(&host, peer)).unwrap();
     let stale = ui.settle();
     assert!(text(&stale, "工程或游戏数据已更改，不能用旧结果停用机制。").is_some());
-    let target = Scope::factory(ProjectId(1), FactoryId(2));
+    let target = Scope::new(ProjectId(1), FactoryId(2));
     let snapshot = published(&ui.session);
     let rows = snapshot.scope(target.project, target.target).unwrap();
     assert!(!rows.row(1).enabled);

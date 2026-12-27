@@ -513,13 +513,13 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
         .dispatch(AppMessage::Factory {
             project,
             factory,
-            action: FactoryAction::Target(TargetAction::add(
+            action: FactoryAction::Table(TableAction::Target(TargetAction::add(
                 metatorio_core::DualVar::Fluid {
                     name: "water".into(),
                     temperature: [15, 15],
                 },
                 1.0,
-            )),
+            ))),
         })
         .unwrap();
     assert!(matches!(
@@ -1110,14 +1110,14 @@ fn explicitly_selected_second_grade_is_available_to_a_hard_machine_budget() {
     assert!(runtime.auto_plan(project, factory).is_err());
     runtime.dispatch(prefer("rare")).unwrap();
     runtime
-        .dispatch(AppMessage::Factory {
+        .dispatch(AppMessage::edit(
             project,
             factory,
-            action: FactoryAction::Mechanic {
+            ScopeAction::Mechanic {
                 mechanic: MechanicId(4),
                 action: MechanicAction::SetRecipe("make".into()),
             },
-        })
+        ))
         .unwrap();
     let check = |r: &Runtime, quality: &str| {
         let scope = r

@@ -106,23 +106,23 @@ fn config() -> ModuleConfig {
 fn edit(row: u64, action: ModuleAction) -> AppMessage {
     let mechanic = MechanicId(row);
     if row == 3 {
-        AppMessage::Factory {
-            project: ProjectId(1),
-            factory: FactoryId(2),
-            action: FactoryAction::Mechanic {
+        AppMessage::edit(
+            ProjectId(1),
+            FactoryId(2),
+            ScopeAction::Mechanic {
                 mechanic,
                 action: MechanicAction::Module(action),
             },
-        }
+        )
     } else {
-        AppMessage::Universe {
-            project: ProjectId(1),
-            universe: UniverseId(4),
-            action: UniverseAction::Mechanic {
+        AppMessage::edit(
+            ProjectId(1),
+            UniverseId(4),
+            ScopeAction::Mechanic {
                 mechanic,
                 action: MechanicAction::Module(action),
             },
-        }
+        )
     }
 }
 
@@ -560,13 +560,15 @@ fn switching_to_automatic_layout_must_not_discard_custom_towers_or_extra_modules
 #[test]
 fn recipe_permissions_and_receivers_belong_to_the_current_target() {
     let mut rt = runtime();
-    let set = |action| AppMessage::Factory {
-        project: ProjectId(1),
-        factory: FactoryId(2),
-        action: FactoryAction::Mechanic {
-            mechanic: MechanicId(3),
-            action,
-        },
+    let set = |action| {
+        AppMessage::edit(
+            ProjectId(1),
+            FactoryId(2),
+            ScopeAction::Mechanic {
+                mechanic: MechanicId(3),
+                action,
+            },
+        )
     };
     rt.dispatch(set(MechanicAction::SetRecipe(normal("locked"))))
         .unwrap();

@@ -167,11 +167,8 @@ fn render_project_delivery_and_extension() {
         )
         .unwrap();
         for (name, scope) in [
-            ("factory", Some(Scope::factory(ProjectId(1), FactoryId(2)))),
-            (
-                "delivery",
-                Some(Scope::universe(ProjectId(1), UniverseId(21))),
-            ),
+            ("factory", Some(Scope::new(ProjectId(1), FactoryId(2)))),
+            ("delivery", Some(Scope::new(ProjectId(1), UniverseId(21)))),
             ("foundry", None),
         ] {
             if let Some(s) = scope {

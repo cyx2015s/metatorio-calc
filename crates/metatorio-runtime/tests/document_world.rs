@@ -30,11 +30,7 @@ fn session() -> RuntimeState {
     .unwrap()
 }
 fn list(action: MechanicListAction) -> AppMessage {
-    AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::MechanicList(action),
-    }
+    AppMessage::edit(P, F, ScopeAction::MechanicList(action))
 }
 fn toggle(enabled: bool) -> AppMessage {
     list(MechanicListAction::SetEnabled {
@@ -194,14 +190,14 @@ fn local_and_located_roles_are_queryable_and_history_tracks_the_real_components(
     assert!(s.production(drop).is_none());
     let input = |s: &RuntimeState, e| s.production(e).unwrap().input.copied().unwrap();
     let action = MechanicAction::SetTemperature(TemperatureEdit::Input(Some(500)));
-    s.dispatch(AppMessage::Universe {
-        project: P,
-        universe: U,
-        action: UniverseAction::Mechanic {
+    s.dispatch(AppMessage::edit(
+        P,
+        U,
+        ScopeAction::Mechanic {
             mechanic: M,
             action,
         },
-    })
+    ))
     .unwrap();
     assert_eq!(input(&s, a), Some(165));
     assert_eq!(input(&s, b), Some(500));
@@ -535,14 +531,14 @@ fn reordering_a_mechanic_only_notifies_the_solver_when_the_file_key_rebinds() {
                     },
                 ),
                 AnalysisScope::Universe(universe) => (
-                    AppMessage::Universe {
-                        project: P,
+                    AppMessage::edit(
+                        P,
                         universe,
-                        action: UniverseAction::MechanicList(MechanicListAction::Reorder {
+                        ScopeAction::MechanicList(MechanicListAction::Reorder {
                             mechanic: M,
                             position: 1,
                         }),
-                    },
+                    ),
                     RuntimeCommand::RecomputeUniverse {
                         project: P,
                         universe,
@@ -666,24 +662,24 @@ fn mixed_history_branches_keep_the_world_and_read_model_identical() {
                     quality: Some(if random & 128 == 0 { "epic" } else { "rare" }.into()),
                 },
             },
-            9 => AppMessage::Universe {
-                project: P,
-                universe: U,
-                action: UniverseAction::MechanicList(MechanicListAction::SetEnabled {
+            9 => AppMessage::edit(
+                P,
+                U,
+                ScopeAction::MechanicList(MechanicListAction::SetEnabled {
                     mechanic: M,
                     enabled: random & 1024 != 0,
                 }),
-            },
-            10 => AppMessage::Universe {
-                project: P,
-                universe: U,
-                action: UniverseAction::Mechanic {
+            ),
+            10 => AppMessage::edit(
+                P,
+                U,
+                ScopeAction::Mechanic {
                     mechanic: M,
                     action: MechanicAction::SetTemperature(TemperatureEdit::Input(Some(
                         200 + (random >> 16) as i32 % 35,
                     ))),
                 },
-            },
+            ),
             _ => list(MechanicListAction::SetEnabled {
                 mechanic: row.id,
                 enabled: !row.enabled,

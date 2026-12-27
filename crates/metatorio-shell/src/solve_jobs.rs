@@ -394,7 +394,8 @@ mod tests {
     use std::time::Duration;
 
     use metatorio_runtime::message::{
-        AppMessage, ApplicationAction, FactoryAction, FactoryTemplate, ProjectAction,
+        AppMessage, ApplicationAction, FactoryAction, FactoryTemplate, ProjectAction, ScopeAction,
+        TableAction,
     };
     use metatorio_runtime::{
         ProjectId, Runtime, SolveResult, SolveStatus, analysis::AnalysisScope,
@@ -835,7 +836,7 @@ mod tests {
         let action = move |change| AppMessage::Factory {
             project,
             factory,
-            action: FactoryAction::ExternalInput(change),
+            action: FactoryAction::Table(TableAction::ExternalInput(change)),
         };
         let price = move |cost| {
             action(Change::SetPrices {
@@ -887,13 +888,7 @@ mod tests {
             let mut r = runtime.lock().unwrap();
             assert!(r.document_matches(&frozen));
             let again = r
-                .dispatch(AppMessage::Factory {
-                    project,
-                    factory,
-                    action: FactoryAction::ExternalInput(
-                        metatorio_runtime::ExternalInputAction::add(DualVar::Electricity, 999.0),
-                    ),
-                })
+                .dispatch(action(Change::add(DualVar::Electricity, 999.0)))
                 .unwrap();
             assert!(!again.changed);
             assert_eq!(again.existing_external_input.unwrap().penalty, 5.0);
@@ -926,11 +921,11 @@ mod tests {
                 },
                 move |_| {
                     let mut r = transient.lock().unwrap();
-                    r.dispatch(AppMessage::Factory {
+                    r.dispatch(AppMessage::edit(
                         project,
                         factory,
-                        action: FactoryAction::SetStrictSource { strict: true },
-                    })
+                        ScopeAction::SetStrictSource { strict: true },
+                    ))
                     .unwrap();
                     r.undo().unwrap();
                     Ok(())
@@ -999,13 +994,13 @@ mod tests {
         {
             let mut runtime = runtime.lock().unwrap();
             runtime
-                .dispatch(AppMessage::Factory {
+                .dispatch(AppMessage::edit(
                     project,
                     factory,
-                    action: FactoryAction::SetName {
+                    ScopeAction::SetName {
                         name: "renamed".to_string(),
                     },
-                })
+                ))
                 .unwrap();
         }
 
@@ -1139,13 +1134,13 @@ mod tests {
                         // 第一轮：模拟求解期间用户改了文档。
                         let mut runtime = editor.lock().unwrap();
                         runtime
-                            .dispatch(AppMessage::Factory {
+                            .dispatch(AppMessage::edit(
                                 project,
                                 factory,
-                                action: FactoryAction::SetName {
+                                ScopeAction::SetName {
                                     name: "edited".to_string(),
                                 },
-                            })
+                            ))
                             .unwrap();
                         Ok(fake_result(project, factory, 1.0))
                     } else {

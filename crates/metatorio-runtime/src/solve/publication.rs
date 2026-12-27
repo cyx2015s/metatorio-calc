@@ -168,18 +168,11 @@ impl FixedSnapshot<AnalysisSnapshot> {
                     .state
                     .commit_plan(project, plan, &snapshot.store, Some(edit));
             }
-            runtime.dispatch(match scope {
-                AnalysisScope::Factory(factory) => AppMessage::Factory {
-                    project,
-                    factory,
-                    action: crate::FactoryAction::SetBudgets(edit),
-                },
-                AnalysisScope::Universe(universe) => AppMessage::Universe {
-                    project,
-                    universe,
-                    action: crate::UniverseAction::SetBudgets(edit),
-                },
-            })
+            runtime.dispatch(AppMessage::edit(
+                project,
+                scope,
+                crate::ScopeAction::SetBudgets(edit),
+            ))
         })
     }
 }

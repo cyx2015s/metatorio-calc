@@ -65,10 +65,10 @@ fn main() {
             rt.dispatch(AppMessage::Factory {
                 project: P,
                 factory: F,
-                action: FactoryAction::Target(TargetAction::SetAmount {
+                action: FactoryAction::Table(TableAction::Target(TargetAction::SetAmount {
                     target: T,
                     amount: (2 + i % 9) as f64,
-                }),
+                })),
             })
             .unwrap();
             let mut pair = [None, None];

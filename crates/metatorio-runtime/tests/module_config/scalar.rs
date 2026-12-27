@@ -11,14 +11,14 @@ fn slot(index: usize, name: Option<&str>) -> ModuleAction {
 }
 
 fn set_recipe(action: MechanicAction) -> AppMessage {
-    AppMessage::Factory {
-        project: ProjectId(1),
-        factory: FactoryId(2),
-        action: FactoryAction::Mechanic {
+    AppMessage::edit(
+        ProjectId(1),
+        FactoryId(2),
+        ScopeAction::Mechanic {
             mechanic: MechanicId(3),
             action,
         },
-    }
+    )
 }
 
 #[test]

@@ -11,7 +11,7 @@ function harness(inputs = []) {
     getFactory: scope => scope.project === 1 && scope.factory === 2 ? factory : null,
     async send(message) {
       calls.push(message);
-      const {prices} = message.action.action['external-input']['set-prices'];
+      const {prices} = message.action.action.table['external-input']['set-prices'];
       for (const price of prices) {
         const old = factory.external_inputs.find(input => sourceKey(input.flow) === sourceKey(price.flow));
         if (old) old.penalty = price.penalty;
@@ -34,7 +34,7 @@ test('free energy adds exact zero-cost power and heat once', async () => {
 test('free energy reuses existing entries and updates their costs without duplicates', async () => {
   const h = harness([{id: 3, flow: 'Electricity', penalty: 7}, {id: 4, flow: 'Heat', penalty: 0}]);
   await h.commands.addFreeEnergy();
-  assert.deepEqual(h.calls[0].action.action, {'external-input': {'set-prices': {prices: free}}});
+  assert.deepEqual(h.calls[0].action.action, {table: {'external-input': {'set-prices': {prices: free}}}});
   assert.equal(h.calls.length, 1);
   assert.deepEqual(h.factory.external_inputs, [{id: 3, flow: 'Electricity', penalty: 0}, {id: 4, flow: 'Heat', penalty: 0}]);
 });
@@ -61,9 +61,9 @@ test('a universe price change is atomic, guarded and bound to exactly one locati
   assert.equal(commands.hasFreeEnergy(location), false);
   await assert.rejects(commands.addFreeEnergy(), /地点/);
   await commands.addFreeEnergy(location, guard);
-  assert.deepEqual(h.calls, [{scope: 'universe', action: {project: 1, universe: 2, action: {
+  assert.deepEqual(h.calls, [{scope: 'universe', action: {project: 1, universe: 2, action: {table: {
     'external-input': {'set-prices': {prices: free.map(({flow, penalty}) => ({flow: {location, flow}, penalty}))}},
-  }}}]);
+  }}}}]);
 });
 
 test('price conversion handles MW, time scales and numeric limits without silently making a source free', () => {
@@ -84,7 +84,7 @@ test('resource suppression uses a finite internal cost and exact quality/tempera
   await h.commands.setCost(flow, DISABLED_RESOURCE_PENALTY);
   await h.commands.setCost(flow, DISABLED_RESOURCE_PENALTY);
   assert.equal(h.calls.length, 1);
-  assert.deepEqual(h.calls[0].action.action['external-input']['set-prices'].prices, [{flow, penalty: 1e12}]);
+  assert.deepEqual(h.calls[0].action.action.table['external-input']['set-prices'].prices, [{flow, penalty: 1e12}]);
   assert.equal(h.factory.external_inputs[0].penalty, 0);
   assert.ok(Number.isFinite(DISABLED_RESOURCE_PENALTY));
   await h.commands.setCost({Fluid: {name: 'water', temperature: [15, 15]}}, DISABLED_RESOURCE_PENALTY);
@@ -120,11 +120,11 @@ test('flow commands encode every supplied location exactly once and preserve sca
     const scope = {project:4, factory:9, ...(kind === 'universe' ? {kind} : {})};
     const expected = (flow, location) => kind === 'factory' ? flow : {location, flow};
     assert.deepEqual(tableMessage(scope, add), {
-      scope:kind, action:{project:4, [kind]:9, action:add(expected)},
+      scope:kind, action:{project:4, [kind]:9, action:{table:add(expected)}},
     });
     const amount = {target:{'set-amount':{target:42,amount:0}}};
     assert.deepEqual(tableMessage(scope, amount), {
-      scope:kind, action:{project:4, [kind]:9, action:amount},
+      scope:kind, action:{project:4, [kind]:9, action:{table:amount}},
     });
   }
   assert.throws(() => tableMessage({project:4,factory:9,kind:'universe'}, at => ({

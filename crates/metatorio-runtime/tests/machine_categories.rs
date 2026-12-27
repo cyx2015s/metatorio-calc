@@ -141,13 +141,15 @@ fn no_phantom_output_and_no_preserved_plan_commit_for_invalid_active_rows() {
 #[test]
 fn editor_preserves_the_unmatched_row_and_replaces_only_with_a_compatible_machine() {
     let mut rt = runtime(recipe("assembler", "plain"), true);
-    let set = |name: &str| AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::Mechanic {
-            mechanic: MechanicId(4),
-            action: MechanicAction::SetRecipe(IdWithQuality::from(name)),
-        },
+    let set = |name: &str| {
+        AppMessage::edit(
+            P,
+            F,
+            ScopeAction::Mechanic {
+                mechanic: MechanicId(4),
+                action: MechanicAction::SetRecipe(IdWithQuality::from(name)),
+            },
+        )
     };
     let has = |rt: &Runtime, machine: &str, name: &str| {
         let row = first_row(rt);

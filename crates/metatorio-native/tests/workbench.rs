@@ -229,14 +229,14 @@ fn draft_follows_its_id_through_sibling_edits_and_sorting_but_not_aba() {
     let mut ui = Frame::new(&r);
     ui.type_in("15", "23");
     r.dispatch(scenario::cycle(7, 0)[1].1.clone()).unwrap();
-    r.dispatch(AppMessage::Factory {
-        project: ProjectId(1),
-        factory: FactoryId(2),
-        action: FactoryAction::MechanicList(MechanicListAction::Reorder {
+    r.dispatch(AppMessage::edit(
+        ProjectId(1),
+        FactoryId(2),
+        ScopeAction::MechanicList(MechanicListAction::Reorder {
             mechanic: MechanicId(10),
             position: 3,
         }),
-    })
+    ))
     .unwrap();
     ui.view = View::capture(&r);
     assert!(text(&ui.events(vec![]), "23").is_some());
@@ -249,7 +249,7 @@ fn draft_follows_its_id_through_sibling_edits_and_sorting_but_not_aba() {
         "keep the original displayed values as the edit base"
     );
     assert!(r.dispatch_checked(&base, message.clone()).unwrap().changed);
-    let scope = Scope::factory(ProjectId(1), FactoryId(2));
+    let scope = Scope::new(ProjectId(1), FactoryId(2));
     assert_boiler(
         r.state().read_scope(scope.project, scope.target).unwrap(),
         3,
@@ -294,13 +294,13 @@ fn temperature_drafts_are_local_and_never_overwrite_a_concurrent_edit() {
     };
     assert_eq!(
         action,
-        Scope::factory(ProjectId(1), FactoryId(2)).edit(
+        Scope::new(ProjectId(1), FactoryId(2)).edit(
             MechanicId(10),
             MechanicAction::SetTemperature(TemperatureEdit::Input(Some(31)))
         )
     );
     r.dispatch(action).unwrap();
-    let scope = Scope::factory(ProjectId(1), FactoryId(2));
+    let scope = Scope::new(ProjectId(1), FactoryId(2));
     assert_boiler(
         r.state().read_scope(scope.project, scope.target).unwrap(),
         0,
@@ -386,7 +386,7 @@ fn a_busy_runtime_keeps_search_interactive_and_defers_receipts_until_the_new_fra
     tick(&mut session, &ctx);
     assert_eq!(session.editor.match_count(), 7);
     let first = session.snapshot().clone();
-    let scope = Scope::factory(ProjectId(1), FactoryId(2));
+    let scope = Scope::new(ProjectId(1), FactoryId(2));
     session.send(scenario::cycle(7, 0)[0].1.clone());
     run_worker(&workers);
 
@@ -460,14 +460,14 @@ fn pinned_rows_keep_order_and_input_versions_for_both_kinds_of_factory() {
     let id = MechanicId(10);
     runtime.dispatch(scope.toggle(id, false)).unwrap();
     runtime
-        .dispatch(AppMessage::Factory {
-            project: scope.project,
-            factory: FactoryId(2),
-            action: FactoryAction::MechanicList(MechanicListAction::Reorder {
+        .dispatch(AppMessage::edit(
+            scope.project,
+            scope.target,
+            ScopeAction::MechanicList(MechanicListAction::Reorder {
                 mechanic: id,
                 position: 3,
             }),
-        })
+        ))
         .unwrap();
     let next = View::capture(&runtime);
     let edited = next.document.scope(scope.project, scope.target).unwrap();
@@ -511,14 +511,14 @@ fn selection_survives_reorder_between_apply_and_receipt_and_the_next_edit() {
             }
         });
         if before == "15" {
-            let move_row = AppMessage::Factory {
-                project: ProjectId(1),
-                factory: FactoryId(2),
-                action: FactoryAction::MechanicList(MechanicListAction::Reorder {
+            let move_row = AppMessage::edit(
+                ProjectId(1),
+                FactoryId(2),
+                ScopeAction::MechanicList(MechanicListAction::Reorder {
                     mechanic: MechanicId(10),
                     position: 3,
                 }),
-            };
+            );
             assert!(
                 workers
                     .block_on(app::dispatch(&host, move_row))
@@ -534,7 +534,7 @@ fn selection_survives_reorder_between_apply_and_receipt_and_the_next_edit() {
         );
         assert!(text(&output, after).is_some());
     }
-    let scope = Scope::factory(ProjectId(1), FactoryId(2));
+    let scope = Scope::new(ProjectId(1), FactoryId(2));
     let frame = published(&session);
     assert_boiler(frame.scope(scope.project, scope.target).unwrap(), 3, 31);
 }
@@ -548,20 +548,20 @@ fn selection_does_not_jump_to_the_replacement_of_a_deleted_row() {
             ui.type_in("15", "23");
         }
         runtime
-            .dispatch(AppMessage::Factory {
-                project: ProjectId(1),
-                factory: FactoryId(2),
-                action: FactoryAction::MechanicList(MechanicListAction::Remove {
+            .dispatch(AppMessage::edit(
+                ProjectId(1),
+                FactoryId(2),
+                ScopeAction::MechanicList(MechanicListAction::Remove {
                     mechanic: MechanicId(10),
                 }),
-            })
+            ))
             .unwrap();
         ui.view = View::capture(&runtime);
         if dirty {
             ui.click("星际 · Nauvis → Fulgora");
             assert_eq!(
                 ui.editor.current(),
-                Some(Scope::factory(ProjectId(1), FactoryId(2)))
+                Some(Scope::new(ProjectId(1), FactoryId(2)))
             );
             ui.click("应用");
             assert!(ui.action.is_none() && ui.editor.has_draft());
@@ -608,8 +608,8 @@ fn native_and_headless_match_real_factory_and_delivery_and_late_publications_are
     }
     let mut r = loaded();
     let version = r.input_version();
-    let ordinary = Scope::factory(ProjectId(1), FactoryId(2));
-    let delivery = Scope::universe(ProjectId(1), UniverseId(21));
+    let ordinary = Scope::new(ProjectId(1), FactoryId(2));
+    let delivery = Scope::new(ProjectId(1), UniverseId(21));
     let solved = r.solve_factory(ProjectId(1), FactoryId(2)).unwrap();
     let SolveStatus::Solved { cost, .. } = solved.status else {
         panic!("{:?}", solved.status)
@@ -738,8 +738,8 @@ fn context_changes_reject_late_solutions_and_drafts_at_the_same_revision() {
         .unwrap();
     let mut session = Session::new(runtime, &ctx, workers.handle().clone()).unwrap();
     let host = session.host();
-    let factory = Scope::factory(ProjectId(1), FactoryId(2));
-    let universe = Scope::universe(ProjectId(1), UniverseId(21));
+    let factory = Scope::new(ProjectId(1), FactoryId(2));
+    let universe = Scope::new(ProjectId(1), UniverseId(21));
     session.editor.select(factory);
     host.publish_solution(Solution::Factory(&result));
     assert!(text(&tick(&mut session, &ctx), "重新求解").is_some());

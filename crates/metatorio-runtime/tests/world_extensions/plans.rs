@@ -80,13 +80,13 @@ fn an_empty_order_edit_keeps_redo_but_an_empty_plan_can_still_set_strict_supply(
     .unwrap();
     let mut runtime = mount(state);
     runtime
-        .dispatch(AppMessage::Factory {
-            project: P,
-            factory: F,
-            action: FactoryAction::SetName {
+        .dispatch(AppMessage::edit(
+            P,
+            F,
+            ScopeAction::SetName {
                 name: "redo".into(),
             },
-        })
+        ))
         .unwrap();
     runtime.undo().unwrap();
     let history = runtime.state().history_status();
@@ -94,11 +94,11 @@ fn an_empty_order_edit_keeps_redo_but_an_empty_plan_can_still_set_strict_supply(
     let dirty = runtime.state().dirty_projects.clone();
     assert!(history.can_redo);
     let unchanged = runtime
-        .dispatch(AppMessage::Factory {
-            project: P,
-            factory: F,
-            action: FactoryAction::MechanicList(MechanicListAction::SetOrder { mechanics: vec![] }),
-        })
+        .dispatch(AppMessage::edit(
+            P,
+            F,
+            ScopeAction::MechanicList(MechanicListAction::SetOrder { mechanics: vec![] }),
+        ))
         .unwrap();
     assert!(!unchanged.changed && unchanged.commands.is_empty());
     assert_eq!(runtime.state().history_status(), history);

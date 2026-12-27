@@ -53,11 +53,12 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       if (cmd === 'solve_universe') return { project: 1, universe: 9, revision: probe.rev,
         report: { context_generation: 5 }, status: { status: 'solved', cost: 0, mechanics: [], flows: [] } };
       if (cmd !== 'dispatch') return base(cmd, args);
-      const action = args.message.action.action;
-      if (action?.solve) {
-        if (action.solve === 'auto-plan') probe.plans.push(f.target_expressions[0].constant);
+      const edit = args.message.action.action;
+      if (args.message.scope === 'edit' && edit.solve) {
+        if (edit.solve === 'auto-plan') probe.plans.push(f.target_expressions[0].constant);
         return result(false);
       }
+      const action = edit.table;
       // The real wire is JSON. A location read from a reactive document
       // may still be a Svelte proxy at the Tauri invoke boundary.
       probe.writes.push(JSON.parse(JSON.stringify(args)));
@@ -70,8 +71,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       const price = action['external-input']?.['set-penalty'];
       const expression = action['target-expression'];
       const constant = expression?.['set-constant'];
+      const selection = expression?.['add-term'] ?? expression?.['set-term-flow'];
       const row = amount ? owner.targets.find(t => t.id === amount.target)
-        : price ? owner.external_inputs.find(i => i.id === price.input) : owner.target_expressions[0];
+        : price ? owner.external_inputs.find(i => i.id === price.input)
+        : owner.target_expressions.find(e => e.id === (selection?.expression ?? 3));
       // An edit of another row can succeed from the same snapshot. Never
       // manufacture a newer guard in the UI, even if that row was our write.
       if (args.expected && args.expected.revision < Math.max(probe.floor, changed.get(row) ?? 0)) {
@@ -85,11 +88,15 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
         row.terms.find(t => t.id === term).coefficient = coefficient;
       } else if (expression?.add) {
         owner.target_expressions.push({id:5, ...JSON.parse(JSON.stringify(expression.add))});
-      } else if (expression?.['add-term']) {
-        const {expression: id, flow, coefficient} = expression['add-term'];
-        owner.target_expressions.find(e => e.id === id).terms.push({
-          id:6, flow:JSON.parse(JSON.stringify(flow)), coefficient,
-        });
+      } else if (selection) {
+        // The fixture uses identical item payloads, including their location.
+        const { term, flow, coefficient } = JSON.parse(JSON.stringify(selection));
+        if (row.terms.some(t => t.id !== term && JSON.stringify(t.flow) === JSON.stringify(flow))) {
+          throw { code: 'duplicate-expression-flow', message: '同一目标表达式内不能重复使用同一种资源，请修改已有项的系数。',
+            no_provider: [], no_consumer: [], flows: [] };
+        }
+        if (term == null) row.terms.push({id: 6 + row.terms.length, flow, coefficient});
+        else row.terms.find(t => t.id === term).flow = flow;
       } else throw Error('Unexpected accepted change: ' + JSON.stringify(args));
       changed.set(row, ++probe.rev);
       solves[args.message.scope] = probe.rev;
@@ -115,7 +122,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       await settled();
       const writes = await page.evaluate(() => window.probe.writes.splice(0));
       assert.deepEqual(writes, [{
-        message: { scope: kind, action: { project: 1, [kind]: kind === 'factory' ? 2 : 9, action } },
+        message: { scope: kind, action: { project: 1, [kind]: kind === 'factory' ? 2 : 9, action: { table: action } } },
         expected: { session: 'targets', project: 1, revision, context_generation: 5 },
       }]);
       assert.equal(await page.evaluate(() => window.probe.runtime.lastDiagnostic?.code), 'stale-edit');
@@ -224,7 +231,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       await click();
       await page.waitForFunction(() => window.probe.writes.length && !window.probe.runtime.busy);
       assert.deepEqual(await page.evaluate(() => window.probe.writes.splice(0)), [{
-        message:{scope:kind, action:{project:1, [kind]:normal ? 2 : 9, action:{'target-expression':edit}}},
+        message:{scope:kind, action:{project:1, [kind]:normal ? 2 : 9, action:{table:{'target-expression':edit}}}},
         expected:{session:'targets', project:1, revision, context_generation:5},
       }]);
     };
@@ -258,13 +265,38 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
     const card = page.locator('.expr-card').nth(1);
     assert.equal(await card.getByLabel('目标表达式常数').inputValue(), normal ? '0' : '1');
     const location = await page.evaluate(() => window.probe.runtime.universeAddLocation);
-    await commitExpression(async () => {
-      await card.getByRole('button', {name:'+ 添加项', exact:true}).click();
-      const filter = page.getByRole('dialog', {name:'添加目标表达式项'}).getByLabel('搜索原型');
-      await filter.fill('铁矿石');
+    const selectItem = async (name, replace = false) => {
+      if (replace) await card.locator('.expr-term .flow-ref .hover-icon').last().click();
+      else await card.getByRole('button', {name:'+ 添加项', exact:true}).click();
+      const title = replace ? '更改目标表达式的流' : '添加目标表达式项';
+      const filter = page.getByRole('dialog', {name:title}).getByLabel('搜索原型');
+      await filter.fill(name);
       await filter.press('Enter');
-    }, {'add-term':{expression:5, flow:normal ? item : {location, flow:item}, coefficient:1}});
+    };
+    const located = flow => normal ? flow : {location, flow};
+    const ore = {'add-term':{expression:5, flow:located(item), coefficient:1}};
+    await commitExpression(() => selectItem('铁矿石'), ore);
     assert.equal(await card.getByLabel('表达式系数').inputValue(), '1');
+
+    // Rust owns flow identity. A rejected picker edit must stay visible
+    // without adding a second row or replacing the last valid choice.
+    const rejected = async (click, edit) => {
+      const revision = await page.evaluate(() => window.probe.rev);
+      const names = card.locator('.expr-term .flow-name');
+      const before = await names.allTextContents();
+      await commitExpression(click, edit);
+      await page.locator('.err-strip').getByText('同一目标表达式内不能重复使用同一种资源，请修改已有项的系数。').waitFor();
+      assert.equal(await page.evaluate(() => window.probe.rev), revision);
+      assert.deepEqual(await names.allTextContents(), before);
+    };
+    await rejected(() => selectItem('铁矿石'), ore);
+    await commitExpression(() => selectItem('铁板'), {
+      'add-term':{expression:5, flow:located({Item:{id:'iron-plate',quality:'normal'}}), coefficient:1},
+    });
+    assert.equal(await card.locator('.expr-term').count(), 2);
+    await rejected(() => selectItem('铁矿石', true), {
+      'set-term-flow':{expression:5, term:7, flow:located(item)},
+    });
   }
   assert.deepEqual(errors, []);
   console.log('Target edits passed: local units, stale drafts, flow, location, expressions, refocus, Tab across targets/prices and planning.');

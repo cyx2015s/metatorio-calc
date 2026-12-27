@@ -30,22 +30,22 @@ fn game(row: Value) -> Runtime {
 
 fn edit(target: AnalysisScope, action: MechanicAction) -> AppMessage {
     match target {
-        Factory(factory) => AppMessage::Factory {
-            project: P,
+        Factory(factory) => AppMessage::edit(
+            P,
             factory,
-            action: FactoryAction::Mechanic {
+            ScopeAction::Mechanic {
                 mechanic: MechanicId(4),
                 action,
             },
-        },
-        Universe(universe) => AppMessage::Universe {
-            project: P,
+        ),
+        Universe(universe) => AppMessage::edit(
+            P,
             universe,
-            action: UniverseAction::Mechanic {
+            ScopeAction::Mechanic {
                 mechanic: MechanicId(5),
                 action,
             },
-        },
+        ),
     }
 }
 
@@ -56,16 +56,8 @@ fn replace(target: AnalysisScope, kind: MechanicKind, fields: Vec<MechanicAction
         fields,
     };
     match target {
-        Factory(factory) => AppMessage::Factory {
-            project: P,
-            factory,
-            action: FactoryAction::ReplaceMechanic(row),
-        },
-        Universe(universe) => AppMessage::Universe {
-            project: P,
-            universe,
-            action: UniverseAction::ReplaceMechanic(row),
-        },
+        Factory(factory) => AppMessage::edit(P, factory, ScopeAction::ReplaceMechanic(row)),
+        Universe(universe) => AppMessage::edit(P, universe, ScopeAction::ReplaceMechanic(row)),
     }
 }
 

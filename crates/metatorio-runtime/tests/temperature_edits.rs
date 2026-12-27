@@ -27,17 +27,17 @@ fn initial_document(mechanic: Value) -> AppDocument {
 fn message(id: u64, action: MechanicAction) -> AppMessage {
     let mechanic = MechanicId(id);
     if id == 3 {
-        AppMessage::Factory {
-            project: ProjectId(1),
-            factory: FactoryId(2),
-            action: FactoryAction::Mechanic { mechanic, action },
-        }
+        AppMessage::edit(
+            ProjectId(1),
+            FactoryId(2),
+            ScopeAction::Mechanic { mechanic, action },
+        )
     } else {
-        AppMessage::Universe {
-            project: ProjectId(1),
-            universe: UniverseId(4),
-            action: UniverseAction::Mechanic { mechanic, action },
-        }
+        AppMessage::edit(
+            ProjectId(1),
+            UniverseId(4),
+            ScopeAction::Mechanic { mechanic, action },
+        )
     }
 }
 

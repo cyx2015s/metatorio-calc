@@ -110,10 +110,12 @@ fn changed_ingredient_grade_is_seen_before_planning_and_after_replay() {
         r.dispatch(AppMessage::Factory {
             project: P,
             factory: F,
-            action: FactoryAction::ExternalInput(ExternalInputAction::SetFlow {
-                input: ExternalInputId(5),
-                flow: DualVar::Item(q("ore", "rare")),
-            }),
+            action: FactoryAction::Table(TableAction::ExternalInput(
+                ExternalInputAction::SetFlow {
+                    input: ExternalInputId(5),
+                    flow: DualVar::Item(q("ore", "rare")),
+                },
+            )),
         })
         .unwrap();
         let SolveStatus::Solved { cost, .. } = r.auto_plan(P, F).unwrap().status else {
@@ -194,10 +196,10 @@ fn prepared_project_never_publishes_against_a_replaced_store() {
                 vec![AppMessage::Factory {
                     project: p,
                     factory: f,
-                    action: FactoryAction::Target(TargetAction::add(
+                    action: FactoryAction::Table(TableAction::Target(TargetAction::add(
                         DualVar::Item(q("part", "rare")),
                         1.0,
-                    )),
+                    ))),
                 }]
             },
         )
@@ -508,17 +510,9 @@ fn offline_row_history_tracks_only_its_effective_quality_owner() {
             let action = MechanicAction::SetMachine(q("assembler", "normal"));
             let mechanic = MechanicId(6);
             let edit = if universe {
-                AppMessage::Universe {
-                    project: P,
-                    universe: UniverseId(5),
-                    action: UniverseAction::Mechanic { mechanic, action },
-                }
+                AppMessage::edit(P, UniverseId(5), ScopeAction::Mechanic { mechanic, action })
             } else {
-                AppMessage::Factory {
-                    project: P,
-                    factory: FactoryId(5),
-                    action: FactoryAction::Mechanic { mechanic, action },
-                }
+                AppMessage::edit(P, FactoryId(5), ScopeAction::Mechanic { mechanic, action })
             };
             let base = r.dispatch(edit).unwrap().revision;
             r.install_context("game".into(), game());
@@ -652,14 +646,14 @@ fn quality_pair(local: bool) -> Runtime {
 }
 
 fn toggle(enabled: bool) -> AppMessage {
-    AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::MechanicList(MechanicListAction::SetEnabled {
+    AppMessage::edit(
+        P,
+        F,
+        ScopeAction::MechanicList(MechanicListAction::SetEnabled {
             mechanic: MechanicId(6),
             enabled,
         }),
-    }
+    )
 }
 
 #[test]
@@ -703,13 +697,15 @@ fn comparing_quality_orders_uses_the_entire_chain() {
 
 #[test]
 fn offline_rows_history_and_bulk_changes_invalidate_project_quality() {
-    let machine = |quality| AppMessage::Universe {
-        project: P,
-        universe: UniverseId(5),
-        action: UniverseAction::Mechanic {
-            mechanic: MechanicId(6),
-            action: MechanicAction::SetMachine(q("assembler", quality)),
-        },
+    let machine = |quality| {
+        AppMessage::edit(
+            P,
+            UniverseId(5),
+            ScopeAction::Mechanic {
+                mechanic: MechanicId(6),
+                action: MechanicAction::SetMachine(q("assembler", quality)),
+            },
+        )
     };
     for mode in ["offline", "undo", "settings"] {
         let mut r = quality_pair(false);

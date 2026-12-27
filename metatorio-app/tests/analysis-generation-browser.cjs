@@ -44,7 +44,10 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
         if (args.expected?.revision < state.minimumEdit) {
           throw {code:'stale-edit', message:'编辑对象或依赖已更改，请核对最新内容后重试'};
         }
-        const target = args.message.scope === 'universe' ? project.universes[0] : factory;
+        if (args.message.scope !== 'edit') throw Error('expected a scoped budget edit');
+        const owner = args.message.action.target;
+        const target = owner.universe != null ? project.universes.find(u => u.id === owner.universe)
+          : project.factories.find(f => f.id === owner.factory);
         target.budgets = structuredClone(args.message.action.action['set-budgets'].budgets);
         state.generation = ++state.rev;
         return {...reply, revision:state.rev};
@@ -102,6 +105,8 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
   await dialog.waitFor({state:'detached'});
   const edit = await page.evaluate(() => window.originTest.edits[0]);
   assert.deepEqual(edit.expected, {session:'analysis', project:1, revision:1, context_generation:3});
+  assert.equal(edit.message.scope, 'edit');
+  assert.deepEqual(edit.message.action.target, {factory: 2});
   assert.equal(edit.message.action.action['set-budgets'].expected[0].max, 10);
 
   await open();
@@ -166,8 +171,8 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
   await save.click();
   await dialog.waitFor({state:'detached'});
   const universeEdit = await page.evaluate(() => window.originTest.edits.at(-1));
-  assert.equal(universeEdit.message.scope, 'universe');
-  assert.equal(universeEdit.message.action.universe, 7);
+  assert.equal(universeEdit.message.scope, 'edit');
+  assert.deepEqual(universeEdit.message.action.target, {universe: 7});
   assert.equal(universeEdit.message.action.action['set-budgets'].expected[0].max, 15);
   assert.deepEqual(universeEdit.expected, {session:'analysis', project:1, revision:8, context_generation:3});
   assert.equal(await page.evaluate(() => window.__layoutDocument.projects[0].factories[0].budgets[0].max), 7);

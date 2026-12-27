@@ -78,19 +78,15 @@ fn disabled_scalar_edits_do_not_republish_the_rest_of_the_row() {
         let frame = state.read_snapshot();
         let old = frame.scope(PROJECT, target).unwrap();
         let entity = old.row_entity(0).unwrap();
-        let edit = |action| match target {
-            AnalysisScope::Factory(factory) => AppMessage::Factory {
-                project: PROJECT,
-                factory,
-                action: FactoryAction::Mechanic {
+        let edit = |action| {
+            AppMessage::edit(
+                PROJECT,
+                target,
+                ScopeAction::Mechanic {
                     mechanic: ROW,
                     action,
                 },
-            },
-            AnalysisScope::Universe(_) => universe(UniverseAction::Mechanic {
-                mechanic: ROW,
-                action,
-            }),
+            )
         };
         let action = edit(MechanicAction::SetTemperature(TemperatureEdit::Fuel(Some(
             500,
@@ -172,17 +168,25 @@ fn changing_place_and_replacing_a_disabled_local_keep_the_same_entity() {
     ));
     assert!(
         state
-            .dispatch(universe(UniverseAction::Mechanic {
-                mechanic: ROW,
-                action: MechanicAction::SetItem(IdWithQuality::new("part", "normal"))
-            }))
+            .dispatch(AppMessage::edit(
+                PROJECT,
+                UNIVERSE,
+                ScopeAction::Mechanic {
+                    mechanic: ROW,
+                    action: MechanicAction::SetItem(IdWithQuality::new("part", "normal"))
+                }
+            ))
             .is_err()
     );
-    let switch = universe(UniverseAction::ReplaceMechanic(MechanicReplacement {
-        mechanic: ROW,
-        kind: MechanicKind::Solar,
-        fields: vec![],
-    }));
+    let switch = AppMessage::edit(
+        PROJECT,
+        UNIVERSE,
+        ScopeAction::ReplaceMechanic(MechanicReplacement {
+            mechanic: ROW,
+            kind: MechanicKind::Solar,
+            fields: vec![],
+        }),
+    );
     assert!(state.dispatch(switch.clone()).unwrap().changed);
     assert!(!state.dispatch(switch).unwrap().changed);
     assert!(state.world().get::<Machine>(e).is_some());
@@ -217,17 +221,17 @@ fn only_the_modified_loadout_is_detached_from_a_pinned_page() {
         .local()
         .unwrap();
     let neighbour = frame.scope(PROJECT, peer).unwrap().row(0).local().unwrap();
-    let action = AppMessage::Factory {
-        project: PROJECT,
-        factory: FACTORY,
-        action: FactoryAction::Mechanic {
+    let action = AppMessage::edit(
+        PROJECT,
+        FACTORY,
+        ScopeAction::Mechanic {
             mechanic: ROW,
             action: MechanicAction::Module(ModuleAction::SetModuleSlot {
                 slot: 0,
                 module: Some(IdWithQuality::new("other", "normal")),
             }),
         },
-    };
+    );
     assert!(state.dispatch(action.clone()).unwrap().changed);
     assert!(!state.dispatch(action).unwrap().changed);
     let updated = state
@@ -266,14 +270,7 @@ fn replace_local(
         kind,
         fields,
     };
-    match target {
-        AnalysisScope::Factory(factory) => AppMessage::Factory {
-            project: PROJECT,
-            factory,
-            action: FactoryAction::ReplaceMechanic(row),
-        },
-        AnalysisScope::Universe(_) => universe(UniverseAction::ReplaceMechanic(row)),
-    }
+    AppMessage::edit(PROJECT, target, ScopeAction::ReplaceMechanic(row))
 }
 
 const BOTH: [AnalysisScope; 2] = [

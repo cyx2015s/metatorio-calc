@@ -8,7 +8,7 @@ import { mechanicFlowSettings } from './flow-settings';
 import { effectiveProject, scopeDocument, type DirectSetting } from './project-settings';
 import { universeView } from "$lib/mechanics/located";
 import { universePreview, type UniversePreview } from "./client";
-import { MechanicCommands, type MechanicScope } from "./mechanic-commands";
+import { MechanicCommands, scopeMessage, scopeTarget, type MechanicScope } from "./mechanic-commands";
 import { tableMessage } from "./table-message";
 import { IconCache } from "./icon-cache";
 import { CatalogNameIndex } from "./catalog-names.ts";
@@ -572,7 +572,9 @@ class RuntimeStore {
    * 「刚刚创建了什么」的调用方使用（如 openProject 选出新导入的项目）。
    */
   async send(message: AppMessage, expected?: EditGuard): Promise<DispatchResult> {
-    const reportError = message.scope !== "factory" || !("solve" in message.action.action);
+    // Only ordinary factory solve errors are handled by requestFactorySolve.
+    const reportError = message.scope !== "edit" || !("factory" in message.action.target)
+      || !("solve" in message.action.action);
     return this.commitDispatch(() => dispatch(message, expected ?? null), reportError);
   }
 
@@ -1402,18 +1404,8 @@ class RuntimeStore {
   }
 
   /** 重命名工厂。 */
-  async setFactoryName(name: string, { project, factory, kind }: MechanicScope, expected?: EditGuard): Promise<void> {
-    if (kind === "universe") {
-      await this.send({
-        scope: "project",
-        action: { project, action: { "rename-universe": { universe: factory, name } } },
-      }, expected);
-      return;
-    }
-    await this.send({
-      scope: "factory",
-      action: { project, factory, action: { "set-name": { name } } },
-    }, expected);
+  async setFactoryName(name: string, scope: MechanicScope, expected?: EditGuard): Promise<void> {
+    await this.send(scopeMessage(scope, { "set-name": { name } }), expected);
   }
 
   async selectProject(project: ProjectId | null): Promise<void> {
@@ -1634,20 +1626,12 @@ class RuntimeStore {
     });
   }
 
-  async setStrictSource(strict: boolean): Promise<void> {
-    const { project, factory } = this.requireFactory();
-    await this.send({
-      scope: "factory",
-      action: { project, factory, action: { "set-strict-source": { strict } } },
-    });
+  setStrictSource(strict: boolean, scope: MechanicScope): Promise<DispatchResult> {
+    return this.send(scopeMessage(scope, { "set-strict-source": { strict } }));
   }
 
-  async setStrictSink(strict: boolean): Promise<void> {
-    const { project, factory } = this.requireFactory();
-    await this.send({
-      scope: "factory",
-      action: { project, factory, action: { "set-strict-sink": { strict } } },
-    });
+  setStrictSink(strict: boolean, scope: MechanicScope): Promise<DispatchResult> {
+    return this.send(scopeMessage(scope, { "set-strict-sink": { strict } }));
   }
 
   /** 克隆工厂（整份追加为新工厂）。 */
@@ -1679,11 +1663,7 @@ class RuntimeStore {
   }
 
   async addTargetFlow(flow: DualVar, amount: number): Promise<void> {
-    const { project, factory } = this.requireFactory();
-    await this.send({
-      scope: "factory",
-      action: { project, factory, action: { target: { add: { flow, amount } } } },
-    });
+    await this.send(tableMessage(this.requireFactory(), at => ({ target: { add: { flow: at(flow), amount } } })));
   }
 
   async addExternalInputFlow(
@@ -1779,9 +1759,7 @@ class RuntimeStore {
     return new MechanicCommands({
       getFactory: scope => this.mechanicDestination(scope)?.document ?? null,
       universeAddLocation: () => this.universeAddLocation,
-      send: message => message.scope === 'universe'
-        ? this.dispatchUniverse(message.action.project, message.action.universe, message.action.action, expected)
-        : this.send(message, expected),
+      send: message => this.send(message, expected),
     }, scope);
   }
 
@@ -1900,7 +1878,7 @@ class RuntimeStore {
     this.solving = { project, factory };
     const request = this.solving;
     try {
-      await this.send({ scope: "factory", action: { project, factory, action: { solve } } });
+      await this.send(scopeMessage({ project, factory }, { solve }));
     } catch (error) {
       // A rejection of the IPC call may arrive after a newer successful
       // event. It has no backend snapshot. Compare the exact input version
@@ -1928,10 +1906,10 @@ class RuntimeStore {
     );
   }
 
-  projectFor({ project, factory, kind }: MechanicScope) {
-    const defaults = this.document?.projects.find(p => p.id === project);
+  projectFor(owner: MechanicScope) {
+    const defaults = this.document?.projects.find(p => p.id === owner.project);
     if (!defaults) return null;
-    const scope = scopeDocument(defaults, kind === "universe" ? { universe: factory } : { factory });
+    const scope = scopeDocument(defaults, scopeTarget(owner));
     return effectiveProject(defaults, scope?.overrides);
   }
 

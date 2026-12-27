@@ -66,7 +66,15 @@ impl<I: Entry + rows::Leaf<Key = ExternalInputId>> Tables<'_, '_, I>
 where
     I::Flow: ItemIdent,
 {
-    pub(in crate::state) fn edit_target(&mut self, action: TargetAction<I::Flow>) -> Applied {
+    pub(in crate::state) fn apply(mut self, action: TableAction<I::Flow>) -> Applied {
+        match action {
+            TableAction::Target(edit) => self.edit_target(edit),
+            TableAction::TargetExpression(edit) => self.edit_expression(edit),
+            TableAction::ExternalInput(edit) => self.edit_input(edit),
+        }
+    }
+
+    fn edit_target(&mut self, action: TargetAction<I::Flow>) -> Applied {
         use TargetAction::*;
         match action {
             Add { id, flow, amount } => self.add_target(FlowTarget {
@@ -81,10 +89,7 @@ where
         }
     }
 
-    pub(in crate::state) fn edit_expression(
-        &mut self,
-        action: TargetExpressionAction<I::Flow>,
-    ) -> Applied {
+    fn edit_expression(&mut self, action: TargetExpressionAction<I::Flow>) -> Applied {
         use TargetExpressionAction::*;
         match action {
             Add {
@@ -144,7 +149,7 @@ where
         }
     }
 
-    pub(in crate::state) fn edit_input(&mut self, action: ExternalInputAction<I::Flow>) -> Applied {
+    fn edit_input(&mut self, action: ExternalInputAction<I::Flow>) -> Applied {
         use ExternalInputAction::*;
         match action {
             SetPrices { prices } => self.set_prices(prices),

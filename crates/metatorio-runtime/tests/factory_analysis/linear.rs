@@ -185,14 +185,14 @@ fn frontier_rejects_edits_that_predate_its_snapshot_in_both_scopes() {
             for t in &mut metric.terms {
                 t.location = Some(Location::planet("nauvis"));
             }
-            rt.dispatch(AppMessage::Universe {
-                project: PROJECT,
-                universe: UNIVERSE,
-                action: UniverseAction::SetBudgets(metatorio_runtime::BudgetEdit {
+            rt.dispatch(AppMessage::edit(
+                PROJECT,
+                UNIVERSE,
+                ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
                     expected: None,
                     budgets: vec![bound(metric.clone(), 7.5)],
                 }),
-            })
+            ))
             .unwrap();
             AnalysisScope::Universe(UNIVERSE)
         } else {
@@ -233,13 +233,15 @@ fn located_terms_are_validated_and_used_in_universe_planning() {
         "gear":{"stack_size":50,"weight":2000},"exotic":{"stack_size":50,"weight":2000}
     }));
     let mut d = definition();
-    let set = |d| AppMessage::Universe {
-        project: PROJECT,
-        universe: UNIVERSE,
-        action: UniverseAction::SetBudgets(metatorio_runtime::BudgetEdit {
-            expected: None,
-            budgets: vec![bound(d, 7.5)],
-        }),
+    let set = |d| {
+        AppMessage::edit(
+            PROJECT,
+            UNIVERSE,
+            ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
+                expected: None,
+                budgets: vec![bound(d, 7.5)],
+            }),
+        )
     };
     assert!(rt.dispatch(set(d.clone())).is_err());
     for t in &mut d.terms {
@@ -350,14 +352,14 @@ fn unknown_fields_versions_and_conflicting_definitions_cannot_change_history() {
         }
         let budget = bound(invalid, 7.);
         assert!(
-            rt.dispatch(AppMessage::Factory {
-                project: PROJECT,
-                factory: FACTORY,
-                action: FactoryAction::SetBudgets(metatorio_runtime::BudgetEdit {
+            rt.dispatch(AppMessage::edit(
+                PROJECT,
+                FACTORY,
+                ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
                     expected: None,
                     budgets: vec![budget],
                 })
-            })
+            ))
             .is_err(),
             "case {change}"
         );
@@ -376,14 +378,14 @@ fn unknown_fields_versions_and_conflicting_definitions_cannot_change_history() {
             .is_err()
     );
     assert!(
-        rt.dispatch(AppMessage::Factory {
-            project: PROJECT,
-            factory: FACTORY,
-            action: FactoryAction::SetBudgets(metatorio_runtime::BudgetEdit {
+        rt.dispatch(AppMessage::edit(
+            PROJECT,
+            FACTORY,
+            ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
                 expected: None,
                 budgets: vec![original, b],
             })
-        })
+        ))
         .is_err()
     );
     assert_untouched(&rt, &before);
@@ -405,8 +407,14 @@ fn offline_import_and_conflicting_editor_commits_are_atomic() {
         budget.as_object_mut().unwrap().remove(field);
         budget[format!("{field}_typo")] = json!(1);
         let wire = json!({"set-budgets":{"budgets":[budget]}});
-        assert!(serde_json::from_value::<FactoryAction>(wire.clone()).is_err());
-        assert!(serde_json::from_value::<UniverseAction>(wire).is_err());
+        for target in [json!({"factory":2}), json!({"universe":3})] {
+            assert!(
+                serde_json::from_value::<AppMessage>(json!({
+                   "scope":"edit","action":{"project":1,"target":target,"action":wire}
+                }))
+                .is_err()
+            );
+        }
         let revision = rt.state().revision;
         assert!(rt.import_document_value(invalid).is_err());
         assert_eq!(rt.state().read_snapshot().export_document(), doc);
@@ -418,21 +426,23 @@ fn offline_import_and_conflicting_editor_commits_are_atomic() {
     assert!(rt.import_document_value(unsupported).is_err());
     assert_eq!(rt.state().read_snapshot().export_document(), doc);
     assert!(
-        rt.dispatch(AppMessage::Universe {
-            project: PROJECT,
-            universe: UNIVERSE,
-            action: UniverseAction::SetBudgets(metatorio_runtime::BudgetEdit {
+        rt.dispatch(AppMessage::edit(
+            PROJECT,
+            UNIVERSE,
+            ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
                 expected: None,
                 budgets: vec![b.clone()],
             })
-        })
+        ))
         .is_err()
     );
     assert_eq!(rt.state().read_snapshot().export_document(), doc);
-    let commit = |expected, budgets| AppMessage::Factory {
-        project: PROJECT,
-        factory: FACTORY,
-        action: FactoryAction::SetBudgets(metatorio_runtime::BudgetEdit { expected, budgets }),
+    let commit = |expected, budgets| {
+        AppMessage::edit(
+            PROJECT,
+            FACTORY,
+            ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit { expected, budgets }),
+        )
     };
     rt.dispatch(commit(Some(vec![]), vec![b.clone()])).unwrap();
     let current = rt.state().read_snapshot();
@@ -502,14 +512,14 @@ fn unknown_filters_and_unrepresentable_coefficients_do_not_become_free() {
         d.terms.truncate(1);
         d.terms[0].measure = Measure::NetOutput(flow);
         assert!(
-            rt.dispatch(AppMessage::Factory {
-                project: PROJECT,
-                factory: FACTORY,
-                action: FactoryAction::SetBudgets(metatorio_runtime::BudgetEdit {
+            rt.dispatch(AppMessage::edit(
+                PROJECT,
+                FACTORY,
+                ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
                     expected: None,
                     budgets: vec![bound(d, 0.)],
                 })
-            })
+            ))
             .is_err()
         );
     }
@@ -660,14 +670,14 @@ fn two_enabled_aliases_need_distinct_ids_but_file_import_repairs_them() {
     }
     assert_untouched(&rt, &before);
     // The original first row remains addressable, even when a solve was rejected.
-    rt.dispatch(AppMessage::Universe {
-        project: PROJECT,
-        universe: UNIVERSE,
-        action: UniverseAction::MechanicList(metatorio_runtime::MechanicListAction::SetEnabled {
+    rt.dispatch(AppMessage::edit(
+        PROJECT,
+        UNIVERSE,
+        ScopeAction::MechanicList(metatorio_runtime::MechanicListAction::SetEnabled {
             mechanic: MechanicId(0),
             enabled: false,
         }),
-    })
+    ))
     .unwrap();
     let enabled = rt.solve_universe(PROJECT, UNIVERSE).unwrap();
     assert!(matches!(enabled.status, UniverseSolveStatus::Solved { .. }));

@@ -160,20 +160,20 @@ fn another_source(rt: &mut Runtime, key: DualVar) {
     rt.dispatch(AppMessage::Factory {
         project: P,
         factory: F,
-        action: FactoryAction::ExternalInput(ExternalInputAction::Add {
+        action: FactoryAction::Table(TableAction::ExternalInput(ExternalInputAction::Add {
             id: Some(ExternalInputId(31)),
             flow: key.clone(),
             penalty: 0.,
-        }),
+        })),
     })
     .unwrap();
     rt.dispatch(AppMessage::Universe {
         project: P,
         universe: U,
-        action: UniverseAction::ExternalInput(ExternalInputAction::add(
+        action: UniverseAction::Table(TableAction::ExternalInput(ExternalInputAction::add(
             LocatedDualVar::new(Location::planet("nauvis"), key),
             0.,
-        )),
+        ))),
     })
     .unwrap();
 }

@@ -39,6 +39,18 @@ pub enum AnalysisScope {
     Universe(UniverseId),
 }
 
+impl From<FactoryId> for AnalysisScope {
+    fn from(id: FactoryId) -> Self {
+        Self::Factory(id)
+    }
+}
+
+impl From<UniverseId> for AnalysisScope {
+    fn from(id: UniverseId) -> Self {
+        Self::Universe(id)
+    }
+}
+
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]

@@ -14,8 +14,8 @@ function located(flow: DualVar, location?: Location): LocatedDualVar {
 export function tableMessage({ project, factory, kind }: MechanicScope, edit: TableEdit): AppMessage {
   if (kind === "universe") {
     const action = typeof edit === "function" ? edit(located) : edit;
-    return { scope: "universe", action: { project, universe: factory, action } };
+    return { scope: "universe", action: { project, universe: factory, action: { table: action } } };
   }
   const action = typeof edit === "function" ? edit<DualVar>(flow => flow) : edit;
-  return { scope: "factory", action: { project, factory, action } };
+  return { scope: "factory", action: { project, factory, action: { table: action } } };
 }

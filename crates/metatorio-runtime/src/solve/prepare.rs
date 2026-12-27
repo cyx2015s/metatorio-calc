@@ -2,7 +2,8 @@
 //! history entry or partial configuration is visible to other clients.
 use super::{Arc, DispatchResult, ProjectDocument, PrototypeStore, Runtime, RuntimeError};
 use crate::{
-    AppMessage, FactoryAction, FactoryId, FactoryTemplate, ProjectAction, ProjectId, RuntimeCommand,
+    AppMessage, FactoryId, FactoryTemplate, ProjectAction, ProjectId, RuntimeCommand, ScopeAction,
+    analysis::AnalysisScope,
 };
 
 pub struct PreparedProject {
@@ -37,8 +38,12 @@ impl PreparedProject {
                     action: ProjectAction::SetContext { .. },
                     ..
                 }
-                | AppMessage::Factory {
-                    action: FactoryAction::Cleanup(_) | FactoryAction::Solve(_),
+                | AppMessage::Edit {
+                    target: AnalysisScope::Universe(_),
+                    ..
+                }
+                | AppMessage::Edit {
+                    action: ScopeAction::Cleanup(_) | ScopeAction::Solve(_),
                     ..
                 }
                 | AppMessage::Application(_)
@@ -52,6 +57,7 @@ impl PreparedProject {
                 }
                 AppMessage::Project { .. }
                 | AppMessage::Settings { .. }
+                | AppMessage::Edit { .. }
                 | AppMessage::Factory { .. } => {}
             }
             let receipt = draft.dispatch(message)?;

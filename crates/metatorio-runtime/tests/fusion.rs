@@ -170,13 +170,16 @@ fn enumeration_uses_overridden_temperatures_and_major_quality() {
 #[test]
 fn automatic_planning_and_writeback_can_supply_net_fusion_electricity() {
     let (mut rt, p, f) = setup();
+    send(
+        &mut rt,
+        json!({"scope":"edit","action":{"project":p,"target":{"factory":f},"action":{"set-strict-sink":{"strict":false}}}}),
+    );
     let mut action = |a| {
         send(
             &mut rt,
-            json!({"scope":"factory","action":{"project":p,"factory":f,"action":a}}),
+            json!({"scope":"factory","action":{"project":p,"factory":f,"action":{"table":a}}}),
         )
     };
-    action(json!({"set-strict-sink":{"strict":false}}));
     for flow in [
         json!({"Item":{"id":"cell","quality":"normal"}}),
         json!({"Fluid":{"name":"cold","temperature":[-150,-150]}}),
@@ -202,7 +205,7 @@ fn both_new_mechanisms_are_editable_in_factories_and_universe_locations() {
     for kind in ["fusion-reactor", "fusion-generator"] {
         send(
             &mut rt,
-            json!({"scope":"factory","action":{"project":p,"factory":f,"action":{"mechanic-list":{"add":{"kind":kind}}}}}),
+            json!({"scope":"factory","action":{"project":p,"factory":f,"action":{"add-mechanic":{"kind":kind}}}}),
         );
     }
     let frame = rt.state().read_snapshot();
@@ -211,11 +214,11 @@ fn both_new_mechanisms_are_editable_in_factories_and_universe_locations() {
     assert_fusion_pair(table);
     send(
         &mut rt,
-        json!({"scope":"factory","action":{"project":p,"factory":f,"action":{"mechanic":{"mechanic":ids[0],"action":{"set-machine":{"id":"r","quality":"rare"}}}}}}),
+        json!({"scope":"edit","action":{"project":p,"target": {"factory": f},"action":{"mechanic":{"mechanic":ids[0],"action":{"set-machine":{"id":"r","quality":"rare"}}}}}}),
     );
     send(
         &mut rt,
-        json!({"scope":"factory","action":{"project":p,"factory":f,"action":{"mechanic":{"mechanic":ids[1],"action":{"set-machine":{"id":"g","quality":"normal"}}}}}}),
+        json!({"scope":"edit","action":{"project":p,"target": {"factory": f},"action":{"mechanic":{"mechanic":ids[1],"action":{"set-machine":{"id":"g","quality":"normal"}}}}}}),
     );
     send(
         &mut rt,
@@ -224,7 +227,7 @@ fn both_new_mechanisms_are_editable_in_factories_and_universe_locations() {
     let u = first_universe(&rt, p);
     send(
         &mut rt,
-        json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"mechanic-list":{"add":{"location":{"kind":"space"},"kind":"fusion-reactor"}}}}}),
+        json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"add-mechanic":{"location":{"kind":"space"},"mechanic":{"kind":"fusion-reactor"}}}}}),
     );
     let frame = rt.state().read_snapshot();
     let row = frame.scope(p, AnalysisScope::Universe(u)).unwrap().row(0);
@@ -232,7 +235,7 @@ fn both_new_mechanisms_are_editable_in_factories_and_universe_locations() {
     let id = row.id;
     send(
         &mut rt,
-        json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"mechanic":{"mechanic":id,"action":{"set-machine":{"id":"r","quality":"normal"}}}}}}),
+        json!({"scope":"edit","action":{"project":p,"target": {"universe": u},"action":{"mechanic":{"mechanic":id,"action":{"set-machine":{"id":"r","quality":"normal"}}}}}}),
     );
 }
 
@@ -249,13 +252,16 @@ fn universe_auto_plan_uses_fusion_and_inherits_project_estimates() {
         json!({"scope":"project","action":{"project":p,"action":{"add-universe":{"name":"space fusion"}}}}),
     );
     let u = first_universe(&rt, p);
+    send(
+        &mut rt,
+        json!({"scope":"edit","action":{"project":p,"target":{"universe":u},"action":{"set-strict-sink":{"strict":false}}}}),
+    );
     let mut action = |a| {
         send(
             &mut rt,
-            json!({"scope":"universe","action":{"project":p,"universe":u,"action":a}}),
+            json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"table":a}}}),
         )
     };
-    action(json!({"set-strict-sink":{"strict":false}}));
     for flow in [
         json!({"Item":{"id":"cell","quality":"normal"}}),
         json!({"Fluid":{"name":"cold","temperature":[-150,-150]}}),

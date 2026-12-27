@@ -219,14 +219,14 @@ fn prices(runtime: &Runtime) -> PriceReport {
 }
 fn save(runtime: &mut Runtime, budgets: Vec<Budget>) {
     runtime
-        .dispatch(AppMessage::Factory {
-            project: PROJECT,
-            factory: FACTORY,
-            action: FactoryAction::SetBudgets(metatorio_runtime::BudgetEdit {
+        .dispatch(AppMessage::edit(
+            PROJECT,
+            FACTORY,
+            ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
                 expected: None,
                 budgets,
             }),
-        })
+        ))
         .unwrap();
 }
 fn cost(runtime: &mut Runtime) -> f64 {
@@ -489,14 +489,14 @@ fn invalid_budget_edits_are_rejected_before_history_or_document_changes() {
         }],
     ] {
         assert!(
-            rt.dispatch(AppMessage::Factory {
-                project: PROJECT,
-                factory: FACTORY,
-                action: FactoryAction::SetBudgets(metatorio_runtime::BudgetEdit {
+            rt.dispatch(AppMessage::edit(
+                PROJECT,
+                FACTORY,
+                ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
                     expected: None,
                     budgets,
                 })
-            })
+            ))
             .is_err()
         );
     }
@@ -505,14 +505,14 @@ fn invalid_budget_edits_are_rejected_before_history_or_document_changes() {
         supply(Some(Location::planet("no-such-planet"))),
     ] {
         assert!(
-            rt.dispatch(AppMessage::Universe {
-                project: PROJECT,
-                universe: UNIVERSE,
-                action: UniverseAction::SetBudgets(metatorio_runtime::BudgetEdit {
+            rt.dispatch(AppMessage::edit(
+                PROJECT,
+                UNIVERSE,
+                ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
                     expected: None,
                     budgets: vec![Budget { metric, ..cap(2.) }],
                 })
-            })
+            ))
             .is_err()
         );
     }

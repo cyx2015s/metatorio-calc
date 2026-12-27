@@ -4,8 +4,8 @@ use serde_json::json;
 
 fn scopes() -> [Scope; 2] {
     [
-        Scope::factory(ProjectId(1), FactoryId(2)),
-        Scope::universe(ProjectId(1), UniverseId(21)),
+        Scope::new(ProjectId(1), FactoryId(2)),
+        Scope::new(ProjectId(1), UniverseId(21)),
     ]
 }
 

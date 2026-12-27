@@ -43,7 +43,7 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
     let send = |runtime: &mut Runtime, action: Value| {
         dispatch(
             runtime,
-            json!({"scope":"universe","action":{"project":p,"universe":u,"action":action}}),
+            json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"table":action}}}),
         )
     };
     for (planet, penalty) in [("nauvis", 2.0), ("fulgora", 5.0)] {
@@ -57,7 +57,10 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
             json!({"target":{"add":{"flow":flow,"amount":3.0}}}),
         );
     }
-    send(&mut runtime, json!({"set-strict-source":{"strict":true}}));
+    dispatch(
+        &mut runtime,
+        json!({"scope":"edit","action":{"project":p,"target":scope,"action":{"set-strict-source":{"strict":true}}}}),
+    );
     let result = runtime.solve_universe(p, u).unwrap();
     let metatorio_runtime::universe::UniverseSolveStatus::Solved { cost, .. } = result.status
     else {
@@ -79,7 +82,7 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
     let original = before.scope(p, scope).unwrap();
     assert_eq!(original.external_input_id(0), Some(id));
     assert_eq!(original.external_input(0).2, 2.0);
-    let invalid=serde_json::from_value(json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"external-input":{"set-penalty":{"input":id,"penalty":-1}}}}})).unwrap();
+    let invalid=serde_json::from_value(json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"table":{"external-input":{"set-penalty":{"input":id,"penalty":-1}}}}}})).unwrap();
     assert!(runtime.dispatch(invalid).is_err());
     assert!(before.is_current(runtime.state()));
     assert_eq!(
@@ -200,12 +203,12 @@ fn universe_editor_commands_clone_and_transfer_edits_are_undoable_and_scoped() {
     let send = |runtime: &mut Runtime, action: Value| {
         dispatch(
             runtime,
-            json!({"scope":"universe","action":{"project":p,"universe":u,"action":action}}),
+            json!({"scope":"edit","action":{"project":p,"target": scope,"action":action}}),
         )
     };
-    send(
+    dispatch(
         &mut runtime,
-        json!({"add-rocket-export":{"location":{"kind":"planet","name":"nauvis"},"item":{"id":"iron","quality":"normal"}}}),
+        json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"add-rocket-export":{"location":{"kind":"planet","name":"nauvis"},"item":{"id":"iron","quality":"normal"}}}}}),
     );
     let m = runtime
         .state()
@@ -238,7 +241,7 @@ fn universe_editor_commands_clone_and_transfer_edits_are_undoable_and_scoped() {
     assert_eq!(before.scope(p, scope).unwrap().len(), 1);
     let expected = before.export_document();
     assert_eq!(expected.projects[0].factories[0], initial.factories[0]);
-    let invalid:AppMessage=serde_json::from_value(json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"mechanic":{"mechanic":m,"action":{"set-item":{"id":"missing","quality":"normal"}}}}}})).unwrap();
+    let invalid:AppMessage=serde_json::from_value(json!({"scope":"edit","action":{"project":p,"target": scope,"action":{"mechanic":{"mechanic":m,"action":{"set-item":{"id":"missing","quality":"normal"}}}}}})).unwrap();
     assert!(runtime.dispatch(invalid).is_err());
     assert!(before.is_current(runtime.state()));
     assert_eq!(runtime.state().read_snapshot().export_document(), expected);
@@ -257,7 +260,7 @@ fn universe_expression_reordering_uses_the_same_wire_contract_as_shared_panels()
     let send = |runtime: &mut Runtime, action: Value| {
         dispatch(
             runtime,
-            json!({"scope":"universe","action":{"project":p,"universe":u,"action":action}}),
+            json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"table":action}}}),
         )
     };
     send(

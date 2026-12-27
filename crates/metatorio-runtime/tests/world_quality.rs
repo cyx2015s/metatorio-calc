@@ -252,10 +252,14 @@ fn orbital_items_and_locations_are_independent_world_components() {
         w.get::<Item>(export).unwrap(),
         moved.world().get::<Item>(export).unwrap()
     ));
-    let change = command(UniverseAction::Mechanic {
-        mechanic: MechanicId(5),
-        action: MechanicAction::SetItem(item("normal")),
-    });
+    let change = AppMessage::edit(
+        P,
+        U,
+        ScopeAction::Mechanic {
+            mechanic: MechanicId(5),
+            action: MechanicAction::SetItem(item("normal")),
+        },
+    );
     assert!(state.dispatch(change.clone()).unwrap().changed);
     assert!(!state.dispatch(change).unwrap().changed);
     assert!(std::ptr::eq(
@@ -304,18 +308,23 @@ fn offline_deltas_preserve_duplicate_references_across_bulk_edits_and_history() 
             [Some(if needed { "rare" } else { "normal" }); 3],
         );
     };
-    let edit = |mechanic| AppMessage::Universe {
-        project: P,
-        universe: U,
-        action: UniverseAction::Mechanic {
-            mechanic: MechanicId(mechanic),
-            action: MechanicAction::SetItem(item("normal")),
-        },
+    let edit = |mechanic| {
+        AppMessage::edit(
+            P,
+            U,
+            ScopeAction::Mechanic {
+                mechanic: MechanicId(mechanic),
+                action: MechanicAction::SetItem(item("normal")),
+            },
+        )
     };
     let target = AppMessage::Factory {
         project: P,
         factory: F,
-        action: FactoryAction::Target(TargetAction::add(DualVar::Item(item("rare")), 1.)),
+        action: FactoryAction::Table(TableAction::Target(TargetAction::add(
+            DualVar::Item(item("rare")),
+            1.,
+        ))),
     };
     assert_state(&state, true);
     for (action, needed) in [(edit(5), true), (edit(6), false), (target, true)] {
@@ -387,7 +396,7 @@ fn scoped_flow_edits_match_the_full_quality_scan_through_history() {
     let ordinary = |action| AppMessage::Factory {
         project: P,
         factory: F,
-        action: FactoryAction::TargetExpression(action),
+        action: FactoryAction::Table(TableAction::TargetExpression(action)),
     };
     let remote = |action| AppMessage::Universe {
         project: P,
@@ -421,36 +430,37 @@ fn scoped_flow_edits_match_the_full_quality_scan_through_history() {
             false,
         ),
         (
-            remote(UniverseAction::ExternalInput(
+            remote(UniverseAction::Table(TableAction::ExternalInput(
                 ExternalInputAction::SetPrices {
                     prices: vec![ExternalPrice {
                         flow: located(rare()),
                         penalty: 0.,
                     }],
                 },
-            )),
-            true,
-        ),
-        (
-            remote(UniverseAction::ExternalInput(
-                ExternalInputAction::SetFlow {
-                    input: ExternalInputId(13),
-                    flow: located(DualVar::Heat),
-                },
-            )),
-            false,
-        ),
-        (
-            remote(UniverseAction::Target(TargetAction::add(
-                located(rare()),
-                0.,
             ))),
             true,
         ),
         (
-            remote(UniverseAction::Target(TargetAction::Remove {
-                target: TargetId(14),
-            })),
+            remote(UniverseAction::Table(TableAction::ExternalInput(
+                ExternalInputAction::SetFlow {
+                    input: ExternalInputId(13),
+                    flow: located(DualVar::Heat),
+                },
+            ))),
+            false,
+        ),
+        (
+            remote(UniverseAction::Table(TableAction::Target(
+                TargetAction::add(located(rare()), 0.),
+            ))),
+            true,
+        ),
+        (
+            remote(UniverseAction::Table(TableAction::Target(
+                TargetAction::Remove {
+                    target: TargetId(14),
+                },
+            ))),
             false,
         ),
     ];

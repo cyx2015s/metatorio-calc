@@ -218,13 +218,15 @@ fn binding_a_prepared_runtime_invalidates_old_guards_and_normalized_row_bases() 
         .mechanics
         .push(MechanicEntry::new(MechanicId(4), MechanicKind::Generator).unwrap());
     let mut r = Runtime::from_document(initial).unwrap();
-    let toggle = |enabled| AppMessage::Factory {
-        project: P,
-        factory: FactoryId(2),
-        action: FactoryAction::MechanicList(MechanicListAction::SetEnabled {
-            mechanic: MechanicId(4),
-            enabled,
-        }),
+    let toggle = |enabled| {
+        AppMessage::edit(
+            P,
+            FactoryId(2),
+            ScopeAction::MechanicList(MechanicListAction::SetEnabled {
+                mechanic: MechanicId(4),
+                enabled,
+            }),
+        )
     };
     let pinned = r.state().read_snapshot();
     let first = r.state().revision;

@@ -192,14 +192,14 @@ fn disable_first(rt: &mut Runtime, rows: Vec<Mechanic>) -> Vec<MechanicId> {
         .mechanics;
     assert_eq!(ids.len(), count);
     preserve_existing(rt);
-    rt.dispatch(AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::MechanicList(MechanicListAction::SetEnabled {
+    rt.dispatch(AppMessage::edit(
+        P,
+        F,
+        ScopeAction::MechanicList(MechanicListAction::SetEnabled {
             mechanic: ids[0],
             enabled: false,
         }),
-    })
+    ))
     .unwrap();
     ids
 }

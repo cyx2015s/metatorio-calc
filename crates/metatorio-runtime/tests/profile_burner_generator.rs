@@ -61,22 +61,22 @@ fn runtime_with_rows(factory_row: &serde_json::Value, universe_row: &serde_json:
 
 fn edit(scope: AnalysisScope, action: MechanicAction) -> AppMessage {
     match scope {
-        Factory(factory) => AppMessage::Factory {
-            project: P,
+        Factory(factory) => AppMessage::edit(
+            P,
             factory,
-            action: FactoryAction::Mechanic {
+            ScopeAction::Mechanic {
                 mechanic: MechanicId(4),
                 action,
             },
-        },
-        Universe(universe) => AppMessage::Universe {
-            project: P,
+        ),
+        Universe(universe) => AppMessage::edit(
+            P,
             universe,
-            action: UniverseAction::Mechanic {
+            ScopeAction::Mechanic {
                 mechanic: MechanicId(5),
                 action,
             },
-        },
+        ),
     }
 }
 
@@ -175,10 +175,10 @@ fn a_whole_row_and_a_saved_row_cannot_downgrade_a_missing_quality_to_normal() {
     let mut rt = runtime("new-generator", "", None);
     let before = rt.state().clone();
     let row = json!({"type":"generator","generator":IdWithQuality::new("new-generator", "rare")});
-    let edit = AppMessage::Universe {
-        project: P,
-        universe: U,
-        action: UniverseAction::ReplaceMechanic(MechanicReplacement {
+    let edit = AppMessage::edit(
+        P,
+        U,
+        ScopeAction::ReplaceMechanic(MechanicReplacement {
             mechanic: MechanicId(5),
             kind: MechanicKind::Generator,
             fields: vec![MechanicAction::SetMachine(IdWithQuality::new(
@@ -186,7 +186,7 @@ fn a_whole_row_and_a_saved_row_cannot_downgrade_a_missing_quality_to_normal() {
                 "rare",
             ))],
         }),
-    };
+    );
     assert!(rt.dispatch(edit).unwrap_err().to_string().contains("rare"));
     assert_eq!(*rt.state(), before);
     let normal = json!({"type":"generator","generator":IdWithQuality::from("new-generator")});
@@ -230,15 +230,15 @@ fn another_entity_is_rejected_in_saved_and_replacement_generators() {
     );
     let mut rt = runtime("new-generator", "", None);
     let before = rt.state().clone();
-    let edit = AppMessage::Universe {
-        project: P,
-        universe: U,
-        action: UniverseAction::ReplaceMechanic(MechanicReplacement {
+    let edit = AppMessage::edit(
+        P,
+        U,
+        ScopeAction::ReplaceMechanic(MechanicReplacement {
             mechanic: MechanicId(5),
             kind: MechanicKind::Generator,
             fields: vec![MechanicAction::SetMachine("assembler".into())],
         }),
-    };
+    );
     assert!(
         rt.dispatch(edit)
             .unwrap_err()
@@ -333,16 +333,12 @@ fn a_whole_replacement_never_repairs_away_an_explicit_inlet() {
                     fields,
                 };
                 let message = match scope {
-                    Factory(factory) => AppMessage::Factory {
-                        project: P,
-                        factory,
-                        action: FactoryAction::ReplaceMechanic(row),
-                    },
-                    Universe(universe) => AppMessage::Universe {
-                        project: P,
-                        universe,
-                        action: UniverseAction::ReplaceMechanic(row),
-                    },
+                    Factory(factory) => {
+                        AppMessage::edit(P, factory, ScopeAction::ReplaceMechanic(row))
+                    }
+                    Universe(universe) => {
+                        AppMessage::edit(P, universe, ScopeAction::ReplaceMechanic(row))
+                    }
                 };
                 assert!(rt.dispatch(message).is_err());
                 assert!(before.is_current(rt.state()));

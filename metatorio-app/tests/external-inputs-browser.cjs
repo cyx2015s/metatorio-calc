@@ -17,7 +17,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
         if (command === 'implicit_sources') return resources.filter(flow => !factory.external_inputs.some(input => JSON.stringify(input.flow) === JSON.stringify(flow)));
         const value = await raw(command, args);
         if (command === 'dispatch') {
-          const action = args.message.action?.action?.['external-input'];
+          const action = args.message.action?.action?.table?.['external-input'];
           // Match Tauri's JSON boundary: do not retain Svelte proxy objects in
           // the mock document, which sync_document later structured-clones.
           const find = flow => factory.external_inputs.find(input => JSON.stringify(input.flow) === JSON.stringify(flow));
@@ -49,7 +49,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
     const freeEnergy = panel.getByRole('button', {name: /免费电力与热量$/});
     const inputs = () => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].external_inputs);
     const writes = () => page.evaluate(() => window.__layoutCalls.filter(c => c.command === 'dispatch')
-      .map(c => c.args.message.action?.action?.['external-input']).filter(Boolean));
+      .map(c => c.args.message.action?.action?.table?.['external-input']).filter(Boolean));
     const power = panel.locator('[data-external-input-id="300"]').getByRole('spinbutton');
     await panel.getByRole('button', {name: '+ 添加外部输入', exact:true}).click();
     const modal = page.getByRole('dialog', {name: '添加外部输入流'});
@@ -118,9 +118,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
     assert.equal(await low.inputValue(), '14', 'a rejected identity change restores the visible range');
     assert.deepEqual(await inputs(), before);
     const calls = await page.evaluate(() => window.__layoutCalls.filter(call => call.command === 'dispatch'));
-    assert.ok(calls.every(call => call.args.message.scope === 'factory' && call.args.message.action.project === 1 && call.args.message.action.factory === 2 && call.args.message.action.action['external-input']));
+    assert.ok(calls.every(call => call.args.message.scope === 'factory' && call.args.message.action.project === 1 && call.args.message.action.factory === 2 && call.args.message.action.action.table['external-input']));
     for (const {args} of calls) {
-      if (!args.message.action.action['external-input'].remove) {
+      if (!args.message.action.action.table['external-input'].remove) {
         assert.equal(args.expected?.session, 'browser');
         assert.equal(args.expected?.project, 1);
       }

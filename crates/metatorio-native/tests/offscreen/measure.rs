@@ -76,7 +76,7 @@ fn editing_while_solving_and_filtering() {
         let ctx = Context::default();
         metatorio_native::configure(&ctx);
         let mut session = Session::new(r, &ctx, workers.handle().clone()).unwrap();
-        let scope = Scope::factory(ProjectId(1), FactoryId(2));
+        let scope = Scope::new(ProjectId(1), FactoryId(2));
         session.editor.select(scope);
         session.editor.search("iron-plate".into());
         let cold = until_rendered(&mut session, &gpu, &ctx, scope.solve(), false, "");

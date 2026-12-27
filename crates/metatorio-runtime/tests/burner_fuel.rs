@@ -50,23 +50,23 @@ fn fixture(enabled: bool, complete: bool) -> Runtime {
 fn select(fuel: Option<Fuel>, located: bool) -> AppMessage {
     let action = MechanicAction::SetFuel(fuel);
     if located {
-        AppMessage::Universe {
-            project: P,
-            universe: U,
-            action: UniverseAction::Mechanic {
+        AppMessage::edit(
+            P,
+            U,
+            ScopeAction::Mechanic {
                 mechanic: MechanicId(5),
                 action,
             },
-        }
+        )
     } else {
-        AppMessage::Factory {
-            project: P,
-            factory: F,
-            action: FactoryAction::Mechanic {
+        AppMessage::edit(
+            P,
+            F,
+            ScopeAction::Mechanic {
                 mechanic: MechanicId(4),
                 action,
             },
-        }
+        )
     }
 }
 
@@ -116,15 +116,15 @@ fn invalid_burner_choices_cannot_change_document_history_or_revision() {
     ];
     let before = r.state().clone();
     let error = r
-        .dispatch(AppMessage::Universe {
-            project: P,
-            universe: U,
-            action: UniverseAction::ReplaceMechanic(MechanicReplacement {
+        .dispatch(AppMessage::edit(
+            P,
+            U,
+            ScopeAction::ReplaceMechanic(MechanicReplacement {
                 mechanic: MechanicId(5),
                 kind: MechanicKind::Recipe,
                 fields,
             }),
-        })
+        ))
         .unwrap_err();
     assert!(error.to_string().contains("热值"));
     assert_eq!(*r.state(), before);

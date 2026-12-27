@@ -68,12 +68,12 @@ fn setup(
     if space_input {
         send(
             &mut runtime,
-            json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"external-input":{"add":{"flow":{"location":{"kind":"space"},"flow":flow},"penalty":0}}}}}),
+            json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"table":{"external-input":{"add":{"flow":{"location":{"kind":"space"},"flow":flow},"penalty":0}}}}}}),
         );
     }
     send(
         &mut runtime,
-        json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"target":{"add":{"flow":{"location":location,"flow":flow},"amount":1}}}}}),
+        json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"table":{"target":{"add":{"flow":{"location":location,"flow":flow},"amount":1}}}}}}),
     );
     (runtime, p, u)
 }

@@ -28,34 +28,27 @@ fn expression_row(
 
 // Relative positions, bulk replacements, and operations that read
 // several rows still require a guard spanning the entire scope.
-fn factory(w: &World, scope: Entity, action: &FactoryAction) -> Option<Entity> {
-    Some(match action {
-        FactoryAction::Mechanic { mechanic, .. }
-        | FactoryAction::ReplaceMechanic(crate::MechanicReplacement { mechanic, .. }) => {
-            lookup(w, scope, *mechanic)?.1
-        }
-        FactoryAction::MechanicList(action) => lookup(w, scope, action.row()?)?.1,
-        FactoryAction::ExternalInput(action) => lookup(w, scope, action.row()?)?.1,
-        FactoryAction::Target(action) => lookup(w, scope, action.row()?)?.1,
-        FactoryAction::TargetExpression(action) => expression_row(w, scope, action.row()?)?,
-        _ => return None,
-    })
+fn edit_row(w: &World, scope: Entity, action: &ScopeAction) -> Option<Entity> {
+    let id = match action {
+        ScopeAction::Mechanic { mechanic, .. }
+        | ScopeAction::ReplaceMechanic(crate::MechanicReplacement { mechanic, .. }) => *mechanic,
+        ScopeAction::MechanicList(action) => action.row()?,
+        ScopeAction::SetName { .. }
+        | ScopeAction::SetStrictSource { .. }
+        | ScopeAction::SetStrictSink { .. }
+        | ScopeAction::SetBudgets(_)
+        | ScopeAction::Cleanup(_)
+        | ScopeAction::Solve(_) => return None,
+    };
+    Some(lookup(w, scope, id)?.1)
 }
 
-fn universe(w: &World, scope: Entity, action: &UniverseAction) -> Option<Entity> {
-    use UniverseAction as U;
-    Some(match action {
-        U::Mechanic { mechanic, .. }
-        | U::SetMechanicLocation { mechanic, .. }
-        | U::ReplaceMechanic(crate::MechanicReplacement { mechanic, .. }) => {
-            lookup(w, scope, *mechanic)?.1
-        }
-        U::MechanicList(action) => lookup(w, scope, action.row()?)?.1,
-        U::ExternalInput(action) => lookup(w, scope, action.row()?)?.1,
-        U::Target(action) => lookup(w, scope, action.row()?)?.1,
-        U::TargetExpression(action) => expression_row(w, scope, action.row()?)?,
-        _ => return None,
-    })
+fn table_row<F>(w: &World, scope: Entity, action: &TableAction<F>) -> Option<Entity> {
+    match action {
+        TableAction::ExternalInput(edit) => Some(lookup(w, scope, edit.row()?)?.1),
+        TableAction::Target(edit) => Some(lookup(w, scope, edit.row()?)?.1),
+        TableAction::TargetExpression(edit) => expression_row(w, scope, edit.row()?),
+    }
 }
 
 fn deps(w: &World, e: Entity) -> Dependencies {
@@ -128,21 +121,34 @@ impl DocumentWorld {
             | AppMessage::DisableIncompatible { target, .. } => {
                 (scope_id(w, project, *target)?, None)
             }
+            AppMessage::Edit { target, action, .. } => {
+                let scope = scope_id(w, project, *target)?;
+                (scope, edit_row(w, scope, action))
+            }
             AppMessage::Factory {
-                factory: id,
-                action,
-                ..
+                factory, action, ..
             } => {
-                let s = lookup(w, project, *id)?.1;
-                (s, factory(w, s, action))
+                let scope = lookup(w, project, *factory)?.1;
+                let row = match action {
+                    FactoryAction::Table(edit) => table_row(w, scope, edit),
+                    FactoryAction::AddMechanic(_) | FactoryAction::Context(_) => None,
+                };
+                (scope, row)
             }
             AppMessage::Universe {
-                universe: id,
-                action,
-                ..
+                universe, action, ..
             } => {
-                let s = lookup(w, project, *id)?.1;
-                (s, universe(w, s, action))
+                let scope = lookup(w, project, *universe)?.1;
+                let row = match action {
+                    UniverseAction::Table(edit) => table_row(w, scope, edit),
+                    UniverseAction::SetMechanicLocation { mechanic, .. } => {
+                        lookup(w, scope, *mechanic).map(|(_, row)| row)
+                    }
+                    UniverseAction::AddMechanic { .. }
+                    | UniverseAction::AddRocketExport { .. }
+                    | UniverseAction::AddOrbitalDrop { .. } => None,
+                };
+                (scope, row)
             }
             _ => return Some(changed(w, project)),
         };

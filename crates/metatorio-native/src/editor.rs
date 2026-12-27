@@ -166,8 +166,8 @@ impl Editor {
         let Some(project) = focus.project else { return };
         let scope = focus
             .universe
-            .map(|id| Scope::universe(project, id))
-            .or_else(|| focus.factory.map(|id| Scope::factory(project, id)))
+            .map(|id| Scope::new(project, id))
+            .or_else(|| focus.factory.map(|id| Scope::new(project, id)))
             .or_else(|| state.first_in(project));
         if let Some(s) = scope
             && Some(s) != self.scope

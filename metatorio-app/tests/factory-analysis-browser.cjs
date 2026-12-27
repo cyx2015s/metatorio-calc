@@ -98,6 +98,8 @@ withBrowser({
         return committed();
       }
       if (cmd === 'dispatch' && args.message.action.action?.['set-budgets']) {
+        if (args.message.scope !== 'edit' || args.message.action.target.factory !== factory.id)
+          throw Error('budget edit targeted a different owner');
         const request = structuredClone(args.message.action.action['set-budgets']);
         window.budgetWrites.push(request);
         if (window.holdBudgetSave) {

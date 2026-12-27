@@ -67,14 +67,14 @@ fn with_planning(
 }
 
 fn set(action: MechanicAction) -> AppMessage {
-    AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::Mechanic {
+    AppMessage::edit(
+        P,
+        F,
+        ScopeAction::Mechanic {
             mechanic: MechanicId(4),
             action,
         },
-    }
+    )
 }
 
 #[test]
@@ -314,16 +314,14 @@ fn a_known_item_is_not_always_a_module_or_a_known_machine_a_beacon() {
             original.export_document(),
             r.state().read_snapshot().export_document()
         );
-        r.dispatch(AppMessage::Universe {
-            project: P,
-            universe: U,
-            action: UniverseAction::MechanicList(
-                metatorio_runtime::MechanicListAction::SetEnabled {
-                    mechanic: MechanicId(5),
-                    enabled: false,
-                },
-            ),
-        })
+        r.dispatch(AppMessage::edit(
+            P,
+            U,
+            ScopeAction::MechanicList(metatorio_runtime::MechanicListAction::SetEnabled {
+                mechanic: MechanicId(5),
+                enabled: false,
+            }),
+        ))
         .unwrap();
         r.solve_universe(P, U).unwrap();
     }

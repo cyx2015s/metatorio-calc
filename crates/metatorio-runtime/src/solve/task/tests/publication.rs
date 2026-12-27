@@ -59,13 +59,13 @@ fn with_probe(doc: crate::AppDocument, game: PrototypeStore) -> Runtime {
 }
 
 fn rename_sibling(rt: &mut Runtime) {
-    rt.dispatch(AppMessage::Factory {
-        project: P,
-        factory: FactoryId(4),
-        action: FactoryAction::SetName {
+    rt.dispatch(AppMessage::edit(
+        P,
+        FactoryId(4),
+        crate::ScopeAction::SetName {
             name: "renamed".into(),
         },
-    })
+    ))
     .unwrap();
 }
 
@@ -250,10 +250,12 @@ fn sealed_checks_agree_with_full_dto_checks_for_reorders_and_inheritance() {
     rt.dispatch(AppMessage::Factory {
         project: P,
         factory: F,
-        action: FactoryAction::ExternalInput(ExternalInputAction::Reorder {
-            input: ExternalInputId(12),
-            position: 0,
-        }),
+        action: FactoryAction::Table(crate::TableAction::ExternalInput(
+            ExternalInputAction::Reorder {
+                input: ExternalInputId(12),
+                position: 0,
+            },
+        )),
     })
     .unwrap();
     assert_eq!(
@@ -284,13 +286,13 @@ fn sealed_checks_agree_with_full_dto_checks_for_reorders_and_inheritance() {
     }))
     .unwrap();
     check(&rt, true);
-    rt.dispatch(AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::SetName {
+    rt.dispatch(AppMessage::edit(
+        P,
+        F,
+        crate::ScopeAction::SetName {
             name: "changed".into(),
         },
-    })
+    ))
     .unwrap();
     check(&rt, false);
 }

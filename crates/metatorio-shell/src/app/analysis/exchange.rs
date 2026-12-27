@@ -10,7 +10,7 @@ use crate::{
     extensions::Extensions,
 };
 use metatorio_runtime::{
-    AppMessage, EditGuard, FactoryAction, FactoryId, ProjectId, SolveAction, SolveSnapshot,
+    AppMessage, EditGuard, FactoryId, ProjectId, ScopeAction, SolveAction, SolveSnapshot,
     analysis::exchange::{self, Port, Report},
 };
 use serde::Serialize;
@@ -176,11 +176,7 @@ pub async fn analyze(
             runtime
                 .check_edit(
                     &guard,
-                    &AppMessage::Factory {
-                        project,
-                        factory,
-                        action: FactoryAction::Solve(SolveAction::Recompute),
-                    },
+                    &AppMessage::edit(project, factory, ScopeAction::Solve(SolveAction::Recompute)),
                 )
                 .map_err(|e| e.to_string())?;
         }

@@ -686,12 +686,14 @@ fn automatic_terms_and_subsequent_edits_share_the_same_safe_id_space() {
     let action = || AppMessage::Factory {
         project: ProjectId(1),
         factory: FactoryId(2),
-        action: FactoryAction::TargetExpression(TargetExpressionAction::AddTerm {
-            expression: TargetExpressionId(JS_MAX),
-            id: None,
-            flow: Default::default(),
-            coefficient: 1.0,
-        }),
+        action: FactoryAction::Table(metatorio_runtime::TableAction::TargetExpression(
+            TargetExpressionAction::AddTerm {
+                expression: TargetExpressionId(JS_MAX),
+                id: None,
+                flow: Default::default(),
+                coefficient: 1.0,
+            },
+        )),
     };
     let first_term = |state: &RuntimeState| {
         state
@@ -772,8 +774,8 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
         },
         coefficient: 1.0,
     };
-    let add = edit(FactoryAction::TargetExpression(
-        TargetExpressionAction::Add {
+    let add = edit(FactoryAction::Table(
+        metatorio_runtime::TableAction::TargetExpression(TargetExpressionAction::Add {
             id: Some(TargetExpressionId(3)),
             constant: 1.,
             terms: [0, 4, 4, u64::MAX, JS_MAX]
@@ -781,7 +783,7 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
                 .enumerate()
                 .map(term)
                 .collect(),
-        },
+        }),
     ));
     let created = state.dispatch(add).unwrap().created;
     assert_eq!(created.target_expressions, [TargetExpressionId(3)]);
@@ -789,15 +791,15 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
     assert_eq!(created.target_terms[4].0, JS_MAX);
     let mut ids = stable_ids(&state);
     let add_term = |id| {
-        edit(FactoryAction::TargetExpression(
-            TargetExpressionAction::AddTerm {
+        edit(FactoryAction::Table(
+            metatorio_runtime::TableAction::TargetExpression(TargetExpressionAction::AddTerm {
                 expression: TargetExpressionId(3),
                 id: Some(TargetTermId(id)),
                 flow: metatorio_core::DualVar::Custom {
                     name: format!("new-{id}"),
                 },
                 coefficient: 1.,
-            },
+            }),
         ))
     };
     assert!(matches!(
@@ -808,11 +810,13 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
         let created = state.dispatch(add_term(id)).unwrap().created;
         assert!(ids.insert(created.target_terms[0].0));
     }
-    let target = edit(FactoryAction::Target(TargetAction::Add {
-        id: Some(TargetId(25)),
-        flow: Default::default(),
-        amount: 0.0,
-    }));
+    let target = edit(FactoryAction::Table(
+        metatorio_runtime::TableAction::Target(TargetAction::Add {
+            id: Some(TargetId(25)),
+            flow: Default::default(),
+            amount: 0.0,
+        }),
+    ));
     assert_eq!(
         state.dispatch(target.clone()).unwrap().created.targets,
         [TargetId(25)]
@@ -823,11 +827,13 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
         Err(RuntimeError::DuplicateId(_))
     ));
     assert_eq!(state, before);
-    let input = edit(FactoryAction::ExternalInput(ExternalInputAction::Add {
-        id: Some(ExternalInputId(u64::MAX)),
-        flow: Default::default(),
-        penalty: 1.0,
-    }));
+    let input = edit(FactoryAction::Table(
+        metatorio_runtime::TableAction::ExternalInput(ExternalInputAction::Add {
+            id: Some(ExternalInputId(u64::MAX)),
+            flow: Default::default(),
+            penalty: 1.0,
+        }),
+    ));
     state.dispatch(input).unwrap();
     let ids = stable_ids(&state);
     assert!(!ids.contains(&state.allocate_id::<u64>()));

@@ -142,12 +142,16 @@ fn no_hidden_delivery_and_disabled_drop_cannot_satisfy_target() {
         1.28
     );
     assert!(mechanics.iter().all(|m| (m.amount - 100.0).abs() < 1e-8));
-    r.dispatch(action(UniverseAction::MechanicList(
-        metatorio_runtime::MechanicListAction::SetEnabled {
-            mechanic: *drop_id,
-            enabled: false,
-        },
-    )))
+    r.dispatch(AppMessage::edit(
+        ProjectId(1),
+        UniverseId(3),
+        metatorio_runtime::ScopeAction::MechanicList(
+            metatorio_runtime::MechanicListAction::SetEnabled {
+                mechanic: *drop_id,
+                enabled: false,
+            },
+        ),
+    ))
     .unwrap();
     assert!(matches!(
         r.solve_universe(ProjectId(1), UniverseId(3))
@@ -193,7 +197,7 @@ fn transport_commands_are_editable_clonable_and_undoable() {
     ] {
         r.dispatch(
             serde_json::from_value(
-                json!({"scope":"universe","action":{"project":1,"universe":3,"action":action}}),
+                json!({"scope":"edit","action":{"project":1,"target": {"universe": 3},"action":action}}),
             )
             .unwrap(),
         )

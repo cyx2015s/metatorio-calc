@@ -6,6 +6,7 @@
   import { richTextPlain } from "../../rich-text";
   import { analyzeFactory, cancelAnalysis, onAnalysisProgress, recipeQuoteWindow, universePreview } from "../../runtime/client";
   import { runtime } from "../../runtime/store.svelte";
+  import { scopeMessage, scopeTarget, type MechanicScope } from "../../runtime/mechanic-commands";
   import { inspectionValue } from "../../runtime/project-settings";
   import type {
     AnalysisProgress, AnalysisReport_Serialize as Report, AnalysisRequest_Deserialize as Request,
@@ -107,9 +108,10 @@
   const inspections = $derived(runtime.inspectionCatalog.flatMap(control => [
     control.field, inspectionValue(control, project.inspection_settings, selected.inspection_settings),
   ]));
-  const version = $derived(runtime.analysisVersion({
-    project: project.id, factory: factory.id, kind: universe ? "universe" : undefined,
-  }));
+  const owner = $derived<MechanicScope>({
+    project: project.id, factory: selected.id, kind: universe ? "universe" : undefined,
+  });
+  const version = $derived(runtime.analysisVersion(owner));
   const game = $derived.by(() => {
     void runtime.prototypeKey;
     return runtime.captureEdit(project.id).context_generation;
@@ -279,7 +281,7 @@
     const id = crypto.randomUUID();
     const request: Request = {
       project: project.id,
-      scope: universe ? { universe: universe.id } : { factory: factory.id },
+      scope: scopeTarget(owner),
       candidates,
       query: mode === "frontier" ? { frontier: { x, y, budgets, budget, tolerance } } : quotes ? "recipe-quotes" : "recipe-loss",
     };
@@ -346,8 +348,7 @@
         runId = "";
       } else {
         const action = { "set-budgets": { budgets: $state.snapshot(budgets), expected } };
-        if (universe) await runtime.dispatchUniverse(project.id, universe.id, action, draftGuard);
-        else await runtime.send({ scope: "factory", action: { project: project.id, factory: factory.id, action } }, draftGuard);
+        await runtime.send(scopeMessage(owner, action), draftGuard);
       }
       if (!disposed) close();
     } catch (e) {

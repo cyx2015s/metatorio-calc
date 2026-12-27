@@ -503,7 +503,7 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
         Parameters(
             serde_json::from_value(json!({
                 "request_id":"temperature-attempt",
-                "message":{"scope":"factory", "action":{"project":1,"factory":2,"action":{
+                "message":{"scope":"edit", "action":{"project":1,"target":{"factory":2},"action":{
                     "mechanic":{"mechanic":3,"action":{"set-temperature":{"heat":value}}}
                 }}}
             }))
@@ -525,7 +525,7 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
         &mcp.host,
         Some(base),
         serde_json::from_value(json!({
-            "scope":"factory","action":{"project":1,"factory":2,"action":{
+            "scope":"edit","action":{"project":1,"target":{"factory":2},"action":{
                 "mechanic":{"mechanic":3,"action":{"set-temperature":{"heat":515.0}}}
             }}
         }))

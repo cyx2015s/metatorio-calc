@@ -16,7 +16,7 @@ function fixture() {
     async send(message) {
       messages.push(message);
       const action = message.action.action;
-      const added = action['mechanic-list']?.add;
+      const added = action['add-mechanic'];
       return {created:{mechanics:added ? [42] : []}};
     },
   };
@@ -28,8 +28,9 @@ test('the captured scope does not follow later selection or caller mutation', as
   const {commands, scope, messages} = fixture();
   scope.project = 11;
   await commands.setMachine(1, 'assembler', 'rare');
+  assert.equal(messages[0].scope, 'edit');
   assert.equal(messages[0].action.project, 10);
-  assert.equal(messages[0].action.factory, 20);
+  assert.deepEqual(messages[0].action.target, {factory: 20});
   assert.deepEqual(messages[0].action.action.mechanic.action,
     {'set-machine': {id: 'assembler', quality: 'rare'}});
   assert.ok(Object.isFrozen(commands.scope));
@@ -55,7 +56,7 @@ test('one guarded list write per gesture, including a merged group permutation',
     {'mechanic-list': {reorder: {mechanic: 1, position: 2}}},
     {'mechanic-list': {'set-order': {mechanics: [3, 2, 1]}}},
   ]);
-  assert.ok(messages.every(message => message.action.project === 10 && message.action.factory === 20));
+  assert.ok(messages.every(message => message.scope === 'edit' && message.action.project === 10 && message.action.target.factory === 20));
 });
 
 test('accepting a suggestion uses its typed selection and original location in the insertion', async () => {
@@ -66,9 +67,13 @@ test('accepting a suggestion uses its typed selection and original location in t
   const location = {kind: 'planet', name: 'fulgora'};
   assert.equal(await commands.addMechanic('mining', initial), 42);
   assert.equal(await universe.addMechanic('mining', initial, location), 42);
-  assert.deepEqual(messages.map(m => m.action.action), [
-    {'mechanic-list': {add: {kind: 'mining', initial}}},
-    {'mechanic-list': {add: {kind: 'mining', initial, location}}},
+  assert.deepEqual(messages, [
+    {scope: 'factory', action: {project: 10, factory: 20, action: {
+      'add-mechanic': {kind: 'mining', initial},
+    }}},
+    {scope: 'universe', action: {project: 10, universe: 20, action: {
+      'add-mechanic': {location, mechanic: {kind: 'mining', initial}},
+    }}},
   ]);
 });
 
@@ -76,6 +81,7 @@ test('deleted factory cannot redirect an old editor callback to another factory'
   const {commands, factories, messages} = fixture();
   factories.delete('10:20');
   await assert.rejects(commands.cloneMechanic(1), /目标工厂已不存在/);
+  await assert.rejects(commands.addMechanic('recipe'), /目标工厂已不存在/);
   assert.equal(messages.length, 0);
 });
 
@@ -129,8 +135,8 @@ test('temperatures do not need a type lookup and resolve one captured scope per 
   for (const edit of edits) await commands.setTemperature(1, edit);
   assert.equal(resolutions, edits.length);
   assert.deepEqual(messages, edits.map(edit => ({
-    scope: 'universe',
-    action: {project: 10, universe: 20, action: {mechanic: {mechanic: 1, action: {'set-temperature': edit}}}},
+    scope: 'edit',
+    action: {project: 10, target: {universe: 20}, action: {mechanic: {mechanic: 1, action: {'set-temperature': edit}}}},
   })));
   await assert.rejects(commands.setTemperature(1, {input: NaN}), /有限数值/);
   await assert.rejects(commands.setTemperature(1, {heat: Infinity}), /有限数值/);
@@ -187,7 +193,7 @@ test('universe lists retain their operations while local and orbital cargo share
   await commands.setItem(1, 'steel-plate');
   await commands.removeMechanic(1);
   assert.deepEqual(messages.map(m => m.action.action), [
-    {'mechanic-list': {add: {location: {kind:'space'}, kind:'generator'}}},
+    {'add-mechanic': {location: {kind:'space'}, mechanic: {kind:'generator'}}},
     {'mechanic-list': {clone: {mechanic:1}}},
     {'mechanic-list': {reorder: {mechanic:1, position:1}}},
     {'mechanic-list': {'set-enabled': {mechanic:1, enabled:false}}},
@@ -195,7 +201,9 @@ test('universe lists retain their operations while local and orbital cargo share
     {mechanic: {mechanic:1, action:{'set-item': {id:'steel-plate', quality:'normal'}}}},
     {'mechanic-list': {remove: {mechanic:1}}},
   ]);
-  assert.ok(messages.every(m => m.scope === 'universe' && m.action.universe === 20));
+  assert.equal(messages[0].scope, 'universe');
+  assert.equal(messages[0].action.universe, 20);
+  assert.ok(messages.slice(1).every(m => m.scope === 'edit' && m.action.target.universe === 20));
 });
 
 test('new mechanism selection uses the receipt even when the list grows again', async () => {

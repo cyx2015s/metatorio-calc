@@ -57,26 +57,24 @@ fn factory(action: FactoryAction) -> AppMessage {
 }
 
 fn enabled(id: u64, value: bool) -> AppMessage {
-    factory(FactoryAction::MechanicList(
-        MechanicListAction::SetEnabled {
+    AppMessage::edit(
+        P,
+        FACTORY,
+        ScopeAction::MechanicList(MechanicListAction::SetEnabled {
             mechanic: MechanicId(id),
             enabled: value,
-        },
-    ))
+        }),
+    )
 }
 
 fn temperature(id: u64, value: i32) -> AppMessage {
     let action = MechanicAction::SetTemperature(TemperatureEdit::Output(Some(value)));
     let mechanic = MechanicId(id);
-    if id == 7 {
-        AppMessage::Universe {
-            project: P,
-            universe: UniverseId(6),
-            action: UniverseAction::Mechanic { mechanic, action },
-        }
-    } else {
-        factory(FactoryAction::Mechanic { mechanic, action })
-    }
+    AppMessage::edit(
+        P,
+        if id == 7 { UNIVERSE } else { FACTORY },
+        ScopeAction::Mechanic { mechanic, action },
+    )
 }
 
 fn stamps(r: &Runtime) -> (u64, u64, u64) {
@@ -107,6 +105,37 @@ fn stale(r: &mut Runtime, guard: &EditGuard, action: AppMessage) {
     assert_eq!(error.code, "stale-edit");
     assert_eq!(*r.state(), before);
     assert_eq!(r.input_version(), version);
+}
+
+#[test]
+fn guarded_names_follow_only_the_addressed_scope_and_reject_aba() {
+    for (target, peer, own) in [(FACTORY, 7, 3), (UNIVERSE, 3, 7)] {
+        let mut r = fixture();
+        let draft = r.edit_guard(P).unwrap();
+        let rename = AppMessage::edit(
+            P,
+            target,
+            ScopeAction::SetName {
+                name: "draft".into(),
+            },
+        );
+        r.dispatch(temperature(peer, 135)).unwrap();
+        let numbers = stamps(&r);
+        assert!(r.dispatch_checked(&draft, rename.clone()).unwrap().changed);
+        assert_eq!(stamps(&r), numbers);
+        stale(&mut r, &draft, rename.clone());
+        r.undo().unwrap();
+        stale(&mut r, &draft, rename.clone());
+        let fresh = r.edit_guard(P).unwrap();
+        r.dispatch(temperature(own, 120)).unwrap();
+        stale(&mut r, &fresh, rename.clone());
+        let fresh = r.edit_guard(P).unwrap();
+        r.install_context(
+            "A".into(),
+            metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
+        );
+        stale(&mut r, &fresh, rename);
+    }
 }
 
 #[test]
@@ -192,7 +221,7 @@ fn reordering_preserves_row_identity_but_removal_and_reinsertion_do_not() {
         .unwrap()
         .row_entity(0)
         .unwrap();
-    let list = |action| factory(FactoryAction::MechanicList(action));
+    let list = |action| AppMessage::edit(P, FACTORY, ScopeAction::MechanicList(action));
     r.dispatch(list(MechanicListAction::Reorder {
         mechanic: MechanicId(3),
         position: 1,
@@ -298,9 +327,13 @@ fn numerical_generations_ignore_display_edits_and_follow_actual_changes() {
         },
     ))
     .unwrap();
-    r.dispatch(factory(FactoryAction::SetName {
-        name: "factory".into(),
-    }))
+    r.dispatch(AppMessage::edit(
+        P,
+        FACTORY,
+        ScopeAction::SetName {
+            name: "factory".into(),
+        },
+    ))
     .unwrap();
     r.dispatch(project(
         P,
@@ -309,18 +342,22 @@ fn numerical_generations_ignore_display_edits_and_follow_actual_changes() {
         },
     ))
     .unwrap();
-    r.dispatch(project(
+    r.dispatch(AppMessage::edit(
         P,
-        ProjectAction::RenameUniverse {
-            universe: UniverseId(6),
+        UNIVERSE,
+        ScopeAction::SetName {
             name: "other".into(),
         },
     ))
     .unwrap();
     assert_eq!(stamps(&r), (0, 0, 0));
     let guard = r.edit_guard(P).unwrap();
-    r.dispatch(factory(FactoryAction::SetStrictSource { strict: true }))
-        .unwrap();
+    r.dispatch(AppMessage::edit(
+        P,
+        FACTORY,
+        ScopeAction::SetStrictSource { strict: true },
+    ))
+    .unwrap();
     assert_eq!(stamps(&r), (5, 0, 0));
     stale(&mut r, &guard, enabled(3, false));
     let updated = r.edit_guard(P).unwrap();
@@ -449,19 +486,23 @@ fn planning_snapshots_reject_same_scope_aba_without_blocking_other_work() {
         }
     };
     for strict in [true, false] {
-        r.dispatch(factory(FactoryAction::SetStrictSource { strict }))
-            .unwrap();
+        r.dispatch(AppMessage::edit(
+            P,
+            FACTORY,
+            ScopeAction::SetStrictSource { strict },
+        ))
+        .unwrap();
         assert!(!r.document_matches(&ordinary));
         assert!(r.universe_document_matches(&universe));
     }
     assert_restored(&r);
     let newer = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
     for strict in [true, false] {
-        r.dispatch(AppMessage::Universe {
-            project: P,
-            universe: UniverseId(6),
-            action: UniverseAction::SetStrictSource { strict },
-        })
+        r.dispatch(AppMessage::edit(
+            P,
+            UniverseId(6),
+            ScopeAction::SetStrictSource { strict },
+        ))
         .unwrap();
         assert!(!r.universe_document_matches(&universe));
         assert!(r.document_matches(&newer));

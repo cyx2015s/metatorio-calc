@@ -1,7 +1,7 @@
 //! Exercise the actual Factorio service and installed Lua adapter jointly.
 use super::*;
 use crate::app::exchange::{Input, analyze, parse_ports};
-use metatorio_runtime::{AppMessage, FactoryAction, FactoryId, ProjectId};
+use metatorio_runtime::{AppMessage, FactoryId, ProjectId, ScopeAction};
 const PROJECT: ProjectId = ProjectId(1);
 const FACTORY: FactoryId = FactoryId(2);
 const MODEL: &str = "line-exchange";
@@ -247,11 +247,11 @@ async fn edited_then_restored_data_cannot_publish_a_late_joint_report() {
         let mut runtime = host.state().runtime.lock().unwrap();
         let before = runtime.state().read_snapshot();
         runtime
-            .dispatch(AppMessage::Factory {
-                project: PROJECT,
-                factory: FACTORY,
-                action: FactoryAction::SetStrictSink { strict: false },
-            })
+            .dispatch(AppMessage::edit(
+                PROJECT,
+                FACTORY,
+                ScopeAction::SetStrictSink { strict: false },
+            ))
             .unwrap();
         runtime
             .dispatch(AppMessage::History(metatorio_runtime::HistoryAction::Undo))

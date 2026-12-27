@@ -77,48 +77,38 @@ fn runtime(recipe: &str, machine: &str, enabled: bool, preserve: bool) -> Runtim
     rt
 }
 
-fn factory(action: FactoryAction) -> AppMessage {
-    AppMessage::Factory {
-        project: P,
-        factory: F,
-        action,
-    }
+fn factory(action: ScopeAction) -> AppMessage {
+    AppMessage::edit(P, F, action)
 }
-fn universe(action: UniverseAction) -> AppMessage {
-    AppMessage::Universe {
-        project: P,
-        universe: U,
-        action,
+fn universe(action: ScopeAction) -> AppMessage {
+    AppMessage::edit(P, U, action)
+}
+fn row_id(scope: AnalysisScope) -> MechanicId {
+    match scope {
+        Factory(_) => F_ROW,
+        Universe(_) => U_ROW,
     }
 }
 fn edit(scope: AnalysisScope, action: MechanicAction) -> AppMessage {
-    match scope {
-        Factory(_) => factory(FactoryAction::Mechanic {
-            mechanic: F_ROW,
+    AppMessage::edit(
+        P,
+        scope,
+        ScopeAction::Mechanic {
+            mechanic: row_id(scope),
             action,
-        }),
-        Universe(_) => universe(UniverseAction::Mechanic {
-            mechanic: U_ROW,
-            action,
-        }),
-    }
+        },
+    )
 }
 #[cfg(feature = "highs")]
 fn enable(scope: AnalysisScope) -> AppMessage {
-    match scope {
-        Factory(_) => factory(FactoryAction::MechanicList(
-            MechanicListAction::SetEnabled {
-                mechanic: F_ROW,
-                enabled: true,
-            },
-        )),
-        Universe(_) => universe(UniverseAction::MechanicList(
-            MechanicListAction::SetEnabled {
-                mechanic: U_ROW,
-                enabled: true,
-            },
-        )),
-    }
+    AppMessage::edit(
+        P,
+        scope,
+        ScopeAction::MechanicList(MechanicListAction::SetEnabled {
+            mechanic: row_id(scope),
+            enabled: true,
+        }),
+    )
 }
 fn rejected<T>(outcome: Result<T, RuntimeError>) {
     let error = outcome
@@ -172,10 +162,10 @@ fn enabled_conflicts_fail_before_planning_and_are_repairable_in_sync() {
         rejected(solve::factory_candidates(
             &rt.solve_snapshot_inputs(P, F).unwrap(),
         ));
-        rejected(rt.dispatch(factory(FactoryAction::MechanicList(
+        rejected(rt.dispatch(factory(ScopeAction::MechanicList(
             MechanicListAction::Clone { mechanic: F_ROW },
         ))));
-        rejected(rt.dispatch(universe(UniverseAction::MechanicList(
+        rejected(rt.dispatch(universe(ScopeAction::MechanicList(
             MechanicListAction::Clone { mechanic: U_ROW },
         ))));
         assert_eq!(*rt.state(), before);
@@ -266,7 +256,7 @@ fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
         .universe_entry(0)
         .unwrap()
         .mechanic;
-    rejected(rt.dispatch(universe(UniverseAction::ReplaceMechanic(
+    rejected(rt.dispatch(universe(ScopeAction::ReplaceMechanic(
         MechanicReplacement {
             mechanic: U_ROW,
             kind: MechanicKind::Recipe,
@@ -343,13 +333,13 @@ fn a_hard_cap_cannot_disappear_or_migrate_to_the_replacement() {
     let mut rt = runtime("advanced", "oil-refinery", true, false);
     let ordinary = vec![cap(None)];
     let located = vec![cap(Some(Location::Space))];
-    rejected(rt.dispatch(factory(FactoryAction::SetBudgets(
+    rejected(rt.dispatch(factory(ScopeAction::SetBudgets(
         metatorio_runtime::BudgetEdit {
             budgets: ordinary.clone(),
             expected: None,
         },
     ))));
-    rejected(rt.dispatch(universe(UniverseAction::SetBudgets(
+    rejected(rt.dispatch(universe(ScopeAction::SetBudgets(
         metatorio_runtime::BudgetEdit {
             budgets: located.clone(),
             expected: None,

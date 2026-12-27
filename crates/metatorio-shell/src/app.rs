@@ -29,7 +29,7 @@ use metatorio_data::{
 };
 use metatorio_runtime::{
     id::{FactoryId, MechanicId, ProjectId},
-    message::{AppMessage, RuntimeCommand},
+    message::{AppMessage, RuntimeCommand, ScopeAction, SolveAction},
     prototype::{
         effective_module_slots, effective_probability, effective_recipe_categories,
         effective_resource_category, fluid_fuel_info, fluid_tags, item_fuel_info, item_tags,
@@ -2912,13 +2912,11 @@ async fn guarded_universe_plan(
                 if let Some(guard) = expected {
                     runtime.check_edit(
                         guard,
-                        &AppMessage::Universe {
+                        &AppMessage::edit(
                             project,
                             universe,
-                            action: metatorio_runtime::UniverseAction::Solve(
-                                metatorio_runtime::SolveAction::AutoPlan,
-                            ),
-                        },
+                            ScopeAction::Solve(SolveAction::AutoPlan),
+                        ),
                     )?;
                 }
                 runtime
@@ -3333,18 +3331,7 @@ async fn cleanup_offlock(
         let snapshot = with_runtime(state, |r| {
             origin = Some(SolveOrigin::capture(r, project));
             if let Some(guard) = expected {
-                let message = match scope {
-                    AnalysisScope::Factory(factory) => AppMessage::Factory {
-                        project,
-                        factory,
-                        action: metatorio_runtime::FactoryAction::Cleanup(action),
-                    },
-                    AnalysisScope::Universe(universe) => AppMessage::Universe {
-                        project,
-                        universe,
-                        action: metatorio_runtime::UniverseAction::Cleanup(action),
-                    },
-                };
+                let message = AppMessage::edit(project, scope, ScopeAction::Cleanup(action));
                 r.check_edit(guard, &message).map_err(|e| e.message)?;
             }
             r.analysis_task(project, scope).map_err(|e| e.to_string())
@@ -3611,13 +3598,11 @@ async fn execute_guarded_command(
                         if let Some(guard) = expected {
                             runtime.check_edit(
                                 guard,
-                                &AppMessage::Factory {
+                                &AppMessage::edit(
                                     project,
                                     factory,
-                                    action: metatorio_runtime::FactoryAction::Solve(
-                                        metatorio_runtime::SolveAction::AutoPlan,
-                                    ),
-                                },
+                                    ScopeAction::Solve(SolveAction::AutoPlan),
+                                ),
                             )?;
                         }
                         runtime
@@ -4595,8 +4580,8 @@ pub fn restore_contexts(host: &Arc<dyn Host>) {
 #[cfg(test)]
 mod tests {
     use metatorio_runtime::message::{
-        ApplicationAction, FactoryAction, FactoryTemplate, MechanicAction, MechanicListAction,
-        ProjectAction,
+        ApplicationAction, FactoryAction, FactoryTemplate, MechanicAction, NewMechanic,
+        ProjectAction, TableAction,
     };
     use metatorio_runtime::{AppDocument, SolveStatus, analysis::AnalysisScope};
 
@@ -5900,7 +5885,7 @@ mod tests {
         for universe_mode in [false, true] {
             let concrete = file_host();
             let app: Arc<dyn Host> = concrete.clone();
-            let (project, factory, universe, mechanic) = {
+            let (project, target, mechanic) = {
                 let mut runtime = concrete.state.runtime.lock().unwrap();
                 let dump = serde_json::from_str(include_str!(
                     "../../metatorio-data/tests/fixtures/ammonia-fluid-smelting.json"
@@ -5948,37 +5933,50 @@ mod tests {
                     })
                     .unwrap();
                 let universe=runtime.dispatch(serde_json::from_value(serde_json::json!({"scope":"project","action":{"project":project,"action":{"add-universe":{"name":"test"}}}})).unwrap()).unwrap().created.universes[0];
-                let add = if universe_mode {
-                    serde_json::json!({"scope":"universe","action":{"project":project,"universe":universe,"action":{"mechanic-list":{"add":{"location":{"kind":"planet","name":"nauvis"},"kind":"recipe"}}}}})
+                let recipe = serde_json::json!({"kind":"recipe","initial":null});
+                let (target, add) = if universe_mode {
+                    (
+                        AnalysisScope::Universe(universe),
+                        serde_json::json!({
+                            "scope":"universe", "action":{
+                                "project":project, "universe":universe,
+                                "action":{"add-mechanic":{
+                                    "location":{"kind":"planet","name":"nauvis"}, "mechanic":recipe
+                                }}
+                            }
+                        }),
+                    )
                 } else {
-                    serde_json::json!({"scope":"factory","action":{"project":project,"factory":factory,"action":{"mechanic-list":{"add":{"kind":"recipe"}}}}})
+                    (
+                        AnalysisScope::Factory(factory),
+                        serde_json::json!({
+                            "scope":"factory", "action":{
+                                "project":project, "factory":factory, "action":{"add-mechanic":recipe}
+                            }
+                        }),
+                    )
                 };
                 let mechanic = runtime
                     .dispatch(serde_json::from_value(add).unwrap())
                     .unwrap()
                     .created
                     .mechanics[0];
-                (project, factory, universe, mechanic)
+                (project, target, mechanic)
             };
             for edit in [
                 serde_json::json!({"set-recipe":{"id":"reduce-iron-chloride","quality":"normal"}}),
                 serde_json::json!({"set-machine":{"id":"stone-furnace","quality":"normal"}}),
             ] {
-                let action = serde_json::json!({"mechanic":{"mechanic":mechanic,"action":edit}});
-                let message = if universe_mode {
-                    serde_json::json!({"scope":"universe","action":{"project":project,"universe":universe,"action":action}})
-                } else {
-                    serde_json::json!({"scope":"factory","action":{"project":project,"factory":factory,"action":action}})
-                };
+                let message = serde_json::json!({
+                    "scope":"edit", "action":{
+                        "project":project, "target":target,
+                        "action":{"mechanic":{"mechanic":mechanic,"action":edit}}
+                    }
+                });
                 dispatch(&app, serde_json::from_value(message).unwrap())
                     .await
                     .unwrap();
                 let runtime = concrete.state.runtime.lock().unwrap();
-                let target = if universe_mode {
-                    AnalysisScope::Universe(universe)
-                } else {
-                    AnalysisScope::Factory(factory)
-                };
                 let scope = runtime.state().read_scope(project, target).unwrap();
                 let row = scope.row(0);
                 assert_eq!(row.id, mechanic);
@@ -6076,7 +6074,7 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::MechanicList(MechanicListAction::add(
+                action: FactoryAction::AddMechanic(NewMechanic::new(
                     metatorio_runtime::document::MechanicKind::Recipe,
                 )),
             })
@@ -6092,11 +6090,11 @@ mod tests {
             MechanicAction::SetMachine(IdWithQuality::new("assembling-machine-1", "normal")),
         ] {
             runtime
-                .dispatch(AppMessage::Factory {
+                .dispatch(AppMessage::edit(
                     project,
                     factory,
-                    action: FactoryAction::Mechanic { mechanic, action },
-                })
+                    ScopeAction::Mechanic { mechanic, action },
+                ))
                 .unwrap();
         }
 
@@ -7035,9 +7033,11 @@ mod tests {
                 .dispatch(AppMessage::Factory {
                     project,
                     factory,
-                    action: FactoryAction::Target(metatorio_runtime::TargetAction::add(
-                        DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
-                        1.0,
+                    action: FactoryAction::Table(TableAction::Target(
+                        metatorio_runtime::TargetAction::add(
+                            DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
+                            1.0,
+                        ),
                     )),
                 })
                 .unwrap();
@@ -7394,11 +7394,11 @@ mod tests {
         }
         // 6. 严格输入。
         runtime
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::SetStrictSource { strict: true },
-            })
+                ScopeAction::SetStrictSource { strict: true },
+            ))
             .unwrap();
 
         // 7. 品质上限提升到 legendary（UI 设传奇目标时"超出会自动提升"）。
@@ -7428,9 +7428,9 @@ mod tests {
                     .dispatch(AppMessage::Factory {
                         project,
                         factory,
-                        action: FactoryAction::Target(
+                        action: FactoryAction::Table(TableAction::Target(
                             metatorio_runtime::message::TargetAction::SetAmount { target, amount },
-                        ),
+                        )),
                     })
                     .unwrap();
             } else {
@@ -7438,7 +7438,7 @@ mod tests {
                     .dispatch(AppMessage::Factory {
                         project,
                         factory,
-                        action: FactoryAction::Target(
+                        action: FactoryAction::Table(TableAction::Target(
                             metatorio_runtime::message::TargetAction::add(
                                 DualVar::Item(IdWithQuality::new(
                                     "electromagnetic-plant",
@@ -7446,7 +7446,7 @@ mod tests {
                                 )),
                                 amount,
                             ),
-                        ),
+                        )),
                     })
                     .unwrap();
             }
@@ -7488,11 +7488,11 @@ mod tests {
                 })
                 .unwrap();
             runtime
-                .dispatch(AppMessage::Factory {
+                .dispatch(AppMessage::edit(
                     project,
                     factory,
-                    action: FactoryAction::SetStrictSource { strict: true },
-                })
+                    ScopeAction::SetStrictSource { strict: true },
+                ))
                 .unwrap();
             set_target(runtime, project, factory, amount);
             factory

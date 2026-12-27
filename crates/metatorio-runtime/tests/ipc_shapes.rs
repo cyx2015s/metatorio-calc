@@ -97,7 +97,7 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
             "action": {
                 "project": project,
                 "factory": factory,
-                "action": { "mechanic-list": { "add": { "kind": "recipe" } } }
+                "action": { "add-mechanic": { "kind": "recipe" } }
             }
         }),
     );
@@ -112,10 +112,10 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
     dispatch(
         &mut runtime,
         json!({
-            "scope": "factory",
+            "scope": "edit",
             "action": {
                 "project": project,
-                "factory": factory,
+                "target": {"factory": factory},
                 "action": {
                     "mechanic": {
                         "mechanic": mechanic,
@@ -128,10 +128,10 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
     dispatch(
         &mut runtime,
         json!({
-            "scope": "factory",
+            "scope": "edit",
             "action": {
                 "project": project,
-                "factory": factory,
+                "target": {"factory": factory},
                 "action": {
                     "mechanic": {
                         "mechanic": mechanic,
@@ -151,10 +151,12 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
                 "project": project,
                 "factory": factory,
                 "action": {
-                    "target": {
-                        "add": {
-                            "flow": { "Item": { "id": "iron-gear-wheel", "quality": "normal" } },
-                            "amount": 1
+                    "table": {
+                        "target": {
+                            "add": {
+                                "flow": { "Item": { "id": "iron-gear-wheel", "quality": "normal" } },
+                                "amount": 1
+                            }
                         }
                     }
                 }
@@ -166,10 +168,10 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
     let r = dispatch(
         &mut runtime,
         json!({
-            "scope": "factory",
+            "scope": "edit",
             "action": {
                 "project": project,
-                "factory": factory,
+                "target": {"factory": factory},
                 "action": { "solve": "recompute" }
             }
         }),
@@ -359,7 +361,8 @@ fn retired_actions_are_absent_from_schemas_and_rejected_at_decode() {
             json!({"replace-external-inputs":{"project":1,"factory":2,"location":{"planet":"nauvis"}}}),
         ),
     ] {
-        let message = json!({"scope":"factory","action":{"project":1,"factory":2,"action":action}});
+        let message =
+            json!({"scope":"factory","action":{"project":1,"factory":2,"action":{"table":action}}});
         assert!(serde_json::from_value::<AppMessage>(message).is_err());
         assert!(serde_json::from_value::<RuntimeCommand>(command).is_err());
     }
@@ -380,9 +383,11 @@ fn frontend_json_external_price_shortcut_sets_explicit_prices() {
             "scope": "factory",
             "action": {
                 "project": project, "factory": factory,
-                "action": {"external-input":{"set-prices":{"prices":[
-                    {"flow":"Electricity","penalty":7}
-                ]}}}
+                "action": {
+                    "table": {"external-input":{"set-prices":{"prices":[
+                        {"flow":"Electricity","penalty":7}
+                    ]}}}
+                }
             }
         }),
     );
@@ -473,10 +478,12 @@ fn frontend_json_supports_all_dual_var_flow_kinds() {
                 "project": project,
                 "factory": factory,
                 "action": {
-                    "target": {
-                        "add": {
-                            "flow": { "Fluid": { "name": "water", "temperature": [15, 15] } },
-                            "amount": 100
+                    "table": {
+                        "target": {
+                            "add": {
+                                "flow": { "Fluid": { "name": "water", "temperature": [15, 15] } },
+                                "amount": 100
+                            }
                         }
                     }
                 }
@@ -492,8 +499,10 @@ fn frontend_json_supports_all_dual_var_flow_kinds() {
                 "project": project,
                 "factory": factory,
                 "action": {
-                    "external-input": {
-                        "add": { "flow": "Electricity", "penalty": 1 }
+                    "table": {
+                        "external-input": {
+                            "add": { "flow": "Electricity", "penalty": 1 }
+                        }
                     }
                 }
             }
@@ -508,10 +517,12 @@ fn frontend_json_supports_all_dual_var_flow_kinds() {
                 "project": project,
                 "factory": factory,
                 "action": {
-                    "target": {
-                        "add": {
-                            "flow": "RocketWeightCapacity",
-                            "amount": 10
+                    "table": {
+                        "target": {
+                            "add": {
+                                "flow": "RocketWeightCapacity",
+                                "amount": 10
+                            }
                         }
                     }
                 }

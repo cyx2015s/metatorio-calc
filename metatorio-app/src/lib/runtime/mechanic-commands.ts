@@ -1,17 +1,23 @@
 import { reorderIds } from '../reorder.ts';
 import { mechanicView } from '../mechanics/located.ts';
-import type { TemperatureEdit_Serialize as TemperatureEdit } from './bindings';
+import type { AnalysisScope, TemperatureEdit_Serialize as TemperatureEdit } from './bindings';
 import type {
-  AppMessage, DispatchResult, FactoryAction, FactoryDocument, FactoryId, Location, MechanicAction,
-  MechanicId, MechanicKind, ModuleAction, ProjectId, UniverseDocument,
+  AppMessage, DispatchResult, FactoryDocument, FactoryId, Location, MechanicAction,
+  MechanicId, MechanicKind, ModuleAction, ProjectId, ScopeAction, UniverseDocument,
 } from './types';
-
-type MechanicMutation = Extract<FactoryAction,
-  { mechanic: unknown } | { 'mechanic-list': unknown } | { cleanup: unknown }>;
 
 type MechanicDocument = FactoryDocument | UniverseDocument;
 
 export interface MechanicScope { readonly project: ProjectId; readonly factory: FactoryId; readonly kind?: "universe" }
+
+export function scopeTarget({ factory, kind }: MechanicScope): AnalysisScope {
+  return kind === "universe" ? { universe: factory } : { factory };
+}
+
+export function scopeMessage(scope: MechanicScope, action: ScopeAction): AppMessage {
+  return { scope: "edit", action: { project: scope.project, target: scopeTarget(scope), action } };
+}
+
 export interface MechanicCommandHost {
   send(message: AppMessage): Promise<DispatchResult>;
   getFactory(scope: MechanicScope): MechanicDocument | null;
@@ -27,16 +33,13 @@ export class MechanicCommands {
     this.scope = Object.freeze({...scope});
   }
 
-  private async send(action: MechanicMutation): Promise<DispatchResult> {
+  private async dispatch(message: AppMessage): Promise<DispatchResult> {
     if (!this.host.getFactory(this.scope)) throw new Error('目标工厂已不存在');
-    const { project, factory, kind } = this.scope;
-    if (kind === 'universe') {
-      return this.host.send({
-        scope: 'universe',
-        action: { project, universe: factory, action },
-      });
-    }
-    return this.host.send({ scope: 'factory', action: { project, factory, action } });
+    return this.host.send(message);
+  }
+
+  private send(action: ScopeAction): Promise<DispatchResult> {
+    return this.dispatch(scopeMessage(this.scope, action));
   }
 
   async cleanup(action: import('./types').CleanupAction): Promise<void> {
@@ -48,12 +51,13 @@ export class MechanicCommands {
   }
 
   async addMechanic(kind: MechanicKind, initial?: MechanicAction, location?: Location): Promise<MechanicId | undefined> {
-    const add = {
-      kind,
-      ...(initial ? { initial } : {}),
-      ...(this.scope.kind === "universe" ? { location: location ?? this.host.universeAddLocation() } : {}),
-    };
-    const result = await this.send({ "mechanic-list": { add } });
+    const { project, factory } = this.scope;
+    const mechanic = { kind, ...(initial ? { initial } : {}) };
+    const result = await this.dispatch(this.scope.kind === "universe"
+      ? { scope: "universe", action: { project, universe: factory, action: {
+          "add-mechanic": { location: location ?? this.host.universeAddLocation(), mechanic },
+        } } }
+      : { scope: "factory", action: { project, factory, action: { "add-mechanic": mechanic } } });
     return result.created.mechanics[0];
   }
 

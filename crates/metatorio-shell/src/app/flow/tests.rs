@@ -3,7 +3,7 @@ use crate::app::{DEMO_DUMP, mechanic_flow};
 use metatorio_core::IdWithQuality;
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    AppDocument, AppMessage, FactoryAction, HistoryAction, MechanicAction, Runtime, TemperatureEdit,
+    AppDocument, AppMessage, HistoryAction, MechanicAction, Runtime, ScopeAction, TemperatureEdit,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -236,14 +236,14 @@ async fn batch_checks_scope_revision_after_edits_undo_redo_and_page_size() {
             .revision
     };
     let old = read(0).await.unwrap();
-    let changed = edit(AppMessage::Factory {
-        project: PROJECT,
-        factory: FACTORY,
-        action: FactoryAction::Mechanic {
+    let changed = edit(AppMessage::edit(
+        PROJECT,
+        FACTORY,
+        ScopeAction::Mechanic {
             mechanic: MechanicId(11),
             action: MechanicAction::SetTemperature(TemperatureEdit::Input(Some(75))),
         },
-    });
+    ));
     assert!(read(0).await.is_err());
     let new = read(changed).await.unwrap();
     assert_ne!(new, old);

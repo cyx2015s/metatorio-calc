@@ -1,5 +1,7 @@
 use super::*;
-use metatorio_runtime::{AppMessage, ApplicationAction, FactoryAction, HistoryAction};
+use metatorio_runtime::{
+    AppMessage, ApplicationAction, FactoryAction, HistoryAction, ScopeAction, TableAction,
+};
 
 fn params<T: serde::de::DeserializeOwned>(json: Value) -> Parameters<T> {
     Parameters(serde_json::from_value(json).unwrap())
@@ -32,13 +34,13 @@ async fn mcp_read_edit_retry_and_stale_undo_share_one_runtime_guard() {
         let result = payload(read(request).await.unwrap());
         assert_eq!(result["edit_guard"], *guard);
     }
-    let message = AppMessage::Factory {
-        project: ProjectId(1),
-        factory: FactoryId(2),
-        action: FactoryAction::SetName {
+    let message = AppMessage::edit(
+        ProjectId(1),
+        FactoryId(2),
+        ScopeAction::SetName {
             name: "first".into(),
         },
-    };
+    );
     let edit = |id: &str, expected: &Value| {
         mcp.dispatch(params(json!({
             "message":message, "expected":expected, "request_id":id,
@@ -296,9 +298,8 @@ async fn import_and_repeated_add_report_the_price_that_will_be_used() {
     let add = AppMessage::Factory {
         project: ProjectId(1),
         factory: FactoryId(2),
-        action: FactoryAction::ExternalInput(metatorio_runtime::ExternalInputAction::add(
-            metatorio_core::DualVar::Electricity,
-            9.0,
+        action: FactoryAction::Table(TableAction::ExternalInput(
+            metatorio_runtime::ExternalInputAction::add(metatorio_core::DualVar::Electricity, 9.0),
         )),
     };
     let receipt = payload(

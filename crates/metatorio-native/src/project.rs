@@ -109,17 +109,10 @@ pub struct Scope {
 }
 
 impl Scope {
-    pub fn factory(project: ProjectId, id: FactoryId) -> Self {
+    pub fn new(project: ProjectId, target: impl Into<AnalysisScope>) -> Self {
         Self {
             project,
-            target: AnalysisScope::Factory(id),
-        }
-    }
-
-    pub fn universe(project: ProjectId, id: UniverseId) -> Self {
-        Self {
-            project,
-            target: AnalysisScope::Universe(id),
+            target: target.into(),
         }
     }
 
@@ -127,52 +120,27 @@ impl Scope {
         state.document.scope(self.project, self.target)
     }
 
-    fn address(
-        self,
-        action: impl FnOnce() -> FactoryAction,
-        located: impl FnOnce() -> UniverseAction,
-    ) -> AppMessage {
-        let project = self.project;
-        match self.target {
-            AnalysisScope::Factory(factory) => AppMessage::Factory {
-                project,
-                factory,
-                action: action(),
-            },
-            AnalysisScope::Universe(universe) => AppMessage::Universe {
-                project,
-                universe,
-                action: located(),
-            },
-        }
-    }
-
     pub fn edit(self, mechanic: MechanicId, action: MechanicAction) -> AppMessage {
-        match self.target {
-            AnalysisScope::Factory(factory) => AppMessage::Factory {
-                project: self.project,
-                factory,
-                action: FactoryAction::Mechanic { mechanic, action },
-            },
-            AnalysisScope::Universe(universe) => AppMessage::Universe {
-                project: self.project,
-                universe,
-                action: UniverseAction::Mechanic { mechanic, action },
-            },
-        }
+        AppMessage::edit(
+            self.project,
+            self.target,
+            ScopeAction::Mechanic { mechanic, action },
+        )
     }
 
     pub fn toggle(self, mechanic: MechanicId, enabled: bool) -> AppMessage {
-        self.address(
-            || FactoryAction::MechanicList(MechanicListAction::SetEnabled { mechanic, enabled }),
-            || UniverseAction::MechanicList(MechanicListAction::SetEnabled { mechanic, enabled }),
+        AppMessage::edit(
+            self.project,
+            self.target,
+            ScopeAction::MechanicList(MechanicListAction::SetEnabled { mechanic, enabled }),
         )
     }
 
     pub fn solve(self) -> AppMessage {
-        self.address(
-            || FactoryAction::Solve(SolveAction::Recompute),
-            || UniverseAction::Solve(SolveAction::Recompute),
+        AppMessage::edit(
+            self.project,
+            self.target,
+            ScopeAction::Solve(SolveAction::Recompute),
         )
     }
 }

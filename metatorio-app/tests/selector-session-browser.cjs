@@ -115,7 +115,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
     });
     assert.deepEqual(shared.purposes, ['extract', 'dispose']);
     assert.equal(shared.requests, 2, 'a stale asynchronous picker must not open');
-    assert.ok(shared.messages.every(message => message.action.project === 1 && message.action.factory === 2));
+    assert.ok(shared.messages.every(message => message.scope === 'edit' && message.action.project === 1 && message.action.target.factory === 2));
     assert.deepEqual(shared.messages.map(message => message.action.action.mechanic), [
       {mechanic: 15, action: {'set-tile': 'water'}},
       {mechanic: 16, action: {'set-tile': 'lava'}},
@@ -138,9 +138,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
     });
     await modal.locator('.kind-tabs').getByRole('button', {name: '热', exact: true}).click();
     await modal.getByRole('button', {name: '添加', exact: true}).click();
-    await waitFor(async () => page.evaluate(() => window.__layoutCalls.some(c => c.command === 'dispatch' && c.args.message.action?.action?.['external-input']?.['set-flow']?.input === 700)));
-    const inputWrite = await page.evaluate(() => window.__layoutCalls.find(c => c.command === 'dispatch' && c.args.message.action?.action?.['external-input']?.['set-flow']?.input === 700).args.message);
-    assert.deepEqual(inputWrite, {scope: 'factory', action: {project: 1, factory: 2, action: {'external-input': {'set-flow': {input: 700, flow: 'Heat'}}}}});
+    await waitFor(async () => page.evaluate(() => window.__layoutCalls.some(c => c.command === 'dispatch' && c.args.message.action?.action?.table?.['external-input']?.['set-flow']?.input === 700)));
+    const inputWrite = await page.evaluate(() => window.__layoutCalls.find(c => c.command === 'dispatch' && c.args.message.action?.action?.table?.['external-input']?.['set-flow']?.input === 700).args.message);
+    assert.deepEqual(inputWrite, {scope: 'factory', action: {project: 1, factory: 2, action: {table: {'external-input': {'set-flow': {input: 700, flow: 'Heat'}}}}}});
     await inputPanel.getByRole('button', {name: '+ 添加外部输入', exact: true}).click();
     await page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
@@ -148,9 +148,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
     });
     await modal.locator('.kind-tabs').getByRole('button', {name: '热', exact: true}).click();
     await modal.getByRole('button', {name: '添加', exact: true}).click();
-    await waitFor(async () => page.evaluate(() => window.__layoutCalls.some(c => c.command === 'dispatch' && c.args.message.action?.action?.['external-input']?.add)));
-    const inputAdd = await page.evaluate(() => window.__layoutCalls.find(c => c.command === 'dispatch' && c.args.message.action?.action?.['external-input']?.add).args.message);
-    assert.deepEqual(inputAdd, {scope: 'factory', action: {project: 1, factory: 99, action: {'external-input': {add: {flow: 'Heat', penalty: 1}}}}});
+    await waitFor(async () => page.evaluate(() => window.__layoutCalls.some(c => c.command === 'dispatch' && c.args.message.action?.action?.table?.['external-input']?.add)));
+    const inputAdd = await page.evaluate(() => window.__layoutCalls.find(c => c.command === 'dispatch' && c.args.message.action?.action?.table?.['external-input']?.add).args.message);
+    assert.deepEqual(inputAdd, {scope: 'factory', action: {project: 1, factory: 99, action: {table: {'external-input': {add: {flow: 'Heat', penalty: 1}}}}}});
     // Full keyboard loop in Selector: Space in search box does not close modal, ArrowDown + Enter confirms selection.
     await page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
@@ -196,7 +196,7 @@ async function checkMechanicEdits(browser, url) {
         game.waiting = true;
         await game.hold;
       }
-      if (command === 'dispatch' && args.message.action?.action?.['mechanic-list']?.add) {
+      if (command === 'dispatch' && args.message.scope === 'factory' && args.message.action.action['add-mechanic']) {
         game.rows.push({...structuredClone(game.rows[0]), id:901});
         game.revision++;
         await new Promise(resolve => game.releaseAdd = resolve);

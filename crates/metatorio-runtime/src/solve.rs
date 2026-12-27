@@ -3135,8 +3135,8 @@ mod tests {
     use super::*;
     use crate::document::{MechanicKind, RecipeProductivity};
     use crate::message::{
-        ExternalInputAction, FactoryAction, MechanicAction, MechanicListAction, ProjectAction,
-        RuntimeCommand, SolveAction, TargetAction,
+        ExternalInputAction, FactoryAction, MechanicAction, ProjectAction, RuntimeCommand,
+        SolveAction, TargetAction,
     };
     use crate::{analysis::AnalysisScope, settings::fields, state::read::ReadScope};
     use metatorio_core::IdWithQuality;
@@ -3187,10 +3187,12 @@ mod tests {
                 .dispatch(AppMessage::Factory {
                     project,
                     factory,
-                    action: FactoryAction::Target(crate::message::TargetAction::SetAmount {
-                        target,
-                        amount: 1.0 + (i % 11) as f64,
-                    }),
+                    action: FactoryAction::Table(crate::TableAction::Target(
+                        crate::message::TargetAction::SetAmount {
+                            target,
+                            amount: 1.0 + (i % 11) as f64,
+                        },
+                    )),
                 })
                 .unwrap();
             let snapshot = runtime.solve_snapshot_inputs(project, factory).unwrap();
@@ -4198,44 +4200,44 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project: project_id,
                 factory: factory_id,
-                action: FactoryAction::MechanicList(MechanicListAction::add(MechanicKind::Recipe)),
+                action: FactoryAction::AddMechanic(crate::NewMechanic::new(MechanicKind::Recipe)),
             })
             .unwrap();
         let mechanic_id = factory_rows(&runtime, project_id, factory_id).row(0).id;
         runtime
-            .dispatch(AppMessage::Factory {
-                project: project_id,
-                factory: factory_id,
-                action: FactoryAction::Mechanic {
+            .dispatch(AppMessage::edit(
+                project_id,
+                factory_id,
+                crate::ScopeAction::Mechanic {
                     mechanic: mechanic_id,
                     action: MechanicAction::SetRecipe(IdWithQuality::new(
                         "iron-gear-wheel",
                         "normal",
                     )),
                 },
-            })
+            ))
             .unwrap();
         runtime
-            .dispatch(AppMessage::Factory {
-                project: project_id,
-                factory: factory_id,
-                action: FactoryAction::Mechanic {
+            .dispatch(AppMessage::edit(
+                project_id,
+                factory_id,
+                crate::ScopeAction::Mechanic {
                     mechanic: mechanic_id,
                     action: MechanicAction::SetMachine(IdWithQuality::new(
                         "assembling-machine-1",
                         "normal",
                     )),
                 },
-            })
+            ))
             .unwrap();
         runtime
             .dispatch(AppMessage::Factory {
                 project: project_id,
                 factory: factory_id,
-                action: FactoryAction::Target(TargetAction::add(
+                action: FactoryAction::Table(crate::TableAction::Target(TargetAction::add(
                     DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
-                )),
+                ))),
             })
             .unwrap();
 
@@ -4254,11 +4256,11 @@ mod tests {
         assert!(flows.iter().any(|item| item.amount > 0.0));
 
         let update = runtime
-            .dispatch(AppMessage::Factory {
-                project: project_id,
-                factory: factory_id,
-                action: FactoryAction::Solve(SolveAction::Recompute),
-            })
+            .dispatch(AppMessage::edit(
+                project_id,
+                factory_id,
+                crate::ScopeAction::Solve(SolveAction::Recompute),
+            ))
             .unwrap();
         assert!(update.commands.contains(&RuntimeCommand::Recompute {
             project: project_id,
@@ -4287,59 +4289,59 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::MechanicList(MechanicListAction::add(
+                action: FactoryAction::AddMechanic(crate::NewMechanic::new(
                     crate::document::MechanicKind::Recipe,
                 )),
             })
             .unwrap();
         let mechanic = factory_rows(&runtime, project, factory).row(0).id;
         runtime
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::Mechanic {
+                crate::ScopeAction::Mechanic {
                     mechanic,
                     action: MechanicAction::SetRecipe(metatorio_core::IdWithQuality::new(
                         "iron-gear-wheel",
                         "normal",
                     )),
                 },
-            })
+            ))
             .unwrap();
         runtime
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::Mechanic {
+                crate::ScopeAction::Mechanic {
                     mechanic,
                     action: MechanicAction::SetMachine(metatorio_core::IdWithQuality::new(
                         "assembling-machine-1",
                         "normal",
                     )),
                 },
-            })
+            ))
             .unwrap();
         runtime
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::Target(TargetAction::add(
+                action: FactoryAction::Table(crate::TableAction::Target(TargetAction::add(
                     DualVar::Item(metatorio_core::IdWithQuality::new(
                         "iron-gear-wheel",
                         "normal",
                     )),
                     1.0,
-                )),
+                ))),
             })
             .unwrap();
 
         // dispatch(solve:recompute) 产生 RuntimeCommand::Recompute → run_command。
         let update = runtime
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::Solve(SolveAction::Recompute),
-            })
+                crate::ScopeAction::Solve(SolveAction::Recompute),
+            ))
             .unwrap();
         let cmd = update
             .commands
@@ -4391,7 +4393,7 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::MechanicList(MechanicListAction::add(MechanicKind::Recipe)),
+                action: FactoryAction::AddMechanic(crate::NewMechanic::new(MechanicKind::Recipe)),
             })
             .unwrap();
         let mechanic = factory_rows(&runtime, project, factory).row(0).id;
@@ -4400,11 +4402,11 @@ mod tests {
             MechanicAction::SetMachine(IdWithQuality::new("assembling-machine-1", "normal")),
         ] {
             runtime
-                .dispatch(AppMessage::Factory {
+                .dispatch(AppMessage::edit(
                     project,
                     factory,
-                    action: FactoryAction::Mechanic { mechanic, action },
-                })
+                    crate::ScopeAction::Mechanic { mechanic, action },
+                ))
                 .unwrap();
         }
         // 目标需要 iron-plate，而仓库里没有任何 iron-plate 的来源。
@@ -4412,10 +4414,10 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::Target(TargetAction::add(
+                action: FactoryAction::Table(crate::TableAction::Target(TargetAction::add(
                     DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
-                )),
+                ))),
             })
             .unwrap();
         assert!(!factory_rows(&runtime, project, factory).strict_source());
@@ -4430,11 +4432,11 @@ mod tests {
 
         // 自动规划：严格供给 → iron-plate 无供给，必须报错而不是给一个借入的计划。
         let update = runtime
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::Solve(SolveAction::AutoPlan),
-            })
+                crate::ScopeAction::Solve(SolveAction::AutoPlan),
+            ))
             .unwrap();
         let command = update
             .commands
@@ -4503,7 +4505,9 @@ mod tests {
                 .dispatch(AppMessage::Factory {
                     project,
                     factory,
-                    action: FactoryAction::ExternalInput(ExternalInputAction::add(flow, 1.0)),
+                    action: FactoryAction::Table(crate::TableAction::ExternalInput(
+                        ExternalInputAction::add(flow, 1.0),
+                    )),
                 })
                 .unwrap();
         }
@@ -4511,10 +4515,10 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::Target(TargetAction::add(
+                action: FactoryAction::Table(crate::TableAction::Target(TargetAction::add(
                     DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
-                )),
+                ))),
             })
             .unwrap();
         assert!(
@@ -4523,11 +4527,11 @@ mod tests {
         );
 
         let update = runtime
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::Solve(SolveAction::AutoPlan),
-            })
+                crate::ScopeAction::Solve(SolveAction::AutoPlan),
+            ))
             .unwrap();
         let command = update
             .commands
@@ -4580,7 +4584,9 @@ mod tests {
                 .dispatch(AppMessage::Factory {
                     project,
                     factory,
-                    action: FactoryAction::ExternalInput(ExternalInputAction::add(flow, 1.0)),
+                    action: FactoryAction::Table(crate::TableAction::ExternalInput(
+                        ExternalInputAction::add(flow, 1.0),
+                    )),
                 })
                 .unwrap();
         }
@@ -4588,10 +4594,10 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::Target(TargetAction::add(
+                action: FactoryAction::Table(crate::TableAction::Target(TargetAction::add(
                     DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
-                )),
+                ))),
             })
             .unwrap();
         let snapshot = runtime.solve_snapshot_inputs(project, factory).unwrap();
@@ -4671,7 +4677,7 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::MechanicList(MechanicListAction::add(MechanicKind::Recipe)),
+                action: FactoryAction::AddMechanic(crate::NewMechanic::new(MechanicKind::Recipe)),
             })
             .unwrap();
         let mechanic = factory_rows(&runtime, project, factory).row(0).id;
@@ -4680,21 +4686,21 @@ mod tests {
             MechanicAction::SetMachine(IdWithQuality::new("assembling-machine-1", "normal")),
         ] {
             runtime
-                .dispatch(AppMessage::Factory {
+                .dispatch(AppMessage::edit(
                     project,
                     factory,
-                    action: FactoryAction::Mechanic { mechanic, action },
-                })
+                    crate::ScopeAction::Mechanic { mechanic, action },
+                ))
                 .unwrap();
         }
         runtime
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::Target(TargetAction::add(
+                action: FactoryAction::Table(crate::TableAction::Target(TargetAction::add(
                     DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
-                )),
+                ))),
             })
             .unwrap();
 
@@ -4716,10 +4722,12 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::Target(crate::message::TargetAction::SetAmount {
-                    target,
-                    amount: 42.0,
-                }),
+                action: FactoryAction::Table(crate::TableAction::Target(
+                    crate::message::TargetAction::SetAmount {
+                        target,
+                        amount: 42.0,
+                    },
+                )),
             })
             .unwrap();
         let after = runtime.solve_factory(project, factory).unwrap();
@@ -4841,13 +4849,13 @@ mod tests {
 
         // 另一个工厂改名：不影响目标工厂 → 仍然匹配（修复点）。
         runtime
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
-                factory: other,
-                action: FactoryAction::SetName {
+                other,
+                crate::ScopeAction::SetName {
                     name: "renamed".to_string(),
                 },
-            })
+            ))
             .unwrap();
         assert!(
             runtime.document_matches(&snapshot),
@@ -4875,7 +4883,7 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory: planned,
-                action: FactoryAction::MechanicList(MechanicListAction::add(MechanicKind::Recipe)),
+                action: FactoryAction::AddMechanic(crate::NewMechanic::new(MechanicKind::Recipe)),
             })
             .unwrap();
         assert!(
@@ -4904,7 +4912,7 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::MechanicList(MechanicListAction::add(MechanicKind::Recipe)),
+                action: FactoryAction::AddMechanic(crate::NewMechanic::new(MechanicKind::Recipe)),
             })
             .unwrap();
         let mechanic = factory_rows(&runtime, project, factory).row(0).id;
@@ -4913,21 +4921,21 @@ mod tests {
             MechanicAction::SetMachine(IdWithQuality::new("assembling-machine-1", "normal")),
         ] {
             runtime
-                .dispatch(AppMessage::Factory {
+                .dispatch(AppMessage::edit(
                     project,
                     factory,
-                    action: FactoryAction::Mechanic { mechanic, action },
-                })
+                    crate::ScopeAction::Mechanic { mechanic, action },
+                ))
                 .unwrap();
         }
         runtime
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::Target(TargetAction::add(
+                action: FactoryAction::Table(crate::TableAction::Target(TargetAction::add(
                     DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
-                )),
+                ))),
             })
             .unwrap();
 
