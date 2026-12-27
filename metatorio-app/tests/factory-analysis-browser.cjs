@@ -77,8 +77,10 @@ withBrowser({
     let revision = 1;
     const committed = () => ({revision:++revision,changed:true,created:{},commands:[],history:{can_undo:true,can_redo:false}});
     window.silentLimit = max => { factory.budgets[0].max = max; revision++; };
+    window.changeDisplay = () => { factory.inspection_settings = {'demo.groups@1':'false'}; revision++; };
     ipc.invoke = async (cmd,args={}) => {
-      if (cmd === 'sync_document') return { ...await base(cmd, args), revision };
+      if (cmd === 'sync_document') return { ...await base(cmd, args), revision,
+        inspection_catalog:[{field:'demo.groups@1', label:'显示分组', default_json:'true'}] };
       if (cmd === 'plugin:event|listen' && args.event === 'document-changed') {
         window.externalFactoryEdit = () => {
           factory.targets[0].amount += 1;
@@ -214,6 +216,13 @@ withBrowser({
     await dialog.getByRole('button',{name:/^缺少影子价/}).click();
     await dialog.locator('.terms span.loss').first().waitFor();
     await capture('quotes');
+    await page.evaluate(async () => {
+      const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
+      window.changeDisplay();
+      await runtime.refresh();
+      await new Promise(requestAnimationFrame);
+    });
+    assert.ok(await dialog.locator('.terms span.loss').first().isVisible(), 'display-only edits keep the price comparison');
     await page.evaluate(() => window.externalFactoryEdit());
     await dialog.getByText(/工厂或规划偏好已更改/).waitFor();
     assert.equal(await dialog.locator('button.recipe').count(),0);

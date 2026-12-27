@@ -13,6 +13,7 @@
   import RichText from "$lib/ui/RichText.svelte";
   import ProjectEstimates from "$lib/ui/ProjectEstimates.svelte";
   import SettingsScope from "./SettingsScope.svelte";
+  import InspectionSettings from "./InspectionSettings.svelte";
   import { underflowed } from "./input";
   import type { OpenSelectorFn } from "$lib/ui/PlanningPreferencesModal.svelte";
   import { beginEdit, commitToggle, continueEdit, editGuard, sameEdit } from "./edit-guard";
@@ -131,6 +132,7 @@
 {#if project}
   <section class="panel">
     <SettingsScope />
+    <InspectionSettings />
   </section>
   <section class="panel">
     <div class="section-head">

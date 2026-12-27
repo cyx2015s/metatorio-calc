@@ -19,6 +19,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
     window.__TAURI_INTERNALS__.invoke = async (cmd, args = {}) => {
       if (cmd === 'sync_document') return {
         ...await invoke(cmd, args), session:'analysis', revision:state.rev, context_generations:[[1,state.game]],
+        inspection_catalog:[{field:'demo.inspection@1', label:'显示分类', default_json:'true'}],
         solve_generations:{factories:[[1,2,state.generation],[1,3,state.rev]],
           universes:(project.universes ?? []).map(u => [project.id, u.id, state.generation])},
       };
@@ -170,6 +171,50 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
   assert.equal(universeEdit.message.action.action['set-budgets'].expected[0].max, 15);
   assert.deepEqual(universeEdit.expected, {session:'analysis', project:1, revision:8, context_generation:3});
   assert.equal(await page.evaluate(() => window.__layoutDocument.projects[0].factories[0].budgets[0].max), 7);
+  // Display controls may change independently of the plan generation.
+  // An inherited edit must retire the frontier, but pinning the same value,
+  // a masked project edit and an unknown field should keep the new report.
+  await open();
+  const display = async (local, project, revision) => {
+    await page.evaluate(({local, project}) => {
+      const p = window.__layoutDocument.projects[0];
+      p.inspection_settings = project;
+      p.universes[0].inspection_settings = local;
+    }, {local, project});
+    await refresh({rev:revision});
+  };
+  const off = {'demo.inspection@1':'false'};
+  await display(undefined, off, 10);
+  assert.equal(await plot.count(), 0, 'project inspection settings changed');
+  await start.click();
+  await plot.waitFor();
+  await display(off, off, 11);
+  await display({...off, 'demo.inspection@2':'null'}, {}, 12);
+  assert.equal(await plot.count(), 1, 'effective inspection settings unchanged');
+  await display(undefined, {}, 13);
+  assert.equal(await plot.count(), 0, 'inheritance changed the effective value');
+  await page.evaluate(() => { delete window.originTest.resume; window.originTest.hold = true; });
+  await start.click();
+  await waitFor(() => page.evaluate(() => !!window.originTest.resume));
+  await display(undefined, off, 14);
+  await page.evaluate(() => window.originTest.resume());
+  await refresh({});
+  assert.ok(await page.evaluate(() => window.originTest.cancelled.includes(window.originTest.jobs.at(-1))));
+  assert.equal(await plot.count(), 0, 'do not publish late observations after undo');
+  // Once confirmed, the handle belongs to the numeric commit. A concurrent
+  // presentation change must not cancel it or hide the submitted selection.
+  await page.evaluate(() => delete window.originTest.release);
+  await dialog.getByLabel('机制范围').selectOption('all');
+  await start.click();
+  await plot.waitFor();
+  await button('应用此折点…').click();
+  await button('确认应用并重算').click();
+  await waitFor(() => page.evaluate(() => !!window.originTest.release));
+  await display(undefined, {}, 15);
+  assert.equal(await page.evaluate(() => window.originTest.cancelled.includes(window.originTest.jobs.at(-1))), false);
+  assert.ok(await dialog.locator('.dot').first().isDisabled());
+  await page.evaluate(() => window.originTest.release());
+  await dialog.waitFor({state:'detached'});
   assert.deepEqual(errors, []);
   console.log('Analysis generations passed: contexts, overlapping requests, guard, ABA, candidate drafts and apply.');
 }).catch(error => {console.error(error); process.exitCode = 1;});

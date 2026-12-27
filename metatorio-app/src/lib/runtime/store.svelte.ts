@@ -22,7 +22,7 @@ import {
 } from "./theme-fonts.ts";
 import { MechanicFlowCache, MechanicFlowPages } from "$lib/mechanic-filter";
 import { diagnosticFrom } from "$lib/diagnostic";
-import type { AnalysisScope, Budget_Deserialize, SettingKey } from "./bindings";
+import type { AnalysisScope, Budget_Deserialize, InspectionControl, SettingKey } from "./bindings";
 // 基于 Svelte 5 runes 的状态存储，连接前端界面与 Tauri 运行时。
 //
 // `runtime` 为全局单例：UI 响应式读取其 $state 字段并调用其方法发送 AppMessage。
@@ -115,6 +115,7 @@ class RuntimeStore {
   // Published documents are immutable. Only the root is reactive. Never
   // wrap all entries in proxies or mutate a previously accepted snapshot.
   document = $state.raw<AppDocument | null>(null);
+  inspectionCatalog = $state.raw<InspectionControl[]>([]);
   private documentRevision: number | null = null;
   // Even an untracked full reply has a revision for reads. A dispatch
   // acknowledgement can be newer than the document actually on screen.
@@ -469,6 +470,7 @@ class RuntimeStore {
     const newSession = replaced();
     this.publishedRevision = reply.revision;
     this.session = reply.session;
+    this.inspectionCatalog = reply.inspection_catalog ?? [];
     this.offlineGenerations = offline;
     // The active game can be replaced without a document edit, including
     // while a solve event is queued. Always process a 'current' receipt too.

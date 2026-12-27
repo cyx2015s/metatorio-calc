@@ -35,7 +35,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
     const ipc = window.__TAURI_INTERNALS__, base = ipc.invoke;
     ipc.invoke = async (cmd, args) => {
       if (cmd === 'sync_document') return {
-        session: 'scope', revision: probe.revision, history, context_generations: document.projects.map(p => [p.id, probe.game]),
+        session: probe.session ?? 'scope', revision: probe.revision, history: { ...history },
+        inspection_catalog: probe.controls, context_generations: document.projects.map(p => [p.id, probe.game]),
         update: { kind: 'full', tracked: true, document: structuredClone(document) },
       };
       if (cmd === 'effective_quality_limit') {
@@ -62,16 +63,21 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
         status: { solved: { cost: 0, mechanics: [], flows: [] } },
       };
       const message = args?.message;
-      if (cmd !== 'dispatch' || !['project', 'settings'].includes(message?.scope)) return base(cmd, args);
+      if (cmd !== 'dispatch' || !['project', 'settings', 'inspection', 'history'].includes(message?.scope)) return base(cmd, args);
       probe.writes.push(structuredClone(args));
       const next = probe.next;
       probe.next = null;
       if (!next) throw Error('unexpected settings write');
-      if (next.reject) throw Error(next.reject);
+      if (next.hold) await new Promise(resolve => { probe.release = resolve; });
+      if (next.reject) throw typeof next.reject === 'string' ? Error(next.reject) : next.reject;
       if (next.settings) Object.assign(project.settings, next.settings);
       if (next.local) f.overrides = next.local;
       if (next.universe) project.universes[0].overrides = next.universe;
-      return { history, changed: true, revision: ++probe.revision, created: {}, commands: [] };
+      for (const [scope, settings] of Object.entries(next.inspections ?? {})) {
+        ({ project, factory: f, universe: project.universes[0] })[scope].inspection_settings = settings;
+      }
+      Object.assign(history, next.history);
+      return { history: { ...history }, changed: true, revision: ++probe.revision, created: {}, commands: [] };
     };
   }, local);
   await page.goto(url, { timeout: 60000 });
@@ -88,7 +94,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   const active = () => page.locator('.scale-btn[aria-pressed=true]').innerText();
   const settings = (target, action) => ({ scope: 'settings', action: { project: 1, target, action } });
   const factory = action => settings({ factory: 2 }, action);
-  const write = async (snapshot, run, message) => {
+  const write = async (snapshot, run, message, guard = {}) => {
     const revision = await page.evaluate(next => {
       window.probe.next = next;
       return window.probe.revision;
@@ -96,7 +102,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
     await run();
     await page.waitForFunction(() => !window.probe.runtime.busy && !window.probe.next);
     const calls = await page.evaluate(() => window.probe.writes.splice(0));
-    assert.deepEqual(calls, [{ message, expected: { session: 'scope', revision, project: 1, context_generation: 5 } }]);
+    const expected = message.scope === 'history' ? null
+      : { session: 'scope', revision, project: 1, context_generation: 5, ...guard };
+    assert.deepEqual(calls, [{ message, expected }]);
   };
 
   // Project mode is independent of what is currently being solved.
@@ -271,8 +279,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
     assert.ok(reads.some(r => r.cmd === cmd && r.target?.universe === 9));
   }
   await checkQualityHint(page, button, qualityHint);
+  await checkInspectionSettings(page, button, write);
   assert.deepEqual(errors, []);
-  console.log('Scoped settings passed: overrides, project edits, batch inheritance, access, planning, implicit quality, selection ABA and late reads.');
+  console.log('Scoped settings passed: overrides, project edits, inheritance, access, planning, implicit quality, plugin settings, history and stale replies.');
 }).catch(error => { console.error(error); process.exitCode = 1; });
 
 async function checkQualityHint(page, button, hint) {
@@ -369,4 +378,124 @@ async function checkQualityHint(page, button, hint) {
   await hint.filter({ hasText: /当前数据中没有.*普通/ }).waitFor();
   assert.equal(await limit.inputValue(), 'removed-quality');
   assert.deepEqual(await page.evaluate(() => window.probe.writes), [], 'a quality read never edits old documents');
+}
+
+async function checkInspectionSettings(page, button, write) {
+  const panel = page.locator('details').filter({ has: page.locator('summary', { hasText: '分析插件' }) });
+  const open = () => panel.locator('summary').click();
+  assert.equal(await panel.count(), 0, 'empty catalog and no saved values');
+  const flag = 'demo.groups@1', config = 'sample.layout@3';
+  const unavailable = { 'demo.groups@2': 'false' };
+  const initial = '{"key":9007199254740993}', text = '{ "key": 18446744073709551615 }';
+  const catalog = [
+    { field: flag, label: '显示分组', default_json: 'true' },
+    { field: config, label: '分析布局', default_json: initial },
+  ];
+  await page.evaluate(async ({ catalog, unavailable }) => {
+    const p = window.probe;
+    p.controls = catalog;
+    window.__layoutDocument.projects[0].inspection_settings = unavailable;
+    ++p.revision;
+    await p.runtime.refresh();
+    await p.runtime.selectProject(1);
+    await p.runtime.selectUniverse(9);
+    p.runtime.editSettingsLocally(false);
+  }, { catalog, unavailable });
+  const groups = panel.getByRole('group', { name: '显示分组' });
+  const layout = panel.getByRole('group', { name: '分析布局' });
+  const checkbox = groups.getByRole('checkbox');
+  const editor = layout.getByRole('textbox');
+  const click = (name, row = groups) => () => button(name, row).click();
+  const toggle = () => checkbox.click();
+  const set = json => ({ set: { json } });
+  const send = (target, field, action, snapshot, run, guard = {}) => write(snapshot, run,
+    { scope: 'inspection', action: { project: 1, target, field, action } }, { context_generation: 6, ...guard });
+  const off = { ...unavailable, [flag]: 'false' };
+  await open();
+  await panel.getByText('demo.groups@2').waitFor();
+  assert.equal(await panel.getByRole('group').count(), 2, 'a different version stays read-only');
+  assert.ok(await checkbox.isChecked());
+  await send(null, flag, set('true'), { inspections: { project: { ...unavailable, [flag]: 'true' } } },
+    click('固定为项目值'));
+  await send(null, flag, set('false'), { reject: '插件拒绝' }, toggle);
+  assert.ok(await checkbox.isChecked(), 'no optimistic value after rejection');
+  await send(null, flag, set('false'), { inspections: { project: off } }, toggle);
+  assert.equal(await checkbox.isChecked(), false);
+
+  // The server, not the WebView, validates JSON and owns numeric precision.
+  const edit = click('编辑 JSON', layout), submit = click('应用', layout);
+  await edit();
+  assert.equal(await editor.inputValue(), initial);
+  await editor.fill('{"invalid":');
+  await send(null, config, set('{"invalid":'), { reject: 'JSON 不完整' }, submit);
+  await layout.getByRole('alert').filter({ hasText: 'JSON 不完整' }).waitFor();
+  assert.equal(await editor.inputValue(), '{"invalid":');
+  await editor.fill(text);
+  const revision = await page.evaluate(async field => {
+    const p = window.probe;
+    window.__layoutDocument.projects[0].inspection_settings[field] = '{"key":1}';
+    const before = p.revision++;
+    await p.runtime.refresh();
+    return before;
+  }, config);
+  await send(null, config, set(text), { reject: { code: 'stale-edit', message: '版本已过期' } }, submit, { revision });
+  await layout.getByRole('alert').filter({ hasText: '版本已过期' }).waitFor();
+  assert.equal(await editor.inputValue(), text);
+  await button('放弃草稿', layout).click();
+  await edit();
+  assert.equal(await editor.inputValue(), '{"key":1}');
+  await editor.fill(text);
+  const saved = { ...off, [config]: '{"key":18446744073709551615}' };
+  const history = { can_undo: true, can_redo: false, focus: { project: 1 } };
+  await send(null, config, set(text), { inspections: { project: saved }, history }, submit);
+  assert.equal(await layout.locator('code').innerText(), saved[config]);
+  await page.setViewportSize({ width: 1024, height: 690 });
+  assert.ok(await panel.evaluate(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1));
+  await page.setViewportSize({ width: 1420, height: 880 });
+  await write({ inspections: { project: { ...off, [config]: '{"key":1}' } }, history: { ...history, can_redo: true } },
+    () => page.evaluate(() => window.probe.runtime.undo()), { scope: 'history', action: 'undo' });
+  assert.equal(await layout.locator('code').innerText(), '{"key":1}');
+  await write({ inspections: { project: saved }, history },
+    () => page.evaluate(() => window.probe.runtime.redo()), { scope: 'history', action: 'redo' });
+  assert.equal(await layout.locator('code').innerText(), saved[config]);
+
+  await button('当前工厂').click();
+  await open();
+  assert.equal(await checkbox.isChecked(), false, 'universe inherits false');
+  await send({ universe: 9 }, flag, 'localize', { inspections: { universe: { [flag]: 'false' } } }, click('复制到本厂'));
+  await button('项目默认').click();
+  await open();
+  await send(null, flag, 'reset', { inspections: { project: { ...unavailable, [config]: saved[config] } } }, click('恢复插件默认'));
+  assert.ok(await checkbox.isChecked());
+  await button('当前工厂').click();
+  await open();
+  assert.equal(await checkbox.isChecked(), false, 'a local copy no longer follows the project');
+  await send({ universe: 9 }, flag, 'reset', { inspections: { universe: {} } }, click('恢复继承'));
+  assert.ok(await checkbox.isChecked());
+  await edit();
+  await editor.fill('unsaved');
+  await page.evaluate(() => window.probe.runtime.selectFactory(2));
+  await open();
+  assert.equal(await editor.count(), 0, 'do not transfer a draft from a different target');
+  await send({ factory: 2 }, flag, set('false'), { inspections: { factory: { [flag]: 'false' } } }, toggle);
+
+  // Same numeric addresses in a new workspace, but no plugin installed.
+  await edit();
+  await editor.fill(text);
+  await send({ factory: 2 }, config, set(text), { hold: true, reject: 'old response' }, async () => {
+    await submit();
+    await page.waitForFunction(() => !!window.probe.release);
+    assert.ok(await editor.isDisabled());
+    await page.evaluate(async () => {
+      const p = window.probe;
+      p.session = 'another-host';
+      p.controls = undefined;
+      await p.runtime.refresh();
+      p.release();
+    });
+  });
+  await open();
+  assert.equal(await panel.locator('button, input, textarea').count(), 0);
+  await panel.getByText(config).waitFor();
+  assert.equal(await page.getByText('old response').count(), 0);
 }

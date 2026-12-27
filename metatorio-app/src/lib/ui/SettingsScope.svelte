@@ -51,7 +51,7 @@
       {#if local}
         <p>未覆盖的设置跟随项目。编辑列表或估算时，本厂会复制整项设置。</p>
         <details>
-          <summary>管理继承 · 已覆盖 {overrides.size} / {fields.length} 项</summary>
+          <summary>管理继承 · 内置设置已覆盖 {overrides.size} / {fields.length} 项</summary>
           <fieldset disabled={pending}>
             <legend>选择要复制或恢复的设置</legend>
             <label><input type="checkbox" checked={checked.length === fields.length}
@@ -75,7 +75,7 @@
           {#if error}<p role="alert">{error}</p>{/if}
         </details>
       {:else}
-        <p>更改默认值会影响所有继承该项的工厂。当前工厂已覆盖 {overrides.size} 项。</p>
+        <p>更改默认值会影响所有继承该项的工厂。当前工厂已覆盖 {overrides.size} 项内置设置。</p>
       {/if}
     {/if}
   </div>

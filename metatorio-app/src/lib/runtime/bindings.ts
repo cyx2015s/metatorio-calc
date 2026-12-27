@@ -440,6 +440,13 @@ export type AppMessage_Deserialize = { scope: "application"; action: Application
 	target: AnalysisScope,
 	action: SettingAction_Deserialize,
 } } |
+/**  只读分析的显示参数。target 为空时编辑项目默认值。 */
+{ scope: "inspection"; action: {
+	project: ProjectId,
+	target?: AnalysisScope | null,
+	field: string,
+	action: InspectionAction,
+} } |
 /**  只禁用设备检查确认的不兼容行。必须使用检查时的 EditGuard 提交。 */
 { scope: "disable-incompatible"; action: {
 	project: ProjectId,
@@ -472,6 +479,13 @@ export type AppMessage_Serialize = { scope: "application"; action: ApplicationAc
 	project: ProjectId,
 	target: AnalysisScope,
 	action: SettingAction_Serialize,
+} } |
+/**  只读分析的显示参数。target 为空时编辑项目默认值。 */
+{ scope: "inspection"; action: {
+	project: ProjectId,
+	target: AnalysisScope | null,
+	field: string,
+	action: InspectionAction,
 } } |
 /**  只禁用设备检查确认的不兼容行。必须使用检查时的 EditGuard 提交。 */
 { scope: "disable-incompatible"; action: {
@@ -1621,6 +1635,7 @@ export type DocumentSync_Deserialize = {
 	 *  authorize numerical results, so keep them separate from loaded games.
 	 */
 	offline_generations: ([ProjectId, number])[],
+	inspection_catalog: InspectionControl[],
 	revision: number,
 	history: HistoryStatus_Deserialize,
 	/**
@@ -1644,6 +1659,7 @@ export type DocumentSync_Serialize = {
 	 *  authorize numerical results, so keep them separate from loaded games.
 	 */
 	offline_generations: ([ProjectId, number])[],
+	inspection_catalog?: InspectionControl[],
 	revision: number,
 	history: HistoryStatus_Serialize,
 	/**
@@ -2096,6 +2112,7 @@ export type FactoryDocument_Deserialize = {
 	budgets?: Budget_Deserialize[],
 	/**  Only fields explicitly owned by this factory are saved here. */
 	overrides?: LocalSettings_Deserialize,
+	inspection_settings?: InspectionSettings,
 };
 
 export type FactoryDocument_Serialize = {
@@ -2112,6 +2129,7 @@ export type FactoryDocument_Serialize = {
 	budgets?: Budget_Serialize[],
 	/**  Only fields explicitly owned by this factory are saved here. */
 	overrides?: LocalSettings_Serialize,
+	inspection_settings?: InspectionSettings,
 };
 
 export type FactoryExchangeInput = FactoryExchangeInput_Serialize | FactoryExchangeInput_Deserialize;
@@ -2790,11 +2808,31 @@ export type InfiniteTechLevel_Serialize = {
  */
 export type InputSide = "any" | "same" | "north" | "east" | "south" | "west";
 
+/**  JSON text preserves integer precision over the WebView boundary. */
+export type InspectionAction = { set: {
+	json: string,
+} } | "localize" |
+/**  Resume inheritance, or restore the registered default at the project. */
+"reset";
+
+/**  Neutral controls for a frozen host registry. JSON stays text across the wire. */
+export type InspectionControl = {
+	field: string,
+	label: string,
+	default_json: string,
+};
+
 export type InspectionFact = {
 	label: string,
 	value: number | null,
 	unit: string,
 };
+
+/**
+ *  File and wire view. Only a host registry can bind these strings to
+ *  columns. Missing inspectors cannot affect any mathematical input.
+ */
+export type InspectionSettings = { [key in string]: string };
 
 /**  物品燃料组件。 */
 export type ItemFuelMechanic = ItemFuelMechanic_Serialize | ItemFuelMechanic_Deserialize;
@@ -4060,6 +4098,7 @@ export type ProjectDocument_Deserialize = {
 	factories?: FactoryDocument_Deserialize[],
 	/**  宇宙工厂与普通工厂并列。每座工厂逐项继承项目默认值。 */
 	universes?: UniverseDocument_Deserialize[],
+	inspection_settings?: InspectionSettings,
 };
 
 export type ProjectDocument_Serialize = {
@@ -4072,6 +4111,7 @@ export type ProjectDocument_Serialize = {
 	factories: FactoryDocument_Serialize[],
 	/**  宇宙工厂与普通工厂并列。每座工厂逐项继承项目默认值。 */
 	universes: UniverseDocument_Serialize[],
+	inspection_settings?: InspectionSettings,
 };
 
 export type ProjectFileOpen = ProjectFileOpen_Serialize | ProjectFileOpen_Deserialize;
@@ -5636,6 +5676,7 @@ export type UniverseDocument_Deserialize = {
 	budgets?: Budget_Deserialize[],
 	/**  Only fields explicitly owned by this factory are saved here. */
 	overrides?: LocalSettings_Deserialize,
+	inspection_settings?: InspectionSettings,
 };
 
 /**  跨地点联合规划的宇宙工厂。 */
@@ -5652,6 +5693,7 @@ export type UniverseDocument_Serialize = {
 	budgets?: Budget_Serialize[],
 	/**  Only fields explicitly owned by this factory are saved here. */
 	overrides?: LocalSettings_Serialize,
+	inspection_settings?: InspectionSettings,
 };
 
 export type UniverseId = number;

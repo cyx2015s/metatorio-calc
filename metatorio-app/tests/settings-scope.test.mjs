@@ -72,6 +72,11 @@ test('only effective numeric changes invalidate scoped solves and implicit sourc
   };
   const project = fixture(local);
   const initial = signatures(project);
+  const display = structuredClone(project);
+  display.inspection_settings = { 'demo.layout@1': 'null' };
+  display.factories[0].inspection_settings = { 'demo.layout@1': 'false' };
+  display.universes[0].inspection_settings = { 'missing.layout@1': '18446744073709551615' };
+  assert.deepEqual(signatures(display), initial, 'inspection settings do not affect numerical inputs');
   const defaults = { ...project, settings: { ...project.settings, mining_productivity: 0.8 } };
   assert.deepEqual(signatures(defaults).map((s, i) => s !== initial[i]), [false, true, false, true, false, true]);
   const changed = values => signatures(fixture([...local, ...values])).map((s, i) => s !== initial[i]);

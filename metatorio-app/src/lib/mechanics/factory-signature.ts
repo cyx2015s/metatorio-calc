@@ -8,7 +8,7 @@ export function factorySolveSignatures(document: AppDocument | null): Map<string
   const signatures = new Map<string, string>();
   for (const defaults of document?.projects ?? []) {
     for (const factory of defaults.factories) {
-      const { name, id, mechanics, targets, external_inputs, target_expressions, overrides, ...environment } = factory;
+      const { name, id, mechanics, targets, external_inputs, target_expressions, overrides, inspection_settings, ...environment } = factory;
       const project = effectiveProject(defaults, overrides);
       const { time_scale, ...settings } = project.settings;
       signatures.set(`${project.id}:${id}`, JSON.stringify([project.context_id, project.planning?.ignore_surface_conditions ?? false, settings, environment, {

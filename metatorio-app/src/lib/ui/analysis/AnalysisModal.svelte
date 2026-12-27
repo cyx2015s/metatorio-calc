@@ -6,6 +6,7 @@
   import { richTextPlain } from "../../rich-text";
   import { analyzeFactory, cancelAnalysis, onAnalysisProgress, universePreview } from "../../runtime/client";
   import { runtime } from "../../runtime/store.svelte";
+  import { inspectionValue } from "../../runtime/project-settings";
   import type {
     AnalysisProgress, AnalysisReport_Serialize as Report, AnalysisRequest_Deserialize as Request,
     Budget_Serialize as Budget, Indicator_Serialize as Indicator, LinearIndicator_Serialize as Definition,
@@ -76,7 +77,8 @@
   let tolerance = $state(1e-6);
   let sources = $state.raw<Resource[]>([]);
   let running = $state(false);
-  let saving = $state(false);
+  let commit = $state<"budgets" | "frontier">();
+  const saving = $derived(commit != null);
   const locked = $derived(saving || reading);
   let progress = $state.raw<AnalysisProgress>();
   let report = $state.raw<Report>();
@@ -89,6 +91,19 @@
   const settings = $derived(project.settings);
   const planning = $derived(project.planning);
   const selected = $derived(universe ?? factory);
+  // Inspection edits replace the scope object, but cannot affect budgets,
+  // prices or candidate policies. Compare branch references, never all rows.
+  let planKeys: readonly unknown[] = [];
+  const plan = $derived.by(() => {
+    const { inspection_settings, ...source } = selected;
+    const keys = Object.entries(source).flat();
+    if (!sameKeys(planKeys, keys)) planKeys = keys;
+    return planKeys;
+  });
+  const limits = $derived(selected.budgets);
+  const inspections = $derived(runtime.inspectionCatalog.flatMap(control => [
+    control.field, inspectionValue(control, project.inspection_settings, selected.inspection_settings),
+  ]));
   const version = $derived(runtime.analysisVersion({
     project: project.id, factory: factory.id, kind: universe ? "universe" : undefined,
   }));
@@ -97,7 +112,7 @@
     return runtime.captureEdit(project.id).context_generation;
   });
   const context = $derived(runtime.effectiveContextId);
-  const inputs = $derived({ selected, settings, planning, version, context, game });
+  const inputs = $derived({ plan, limits, settings, planning, version, context, game });
   let previousInputs = untrack(() => inputs);
   let disposed = false;
   // Definitions are immutable here. Imports and refreshed snapshots replace
@@ -123,7 +138,7 @@
   const baselineKeys = $derived(expected.flatMap(budgetKeys));
   const modified = $derived(!sameKeys(draftKeys, baselineKeys));
   const activeQuery = $derived(mode === "frontier"
-    ? [mode, scope, metricKey(x), metricKey(y), budget, tolerance, invalidFields.size, ...draftKeys]
+    ? [mode, scope, metricKey(x), metricKey(y), budget, tolerance, invalidFields.size, ...draftKeys, ...inspections]
     : [mode, scope]);
   const validation = $derived.by(() => {
     if (invalidFields.size) return "预算或罚值输入不完整，或数值超出可表示范围";
@@ -199,7 +214,9 @@
   }
   $effect(() => {
     const current = activeQuery;
-    if (previousQuery && !sameKeys(previousQuery, current)) clear();
+    // Once handed to applyFrontier, the handle belongs to the transaction.
+    // A display-only edit must not race it with cancelAnalysis.
+    if (previousQuery && !sameKeys(previousQuery, current) && commit !== "frontier") clear();
     previousQuery = current;
   });
 
@@ -217,7 +234,7 @@
     if (previousInputs === current) return;
     const changedGame = current.game !== previousInputs.game || current.context !== previousInputs.context
       || draftGuard.session !== runtime.captureEdit(project.id).session;
-    const changedLimits = previousInputs.selected.budgets !== current.selected.budgets;
+    const changedLimits = previousInputs.limits !== current.limits;
     const dirty = modified || !!invalidFields.size;
     previousInputs = current;
     clear();
@@ -284,7 +301,7 @@
   async function save(index?: number) {
     if (locked || running || disposed || review || validation || previousInputs !== inputs) return;
     if (index != null && (!runId || !report?.result.frontier?.points[index])) return;
-    saving = true;
+    commit = index == null ? "budgets" : "frontier";
     error = "";
     hint = "";
     try {
@@ -319,7 +336,7 @@
         error = message;
       }
     } finally {
-      saving = false;
+      commit = undefined;
     }
   }
 

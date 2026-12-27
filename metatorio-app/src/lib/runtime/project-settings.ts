@@ -1,4 +1,4 @@
-import { SETTINGS_CATALOG, type AnalysisScope, type SettingKey } from "./bindings.ts";
+import { SETTINGS_CATALOG, type AnalysisScope, type InspectionControl, type InspectionSettings, type SettingKey } from "./bindings.ts";
 import type { FactoryDocument, OrbitalTransportCosts, PlanningPreferences, ProjectAction, ProjectDocument, ProjectSettings } from "./types";
 
 export const DEFAULT_ORBITAL_TRANSPORT_COSTS = {
@@ -27,6 +27,11 @@ export const planningToggles = SETTINGS_CATALOG.filter(
 // Only registered whole-value edits are allowed. Keep the field and
 // its value paired, including an explicit null quality limit.
 export type DirectSetting = Extract<ProjectAction, { "set-value": unknown }>["set-value"];
+
+/** Compare the same effective text we show, including explicit false and null. */
+export function inspectionValue(control: InspectionControl, project?: InspectionSettings, local?: InspectionSettings) {
+  return local?.[control.field] ?? project?.[control.field] ?? control.default_json;
+}
 
 export function toggleSetting(field: Toggle["field"], value: boolean): DirectSetting {
   return { field, value };
