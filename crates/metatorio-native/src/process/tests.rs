@@ -309,6 +309,68 @@ fn native_controls_require_consent_and_copy_the_registered_export() {
     assert!(!panel.accepted && panel.solution.is_none());
 }
 
+#[cfg(feature = "highs")]
+#[test]
+fn native_pricing_and_full_highs_use_the_same_document_and_manifest() {
+    let ctx = Context::default();
+    let mut panel = ProcessPanel::from_providers(Extensions::bundled().map(|e| e.loaders));
+    finish(&mut panel, &ctx);
+    let revision = panel
+        .document
+        .as_ref()
+        .unwrap()
+        .preview
+        .revision()
+        .to_owned();
+    click(&mut panel, &ctx, "我接受上述近似假设");
+    let mut solve = |method: Method, expected: &str| {
+        if panel.method != method {
+            let current = panel.method.label();
+            click(&mut panel, &ctx, current);
+            frame(&mut panel, &ctx);
+            click(&mut panel, &ctx, method.label());
+        }
+        assert!(panel.method == method);
+        click(&mut panel, &ctx, "开始求解");
+        finish(&mut panel, &ctx);
+        let report = panel.solution.as_ref().expect("missing task result");
+        assert_eq!(report.revision(), revision);
+        let Outcome::Solved {
+            solver,
+            method: actual,
+            pricing_passes,
+            cost,
+            activities,
+            ..
+        } = report.outcome()
+        else {
+            panic!("expected an optimized plan")
+        };
+        assert_eq!(*solver, LpSolver::Highs);
+        assert_eq!(*actual, expected);
+        assert_eq!(*pricing_passes > 0, method == Method::Generated);
+        assert!((*cost - 625.).abs() < 1e-6);
+        let Some(NativeExport::Ready { json, .. }) = report.export() else {
+            panic!("expected an equipment manifest")
+        };
+        let manifest: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(manifest["column_generation"], method == Method::Generated);
+        assert_eq!(manifest["pricing_passes"], *pricing_passes);
+        activities
+            .iter()
+            .map(|a| (a.id.clone(), a.amount))
+            .collect::<Vec<_>>()
+    };
+    let full = solve(Method::Full(LpSolver::Highs), "full");
+    let generated = solve(Method::Generated, "column-generation");
+    assert!(!full.is_empty());
+    assert_eq!(full.len(), generated.len());
+    for ((id, x), (key, y)) in full.iter().zip(generated) {
+        assert_eq!(id, &key);
+        assert!((x - y).abs() < 1e-6, "{id}: {x} vs {y}");
+    }
+}
+
 #[cfg(any(feature = "highs", feature = "microlp"))]
 #[test]
 fn native_frames_edit_solve_and_replay_real_documents() {
