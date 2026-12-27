@@ -82,7 +82,8 @@
   let selected = $state<string | undefined>(untrack(() => ownerState.selected));
   let selectedMechanic = $state<number | null>(untrack(() => ownerState.selectedMechanic ?? null));
   let renderRevision = $state(0);
-  const currentGraph = $derived(ready && !busy && !error && renderRevision > 0);
+  const indexing = $derived(workspace.pending);
+  const currentGraph = $derived(ready && !indexing && !busy && !error && renderRevision > 0);
   let cy: Core | undefined;
   let elk: {layout: (graph: ElkNode) => Promise<ElkNode>; terminateWorker: () => void} | undefined;
   let generation = 0, mounted = true, renderedGrouping = untrack(() => groupLocations);
@@ -503,6 +504,13 @@
 
   $effect(() => {
     if (!ready) return;
+    // Keep the editor attached to its row, but do not lay out or export
+    // disconnected nodes while the new flow index is still being read.
+    if (indexing) {
+      busy = true;
+      error = '';
+      return;
+    }
     const snapshot = model;
     const grouping = groupLocations;
     const locKey = locationFilter ? locationKey(locationFilter) : '';
@@ -835,8 +843,8 @@
   <div class="network-status" role="status">
     <span class="status-pill">{model.nodes.filter(node => node.kind === 'mechanic').length} 个机制节点 · {model.edges.length} 条关系</span>
     <span>{solved ? '实际求解流量' : '未求解：单位机制流量；分组变体分别列量'}</span>
-    {#if !ready}<span>加载绘图库…</span>{:else if busy}<span>布局中…</span>{/if}
-    {#if workspace.pending}<span>展开 {workspace.completed} / {entries.length}</span>{/if}
+    {#if !ready}<span>加载绘图库…</span>{:else if busy && !indexing}<span>布局中…</span>{/if}
+    {#if indexing}<span>展开 {workspace.completed} / {entries.length}</span>{/if}
     {#if workspace.failures.length}<span class="warn">{workspace.failures.length} 个机制展开失败</span><button class="btn status-btn" onclick={() => workspace.retry++}>重试展开</button>{/if}
   </div>
   {#if error}<div class="network-error" role="alert">{error}<button class="btn" onclick={relayout}>重试布局</button></div>{/if}

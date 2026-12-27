@@ -320,7 +320,9 @@
   {/if}
 {:else}
   <div class="empty-state">
-    {#if activeClusterZone}
+    {#if workspace.pending && workspace.flowFilterActive}
+      <strong>正在筛选机制…</strong>
+    {:else if activeClusterZone}
       <strong>当前功能区没有匹配的机制</strong>
       <span>可点击上方「显示全部」退出功能区筛选，或清除其他筛选条件。</span>
     {:else if filterActive}

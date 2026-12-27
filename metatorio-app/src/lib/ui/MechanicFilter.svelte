@@ -180,8 +180,8 @@
       {/if}
     {/if}
     <div class="filter-status" role="status">
-      {#if active}<strong>显示 {matching.length} / {entries.length} 个机制</strong>{/if}
-      {#if pending}<span>正在读取 {completed} / {entries.length} · 结果逐步补齐</span>{/if}
+      {#if active && !(pending && workspace.flowFilterActive)}<strong>显示 {matching.length} / {entries.length} 个机制</strong>{/if}
+      {#if pending}<span>正在读取 {completed} / {entries.length}</span>{/if}
       {#if failures.length}<span class="warn">{failures.length} 个机制读取失败，尚未判定</span><button class="btn" onclick={() => workspace.retry += 1}>重试</button>{/if}
       {#if expanded && !pending && !failures.length}<span class="muted">消耗与产出取交集 · 先筛选变体，再合并配方</span>{/if}
       {#if canClear}<button class="btn" onclick={clearAll}>清除筛选</button>{/if}

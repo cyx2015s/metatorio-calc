@@ -1,5 +1,4 @@
 import { untrack } from 'svelte';
-import { SvelteMap } from 'svelte/reactivity';
 import type { Location, MechanicEntry } from '../runtime/types';
 import { FLOW_PAGE_SIZE, matchesMechanic, type ExpandedFlow, type FlowFilter } from '../mechanic-filter';
 import { normalizeSearch } from '../rich-text';
@@ -66,13 +65,15 @@ function entrySearchParts(entry: MechanicEntry, localize: (kind: string, name: s
   return parts;
 }
 
+const emptyIndex: ReadonlyMap<number, ExpandedFlow[]> = new Map();
+
 /** Shared query and expansion state; the workspace owns its reactive lifecycle. */
 export class MechanicWorkspaceState {
   private filters = $state<{input: FlowFilter | null; output: FlowFilter | null}>({input: null, output: null});
   textQuery = $state('');
   locationFilter = $state<Location | null>(null);
-  index = $state.raw(new SvelteMap<number, ExpandedFlow[]>());
-  failures = $state<number[]>([]);
+  index = $state.raw(emptyIndex);
+  failures = $state.raw<number[]>([]);
   completed = $state(0);
   retry = $state(0);
   private source: () => MechanicWorkspaceSource;
@@ -95,7 +96,7 @@ export class MechanicWorkspaceState {
     const scope = scopeKey ?? `${project ?? 0}:${factory ?? 0}`;
     if (scope === this.previousScope) return;
     this.previousScope = scope;
-    untrack(() => { this.clearFilters(); this.index = new SvelteMap(); this.failures = []; this.completed = 0; });
+    untrack(() => { this.clearFilters(); this.index = emptyIndex; this.failures = []; this.completed = 0; });
   }
 
   /** Called by a host effect; its cleanup prevents stale batches from publishing. */
@@ -104,12 +105,15 @@ export class MechanicWorkspaceState {
     if ((!expanded && !this.flowFilterActive && !needsAllFlows) || project === null || factory === null) return;
     void environmentKey;
     void this.retry;
-    // Entries belong to an immutable document. Keep one reactive index
-    // for this generation; publishing a page must not copy earlier pages.
-    const index = new SvelteMap<number, ExpandedFlow[]>();
-    this.index = index;
+    // A reactive entry per row made every page rebuild the entire graph
+    // and re-evaluate every filter. Publish progress per page, but expose
+    // only a completed index from this particular immutable document.
+    this.index = emptyIndex;
     this.failures = [];
     this.completed = 0;
+    if (!entries.length) return;
+    const index = new Map<number, ExpandedFlow[]>();
+    const failures: number[] = [];
     let alive = true;
     void (async () => {
       for (let offset = 0; offset < entries.length && alive; offset += FLOW_PAGE_SIZE) {
@@ -120,10 +124,12 @@ export class MechanicWorkspaceState {
         batch.forEach((result, i) => {
           const id = entries[offset + i].id;
           if (result.status === 'fulfilled') index.set(id, result.value);
-          else this.failures.push(id);
+          else failures.push(id);
         });
         this.completed = offset + batch.length;
       }
+      this.index = index;
+      this.failures = failures;
     })();
     return () => { alive = false; };
   }
@@ -133,7 +139,9 @@ export class MechanicWorkspaceState {
     return (this.flowFilterActive || this.source().expanded || !!this.source().needsAllFlows)
       && this.completed < this.source().entries.length;
   }
-  get matchingIds() {
+  readonly matchingIds = $derived.by(() => {
+    const checkFlow = this.flowFilterActive;
+    if (checkFlow && !this.index.size) return [];
     const { entries, localize } = this.source();
     const resolve = localize ?? ((_kind: string, name: string) => name);
     const tokens = this.textQuery
@@ -142,7 +150,6 @@ export class MechanicWorkspaceState {
       .map(token => normalizeSearch(token))
       .filter(Boolean);
     const targetLocationKey = this.locationFilter ? locationKey(this.locationFilter) : null;
-    const checkFlow = this.flowFilterActive;
     return entries.filter(entry => {
       if (targetLocationKey !== null && locationKey(entry.location) !== targetLocationKey) return false;
       if (tokens.length > 0) {
@@ -155,7 +162,7 @@ export class MechanicWorkspaceState {
       }
       return true;
     }).map(entry => entry.id);
-  }
+  });
   get visibleIds() { return this.active ? this.matchingIds : null; }
   setFilter(side: 'input' | 'output', filter: FlowFilter | null) { this[side] = filter; }
   clearFilters() { this.input = null; this.output = null; this.textQuery = ''; this.locationFilter = null; }
