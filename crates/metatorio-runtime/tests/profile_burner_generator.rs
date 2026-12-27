@@ -21,6 +21,7 @@ fn runtime(machine: &str, fluid: &str, temperature: Option<i32>) -> Runtime {
     let mut invalid = burner.clone();
     invalid["max_power_output"] = "0W".into();
     let raw = serde_json::to_vec(&json!({
+        "quality":{"normal":{"level":0}},
         "burner-generator":{"old-generator":burner,"new-generator":burner,"zero-output":invalid},
         "assembling-machine":{"assembler":{"crafting_categories":["crafting"],"crafting_speed":1,
             "energy_source":{"type":"void"}}},
@@ -153,6 +154,36 @@ fn offline_state_cannot_infer_that_a_new_machine_name_removes_the_inlet() {
         .dispatch(AppMessage::History(HistoryAction::Undo))
         .unwrap();
     assert_eq!(state.document, before);
+}
+
+#[test]
+fn a_whole_row_and_a_saved_row_cannot_downgrade_a_missing_quality_to_normal() {
+    let mut rt = runtime("new-generator", "", None);
+    let before = rt.state.clone();
+    let row = json!({"type":"generator","generator":IdWithQuality::new("new-generator", "rare")});
+    let edit = AppMessage::Universe {
+        project: P,
+        universe: U,
+        action: UniverseAction::SetLocalMechanic {
+            mechanic: MechanicId(5),
+            mechanic_json: row.to_string(),
+        },
+    };
+    assert!(rt.dispatch(edit).unwrap_err().to_string().contains("rare"));
+    assert_eq!(rt.state, before);
+    rt.state.document.projects[0].factories[0].mechanics[0].mechanic =
+        serde_json::from_value(row).unwrap();
+    let review = rt
+        .machine_review_snapshot(P, Factory(F))
+        .unwrap()
+        .inspect()
+        .unwrap();
+    assert_eq!(review.issues.len(), 1);
+    let error = rt.solve_factory(P, F).unwrap_err().to_string();
+    assert!(
+        error.contains("rare") && error.contains("new-generator"),
+        "{error}"
+    );
 }
 
 #[test]

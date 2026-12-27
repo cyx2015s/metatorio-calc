@@ -284,7 +284,19 @@ pub fn configured_machine(
 ) -> Result<(), RuntimeError> {
     check_profile_row(store, id, row)?;
     category::check(store, id, row)?;
-    let Some(fuel) = row.references().fuel else {
+    // Stored rows and whole-row imports do not go through the individual
+    // quality pickers. Never silently interpret a quality lost in a context
+    // switch as the first tier. Empty references are still editable drafts.
+    let refs = row.references();
+    for selected in refs.quality_ids().filter(|q| !q.id.is_empty()) {
+        if let Err(error) = require_quality(store, &selected.quality) {
+            return Err(RuntimeError::InvalidValue(format!(
+                "机制 {}（{}）的{error}",
+                id.0, selected.id
+            )));
+        }
+    }
+    let Some(fuel) = refs.fuel else {
         return Ok(());
     };
     match row {
