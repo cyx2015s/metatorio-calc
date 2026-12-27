@@ -25,7 +25,16 @@ pub fn profile_trace(app: &mut App) {
 }
 
 struct Trace;
+impl Annotation for Trace {}
+
 impl CatalogPass for Trace {
+    // Raw catalogs have no profile choices to annotate. On a projected
+    // catalog this private marker proves that this pass completed, even
+    // when the projection had no visible recipe or machine targets.
+    fn accepts_preloaded(&self, catalog: &metatorio_data::store::PrototypeCatalog) -> bool {
+        catalog.profile_id().is_none() || catalog.resource::<Self>().is_some()
+    }
+
     fn attach(&self, builder: &mut CatalogBuilder<'_>) -> Result<(), String> {
         let Some(rules) = builder.rules() else {
             return Ok(());
@@ -74,7 +83,7 @@ impl CatalogPass for Trace {
                 }
             }
         }
-        Ok(())
+        builder.attach_resource(Trace)
     }
 }
 

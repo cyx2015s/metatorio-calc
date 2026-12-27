@@ -196,6 +196,9 @@ struct Namespace {
 #[derive(Default)]
 pub struct PrototypeCatalog {
     world: World,
+    // Lazily allocated. This owner is not a prototype or a record of
+    // any group. Even a completely empty catalog can carry metadata.
+    resources: Option<Entity>,
     index: AIndexMap<PrototypeGroup, Namespace>,
     profile: Option<crate::profile::ProfileId>,
     pub(crate) weight_constants: crate::item_weight::WeightConstants,
@@ -214,6 +217,9 @@ pub trait Annotation: Send + Sync + 'static {}
 // An extension only supplies an immutable annotation. It need not implement
 // Clone to participate in snapshots of the underlying World.
 struct Attached<T>(Arc<T>);
+// Separate the column type so a sparse record query never yields the
+// catalog owner, even if both scopes use the same annotation type.
+struct OnCatalog<T>(T);
 impl<T> Clone for Attached<T> {
     fn clone(&self) -> Self {
         Self(self.0.clone())
@@ -239,6 +245,22 @@ impl CatalogBuilder<'_> {
 
     pub fn rules(&self) -> Option<&crate::profile::Profile> {
         self.rules
+    }
+
+    /// Publish one immutable value for the whole catalog. Later import
+    /// passes can read it through [PrototypeCatalog::resource]. Like
+    /// per-record annotations, this state is recomputed on each import.
+    pub fn attach_resource<T: Annotation>(&mut self, value: T) -> Result<(), String> {
+        let c = &mut self.catalog;
+        let owner = *c.resources.get_or_insert_with(|| c.world.spawn());
+        if c.world.get::<Attached<OnCatalog<T>>>(owner).is_some() {
+            return Err(format!(
+                "原型目录重复指定资源 {}",
+                std::any::type_name::<T>()
+            ));
+        }
+        c.world.insert(owner, Attached(Arc::new(OnCatalog(value))));
+        Ok(())
     }
 
     pub fn attach<T: Annotation>(&mut self, id: Entity, value: T) -> Result<(), String> {
@@ -283,6 +305,11 @@ impl PrototypeStore {
 }
 
 impl PrototypeCatalog {
+    pub fn resource<T: Annotation>(&self) -> Option<&T> {
+        let Attached(value) = self.world.get::<Attached<OnCatalog<T>>>(self.resources?)?;
+        Some(&value.0)
+    }
+
     fn intern(&mut self, group: PrototypeGroup, name: &str, type_: &str) -> Entity {
         let slot = &mut self.index.entry(group).or_default().ids;
         if let Some(id) = slot.get(name) {
@@ -319,7 +346,8 @@ impl PrototypeCatalog {
         }
     }
     pub fn record(&self, id: Entity) -> Option<PrototypeRecord<'_>> {
-        (self.world.contains(id) && self.visible(id)).then(|| self.borrow(id))
+        (self.resources != Some(id) && self.world.contains(id) && self.visible(id))
+            .then(|| self.borrow(id))
     }
     pub fn get(&self, group: PrototypeGroup, name: &str) -> Option<PrototypeRecord<'_>> {
         let ns = self.index.get(&group)?;

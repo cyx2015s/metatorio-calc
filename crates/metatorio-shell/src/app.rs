@@ -152,6 +152,14 @@ impl AppState {
 
     fn embed(mut self, mut runtime: Runtime) -> Result<Self, String> {
         if let Ok(providers) = &self.inspections {
+            // An inactive context can become active without being reloaded.
+            for id in runtime.context_ids() {
+                let store = runtime.context_store_by_id(id).expect("installed context");
+                providers
+                    .catalog_passes()
+                    .check(store)
+                    .map_err(|e| format!("上下文 {id}：{e}"))?;
+            }
             runtime
                 .attach_inspectors(providers.settings())
                 .map_err(|e| e.to_string())?;

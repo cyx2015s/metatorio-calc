@@ -159,3 +159,53 @@ fn derivations_attach_to_the_right_namespace_and_keep_partial_evidence() {
     );
     assert_eq!(store.len(), 6);
 }
+
+#[test]
+fn catalog_resources_are_separate_from_sparse_rows_even_without_prototypes() {
+    // Not Clone: a second pass and a cloned store borrow the one value.
+    struct Rating(u64);
+    impl Annotation for Rating {}
+    struct Note;
+    impl Annotation for Note {}
+    for (data, count) in [
+        (json!({}), 0),
+        (json!({"item":{"gear":{"stack_size":50}}}), 1),
+    ] {
+        let store = PrototypeStore::load_with(&data, |b| {
+            assert!(b.catalog().resource::<Rating>().is_none());
+            b.attach_resource(Rating(12))?;
+            b.attach_resource(Note)?;
+            assert!(b.attach_resource(Rating(99)).is_err());
+            let rating = b.catalog().resource::<Rating>().unwrap().0;
+            assert_eq!(rating, 12);
+            if let Some(gear) = b.catalog().item("gear") {
+                b.attach(gear.id(), Rating(rating + 1))?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(store.len(), count);
+        assert_eq!(store.is_empty(), count == 0);
+        assert_eq!(store.groups().map(|(_, n)| n).sum::<usize>(), count);
+        assert!(store.resource::<Note>().is_some());
+        assert_eq!(store.query::<Note>().count(), 0);
+        assert!(std::ptr::eq(
+            store.resource::<Rating>().unwrap(),
+            store.clone().resource::<Rating>().unwrap()
+        ));
+        let rows: Vec<_> = store
+            .query::<Rating>()
+            .map(|(r, v)| (r.name.clone(), v.0))
+            .collect();
+        assert_eq!(rows.len(), count);
+        if count > 0 {
+            assert_eq!(rows, [("gear".into(), 13)]);
+        }
+        assert!(
+            PrototypeStore::load(&data)
+                .unwrap()
+                .resource::<Rating>()
+                .is_none()
+        );
+    }
+}

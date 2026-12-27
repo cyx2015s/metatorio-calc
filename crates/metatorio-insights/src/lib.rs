@@ -168,6 +168,7 @@ impl Inspectors {
     /// Live annotations can read only the actual source and values of each point.
     pub fn inspect_run(&self, run: &mut AnalysisRun) -> Result<(), String> {
         use metatorio_runtime::analysis::AnalysisSnapshot;
+        let mut checked = false;
         run.inspect_points(|snapshot, candidates, point| {
             let (scope, revision, store) = match snapshot {
                 AnalysisSnapshot::Factory(f) => {
@@ -179,6 +180,11 @@ impl Inspectors {
                     &u.store,
                 ),
             };
+            // A run has one immutable source for all frontier points.
+            if !checked {
+                self.catalog.check(store)?;
+                checked = true;
+            }
             self.inspect_point(PointViewV1 {
                 scope,
                 candidates,

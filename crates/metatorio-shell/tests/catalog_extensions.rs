@@ -3,9 +3,10 @@
 use ecs_app::{App, order::Node};
 use metatorio_data::{
     profile,
-    store::{Annotation, CatalogBuilder},
+    store::{Annotation, CatalogBuilder, PrototypeStore},
 };
 use metatorio_insights::{CatalogPass, Findings, InspectionFact, Inspector, PointViewV1};
+use metatorio_runtime::solve::Runtime;
 use metatorio_shell::{
     Host,
     activities::loaders,
@@ -144,6 +145,93 @@ fn rules(base: &str) -> String {
         "machine_base_effects":[{"machine":"press","speed":0.25}]}]}).to_string()
 }
 
+// Registration names (even reserved-looking ones) never prove that the
+// same configuration produced a preloaded column.
+fn configured(rating: u64) -> Extensions {
+    struct Adjust(u64);
+    impl CatalogPass for Adjust {
+        fn attach(&self, b: &mut CatalogBuilder<'_>) -> Result<(), String> {
+            let id = b.catalog().entity("press").unwrap().id();
+            b.attach(id, Adjusted(self.0))
+        }
+    }
+    let mut app = App::new().add(loaders::install);
+    app.provide::<dyn CatalogPass>(Node::new("factorio:rule-targets", Box::new(Adjust(rating))));
+    app.provide::<dyn Inspector>(Node::new("community.adjust", Box::new(Derived)));
+    Extensions::assemble(app).unwrap()
+}
+
+fn preloaded(store: PrototypeStore) -> Runtime {
+    let mut rt = Runtime::new();
+    rt.install_context("cached".into(), store);
+    rt
+}
+
+#[test]
+fn embedding_checks_every_context_against_the_actual_installation() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("game.json");
+    fs::write(&file, dump(7)).unwrap();
+    let first = configured(7);
+    let passes = first.inspections.catalog_passes().clone();
+    let (_, old) = app::load_context_dump_with(&file, None, &passes).unwrap();
+    drop(passes);
+    let state = AppState::from_runtime_with_extensions(preloaded(old.clone()), first).unwrap();
+    assert_eq!(
+        state
+            .try_read(|r| {
+                let press = r.context_store_by_id("cached")?.entity("press")?;
+                Some(press.component::<Adjusted>()?.0)
+            })
+            .unwrap(),
+        Some(Some(7))
+    );
+    drop(state);
+
+    let next = configured(11);
+    let (_, active) =
+        app::load_context_dump_with(&file, None, next.inspections.catalog_passes()).unwrap();
+    let mut rt = preloaded(old);
+    rt.install_context("new".into(), active);
+    rt.set_active_context(Some("new".into()));
+    let err = AppState::from_runtime_with_extensions(rt, next)
+        .err()
+        .unwrap();
+    assert!(
+        err.contains("cached") && err.contains("CatalogPasses"),
+        "{err}"
+    );
+
+    let (_, bare) = app::load_context_dump(&file, None).unwrap();
+    assert!(
+        AppState::from_runtime_with_extensions(preloaded(bare.clone()), configured(7)).is_err()
+    );
+    AppState::from_runtime_with_extensions(preloaded(bare), Extensions::bundled().unwrap())
+        .unwrap();
+}
+
+#[test]
+fn detached_profiles_require_a_real_trace_only_when_requested() {
+    let raw = dump(7);
+    let projected = profile::materialize(&raw, &rules(&profile::context_id(&raw))).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("profile.json");
+    fs::write(&file, &projected).unwrap();
+    let bare = PrototypeStore::load(&serde_json::from_slice(&projected).unwrap()).unwrap();
+    let no_passes = Extensions::assemble(App::new().add(loaders::install)).unwrap();
+    AppState::from_runtime_with_extensions(preloaded(bare.clone()), no_passes).unwrap();
+    let builtin = || Extensions::bundled().unwrap();
+    assert!(AppState::from_runtime_with_extensions(preloaded(bare), builtin()).is_err());
+
+    let fake = configured(7);
+    let (_, untraced) =
+        app::load_context_dump_with(&file, None, fake.inspections.catalog_passes()).unwrap();
+    assert!(AppState::from_runtime_with_extensions(preloaded(untraced), builtin()).is_err());
+    // The detached loader and the native session construct separate groups.
+    let (_, traced) = app::load_context_dump(&file, None).unwrap();
+    AppState::from_runtime_with_extensions(preloaded(traced), builtin()).unwrap();
+}
+
 #[test]
 fn missing_catalog_dependency_is_rejected_before_any_import() {
     let mut a = App::new().add(loaders::install);
@@ -252,6 +340,36 @@ async fn import_projection_restart_and_detached_analysis_share_the_checked_colum
         .await
         .unwrap();
     assert_eq!(rating(&h, &projected), Some(9));
+
+    // A detached Rust consumer can bypass AppState entirely. The installed
+    // trace is reusable, while the same annotation type from a different
+    // configured pass must not be interpreted as that pass's output.
+    let req = metatorio_runtime::analysis::AnalysisRequest::parse(query).unwrap();
+    assert!(!req.candidates);
+    let task = h
+        .state()
+        .try_read(|rt| rt.analysis_task(req.project, req.scope))
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let mut run = task
+        .resolve()
+        .unwrap()
+        .analyze_run(false, req.query, |_, _| {})
+        .unwrap();
+    Extensions::bundled()
+        .unwrap()
+        .inspections
+        .inspect_run(&mut run)
+        .unwrap();
+    let before = serde_json::to_value(run.report()).unwrap();
+    let error = configured(11)
+        .inspections
+        .inspect_run(&mut run)
+        .unwrap_err();
+    assert!(error.contains("CatalogPasses"), "{error}");
+    assert_eq!(serde_json::to_value(run.report()).unwrap(), before);
+
     let offline = app::offline::analyze(&source, &data, query)
         .unwrap()
         .result
