@@ -9,15 +9,13 @@ use metatorio_core::{DualVar, LocatedDualVar, mechanic::MechanicRefs};
 
 fn row_refs<'a>(w: &'a World) -> impl Fn(Entity) -> MechanicRefs<'a> {
     let local = mechanism::reader(w);
-    let cargo = rows::cargo_reader(w);
-    move |entity| match cargo(entity) {
-        Some(item) => MechanicRefs {
-            item: Some(item),
+    let item = w.reader::<mechanism::Item>();
+    move |entity| match local(entity) {
+        Some(roles) => roles.references(),
+        None => MechanicRefs {
+            item: Some(item(entity).expect("cargo item").value()),
             ..Default::default()
         },
-        None => local(entity)
-            .expect("mechanic without local or cargo components")
-            .references(),
     }
 }
 

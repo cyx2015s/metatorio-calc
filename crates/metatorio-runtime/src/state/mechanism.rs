@@ -1,5 +1,6 @@
-//! Local production roles of a document entity. Owning scope, row ID,
-//! order, enablement and location are managed independently by the caller.
+//! Production roles on document entities. Cargo has the same Item as
+//! local production and a direction in place of a local MechanicKind.
+//! Located rows also have a metatorio_core::Location.
 //! Only materialized document rows live in the World. The optimizer still
 //! works directly with its native candidate representation.
 
@@ -12,6 +13,13 @@ use std::sync::{Arc, LazyLock};
 
 mod edit;
 pub(super) use edit::{apply, repair};
+
+/// Direction of an orbital cargo row, independent of its item and location.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transport {
+    RocketExport,
+    OrbitalDrop,
+}
 
 /// Borrow one sparse column together with each row's stable address.
 /// Includes disabled rows. Iteration order is not document order.
@@ -70,11 +78,11 @@ impl InstalledModules {
 macro_rules! columns {
     ($( $field:ident: $column:ident $(($ty:ty))? ),+ $(,)?) => {
         $( $(
-            #[doc = concat!("Stored ", stringify!($field), " of a local production mechanism.")]
+            #[doc = concat!("Stored ", stringify!($field), " of a production row.")]
             #[derive(Clone, Debug, PartialEq)]
             pub struct $column($ty);
             impl $column {
-                fn new(value: $ty) -> Self { Self(value) }
+                pub(super) fn new(value: $ty) -> Self { Self(value) }
                 pub fn value(&self) -> &$ty { &self.0 }
             }
         )? )+
@@ -114,13 +122,6 @@ macro_rules! columns {
             )+
         }
 
-        /// Detach production without destroying the entity, e.g. on a switch
-        /// to a transport row. Normal deletion uses World::despawn.
-        pub(super) fn clear(world: &mut World, entity: Entity) {
-            if world.remove::<MechanicKind>(entity).is_some() {
-                $( world.remove::<$column>(entity); )+
-            }
-        }
     };
 }
 

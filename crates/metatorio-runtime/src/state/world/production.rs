@@ -1,8 +1,8 @@
 //! Direct edits to single production rows, their order and plan results.
 use super::*;
 use crate::document::{FrozenRows, UniverseMechanicEntry};
+use mechanism::{Item, Transport};
 use metatorio_core::{IdWithQuality, mechanic::MechanicComponents};
-use rows::Place;
 
 fn missing((project, scope, mechanic): row::Key) -> RuntimeError {
     match scope {
@@ -103,20 +103,15 @@ impl Edit<'_> {
         location: Location,
     ) -> Result<bool, RuntimeError> {
         let (owner, index, id) = self.row_owner(key)?;
-        let slot = match self.world.w.get_mut::<Place>(id).expect("located row") {
-            Place::Local(at) => at,
-            Place::Export(cargo) | Place::Drop(cargo) => {
-                if matches!(location, Location::Space) {
-                    return Err(RuntimeError::InvalidValue(
-                        "轨道货运的地点必须是星球".into(),
-                    ));
-                }
-                &mut cargo.location
-            }
-        };
-        if !replace(slot, location) {
+        if matches!(location, Location::Space) && self.ecs().get::<Transport>(id).is_some() {
+            return Err(RuntimeError::InvalidValue(
+                "轨道货运的地点必须是星球".into(),
+            ));
+        }
+        if part::<Location>(self.ecs(), id) == &location {
             return Ok(false);
         }
+        self.world.w.insert(id, location);
         self.row_changed(key, owner, index, id);
         Ok(true)
     }
@@ -128,14 +123,13 @@ impl Edit<'_> {
     ) -> Result<bool, RuntimeError> {
         let (owner, index, id) = self.row_owner(key)?;
         let w = &mut self.world.w;
-        let (Place::Export(cargo) | Place::Drop(cargo)) =
-            w.get_mut::<Place>(id).expect("located row")
-        else {
+        if w.get::<Transport>(id).is_none() {
             return Err(RuntimeError::InvalidValue("机制不是轨道货运".into()));
-        };
-        if !replace(&mut cargo.item, item) {
+        }
+        if part::<Item>(w, id).value() == &item {
             return Ok(false);
         }
+        w.insert(id, Item::new(item));
         quality::change_row(self.state.world(), w, owner, id);
         self.row_changed(key, owner, index, id);
         Ok(true)

@@ -208,6 +208,89 @@ fn every_role_is_counted_even_when_disabled_or_zero_and_never_crosses_a_local_li
 }
 
 #[test]
+fn orbital_items_and_locations_are_independent_world_components() {
+    use metatorio_runtime::state::mechanism::{self, Item, Transport};
+    let mut u = UniverseDocument::default();
+    u.mechanics.push(transport(5, true, "rare"));
+    u.mechanics.push(transport(6, false, "normal"));
+    let mut state = RuntimeState::new(document(FactoryDocument::default(), u)).unwrap();
+    let before = state.read_snapshot();
+    let rows = before.scope(P, UNIVERSE).unwrap();
+    let export = rows.row_entity(0).unwrap();
+    let drop = rows.row_entity(1).unwrap();
+    let w = before.world();
+    assert_eq!(w.get::<Transport>(export), Some(&Transport::RocketExport));
+    assert_eq!(w.get::<Transport>(drop), Some(&Transport::OrbitalDrop));
+    assert_eq!(w.get::<Location>(export), Some(&Location::planet("planet")));
+    assert_eq!(w.get::<Item>(export).unwrap().value(), &item("rare"));
+    assert!(state.production(export).is_none());
+    assert_eq!(
+        mechanism::rows::<Item>(w)
+            .filter(|(p, scope, ..)| (*p, *scope) == (P, UNIVERSE))
+            .count(),
+        2
+    );
+
+    let command = |action| AppMessage::Universe {
+        project: P,
+        universe: U,
+        action,
+    };
+    let relocate = |location| {
+        command(UniverseAction::SetMechanicLocation {
+            mechanic: MechanicId(5),
+            location,
+        })
+    };
+    assert!(state.dispatch(relocate(Location::Space)).is_err());
+    assert!(before.is_current(&state));
+    let next = Location::planet("other");
+    assert!(state.dispatch(relocate(next.clone())).unwrap().changed);
+    let moved = state.read_snapshot();
+    assert_eq!(moved.world().get::<Location>(export), Some(&next));
+    assert!(std::ptr::eq(
+        w.get::<Item>(export).unwrap(),
+        moved.world().get::<Item>(export).unwrap()
+    ));
+    let change = command(UniverseAction::SetTransportItem {
+        mechanic: MechanicId(5),
+        item: item("normal"),
+    });
+    assert!(state.dispatch(change.clone()).unwrap().changed);
+    assert!(!state.dispatch(change).unwrap().changed);
+    assert!(std::ptr::eq(
+        moved.world().get::<Location>(export).unwrap(),
+        state.world().get::<Location>(export).unwrap()
+    ));
+    assert!(std::ptr::eq(
+        w.get::<Transport>(export).unwrap(),
+        state.world().get::<Transport>(export).unwrap()
+    ));
+    assert_eq!(
+        state.world().get::<Item>(export).unwrap().value(),
+        &item("normal")
+    );
+    let after = state.read_snapshot();
+    for snapshot in [&moved, &before] {
+        state.undo().unwrap();
+        assert_eq!(
+            state.read_snapshot().export_document(),
+            snapshot.export_document()
+        );
+    }
+    state.redo().unwrap();
+    state.redo().unwrap();
+    assert_eq!(
+        state.read_snapshot().export_document(),
+        after.export_document()
+    );
+    assert_eq!(
+        state.read_scope(P, UNIVERSE).unwrap().row_entity(0),
+        Some(export)
+    );
+}
+
+#[test]
 fn offline_deltas_preserve_duplicate_references_across_bulk_edits_and_history() {
     let mut u = UniverseDocument::default();
     u.mechanics.push(transport(5, true, "rare"));

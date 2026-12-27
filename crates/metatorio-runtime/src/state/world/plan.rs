@@ -16,8 +16,10 @@ impl<'a> ReadRow<'a> {
     fn bucket(self) -> Bucket<'a> {
         match self.content {
             ReadContent::Local(local) => existing::local(local, self.location),
-            ReadContent::RocketExport(m) => Bucket::Export(&m.location, &m.item),
-            ReadContent::OrbitalDrop(m) => Bucket::Drop(&m.location, &m.item),
+            ReadContent::RocketExport(item) => Bucket::Export(self.location.expect("origin"), item),
+            ReadContent::OrbitalDrop(item) => {
+                Bucket::Drop(self.location.expect("destination"), item)
+            }
         }
     }
 }
@@ -126,7 +128,9 @@ impl Edit<'_> {
                     r.location == Some(&m.location) && row == m.mechanic.components()
                 }
                 (LocatedMechanic::RocketExport(m), ReadContent::RocketExport(row))
-                | (LocatedMechanic::OrbitalDrop(m), ReadContent::OrbitalDrop(row)) => row == m,
+                | (LocatedMechanic::OrbitalDrop(m), ReadContent::OrbitalDrop(row)) => {
+                    r.location == Some(&m.location) && row == &m.item
+                }
                 _ => false,
             },
         )?;

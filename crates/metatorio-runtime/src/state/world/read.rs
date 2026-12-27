@@ -4,7 +4,7 @@
 use super::*;
 mod project;
 mod solve;
-use metatorio_core::{DualVar, OrbitalCargoMechanic, mechanic::MechanicComponents};
+use metatorio_core::{DualVar, IdWithQuality, mechanic::MechanicComponents};
 pub use project::ReadProject;
 
 #[derive(Clone)]
@@ -132,8 +132,10 @@ pub struct ReadRow<'a> {
 #[derive(Clone, Copy)]
 pub enum ReadContent<'a> {
     Local(MechanicComponents<'a>),
-    RocketExport(&'a OrbitalCargoMechanic),
-    OrbitalDrop(&'a OrbitalCargoMechanic),
+    /// The departure planet is the row's location.
+    RocketExport(&'a IdWithQuality),
+    /// The destination planet is the row's location.
+    OrbitalDrop(&'a IdWithQuality),
 }
 
 impl<'a> ReadRow<'a> {
@@ -191,27 +193,24 @@ impl<'a> ReadScope<'a> {
     // Bind the sparse columns once per ordered scan. The closure keeps
     // borrowing the same publication even if another worker starts an edit.
     fn reader(self) -> impl Fn(Entity) -> ReadRow<'a> + 'a {
-        use rows::Place;
+        use mechanism::{Item, Transport};
         let local = mechanism::reader(self.w);
         let id = self.w.reader::<MechanicId>();
         let enabled = self.w.reader::<Enabled>();
-        let place = self.w.reader::<Place>();
+        let location = self.w.reader::<Location>();
+        let transport = self.w.reader::<Transport>();
+        let item = self.w.reader::<Item>();
         move |entity| {
-            let activity = || ReadContent::Local(local(entity).expect("committed production row"));
-            let (location, content) = match place(entity) {
-                None => (None, activity()),
-                Some(Place::Local(at)) => (Some(at), activity()),
-                Some(Place::Export(cargo)) => {
-                    (Some(&cargo.location), ReadContent::RocketExport(cargo))
-                }
-                Some(Place::Drop(cargo)) => {
-                    (Some(&cargo.location), ReadContent::OrbitalDrop(cargo))
-                }
+            let cargo = || item(entity).expect("cargo item").value();
+            let content = match transport(entity) {
+                None => ReadContent::Local(local(entity).expect("committed production row")),
+                Some(Transport::RocketExport) => ReadContent::RocketExport(cargo()),
+                Some(Transport::OrbitalDrop) => ReadContent::OrbitalDrop(cargo()),
             };
             ReadRow {
                 id: *id(entity).expect("committed row id"),
                 enabled: enabled(entity).expect("committed row state").0,
-                location,
+                location: location(entity),
                 content,
             }
         }

@@ -8,23 +8,6 @@ use metatorio_core::{DualVar, LocatedDualVar, OrbitalCargoMechanic};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Enabled(pub bool);
 
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum Place {
-    Local(Location),
-    Export(OrbitalCargoMechanic),
-    Drop(OrbitalCargoMechanic),
-}
-
-pub(super) fn cargo_reader<'a>(
-    w: &'a World,
-) -> impl Fn(Entity) -> Option<&'a metatorio_core::IdWithQuality> + 'a {
-    let place = w.reader::<Place>();
-    move |id| match place(id)? {
-        Place::Export(cargo) | Place::Drop(cargo) => Some(&cargo.item),
-        Place::Local(_) => None,
-    }
-}
-
 impl Node for MechanicEntry {
     type Id = MechanicId;
     fn key(&self) -> Self::Id {
@@ -49,28 +32,41 @@ impl Node for UniverseMechanicEntry {
     }
     fn put(&self, w: &mut World, id: Entity, _: Entity, _: u64) {
         w.insert(id, Enabled(self.enabled));
-        let place = match &self.mechanic {
+        use mechanism::{Item, Transport};
+        // Node::put initializes a fresh entity. Row edits and plan selection
+        // never retag a local entity as a shipment or vice versa.
+        let location = match &self.mechanic {
             LocatedMechanic::Local(local) => {
                 mechanism::write(w, id, &local.mechanic);
-                Place::Local(local.location.clone())
+                &local.location
             }
-            LocatedMechanic::RocketExport(cargo) => Place::Export(cargo.clone()),
-            LocatedMechanic::OrbitalDrop(cargo) => Place::Drop(cargo.clone()),
+            LocatedMechanic::RocketExport(cargo) => {
+                w.insert(id, Transport::RocketExport);
+                w.insert(id, Item::new(cargo.item.clone()));
+                &cargo.location
+            }
+            LocatedMechanic::OrbitalDrop(cargo) => {
+                w.insert(id, Transport::OrbitalDrop);
+                w.insert(id, Item::new(cargo.item.clone()));
+                &cargo.location
+            }
         };
-        if !matches!(place, Place::Local(_)) && matches!(w.get::<Place>(id), Some(Place::Local(_)))
-        {
-            mechanism::clear(w, id);
-        }
-        w.insert(id, place);
+        w.insert(id, location.clone());
     }
     fn read(w: &World, id: Entity) -> Self {
-        let mechanic = match part::<Place>(w, id) {
-            Place::Local(location) => LocatedMechanic::Local(LocalLocatedMechanic {
+        use mechanism::{Item, Transport};
+        let location = part::<Location>(w, id);
+        let cargo = || OrbitalCargoMechanic {
+            location: location.clone(),
+            item: part::<Item>(w, id).value().clone(),
+        };
+        let mechanic = match w.get::<Transport>(id) {
+            None => LocatedMechanic::Local(LocalLocatedMechanic {
                 location: location.clone(),
                 mechanic: mechanism::read(w, id),
             }),
-            Place::Export(cargo) => LocatedMechanic::RocketExport(cargo.clone()),
-            Place::Drop(cargo) => LocatedMechanic::OrbitalDrop(cargo.clone()),
+            Some(Transport::RocketExport) => LocatedMechanic::RocketExport(cargo()),
+            Some(Transport::OrbitalDrop) => LocatedMechanic::OrbitalDrop(cargo()),
         };
         Self {
             id: *part(w, id),

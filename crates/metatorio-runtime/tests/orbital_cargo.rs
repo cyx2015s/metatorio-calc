@@ -169,13 +169,13 @@ fn joint_planning_writes_both_directions_with_actual_delivery_cost() {
         entries
             .rows()
             .any(|e| matches!(e.content, ReadContent::RocketExport(c)
-        if c.location == Location::planet("a") && c.item.quality == "rare"))
+        if e.location == Some(&Location::planet("a")) && c.quality == "rare"))
     );
     assert!(
         entries
             .rows()
             .any(|e| matches!(e.content, ReadContent::OrbitalDrop(c)
-        if c.location == Location::planet("b") && c.item.quality == "rare"))
+        if e.location == Some(&Location::planet("b")) && c.quality == "rare"))
     );
     assert!(r.state.history_status().can_undo);
 }

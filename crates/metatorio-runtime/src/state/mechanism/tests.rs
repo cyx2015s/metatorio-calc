@@ -118,7 +118,7 @@ fn role_queries_resolve_current_prototypes_without_erasing_inactive_values() {
 }
 
 #[test]
-fn invalid_composition_cannot_be_serialized_and_detach_preserves_other_roles() {
+fn invalid_composition_cannot_be_serialized_and_switching_preserves_other_roles() {
     #[derive(Clone)]
     struct Location;
     let mut world = World::default();
@@ -130,14 +130,16 @@ fn invalid_composition_cannot_be_serialized_and_detach_preserves_other_roles() {
     world.remove::<OutputTemperature>(e);
     world.remove::<Machine>(e);
     assert!(query(&world, e).unwrap().to_mechanic().is_none());
-    clear(&mut world, e);
-    assert!(query(&world, e).is_none());
+    let heat = sample(MechanicKind::FluidHeat);
+    write(&mut world, e, &heat);
+    assert_eq!(read(&world, e), heat);
     assert!(world.get::<Location>(e).is_some());
     assert!(world.get::<Recipe>(e).is_none());
     assert!(world.get::<FuelSlot>(e).is_none());
     assert!(world.get::<InstalledModules>(e).is_none());
-    write(&mut world, e, &sample(MechanicKind::FluidHeat));
     assert!(world.despawn(e));
+    assert!(world.get::<Location>(e).is_none());
+    assert!(world.get::<MechanicKind>(e).is_none());
     let other = world.spawn();
     assert!(query(&world, e).is_none());
     assert!(query(&world, other).is_none());

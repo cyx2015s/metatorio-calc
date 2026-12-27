@@ -69,6 +69,7 @@ fn assert_rows(state: &RuntimeState, expected: &ReadSnapshot) {
             else {
                 panic!("expected an orbital drop")
             };
+            assert_eq!(live.row(1).location, saved.row(1).location);
             assert_eq!(a, b);
         }
     }

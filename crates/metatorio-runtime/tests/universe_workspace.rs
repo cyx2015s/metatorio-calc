@@ -227,7 +227,8 @@ fn universe_editor_commands_clone_and_transfer_edits_are_undoable_and_scoped() {
     else {
         panic!("both rows must be exports");
     };
-    assert_eq!(a.item.id, "copper");
+    assert_eq!(first.location, second.location);
+    assert_eq!(a.id, "copper");
     assert_eq!(a, b);
     dispatch(&mut runtime, json!({"scope":"history","action":"undo"}));
     let before = runtime.state.read_snapshot();

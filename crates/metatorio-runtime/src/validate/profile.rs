@@ -141,8 +141,8 @@ pub(crate) fn check_profile_content(
     use crate::state::read::ReadContent;
     let issue = match row.content {
         ReadContent::Local(local) => row_issue(store, local.references()),
-        ReadContent::RocketExport(m) | ReadContent::OrbitalDrop(m) => {
-            retired(store, PrototypeGroup::Item, &m.item.id)
+        ReadContent::RocketExport(item) | ReadContent::OrbitalDrop(item) => {
+            retired(store, PrototypeGroup::Item, &item.id)
         }
     };
     row_result(row.id, issue)

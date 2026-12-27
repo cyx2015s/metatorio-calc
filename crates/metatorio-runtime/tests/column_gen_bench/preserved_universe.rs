@@ -131,7 +131,10 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                                     | (
                                         ReadContent::OrbitalDrop(actual),
                                         LocatedMechanic::OrbitalDrop(expected),
-                                    ) => actual == expected,
+                                    ) => {
+                                        e.location == Some(&expected.location)
+                                            && actual == &expected.item
+                                    }
                                     _ => false,
                                 }
                         })
