@@ -22,12 +22,32 @@ node --test tests/ipc.test.mjs tests/snapshot.test.mjs
 
 以用户打开目标流选择器、随后 MCP 客户端修改工厂为例。
 
-1. **显示已发布的值。** [store.svelte.ts](../metatorio-app/src/lib/runtime/store.svelte.ts) 调用 `syncDocument(base)`。初次传 `null`，后续用最后成功合并且受跟踪的文档修订号。`document-changed` 的载荷可以是修订号或 `null`。事件和命令回执中的修订号可能领先于已显示的文档，拿它做差量基准会跳过尚未接收的编辑。
+1. **显示已发布的值。** [store.svelte.ts](../metatorio-app/src/lib/runtime/store.svelte.ts) 调用 `syncDocument(base)`。初次传 `null`，后续用最后成功安装的文档修订号。`document-changed` 的载荷可以是修订号或 `null`。事件和命令回执中的修订号可能领先于已显示的文档，拿它做差量基准会跳过尚未接收的编辑。
 2. **打开时固定对象。** 记录项目、普通工厂或宇宙工厂、稳定行 ID 和 `runtime.captureEdit(project)`。数字框可复用 [edit-guard.ts](../metatorio-app/src/lib/ui/edit-guard.ts)。`EditGuard` 包含会话、项目、已发布修订号和游戏数据代次。离线代次也来自同一快照。不要等用户确认后才重新取凭据。
 3. **带原凭据提交。** 使用 `runtime.send(message, expected)` 或相应的作用域方法。生成命令是 `dispatch(message, expected)`。兼容旧调用的 `null` 会放弃该前置检查。Rust 按操作涉及的行或范围验证，别的行变化可以与当前编辑无关。遇到 `stale-edit` 时刷新并让用户核对，禁止用新版本自动重放旧草稿。见[并发规则](runtime-concurrency.md)和[目标编辑回归](../metatorio-app/tests/target-edit-browser.cjs)。
 4. **区分提交、求解和写盘。** `changed=false` 也可能是有效回应。例如重复添加外供会返回 `existing_external_input` 并保留旧价。文档提交后，求解和自动保存仍可能失败。保留 `command-error` 和求解错误的处理，勿把 Promise 成功直接显示为保存成功。
 
-[快照合并](../metatorio-app/src/lib/runtime/snapshot.ts) 对 `factory-row` 和 `universe-row` 校验 `base`、位置和 ID，再替换整行。结构变更返回 `full`，无法合并时也要请求全量。`tracked=false` 的快照不能作为下一次差量基准，空会话也不能签发有效编辑凭据。即使返回 `current`，仍要处理游戏数据代次变化。[求解版本](../metatorio-app/src/lib/runtime/solve-versions.ts) 与编辑凭据用途不同，例如切换时间刻度会影响输入单位，但不改变每秒的物理量。
+[快照合并](../metatorio-app/src/lib/runtime/snapshot.ts) 对 `factory-row` 和 `universe-row` 校验会话、`base`、位置和 ID，再替换整行。`revision-only` 只推进历史版本，仍须匹配基线。结构变更返回 `full`。发生版本断层、会话变动或缺少求解代次时，重新请求完整快照。即使返回 `current`，也要处理游戏数据代次。服务端签发每座工厂的[求解版本](../metatorio-app/src/lib/runtime/solve-versions.ts)，客户端不再复刻数值输入的签名。旧的 `tracked` 字段和可选的求解版本均已退役。
+
+### 生产字段与整行替换
+
+生产、带地点的生产和货运共用 `MechanicAction`。标量消息只提出要修改的字段。Rust 在目标实体上验证角色、原型和当前配置。下面两条分别是普通工厂与宇宙工厂的 `action` 内层值，外层的会话和版本凭据照常发送。
+
+```json
+{"mechanic":{"mechanic":3,"action":{"set-machine":{"id":"assembling-machine-2","quality":"normal"}}}}
+```
+
+```json
+{"mechanic":{"mechanic":7,"action":{"set-item":{"id":"iron-plate","quality":"normal"}}}}
+```
+
+`replace-mechanic` 只替换本地生产内容，保留行 ID、位置、启用状态和第三方组件。机器最多指定一次，先选定设备，再按序应用其余字段。空 `fields` 显式请求空白草稿。货运行不能转成生产行。任何一步失败都不发布工作副本。
+
+```json
+{"replace-mechanic":{"mechanic":3,"kind":"generator","fields":[{"set-machine":{"id":"steam-engine","quality":"normal"}},{"set-fluid":"steam"},{"set-temperature":{"input":165}}]}}
+```
+
+已删除按机制嵌套的消息、`set-local-mechanic` 中的字符串 JSON、`set-transport-item` 以及宿主传入任意上限的 `clamp-modules`。这些属于编辑命令。工程文件继续按其版本和原生机制形态读取。参见[协议回归](../crates/metatorio-runtime/tests/command_fields.rs)和[实体角色回归](../crates/metatorio-runtime/tests/mechanism_roles.rs)。
 
 派发后要继续打开选择器时，直接使用本次 `created.mechanics` 中的 ID。并发追加会破坏按列表尾项猜新行的假设。运输选择器要把宇宙工厂、位置和凭据一起捕获。首次 `solveUniverse` 仍在进行时，纯外供重排不能丢掉求解结果。若有在途编辑或尚未合并的更新，先核对快照和求解输入，再发布成功或错误，仅本次请求可以结束自己的加载状态。
 

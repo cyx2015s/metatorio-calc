@@ -34,12 +34,13 @@
 
 ### 历史与文档同步
 
-[历史](../crates/metatorio-runtime/src/state/history.rs)属于整个工作区，最多保留 128 个状态，含当前状态。撤销或重做也会发布新版本，撤销后提交有变化的分支会舍弃原重做路径。普通快照可共享，满足条件的单行替换只记录可逆行差异。对已加载游戏的应用，历史操作也应通过 `Runtime::dispatch` 发送 `AppMessage::History`，以便同步更新有效输入。
+[历史](../crates/metatorio-runtime/src/state/history.rs)属于整个工作区，最多保留 128 个状态，含当前状态。撤销或重做也会发布新版本，撤销后提交有变化的分支会舍弃原重做路径。每个位置保存一份分页共享的 World 帧。恢复删除的实体时重新分配身份并重映射链接，防止旧编辑命中新行。对已加载游戏的应用，历史操作也应通过 `Runtime::dispatch` 发送 `AppMessage::History`，以便同步更新有效输入。
 
-原生界面可以在锁内取 `RuntimeState::document_snapshot()` 的共享文档和配套版本信息，再在锁外绘制。跨 IPC 的界面调用 `sync_document`，按 [DocumentSync](../crates/metatorio-runtime/src/state/sync.rs) 处理返回值。首次调用传 `None`，以后传本地**已经安装**的版本。事件通知或命令回执上的最新版本不能充当这个参数。
+原生界面可以在锁内取 `RuntimeState::read_snapshot()`，同时捕获编辑凭据与匹配的原型目录，再在锁外绘制。跨 IPC 的界面调用 `sync_document`，按 [DocumentSync](../crates/metatorio-runtime/src/state/sync.rs) 处理返回值。首次调用传 `None`，以后传本地**已经安装**的版本。事件通知或命令回执上的最新版本不能充当这个参数。
 
-- `full` 替换文档。`tracked=false` 表示文档曾绕过事务直接修改，这份副本不能作为后续增量的基线。
+- `full` 覆盖本地文档并安装同帧的求解代次。缺少作用域代次时不得把当前文档当作后续差量基线。
 - `current` 表示文档内容无需替换。仍应接收历史、上下文和求解代际等元数据。
+- `revision-only` 用于只改变会话组件的历史版本。接收端应核对会话和基线，保留文件内容，更新历史与修订号。
 - `factory-row` 和 `universe-row` 给出完整条目。先匹配会话和 `base`，然后检查项目、作用域、位置和行 ID。任一不符就放弃这次拼接，以 `None` 重取全文。不要把输入动作在前端重放一遍。
 - 并行请求可能乱序。旧响应不得覆盖已经安装的新版本。重新连接到新会话时，即使两边版本号碰巧相同，也应重新取全文。
 
