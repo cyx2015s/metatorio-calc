@@ -6,7 +6,8 @@
   import { mechanicKindLabels as kindLabel } from "$lib/mechanics/presentation";
   import type { MechanicEntry } from "$lib/runtime/types";
   import { displayRates, type MechanicLoad } from "$lib/mechanics/rates";
-  import type { ExpandedFlow } from "$lib/mechanic-filter";
+  import { MechanicExpansionError, type ExpandedFlow } from "$lib/mechanic-filter";
+  import { diagnosticFrom } from "$lib/diagnostic";
   import type { MechanicActions } from "$lib/mechanics/actions";
   import type { FlowTraceHandler } from "$lib/mechanics/workspace";
   import FlowChip from "./FlowChip.svelte";
@@ -30,6 +31,8 @@
   // 有求解结果时按实际用量缩放显示；无求解结果时显示系数 1 的原始流。
   // 依赖 entry.mechanic 整体：配方/机器/插件配置变化时重新加载。
   let loadingFlows = $state(true);
+  let retry = $state(0);
+  let failure = $state.raw<{ invalid: boolean; message: string } | null>(null);
   let preview = $state.raw<ExpandedFlow[] | null>(null);
   const mechanicFlows = $derived(preview ? displayRates(preview, entry, solution).map(item => ({
     ...item,
@@ -38,8 +41,9 @@
   const environmentKey = $derived(runtime.mechanicEnvironmentKey(actions.commands.scope, entry));
   $effect(() => {
     const row = entry;
-    void environmentKey; void runtime.flowRevision;
+    void environmentKey; void runtime.flowRevision; void retry;
     loadingFlows = true;
+    failure = null;
     preview = null;
     let alive = true;
     untrack(() => actions.loadFlow(row))
@@ -47,7 +51,11 @@
         if (!alive) return;
         preview = flows;
         loadingFlows = false;
-      }).catch(() => { if (alive) loadingFlows = false; });
+      }).catch((error) => {
+        if (!alive) return;
+        failure = {invalid: error instanceof MechanicExpansionError, message: diagnosticFrom(error).message};
+        loadingFlows = false;
+      });
     return () => {
       alive = false;
     };
@@ -62,13 +70,20 @@
   }
   const inputs = $derived(mechanicFlows.filter(item => item.amount < 0));
   const outputs = $derived(mechanicFlows.filter(item => item.amount >= 0));
+  const lanes = $derived(failure ? [] : [{ label: "输入", items: inputs }, { label: "输出", items: outputs }]);
   const scale = $derived(solution ? Math.max(0, solution.amount) : 1);
 </script>
 
 <article data-mechanic-id={entry.id} class="mech-card" class:off={!entry.enabled} aria-label={`${entry.transport ? transportLabel(entry.transport) : kindLabel[kind]}：${primaryLabel}`}>
   <MechanicEditor {entry} {solution} {project} {factory} {actions} {onRevealInNetwork} onInteractionChange={active => editorActive = active} />
   <div class="flow-lanes" aria-label="机制流量">
-    {#each [{ label: "输入", items: inputs }, { label: "输出", items: outputs }] as lane}
+    {#if failure}
+      <div class="preview-error" class:invalid={failure.invalid} title={failure.message}>
+        <strong>{failure.invalid ? "机制展开失败" : "预览暂不可用"}</strong>
+        <span>{failure.message}</span>
+      </div>
+    {/if}
+    {#each lanes as lane}
       <div class="flow-lane">
         <span class="lane-label">{lane.label}<small>{lane.items.length || ""}</small></span>
         <!-- Scroll regions must be keyboard focusable, including when they contain no buttons. -->
@@ -84,8 +99,13 @@
       {#snippet trigger(toggle, open)}<button class="all-flows" title="查看完整输入输出及流名称" aria-label="查看完整输入输出及流名称" onclick={toggle} aria-expanded={open} aria-haspopup="dialog">详情</button>{/snippet}
       {#snippet children(close)}
         <div class="full-flow-list">
-          <p>{solution ? "当前求解用量下的流量" : "未求解：以下为单位机制流量"}</p>
-          {#each [{ label: "输入", items: inputs }, { label: "输出", items: outputs }] as lane}
+          {#if failure}
+            <p>{failure.message}</p>
+            <button class="btn" onclick={() => retry++}>重新预览</button>
+          {:else}
+            <p>{loadingFlows ? "加载中…" : solution ? "当前求解用量下的流量" : "未求解：以下为单位机制流量"}</p>
+          {/if}
+          {#each loadingFlows ? [] : lanes as lane}
             <h4>{lane.label}（{lane.items.length}）</h4>
             {#each lane.items as item (item.key)}
               {#if entry.transport && item.location}<LocationIcon location={item.location} size={18} />{/if}
@@ -158,6 +178,9 @@
   .flow-strip { display: flex; flex: 1; align-items: center; gap: 4px; min-width: 0; height: 100%; min-height: 28px; overflow-x: auto; overflow-y: hidden; }
   .flow-strip :global(.flow-chip) { flex: 0 0 auto; }
   .no-flow { color: var(--faint); font-size: 11px; }
+  .preview-error { grid-row: 1 / -1; min-width: 0; align-self: center; color: var(--muted); font-size: 12px; }
+  .preview-error.invalid strong { color: var(--warn); }
+  .preview-error span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .flow-lanes :global(.menu-anchor) { position: absolute; top: 50%; transform: translateY(-50%); right: 4px; }
   .all-flows {
     width: 36px;
@@ -179,7 +202,7 @@
     border-color: var(--line-strong);
   }
   .full-flow-list { display: grid; gap: 6px; }
-  .full-flow-list p { color: var(--muted); margin: 0; font-size: 11px; }
+  .full-flow-list p { color: var(--muted); margin: 0; font-size: 11px; overflow-wrap: anywhere; }
   .full-flow-list h4 {
     margin: 8px 0 0;
     padding-top: 6px;

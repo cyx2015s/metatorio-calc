@@ -70,6 +70,9 @@ type Request = Parameters<LoadPage>[0];
 type Page = { rows: Parameters<LoadPage>[1]; result: ReturnType<LoadPage> };
 export interface RowPreview { flows: ExpandedFlow[]; solar: SolarBalance | null }
 
+/** A diagnosis for this exact row, distinct from a stale address or unavailable page. */
+export class MechanicExpansionError extends Error {}
+
 function located(flow: LocatedDualVar) {
   const location = flow?.location;
   if (flow?.flow == null || !(location?.kind === 'space' ||
@@ -113,7 +116,7 @@ export class MechanicFlowPages {
     const row = (await page.result)[offset];
     if (row == null) throw Error('机制不存在、位置已改变或配置不兼容，请刷新并检查设备');
     if (row.id !== id) throw Error('预览行与请求的机制不匹配');
-    if (row.error != null) throw Error(row.error);
+    if (row.error != null) throw new MechanicExpansionError(row.error);
     const universe = 'universe' in request.scope;
     const flows = row.flows.map(([location, flow, value]) => {
       const amount = value ?? NaN;

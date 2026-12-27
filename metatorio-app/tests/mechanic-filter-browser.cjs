@@ -126,5 +126,82 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5201) }, async (browser, 
     });
     await expectIds(Array.from({length:96},(_,i)=>i+1));
     assert.deepEqual(errors,[]);
+    await page.close();
+    await checkCardDiagnostics(browser, url);
     console.log('Mechanism filter DOM passed: lazy/deduplicated cache, retry, offscreen entries, quality/temperature wildcards, AND, grouping, collapsed summary, config/environment invalidation, disabled entries, narrow viewport, factory switch and no document writes.');
 }).catch(error=>{console.error(error);process.exitCode=1});
+
+async function checkCardDiagnostics(browser, url) {
+  const page = await browser.newPage({viewport:{width:1280,height:900}});
+  const errors = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  await seed(page, 3);
+  await page.addInitScript(() => {
+    const row = window.__layoutDocument.projects[0].factories[0].mechanics[0];
+    row.enabled = false; // No solve failure to explain this invalid saved configuration.
+    const game = window.cards = {revision: 0, row};
+    const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
+    ipc.invoke = async (command, args) => {
+      if (command === 'sync_document') {
+        const reply = await invoke(command, args);
+        return {...reply, revision:game.revision,
+          solve_generations:window.__scopeVersions(reply.update.document, game.revision),
+          context_generations:game.offline ? [] : [[1, 3]], offline_generations:game.offline ? [[1, 4]] : []};
+      }
+      if (command !== 'mechanic_preview_batch') return invoke(command, args);
+      if (game.offline) throw '项目尚未载入游戏数据';
+      const result = args.rows.map(([, id]) => {
+        if (id === 3) return null;
+        if (id === 2) return {id, flows:[]};
+        if (!game.revision) return {id, flows:[], error:'配方不支持已装的品质插件'};
+        return {id, flows:[[null, 'Electricity', -500]]};
+      });
+      if (game.delay && !game.revision) {
+        game.retryRows = args.rows;
+        await new Promise(resolve => { game.release = resolve; });
+      }
+      return result;
+    };
+  });
+  await page.goto(url);
+  const card = id => page.locator('[data-mechanic-id="' + id + '"]');
+  const first = card(1), details = page.locator('.full-flow-list');
+  await first.getByText('机制展开失败', {exact:true}).waitFor();
+  await card(3).getByText('预览暂不可用', {exact:true}).waitFor();
+  await card(2).getByText('—', {exact:true}).first().waitFor();
+  assert.deepEqual(await card(2).locator('.no-flow').allTextContents(), ['—', '—']);
+  await first.locator('.all-flows').click();
+  await details.getByText('配方不支持已装的品质插件', {exact:true}).waitFor();
+  assert.equal(await details.locator('h4').count(), 0, 'failed rows must not report zero inputs and outputs');
+
+  await page.evaluate(() => { window.cards.delay = true; });
+  await details.getByRole('button', {name:'重新预览'}).click();
+  await page.waitForFunction(() => !!window.cards.release);
+  assert.deepEqual(await page.evaluate(() => window.cards.retryRows), [[0, 1]]);
+  // Another editor repairs the row while the retry still owns the old frame.
+  await page.evaluate(async () => {
+    const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
+    window.cards.row.mechanic.module_config.modules = [];
+    window.cards.revision++;
+    await runtime.refresh();
+  });
+  await first.locator('.flow-chip').first().waitFor();
+  await page.evaluate(() => {
+    window.cards.release();
+    return new Promise(requestAnimationFrame);
+  });
+  assert.equal(await first.locator('.flow-chip').count(), 1);
+  assert.equal(await page.getByText('配方不支持已装的品质插件', {exact:true}).count(), 0);
+  await page.keyboard.press('Escape');
+  await page.evaluate(async () => {
+    const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
+    window.cards.offline = true;
+    await runtime.refresh();
+  });
+  await first.getByText('预览暂不可用', {exact:true}).waitFor();
+  await first.locator('.all-flows').click();
+  await details.getByText('项目尚未载入游戏数据', {exact:true}).waitFor();
+  assert.equal(await page.getByText('机制展开失败', {exact:true}).count(), 0);
+  assert.equal(await page.evaluate(() => window.__layoutCalls.some(c => c.command === 'dispatch')), false);
+  assert.deepEqual(errors, []);
+}
