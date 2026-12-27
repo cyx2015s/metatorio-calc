@@ -875,6 +875,9 @@ pub fn build_with_budget(
     c.layout.routed_candidates = routed;
     c.layout.rejected_by_limits = excluded;
     c.plan.record_heating(game, store, Some(&c.blueprint));
+    if let Some(surface) = crate::surface::Surface::of(store, factory) {
+        surface.check(&c.blueprint, &mut c.plan);
+    }
     if let Err(reason) = operating_point::check(&loads, &c) {
         c.plan
             .unverified_production

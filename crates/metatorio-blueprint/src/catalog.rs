@@ -202,6 +202,29 @@ pub struct LogisticsCatalog {
 }
 
 impl LogisticsCatalog {
+    /// Bind a fresh registry and the equipment menu to the very same factory.
+    /// A manual selection can bypass equipment filters, never research bonuses.
+    pub fn for_factory(
+        snapshot: &metatorio_runtime::SolveSnapshot,
+        ports: &mut FluidPortRegistry,
+        access: &Accessibility,
+        manual: bool,
+    ) -> Self {
+        let store = &snapshot.store;
+        if manual {
+            ports.restrict_logistics(store, access, true);
+            return Self::from_store_with_equipment(store, ports, Some(access), true);
+        }
+        let mut placeable = placeable_entities(store, Some(access));
+        if !snapshot.project_doc.planning.ignore_surface_conditions
+            && let Some(surface) = crate::surface::Surface::of(store, &snapshot.factory_doc)
+        {
+            placeable.retain(|name| surface.allows(name));
+        }
+        ports.restrict_placements(store, access, false, &placeable);
+        Self::from_placements(store, ports, Some(access), false, &placeable)
+    }
+
     /// Build a fully data-driven catalog from `PrototypeStore` and optional `Accessibility`.
     /// When `access` is `Some`, only entities whose placing item & entity are unlocked are included,
     /// and technology stack/capacity bonuses are summed across all unlocked technologies.
@@ -221,9 +244,19 @@ impl LogisticsCatalog {
         access: Option<&Accessibility>,
         manual: bool,
     ) -> Self {
+        let placeable = placeable_entities(store, if manual { None } else { access });
+        Self::from_placements(store, ports, access, manual, &placeable)
+    }
+
+    fn from_placements(
+        store: &PrototypeStore,
+        ports: &FluidPortRegistry,
+        access: Option<&Accessibility>,
+        manual: bool,
+        placeable: &HashSet<&str>,
+    ) -> Self {
         let tech_bonuses = compute_tech_bonuses(store, access);
         let access = if manual { None } else { access };
-        let placeable = placeable_entities(store, access);
         let is_avail = |name: &str| -> bool {
             match access {
                 None => true,
@@ -240,7 +273,7 @@ impl LogisticsCatalog {
         let roboports = ports
             .roboports
             .iter()
-            .filter(|p| placeable.contains(&p.name) && is_avail(&p.name))
+            .filter(|p| placeable.contains(p.name.as_str()) && is_avail(&p.name))
             .cloned()
             .collect();
         let poles = resolve_poles(store, &is_avail);
@@ -531,13 +564,16 @@ fn compute_tech_bonuses(store: &PrototypeStore, access: Option<&Accessibility>) 
     bonuses
 }
 
-fn placeable_entities(store: &PrototypeStore, access: Option<&Accessibility>) -> HashSet<String> {
+pub(crate) fn placeable_entities<'a>(
+    store: &'a PrototypeStore,
+    access: Option<&Accessibility>,
+) -> HashSet<&'a str> {
     store
         .group(PrototypeGroup::Item)
         .filter(|item| access.is_none_or(|acc| acc.is_item_accessible(&item.name)))
         .filter_map(|item| item.component::<ItemComponent>())
         .filter(|ic| !ic.place_result.is_empty())
-        .map(|ic| ic.place_result.clone())
+        .map(|ic| ic.place_result.as_str())
         .collect()
 }
 

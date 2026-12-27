@@ -538,11 +538,10 @@ fn load_blueprint_logistics_context(
         serde_json::from_slice(&raw).map_err(|e| format!("解析上下文数据失败: {e}"))?;
     let mut fluid_ports = metatorio_blueprint::FluidPortRegistry::from_raw_dump(&dump);
     let access = snapshot.resolve_accessibility();
-    fluid_ports.restrict_logistics(&snapshot.store, &access, manual);
-    let catalog = metatorio_blueprint::LogisticsCatalog::from_store_with_equipment(
-        &snapshot.store,
-        &fluid_ports,
-        Some(&access),
+    let catalog = metatorio_blueprint::LogisticsCatalog::for_factory(
+        snapshot,
+        &mut fluid_ports,
+        &access,
         manual,
     );
     Ok((fluid_ports, access, catalog))

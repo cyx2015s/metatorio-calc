@@ -740,14 +740,19 @@ impl FluidPortRegistry {
         access: &metatorio_core::accessibility::Accessibility,
         manual_equipment: bool,
     ) {
+        let placeable = crate::catalog::placeable_entities(store, Some(access));
+        self.restrict_placements(store, access, manual_equipment, &placeable);
+    }
+
+    pub(crate) fn restrict_placements(
+        &mut self,
+        store: &metatorio_data::store::PrototypeStore,
+        access: &metatorio_core::accessibility::Accessibility,
+        manual_equipment: bool,
+        placeable: &std::collections::HashSet<&str>,
+    ) {
         use metatorio_core::accessibility::Accessible;
         // Some mod entities have only a placement item in the typed store.
-        let placeable: std::collections::HashSet<_> = store
-            .group(metatorio_data::store::PrototypeGroup::Item)
-            .filter(|item| access.is_item_accessible(&item.name))
-            .filter_map(|item| item.component::<metatorio_data::ItemComponent>())
-            .map(|item| item.place_result.as_str())
-            .collect();
         let available = |name: &str| {
             placeable.contains(name)
                 && (store.entity(name).is_none()

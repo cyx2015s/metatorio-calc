@@ -75,8 +75,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
     let access = snapshot.resolve_accessibility();
     let store = &snapshot.store;
-    ports.retain_available_inserters(store, &access);
-    let catalog = LogisticsCatalog::from_store_with_equipment(store, &ports, Some(&access), false);
+    let catalog = LogisticsCatalog::for_factory(&snapshot, &mut ports, &access, false);
     let (mut options, warnings) = LayoutOptions::from_catalog(&catalog, None, stack, None);
     options.include_port_labels = true;
     let f = &snapshot.factory_doc;

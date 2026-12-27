@@ -12,6 +12,7 @@ mod logistics_quality;
 pub use logistics_quality::LogisticsQuality;
 pub mod sandbox_io;
 pub mod schema;
+mod surface;
 pub mod topology;
 pub mod verify;
 
