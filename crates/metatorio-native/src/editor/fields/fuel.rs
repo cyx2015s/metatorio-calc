@@ -24,16 +24,11 @@ impl FuelDraft {
         if original.is_none() && choices.is_none() {
             return None;
         }
-        let qualities = store.map_or(&[][..], |s| s.quality_order());
         Some(Self {
             original: original.clone(),
             chosen: original.clone(),
             choices,
-            qualities: if qualities.is_empty() {
-                vec!["normal".to_owned()]
-            } else {
-                qualities.to_vec()
-            },
+            qualities: super::editor_qualities(store),
             reads_temperature,
         })
     }

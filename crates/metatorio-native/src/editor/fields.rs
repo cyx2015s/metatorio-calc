@@ -71,6 +71,15 @@ impl Temperature {
     }
 }
 
+// A minimal catalogue may omit qualities altogether. Both editors still
+// need the default quality when creating a new item reference.
+fn editor_qualities(store: Option<&PrototypeStore>) -> Vec<String> {
+    match store.map_or(&[][..], |s| s.quality_order()) {
+        [] => vec![metatorio_core::NORMAL_QUALITY.to_owned()],
+        names => names.to_vec(),
+    }
+}
+
 struct Slots {
     installed: Vec<IdWithQuality>,
     capacity: usize,
@@ -96,7 +105,7 @@ impl Slots {
             capacity,
             index: 0,
             choices,
-            qualities: store.quality_order().to_vec(),
+            qualities: editor_qualities(Some(store)),
             chosen: installed.first().cloned(),
             installed,
         })
@@ -140,7 +149,7 @@ impl Slots {
                     let quality = self
                         .chosen
                         .as_ref()
-                        .map_or("normal", |m| m.quality.as_str())
+                        .map_or_else(|| self.qualities[0].as_str(), |m| m.quality.as_str())
                         .to_string();
                     ui.selectable_value(
                         &mut self.chosen,
@@ -315,5 +324,39 @@ impl Draft {
             });
         }
         action.map(|a| self.scope.edit(self.id, a))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use metatorio_core::{Mechanic, RecipeMechanic};
+    use serde_json::json;
+
+    #[test]
+    fn module_picker_offers_normal_when_a_minimal_dump_has_no_qualities() {
+        let row = Mechanic::Recipe(RecipeMechanic {
+            recipe: "plain".into(),
+            machine: "free".into(),
+            ..Default::default()
+        });
+        let mut raw = json!({
+            "item":{"part":{}},
+            "module":{"gain":{"category":"boost","effect":{"speed":1.0}}},
+            "recipe":{"plain":{"results":[{"type":"item","name":"part","amount":1}],"energy_required":1}},
+            "assembling-machine":{"free":{"crafting_categories":["crafting"],"crafting_speed":1,
+                "module_slots":1,"energy_source":{"type":"void"}}}
+        });
+        let store = PrototypeStore::load(&raw).unwrap();
+        assert!(store.quality_order().is_empty());
+        let slots = Slots::read(Some(&store), row.components()).unwrap();
+        assert_eq!(slots.capacity, 1);
+        assert_eq!(slots.choices, ["gain"]);
+        assert_eq!(slots.qualities, ["normal"]);
+
+        raw["quality"] = json!({"normal":{"level":0,"next":"rare"},"rare":{"level":1}});
+        let store = PrototypeStore::load(&raw).unwrap();
+        let slots = Slots::read(Some(&store), row.components()).unwrap();
+        assert_eq!(slots.qualities, ["normal", "rare"]);
     }
 }
