@@ -117,11 +117,13 @@ fn close(actual: f64, expected: f64) {
 }
 
 fn factory_scope(rt: &Runtime) -> ReadScope<'_> {
-    rt.state.read_scope(P, AnalysisScope::Factory(F)).unwrap()
+    rt.state().read_scope(P, AnalysisScope::Factory(F)).unwrap()
 }
 
 fn universe_scope(rt: &Runtime) -> ReadScope<'_> {
-    rt.state.read_scope(P, AnalysisScope::Universe(U)).unwrap()
+    rt.state()
+        .read_scope(P, AnalysisScope::Universe(U))
+        .unwrap()
 }
 fn check_both(rt: &mut Runtime, expected: Fuel, cost: f64) {
     let f = rt.auto_plan(P, F).unwrap();

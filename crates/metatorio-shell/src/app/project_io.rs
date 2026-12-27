@@ -93,7 +93,7 @@ impl Files {
             .into_iter()
             .flat_map(|source| &source.projects)
             .copied()
-            .filter(|id| runtime.state.project_entity(*id).is_some())
+            .filter(|id| runtime.state().project_entity(*id).is_some())
             .collect()
     }
 
@@ -132,7 +132,7 @@ impl Files {
     fn conflicts(&self, path: &str, project: ProjectId, runtime: &Runtime) -> bool {
         self.0.get(path).is_some_and(|source| {
             source.projects.iter().any(|&id| {
-                (source.protected || id != project) && runtime.state.project_entity(id).is_some()
+                (source.protected || id != project) && runtime.state().project_entity(id).is_some()
             })
         })
     }
@@ -198,7 +198,7 @@ async fn open(host: &Arc<dyn Host>, path: String, bind: bool) -> Result<ProjectF
         let existing = files.live(&path, runtime);
         if bind && !existing.is_empty() {
             let notices = import_notices(runtime, &existing);
-            return Ok((existing, true, runtime.state.revision, notices));
+            return Ok((existing, true, runtime.state().revision, notices));
         }
         if let Some(active) = legacy_context
             && runtime.active_context() != Some(active.as_str())
@@ -207,12 +207,12 @@ async fn open(host: &Arc<dyn Host>, path: String, bind: bool) -> Result<ProjectF
                 "读取旧版工程「{path}」期间游戏数据已切换，请重新打开。"
             ));
         }
-        let first = runtime.state.project_bindings().len();
+        let first = runtime.state().project_bindings().len();
         runtime
             .import_project_file(value)
             .map_err(|error| format!("导入工程「{path}」失败：{error}"))?;
         let projects = runtime
-            .state
+            .state()
             .project_bindings()
             .skip(first)
             .map(|(id, _)| id)
@@ -221,7 +221,7 @@ async fn open(host: &Arc<dyn Host>, path: String, bind: bool) -> Result<ProjectF
         if let Some(version) = version {
             files.bind(state, &path, &projects, !notices.is_empty(), version)?;
         }
-        Ok((projects, false, runtime.state.revision, notices))
+        Ok((projects, false, runtime.state().revision, notices))
     })?;
     drop(files);
     if !reused {
@@ -238,7 +238,7 @@ async fn open(host: &Arc<dyn Host>, path: String, bind: bool) -> Result<ProjectF
 fn import_notices(runtime: &Runtime, projects: &[ProjectId]) -> Vec<metatorio_runtime::Diagnostic> {
     projects
         .iter()
-        .flat_map(|id| runtime.state.import_notices(*id).iter().cloned())
+        .flat_map(|id| runtime.state().import_notices(*id).iter().cloned())
         .collect()
 }
 
@@ -338,7 +338,7 @@ async fn persist_with(
             let paths = state.project_paths.lock().map_err(|e| e.to_string())?;
             if files.conflicts(&origin, project, runtime)
                 || paths.iter().any(|(id, other)| {
-                    *id != project && *other == origin && runtime.state.project_entity(*id).is_some()
+                    *id != project && *other == origin && runtime.state().project_entity(*id).is_some()
                 })
             {
                 return Err(format!(
@@ -346,7 +346,7 @@ async fn persist_with(
                 ));
             }
             drop(paths);
-            Ok(runtime.state.read_snapshot())
+            Ok(runtime.state().read_snapshot())
         })?;
         let saved_at = view.revision();
         let snapshot = view.document_for_save(project).map_err(|e| e.to_string())?;
@@ -376,8 +376,8 @@ async fn persist_with(
                 if !save_as {
                     with_runtime(state, |runtime| {
                         same_workspace(runtime)?;
-                        if runtime.state.project_entity(project).is_some() {
-                            runtime.state.dirty_projects.insert(project);
+                        if runtime.state().project_entity(project).is_some() {
+                            runtime.mark_unsaved(project);
                         }
                         Ok(())
                     })?;
@@ -391,8 +391,8 @@ async fn persist_with(
         // Materialize that exceptional comparison outside the runtime lock.
         let candidate = with_runtime(state, |runtime| {
             same_workspace(runtime)?;
-            let revision = runtime.state.project_revision(project).map_err(|e| e.to_string())?;
-            Ok((revision > saved_at).then(|| runtime.state.read_snapshot()))
+            let revision = runtime.state().project_revision(project).map_err(|e| e.to_string())?;
+            Ok((revision > saved_at).then(|| runtime.state().read_snapshot()))
         })?;
         let (checked_at, same_content) = match candidate {
             Some(view) => (view.revision(), view.export_project(project).map_err(|e| e.to_string())? == snapshot.projects[0]),
@@ -400,7 +400,7 @@ async fn persist_with(
         };
         with_runtime(state, |runtime| {
             same_workspace(runtime)?;
-            let revision = runtime.state.project_revision(project).map_err(|e| e.to_string())?;
+            let revision = runtime.state().project_revision(project).map_err(|e| e.to_string())?;
             let unchanged = same_content && revision <= checked_at && check(runtime).is_ok();
             // A successful Save As switches future writes even if an edit is queued.
             files.bind(
@@ -411,7 +411,7 @@ async fn persist_with(
                 version,
             )?;
             if !unchanged {
-                runtime.state.dirty_projects.insert(project);
+                runtime.mark_unsaved(project);
                 if close {
                     return Err("保存期间项目已修改，已保留项目，请重新保存后关闭。".to_owned());
                 }
@@ -422,7 +422,6 @@ async fn persist_with(
                 return Ok(vec![]);
             }
             let result = runtime
-                .state
                 .close_project(project)
                 .map_err(|e| e.to_string())?;
             state

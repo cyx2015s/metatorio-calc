@@ -1295,7 +1295,7 @@ async fn dispatch_message(
         state
             .runtime
             .lock()
-            .map(|runtime| runtime.state.revision)
+            .map(|runtime| runtime.state().revision)
             .unwrap_or(outcome.revision)
     };
     if outcome.changed || revision != outcome.revision {

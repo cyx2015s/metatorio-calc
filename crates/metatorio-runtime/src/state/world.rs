@@ -255,6 +255,12 @@ impl RuntimeState {
         Ok(guard::changed(self.world(), owner))
     }
 
+    // A snapshot taken before attaching this state must not authorize edits
+    // in its new workspace. Keep entity storage, revisions and history intact.
+    pub(crate) fn renew_document_instance(&mut self) {
+        self.world.instance = DocumentWorld::next_instance();
+    }
+
     pub(crate) fn document_instance(&self) -> u64 {
         self.world.instance
     }

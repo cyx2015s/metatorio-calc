@@ -77,7 +77,7 @@ fn rejected(
     bad: MechanicAction,
     reason: &str,
 ) {
-    let before = rt.state.read_snapshot();
+    let before = rt.state().read_snapshot();
     let machine = SetMachine(name.into());
     for command in [
         edit(target, bad.clone()),
@@ -86,7 +86,7 @@ fn rejected(
     ] {
         let err = rt.dispatch(command).unwrap_err().to_string();
         assert!(err.contains(reason), "{err}");
-        assert!(before.is_current(&rt.state));
+        assert!(before.is_current(rt.state()));
     }
 }
 
@@ -128,7 +128,7 @@ fn a_dismantlable_machine_is_not_a_mining_resource() {
         rt.dispatch(edit(target, SetResource("modded-node".into())))
             .unwrap();
         assert!(issues(&rt, target).is_empty());
-        rt.state.undo().unwrap();
+        rt.undo().unwrap();
         assert_eq!(issues(&rt, target).len(), 1);
     }
 }
@@ -172,12 +172,12 @@ fn switching_devices_keeps_the_explicit_fluid_available_for_repair() {
         assert!(issues(&rt, target).is_empty());
         rt.dispatch(edit(target, SetMachine("engine".into())))
             .unwrap();
-        let scope = rt.state.read_scope(P, target).unwrap();
+        let scope = rt.state().read_scope(P, target).unwrap();
         assert_eq!(scope.row(0).local().unwrap().fluid.unwrap(), "water");
         assert_eq!(issues(&rt, target).len(), 1);
         rt.dispatch(edit(target, SetFluid("steam".into()))).unwrap();
         assert!(issues(&rt, target).is_empty());
-        rt.state.undo().unwrap();
+        rt.undo().unwrap();
         assert_eq!(issues(&rt, target).len(), 1);
     }
 }

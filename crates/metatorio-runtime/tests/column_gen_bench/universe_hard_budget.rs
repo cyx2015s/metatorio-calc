@@ -124,8 +124,11 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
         let run = || {
             let mut rt = runtime();
             let plan = rt.auto_plan_universe(P, U).unwrap();
-            assert_eq!(rt.state.revision, 1);
-            let rows = rt.state.read_scope(P, AnalysisScope::Universe(U)).unwrap();
+            assert_eq!(rt.state().revision, 1);
+            let rows = rt
+                .state()
+                .read_scope(P, AnalysisScope::Universe(U))
+                .unwrap();
             assert_eq!(
                 rows.budgets(),
                 doc.projects[0].universes[0].budgets.as_slice()
@@ -272,7 +275,10 @@ fn check_side(weight: f64, cap: Option<f64>, needs_ore: bool) {
         if cap.is_some() {
             near(plan.report.budgets[1].value, 1.);
         }
-        let rows = rt.state.read_scope(P, AnalysisScope::Universe(U)).unwrap();
+        let rows = rt
+            .state()
+            .read_scope(P, AnalysisScope::Universe(U))
+            .unwrap();
         assert!(rows.rows().any(|r| {
             r.location == Some(&Location::planet("nauvis"))
                 && r.local().is_some_and(|m| {
@@ -379,7 +385,10 @@ fn strict_sink_verification_cannot_replace_a_required_drop_with_a_free_local_sou
                 plan.status,
                 UniverseSolveStatus::Solved { cost: 0., .. }
             ));
-            let rows = rt.state.read_scope(P, AnalysisScope::Universe(U)).unwrap();
+            let rows = rt
+                .state()
+                .read_scope(P, AnalysisScope::Universe(U))
+                .unwrap();
             assert_eq!(rows.len(), 1);
             assert_eq!(rows.universe_entry(0).unwrap().mechanic, drop);
             plan.report.candidates_total

@@ -81,7 +81,10 @@ fn an_external_cost_floor_counts_implicit_sources_at_transport_only_sites() {
                     panic!("unsolved: {:?}", plan.status);
                 };
                 assert!((plan.report.budgets[0].value - 1.).abs() < 1e-9);
-                let rows = rt.state.read_scope(p, AnalysisScope::Universe(u)).unwrap();
+                let rows = rt
+                    .state()
+                    .read_scope(p, AnalysisScope::Universe(u))
+                    .unwrap();
                 assert!(mechanics.iter().any(|m| {
                     let row = rows.row(rows.index(m.mechanic).unwrap());
                     row.location == Some(&Location::planet(destination))

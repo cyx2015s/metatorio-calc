@@ -95,7 +95,7 @@ fn locked_planet_gets_neither_local_production_nor_orbital_delivery() {
         );
         assert!(
             runtime
-                .state
+                .state()
                 .read_scope(p, AnalysisScope::Universe(u))
                 .unwrap()
                 .is_empty(),
@@ -121,7 +121,7 @@ fn unlock_effect_and_all_accessible_allow_the_planet() {
         let result = runtime.auto_plan_universe(p, u).unwrap();
         assert!(matches!(result.status, UniverseSolveStatus::Solved { .. }));
         let universe = runtime
-            .state
+            .state()
             .read_scope(p, AnalysisScope::Universe(u))
             .unwrap();
         assert!(universe.rows().any(|row| match row.content {

@@ -52,14 +52,14 @@ fn rename(name: &str) -> AppMessage {
 #[test]
 fn background_file_and_ipc_readers_publish_exactly_their_captured_world() {
     let mut r = Runtime::new();
-    r.state = state(3);
+    r.replace_workspace(state(3)).unwrap();
     let project = ProjectId(1);
-    let initial = r.state.revision;
-    let file = r.state.read_snapshot();
+    let initial = r.state().revision;
+    let file = r.state().read_snapshot();
     let save = r.document_for_save(project).unwrap();
     let full_before = r.sync_task(None);
     let before = serde_json::to_value(r.sync_document(None)).unwrap();
-    r.state.dispatch(enabled(11, false)).unwrap();
+    r.dispatch(enabled(11, false)).unwrap();
     r.install_context(
         "game".into(),
         metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
@@ -73,9 +73,9 @@ fn background_file_and_ipc_readers_publish_exactly_their_captured_world() {
             .unwrap()
             .is_empty()
     );
-    r.state.undo().unwrap();
-    r.state.dispatch(rename("another branch")).unwrap();
-    r.state = r.state.clone();
+    r.undo().unwrap();
+    r.dispatch(rename("another branch")).unwrap();
+    r.replace_workspace(r.state().clone()).unwrap();
     drop(r);
     std::thread::spawn(move || {
         assert_eq!(serde_json::to_value(full_before()).unwrap(), before);
@@ -99,8 +99,8 @@ fn context_stamps_are_scoped_captured_before_solve_and_never_saved() {
     )
     .unwrap();
     let store = || metatorio_data::store::PrototypeStore::load(&json!({})).unwrap();
-    let base = runtime.state.revision;
-    let saved = serde_json::to_value(runtime.state.read_snapshot().export_document()).unwrap();
+    let base = runtime.state().revision;
+    let saved = serde_json::to_value(runtime.state().read_snapshot().export_document()).unwrap();
     let stamps = |runtime: &Runtime| {
         let sync = runtime.sync_document(Some(base));
         assert_eq!(sync.revision, base);
@@ -146,7 +146,7 @@ fn context_stamps_are_scoped_captured_before_solve_and_never_saved() {
     runtime.remove_context("a");
     assert_eq!(stamps(&runtime).len(), 1);
     assert_eq!(
-        serde_json::to_value(runtime.state.read_snapshot().export_document()).unwrap(),
+        serde_json::to_value(runtime.state().read_snapshot().export_document()).unwrap(),
         saved
     );
 }
@@ -364,49 +364,52 @@ fn pinned_scalar_combines_only_the_same_address_across_missed_commits() {
         }),
     };
     let mut r = Runtime::new();
-    r.state = scalar_state();
-    let base = r.state.read_snapshot();
-    r.state.dispatch(price(9.0)).unwrap();
+    r.replace_workspace(scalar_state()).unwrap();
+    let base = r.state().read_snapshot();
+    r.dispatch(price(9.0)).unwrap();
     let pinned = r.sync_task(Some(base.revision()));
-    annotate(&mut r.state, 1);
-    r.state.dispatch(price(3.0)).unwrap();
-    verify(&r.state, &base, "scalar"); // A → B → A still invalidates earlier results
+    let note = r.state().read_snapshot();
+    let project = note.project(ProjectId(1)).unwrap().entity();
+    let receipt = r
+        .edit_components(&note, "标注", |edit| edit.set(project, Note(1)))
+        .unwrap();
+    assert!(receipt.changed && receipt.commands.is_empty());
+    r.dispatch(price(3.0)).unwrap();
+    verify(r.state(), &base, "scalar"); // A → B → A still invalidates earlier results
     assert_eq!(
         serde_json::to_value(pinned()).unwrap()["update"]["value"],
         9.0
     );
-    let latest = r.state.read_snapshot();
+    let latest = r.state().read_snapshot();
     for _ in 0..3 {
-        r.state.undo().unwrap();
+        r.undo().unwrap();
     }
-    verify(&r.state, &latest, "scalar");
-    let fresh = r.state.read_snapshot();
-    r.state.dispatch(price(11.0)).unwrap();
-    verify(&r.state, &latest, "full"); // dropped branch
-    r.state
-        .dispatch(AppMessage::Universe {
-            project: ProjectId(1),
-            universe: UniverseId(3),
-            action: UniverseAction::Target(TargetAction::SetAmount {
-                target: TargetId(8),
-                amount: 3.0,
-            }),
-        })
-        .unwrap();
-    verify(&r.state, &fresh, "full");
-    let fresh = r.state.read_snapshot();
-    r.state
-        .dispatch(AppMessage::Universe {
-            project: ProjectId(1),
-            universe: UniverseId(3),
-            action: UniverseAction::ExternalInput(ExternalInputAction::Reorder {
-                input: ExternalInputId(6),
-                position: 0,
-            }),
-        })
-        .unwrap();
-    r.state.dispatch(price(4.0)).unwrap();
-    verify(&r.state, &fresh, "full");
+    verify(r.state(), &latest, "scalar");
+    let fresh = r.state().read_snapshot();
+    r.dispatch(price(11.0)).unwrap();
+    verify(r.state(), &latest, "full"); // dropped branch
+    r.dispatch(AppMessage::Universe {
+        project: ProjectId(1),
+        universe: UniverseId(3),
+        action: UniverseAction::Target(TargetAction::SetAmount {
+            target: TargetId(8),
+            amount: 3.0,
+        }),
+    })
+    .unwrap();
+    verify(r.state(), &fresh, "full");
+    let fresh = r.state().read_snapshot();
+    r.dispatch(AppMessage::Universe {
+        project: ProjectId(1),
+        universe: UniverseId(3),
+        action: UniverseAction::ExternalInput(ExternalInputAction::Reorder {
+            input: ExternalInputId(6),
+            position: 0,
+        }),
+    })
+    .unwrap();
+    r.dispatch(price(4.0)).unwrap();
+    verify(r.state(), &fresh, "full");
 }
 
 #[test]
@@ -619,11 +622,11 @@ fn a_detached_write_cannot_change_a_patch_base() {
     assert_eq!(s.read_snapshot().export_document(), base.export_document());
 }
 
-fn annotate(s: &mut RuntimeState, n: u32) {
-    #[derive(Clone, PartialEq)]
-    struct Note(u32);
-    impl metatorio_runtime::state::SessionComponent for Note {}
+#[derive(Clone, PartialEq)]
+struct Note(u32);
+impl metatorio_runtime::state::SessionComponent for Note {}
 
+fn annotate(s: &mut RuntimeState, n: u32) {
     let base = s.read_snapshot();
     let project = base.project(ProjectId(1)).unwrap().entity();
     let receipt = s

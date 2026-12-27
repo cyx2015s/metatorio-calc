@@ -63,7 +63,7 @@ fn setup() -> (Runtime, ProjectId, FactoryId) {
         &mut rt,
         json!({"scope":"application","action":{"new-project":{"name":"fusion"}}}),
     );
-    let frame = rt.state.read_snapshot();
+    let frame = rt.state().read_snapshot();
     let (project, _) = frame.projects().next().unwrap();
     let (AnalysisScope::Factory(factory), _) = frame.scopes(project).next().unwrap() else {
         panic!("expected a starter factory");
@@ -77,7 +77,7 @@ fn setup() -> (Runtime, ProjectId, FactoryId) {
 }
 
 fn first_universe(rt: &Runtime, project: ProjectId) -> UniverseId {
-    rt.state
+    rt.state()
         .read_snapshot()
         .scopes(project)
         .find_map(|(scope, _)| match scope {
@@ -105,28 +105,28 @@ fn hidden_neighbour_estimates_validate_persist_undo_and_invalidate_snapshots() {
     );
     assert!(!rt.document_matches(&snapshot));
     assert_eq!(
-        rt.state.setting::<ReactorNeighbours>(p, None).unwrap()["r"],
+        rt.state().setting::<ReactorNeighbours>(p, None).unwrap()["r"],
         5
     );
-    let wire = serde_json::to_string(&rt.state.read_snapshot().export_document()).unwrap();
+    let wire = serde_json::to_string(&rt.state().read_snapshot().export_document()).unwrap();
     let restored: metatorio_runtime::document::AppDocument = serde_json::from_str(&wire).unwrap();
     assert_eq!(restored.projects[0].settings.reactor_neighbours["n"], 1);
     send(&mut rt, json!({"scope":"history","action":"undo"}));
     assert!(
-        rt.state
+        rt.state()
             .setting::<ReactorNeighbours>(p, None)
             .unwrap()
             .is_empty()
     );
     send(&mut rt, json!({"scope":"history","action":"redo"}));
     assert_eq!(
-        rt.state.setting::<ReactorNeighbours>(p, None).unwrap()["r"],
+        rt.state().setting::<ReactorNeighbours>(p, None).unwrap()["r"],
         5
     );
     let bad=serde_json::from_value(json!({"scope":"project","action":{"project":p,"action":{"set-reactor-neighbours":{"estimates":{"g":7}}}}})).unwrap();
     assert!(rt.dispatch(bad).is_err());
     assert_eq!(
-        rt.state.setting::<ReactorNeighbours>(p, None).unwrap()["r"],
+        rt.state().setting::<ReactorNeighbours>(p, None).unwrap()["r"],
         5
     );
 }
@@ -141,7 +141,7 @@ fn enumeration_uses_overridden_temperatures_and_major_quality() {
         },
     })
     .unwrap();
-    let p = rt.state.read_snapshot().export_project(project).unwrap();
+    let p = rt.state().read_snapshot().export_project(project).unwrap();
     let store = PrototypeStore::load(&dump()).unwrap();
     let game = make_game_state(&store, &p);
     let ctx = Context::new(&store, &game);
@@ -189,7 +189,7 @@ fn automatic_planning_and_writeback_can_supply_net_fusion_electricity() {
         matches!(solved.status, SolveStatus::Solved { .. }),
         "{solved:?}"
     );
-    let frame = rt.state.read_snapshot();
+    let frame = rt.state().read_snapshot();
     assert_fusion_pair(frame.scope(p, AnalysisScope::Factory(f)).unwrap());
     assert!(matches!(
         rt.solve_factory(p, f).unwrap().status,
@@ -205,7 +205,7 @@ fn both_new_mechanisms_are_editable_in_factories_and_universe_locations() {
             json!({"scope":"factory","action":{"project":p,"factory":f,"action":{"mechanic-list":{"add":{"kind":kind}}}}}),
         );
     }
-    let frame = rt.state.read_snapshot();
+    let frame = rt.state().read_snapshot();
     let table = frame.scope(p, AnalysisScope::Factory(f)).unwrap();
     let ids = [0, 1].map(|i| table.row_id(i).unwrap());
     assert_fusion_pair(table);
@@ -226,7 +226,7 @@ fn both_new_mechanisms_are_editable_in_factories_and_universe_locations() {
         &mut rt,
         json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"mechanic-list":{"add":{"location":{"kind":"space"},"kind":"fusion-reactor"}}}}}),
     );
-    let frame = rt.state.read_snapshot();
+    let frame = rt.state().read_snapshot();
     let row = frame.scope(p, AnalysisScope::Universe(u)).unwrap().row(0);
     assert_eq!(row.location, Some(&Location::Space));
     let id = row.id;
@@ -275,11 +275,11 @@ fn universe_auto_plan_uses_fusion_and_inherits_project_estimates() {
         ),
         "{solved:?}"
     );
-    let frame = rt.state.read_snapshot();
+    let frame = rt.state().read_snapshot();
     let scope = AnalysisScope::Universe(u);
     assert_fusion_pair(frame.scope(p, scope).unwrap());
     assert_eq!(
-        rt.state
+        rt.state()
             .setting::<ReactorNeighbours>(p, Some(scope))
             .unwrap()["r"],
         5

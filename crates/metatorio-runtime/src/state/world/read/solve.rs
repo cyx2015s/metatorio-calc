@@ -25,35 +25,10 @@ impl RuntimeState {
 impl ReadScope<'_> {
     /// A planning generation doesn't track renames, visual order or ownership
     /// of equal-valued settings. A touched scope still needs same_plan_source.
-    pub(crate) fn unchanged_for_plan(
-        self,
-        revision: u64,
-        order: &[String],
-        captured_limit: Option<&str>,
-    ) -> bool {
-        use crate::settings::{Setting, fields::QualityLimit};
-        if guard::changed(self.w, self.id) > revision {
-            return false;
-        }
-        let project = part::<ChildOf>(self.w, self.id).0;
-        if guard::changed(self.w, project) <= revision
-            || matches!(
-                self.w.get::<Setting<QualityLimit>>(self.id),
-                Some(Setting::Own(_))
-            )
-        {
-            return true;
-        }
-        // Storeless edits (RuntimeState::dispatch) can't publish catalog-
-        // dependent quality changes. A sibling may alter an inherited ceiling
-        // even if no setting changed. Use per-scope counts, not row scans.
-        let above = quality::increases(self.w, project, order).shared;
-        if above > 0 {
-            Some(order[above].as_str()) == captured_limit
-        } else {
-            self.setting::<QualityLimit>()
-                .is_ok_and(|q| q.as_deref() == captured_limit)
-        }
+    pub(crate) fn unchanged_for_plan(self, revision: u64) -> bool {
+        // A mounted edit publishes shared quality changes with the real
+        // catalog. A catalog swap has its own guard before this check.
+        guard::changed(self.w, self.id) <= revision
     }
 }
 

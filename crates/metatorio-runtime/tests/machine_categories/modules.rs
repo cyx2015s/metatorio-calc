@@ -80,7 +80,7 @@ fn set(action: MechanicAction) -> AppMessage {
 #[test]
 fn switching_machines_retains_the_module_for_repair_and_undo_without_phantom_speed() {
     let mut rt = installed(recipe("free", "plain"), config(1, vec![]));
-    let before = rt.state.read_snapshot();
+    let before = rt.state().read_snapshot();
     assert!(expanded(&rt));
     rt.dispatch(set(MechanicAction::SetMachine(IdWithQuality::from(
         "restricted",
@@ -96,13 +96,13 @@ fn switching_machines_retains_the_module_for_repair_and_undo_without_phantom_spe
             .to_string()
             .contains("gain")
     );
-    rt.state.undo().unwrap();
+    rt.undo().unwrap();
     assert_eq!(
-        rt.state.read_snapshot().export_document(),
+        rt.state().read_snapshot().export_document(),
         before.export_document()
     );
     assert!(expanded(&rt));
-    rt.state.redo().unwrap();
+    rt.redo().unwrap();
     let replace = |n| {
         set(MechanicAction::Module(ModuleAction::ReplaceConfig {
             config: config(n, vec![]).into(),
@@ -125,7 +125,7 @@ fn invalid_saved_machine_modules_are_diagnosed_in_both_workspaces_and_preserve_m
         let mut rt = installed(row, config(1, vec![]));
         check_error(&mut rt, "gain");
         preserve_existing(&mut rt);
-        let before = rt.state.clone();
+        let before = rt.state().clone();
         assert!(rt.auto_plan(P, F).unwrap_err().to_string().contains("gain"));
         assert!(
             rt.auto_plan_universe(P, U)
@@ -133,7 +133,7 @@ fn invalid_saved_machine_modules_are_diagnosed_in_both_workspaces_and_preserve_m
                 .to_string()
                 .contains("gain")
         );
-        assert_eq!(before, rt.state);
+        assert_eq!(before, *rt.state());
     }
 }
 
@@ -298,21 +298,21 @@ fn wrong_types() -> [(ModuleConfig, &'static str); 3] {
 fn a_known_item_is_not_always_a_module_or_a_known_machine_a_beacon() {
     for (cfg, name) in wrong_types() {
         let mut r = installed(recipe("free", "plain"), cfg);
-        let original = r.state.read_snapshot();
+        let original = r.state().read_snapshot();
         check_error(&mut r, name);
         assert_eq!(
             original.export_document(),
-            r.state.read_snapshot().export_document()
+            r.state().read_snapshot().export_document()
         );
         // The archived rows are still editable. An invalid physical choice
         // becomes harmless when the user removes or disables it.
         r.dispatch(set(MechanicAction::Module(ModuleAction::ClearModules)))
             .unwrap();
         assert!(expanded(&r));
-        r.state.undo().unwrap();
+        r.undo().unwrap();
         assert_eq!(
             original.export_document(),
-            r.state.read_snapshot().export_document()
+            r.state().read_snapshot().export_document()
         );
         r.dispatch(AppMessage::Universe {
             project: P,

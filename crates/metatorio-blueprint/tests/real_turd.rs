@@ -224,7 +224,7 @@ fn force_choices_survive_physical_layout_and_the_blueprint_codec() {
     let mut manifest = Vec::new();
 
     let factories = runtime
-        .state
+        .state()
         .read_project(ProjectId(1))
         .unwrap()
         .factories();

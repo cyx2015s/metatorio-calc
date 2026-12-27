@@ -574,14 +574,14 @@ fn infeasibility_does_not_claim_a_spurious_slot_limit() {
         let run = || {
             let mut rt = Runtime::from_document(doc.clone()).unwrap();
             rt.install_context("bench".into(), store.clone());
-            let revision = rt.state.revision;
+            let revision = rt.state().revision;
             for err in [
                 rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap_err(),
                 rt.auto_plan_universe(ProjectId(1), UniverseId(3))
                     .unwrap_err(),
             ] {
                 assert!(!err.to_string().contains("插件组合未穷举"), "{err}");
-                assert_eq!(rt.state.revision, revision);
+                assert_eq!(rt.state().revision, revision);
             }
         };
         with_full_enumeration(run);

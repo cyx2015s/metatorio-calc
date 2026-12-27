@@ -426,7 +426,7 @@ fn online(rows: usize, edits: usize, path: String) -> Result<Value, RuntimeError
     for accessible in [false, true] {
         let mut document = fixture(rows);
         document.projects[0].settings.all_accessible = accessible;
-        runtime.state = RuntimeState::new(document)?;
+        runtime.replace_workspace(RuntimeState::new(document)?)?;
         let mut measure = |label: &str, n: usize, op: &dyn Fn(usize) -> AppMessage| {
             let key = if accessible {
                 format!("all_{label}")
@@ -440,7 +440,7 @@ fn online(rows: usize, edits: usize, path: String) -> Result<Value, RuntimeError
             }
             ns[&key] = json!(start.elapsed().as_nanos() / n as u128);
             assert!(log.iter().all(|r| r.changed), "{key}");
-            sig[&key] = json!({"receipt":checksum(&log),"stamp":stamps(&runtime.state,row)});
+            sig[&key] = json!({"receipt":checksum(&log),"stamp":stamps(runtime.state(),row)});
         };
         measure("first", 1, &|_| temperature(row, 175));
         measure("temperature", edits, &|i| {
@@ -463,7 +463,7 @@ fn online(rows: usize, edits: usize, path: String) -> Result<Value, RuntimeError
         });
         measure("after", edits, &|i| temperature(row, 240 + (i % 20) as i32));
         sig[if accessible { "all_final" } else { "final" }] =
-            json!(checksum(&runtime.state.read_snapshot().export_document()));
+            json!(checksum(&runtime.state().read_snapshot().export_document()));
     }
     Ok(json!({"signature":sig, "ns":ns}))
 }

@@ -65,7 +65,7 @@ fn runtime(row: Value, enabled: bool) -> Runtime {
 }
 
 fn first_row(rt: &Runtime) -> metatorio_core::mechanic::MechanicComponents<'_> {
-    rt.state
+    rt.state()
         .read_scope(P, analysis::AnalysisScope::Factory(F))
         .unwrap()
         .row(0)
@@ -121,7 +121,7 @@ fn no_phantom_output_and_no_preserved_plan_commit_for_invalid_active_rows() {
         let mut rt = runtime(row, true);
         check_error(&mut rt, problem);
         preserve_existing(&mut rt);
-        let before = rt.state.clone();
+        let before = rt.state().clone();
         assert!(
             rt.auto_plan(P, F)
                 .unwrap_err()
@@ -134,7 +134,7 @@ fn no_phantom_output_and_no_preserved_plan_commit_for_invalid_active_rows() {
                 .to_string()
                 .contains(problem)
         );
-        assert_eq!(before, rt.state);
+        assert_eq!(before, *rt.state());
     }
 }
 
@@ -161,7 +161,7 @@ fn editor_preserves_the_unmatched_row_and_replaces_only_with_a_compatible_machin
             .to_string()
             .contains("alien")
     );
-    rt.state.undo().unwrap();
+    rt.undo().unwrap();
     assert!(has(&rt, "assembler", "plain"));
     rt.dispatch(set("mixed")).unwrap();
     assert!(has(&rt, "oven", "mixed"));

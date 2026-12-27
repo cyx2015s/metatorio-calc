@@ -48,7 +48,7 @@ fn set(target: Option<Scope>, n: u64) -> AppMessage {
     )
 }
 fn values(r: &Runtime) -> [u64; 3] {
-    [None, Some(F), Some(U)].map(|scope| *r.state.setting::<Top>(P, scope).unwrap())
+    [None, Some(F), Some(U)].map(|scope| *r.state().setting::<Top>(P, scope).unwrap())
 }
 
 #[test]
@@ -62,7 +62,7 @@ fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transf
     let a = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
     let u = r.universe_snapshot_inputs(P, UniverseId(3)).unwrap();
     assert_eq!(values(&r), [5, 5, 5]);
-    let base = r.state.read_snapshot();
+    let base = r.state().read_snapshot();
     r.dispatch(set(None, 12)).unwrap();
     assert_eq!(values(&r), [12; 3]);
     let receipt = r.dispatch(message(Some(F), Action::Localize)).unwrap();
@@ -80,11 +80,11 @@ fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transf
     );
     assert_eq!(base.schema_version(), 2);
     assert_eq!(base.project(P).unwrap().setting::<Top>().unwrap(), &5);
-    assert_eq!(r.state.read_snapshot().schema_version(), 4);
+    assert_eq!(r.state().read_snapshot().schema_version(), 4);
     assert!(r.document_matches(&a));
     assert!(r.universe_document_matches(&u));
     for s in [F, U] {
-        let scope = r.state.read_scope(P, s).unwrap();
+        let scope = r.state().read_scope(P, s).unwrap();
         assert_eq!(scope.solve_version(), 0);
         assert_eq!(scope.planning_version(), 0);
         assert_eq!(
@@ -106,66 +106,70 @@ fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transf
         wire["projects"][0]["inspection_settings"][KEY],
         BIG.to_string()
     );
-    let saved = r.state.read_snapshot();
+    let saved = r.state().read_snapshot();
     let mut offline = Runtime::new();
     offline.load_document_file(&path).unwrap();
     assert_eq!(
-        offline.state.read_snapshot().export_document(),
+        offline.state().read_snapshot().export_document(),
         saved.export_document()
     );
-    let unbound = offline.state.read_project(P).unwrap().inspection_settings();
+    let unbound = offline
+        .state()
+        .read_project(P)
+        .unwrap()
+        .inspection_settings();
     assert_eq!(unbound.raw(KEY), Some("9007199254740993"));
     assert_eq!(unbound.get::<Top>(), None);
-    let before = offline.state.clone();
+    let before = offline.state().clone();
     assert!(offline.dispatch(set(None, 4)).is_err());
-    assert_eq!(before, offline.state);
+    assert_eq!(before, *offline.state());
     offline.save_document_file(P, &path).unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
     let mut again =
         Runtime::with_document_and_inspectors(AppDocument::default(), registered()).unwrap();
     again.load_document_file(&path).unwrap();
     assert_eq!(values(&again), [BIG, 12, BIG]);
-    let copy = again.state.clone();
+    let copy = again.state().clone();
     let p = copy.project_entity(P).unwrap();
     assert!(
         matches!(copy.world().get::<Setting<Top>>(copy.scope_entity(P,U).unwrap()),Some(Setting::Inherit(e)) if *e==p)
     );
-    assert!(!again.state.world().contains(p));
+    assert!(!again.state().world().contains(p));
     again.dispatch(message(Some(F), Action::Reset)).unwrap();
     again.dispatch(message(None, Action::Reset)).unwrap();
     assert_eq!(values(&again), [5; 3]);
-    assert_eq!(again.state.read_snapshot().schema_version(), 2);
-    again.state.undo().unwrap();
+    assert_eq!(again.state().read_snapshot().schema_version(), 2);
+    again.undo().unwrap();
     assert_eq!(values(&again), [BIG; 3]);
-    again.state.undo().unwrap();
+    again.undo().unwrap();
     assert_eq!(values(&again), [BIG, 12, BIG]);
     assert_eq!(
-        again.state.export_project(P).unwrap(),
+        again.state().export_project(P).unwrap(),
         saved.export_project(P).unwrap()
     );
-    again.state.redo().unwrap();
+    again.redo().unwrap();
     assert_eq!(values(&again), [BIG; 3]);
 }
 
 #[test]
 fn malformed_or_uninstalled_options_never_partially_publish() {
     let mut r = Runtime::with_document_and_inspectors(doc(), registered()).unwrap();
-    let old = r.state.clone();
-    let entity = r.state.scope_entity(P, F);
+    let old = r.state().clone();
+    let entity = r.state().scope_entity(P, F);
     let mut later = doc();
     later.projects.push(later.projects[0].clone());
     later.projects[1].universes[0].inspection_settings =
         serde_json::from_value(json!({KEY:"0"})).unwrap();
-    assert!(r.state.import_projects(later.clone()).is_err());
+    assert!(r.import_projects(later.clone()).is_err());
     for raw in ["0", "-1", "null", "[]", "1.5", r#"{"x":1,"x":2}"#] {
         assert!(
             r.dispatch(message(Some(U), Action::Set { json: raw.into() }))
                 .is_err()
         );
     }
-    assert_eq!(r.state, old);
-    assert_eq!(r.state.scope_entity(P, F), entity);
-    assert_eq!(r.state.read_snapshot().export_document(), doc());
+    assert_eq!(*r.state(), old);
+    assert_eq!(r.state().scope_entity(P, F), entity);
+    assert_eq!(r.state().read_snapshot().export_document(), doc());
     for x in [
         r#"{"example.top@1":"1","example.top@1":"2"}"#,
         r#"{"example.top@1":"[1,]"}"#,
@@ -180,7 +184,7 @@ fn malformed_or_uninstalled_options_never_partially_publish() {
     let mut raw = serde_json::to_value(later).unwrap();
     raw["schema_version"] = json!(3);
     assert!(r.import_document_value(raw).is_err());
-    assert_eq!(r.state, old);
+    assert_eq!(*r.state(), old);
 }
 
 #[test]
@@ -222,12 +226,12 @@ fn binding_a_prepared_runtime_invalidates_old_guards_and_normalized_row_bases() 
             enabled,
         }),
     };
-    let pinned = r.state.read_snapshot();
-    let first = r.state.revision;
-    r.state.dispatch(toggle(false)).unwrap();
+    let pinned = r.state().read_snapshot();
+    let first = r.state().revision;
+    r.dispatch(toggle(false)).unwrap();
     let guard = r.edit_guard(P).unwrap();
-    let before = r.state.revision;
-    r.state.attach_inspectors(&registered()).unwrap();
+    let before = r.state().revision;
+    r.attach_inspectors(&registered()).unwrap();
     assert!(r.check_edit(&guard, &toggle(true)).is_err());
     for base in [first, before] {
         let DocumentUpdate::Full { document, .. } = r.sync_document(Some(base)).update else {
@@ -243,19 +247,19 @@ fn binding_a_prepared_runtime_invalidates_old_guards_and_normalized_row_bases() 
         Some(" 19 ")
     );
     let current = r.edit_guard(P).unwrap();
-    r.state.attach_inspectors(&registered()).unwrap();
+    r.attach_inspectors(&registered()).unwrap();
     assert_eq!(r.edit_guard(P).unwrap(), current);
-    r.state.undo().unwrap();
+    r.undo().unwrap();
     assert!(matches!(
         r.sync_document(Some(current.revision)).update,
         DocumentUpdate::FactoryRow { .. }
     ));
-    assert_eq!(r.state.setting::<Top>(P, Some(U)).unwrap(), &19);
-    r.state.redo().unwrap();
+    assert_eq!(r.state().setting::<Top>(P, Some(U)).unwrap(), &19);
+    r.redo().unwrap();
     let DocumentUpdate::Full { document, .. } = r.sync_document(None).update else {
         panic!("initial sync requires a full document");
     };
-    assert_eq!(r.state.export_project(P).unwrap(), document.projects[0]);
+    assert_eq!(r.state().export_project(P).unwrap(), document.projects[0]);
 }
 
 #[test]
@@ -285,6 +289,20 @@ fn embedded_history_rebinds_opaque_values_once_and_rejects_invalid_redo() {
     assert!(state.attach_inspectors(&registered()).is_err());
     assert_eq!(before, state);
     assert!(state.world().get::<Setting<Top>>(child).is_none());
+
+    // A failed mount must leave the live registry, history, and pending edits intact.
+    let mut host = Runtime::with_document_and_inspectors(doc(), registered()).unwrap();
+    host.dispatch(set(Some(F), 17)).unwrap();
+    let held = host.state().read_snapshot();
+    let history = host.state().history_status();
+    let stamp = host.edit_guard(P).unwrap();
+    assert!(host.replace_workspace(state).is_err());
+    assert!(held.is_current(host.state()));
+    assert_eq!(history, host.state().history_status());
+    assert_eq!(host.edit_guard(P).unwrap(), stamp);
+    assert_eq!(values(&host), [5, 17, 5]);
+    host.undo().unwrap();
+    assert_eq!(values(&host), [5, 5, 5]);
     let mut state = RuntimeState::new(original).unwrap();
     let live = state.project_entity(P).unwrap();
     assert_ne!(owner, live);
@@ -358,7 +376,7 @@ fn equal_typed_values_can_have_distinct_inspection_payloads() {
     assert!(before.current(&r));
     assert!(!before.inspections_current(&r));
     let label = |scope| {
-        r.state
+        r.state()
             .setting::<Display>(P, Some(scope))
             .unwrap()
             .1
@@ -367,12 +385,12 @@ fn equal_typed_values_can_have_distinct_inspection_payloads() {
     assert_eq!([label(F), label(U)], ["b", "a"]);
     assert!(r.dispatch(put(Some(U))).unwrap().changed);
     let saved = r.document_for_save(P).unwrap();
-    assert_eq!(saved, r.state.read_snapshot().export_document());
-    r.state.undo().unwrap();
-    assert_eq!(r.state.setting::<Display>(P, Some(U)).unwrap().1, "a");
-    r.state.redo().unwrap();
+    assert_eq!(saved, r.state().read_snapshot().export_document());
+    r.undo().unwrap();
+    assert_eq!(r.state().setting::<Display>(P, Some(U)).unwrap().1, "a");
+    r.redo().unwrap();
     assert_eq!(r.document_for_save(P).unwrap(), saved);
-    assert_eq!(r.state.setting::<Display>(P, Some(U)).unwrap().1, "b");
+    assert_eq!(r.state().setting::<Display>(P, Some(U)).unwrap().1, "b");
 }
 
 #[test]
@@ -453,7 +471,7 @@ fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
 
     // An in-memory export can cross hosts without going through a JSON file.
     // The receiver must not trust the sender's concrete setting type.
-    let opaque = RuntimeState::new(r.state.read_snapshot().export_document()).unwrap();
+    let opaque = RuntimeState::new(r.state().read_snapshot().export_document()).unwrap();
     let layer = opaque.read_scope(P, F).unwrap().inspection_settings();
     assert_eq!(layer.get::<Counter>(), None);
     assert_eq!(serde_json::to_value(&layer).unwrap(), data);
@@ -463,7 +481,7 @@ fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
     )
     .unwrap();
     let layer = rebound
-        .state
+        .state()
         .read_scope(P, F)
         .unwrap()
         .inspection_settings();

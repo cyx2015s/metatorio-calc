@@ -1159,7 +1159,7 @@ mod tests {
             panic!("written factory did not solve")
         };
         let rows = runtime
-            .state
+            .state()
             .read_scope(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
             .unwrap();
         let store = runtime.context_store(ProjectId(1)).unwrap();

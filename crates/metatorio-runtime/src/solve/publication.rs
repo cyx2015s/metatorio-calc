@@ -56,12 +56,7 @@ impl<'a> PlanSource<'a> {
             return Check::Known(false);
         }
         // An extracted DTO can be edited without publishing a revision.
-        let compare_table = sealed.is_none()
-            || !live.unchanged_for_plan(
-                snapshot.revision,
-                snapshot.store.quality_order(),
-                snapshot.selected.settings.quality_limit.as_deref(),
-            );
+        let compare_table = sealed.is_none() || !live.unchanged_for_plan(snapshot.revision);
         if compare_table || inspections {
             Check::Read {
                 view: state.read_snapshot(),

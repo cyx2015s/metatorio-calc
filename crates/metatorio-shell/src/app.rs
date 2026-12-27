@@ -385,7 +385,6 @@ impl AppState {
     fn embed(mut self, mut runtime: Runtime) -> Result<Self, String> {
         if let Ok(providers) = &self.inspections {
             runtime
-                .state
                 .attach_inspectors(providers.settings())
                 .map_err(|e| e.to_string())?;
         }
@@ -523,7 +522,7 @@ fn queued_auto_plan(
         let outcome =
             execute_guarded_command(&host, host.state(), &command, expected.as_ref()).await;
         let revision =
-            with_runtime(host.state(), |runtime| Ok(runtime.state.revision)).unwrap_or(0);
+            with_runtime(host.state(), |runtime| Ok(runtime.state().revision)).unwrap_or(0);
         let next = if !outcome.errors.is_empty() {
             AutoPlanState::Failed(
                 outcome
@@ -1757,7 +1756,7 @@ pub(crate) async fn delete_registered_context(
             .runtime
             .lock()
             .map_err(|_| "runtime 锁已损坏（poisoned）")?;
-        if context_referenced(&runtime.state, &id) {
+        if context_referenced(runtime.state(), &id) {
             return Err("有项目正在引用该上下文，请先解除关联".to_string());
         }
         {
@@ -2970,7 +2969,7 @@ async fn guarded_universe_plan(
         Some(diagnostic)
     };
     host.publish_solution(Solution::Universe(&result));
-    let revision = with_runtime(state, |r| Ok(r.state.revision))?;
+    let revision = with_runtime(state, |r| Ok(r.state().revision))?;
     emit(host, "document-changed", revision);
     Ok((result, origin, stale))
 }
@@ -3228,7 +3227,7 @@ impl SolveOrigin {
     pub(crate) fn capture(runtime: &Runtime, project: ProjectId) -> Self {
         Self {
             workspace: runtime.workspace_id(),
-            revision: runtime.state.revision,
+            revision: runtime.state().revision,
             context_generation: runtime.context_generation(project),
             planning_version: None,
         }
@@ -3240,7 +3239,7 @@ impl SolveOrigin {
         scope: metatorio_runtime::analysis::AnalysisScope,
     ) -> Self {
         Self {
-            planning_version: runtime.state.planning_version(project, scope),
+            planning_version: runtime.state().planning_version(project, scope),
             ..Self::capture(runtime, project)
         }
     }
@@ -3717,7 +3716,7 @@ pub(crate) async fn ensure_context_for_project_offlock(
 ) -> Result<(), String> {
     let context_id = with_runtime(state, |runtime| {
         Ok(runtime
-            .state
+            .state()
             .project_context(project)
             .map_err(|error| error.to_string())?
             .or_else(|| runtime.active_context())
@@ -4472,9 +4471,9 @@ async fn finish_dispatch(
     with_runtime(state, |r| {
         // A same-revision read would erase the undo/redo focus carried by
         // the original receipt. A later write makes that focus obsolete.
-        if outcome.revision != r.state.revision {
-            outcome.revision = r.state.revision;
-            outcome.history = r.state.history_status();
+        if outcome.revision != r.state().revision {
+            outcome.revision = r.state().revision;
+            outcome.history = r.state().history_status();
         }
         Ok(())
     })?;
@@ -4727,7 +4726,7 @@ mod tests {
                 .runtime
                 .lock()
                 .unwrap()
-                .state
+                .state()
                 .project_rows()
                 .len(),
             0
@@ -4735,8 +4734,8 @@ mod tests {
         assert_eq!(step(&one, Redo).await.unwrap_err().code, "stale-edit");
         assert!(step(&empty, Redo).await.unwrap().changed);
         let runtime = host.state().runtime.lock().unwrap();
-        assert_eq!(runtime.state.project_rows().len(), 1);
-        assert!(runtime.state.read_project(project).is_some());
+        assert_eq!(runtime.state().project_rows().len(), 1);
+        assert!(runtime.state().read_project(project).is_some());
     }
 
     #[tokio::test]
@@ -4822,7 +4821,7 @@ mod tests {
             "stale-edit"
         );
         assert_eq!(
-            file.state.runtime.lock().unwrap().state.revision,
+            file.state.runtime.lock().unwrap().state().revision,
             fresh.revision
         );
         assert!(OWNER.set(Arc::downgrade(&file)).is_ok());
@@ -4836,7 +4835,7 @@ mod tests {
                 .runtime
                 .lock()
                 .unwrap()
-                .state
+                .state()
                 .read_project(project)
                 .unwrap()
                 .setting::<metatorio_runtime::settings::fields::EnumerateModules>()
@@ -4909,7 +4908,7 @@ mod tests {
             .runtime
             .lock()
             .unwrap()
-            .state
+            .state()
             .read_project(project)
             .unwrap()
             .setting::<metatorio_runtime::settings::fields::AlternativeCount>()
@@ -4921,13 +4920,15 @@ mod tests {
         ));
         assert!(changed.changed);
         accepts(changed.revision, 7, false);
-        let restored = state.runtime.lock().unwrap().state.undo().unwrap();
+        let restored = state.runtime.lock().unwrap().undo().unwrap();
         accepts(restored.revision, 7, false);
         let mut runtime = state.runtime.lock().unwrap();
         // Return to the very same revision and catalog as publication.
-        let file = runtime.state.read_snapshot().export_document();
-        runtime.state = metatorio_runtime::RuntimeState::new(file).unwrap();
-        assert_eq!(runtime.state.revision, publication.revision);
+        let file = runtime.state().read_snapshot().export_document();
+        runtime
+            .replace_workspace(metatorio_runtime::RuntimeState::new(file).unwrap())
+            .unwrap();
+        assert_eq!(runtime.state().revision, publication.revision);
         drop(runtime);
         accepts(publication.revision, 7, false);
     }
@@ -5120,7 +5121,8 @@ mod tests {
         assert_eq!(written.revision, fresh.revision);
         assert_ne!(written.context_generation, fresh.context_generation);
         let previous = fresh;
-        runtime.state = runtime.state.clone();
+        let replacement = runtime.state().clone();
+        runtime.replace_workspace(replacement).unwrap();
         let fresh = SolveOrigin::capture(&runtime, project);
         for (scope, effect) in [
             (
@@ -5215,7 +5217,7 @@ mod tests {
         let preview = |id: &str| analyze_factory(&host, id.into(), request.clone());
         preview("old").await.unwrap();
         assert!(preview("old").await.is_err());
-        let frame = || file.state.runtime.lock().unwrap().state.read_snapshot();
+        let frame = || file.state.runtime.lock().unwrap().state().read_snapshot();
         assert_eq!(frame().export_document(), original);
         cancel_analysis(&file.state, "old").unwrap();
         assert!(apply_frontier(&host, "old", 0, None).await.is_err());
@@ -5364,13 +5366,12 @@ mod tests {
             .collect();
             project.factories.push(factory);
             runtime
-                .state
                 .import_projects(AppDocument {
                     projects: vec![project],
                     ..Default::default()
                 })
                 .unwrap();
-            let imported = runtime.state.project_rows().last().unwrap();
+            let imported = runtime.state().project_rows().last().unwrap();
             (imported.id(), imported.factories().next().unwrap().0)
         };
         let catalog = get_blueprint_logistics_catalog(&host, project, factory, Some(false))
@@ -5605,7 +5606,7 @@ mod tests {
                     },
                 ))
                 .unwrap();
-            let project = runtime.state.project_rows().next().unwrap().id();
+            let project = runtime.state().project_rows().next().unwrap().id();
             (project, runtime.project_settings_snapshot(project).unwrap())
         };
         let current = || {
@@ -5648,7 +5649,7 @@ mod tests {
         with_snapshot_accessibility(&host, &snapshot, |_| {
             let mut runtime = host.state.runtime.lock().unwrap();
             runtime.install_context("snapshot-test".into(), store());
-            assert_eq!(runtime.state.revision, snapshot.revision);
+            assert_eq!(runtime.state().revision, snapshot.revision);
             Ok::<_, &str>(())
         })
         .unwrap();
@@ -5699,7 +5700,6 @@ mod tests {
         let project = {
             let mut runtime = file.state.runtime.lock().unwrap();
             runtime
-                .state
                 .dispatch(AppMessage::Application(ApplicationAction::NewProject {
                     name: "before".into(),
                 }))
@@ -5786,7 +5786,7 @@ mod tests {
         {
             let mut runtime = host.state.runtime.lock().unwrap();
             let project = result.projects[0];
-            let snapshot = runtime.state.read_snapshot();
+            let snapshot = runtime.state().read_snapshot();
             let guard = runtime.edit_guard(project).unwrap();
             let rename = |name: &str| AppMessage::Project {
                 project,
@@ -5803,7 +5803,7 @@ mod tests {
                 snapshot.project_rows().last().unwrap().name(),
                 document.projects[0].name
             );
-            assert!(runtime.state.dirty_projects.contains(&project));
+            assert!(runtime.state().dirty_projects.contains(&project));
         }
         let alias = host.dir.join(".").join("中文 空格.metatorio");
         let repeated = open_project_file(&app, alias.to_string_lossy().into())
@@ -5816,7 +5816,7 @@ mod tests {
                 .runtime
                 .lock()
                 .unwrap()
-                .state
+                .state()
                 .read_project(result.projects[0])
                 .unwrap()
                 .name(),
@@ -5875,7 +5875,7 @@ mod tests {
                     .runtime
                     .lock()
                     .unwrap()
-                    .state
+                    .state()
                     .project_rows()
                     .next()
                     .is_none()
@@ -5935,7 +5935,7 @@ mod tests {
                     .created
                     .projects[0];
                 let (factory, _) = runtime
-                    .state
+                    .state()
                     .read_project(project)
                     .unwrap()
                     .factories()
@@ -5979,7 +5979,7 @@ mod tests {
                 } else {
                     AnalysisScope::Factory(factory)
                 };
-                let scope = runtime.state.read_scope(project, target).unwrap();
+                let scope = runtime.state().read_scope(project, target).unwrap();
                 let row = scope.row(0);
                 assert_eq!(row.id, mechanic);
                 let metatorio_runtime::state::read::ReadContent::Local(selected) = row.content
@@ -6055,7 +6055,7 @@ mod tests {
                 name: "p".to_string(),
             }))
             .unwrap();
-        let project = runtime.state.project_rows().next().unwrap().id();
+        let project = runtime.state().project_rows().next().unwrap().id();
         runtime
             .dispatch(AppMessage::Project {
                 project,
@@ -6066,7 +6066,7 @@ mod tests {
             })
             .unwrap();
         let (factory, _) = runtime
-            .state
+            .state()
             .read_project(project)
             .unwrap()
             .factories()
@@ -6082,7 +6082,7 @@ mod tests {
             })
             .unwrap();
         let mechanic = runtime
-            .state
+            .state()
             .read_scope(project, AnalysisScope::Factory(factory))
             .unwrap()
             .row_id(0)
@@ -6971,7 +6971,8 @@ mod tests {
         let old = queue();
         {
             let mut runtime = host.state.runtime.lock().unwrap();
-            runtime.state = runtime.state.clone();
+            let replacement = runtime.state().clone();
+            runtime.replace_workspace(replacement).unwrap();
         }
         let abandoned = queue();
         let current = queue();
@@ -7021,7 +7022,7 @@ mod tests {
                     name: "p".into(),
                 }))
                 .unwrap();
-            let owner = runtime.state.project_rows().next().unwrap();
+            let owner = runtime.state().project_rows().next().unwrap();
             let project = owner.id();
             let (factory, _) = owner.factories().next().unwrap();
             runtime
@@ -7336,7 +7337,7 @@ mod tests {
                 name: "test".to_string(),
             }))
             .unwrap();
-        let project = runtime.state.project_rows().next().unwrap().id();
+        let project = runtime.state().project_rows().next().unwrap().id();
         // 2. 新建工厂。
         runtime
             .dispatch(AppMessage::Project {
@@ -7348,7 +7349,7 @@ mod tests {
             })
             .unwrap();
         let (factory, _) = runtime
-            .state
+            .state()
             .read_project(project)
             .unwrap()
             .factories()
@@ -7419,7 +7420,7 @@ mod tests {
             // 复刻 UI 修改目标金额（SetAmount，目标 id 不变——与删除重建
             // 不同，后者会改变目标列表顺序影响 LP 目标表达式结构）。
             let scope = runtime
-                .state
+                .state()
                 .read_scope(project, AnalysisScope::Factory(factory))
                 .unwrap();
             if let Some(target) = scope.target_id(0) {
@@ -7463,7 +7464,7 @@ mod tests {
                 })
                 .unwrap();
             let (factory, _) = runtime
-                .state
+                .state()
                 .read_project(project)
                 .unwrap()
                 .factories()

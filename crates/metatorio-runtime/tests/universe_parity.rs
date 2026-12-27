@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 fn universe_rows(runtime: &Runtime) -> ReadScope<'_> {
     runtime
-        .state
+        .state()
         .read_scope(ProjectId(1), AnalysisScope::Universe(UniverseId(3)))
         .unwrap()
 }
@@ -84,16 +84,16 @@ fn equivalent_replacement_plan_preserves_original_ids_without_history_noise() {
         json!({"id":3,"strict_source":true,"mechanics":[{"id":20,"mechanic":{"type":"local","location":location(),"mechanic":local()}}],"targets":[{"id":21,"flow":{"location":location(),"flow":item},"amount":1}],"external_inputs":[{"id":22,"flow":{"location":location(),"flow":{"Item":{"id":"ore","quality":"normal"}}},"penalty":0},{"id":23,"flow":{"location":location(),"flow":"Electricity"},"penalty":0}]}),
         false,
     );
-    let before = runtime.state.read_snapshot();
+    let before = runtime.state().read_snapshot();
     runtime
         .auto_plan_universe(ProjectId(1), UniverseId(3))
         .unwrap();
     assert_eq!(
-        runtime.state.read_snapshot().export_document(),
+        runtime.state().read_snapshot().export_document(),
         before.export_document()
     );
-    assert_eq!(runtime.state.revision, 0);
-    assert!(!runtime.state.history_status().can_undo);
+    assert_eq!(runtime.state().revision, 0);
+    assert!(!runtime.state().history_status().can_undo);
 }
 #[test]
 fn edit_side_effects_parity() {
@@ -131,7 +131,7 @@ fn edit_side_effects_parity() {
         ]
     );
     let ordinary = r
-        .state
+        .state()
         .read_scope(project, AnalysisScope::Factory(factory))
         .unwrap();
     for scope in [ordinary, universe_rows(&r)] {
@@ -146,36 +146,36 @@ fn auto_plan_commit_parity() {
     let item = json!({"Item":{"id":"plate","quality":"normal"}});
     let universe = json!({"id":3,"strict_source":false,"mechanics":[{"id":20,"enabled":false,"mechanic":{"type":"local","location":location(),"mechanic":local()}}],"targets":[{"id":30,"flow":{"location":location(),"flow":item},"amount":1}],"external_inputs":[{"id":31,"flow":{"location":location(),"flow":{"Item":{"id":"ore","quality":"normal"}}},"penalty":0},{"id":32,"flow":{"location":location(),"flow":"Electricity"},"penalty":0}]});
     let mut r = setup(json!({"id":2}), universe);
-    let rev = r.state.revision;
-    let before = r.state.history_status();
+    let rev = r.state().revision;
+    let before = r.state().history_status();
     let result = r.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
-    let after = r.state.read_snapshot();
+    let after = r.state().read_snapshot();
     let u = universe_rows(&r);
     let original_disabled = u.rows().any(|row| row.id.0 == 20 && !row.enabled);
     println!(
         "AUTO revision {} -> {}; dirty={:?}; undo {} -> {}; strict={}; original_disabled_preserved={}; report_candidates={}; status={:?}",
         rev,
-        r.state.revision,
-        r.state.dirty_projects,
+        r.state().revision,
+        r.state().dirty_projects,
         before.can_undo,
-        r.state.history_status().can_undo,
+        r.state().history_status().can_undo,
         u.strict_source(),
         original_disabled,
         result.report.candidates_total,
         result.status
     );
     assert!(!u.is_empty());
-    assert!(r.state.revision > rev);
-    assert!(r.state.dirty_projects.contains(&ProjectId(1)));
-    assert!(r.state.history_status().can_undo);
+    assert!(r.state().revision > rev);
+    assert!(r.state().dirty_projects.contains(&ProjectId(1)));
+    assert!(r.state().history_status().can_undo);
     assert!(u.strict_source());
     assert!(original_disabled);
-    let rev = r.state.revision;
+    let rev = r.state().revision;
     r.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
-    assert_eq!(r.state.revision, rev);
-    assert!(after.is_current(&r.state));
+    assert_eq!(r.state().revision, rev);
+    assert!(after.is_current(r.state()));
     assert_eq!(
-        r.state.read_snapshot().export_document(),
+        r.state().read_snapshot().export_document(),
         after.export_document()
     );
     let undone = r
@@ -285,8 +285,8 @@ fn universe_cleanup_is_one_undoable_commit_with_the_solved_machine() {
             ]
         }),
     );
-    let before = runtime.state.read_snapshot();
-    let revision = runtime.state.revision;
+    let before = runtime.state().read_snapshot();
+    let revision = runtime.state().revision;
     let plan = runtime
         .analysis_snapshot(ProjectId(1), AnalysisScope::Universe(UniverseId(3)))
         .unwrap()
@@ -303,7 +303,7 @@ fn universe_cleanup_is_one_undoable_commit_with_the_solved_machine() {
                 universe: UniverseId(3),
             })
     );
-    assert_eq!(runtime.state.revision, revision + 1);
+    assert_eq!(runtime.state().revision, revision + 1);
     let rows = universe_rows(&runtime);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows.row_id(0), Some(metatorio_runtime::MechanicId(20)));
@@ -311,7 +311,7 @@ fn universe_cleanup_is_one_undoable_commit_with_the_solved_machine() {
         .dispatch(serde_json::from_value(json!({"scope":"history","action":"undo"})).unwrap())
         .unwrap();
     assert_eq!(
-        runtime.state.read_snapshot().export_document(),
+        runtime.state().read_snapshot().export_document(),
         before.export_document()
     );
 }
@@ -334,7 +334,7 @@ fn cancelled_universe_planning_never_mutates_document() {
     });
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("取消"));
-    assert!(!runtime.state.history_status().can_undo);
+    assert!(!runtime.state().history_status().can_undo);
 }
 
 #[test]
@@ -343,7 +343,7 @@ fn headless_cleanup_executes_the_universe_command() {
         json!({"id":2}),
         json!({"id":3,"strict_source":true,"mechanics":[{"id":20,"mechanic":{"type":"local","location":location(),"mechanic":local()}},{"id":21,"mechanic":{"type":"local","location":location(),"mechanic":local()}}],"targets":[{"id":22,"flow":{"location":location(),"flow":{"Item":{"id":"plate","quality":"normal"}}},"amount":1}],"external_inputs":[{"id":23,"flow":{"location":location(),"flow":{"Item":{"id":"ore","quality":"normal"}}},"penalty":0},{"id":24,"flow":{"location":location(),"flow":"Electricity"},"penalty":0}]}),
     );
-    let before = runtime.state.read_snapshot();
+    let before = runtime.state().read_snapshot();
     let effect = runtime
         .run_command(&metatorio_runtime::RuntimeCommand::CleanupUniverse {
             project: ProjectId(1),
@@ -360,7 +360,7 @@ fn headless_cleanup_executes_the_universe_command() {
         .dispatch(serde_json::from_value(json!({"scope":"history","action":"undo"})).unwrap())
         .unwrap();
     assert_eq!(
-        runtime.state.read_snapshot().export_document(),
+        runtime.state().read_snapshot().export_document(),
         before.export_document()
     );
 }
@@ -373,7 +373,7 @@ fn unsupported_backend_is_not_relabelled_as_infeasible() {
         json!({"id":2}),
         json!({"id":3,"targets":[{"id":20,"flow":{"location":location(),"flow":{"Item":{"id":"plate","quality":"normal"}}},"amount":1}]}),
     );
-    let before = runtime.state.read_snapshot();
+    let before = runtime.state().read_snapshot();
     let refused = runtime
         .dispatch(AppMessage::Project {
             project: ProjectId(1),
@@ -384,7 +384,7 @@ fn unsupported_backend_is_not_relabelled_as_infeasible() {
         .unwrap_err();
     assert!(refused.to_string().contains("unavailable"));
     assert_eq!(
-        runtime.state.read_snapshot().export_document(),
+        runtime.state().read_snapshot().export_document(),
         before.export_document()
     );
     // A document created on another build can still request this solver.

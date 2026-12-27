@@ -82,16 +82,16 @@ fn prefer() -> AppMessage {
 fn changed_ingredient_grade_is_seen_before_planning_and_after_replay() {
     for preference in [major(), prefer()] {
         let mut r = setup();
-        let before = r.state.read_snapshot();
+        let before = r.state().read_snapshot();
         r.dispatch(preference).unwrap();
         assert_eq!(stored_limit(&r), Some("rare"));
-        r.state.undo().unwrap();
+        r.undo().unwrap();
         assert_eq!(
-            r.state.read_snapshot().export_document(),
+            r.state().read_snapshot().export_document(),
             before.export_document()
         );
-        r.state.redo().unwrap();
-        let snapshot = r.state.read_snapshot();
+        r.redo().unwrap();
+        let snapshot = r.state().read_snapshot();
         let rejected = r.auto_plan(P, F);
         assert!(
             !matches!(
@@ -104,7 +104,7 @@ fn changed_ingredient_grade_is_seen_before_planning_and_after_replay() {
             "{rejected:?}"
         );
         assert_eq!(
-            r.state.read_snapshot().export_document(),
+            r.state().read_snapshot().export_document(),
             snapshot.export_document()
         );
         r.dispatch(AppMessage::Factory {
@@ -175,8 +175,8 @@ fn world_quality_inputs_match_the_original_file_without_changing_it() {
         let game = snap.base_game_state(&snap.resolve_accessibility());
         assert_eq!(reference.max_quality, 1, "{path}");
         assert_eq!(game.max_quality, reference.max_quality, "{path}");
-        assert_eq!(r.state.read_snapshot().export_document(), doc);
-        assert_eq!(r.state.revision, 0);
+        assert_eq!(r.state().read_snapshot().export_document(), doc);
+        assert_eq!(r.state().revision, 0);
     }
 }
 
@@ -205,10 +205,10 @@ fn prepared_project_never_publishes_against_a_replaced_store() {
     };
     let aborted = make(&r);
     let old = make(&r);
-    let revision = r.state.revision;
+    let revision = r.state().revision;
     drop(aborted);
     r.install_context("game".into(), game());
-    let before = r.state.clone();
+    let before = r.state().clone();
     assert_eq!(before.revision, revision);
     assert!(
         old.publish(&mut r)
@@ -216,15 +216,15 @@ fn prepared_project_never_publishes_against_a_replaced_store() {
             .to_string()
             .contains("已更换")
     );
-    assert_eq!(r.state, before);
+    assert_eq!(*r.state(), before);
     let live = make(&r);
     r.dispatch(major()).unwrap();
-    let earlier = r.state.read_snapshot();
+    let earlier = r.state().read_snapshot();
     let receipt = live.publish(&mut r).unwrap();
     assert_eq!(receipt.revision, revision + 2);
     let id = receipt.created.projects[0];
     assert_ne!(id, P);
-    let project = r.state.read_project(id).unwrap();
+    let project = r.state().read_project(id).unwrap();
     assert_eq!(
         project
             .setting::<fields::QualityLimit>()
@@ -234,9 +234,9 @@ fn prepared_project_never_publishes_against_a_replaced_store() {
     );
     let (_, factory) = project.factories().next().unwrap();
     assert_eq!(receipt.created.targets, [factory.target_id(0).unwrap()]);
-    r.state.undo().unwrap();
+    r.undo().unwrap();
     assert_eq!(
-        r.state.read_snapshot().export_document(),
+        r.state().read_snapshot().export_document(),
         earlier.export_document()
     );
 }
@@ -275,7 +275,7 @@ fn cleanup_and_planning_carry_the_effective_floor_as_one_history_step() {
             let mut r = Runtime::from_document(doc.clone()).unwrap();
             r.install_context("game".into(), game());
             let effective = |r: &Runtime| {
-                r.state
+                r.state()
                     .resolved_inputs(P, None, r.context_store(P).unwrap())
                     .unwrap()
                     .settings
@@ -301,15 +301,15 @@ fn cleanup_and_planning_carry_the_effective_floor_as_one_history_step() {
                 Some("rare"),
                 "universe={universe}, cleanup={cleanup}"
             );
-            assert_eq!(r.state.revision, 1);
-            assert!(r.state.read_scope(P, scope).unwrap().is_empty());
+            assert_eq!(r.state().revision, 1);
+            assert!(r.state().read_scope(P, scope).unwrap().is_empty());
             assert_eq!(stored_limit(&r), Some("rare"));
-            let after = r.state.read_snapshot().export_document();
+            let after = r.state().read_snapshot().export_document();
             assert_eq!(after.projects[0].factories[0], doc.projects[0].factories[0]);
-            r.state.undo().unwrap();
-            assert_eq!(r.state.read_snapshot().export_document(), doc);
-            r.state.redo().unwrap();
-            assert_eq!(r.state.read_snapshot().export_document(), after);
+            r.undo().unwrap();
+            assert_eq!(r.state().read_snapshot().export_document(), doc);
+            r.redo().unwrap();
+            assert_eq!(r.state().read_snapshot().export_document(), after);
         }
     }
 }
@@ -354,7 +354,7 @@ fn implicit_runtime(universe: bool, local: bool) -> Runtime {
 }
 
 fn stored_limit(r: &Runtime) -> Option<&str> {
-    r.state
+    r.state()
         .read_project(P)
         .unwrap()
         .setting::<fields::QualityLimit>()
@@ -379,9 +379,15 @@ fn assert_peers(r: &Runtime, result: &DispatchResult, expected: Option<&str>, ad
             if detached { Some("normal") } else { expected }
         );
         let version = if changed { result.revision } else { 0 };
-        let table = r.state.read_scope(P, scope).unwrap();
+        let table = r.state().read_scope(P, scope).unwrap();
         assert_eq!(table.solve_version(), version);
         assert_eq!(table.planning_version(), version);
+        let cache_key = match scope {
+            Scope::Factory(f) => r.factory_calculation(P, f).unwrap().numerical_key(),
+            Scope::Universe(u) => r.universe_task(P, u).unwrap().numerical_key(),
+        }
+        .unwrap();
+        assert_eq!(cache_key.1, version);
         let command = match scope {
             Scope::Factory(factory) => RuntimeCommand::Recompute {
                 project: P,
@@ -404,7 +410,7 @@ fn deleting_the_only_implicit_floor_invalidates_inheriting_peers_and_pending_pla
     for universe in [false, true] {
         for online in [false, true] {
             let mut r = implicit_runtime(universe, false);
-            let original = r.state.read_snapshot();
+            let original = r.state().read_snapshot();
             if online {
                 r.install_context("game".into(), game());
             }
@@ -433,7 +439,7 @@ fn deleting_the_only_implicit_floor_invalidates_inheriting_peers_and_pending_pla
                 .unwrap();
             assert_peers(&r, &undo, Some("rare"), true);
             assert_eq!(
-                r.state.read_snapshot().export_document(),
+                r.state().read_snapshot().export_document(),
                 original.export_document()
             );
             let redo = r
@@ -498,7 +504,7 @@ fn offline_row_history_tracks_only_its_effective_quality_owner() {
     for universe in [false, true] {
         for local in [false, true] {
             let mut r = implicit_runtime(universe, local);
-            let original = r.state.read_snapshot();
+            let original = r.state().read_snapshot();
             let action = MechanicAction::SetMachine(q("assembler", "normal"));
             let mechanic = MechanicId(6);
             let edit = if universe {
@@ -527,7 +533,7 @@ fn offline_row_history_tracks_only_its_effective_quality_owner() {
                     | (false, DocumentUpdate::FactoryRow { .. })
             ));
             assert_eq!(
-                r.state.read_snapshot().export_document(),
+                r.state().read_snapshot().export_document(),
                 original.export_document()
             );
             assert_peers(&r, &undo, (!local).then_some("rare"), !local);
@@ -562,7 +568,7 @@ fn display_edits_do_not_persist_an_implicit_floor_in_another_scope() {
     for local in [false, true] {
         let mut r = implicit_runtime(true, local);
         r.install_context("game".into(), game());
-        let before = r.state.read_snapshot().export_document();
+        let before = r.state().read_snapshot().export_document();
         let original = &before.projects[0];
         let source = r.universe_snapshot_inputs(P, UniverseId(5)).unwrap();
         let key = fields::TimeScale::KEY;
@@ -586,12 +592,12 @@ fn display_edits_do_not_persist_an_implicit_floor_in_another_scope() {
                 command,
                 RuntimeCommand::Recompute { .. } | RuntimeCommand::RecomputeUniverse { .. }
             )));
-            let saved = r.state.export_project(P).unwrap();
+            let saved = r.state().export_project(P).unwrap();
             assert_eq!(saved.settings, original.settings);
             assert_eq!(saved.universes, original.universes);
             assert!(r.universe_document_matches(&source));
         }
-        assert_eq!(r.state.read_snapshot().export_document(), before);
+        assert_eq!(r.state().read_snapshot().export_document(), before);
     }
 }
 
@@ -599,7 +605,7 @@ fn display_edits_do_not_persist_an_implicit_floor_in_another_scope() {
 fn inspecting_an_old_quality_limit_matches_the_solve_and_never_repairs_the_file() {
     for local in [true, false] {
         let mut r = implicit_runtime(true, local);
-        let before = r.state.clone();
+        let before = r.state().clone();
         assert_eq!(r.effective_quality_limit(P, None).unwrap(), None);
         r.install_context("game".into(), game());
         for scope in [
@@ -617,7 +623,7 @@ fn inspecting_an_old_quality_limit_matches_the_solve_and_never_repairs_the_file(
                 assert_eq!(quality, "rare");
             }
         }
-        assert_eq!(r.state, before);
+        assert_eq!(*r.state(), before);
         r.dispatch(AppMessage::Project {
             project: P,
             action: ProjectAction::SetAllAccessible { enabled: true },
@@ -661,7 +667,7 @@ fn comparing_quality_orders_uses_the_entire_chain() {
     let mut r = quality_pair(true);
     let target = Scope::Universe(UniverseId(5));
     let limit = |r: &Runtime| {
-        r.state
+        r.state()
             .resolved_settings(P, Some(target))
             .unwrap()
             .settings
@@ -707,26 +713,30 @@ fn offline_rows_history_and_bulk_changes_invalidate_project_quality() {
     };
     for mode in ["offline", "undo", "settings"] {
         let mut r = quality_pair(false);
-        r.state.dispatch(machine("normal")).unwrap();
+        r.dispatch(machine("normal")).unwrap();
         r.install_context("game".into(), game());
         r.dispatch(toggle(true)).unwrap();
-        match mode {
-            "offline" => r.state.dispatch(machine("rare")).unwrap(),
-            "undo" => {
-                r.state.undo().unwrap(); // first toggle
-                r.dispatch(AppMessage::History(HistoryAction::Undo))
-                    .unwrap()
-            }
-            _ => r.state.dispatch(major()).unwrap(),
-        };
+        if mode == "undo" {
+            r.undo().unwrap(); // first toggle
+            r.undo().unwrap();
+        } else {
+            r.remove_context("game");
+            r.dispatch(if mode == "offline" {
+                machine("rare")
+            } else {
+                major()
+            })
+            .unwrap();
+            r.install_context("game".into(), game());
+        }
         assert_eq!(stored_limit(&r), None);
-        let before = r.state.read_snapshot();
+        let before = r.state().read_snapshot();
         r.dispatch(toggle(mode == "undo")).unwrap();
         assert_eq!(stored_limit(&r), Some("rare"), "{mode}");
         r.dispatch(AppMessage::History(HistoryAction::Undo))
             .unwrap();
         assert_eq!(
-            r.state.read_snapshot().export_document(),
+            r.state().read_snapshot().export_document(),
             before.export_document()
         );
     }
@@ -741,7 +751,7 @@ fn flow_cache_sees_the_effective_ceiling_of_its_pinned_publication() {
         let inputs = r.settings_task(P, Some(scope)).unwrap().resolve().unwrap();
         let game = inputs.base_game_state(&inputs.resolve_accessibility());
         let row = r
-            .state
+            .state()
             .read_scope(P, scope)
             .unwrap()
             .factory_entry(0)

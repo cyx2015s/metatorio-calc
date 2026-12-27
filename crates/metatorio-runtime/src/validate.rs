@@ -1406,7 +1406,7 @@ mod tests {
             .unwrap();
             runtime.install_context("game".into(), PrototypeStore::load(&data).unwrap());
             for (id, allowed) in [(3, extract), (4, dispose)] {
-                let before = runtime.state.read_snapshot();
+                let before = runtime.state().read_snapshot();
                 let result = runtime.dispatch(AppMessage::Factory {
                     project: crate::ProjectId(1),
                     factory: crate::FactoryId(2),
@@ -1418,7 +1418,7 @@ mod tests {
                 assert_eq!(result.is_ok(), allowed, "{tile} at row {id}: {result:?}");
                 if allowed {
                     let rows = runtime
-                        .state
+                        .state()
                         .read_scope(
                             crate::ProjectId(1),
                             crate::analysis::AnalysisScope::Factory(crate::FactoryId(2)),
@@ -1429,7 +1429,7 @@ mod tests {
                         tile
                     );
                 } else {
-                    assert!(before.is_current(&runtime.state));
+                    assert!(before.is_current(runtime.state()));
                 }
             }
         }

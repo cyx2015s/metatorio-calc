@@ -55,10 +55,10 @@ async fn mcp_read_edit_retry_and_stale_undo_share_one_runtime_guard() {
     crate::app::dispatch(host, AppMessage::History(HistoryAction::Undo))
         .await
         .unwrap();
-    let before = host.state().runtime.lock().unwrap().state.clone();
+    let before = host.state().runtime.lock().unwrap().state().clone();
     let conflict = edit("two", guard).await.unwrap_err();
     assert_eq!(conflict.data.unwrap()["code"], "stale-edit");
-    assert_eq!(host.state().runtime.lock().unwrap().state, before);
+    assert_eq!(host.state().runtime.lock().unwrap().state(), &before);
     let current = payload(read(json!({"project":1,"factory":2})).await.unwrap());
     assert_eq!(
         payload(edit("two", &current["edit_guard"]).await.unwrap())["changed"],
@@ -87,10 +87,16 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
         {"id":7, "mechanic":{"type":"orbital-drop","location":planet,"item":item}},
         {"id":8, "mechanic":{"type":"orbital-drop","location":{"kind":"space"},"item":item}}
     ]);
-    state.runtime.lock().unwrap().state = RuntimeState::new(serde_json::from_value(json!({
+    let replacement = RuntimeState::new(serde_json::from_value(json!({
         "projects":[{"id":1, "context_id":"asset",
            "universes":[{"id":4,"overrides":[{"field":"all_accessible","value":true}],"mechanics":rows}]}]
     })).unwrap()).unwrap();
+    state
+        .runtime
+        .lock()
+        .unwrap()
+        .replace_workspace(replacement)
+        .unwrap();
     let full = universe_preview_offlock(&mcp.host, project, universe)
         .await
         .unwrap();
@@ -165,7 +171,8 @@ async fn recompute_cannot_lend_a_guard_from_a_replacement_world() {
             {
                 let mut r = self.state.runtime.lock().unwrap();
                 let before = r.edit_guard(key.0).unwrap();
-                r.state = r.state.clone();
+                let replacement = r.state().clone();
+                r.replace_workspace(replacement).unwrap();
                 let after = r.edit_guard(key.0).unwrap();
                 assert_eq!(before.revision, after.revision);
                 assert_eq!(before.context_generation, after.context_generation);
@@ -217,7 +224,8 @@ async fn real_plan_poll_does_not_follow_the_same_ids_into_a_new_world() {
     assert_eq!(first["auto_plan"]["current"], true, "{first}");
     {
         let mut runtime = mcp.host.state().runtime.lock().unwrap();
-        runtime.state = runtime.state.clone();
+        let replacement = runtime.state().clone();
+        runtime.replace_workspace(replacement).unwrap();
     }
     let second = poll(&mcp, &ids, 1000, 0).await;
     let (a, b) = (&first["edit_guard"], &second["edit_guard"]);
@@ -311,7 +319,7 @@ async fn import_and_repeated_add_report_the_price_that_will_be_used() {
 async fn price_conflict_precedes_all_writes_and_equal_quotes_coalesce() {
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
-    let state = || mcp.host.state().runtime.lock().unwrap().state.clone();
+    let state = || mcp.host.state().runtime.lock().unwrap().state().clone();
     let before = state();
     let flow = json!({"Item":{"id":"iron-plate","quality":"normal"}});
     let mut request = json!({"targets":[{"item":"iron-plate","amount":1.0}],
@@ -361,7 +369,7 @@ async fn price_conflict_precedes_all_writes_and_equal_quotes_coalesce() {
 async fn late_configuration_failure_leaves_no_revision_or_undoable_ghost() {
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
-    let state = || mcp.host.state().runtime.lock().unwrap().state.clone();
+    let state = || mcp.host.state().runtime.lock().unwrap().state().clone();
     let before = state();
     let request = json!({"targets":[{"item":"iron-plate","amount":2.0}],"request_id":"late-rollback","major_quality":"not-a-quality"});
     assert!(mcp.auto_plan(params(request)).await.is_err());
@@ -387,7 +395,7 @@ async fn undo_configuration_never_resurrects_an_intermediate_form() {
     let done = finish(&mcp, &ids).await;
     assert_solved(&mcp, &ids, &done);
     let mut r = host.state().runtime.lock().unwrap();
-    let complete = r.state.read_snapshot();
+    let complete = r.state().read_snapshot();
     let want = |snapshot: &metatorio_runtime::state::read::ReadSnapshot| {
         let p = snapshot.project_rows().next().unwrap();
         assert_eq!(p.id().0, ids["project"]);
@@ -402,19 +410,20 @@ async fn undo_configuration_never_resurrects_an_intermediate_form() {
     };
     want(&complete);
     assert_eq!(
-        r.state.revision, 2,
+        r.state().revision,
+        2,
         "one configuration and one solver write-back"
     );
-    r.state.undo().unwrap();
-    want(&r.state.read_snapshot());
-    r.state.undo().unwrap();
-    assert_eq!(r.state.project_rows().len(), 0);
-    assert!(!r.state.history_status().can_undo);
-    r.state.redo().unwrap();
-    want(&r.state.read_snapshot());
-    r.state.redo().unwrap();
+    r.undo().unwrap();
+    want(&r.state().read_snapshot());
+    r.undo().unwrap();
+    assert_eq!(r.state().project_rows().len(), 0);
+    assert!(!r.state().history_status().can_undo);
+    r.redo().unwrap();
+    want(&r.state().read_snapshot());
+    r.redo().unwrap();
     assert_eq!(
-        r.state.read_snapshot().export_document(),
+        r.state().read_snapshot().export_document(),
         complete.export_document()
     );
 }
@@ -552,7 +561,7 @@ async fn machine_review_can_page_and_repair_unsolvable_projects_without_trusting
         .await
         .unwrap();
     let rt = mcp.host.state().runtime.lock().unwrap();
-    let project = rt.state.read_project(ProjectId(1)).unwrap();
+    let project = rt.state().read_project(ProjectId(1)).unwrap();
     let universe = project
         .scope(AnalysisScope::Universe(metatorio_runtime::UniverseId(6)))
         .unwrap();

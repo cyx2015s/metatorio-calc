@@ -150,10 +150,10 @@ fn unchanged_effective_values_only_move_in_the_document() {
             AppMessage::History(HistoryAction::Redo),
             AppMessage::History(HistoryAction::Redo),
         ] {
-            r.state.dirty_projects.clear();
+            r.mark_saved(P);
             let result = r.dispatch(action).unwrap();
             assert!(result.changed);
-            assert!(r.state.dirty_projects.contains(&P));
+            assert!(r.state().dirty_projects.contains(&P));
             assert!(result.commands.contains(&RuntimeCommand::Persist {
                 project: P,
                 path: None
@@ -200,7 +200,7 @@ fn repeated_inputs_invalidate_only_the_affected_scope_even_after_an_unseen_undo(
     for case in [Case::Coefficient(3), Case::Sum(1e16)] {
         let mut r = runtime(case);
         let [factory, universe] = moves(case);
-        let before = r.state.read_snapshot();
+        let before = r.state().read_snapshot();
         for (action, scope, versions) in [
             (factory, 0, [1, 0]),
             (universe, 1, [1, 2]),
@@ -215,7 +215,7 @@ fn repeated_inputs_invalidate_only_the_affected_scope_even_after_an_unseen_undo(
             assert_eq!(generations(&r), versions, "{case:?}");
             if result.revision == 4 {
                 assert_eq!(
-                    r.state.read_snapshot().export_document(),
+                    r.state().read_snapshot().export_document(),
                     before.export_document()
                 );
             }

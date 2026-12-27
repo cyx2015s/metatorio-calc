@@ -180,8 +180,8 @@ async fn installed_mill_rewires_a_private_document_with_a_complete_export() {
         }
     }
     let runtime = mcp.host.state().runtime.lock().unwrap();
-    assert_eq!(runtime.state.project_rows().len(), 0);
-    assert!(!runtime.state.history_status().can_undo);
+    assert_eq!(runtime.state().project_rows().len(), 0);
+    assert!(!runtime.state().history_status().can_undo);
 }
 
 #[tokio::test]

@@ -98,13 +98,10 @@ impl Project {
             } else {
                 unique(p.factories.iter().map(|f| f.id.0), expected, flag)?
             };
-            runtime
-                .state
-                .import_projects(doc)
-                .map_err(|e| e.to_string())?;
+            runtime.import_projects(doc).map_err(|e| e.to_string())?;
             Some((i, j))
         };
-        let view = runtime.state.read_snapshot();
+        let view = runtime.state().read_snapshot();
         let i = match original {
             Some((i, _)) => i,
             None => unique(view.projects().map(|(p, _)| p.0), project, "project")?,
@@ -129,7 +126,7 @@ impl Project {
             None => unique(scopes().map(|(_, key)| key), expected, flag)?,
         };
         let (selected, _) = scopes().nth(j).ok_or("导入后未找到原工厂")?;
-        let mut notices = runtime.state.import_notices(id).to_vec();
+        let mut notices = runtime.state().import_notices(id).to_vec();
         if project.is_some_and(|key| key != id.0) || scope.is_some_and(|s| s != selected) {
             notices.push(Diagnostic::new("remapped-scope",
                 format!("已按文件 ID 定位。导入后项目 ID 为 {}，工厂为 {selected:?}。结果中的行号属于这次载入的工程。",id.0)));

@@ -87,6 +87,47 @@ fn captured_scopes_keep_their_own_settings_and_lazy_graph_across_reinstall() {
 }
 
 #[test]
+fn replacing_an_identical_workspace_changes_only_the_document_lifetime() {
+    let mut r = runtime();
+    r.set_active_context(Some("game".into()));
+    let mut doc = r.state().read_snapshot().export_document();
+    doc.projects[0].context_id = None;
+    r.replace_workspace(RuntimeState::new(doc).unwrap())
+        .unwrap();
+    let original = r.factory_task(P, F).unwrap().resolve().unwrap();
+    let first = r
+        .factory_calculation(P, F)
+        .unwrap()
+        .numerical_key()
+        .unwrap();
+    let prior = r.state().read_snapshot();
+    let before = r.edit_guard(P).unwrap();
+    let next = r.state().clone();
+    let unmounted = next.read_snapshot();
+    r.replace_workspace(next).unwrap();
+    let current = r.factory_task(P, F).unwrap().resolve().unwrap();
+    let second = r
+        .factory_calculation(P, F)
+        .unwrap()
+        .numerical_key()
+        .unwrap();
+    assert_eq!(r.active_context(), Some("game"));
+    assert!(Arc::ptr_eq(&original.store, &current.store));
+    assert!(Arc::ptr_eq(&original.graph, &current.graph));
+    assert_eq!(original.revision, current.revision);
+    assert_eq!((first.1, first.2), (second.1, second.2));
+    assert_ne!(first.0, second.0);
+    assert_ne!(r.edit_guard(P).unwrap().session, before.session);
+    for base in [prior, unmounted] {
+        assert!(!base.is_current(r.state()));
+        assert!(r.edit_components(&base, "stale", |_| panic!()).is_err());
+    }
+    assert!(current.current(&r));
+    assert!(!original.current(&r));
+    assert!(original.publish(&mut r, vec![]).is_err());
+}
+
+#[test]
 fn delayed_work_keeps_its_world_and_never_seeds_a_replaced_workspace() {
     let mut r = runtime();
     let task = r.analysis_task(P, AnalysisScope::Factory(F)).unwrap();
@@ -94,7 +135,10 @@ fn delayed_work_keeps_its_world_and_never_seeds_a_replaced_workspace() {
     let published = r.state.read_snapshot();
     let mut next = published.export_document();
     next.projects[0].factories[0].strict_source = false;
-    r.state = RuntimeState::new(next).unwrap();
+    let workspace = RuntimeState::new(next).unwrap();
+    let detached = workspace.read_snapshot();
+    r.replace_workspace(workspace).unwrap();
+    assert!(!detached.is_current(r.state()));
     assert!(!published.is_current(&r.state));
     let target = AnalysisScope::Factory(F);
     assert!(published.scope(P, target).unwrap().strict_source());

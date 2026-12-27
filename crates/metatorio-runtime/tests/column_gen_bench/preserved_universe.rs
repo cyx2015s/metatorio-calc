@@ -88,7 +88,7 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                     complete
                 );
 
-                let before = rt.state.revision;
+                let before = rt.state().revision;
                 let result = rt.auto_plan_universe(ProjectId(1), UniverseId(2)).unwrap();
                 let UniverseSolveStatus::Solved {
                     cost,
@@ -106,7 +106,7 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                         .any(|f| f.flow == initial.targets[0].flow && (f.amount - 5.).abs() < 1e-8)
                 );
                 let saved = rt
-                    .state
+                    .state()
                     .read_scope(ProjectId(1), AnalysisScope::Universe(UniverseId(2)))
                     .unwrap();
                 for (i, existing) in initial.mechanics.iter().enumerate() {
@@ -146,17 +146,17 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                     );
                 }
 
-                let after = rt.state.read_snapshot().export_document();
+                let after = rt.state().read_snapshot().export_document();
                 let revision = before + u64::from(!complete);
-                assert_eq!(rt.state.revision, revision);
+                assert_eq!(rt.state().revision, revision);
                 rt.auto_plan_universe(ProjectId(1), UniverseId(2)).unwrap();
-                assert_eq!(rt.state.revision, revision);
-                assert_eq!(rt.state.read_snapshot().export_document(), after);
+                assert_eq!(rt.state().revision, revision);
+                assert_eq!(rt.state().read_snapshot().export_document(), after);
                 if !complete {
-                    rt.state.undo().unwrap();
-                    assert_eq!(rt.state.read_snapshot().export_document(), doc);
-                    rt.state.redo().unwrap();
-                    assert_eq!(rt.state.read_snapshot().export_document(), after);
+                    rt.undo().unwrap();
+                    assert_eq!(rt.state().read_snapshot().export_document(), doc);
+                    rt.redo().unwrap();
+                    assert_eq!(rt.state().read_snapshot().export_document(), after);
                 }
                 result.report.candidates_total
             };

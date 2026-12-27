@@ -123,7 +123,7 @@ async fn finish(mcp: &MetatorioMcp, ids: &Value) -> Value {
 
 // Full wire-document comparisons must cover untouched tables too.
 fn export_for_comparison(state: &AppState) -> metatorio_runtime::AppDocument {
-    let frame = state.runtime.lock().unwrap().state.read_snapshot();
+    let frame = state.runtime.lock().unwrap().state().read_snapshot();
     frame.export_document()
 }
 
@@ -146,7 +146,7 @@ fn assert_solved(mcp: &MetatorioMcp, ids: &Value, state: &Value) -> f64 {
     let project = ProjectId(ids["project"].as_u64().unwrap());
     let factory = FactoryId(ids["factory"].as_u64().unwrap());
     let scope = runtime
-        .state
+        .state()
         .read_scope(project, AnalysisScope::Factory(factory))
         .unwrap();
     assert!(
@@ -198,8 +198,8 @@ async fn success(asset: &str, args: Value) {
     let state = finish(&mcp, &ids).await;
     assert_solved(&mcp, &ids, &state);
     let runtime = mcp.host.state().runtime.lock().unwrap();
-    assert_eq!(runtime.state.project_rows().len(), 1);
-    let project = runtime.state.project_rows().next().unwrap();
+    assert_eq!(runtime.state().project_rows().len(), 1);
+    let project = runtime.state().project_rows().next().unwrap();
     assert_eq!(project.factories().len(), 1);
     let (_, factory) = project.factories().next().unwrap();
     if let Some(name) = args["project_name"].as_str() {
@@ -352,7 +352,7 @@ async fn simultaneous_same_request_id_creates_only_one_project() {
             .runtime
             .lock()
             .unwrap()
-            .state
+            .state()
             .project_rows()
             .len(),
         1
@@ -379,8 +379,8 @@ async fn concurrent_distinct_requests_do_not_overwrite_each_other() {
     assert_solved(&mcp, &a, &a_state);
     assert_solved(&mcp, &b, &b_state);
     let runtime = mcp.host.state().runtime.lock().unwrap();
-    assert_eq!(runtime.state.project_rows().len(), 2);
-    for project in runtime.state.project_rows() {
+    assert_eq!(runtime.state().project_rows().len(), 2);
+    for project in runtime.state().project_rows() {
         assert_eq!(project.factories().len(), 1);
         let (_, factory) = project.factories().next().unwrap();
         assert_eq!(factory.target_count(), 1);
@@ -418,7 +418,7 @@ async fn concurrent_same_request_id_applies_dispatch_once() {
         .runtime
         .lock()
         .unwrap()
-        .state
+        .state()
         .project_rows()
         .len();
     assert_eq!(projects, 1, "并发同 request_id 只应建一个项目");
@@ -447,7 +447,7 @@ async fn dispatch_new_project_returns_its_empty_factory_and_replays_ids() {
     assert_eq!(a["created"], b["created"]);
     assert_eq!(b["idempotent_replay"], true);
     let runtime = mcp.host.state().runtime.lock().unwrap();
-    let mut projects = runtime.state.project_rows();
+    let mut projects = runtime.state().project_rows();
     assert_eq!(projects.len(), 1);
     let project = projects.next().unwrap();
     assert_eq!(
@@ -489,7 +489,12 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
             }}]}]
         }]
     })).unwrap();
-    state.runtime.lock().unwrap().state = RuntimeState::new(doc.clone()).unwrap();
+    state
+        .runtime
+        .lock()
+        .unwrap()
+        .replace_workspace(RuntimeState::new(doc.clone()).unwrap())
+        .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("exchanger.metatorio");
     state
@@ -534,7 +539,10 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
     .unwrap_err();
     assert_eq!(stale.code, "stale-document");
     assert_eq!(read(), edited);
-    assert_eq!(state.runtime.lock().unwrap().state.revision, delta.revision);
+    assert_eq!(
+        state.runtime.lock().unwrap().state().revision,
+        delta.revision
+    );
     assert_eq!(
         serde_json::to_value(&delta.update).unwrap(),
         json!({
@@ -594,7 +602,12 @@ async fn scripted_area_crosses_real_mcp_preview_commit_and_desktop_undo() {
             }]
         }]
     })).unwrap();
-    state.runtime.lock().unwrap().state = RuntimeState::new(doc.clone()).unwrap();
+    state
+        .runtime
+        .lock()
+        .unwrap()
+        .replace_workspace(RuntimeState::new(doc.clone()).unwrap())
+        .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("furnaces.metatorio");
     state
@@ -684,7 +697,7 @@ async fn repeated_planning_keeps_equivalent_document_revision() {
             .runtime
             .lock()
             .unwrap()
-            .state
+            .state()
             .read_snapshot()
     };
     let before = capture();
@@ -738,7 +751,7 @@ async fn nonfinite_target_rates_are_rejected_before_mutation() {
                 .runtime
                 .lock()
                 .unwrap()
-                .state
+                .state()
                 .project_rows()
                 .next()
                 .is_none()
@@ -763,7 +776,7 @@ async fn missing_active_context_rejects_without_creating_documents() {
             .runtime
             .lock()
             .unwrap()
-            .state
+            .state()
             .project_rows()
             .next()
             .is_none()
@@ -920,11 +933,11 @@ async fn request_id_replay_before_and_after_completion() {
     assert_eq!(start(&mcp, args.clone()).await, expected);
     let state = finish(&mcp, &ids).await;
     assert_solved(&mcp, &ids, &state);
-    let revision = mcp.host.state().runtime.lock().unwrap().state.revision;
+    let revision = mcp.host.state().runtime.lock().unwrap().state().revision;
     assert_eq!(start(&mcp, args).await, expected);
     let runtime = mcp.host.state().runtime.lock().unwrap();
-    assert_eq!(runtime.state.revision, revision);
-    assert_eq!(runtime.state.project_rows().len(), 1);
+    assert_eq!(runtime.state().revision, revision);
+    assert_eq!(runtime.state().project_rows().len(), 1);
 }
 
 #[cfg(feature = "highs")]
@@ -978,7 +991,7 @@ async fn invalid_configuration_is_atomic_and_retryable() {
                 .runtime
                 .lock()
                 .unwrap()
-                .state
+                .state()
                 .project_rows()
                 .next()
                 .is_none(),

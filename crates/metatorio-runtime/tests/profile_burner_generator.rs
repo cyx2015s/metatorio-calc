@@ -97,23 +97,23 @@ fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
                 Factory(_) => document(&clean, &row),
                 Universe(_) => document(&row, &clean),
             };
-            let revision = rt.state.revision;
-            let owner = rt.state.read_scope(P, scope).unwrap();
+            let revision = rt.state().revision;
+            let owner = rt.state().read_scope(P, scope).unwrap();
             let id = owner.row_id(0).unwrap();
             let request = edit(scope, select("new-generator"));
             // The online entry point passes the pinned prototype store to
             // the state reducer. An unbound document cannot infer the kind.
             assert!(rt.dispatch(request.clone()).unwrap().changed);
-            let current = rt.state.read_scope(P, scope).unwrap();
+            let current = rt.state().read_scope(P, scope).unwrap();
             assert_eq!(current.row_id(0), Some(id));
             let burner = current.row(0).local().unwrap();
             assert_eq!(burner.fluid.unwrap(), "");
             assert_eq!(burner.input, Some(&None));
-            assert_eq!(rt.state.read_snapshot().export_document(), expected);
-            assert_eq!(rt.state.revision, revision + 1);
-            let switched = rt.state.clone();
+            assert_eq!(rt.state().read_snapshot().export_document(), expected);
+            assert_eq!(rt.state().revision, revision + 1);
+            let switched = rt.state().clone();
             assert!(!rt.dispatch(request).unwrap().changed);
-            assert_eq!(rt.state, switched);
+            assert_eq!(*rt.state(), switched);
             for bad in [
                 MechanicAction::SetFluid("steam".into()),
                 MechanicAction::SetTemperature(TemperatureEdit::Input(None)),
@@ -122,16 +122,16 @@ fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
                 select("assembler"),
             ] {
                 assert!(rt.dispatch(edit(scope, bad)).is_err());
-                assert_eq!(rt.state, switched);
+                assert_eq!(*rt.state(), switched);
             }
             rt.dispatch(AppMessage::History(HistoryAction::Undo))
                 .unwrap();
-            assert_eq!(rt.state.read_snapshot().export_document(), before);
-            assert!(!rt.state.history_status().can_undo);
+            assert_eq!(rt.state().read_snapshot().export_document(), before);
+            assert!(!rt.state().history_status().can_undo);
             rt.dispatch(AppMessage::History(HistoryAction::Redo))
                 .unwrap();
-            assert_eq!(rt.state.read_snapshot().export_document(), expected);
-            assert!(!rt.state.history_status().can_redo);
+            assert_eq!(rt.state().read_snapshot().export_document(), expected);
+            assert!(!rt.state().history_status().can_redo);
             // A genuine fluid machine must restore both editing capabilities.
             for action in [
                 select("steam-generator"),
@@ -141,7 +141,7 @@ fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
                 assert!(rt.dispatch(edit(scope, action)).unwrap().changed);
             }
             if original == "steam-generator" {
-                assert_eq!(rt.state.read_snapshot().export_document(), before);
+                assert_eq!(rt.state().read_snapshot().export_document(), before);
             }
         }
     }
@@ -173,7 +173,7 @@ fn offline_state_cannot_infer_that_a_new_machine_name_removes_the_inlet() {
 #[test]
 fn a_whole_row_and_a_saved_row_cannot_downgrade_a_missing_quality_to_normal() {
     let mut rt = runtime("new-generator", "", None);
-    let before = rt.state.clone();
+    let before = rt.state().clone();
     let row = json!({"type":"generator","generator":IdWithQuality::new("new-generator", "rare")});
     let edit = AppMessage::Universe {
         project: P,
@@ -188,7 +188,7 @@ fn a_whole_row_and_a_saved_row_cannot_downgrade_a_missing_quality_to_normal() {
         }),
     };
     assert!(rt.dispatch(edit).unwrap_err().to_string().contains("rare"));
-    assert_eq!(rt.state, before);
+    assert_eq!(*rt.state(), before);
     let normal = json!({"type":"generator","generator":IdWithQuality::from("new-generator")});
     let mut rt = runtime_with_rows(&row, &normal);
     let review = rt
@@ -229,7 +229,7 @@ fn another_entity_is_rejected_in_saved_and_replacement_generators() {
             .contains("assembler")
     );
     let mut rt = runtime("new-generator", "", None);
-    let before = rt.state.clone();
+    let before = rt.state().clone();
     let edit = AppMessage::Universe {
         project: P,
         universe: U,
@@ -245,7 +245,7 @@ fn another_entity_is_rejected_in_saved_and_replacement_generators() {
             .to_string()
             .contains("assembler")
     );
-    assert_eq!(rt.state, before);
+    assert_eq!(*rt.state(), before);
 }
 
 #[test]
@@ -315,7 +315,7 @@ fn unusable_burner_power_is_reported_even_if_the_generator_would_be_idle() {
 #[test]
 fn a_whole_replacement_never_repairs_away_an_explicit_inlet() {
     let mut rt = runtime("steam-generator", "steam", Some(165));
-    let before = rt.state.read_snapshot();
+    let before = rt.state().read_snapshot();
     for scope in [Factory(F), Universe(U)] {
         for inlet in [
             MechanicAction::SetFluid("steam".into()),
@@ -345,7 +345,7 @@ fn a_whole_replacement_never_repairs_away_an_explicit_inlet() {
                     },
                 };
                 assert!(rt.dispatch(message).is_err());
-                assert!(before.is_current(&rt.state));
+                assert!(before.is_current(rt.state()));
             }
         }
     }

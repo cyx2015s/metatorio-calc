@@ -16,9 +16,9 @@ fn task(r: &Runtime, target: Option<Scope>) -> solve::BestModulesTask {
 }
 
 fn reject(r: &mut Runtime, prepared: solve::PreparedBestModules) {
-    let before = r.state.clone();
+    let before = r.state().clone();
     assert_eq!(prepared.publish(r).unwrap_err().code, "stale-edit");
-    assert_eq!(r.state, before);
+    assert_eq!(*r.state(), before);
 }
 
 #[test]
@@ -42,9 +42,9 @@ fn async_selection_matches_the_synchronous_transaction_across_sibling_edits() {
         })
         .unwrap();
         let prepared = work.resolve().unwrap();
-        let original = r.state.read_snapshot();
+        let original = r.state().read_snapshot();
         let applied = prepared.publish(&mut r).unwrap();
-        let edited = r.state.read_snapshot();
+        let edited = r.state().read_snapshot();
         assert!(applied.changed);
         assert_eq!(
             r.settings_snapshot(P, target)
@@ -64,16 +64,16 @@ fn async_selection_matches_the_synchronous_transaction_across_sibling_edits() {
         );
         let unchanged = task(&r, target).resolve().unwrap().publish(&mut r).unwrap();
         assert!(!unchanged.changed);
-        assert_eq!(r.state.revision, applied.revision);
+        assert_eq!(r.state().revision, applied.revision);
         r.dispatch(AppMessage::History(HistoryAction::Undo))
             .unwrap();
         assert_eq!(
-            r.state.read_snapshot().export_document(),
+            r.state().read_snapshot().export_document(),
             original.export_document()
         );
         let sync = r.dispatch(notification).unwrap();
         assert_eq!(
-            r.state.read_snapshot().export_document(),
+            r.state().read_snapshot().export_document(),
             edited.export_document()
         );
         assert_eq!(sync.commands, applied.commands);
@@ -136,7 +136,7 @@ fn rejects_replaced_world_and_catalog_and_rebinding_to_the_same_game() {
     for target in [None, Some(A), Some(U)] {
         let mut r = setup();
         let work = task(&r, target);
-        r.state = r.state.clone();
+        r.replace_workspace(r.state().clone()).unwrap();
         reject(&mut r, work.resolve().unwrap());
 
         let work = task(&r, target);

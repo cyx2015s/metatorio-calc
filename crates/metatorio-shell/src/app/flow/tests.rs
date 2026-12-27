@@ -124,8 +124,8 @@ async fn batch_preserves_order_empty_rows_quality_temperature_and_environment() 
             .is_err()
     );
     let runtime = host.state().runtime.lock().unwrap();
-    assert_eq!(runtime.state.revision, 0);
-    assert!(!runtime.state.history_status().can_undo);
+    assert_eq!(runtime.state().revision, 0);
+    assert!(!runtime.state().history_status().can_undo);
     assert!(
         runtime
             .project_settings_snapshot(PROJECT)

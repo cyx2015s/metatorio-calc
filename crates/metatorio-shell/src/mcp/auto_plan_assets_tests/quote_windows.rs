@@ -58,11 +58,9 @@ fn fixture_with(kinds: usize, slots: usize) -> (MetatorioMcp, AnalysisRequest) {
         let mut runtime = state.runtime.lock().unwrap();
         runtime.install_context("quoted".into(), press(kinds, slots));
         runtime.set_active_context(Some("quoted".into()));
-        runtime.state = RuntimeState::with_document_and_inspectors(
-            doc,
-            runtime.state.inspection_registry().as_ref().clone(),
-        )
-        .unwrap();
+        runtime
+            .replace_workspace(RuntimeState::new(doc).unwrap())
+            .unwrap();
     }
     let request = serde_json::from_value(json!({
         "project":1,"scope":{"factory":2},"candidates":false,"query":"recipe-quotes"

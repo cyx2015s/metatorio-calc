@@ -77,14 +77,14 @@ fn native_and_generated_controls_use_the_same_actions_and_backend_fields() {
                 action: SettingAction::Set(Box::new(action)),
             })
             .unwrap();
-            let scope = r.state.read_scope(p, target).unwrap();
+            let scope = r.state().read_scope(p, target).unwrap();
             assert_eq!(scope.local_fields().collect::<Vec<_>>(), [field.field]);
             let effective = builtin_settings()
-                .resolve(r.state.world(), scope.entity())
+                .resolve(r.state().world(), scope.entity())
                 .unwrap();
             assert_eq!((toggle.read)(&effective), on);
             // The portable layer must still resolve to the same settings.
-            let exported = r.state.read_snapshot().export_project(p).unwrap();
+            let exported = r.state().read_snapshot().export_project(p).unwrap();
             assert_eq!(exported.resolved_settings(target).unwrap(), effective);
         }
     }

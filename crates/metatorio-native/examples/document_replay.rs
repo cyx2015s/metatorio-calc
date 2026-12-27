@@ -32,7 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut edits = Vec::new();
     for round in 0..24 {
         for (task, command) in cycle(rows, round) {
-            let base = runtime.state.revision;
+            let base = runtime.state().revision;
             assert!(runtime.dispatch(command).unwrap().changed, "{task}");
             let sync = runtime.sync_document(Some(base));
             assert!(

@@ -94,10 +94,10 @@ fn effective(r: &Runtime, target: Scope) -> ProjectSnapshot {
     r.settings_snapshot(P, Some(target)).unwrap()
 }
 fn setting<F: SettingField>(r: &Runtime, target: Scope) -> &F::Value {
-    r.state.setting::<F>(P, Some(target)).unwrap()
+    r.state().setting::<F>(P, Some(target)).unwrap()
 }
 fn stamps(r: &Runtime) -> [u64; 3] {
-    [A, B, U].map(|s| r.state.read_scope(P, s).unwrap().solve_version())
+    [A, B, U].map(|s| r.state().read_scope(P, s).unwrap().solve_version())
 }
 fn requests(receipt: &DispatchResult) -> Vec<Scope> {
     receipt
@@ -114,7 +114,7 @@ fn requests(receipt: &DispatchResult) -> Vec<Scope> {
 #[test]
 fn every_field_can_be_detached_and_reattached_without_invalidating_unchanged_lps() {
     let mut r = setup();
-    let start = r.state.read_snapshot().export_document();
+    let start = r.state().read_snapshot().export_document();
     let p = &start.projects[0];
     let keys = SettingKey::ALL;
     let settings = json!(p.settings);
@@ -128,7 +128,7 @@ fn every_field_can_be_detached_and_reattached_without_invalidating_unchanged_lps
         let first = r.dispatch(message.clone()).unwrap();
         assert!(first.changed);
         assert_eq!(requests(&first), []);
-        let frame = r.state.read_snapshot();
+        let frame = r.state().read_snapshot();
         assert_eq!(frame.schema_version(), 3);
         let local: Vec<_> = frame.scope(P, scope).unwrap().local_fields().collect();
         assert_eq!(local.len(), keys.len());
@@ -154,12 +154,12 @@ fn every_field_can_be_detached_and_reattached_without_invalidating_unchanged_lps
             serde_json::from_value::<LocalSettings>(wire).unwrap()
         );
         assert!(!r.dispatch(message).unwrap().changed);
-        let undo = r.state.undo().unwrap();
+        let undo = r.undo().unwrap();
         assert_eq!(requests(&undo), []);
-        assert_eq!(r.state.read_snapshot().export_document(), start);
-        r.state.redo().unwrap();
+        assert_eq!(r.state().read_snapshot().export_document(), start);
+        r.redo().unwrap();
         r.dispatch(inherit(scope, keys)).unwrap();
-        assert_eq!(r.state.read_snapshot().export_document(), start);
+        assert_eq!(r.state().read_snapshot().export_document(), start);
         assert_eq!(stamps(&r), [0, 0, 0]);
     }
 }
@@ -167,7 +167,7 @@ fn every_field_can_be_detached_and_reattached_without_invalidating_unchanged_lps
 #[test]
 fn local_fields_are_atomic_and_cannot_smuggle_project_commands() {
     let mut r = setup();
-    let initial = r.state.clone();
+    let initial = r.state().clone();
     for failure in [
         edit(A, ProjectAction::SetContext { context: None }),
         edit(
@@ -200,14 +200,14 @@ fn local_fields_are_atomic_and_cannot_smuggle_project_commands() {
         edit(Scope::Universe(UniverseId(2)), tech(10)),
     ] {
         assert!(r.dispatch(failure).is_err());
-        assert_eq!(r.state, initial);
+        assert_eq!(*r.state(), initial);
     }
     let guard = r.edit_guard(P).unwrap();
     r.dispatch_checked(&guard, edit(A, tech(3))).unwrap();
     r.dispatch_checked(&guard, edit(B, tech(6))).unwrap();
     r.dispatch_checked(&guard, edit(U, tech(8))).unwrap();
     assert!(r.dispatch_checked(&guard, edit(A, tech(9))).is_err());
-    r.state.undo().unwrap();
+    r.undo().unwrap();
     assert!(r.dispatch_checked(&guard, edit(U, tech(12))).is_err());
     assert_eq!(stamps(&r), [1, 2, 4]);
 }
@@ -222,7 +222,7 @@ fn direct_writes_preserve_scope_validation_and_cannot_bypass_list_commands() {
         const DEFINITION: settings::Definition<bool> = fields::AllAccessible::DEFINITION;
     }
     let mut r = setup();
-    let before = r.state.clone();
+    let before = r.state().clone();
     for bad in [
         ProjectAction::replace::<fields::QualityLimit>(Some("unknown".into())),
         ProjectAction::replace::<fields::MajorQuality>("unknown".into()),
@@ -236,7 +236,7 @@ fn direct_writes_preserve_scope_validation_and_cannot_bypass_list_commands() {
     ] {
         for msg in [project(bad.clone()), edit(A, bad.clone()), edit(U, bad)] {
             assert!(r.dispatch(msg).is_err());
-            assert_eq!(r.state, before);
+            assert_eq!(*r.state(), before);
         }
     }
 }
@@ -301,13 +301,13 @@ fn old_commands_and_field_writes_commit_the_same_state_including_undo_and_access
         };
         let expected = run(&mut old, legacy);
         assert_eq!(run(&mut new, json!({"set-value":change})), expected);
-        assert_eq!(old.state, new.state);
+        assert_eq!(old.state(), new.state());
         assert!(new.project_accessibility(P).unwrap().is_accessible(&ore));
         if expected.changed {
-            assert_eq!(old.state.undo().unwrap(), new.state.undo().unwrap());
-            assert_eq!(old.state, new.state);
-            assert_eq!(old.state.redo().unwrap(), new.state.redo().unwrap());
-            assert_eq!(old.state, new.state);
+            assert_eq!(old.undo().unwrap(), new.undo().unwrap());
+            assert_eq!(old.state(), new.state());
+            assert_eq!(old.redo().unwrap(), new.redo().unwrap());
+            assert_eq!(old.state(), new.state());
         }
     }
     assert!(
@@ -321,7 +321,7 @@ fn old_commands_and_field_writes_commit_the_same_state_including_undo_and_access
             .is_accessible(&ore)
     );
     assert_eq!(
-        new.state
+        new.state()
             .read_project(P)
             .unwrap()
             .setting::<fields::QualityLimit>()
@@ -344,8 +344,8 @@ fn only_followers_observe_project_updates_including_history_and_paused_calculati
     assert_eq!(stamps(&r), [0, 2, 2]);
     assert!(r.document_matches(&a_before));
     assert!(!r.universe_document_matches(&u_before));
-    assert_eq!(requests(&r.state.undo().unwrap()), [B, U]);
-    assert_eq!(requests(&r.state.redo().unwrap()), [B, U]);
+    assert_eq!(requests(&r.undo().unwrap()), [B, U]);
+    assert_eq!(requests(&r.redo().unwrap()), [B, U]);
     assert_eq!(stamps(&r), [0, 4, 4]);
     assert!(r.document_matches(&a_before));
     assert!(!r.universe_document_matches(&u_before));
@@ -354,10 +354,10 @@ fn only_followers_observe_project_updates_including_history_and_paused_calculati
     let reset = r.dispatch(inherit(A, &fields)).unwrap();
     assert_eq!(requests(&reset), [A]);
     assert_eq!(setting::<fields::InfiniteLevels>(&r, A)[0].level, 7);
-    r.state.undo().unwrap();
+    r.undo().unwrap();
     assert_eq!(setting::<fields::InfiniteLevels>(&r, A)[0].level, 10);
     assert_eq!(
-        r.state
+        r.state()
             .read_project(P)
             .unwrap()
             .setting::<fields::InfiniteLevels>()
@@ -426,7 +426,7 @@ fn interleaved_catalog_queries_match_a_cold_start_even_for_the_same_project_id()
     r.dispatch(edit(A, unlock)).unwrap();
     r.dispatch(edit(U, ProjectAction::SetAllAccessible { enabled: true }))
         .unwrap();
-    let source = r.state.read_snapshot().export_document();
+    let source = r.state().read_snapshot().export_document();
     for targets in [[U, B, A], [A, B, U], [B, U, A]] {
         for target in targets {
             let snap = effective(&r, target);
@@ -434,7 +434,8 @@ fn interleaved_catalog_queries_match_a_cold_start_even_for_the_same_project_id()
             assert_eq!(access.is_accessible(&ore), target != B);
             let cold = snap.base_game_state(&access);
             let mut copy = setup();
-            copy.state = RuntimeState::new(source.clone()).unwrap();
+            copy.replace_workspace(RuntimeState::new(source.clone()).unwrap())
+                .unwrap();
             let isolated = effective(&copy, target).resolve_accessibility();
             assert_eq!(isolated.accessible(), access.accessible());
             assert!(r.cache_accessibility_if_current(&snap, access.clone()));
@@ -496,20 +497,20 @@ fn detached_quality_limits_bound_only_their_own_requirements() {
     let receipt = r.dispatch(edit(A, major("legendary"))).unwrap();
     assert_eq!(requests(&receipt), [A]);
     assert_eq!(ceiling(&r), [2, 1, 0]);
-    let unchanged = r.state.clone();
+    let unchanged = r.state().clone();
     let constrained = r.dispatch(edit(A, limit("rare"))).unwrap();
     assert!(!constrained.changed);
-    assert_eq!(r.state, unchanged);
+    assert_eq!(*r.state(), unchanged);
     r.dispatch(project(major("rare"))).unwrap();
     assert_eq!(ceiling(&r), [2, 1, 1]);
     r.dispatch(edit(U, ProjectAction::SetAllAccessible { enabled: true }))
         .unwrap();
     assert_eq!(ceiling(&r), [2, 1, 2]);
-    r.state.undo().unwrap();
-    r.state.undo().unwrap();
+    r.undo().unwrap();
+    r.undo().unwrap();
     assert_eq!(ceiling(&r), [2, 1, 0]);
     assert_eq!(
-        r.state
+        r.state()
             .read_project(P)
             .unwrap()
             .setting::<fields::QualityLimit>()
@@ -537,7 +538,7 @@ fn local_preservation_and_candidate_settings_are_used_by_both_publication_paths(
         r.dispatch(edit(s, preserve(true))).unwrap();
         assert!(!snapshot.current(&r));
         assert_eq!(stamps(&r), [0, 0, 0]);
-        let before = r.state.read_snapshot();
+        let before = r.state().read_snapshot();
         let unchanged = match s {
             Scope::Factory(f) => r.publish_plan(&r.solve_snapshot_inputs(P, f).unwrap(), vec![]),
             Scope::Universe(u) => {
@@ -546,9 +547,9 @@ fn local_preservation_and_candidate_settings_are_used_by_both_publication_paths(
         }
         .unwrap();
         assert!(!unchanged.changed);
-        assert!(before.is_current(&r.state));
+        assert!(before.is_current(r.state()));
         assert_eq!(
-            r.state.read_snapshot().export_document(),
+            r.state().read_snapshot().export_document(),
             before.export_document()
         );
         r.dispatch(edit(s, preserve(false))).unwrap();
@@ -597,17 +598,17 @@ fn unmasking_a_field_observes_only_the_default_it_is_about_to_read_even_after_un
         r.dispatch(project(tech(7))).unwrap();
         let restore = inherit(target, &fields[..1]);
         let check = |r: &mut Runtime| {
-            let snapshot = r.state.clone();
+            let snapshot = r.state().clone();
             assert_eq!(
                 r.dispatch_checked(&before, restore.clone())
                     .unwrap_err()
                     .code,
                 "stale-edit"
             );
-            assert_eq!(r.state, snapshot);
+            assert_eq!(*r.state(), snapshot);
         };
         check(&mut r);
-        r.state.undo().unwrap();
+        r.undo().unwrap();
         check(&mut r);
         // A masked technology change did not affect the requested limit.
         r.dispatch_checked(&before, inherit(target, &fields[1..]))
@@ -645,7 +646,7 @@ fn external_editors_can_use_the_same_field_address_for_a_single_write_and_a_batc
         &mut r,
         serde_json::json!({"inherit":{"fields":["quality_limit","infinite_levels"]}}),
     );
-    let owner = r.state.read_project(P).unwrap();
+    let owner = r.state().read_project(P).unwrap();
     assert!(
         owner
             .factories()

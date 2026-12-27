@@ -342,8 +342,8 @@ fn replace_commits_once_keeps_entity_and_checks_all_fields_in_order() {
     use MechanicAction::*;
     for target in BOTH {
         let mut rt = Runtime::new();
-        rt.state = session();
-        let pinned = rt.state.read_snapshot();
+        rt.replace_workspace(session()).unwrap();
+        let pinned = rt.state().read_snapshot();
         let original = pinned.scope(PROJECT, target).unwrap();
         let entity = original.row_entity(0).unwrap();
         let label = pinned.world().get::<Caption>(entity).unwrap();
@@ -368,7 +368,7 @@ fn replace_commits_once_keeps_entity_and_checks_all_fields_in_order() {
             replace_local(target, MechanicKind::Unsupported, vec![]),
         ] {
             assert!(rt.dispatch_checked(&guard, invalid).is_err());
-            assert!(pinned.is_current(&rt.state));
+            assert!(pinned.is_current(rt.state()));
             assert_eq!(rt.edit_guard(PROJECT).unwrap(), guard);
         }
         let edit = replace_local(
@@ -382,7 +382,7 @@ fn replace_commits_once_keeps_entity_and_checks_all_fields_in_order() {
             ],
         );
         assert!(rt.dispatch_checked(&guard, edit.clone()).unwrap().changed);
-        let after = rt.state.read_snapshot();
+        let after = rt.state().read_snapshot();
         let scope = after.scope(PROJECT, target).unwrap();
         assert_eq!(scope.row_entity(0), Some(entity));
         assert_eq!(scope.row(0).location, original.row(0).location);
@@ -400,15 +400,15 @@ fn replace_commits_once_keeps_entity_and_checks_all_fields_in_order() {
             "stale-edit"
         );
         assert!(!rt.dispatch(edit.clone()).unwrap().changed);
-        assert!(after.is_current(&rt.state));
-        rt.state.undo().unwrap();
-        assert_eq!(rt.state.production(entity), original.row(0).local());
-        assert_eq!(rt.state.world().get::<Caption>(entity), Some(label));
+        assert!(after.is_current(rt.state()));
+        rt.undo().unwrap();
+        assert_eq!(rt.state().production(entity), original.row(0).local());
+        assert_eq!(rt.state().world().get::<Caption>(entity), Some(label));
         assert_eq!(
             rt.dispatch_checked(&guard, edit).unwrap_err().code,
             "stale-edit"
         );
-        rt.state.redo().unwrap();
-        assert_eq!(rt.state.production(entity), Some(updated));
+        rt.redo().unwrap();
+        assert_eq!(rt.state().production(entity), Some(updated));
     }
 }

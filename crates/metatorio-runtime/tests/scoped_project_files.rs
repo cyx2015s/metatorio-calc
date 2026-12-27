@@ -143,14 +143,14 @@ fn every_setting_round_trips_in_an_unordered_sparse_layer() {
 
 fn reject_both(text: &str) {
     let mut rt = Runtime::from_document(parse(&mixed())).unwrap();
-    let before = rt.state.clone();
+    let before = rt.state().clone();
     assert!(ProjectImport::parse(text).is_err(), "accepted raw {text}");
     let value = serde_json::from_str(text).unwrap();
     assert!(
         rt.import_document_value(value).is_err(),
         "accepted value {text}"
     );
-    assert_eq!(rt.state, before);
+    assert_eq!(*rt.state(), before);
 }
 
 #[test]
@@ -326,10 +326,9 @@ fn old_factory_quality_differences_migrate_once_and_never_shadow_a_v3_setting() 
     let mut explicit = legacy("rare", "epic");
     explicit["projects"][0]["settings"] = json!({"major_quality":"legendary"});
     let mut raw = Runtime::new();
-    raw.state
-        .import_projects(serde_json::from_value(explicit).unwrap())
+    raw.import_projects(serde_json::from_value(explicit).unwrap())
         .unwrap();
-    let view = raw.state.read_snapshot();
+    let view = raw.state().read_snapshot();
     let p = view.project(ProjectId(11)).unwrap();
     assert_eq!(p.setting::<fields::MajorQuality>().unwrap(), "legendary");
     let fields: Vec<_> = p

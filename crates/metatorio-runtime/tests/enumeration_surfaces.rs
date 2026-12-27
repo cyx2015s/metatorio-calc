@@ -406,7 +406,7 @@ fn strict_sink_disposes_the_coproduct_at_its_own_quality_in_both_scopes() {
         (AnalysisScope::Factory(f), None),
         (AnalysisScope::Universe(u), Some(&here)),
     ] {
-        assert!(rt.state.read_scope(p, scope).unwrap().rows().any(|row| {
+        assert!(rt.state().read_scope(p, scope).unwrap().rows().any(|row| {
             row.enabled
                 && row.location == location
                 && row.local().is_some_and(|m| {
@@ -539,7 +539,7 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
         runtime.auto_plan(project, factory).is_err(),
         "不能把下方星球的水凭空搬上平台"
     );
-    let before = runtime.state.read_snapshot().export_document();
+    let before = runtime.state().read_snapshot().export_document();
     runtime
         .dispatch(AppMessage::Project {
             project,
@@ -560,7 +560,7 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
     runtime
         .dispatch(AppMessage::History(HistoryAction::Undo))
         .unwrap();
-    assert_eq!(runtime.state.read_snapshot().export_document(), before);
+    assert_eq!(runtime.state().read_snapshot().export_document(), before);
     assert!(!runtime.document_matches(&snapshot));
     runtime
         .dispatch(AppMessage::Project {
@@ -976,7 +976,7 @@ fn fourth_machine_restores_feasibility_without_an_electricity_source() {
     assert!(matches!(solved.status, SolveStatus::Solved { .. }));
     assert!(solved.report.planning_notices.is_empty());
     let scope = runtime
-        .state
+        .state()
         .read_scope(project, AnalysisScope::Factory(factory))
         .unwrap();
     let recipe = scope.row(0).local().unwrap();
@@ -1121,7 +1121,7 @@ fn explicitly_selected_second_grade_is_available_to_a_hard_machine_budget() {
         .unwrap();
     let check = |r: &Runtime, quality: &str| {
         let scope = r
-            .state
+            .state()
             .read_scope(project, AnalysisScope::Factory(factory))
             .unwrap();
         assert_eq!(scope.len(), 1);

@@ -114,14 +114,14 @@ fn assert_published(state: &RuntimeState, snapshot: &ReadSnapshot) {
 fn preferred_machine_clamp_and_project_quality_are_one_undoable_request() {
     for u in [false, true] {
         let mut r = runtime();
-        let before = r.state.read_snapshot();
+        let before = r.state().read_snapshot();
         let guard = r.edit_guard(P).unwrap();
         let msg = edit(
             u,
             MechanicAction::SetRecipe(IdWithQuality::new("chip", "rare")),
         );
         let receipt = r.dispatch_checked(&guard, msg.clone()).unwrap();
-        let after = r.state.read_snapshot();
+        let after = r.state().read_snapshot();
         let updated = after.scope(P, scope(u)).unwrap();
         let target = row(updated);
         assert_eq!(target.recipe.unwrap(), &IdWithQuality::new("chip", "rare"));
@@ -166,20 +166,20 @@ fn preferred_machine_clamp_and_project_quality_are_one_undoable_request() {
                 .count(),
             2
         );
-        assert!(after.is_current(&r.state));
-        assert_published(&r.state, &after);
+        assert!(after.is_current(r.state()));
+        assert_published(r.state(), &after);
         r.dispatch(AppMessage::History(HistoryAction::Undo))
             .unwrap();
-        assert_published(&r.state, &before);
-        assert!(!after.is_current(&r.state));
-        assert!(!r.state.history_status().can_undo);
+        assert_published(r.state(), &before);
+        assert!(!after.is_current(r.state()));
+        assert!(!r.state().history_status().can_undo);
         assert_eq!(
             r.dispatch_checked(&guard, msg).unwrap_err().code,
             "stale-edit"
         );
         r.dispatch(AppMessage::History(HistoryAction::Redo))
             .unwrap();
-        assert_published(&r.state, &after);
+        assert_published(r.state(), &after);
     }
 }
 
@@ -189,7 +189,7 @@ fn replacing_a_selected_incompatible_machine_preserves_its_grade() {
         let mut rt = with_preference("rare");
         rt.dispatch(edit(u, MechanicAction::SetRecipe("chip".into())))
             .unwrap();
-        let selected = row(rt.state.read_scope(P, scope(u)).unwrap());
+        let selected = row(rt.state().read_scope(P, scope(u)).unwrap());
         assert_eq!(
             selected.machine,
             Some(&IdWithQuality::new("preferred", "normal"))
@@ -201,7 +201,7 @@ fn replacing_a_selected_incompatible_machine_preserves_its_grade() {
 fn shrinking_a_machine_drops_excess_modules_in_the_same_snapshot() {
     for u in [false, true] {
         let mut r = runtime();
-        let before = r.state.read_snapshot();
+        let before = r.state().read_snapshot();
         let receipt = r
             .dispatch(edit(
                 u,
@@ -209,26 +209,26 @@ fn shrinking_a_machine_drops_excess_modules_in_the_same_snapshot() {
             ))
             .unwrap();
         assert_eq!(receipt.revision, 1);
-        let target = row(r.state.read_scope(P, scope(u)).unwrap());
+        let target = row(r.state().read_scope(P, scope(u)).unwrap());
         assert_eq!(target.machine.unwrap().id, "small");
         assert!(target.modules.unwrap().modules.is_empty());
         assert_eq!(
-            row(r.state.read_scope(P, scope(!u)).unwrap())
+            row(r.state().read_scope(P, scope(!u)).unwrap())
                 .modules
                 .unwrap()
                 .modules
                 .len(),
             2
         );
-        r.state.undo().unwrap();
-        assert_published(&r.state, &before);
+        r.undo().unwrap();
+        assert_published(r.state(), &before);
     }
 }
 
 #[test]
 fn a_supply_edit_that_raises_quality_publishes_both_changes_at_once() {
     let mut r = runtime();
-    let before = r.state.read_snapshot();
+    let before = r.state().read_snapshot();
     let price = ExternalPrice {
         flow: DualVar::Item(IdWithQuality::new("gear", "rare")),
         penalty: 5.0,
@@ -242,7 +242,7 @@ fn a_supply_edit_that_raises_quality_publishes_both_changes_at_once() {
     };
     let result = r.dispatch(msg).unwrap();
     assert_eq!(result.revision, 1);
-    let published = r.state.read_snapshot();
+    let published = r.state().read_snapshot();
     let factory = published.scope(P, scope(false)).unwrap();
     assert_eq!(
         factory.external_input_id(0),
@@ -261,7 +261,7 @@ fn a_supply_edit_that_raises_quality_publishes_both_changes_at_once() {
             .as_deref(),
         Some("rare")
     );
-    assert_published(&r.state, &published);
+    assert_published(r.state(), &published);
     assert!(
         result
             .commands
@@ -270,8 +270,8 @@ fn a_supply_edit_that_raises_quality_publishes_both_changes_at_once() {
                 universe: U
             })
     );
-    r.state.undo().unwrap();
-    assert_published(&r.state, &before);
+    r.undo().unwrap();
+    assert_published(r.state(), &before);
 }
 
 #[test]
@@ -282,8 +282,8 @@ fn falling_back_to_the_original_machine_or_limit_does_not_erase_redo() {
         MechanicAction::SetRecipe(IdWithQuality::new("chip", "rare")),
     );
     r.dispatch(change.clone()).unwrap();
-    r.state.undo().unwrap();
-    let before = r.state.clone();
+    r.undo().unwrap();
+    let before = r.state().clone();
     let receipt = r
         .dispatch(edit(
             false,
@@ -291,9 +291,9 @@ fn falling_back_to_the_original_machine_or_limit_does_not_erase_redo() {
         ))
         .unwrap();
     assert!(!receipt.changed);
-    assert_eq!(r.state, before);
-    r.state.redo().unwrap();
-    let before = r.state.clone();
+    assert_eq!(*r.state(), before);
+    r.redo().unwrap();
+    let before = r.state().clone();
     let receipt = r
         .dispatch(AppMessage::Project {
             project: P,
@@ -303,5 +303,5 @@ fn falling_back_to_the_original_machine_or_limit_does_not_erase_redo() {
         })
         .unwrap();
     assert!(!receipt.changed);
-    assert_eq!(r.state, before);
+    assert_eq!(*r.state(), before);
 }

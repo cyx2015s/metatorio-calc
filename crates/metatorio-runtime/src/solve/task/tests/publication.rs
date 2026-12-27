@@ -170,36 +170,77 @@ fn sibling_edit_allows_cleaning_either_table_without_projecting_settings() {
 }
 
 #[test]
-fn a_storeless_sibling_edit_cannot_lower_a_captured_implicit_limit() {
-    let mut rt = runtime();
-    let factory = rt.factory_task(P, F).unwrap().resolve().unwrap();
-    let local = rt
-        .analysis_task(P, AnalysisScope::Universe(U))
-        .unwrap()
-        .resolve()
-        .unwrap();
-    assert_eq!(
-        factory.selected.settings.quality_limit.as_deref(),
-        Some("rare")
-    );
-    rt.state
-        .dispatch(AppMessage::Project {
-            project: P,
-            action: ProjectAction::RemoveFactory {
-                factory: FactoryId(4),
-            },
-        })
-        .unwrap();
-    assert_eq!(
-        rt.effective_settings(P, AnalysisScope::Factory(F))
+fn the_shared_quality_dependency_is_published_or_replaced_with_the_catalog() {
+    let key = |r: &Runtime| {
+        r.factory_calculation(P, F)
             .unwrap()
-            .settings
-            .quality_limit,
-        None
-    );
-    assert!(!rt.document_matches(&factory));
-    assert!(!factory.current(&rt));
-    assert!(local.current(&rt));
+            .numerical_key()
+            .unwrap()
+    };
+    let independent = |r: &Runtime| r.universe_task(P, U).unwrap().numerical_key().unwrap();
+    let peer = crate::RuntimeCommand::Recompute {
+        project: P,
+        factory: F,
+    };
+    for online in [true, false] {
+        let mut rt = runtime();
+        let factory = rt.factory_task(P, F).unwrap().resolve().unwrap();
+        let local = rt
+            .analysis_task(P, AnalysisScope::Universe(U))
+            .unwrap()
+            .resolve()
+            .unwrap();
+        assert_eq!(
+            factory.selected.settings.quality_limit.as_deref(),
+            Some("rare")
+        );
+        let original = key(&rt);
+        let own = independent(&rt);
+        if !online {
+            rt.remove_context("game");
+        }
+        let receipt = rt
+            .dispatch(AppMessage::Project {
+                project: P,
+                action: ProjectAction::RemoveFactory {
+                    factory: FactoryId(4),
+                },
+            })
+            .unwrap();
+        assert_eq!(receipt.commands.contains(&peer), online);
+        if !online {
+            assert!(rt.factory_calculation(P, F).is_err());
+            rt.install_context("game".into(), catalog());
+        }
+        // When online we invalidate exactly the dependent scopes. When
+        // offline a new installation invalidates both old workers instead.
+        assert_eq!(
+            key(&rt).1,
+            if online { receipt.revision } else { original.1 }
+        );
+        assert_ne!(key(&rt), original);
+        assert_eq!(independent(&rt) == own, online);
+        assert_eq!(
+            rt.effective_settings(P, AnalysisScope::Factory(F))
+                .unwrap()
+                .settings
+                .quality_limit,
+            None
+        );
+        assert!(!rt.document_matches(&factory));
+        assert!(!factory.current(&rt));
+        assert_eq!(local.current(&rt), online);
+        let own = independent(&rt);
+        for action in [HistoryAction::Undo, HistoryAction::Redo] {
+            let receipt = rt.dispatch(AppMessage::History(action)).unwrap();
+            assert!(receipt.commands.contains(&peer));
+            assert_eq!(key(&rt).1, receipt.revision);
+            assert_ne!(original, key(&rt));
+            assert_eq!(independent(&rt), own);
+            assert!(!factory.current(&rt));
+            assert!(!rt.document_matches(&factory));
+        }
+    }
 }
 
 #[test]

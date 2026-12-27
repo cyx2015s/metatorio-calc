@@ -69,7 +69,7 @@ fn pending_cleanup_is_scoped_to_its_solved_rows_and_rejects_stale_evidence() {
     };
     let ids = |runtime: &Runtime, scope| {
         runtime
-            .state
+            .state()
             .read_scope(P, scope)
             .unwrap()
             .rows()
@@ -84,9 +84,9 @@ fn pending_cleanup_is_scoped_to_its_solved_rows_and_rejects_stale_evidence() {
     assert_eq!(protected, None);
     assert_eq!(ids(&runtime, F), [MechanicId(8)]);
     assert_eq!(ids(&runtime, U), [MechanicId(8), MechanicId(4)]);
-    let checkpoint = runtime.state.read_snapshot();
+    let checkpoint = runtime.state().read_snapshot();
     assert!(stale.apply(&mut runtime).is_err());
-    assert!(checkpoint.is_current(&runtime.state));
+    assert!(checkpoint.is_current(runtime.state()));
 
     let (change, protected) = universe.apply(&mut runtime).unwrap();
     assert!(change.changed);
@@ -94,10 +94,10 @@ fn pending_cleanup_is_scoped_to_its_solved_rows_and_rejects_stale_evidence() {
     assert_eq!(ids(&runtime, F), [MechanicId(8)]);
     assert_eq!(ids(&runtime, U), [MechanicId(4)]);
     for scope in [F, U] {
-        let before = runtime.state.read_snapshot();
+        let before = runtime.state().read_snapshot();
         let (repeat, _) = prepare(&runtime, scope).apply(&mut runtime).unwrap();
         assert!(!repeat.changed);
         assert!(repeat.commands.is_empty());
-        assert!(before.is_current(&runtime.state));
+        assert!(before.is_current(runtime.state()));
     }
 }

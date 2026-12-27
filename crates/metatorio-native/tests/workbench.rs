@@ -34,7 +34,7 @@ fn published(session: &Session) -> ReadSnapshot {
     loop {
         if let Some(current) = host
             .state()
-            .try_read(|r| shown.is_current(&r.state))
+            .try_read(|r| shown.is_current(r.state()))
             .unwrap()
         {
             assert!(current, "the committed document has not reached the editor");
@@ -251,11 +251,11 @@ fn draft_follows_its_id_through_sibling_edits_and_sorting_but_not_aba() {
     assert!(r.dispatch_checked(&base, message.clone()).unwrap().changed);
     let scope = Scope::factory(ProjectId(1), FactoryId(2));
     assert_boiler(
-        r.state.read_scope(scope.project, scope.target).unwrap(),
+        r.state().read_scope(scope.project, scope.target).unwrap(),
         3,
         23,
     );
-    r.state.undo().unwrap();
+    r.undo().unwrap();
     assert_eq!(
         r.dispatch_checked(&base, message).unwrap_err().code,
         "stale-edit"
@@ -273,7 +273,7 @@ fn temperature_drafts_are_local_and_never_overwrite_a_concurrent_edit() {
     ui.type_in("15", "-");
     ui.click("应用");
     assert!(ui.editor.has_draft() && ui.action.is_none());
-    assert_eq!(r.state.revision, 0);
+    assert_eq!(r.state().revision, 0);
     ui.type_in("-", "23");
     ui.editor.scroll_to(90);
     ui.events(vec![]);
@@ -302,7 +302,7 @@ fn temperature_drafts_are_local_and_never_overwrite_a_concurrent_edit() {
     r.dispatch(action).unwrap();
     let scope = Scope::factory(ProjectId(1), FactoryId(2));
     assert_boiler(
-        r.state.read_scope(scope.project, scope.target).unwrap(),
+        r.state().read_scope(scope.project, scope.target).unwrap(),
         0,
         31,
     );
@@ -397,7 +397,7 @@ fn a_busy_runtime_keeps_search_interactive_and_defers_receipts_until_the_new_fra
     let worker = std::thread::spawn(move || {
         host.state()
             .try_read(|runtime| {
-                ready.send(runtime.state.revision).unwrap();
+                ready.send(runtime.state().revision).unwrap();
                 wait.recv_timeout(Duration::from_secs(10)).unwrap();
             })
             .unwrap()
@@ -570,17 +570,17 @@ fn selection_does_not_jump_to_the_replacement_of_a_deleted_row() {
         let frame = ui.events(vec![]);
         assert!(text(&frame, "机制 #10 已移除，请重新选择。").is_some());
         assert!(text(&frame, "机制  #11").is_none());
-        runtime.state.undo().unwrap();
+        runtime.undo().unwrap();
         ui.view = View::capture(&runtime);
         let restored = ui.events(vec![]);
         assert!(text(&restored, "机制  #10").is_some());
         assert!(text(&restored, "15").is_some());
-        runtime.state.redo().unwrap();
+        runtime.redo().unwrap();
         ui.view = View::capture(&runtime);
         assert!(text(&ui.events(vec![]), "机制 #10 已移除，请重新选择。").is_some());
         ui.click("copper-plate");
         // An explicit selection supersedes even a later restore of #10.
-        runtime.state.undo().unwrap();
+        runtime.undo().unwrap();
         ui.view = View::capture(&runtime);
         assert!(text(&ui.events(vec![]), "机制  #12").is_some());
         ui.click("星际 · Nauvis → Fulgora");

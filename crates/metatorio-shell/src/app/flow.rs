@@ -67,7 +67,7 @@ pub(super) async fn factory_flow_task(
 ) -> Result<SnapshotTask<ProjectSnapshot>, String> {
     ensure_context_for_project_offlock(state, project).await?;
     with_runtime(state, |runtime| {
-        if revision.is_some_and(|base| runtime.state.revision != base) {
+        if revision.is_some_and(|base| runtime.state().revision != base) {
             return Err("机制流预览的工程版本已过期".into());
         }
         runtime

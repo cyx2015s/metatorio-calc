@@ -159,7 +159,7 @@ fn exact_aliases_survive_disabled_rows_budgets_and_frontier_witnesses() {
         };
         assert!((cost - 1.).abs() < 1e-8);
         let universe = rt
-            .state
+            .state()
             .read_scope(ProjectId(1), AnalysisScope::Universe(UniverseId(3)))
             .unwrap();
         assert!(universe.rows().any(|r| {
@@ -360,10 +360,10 @@ fn more_than_usize_loads_can_still_have_a_small_exact_solution() {
         with_full_enumeration(|| {
             let mut rt = Runtime::from_document(d.clone()).unwrap();
             rt.install_context("bench".into(), store.clone());
-            let before = rt.state.read_snapshot().export_document();
+            let before = rt.state().read_snapshot().export_document();
             let err = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap_err();
             assert!(err.to_string().contains("物理候选列表"), "{err}");
-            assert_eq!(rt.state.read_snapshot().export_document(), before);
+            assert_eq!(rt.state().read_snapshot().export_document(), before);
         });
         for budget in [false, true] {
             let mut doc = d.clone();

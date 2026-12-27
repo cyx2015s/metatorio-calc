@@ -99,7 +99,7 @@ fn implicit_source_promotion_overrides_zero_cost_and_supports_history_and_reload
         baseline + 6.0
     );
     let scope = AnalysisScope::Factory(factory);
-    let active = runtime.state.read_scope(project, scope).unwrap();
+    let active = runtime.state().read_scope(project, scope).unwrap();
     assert_eq!(active.external_input_count(), 1);
     assert_eq!(active.external_input(0), (None, &flow, 3.0));
     let original = active.external_input_id(0).unwrap();
@@ -115,7 +115,7 @@ fn implicit_source_promotion_overrides_zero_cost_and_supports_history_and_reload
         .unwrap();
     assert_eq!(
         runtime
-            .state
+            .state()
             .read_scope(project, scope)
             .unwrap()
             .external_input_count(),
@@ -139,7 +139,7 @@ fn implicit_source_promotion_overrides_zero_cost_and_supports_history_and_reload
         FactoryAction::Context(FactoryContextAction::SetSurface { surface: None }),
     );
     let input = runtime
-        .state
+        .state()
         .read_scope(project, scope)
         .unwrap()
         .external_input_id(0)
@@ -189,7 +189,7 @@ fn auto_plan_converts_legendary_science_and_writes_back_zero_cost_mechanism() {
     let result = runtime.auto_plan(project, factory).unwrap();
     assert_eq!(cost(result), 6.0);
     let scope = runtime
-        .state
+        .state()
         .read_scope(project, AnalysisScope::Factory(factory))
         .unwrap();
     assert_eq!(scope.len(), 1);

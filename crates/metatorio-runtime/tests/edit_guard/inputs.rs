@@ -116,7 +116,7 @@ fn edits(n: u64) -> [AppMessage; 6] {
 fn rapid_edits_are_independent_but_do_not_cross_an_undo_or_a_unit_change() {
     let mut r = inputs();
     let guard = r.edit_guard(P).unwrap();
-    let before = r.state.read_snapshot();
+    let before = r.state().read_snapshot();
     let messages: Vec<_> = edits(10).into_iter().chain(edits(11)).collect();
     for msg in &messages {
         assert!(
@@ -126,10 +126,10 @@ fn rapid_edits_are_independent_but_do_not_cross_an_undo_or_a_unit_change() {
         stale(&mut r, &guard, msg.clone());
     }
     for _ in &messages {
-        r.state.undo().unwrap();
+        r.undo().unwrap();
     }
     assert_eq!(
-        r.state.read_snapshot().export_document(),
+        r.state().read_snapshot().export_document(),
         before.export_document()
     );
     for msg in &messages {
@@ -143,7 +143,7 @@ fn rapid_edits_are_independent_but_do_not_cross_an_undo_or_a_unit_change() {
         },
     ))
     .unwrap();
-    r.state.undo().unwrap();
+    r.undo().unwrap();
     for msg in messages {
         stale(&mut r, &guard, msg);
     }
@@ -155,10 +155,10 @@ fn a_price_or_quantity_follows_its_row_across_a_move_and_rejects_a_changed_resou
     let guard = r.edit_guard(P).unwrap();
     let target = TargetId(10);
     let input = ExternalInputId(10);
-    let scope = r.state.read_scope(P, FACTORY).unwrap().entity();
-    let located = r.state.read_scope(P, UNIVERSE).unwrap().entity();
-    let first_target = r.state.child_entity(scope, target).unwrap();
-    let first_price = r.state.child_entity(located, input).unwrap();
+    let scope = r.state().read_scope(P, FACTORY).unwrap().entity();
+    let located = r.state().read_scope(P, UNIVERSE).unwrap().entity();
+    let first_target = r.state().child_entity(scope, target).unwrap();
+    let first_price = r.state().child_entity(located, input).unwrap();
     r.dispatch(factory(FactoryAction::Target(TargetAction::Reorder {
         target,
         position: 1,
@@ -171,12 +171,12 @@ fn a_price_or_quantity_follows_its_row_across_a_move_and_rejects_a_changed_resou
     let draft = edits(10);
     r.dispatch_checked(&guard, draft[0].clone()).unwrap();
     r.dispatch_checked(&guard, draft[3].clone()).unwrap();
-    let f = r.state.read_scope(P, FACTORY).unwrap();
-    let u = r.state.read_scope(P, UNIVERSE).unwrap();
+    let f = r.state().read_scope(P, FACTORY).unwrap();
+    let u = r.state().read_scope(P, UNIVERSE).unwrap();
     assert_eq!(f.target_id(1), Some(target));
     assert_eq!(u.external_input_id(1), Some(input));
-    assert_eq!(r.state.child_entity(scope, target), Some(first_target));
-    assert_eq!(r.state.child_entity(located, input), Some(first_price));
+    assert_eq!(r.state().child_entity(scope, target), Some(first_target));
+    assert_eq!(r.state().child_entity(located, input), Some(first_price));
     assert_eq!(f.target(1), (None, &DualVar::Electricity, 2.));
     assert_eq!(
         u.external_input(1),
@@ -194,10 +194,10 @@ fn a_price_or_quantity_follows_its_row_across_a_move_and_rejects_a_changed_resou
         ExternalInputAction::Remove { input },
     )))
     .unwrap();
-    r.state.undo().unwrap();
-    r.state.undo().unwrap();
-    assert_eq!(r.state.child_entity(scope, target), Some(first_target));
-    assert_ne!(r.state.child_entity(located, input).unwrap(), first_price);
+    r.undo().unwrap();
+    r.undo().unwrap();
+    assert_eq!(r.state().child_entity(scope, target), Some(first_target));
+    assert_ne!(r.state().child_entity(located, input).unwrap(), first_price);
     stale(&mut r, &current, draft[0].clone());
     stale(&mut r, &current, draft[3].clone());
     r.dispatch_checked(&current, edits(11)[0].clone()).unwrap();

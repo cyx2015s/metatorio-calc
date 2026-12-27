@@ -79,9 +79,9 @@ fn check(store: PrototypeStore, recipe: &str, second_module: bool) {
     let doc = project(&store, recipe, second_module);
     let mut runtime = Runtime::from_document(doc).unwrap();
     runtime.install_context("bench".into(), store);
-    let initial = runtime.state.clone();
+    let initial = runtime.state().clone();
     let mut run = || {
-        runtime.state = initial.clone();
+        runtime.replace_workspace(initial.clone()).unwrap();
         let reply = runtime.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
         let SolveStatus::Solved {
             cost, mechanics, ..
@@ -173,12 +173,12 @@ fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
         let run = || {
             let mut rt = Runtime::from_document(doc.clone()).unwrap();
             rt.install_context("bench".into(), store.clone());
-            let revision = rt.state.revision;
+            let revision = rt.state().revision;
             let error = rt
                 .auto_plan(ProjectId(1), FactoryId(2))
                 .unwrap_err()
                 .to_string();
-            assert_eq!(rt.state.revision, revision);
+            assert_eq!(rt.state().revision, revision);
             let snap = rt
                 .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
                 .unwrap();

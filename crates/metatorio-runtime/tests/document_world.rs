@@ -425,7 +425,7 @@ fn duplicated_scope_ids_in_a_dto_keep_all_owners_and_guard_the_first() {
     other.universes[0].id = UniverseId(F.0);
     d.projects.push(other);
     let mut r = Runtime::from_document(d).unwrap();
-    let pinned = r.state.read_snapshot();
+    let pinned = r.state().read_snapshot();
     let before = pinned.export_document();
     let [a, b] = before.projects.as_slice() else {
         panic!()
@@ -443,23 +443,23 @@ fn duplicated_scope_ids_in_a_dto_keep_all_owners_and_guard_the_first() {
     let changed = r.dispatch(local(set)).unwrap();
     assert!(changed.changed);
     assert_eq!(
-        r.state.read_scope(P, HERE).map(|r| r.solve_version()),
+        r.state().read_scope(P, HERE).map(|r| r.solve_version()),
         Some(changed.revision)
     );
     assert_eq!(
-        r.state
+        r.state()
             .read_scope(P, AnalysisScope::Factory(other))
             .map(|r| r.solve_version()),
         Some(0)
     );
     assert!(r.dispatch_checked(&guard, toggle(false)).is_err());
-    r.state.undo().unwrap();
-    assert_eq!(r.state.read_snapshot().export_document(), before);
+    r.undo().unwrap();
+    assert_eq!(r.state().read_snapshot().export_document(), before);
     assert!(r.dispatch_checked(&guard, toggle(false)).is_err());
-    r.state.redo().unwrap();
+    r.redo().unwrap();
     assert_eq!(
-        r.state.export_project(P).unwrap(),
-        r.state.read_snapshot().export_document().projects[0]
+        r.state().export_project(P).unwrap(),
+        r.state().read_snapshot().export_document().projects[0]
     );
 }
 
@@ -562,19 +562,25 @@ fn rebinding_a_legacy_duplicate_key_cannot_retarget_a_pending_edit() {
         let changed = runtime.dispatch(list(action)).unwrap();
         assert!(changed.changed);
         assert_eq!(
-            runtime.state.read_scope(P, HERE).map(|r| r.solve_version()),
+            runtime
+                .state()
+                .read_scope(P, HERE)
+                .map(|r| r.solve_version()),
             Some(changed.revision)
         );
         assert!(runtime.dispatch_checked(&old, toggle(false)).is_err());
         let next = runtime.edit_guard(P).unwrap();
-        let undo = runtime.state.undo().unwrap();
+        let undo = runtime.undo().unwrap();
         assert_eq!(
-            runtime.state.read_scope(P, HERE).map(|r| r.solve_version()),
+            runtime
+                .state()
+                .read_scope(P, HERE)
+                .map(|r| r.solve_version()),
             Some(undo.revision)
         );
         assert!(runtime.dispatch_checked(&next, toggle(false)).is_err());
         let restored = runtime.edit_guard(P).unwrap();
-        runtime.state.redo().unwrap();
+        runtime.redo().unwrap();
         assert!(runtime.dispatch_checked(&restored, toggle(false)).is_err());
     }
 }
@@ -715,41 +721,40 @@ fn mixed_history_branches_keep_the_world_and_read_model_identical() {
 #[test]
 fn backtracking_past_a_deletion_keeps_the_new_incarnation_and_its_links() {
     let mut r = Runtime::from_document(session().read_snapshot().export_document()).unwrap();
-    r.state.dispatch(toggle(false)).unwrap();
-    r.state
-        .dispatch(local(SettingAction::Localize {
-            fields: vec![SettingKey::of::<QualityLimit>()],
-        }))
-        .unwrap();
+    r.dispatch(toggle(false)).unwrap();
+    r.dispatch(local(SettingAction::Localize {
+        fields: vec![SettingKey::of::<QualityLimit>()],
+    }))
+    .unwrap();
     let draft = r.edit_guard(P).unwrap();
-    let held = r.state.read_snapshot();
-    let p = r.state.project_entity(P).unwrap();
-    let f = r.state.scope_entity(P, HERE).unwrap();
-    let row = r.state.child_entity(f, M).unwrap();
-    r.state.close_project(P).unwrap();
+    let held = r.state().read_snapshot();
+    let p = r.state().project_entity(P).unwrap();
+    let f = r.state().scope_entity(P, HERE).unwrap();
+    let row = r.state().child_entity(f, M).unwrap();
+    r.close_project(P).unwrap();
     r.mark_saved(P);
-    r.state.undo().unwrap();
-    assert!(r.state.dirty_projects.contains(&P));
-    let owner = r.state.project_entity(P).unwrap();
-    let scope = r.state.scope_entity(P, HERE).unwrap();
-    let renewed = r.state.child_entity(scope, M).unwrap();
+    r.undo().unwrap();
+    assert!(r.state().dirty_projects.contains(&P));
+    let owner = r.state().project_entity(P).unwrap();
+    let scope = r.state().scope_entity(P, HERE).unwrap();
+    let renewed = r.state().child_entity(scope, M).unwrap();
     assert_eq!(
-        r.state.read_snapshot().export_document(),
+        r.state().read_snapshot().export_document(),
         held.export_document()
     );
     for (forward, enabled) in [(false, false), (false, true), (true, false)] {
         if forward {
-            r.state.redo().unwrap();
+            r.redo().unwrap();
         } else {
-            r.state.undo().unwrap();
+            r.undo().unwrap();
         }
-        let w = r.state.world();
+        let w = r.state().world();
         for expired in [p, f, row] {
             assert!(!w.contains(expired));
         }
-        assert_eq!(r.state.project_entity(P), Some(owner));
-        assert_eq!(r.state.scope_entity(P, HERE), Some(scope));
-        assert_eq!(r.state.child_entity(scope, M), Some(renewed));
+        assert_eq!(r.state().project_entity(P), Some(owner));
+        assert_eq!(r.state().scope_entity(P, HERE), Some(scope));
+        assert_eq!(r.state().child_entity(scope, M), Some(renewed));
         assert_eq!(w.get::<ChildOf>(renewed), Some(&ChildOf(scope)));
         assert_eq!(w.get::<Enabled>(renewed), Some(&Enabled(enabled)));
         assert!(
@@ -757,14 +762,14 @@ fn backtracking_past_a_deletion_keeps_the_new_incarnation_and_its_links() {
         );
         assert!(r.check_edit(&draft, &toggle(true)).is_err());
         assert_eq!(
-            &r.state.export_project(P).unwrap(),
-            &r.state.read_snapshot().export_document().projects[0]
+            &r.state().export_project(P).unwrap(),
+            &r.state().read_snapshot().export_document().projects[0]
         );
     }
-    r.state.redo().unwrap();
+    r.redo().unwrap();
     assert_eq!(
-        r.state.read_snapshot().export_document(),
+        r.state().read_snapshot().export_document(),
         held.export_document()
     );
-    assert_eq!(r.state.child_entity(scope, M), Some(renewed));
+    assert_eq!(r.state().child_entity(scope, M), Some(renewed));
 }

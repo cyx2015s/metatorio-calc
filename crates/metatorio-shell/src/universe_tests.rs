@@ -116,7 +116,7 @@ async fn universe_planning_runs_unlocked_persists_and_emits_scoped_progress() {
             .runtime
             .lock()
             .unwrap()
-            .state
+            .state()
             .history_status()
             .can_undo
     );
@@ -148,7 +148,7 @@ async fn universe_dispatch_repairs_compatibility_and_clamps_before_recompute() {
         ));
         let runtime = concrete.state.runtime.lock().unwrap();
         let factory = runtime
-            .state
+            .state()
             .read_scope(
                 ProjectId(1),
                 metatorio_runtime::analysis::AnalysisScope::Universe(UniverseId(3)),
@@ -213,7 +213,7 @@ async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_l
                         .unwrap();
                 }
                 let live = runtime
-                    .state
+                    .state()
                     .read_scope(project, AnalysisScope::Universe(universe))
                     .unwrap();
                 assert_eq!(live.target_id(0), Some(TargetId(10)));
@@ -263,7 +263,7 @@ fn quality_limit_covers_ordinary_expressions_and_universe_sources() {
             .unwrap();
         assert_eq!(
             runtime
-                .state
+                .state()
                 .read_project(ProjectId(1))
                 .unwrap()
                 .setting::<metatorio_runtime::settings::fields::QualityLimit>()

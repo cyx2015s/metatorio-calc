@@ -61,9 +61,6 @@ pub struct RuntimeState {
     // Kept outside history and project files. An import warning follows
     // its original session project, never another copy of the same file.
     import_notices: HashMap<ProjectId, Vec<crate::Diagnostic>>,
-    /// 当前激活的上下文 id（镜像 Runtime.active_context，供新建项目固定到
-    /// 当前上下文用——项目创建后自含上下文，不再依赖全局 active_context 回退）。
-    pub active_context: Option<String>,
     ids: ids::IdSpace,
     /// Immutable World checkpoints. File IDs and live revisions never roll back.
     history: History,
@@ -77,7 +74,6 @@ impl Clone for RuntimeState {
             revision: self.revision,
             dirty_projects: self.dirty_projects.clone(),
             import_notices: self.import_notices.clone(),
-            active_context: self.active_context.clone(),
             ids: self.ids.clone(),
         }
     }
@@ -144,7 +140,6 @@ impl RuntimeState {
             world,
             revision: 0,
             dirty_projects: BTreeSet::new(),
-            active_context: None,
             ids,
         }
     }
@@ -156,19 +151,20 @@ impl RuntimeState {
             .unwrap_or_default()
     }
 
-    /// 接收一条用户消息并返回供外层运行时执行的副作用列表。
+    /// 在尚未安装目录的独立文档上编辑。已加载的项目通过 [`crate::Runtime::dispatch`] 提交。
     ///
     /// 所有应用内部枚举均显式穷举匹配，新增消息变体时编译器会强制更新此处分发逻辑。
     pub fn dispatch(&mut self, message: AppMessage) -> Result<DispatchResult, RuntimeError> {
-        self.dispatch_with_store(message, None)
+        self.dispatch_in(message, None, None)
     }
 
-    /// The store belongs to Runtime. Borrow it only for this dispatch, so
-    /// checking a capability and writing the field use the same target.
-    pub(crate) fn dispatch_with_store(
+    /// The live catalog validates edits. Only project creation uses the
+    /// default binding, which belongs to the host and never enters history.
+    pub(crate) fn dispatch_in(
         &mut self,
         message: AppMessage,
         store: Option<&PrototypeStore>,
+        active: Option<&str>,
     ) -> Result<DispatchResult, RuntimeError> {
         if let AppMessage::History(action) = message {
             return match action {
@@ -185,7 +181,7 @@ impl RuntimeState {
                     "请先检查设备并使用原 edit_guard 提交",
                 ));
             }
-            AppMessage::Application(action) => edit.apply_application(action)?,
+            AppMessage::Application(action) => edit.apply_application(action, active)?,
             AppMessage::Project { project, action } => {
                 edit.apply_project(project, action, store)?
             }
@@ -487,9 +483,10 @@ impl RuntimeState {
         name: String,
         factory_name: String,
         template: FactoryTemplate,
+        active: Option<&str>,
     ) -> (ProjectId, FactoryId) {
         let mut edit = self.transaction();
-        let ids = edit.create_project(name, factory_name, template);
+        let ids = edit.create_project(name, factory_name, template, active);
         edit.record("新建项目");
         ids
     }
@@ -553,6 +550,7 @@ impl Edit<'_> {
         name: String,
         factory_name: String,
         template: FactoryTemplate,
+        active: Option<&str>,
     ) -> (ProjectId, FactoryId) {
         let id = self.allocate_id();
         let factory_id = self.allocate_id();
@@ -560,18 +558,22 @@ impl Edit<'_> {
         self.add_project(ProjectDocument {
             id,
             name: non_empty(name, "Unnamed project"),
-            context_id: self.state.active_context.clone(),
+            context_id: active.map(str::to_owned),
             factories: vec![factory],
             ..ProjectDocument::default()
         });
         (id, factory_id)
     }
 
-    fn apply_application(&mut self, action: ApplicationAction) -> Result<Outcome, RuntimeError> {
+    fn apply_application(
+        &mut self,
+        action: ApplicationAction,
+        active: Option<&str>,
+    ) -> Result<Outcome, RuntimeError> {
         match action {
             ApplicationAction::NewProject { name } => {
                 let (id, factory_id) =
-                    self.create_project(name, "新工厂".to_string(), FactoryTemplate::Empty);
+                    self.create_project(name, "新工厂".to_string(), FactoryTemplate::Empty, active);
                 let mut outcome = Outcome::meta(id);
                 outcome.created.project(id);
                 outcome.created.factory(factory_id);
@@ -1719,14 +1721,15 @@ mod tests {
 
     #[test]
     fn new_project_pins_active_context() {
-        let mut state = RuntimeState::default();
-        state.active_context = Some("ctx-x".to_string());
-        state
+        let mut runtime = crate::Runtime::new();
+        runtime.set_active_context(Some("ctx-x".to_string()));
+        runtime
             .dispatch(AppMessage::Application(ApplicationAction::NewProject {
                 name: "p".to_string(),
             }))
             .unwrap();
-        let project = state.project_rows().next().unwrap();
+        runtime.set_active_context(None);
+        let project = runtime.state().project_rows().next().unwrap();
         assert_eq!(
             project.context_id(),
             Some("ctx-x"),

@@ -38,13 +38,13 @@ fn located_rows(frame: &ReadSnapshot) -> ReadScope<'_> {
 // scopes, without expecting their live handles or revisions to rewind.
 fn assert_saved_state(rt: &Runtime, expected: &ReadSnapshot) {
     assert_eq!(
-        rt.state.read_snapshot().export_document(),
+        rt.state().read_snapshot().export_document(),
         expected.export_document()
     );
 }
 
 fn assert_untouched(rt: &Runtime, expected: &ReadSnapshot) {
-    assert!(expected.is_current(&rt.state));
+    assert!(expected.is_current(rt.state()));
     assert_saved_state(rt, expected);
 }
 fn id(s: &str) -> IdWithQuality {
@@ -300,7 +300,7 @@ fn reduced_cost_uses_the_current_budget_and_includes_soft_penalties() {
 #[test]
 fn frontier_caps_are_persistent_undoable_and_bound_to_the_input_snapshot() {
     let mut rt = fixture();
-    let before = rt.state.read_snapshot();
+    let before = rt.state().read_snapshot();
     let s = snapshot(&rt);
     let query = frontier(supply(None), vec![cap(1.8)]);
     let report = s.analyze(false, &query, |_, _| {}).unwrap();
@@ -314,7 +314,7 @@ fn frontier_caps_are_persistent_undoable_and_bound_to_the_input_snapshot() {
     assert_untouched(&rt, &before);
     assert!(s.apply(&mut rt, false, &query, &report, 2).is_err());
     assert!(s.apply(&mut rt, false, &query, &report, 0).unwrap().changed);
-    let frame = rt.state.read_snapshot();
+    let frame = rt.state().read_snapshot();
     close(cost(&mut rt), f.points[0].y);
     assert_eq!(ordinary(&frame).budgets(), &[cap(1.)]);
     let applied = frame.export_document();
@@ -335,10 +335,9 @@ fn frontier_caps_are_persistent_undoable_and_bound_to_the_input_snapshot() {
 #[test]
 fn auto_candidates_are_not_written_until_confirmation() {
     let mut rt = fixture();
-    rt.state
-        .replace_factory_mechanics(PROJECT, FACTORY, vec![])
+    rt.publish_plan(&rt.solve_snapshot_inputs(PROJECT, FACTORY).unwrap(), vec![])
         .unwrap();
-    let before = rt.state.read_snapshot();
+    let before = rt.state().read_snapshot();
     let s = snapshot(&rt);
     let query = frontier(supply(None), vec![]);
     let report = s.analyze(true, &query, |_, _| {}).unwrap();
@@ -348,7 +347,7 @@ fn auto_candidates_are_not_written_until_confirmation() {
     assert_eq!(f.points.len(), 2);
     assert_untouched(&rt, &before);
     s.apply(&mut rt, true, &query, &report, 0).unwrap();
-    assert_eq!(ordinary(&rt.state.read_snapshot()).len(), 1);
+    assert_eq!(ordinary(&rt.state().read_snapshot()).len(), 1);
     close(cost(&mut rt), f.points[0].cost);
     rt.dispatch(AppMessage::History(HistoryAction::Undo))
         .unwrap();
@@ -374,7 +373,7 @@ fn located_resource_prices_and_caps_do_not_leak_across_locations() {
         panic!()
     };
     assert_eq!(f.points.len(), 2);
-    let original = rt.state.read_snapshot();
+    let original = rt.state().read_snapshot();
     s.apply(&mut rt, false, &q, &report, 0).unwrap();
     let new = rt.analysis_snapshot(PROJECT, scope).unwrap();
     let p = new
@@ -390,7 +389,7 @@ fn located_resource_prices_and_caps_do_not_leak_across_locations() {
             .all(|r| r.location == Some(Location::planet("nauvis")))
     );
     assert_eq!(
-        rt.state
+        rt.state()
             .read_snapshot()
             .export_project(PROJECT)
             .unwrap()
@@ -406,7 +405,7 @@ fn located_resource_prices_and_caps_do_not_leak_across_locations() {
 fn invalid_or_infeasible_previews_leave_document_untouched() {
     let rt = fixture();
     let s = snapshot(&rt);
-    let before = rt.state.read_snapshot();
+    let before = rt.state().read_snapshot();
     for request in [
         frontier(Indicator::Cost, vec![]),
         frontier(supply(None), vec![cap(0.9)]),
@@ -448,8 +447,8 @@ fn invalid_or_infeasible_previews_leave_document_untouched() {
 #[test]
 fn invalid_budget_edits_are_rejected_before_history_or_document_changes() {
     let mut rt = fixture();
-    let before = rt.state.read_snapshot();
-    let revision = rt.state.revision;
+    let before = rt.state().read_snapshot();
+    let revision = rt.state().revision;
     for budgets in [
         vec![
             cap(1.),
@@ -502,20 +501,22 @@ fn invalid_budget_edits_are_rejected_before_history_or_document_changes() {
         );
     }
     assert_untouched(&rt, &before);
-    assert_eq!(rt.state.revision, revision);
+    assert_eq!(rt.state().revision, revision);
 }
 
 #[cfg(feature = "highs")]
 #[test]
 fn new_recipe_columns_use_the_current_dual_and_never_assume_unknown_inputs_are_free() {
     let mut rt = fixture();
-    let lean = ordinary(&rt.state.read_snapshot())
+    let lean = ordinary(&rt.state().read_snapshot())
         .factory_entry(1)
         .unwrap()
         .mechanic;
-    rt.state
-        .replace_factory_mechanics(PROJECT, FACTORY, vec![lean])
-        .unwrap();
+    rt.publish_plan(
+        &rt.solve_snapshot_inputs(PROJECT, FACTORY).unwrap(),
+        vec![lean],
+    )
+    .unwrap();
     save(
         &mut rt,
         vec![Budget {
@@ -524,7 +525,7 @@ fn new_recipe_columns_use_the_current_dual_and_never_assume_unknown_inputs_are_f
             ..cap(0.5)
         }],
     );
-    let before = rt.state.read_snapshot();
+    let before = rt.state().read_snapshot();
     let s = snapshot(&rt);
     let current = prices(&rt);
     let report = s
@@ -575,14 +576,16 @@ fn new_recipe_columns_use_the_current_dual_and_never_assume_unknown_inputs_are_f
 #[test]
 fn quotes_never_borrow_a_price_from_another_location() {
     let mut rt = fixture();
-    let current = located_rows(&rt.state.read_snapshot())
+    let current = located_rows(&rt.state().read_snapshot())
         .universe_entry(1)
         .unwrap()
         .mechanic;
-    rt.state
-        .apply_universe_auto_plan(PROJECT, UNIVERSE, vec![current])
-        .unwrap();
-    let before = rt.state.read_snapshot();
+    rt.publish_universe_plan(
+        &rt.universe_snapshot_inputs(PROJECT, UNIVERSE).unwrap(),
+        vec![current],
+    )
+    .unwrap();
+    let before = rt.state().read_snapshot();
     let s = rt
         .analysis_snapshot(PROJECT, AnalysisScope::Universe(UNIVERSE))
         .unwrap();
@@ -613,20 +616,24 @@ fn quotes_never_borrow_a_price_from_another_location() {
 #[test]
 fn indexed_quotes_match_full_column_valuation_and_reject_replaced_inputs() {
     let mut rt = fixture();
-    let lean = ordinary(&rt.state.read_snapshot())
+    let lean = ordinary(&rt.state().read_snapshot())
         .factory_entry(1)
         .unwrap()
         .mechanic;
-    rt.state
-        .replace_factory_mechanics(PROJECT, FACTORY, vec![lean])
-        .unwrap();
-    let current = located_rows(&rt.state.read_snapshot())
+    rt.publish_plan(
+        &rt.solve_snapshot_inputs(PROJECT, FACTORY).unwrap(),
+        vec![lean],
+    )
+    .unwrap();
+    let current = located_rows(&rt.state().read_snapshot())
         .universe_entry(1)
         .unwrap()
         .mechanic;
-    rt.state
-        .apply_universe_auto_plan(PROJECT, UNIVERSE, vec![current])
-        .unwrap();
+    rt.publish_universe_plan(
+        &rt.universe_snapshot_inputs(PROJECT, UNIVERSE).unwrap(),
+        vec![current],
+    )
+    .unwrap();
     save(
         &mut rt,
         vec![Budget {

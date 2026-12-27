@@ -69,7 +69,6 @@ fn create(state: &AppState, name: &str) -> ProjectId {
         .runtime
         .lock()
         .unwrap()
-        .state
         .dispatch(AppMessage::Application(ApplicationAction::NewProject {
             name: name.into(),
         }))
@@ -83,7 +82,6 @@ fn rename(state: &AppState, project: ProjectId, name: &str) {
         .runtime
         .lock()
         .unwrap()
-        .state
         .dispatch(AppMessage::Project {
             project,
             action: ProjectAction::SetName { name: name.into() },
@@ -96,7 +94,7 @@ fn dirty(state: &AppState, project: ProjectId) -> bool {
         .runtime
         .lock()
         .unwrap()
-        .state
+        .state()
         .dirty_projects
         .contains(&project)
 }
@@ -105,7 +103,7 @@ fn disk_name(path: &Path) -> String {
     let mut runtime = Runtime::new();
     runtime.load_document_file(path).unwrap();
     runtime
-        .state
+        .state()
         .project_rows()
         .next()
         .unwrap()
@@ -116,7 +114,7 @@ fn disk_name(path: &Path) -> String {
 // Only disk fixtures need the complete collection. Release the runtime lock
 // before serializing the pinned World into its file representation.
 fn collection_document(state: &AppState) -> metatorio_runtime::AppDocument {
-    let pinned = state.runtime.lock().unwrap().state.read_snapshot();
+    let pinned = state.runtime.lock().unwrap().state().read_snapshot();
     pinned.export_document()
 }
 
@@ -167,7 +165,7 @@ async fn importing_a_copy_has_a_new_revision_and_no_automatic_destination() {
     persist_project(&host, original, save_as(&source))
         .await
         .unwrap();
-    let before = file.state.runtime.lock().unwrap().state.revision;
+    let before = file.state.runtime.lock().unwrap().state().revision;
     let copy = import_project_copy(&host, source.to_string_lossy().into_owned())
         .await
         .unwrap();
@@ -202,7 +200,7 @@ async fn detached_copy_cannot_inherit_a_destination_from_an_abandoned_branch() {
     persist_project(&host, original, save_as(&source))
         .await
         .unwrap();
-    file.state.runtime.lock().unwrap().state.undo().unwrap();
+    file.state.runtime.lock().unwrap().undo().unwrap();
     // Creating a project truncates the redo stack. The shell still has
     // the source path, and an outside client may still address 'original'.
     create(&file.state, "new branch");
@@ -232,7 +230,8 @@ async fn queued_save_as_cannot_cross_workspace_boundaries() {
     queue(save.as_mut()).await;
     {
         let mut runtime = file.state.runtime.lock().unwrap();
-        runtime.state = runtime.state.clone();
+        let replacement = runtime.state().clone();
+        runtime.replace_workspace(replacement).unwrap();
     }
     drop(gate);
     assert!(save.await.is_err());
@@ -249,7 +248,8 @@ async fn save_as_cannot_bind_an_identical_replacement_workspace() {
     {
         let mut runtime = file.state.runtime.lock().unwrap();
         // Same file IDs, byte-identical project, same revision, new lifetimes.
-        runtime.state = runtime.state.clone();
+        let replacement = runtime.state().clone();
+        runtime.replace_workspace(replacement).unwrap();
     }
     assert!(dirty(&file.state, p));
     release.send(()).unwrap();
@@ -269,14 +269,14 @@ async fn returning_to_the_pinned_value_during_save_can_mark_it_clean() {
             .runtime
             .lock()
             .unwrap()
-            .state
+            .state()
             .project_revision(p)
             .unwrap()
     };
     let before = stamp();
     rename(&file.state, p, "briefly changed");
     let changed = stamp();
-    file.state.runtime.lock().unwrap().state.undo().unwrap();
+    file.state.runtime.lock().unwrap().undo().unwrap();
     assert!(before < changed && changed < stamp());
     release.send(()).unwrap();
     task.await.unwrap().unwrap();
@@ -391,7 +391,7 @@ async fn two_projects_cannot_take_the_same_destination_or_a_collection() {
     );
     let mut runtime = Runtime::new();
     runtime.load_document_file(&collection).unwrap();
-    assert_eq!(runtime.state.read_snapshot().export_document(), document);
+    assert_eq!(runtime.state().read_snapshot().export_document(), document);
 }
 
 #[tokio::test]
@@ -485,7 +485,7 @@ async fn bound_file_same_size_and_mtime_change_blocks_automatic_current_and_clos
             .runtime
             .lock()
             .unwrap()
-            .state
+            .state()
             .read_project(p)
             .is_some()
     );
@@ -676,7 +676,7 @@ async fn close_only_after_successful_current_save_but_discard_still_works() {
             .runtime
             .lock()
             .unwrap()
-            .state
+            .state()
             .read_project(p)
             .is_some()
     };
@@ -715,7 +715,7 @@ async fn close_only_after_successful_current_save_but_discard_still_works() {
             .runtime
             .lock()
             .unwrap()
-            .state
+            .state()
             .project_rows()
             .next()
             .is_none()
@@ -760,7 +760,7 @@ async fn undo_restoring_a_discarded_project_cannot_overwrite_an_imported_file() 
                 .runtime
                 .lock()
                 .unwrap()
-                .state
+                .state()
                 .read_project(id)
                 .unwrap()
                 .name()
@@ -851,8 +851,8 @@ async fn migrated_quotes_are_opened_once_as_a_protected_copy_and_resave_cleanly(
     assert_eq!(std::fs::read(&source).unwrap(), original);
     let mut fresh = Runtime::new();
     fresh.load_document_file(&output).unwrap();
-    let saved = fresh.state.project_rows().next().unwrap();
-    assert!(fresh.state.import_notices(saved.id()).is_empty());
+    let saved = fresh.state().project_rows().next().unwrap();
+    assert!(fresh.state().import_notices(saved.id()).is_empty());
     let (_, factory) = saved.factories().next().unwrap();
     assert_eq!(factory.external_input_count(), 1);
     let (_, _, penalty) = factory.external_input(0);
@@ -885,7 +885,7 @@ async fn queued_guarded_close_cannot_save_intervening_edits_or_close_the_project
             .runtime
             .lock()
             .unwrap()
-            .state
+            .state()
             .read_project(p)
             .unwrap()
             .name(),
@@ -949,7 +949,7 @@ async fn automatic_saves_use_the_bound_projects_own_settings_version_after_undo(
     assert_eq!(inherited.schema_version, 2);
     assert!(inherited.projects[0].universes[0].overrides.is_empty());
 
-    file.state.runtime.lock().unwrap().state.undo().unwrap();
+    file.state.runtime.lock().unwrap().undo().unwrap();
     persist_project(&host, project, SaveTo::Automatic)
         .await
         .unwrap();
@@ -1000,7 +1000,7 @@ async fn legacy_template_conflicts_are_scoped_to_the_import_and_protect_the_orig
             .runtime
             .lock()
             .unwrap()
-            .state
+            .state()
             .import_notices(existing)
             .is_empty()
     );
@@ -1017,8 +1017,8 @@ async fn legacy_template_conflicts_are_scoped_to_the_import_and_protect_the_orig
     assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
     let mut fresh = Runtime::new();
     fresh.load_document_file(&copy).unwrap();
-    let p = fresh.state.project_rows().next().unwrap();
-    assert!(fresh.state.import_notices(p.id()).is_empty());
+    let p = fresh.state().project_rows().next().unwrap();
+    assert!(fresh.state().import_notices(p.id()).is_empty());
     let mut factories = p.factories();
     for expected in [2, 4] {
         let (_, factory) = factories.next().unwrap();

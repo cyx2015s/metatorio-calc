@@ -353,7 +353,7 @@ fn adding_an_individual_term_checks_the_flow_when_a_catalog_is_installed() {
             coefficient: 0.0,
         })
     };
-    let before = runtime.state.read_snapshot();
+    let before = runtime.state().read_snapshot();
     for flow in [
         DualVar::Unknown,
         DualVar::Item(metatorio_core::IdWithQuality::new(
@@ -364,9 +364,13 @@ fn adding_an_individual_term_checks_the_flow_when_a_catalog_is_installed() {
         assert!(
             matches!(runtime.dispatch(add(flow)), Err(RuntimeError::Diagnostic(d)) if d.code=="invalid-flow")
         );
-        assert!(before.is_current(&runtime.state));
+        assert!(before.is_current(runtime.state()));
         assert_eq!(
-            runtime.state.read_scope(P, FACTORY).unwrap().term_count(0),
+            runtime
+                .state()
+                .read_scope(P, FACTORY)
+                .unwrap()
+                .term_count(0),
             Some(0)
         );
     }
@@ -379,7 +383,11 @@ fn adding_an_individual_term_checks_the_flow_when_a_catalog_is_installed() {
             .changed
     );
     assert_eq!(
-        runtime.state.read_scope(P, FACTORY).unwrap().term_count(0),
+        runtime
+            .state()
+            .read_scope(P, FACTORY)
+            .unwrap()
+            .term_count(0),
         Some(1)
     );
 }
@@ -423,15 +431,14 @@ fn duplicate_expression_moves_keep_attachments_and_cannot_redirect_term_edits() 
             })
             .to_vec();
         let mut runtime = Runtime::from_document(doc).unwrap();
-        let scope = runtime.state.read_scope(P, FACTORY).unwrap().entity();
+        let scope = runtime.state().read_scope(P, FACTORY).unwrap().entity();
         let current = |s: &RuntimeState| {
             let expr = s.child_entity(scope, expression_id).unwrap();
             s.child_entity(expr, term).unwrap()
         };
-        let first = current(&runtime.state);
+        let first = current(runtime.state());
         runtime
-            .state
-            .edit_components(&runtime.state.read_snapshot(), "标注", |e| {
+            .edit_components(&runtime.state().read_snapshot(), "标注", |e| {
                 e.set(first, Tag)
             })
             .unwrap();
@@ -439,24 +446,24 @@ fn duplicate_expression_moves_keep_attachments_and_cannot_redirect_term_edits() 
         let removing = matches!(action, TargetExpressionAction::Remove { .. });
         runtime.dispatch(expression(action)).unwrap();
         assert!(runtime.dispatch_checked(&old, draft()).is_err());
-        let second = current(&runtime.state);
-        let view = runtime.state.read_scope(P, FACTORY).unwrap();
+        let second = current(runtime.state());
+        let view = runtime.state().read_scope(P, FACTORY).unwrap();
         assert_eq!(view.expression_constant(0), Some(2.));
         assert_eq!(view.expression_constant(1), (!removing).then_some(1.));
-        assert_eq!(runtime.state.world().contains(first), !removing);
+        assert_eq!(runtime.state().world().contains(first), !removing);
         assert_ne!(first, second);
-        assert_eq!(runtime.state.world().get::<Tag>(second), None);
+        assert_eq!(runtime.state().world().get::<Tag>(second), None);
         let next = runtime.edit_guard(P).unwrap();
-        runtime.state.undo().unwrap();
+        runtime.undo().unwrap();
         assert!(runtime.dispatch_checked(&next, draft()).is_err());
         assert_eq!(
-            runtime.state.world().get::<Tag>(current(&runtime.state)),
+            runtime.state().world().get::<Tag>(current(runtime.state())),
             Some(&Tag)
         );
         let restored = runtime.edit_guard(P).unwrap();
-        runtime.state.redo().unwrap();
+        runtime.redo().unwrap();
         assert!(runtime.dispatch_checked(&restored, draft()).is_err());
-        assert_eq!(current(&runtime.state), second);
+        assert_eq!(current(runtime.state()), second);
     }
 }
 
@@ -532,7 +539,7 @@ fn each_rebound_leaf_invalidates_drafts_even_if_the_numbers_match() {
                 assert!(result.changed);
                 assert_eq!(
                     runtime
-                        .state
+                        .state()
                         .read_scope(P, analysis::AnalysisScope::Universe(U))
                         .map(|scope| scope.solve_version()),
                     Some(result.revision)

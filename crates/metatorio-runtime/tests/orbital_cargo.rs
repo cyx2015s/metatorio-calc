@@ -34,7 +34,7 @@ fn with_universe(configure: impl FnOnce(&mut metatorio_runtime::UniverseDocument
     r
 }
 fn universe(r: &Runtime) -> ReadScope<'_> {
-    r.state
+    r.state()
         .read_scope(ProjectId(1), AnalysisScope::Universe(UniverseId(3)))
         .unwrap()
 }
@@ -179,12 +179,12 @@ fn joint_planning_writes_both_directions_with_actual_delivery_cost() {
             .any(|e| matches!(e.content, ReadContent::OrbitalDrop(c)
         if e.location == Some(&Location::planet("b")) && c.quality == "rare"))
     );
-    assert!(r.state.history_status().can_undo);
+    assert!(r.state().history_status().can_undo);
 }
 #[test]
 fn transport_commands_are_editable_clonable_and_undoable() {
     let mut r = runtime();
-    let before = r.state.read_snapshot().export_document();
+    let before = r.state().read_snapshot().export_document();
     let reply=r.dispatch(serde_json::from_value(json!({"scope":"universe","action":{"project":1,"universe":3,"action":{"add-orbital-drop":{"location":{"kind":"planet","name":"b"},"item":{"id":"ore","quality":"normal"}}}}})).unwrap()).unwrap();
     let id = reply.created.mechanics[0];
     for action in [
@@ -207,7 +207,7 @@ fn transport_commands_are_editable_clonable_and_undoable() {
         r.dispatch(serde_json::from_value(json!({"scope":"history","action":"undo"})).unwrap())
             .unwrap();
     }
-    assert_eq!(r.state.read_snapshot().export_document(), before);
+    assert_eq!(r.state().read_snapshot().export_document(), before);
     assert!(serde_json::from_value::<LocatedMechanic>(json!({"type":"transfer"})).is_err());
 }
 
@@ -260,13 +260,13 @@ fn project_price_overrides_roundtrip_and_reach_joint_planning() {
         metatorio_runtime::RuntimeCommand::RecomputeUniverse { .. }
     )));
     assert_eq!(
-        r.state
+        r.state()
             .setting::<fields::OrbitalTransportCosts>(ProjectId(1), None)
             .unwrap()
             .orbital_drop_spoil_penalty,
         262_144.0
     );
-    let saved = r.state.read_snapshot().export_document();
+    let saved = r.state().read_snapshot().export_document();
     let document: AppDocument =
         serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap();
     assert_eq!(document, saved);
@@ -275,16 +275,16 @@ fn project_price_overrides_roundtrip_and_reach_joint_planning() {
         panic!("{result:?}")
     };
     assert!((cost - 800.0).abs() < 1e-8);
-    let document = r.state.read_snapshot().export_document();
+    let document = r.state().read_snapshot().export_document();
     assert!(r.dispatch(serde_json::from_value(json!({"scope":"project","action":{"project":1,"action":{"set-orbital-transport-costs":{"costs":{"orbital_drop_spoil_penalty":-1}}}}})).unwrap()).is_err());
-    assert_eq!(r.state.read_snapshot().export_document(), document);
+    assert_eq!(r.state().read_snapshot().export_document(), document);
     // Undo planning, then the price edit; coefficients use the normal history path.
     for _ in 0..2 {
         r.dispatch(serde_json::from_value(json!({"scope":"history","action":"undo"})).unwrap())
             .unwrap();
     }
     assert_eq!(
-        r.state
+        r.state()
             .setting::<fields::OrbitalTransportCosts>(ProjectId(1), None)
             .unwrap(),
         &default

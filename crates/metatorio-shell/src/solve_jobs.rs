@@ -415,7 +415,7 @@ mod tests {
                 name: "p".to_string(),
             }))
             .unwrap();
-        let project = runtime.state.project_rows().next().unwrap().id();
+        let project = runtime.state().project_rows().next().unwrap().id();
         runtime
             .dispatch(AppMessage::Project {
                 project,
@@ -426,7 +426,7 @@ mod tests {
             })
             .unwrap();
         let (factory, _) = runtime
-            .state
+            .state()
             .read_project(project)
             .unwrap()
             .factories()
@@ -480,7 +480,7 @@ mod tests {
             .unwrap();
         }
         let keys = r
-            .state
+            .state()
             .read_project(project)
             .unwrap()
             .factories()
@@ -756,14 +756,14 @@ mod tests {
             let mut r = runtime.lock().unwrap();
             let owner = r.workspace_id();
             let store = r.context_arc(project).unwrap();
-            r.state = next;
+            r.replace_workspace(next).unwrap();
             assert_ne!(owner, r.workspace_id());
             assert!(Arc::ptr_eq(&store, &r.context_arc(project).unwrap()));
             let table = r
-                .state
+                .state()
                 .read_scope(project, AnalysisScope::Factory(factory))
                 .unwrap();
-            assert_eq!((r.state.revision, table.solve_version()), (0, 0));
+            assert_eq!((r.state().revision, table.solve_version()), (0, 0));
             assert_eq!(table.strict_source(), strict);
         };
         let jobs = SolveJobs::<bool>::default();
@@ -854,7 +854,7 @@ mod tests {
         let id = {
             let mut r = runtime.lock().unwrap();
             r.dispatch(price(5.0)).unwrap();
-            r.state
+            r.state()
                 .read_scope(project, AnalysisScope::Factory(factory))
                 .unwrap()
                 .external_input_id(1)
@@ -902,7 +902,7 @@ mod tests {
         runtime.lock().unwrap().dispatch(price(8.0)).unwrap();
         assert_eq!(run().await.unwrap(), (1, revision + 2));
         assert!(!runtime.lock().unwrap().document_matches(&frozen));
-        runtime.lock().unwrap().state.undo().unwrap();
+        runtime.lock().unwrap().undo().unwrap();
         assert_eq!(run().await.unwrap(), (2, revision + 3));
         assert!(!runtime.lock().unwrap().document_matches(&frozen));
         assert_eq!(calls.load(Ordering::SeqCst), 3);
@@ -932,23 +932,23 @@ mod tests {
                         action: FactoryAction::SetStrictSource { strict: true },
                     })
                     .unwrap();
-                    r.state.undo().unwrap();
+                    r.undo().unwrap();
                     Ok(())
                 },
             )
             .await
             .unwrap();
         let mut r = runtime.lock().unwrap();
-        assert_eq!(snapshot.revision + 2, r.state.revision);
-        let restored = r.state.export_project(project).unwrap();
+        assert_eq!(snapshot.revision + 2, r.state().revision);
+        let restored = r.state().export_project(project).unwrap();
         assert_eq!(
             restored.factories.iter().find(|f| f.id == factory).unwrap(),
             &snapshot.factory_doc
         );
-        let before = r.state.clone();
+        let before = r.state().clone();
         assert!(snapshot.publish(&mut r, Vec::new()).is_err());
         assert!(r.publish_plan(&snapshot, Vec::new()).is_err());
-        assert_eq!(before, r.state);
+        assert_eq!(&before, r.state());
     }
 
     #[tokio::test]
@@ -1072,7 +1072,7 @@ mod tests {
                 })
                 .unwrap();
             runtime
-                .state
+                .state()
                 .read_project(project)
                 .unwrap()
                 .factories()

@@ -72,12 +72,12 @@ fn inserts_a_configured_row_in_one_publication_and_one_history_step() {
         let mut rt = runtime();
         let request = create(scope, location.clone(), choose());
         let guard = rt.edit_guard(P).unwrap();
-        let before = rt.state.read_snapshot();
+        let before = rt.state().read_snapshot();
         let receipt = rt.dispatch_checked(&guard, request.clone()).unwrap();
-        assert_eq!(rt.state.revision, before.revision() + 1);
+        assert_eq!(rt.state().revision, before.revision() + 1);
         assert_eq!(receipt.created.mechanics.len(), 1);
         let id = receipt.created.mechanics[0];
-        let frame = rt.state.read_snapshot();
+        let frame = rt.state().read_snapshot();
         let rows = frame.scope(P, scope).unwrap();
         assert_eq!(rows.len(), 1);
         let row = rows.row(0);
@@ -105,12 +105,12 @@ fn inserts_a_configured_row_in_one_publication_and_one_history_step() {
         rt.dispatch(AppMessage::History(HistoryAction::Undo))
             .unwrap();
         assert_eq!(
-            rt.state.read_snapshot().export_document(),
+            rt.state().read_snapshot().export_document(),
             before.export_document()
         );
         rt.dispatch(AppMessage::History(HistoryAction::Redo))
             .unwrap();
-        assert_eq!(rt.state.read_snapshot().export_document(), document);
+        assert_eq!(rt.state().read_snapshot().export_document(), document);
     }
 }
 
@@ -141,7 +141,7 @@ fn initial_machine_preserves_effective_preference_quality_on_a_blank_row() {
             MechanicAction::SetRecipe("stamp".into()),
         ))
         .unwrap();
-        let scope = rt.state.read_scope(P, owner).unwrap();
+        let scope = rt.state().read_scope(P, owner).unwrap();
         assert_eq!(
             scope.row(0).local().unwrap().machine,
             Some(&IdWithQuality::new("fast", "rare"))
@@ -157,7 +157,7 @@ fn failed_selection_neither_publishes_a_blank_nor_consumes_its_key() {
     ] {
         let mut rt = runtime();
         let guard = rt.edit_guard(P).unwrap();
-        let before = rt.state.read_snapshot();
+        let before = rt.state().read_snapshot();
         // The item exists. Failure is the incompatible field on the newly
         // created recipe, after row allocation in the private World.
         let invalid = create(
@@ -170,12 +170,12 @@ fn failed_selection_neither_publishes_a_blank_nor_consumes_its_key() {
             rt.dispatch_checked(&guard, create(scope, bad, choose()))
                 .is_err()
         );
-        assert_eq!(rt.state.revision, before.revision());
+        assert_eq!(rt.state().revision, before.revision());
         assert_eq!(
-            rt.state.read_snapshot().export_document(),
+            rt.state().read_snapshot().export_document(),
             before.export_document()
         );
-        assert!(!rt.state.history_status().can_undo);
+        assert!(!rt.state().history_status().can_undo);
         let request = create(scope, location, choose());
         let expected = runtime().dispatch(request.clone()).unwrap();
         let actual = rt.dispatch_checked(&guard, request.clone()).unwrap();
@@ -187,6 +187,6 @@ fn failed_selection_neither_publishes_a_blank_nor_consumes_its_key() {
             rt.dispatch_checked(&guard, request).unwrap_err().code,
             "stale-edit"
         );
-        assert_eq!(rt.state.read_scope(P, scope).unwrap().len(), 1);
+        assert_eq!(rt.state().read_scope(P, scope).unwrap().len(), 1);
     }
 }

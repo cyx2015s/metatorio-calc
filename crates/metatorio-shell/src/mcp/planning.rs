@@ -50,7 +50,7 @@ impl PlanningRead {
             .transpose()
             .map_err(invalid)?;
         let notices = match (project, scope) {
-            (Some(p), None) => runtime.state.import_notices(p),
+            (Some(p), None) => runtime.state().import_notices(p),
             _ => &[],
         };
         // Pin coefficients, configuration and the response guard together.
@@ -70,7 +70,7 @@ impl PlanningRead {
         };
         let view = match &row {
             Some(row) => row.task.view().clone(),
-            None => runtime.state.read_snapshot(),
+            None => runtime.state().read_snapshot(),
         };
         Ok((
             Self {

@@ -17,7 +17,7 @@ fn add_universe(runtime: &mut Runtime, p: ProjectId) -> UniverseId {
         json!({"scope":"project","action":{"project":p,"action":{"add-universe":{"name":"宇宙"}}}}),
     );
     runtime
-        .state
+        .state()
         .read_project(p)
         .unwrap()
         .universes()
@@ -37,7 +37,7 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
         &mut runtime,
         json!({"scope":"application","action":{"new-project":{"name":"test"}}}),
     );
-    let p = runtime.state.project_rows().next().unwrap().id();
+    let p = runtime.state().project_rows().next().unwrap().id();
     let u = add_universe(&mut runtime, p);
     let scope = AnalysisScope::Universe(u);
     let send = |runtime: &mut Runtime, action: Value| {
@@ -65,7 +65,7 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
     };
     assert!((cost - 21.0).abs() < 1e-6, "{cost}");
     let id = runtime
-        .state
+        .state()
         .read_scope(p, scope)
         .unwrap()
         .external_input_id(0)
@@ -75,15 +75,15 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
         json!({"external-input":{"set-penalty":{"input":id,"penalty":0}}}),
     );
     dispatch(&mut runtime, json!({"scope":"history","action":"undo"}));
-    let before = runtime.state.read_snapshot();
+    let before = runtime.state().read_snapshot();
     let original = before.scope(p, scope).unwrap();
     assert_eq!(original.external_input_id(0), Some(id));
     assert_eq!(original.external_input(0).2, 2.0);
     let invalid=serde_json::from_value(json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"external-input":{"set-penalty":{"input":id,"penalty":-1}}}}})).unwrap();
     assert!(runtime.dispatch(invalid).is_err());
-    assert!(before.is_current(&runtime.state));
+    assert!(before.is_current(runtime.state()));
     assert_eq!(
-        runtime.state.read_snapshot().export_document(),
+        runtime.state().read_snapshot().export_document(),
         before.export_document()
     );
     send(
@@ -91,7 +91,7 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
         json!({"external-input":{"set-flow":{"input":id,"flow":{"location":{"kind":"space"},"flow":"Heat"}}}}),
     );
     let (location, flow, _) = runtime
-        .state
+        .state()
         .read_scope(p, scope)
         .unwrap()
         .external_input(0);
@@ -101,15 +101,12 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
         &mut runtime,
         json!({"scope":"project","action":{"project":p,"action":{"clone-universe":{"universe":u}}}}),
     );
-    let frame = runtime.state.read_snapshot();
+    let frame = runtime.state().read_snapshot();
     let (_, cloned) = frame.project(p).unwrap().universes().nth(1).unwrap();
     assert_ne!(cloned.external_input_id(0).unwrap(), id);
     let mut imported = Runtime::new();
-    imported
-        .state
-        .import_projects(frame.export_document())
-        .unwrap();
-    let imported_frame = imported.state.read_snapshot();
+    imported.import_projects(frame.export_document()).unwrap();
+    let imported_frame = imported.state().read_snapshot();
     let (_, first) = imported_frame
         .project_rows()
         .next()
@@ -126,7 +123,7 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
     );
     assert_eq!(
         runtime
-            .state
+            .state()
             .read_scope(p, scope)
             .unwrap()
             .external_input_count(),
@@ -196,8 +193,8 @@ fn universe_editor_commands_clone_and_transfer_edits_are_undoable_and_scoped() {
         &mut runtime,
         json!({"scope":"application","action":{"new-project":{"name":"test"}}}),
     );
-    let p = runtime.state.project_rows().next().unwrap().id();
-    let initial = runtime.state.export_project(p).unwrap();
+    let p = runtime.state().project_rows().next().unwrap().id();
+    let initial = runtime.state().export_project(p).unwrap();
     let u = add_universe(&mut runtime, p);
     let scope = AnalysisScope::Universe(u);
     let send = |runtime: &mut Runtime, action: Value| {
@@ -211,7 +208,7 @@ fn universe_editor_commands_clone_and_transfer_edits_are_undoable_and_scoped() {
         json!({"add-rocket-export":{"location":{"kind":"planet","name":"nauvis"},"item":{"id":"iron","quality":"normal"}}}),
     );
     let m = runtime
-        .state
+        .state()
         .read_scope(p, scope)
         .unwrap()
         .row_id(0)
@@ -224,7 +221,7 @@ fn universe_editor_commands_clone_and_transfer_edits_are_undoable_and_scoped() {
         &mut runtime,
         json!({"mechanic-list":{"clone":{"mechanic":m}}}),
     );
-    let entries = runtime.state.read_scope(p, scope).unwrap();
+    let entries = runtime.state().read_scope(p, scope).unwrap();
     assert_eq!(entries.len(), 2);
     let (first, second) = (entries.row(0), entries.row(1));
     assert_ne!(first.id, second.id);
@@ -237,14 +234,14 @@ fn universe_editor_commands_clone_and_transfer_edits_are_undoable_and_scoped() {
     assert_eq!(a.id, "copper");
     assert_eq!(a, b);
     dispatch(&mut runtime, json!({"scope":"history","action":"undo"}));
-    let before = runtime.state.read_snapshot();
+    let before = runtime.state().read_snapshot();
     assert_eq!(before.scope(p, scope).unwrap().len(), 1);
     let expected = before.export_document();
     assert_eq!(expected.projects[0].factories[0], initial.factories[0]);
     let invalid:AppMessage=serde_json::from_value(json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"mechanic":{"mechanic":m,"action":{"set-item":{"id":"missing","quality":"normal"}}}}}})).unwrap();
     assert!(runtime.dispatch(invalid).is_err());
-    assert!(before.is_current(&runtime.state));
-    assert_eq!(runtime.state.read_snapshot().export_document(), expected);
+    assert!(before.is_current(runtime.state()));
+    assert_eq!(runtime.state().read_snapshot().export_document(), expected);
 }
 
 #[test]
@@ -254,7 +251,7 @@ fn universe_expression_reordering_uses_the_same_wire_contract_as_shared_panels()
         &mut runtime,
         json!({"scope":"application","action":{"new-project":{"name":"test"}}}),
     );
-    let p = runtime.state.project_rows().next().unwrap().id();
+    let p = runtime.state().project_rows().next().unwrap().id();
     let u = add_universe(&mut runtime, p);
     let scope = AnalysisScope::Universe(u);
     let send = |runtime: &mut Runtime, action: Value| {
@@ -272,7 +269,7 @@ fn universe_expression_reordering_uses_the_same_wire_contract_as_shared_panels()
         json!({"target-expression":{"add":{"constant":1.0,"terms":[]}}}),
     );
     let e = runtime
-        .state
+        .state()
         .read_scope(p, scope)
         .unwrap()
         .expression_id(0)
@@ -282,7 +279,11 @@ fn universe_expression_reordering_uses_the_same_wire_contract_as_shared_panels()
         json!({"target-expression":{"reorder":{"expression":e,"position":1}}}),
     );
     assert_eq!(
-        runtime.state.read_scope(p, scope).unwrap().expression_id(1),
+        runtime
+            .state()
+            .read_scope(p, scope)
+            .unwrap()
+            .expression_id(1),
         Some(e)
     );
     for name in ["nauvis", "fulgora"] {
@@ -292,7 +293,7 @@ fn universe_expression_reordering_uses_the_same_wire_contract_as_shared_panels()
         );
     }
     let term = runtime
-        .state
+        .state()
         .read_scope(p, scope)
         .unwrap()
         .term_id(1, 0)
@@ -302,7 +303,7 @@ fn universe_expression_reordering_uses_the_same_wire_contract_as_shared_panels()
         json!({"target-expression":{"reorder-term":{"expression":e,"term":term,"position":1}}}),
     );
     assert_eq!(
-        runtime.state.read_scope(p, scope).unwrap().term_id(1, 1),
+        runtime.state().read_scope(p, scope).unwrap().term_id(1, 1),
         Some(term)
     );
 }

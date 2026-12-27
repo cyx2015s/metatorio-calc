@@ -56,7 +56,7 @@ async fn run_with_edit(edit: AppMessage, direct: bool) -> (Value, metatorio_runt
             {
                 let mut runtime = queued.state().runtime.lock().unwrap();
                 let factory = runtime
-                    .state
+                    .state()
                     .read_scope(P, AnalysisScope::Factory(F))
                     .unwrap();
                 if factory.strict_source() {

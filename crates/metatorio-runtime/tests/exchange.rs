@@ -136,7 +136,7 @@ fn computes_a_single_optimum_without_changing_the_original_factory() {
         rt.solve_factory(P, F).unwrap().status,
         SolveStatus::NotSolved { .. }
     ));
-    let before = rt.state.clone();
+    let before = rt.state().clone();
     let s = rt.solve_snapshot_inputs(P, F).unwrap();
     let report = run(&s);
     assert_eq!(report.revision, s.revision);
@@ -159,7 +159,7 @@ fn computes_a_single_optimum_without_changing_the_original_factory() {
     close(report.rows[3].total, 5.);
     close(report.rows[4].residual, 1.);
     close(report.max_violation, 0.);
-    assert_eq!(before, rt.state);
+    assert_eq!(before, *rt.state());
     assert!(matches!(
         rt.solve_factory(P, F).unwrap().status,
         SolveStatus::NotSolved { .. }

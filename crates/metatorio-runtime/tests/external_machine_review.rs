@@ -29,7 +29,7 @@ fn disable_only_the_known_fixed_recipe_conflicts() {
         let raw = fs::read(&input).unwrap();
         let mut runtime = Runtime::new();
         runtime.load_document_file(&input).unwrap();
-        let before = runtime.state.read_snapshot();
+        let before = runtime.state().read_snapshot();
         let owner = before.project_rows().next().unwrap();
         let p = owner.id();
         let (f, original) = owner.factories().next().unwrap();
@@ -63,7 +63,7 @@ fn disable_only_the_known_fixed_recipe_conflicts() {
         let time = Instant::now();
         runtime.dispatch_checked(&review.guard, edit).unwrap();
         let commit = time.elapsed();
-        let edited = runtime.state.read_scope(p, target).unwrap();
+        let edited = runtime.state().read_scope(p, target).unwrap();
         assert_eq!(edited.len(), original.len());
         for (old, new) in original.rows().zip(edited.rows()) {
             assert_eq!(old.id, new.id);
@@ -76,18 +76,18 @@ fn disable_only_the_known_fixed_recipe_conflicts() {
                 row.enabled = false;
             }
         }
-        assert_eq!(expected, runtime.state.read_snapshot().export_document());
+        assert_eq!(expected, runtime.state().read_snapshot().export_document());
         runtime
             .dispatch(AppMessage::History(HistoryAction::Undo))
             .unwrap();
         assert_eq!(
-            runtime.state.read_snapshot().export_document(),
+            runtime.state().read_snapshot().export_document(),
             before.export_document()
         );
         runtime
             .dispatch(AppMessage::History(HistoryAction::Redo))
             .unwrap();
-        assert_eq!(runtime.state.read_snapshot().export_document(), expected);
+        assert_eq!(runtime.state().read_snapshot().export_document(), expected);
         let SolveStatus::Solved {
             cost,
             mechanics,

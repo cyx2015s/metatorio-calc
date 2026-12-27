@@ -51,7 +51,7 @@ fn check_axes_and_caps_before_any_enumeration_or_commit() {
     };
     // A document may have been loaded with different game data.
     let mut rt = fixture_with_budgets(fixture_items(), vec![invalid.clone()]);
-    let before = rt.state.read_snapshot();
+    let before = rt.state().read_snapshot();
     let name = "assembler-typo";
     for scope in [
         AnalysisScope::Factory(FACTORY),

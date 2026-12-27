@@ -41,7 +41,7 @@ metatorio_json::json_record! {
 }
 
 impl Runtime {
-    // The public state can be replaced without changing the host or its
+    // Replacing a workspace keeps the same host session and its
     // installed stores. Both lifetimes must match for an asynchronous edit.
     /// Local lifetime of the host and its document. Neither a project ID
     /// nor a revision alone identifies the workspace of an asynchronous job.

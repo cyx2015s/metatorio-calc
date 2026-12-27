@@ -80,10 +80,10 @@ fn temperature(id: u64, value: i32) -> AppMessage {
 }
 
 fn stamps(r: &Runtime) -> (u64, u64, u64) {
-    let reply = r.sync_document(Some(r.state.revision));
+    let reply = r.sync_document(Some(r.state().revision));
     let versions = reply.solve_generations;
     assert_eq!(versions.factories[2].2, 0);
-    let read = |target| r.state.read_scope(P, target).unwrap().solve_version();
+    let read = |target| r.state().read_scope(P, target).unwrap().solve_version();
     let pinned = (
         read(FACTORY),
         read(AnalysisScope::Factory(FactoryId(5))),
@@ -101,11 +101,11 @@ fn stamps(r: &Runtime) -> (u64, u64, u64) {
 }
 
 fn stale(r: &mut Runtime, guard: &EditGuard, action: AppMessage) {
-    let before = r.state.clone();
+    let before = r.state().clone();
     let version = r.input_version();
     let error = r.dispatch_checked(guard, action).unwrap_err();
     assert_eq!(error.code, "stale-edit");
-    assert_eq!(r.state, before);
+    assert_eq!(*r.state(), before);
     assert_eq!(r.input_version(), version);
 }
 
@@ -122,7 +122,7 @@ fn independent_drafts_commit_and_aba_is_rejected_in_either_scope() {
         },
     ))
     .unwrap();
-    let initial = r.state.read_snapshot();
+    let initial = r.state().read_snapshot();
     for id in [3, 4, 7] {
         let action = temperature(id, 135);
         assert!(r.dispatch_checked(&guard, action.clone()).unwrap().changed);
@@ -130,16 +130,16 @@ fn independent_drafts_commit_and_aba_is_rejected_in_either_scope() {
     }
     assert_eq!(stamps(&r), (3, 0, 4));
     for _ in 0..3 {
-        r.state.undo().unwrap();
+        r.undo().unwrap();
     }
     for scope in [FACTORY, UNIVERSE] {
         assert_rows(
-            r.state.read_scope(P, scope).unwrap(),
+            r.state().read_scope(P, scope).unwrap(),
             initial.scope(P, scope).unwrap(),
         );
     }
     assert_eq!(
-        r.state.read_project(ProjectId(8)).unwrap().name(),
+        r.state().read_project(ProjectId(8)).unwrap().name(),
         "another"
     );
     assert_eq!(stamps(&r), (7, 0, 5));
@@ -147,15 +147,15 @@ fn independent_drafts_commit_and_aba_is_rejected_in_either_scope() {
         stale(&mut r, &guard, temperature(id, 160));
     }
     let restored = r.edit_guard(P).unwrap();
-    r.state.redo().unwrap();
-    r.state.undo().unwrap();
+    r.redo().unwrap();
+    r.undo().unwrap();
     stale(&mut r, &restored, temperature(3, 160));
     assert!(
         r.dispatch_checked(&restored, temperature(4, 160))
             .unwrap()
             .changed
     );
-    assert!(!r.state.history_status().can_redo);
+    assert!(!r.state().history_status().can_redo);
 }
 
 #[test]
@@ -175,10 +175,10 @@ fn project_positions_follow_membership_and_order_but_not_unrelated_edits() {
     assert!(r.check_edit(&guard, &reorder(P, 1)).is_ok());
     assert!(r.dispatch(reorder(ProjectId(8), 0)).unwrap().changed);
     stale(&mut r, &guard, reorder(P, 0));
-    r.state.undo().unwrap();
+    r.undo().unwrap();
     stale(&mut r, &guard, reorder(P, 1));
     let fresh = r.edit_guard(P).unwrap();
-    r.state.close_project(ProjectId(8)).unwrap();
+    r.close_project(ProjectId(8)).unwrap();
     stale(&mut r, &fresh, reorder(P, 1));
 }
 
@@ -187,7 +187,7 @@ fn reordering_preserves_row_identity_but_removal_and_reinsertion_do_not() {
     let mut r = fixture();
     let start = r.edit_guard(P).unwrap();
     let original = r
-        .state
+        .state()
         .read_scope(P, FACTORY)
         .unwrap()
         .row_entity(0)
@@ -198,7 +198,7 @@ fn reordering_preserves_row_identity_but_removal_and_reinsertion_do_not() {
         position: 1,
     }))
     .unwrap();
-    let rows = r.state.read_scope(P, FACTORY).unwrap();
+    let rows = r.state().read_scope(P, FACTORY).unwrap();
     assert_eq!(rows.row_id(1), Some(MechanicId(3)));
     assert_eq!(rows.row_entity(1), Some(original));
     assert_eq!(stamps(&r), (0, 0, 0));
@@ -208,9 +208,9 @@ fn reordering_preserves_row_identity_but_removal_and_reinsertion_do_not() {
         mechanic: MechanicId(3),
     }))
     .unwrap();
-    assert!(!r.state.world().contains(original));
-    r.state.undo().unwrap();
-    let restored = r.state.read_scope(P, FACTORY).unwrap();
+    assert!(!r.state().world().contains(original));
+    r.undo().unwrap();
+    let restored = r.state().read_scope(P, FACTORY).unwrap();
     assert_eq!(restored.row_id(1), Some(MechanicId(3)));
     assert_ne!(restored.row_entity(1), Some(original));
     stale(&mut r, &opened, enabled(3, false));
@@ -227,7 +227,7 @@ fn reordering_preserves_row_identity_but_removal_and_reinsertion_do_not() {
         },
     ))
     .unwrap();
-    r.state.undo().unwrap();
+    r.undo().unwrap();
     stale(&mut r, &opened, temperature(3, 190));
     r.dispatch_checked(&start, temperature(7, 130)).unwrap();
 }
@@ -281,7 +281,7 @@ fn close_and_game_replacement_are_checked_even_on_equal_bytes() {
     let opened = r.edit_guard(P).unwrap();
     r.dispatch_checked(&opened, close.clone()).unwrap();
     stale(&mut r, &opened, close.clone());
-    r.state.undo().unwrap();
+    r.undo().unwrap();
     stale(&mut r, &opened, close);
     let file = serde_json::to_string(&r.document_for_save(P).unwrap()).unwrap();
     assert!(!file.contains(&pinned.session));
@@ -331,7 +331,7 @@ fn numerical_generations_ignore_display_edits_and_follow_actual_changes() {
     .unwrap();
     assert_eq!(stamps(&r), (6, 6, 6));
     stale(&mut r, &updated, enabled(3, false));
-    r.state.undo().unwrap();
+    r.undo().unwrap();
     assert_eq!(stamps(&r), (7, 7, 7));
     stale(&mut r, &updated, temperature(7, 160));
 }
@@ -340,7 +340,7 @@ fn numerical_generations_ignore_display_edits_and_follow_actual_changes() {
 fn disconnected_drafts_cannot_authorize_edits_even_when_bytes_match_again() {
     let mut r = fixture();
     let opened = r.edit_guard(P).unwrap();
-    let original = r.state.read_snapshot();
+    let original = r.state().read_snapshot();
     let mut detached = original.export_document();
     detached.projects[0].name = "off protocol".into();
     let mut fork = Runtime::from_document(detached).unwrap();
@@ -352,7 +352,7 @@ fn disconnected_drafts_cannot_authorize_edits_even_when_bytes_match_again() {
     stale(&mut r, &foreign, enabled(4, false));
 
     // A document-only reader lacks a runtime session even at the same revision.
-    let detached = fork.state.sync_document(None);
+    let detached = fork.state().sync_document(None);
     assert!(detached.session.is_empty());
     let anonymous = EditGuard {
         session: detached.session,
@@ -385,9 +385,9 @@ fn disconnected_drafts_cannot_authorize_edits_even_when_bytes_match_again() {
         project: P,
     };
     assert_eq!(gui, native);
-    r.state.undo().unwrap();
+    r.undo().unwrap();
     assert_eq!(
-        r.state.read_snapshot().export_document(),
+        r.state().read_snapshot().export_document(),
         original.export_document()
     );
     stale(&mut r, &opened, enabled(4, false));
@@ -412,7 +412,7 @@ fn replacing_the_world_expires_guards_and_plans_even_at_the_same_revision() {
     let ordinary = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
     let universe = r.universe_snapshot_inputs(P, UniverseId(6)).unwrap();
     let version = r.input_version();
-    r.state = r.state.clone();
+    r.replace_workspace(r.state().clone()).unwrap();
     let fresh = r.edit_guard(P).unwrap();
     assert_eq!(old.revision, fresh.revision);
     assert_eq!(old.context_generation, fresh.context_generation);
@@ -438,10 +438,10 @@ fn planning_snapshots_reject_same_scope_aba_without_blocking_other_work() {
     );
     let ordinary = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
     let universe = r.universe_snapshot_inputs(P, UniverseId(6)).unwrap();
-    let original = r.state.read_snapshot();
+    let original = r.state().read_snapshot();
     let assert_restored = |r: &Runtime| {
         for scope in [FACTORY, UNIVERSE] {
-            let current = r.state.read_scope(P, scope).unwrap();
+            let current = r.state().read_scope(P, scope).unwrap();
             let saved = original.scope(P, scope).unwrap();
             assert_eq!(current.strict_source(), saved.strict_source());
             assert_eq!(current.strict_sink(), saved.strict_sink());
@@ -482,7 +482,7 @@ fn restored_planning_preferences_retire_both_plans_without_expiring_numeric_resu
     let f = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
     let u = r.universe_snapshot_inputs(P, UniverseId(6)).unwrap();
     let original = *r
-        .state
+        .state()
         .read_project(P)
         .unwrap()
         .setting::<PreserveExistingMechanics>()
@@ -501,9 +501,9 @@ fn restored_planning_preferences_retire_both_plans_without_expiring_numeric_resu
             AnalysisScope::Factory(FactoryId(2)),
             AnalysisScope::Universe(UniverseId(6)),
         ] {
-            let rows = r.state.read_scope(P, scope).unwrap();
+            let rows = r.state().read_scope(P, scope).unwrap();
             assert_eq!(rows.solve_version(), f.revision);
-            assert_eq!(rows.planning_version(), r.state.revision);
+            assert_eq!(rows.planning_version(), r.state().revision);
             assert_eq!(
                 *rows.setting::<PreserveExistingMechanics>().unwrap(),
                 preserve
@@ -534,7 +534,7 @@ fn a_blueprint_uses_the_captured_store_for_its_dump_and_its_graph() {
     assert_eq!(first.resolved_context_id, "A");
     assert_eq!(second.resolved_context_id, "B");
     assert_eq!(pinned.resolved_context_id, "A");
-    assert_eq!(runtime.state.project_context(P).unwrap(), Some("A"));
+    assert_eq!(runtime.state().project_context(P).unwrap(), Some("A"));
     assert!(std::sync::Arc::ptr_eq(&pinned.store, &first.store));
     assert!(std::sync::Arc::ptr_eq(&pinned.graph, &first.graph));
     assert!(!std::sync::Arc::ptr_eq(&first.store, &second.store));
@@ -547,22 +547,32 @@ mod inputs;
 #[test]
 fn replanning_matches_duplicate_rows_individually_and_keeps_the_surviving_editor() {
     let mut r = fixture();
+    r.install_context(
+        "A".into(),
+        metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
+    );
     let scope = FactoryId(2);
-    let old = local(r.state.read_scope(P, FACTORY).unwrap(), 0)
+    let old = local(r.state().read_scope(P, FACTORY).unwrap(), 0)
         .to_mechanic()
         .unwrap();
     let original = vec![old.clone(), old.clone()];
-    r.state.apply_auto_plan(P, scope, original.clone()).unwrap();
+    r.publish_plan(
+        &r.solve_snapshot_inputs(P, scope).unwrap(),
+        original.clone(),
+    )
+    .unwrap();
     let changed =
         serde_json::from_value(json!({"type":"boiler","output_temperature":500})).unwrap();
     let guard = r.edit_guard(P).unwrap();
-    let before = r.state.read_snapshot();
+    let before = r.state().read_snapshot();
     let survivor = before.scope(P, FACTORY).unwrap().row_entity(0).unwrap();
     let patch = r
-        .state
-        .apply_auto_plan(P, scope, vec![changed, old])
+        .publish_plan(
+            &r.solve_snapshot_inputs(P, scope).unwrap(),
+            vec![changed, old],
+        )
         .unwrap();
-    let after = r.state.read_snapshot();
+    let after = r.state().read_snapshot();
     let entries = after.scope(P, FACTORY).unwrap();
     assert_eq!(entries.row_id(1), Some(MechanicId(3)));
     assert_eq!(entries.row_entity(1), Some(survivor));
@@ -570,8 +580,8 @@ fn replanning_matches_duplicate_rows_individually_and_keeps_the_surviving_editor
     assert_ne!(new_id, MechanicId(4));
     assert_eq!(patch.created.mechanics, [new_id]);
     r.check_edit(&guard, &temperature(3, 160)).unwrap();
-    r.state.undo().unwrap();
-    let restored = r.state.read_scope(P, FACTORY).unwrap();
+    r.undo().unwrap();
+    let restored = r.state().read_scope(P, FACTORY).unwrap();
     assert_rows(restored, before.scope(P, FACTORY).unwrap());
     assert_eq!(restored.row_entity(0), Some(survivor));
     r.check_edit(&guard, &temperature(3, 160)).unwrap();
@@ -579,8 +589,8 @@ fn replanning_matches_duplicate_rows_individually_and_keeps_the_surviving_editor
         r.check_edit(&guard, &temperature(4, 160)).unwrap_err().code,
         "stale-edit"
     );
-    r.state.redo().unwrap();
-    let redone = r.state.read_scope(P, FACTORY).unwrap();
+    r.redo().unwrap();
+    let redone = r.state().read_scope(P, FACTORY).unwrap();
     assert_rows(redone, entries);
     assert_eq!(redone.row_entity(1), Some(survivor));
     r.dispatch_checked(&guard, temperature(3, 160)).unwrap();
@@ -592,7 +602,7 @@ fn offline_edit_versions_are_scoped_to_pins_and_follow_default_only_when_unbound
     let store = || metatorio_data::store::PrototypeStore::load(&json!({})).unwrap();
     let other = ProjectId(8);
     let synchronized = |r: &Runtime| {
-        let sync = r.sync_document(Some(r.state.revision));
+        let sync = r.sync_document(Some(r.state().revision));
         let wire = serde_json::to_value(&sync).unwrap();
         let read = |p| {
             let loaded = sync.context_generations.iter().find(|(id, _)| *id == p);
@@ -652,8 +662,8 @@ fn offline_edit_versions_are_scoped_to_pins_and_follow_default_only_when_unbound
 #[test]
 fn moving_projects_changes_the_workspace_without_saving_an_unchanged_file() {
     let mut r = fixture();
-    let before = r.state.read_snapshot();
-    let dirty = r.state.dirty_projects.clone();
+    let before = r.state().read_snapshot();
+    let dirty = r.state().dirty_projects.clone();
     let guard = r.edit_guard(P).unwrap();
     let action = AppMessage::Application(ApplicationAction::ReorderProject {
         project: P,
@@ -670,15 +680,15 @@ fn moving_projects_changes_the_workspace_without_saving_an_unchanged_file() {
             "{:?}",
             receipt.commands
         );
-        assert_eq!(r.state.dirty_projects, dirty);
+        assert_eq!(r.state().dirty_projects, dirty);
         assert_eq!(
-            r.state.project_rows().map(|p| p.id()).collect::<Vec<_>>(),
+            r.state().project_rows().map(|p| p.id()).collect::<Vec<_>>(),
             order
         );
         for id in order {
             assert_eq!(
                 before.export_project(id).unwrap(),
-                r.state.export_project(id).unwrap()
+                r.state().export_project(id).unwrap()
             );
         }
         assert!(r.check_edit(&guard, &action).is_err());

@@ -25,7 +25,12 @@ impl PreparedProject {
         let mut draft = Runtime::new();
         draft.install_shared(context_id.clone(), source.clone());
         draft.set_active_context(Some(context_id));
-        let (project, factory) = draft.state.create_project(name, factory_name, template);
+        let (project, factory) = draft.state.create_project(
+            name,
+            factory_name,
+            template,
+            draft.active_context.as_deref(),
+        );
         for message in configure(project, factory) {
             match &message {
                 AppMessage::Project {

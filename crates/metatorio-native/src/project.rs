@@ -28,7 +28,7 @@ struct ProjectInputs {
 
 impl View {
     pub fn capture(runtime: &Runtime) -> Self {
-        let state = &runtime.state;
+        let state = runtime.state();
         let document = state.read_snapshot();
         Self {
             version: runtime.input_version(),

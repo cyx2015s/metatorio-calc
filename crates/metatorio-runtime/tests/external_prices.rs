@@ -295,7 +295,7 @@ fn old_conflicting_prices_are_migrated_once_preserving_the_pre_migration_objecti
         "game".into(),
         metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
     );
-    let messages = r.state.import_notices(P);
+    let messages = r.state().import_notices(P);
     for name in ["factory", "universe"] {
         assert!(
             messages
@@ -304,7 +304,7 @@ fn old_conflicting_prices_are_migrated_once_preserving_the_pre_migration_objecti
         );
     }
     for (scope, id, place) in [(FACTORY, 5, None), (UNIVERSE, 15, Some(Location::Space))] {
-        let rows = r.state.read_scope(P, scope).unwrap();
+        let rows = r.state().read_scope(P, scope).unwrap();
         assert_eq!(rows.external_input_count(), 1);
         assert_eq!(rows.external_input_id(0), Some(ExternalInputId(id)));
         assert_eq!(
@@ -312,7 +312,7 @@ fn old_conflicting_prices_are_migrated_once_preserving_the_pre_migration_objecti
             (place.as_ref(), &DualVar::Electricity, 3.)
         );
     }
-    let clean = RuntimeState::new(r.state.read_snapshot().export_document()).unwrap();
+    let clean = RuntimeState::new(r.state().read_snapshot().export_document()).unwrap();
     assert!(clean.import_notices(P).is_empty());
     let SolveStatus::Solved { cost, .. } = r.solve_factory(P, F).unwrap().status else {
         panic!()
@@ -491,7 +491,7 @@ fn price_permutation_is_one_guarded_undo_without_repricing_or_solving() {
     for (scope, sibling) in [(FACTORY, UNIVERSE), (UNIVERSE, FACTORY)] {
         let mut rt = prices_for_order(11);
         let guard = rt.edit_guard(P).unwrap();
-        let before = rt.state.read_snapshot();
+        let before = rt.state().read_snapshot();
         let noop = rt
             .dispatch_checked(&guard, price_order(scope, &[11, 12, 13, 14]))
             .unwrap();
@@ -509,7 +509,7 @@ fn price_permutation_is_one_guarded_undo_without_repricing_or_solving() {
                 path: None
             }]
         );
-        let after = rt.state.read_snapshot();
+        let after = rt.state().read_snapshot();
         for target in [scope, sibling] {
             let old = before.scope(P, target).unwrap();
             let new = after.scope(P, target).unwrap();
@@ -522,15 +522,15 @@ fn price_permutation_is_one_guarded_undo_without_repricing_or_solving() {
             }
         }
         rt.check_edit(&guard, &price_order(sibling, ids)).unwrap();
-        let undo = rt.state.undo().unwrap();
+        let undo = rt.undo().unwrap();
         assert!(!undo.history.can_undo && undo.history.can_redo);
-        assert_prices(&rt.state, &before);
+        assert_prices(rt.state(), &before);
         let err = rt
             .dispatch_checked(&guard, price_order(scope, ids))
             .unwrap_err();
         assert_eq!(err.code, "stale-edit");
-        rt.state.redo().unwrap();
-        assert_prices(&rt.state, &after);
+        rt.redo().unwrap();
+        assert_prices(rt.state(), &after);
     }
 }
 
@@ -544,13 +544,13 @@ fn price_permutation_requires_each_current_id_exactly_once_before_writing() {
             (12, &[12, 12, 13, 14]), // Legacy ambiguous IDs, even in unchanged order.
         ] {
             let mut rt = prices_for_order(first);
-            let before = rt.state.clone();
+            let before = rt.state().clone();
             let guard = rt.edit_guard(P).unwrap();
             let err = rt
                 .dispatch_checked(&guard, price_order(scope, ids))
                 .unwrap_err();
             assert_ne!(err.code, "stale-edit");
-            assert_eq!(rt.state, before);
+            assert_eq!(*rt.state(), before);
         }
     }
 }

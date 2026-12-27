@@ -29,11 +29,8 @@ fn fixture(state: AppState) -> (MetatorioMcp, AnalysisRequest, AppDocument) {
         let mut r = state.runtime.lock().unwrap();
         r.install_context("asset".into(), prototype());
         r.set_active_context(Some("asset".into()));
-        r.state = RuntimeState::with_document_and_inspectors(
-            doc.clone(),
-            r.state.inspection_registry().as_ref().clone(),
-        )
-        .unwrap();
+        r.replace_workspace(RuntimeState::new(doc.clone()).unwrap())
+            .unwrap();
     }
     let request = serde_json::from_value(json!({
         "project":1,"scope":{"factory":2},"candidates":false,
@@ -224,7 +221,7 @@ async fn installed_se_script_deliveries_match_budgets_and_paginated_mcp() {
         rt.install_context(id.clone(), PrototypeStore::load(&dump).unwrap());
         rt.load_document_file(out.join("script-inputs.metatorio"))
             .unwrap();
-        rt.state.read_snapshot()
+        rt.state().read_snapshot()
     };
     let project = original.project_rows().next().unwrap();
     assert_eq!(project.context_id(), Some(id.as_str()));

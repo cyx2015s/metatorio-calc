@@ -153,7 +153,7 @@ fn cleanup_also_prevents_losing_a_borrowed_input_in_relaxed_supply_mode() {
                 }),
             });
         });
-        let revision = rt.state.revision;
+        let revision = rt.state().revision;
         close(cost(&mut rt), 0.);
         let outcome = rt
             .run_command(&RuntimeCommand::Cleanup {
@@ -166,8 +166,8 @@ fn cleanup_also_prevents_losing_a_borrowed_input_in_relaxed_supply_mode() {
             panic!("{outcome:?}")
         };
         assert_eq!(solved.report.temperature_witnesses, Some(1));
-        assert_eq!(rt.state.revision, revision);
-        assert!(!ordinary(&rt.state.read_snapshot()).strict_source());
+        assert_eq!(rt.state().revision, revision);
+        assert!(!ordinary(&rt.state().read_snapshot()).strict_source());
         close(cost(&mut rt), 0.);
     }
 }
@@ -182,11 +182,11 @@ fn budget(metric: Indicator) -> Budget {
 }
 
 fn check_history(rt: &mut Runtime, before: ReadSnapshot) {
-    let after = rt.state.read_snapshot();
+    let after = rt.state().read_snapshot();
     assert_ne!(before.export_document(), after.export_document());
-    rt.state.undo().unwrap();
+    rt.undo().unwrap();
     assert_saved_state(rt, &before);
-    rt.state.redo().unwrap();
+    rt.redo().unwrap();
     assert_saved_state(rt, &after);
 }
 
@@ -234,12 +234,12 @@ fn cleanup_preserves_required_temperature_ids_but_removes_other_idle_mechanisms(
         universe: UNIVERSE,
         action,
     };
-    let before = rt.state.read_snapshot();
+    let before = rt.state().read_snapshot();
     let CommandEffect::Solve(result) = rt.run_command(&f).unwrap() else {
         panic!()
     };
     assert_eq!(result.report.temperature_witnesses, Some(1));
-    let frame = rt.state.read_snapshot();
+    let frame = rt.state().read_snapshot();
     let table = ordinary(&frame);
     let ids: Vec<_> = (0..table.len())
         .map(|i| table.row_id(i).unwrap().0)
@@ -248,12 +248,12 @@ fn cleanup_preserves_required_temperature_ids_but_removes_other_idle_mechanisms(
     close(result.report.budgets[0].value, 1.);
     check_history(&mut rt, before);
     close(cost(&mut rt), 1.);
-    let before = rt.state.read_snapshot();
+    let before = rt.state().read_snapshot();
     let CommandEffect::UniverseSolve(result) = rt.run_command(&u).unwrap() else {
         panic!()
     };
     assert_eq!(result.report.temperature_witnesses, Some(1));
-    let frame = rt.state.read_snapshot();
+    let frame = rt.state().read_snapshot();
     let table = located_rows(&frame);
     let ids: Vec<_> = (0..table.len())
         .map(|i| table.row_id(i).unwrap().0)
@@ -261,10 +261,10 @@ fn cleanup_preserves_required_temperature_ids_but_removes_other_idle_mechanisms(
     assert_eq!(ids, [60, 61]);
     assert!(matches!(result.status, UniverseSolveStatus::Solved { .. }));
     check_history(&mut rt, before);
-    let revision = rt.state.revision;
+    let revision = rt.state().revision;
     rt.run_command(&f).unwrap();
     rt.run_command(&u).unwrap();
-    assert_eq!(rt.state.revision, revision);
+    assert_eq!(rt.state().revision, revision);
 }
 
 #[test]
@@ -281,8 +281,8 @@ fn stale_or_cancelled_cleanup_cannot_remove_later_edits() {
         .prepare_cleanup(CleanupAction::RemoveUnused)
         .unwrap();
     save(&mut rt, vec![budget(Indicator::Machines)]);
-    let before = rt.state.read_snapshot();
-    let revision = rt.state.revision;
+    let before = rt.state().read_snapshot();
+    let revision = rt.state().revision;
     assert!(stale.apply(&mut rt).is_err());
     let pending = snapshot(&rt)
         .prepare_cleanup(CleanupAction::RemoveUnused)
@@ -296,7 +296,7 @@ fn stale_or_cancelled_cleanup_cannot_remove_later_edits() {
             .is_err()
     );
     assert_untouched(&rt, &before);
-    assert_eq!(rt.state.revision, revision);
+    assert_eq!(rt.state().revision, revision);
 }
 
 #[cfg(feature = "highs")]
@@ -316,11 +316,11 @@ fn unused_remote_cards_can_be_removed_without_invalidating_natural_supply_budget
                 });
                 doc.budgets = vec![budget(resource_metric(linear))];
             });
-            let before = rt.state.read_snapshot();
+            let before = rt.state().read_snapshot();
             let result = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap();
             assert!(matches!(result.status, UniverseSolveStatus::Solved { .. }));
             close(result.report.budgets[0].value, 0.);
-            assert_eq!(located_rows(&rt.state.read_snapshot()).len(), 1);
+            assert_eq!(located_rows(&rt.state().read_snapshot()).len(), 1);
             check_history(&mut rt, before);
             let snapshot = rt.universe_snapshot_inputs(PROJECT, UNIVERSE).unwrap();
             let preview = snapshot.preview();
@@ -374,7 +374,7 @@ fn automatic_plans_preserve_only_a_needed_zero_load_temperature_witness() {
                         });
                     }
                 });
-                let before = rt.state.read_snapshot();
+                let before = rt.state().read_snapshot();
                 let f = rt.auto_plan(PROJECT, FACTORY).unwrap();
                 let SolveStatus::Solved {
                     cost: objective, ..
@@ -388,10 +388,10 @@ fn automatic_plans_preserve_only_a_needed_zero_load_temperature_witness() {
                 if budgeted {
                     close(f.report.budgets[0].value, 1.);
                 }
-                assert_eq!(ordinary(&rt.state.read_snapshot()).len(), 2);
+                assert_eq!(ordinary(&rt.state().read_snapshot()).len(), 2);
                 check_history(&mut rt, before);
                 close(cost(&mut rt), 1.);
-                let before = rt.state.read_snapshot();
+                let before = rt.state().read_snapshot();
                 let u = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap();
                 let UniverseSolveStatus::Solved {
                     cost: objective, ..
@@ -405,7 +405,7 @@ fn automatic_plans_preserve_only_a_needed_zero_load_temperature_witness() {
                 if budgeted {
                     close(u.report.budgets[0].value, 1.);
                 }
-                let frame = rt.state.read_snapshot();
+                let frame = rt.state().read_snapshot();
                 let rows = located_rows(&frame);
                 assert_eq!(rows.len(), 2);
                 assert!(
@@ -437,11 +437,11 @@ fn disabled_factory_candidate_is_not_resurrected_to_supply_a_temperature() {
                     p.factories[0].budgets = vec![budget(Indicator::Machines)];
                 }
             });
-            let before = rt.state.read_snapshot();
-            let revision = rt.state.revision;
+            let before = rt.state().read_snapshot();
+            let revision = rt.state().revision;
             assert!(rt.auto_plan(PROJECT, FACTORY).is_err());
             assert_untouched(&rt, &before);
-            assert_eq!(rt.state.revision, revision);
+            assert_eq!(rt.state().revision, revision);
         }
     });
 }
@@ -459,7 +459,7 @@ fn a_target_already_naming_its_grade_needs_no_temperature_witness() {
         let f = rt.auto_plan(PROJECT, FACTORY).unwrap();
         assert!(matches!(f.status, SolveStatus::Solved { .. }));
         assert_eq!(f.report.temperature_witnesses, None);
-        assert_eq!(ordinary(&rt.state.read_snapshot()).len(), 1);
+        assert_eq!(ordinary(&rt.state().read_snapshot()).len(), 1);
     });
 }
 
@@ -471,7 +471,7 @@ fn applying_a_candidate_vertex_retains_its_temperature_support() {
         AnalysisScope::Universe(UNIVERSE),
     ] {
         let mut rt = setup(vertex_solvers().next().unwrap(), false, true, |_| {});
-        let before = rt.state.read_snapshot();
+        let before = rt.state().read_snapshot();
         let query = frontier(Indicator::Machines, vec![]);
         let snapshot = rt.analysis_snapshot(PROJECT, scope).unwrap();
         let report = snapshot.analyze(true, &query, |_, _| {}).unwrap();
@@ -509,7 +509,7 @@ fn an_axis_can_measure_a_real_remote_source_before_any_budget_has_been_saved() {
             }),
         });
     });
-    let before = rt.state.read_snapshot();
+    let before = rt.state().read_snapshot();
     let query = frontier(resource_metric(true), vec![]);
     let snapshot = rt
         .analysis_snapshot(PROJECT, AnalysisScope::Universe(UNIVERSE))
@@ -548,12 +548,12 @@ fn measuring_a_supply_never_unlocks_a_planet_or_creates_a_nonexistent_source() {
             };
             project.universes[0].budgets = vec![budget(metric)];
         });
-        let before = rt.state.read_snapshot();
-        let revision = rt.state.revision;
+        let before = rt.state().read_snapshot();
+        let revision = rt.state().revision;
         let e = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap_err();
         assert!(e.to_string().contains("外部供给列"), "{e}");
         assert_untouched(&rt, &before);
-        assert_eq!(rt.state.revision, revision);
+        assert_eq!(rt.state().revision, revision);
     }
 }
 
@@ -572,10 +572,10 @@ fn a_temperature_witness_must_be_eligible_at_the_same_location() {
                     u.budgets = vec![budget(resource_metric(false))];
                 }
             });
-            let before = rt.state.read_snapshot();
-            let revision = rt.state.revision;
+            let before = rt.state().read_snapshot();
+            let revision = rt.state().revision;
             assert!(rt.auto_plan_universe(PROJECT, UNIVERSE).is_err());
-            assert_eq!(rt.state.revision, revision);
+            assert_eq!(rt.state().revision, revision);
             assert_untouched(&rt, &before);
         }
     });
@@ -647,7 +647,7 @@ fn planned_support_replays_without_cutting_small_positive_amounts() {
             panic!("{f:?}")
         };
         close(objective, 1.);
-        let frame = rt.state.read_snapshot();
+        let frame = rt.state().read_snapshot();
         let entries = ordinary(&frame);
         assert!(
             (0..entries.len())
@@ -667,7 +667,7 @@ fn planned_support_replays_without_cutting_small_positive_amounts() {
             panic!("{u:?}")
         };
         close(objective, 1.);
-        let frame = rt.state.read_snapshot();
+        let frame = rt.state().read_snapshot();
         let entries = located_rows(&frame);
         assert!((0..entries.len()).any(|i|matches!(entries.universe_entry(i).unwrap().mechanic,
             LocatedMechanic::Local(local) if local.location==Location::planet("nauvis") && local.mechanic==recipe("witness")

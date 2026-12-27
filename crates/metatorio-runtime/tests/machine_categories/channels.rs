@@ -90,7 +90,7 @@ fn config(beacons: Vec<BeaconConfig>) -> ModuleConfig {
 fn saved_empty_towers_stop_production_preview_review_and_writeback() {
     for machine in ["press", "drill"] {
         let mut rt = fixture(machine, vec![tower("A", 1), tower("B", 1)]);
-        let before = rt.state.clone();
+        let before = rt.state().clone();
         assert!(!expanded(&rt));
         for scope in [Factory(F), Universe(U)] {
             let review = rt
@@ -121,7 +121,7 @@ fn saved_empty_towers_stop_production_preview_review_and_writeback() {
                 "{message}"
             );
         }
-        assert_eq!(rt.state, before);
+        assert_eq!(*rt.state(), before);
     }
 }
 
@@ -198,11 +198,11 @@ fn staged_repairs_preserve_undo_but_new_conflicts_never_commit() {
             assert!(rt.dispatch(msg(action)).unwrap().changed);
             assert_eq!(clean(&rt), i == 2);
         }
-        rt.state.undo().unwrap();
+        rt.undo().unwrap();
         assert!(!clean(&rt));
-        rt.state.redo().unwrap();
+        rt.redo().unwrap();
         assert!(clean(&rt));
-        let before = rt.state.clone();
+        let before = rt.state().clone();
         for action in [
             AddBeacon { beacon: "B".into() },
             AddBeacon {
@@ -222,7 +222,7 @@ fn staged_repairs_preserve_undo_but_new_conflicts_never_commit() {
         ] {
             let err = rt.dispatch(msg(action)).unwrap_err().to_string();
             assert!(err.contains("频道"), "{err}");
-            assert_eq!(rt.state, before);
+            assert_eq!(*rt.state(), before);
         }
     }
 }
@@ -298,7 +298,7 @@ fn only_a_compatible_pair_can_join_the_scripted_bonus_in_either_planner() {
     };
     assert!((cost - 11.).abs() < 1e-9, "{cost}");
     for scope in [Factory(F), Universe(U)] {
-        let row = rt.state.read_scope(P, scope).unwrap().row(0);
+        let row = rt.state().read_scope(P, scope).unwrap().row(0);
         let installed = row.local().unwrap().references().modules.unwrap();
         assert_eq!(installed.beacons, pair);
         assert_eq!(installed.modules, [IdWithQuality::from("speed")]);

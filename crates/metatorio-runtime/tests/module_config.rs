@@ -77,8 +77,7 @@ fn install_data(rt: &mut Runtime) {
 
 fn try_offline(rt: &Runtime, edit: AppMessage) {
     // Independent edit against the same committed rows, without a game catalog.
-    let mut offline = Runtime::new();
-    offline.state = rt.state.clone();
+    let mut offline = rt.state().clone();
     offline.dispatch(edit).unwrap();
 }
 
@@ -150,36 +149,36 @@ fn plan(index: usize, config: ModuleConfig) -> AppMessage {
 
 fn installed(rt: &Runtime) -> &ModuleConfig {
     let factory = rt
-        .state
+        .state()
         .scope_entity(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
         .unwrap();
-    let row = rt.state.child_entity(factory, MechanicId(3)).unwrap();
-    let world = rt.state.world();
+    let row = rt.state().child_entity(factory, MechanicId(3)).unwrap();
+    let world = rt.state().world();
     assert_eq!(world.get::<MechanicKind>(row), Some(&MechanicKind::Recipe));
     world.get::<InstalledModules>(row).unwrap().value()
 }
 
 fn assert_saved_state(rt: &Runtime, expected: &ReadSnapshot) {
     assert_eq!(
-        rt.state.read_snapshot().export_document(),
+        rt.state().read_snapshot().export_document(),
         expected.export_document()
     );
 }
 
 fn reject(rt: &mut Runtime, msg: AppMessage) {
-    let before = rt.state.read_snapshot();
-    let history = rt.state.history_status();
-    let dirty = rt.state.dirty_projects.clone();
+    let before = rt.state().read_snapshot();
+    let history = rt.state().history_status();
+    let dirty = rt.state().dirty_projects.clone();
     let version = rt.input_version();
     assert!(
         rt.dispatch(msg.clone()).is_err(),
         "accepted invalid edit {msg:?}"
     );
     assert_eq!(rt.input_version(), version);
-    assert!(before.is_current(&rt.state));
+    assert!(before.is_current(rt.state()));
     assert_saved_state(rt, &before);
-    assert_eq!(rt.state.history_status(), history);
-    assert_eq!(rt.state.dirty_projects, dirty);
+    assert_eq!(rt.state().history_status(), history);
+    assert_eq!(rt.state().dirty_projects, dirty);
 }
 
 #[test]
@@ -196,7 +195,7 @@ fn both_scopes_match_individual_edits_with_one_history_step() {
             open(doc)
         };
         let mut rt = setup();
-        let before = rt.state.read_snapshot();
+        let before = rt.state().read_snapshot();
         let target = config();
         let mut reference = setup();
         let mut issue = |action| reference.dispatch(edit(row, action)).unwrap();
@@ -261,21 +260,21 @@ fn both_scopes_match_individual_edits_with_one_history_step() {
             raised || row == 5
         );
         assert_eq!(
-            rt.state
+            rt.state()
                 .setting::<QualityLimit>(ProjectId(1), None)
                 .unwrap()
                 .as_deref(),
             Some("rare")
         );
-        assert_saved_state(&rt, &reference.state.read_snapshot());
-        let after = rt.state.read_snapshot();
+        assert_saved_state(&rt, &reference.state().read_snapshot());
+        let after = rt.state().read_snapshot();
         let repeat = rt.dispatch(msg).unwrap();
         assert!(!repeat.changed && repeat.commands.is_empty());
         assert_eq!(repeat.revision, first.revision);
         rt.dispatch(AppMessage::History(HistoryAction::Undo))
             .unwrap();
         assert_saved_state(&rt, &before);
-        assert!(!rt.state.history_status().can_undo);
+        assert!(!rt.state().history_status().can_undo);
         let mut invalid = config();
         invalid.beacons[1].share = f64::INFINITY;
         reject(&mut rt, replace(row, invalid));
@@ -471,7 +470,7 @@ fn legacy_plan_commands_observe_the_resolvers_actual_input_shape() {
     rt.dispatch(plan(1, towers.clone())).unwrap();
     let store = rt.context_arc(ProjectId(1)).unwrap();
     let saved = &rt
-        .state
+        .state()
         .setting::<EnumerateBeacons>(ProjectId(1), None)
         .unwrap()[1];
     let resolved =
@@ -551,7 +550,7 @@ fn switching_to_automatic_layout_must_not_discard_custom_towers_or_extra_modules
     try_offline(&rt, switch(SingleColumnDense));
     towers.beacons[0].modules.truncate(1);
     rt.dispatch(plan(0, towers)).unwrap();
-    let before = rt.state.read_snapshot();
+    let before = rt.state().read_snapshot();
     rt.dispatch(switch(SingleColumnDense)).unwrap();
     rt.dispatch(switch(DualColumnSandwich)).unwrap();
     rt.dispatch(switch(Custom)).unwrap();

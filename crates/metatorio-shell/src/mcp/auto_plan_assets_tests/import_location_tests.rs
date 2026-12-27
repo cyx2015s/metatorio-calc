@@ -196,7 +196,7 @@ async fn run_case(
         let cost = assert_solved(&mcp, &ids, &state);
         let runtime = mcp.host.state().runtime.lock().unwrap();
         let project = runtime
-            .state
+            .state()
             .read_project(ProjectId(ids["project"].as_u64().unwrap()))
             .unwrap();
         let (_, factory) = project.factories().next().unwrap();

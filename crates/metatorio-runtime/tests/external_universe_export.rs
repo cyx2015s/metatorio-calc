@@ -38,7 +38,7 @@ fn prepare(override_for_soplex: bool) {
         PrototypeStore::load(&serde_json::from_slice(&std::fs::read(dump).unwrap()).unwrap())
             .unwrap();
     let contexts: Vec<_> = runtime
-        .state
+        .state()
         .project_rows()
         .map(|p| p.context_id().unwrap_or("fixture").to_owned())
         .collect();
@@ -47,7 +47,7 @@ fn prepare(override_for_soplex: bool) {
     }
     runtime.set_active_context(contexts.first().cloned());
     if override_for_soplex {
-        for project in runtime.state.read_snapshot().project_rows() {
+        for project in runtime.state().read_snapshot().project_rows() {
             let mut costs = *project
                 .setting::<metatorio_runtime::settings::fields::OrbitalTransportCosts>()
                 .unwrap();
@@ -68,7 +68,7 @@ fn prepare(override_for_soplex: bool) {
         }
     }
     let mut universes = Vec::new();
-    let frame = runtime.state.read_snapshot();
+    let frame = runtime.state().read_snapshot();
     for project in frame.project_rows() {
         for (id, universe) in project.universes() {
             let snapshot = runtime.universe_snapshot_inputs(project.id(), id).unwrap();

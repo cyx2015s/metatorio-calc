@@ -16,6 +16,7 @@ pub use task::{FixedSnapshot, SnapshotTask};
 mod files;
 mod prepare;
 mod publication;
+mod workspace;
 pub use prepare::PreparedProject;
 use publication::PlanSource;
 pub(crate) mod inputs;
@@ -245,7 +246,7 @@ struct InstalledContext {
 /// 每个项目可通过 `ProjectDocument::context_id` 固定所属上下文；未固定时回落到当前激活上下文。
 #[derive(Debug, Default)]
 pub struct Runtime {
-    pub state: RuntimeState,
+    state: RuntimeState,
     session: edit::Session,
     /// 上下文 id → 原型仓库。用 `Arc` 持有，使「取快照去锁外求解」是
     /// O(1) 的指针拷贝，而不是克隆数百 MB 的 store。
@@ -375,7 +376,8 @@ impl Runtime {
                 return self.state.set_local_value(*project, *target, value, &store);
             }
         }
-        self.state.dispatch_with_store(message, store.as_deref())
+        self.state
+            .dispatch_in(message, store.as_deref(), self.active_context.as_deref())
     }
 
     /// 按稳定上下文 ID 注册已加载的原型仓库。
@@ -424,7 +426,6 @@ impl Runtime {
         if active {
             self.active_generation = generation;
             self.active_context = None;
-            self.state.active_context = None;
         }
     }
 
@@ -434,8 +435,7 @@ impl Runtime {
             self.invalidate_accessibility();
             self.active_generation = self.input_version().accessibility_epoch;
         }
-        self.active_context = context_id.clone();
-        self.state.active_context = context_id;
+        self.active_context = context_id;
     }
 
     pub fn active_context(&self) -> Option<&str> {
@@ -3874,7 +3874,7 @@ mod tests {
 
         // 绕过 Runtime 直接喂 reducer 时应报错，而不是静默成功。
         assert!(matches!(
-            bare.state.dispatch(AppMessage::Project {
+            bare.state().clone().dispatch(AppMessage::Project {
                 project: bare_project,
                 action: ProjectAction::SetDefaultMilestones,
             }),
@@ -4069,7 +4069,7 @@ mod tests {
         ));
         // 绕过 Runtime 直接喂 reducer 时报错（reducer 拿不到 store）。
         assert!(matches!(
-            bare.state.dispatch(AppMessage::Project {
+            bare.state().clone().dispatch(AppMessage::Project {
                 project: bare_project,
                 action: ProjectAction::Planning(PlanningAction::UseBestModules {
                     quality: "normal".to_string(),

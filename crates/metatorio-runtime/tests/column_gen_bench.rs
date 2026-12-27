@@ -43,7 +43,7 @@ use metatorio_runtime::auto_plan::with_full_enumeration;
 use metatorio_runtime::{analysis::AnalysisScope, state::read::ReadScope};
 
 fn bench_factory(rt: &Runtime) -> ReadScope<'_> {
-    rt.state
+    rt.state()
         .read_scope(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
         .unwrap()
 }
@@ -559,7 +559,7 @@ fn stress_universe_file() {
         );
         let target = metatorio_runtime::analysis::AnalysisScope::Universe(uid);
         let effective = *rt
-            .state
+            .state()
             .read_scope(id, target)
             .unwrap()
             .setting::<metatorio_runtime::settings::fields::Solver>()

@@ -174,7 +174,7 @@ fn universe_cleanup_is_one_undoable_commit_and_keeps_tiny_support() {
             ..Default::default()
         }),
     });
-    let mut runtime = Runtime::from_document(AppDocument {
+    let mut offline = RuntimeState::new(AppDocument {
         projects: vec![ProjectDocument {
             id: P,
             universes: vec![UniverseDocument {
@@ -194,23 +194,22 @@ fn universe_cleanup_is_one_undoable_commit_and_keeps_tiny_support() {
         ..Default::default()
     })
     .unwrap();
-    let before = runtime.state.read_snapshot();
-    let revision = runtime.state.revision;
+    let before = offline.read_snapshot();
+    let revision = offline.revision;
     let scope = AnalysisScope::Universe(U);
     let used = HashMap::from([(MechanicId(20), 1e-12)]);
-    runtime
-        .state
+    offline
         .apply_cleanup_retaining(P, scope, CleanupAction::RemoveUnused, &used, &[], None)
         .unwrap();
-    assert_eq!(runtime.state.revision, revision + 1);
-    let rows = runtime.state.read_scope(P, scope).unwrap();
+    assert_eq!(offline.revision, revision + 1);
+    let rows = offline.read_scope(P, scope).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows.row_id(0), Some(MechanicId(20)));
-    runtime
+    offline
         .dispatch(AppMessage::History(HistoryAction::Undo))
         .unwrap();
     assert_eq!(
-        runtime.state.read_snapshot().export_document(),
+        offline.read_snapshot().export_document(),
         before.export_document()
     );
 }

@@ -159,7 +159,7 @@ pub(super) fn check(store: PrototypeStore, case: &str) {
         panic!("{case}: {:?}", reply.status)
     };
     let factory = runtime
-        .state
+        .state()
         .read_scope(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
         .unwrap();
     assert_eq!(factory.len(), recipes.len() + 2);

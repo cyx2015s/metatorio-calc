@@ -185,11 +185,11 @@ fn impossible_budget_leaves_no_partial_plan_or_history() {
         let (store, doc) = side_project(1., Some(0.75));
         let mut rt = Runtime::from_document(doc).unwrap();
         rt.install_context("bench".into(), store);
-        let before = rt.state.read_snapshot().export_document();
-        let revision = rt.state.revision;
+        let before = rt.state().read_snapshot().export_document();
+        let revision = rt.state().revision;
         assert!(rt.auto_plan(ProjectId(1), FactoryId(2)).is_err());
-        assert_eq!(rt.state.read_snapshot().export_document(), before);
-        assert_eq!(rt.state.revision, revision);
+        assert_eq!(rt.state().read_snapshot().export_document(), before);
+        assert_eq!(rt.state().revision, revision);
     });
 }
 
@@ -200,7 +200,7 @@ fn replacement_reenables_the_only_budget_feasible_configuration_in_one_edit() {
         let mut initial = Runtime::from_document(doc).unwrap();
         initial.install_context("bench".into(), store.clone());
         initial.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-        let mut before = initial.state.read_snapshot().export_document();
+        let mut before = initial.state().read_snapshot().export_document();
         let project = &mut before.projects[0];
         assert!(!project.planning.preserve_existing_mechanics);
         let entries = &mut project.factories[0].mechanics;
@@ -214,25 +214,25 @@ fn replacement_reenables_the_only_budget_feasible_configuration_in_one_edit() {
         let run = || {
             let mut rt = Runtime::from_document(before.clone()).unwrap();
             rt.install_context("bench".into(), store.clone());
-            let revision = rt.state.revision;
+            let revision = rt.state().revision;
             let reply = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
             assert!(
                 matches!(reply.status, SolveStatus::Solved {cost, ..} if (cost - 3.).abs() < 1e-7)
             );
             assert_eq!(reply.report.budgets.len(), 2);
-            assert_eq!(rt.state.revision, revision + 1);
+            assert_eq!(rt.state().revision, revision + 1);
             let factory = bench_factory(&rt);
             assert_eq!(factory.len(), planned.len());
             for (i, row) in planned.iter().enumerate() {
                 assert_eq!(factory.factory_entry(i).as_ref(), Some(row));
             }
-            let after = rt.state.read_snapshot().export_document();
+            let after = rt.state().read_snapshot().export_document();
             rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-            assert_eq!(rt.state.revision, revision + 1);
-            rt.state.undo().unwrap();
-            assert_eq!(rt.state.read_snapshot().export_document(), before);
-            rt.state.redo().unwrap();
-            assert_eq!(rt.state.read_snapshot().export_document(), after);
+            assert_eq!(rt.state().revision, revision + 1);
+            rt.undo().unwrap();
+            assert_eq!(rt.state().read_snapshot().export_document(), before);
+            rt.redo().unwrap();
+            assert_eq!(rt.state().read_snapshot().export_document(), after);
         };
         with_full_enumeration(run);
         run();

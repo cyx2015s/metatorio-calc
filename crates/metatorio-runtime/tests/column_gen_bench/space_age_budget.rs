@@ -127,7 +127,10 @@ fn verify(rt: &Runtime, result: &UniverseSolveResult, n_caps: usize) -> f64 {
     };
     assert_eq!(result.report.solver, LpSolver::Highs);
     near(*cost, optimum);
-    let rows = rt.state.read_scope(P, AnalysisScope::Universe(U)).unwrap();
+    let rows = rt
+        .state()
+        .read_scope(P, AnalysisScope::Universe(U))
+        .unwrap();
     assert_eq!(
         rows.budgets(),
         document(n_caps).projects[0].universes[0].budgets.as_slice()
@@ -241,7 +244,7 @@ fn timed(store: &PrototypeStore, physical: bool) -> (f64, usize) {
     let result = rt.solve_universe(P, U).unwrap();
     let elapsed = start.elapsed();
     let cost = verify(&rt, &result, 2);
-    assert_eq!(rt.state.revision, 1);
+    assert_eq!(rt.state().revision, 1);
     eprintln!(
         "{label}: prepare={prepared:?} plan={:?} publish+solve={:?} total={elapsed:?} \
          first_matrix={first_cols}x{constraints} (cols x rows) final_cols={columns} added={} \
@@ -261,7 +264,7 @@ fn timed(store: &PrototypeStore, physical: bool) -> (f64, usize) {
     );
 
     // Discard live caches. Check the exact emitted rows and caps in a fresh session.
-    let file = serde_json::to_vec(&rt.state.read_snapshot().export_document()).unwrap();
+    let file = serde_json::to_vec(&rt.state().read_snapshot().export_document()).unwrap();
     let fresh = installed(store, serde_json::from_slice(&file).unwrap());
     near(
         verify(&fresh, &fresh.solve_universe(P, U).unwrap(), 2),

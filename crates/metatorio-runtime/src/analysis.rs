@@ -237,7 +237,7 @@ impl AnalysisSnapshot {
     /// A report may become stale even though the numerical plan can still
     /// be committed. Check its display inputs only when reading observations.
     pub fn inspections_current(&self, runtime: &Runtime) -> bool {
-        self.inspections_match(&runtime.state.read_snapshot())
+        self.inspections_match(&runtime.state().read_snapshot())
     }
 
     pub(crate) fn inspections_match(&self, view: &crate::state::read::ReadSnapshot) -> bool {

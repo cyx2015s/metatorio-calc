@@ -88,13 +88,13 @@ fn invalid_burner_choices_cannot_change_document_history_or_revision() {
                 "物品",
             ),
         ] {
-            let before = r.state.clone();
+            let before = r.state().clone();
             let error = r
                 .dispatch(select(Some(bad), located))
                 .unwrap_err()
                 .to_string();
             assert!(error.contains("kiln") && error.contains(reason), "{error}");
-            assert_eq!(r.state, before);
+            assert_eq!(*r.state(), before);
         }
         assert!(
             r.dispatch(select(Some(item("coal")), located))
@@ -103,7 +103,7 @@ fn invalid_burner_choices_cannot_change_document_history_or_revision() {
         );
     }
     let row = r
-        .state
+        .state()
         .read_scope(P, analysis::AnalysisScope::Factory(F))
         .unwrap()
         .row(0)
@@ -114,7 +114,7 @@ fn invalid_burner_choices_cannot_change_document_history_or_revision() {
         MechanicAction::SetMachine(row.machine.unwrap().clone()),
         MechanicAction::SetFuel(Some(item("iron-plate"))),
     ];
-    let before = r.state.clone();
+    let before = r.state().clone();
     let error = r
         .dispatch(AppMessage::Universe {
             project: P,
@@ -127,7 +127,7 @@ fn invalid_burner_choices_cannot_change_document_history_or_revision() {
         })
         .unwrap_err();
     assert!(error.to_string().contains("热值"));
-    assert_eq!(r.state, before);
+    assert_eq!(*r.state(), before);
 }
 
 #[test]
@@ -191,7 +191,7 @@ fn preserving_an_invalid_burner_must_fail_before_writing_any_plan() {
         };
         r.dispatch(preserve(true)).unwrap();
         r.install_context("game".into(), context());
-        let before = r.state.clone();
+        let before = r.state().clone();
         let error = if located {
             r.auto_plan_universe(P, U).unwrap_err()
         } else {
@@ -199,10 +199,11 @@ fn preserving_an_invalid_burner_must_fail_before_writing_any_plan() {
         };
         assert!(error.to_string().contains("iron-plate"), "{error}");
         assert_eq!(
-            r.state.revision, before.revision,
+            r.state().revision,
+            before.revision,
             "error after commit: {error}"
         );
-        assert_eq!(r.state, before);
+        assert_eq!(*r.state(), before);
 
         // Replacing the old plan is a valid recovery. Coal is actually
         // available and covers the 600 W load through an ItemFuel column.

@@ -217,7 +217,7 @@ fn script_only_module_inside_a_buildable_tower_cannot_poison_the_full_model() {
                     assert!(notes[0].contains("bonus") && notes[0].contains("脚本"));
                 }
                 assert_eq!(
-                    rt.state
+                    rt.state()
                         .setting::<EnumerateBeacons>(ProjectId(1), None)
                         .unwrap(),
                     &plans

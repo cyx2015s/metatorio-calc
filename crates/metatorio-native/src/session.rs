@@ -145,7 +145,7 @@ impl Session {
                 let view = View::capture(runtime);
                 let mut editor = Editor::default();
                 for (project, _) in view.document.projects() {
-                    for notice in runtime.state.import_notices(project) {
+                    for notice in runtime.state().import_notices(project) {
                         editor.report(notice.clone());
                     }
                 }
@@ -366,10 +366,10 @@ impl Session {
             if self.view.version != runtime.input_version() {
                 return Some(View::capture(runtime));
             }
-            if self.view.dirty_projects != runtime.state.dirty_projects {
+            if self.view.dirty_projects != runtime.state().dirty_projects {
                 self.view
                     .dirty_projects
-                    .clone_from(&runtime.state.dirty_projects);
+                    .clone_from(&runtime.state().dirty_projects);
             }
             None
         });

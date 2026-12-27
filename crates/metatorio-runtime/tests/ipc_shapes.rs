@@ -35,7 +35,7 @@ fn frontend_json_new_project_selects_the_project() {
     let result = runtime.dispatch(message).unwrap();
     assert!(result.changed);
     assert_eq!(result.revision, 1);
-    let project = runtime.state.project_rows().next().unwrap();
+    let project = runtime.state().project_rows().next().unwrap();
     assert_eq!(result.created.projects, [project.id()]);
     assert_eq!(project.name(), "Demo project");
 }
@@ -62,7 +62,7 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
     );
     let project = r.created.projects[0];
     let default_factory = r.created.factories[0];
-    let owner = runtime.state.read_project(project).unwrap();
+    let owner = runtime.state().read_project(project).unwrap();
     assert_eq!(owner.factories().len(), 1);
     assert!(
         owner
@@ -103,7 +103,7 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
     );
     let mechanic = added.created.mechanics[0];
     let scope = runtime
-        .state
+        .state()
         .read_scope(project, AnalysisScope::Factory(factory))
         .unwrap();
     assert_eq!(scope.row_id(0), Some(mechanic));
@@ -388,7 +388,7 @@ fn frontend_json_external_price_shortcut_sets_explicit_prices() {
     );
     assert_eq!(result.revision, added.revision + 1);
     let scope = runtime
-        .state
+        .state()
         .read_scope(project, AnalysisScope::Factory(factory))
         .unwrap();
     assert_eq!(scope.external_input_count(), 1);
@@ -426,7 +426,7 @@ fn frontend_json_use_best_modules_shape() {
     assert!(!result.changed, "空仓库上不应产生变更");
     assert!(
         runtime
-            .state
+            .state()
             .setting::<fields::EnumerateModules>(project, None)
             .unwrap()
             .is_empty()
@@ -521,7 +521,7 @@ fn frontend_json_supports_all_dual_var_flow_kinds() {
 
     use metatorio_core::DualVar;
     let scope = runtime
-        .state
+        .state()
         .read_scope(project, AnalysisScope::Factory(factory))
         .unwrap();
     assert_eq!(scope.target_count(), 2);
@@ -557,7 +557,7 @@ fn frontend_json_add_beacon_plan_is_atomic_and_matches_legacy_defaults() {
         json!({"scope":"application","action":{"new-project":{"name":"beacon plans"}}}),
     );
     let project = added.created.projects[0];
-    let before = runtime.state.clone();
+    let before = runtime.state().clone();
     let message = |beacon: serde_json::Value| {
         serde_json::from_value::<AppMessage>(json!({
             "scope":"project", "action":{"project":project,"action":{"planning":{
@@ -572,22 +572,23 @@ fn frontend_json_add_beacon_plan_is_atomic_and_matches_legacy_defaults() {
             .is_err()
     );
     assert_eq!(
-        runtime.state, before,
+        *runtime.state(),
+        before,
         "invalid input must not leave an empty plan or history entry"
     );
     let error = runtime
         .dispatch(message(json!({"id":"absent","quality":"rare"})))
         .unwrap_err();
     assert!(error.to_string().contains("absent"), "{error}");
-    assert_eq!(runtime.state, before);
+    assert_eq!(*runtime.state(), before);
     let beacon = json!({"id":"beacon","quality":"rare"});
     let added = runtime.dispatch(message(beacon.clone())).unwrap();
     assert!(added.changed);
     assert_eq!(added.revision, before.revision + 1);
-    let populated = runtime.state.read_snapshot();
+    let populated = runtime.state().read_snapshot();
     // The host applies catalog-based quality limits on both paths.
     let mut legacy = load_runtime(dump);
-    legacy.state = before.clone();
+    legacy.replace_workspace(before.clone()).unwrap();
     for planning in [
         json!("add-enumerated-beacon"),
         json!({
@@ -605,7 +606,7 @@ fn frontend_json_add_beacon_plan_is_atomic_and_matches_legacy_defaults() {
     }
     assert_eq!(
         populated.export_document(),
-        legacy.state.read_snapshot().export_document(),
+        legacy.state().read_snapshot().export_document(),
         "retain existing count/share/quality defaults"
     );
     assert_eq!(
@@ -617,22 +618,22 @@ fn frontend_json_add_beacon_plan_is_atomic_and_matches_legacy_defaults() {
             .as_deref(),
         Some("rare")
     );
-    runtime.state.undo().unwrap();
+    runtime.undo().unwrap();
     assert_eq!(
-        runtime.state.read_snapshot().export_document(),
+        runtime.state().read_snapshot().export_document(),
         before.read_snapshot().export_document(),
         "one undo removes the complete plan"
     );
-    runtime.state.redo().unwrap();
+    runtime.redo().unwrap();
     assert_eq!(
-        runtime.state.read_snapshot().export_document(),
+        runtime.state().read_snapshot().export_document(),
         populated.export_document()
     );
     runtime
         .dispatch(message(json!({"id":"beacon","quality":"legendary"})))
         .unwrap();
     let plans = runtime
-        .state
+        .state()
         .setting::<fields::EnumerateBeacons>(project, None)
         .unwrap();
     assert_eq!(plans.len(), 2);
@@ -672,7 +673,7 @@ fn frontend_settings_keep_explicit_null_distinct_from_following_the_project() {
         json!({"localize":{"fields":["quality_limit"]}}),
     );
     dispatch(&mut runtime, copy);
-    let pinned = runtime.state.read_snapshot();
+    let pinned = runtime.state().read_snapshot();
     let owner = pinned.project(project).unwrap();
     let ordinary = owner.scope(factory).unwrap();
     let located = owner.scope(universe).unwrap();
@@ -700,15 +701,15 @@ fn frontend_settings_keep_explicit_null_distinct_from_following_the_project() {
         json!({"inherit":{"fields":["quality_limit"]}}),
     );
     dispatch(&mut runtime, reset);
-    let inherited = runtime.state.read_scope(project, factory).unwrap();
+    let inherited = runtime.state().read_scope(project, factory).unwrap();
     assert_eq!(
         inherited.setting::<QualityLimit>().unwrap(),
         owner.setting::<QualityLimit>().unwrap()
     );
     assert_eq!(inherited.local_fields().count(), 0);
-    runtime.state.undo().unwrap();
+    runtime.undo().unwrap();
     assert_eq!(
-        runtime.state.read_snapshot().export_document(),
+        runtime.state().read_snapshot().export_document(),
         pinned.export_document()
     );
 }

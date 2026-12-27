@@ -47,7 +47,7 @@ impl Runtime {
         Ok(MachineReviewSnapshot {
             guard,
             target,
-            document: self.state.read_snapshot(),
+            document: self.state().read_snapshot(),
             store,
         })
     }

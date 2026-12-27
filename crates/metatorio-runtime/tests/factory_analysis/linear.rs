@@ -55,13 +55,12 @@ fn same_definition_drives_solve_prices_and_auto_plan() {
             if row.recipe.id == "cheap" { 14.4 } else { 7.2 },
         );
     }
-    rt.state
-        .replace_factory_mechanics(PROJECT, FACTORY, vec![])
+    rt.publish_plan(&rt.solve_snapshot_inputs(PROJECT, FACTORY).unwrap(), vec![])
         .unwrap();
     let applied = rt.auto_plan(PROJECT, FACTORY).unwrap();
     close(applied.report.budgets[0].value, 7.5);
     close(cost(&mut rt), p.cost);
-    assert_eq!(ordinary(&rt.state.read_snapshot()).len(), 2);
+    assert_eq!(ordinary(&rt.state().read_snapshot()).len(), 2);
     save(
         &mut rt,
         vec![Budget {
@@ -89,13 +88,15 @@ fn same_definition_drives_solve_prices_and_auto_plan() {
 #[test]
 fn signed_coefficient_prices_a_column_missing_from_the_current_factory() {
     let mut rt = fixture();
-    let lean = ordinary(&rt.state.read_snapshot())
+    let lean = ordinary(&rt.state().read_snapshot())
         .factory_entry(1)
         .unwrap()
         .mechanic;
-    rt.state
-        .replace_factory_mechanics(PROJECT, FACTORY, vec![lean])
-        .unwrap();
+    rt.publish_plan(
+        &rt.solve_snapshot_inputs(PROJECT, FACTORY).unwrap(),
+        vec![lean],
+    )
+    .unwrap();
     let mut d = definition();
     d.terms.truncate(1);
     // A floor on -2 * cheap with a positive penalty. The existing single
@@ -106,7 +107,7 @@ fn signed_coefficient_prices_a_column_missing_from_the_current_factory() {
     b.max = None;
     b.penalty = Some(3.);
     save(&mut rt, vec![b]);
-    let before = rt.state.read_snapshot();
+    let before = rt.state().read_snapshot();
     let s = snapshot(&rt);
     let report = s
         .analyze(false, &AnalysisQuery::RecipeQuotes, |_, _| {})
@@ -132,7 +133,7 @@ fn signed_coefficient_prices_a_column_missing_from_the_current_factory() {
 #[test]
 fn frontier_apply_reload_undo_redo_and_store_replacement() {
     let mut rt = fixture();
-    let before = rt.state.read_snapshot();
+    let before = rt.state().read_snapshot();
     let s = snapshot(&rt);
     let q = frontier(Indicator::Linear(Box::new(definition())), vec![]);
     let report = s.analyze(false, &q, |_, _| {}).unwrap();
@@ -146,7 +147,7 @@ fn frontier_apply_reload_undo_redo_and_store_replacement() {
     s.apply(&mut rt, false, &q, &report, 0).unwrap();
     assert!(!s.current(&rt));
     assert!(s.apply(&mut rt, false, &q, &report, 1).is_err());
-    let applied = rt.state.read_snapshot().export_document();
+    let applied = rt.state().read_snapshot().export_document();
     let json = serde_json::to_string(&applied).unwrap();
     let restored: AppDocument = serde_json::from_str(&json).unwrap();
     assert_eq!(applied, restored);
@@ -159,7 +160,7 @@ fn frontier_apply_reload_undo_redo_and_store_replacement() {
     assert_saved_state(&rt, &before);
     rt.dispatch(AppMessage::History(HistoryAction::Redo))
         .unwrap();
-    assert_eq!(rt.state.read_snapshot().export_document(), restored);
+    assert_eq!(rt.state().read_snapshot().export_document(), restored);
     close(cost(&mut rt), f.points[0].cost);
     let old = snapshot(&rt);
     rt.install_context("ctx".into(), PrototypeStore::load(&json!({})).unwrap());
@@ -171,7 +172,7 @@ fn frontier_apply_reload_undo_redo_and_store_replacement() {
             .is_err()
     );
     assert!(rt.auto_plan(PROJECT, FACTORY).is_err());
-    assert_eq!(rt.state.read_snapshot().export_document(), applied);
+    assert_eq!(rt.state().read_snapshot().export_document(), applied);
 }
 
 #[test]
@@ -179,7 +180,7 @@ fn frontier_rejects_edits_that_predate_its_snapshot_in_both_scopes() {
     for located in [false, true] {
         let mut rt = fixture();
         let mut metric = definition();
-        let before = rt.state.read_snapshot();
+        let before = rt.state().read_snapshot();
         let scope = if located {
             for t in &mut metric.terms {
                 t.location = Some(Location::planet("nauvis"));
@@ -199,8 +200,8 @@ fn frontier_rejects_edits_that_predate_its_snapshot_in_both_scopes() {
             save(&mut rt, vec![bound(metric.clone(), 7.5)]);
             AnalysisScope::Factory(FACTORY)
         };
-        let edited = rt.state.read_snapshot();
-        let revision = rt.state.revision;
+        let edited = rt.state().read_snapshot();
+        let revision = rt.state().revision;
         // The axis is valid, but the draft predates the 7.5 hard limit.
         let q = frontier(Indicator::Linear(Box::new(metric)), vec![]);
         let s = rt.analysis_snapshot(PROJECT, scope).unwrap();
@@ -211,11 +212,11 @@ fn frontier_rejects_edits_that_predate_its_snapshot_in_both_scopes() {
             .unwrap_err();
         assert_eq!(Diagnostic::from(error).code, "stale-budgets");
         assert_untouched(&rt, &edited);
-        assert_eq!(rt.state.revision, revision);
+        assert_eq!(rt.state().revision, revision);
         // Explicit replacement remains available to callers without a draft.
         s.apply(&mut rt, false, &q, &report, 1).unwrap();
         assert_ne!(
-            rt.state.read_snapshot().export_document(),
+            rt.state().read_snapshot().export_document(),
             edited.export_document()
         );
         rt.dispatch(AppMessage::History(HistoryAction::Undo))
@@ -336,8 +337,8 @@ fn unknown_fields_versions_and_conflicting_definitions_cannot_change_history() {
         assert!(LinearIndicator::parse(&v.to_string()).is_err(), "{v}");
         assert!(serde_json::from_value::<Indicator>(json!({"linear":v})).is_err());
     }
-    let revision = rt.state.revision;
-    let before = rt.state.read_snapshot();
+    let revision = rt.state().revision;
+    let before = rt.state().read_snapshot();
     for change in 0..9 {
         let mut invalid = d.clone();
         match change {
@@ -392,12 +393,12 @@ fn unknown_fields_versions_and_conflicting_definitions_cannot_change_history() {
         .is_err()
     );
     assert_untouched(&rt, &before);
-    assert_eq!(rt.state.revision, revision);
+    assert_eq!(rt.state().revision, revision);
 }
 
 #[test]
 fn offline_import_and_conflicting_editor_commits_are_atomic() {
-    let doc = fixture().state.read_snapshot().export_document();
+    let doc = fixture().state().read_snapshot().export_document();
     let mut rt = Runtime::from_document(doc.clone()).unwrap();
     let b = bound(definition(), 7.5);
     let mut incoming = serde_json::to_value(&doc).unwrap();
@@ -412,16 +413,16 @@ fn offline_import_and_conflicting_editor_commits_are_atomic() {
         let wire = json!({"set-budgets":{"budgets":[budget]}});
         assert!(serde_json::from_value::<FactoryAction>(wire.clone()).is_err());
         assert!(serde_json::from_value::<UniverseAction>(wire).is_err());
-        let revision = rt.state.revision;
+        let revision = rt.state().revision;
         assert!(rt.import_document_value(invalid).is_err());
-        assert_eq!(rt.state.read_snapshot().export_document(), doc);
-        assert_eq!(rt.state.revision, revision);
+        assert_eq!(rt.state().read_snapshot().export_document(), doc);
+        assert_eq!(rt.state().revision, revision);
     }
     let mut unsupported = incoming.clone();
     unsupported["projects"][0]["factories"][0]["budgets"][0]["metric"]["linear"]["version"] =
         json!(2);
     assert!(rt.import_document_value(unsupported).is_err());
-    assert_eq!(rt.state.read_snapshot().export_document(), doc);
+    assert_eq!(rt.state().read_snapshot().export_document(), doc);
     assert!(
         rt.dispatch(AppMessage::Universe {
             project: PROJECT,
@@ -434,7 +435,7 @@ fn offline_import_and_conflicting_editor_commits_are_atomic() {
         })
         .is_err()
     );
-    assert_eq!(rt.state.read_snapshot().export_document(), doc);
+    assert_eq!(rt.state().read_snapshot().export_document(), doc);
     let commit = |expected, budgets| AppMessage::Factory {
         project: PROJECT,
         factory: FACTORY,
@@ -445,20 +446,20 @@ fn offline_import_and_conflicting_editor_commits_are_atomic() {
         },
     };
     rt.dispatch(commit(Some(vec![]), vec![b.clone()])).unwrap();
-    let current = rt.state.read_snapshot();
-    let revision = rt.state.revision;
+    let current = rt.state().read_snapshot();
+    let revision = rt.state().revision;
     let error = rt
         .dispatch(commit(Some(vec![]), vec![cap(2.)]))
         .unwrap_err();
     assert_eq!(Diagnostic::from(error).code, "stale-budgets");
     assert_untouched(&rt, &current);
-    assert_eq!(rt.state.revision, revision);
+    assert_eq!(rt.state().revision, revision);
     rt.dispatch(commit(Some(vec![b.clone()]), vec![])).unwrap();
     rt.dispatch(AppMessage::History(HistoryAction::Undo))
         .unwrap();
     assert_saved_state(&rt, &current);
     rt.import_document_value(incoming).unwrap();
-    let frame = rt.state.read_snapshot();
+    let frame = rt.state().read_snapshot();
     let (imported, _) = frame.projects().nth(1).unwrap();
     let (scope, _) = frame.scopes(imported).next().unwrap();
     assert!(matches!(scope, AnalysisScope::Factory(_)));
@@ -485,7 +486,7 @@ fn exact_temperature_keys_and_rule_weights_survive_json_replay() {
 #[test]
 fn unknown_filters_and_unrepresentable_coefficients_do_not_become_free() {
     let mut rt = fixture();
-    let before = rt.state.read_snapshot();
+    let before = rt.state().read_snapshot();
     for flow in [
         DualVar::FluidHeat {
             filter: "typo".into(),
@@ -567,7 +568,7 @@ fn opposing_term_weights_preserve_the_net_cost_of_one_recipe() {
 // has its own namespace, and ID 0 is also a legitimate temporary key.
 fn duplicate_rows(enabled: bool, maximum: f64) -> Runtime {
     let mut rt = fixture();
-    let mut doc = rt.state.read_snapshot().export_document();
+    let mut doc = rt.state().read_snapshot().export_document();
     let p = &mut doc.projects[0];
     let f = &mut p.factories[0];
     let u = &mut p.universes[0];
@@ -588,7 +589,8 @@ fn duplicate_rows(enabled: bool, maximum: f64) -> Runtime {
     f.budgets = vec![bound(limit.clone(), maximum)];
     limit.terms[0].location = Some(Location::planet("nauvis"));
     u.budgets = vec![bound(limit, maximum)];
-    rt.state = RuntimeState::new(doc).unwrap();
+    rt.replace_workspace(RuntimeState::new(doc).unwrap())
+        .unwrap();
     rt
 }
 
@@ -647,7 +649,7 @@ fn a_disabled_alias_cannot_relabel_the_planet_or_recipe_in_a_solution() {
 #[test]
 fn two_enabled_aliases_need_distinct_ids_but_file_import_repairs_them() {
     let mut rt = duplicate_rows(true, 2.);
-    let before = rt.state.read_snapshot();
+    let before = rt.state().read_snapshot();
     for err in [
         rt.solve_factory(PROJECT, FACTORY).unwrap_err(),
         rt.solve_universe(PROJECT, UNIVERSE).unwrap_err(),
@@ -682,7 +684,7 @@ fn two_enabled_aliases_need_distinct_ids_but_file_import_repairs_them() {
     let enabled = rt.solve_universe(PROJECT, UNIVERSE).unwrap();
     assert!(matches!(enabled.status, UniverseSolveStatus::Solved { .. }));
     close(enabled.report.budgets[0].value, 0.); // only lean is active
-    rt.state = RuntimeState::default();
+    rt.replace_workspace(RuntimeState::default()).unwrap();
     rt.import_document_value(serde_json::to_value(before.export_document()).unwrap())
         .unwrap();
     assert!(matches!(

@@ -28,7 +28,7 @@ fn machine_capacity_uses_the_actual_quality_before_filling_a_gap() {
         // module. The command never creates an empty pseudo-module.
         let mut r = runtime();
         let fill = edit(row, slot(1, Some("speed")));
-        let before = r.state.read_snapshot();
+        let before = r.state().read_snapshot();
         assert!(r.dispatch(fill.clone()).unwrap().changed);
         assert!(!r.dispatch(fill).unwrap().changed);
         let mut expected = runtime();
@@ -41,15 +41,15 @@ fn machine_capacity_uses_the_actual_quality_before_filling_a_gap() {
                 },
             ))
             .unwrap();
-        assert_saved_state(&r, &expected.state.read_snapshot());
+        assert_saved_state(&r, &expected.state().read_snapshot());
         for index in [2, usize::MAX] {
             reject(&mut r, edit(row, slot(index, Some("speed"))));
         }
-        r.state.undo().unwrap();
+        r.undo().unwrap();
         assert_saved_state(&r, &before);
         reject(&mut r, edit(row, slot(2, Some("speed"))));
-        r.state.redo().unwrap();
-        assert_saved_state(&r, &expected.state.read_snapshot());
+        r.redo().unwrap();
+        assert_saved_state(&r, &expected.state().read_snapshot());
     }
     let mut r = runtime();
     r.dispatch(set_recipe(MechanicAction::SetMachine(normal("assembler"))))
@@ -97,11 +97,11 @@ fn reject_non_modules_incompatible_categories_effects_and_recipients() {
 #[test]
 fn an_offline_overload_remains_removable_and_repairable_one_field_at_a_time() {
     let mut r = runtime();
-    let mut offline = Runtime::from_document(r.state.read_snapshot().export_document()).unwrap();
+    let mut offline = r.state().clone();
     offline.dispatch(edit(3, slot(3, Some("red")))).unwrap();
-    r.state = offline.state;
+    r.replace_workspace(offline).unwrap();
     assert_eq!(installed(&r).modules.len(), 4);
-    let original = r.state.read_snapshot();
+    let original = r.state().read_snapshot();
     // Editing an addressable slot is valid despite another obsolete entry.
     r.dispatch(edit(3, slot(0, Some("speed")))).unwrap();
     assert_eq!(installed(&r).modules[1], normal("red"));
@@ -112,7 +112,7 @@ fn an_offline_overload_remains_removable_and_repairable_one_field_at_a_time() {
     r.dispatch(edit(3, slot(1, Some("speed")))).unwrap();
     assert_eq!(installed(&r).modules, vec![normal("speed"); 2]);
     for _ in 0..4 {
-        r.state.undo().unwrap();
+        r.undo().unwrap();
     }
     assert_saved_state(&r, &original);
     r.dispatch(edit(3, ClearModules)).unwrap();
@@ -230,7 +230,7 @@ fn tower_edits_validate_the_host_not_the_machine() {
 #[test]
 fn stale_zero_count_cannot_bypass_the_tower_when_reactivated() {
     let mut r = runtime();
-    let mut offline = Runtime::from_document(r.state.read_snapshot().export_document()).unwrap();
+    let mut offline = r.state().clone();
     offline
         .dispatch(edit(
             3,
@@ -248,7 +248,7 @@ fn stale_zero_count_cannot_bypass_the_tower_when_reactivated() {
             },
         ))
         .unwrap();
-    r.state = offline.state;
+    r.replace_workspace(offline).unwrap();
     let activate = edit(
         3,
         SetBeaconModuleCount {
