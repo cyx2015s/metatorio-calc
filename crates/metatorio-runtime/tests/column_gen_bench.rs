@@ -9,6 +9,8 @@
 mod budgets;
 #[path = "column_gen_bench/enumerated.rs"]
 mod enumerated;
+#[path = "column_gen_bench/implicit_budget.rs"]
+mod implicit_budget;
 #[path = "column_gen_bench/moss.rs"]
 mod moss;
 #[path = "column_gen_bench/partial_slots.rs"]
@@ -19,6 +21,8 @@ mod preserved_universe;
 mod scripted_beacons;
 #[path = "column_gen_bench/semantic_regressions.rs"]
 mod semantic_regressions;
+#[path = "column_gen_bench/universe_hard_budget.rs"]
+mod universe_hard_budget;
 
 use std::time::Instant;
 

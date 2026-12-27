@@ -341,7 +341,9 @@ impl<'a> SolvedLoads<'a> {
         }
         let old = value.value();
         for change in changes {
-            value.add(eval.equipment(Some(&change.machine), Some(&change.recipe)) * change.amount);
+            value.add(
+                eval.equipment(None, Some(&change.machine), Some(&change.recipe)) * change.amount,
+            );
         }
         let new = value.value();
         if !old.is_finite() || !new.is_finite() {

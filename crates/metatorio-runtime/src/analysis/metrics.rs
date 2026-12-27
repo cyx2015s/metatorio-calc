@@ -303,7 +303,7 @@ impl Key for LocatedDualVar {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Origin<'a> {
+pub(crate) enum Origin<'a> {
     Factory(&'a Mechanic),
     Universe(&'a LocatedMechanic),
 }
@@ -343,7 +343,7 @@ impl<'a> Evaluator<'a> {
         Self { kind, weights }
     }
 
-    pub(super) fn coefficient<'o, K: Key>(
+    pub(crate) fn coefficient<'o, K: Key>(
         &self,
         origin: impl Into<Option<Origin<'o>>>,
         spec: &metatorio_solver::FlowSpec<K>,
@@ -363,7 +363,7 @@ impl<'a> Evaluator<'a> {
                 .filter(|(k, _)| matches!(k.flow(),DualVar::Pollution{name:n} if n==name))
                 .map(|(_, v)| *v)
                 .sum(),
-            Machines | Machine(_) => self.equipment(origin.and_then(Origin::machine), None),
+            Machines | Machine(_) => self.equipment(None, origin.and_then(Origin::machine), None),
             Cost => spec.cost,
             ExternalCost | Supply(_) => 0.,
             Linear(_) => return self.weights.as_ref().unwrap().activity(origin, spec),
@@ -374,6 +374,7 @@ impl<'a> Evaluator<'a> {
     /// omitted after proving they are constant or belong to supply columns.
     pub(crate) fn equipment(
         &self,
+        location: Option<&Location>,
         machine: Option<&IdWithQuality>,
         recipe: Option<&IdWithQuality>,
     ) -> f64 {
@@ -384,7 +385,7 @@ impl<'a> Evaluator<'a> {
                 .weights
                 .as_ref()
                 .unwrap()
-                .equipment(None, machine, recipe)
+                .equipment(location, machine, recipe)
                 .value(),
             _ => 0.,
         }

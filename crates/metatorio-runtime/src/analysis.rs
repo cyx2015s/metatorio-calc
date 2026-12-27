@@ -413,13 +413,14 @@ impl AnalysisSnapshot {
                         AnalysisQuery::Frontier { x, y, budgets, .. } => (Some([x, y]), budgets),
                         _ => (None, &doc.budgets),
                     };
-                    crate::universe::build_universe_problem_with_metrics(
+                    crate::universe::build_universe_problem(
                         &inputs,
                         doc,
                         axes.into_iter()
                             .flatten()
                             .chain(limits.iter().map(|b| &b.metric)),
                         enumeration,
+                        &[],
                     )
                     .map_err(RuntimeError::InvalidValue)
                 };

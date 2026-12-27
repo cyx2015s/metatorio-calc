@@ -503,29 +503,20 @@ type UniverseProblem = (
     u64,
 );
 
-/// 构建宇宙工厂的 LP 求解数据与变量来源映射（供普通求解与列生成共用）。
-pub(crate) fn build_universe_problem(
-    inputs: &UniverseInputs<'_>,
-    universe: &UniverseDocument,
-) -> Result<UniverseProblem, String> {
-    build_universe_problem_with_metrics(
-        inputs,
-        universe,
-        universe.budgets.iter().map(|b| &b.metric),
-        &crate::auto_plan::Enumeration::Physical,
-    )
-}
-
 /// Analysis can temporarily replace saved budgets and introduce new axes.
-pub(crate) fn build_universe_problem_with_metrics<'a>(
+/// A restricted master can defer all cargo columns but the corresponding
+/// planets still contribute their implicit sources, just as in the full LP.
+pub(crate) fn build_universe_problem<'a>(
     inputs: &UniverseInputs<'_>,
     universe: &UniverseDocument,
     metrics: impl IntoIterator<Item = &'a crate::analysis::Indicator>,
     enumeration: &crate::auto_plan::Enumeration,
+    deferred_planets: &[Location],
 ) -> Result<UniverseProblem, String> {
     let (store, project, source, accessibility) = inputs.parts();
     debug_assert_eq!(source.id, universe.id);
-    let locations = used_locations(store, universe, accessibility, metrics);
+    let mut locations = used_locations(store, universe, accessibility, metrics);
+    locations.extend(deferred_planets.iter().cloned());
     crate::validate::universe_profile(store, universe, false, &[]).map_err(|e| e.to_string())?;
     let mut flows: metatorio_core::AIndexMap<UniverseVarId, (SolverFlow<LocatedDualVar>, f64)> =
         metatorio_core::AIndexMap::default();
@@ -661,13 +652,14 @@ pub(crate) fn solve_universe_inner(
     crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
     crate::validate::indicators(store, universe.budgets.iter().map(|b| &b.metric), true)
         .map_err(|e| e.to_string())?;
-    let (problem, mapping, _) = build_universe_problem_with_metrics(
+    let (problem, mapping, _) = build_universe_problem(
         inputs,
         universe,
         universe.budgets.iter().map(|b| &b.metric),
         support
             .as_ref()
             .map_or(&crate::auto_plan::Enumeration::Physical, |(rows, _)| *rows),
+        &[],
     )?;
     let witnesses = support.map(|(_, ids)| ids);
     let cooling = witnesses

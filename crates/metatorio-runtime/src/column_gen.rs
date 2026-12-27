@@ -19,6 +19,7 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_solver::column_gen::{HighsColumnGenMaster, MasterSolveState};
 use metatorio_solver::{AIndexMap, LpSolver, SolverData};
 
+use crate::analysis::metrics::Origin;
 use crate::auto_plan::EnumerateOptions;
 use crate::auto_plan::families::Activity;
 use crate::id::MechanicId;
@@ -26,7 +27,7 @@ use crate::solve::ExpandedVarId;
 
 mod cone;
 mod limits;
-pub(crate) use limits::supports as supports_factory_budgets;
+pub(crate) use limits::supports as supports_budgets;
 mod pricing;
 mod transport;
 use cone::{prune_single_factory_backward_cone, prune_universe_backward_cone};
@@ -470,9 +471,22 @@ pub(crate) fn solve_factory_columns(
         );
     }
     let seed_candidates = seed_problem.flows.len();
-    let (side_rows, group_rows) =
-        limits::GroupRows::compile(budgets, &seed_problem, &active_mechanics, &groups)
-            .map_err(|e| (e, Vec::new()))?;
+    let (side_rows, group_rows) = limits::GroupRows::compile(
+        budgets,
+        &seed_problem,
+        |id| {
+            id.mechanic()
+                .map(|i| {
+                    active_mechanics
+                        .get(i.0 as usize)
+                        .map(Origin::Factory)
+                        .ok_or_else(|| "种子列缺少配置".to_string())
+                })
+                .transpose()
+        },
+        groups.iter().map(|g| (None, g)),
+    )
+    .map_err(|e| (e, Vec::new()))?;
     let mut master = if side_rows.is_empty() {
         let useful_rows = prune_single_factory_backward_cone(&mut seed_problem, &mut groups, ctx);
         HighsColumnGenMaster::from_seed_with_useful_rows(&seed_problem, useful_rows)
@@ -688,6 +702,8 @@ struct LocationPricing {
     location: metatorio_core::Location,
     game: metatorio_core::GameState,
     groups: Vec<PricingGroup>,
+    /// Start in the shared budget matrix, populated after any pruning.
+    first_group: usize,
 }
 
 /// Early Phase I duals are often degenerate. Admitting thousands of tied
@@ -984,13 +1000,10 @@ fn verify_strict_support(
     use crate::universe::UniverseSolveStatus;
     let (_, _, universe, _) = inputs.parts();
     let mut probe = crate::document::UniverseDocument {
-        id: universe.id,
-        targets: universe.targets.clone(),
-        target_expressions: universe.target_expressions.clone(),
-        external_inputs: universe.external_inputs.clone(),
         strict_source: true,
         strict_sink: true,
-        ..Default::default()
+        mechanics: Default::default(),
+        ..universe.clone()
     };
     let mut solve_subset = |ids: &HashSet<MechanicId>| {
         probe.mechanics = active
@@ -1051,7 +1064,7 @@ fn verify_strict_support(
 }
 
 /// 运行基于 HiGHS 延迟列生成的多星球宇宙工厂自动规划，返回 `(选中机制, 最优成本, 统计信息)`。
-/// 带预算的宇宙请通过 Runtime 自动规划入口调用完整模型。
+/// 支持按地点计量的机器、配方及外部供给硬预算。其他预算由 Runtime 选择完整模型。
 /// 局部设置和可达性按传入的宇宙工厂解析一次，候选不能反向改变品质上限。
 pub fn solve_universe_autoplan_column_gen(
     store: &PrototypeStore,
@@ -1061,6 +1074,8 @@ pub fn solve_universe_autoplan_column_gen(
     on_solving: impl FnMut(usize, usize),
 ) -> ColumnPlan<metatorio_core::LocatedMechanic, metatorio_core::LocatedDualVar> {
     crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
+    crate::validate::indicators(store, universe_doc.budgets.iter().map(|b| &b.metric), true)
+        .map_err(|e| (e.to_string(), Vec::new()))?;
     crate::universe::scoped_inputs(store, project_doc, universe_doc, accessibility, |inputs| {
         plan_universe_selected(inputs, on_solving)
     })
@@ -1075,7 +1090,12 @@ pub(crate) fn plan_universe_selected(
     use metatorio_core::{LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location};
 
     let (store, project_doc, universe_doc, accessibility) = inputs.parts();
-    if !universe_doc.budgets.is_empty() {
+    let budgets = &universe_doc.budgets;
+    if !supports_budgets(budgets)
+        || (!budgets.is_empty()
+            && universe_doc.targets.is_empty()
+            && universe_doc.target_expressions.is_empty())
+    {
         return Err(("宇宙预算需要完整候选模型".into(), Vec::new()));
     }
     crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
@@ -1096,6 +1116,11 @@ pub(crate) fn plan_universe_selected(
         project_doc.settings.orbital_transport_costs.clone(),
     );
 
+    if !budgets.is_empty() {
+        transport_pool
+            .check_budget_prices(store)
+            .map_err(|e| (e, Vec::new()))?;
+    }
     let mut entries: Vec<UniverseMechanicEntry> = Vec::new();
     let mut loc_pricings: Vec<LocationPricing> = Vec::with_capacity(locations.len());
     let mut mechanic_to_group: std::collections::HashMap<MechanicId, (usize, usize)> =
@@ -1158,6 +1183,7 @@ pub(crate) fn plan_universe_selected(
                 location: location.clone(),
                 game,
                 groups,
+                first_group: 0,
             });
         }
     }
@@ -1187,35 +1213,57 @@ pub(crate) fn plan_universe_selected(
         ..universe_doc.clone()
     };
 
+    let pending_planets = if transport_pool.is_empty() {
+        &[][..]
+    } else {
+        &transport_pool.planets
+    };
     let (mut seed_problem, mut var_to_mechanic, mut next_var_id) =
-        crate::universe::build_universe_problem(inputs, &temp).map_err(|e| (e, Vec::new()))?;
+        crate::universe::build_universe_problem(
+            inputs,
+            &temp,
+            budgets.iter().map(|b| &b.metric),
+            &crate::auto_plan::Enumeration::Physical,
+            pending_planets,
+        )
+        .map_err(|e| (e, Vec::new()))?;
     let cooling = crate::solve::support::TemperatureSupport::collect(&seed_problem, |id| {
         var_to_mechanic.contains_key(id)
     })
     .map_err(|e| (e.to_string(), Vec::new()))?;
     let mut active_entries = temp.mechanics;
 
-    defer_universe_back_edges(
-        &mut seed_problem,
-        &mut loc_pricings,
-        &active_entries,
-        &var_to_mechanic,
-        &mechanic_to_group,
-        &transport_pool,
-    );
+    // Material reachability says nothing about production required by an
+    // independent lower bound (or a negative coefficient on an upper bound).
+    if budgets.is_empty() {
+        defer_universe_back_edges(
+            &mut seed_problem,
+            &mut loc_pricings,
+            &active_entries,
+            &var_to_mechanic,
+            &mechanic_to_group,
+            &transport_pool,
+        );
+    }
     let seed_candidates = seed_problem.flows.len();
-
-    let before_flows = seed_problem.flows.len();
     let before_groups: usize = loc_pricings.iter().map(|lp| lp.groups.len()).sum();
-    let useful_rows =
-        prune_universe_backward_cone(&mut seed_problem, &mut loc_pricings, &transport_pool, store);
+    let useful_rows = if budgets.is_empty() {
+        prune_universe_backward_cone(&mut seed_problem, &mut loc_pricings, &transport_pool, store)
+    } else {
+        let mut next = 0;
+        for site in &mut loc_pricings {
+            site.first_group = next;
+            next += site.groups.len();
+        }
+        None
+    };
     crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
     reserve_pricing_slots(loc_pricings.iter_mut().flat_map(|lp| lp.groups.iter_mut()));
     if std::env::var_os("METATORIO_CG_TRACE").is_some() {
         let after_groups: usize = loc_pricings.iter().map(|lp| lp.groups.len()).sum();
         eprintln!(
             "[UNIV-CONE] flows: {} -> {}, groups: {} -> {}, useful_rows={}",
-            before_flows,
+            seed_candidates,
             seed_problem.flows.len(),
             before_groups,
             after_groups,
@@ -1223,12 +1271,33 @@ pub(crate) fn plan_universe_selected(
         );
     }
 
-    let mut master =
-        HighsColumnGenMaster::<LocatedDualVar, UniverseVarId>::from_seed_with_useful_rows(
-            &seed_problem,
-            useful_rows,
-        )
-        .map_err(|e| (format!("初始化宇宙列生成主问题失败: {e:?}"), Vec::new()))?;
+    let (side_rows, group_rows) = limits::GroupRows::compile(
+        budgets,
+        &seed_problem,
+        |var| {
+            var_to_mechanic
+                .get(var)
+                .map(|id| {
+                    let entry = active_entries
+                        .get(id.0 as usize - 1)
+                        .filter(|e| e.id == *id)
+                        .ok_or_else(|| "宇宙种子列缺少配置".to_string())?;
+                    Ok(Origin::Universe(&entry.mechanic))
+                })
+                .transpose()
+        },
+        loc_pricings
+            .iter()
+            .flat_map(|site| site.groups.iter().map(move |g| (Some(&site.location), g))),
+    )
+    .map_err(|e| (e, Vec::new()))?;
+    let mut master = if side_rows.is_empty() {
+        HighsColumnGenMaster::from_seed_with_useful_rows(&seed_problem, useful_rows)
+    } else {
+        HighsColumnGenMaster::from_seed_with_side_rows(&seed_problem, &side_rows)
+    }
+    .map_err(|e| (format!("初始化宇宙列生成主问题失败: {e:?}"), Vec::new()))?;
+    drop(side_rows);
     drop(seed_problem);
     master.use_compact_phase_one();
     master.use_primal_reoptimization();
@@ -1262,13 +1331,25 @@ pub(crate) fn plan_universe_selected(
 
     let price_universe_local = |loc_pricings: &[LocationPricing],
                                 duals: &AIndexMap<LocatedDualVar, f64>,
+                                side_duals: &[f64],
                                 phase1_zero_cost: bool|
      -> Result<Vec<(usize, usize, usize, f64)>, String> {
         let by_loc = partition_duals(duals);
+        let adjustments = group_rows.adjustments(side_duals)?;
+        let empty = AIndexMap::default();
         let mut winners = Vec::new();
         for (loc_idx, lp) in loc_pricings.iter().enumerate() {
-            let Some(local_duals) = by_loc.get(&lp.location) else {
-                continue;
+            let local_prices = if adjustments.is_empty() {
+                &[][..]
+            } else {
+                &adjustments[lp.first_group..lp.first_group + lp.groups.len()]
+            };
+            let local_duals = match by_loc.get(&lp.location) {
+                Some(duals) => duals,
+                // A machine lower bound can pay for production on a site
+                // whose material rows all have zero marginal value.
+                None if local_prices.iter().any(|v| *v != 0.) => &empty,
+                None => continue,
             };
             let ctx = Context::new(store, &lp.game);
             for (g_idx, c_idx, rc) in price_all_groups(
@@ -1277,7 +1358,7 @@ pub(crate) fn plan_universe_selected(
                 &project_doc.settings.orbital_transport_costs,
                 local_duals,
                 phase1_zero_cost,
-                &[],
+                local_prices,
             )? {
                 winners.push((loc_idx, g_idx, c_idx, rc));
             }
@@ -1324,10 +1405,11 @@ pub(crate) fn plan_universe_selected(
                     &project_doc.settings.orbital_transport_costs,
                 );
                 master
-                    .add_flow(
+                    .add_flow_with_side_rows(
                         var_id,
                         crate::universe::locate_flow(&lp.location, var.flow),
                         var.cost + penalty,
+                        group_rows.column(lp.first_group + g_idx),
                     )
                     .map_err(|e| (e.to_string(), Vec::new()))?;
                 added += 1;
@@ -1335,6 +1417,9 @@ pub(crate) fn plan_universe_selected(
             Ok(added)
         };
 
+    // Cargo is neither local equipment nor an external source. Its costs
+    // stay in the objective. Every supported independent row has weight 0.
+    let transport_side = vec![0.; budgets.len()];
     let add_transport_winners =
         |transports: Vec<LocatedMechanic>,
          active_entries: &mut Vec<UniverseMechanicEntry>,
@@ -1364,7 +1449,7 @@ pub(crate) fn plan_universe_selected(
                     *next_var_id += 1;
                     var_to_mechanic.insert(var_id, mech_id);
                     master
-                        .add_flow(var_id, flow, cost)
+                        .add_flow_with_side_rows(var_id, flow, cost, &transport_side)
                         .map_err(|e| (e.to_string(), Vec::new()))?;
                     added += 1;
                 }
@@ -1401,9 +1486,13 @@ pub(crate) fn plan_universe_selected(
                         break;
                     }
                     let t_price = Instant::now();
-                    let mut local_w =
-                        price_universe_local(&loc_pricings, &p1.effective_duals, true)
-                            .map_err(|e| (e, Vec::new()))?;
+                    let mut local_w = price_universe_local(
+                        &loc_pricings,
+                        &p1.effective_duals,
+                        &p1.side_duals,
+                        true,
+                    )
+                    .map_err(|e| (e, Vec::new()))?;
                     let mut routes = transport_pool
                         .price_candidates(&p1.effective_duals, true)
                         .map_err(|e| (e, Vec::new()))?;
@@ -1480,7 +1569,7 @@ pub(crate) fn plan_universe_selected(
                 effective_duals,
                 num_cols,
                 num_rows,
-                ..
+                side_duals,
             } => {
                 stats.phase2_rounds += 1;
                 stats.final_cols = num_cols;
@@ -1497,8 +1586,9 @@ pub(crate) fn plan_universe_selected(
                 prev_cost = Some(cost);
 
                 let t_price = Instant::now();
-                let mut local_w = price_universe_local(&loc_pricings, &effective_duals, false)
-                    .map_err(|e| (e, Vec::new()))?;
+                let mut local_w =
+                    price_universe_local(&loc_pricings, &effective_duals, &side_duals, false)
+                        .map_err(|e| (e, Vec::new()))?;
                 let mut trans_cands = transport_pool
                     .price_candidates(&effective_duals, false)
                     .map_err(|e| (e, Vec::new()))?;

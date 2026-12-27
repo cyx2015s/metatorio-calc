@@ -1274,7 +1274,7 @@ fn plan_universe(
     let inputs = snapshot.universe_inputs(accessibility);
     #[cfg(feature = "highs")]
     if project_doc.settings.solver == metatorio_solver::LpSolver::Highs
-        && universe_doc.budgets.is_empty()
+        && crate::column_gen::supports_budgets(&universe_doc.budgets)
         && !crate::auto_plan::full_enumeration_requested()
     {
         progress(AutoPlanProgress {
@@ -1307,6 +1307,12 @@ fn plan_universe(
                     ..Default::default()
                 };
                 return Ok((used, report));
+            }
+            Err((description, _)) if !universe_doc.budgets.is_empty() => {
+                check_solve_cancelled()?;
+                if std::env::var_os("METATORIO_CG_TRACE").is_some() {
+                    eprintln!("[UNIV-CG] 完整预算模型复核：{description}");
+                }
             }
             Err((description, no_provider)) => {
                 let mut diagnostic = crate::Diagnostic::new(
@@ -1889,7 +1895,7 @@ fn plan_factory(
     };
     #[cfg(feature = "highs")]
     if project_doc.settings.solver == metatorio_solver::LpSolver::Highs
-        && crate::column_gen::supports_factory_budgets(&factory_doc.budgets)
+        && crate::column_gen::supports_budgets(&factory_doc.budgets)
         && !crate::auto_plan::full_enumeration_requested()
     {
         progress(AutoPlanProgress {

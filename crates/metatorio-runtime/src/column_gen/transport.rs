@@ -52,6 +52,31 @@ impl TransportPricingPool {
         self.planets.is_empty() || self.items.is_empty() || self.qualities.is_empty()
     }
 
+    /// Route fees are independent of the planet. Check them once without
+    /// instantiating routes or waiting for their first nonzero material price.
+    pub fn check_budget_prices(&self, store: &PrototypeStore) -> Result<(), String> {
+        if self.planets.is_empty() || self.qualities.is_empty() {
+            return Ok(());
+        }
+        // Full enumeration diagnoses a malformed drop. Excluding that item
+        // from the pool must not turn a broken budgeted model into a success.
+        if self.items.len() != store.group(PrototypeGroup::Item).count() {
+            return Err("轨道投送物品缺少有效堆叠数量，预算需要完整模型复核".into());
+        }
+        for (i, (name, data)) in self.items.iter().enumerate() {
+            if i % 1024 == 0 {
+                metatorio_solver::control::check_cancelled()?;
+            }
+            if data.weight > 0. {
+                super::limits::check_price(data.export_cost(&self.costs))?;
+            }
+            for mult in self.qualities.values() {
+                super::limits::check_price(data.drop_cost(name, *mult, &self.costs)?)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn can_drop_item(&self, planet: &Location, item: &IdWithQuality) -> bool {
         self.planets.contains(planet)
             && self.qualities.contains_key(&item.quality)

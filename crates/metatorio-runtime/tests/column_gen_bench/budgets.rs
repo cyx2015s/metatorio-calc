@@ -13,10 +13,19 @@ fn id(name: &str) -> IdWithQuality {
 }
 
 fn side_project(weight: f64, cap: Option<f64>) -> (PrototypeStore, AppDocument) {
-    let store = PrototypeStore::load(&json!({
+    with_side_recipe(weight, cap, true)
+}
+
+pub(super) fn with_side_recipe(
+    weight: f64,
+    cap: Option<f64>,
+    needs_ore: bool,
+) -> (PrototypeStore, AppDocument) {
+    let mut raw = json!({
         "planet": {"nauvis": {}},
-        "item": {"gear": {}, "ore": {}, "surplus": {}},
-        "module": {"slow": {"category":"speed", "tier":1, "effect":{"speed":-0.5}}},
+        "quality":{"normal":{"level":0}},
+        "item": {"gear": {"stack_size":1}, "ore": {"stack_size":1}, "surplus": {"stack_size":1}},
+        "module": {"slow": {"stack_size":1, "category":"speed", "tier":1, "effect":{"speed":-0.5}}},
         "assembling-machine": {
             "main": {"crafting_speed":1, "crafting_categories":["crafting"],
                 "energy_usage":"0W","energy_source":{"type":"void"},
@@ -33,8 +42,11 @@ fn side_project(weight: f64, cap: Option<f64>) -> (PrototypeStore, AppDocument) 
                 "ingredients":[{"type":"item","name":"ore","amount":2}],
                 "results":[{"type":"item","name":"surplus","amount":1}]}
         }
-    }))
-    .unwrap();
+    });
+    if !needs_ore {
+        raw["recipe"]["side"]["ingredients"] = json!([]);
+    }
+    let store = PrototypeStore::load(&raw).unwrap();
     let mut doc = make_nauvis_project("gear", "normal", "normal", 1., vec![]);
     let project = &mut doc.projects[0];
     project.planning.enumerate_modules = vec![id("slow")];

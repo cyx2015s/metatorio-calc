@@ -242,9 +242,14 @@ impl RecipeQuotes {
                     },
                     |rows| {
                         doc.mechanics = rows.into();
-                        let (problem, ids, _) =
-                            crate::universe::build_universe_problem(&inputs, &doc)
-                                .map_err(RuntimeError::InvalidValue)?;
+                        let (problem, ids, _) = crate::universe::build_universe_problem(
+                            &inputs,
+                            &doc,
+                            doc.budgets.iter().map(|b| &b.metric),
+                            &Enumeration::Physical,
+                            &[],
+                        )
+                        .map_err(RuntimeError::InvalidValue)?;
                         pricing::append_quotes(
                             prices,
                             &[],

@@ -1,12 +1,16 @@
-//! Independent rows on a factory restricted master. A family fixes its recipe,
-//! mining operation, machine and qualities. Neither modules nor beacons can
+//! Independent rows on the restricted master. A family fixes its site,
+//! recipe or mining operation, machine and qualities. Neither modules nor beacons can
 //! change those identities. Supply is priced on the original source column.
 
-use super::{Activity, DualVar, ExpandedVarId, Mechanic, PricingGroup, SolverData};
-use crate::analysis::{Budget, Indicator, Measure, metrics::Evaluator};
-use metatorio_solver::{CompensatedSum, Flow, analysis::metric_scale, column_gen::SideRow};
-
-type SeedRow = SideRow<DualVar, ExpandedVarId>;
+use super::{Activity, PricingGroup, SolverData};
+use crate::analysis::{
+    Budget, Indicator, Measure,
+    metrics::{Evaluator, Key, Origin},
+};
+use metatorio_core::Location;
+use metatorio_solver::{
+    CompensatedSum, Flow, ItemIdent, analysis::metric_scale, column_gen::SideRow,
+};
 
 /// Anything depending on the actual flows, soft slacks or the objective
 /// still goes through full enumeration and the ordinary analysis compiler.
@@ -29,6 +33,15 @@ pub(crate) fn supports(budgets: &[Budget]) -> bool {
     })
 }
 
+/// The full analysis LP rescales very small costs as one objective.
+/// Never compare a delayed charge to a differently scaled seed.
+pub(super) fn check_price(value: f64) -> Result<(), String> {
+    if !value.is_finite() || (value != 0. && value.abs() < 1e-7) {
+        return Err("小额或异常成本需要完整模型的目标缩放".into());
+    }
+    Ok(())
+}
+
 /// Dense only over (family, budget), never (combination, budget).
 #[derive(Default)]
 pub(super) struct GroupRows {
@@ -37,12 +50,14 @@ pub(super) struct GroupRows {
 }
 
 impl GroupRows {
-    pub fn compile(
+    /// Seed columns use the analysis evaluator. Pending columns are bound
+    /// once per family, in the same order as their pricing groups.
+    pub fn compile<'a, K: Key, V: ItemIdent + Copy>(
         budgets: &[Budget],
-        seed: &SolverData<DualVar, ExpandedVarId>,
-        active: &[Mechanic],
-        groups: &[PricingGroup],
-    ) -> Result<(Vec<SeedRow>, Self), String> {
+        seed: &SolverData<K, V>,
+        origin: impl Fn(&V) -> Result<Option<Origin<'a>>, String>,
+        groups: impl Iterator<Item = (Option<&'a Location>, &'a PricingGroup)> + Clone,
+    ) -> Result<(Vec<SideRow<K, V>>, Self), String> {
         if budgets.is_empty() {
             return Ok((vec![], Self::default()));
         }
@@ -50,19 +65,18 @@ impl GroupRows {
             return Err("预算需要完整候选模型".into());
         }
         Budget::validate_all(budgets).map_err(|e| e.to_string())?;
-        // Do not change the relative price of a tiny supply by using a
-        // different objective normalization than the full model.
-        if seed
-            .sources
+        seed.sources
             .values()
             .chain(seed.flows.values().map(|s| &s.cost))
-            .any(|p| *p != 0. && p.abs() < 1e-7)
-        {
-            return Err("小额成本需要完整模型的目标缩放".into());
-        }
+            .copied()
+            .try_for_each(check_price)?;
         let width = budgets.len();
-        let mut coefficients =
-            vec![0.; width.checked_mul(groups.len()).ok_or("预算矩阵过大")?];
+        let mut coefficients = vec![
+            0.;
+            width
+                .checked_mul(groups.clone().count())
+                .ok_or("预算矩阵过大")?
+        ];
         let mut rows = Vec::with_capacity(width);
         for (i, budget) in budgets.iter().enumerate() {
             metatorio_solver::control::check_cancelled()?;
@@ -72,13 +86,10 @@ impl GroupRows {
                 .map_err(|e| e.to_string())?;
             let evaluator = Evaluator::new(&budget.metric);
             let mut activities = Flow::default();
-            for id in seed.flows.keys() {
-                let Some(index) = id.mechanic() else { continue };
-                let refs = active
-                    .get(index.0 as usize)
-                    .ok_or("种子列缺少配置")?
-                    .references();
-                let amount = evaluator.equipment(refs.machine, refs.recipe);
+            for (id, spec) in &seed.flows {
+                let amount = evaluator
+                    .coefficient(origin(id)?, spec)
+                    .map_err(|e| e.to_string())?;
                 if amount != 0. {
                     activities.insert(*id, amount);
                 }
@@ -91,12 +102,14 @@ impl GroupRows {
                     (c != 0.).then(|| (key.clone(), c))
                 })
                 .collect();
-            for (group, chunk) in groups.iter().zip(coefficients.chunks_exact_mut(width)) {
+            for ((location, group), chunk) in
+                groups.clone().zip(coefficients.chunks_exact_mut(width))
+            {
                 let recipe = match &group.activity {
                     Activity::Recipe(id) => Some(id),
                     Activity::Mining(_) => None,
                 };
-                chunk[i] = evaluator.equipment(Some(&group.machine), recipe);
+                chunk[i] = evaluator.equipment(location, Some(&group.machine), recipe);
             }
             let scale = metric_scale(
                 activities
@@ -120,9 +133,9 @@ impl GroupRows {
             if min
                 .into_iter()
                 .chain(max)
-                .any(|v| v != 0. && v.abs() < 1e-7)
+                .any(|v| !v.is_finite() || (v != 0. && v.abs() < 1e-7))
             {
-                return Err("极小边界需要完整模型复核".into());
+                return Err("缩放后的预算边界需要完整模型复核".into());
             }
             rows.push(SideRow {
                 min,

@@ -44,6 +44,30 @@ impl CargoItem {
         }
     }
 
+    pub fn export_cost(self, costs: &OrbitalTransportCosts) -> f64 {
+        self.weight / 1000.0 * costs.rocket_export_per_kg
+    }
+
+    pub fn drop_cost(
+        self,
+        name: &str,
+        quality_multiplier: f64,
+        costs: &OrbitalTransportCosts,
+    ) -> Result<f64, String> {
+        if self.stack_size == 0 {
+            return Err(format!("轨道投送物品 {name} 缺少有效堆叠数量"));
+        }
+        let mut cost = costs.orbital_drop_per_stack / f64::from(self.stack_size);
+        if let Some(ticks) = self.spoil_ticks {
+            let duration = f64::from(ticks) * quality_multiplier;
+            if !duration.is_finite() || duration <= 0.0 {
+                return Err(format!("轨道投送物品 {name} 的有效变质时间必须为有限正数"));
+            }
+            cost += costs.orbital_drop_spoil_penalty / duration;
+        }
+        Ok(cost)
+    }
+
     pub fn column(
         self,
         route: Route,
@@ -65,27 +89,14 @@ impl CargoItem {
                     planet.clone(),
                     Location::Space,
                     Some((capacity, -self.weight)),
-                    self.weight / 1000.0 * costs.rocket_export_per_kg,
+                    self.export_cost(costs),
                 )
             }
             Route::Drop => {
                 if !matches!(planet, Location::Planet(_)) {
                     return Err("轨道投送的终点必须是星球".into());
                 }
-                if self.stack_size == 0 {
-                    return Err(format!("轨道投送物品 {} 缺少有效堆叠数量", item.id));
-                }
-                let mut cost = costs.orbital_drop_per_stack / f64::from(self.stack_size);
-                if let Some(ticks) = self.spoil_ticks {
-                    let duration = f64::from(ticks) * quality_multiplier;
-                    if !duration.is_finite() || duration <= 0.0 {
-                        return Err(format!(
-                            "轨道投送物品 {} 的有效变质时间必须为有限正数",
-                            item.id
-                        ));
-                    }
-                    cost += costs.orbital_drop_spoil_penalty / duration;
-                }
+                let cost = self.drop_cost(&item.id, quality_multiplier, costs)?;
                 (Location::Space, planet.clone(), None, cost)
             }
         };
