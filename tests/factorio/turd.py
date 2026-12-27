@@ -1,7 +1,7 @@
 """Exercise all Py AlienLife 3.1.9 TURD choices on a disposable Factorio map.
 
 python tests/factorio/turd.py --headless CLI --factorio GAME --mods MODS [--work NEW]
-python tests/factorio/turd.py --headless CLI --existing SCRIPT_OUTPUT [--derived NEW]
+python tests/factorio/turd.py --headless CLI --existing SCRIPT_OUTPUT [--package DIR] [--derived NEW]
 
 Both modes compare compiled rules with actual per-force observations. Optionally
 use --derived in either mode to materialize the 11 supported dumps for Rust tests.
@@ -193,10 +193,16 @@ def check_choices(rules, data, payload):
     assert set(replay["compilers"]) == {PROVIDER}
     assert json.loads(replay["capture"]) == data
     expected = {k: m["selected"] or "@none" for k, m in payload["masters"].items()}
+    rows = contributions(rules)
+    # Only the full selection paths guarantee an attributable effect per
+    # master. Shared unlocks, locked groups and residual mappings need not.
+    if data["force"] in PATHS:
+        compare({k: r["choice"] for k, r in rows.items() if k != "choices"},
+                {k: v for k, v in expected.items() if v != "@none"},
+                f'{data["force"]} rule source')
     expected.update({"@scope": "force", "@risk": "strict", "@first/numal": "@observed",
                      "@first/zungror": "@observed"})
     compare(replay["values"], {f"{PROVIDER}/{k}": v for k, v in expected.items()}, "choice")
-    rows = contributions(rules)
     assert rows["choices"]["choice"] == "force"
     for master, source in rows.items():
         if master == "choices":

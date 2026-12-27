@@ -1,6 +1,6 @@
 """Offline counterfactuals against the *independent* forces in turd.py.
 
-Run after turd.py with --headless CLI --existing PATH/TO/script-output.
+Run after turd.py with --headless CLI --existing PATH/TO/script-output [--package DIR].
 Never modifies the captured game state or requires existing player data.
 """
 import argparse
@@ -16,7 +16,7 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
-def run(cli, output, tmp):
+def run(cli, output, tmp, compiler=COMPILER):
     base = output / "data-raw-dump.json"
     captures = output / "turd"
     oracle = read(captures / "oracle.json")
@@ -30,7 +30,7 @@ def run(cli, output, tmp):
             file.write_text(json.dumps(source, ensure_ascii=False), encoding="utf-8")
             path = file
         args = [arg for key, value in edits.items() for arg in ("--set", f"{PROVIDER}/{key}={value}")]
-        return profile(cli, base, "--capture", path, "--compiler", COMPILER, *args)
+        return profile(cli, base, "--capture", path, "--compiler", compiler, *args)
 
     def rules(source, **edits):
         result = view(source, **edits)
@@ -65,7 +65,8 @@ def run(cli, output, tmp):
                 right = {json.dumps(e, sort_keys=True) for e in (actual or [])}
                 raise AssertionError((name, field, sorted(left - right)[:4], sorted(right - left)[:4]))
         live, replay = contributions(fresh), contributions(edited)
-        assert live.keys() == replay.keys() == chosen.keys() | {"choices"}
+        assert live.keys() == replay.keys() == chosen.keys() | {"choices"}, (
+            f"{name}: unexpected rule sources from {compiler}")
         assert all(live[master] == replay[master] for master in chosen)
         if name == "path1":
             assert "abacus" in live["arthurian-upgrade"]["enabled_recipes"]
@@ -211,6 +212,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--headless", type=Path, required=True)
     parser.add_argument("--existing", type=Path, required=True)
+    parser.add_argument("--package", type=Path, help="Use the installed compiler from package.py")
     args = parser.parse_args()
+    manifest = args.package / "profile.json" if args.package else COMPILER
     with tempfile.TemporaryDirectory(prefix="metatorio-turd-") as scratch:
-        run(args.headless.resolve(strict=True), args.existing.resolve(strict=True), Path(scratch))
+        run(args.headless.resolve(strict=True), args.existing.resolve(strict=True),
+            Path(scratch), manifest.resolve(strict=True))
