@@ -9,6 +9,7 @@ use crate::{
 use egui::Context;
 use metatorio_runtime::{
     AppMessage, ApplicationAction, Diagnostic, EditGuard, HistoryFocus, MachineReview, Runtime,
+    state::read::ReadSnapshot,
 };
 use metatorio_shell::{
     Host,
@@ -182,6 +183,13 @@ impl Session {
     }
     pub fn first_scope(&self) -> Option<Scope> {
         self.view.first_scope()
+    }
+
+    /// World snapshot used by the current frame, without taking the runtime lock.
+    /// It may trail the latest commit while the runtime is busy. Clone to pin it
+    /// across subsequent frames.
+    pub fn snapshot(&self) -> &ReadSnapshot {
+        &self.view.document
     }
 
     pub fn revision(&self) -> u64 {

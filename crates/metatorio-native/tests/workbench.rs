@@ -24,12 +24,28 @@ mod review;
 mod settings;
 
 fn published(session: &Session) -> ReadSnapshot {
-    session
-        .host()
-        .state()
-        .try_read(|r| r.state.read_snapshot())
-        .unwrap()
-        .expect("the worker has finished")
+    // Pin the displayed frame before checking it. Even after the command
+    // receipt, a preview may briefly own the runtime lock. Retry only the
+    // test's cross-check, never advance the UI to conceal a stale frame.
+    let shown = session.snapshot();
+    assert_eq!(shown.revision(), session.revision());
+    let host = session.host();
+    let start = Instant::now();
+    loop {
+        if let Some(current) = host
+            .state()
+            .try_read(|r| shown.is_current(&r.state))
+            .unwrap()
+        {
+            assert!(current, "the committed document has not reached the editor");
+            return shown.clone();
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "runtime stayed busy"
+        );
+        std::thread::yield_now();
+    }
 }
 
 fn assert_boiler(rows: ReadScope<'_>, index: usize, temperature: i32) {
@@ -369,6 +385,8 @@ fn a_busy_runtime_keeps_search_interactive_and_defers_receipts_until_the_new_fra
     let host = session.host();
     tick(&mut session, &ctx);
     assert_eq!(session.editor.match_count(), 7);
+    let first = session.snapshot().clone();
+    let scope = Scope::factory(ProjectId(1), FactoryId(2));
     session.send(scenario::cycle(7, 0)[0].1.clone());
     run_worker(&workers);
 
@@ -385,20 +403,38 @@ fn a_busy_runtime_keeps_search_interactive_and_defers_receipts_until_the_new_fra
             .unwrap()
             .unwrap()
     });
-    let published = held.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert!(published > session.revision());
+    let committed = held.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(committed > session.revision());
+    assert!(session.host().state().try_read(|_| ()).unwrap().is_none());
     session.editor.search("copper-plate".into());
     let before = tick(&mut session, &ctx);
     assert_eq!(session.editor.match_count(), 1);
     assert!(text(&before, "15").is_some());
+    assert_eq!(session.snapshot().revision(), first.revision());
+    assert_boiler(
+        session
+            .snapshot()
+            .scope(scope.project, scope.target)
+            .unwrap(),
+        0,
+        15,
+    );
     assert_eq!(session.pending(), 1);
     release.send(()).unwrap();
     worker.join().unwrap();
 
     let after = tick(&mut session, &ctx);
     assert_eq!(session.pending(), 0);
-    assert_eq!(session.revision(), published);
+    assert_eq!(session.revision(), committed);
     assert!(text(&after, "35").is_some());
+    assert_boiler(
+        published(&session)
+            .scope(scope.project, scope.target)
+            .unwrap(),
+        0,
+        35,
+    );
+    assert_boiler(first.scope(scope.project, scope.target).unwrap(), 0, 15);
 }
 
 #[test]
@@ -610,13 +646,34 @@ fn native_and_headless_match_real_factory_and_delivery_and_late_publications_are
     session.send(delivery.solve());
     finish(&mut session, &ctx);
     assert_eq!(session.editor.cost(), Some(remote));
-    session.host().publish_solution(Solution::Factory(&solved));
-    tick(&mut session, &ctx);
-    assert_eq!(session.editor.cost(), Some(remote));
+    let host = session.host();
+    let publish_late = |session: &mut Session, label: &str, expected: f64| {
+        host.publish_solution(Solution::Factory(&solved));
+        // A busy frame can defer both events. A marker on the same queue
+        // proves that the result was actually drained before we move on.
+        host.emit(
+            "command-error",
+            serde_json::json!([Diagnostic::new("marker", label)]),
+        );
+        let marker = format!("[marker] {label}");
+        let start = Instant::now();
+        loop {
+            let frame = tick(session, &ctx);
+            assert_eq!(session.editor.cost(), Some(expected));
+            if text(&frame, &marker).is_some() {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "missing {marker}"
+            );
+            std::thread::yield_now();
+        }
+    };
+    publish_late(&mut session, "other scope", remote);
     session.editor.select(ordinary);
     tick(&mut session, &ctx);
     assert_eq!(session.editor.cost(), Some(cost));
-    let host = session.host();
     let original = published(&session).export_document();
     session.send(scenario::cycle(7, 0)[0].1.clone());
     finish(&mut session, &ctx);
@@ -624,9 +681,7 @@ fn native_and_headless_match_real_factory_and_delivery_and_late_publications_are
     assert_ne!(original, edited);
     let after = session.editor.cost().expect("editor should recompute");
     assert!((cost - after).abs() > 1e-5);
-    host.publish_solution(Solution::Factory(&solved));
-    tick(&mut session, &ctx);
-    assert_eq!(session.editor.cost(), Some(after));
+    publish_late(&mut session, "old version", after);
     let stale = workers
         .block_on(app::dispatch_at(
             &host,
