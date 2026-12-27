@@ -60,7 +60,7 @@ impl<'a> PlanSource<'a> {
             || !live.unchanged_for_plan(
                 snapshot.revision,
                 snapshot.store.quality_order(),
-                snapshot.project_doc.settings.quality_limit.as_deref(),
+                snapshot.selected.settings.quality_limit.as_deref(),
             );
         if compare_table || inspections {
             Check::Read {
@@ -76,12 +76,9 @@ impl<'a> PlanSource<'a> {
         let (snapshot, scope) = self.inputs();
         // A local edit can be display-only (e.g. reordering prices). Compare
         // just this scope and its effective inputs, never a whole workspace.
-        view.calculation_project(snapshot.project, Some(scope), &snapshot.store)
+        view.resolved_inputs(snapshot.project, Some(scope), &snapshot.store)
             .is_ok_and(|current| {
-                !crate::settings::builtin_settings()
-                    .changes(&current, None, &snapshot.project_doc, None)
-                    .iter()
-                    .any(|change| change.impact.planning())
+                crate::settings::builtin_settings().same_plan(&current, &snapshot.selected)
             })
             && match self {
                 Self::Factory(f) => view

@@ -21,9 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::document::{ProjectDocument, UniverseDocument};
 use crate::id::{MechanicId, ProjectId, UniverseId};
-use crate::solve::{
-    SolveDiagnostics, apply_environment_to_game_state, make_game_state_with_accessibility,
-};
+use crate::solve::{SolveDiagnostics, apply_environment_to_game_state};
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -319,7 +317,7 @@ fn expand_prepared(
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 pub struct UniversePreviewEntry {
     pub id: MechanicId,
     pub flows: Vec<LocatedFlow>,
@@ -327,7 +325,7 @@ pub struct UniversePreviewEntry {
     pub solar_balance: Option<metatorio_core::SolarBalance>,
 }
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 pub struct UniversePreview {
     pub mechanics: Vec<UniversePreviewEntry>,
     pub sources: Vec<LocatedDualVar>,
@@ -363,12 +361,13 @@ pub(crate) fn scoped_inputs<R>(
     let local = if universe.overrides.is_empty() {
         None
     } else {
-        let options = project_accessibility_options(&selected);
-        (options != project_accessibility_options(project))
+        let options = selected.accessibility_options();
+        (options != project_accessibility_options(&project.settings, &project.planning))
             .then(|| metatorio_core::compute_accessibility(store, &options))
     };
     run(&UniverseInputs::selected(
         store,
+        project.id,
         &selected,
         universe,
         local.as_ref().unwrap_or(accessibility),
@@ -734,7 +733,7 @@ pub(crate) fn solve_universe_inner(
             }
             return Ok(UniverseSolveResult {
                 revision: 0,
-                project: project.id,
+                project: inputs.project_id,
                 universe: universe.id,
                 status: UniverseSolveStatus::NotSolved {
                     description,
@@ -768,7 +767,7 @@ pub(crate) fn solve_universe_inner(
 
     Ok(UniverseSolveResult {
         revision: 0,
-        project: project.id,
+        project: inputs.project_id,
         universe: universe.id,
         status: UniverseSolveStatus::Solved {
             cost,
@@ -921,14 +920,11 @@ mod tests {
             for amount in [1.0, 4.0, 0.25, 1.0] {
                 edited.targets[0].amount = amount;
                 edited.target_expressions[0].constant = 2.0 * amount;
-                let warm = solve_universe_inner(
-                    &UniverseInputs::selected(&store, &project, &edited, &Default::default()),
-                    &edited,
-                    Some(&session),
-                    None,
-                    |_| {},
-                )
-                .unwrap();
+                let warm =
+                    scoped_inputs(&store, &project, &edited, &Default::default(), |inputs| {
+                        solve_universe_inner(inputs, &edited, Some(&session), None, |_| {})
+                    })
+                    .unwrap();
                 let cold = solve_universe(&store, &project, &edited, &Default::default()).unwrap();
                 let UniverseSolveStatus::Solved { cost, flows, .. } = warm.status else {
                     panic!("expected feasible edit");

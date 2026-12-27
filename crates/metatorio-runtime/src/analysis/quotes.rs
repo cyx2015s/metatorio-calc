@@ -31,7 +31,7 @@ pub struct RecipeQuotes {
 impl AnalysisSnapshot {
     fn exclude_disabled(&self, rows: &mut RecipeIndex) {
         if let Self::Factory(s) = self
-            && s.project_doc.planning.preserve_existing_mechanics
+            && s.selected.planning.preserve_existing_mechanics
         {
             for row in &s.factory_doc.mechanics {
                 if !row.enabled
@@ -102,8 +102,7 @@ impl AnalysisSnapshot {
                 let access = s.resolve_accessibility();
                 let game = s.game_state(&access);
                 let ctx = Context::new(&s.store, &game);
-                let options =
-                    solve::factory_options(&game, &s.project_doc, &s.factory_doc, &access);
+                let options = solve::factory_options(&game, &s.selected, &s.factory_doc, &access);
                 let set = solve::enumerate_factory_candidates(
                     s,
                     &ctx,
@@ -207,7 +206,7 @@ impl RecipeQuotes {
                         let targets = solve::inputs::targets(&doc.targets);
                         let (problem, _) = solve::build_factory_problem(
                             &s.store,
-                            &s.project_doc,
+                            &s.selected,
                             &doc,
                             &game,
                             targets,

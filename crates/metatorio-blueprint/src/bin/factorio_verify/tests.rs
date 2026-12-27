@@ -38,8 +38,9 @@ fn solved_layout_uses_the_selected_table_access_and_surface() {
         let snapshot = &solved.snapshot;
         assert_eq!(snapshot.factory_doc.id, FactoryId(12));
         assert!(snapshot.has_cached_accessibility());
-        assert!(snapshot.project_doc.factories.is_empty());
-        assert!(snapshot.project_doc.settings.ignore_productivity);
+        assert_eq!(snapshot.project, ProjectId(8));
+        assert_eq!(snapshot.resolved_context_id, "survey");
+        assert!(snapshot.selected.settings.ignore_productivity);
         assert_eq!(solved.game.qualities, ["normal", "rare"]);
         assert_eq!(solved.game.max_quality, 0);
         assert_eq!(solved.game.entities_require_heating, surface.is_none());

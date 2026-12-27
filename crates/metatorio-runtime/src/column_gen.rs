@@ -1089,7 +1089,7 @@ pub(crate) fn plan_universe_selected(
     use crate::universe::UniverseVarId;
     use metatorio_core::{LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location};
 
-    let (store, project_doc, universe_doc, accessibility) = inputs.parts();
+    let (store, effective, universe_doc, accessibility) = inputs.parts();
     let budgets = &universe_doc.budgets;
     if !supports_budgets(budgets)
         || (!budgets.is_empty()
@@ -1113,7 +1113,7 @@ pub(crate) fn plan_universe_selected(
         store,
         planet_locations,
         inputs.qualities(),
-        project_doc.settings.orbital_transport_costs.clone(),
+        effective.settings.orbital_transport_costs.clone(),
     );
 
     if !budgets.is_empty() {
@@ -1188,7 +1188,7 @@ pub(crate) fn plan_universe_selected(
         }
     }
 
-    if project_doc.planning.preserve_existing_mechanics {
+    if effective.planning.preserve_existing_mechanics {
         for mechanic in crate::auto_plan::existing::additional_located(universe_doc, &entries) {
             transport_pool.mark_added(mechanic);
             let id = MechanicId(next_mechanic);
@@ -1355,7 +1355,7 @@ pub(crate) fn plan_universe_selected(
             for (g_idx, c_idx, rc) in price_all_groups(
                 &lp.groups,
                 &ctx,
-                &project_doc.settings.orbital_transport_costs,
+                &effective.settings.orbital_transport_costs,
                 local_duals,
                 phase1_zero_cost,
                 local_prices,
@@ -1402,7 +1402,7 @@ pub(crate) fn plan_universe_selected(
                 let penalty = crate::solve::recipe_item_flow_penalty(
                     &mech,
                     &var.flow,
-                    &project_doc.settings.orbital_transport_costs,
+                    &effective.settings.orbital_transport_costs,
                 );
                 master
                     .add_flow_with_side_rows(
@@ -1434,7 +1434,7 @@ pub(crate) fn plan_universe_selected(
                     store,
                     base_game,
                     &located,
-                    &project_doc.settings.orbital_transport_costs,
+                    &effective.settings.orbital_transport_costs,
                 )
                 .map_err(|e| (e, Vec::new()))?;
                 let mech_id = MechanicId(*next_mechanic);

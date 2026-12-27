@@ -93,7 +93,7 @@ fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transf
         );
         let snap = r.settings_snapshot(P, Some(s)).unwrap();
         assert_eq!(
-            snap.project_doc.inspection_settings.get::<Top>(),
+            snap.selected.extensions.value::<Top>(),
             Some(if s == F { &12 } else { &BIG })
         );
     }
@@ -391,7 +391,7 @@ fn reports_observe_only_their_effective_inspection_fields() {
     assert!(f.inspections_current(&r));
     assert!(!u.inspections_current(&r));
     assert!(f.current(&r) && u.current(&r));
-    assert_eq!(u.inspection_settings().get::<Top>(), Some(&5));
+    assert_eq!(u.inspection_settings().value::<Top>(), Some(&5));
     r.dispatch(message(Some(F), Action::Reset)).unwrap();
     assert!(!f.inspections_current(&r));
     assert!(f.current(&r));
@@ -440,13 +440,10 @@ fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
     assert_eq!(local.get::<Counter>(), Some(&Counter(BIG)));
     assert_eq!(local.raw("unavailable.list@1"), Some(absent));
     assert_eq!(
-        f.project_doc.inspection_settings.get::<Counter>(),
+        f.selected.extensions.value::<Counter>(),
         Some(&Counter(BIG))
     );
-    assert_eq!(
-        u.project_doc.inspection_settings.get::<Counter>(),
-        Some(&Counter(19))
-    );
+    assert_eq!(u.selected.extensions.value::<Counter>(), Some(&Counter(19)));
     assert_eq!(ENCODED.load(Relaxed), 0);
 
     assert_eq!(serde_json::to_value(local).unwrap(), data);

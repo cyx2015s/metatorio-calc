@@ -9,7 +9,8 @@ use std::cell::OnceCell;
 
 pub(crate) struct UniverseInputs<'a> {
     store: &'a PrototypeStore,
-    project: &'a ProjectDocument,
+    pub(super) project_id: ProjectId,
+    project: &'a crate::ResolvedSettings,
     universe: &'a UniverseDocument,
     accessibility: &'a Accessibility,
     base: OnceCell<GameState>,
@@ -17,7 +18,13 @@ pub(crate) struct UniverseInputs<'a> {
 
 impl crate::solve::UniverseSnapshot {
     pub(crate) fn universe_inputs<'a>(&'a self, access: &'a Accessibility) -> UniverseInputs<'a> {
-        UniverseInputs::selected(&self.store, &self.project_doc, &self.universe_doc, access)
+        UniverseInputs::selected(
+            &self.store,
+            self.project,
+            &self.selected,
+            &self.universe_doc,
+            access,
+        )
     }
 
     /// Expand the captured rows with the same effective settings as solve_with.
@@ -35,12 +42,14 @@ impl crate::solve::UniverseSnapshot {
 impl<'a> UniverseInputs<'a> {
     pub(super) fn selected(
         store: &'a PrototypeStore,
-        project: &'a ProjectDocument,
+        project_id: ProjectId,
+        project: &'a crate::ResolvedSettings,
         universe: &'a UniverseDocument,
         accessibility: &'a Accessibility,
     ) -> Self {
         Self {
             store,
+            project_id,
             project,
             universe,
             accessibility,
@@ -52,7 +61,7 @@ impl<'a> UniverseInputs<'a> {
         &self,
     ) -> (
         &'a PrototypeStore,
-        &'a ProjectDocument,
+        &'a crate::ResolvedSettings,
         &'a UniverseDocument,
         &'a Accessibility,
     ) {
@@ -60,9 +69,8 @@ impl<'a> UniverseInputs<'a> {
     }
 
     pub(crate) fn base(&self) -> &GameState {
-        self.base.get_or_init(|| {
-            make_game_state_with_accessibility(self.store, self.project, self.accessibility)
-        })
+        self.base
+            .get_or_init(|| self.project.game_state(self.store, self.accessibility))
     }
 
     pub(crate) fn qualities(&self) -> &[String] {

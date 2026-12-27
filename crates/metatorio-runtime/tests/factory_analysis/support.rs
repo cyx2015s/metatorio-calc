@@ -5,8 +5,6 @@ use super::*;
 #[cfg(feature = "highs")]
 use metatorio_core::Accessible;
 use metatorio_runtime::universe::UniverseSolveStatus;
-#[cfg(feature = "highs")]
-use metatorio_runtime::universe::preview_universe;
 use metatorio_solver::LpSolver;
 
 fn setup(
@@ -325,12 +323,7 @@ fn unused_remote_cards_can_be_removed_without_invalidating_natural_supply_budget
             assert_eq!(located_rows(&rt.state.read_snapshot()).len(), 1);
             check_history(&mut rt, before);
             let snapshot = rt.universe_snapshot_inputs(PROJECT, UNIVERSE).unwrap();
-            let preview = preview_universe(
-                &snapshot.store,
-                &snapshot.project_doc,
-                &snapshot.universe_doc,
-                &snapshot.resolve_accessibility(),
-            );
+            let preview = snapshot.preview();
             assert!(preview.sources.contains(&LocatedDualVar::new(
                 Location::planet("remote"),
                 DualVar::Entity(id("patch"))

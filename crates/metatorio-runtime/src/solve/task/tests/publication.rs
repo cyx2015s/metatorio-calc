@@ -179,7 +179,7 @@ fn a_storeless_sibling_edit_cannot_lower_a_captured_implicit_limit() {
         .resolve()
         .unwrap();
     assert_eq!(
-        factory.project_doc.settings.quality_limit.as_deref(),
+        factory.selected.settings.quality_limit.as_deref(),
         Some("rare")
     );
     rt.state

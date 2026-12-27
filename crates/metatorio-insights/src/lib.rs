@@ -7,7 +7,10 @@ use metatorio_runtime::analysis::{
     AnalysisReport, AnalysisResult, AnalysisScope, PlanInspection, PlanUsage, SupplyUsage,
 };
 
-use metatorio_runtime::settings::{InspectionRegistry, InspectionSettings, SettingField};
+use metatorio_runtime::{
+    LocalSettings,
+    settings::{InspectionRegistry, SettingField},
+};
 
 mod catalog;
 mod equipment;
@@ -35,12 +38,12 @@ pub struct PointViewV1<'a> {
     /// The exact catalog pinned by the solve. A standalone inspection of
     /// an exported report has no catalog and cannot infer one by name.
     pub catalog: Option<&'a PrototypeCatalog>,
-    settings: &'a InspectionSettings,
+    settings: &'a LocalSettings,
 }
 
 impl PointViewV1<'_> {
     pub fn setting<F: SettingField>(&self) -> Option<&F::Value> {
-        self.settings.get::<F>()
+        self.settings.value::<F>()
     }
 }
 
@@ -133,7 +136,7 @@ impl Inspectors {
         candidates: bool,
         report: &mut AnalysisReport,
     ) -> Result<(), String> {
-        self.inspect_with_settings(scope, candidates, report, &self.settings.defaults())
+        self.inspect_with_settings(scope, candidates, report, self.settings.defaults())
     }
 
     pub fn inspect_with_settings(
@@ -141,7 +144,7 @@ impl Inspectors {
         scope: AnalysisScope,
         candidates: bool,
         report: &mut AnalysisReport,
-        settings: &InspectionSettings,
+        settings: &LocalSettings,
     ) -> Result<(), String> {
         self.inspect_point_set(scope, candidates, report, settings, None)
     }
@@ -182,7 +185,7 @@ impl Inspectors {
         scope: AnalysisScope,
         candidates: bool,
         report: &mut AnalysisReport,
-        settings: &InspectionSettings,
+        settings: &LocalSettings,
         catalog: Option<&PrototypeCatalog>,
     ) -> Result<(), String> {
         let AnalysisResult::Frontier(frontier) = &mut report.result else {

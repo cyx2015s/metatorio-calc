@@ -234,7 +234,7 @@ impl LogisticsCatalog {
             return Self::from_store_with_equipment(store, ports, Some(access), true);
         }
         let mut placeable = placeable_entities(store, Some(access));
-        if !snapshot.project_doc.planning.ignore_surface_conditions
+        if !snapshot.selected.planning.ignore_surface_conditions
             && let Some(surface) = crate::surface::Surface::of(store, settings)
         {
             placeable.retain(|name| surface.allows(name));

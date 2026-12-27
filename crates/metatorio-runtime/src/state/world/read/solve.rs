@@ -62,38 +62,16 @@ impl ReadSnapshot {
         &self,
         project: ProjectId,
         scope: AnalysisScope,
-        captured: &InspectionSettings,
+        captured: &crate::LocalSettings,
     ) -> bool {
         self.0
             .scope(project, scope)
             .and_then(|id| self.0.inspectors().resolve(self.world(), id).ok())
-            .is_some_and(|layer| captured.same_values(&layer))
+            .is_some_and(|layer| captured.same_inspections(&layer))
     }
 
     pub fn project_context(&self, project: ProjectId) -> Result<Option<&str>, RuntimeError> {
         self.0.catalog(project)
-    }
-
-    pub(crate) fn calculation_project(
-        &self,
-        project: ProjectId,
-        target: Option<AnalysisScope>,
-        store: &PrototypeStore,
-    ) -> Result<ProjectDocument, RuntimeError> {
-        let selected = self.resolved_inputs(project, target, store)?;
-        Ok(ProjectDocument {
-            id: project,
-            name: self
-                .project_name(project)
-                .ok_or(RuntimeError::ProjectNotFound(project))?
-                .to_owned(),
-            context_id: self.project_context(project)?.map(str::to_owned),
-            settings: selected.settings,
-            planning: selected.planning,
-            inspection_settings: InspectionSettings::capture(selected.extensions),
-            factories: Vec::new(),
-            universes: Vec::new(),
-        })
     }
 
     pub(crate) fn factory_document(

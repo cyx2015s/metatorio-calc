@@ -155,16 +155,12 @@ pub(crate) async fn universe_row_preview(
                 .ok_or_else(|| "机制不存在".into())
         },
         |entry, inputs, accessibility| {
-            let game = metatorio_runtime::solve::make_game_state_with_accessibility(
-                &inputs.store,
-                &inputs.project_doc,
-                accessibility,
-            );
+            let game = inputs.base_game_state(accessibility);
             let preview = universe::preview_universe_entry(
                 &inputs.store,
                 &game,
                 &entry,
-                &inputs.project_doc.settings.orbital_transport_costs,
+                &inputs.selected.settings.orbital_transport_costs,
             );
             (entry, preview)
         },
@@ -226,16 +222,12 @@ pub async fn mechanic_columns(
                     .collect())
             }
             Selected::Located(entry) => {
-                let game = metatorio_runtime::solve::make_game_state_with_accessibility(
-                    &inputs.store,
-                    &inputs.project_doc,
-                    accessibility,
-                );
+                let game = inputs.base_game_state(accessibility);
                 let variants = universe::expand_universe_entry(
                     &inputs.store,
                     &game,
                     &entry,
-                    &inputs.project_doc.settings.orbital_transport_costs,
+                    &inputs.selected.settings.orbital_transport_costs,
                 )?;
                 Ok(variants
                     .into_iter()

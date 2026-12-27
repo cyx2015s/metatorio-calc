@@ -221,7 +221,7 @@ fn factory(snapshot: &SolveSnapshot) -> Result<Problem, RuntimeError> {
     // temperature, fuel category or heat grade into the conversion graph.
     let (base, _) = solve::build_factory_problem(
         store,
-        &snapshot.project_doc,
+        &snapshot.selected,
         doc,
         &game,
         solve::inputs::targets(&doc.targets),

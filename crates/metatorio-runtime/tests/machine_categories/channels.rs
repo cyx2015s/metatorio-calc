@@ -103,12 +103,7 @@ fn saved_empty_towers_stop_production_preview_review_and_writeback() {
         }
         let f = rt.solve_snapshot_inputs(P, F).unwrap();
         let u = rt.universe_snapshot_inputs(P, U).unwrap();
-        let preview = universe::preview_universe(
-            &u.store,
-            &u.project_doc,
-            &u.universe_doc,
-            &Accessibility::default(),
-        );
+        let preview = u.preview_with(&Accessibility::default());
         let entry = &preview.mechanics[0];
         assert!(entry.flows.is_empty());
         assert!(entry.error.as_deref().unwrap().contains("AM1"));

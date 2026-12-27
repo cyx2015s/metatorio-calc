@@ -49,14 +49,14 @@ fn async_selection_matches_the_synchronous_transaction_across_sibling_edits() {
         assert_eq!(
             r.settings_snapshot(P, target)
                 .unwrap()
-                .project_doc
+                .selected
                 .planning
                 .enumerate_modules,
             [IdWithQuality::new("boost", "rare")],
         );
         assert_eq!(
             effective(&r, B)
-                .project_doc
+                .selected
                 .planning
                 .enumerate_modules
                 .is_empty(),
@@ -125,7 +125,7 @@ fn masked_defaults_do_not_invalidate_the_scoped_selection() {
         let result = work.resolve().unwrap().publish(&mut r).unwrap();
         assert!(result.changed);
         assert_eq!(
-            effective(&r, scope).project_doc.planning.enumerate_modules,
+            effective(&r, scope).selected.planning.enumerate_modules,
             [IdWithQuality::new("boost", "rare")]
         );
     }

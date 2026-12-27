@@ -523,8 +523,9 @@ fn a_blueprint_uses_the_captured_store_for_its_dump_and_its_graph() {
     }
     runtime.set_active_context(Some("A".into()));
     let following = |rt: &Runtime| {
-        rt.solve_snapshot_inputs(ProjectId(8), FactoryId(9))
-            .unwrap()
+        let task = rt.factory_task(ProjectId(8), FactoryId(9)).unwrap();
+        assert!(task.view().project_context(ProjectId(8)).unwrap().is_none());
+        task.resolve().unwrap()
     };
     let first = following(&runtime);
     runtime.set_active_context(Some("B".into()));
@@ -533,8 +534,7 @@ fn a_blueprint_uses_the_captured_store_for_its_dump_and_its_graph() {
     assert_eq!(first.resolved_context_id, "A");
     assert_eq!(second.resolved_context_id, "B");
     assert_eq!(pinned.resolved_context_id, "A");
-    assert!(first.project_doc.context_id.is_none());
-    assert!(second.project_doc.context_id.is_none());
+    assert_eq!(runtime.state.project_context(P).unwrap(), Some("A"));
     assert!(std::sync::Arc::ptr_eq(&pinned.store, &first.store));
     assert!(std::sync::Arc::ptr_eq(&pinned.graph, &first.graph));
     assert!(!std::sync::Arc::ptr_eq(&first.store, &second.store));

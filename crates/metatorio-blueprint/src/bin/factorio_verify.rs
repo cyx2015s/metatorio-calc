@@ -3120,11 +3120,7 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                                     .collect(),
                             )
                         }),
-                        ignore_productivity: solved
-                            .snapshot
-                            .project_doc
-                            .settings
-                            .ignore_productivity,
+                        ignore_productivity: solved.snapshot.selected.settings.ignore_productivity,
                         slug: cfg.slug.to_string(),
                         planet: cfg.planet.to_string(),
                         lab_properties: cfg.probe.and_then(|_| {

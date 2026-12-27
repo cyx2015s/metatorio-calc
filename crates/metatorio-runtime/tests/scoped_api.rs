@@ -89,13 +89,14 @@ fn direct_solve_preview_and_detached_draft_apply_their_own_bonus() {
     assert_eq!(expected, 0.5);
     let project = &runtime.state.export_project(P).unwrap();
     let u = &project.universes[0];
-    for p in [project, &snap.project_doc] {
-        assert_eq!(
-            load(solve_universe(&snap.store, p, u, &access).unwrap()),
-            expected
-        );
-        assert_eq!(output(&snap.store, p, u, "normal"), 2.);
-    }
+    assert_eq!(
+        load(solve_universe(&snap.store, project, u, &access).unwrap()),
+        expected
+    );
+    assert_eq!(load(snap.solve_with(&access).unwrap()), expected);
+    assert_eq!(output(&snap.store, project, u, "normal"), 2.);
+    let draft_preview = preview_universe(&snap.store, project, u, &access);
+    assert_eq!(draft_preview, snap.preview_with(&access));
 
     let mut draft = u.clone();
     draft.overrides = serde_json::from_value(json!([
@@ -214,7 +215,7 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
     let mut snap = runtime.universe_snapshot_inputs(P, U).unwrap();
     let access = snap.resolve_accessibility();
     assert_eq!(
-        snap.project_doc.settings.solver,
+        snap.selected.settings.solver,
         metatorio_runtime::LpSolver::Highs
     );
     let recipe = |selected: &[LocatedMechanic]| {

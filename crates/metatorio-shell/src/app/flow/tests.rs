@@ -66,9 +66,10 @@ async fn batch_preserves_order_empty_rows_quality_temperature_and_environment() 
     let snapshot = {
         let runtime = host.state().runtime.lock().unwrap();
         let inputs = runtime.project_settings_snapshot(PROJECT).unwrap();
-        assert!(inputs.project_doc.factories.is_empty());
-        assert!(inputs.project_doc.universes.is_empty());
-        runtime.solve_snapshot_inputs(PROJECT, FACTORY).unwrap()
+        let snapshot = runtime.solve_snapshot_inputs(PROJECT, FACTORY).unwrap();
+        assert_eq!(inputs.selected, snapshot.selected);
+        assert_eq!(inputs.revision, snapshot.revision);
+        snapshot
     };
     let rows = vec![
         (3, MechanicId(13)),

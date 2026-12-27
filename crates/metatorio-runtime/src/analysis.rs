@@ -227,10 +227,10 @@ impl Runtime {
 impl AnalysisSnapshot {
     /// A read-only provider sees effective values from the same frozen scope
     /// as the candidate plan, never the mutable host or the project default alone.
-    pub fn inspection_settings(&self) -> &crate::settings::InspectionSettings {
+    pub fn inspection_settings(&self) -> &crate::LocalSettings {
         match self {
-            Self::Factory(f) => &f.project_doc.inspection_settings,
-            Self::Universe(u) => &u.project_doc.inspection_settings,
+            Self::Factory(f) => &f.selected.extensions,
+            Self::Universe(u) => &u.selected.extensions,
         }
     }
 
@@ -316,7 +316,7 @@ impl AnalysisSnapshot {
         let result = match self {
             Self::Factory(snapshot) => {
                 let store = &snapshot.store;
-                let project = &snapshot.project_doc;
+                let project = &snapshot.selected;
                 let mut factory = snapshot.factory_doc.clone();
                 let game = snapshot.game_state(&access);
                 if candidates || quote {

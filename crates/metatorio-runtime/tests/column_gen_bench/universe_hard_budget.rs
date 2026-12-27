@@ -169,7 +169,7 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
         // production and transport columns before any feasible solution exists.
         let (used, cost, stats) = solve_universe_autoplan_column_gen(
             &basis.store,
-            &basis.project_doc,
+            &doc.projects[0],
             &basis.universe_doc,
             &basis.resolve_accessibility(),
             |_, _| {},
@@ -289,7 +289,7 @@ fn check_side(weight: f64, cap: Option<f64>, needs_ore: bool) {
         .unwrap();
     let (_, cost, stats) = solve_universe_autoplan_column_gen(
         &basis.store,
-        &basis.project_doc,
+        &doc.projects[0],
         &basis.universe_doc,
         &basis.resolve_accessibility(),
         |_, _| {},
@@ -363,7 +363,7 @@ fn strict_sink_verification_cannot_replace_a_required_drop_with_a_free_local_sou
             .unwrap();
         let (used, cost, stats) = solve_universe_autoplan_column_gen(
             &basis.store,
-            &basis.project_doc,
+            &doc.projects[0],
             &basis.universe_doc,
             &basis.resolve_accessibility(),
             |_, _| {},
@@ -410,7 +410,7 @@ fn a_soft_cap_or_tiny_deferred_price_uses_the_complete_objective() {
                 .unwrap();
             let rejected = solve_universe_autoplan_column_gen(
                 &basis.store,
-                &basis.project_doc,
+                &doc.projects[0],
                 &basis.universe_doc,
                 &basis.resolve_accessibility(),
                 |_, _| panic!("must reject before solving (soft={soft})"),
@@ -457,7 +457,7 @@ fn located_pricing_requires_explicit_valid_origins_and_keeps_expression_only_tar
     let price = |draft: &metatorio_runtime::UniverseDocument| {
         solve_universe_autoplan_column_gen(
             &input.store,
-            &input.project_doc,
+            &doc.projects[0],
             draft,
             &input.resolve_accessibility(),
             |_, _| {},

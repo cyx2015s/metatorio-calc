@@ -73,12 +73,7 @@ fn prepare(override_for_soplex: bool) {
         for (id, universe) in project.universes() {
             let snapshot = runtime.universe_snapshot_inputs(project.id(), id).unwrap();
             let accessibility = snapshot.resolve_accessibility();
-            let preview = metatorio_runtime::universe::preview_universe(
-                &snapshot.store,
-                &snapshot.project_doc,
-                &snapshot.universe_doc,
-                &accessibility,
-            );
+            let preview = snapshot.preview_with(&accessibility);
             let errors: Vec<_> = preview
                 .mechanics
                 .iter()

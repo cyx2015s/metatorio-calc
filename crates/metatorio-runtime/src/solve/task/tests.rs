@@ -45,8 +45,7 @@ fn captured_scopes_keep_their_own_settings_and_lazy_graph_across_reinstall() {
     // and its pre-existing quality calculation, without taking a task.
     let original = r.state.export_project(P).unwrap();
     let store = r.context_arc(P).unwrap();
-    let effective =
-        |scope| original.settings_only(original.resolved_inputs(Some(scope), &store).unwrap());
+    let effective = |scope| original.resolved_inputs(Some(scope), &store).unwrap();
     r.dispatch(AppMessage::Factory {
         project: P,
         factory: F,
@@ -59,20 +58,23 @@ fn captured_scopes_keep_their_own_settings_and_lazy_graph_across_reinstall() {
     let second = second.resolve().unwrap();
     let settings = settings.resolve().unwrap();
     assert_eq!(first.factory_doc, original.factories[0]);
-    assert_eq!(first.project_doc, effective(AnalysisScope::Factory(F)));
+    assert_eq!(first.selected, effective(AnalysisScope::Factory(F)));
     assert_eq!(first.solve_generation, Some(0));
     assert_eq!(second.universe_doc, original.universes[0]);
-    assert_eq!(second.project_doc, effective(AnalysisScope::Universe(U)));
+    assert_eq!(second.selected, effective(AnalysisScope::Universe(U)));
     assert_eq!(
-        first.project_doc.settings.quality_limit.as_deref(),
+        first.selected.settings.quality_limit.as_deref(),
         Some("rare")
     );
     assert_eq!(
-        second.project_doc.settings.quality_limit.as_deref(),
+        second.selected.settings.quality_limit.as_deref(),
         Some("normal")
     );
-    assert_eq!(settings.project_doc.settings, first.project_doc.settings);
-    assert!(first.project_doc.factories.is_empty() && second.project_doc.universes.is_empty());
+    assert_eq!(settings.selected.settings, first.selected.settings);
+    assert_eq!(first.project, P);
+    assert_eq!(second.project, P);
+    assert_eq!(first.resolved_context_id, "game");
+    assert_eq!(second.resolved_context_id, "game");
     assert!(Arc::ptr_eq(&first.store, &store));
     assert!(Arc::ptr_eq(&first.graph, graph.get().unwrap()));
     assert!(Arc::ptr_eq(&second.graph, graph.get().unwrap()));
@@ -193,7 +195,7 @@ fn extracted_dtos_cannot_use_the_sealed_publication_shortcut() {
     assert!(!r.document_matches(&ordinary));
     assert!(r.publish_plan(&ordinary, vec![]).is_err());
     let mut universe = r.universe_snapshot_inputs(P, U).unwrap();
-    universe.inputs.project_doc.settings.quality_limit = Some("rare".into());
+    universe.inputs.selected.settings.quality_limit = Some("rare".into());
     assert!(!r.universe_document_matches(&universe));
     assert!(r.publish_universe_plan(&universe, vec![]).is_err());
     assert_eq!(r.state.revision, 0);

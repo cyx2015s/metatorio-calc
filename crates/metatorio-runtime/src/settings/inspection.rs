@@ -136,17 +136,6 @@ impl InspectionSettings {
     fn bound(&self, key: SettingKey) -> Option<&SettingValue> {
         self.values.get(key.name())?.value()
     }
-    pub(crate) fn same_values(&self, layer: &LocalSettings) -> bool {
-        // A report also depends on serialized display data that a
-        // provider's PartialEq may intentionally leave out.
-        self.values
-            .values()
-            .filter_map(Entry::value)
-            .eq(layer.iter())
-            && layer.iter().all(|entry| {
-                encoded(entry).is_ok_and(|json| self.raw(entry.key().name()) == Some(json.as_str()))
-            })
-    }
     /// Resolved by RuntimeState from the active host. Preserve the same wire
     /// representation used in files and by display editors, including u64.
     pub fn effective(settings: &ResolvedSettings) -> Self {
@@ -175,6 +164,18 @@ impl InspectionSettings {
         self.values
             .insert(key.to_owned(), Entry::Typed(value, text.into()));
         Ok(changed)
+    }
+}
+
+impl LocalSettings {
+    /// Reports also see serialized display data which an inspector's
+    /// PartialEq may intentionally omit. Solvers never need this comparison.
+    pub(crate) fn same_inspections(&self, other: &Self) -> bool {
+        self == other
+            && self.iter().zip(other.iter()).all(|(left, right)| {
+                Arc::ptr_eq(&left.value, &right.value)
+                    || matches!((encoded(left), encoded(right)), (Ok(a), Ok(b)) if a == b)
+            })
     }
 }
 
@@ -230,8 +231,8 @@ impl InspectionRegistry {
         self.defaults.set(v);
         Ok(())
     }
-    pub fn defaults(&self) -> InspectionSettings {
-        InspectionSettings::capture(self.defaults.clone())
+    pub fn defaults(&self) -> &LocalSettings {
+        &self.defaults
     }
     pub fn controls(&self) -> &[InspectionControl] {
         &self.controls

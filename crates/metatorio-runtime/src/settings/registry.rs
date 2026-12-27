@@ -257,7 +257,9 @@ impl SettingRegistry {
 
     /// Compare linked components directly. Equal values can still change
     /// ownership and invalidate an open editor without changing a solve.
-    pub(crate) fn component_changes(
+    /// Compare the same entity in two World snapshots. The flag means a
+    /// local component changed, as opposed to a new inherited value only.
+    pub fn component_changes(
         &self,
         a: &World,
         b: &World,
@@ -282,37 +284,12 @@ impl SettingRegistry {
         Ok((stored, changes))
     }
 
-    /// Compare published values, not messages or world-local entity handles.
-    /// Both sparse layers are sorted, so each one is read at most once.
-    pub fn changes(
-        &self,
-        before: &ProjectDocument,
-        old: Option<&LocalSettings>,
-        after: &ProjectDocument,
-        new: Option<&LocalSettings>,
-    ) -> Vec<SettingChange> {
-        let mut changes = Vec::new();
-        let mut left = old.into_iter().flat_map(LocalSettings::iter).peekable();
-        let mut right = new.into_iter().flat_map(LocalSettings::iter).peekable();
-        for &key in &self.keys {
-            // A wider host registry may have its own fields interleaved
-            // with these columns. Do not let one mask subsequent changes.
-            while left.next_if(|v| v.key() < key.1).is_some() {}
-            while right.next_if(|v| v.key() < key.1).is_some() {}
-            let a = left.next_if(|v| v.key() == key.1);
-            let b = right.next_if(|v| v.key() == key.1);
-            let ownership_changed = a.is_some() != b.is_some();
-            let value_changed = key.0.changed(before, a, after, b);
-            if ownership_changed || value_changed {
-                changes.push(SettingChange {
-                    key: key.1,
-                    ownership_changed,
-                    value_changed,
-                    impact: key.1.impact(),
-                });
-            }
-        }
-        changes
+    /// A detached plan can be edited by its caller. Compare every registered
+    /// planning dependency even when the document's revision is unchanged.
+    pub(crate) fn same_plan(&self, a: &ResolvedSettings, b: &ResolvedSettings) -> bool {
+        self.keys
+            .iter()
+            .all(|Binding(field, key)| !key.impact().planning() || field.same_resolved(a, b))
     }
 }
 
@@ -387,13 +364,7 @@ pub(super) trait Column: Sync + Send {
     ) -> Result<(), RuntimeError>;
     fn equal(&self, a: &SettingValue, b: &SettingValue) -> bool;
     fn different(&self, a: &World, b: &World, id: Entity) -> Result<bool, RuntimeError>;
-    fn changed(
-        &self,
-        before: &ProjectDocument,
-        a: Option<&SettingValue>,
-        after: &ProjectDocument,
-        b: Option<&SettingValue>,
-    ) -> bool;
+    fn same_resolved(&self, a: &ResolvedSettings, b: &ResolvedSettings) -> bool;
     fn capture(&self, value: &ResolvedSettings) -> SettingValue;
     fn apply(&self, v: &SettingValue, out: &mut ResolvedSettings);
     fn owns(&self, world: &World, entity: Entity) -> bool;
@@ -477,30 +448,15 @@ impl<F: SettingField> Column for Typed<F> {
     fn equal(&self, a: &SettingValue, b: &SettingValue) -> bool {
         a.typed::<F>() == b.typed::<F>()
     }
-    fn changed(
-        &self,
-        before: &ProjectDocument,
-        a: Option<&SettingValue>,
-        after: &ProjectDocument,
-        b: Option<&SettingValue>,
-    ) -> bool {
-        if a.into_iter()
-            .chain(b)
-            .any(|v| v.field.0.marker() != TypeId::of::<F>())
-        {
-            return true;
-        }
-        let a = a.map(SettingValue::typed::<F>);
-        let b = b.map(SettingValue::typed::<F>);
-        if let (Some(a), Some(b)) = (a, b) {
-            return a != b;
-        }
+    fn same_resolved(&self, a: &ResolvedSettings, b: &ResolvedSettings) -> bool {
         match F::DEFINITION.origin {
             Origin::Builtin { read, .. } => {
-                a.unwrap_or_else(|| read(&before.settings, &before.planning))
-                    != b.unwrap_or_else(|| read(&after.settings, &after.planning))
+                read(&a.settings, &a.planning) == read(&b.settings, &b.planning)
             }
-            Origin::Extension(default) => a.or(b).is_some_and(|v| v != &default()),
+            Origin::Extension(_) => {
+                let key = SettingKey::of::<F>();
+                a.extensions.get(key) == b.extensions.get(key)
+            }
         }
     }
     fn capture(&self, v: &ResolvedSettings) -> SettingValue {

@@ -663,7 +663,7 @@ mod tests {
         let result = jobs
             .run_numeric(key, &take, move |s| {
                 assert!(worker.try_lock().is_ok());
-                Ok(s.project_doc.inspection_settings.get::<Probe>().unwrap().0)
+                Ok(s.selected.extensions.value::<Probe>().unwrap().0)
             })
             .await
             .unwrap();

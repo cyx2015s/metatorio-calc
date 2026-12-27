@@ -218,7 +218,11 @@ fn installed_equipment_provider_owns_its_setting_and_splits_only_the_observation
     })).unwrap();
     let mut r = RuntimeState::new(source).unwrap();
     r.attach_inspectors(inspectors.settings()).unwrap();
-    let selected = r.project_rows().next().unwrap().inspection_settings();
+    let selected = r
+        .read_snapshot()
+        .resolved_settings(metatorio_runtime::ProjectId(1), None)
+        .unwrap()
+        .extensions;
     let mut input = report();
     let AnalysisResult::Frontier(frontier) = &mut input.result else {
         unreachable!()

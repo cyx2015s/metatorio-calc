@@ -68,7 +68,7 @@ impl Input<'_> {
     ) -> Option<Self> {
         // Clone the handle under the lock. Never hold it while reading rows.
         let base = slot.lock().ok()?.clone()?;
-        let settings = &inputs.project_doc.settings;
+        let settings = &inputs.selected.settings;
         if base.store.as_ptr() != Arc::as_ptr(&inputs.store)
             || base.solver != settings.solver
             || base.costs != settings.orbital_transport_costs

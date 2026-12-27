@@ -22,10 +22,11 @@ struct Source {
 impl Source {
     fn assemble(
         self,
+        project: ProjectId,
         target: Option<AnalysisScope>,
-        project_doc: ProjectDocument,
+        selected: ResolvedSettings,
     ) -> ProjectSnapshot {
-        let accessibility_options = project_accessibility_options(&project_doc);
+        let accessibility_options = selected.accessibility_options();
         let accessibility = self
             .accessibilities
             .lock()
@@ -41,7 +42,7 @@ impl Source {
             target,
             solve_generation: None,
             edit_sessions: self.edit_sessions,
-            project: project_doc.id,
+            project,
             revision: self.version.revision,
             accessibility_epoch: self.version.accessibility_epoch,
             context_generation: self.context_generation,
@@ -50,7 +51,7 @@ impl Source {
             graph,
             accessibility_options,
             accessibility,
-            project_doc,
+            selected,
         }
     }
 }
@@ -99,12 +100,10 @@ impl<T> SnapshotTask<T> {
     /// Call outside the runtime mutex, preferably on a blocking worker.
     pub fn resolve(self) -> Result<FixedSnapshot<T>, RuntimeError> {
         let version = self.version();
-        let doc = self.view.calculation_project(
-            self.project,
-            self.target,
-            &self.source.installed.store,
-        )?;
-        let mut inputs = self.source.assemble(self.target, doc);
+        let selected =
+            self.view
+                .resolved_inputs(self.project, self.target, &self.source.installed.store)?;
+        let mut inputs = self.source.assemble(self.project, self.target, selected);
         inputs.solve_generation = self.generation;
         Ok(FixedSnapshot {
             version,

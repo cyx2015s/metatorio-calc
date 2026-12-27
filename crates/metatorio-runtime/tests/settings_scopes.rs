@@ -432,8 +432,7 @@ fn interleaved_catalog_queries_match_a_cold_start_even_for_the_same_project_id()
             let snap = effective(&r, target);
             let access = snap.resolve_accessibility();
             assert_eq!(access.is_accessible(&ore), target != B);
-            let cold =
-                solve::make_game_state_with_accessibility(&snap.store, &snap.project_doc, &access);
+            let cold = snap.base_game_state(&access);
             let mut copy = setup();
             copy.state = RuntimeState::new(source.clone()).unwrap();
             let isolated = effective(&copy, target).resolve_accessibility();
@@ -443,14 +442,7 @@ fn interleaved_catalog_queries_match_a_cold_start_even_for_the_same_project_id()
             assert!(cached.has_cached_accessibility());
             let replay = cached.resolve_accessibility();
             assert!(std::ptr::eq(access.accessible(), replay.accessible()));
-            assert_eq!(
-                cold,
-                solve::make_game_state_with_accessibility(
-                    &cached.store,
-                    &cached.project_doc,
-                    &replay
-                )
-            );
+            assert_eq!(cold, cached.base_game_state(&replay));
             assert!(!r.project_accessibility(P).unwrap().is_accessible(&ore));
         }
     }
@@ -490,12 +482,9 @@ fn detached_quality_limits_bound_only_their_own_requirements() {
     let ceiling = |r: &Runtime| {
         [A, B, U].map(|t| {
             let input = effective(r, t);
-            solve::make_game_state_with_accessibility(
-                &input.store,
-                &input.project_doc,
-                &input.resolve_accessibility(),
-            )
-            .max_quality
+            input
+                .base_game_state(&input.resolve_accessibility())
+                .max_quality
         })
     };
     r.dispatch(project(limit("rare"))).unwrap();

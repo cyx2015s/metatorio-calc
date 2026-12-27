@@ -371,32 +371,17 @@ impl ProjectDocument {
         Ok(self.with_quality_floor(store, scope, overrides, self.increases(store)))
     }
 
-    /// Keep the selected settings independent of further changes to the rows
-    /// being expanded, including temporary columns added by the planner.
-    pub(crate) fn settings_only(&self, selected: crate::ResolvedSettings) -> Self {
-        Self {
-            id: self.id,
-            name: self.name.clone(),
-            settings: selected.settings,
-            planning: selected.planning,
-            inspection_settings: crate::settings::InspectionSettings::capture(selected.extensions),
-            context_id: self.context_id.clone(),
-            factories: Vec::new(),
-            universes: Vec::new(),
-        }
-    }
-
     pub(crate) fn for_universe_draft(
         &self,
         store: &PrototypeStore,
         universe: &crate::UniverseDocument,
-    ) -> Self {
-        self.settings_only(self.with_quality_floor(
+    ) -> crate::ResolvedSettings {
+        self.with_quality_floor(
             store,
             Some(AnalysisScope::Universe(universe.id)),
             &universe.overrides,
             self.increases_with(store.quality_order(), Some(universe)),
-        ))
+        )
     }
 
     fn with_quality_floor(

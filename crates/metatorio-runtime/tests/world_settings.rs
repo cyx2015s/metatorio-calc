@@ -276,7 +276,17 @@ fn compare_the_effective_fields_separately_from_ownership() {
     let r = builtin_settings();
     let doc = project();
     let local=r.parse_layer(r#"[{"field":"major_quality","value":"rare"},{"field":"time_scale","value":"seconds"}]"#).unwrap();
-    let diffs = r.changes(&doc, None, &doc, Some(&local));
+    let mut before = World::default();
+    let p = before.spawn();
+    let f = before.spawn();
+    r.write_project(&mut before, p, &doc.settings, &doc.planning)
+        .unwrap();
+    r.write_scope(&mut before, f, p, &LocalSettings::default())
+        .unwrap();
+    let mut own = before.clone();
+    r.write_scope(&mut own, f, p, &local).unwrap();
+    let (stored, diffs) = r.component_changes(&before, &own, f).unwrap();
+    assert!(stored);
     assert_eq!(diffs.len(), 2);
     assert!(diffs.iter().all(|c| c.ownership_changed));
     let major = diffs
@@ -292,13 +302,21 @@ fn compare_the_effective_fields_separately_from_ownership() {
     let mut changed = doc.clone();
     changed.settings.major_quality = "normal".into();
     changed.planning.alternative_count += 1;
-    let diffs = r.changes(&doc, Some(&local), &changed, Some(&local));
+    let mut reconfigured = own.clone();
+    r.write_project(&mut reconfigured, p, &changed.settings, &changed.planning)
+        .unwrap();
+    let (stored, diffs) = r.component_changes(&own, &reconfigured, f).unwrap();
+    assert!(!stored);
     assert_eq!(diffs.len(), 1);
     assert!(matches!(diffs[0].key, fields::AlternativeCount::KEY));
     assert!(diffs[0].impact.planning() && !diffs[0].impact.solve());
     let mut access = changed.clone();
     access.planning.ignore_surface_conditions = false;
-    let diffs = r.changes(&changed, Some(&local), &access, Some(&local));
+    let mut locked = reconfigured.clone();
+    r.write_project(&mut locked, p, &access.settings, &access.planning)
+        .unwrap();
+    let (stored, diffs) = r.component_changes(&reconfigured, &locked, f).unwrap();
+    assert!(!stored);
     assert_eq!(diffs.len(), 1);
     assert!(diffs[0].impact.accessibility() && diffs[0].impact.solve());
 }
@@ -491,7 +509,20 @@ fn a_wider_registry_cannot_mask_tracked_settings() {
     host.register::<StressLimit>().unwrap();
     let layer=host.parse_layer(r#"[{"field":"demo.stress_limit","value":400},{"field":"major_quality","value":"legendary"}]"#).unwrap();
     let doc = project();
-    let changes = builtin_settings().changes(&doc, None, &doc, Some(&layer));
+    let mut before = World::default();
+    let p = before.spawn();
+    let f = before.spawn();
+    host.write_project(&mut before, p, &doc.settings, &doc.planning)
+        .unwrap();
+    host.write_scope(&mut before, f, p, &LocalSettings::default())
+        .unwrap();
+    let mut after = before.clone();
+    host.write_scope(&mut after, f, p, &layer).unwrap();
+    let (_, all) = host.component_changes(&before, &after, f).unwrap();
+    assert_eq!(all.len(), 2);
+    let (_, changes) = builtin_settings()
+        .component_changes(&before, &after, f)
+        .unwrap();
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].key, fields::MajorQuality::KEY);
     assert!(changes[0].value_changed);
