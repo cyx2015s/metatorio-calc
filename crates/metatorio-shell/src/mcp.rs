@@ -59,7 +59,10 @@ use metatorio_runtime::{FactoryId, MechanicId, ProjectId};
 pub use crate::{DEFAULT_MCP_BIND, DEFAULT_MCP_PORT, MCP_PATH};
 
 mod activities;
+mod planning;
 mod profiles;
+use metatorio_runtime::analysis::AnalysisScope;
+use planning::PlanningRead;
 
 // dispatch 的 inputSchema **保持完整**：rmcp 会把整个 AppMessage 协议图
 // （46 个 $defs、89 个 $ref）内联进 tools/list，实测 44 KB、占工具面 77%。
@@ -319,56 +322,33 @@ impl MetatorioMcp {
             } else {
                 None
             };
-            let (doc, guard, effective) = crate::app::with_runtime(host.state(), |r| {
-                Ok((
-                    r.state
-                        .universe(project, universe)
-                        .map_err(|e| e.to_string())?
-                        .clone(),
-                    r.edit_guard(project).map_err(|e| e.to_string())?,
-                    r.effective_settings(
-                        project,
-                        metatorio_runtime::analysis::AnalysisScope::Universe(universe),
-                    )
-                    .map_err(|e| e.to_string())?,
-                ))
-            })
-            .map_err(|e| McpError::invalid_params(e, None))?;
+            let target = AnalysisScope::Universe(universe);
+            let read = PlanningRead::pin(host.state(), Some(project), Some(target), page)?;
+            let scope = read.scope(project, target)?;
+            let guard = read.guard.as_ref().expect("project guard");
             let revision = guard.revision;
             if let Some(solved) = &solve {
-                verify_solve_read(&guard, solved.revision, solved.report.context_generation)?;
+                verify_solve_read(guard, solved.revision, solved.report.context_generation)?;
             }
-            let mut value = if let Some(mechanic) = params.mechanic {
-                let entry = doc
-                    .mechanics
-                    .iter()
-                    .find(|e| e.id.0 == mechanic)
+            let mut report = PageReport::default();
+            let mut value = serde_json::json!({"project":project, "solve":solve, "revision":revision, "edit_guard":guard});
+            if let Some(mechanic) = params.mechanic {
+                let entry = scope
+                    .index(MechanicId(mechanic))
+                    .and_then(|index| scope.universe_entry(index))
                     .ok_or_else(|| McpError::invalid_params("机制不在该宇宙工厂中", None))?;
                 let preview = crate::app::universe_preview_offlock(&host, project, universe)
                     .await
                     .map_err(|e| McpError::invalid_params(e, None))?;
-                serde_json::json!({"project":project,"universe":universe,"mechanic":entry,"expansion":preview.mechanics.iter().find(|e|e.id.0==mechanic),"solve":solve,"revision":revision})
+                verify_expansion_read(&host, guard)?;
+                value["universe"] = serde_json::json!(universe);
+                value["mechanic"] = serde_json::json!(entry);
+                value["expansion"] =
+                    serde_json::json!(preview.mechanics.iter().find(|e| e.id.0 == mechanic));
             } else {
-                serde_json::json!({"project":project,"universe":doc,"solve":solve,"revision":revision})
-            };
-            if params.mechanic.is_some() {
-                verify_expansion_read(&host, &guard)?;
-            }
-            value["edit_guard"] = serde_json::json!(guard);
-            let mut report = PageReport::default();
-            if params.mechanic.is_none() {
-                value["effective"] = effective_page(&effective, &mut report, page);
-            }
-            if let Some(object) = value.get_mut("universe").and_then(|u| u.as_object_mut()) {
-                page_overrides(object, "universe", &mut report, page);
-                for key in [
-                    "mechanics",
-                    "targets",
-                    "target_expressions",
-                    "external_inputs",
-                ] {
-                    report.page_key(object, key, &format!("universe.{key}"), page);
-                }
+                value["effective"] =
+                    effective_page(&read.effective(project, target)?, &mut report, page);
+                value["universe"] = planning::scope_page(scope, page, &mut report)?;
             }
             if let Some(object) = value
                 .get_mut("solve")
@@ -427,77 +407,15 @@ impl MetatorioMcp {
                 .await
                 .map_err(|e| McpError::invalid_params(e, None))?;
         }
-        let (snapshot, revision, guard, notices, effective, planning_generation, inspectors) = {
-            let state = host.state();
-            let runtime = state.runtime.lock().map_err(|_| {
-                McpError::internal_error("runtime 锁已损坏（poisoned）".to_string(), None)
-            })?;
-            let revision = runtime.state.revision;
-            let snapshot = match (project, factory) {
-                (None, _) => DocSnapshot::Document(runtime.state.document_snapshot()),
-                (Some(p), None) => DocSnapshot::Project(
-                    runtime
-                        .state
-                        .project(p)
-                        .map_err(|error| {
-                            McpError::invalid_params(
-                                format!("get_planning_state 执行失败: {error}"),
-                                None,
-                            )
-                        })?
-                        .clone(),
-                ),
-                (Some(p), Some(f)) => {
-                    let factory_doc = runtime.state.factory(p, f).map_err(|error| {
-                        McpError::invalid_params(
-                            format!("get_planning_state 执行失败: {error}"),
-                            None,
-                        )
-                    })?;
-                    DocSnapshot::Factory {
-                        project: p.0,
-                        factory: f.0,
-                        factory_document: factory_doc.clone(),
-                    }
-                }
-            };
-            let guard = project
-                .map(|p| runtime.edit_guard(p))
-                .transpose()
-                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-            let notices = match (project, factory) {
-                (Some(p), None) => runtime
-                    .state
-                    .import_notices(p)
-                    .iter()
-                    .map(|d| d.message.clone())
-                    .collect(),
-                _ => Vec::new(),
-            };
-            let (effective, generation) = match (project, factory, params.mechanic) {
-                (Some(p), Some(f), None) => {
-                    let target = metatorio_runtime::analysis::AnalysisScope::Factory(f);
-                    let active = runtime
-                        .effective_settings(p, target)
-                        .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-                    (
-                        Some(active),
-                        runtime.state.generations().planning(p, target),
-                    )
-                }
-                _ => (None, None),
-            };
-            (
-                snapshot,
-                revision,
-                guard,
-                notices,
-                effective,
-                generation,
-                runtime.state.inspection_registry().clone(),
-            )
-        };
-        if let (Some(solved), Some(guard)) = (&solve, &guard) {
+        let read = PlanningRead::pin(
+            host.state(),
+            project,
+            factory.map(AnalysisScope::Factory),
+            page,
+        )?;
+        let revision = read.view.revision();
+        let guard = &read.guard;
+        if let (Some(solved), Some(guard)) = (&solve, guard) {
             verify_solve_read(guard, solved.revision, solved.report.context_generation)?;
         }
         let solve = solve
@@ -511,35 +429,21 @@ impl MetatorioMcp {
         //      产/耗）。机制在文档里只有 machine/recipe/modules 这些零件，agent 光看
         //      机制名推不出它到底消耗/产出什么，尤其是插件、插件塔、机器速度都参与之后。
         if let Some(mechanic) = params.mechanic {
-            let (mechanic_project, mechanic_factory, factory_document) = match &snapshot {
-                DocSnapshot::Factory {
-                    project,
-                    factory,
-                    factory_document,
-                } => (*project, *factory, factory_document),
-                // 上面已要求 project + factory 同时给出；走到这里说明内部状态不一致。
-                _ => {
-                    return Err(McpError::internal_error(
-                        "mechanic 需要 project + factory".to_string(),
-                        None,
-                    ));
-                }
+            let (Some(p), Some(f)) = (project, factory) else {
+                return Err(McpError::internal_error(
+                    "mechanic 需要 project + factory",
+                    None,
+                ));
             };
+            let scope = read.scope(p, AnalysisScope::Factory(f))?;
             let mut report = PageReport::default();
-            let mut object = match mechanic_level_value(
-                &host,
-                mechanic_project,
-                mechanic_factory,
-                factory_document,
-                mechanic,
-                page,
-                &mut report,
-            )
-            .await?
-            {
-                serde_json::Value::Object(object) => object,
-                _ => serde_json::Map::new(),
-            };
+            let mut object =
+                match mechanic_level_value(&host, p.0, f.0, scope, mechanic, page, &mut report)
+                    .await?
+                {
+                    serde_json::Value::Object(object) => object,
+                    _ => serde_json::Map::new(),
+                };
             // `recompute` 与 `mechanic` 同时给出时，求解结果也算出来了，别丢掉。
             if let Some(mut solve) = solve {
                 if let Some(status) = solve.get_mut("status").and_then(|s| s.as_object_mut())
@@ -564,46 +468,34 @@ impl MetatorioMcp {
             )));
         }
 
-        let (mut value, mut report) = planning_state_value(&snapshot, page);
-        if let DocSnapshot::Project(project) = &snapshot {
-            if !inspectors.controls().is_empty() {
-                let (items, total) = page.slice(inspectors.controls());
-                report.record("inspection_catalog", total, items.len());
-                value["inspection_catalog"] = serde_json::json!(items);
+        let mut report = PageReport::default();
+        let mut planning_generation = None;
+        let mut value = match (project, factory) {
+            (None, _) => planning::document_index(&read.view, page, &mut report),
+            (Some(p), None) => planning::project_index(&read.view, p, page, &mut report)?,
+            (Some(p), Some(f)) => {
+                let target = AnalysisScope::Factory(f);
+                let scope = read.scope(p, target)?;
+                planning_generation = Some(scope.planning_version());
+                let mut value = planning::factory_value(p, f, scope, page, &mut report)?;
+                value["effective"] = effective_page(&read.effective(p, target)?, &mut report, page);
+                value
             }
-            if !project.inspection_settings.is_empty() {
-                value["inspection_settings"] = serde_json::json!(project.inspection_settings);
-                report.field_map(
-                    &mut value["inspection_settings"],
-                    "inspection_settings",
-                    page,
-                );
-            }
-        }
-        if !notices.is_empty()
-            && let Some(object) = value.as_object_mut()
-        {
-            object.insert("import_notices".into(), serde_json::json!(notices));
-            report.page_key(object, "import_notices", "import_notices", page);
-        }
-        if let Some(settings) = effective {
-            value["effective"] = effective_page(&settings, &mut report, page);
-        }
-        if let Some(guard) = &guard {
+        };
+        read.add_notices(&mut value, &mut report);
+        if let Some(guard) = guard {
             value["edit_guard"] = serde_json::json!(guard);
         }
         // 工厂层：附上该工厂的**异步自动规划**状态（如果有），供 `auto_plan` 的
         // 调用方轮询。这是「稍后查这个 project + factory」的落点：状态与结果都由
         // 那次规划自己写入，不用猜、也不会与当前文档的 recompute 混淆。
-        if let DocSnapshot::Factory {
-            project, factory, ..
-        } = &snapshot
-        {
-            let status = host.state().auto_plans.lock().ok().and_then(|plans| {
-                plans
-                    .get(&(ProjectId(*project), FactoryId(*factory)))
-                    .cloned()
-            });
+        if let (Some(p), Some(f)) = (project, factory) {
+            let status = host
+                .state()
+                .auto_plans
+                .lock()
+                .ok()
+                .and_then(|plans| plans.get(&(p, f)).cloned());
             if let Some(status) = status {
                 let auto_plan = match status {
                     AutoPlanState::Running => serde_json::json!({ "status": "running" }),
@@ -1428,10 +1320,14 @@ fn verify_solve_read(
     if guard.revision == revision && Some(guard.context_generation) == generation {
         return Ok(());
     }
-    Err(McpError::invalid_params(
+    Err(stale_read())
+}
+
+fn stale_read() -> McpError {
+    McpError::invalid_params(
         "读取期间工程或游戏数据已更改，请重试 get_planning_state",
         Some(serde_json::json!({"code":"stale-read"})),
-    ))
+    )
 }
 
 fn verify_expansion_read(
@@ -1442,18 +1338,10 @@ fn verify_expansion_read(
         runtime.edit_guard(guard.project).map_err(|e| e.to_string())
     })
     .map_err(|e| McpError::invalid_params(e, None))?;
-    verify_solve_read(guard, current.revision, Some(current.context_generation))
-}
-
-/// `get_planning_state` 的读取层级。文档索引共享快照，分页和序列化都在锁外。
-enum DocSnapshot {
-    Document(Arc<metatorio_runtime::AppDocument>),
-    Project(metatorio_runtime::ProjectDocument),
-    Factory {
-        project: u64,
-        factory: u64,
-        factory_document: metatorio_runtime::FactoryDocument,
-    },
+    if current != *guard {
+        return Err(stale_read());
+    }
+    Ok(())
 }
 
 /// 一个目标：**物品或流体**（原型 id 或本地化名）+ 可选品质 + 可选温度区间 + 每秒速率。
@@ -1903,7 +1791,7 @@ impl Page {
     fn slice<T: Clone>(&self, items: &[T]) -> (Vec<T>, usize) {
         let total = items.len();
         let start = self.offset.min(total);
-        let end = (start + self.limit).min(total);
+        let end = start.saturating_add(self.limit).min(total);
         (items[start..end].to_vec(), total)
     }
 }
@@ -1966,25 +1854,34 @@ impl PageReport {
         path: &str,
         page: Page,
     ) {
-        let (total, kept) = match object.get_mut(key) {
-            Some(serde_json::Value::Array(items)) => {
-                let total = items.len();
-                let start = page.offset.min(total);
-                let end = (start + page.limit).min(total);
-                let kept = items[start..end].to_vec();
-                *items = kept.clone();
-                (total, kept)
-            }
-            _ => return,
+        let Some(items) = object.get_mut(key).and_then(|v| v.as_array_mut()) else {
+            return;
         };
-        if kept.len() < total {
-            // 截断时给出明确的收窄提示，避免调用方以为「就这么多」。
+        let total = items.len();
+        items.drain(..page.offset.min(total));
+        items.truncate(page.limit);
+        self.record_key(object, key, path, total);
+    }
+
+    /// The World reader already sliced these rows. Preserve the same
+    /// totals and hints as arrays trimmed after serialization.
+    fn record_key(
+        &mut self,
+        object: &mut serde_json::Map<String, serde_json::Value>,
+        key: &str,
+        path: &str,
+        total: usize,
+    ) {
+        let Some(kept) = object.get(key).and_then(|v| v.as_array()).map(Vec::len) else {
+            return;
+        };
+        if kept < total {
             object.insert(
                 format!("{key}_hint"),
-                serde_json::json!(truncation_hint(total, kept.len())),
+                serde_json::json!(truncation_hint(total, kept)),
             );
         }
-        self.record(path, total, kept.len());
+        self.record(path, total, kept);
     }
 
     fn value(&self, page: Page) -> serde_json::Value {
@@ -2046,81 +1943,6 @@ fn page_overrides(
     }
 }
 
-/// 构造 `get_planning_state` 的载荷：**逐层只给下一层的索引**，最内层才给细节。
-///
-/// 这是对「一条查询让上下文爆炸」的结构性修法：原来读整个文档会把每层工厂的每条
-/// 机制一起倒出来（真实 py 上下文里一次自动规划就能写出 757 条机制），逐层索引 +
-/// 每层分页后，任何一次调用的返回量都由 `page` 决定。抽成纯函数以便单测。
-fn planning_state_value(snapshot: &DocSnapshot, page: Page) -> (serde_json::Value, PageReport) {
-    let mut report = PageReport::default();
-    let value = match snapshot {
-        // 无 project：项目索引（复用 list_projects 的紧凑摘要）。
-        DocSnapshot::Document(document) => {
-            let projects = project_summary(document);
-            let (kept, total) = page.slice(&projects);
-            report.record("projects", total, kept.len());
-            serde_json::json!({ "level": "document", "projects": kept })
-        }
-        // 单个 project：项目设置/规划偏好 + **工厂索引**（工厂细节要指名 factory）。
-        DocSnapshot::Project(project) => {
-            let factories = factory_summary(project);
-            let (kept, total) = page.slice(&factories);
-            report.record("factories", total, kept.len());
-            let universes: Vec<_> = project
-                .universes
-                .iter()
-                .map(|u| {
-                    serde_json::json!({
-                        "id":u.id, "name":u.name, "mechanics":u.mechanics.len(),
-                        "targets":u.targets.len(),"external_inputs":u.external_inputs.len(),
-                        "local_fields":u.overrides.iter().map(|v|v.key()).collect::<Vec<_>>(),
-                    })
-                })
-                .collect();
-            let (kept_universes, total_universes) = page.slice(&universes);
-            report.record("universes", total_universes, kept_universes.len());
-            serde_json::json!({
-                "level": "project",
-                "project": project.id.0,
-                "name": project.name,
-                "context_id": project.context_id,
-                "settings": project.settings,
-                "planning": project.planning,
-                "factories": kept,
-                "universes":kept_universes,
-            })
-        }
-        // project + factory：工厂文档（重复集合按 page 截断）。
-        DocSnapshot::Factory {
-            project,
-            factory,
-            factory_document,
-        } => {
-            let mut document = match serde_json::to_value(factory_document) {
-                Ok(serde_json::Value::Object(object)) => object,
-                _ => serde_json::Map::new(),
-            };
-            page_overrides(&mut document, "factory_document", &mut report, page);
-            for (key, path) in [
-                ("mechanics", "mechanics"),
-                ("targets", "targets"),
-                ("target_expressions", "target_expressions"),
-                ("external_inputs", "external_inputs"),
-                ("budgets", "budgets"),
-            ] {
-                report.page_key(&mut document, key, path, page);
-            }
-            serde_json::json!({
-                "level": "factory",
-                "project": project,
-                "factory": factory,
-                "factory_document": serde_json::Value::Object(document),
-            })
-        }
-    };
-    (value, report)
-}
-
 /// `get_planning_state` 的参数（都可选；全不给 = 整个文档的项目索引）。
 #[derive(Debug, serde::Deserialize, JsonSchema)]
 struct PlanningStateParams {
@@ -2158,15 +1980,14 @@ async fn mechanic_level_value(
     host: &Arc<dyn Host>,
     project: u64,
     factory: u64,
-    factory_document: &metatorio_runtime::FactoryDocument,
+    scope: metatorio_runtime::state::read::ReadScope<'_>,
     mechanic: u64,
     page: Page,
     report: &mut PageReport,
 ) -> Result<serde_json::Value, McpError> {
-    let entry = factory_document
-        .mechanics
-        .iter()
-        .find(|entry| entry.id == MechanicId(mechanic))
+    let entry = scope
+        .index(MechanicId(mechanic))
+        .and_then(|index| scope.factory_entry(index))
         .ok_or_else(|| {
             McpError::invalid_params(
                 format!(
@@ -2255,63 +2076,6 @@ fn split_mechanic_flow(flow: &[(DualVar, f64)]) -> (Vec<(DualVar, f64)>, Vec<(Du
         }
     }
     (inputs, outputs)
-}
-
-/// 项目级索引条目：只给「有哪些项目、各自多大」，不给内容。
-fn project_summary(document: &metatorio_runtime::AppDocument) -> Vec<serde_json::Value> {
-    document
-        .projects
-        .iter()
-        .map(|project| {
-            serde_json::json!({
-                "id": project.id.0,
-                "name": project.name,
-                "context_id": project.context_id,
-                "factories": project.factories.len(),
-                "universes":project.universes.len(),
-                "mechanics": project
-                    .factories
-                    .iter()
-                    .map(|factory| factory.mechanics.len())
-                    .sum::<usize>(),
-                "targets": project
-                    .factories
-                    .iter()
-                    .map(|factory| factory.targets.len())
-                    .sum::<usize>(),
-            })
-        })
-        .collect()
-}
-
-/// 工厂级索引条目：规模与关键设置，供 agent 决定去读哪一个工厂。
-fn factory_summary(project: &metatorio_runtime::ProjectDocument) -> Vec<serde_json::Value> {
-    project
-        .factories
-        .iter()
-        .map(|factory| {
-            serde_json::json!({
-                "id": factory.id.0,
-                "name": factory.name,
-                "planet": factory.settings.planet,
-                "surface": factory.settings.surface,
-                "major_quality": factory.overrides
-                    .value::<metatorio_runtime::settings::fields::MajorQuality>()
-                    .unwrap_or(&project.settings.major_quality),
-                "local_fields": factory.overrides.iter().map(|v|v.key()).collect::<Vec<_>>(),
-                "strict_source": factory.strict_source,
-                "strict_sink": factory.strict_sink,
-                "mechanics": factory.mechanics.len(),
-                "targets": factory.targets.iter().map(|target| serde_json::json!({
-                    "id": target.id.0,
-                    "flow": target.flow,
-                    "amount": target.amount,
-                })).collect::<Vec<_>>(),
-                "external_inputs": factory.external_inputs.len(),
-                "target_expressions": factory.target_expressions.len(),
-            })
-        })
-        .collect()
 }
 
 // ── Server lifecycle ───────────────────────────────────────────────
@@ -2613,14 +2377,20 @@ mod tests {
             projects: vec![project.clone()],
         };
 
-        let projects = project_summary(&document);
+        let state = metatorio_runtime::RuntimeState::new(document).unwrap();
+        let view = state.read_snapshot();
+        let page = PageParams::default().resolve();
+        let document = planning::document_index(&view, page, &mut PageReport::default());
+        let projects = document["projects"].as_array().unwrap();
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0]["id"], 1);
         assert_eq!(projects[0]["factories"], 1);
         assert_eq!(projects[0]["targets"], 1);
         assert!(projects[0].get("factories_document").is_none());
 
-        let factories = factory_summary(&project);
+        let project =
+            planning::project_index(&view, project.id, page, &mut PageReport::default()).unwrap();
+        let factories = project["factories"].as_array().unwrap();
         assert_eq!(factories.len(), 1);
         assert_eq!(factories[0]["id"], 2);
         assert_eq!(factories[0]["targets"][0]["amount"], 60.0);
@@ -3240,8 +3010,10 @@ mod tests {
             }]
         }))
         .unwrap();
-        let project = document.projects[0].clone();
-        let factory_document = project.factories[0].clone();
+        let state = metatorio_runtime::RuntimeState::new(document).unwrap();
+        let view = state.read_snapshot();
+        let project = ProjectId(1);
+        let factory = FactoryId(2);
         let page = PageParams {
             limit: Some(2),
             offset: None,
@@ -3249,8 +3021,8 @@ mod tests {
         .resolve();
 
         // 文档层：项目索引（没有工厂/机制明细）。
-        let (value, report) =
-            planning_state_value(&DocSnapshot::Document(Arc::new(document)), page);
+        let mut report = PageReport::default();
+        let value = planning::document_index(&view, page, &mut report);
         assert_eq!(value["level"], "document");
         assert_eq!(value["projects"].as_array().unwrap().len(), 1);
         assert!(
@@ -3262,7 +3034,8 @@ mod tests {
         assert!(report.truncated.is_empty(), "1 条项目不该被截断");
 
         // 项目层：设置/规划偏好 + 工厂索引（同样没有机制明细）。
-        let (value, _) = planning_state_value(&DocSnapshot::Project(project), page);
+        let value =
+            planning::project_index(&view, project, page, &mut PageReport::default()).unwrap();
         assert_eq!(value["level"], "project");
         assert_eq!(value["name"], "p");
         assert!(value.get("settings").is_some() && value.get("planning").is_some());
@@ -3275,14 +3048,11 @@ mod tests {
         assert!(value["factories"][0]["targets"].is_array());
 
         // 工厂层：给细节，但重复集合按 page 截断且如实上报（3 条机制 → 2 条）。
-        let (value, report) = planning_state_value(
-            &DocSnapshot::Factory {
-                project: 1,
-                factory: 2,
-                factory_document,
-            },
-            page,
-        );
+        let mut report = PageReport::default();
+        let scope = view
+            .scope(project, AnalysisScope::Factory(factory))
+            .unwrap();
+        let value = planning::factory_value(project, factory, scope, page, &mut report).unwrap();
         assert_eq!(value["level"], "factory");
         let document = &value["factory_document"];
         assert_eq!(document["mechanics"].as_array().unwrap().len(), 2);
@@ -3398,10 +3168,14 @@ mod tests {
             serde_json::json!({"projects":[{"id":1,"universes":[{"id":3,"name":"宇宙"}]}]}),
         )
         .unwrap();
-        let (index, _) = planning_state_value(
-            &DocSnapshot::Project(document.projects[0].clone()),
+        let state = metatorio_runtime::RuntimeState::new(document).unwrap();
+        let index = planning::project_index(
+            &state.read_snapshot(),
+            ProjectId(1),
             PageParams::default().resolve(),
-        );
+            &mut PageReport::default(),
+        )
+        .unwrap();
         assert_eq!(index["universes"][0]["id"], 3);
         assert_eq!(index["universes"][0]["name"], "宇宙");
         let params: PlanningStateParams = serde_json::from_value(
