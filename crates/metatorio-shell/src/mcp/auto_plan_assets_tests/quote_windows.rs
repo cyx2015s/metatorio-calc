@@ -210,7 +210,11 @@ async fn packed_candidates_keep_the_physical_order_but_charge_the_load_only_once
     let w = first.quote_window.unwrap();
     assert_eq!(w.total, 8646);
     assert!(initial.variables < w.total);
-    assert!((first.cost - 16. * 2. / 131.).abs() < 1e-8, "{}", first.cost);
+    assert!(
+        (first.cost - 16. * 2. / 131.).abs() < 1e-8,
+        "{}",
+        first.cost
+    );
     let mut mass = 0.;
     let mut used = Vec::new();
     for offset in (0..w.total).step_by(w.limit) {
