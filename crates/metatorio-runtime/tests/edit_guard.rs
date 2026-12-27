@@ -644,3 +644,40 @@ fn offline_edit_versions_are_scoped_to_pins_and_follow_default_only_when_unbound
         .dispatch_checked(&after.0, enabled(3, false))
         .unwrap();
 }
+
+// Position belongs to the open workspace, not to either project file.
+#[test]
+fn moving_projects_changes_the_workspace_without_saving_an_unchanged_file() {
+    let mut r = fixture();
+    let before = r.state.read_snapshot();
+    let dirty = r.state.dirty_projects.clone();
+    let guard = r.edit_guard(P).unwrap();
+    let action = AppMessage::Application(ApplicationAction::ReorderProject {
+        project: P,
+        position: 1,
+    });
+    for (op, order) in [
+        (action.clone(), [ProjectId(8), P]),
+        (AppMessage::History(HistoryAction::Undo), [P, ProjectId(8)]),
+        (AppMessage::History(HistoryAction::Redo), [ProjectId(8), P]),
+    ] {
+        let receipt = r.dispatch(op).unwrap();
+        assert!(
+            receipt.changed && receipt.commands.is_empty(),
+            "{:?}",
+            receipt.commands
+        );
+        assert_eq!(r.state.dirty_projects, dirty);
+        assert_eq!(
+            r.state.project_rows().map(|p| p.id()).collect::<Vec<_>>(),
+            order
+        );
+        for id in order {
+            assert_eq!(
+                before.export_project(id).unwrap(),
+                r.state.export_project(id).unwrap()
+            );
+        }
+        assert!(r.check_edit(&guard, &action).is_err());
+    }
+}

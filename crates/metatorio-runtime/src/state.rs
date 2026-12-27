@@ -739,8 +739,13 @@ impl Edit<'_> {
                 }
             }
             ApplicationAction::ReorderProject { project, position } => {
-                let changed = self.reorder_project(project, position)?;
-                Ok(Outcome::meta_if(changed, project))
+                // The open-project order belongs to this workspace.
+                // Each project's file and dirty flag are independent.
+                Ok(if self.reorder_project(project, position)? {
+                    Outcome::meta_without_project()
+                } else {
+                    Outcome::none()
+                })
             }
             ApplicationAction::LoadGameContext {
                 executable_path,
