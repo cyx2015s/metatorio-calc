@@ -19,6 +19,32 @@ fn missing((project, scope, mechanic): row::Key) -> RuntimeError {
     }
 }
 
+impl read::ReadScope<'_> {
+    /// Inspect the local production row a single field edit would produce.
+    /// Supply the catalog pinned alongside this frame. This uses the same
+    /// dependent edits as a commit, without publishing or validating a whole
+    /// solve. The caller must still use the original guard when submitting.
+    pub fn preview_local_edit<T>(
+        self,
+        store: &PrototypeStore,
+        mechanic: MechanicId,
+        action: MechanicAction,
+        inspect: impl FnOnce(MechanicComponents<'_>) -> T,
+    ) -> Result<T, RuntimeError> {
+        let (_, id) = lookup(self.w, self.id, mechanic)
+            .ok_or(RuntimeError::InvalidOperation("找不到要预览的机制"))?;
+        if self.w.get::<Transport>(id).is_some() {
+            return Err(RuntimeError::InvalidOperation("轨道货运没有本地生产配置"));
+        }
+        crate::validate::validate_mechanic(store, &action)?;
+        let mut trial = self.w.clone();
+        consistency::apply_field(&mut trial, id, self.id, mechanic, action, Some(store))?;
+        Ok(inspect(
+            mechanism::query(&trial, id).expect("edited local roles"),
+        ))
+    }
+}
+
 impl Edit<'_> {
     fn row_owner(&self, key: row::Key) -> Result<(Entity, usize, Entity), RuntimeError> {
         let owner = self.world.owner(key.0, Some(key.1))?;
@@ -58,13 +84,13 @@ impl Edit<'_> {
         edit: impl FnOnce(
             &mut World,
             Entity,
-            &RuntimeState,
+            Entity,
             Option<MechanicComponents<'_>>,
         ) -> Result<bool, RuntimeError>,
     ) -> Result<bool, RuntimeError> {
         let (owner, index, id) = self.row_owner(key)?;
         let previous = self.state.production(id);
-        if !edit(&mut self.world.w, id, self.state, previous)? {
+        if !edit(&mut self.world.w, id, owner, previous)? {
             return Ok(false);
         }
         quality::change_row(self.state.world(), &mut self.world.w, owner, id);
@@ -154,14 +180,7 @@ impl Edit<'_> {
         let owner = self.world.owner(p, Some(s))?;
         let id = append(&mut self.world.w, owner, entry, self.rev, None);
         if let Some(field) = initial {
-            consistency::apply_field(
-                &mut self.world.w,
-                id,
-                self.state,
-                (p, s, entry.key()),
-                field,
-                store,
-            )?;
+            consistency::apply_field(&mut self.world.w, id, owner, entry.key(), field, store)?;
         }
         // Freeze and index only the final configuration. This is a structural
         // change, never a single-row patch against a nonexistent prior row.

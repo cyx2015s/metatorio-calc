@@ -293,6 +293,17 @@ fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
             panic!()
         };
         assert!(names.iter().any(|name| name == "crude-oil"), "{names:?}");
+        let scope = before.scope(P, target).unwrap();
+        let store = rt.context_store(P).unwrap();
+        let id = scope.row(0).id;
+        let preview =
+            |action| scope.preview_local_edit(store, id, action, |row| row.to_mechanic().unwrap());
+        assert!(preview(SetResource("missing".into())).is_err());
+        assert!(preview(SetMachine("pumpjack".into())).is_err());
+        let expected = preview(SetResource("crude-oil".into())).unwrap();
+        assert!(before.is_current(rt.state()));
+        assert_eq!(scope.row(0).local(), Some(ore));
+        assert_eq!(ore.modules.unwrap().modules, installed);
         assert!(
             rt.dispatch(edit(target, SetMachine("pumpjack".into())))
                 .is_err()
@@ -306,6 +317,7 @@ fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
             .row(0)
             .local()
             .unwrap();
+        assert_eq!(oil, expected.components());
         assert_eq!(oil.machine, Some(&IdWithQuality::new("pumpjack", "rare")));
         assert_eq!(oil.resource.map(String::as_str), Some("crude-oil"));
         assert_eq!(oil.modules.unwrap().modules, installed[..2]);

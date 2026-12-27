@@ -718,7 +718,10 @@ fn validate_initial(store: &PrototypeStore, new: &crate::NewMechanic) -> Result<
 
 /// Name and scalar validation is also available to callers without a row.
 /// The transaction checks the target roles against the same catalog below.
-fn validate_mechanic(store: &PrototypeStore, action: &MechanicAction) -> Result<(), RuntimeError> {
+pub(crate) fn validate_mechanic(
+    store: &PrototypeStore,
+    action: &MechanicAction,
+) -> Result<(), RuntimeError> {
     use MechanicAction::*;
     match action {
         SetTemperature(TemperatureEdit::Heat(t)) => validate_heat_temperature(*t, 15.),

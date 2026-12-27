@@ -2,7 +2,7 @@
 //! never repair a newer document by executing an older command receipt.
 use super::*;
 use crate::prototype::effective_module_slots;
-use crate::settings::{SettingField as _, fields};
+use crate::settings::{Setting, SettingField as _, fields};
 use metatorio_core::{DualVar, IdWithQuality, mechanic::MechanicComponents};
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord};
 use metatorio_data::{MiningDrillComponent, RecipeComponent, ResourceEntityComponent};
@@ -65,8 +65,8 @@ impl Edit<'_> {
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
         let key = (project, scope, mechanic);
-        let changed = self.edit_production(key, |w, id, state, _| {
-            apply_field(w, id, state, key, action, store)
+        let changed = self.edit_production(key, |w, id, owner, _| {
+            apply_field(w, id, owner, mechanic, action, store)
         })?;
         Ok(Outcome::solve_if(changed, project, scope))
     }
@@ -77,8 +77,8 @@ impl Edit<'_> {
 pub(super) fn apply_field(
     w: &mut metatorio_ecs::World,
     id: Entity,
-    state: &RuntimeState,
-    (project, scope, mechanic): row::Key,
+    owner: Entity,
+    mechanic: MechanicId,
     action: MechanicAction,
     store: Option<&PrototypeStore>,
 ) -> Result<bool, RuntimeError> {
@@ -97,7 +97,7 @@ pub(super) fn apply_field(
     // Only changing the work can select a different machine. An explicit
     // machine choice has already passed the pair check in Production::machine.
     let selected = if selection {
-        let prefs = state.setting::<fields::MachinePreferences>(project, Some(scope))?;
+        let prefs = Setting::<fields::MachinePreferences>::resolve(w, owner)?;
         select_machine(mechanic, current, store, prefs)
     } else {
         None
