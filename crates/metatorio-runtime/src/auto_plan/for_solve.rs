@@ -9,8 +9,9 @@
 //! Rows in these temporary LPs are metadata (machine, recipe, location, towers,
 //! fuel). All budget metrics use only these fields, the *expanded* flow and
 //! the cost. Always call physical() before domain expansion and restore()
-//! before a winning or zero-load support row leaves the LP. Physical queries
-//! including recipe prices bypass this module's grouping altogether.
+//! before a winning or zero-load support row leaves the LP. An optional
+//! physical index maps all recipe alternatives to actual solved activities.
+//! Only the selected representative can carry a positive load.
 
 use super::families::{
     Family, Slots, Unranked,
@@ -32,6 +33,7 @@ pub(crate) enum Enumeration {
 
 #[derive(Default)]
 pub(crate) struct Packed {
+    prices: Option<Box<super::RecipeIndex>>,
     pending: Vec<(Option<Location>, Mechanic, Witnesses)>,
     failure: Option<String>,
     force_physical: bool,
@@ -40,26 +42,33 @@ pub(crate) struct Packed {
     ranges: Vec<(u64, Witnesses)>,
 }
 
-struct Witnesses {
+pub(super) struct Witnesses {
     slots: Slots,
     allowed: Arc<[IdWithQuality]>,
-    ordinals: Ordinals,
+    pub(super) ordinals: Ordinals,
 }
+
+// Raw effect bits -> (physical witness, local position in the solved group).
+// Built only for paged candidate prices. Shared by compatible groups.
+pub(super) type Inverse = std::collections::HashMap<[u64; 5], (usize, usize)>;
 
 /// Most large groups need just a range. Only exact effect aliases require
 /// a list of representative physical ordinals (shared by unaffected groups).
 #[derive(Clone)]
-enum Ordinals {
+pub(super) enum Ordinals {
     All(Range<usize>),
-    Distinct(Arc<[usize]>),
+    Distinct {
+        ranks: Arc<[usize]>,
+        inverse: Option<Arc<Inverse>>,
+    },
     Unranked(Arc<[Unranked]>),
 }
 
 impl Ordinals {
-    fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         match self {
             Self::All(range) => range.len(),
-            Self::Distinct(indices) => indices.len(),
+            Self::Distinct { ranks, .. } => ranks.len(),
             Self::Unranked(runs) => runs.len(),
         }
     }
@@ -67,10 +76,36 @@ impl Ordinals {
 
 impl Enumeration {
     pub fn for_solve() -> Self {
+        Self::packed(None)
+    }
+
+    pub(crate) fn for_prices(prices: super::RecipeIndex) -> Self {
+        Self::packed(Some(Box::new(prices)))
+    }
+
+    fn packed(prices: Option<Box<super::RecipeIndex>>) -> Self {
         Self::ForSolve(Packed {
+            prices,
             force_physical: std::env::var_os("METATORIO_FULL_ENUM_AUTOPLAN").is_some(),
             ..Default::default()
         })
+    }
+
+    pub(crate) fn into_prices(
+        self,
+        values: super::RecipeValues,
+    ) -> Result<super::RecipeIndex, crate::RuntimeError> {
+        let Self::ForSolve(packed) = self else {
+            unreachable!()
+        };
+        packed.prices.expect("candidate price index").settle(values)
+    }
+
+    pub(crate) fn prices_mut(&mut self) -> Option<&mut super::RecipeIndex> {
+        match self {
+            Self::ForSolve(packed) => packed.prices.as_deref_mut(),
+            _ => None,
+        }
     }
 
     pub fn physical_rows(recipes_only: bool) -> Self {
@@ -97,7 +132,21 @@ impl Enumeration {
         let Self::ForSolve(packed) = self else {
             return false;
         };
-        Self::defer_into(packed, ctx, family, inputs, location)
+        let before = packed.pending.len();
+        let deferred = Self::defer_into(packed, ctx, family, inputs, location);
+        if packed.failure.is_none()
+            && let Some(index) = &mut packed.prices
+            && let Err(error) = index.record_family(
+                ctx,
+                family,
+                location,
+                inputs,
+                deferred.then_some(&packed.pending[before..]),
+            )
+        {
+            packed.failure = Some(error.to_string());
+        }
+        deferred
     }
 
     fn defer_into(
@@ -223,6 +272,9 @@ impl Enumeration {
         if let Some(reason) = packed.failure.take() {
             return Err(crate::RuntimeError::InvalidValue(reason));
         }
+        if let Some(index) = &mut packed.prices {
+            index.finish_direct(next as usize)?;
+        }
         for (location, template, witnesses) in packed.pending.drain(..) {
             let n = witnesses.ordinals.len();
             let entry_bytes = if location.is_some() {
@@ -323,7 +375,9 @@ impl Witnesses {
             .expect("packed family has modules");
         config.modules = match &self.ordinals {
             Ordinals::All(r) => self.slots.materialize(r.start + offset, &self.allowed),
-            Ordinals::Distinct(indices) => self.slots.materialize(indices[offset], &self.allowed),
+            Ordinals::Distinct { ranks, .. } => {
+                self.slots.materialize(ranks[offset], &self.allowed)
+            }
             Ordinals::Unranked(rows) => rows[offset].materialize(&self.allowed),
         };
     }
@@ -346,6 +400,9 @@ impl Packed {
         let aliases =
             family.slots.count() == usize::MAX || effects::repeated_pair(&modules, budget);
         let allowed: Arc<[_]> = family.allowed_modules.as_slice().into();
+        let indexed = self.prices.is_some()
+            && family.slots.count() != usize::MAX
+            && matches!(family.operation, super::families::Operation::Recipe { .. });
         let mut common = None;
         for q in 0..family.qualities {
             let activity = family.activity(ctx, q);
@@ -361,7 +418,8 @@ impl Packed {
                         beacons,
                         fuel.as_deref(),
                     );
-                    let select = || select_ordinals(family, &modules, &excluded, aliases, budget);
+                    let select =
+                        || select_ordinals(family, &modules, &excluded, aliases, indexed, budget);
                     let specific;
                     let choices = if excluded.is_empty() {
                         if common.is_none() {
@@ -403,9 +461,35 @@ fn select_ordinals(
     modules: &[metatorio_data::types::Effect],
     excluded: &[Vec<IdWithQuality>],
     aliases: bool,
+    indexed: bool,
     budget: usize,
 ) -> Result<Vec<Ordinals>, String> {
-    if aliases {
+    if aliases && indexed {
+        // Reuse the exact raw keys computed by the prefix walk. Replaying
+        // every representative here would visit all its occupied slots again.
+        let table = effects::collect(family, modules, excluded, budget, |ordinal, raw| {
+            let key = effects::raw_key(raw);
+            (key, (key, ordinal))
+        })?;
+        if table.complete {
+            if table.combos.is_empty() {
+                return Ok(vec![]);
+            }
+            let mut inverse = Inverse::with_capacity(table.combos.len());
+            let mut ranks = Vec::with_capacity(table.combos.len());
+            for (i, (key, ordinal)) in table.combos.into_iter().enumerate() {
+                if i.is_multiple_of(1024) {
+                    control::check_cancelled()?;
+                }
+                inverse.insert(key, (ordinal, i));
+                ranks.push(ordinal);
+            }
+            return Ok(vec![Ordinals::Distinct {
+                ranks: ranks.into(),
+                inverse: Some(Arc::new(inverse)),
+            }]);
+        }
+    } else if aliases {
         let table = effects::collect(family, modules, excluded, budget, |ordinal, raw| {
             (effects::raw_key(raw), ordinal)
         })?;
@@ -415,7 +499,10 @@ fn select_ordinals(
             }
             return Ok(vec![match table.unranked {
                 Some(runs) => Ordinals::Unranked(runs),
-                None => Ordinals::Distinct(table.combos.into()),
+                None => Ordinals::Distinct {
+                    ranks: table.combos.into(),
+                    inverse: None,
+                },
             }]);
         }
     }

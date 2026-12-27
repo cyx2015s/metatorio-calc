@@ -194,9 +194,7 @@ impl Slots {
     /// are C(k+s,k) loadouts using only the final k module kinds. Find
     /// the shortest such suffix containing our ordinal, peel off its first
     /// module and repeat on the remaining sockets.
-    pub fn materialize(self, mut ordinal: usize, allowed: &[IdWithQuality]) -> Vec<IdWithQuality> {
-        debug_assert_eq!(allowed.len(), self.kinds);
-        let mut modules = Vec::new();
+    fn runs_at(self, mut ordinal: usize, mut emit: impl FnMut(usize, usize)) {
         let mut left = self.capacity;
         let mut kinds = self.kinds;
         while ordinal > 0 {
@@ -213,14 +211,34 @@ impl Slots {
             if lo == 0 {
                 // All remaining copies are the last kind. Avoid a rank
                 // calculation for each position of a tall single-kind fill.
-                modules.extend(std::iter::repeat_n(&allowed[self.kinds - 1], ordinal).cloned());
+                emit(self.kinds - 1, ordinal);
                 break;
             }
             ordinal -= Self::new(lo, left).count();
             kinds = hi;
-            modules.push(allowed[self.kinds - kinds].clone());
+            emit(self.kinds - kinds, 1);
             left -= 1;
         }
+    }
+
+    pub fn effect_at(self, ordinal: usize, effects: &[Effect]) -> Effect {
+        debug_assert_eq!(effects.len(), self.kinds);
+        let mut raw = Effect::default();
+        self.runs_at(ordinal, |i, n| {
+            // The pruning key uses ordered IEEE sums before any caps.
+            for _ in 0..n {
+                raw = raw + effects[i];
+            }
+        });
+        raw
+    }
+
+    pub fn materialize(self, ordinal: usize, allowed: &[IdWithQuality]) -> Vec<IdWithQuality> {
+        debug_assert_eq!(allowed.len(), self.kinds);
+        let mut modules = Vec::new();
+        self.runs_at(ordinal, |i, n| {
+            modules.extend(std::iter::repeat_n(&allowed[i], n).cloned());
+        });
         modules
     }
 }
@@ -275,6 +293,9 @@ mod tests {
                     }
                     assert_eq!(load.effect().speed.to_bits(), exact.speed.to_bits());
                     assert_eq!(load.effect().quality.to_bits(), exact.quality.to_bits());
+                    let recovered = pool.effect_at(ordinal, &effects);
+                    assert_eq!(recovered.speed.to_bits(), exact.speed.to_bits());
+                    assert_eq!(recovered.quality.to_bits(), exact.quality.to_bits());
                     if let Some(p) = previous.take() {
                         assert!(p < counts);
                     } else {

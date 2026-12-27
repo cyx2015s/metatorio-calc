@@ -194,12 +194,13 @@ fn analysis_error(e: ResolutionError) -> RuntimeError {
 }
 
 #[derive(Default)]
-struct AnalysisSearch {
+struct AnalysisSearch<'a> {
+    values: Option<&'a mut crate::auto_plan::RecipeValues>,
     candidates: bool,
     planning_notices: Vec<String>,
 }
 
-impl AnalysisSearch {
+impl AnalysisSearch<'_> {
     fn error(&self, error: ResolutionError) -> RuntimeError {
         // Quotes use the current factory's duals. Infeasibility of that
         // base problem cannot be caused by the additional candidate set.
@@ -265,8 +266,28 @@ impl AnalysisSnapshot {
         &self,
         candidates: bool,
         query: &AnalysisQuery,
-        mut progress: impl FnMut(usize, usize),
+        progress: impl FnMut(usize, usize),
     ) -> Result<AnalysisReport, RuntimeError> {
+        // The eager API intentionally remains an independent, physical
+        // baseline. A large candidate price request should use the book.
+        let quote = matches!(query, AnalysisQuery::RecipeQuotes);
+        let mut enumeration = if candidates && matches!(query, AnalysisQuery::Frontier { .. }) {
+            crate::auto_plan::Enumeration::for_solve()
+        } else {
+            crate::auto_plan::Enumeration::physical_rows(quote)
+        };
+        self.analyze_with(candidates, query, progress, &mut enumeration, None)
+            .map(|(report, _)| report)
+    }
+
+    fn analyze_with(
+        &self,
+        candidates: bool,
+        query: &AnalysisQuery,
+        mut progress: impl FnMut(usize, usize),
+        enumeration: &mut crate::auto_plan::Enumeration,
+        values: Option<&mut crate::auto_plan::RecipeValues>,
+    ) -> Result<(AnalysisReport, metatorio_core::Accessibility), RuntimeError> {
         check_solve_cancelled()?;
         progress(0, 0);
         let quote = matches!(query, AnalysisQuery::RecipeQuotes);
@@ -293,18 +314,17 @@ impl AnalysisSnapshot {
         } else {
             crate::validate::indicators(store, saved.iter().map(|b| &b.metric), located)?;
         }
-        let mut enumeration = if candidates && matches!(query, AnalysisQuery::Frontier { .. }) {
-            crate::auto_plan::Enumeration::for_solve()
-        } else {
-            crate::auto_plan::Enumeration::physical_rows(quote)
-        };
         let mut search = AnalysisSearch {
             candidates,
+            values,
             ..Default::default()
+        };
+        let access = match self {
+            Self::Factory(s) => s.resolve_accessibility(),
+            Self::Universe(s) => s.resolve_accessibility(),
         };
         let result = match self {
             Self::Factory(snapshot) => {
-                let access = snapshot.resolve_accessibility();
                 let store = &snapshot.store;
                 let project = &snapshot.project_doc;
                 let mut factory = snapshot.factory_doc.clone();
@@ -324,7 +344,7 @@ impl AnalysisSnapshot {
                         &context,
                         &access,
                         &options,
-                        &mut enumeration,
+                        enumeration,
                         |_, _| {},
                     )?;
                     search.planning_notices = all.machine_search.notices();
@@ -355,7 +375,7 @@ impl AnalysisSnapshot {
                         doc,
                         &game,
                         targets.clone(),
-                        &enumeration,
+                        enumeration,
                     )
                     .map(|(problem, _)| problem)
                 };
@@ -380,14 +400,13 @@ impl AnalysisSnapshot {
                 Ok(report)
             }
             Self::Universe(snapshot) => {
-                let access = snapshot.resolve_accessibility();
                 let expanded = if candidates || quote {
                     let (document, notices) = crate::solve::universe_candidates(
                         &snapshot.store,
                         &snapshot.project_doc,
                         &snapshot.universe_doc,
                         &access,
-                        &mut enumeration,
+                        enumeration,
                     )?;
                     search.planning_notices = notices;
                     Some(document)
@@ -413,7 +432,7 @@ impl AnalysisSnapshot {
                         axes.into_iter()
                             .flatten()
                             .chain(limits.iter().map(|b| &b.metric)),
-                        &enumeration,
+                        enumeration,
                     )
                     .map_err(RuntimeError::InvalidValue)
                 };
@@ -453,7 +472,7 @@ impl AnalysisSnapshot {
                 }
             }
         }
-        Ok(report)
+        Ok((report, access))
     }
 }
 
@@ -461,7 +480,7 @@ fn analyze<K: Key, R: ItemIdent>(
     revision: u64,
     mut model: Model<K, R>,
     columns: Columns<R>,
-    search: AnalysisSearch,
+    search: AnalysisSearch<'_>,
     current: &[Budget],
     query: &AnalysisQuery,
     mut progress: impl FnMut(usize, usize),
@@ -478,7 +497,14 @@ fn analyze<K: Key, R: ItemIdent>(
                 },
             );
             let s = model.sensitivity().map_err(|e| search.error(e))?;
-            AnalysisResult::RecipeLoss(pricing::price(&model, &columns, s, current, &metrics))
+            AnalysisResult::RecipeLoss(pricing::price(
+                &model,
+                &columns,
+                s,
+                current,
+                &metrics,
+                search.values,
+            )?)
         }
         AnalysisQuery::Frontier {
             x,

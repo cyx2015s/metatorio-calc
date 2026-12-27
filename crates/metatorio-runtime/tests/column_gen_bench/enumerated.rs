@@ -1,6 +1,8 @@
 //! Exercise the complete LP outside the delayed pricing path. Keep an
 //! independent physical comparison small enough to run without a Py dump.
 use super::*;
+#[path = "enumerated/candidate_prices.rs"]
+mod candidate_prices;
 use metatorio_core::{LocatedDualVar, LocatedMechanic, Location, Mechanic, RecipeMechanic};
 use metatorio_runtime::{
     MechanicEntry, MechanicId, UniverseId,
@@ -205,6 +207,10 @@ fn lazy_ranges_keep_the_interior_optimum_and_manual_ids() {
     };
     assert!((cost - 1.).abs() < 1e-8);
     assert_eq!(result.report.candidates_total, 1201 - 3);
+    candidate_prices::interior(
+        rt.analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
+            .unwrap(),
+    );
     let rows = &rt.state.document().projects[0].factories[0].mechanics;
     assert!(rows.contains(&saved(62, true, "stamp", 100)));
     assert!(
@@ -383,6 +389,13 @@ fn more_than_usize_loads_can_still_have_a_small_exact_solution() {
             panic!("expected overflow")
         };
         assert!(error.to_string().contains("可编号范围"), "{error}");
+        let snap = rt
+            .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
+            .unwrap();
+        let Err(error) = snap.candidate_recipe_prices(|_, _| {}) else {
+            panic!("expected price index overflow")
+        };
+        assert!(error.to_string().contains("可编号范围"), "{error}");
         let result = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
         assert!(
             matches!(result.status,metatorio_runtime::universe::UniverseSolveStatus::Solved{cost,..}
@@ -516,6 +529,29 @@ fn quote_index_can_jump_to_the_last_physical_fill_without_pricing_the_prefix() {
     };
     assert!(past.recipes.is_empty());
     assert_eq!(past.quote_window.unwrap().total, TOTAL);
+
+    // Optimizing all candidates still includes the installed row. Only the
+    // disabled fill is missing. The identical last fill now has zero loss.
+    let full = rt
+        .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
+        .unwrap()
+        .candidate_recipe_prices(|_, _| {})
+        .unwrap();
+    let AnalysisResult::RecipeLoss(first) = full.page(0, 1, None).unwrap().result else {
+        panic!()
+    };
+    assert_eq!(first.quote_window.unwrap().total, TOTAL + 1);
+    assert!(!first.quotes);
+    assert_eq!(first.recipes[0].id, MechanicId(0));
+    assert_eq!(first.recipes[0].amount, 0.);
+    let AnalysisResult::RecipeLoss(last) = full.page(TOTAL, 1, None).unwrap().result else {
+        panic!()
+    };
+    assert_eq!(last.recipes[0].id, row.id);
+    assert_eq!(last.recipes[0].modules, row.modules);
+    assert!(last.recipes[0].reduced_cost.unwrap().abs() < 1e-8);
+    assert_eq!(last.recipes[0].amount, 0.);
+    assert!((last.cost - 1. / 201.).abs() < 1e-8);
 }
 
 #[test]
@@ -649,6 +685,9 @@ fn mixed_front_and_tail_match_unpaged_quotes() {
             AnalysisScope::Universe(UniverseId(3)),
         ] {
             let snap = rt.analysis_snapshot(ProjectId(1), scope).unwrap();
+            candidate_prices::compare_ordinary_layout(
+                rt.analysis_snapshot(ProjectId(1), scope).unwrap(),
+            );
             let baseline = snap
                 .analyze(false, &AnalysisQuery::RecipeQuotes, |_, _| {})
                 .unwrap();

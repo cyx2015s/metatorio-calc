@@ -5,8 +5,11 @@
 use super::metrics::{Budget, BudgetRows, Columns, Key, Resource};
 use super::metrics::{Evaluator, Origin};
 use super::{AnalysisReport, AnalysisResult, BudgetUsage, RuntimeError};
-use crate::MechanicId;
 use crate::solve::check_solve_cancelled;
+use crate::{
+    MechanicId,
+    auto_plan::{RecipeIndex, RecipeValues},
+};
 use metatorio_core::{IdWithQuality, Location, Mechanic, ModuleConfig};
 use metatorio_solver::{
     CompensatedSum, ItemIdent,
@@ -118,11 +121,15 @@ pub(super) fn price<K: Key, R: ItemIdent>(
     s: Sensitivity<K, R>,
     budgets: &[Budget],
     rows: &[BudgetRows],
-) -> PriceReport {
+    mut book: Option<&mut RecipeValues>,
+) -> Result<PriceReport, RuntimeError> {
     let mut recipes = Vec::new();
     let mut max_complementarity = 0f64;
     let mut max_dual_violation = 0f64;
-    for (id, amount) in model.activities(&s.solution) {
+    for (i, (id, amount)) in model.activities(&s.solution).enumerate() {
+        if i.is_multiple_of(4096) {
+            check_solve_cancelled()?;
+        }
         let spec = &model.data().flows[id];
         let rc = s.reduced[id];
         if spec.fixed.is_none() {
@@ -132,6 +139,12 @@ pub(super) fn price<K: Key, R: ItemIdent>(
         let Some(&(mechanic, origin)) = columns.0.get(id) else {
             continue;
         };
+        if let Some(values) = book.as_deref_mut() {
+            if matches!(origin.local(), Some((Mechanic::Recipe(_), _))) {
+                values.record(mechanic, amount, rc)?;
+            }
+            continue;
+        }
         if let Some(row) = value_recipe(
             mechanic,
             origin,
@@ -174,7 +187,7 @@ pub(super) fn price<K: Key, R: ItemIdent>(
             max_price: r.max.map(|i| s.limits[i]),
         })
         .collect();
-    PriceReport {
+    Ok(PriceReport {
         quotes: false,
         quote_window: None,
         cost: s.solution.cost,
@@ -192,7 +205,7 @@ pub(super) fn price<K: Key, R: ItemIdent>(
         recipes,
         max_complementarity,
         max_dual_violation,
-    }
+    })
 }
 
 enum Valuation {
@@ -309,7 +322,7 @@ pub(super) fn quote_additional<K: Key, R: ItemIdent>(
     };
     prices.quotes = true;
     let current = std::mem::take(&mut prices.recipes);
-    append_quotes(prices, &current, candidates, columns)
+    append_quotes(prices, &current, candidates, columns, None)
 }
 
 /// The paged reader has excluded installed rows by their exact physical
@@ -319,6 +332,7 @@ pub(super) fn append_quotes<K: Key, R: ItemIdent>(
     current: &[RecipePrice],
     candidates: &metatorio_solver::SolverData<K, R>,
     columns: &Columns<R>,
+    index: Option<&RecipeIndex>,
 ) -> Result<(), RuntimeError> {
     let mut existing = HashMap::<_, Vec<_>>::new();
     for r in current {
@@ -335,6 +349,7 @@ pub(super) fn append_quotes<K: Key, R: ItemIdent>(
     let budgets: Vec<_> = prices
         .budgets
         .iter()
+        .filter(|_| prices.quotes)
         .map(|b| {
             let price = b.min_price.unwrap_or_default() + b.max_price.unwrap_or_default();
             (price, Evaluator::new(&b.budget.metric))
@@ -355,6 +370,28 @@ pub(super) fn append_quotes<K: Key, R: ItemIdent>(
                     .any(|r| r.modules == recipe.module_config && r.fuel == recipe.fuel)
             })
         {
+            continue;
+        }
+        if !prices.quotes {
+            // These are actual activities in the optimized LP. Keep the
+            // solver's reduced cost (including all target and budget rows),
+            // rather than approximating it from aggregated balance prices.
+            let (amount, rc) = index
+                .ok_or(RuntimeError::InvalidOperation("缺少候选定价索引"))?
+                .value(id)?;
+            if let Some(row) = value_recipe(
+                id,
+                origin,
+                spec,
+                |flow| (lookup.get(&flow.resource()).copied(), false),
+                Valuation::Current {
+                    amount,
+                    rc,
+                    constrained: !prices.budgets.is_empty(),
+                },
+            ) {
+                prices.recipes.push(row);
+            }
             continue;
         }
         // Bounds on external supply are already reflected in balance prices.

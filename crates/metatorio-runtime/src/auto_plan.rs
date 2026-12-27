@@ -747,7 +747,7 @@ pub(crate) mod fluids;
 mod for_solve;
 mod quote_index;
 pub(crate) use for_solve::Enumeration;
-pub(crate) use quote_index::RecipeIndex;
+pub(crate) use quote_index::{RecipeIndex, RecipeValues};
 
 // ── 简单机制（无机器/插件） ───────────────────────────────────────
 

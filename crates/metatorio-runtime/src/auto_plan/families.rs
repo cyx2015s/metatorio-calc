@@ -50,6 +50,7 @@ impl Activity {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Family<'a> {
     pub name: &'a str,
     pub machine: IdWithQuality,

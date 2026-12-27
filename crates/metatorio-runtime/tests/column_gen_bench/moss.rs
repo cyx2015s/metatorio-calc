@@ -513,3 +513,66 @@ fn kmauts_enumerated_budget_and_frontier() {
         now.elapsed()
     );
 }
+
+#[test]
+#[ignore = "requires METATORIO_TURD_DUMPS including the current path2.json"]
+fn kmauts_candidate_prices_can_page_seventy_million_fills() {
+    use super::enumerated::with_cap_and_universe;
+    use metatorio_runtime::{
+        UniverseId,
+        analysis::{AnalysisResult, AnalysisScope, RecipeStatus},
+    };
+    let _guard = column_generation_session();
+    let store = kmauts_store();
+    let mut doc = kmauts_demand(&store, 200. * 0.068 / 150.);
+    with_cap_and_universe(&mut doc, 110.);
+    let mut rt = Runtime::from_document(doc).unwrap();
+    rt.install_context("bench".into(), store);
+    for scope in [
+        AnalysisScope::Factory(FactoryId(2)),
+        AnalysisScope::Universe(UniverseId(3)),
+    ] {
+        let now = Instant::now();
+        let book = rt
+            .analysis_snapshot(ProjectId(1), scope)
+            .unwrap()
+            .candidate_recipe_prices(|_, _| {})
+            .unwrap();
+        let solved = now.elapsed();
+        const TOTAL: usize = 70_058_751;
+        let report = book.page(200, 1, Some("kmauts-1")).unwrap();
+        let AnalysisResult::RecipeLoss(p) = report.result else {
+            panic!()
+        };
+        assert!(!p.quotes);
+        assert!(report.strict_source);
+        assert!((p.cost - 100.).abs() < 1e-7);
+        assert!(report.variables < 100_000);
+        let count = p.quote_window.unwrap().total;
+        assert!(count >= TOTAL);
+        if matches!(scope, AnalysisScope::Factory(_)) {
+            assert_eq!(count, TOTAL)
+        }
+        let row = &p.recipes[0];
+        assert_eq!(row.modules.modules.len(), 200);
+        assert!(row.modules.modules.iter().all(|m| m.id == "kmauts-mk04"));
+        assert_eq!(row.status, RecipeStatus::Used);
+        assert!((row.amount - 1.).abs() < 1e-7);
+        let AnalysisResult::RecipeLoss(p) =
+            book.page(TOTAL - 1, 1, Some("kmauts-1")).unwrap().result
+        else {
+            panic!()
+        };
+        let row = &p.recipes[0];
+        assert_eq!(row.modules.modules.len(), 200);
+        assert!(row.modules.modules.iter().all(|m| m.id == "kmauts"));
+        assert_eq!(row.amount, 0.);
+        assert!(row.reduced_cost.is_some());
+        eprintln!(
+            "Kmauts price book {scope:?}, LP {} x {}, physical {count}, solve {solved:?}, two pages {:?}",
+            report.variables,
+            report.constraints,
+            now.elapsed() - solved
+        );
+    }
+}

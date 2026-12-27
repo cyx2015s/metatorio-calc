@@ -3,7 +3,7 @@
 use super::{AnalysisQuery, AnalysisReport, AnalysisResult, AnalysisSnapshot, Columns, pricing};
 use crate::{
     MechanicEntry, MechanicId, Runtime, RuntimeError, UniverseMechanicEntry,
-    auto_plan::{Enumeration, RecipeIndex},
+    auto_plan::{Enumeration, RecipeIndex, RecipeValues},
     solve::{self, check_solve_cancelled},
 };
 use metatorio_core::{
@@ -28,6 +28,47 @@ pub struct RecipeQuotes {
 }
 
 impl AnalysisSnapshot {
+    fn exclude_disabled(&self, rows: &mut RecipeIndex) {
+        if let Self::Factory(s) = self
+            && s.project_doc.planning.preserve_existing_mechanics
+        {
+            for row in &s.factory_doc.mechanics {
+                if !row.enabled
+                    && let Mechanic::Recipe(r) = &row.mechanic
+                {
+                    rows.exclude(None, r.clone(), true);
+                }
+            }
+        }
+    }
+
+    /// Solve the complete candidate LP once, with strict sources, selected
+    /// surfaces, retained choices, conversion rows and all saved budgets.
+    /// Variables and constraints describe the actual LP. The window count
+    /// describes the physical recipe list, including equivalent alternatives.
+    pub fn candidate_recipe_prices(
+        self,
+        progress: impl FnMut(usize, usize),
+    ) -> Result<RecipeQuotes, RuntimeError> {
+        let mut rows = RecipeIndex::for_candidates(matches!(self, Self::Universe(_)));
+        self.exclude_disabled(&mut rows);
+        let mut enumeration = Enumeration::for_prices(rows);
+        let mut values = RecipeValues::default();
+        let (report, access) = self.analyze_with(
+            true,
+            &AnalysisQuery::RecipeLoss,
+            progress,
+            &mut enumeration,
+            Some(&mut values),
+        )?;
+        Ok(RecipeQuotes {
+            snapshot: self,
+            access,
+            report,
+            index: enumeration.into_prices(values)?,
+        })
+    }
+
     pub fn recipe_quotes(
         self,
         mut progress: impl FnMut(usize, usize),
@@ -52,17 +93,7 @@ impl AnalysisSnapshot {
                 false,
             );
         }
-        if let Self::Factory(s) = &self
-            && s.project_doc.planning.preserve_existing_mechanics
-        {
-            for row in &s.factory_doc.mechanics {
-                if !row.enabled
-                    && let Mechanic::Recipe(r) = &row.mechanic
-                {
-                    rows.exclude(None, r.clone(), true);
-                }
-            }
-        }
+        self.exclude_disabled(&mut rows);
         let mut enumeration = Enumeration::Index(Box::new(rows));
         let access = match &self {
             Self::Factory(s) => {
@@ -187,7 +218,13 @@ impl RecipeQuotes {
                             &game,
                             targets,
                         )?;
-                        pricing::append_quotes(prices, &[], &problem, &Columns::factory(&doc))?;
+                        pricing::append_quotes(
+                            prices,
+                            &[],
+                            &problem,
+                            &Columns::factory(&doc),
+                            Some(&self.index),
+                        )?;
                         validate(prices)
                     },
                 )?
@@ -222,6 +259,7 @@ impl RecipeQuotes {
                             &[],
                             &problem,
                             &Columns::universe(&doc, &ids),
+                            Some(&self.index),
                         )?;
                         validate(prices)
                     },

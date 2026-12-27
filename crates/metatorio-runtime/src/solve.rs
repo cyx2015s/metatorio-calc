@@ -1260,9 +1260,18 @@ pub(crate) fn universe_candidates(
                 }
             }
         }
+        if let Some(index) = enumeration.prices_mut() {
+            index.align_direct(next_mechanic as usize)?;
+        }
     }
     if !recipes_only && project_doc.planning.preserve_existing_mechanics {
         for mechanic in crate::auto_plan::existing::additional_located(universe_doc, &entries) {
+            if let Some(index) = enumeration.prices_mut() {
+                index.record_manual(match mechanic {
+                    LocatedMechanic::Local(local) => Some((Some(&local.location), &local.mechanic)),
+                    _ => None,
+                })?;
+            }
             let id = MechanicId(next_mechanic);
             next_mechanic += 1;
             entries.push(UniverseMechanicEntry {
@@ -1824,8 +1833,17 @@ pub(crate) fn enumerate_factory_candidates(
     );
     check_solve_cancelled()?;
     phase("enumerated", candidates.mechanics.len());
-    if project_doc.planning.preserve_existing_mechanics && !factory_doc.mechanics.is_empty() {
-        include_existing_candidates(&mut candidates.mechanics, factory_doc);
+    let extras =
+        if project_doc.planning.preserve_existing_mechanics && !factory_doc.mechanics.is_empty() {
+            include_existing_candidates(&mut candidates.mechanics, factory_doc)
+        } else {
+            candidates.mechanics.len()
+        };
+    if let Some(index) = enumeration.prices_mut() {
+        index.align_direct(extras)?;
+        for mechanic in &candidates.mechanics[extras..] {
+            index.record_manual(Some((None, mechanic)))?;
+        }
     }
     enumeration.append(candidates.mechanics.len() as u64, |_, _, mechanic| {
         candidates.mechanics.push(mechanic)
@@ -2203,7 +2221,7 @@ pub(crate) fn classify_balances<I: ItemIdent, R: ItemIdent>(
 pub(crate) fn include_existing_candidates(
     candidates: &mut Vec<Mechanic>,
     factory: &FactoryDocument,
-) {
+) -> usize {
     use crate::auto_plan::existing::{Index, additions};
     // Ordinary factories have historically excluded an exact disabled
     // configuration. An explicitly enabled copy still participates.
@@ -2222,7 +2240,9 @@ pub(crate) fn include_existing_candidates(
             .map(|e| &e.mechanic),
         candidates.iter(),
     );
+    let generated = candidates.len();
     candidates.extend(extra.into_iter().cloned());
+    generated
 }
 
 /// 手动工厂求解允许地表条件例外，而自动枚举严格遵守条件；失败时向调用方说明差异而不误拒合法候选。

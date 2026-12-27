@@ -1,6 +1,9 @@
 //! A read-only index of the physical recipe list. The LP's equivalence
 //! classes cannot be used here: two interchangeable modules are two quotes.
 //! Keep one product description per family and only the exceptional ranks.
+mod candidates;
+pub(crate) use candidates::RecipeValues;
+
 use super::families::{Family, Slots, Walk};
 use crate::{MechanicId, RuntimeError, solve::check_solve_cancelled};
 use metatorio_core::{
@@ -38,6 +41,7 @@ struct Product {
 }
 
 pub(crate) struct RecipeIndex {
+    plan: Option<Box<candidates::Plan>>,
     next: usize,
     claims: HashMap<String, Vec<Claim>>,
     products: Vec<Product>,
@@ -55,6 +59,7 @@ impl RecipeIndex {
         Self {
             // Match the full candidate IDs, including gaps at installed rows.
             next: usize::from(located),
+            plan: None,
             claims: HashMap::new(),
             products: Vec::new(),
             failure: None,
@@ -211,6 +216,7 @@ impl RecipeIndex {
             })
             .max()
             .unwrap_or(0)
+            .max(self.plan.as_ref().map_or(0, |p| p.manual_bytes()))
     }
 
     /// Select a physical window in generator order. Filtering by recipe
@@ -244,13 +250,20 @@ impl RecipeIndex {
             take -= n;
             skip = 0;
         }
+        if let Some(plan) = &self.plan {
+            total += plan.visit_manual(filter, skip, take, emit)?;
+        }
         Ok(total)
     }
 }
 
 impl Product {
+    fn holes_before(&self, index: usize) -> usize {
+        self.holes.partition_point(|h| h.next <= index)
+    }
+
     fn select(&self, index: usize) -> (MechanicId, Mechanic) {
-        let before = self.holes.partition_point(|h| h.next <= index);
+        let before = self.holes_before(index);
         let removed = if before == 0 {
             0
         } else {
