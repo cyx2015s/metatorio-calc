@@ -100,7 +100,6 @@
     "solar-panel",
     "accumulator",
     "beacon",
-    "resource",
     "module",
   ]);
 

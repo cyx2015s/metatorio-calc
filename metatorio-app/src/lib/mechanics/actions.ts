@@ -327,12 +327,18 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
         }
         case "beacon": {
           const beacon = a ?? 0;
+          const current = entry?.mechanic.module_config?.beacons[beacon]?.beacon;
           openSelector("beacon", "选择插件塔", (name, quality) =>
             commands
               .moduleMessage(mechanic, {
                 "set-beacon": { beacon, value: { id: name, quality } },
               })
               .catch(() => {}),
+            [],
+            undefined,
+            undefined,
+            current?.id,
+            current?.quality,
           );
           break;
         }
@@ -341,6 +347,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
           const moduleIdx = b ?? 0;
           const beaconCfg = entry?.mechanic.module_config?.beacons[beacon];
           const beaconModuleCount = beaconCfg?.modules.length ?? 0;
+          const current = beaconCfg?.modules[moduleIdx]?.[0];
           const options = await mechanicOptions(runtime.previewRequest(scope), mechanic, {"beacon-module": {beacon}});
           if (!ready()) return;
           if (options?.kind !== "module") return showNotice("该插件塔不存在，请刷新后重试");
@@ -367,6 +374,8 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
             [],
             [],
             options.names,
+            current?.id,
+            current?.quality,
           );
           break;
         }

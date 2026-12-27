@@ -97,18 +97,43 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
     window.game.runtime = runtime;
     return window.__layoutDocument.projects[0].factories[0].mechanics[0].mechanic.module_config;
   });
+  // Mining stores a resource name only. Its machine has a separate grade.
+  await page.locator('[data-mechanic-id="3"] .primary').click();
+  const picker = page.locator('.backdrop [aria-modal="true"]');
+  const selected = () => picker.locator('.sg-items > button.active').getAttribute('aria-label');
+  const grade = () => picker.locator('.q-chip.active').getAttribute('aria-label');
+  assert.equal(await selected(), '铁矿石');
+  assert.equal(await picker.locator('.q-chip').count(), 0);
+  await page.keyboard.press('Escape');
+  await page.locator('[data-mechanic-id="3"] .machine-button').click();
+  assert.equal(await grade(), '稀有');
+  await page.keyboard.press('Escape');
+
   await open(1);
   await button('空插件槽 5').waitFor();
-  const picker = page.locator('.backdrop [aria-modal="true"]');
   // Both base capacities are already full. The rare variants still have room.
   await button('空插件槽 4').click();
   await picker.getByText('选择插件', { exact: true }).waitFor();
   await page.keyboard.press('Escape');
   await button('+ 塔内插件').click();
   await picker.getByText('选择塔内插件', { exact: true }).waitFor();
+  assert.equal(await grade(), '普通', 'a new stack does not inherit its neighbour');
   assert.deepEqual(await page.evaluate(() => window.game.pickerReads),
     [[1, 'module', 5, 3], [1, { 'beacon-module': { beacon: 0 } }, 24, 16]]);
   await page.keyboard.press('Escape');
+  // Replacing a tower or a stack must start with that exact stored grade.
+  await button('选择插件塔').click();
+  assert.equal(await selected(), '插件塔');
+  assert.equal(await grade(), '稀有');
+  await page.keyboard.press('Escape');
+  await button('选择塔内插件').click();
+  assert.equal(await selected(), '速度插件 3');
+  assert.equal(await grade(), '传说');
+  await picker.getByRole('button', { name: '品质插件 3', exact: true }).click();
+  assert.equal(await selected(), '品质插件 3');
+  assert.equal(await grade(), '传说');
+  await page.keyboard.press('Escape');
+  assert.equal((await attempts()).length, 0);
   await button('填满剩余槽').click();
   await panel.locator('.me-slot').nth(4).waitFor();
   const filled = { ...original, modules: [...original.modules, original.modules.at(-1), original.modules.at(-1)] };
