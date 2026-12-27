@@ -63,8 +63,13 @@ pub fn effective_supply_area_distance(store: &PrototypeStore, beacon: &IdWithQua
         .and_then(|q| q.component::<QualityComponent>())
         .filter(|_| bp.quality_affects_supply_area_distance)
         .map_or(0.0, QualityComponent::beacon_supply_area_distance_bonus);
-    // With integer tile edges, a fractional reach also touches the next tile.
-    (f64::from(bp.supply_area_distance) + bonus).ceil() as i32
+    beacon_tile_radius(f64::from(bp.supply_area_distance), bonus)
+}
+
+/// Factorio clamps the combined supply distance before testing coverage.
+/// With integer tile edges, a fractional reach also touches the next tile.
+pub fn beacon_tile_radius(base: f64, bonus: f64) -> i32 {
+    (base + bonus).clamp(0.0, 64.0).ceil() as i32
 }
 
 pub use metatorio_core::modules::effective_beacon_module_slots;
@@ -324,6 +329,28 @@ pub fn resolve_auto_beacon_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quality_range_is_bounded_before_rounding_to_tile_edges() {
+        let dump = serde_json::json!({
+            "quality": {
+                "normal":{"level":0,"next":"rare"},
+                "rare":{"level":2,"beacon_supply_area_distance_bonus":2.5}
+            },
+            "beacon": {
+                "far":{"supply_area_distance":64,"quality_affects_supply_area_distance":true},
+                "near":{"supply_area_distance":3,"quality_affects_supply_area_distance":true},
+                "fixed":{"supply_area_distance":3,"quality_affects_supply_area_distance":false}
+            }
+        });
+        let store = PrototypeStore::load(&dump).unwrap();
+        let reach = |name: &str| {
+            effective_supply_area_distance(&store, &IdWithQuality::new(name, "rare"))
+        };
+        assert_eq!(reach("far"), 64);
+        assert_eq!(reach("near"), 6);
+        assert_eq!(reach("fixed"), 3);
+    }
 
     fn vanilla_store() -> PrototypeStore {
         let dump = serde_json::json!({
