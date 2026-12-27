@@ -3928,9 +3928,11 @@ pub fn restore_contexts(host: &Arc<dyn Host>) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "highs")]
+    use metatorio_runtime::message::TableAction;
     use metatorio_runtime::message::{
         ApplicationAction, FactoryAction, FactoryTemplate, MechanicAction, NewMechanic,
-        ProjectAction, TableAction,
+        ProjectAction,
     };
     use metatorio_runtime::{AppDocument, SolveStatus, analysis::AnalysisScope};
 

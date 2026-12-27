@@ -4,7 +4,7 @@ use crate::{
     solve_jobs::SolveJobs,
 };
 use metatorio_runtime::{
-    FactoryId, ProjectId, Runtime, UniverseId, document::AppDocument, solve::UniverseCalculation,
+    ProjectId, Runtime, UniverseId, document::AppDocument, solve::UniverseCalculation,
 };
 use serde_json::{Value, json};
 use std::{

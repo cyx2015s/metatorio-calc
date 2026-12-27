@@ -1,11 +1,9 @@
 //! A plan commits to the World before autosave. An external writer can veto
 //! the file replacement but cannot roll back or suppress the result.
-use super::{
-    AppDocument, Arc, FactoryId, Host, ProjectId, TestHost, UniverseId, app, host, scenario,
-};
+use super::{AppDocument, Arc, Host, ProjectId, TestHost, UniverseId, app, host, scenario};
 use metatorio_runtime::{
-    AppMessage, DispatchResult, ExternalInput, FlowTarget, LpSolver, ScopeAction, SolveAction,
-    analysis::AnalysisScope,
+    AppMessage, DispatchResult, ExternalInput, FactoryId, FlowTarget, LpSolver, ScopeAction,
+    SolveAction, analysis::AnalysisScope,
 };
 
 const P: ProjectId = ProjectId(1);
