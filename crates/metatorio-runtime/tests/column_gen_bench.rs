@@ -33,7 +33,10 @@ use metatorio_runtime::id::{ExternalInputId, FactoryId, ProjectId, TargetId};
 use metatorio_runtime::solve::{Runtime, SolveStatus};
 use metatorio_solver::LpSolver;
 
-// Comparisons switch a process-wide planner setting. Timings share the lock.
+use metatorio_runtime::auto_plan::with_full_enumeration;
+
+// Avoid competing for memory and CPU during large comparisons. The
+// per-thread reference mode itself does not require synchronization.
 static BENCH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const FULL_ENUM: &str = "METATORIO_FULL_ENUM_AUTOPLAN";
 
@@ -44,20 +47,6 @@ fn column_generation_session() -> std::sync::MutexGuard<'static, ()> {
         "unset {FULL_ENUM} before benchmarking column generation"
     );
     guard
-}
-
-// Call only while holding BENCH_LOCK. A failed comparison must not leave later
-// column-generation timings on the full enumerator.
-fn with_full_enumeration<T>(run: impl FnOnce() -> T) -> T {
-    struct Reset;
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            unsafe { std::env::remove_var(FULL_ENUM) };
-        }
-    }
-    unsafe { std::env::set_var(FULL_ENUM, "1") };
-    let _reset = Reset;
-    run()
 }
 
 fn load_real_store() -> PrototypeStore {

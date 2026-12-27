@@ -86,7 +86,7 @@ impl Enumeration {
     fn packed(prices: Option<Box<super::RecipeIndex>>) -> Self {
         Self::ForSolve(Packed {
             prices,
-            force_physical: std::env::var_os("METATORIO_FULL_ENUM_AUTOPLAN").is_some(),
+            force_physical: super::full_enumeration_requested(),
             ..Default::default()
         })
     }

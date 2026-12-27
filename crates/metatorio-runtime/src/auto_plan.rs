@@ -18,6 +18,32 @@ use metatorio_data::{
     TechnologyComponent, TileComponent,
 };
 
+thread_local! {
+    static PHYSICAL_REFERENCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run a synchronous reference calculation on the calling thread. This
+/// disables both column generation and compression of physically distinct
+/// but equivalent candidates. Other workers keep their own strategy.
+///
+/// This is intended for small differential checks. It does not propagate
+/// to tasks spawned inside `run`. The environment flag still applies to a
+/// whole process started explicitly in reference mode.
+pub fn with_full_enumeration<T>(run: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PHYSICAL_REFERENCE.set(self.0);
+        }
+    }
+    let _restore = Restore(PHYSICAL_REFERENCE.replace(true));
+    run()
+}
+
+pub(crate) fn full_enumeration_requested() -> bool {
+    PHYSICAL_REFERENCE.get() || std::env::var_os("METATORIO_FULL_ENUM_AUTOPLAN").is_some()
+}
+
 /// 回写候选的过滤结果（含决策记录，见 [`crate::solve::SolveDiagnostics`]）。
 pub struct UsedCandidates<T> {
     /// 判定为「实际使用」的候选（保持原顺序）。
@@ -1300,6 +1326,23 @@ pub fn recipe_unlocked(store: &PrototypeStore, accessible: &Accessibility, name:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn physical_reference_is_nested_thread_local_and_panic_safe() {
+        let configured = std::env::var_os("METATORIO_FULL_ENUM_AUTOPLAN").is_some();
+        assert_eq!(full_enumeration_requested(), configured);
+        with_full_enumeration(|| {
+            assert!(full_enumeration_requested());
+            assert!(
+                std::panic::catch_unwind(|| with_full_enumeration(|| panic!("abort reference")))
+                    .is_err()
+            );
+            assert!(full_enumeration_requested());
+            let peer = std::thread::spawn(full_enumeration_requested);
+            assert_eq!(peer.join().unwrap(), configured);
+        });
+        assert_eq!(full_enumeration_requested(), configured);
+    }
     use crate::document::AutoBeaconPlan;
     use crate::id::MechanicId;
     use crate::prototype::effective_recipe_categories;

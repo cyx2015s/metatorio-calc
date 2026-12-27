@@ -1366,7 +1366,7 @@ fn plan_universe(
     #[cfg(feature = "highs")]
     if project_doc.settings.solver == metatorio_solver::LpSolver::Highs
         && universe_doc.budgets.is_empty()
-        && std::env::var_os("METATORIO_FULL_ENUM_AUTOPLAN").is_none()
+        && !crate::auto_plan::full_enumeration_requested()
     {
         progress(AutoPlanProgress {
             stage: AutoPlanStage::Building,
@@ -1958,7 +1958,7 @@ fn plan_factory(
     #[cfg(feature = "highs")]
     if project_doc.settings.solver == metatorio_solver::LpSolver::Highs
         && crate::column_gen::supports_factory_budgets(&factory_doc.budgets)
-        && std::env::var_os("METATORIO_FULL_ENUM_AUTOPLAN").is_none()
+        && !crate::auto_plan::full_enumeration_requested()
     {
         progress(AutoPlanProgress {
             stage: AutoPlanStage::Building,
