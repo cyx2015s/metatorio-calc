@@ -1,0 +1,436 @@
+//! These checks exercise the public registration API without a game or host.
+use metatorio_ecs::World;
+use metatorio_runtime::{
+    LocalSettings, ProjectDocument, SettingKey,
+    settings::{Definition, Setting, SettingField, SettingImpact, builtin_settings, fields},
+};
+use serde_json::json;
+use std::collections::BTreeSet;
+
+fn project() -> ProjectDocument {
+    serde_json::from_value(json!({
+        "settings":{
+           "all_accessible":true, "milestones":[{"node":{"Item":"ore"},"unlocked":false}],
+           "infinite_levels":[{"tech":"mining","level":3}], "ignore_productivity":false,
+           "mining_productivity":0.2,"recipe_productivity":[{"recipe":"r","productivity":1}],
+           "major_quality":"rare","quality_limit":"epic","time_scale":"hours",
+           "reactor_neighbours":{"core":2},"orbital_transport_costs":{"rocket_export_per_kg":73}
+        },
+        "planning":{
+           "preserve_existing_mechanics":false,"ignore_surface_conditions":true,
+           "alternative_count":5,"machine_preferences":[{"id":"furnace","quality":"rare"}],
+           "enumerate_modules":[{"id":"efficiency","quality":"normal"}],
+           "enumerate_beacons":[{"strategy":"custom","module_config":{"modules":[],"beacons":[]}}]
+        }
+    }))
+    .unwrap()
+}
+
+#[test]
+fn native_and_generated_controls_use_the_same_actions_and_backend_fields() {
+    use metatorio_runtime::{
+        AppMessage, FactoryId, ProjectAction, ProjectId, Runtime, SettingAction,
+        analysis::AnalysisScope,
+    };
+    let p = ProjectId(1);
+    let target = AnalysisScope::Factory(FactoryId(2));
+    let document = project();
+    let planning = json!(document.planning);
+    let settings = json!(document.settings);
+    let mut groups = BTreeSet::new();
+    for group in fields::CATALOG.chunk_by(|a, b| a.group == b.group) {
+        assert!(
+            groups.insert(group[0].group),
+            "a group is split in the editor"
+        );
+    }
+    for field in fields::CATALOG {
+        let name = field.field.name();
+        let value = planning.get(name).or_else(|| settings.get(name)).unwrap();
+        assert_eq!(field.planning, planning.get(name).is_some(), "{name}");
+        assert_eq!(field.label, field.field.label());
+        assert_eq!(field.toggle.is_some(), value.is_boolean(), "{name}");
+        let Some(toggle) = &field.toggle else {
+            continue;
+        };
+        let wire = json!(field);
+        let mut r = Runtime::from_document(
+            serde_json::from_value(json!({
+                "projects":[{"id":1,"factories":[{"id":2}]}]
+            }))
+            .unwrap(),
+        );
+        for on in [true, false] {
+            let action: ProjectAction =
+                serde_json::from_value(wire["toggle"][if on { "on" } else { "off" }].clone())
+                    .unwrap();
+            assert_eq!(action, (toggle.edit)(on));
+            assert_eq!(field.planning, matches!(action, ProjectAction::Planning(_)));
+            r.dispatch(AppMessage::Settings {
+                project: p,
+                target,
+                action: SettingAction::Set(Box::new(action)),
+            })
+            .unwrap();
+            let project = r.state.project(p).unwrap();
+            let layer = project.overrides(target).unwrap();
+            assert_eq!(
+                layer.iter().map(|v| v.key()).collect::<Vec<_>>(),
+                [field.field]
+            );
+            assert_eq!((toggle.read)(&layer.resolve(project)), on);
+        }
+    }
+}
+
+#[test]
+fn every_project_field_has_a_column_and_a_reversible_projection() {
+    let registry = builtin_settings();
+    let doc = project();
+    let settings = json!(doc.settings);
+    let planning = json!(doc.planning);
+    let names: BTreeSet<_> = settings
+        .as_object()
+        .unwrap()
+        .keys()
+        .chain(planning.as_object().unwrap().keys())
+        .map(String::as_str)
+        .collect();
+    assert_eq!(registry.keys().len(), names.len());
+    assert_eq!(
+        registry
+            .keys()
+            .map(SettingKey::name)
+            .collect::<BTreeSet<_>>(),
+        names
+    );
+
+    let mut world = World::default();
+    let parent = world.spawn();
+    let child = world.spawn();
+    registry
+        .write_project(&mut world, parent, &doc.settings, &doc.planning)
+        .unwrap();
+    registry
+        .write_scope(&mut world, child, parent, &LocalSettings::default())
+        .unwrap();
+    let full = registry.project(&world, parent).unwrap();
+    assert_eq!(full.settings, doc.settings);
+    assert_eq!(full.planning, doc.planning);
+    assert_eq!(registry.resolve(&world, child).unwrap(), full);
+    assert!(registry.overrides(&world, child).unwrap().is_empty());
+    assert!(registry.project(&world, child).is_err());
+    let layer = registry.overrides(&world, parent).unwrap();
+    assert_eq!(layer.iter().count(), names.len());
+    for record in json!(layer).as_array().unwrap() {
+        let key = record["field"].as_str().unwrap();
+        let value = settings.get(key).or_else(|| planning.get(key)).unwrap();
+        assert_eq!(record.get("value"), Some(value), "{key}");
+    }
+    registry
+        .write_scope(&mut world, child, parent, &layer)
+        .unwrap();
+    assert!(registry.project(&world, child).is_err());
+    let sibling = world.spawn();
+    assert!(
+        registry
+            .write_scope(&mut world, sibling, child, &LocalSettings::default())
+            .is_err()
+    );
+    assert!(
+        registry
+            .write_project(&mut world, child, &doc.settings, &doc.planning)
+            .is_err()
+    );
+    let defaults = ProjectDocument::default();
+    registry
+        .write_project(&mut world, parent, &defaults.settings, &defaults.planning)
+        .unwrap();
+    assert_eq!(registry.resolve(&world, child).unwrap(), full);
+    let encoded = serde_json::to_string(&registry.overrides(&world, child).unwrap()).unwrap();
+    assert_eq!(
+        serde_json::from_str::<LocalSettings>(&encoded).unwrap(),
+        layer
+    );
+}
+
+#[test]
+fn a_real_link_follows_only_its_parent_and_preserves_local_null_false_and_empty() {
+    let r = builtin_settings();
+    let mut world = World::default();
+    let (p, f, u) = (world.spawn(), world.spawn(), world.spawn());
+    let mut doc = project();
+    let local=r.parse_layer(r#"[{"field":"all_accessible","value":false},{"value":null,"field":"quality_limit"},{"field":"machine_preferences","value":[]}]"#).unwrap();
+    r.write_project(&mut world, p, &doc.settings, &doc.planning)
+        .unwrap();
+    r.write_scope(&mut world, f, p, &local).unwrap();
+    r.write_scope(&mut world, u, p, &LocalSettings::default())
+        .unwrap();
+    assert!(
+        matches!(world.get::<Setting<fields::MajorQuality>>(f),Some(Setting::Inherit(id)) if *id==p)
+    );
+    assert!(matches!(
+        world.get::<Setting<fields::QualityLimit>>(f),
+        Some(Setting::Own(None))
+    ));
+    assert_eq!(r.resolve(&world, f).unwrap(), local.resolve(&doc));
+    let next = r.overrides(&world, f).unwrap();
+    assert_eq!(next.value::<fields::QualityLimit>(), Some(&None));
+    assert!(
+        next.value::<fields::MachinePreferences>()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!next.contains(SettingKey::EnumerateModules));
+    assert_eq!(
+        next.get(SettingKey::AllAccessible)
+            .unwrap()
+            .get::<fields::IgnoreProductivity>(),
+        None
+    );
+
+    doc.settings.major_quality = "epic".into();
+    doc.settings.ignore_productivity = true;
+    doc.settings.quality_limit = Some("legendary".into());
+    r.write_project(&mut world, p, &doc.settings, &doc.planning)
+        .unwrap();
+    assert_eq!(r.resolve(&world, f).unwrap(), local.resolve(&doc));
+    assert_eq!(r.resolve(&world, u).unwrap(), r.project(&world, p).unwrap());
+    assert_eq!(r.overrides(&world, f).unwrap(), local);
+    r.write_scope(&mut world, f, p, &LocalSettings::default())
+        .unwrap();
+    assert_eq!(r.resolve(&world, f).unwrap(), r.resolve(&world, u).unwrap());
+
+    assert!(r.write_scope(&mut world, f, u, &local).is_err());
+    assert!(r.write_scope(&mut world, f, f, &local).is_err());
+    assert!(r.overrides(&world, f).unwrap().is_empty());
+    assert!(world.despawn(p));
+    let replacement = world.spawn();
+    r.write_project(&mut world, replacement, &doc.settings, &doc.planning)
+        .unwrap();
+    assert!(r.resolve(&world, f).is_err());
+    assert!(r.overrides(&world, u).is_err());
+    assert!(r.write_scope(&mut world, f, p, &local).is_err());
+    r.write_scope(&mut world, f, replacement, &local).unwrap();
+    assert_eq!(r.resolve(&world, f).unwrap(), local.resolve(&doc));
+}
+
+#[test]
+fn compare_the_effective_fields_separately_from_ownership() {
+    let r = builtin_settings();
+    let doc = project();
+    let local=r.parse_layer(r#"[{"field":"major_quality","value":"rare"},{"field":"time_scale","value":"seconds"}]"#).unwrap();
+    let diffs = r.changes(&doc, None, &doc, Some(&local));
+    assert_eq!(diffs.len(), 2);
+    assert!(diffs.iter().all(|c| c.ownership_changed));
+    let major = diffs
+        .iter()
+        .find(|c| c.key == SettingKey::MajorQuality)
+        .unwrap();
+    assert!(!major.value_changed);
+    let time = diffs
+        .iter()
+        .find(|c| c.key == SettingKey::TimeScale)
+        .unwrap();
+    assert!(time.value_changed && !time.impact.planning() && !time.impact.solve());
+    let mut changed = doc.clone();
+    changed.settings.major_quality = "normal".into();
+    changed.planning.alternative_count += 1;
+    let diffs = r.changes(&doc, Some(&local), &changed, Some(&local));
+    assert_eq!(diffs.len(), 1);
+    assert!(matches!(diffs[0].key, SettingKey::AlternativeCount));
+    assert!(diffs[0].impact.planning() && !diffs[0].impact.solve());
+    let mut access = changed.clone();
+    access.planning.ignore_surface_conditions = false;
+    let diffs = r.changes(&changed, Some(&local), &access, Some(&local));
+    assert_eq!(diffs.len(), 1);
+    assert!(diffs[0].impact.accessibility() && diffs[0].impact.solve());
+}
+
+// A plugin field uses a new marker, not another enum case. This field is
+// intentionally the same payload type as Factorio's mining productivity.
+struct StressLimit;
+impl SettingField for StressLimit {
+    type Value = f64;
+    const DEFINITION: Definition<f64> = Definition::<f64>::new(
+        "demo.stress_limit",
+        "应力上限",
+        SettingImpact::Solve,
+        || 100.0,
+    )
+    .validate(|x| x.is_finite() && *x >= 0.);
+}
+
+#[test]
+fn independent_plugin_field_requires_explicit_registration() {
+    let mut r = builtin_settings().clone();
+    let value = r#"[{"field":"demo.stress_limit","value":20.5}]"#;
+    assert!(r.parse_layer(value).is_err());
+    assert!(serde_json::from_str::<LocalSettings>(value).is_err());
+    r.register::<StressLimit>().unwrap();
+    assert!(r.register::<StressLimit>().is_err());
+    let key = r.find("demo.stress_limit").unwrap();
+    assert_eq!(key.label(), "应力上限");
+    assert_eq!(key.impact(), SettingImpact::Solve);
+    let mut world = World::default();
+    let p = world.spawn();
+    let child = world.spawn();
+    let doc = project();
+    r.write_project(&mut world, p, &doc.settings, &doc.planning)
+        .unwrap();
+    r.write_scope(&mut world, child, p, &LocalSettings::default())
+        .unwrap();
+    assert_eq!(
+        *Setting::<StressLimit>::resolve(&world, child).unwrap(),
+        100.
+    );
+    assert!(r.set::<StressLimit>(&mut world, p, 200.).unwrap());
+    assert_eq!(
+        *Setting::<StressLimit>::resolve(&world, child).unwrap(),
+        200.
+    );
+    let layer = r.parse_layer(value).unwrap();
+    r.write_scope(&mut world, child, p, &layer).unwrap();
+    assert_eq!(
+        *Setting::<StressLimit>::resolve(&world, child).unwrap(),
+        20.5
+    );
+    assert_eq!(r.resolve(&world, child).unwrap().extensions, layer);
+    assert_eq!(
+        r.project(&world, p)
+            .unwrap()
+            .extensions
+            .value::<StressLimit>(),
+        Some(&200.)
+    );
+    assert_eq!(
+        *Setting::<fields::MiningProductivity>::resolve(&world, child).unwrap(),
+        0.2
+    );
+    let v = serde_json::to_string(&r.overrides(&world, child).unwrap()).unwrap();
+    assert_eq!(r.parse_layer(&v).unwrap(), layer);
+    for v in [f64::NAN, f64::INFINITY, -1.] {
+        assert!(r.set::<StressLimit>(&mut world, child, v).is_err());
+    }
+    assert_eq!(
+        *Setting::<StressLimit>::resolve(&world, child).unwrap(),
+        20.5
+    );
+    assert!(
+        builtin_settings()
+            .write_scope(&mut world, child, p, &layer)
+            .is_err()
+    );
+    assert_eq!(r.overrides(&world, child).unwrap(), layer);
+    let mut file = metatorio_runtime::AppDocument::default();
+    file.schema_version = 3;
+    let mut project = doc;
+    project.factories.push(Default::default());
+    project.factories.last_mut().unwrap().overrides = layer;
+    file.projects.push(project);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("not-registered.metatorio");
+    assert!(metatorio_runtime::write_document_file(&file, &path).is_err());
+    assert!(!path.exists());
+}
+
+#[test]
+fn missing_value_is_not_a_saved_null_and_duplicates_are_not_last_writer_wins() {
+    for text in [
+        r#"[{"field":"quality_limit"}]"#,
+        r#"[{"field":"time_scale","value":null}]"#,
+        r#"[{"field":"quality_limit","value":null,"ignored":1}]"#,
+        r#"[["quality_limit",null]]"#,
+        r#"[{"field":"quality_limit","value":null},{"field":"quality_limit","value":"epic"}]"#,
+    ] {
+        assert!(
+            serde_json::from_str::<LocalSettings>(text).is_err(),
+            "{text}"
+        );
+        assert!(builtin_settings().parse_layer(text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn project_file_reader_checks_both_defaults_and_local_settings_before_converting() {
+    use metatorio_runtime::ProjectImport;
+    for version in [2, 3] {
+        let raw =
+            |project: &str| format!(r#"{{"schema_version":{version},"projects":[{{{project}}}]}}"#);
+        for bad in [
+            r#""settings":{"all_accessable":true}"#,
+            r#""planning":{"alternative_count":2,"alternative_count":3}"#,
+            r#""settings":{"major_quality":null}"#,
+            r#""planning":{"alternative_count":4.9}"#,
+            r#""settings":{"reactor_neighbours":{"n":2,"\u006e":1}}"#,
+            r#""universes":[{"overrides":[{"field":"all_accessable","value":false}]}]"#,
+            r#""factories":[{"overrides":[{"field":"machine_preferences","value":[{"id":"a","quality":"rare","rank":2}]}]}]"#,
+            r#""factories":[{"overrides":[{"field":"alternative_count","value":4.9}]}]"#,
+            r#""factories":[{"overrides":[{"field":"quality_limit","value":"epic","value":null}]}]"#,
+            r#""factories":[{"overrides":[{"field":"quality_limit"}]}]"#,
+        ] {
+            assert!(
+                ProjectImport::parse(&raw(bad)).is_err(),
+                "v{version}: {bad}"
+            );
+        }
+        let ok = raw(
+            r#""settings":{"quality_limit":null,"mining_productivity":1},"planning":{"alternative_count":4}"#,
+        );
+        let d = ProjectImport::parse(&ok).unwrap().into_document().unwrap();
+        let p = &d.projects[0];
+        assert_eq!(p.settings.quality_limit, None);
+        assert_eq!(p.settings.mining_productivity, 1.);
+        assert_eq!(p.planning.alternative_count, 4);
+    }
+}
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn large_integers_never_pass_through_a_float_in_the_rust_reader() {
+    let raw = r#"{"schema_version":3,"projects":[{"planning":{"alternative_count":9007199254740993},"factories":[{"overrides":[{"field":"alternative_count","value":9007199254740995}]}]}]}"#;
+    let document = metatorio_runtime::ProjectImport::parse(raw)
+        .unwrap()
+        .into_document()
+        .unwrap();
+    let p = &document.projects[0];
+    assert_eq!(p.planning.alternative_count, 9_007_199_254_740_993);
+    let local = &p.factories[0].overrides;
+    assert_eq!(
+        local.value::<fields::AlternativeCount>(),
+        Some(&9_007_199_254_740_995)
+    );
+    assert!(
+        serde_json::to_string(&local)
+            .unwrap()
+            .contains("9007199254740995")
+    );
+    let maximum = r#"[{"field":"alternative_count","value":18446744073709551615}]"#;
+    let value = builtin_settings().parse_layer(maximum).unwrap();
+    assert_eq!(value.value::<fields::AlternativeCount>(), Some(&usize::MAX));
+}
+
+#[test]
+fn custom_layer_and_project_input_enforce_the_same_named_shape() {
+    let registry = builtin_settings();
+    for bad in [
+        r#"[{"field":"orbital_transport_costs","value":[]}]"#,
+        r#"[{"field":"machine_preferences","value":[{"id":"x","quality":"rare","rank":3}]}]"#,
+        r#"[{"field":"reactor_neighbours","value":{"a":1,"\u0061":3}}]"#,
+        r#"[{"field":"mining_productivity","value":1e-500}]"#,
+    ] {
+        assert!(registry.parse_layer(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_wider_registry_cannot_mask_tracked_settings() {
+    let mut host = builtin_settings().clone();
+    host.register::<StressLimit>().unwrap();
+    let layer=host.parse_layer(r#"[{"field":"demo.stress_limit","value":400},{"field":"major_quality","value":"legendary"}]"#).unwrap();
+    let doc = project();
+    let changes = builtin_settings().changes(&doc, None, &doc, Some(&layer));
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, SettingKey::MajorQuality);
+    assert!(changes[0].value_changed);
+}

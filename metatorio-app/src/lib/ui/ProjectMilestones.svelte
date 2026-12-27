@@ -5,6 +5,7 @@
   import HoverIcon from "./HoverIcon.svelte";
   import RichText from "./RichText.svelte";
   import SettingsScope from "./SettingsScope.svelte";
+  import { settingLabels, toggles } from "$lib/runtime/project-settings";
   import { commitToggle } from "./edit-guard";
   import { createBackdropClose } from "./modal-backdrop";
   import type { OpenSelectorFn } from "./PlanningPreferencesModal.svelte";
@@ -54,14 +55,14 @@
 </script>
 
 {#snippet editor()}
-    <label class="check" title="忽略里程碑与科技依赖，所有原型都可用于计算">
+    <label class="check" title={toggles.all_accessible.help}>
       <input
         type="checkbox"
         checked={project.settings.all_accessible}
         onchange={e => commitToggle(e.currentTarget, () => project.settings.all_accessible,
           enabled => runtime.setAllAccessible(enabled))}
       />
-      无视可达性（全部可用）
+      {settingLabels.all_accessible}（全部可用）
     </label>
     {#if project.settings.all_accessible}
       <p class="bypass">当前所有科技都可用。关闭「无视可达性」后，里程碑才会限制规划。</p>

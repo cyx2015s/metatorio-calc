@@ -93,6 +93,8 @@ export const events = {
 /* Constants */
 export const MECHANIC_FLOW_BATCH_LIMIT = 512 as const;
 
+export const SETTINGS_CATALOG = [{"field":"major_quality","group":"品质与求解","impact":"影响求解与自动规划","label":"主品质","planning":false,"toggle":null},{"field":"quality_limit","group":"品质与求解","impact":"影响求解与自动规划","label":"品质上限","planning":false,"toggle":null},{"field":"time_scale","group":"品质与求解","impact":"只影响显示","label":"时间刻度","planning":false,"toggle":null},{"field":"solver","group":"品质与求解","impact":"影响求解与自动规划","label":"线性规划后端","planning":false,"toggle":null},{"field":"all_accessible","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"无视可达性","planning":false,"toggle":{"help":"开启后绕过科技与里程碑限制，并可使用全部品质。已配置的进度会保留。","off":{"set-all-accessible":{"enabled":false}},"on":{"set-all-accessible":{"enabled":true}},"title":"全部原型可用"}},{"field":"milestones","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"科技里程碑","planning":false,"toggle":null},{"field":"infinite_levels","group":"科技与产能","impact":"影响求解与自动规划","label":"无限科技等级","planning":false,"toggle":null},{"field":"ignore_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"忽略产能加成","planning":false,"toggle":{"help":"手动设置的配方产能、采矿产能与无限科技研究次数仍然生效。","off":{"set-ignore-productivity":{"ignore":false}},"on":{"set-ignore-productivity":{"ignore":true}},"title":"忽略自动推算的产能加成"}},{"field":"mining_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"采矿产能","planning":false,"toggle":null},{"field":"recipe_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"配方产能","planning":false,"toggle":null},{"field":"preserve_existing_mechanics","group":"自动规划","impact":"影响自动规划","label":"保留已有机制","planning":true,"toggle":{"help":"","off":{"planning":{"set-preserve-existing-mechanics":{"preserve":false}}},"on":{"planning":{"set-preserve-existing-mechanics":{"preserve":true}}},"title":"保留已启用的手动机制并追加规划结果"}},{"field":"ignore_surface_conditions","group":"自动规划","impact":"影响可达性、求解与自动规划","label":"忽略表面条件","planning":true,"toggle":{"help":"放宽表面属性、地砖、种植和抽水限制。地砖流体和植物也会参与可达性推算。保留当地矿藏、供暖、日照、科技依赖和机器兼容性。结果可能无法在当地建造。","off":{"planning":{"set-ignore-surface-conditions":{"ignore":false}}},"on":{"planning":{"set-ignore-surface-conditions":{"ignore":true}}},"title":"放宽地表条件和地格限制"}},{"field":"alternative_count","group":"自动规划","impact":"影响自动规划","label":"备选机器数量","planning":true,"toggle":null},{"field":"machine_preferences","group":"自动规划","impact":"影响自动规划","label":"机器偏好","planning":true,"toggle":null},{"field":"enumerate_modules","group":"自动规划","impact":"影响自动规划","label":"枚举插件","planning":true,"toggle":null},{"field":"enumerate_beacons","group":"自动规划","impact":"影响自动规划","label":"枚举插件塔","planning":true,"toggle":null},{"field":"reactor_neighbours","group":"成本估算","impact":"影响求解与自动规划","label":"反应堆邻接数量","planning":false,"toggle":null},{"field":"orbital_transport_costs","group":"成本估算","impact":"影响求解与自动规划","label":"轨道运输与流速成本","planning":false,"toggle":null}] as const;
+
 /* Types */
 /**
  *  可达性对象。原型级：物品/实体不携带品质、流体不携带温度——
@@ -2946,22 +2948,10 @@ export type LocalLocatedMechanic_Serialize = {
 	mechanic: Mechanic_Serialize,
 };
 
-/**
- *  Sparse and canonical. There can be at most one value per field, even
- *  for user-supplied files. No temporary entity IDs enter the wire format.
- */
 export type LocalSettings = LocalSettings_Serialize | LocalSettings_Deserialize;
 
-/**
- *  Sparse and canonical. There can be at most one value per field, even
- *  for user-supplied files. No temporary entity IDs enter the wire format.
- */
 export type LocalSettings_Deserialize = SettingValue_Deserialize[];
 
-/**
- *  Sparse and canonical. There can be at most one value per field, even
- *  for user-supplied files. No temporary entity IDs enter the wire format.
- */
 export type LocalSettings_Serialize = SettingValue_Serialize[];
 
 /**  附带空间位置的流坐标。 */
@@ -4846,13 +4836,41 @@ export type SettingAction_Serialize = ({ localize: {
 	fields: SettingKey[],
 } }) & { localize?: never; set?: never } | ({ set: ProjectAction_Serialize }) & { inherit?: never; localize?: never };
 
-export type SettingKey = "all_accessible" | "milestones" | "infinite_levels" | "ignore_productivity" | "mining_productivity" | "recipe_productivity" | "major_quality" | "quality_limit" | "time_scale" | "solver" | "reactor_neighbours" | "orbital_transport_costs" | "preserve_existing_mechanics" | "ignore_surface_conditions" | "alternative_count" | "machine_preferences" | "enumerate_modules" | "enumerate_beacons";
+/**
+ *  Only the stable name appears on the wire. Other metadata is provided
+ *  by the host, never by an incoming message.
+ */
+export type SettingKey = "major_quality" | "quality_limit" | "time_scale" | "solver" | "all_accessible" | "milestones" | "infinite_levels" | "ignore_productivity" | "mining_productivity" | "recipe_productivity" | "preserve_existing_mechanics" | "ignore_surface_conditions" | "alternative_count" | "machine_preferences" | "enumerate_modules" | "enumerate_beacons" | "reactor_neighbours" | "orbital_transport_costs";
 
+/**
+ *  Detached frozen value. The type-erased boundary is private; all writes
+ *  pair the component with its own concrete payload before erasure.
+ */
 export type SettingValue = SettingValue_Serialize | SettingValue_Deserialize;
 
-export type SettingValue_Deserialize = { field: "all_accessible"; value: boolean } | { field: "milestones"; value: Milestone_Deserialize[] } | { field: "infinite_levels"; value: InfiniteTechLevel_Deserialize[] } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "recipe_productivity"; value: RecipeProductivity_Deserialize[] } | { field: "major_quality"; value: string } | { field: "quality_limit"; value?: string | null } | { field: "time_scale"; value: TimeScale } | { field: "solver"; value: LpSolver } | { field: "reactor_neighbours"; value: { [key in string]: number } } | { field: "orbital_transport_costs"; value: OrbitalTransportCosts_Deserialize } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number } | { field: "machine_preferences"; value: IdWithQuality[] } | { field: "enumerate_modules"; value: IdWithQuality[] } | { field: "enumerate_beacons"; value: AutoBeaconPlan_Deserialize[] };
+/**
+ *  Detached frozen value. The type-erased boundary is private; all writes
+ *  pair the component with its own concrete payload before erasure.
+ */
+export type SettingValue_Deserialize = { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: "seconds" | "minutes" | "hours" } | { field: "solver"; value: "clarabel" | "highs" | "microlp" | "soplex" } | { field: "all_accessible"; value: boolean } | { field: "milestones"; value: Milestone_Deserialize[] } | { field: "infinite_levels"; value: InfiniteTechLevel_Deserialize[] } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "recipe_productivity"; value: RecipeProductivity_Deserialize[] } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number } | { field: "machine_preferences"; value: {
+	id: string,
+	quality: string,
+}[] } | { field: "enumerate_modules"; value: {
+	id: string,
+	quality: string,
+}[] } | { field: "enumerate_beacons"; value: AutoBeaconPlan_Deserialize[] } | { field: "reactor_neighbours"; value: { [key in string]: number } } | { field: "orbital_transport_costs"; value: OrbitalTransportCosts_Deserialize };
 
-export type SettingValue_Serialize = { field: "all_accessible"; value: boolean } | { field: "milestones"; value: Milestone_Serialize[] } | { field: "infinite_levels"; value: InfiniteTechLevel_Serialize[] } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "recipe_productivity"; value: RecipeProductivity_Serialize[] } | { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: TimeScale } | { field: "solver"; value: LpSolver } | { field: "reactor_neighbours"; value: { [key in string]: number } } | { field: "orbital_transport_costs"; value: OrbitalTransportCosts_Serialize } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number } | { field: "machine_preferences"; value: IdWithQuality[] } | { field: "enumerate_modules"; value: IdWithQuality[] } | { field: "enumerate_beacons"; value: AutoBeaconPlan_Serialize[] };
+/**
+ *  Detached frozen value. The type-erased boundary is private; all writes
+ *  pair the component with its own concrete payload before erasure.
+ */
+export type SettingValue_Serialize = { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: "seconds" | "minutes" | "hours" } | { field: "solver"; value: "clarabel" | "highs" | "microlp" | "soplex" } | { field: "all_accessible"; value: boolean } | { field: "milestones"; value: Milestone_Serialize[] } | { field: "infinite_levels"; value: InfiniteTechLevel_Serialize[] } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "recipe_productivity"; value: RecipeProductivity_Serialize[] } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number } | { field: "machine_preferences"; value: {
+	id: string,
+	quality: string,
+}[] } | { field: "enumerate_modules"; value: {
+	id: string,
+	quality: string,
+}[] } | { field: "enumerate_beacons"; value: AutoBeaconPlan_Serialize[] } | { field: "reactor_neighbours"; value: { [key in string]: number } } | { field: "orbital_transport_costs"; value: OrbitalTransportCosts_Serialize };
 
 export type ShadowPrice = ShadowPrice_Serialize | ShadowPrice_Deserialize;
 

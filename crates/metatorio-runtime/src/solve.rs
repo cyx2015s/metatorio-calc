@@ -13,8 +13,8 @@ pub use edit::EditGuard;
 pub(crate) mod support;
 
 pub use cleanup::PreparedCleanup;
-pub(crate) use files::strict_input;
 pub use files::{ProjectImport, parse_document_file, stage_document_file, write_document_file};
+pub(crate) use files::{check_setting_fields, strict_input};
 
 use metatorio_core::{
     Accessibility, AccessibilityOptions, Accessible, Context, DualVar, Flow, GameState,
@@ -362,15 +362,19 @@ impl Runtime {
         } = &message
         {
             let prepared = match &**edit {
-                ProjectAction::SetDefaultMilestones => Some(crate::SettingValue::Milestones(
-                    self.default_milestones(*project)?,
-                )),
+                ProjectAction::SetDefaultMilestones => {
+                    Some(crate::SettingValue::new::<
+                        crate::settings::fields::Milestones,
+                    >(self.default_milestones(*project)?))
+                }
                 ProjectAction::Planning(PlanningAction::UseBestModules { quality }) => {
                     let snapshot = self.settings_snapshot(*project, Some(*target))?;
                     let access = snapshot.resolve_accessibility();
                     let modules = crate::auto_plan::best_modules(&snapshot.store, &access, quality);
                     self.cache_accessibility_if_current(&snapshot, access);
-                    Some(crate::SettingValue::EnumerateModules(modules))
+                    Some(crate::SettingValue::new::<
+                        crate::settings::fields::EnumerateModules,
+                    >(modules))
                 }
                 _ => None,
             };
@@ -2320,14 +2324,7 @@ fn message_affects_accessibility(message: &AppMessage) -> bool {
     match message {
         AppMessage::Settings { action, .. } => {
             use crate::{SettingAction, SettingKey};
-            let relevant = |k: &SettingKey| {
-                matches!(
-                    k,
-                    SettingKey::Milestones
-                        | SettingKey::AllAccessible
-                        | SettingKey::IgnoreSurfaceConditions
-                )
-            };
+            let relevant = |k: &SettingKey| k.impact().accessibility();
             match action {
                 SettingAction::Localize { .. } => false,
                 SettingAction::Inherit { fields } => fields.iter().any(relevant),

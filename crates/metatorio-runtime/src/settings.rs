@@ -1,127 +1,286 @@
-//! A scope owns only the settings that it has explicitly detached.
-//! Lists are ordered resources, not sets of per-item patches. A local empty
-//! list and a local null limit both differ from inheritance.
+//! Settings live on project and scope entities. A scope points to its project
+//! independently for each inherited field. Its sparse file representation
+//! contains only explicitly owned values, including null and empty lists.
 //!
-//! The declaration below is shared by persistence, message validation and
-//! projection. The solver and candidate search only see resolved values.
+//! The registry links a component to its stable name, validation, projection
+//! and invalidation policy. Entity handles are never serialized. Solver input
+//! and legacy project files use the typed projections below, not dynamic JSON.
 use crate::analysis::AnalysisScope;
-use crate::document::*;
-use crate::{LpSolver, PlanningAction as Plan, ProjectAction as Edit, RuntimeError};
-use metatorio_core::IdWithQuality;
+use crate::document::{PlanningPreferences, ProjectDocument, ProjectSettings};
+use crate::{ProjectAction, RuntimeError};
+use metatorio_ecs::{Entity, World};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{
+    any::{Any, TypeId},
+    fmt,
+    sync::Arc,
+};
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+pub mod fields;
+mod registry;
+mod wire;
+pub use registry::{SettingRegistry, builtin_settings};
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ResolvedSettings {
     pub settings: ProjectSettings,
     pub planning: PlanningPreferences,
+    /// Fields without a legacy Factorio projection. A host with additional
+    /// providers must persist these alongside the built-in project defaults.
+    #[serde(skip_serializing_if = "LocalSettings::is_empty")]
+    pub extensions: LocalSettings,
 }
 
-macro_rules! scoped_fields {
-    ($($key:ident : $section:ident . $field:ident : $ty:ty => $edit:pat),+ $(,)?) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
-        #[cfg_attr(feature = "specta", derive(specta::Type))]
-        #[serde(rename_all = "snake_case")]
-        pub enum SettingKey { $($key),+ }
+/// Distinct markers are distinct columns, even for identical payload types.
+pub trait SettingField: Send + Sync + 'static {
+    type Value: Clone
+        + fmt::Debug
+        + PartialEq
+        + Serialize
+        + serde::de::DeserializeOwned
+        + Send
+        + Sync
+        + 'static;
+    const DEFINITION: Definition<Self::Value>;
+}
 
-        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-        #[cfg_attr(feature = "specta", derive(specta::Type))]
-        #[serde(tag = "field", content = "value", rename_all = "snake_case", deny_unknown_fields)]
-        pub enum SettingValue { $($key($ty)),+ }
+#[derive(Debug)]
+pub enum Setting<F: SettingField> {
+    Own(F::Value),
+    Inherit(Entity),
+}
 
-        impl SettingKey {
-            pub const ALL: &'static [Self] = &[$(Self::$key),+];
-
-            pub(crate) fn for_edit(edit: &Edit) -> Result<Self, RuntimeError> {
-                match edit {
-                    $($edit => Ok(Self::$key),)+
-                    _ => Err(RuntimeError::InvalidOperation("此操作不是可单独覆盖的工厂设置")),
+impl<F: SettingField> Setting<F> {
+    /// The only valid parent is an owner. This makes malformed links, cycles
+    /// and attempts to follow a deleted entity explicit errors.
+    pub fn resolve(world: &World, entity: Entity) -> Result<&F::Value, RuntimeError> {
+        match world.get::<Self>(entity) {
+            Some(Self::Own(v)) => Ok(v),
+            Some(Self::Inherit(parent))
+                if world.get::<registry::Owner>(entity)
+                    == Some(&registry::Owner::Scope(*parent))
+                    && world.get::<registry::Owner>(*parent) == Some(&registry::Owner::Project) =>
+            {
+                match world.get::<Self>(*parent) {
+                    Some(Self::Own(v)) => Ok(v),
+                    _ => Err(missing::<F>()),
                 }
             }
-
-            pub(crate) fn changed(self, before: &ProjectDocument, after: &ProjectDocument) -> bool {
-                match self {
-                    $(Self::$key => before.$section.$field != after.$section.$field),+
-                }
-            }
-
-            pub(crate) fn capture(self, from: &ResolvedSettings) -> SettingValue {
-                match self {
-                    $(Self::$key => SettingValue::$key(from.$section.$field.clone())),+
-                }
-            }
+            _ => Err(missing::<F>()),
         }
+    }
+}
 
-        impl SettingValue {
-            pub fn key(&self) -> SettingKey {
-                match self { $(Self::$key(_) => SettingKey::$key),+ }
-            }
-            fn apply(&self, to: &mut ResolvedSettings) {
-                match self {
-                    $(Self::$key(value) => to.$section.$field.clone_from(value)),+
-                }
-            }
+fn missing<F: SettingField>() -> RuntimeError {
+    RuntimeError::InvalidValue(format!("设置 {} 缺少值或继承来源失效", F::DEFINITION.name))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SettingImpact {
+    Display,
+    Planning,
+    Solve,
+    Accessibility,
+}
+
+impl SettingImpact {
+    pub fn solve(self) -> bool {
+        matches!(self, Self::Solve | Self::Accessibility)
+    }
+    pub fn planning(self) -> bool {
+        self != Self::Display
+    }
+    pub fn accessibility(self) -> bool {
+        self == Self::Accessibility
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct SettingChange {
+    pub key: SettingKey,
+    pub ownership_changed: bool,
+    pub value_changed: bool,
+    pub impact: SettingImpact,
+}
+
+type Read<T> = for<'a> fn(&'a ProjectSettings, &'a PlanningPreferences) -> &'a T;
+type Write<T> = for<'a> fn(&'a mut ProjectSettings, &'a mut PlanningPreferences) -> &'a mut T;
+
+pub struct Definition<T> {
+    name: &'static str,
+    label: &'static str,
+    impact: SettingImpact,
+    origin: Origin<T>,
+    check: fn(&T) -> bool,
+}
+
+enum Origin<T> {
+    Builtin {
+        read: Read<T>,
+        write: Write<T>,
+        #[cfg(feature = "specta")]
+        shape: fn(&mut specta::Types) -> specta::datatype::DataType,
+    },
+    Extension(fn() -> T),
+}
+
+impl<T> Definition<T> {
+    pub const fn new(
+        name: &'static str,
+        label: &'static str,
+        impact: SettingImpact,
+        default: fn() -> T,
+    ) -> Self {
+        Self {
+            name,
+            label,
+            impact,
+            origin: Origin::Extension(default),
+            check: |_| true,
         }
-    };
+    }
+
+    const fn builtin(
+        name: &'static str,
+        label: &'static str,
+        impact: SettingImpact,
+        read: Read<T>,
+        write: Write<T>,
+    ) -> Self
+    where
+        T: wire::BuiltinType,
+    {
+        Self {
+            name,
+            label,
+            impact,
+            origin: Origin::Builtin {
+                read,
+                write,
+                #[cfg(feature = "specta")]
+                shape: <T as specta::Type>::definition,
+            },
+            check: |_| true,
+        }
+    }
+
+    pub(crate) fn project<'a>(&self, project: &'a ProjectDocument) -> &'a T {
+        let Origin::Builtin { read, .. } = self.origin else {
+            unreachable!("only built-in edits use a legacy projection")
+        };
+        read(&project.settings, &project.planning)
+    }
+    pub(crate) fn slot<'a>(
+        &self,
+        settings: &'a mut ProjectSettings,
+        planning: &'a mut PlanningPreferences,
+    ) -> &'a mut T {
+        let Origin::Builtin { write, .. } = self.origin else {
+            unreachable!("only built-in edits use a legacy projection")
+        };
+        write(settings, planning)
+    }
+
+    pub const fn validate(mut self, check: fn(&T) -> bool) -> Self {
+        self.check = check;
+        self
+    }
 }
 
-scoped_fields! {
-    AllAccessible: settings.all_accessible: bool => Edit::SetAllAccessible { .. },
-    Milestones: settings.milestones: Vec<Milestone> =>
-        Edit::AddMilestone { .. } | Edit::SetMilestoneUnlocked { .. } |
-        Edit::RemoveMilestone { .. } | Edit::SetDefaultMilestones,
-    InfiniteLevels: settings.infinite_levels: Vec<InfiniteTechLevel> =>
-        Edit::SetInfiniteTechLevel { .. } | Edit::RemoveInfiniteTechLevel { .. },
-    IgnoreProductivity: settings.ignore_productivity: bool => Edit::SetIgnoreProductivity { .. },
-    MiningProductivity: settings.mining_productivity: f64 => Edit::SetMiningProductivity { .. },
-    RecipeProductivity: settings.recipe_productivity: Vec<RecipeProductivity> =>
-        Edit::SetRecipeProductivity { .. } | Edit::RemoveRecipeProductivity { .. },
-    MajorQuality: settings.major_quality: String => Edit::SetMajorQuality { .. },
-    QualityLimit: settings.quality_limit: Option<String> => Edit::SetQualityLimit { .. },
-    TimeScale: settings.time_scale: TimeScale => Edit::SetTimeScale { .. },
-    Solver: settings.solver: LpSolver => Edit::SetSolver { .. },
-    ReactorNeighbours: settings.reactor_neighbours: BTreeMap<String, u8> =>
-        Edit::SetReactorNeighbours { .. },
-    OrbitalTransportCosts: settings.orbital_transport_costs: OrbitalTransportCosts =>
-        Edit::SetOrbitalTransportCosts { .. },
-    PreserveExistingMechanics: planning.preserve_existing_mechanics: bool =>
-        Edit::Planning(Plan::SetPreserveExistingMechanics { .. }),
-    IgnoreSurfaceConditions: planning.ignore_surface_conditions: bool =>
-        Edit::Planning(Plan::SetIgnoreSurfaceConditions { .. }),
-    AlternativeCount: planning.alternative_count: usize =>
-        Edit::Planning(Plan::SetAlternativeCount { .. }),
-    MachinePreferences: planning.machine_preferences: Vec<IdWithQuality> =>
-        Edit::Planning(Plan::AddMachinePreference { .. } | Plan::RemoveMachinePreference { .. }
-            | Plan::ReorderMachinePreference { .. }),
-    EnumerateModules: planning.enumerate_modules: Vec<IdWithQuality> =>
-        Edit::Planning(Plan::AddEnumeratedModule { .. } | Plan::RemoveEnumeratedModule { .. }
-            | Plan::UseBestModules { .. }),
-    EnumerateBeacons: planning.enumerate_beacons: Vec<AutoBeaconPlan> =>
-        Edit::Planning(Plan::AddEnumeratedBeacon | Plan::AddEnumeratedBeaconWithPrototype { .. }
-            | Plan::RemoveEnumeratedBeacon { .. } | Plan::SetEnumeratedBeacon { .. }
-            | Plan::SetEnumeratedBeaconStrategy { .. } | Plan::EnumeratedBeaconModule { .. }),
+/// Only the stable name appears on the wire. Other metadata is provided
+/// by the host, never by an incoming message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "specta", derive(specta::Type), specta(type = wire::Keys))]
+pub struct SettingKey {
+    name: &'static str,
+    label: &'static str,
+    impact: SettingImpact,
+}
+impl SettingKey {
+    pub const fn of<F: SettingField>() -> Self {
+        Self {
+            name: F::DEFINITION.name,
+            label: F::DEFINITION.label,
+            impact: F::DEFINITION.impact,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        self.name
+    }
+    pub fn label(self) -> &'static str {
+        self.label
+    }
+    pub fn impact(self) -> SettingImpact {
+        self.impact
+    }
 }
 
-/// Sparse and canonical. There can be at most one value per field, even
-/// for user-supplied files. No temporary entity IDs enter the wire format.
+#[derive(Clone, Copy)]
+struct Binding(&'static dyn registry::Column, SettingKey);
+impl Binding {
+    const fn of<F: SettingField>() -> Self {
+        Self(
+            &registry::Typed::<F>(std::marker::PhantomData),
+            SettingKey::of::<F>(),
+        )
+    }
+}
+impl fmt::Debug for Binding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.1.name())
+    }
+}
+
+/// Detached frozen value. The type-erased boundary is private; all writes
+/// pair the component with its own concrete payload before erasure.
+#[derive(Clone)]
+#[cfg_attr(feature = "specta", derive(specta::Type), specta(type = wire::Values))]
+pub struct SettingValue {
+    field: Binding,
+    value: Arc<dyn Any + Send + Sync>,
+}
+
+impl SettingValue {
+    pub fn new<F: SettingField>(value: F::Value) -> Self {
+        Self {
+            field: Binding::of::<F>(),
+            value: Arc::new(value),
+        }
+    }
+    pub fn key(&self) -> SettingKey {
+        self.field.1
+    }
+    pub fn get<F: SettingField>(&self) -> Option<&F::Value> {
+        (self.field.0.marker() == TypeId::of::<F>()).then(|| self.typed::<F>())
+    }
+    fn typed<F: SettingField>(&self) -> &F::Value {
+        self.value
+            .downcast_ref()
+            .expect("the registered component owns its value")
+    }
+    pub(crate) fn apply(&self, to: &mut ResolvedSettings) {
+        self.field.0.apply(self, to);
+    }
+}
+
+impl fmt::Debug for SettingValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple(self.key().name())
+            .field(&self.field.0.json(self))
+            .finish()
+    }
+}
+impl PartialEq for SettingValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.field.0.marker() == other.field.0.marker() && self.field.0.equal(self, other)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(transparent)]
 pub struct LocalSettings(Vec<SettingValue>);
-
-impl<'de> Deserialize<'de> for LocalSettings {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let mut entries = Vec::<SettingValue>::deserialize(deserializer)?;
-        entries.sort_by_key(SettingValue::key);
-        if entries.windows(2).any(|w| w[0].key() == w[1].key()) {
-            return Err(serde::de::Error::custom("同一工厂重复指定了一个本地设置"));
-        }
-        let layer = Self(entries);
-        layer.validate().map_err(serde::de::Error::custom)?;
-        Ok(layer)
-    }
-}
 
 impl LocalSettings {
     pub fn is_empty(&self) -> bool {
@@ -131,7 +290,14 @@ impl LocalSettings {
         self.0.iter()
     }
     pub fn get(&self, key: SettingKey) -> Option<&SettingValue> {
-        self.0.iter().find(|entry| entry.key() == key)
+        self.0
+            .binary_search_by_key(&key, SettingValue::key)
+            .ok()
+            .map(|i| &self.0[i])
+    }
+    pub fn value<F: SettingField>(&self) -> Option<&F::Value> {
+        self.get(SettingKey::of::<F>())
+            .and_then(SettingValue::get::<F>)
     }
     pub fn contains(&self, key: SettingKey) -> bool {
         self.get(key).is_some()
@@ -149,11 +315,18 @@ impl LocalSettings {
         let mut result = ResolvedSettings {
             settings: project.settings.clone(),
             planning: project.planning.clone(),
+            extensions: Self::default(),
         };
         for value in &self.0 {
             value.apply(&mut result);
         }
         result
+    }
+    pub fn validate(&self) -> Result<(), RuntimeError> {
+        for entry in &self.0 {
+            entry.field.0.validate(entry)?;
+        }
+        Ok(())
     }
 }
 
@@ -196,52 +369,5 @@ impl ProjectDocument {
 pub enum SettingAction {
     Localize { fields: Vec<SettingKey> },
     Inherit { fields: Vec<SettingKey> },
-    Set(Box<Edit>),
-}
-
-impl LocalSettings {
-    /// Check the same structural invariants when the catalog is offline.
-    /// Empty lists intentionally mask populated project lists.
-    pub fn validate(&self) -> Result<(), RuntimeError> {
-        fn unique<'a, K: Eq + std::hash::Hash + 'a>(
-            mut items: impl Iterator<Item = &'a K>,
-        ) -> bool {
-            let mut seen = std::collections::HashSet::new();
-            items.all(|item| seen.insert(item))
-        }
-        for entry in self.iter() {
-            use SettingValue as V;
-            let valid = match entry {
-                V::MiningProductivity(x) => x.is_finite() && *x >= 0.0,
-                V::RecipeProductivity(v) => {
-                    v.iter().all(|i| {
-                        !i.recipe.is_empty() && i.productivity.is_finite() && i.productivity >= 0.0
-                    }) && unique(v.iter().map(|i| &i.recipe))
-                }
-                V::InfiniteLevels(v) => {
-                    v.iter().all(|i| !i.tech.is_empty()) && unique(v.iter().map(|i| &i.tech))
-                }
-                V::Milestones(v) => unique(v.iter().map(|i| &i.node)),
-                V::MajorQuality(q) | V::QualityLimit(Some(q)) => !q.is_empty(),
-                V::AlternativeCount(n) => *n != 0,
-                V::MachinePreferences(v) | V::EnumerateModules(v) => unique(v.iter()),
-                V::OrbitalTransportCosts(costs) => {
-                    costs.validate().map_err(RuntimeError::InvalidValue)?;
-                    true
-                }
-                V::EnumerateBeacons(plans) => plans
-                    .iter()
-                    .flat_map(|p| &p.module_config.beacons)
-                    .all(|b| b.share.is_finite() && b.share >= 0.0),
-                _ => true,
-            };
-            if !valid {
-                return Err(RuntimeError::InvalidValue(format!(
-                    "本地设置 {:?} 的值无效或包含重复项",
-                    entry.key()
-                )));
-            }
-        }
-        Ok(())
-    }
+    Set(Box<ProjectAction>),
 }

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { runtime } from "$lib/runtime/store.svelte.ts";
+  import { settingLabels, toggles } from "$lib/runtime/project-settings";
   import { effectiveQualityLimit } from "$lib/runtime/client";
   import {
     type LpSolver,
@@ -137,7 +138,7 @@
       <span class="count">{local ? "当前工厂" : "项目默认"}</span>
     </div>
     <div class="field">
-      <label for="time-scale">时间刻度</label>
+      <label for="time-scale">{settingLabels.time_scale}</label>
       <select
         id="time-scale"
         value={project.settings.time_scale}
@@ -151,7 +152,7 @@
       </select>
     </div>
     <div class="field">
-      <label for="major-quality">主品质</label>
+      <label for="major-quality">{settingLabels.major_quality}</label>
       <button
         id="major-quality"
         class="btn block"
@@ -161,7 +162,7 @@
       </button>
     </div>
     <div class="field">
-      <label for="lp-solver">线性规划后端</label>
+      <label for="lp-solver">{settingLabels.solver}</label>
       <select
         id="lp-solver"
         value={project.settings.solver}
@@ -177,7 +178,7 @@
       <span class="muted">切换后重新求解受影响的工厂。</span>
     </div>
     <div class="field">
-      <label for="quality-limit">品质上限（超出会自动提升）</label>
+      <label for="quality-limit">{settingLabels.quality_limit}（超出会自动提升）</label>
       <select
         id="quality-limit"
         aria-describedby={project.settings.all_accessible || differentLimit ? "quality-limit-hint" : undefined}
@@ -217,14 +218,14 @@
       <span>产能</span>
       <span class="count">配方 / 采矿 / 无限科技</span>
     </div>
-    <label class="check" title="丢弃自动推算的产能加成，只保留用户手动指定的值">
+    <label class="check" title={toggles.ignore_productivity.help}>
       <input
         type="checkbox"
         checked={project.settings.ignore_productivity}
         onchange={e => commitToggle(e.currentTarget, () => project!.settings.ignore_productivity,
           ignore => runtime.setIgnoreProductivity(ignore))}
       />
-      忽略产能加成
+      {settingLabels.ignore_productivity}
     </label>
 
     <div class="field">

@@ -202,19 +202,18 @@ impl Scope {
         new: &crate::LocalSettings,
         revision: u64,
     ) {
-        let mut a = old.resolve(before);
-        let b = new.resolve(after);
-        if a != b || old != new {
+        let changes =
+            crate::settings::builtin_settings().changes(before, Some(old), after, Some(new));
+        if !changes.is_empty() {
             self.replace_inputs(revision);
         }
-        if a.planning != b.planning {
-            self.planning = revision;
-        }
-        a.settings.time_scale = b.settings.time_scale;
-        if a.settings != b.settings
-            || a.planning.ignore_surface_conditions != b.planning.ignore_surface_conditions
-        {
-            self.solve = revision;
+        for change in changes {
+            if change.value_changed && change.impact.solve() {
+                self.solve = revision;
+            }
+            if change.value_changed && change.impact.planning() {
+                self.planning = revision;
+            }
         }
     }
 
@@ -339,10 +338,8 @@ impl Project {
         }
         let defaults = before.settings != after.settings || before.planning != after.planning;
         if defaults {
-            for &field in crate::SettingKey::ALL {
-                if field.changed(before, after) {
-                    self.defaults.insert(field, rev);
-                }
+            for change in crate::settings::builtin_settings().changes(before, None, after, None) {
+                self.defaults.insert(change.key, rev);
             }
         }
         observe_scopes!(

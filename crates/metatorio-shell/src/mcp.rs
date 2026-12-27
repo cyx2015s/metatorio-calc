@@ -2212,10 +2212,9 @@ fn factory_summary(project: &metatorio_runtime::ProjectDocument) -> Vec<serde_js
                 "name": factory.name,
                 "planet": factory.settings.planet,
                 "surface": factory.settings.surface,
-                "major_quality": match factory.overrides.get(metatorio_runtime::SettingKey::MajorQuality) {
-                    Some(metatorio_runtime::SettingValue::MajorQuality(q)) => q,
-                    _ => &project.settings.major_quality,
-                },
+                "major_quality": factory.overrides
+                    .value::<metatorio_runtime::settings::fields::MajorQuality>()
+                    .unwrap_or(&project.settings.major_quality),
                 "local_fields": factory.overrides.iter().map(|v|v.key()).collect::<Vec<_>>(),
                 "strict_source": factory.strict_source,
                 "strict_sink": factory.strict_sink,

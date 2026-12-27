@@ -4,7 +4,7 @@ use super::{ACCENT, Intent, Scope, View, WARN};
 use egui::{Align, Button, Color32, Context, Label, Layout, RichText, ScrollArea, Ui, vec2};
 use metatorio_runtime::{
     AppMessage, Diagnostic, EditGuard, LocalSettings, ProjectAction, ResolvedSettings, Runtime,
-    SettingAction, SettingKey as Key, SettingValue, analysis::AnalysisScope,
+    SettingAction, SettingKey as Key, analysis::AnalysisScope, settings::fields,
 };
 
 mod controls;
@@ -50,8 +50,8 @@ impl Panel {
         };
         // The control edits the saved value, including a local null. Keep the
         // solver's ceiling separate even if an old document implies a raise.
-        let saved = match layer.get(Key::QualityLimit) {
-            Some(SettingValue::QualityLimit(value)) if !defaults => value,
+        let saved = match layer.value::<fields::QualityLimit>() {
+            Some(value) if !defaults => value,
             _ => &project.settings.quality_limit,
         };
         let limit_note = store
@@ -292,14 +292,18 @@ impl Panel {
                 ui.spacing_mut().button_padding.y = 2.;
                 ui.spacing_mut().item_spacing.y = 2.;
                 ui.spacing_mut().interact_size.y = 20.;
-                for group in ["品质与求解", "科技与产能", "自动规划", "成本估算"]
-                {
+                for group in fields::CATALOG.chunk_by(|a, b| a.group == b.group) {
                     ui.add_space(4.);
-                    ui.colored_label(ACCENT, RichText::new(group).strong());
-                    for &key in Key::ALL.iter().filter(|&&key| caption(key).0 == group) {
+                    ui.colored_label(ACCENT, RichText::new(group[0].group).strong());
+                    for entry in group {
+                        let key = entry.field;
                         let selected = key == self.key;
                         ui.horizontal(|ui| {
-                            if ui.selectable_label(selected, caption(key).1).clicked() && !selected
+                            if ui
+                                .selectable_label(selected, entry.short_label)
+                                .on_hover_text(entry.impact)
+                                .clicked()
+                                && !selected
                             {
                                 self.key = key;
                                 self.form = Form::default();
@@ -326,7 +330,7 @@ impl Panel {
         let mut command = None;
         ui.add_space(5.);
         ui.horizontal(|ui| {
-            ui.heading(caption(self.key).1);
+            ui.heading(self.key.label());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if !self.defaults {
                     if detached {
@@ -460,7 +464,7 @@ impl Panel {
                         continue;
                     }
                     ui.horizontal(|ui| {
-                        ui.add_sized([104., 25.], Label::new(caption(key).1));
+                        ui.add_sized([104., 25.], Label::new(key.label()));
                         ui.add_sized(
                             [ui.available_width() - 140., 25.],
                             Label::new(&value).truncate(),
@@ -515,29 +519,5 @@ impl Panel {
             ui.weak("列表按整项继承。关闭设置后可撤销。");
         }
         None
-    }
-}
-
-fn caption(key: Key) -> (&'static str, &'static str) {
-    use Key::*;
-    match key {
-        MajorQuality => ("品质与求解", "主品质"),
-        QualityLimit => ("品质与求解", "品质上限"),
-        TimeScale => ("品质与求解", "时间单位"),
-        Solver => ("品质与求解", "求解后端"),
-        AllAccessible => ("科技与产能", "无视可达性"),
-        Milestones => ("科技与产能", "科技里程碑"),
-        InfiniteLevels => ("科技与产能", "无限科技"),
-        IgnoreProductivity => ("科技与产能", "忽略自动产能"),
-        MiningProductivity => ("科技与产能", "采矿产能"),
-        RecipeProductivity => ("科技与产能", "配方产能"),
-        PreserveExistingMechanics => ("自动规划", "保留已有机制"),
-        IgnoreSurfaceConditions => ("自动规划", "忽略地表条件"),
-        AlternativeCount => ("自动规划", "候选机器数量"),
-        MachinePreferences => ("自动规划", "机器偏好"),
-        EnumerateModules => ("自动规划", "枚举插件"),
-        EnumerateBeacons => ("自动规划", "插件塔方案"),
-        ReactorNeighbours => ("成本估算", "反应堆邻居数"),
-        OrbitalTransportCosts => ("成本估算", "运输与流量成本"),
     }
 }

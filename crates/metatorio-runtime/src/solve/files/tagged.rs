@@ -62,6 +62,15 @@ pub(super) enum Field<'a> {
     Index(usize),
 }
 
+/// Apply the same v3 named-field check to an independently installed layer.
+pub(crate) fn check_setting_fields(
+    input: &Value,
+    saved: &Value,
+    field: &str,
+) -> Result<(), RuntimeError> {
+    setting_fields(input, saved, field).map_err(Issue::into_runtime)
+}
+
 // Unlike the historical document envelope, v3 settings have only ever
 // used named fields. A serde(default) struct will silently accept [] as all
 // defaults. Check the supplied shape recursively, allowing omitted defaults

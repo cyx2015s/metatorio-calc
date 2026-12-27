@@ -1,4 +1,4 @@
-import type { AnalysisScope, SettingKey } from "./bindings";
+import { SETTINGS_CATALOG, type AnalysisScope, type SettingKey } from "./bindings.ts";
 import type { FactoryDocument, OrbitalTransportCosts, PlanningPreferences, ProjectDocument, ProjectSettings } from "./types";
 
 export const DEFAULT_ORBITAL_TRANSPORT_COSTS = {
@@ -8,30 +8,26 @@ export const DEFAULT_ORBITAL_TRANSPORT_COSTS = {
   item_flow_penalty_per_sec: 0,
 } as const satisfies OrbitalTransportCosts;
 
-const planningLabels = {
-  preserve_existing_mechanics: "保留已有机制",
-  ignore_surface_conditions: "忽略表面条件",
-  alternative_count: "备选机器数量",
-  machine_preferences: "机器偏好",
-  enumerate_modules: "枚举插件",
-  enumerate_beacons: "枚举插件塔",
-} satisfies Record<keyof PlanningPreferences, string>;
+// The same registry that decodes overrides also supplies editor metadata.
+// A planning field can affect the LP (e.g. surface conditions), so its place
+// in a saved projection is deliberately independent of its impact.
+type Entry = (typeof SETTINGS_CATALOG)[number];
+export const settingLabels = Object.fromEntries(SETTINGS_CATALOG.map(e => [e.field, e.label])) as
+  Record<Entry["field"], string> satisfies Record<SettingKey, string>;
+const planningFields = new Set<SettingKey>(SETTINGS_CATALOG.filter(e => e.planning).map(e => e.field));
 
-export const settingLabels = {
-  time_scale: "时间刻度",
-  major_quality: "主品质",
-  solver: "线性规划后端",
-  quality_limit: "品质上限",
-  all_accessible: "无视可达性",
-  milestones: "科技里程碑",
-  ignore_productivity: "忽略产能加成",
-  mining_productivity: "采矿产能",
-  recipe_productivity: "配方产能",
-  infinite_levels: "无限科技等级",
-  ...planningLabels,
-  reactor_neighbours: "反应堆邻接数量",
-  orbital_transport_costs: "轨道运输与流速成本",
-} satisfies Record<SettingKey, string>;
+type Toggle = Extract<Entry, { toggle: object }>;
+export const toggles = Object.fromEntries(SETTINGS_CATALOG
+  .filter((e): e is Toggle => e.toggle !== null)
+  .map(e => [e.field, e.toggle])) as { [T in Toggle as T["field"]]: T["toggle"] };
+export const planningToggles = SETTINGS_CATALOG.filter(
+  (e): e is Extract<Toggle, { planning: true }> => e.planning && e.toggle !== null,
+);
+
+export function toggleSetting(field: Toggle["field"], enabled: boolean) {
+  const toggle = toggles[field];
+  return enabled ? toggle.on : toggle.off;
+}
 
 type Overrides = NonNullable<FactoryDocument["overrides"]>;
 
@@ -42,7 +38,7 @@ function overlay<T extends object>(planning: boolean) {
   return (base: T, overrides: Overrides): T => {
     const last = cache.get(overrides);
     if (last?.base === base) return last.value;
-    const local = overrides.filter(entry => Object.hasOwn(planningLabels, entry.field) === planning);
+    const local = overrides.filter(entry => planningFields.has(entry.field) === planning);
     let value = base;
     if (local.length) {
       // A local null, false, zero or empty list overrides the project too.

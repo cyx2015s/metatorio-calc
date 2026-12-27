@@ -36,6 +36,10 @@ pub(super) fn builder() -> Builder<tauri::Wry> {
     register_events(
         Builder::new()
             .constant(
+                "SETTINGS_CATALOG",
+                metatorio_runtime::settings::fields::CATALOG,
+            )
+            .constant(
                 "MECHANIC_FLOW_BATCH_LIMIT",
                 metatorio_shell::app::MECHANIC_FLOW_BATCH_LIMIT,
             )

@@ -5,7 +5,7 @@ import {factoryImplicitSignature} from '$lib/mechanics/factory-signature';
 import {solveVersions, type ScopeVersions} from './solve-versions';
 import { mergeDocument } from './snapshot';
 import { mechanicFlowSettings } from './flow-settings';
-import { effectiveProject, scopeDocument } from './project-settings';
+import { effectiveProject, scopeDocument, toggleSetting } from './project-settings';
 import { universeView } from "$lib/mechanics/located";
 import { universePreview, type UniversePreview } from "./client";
 import { MechanicCommands, type MechanicScope } from "./mechanic-commands";
@@ -1477,7 +1477,7 @@ class RuntimeStore {
   }
 
   setAllAccessible(enabled: boolean): Promise<void> {
-    return this.sendSetting({ "set-all-accessible": { enabled } });
+    return this.sendSetting(toggleSetting("all_accessible", enabled));
   }
 
   setQualityLimit(quality: string | null, expected?: EditGuard): Promise<DispatchResult> {
@@ -1546,7 +1546,7 @@ class RuntimeStore {
   }
 
   setIgnoreProductivity(ignore: boolean): Promise<void> {
-    return this.sendSetting({ "set-ignore-productivity": { ignore } });
+    return this.sendSetting(toggleSetting("ignore_productivity", ignore));
   }
 
   setRecipeProductivity(recipe: string, productivity: number, expected?: EditGuard): Promise<void> {
@@ -1807,12 +1807,12 @@ class RuntimeStore {
   }
 
   async setIgnoreSurfaceConditions(ignore: boolean): Promise<void> {
-    await this.setSetting({ planning: { "set-ignore-surface-conditions": { ignore } } },
+    await this.setSetting(toggleSetting("ignore_surface_conditions", ignore),
       undefined, this.shortcutTarget("ignore_surface_conditions"));
   }
 
   async setPreserveExistingMechanics(preserve: boolean): Promise<void> {
-    await this.setSetting({ planning: { "set-preserve-existing-mechanics": { preserve } } },
+    await this.setSetting(toggleSetting("preserve_existing_mechanics", preserve),
       undefined, this.shortcutTarget("preserve_existing_mechanics"));
   }
 

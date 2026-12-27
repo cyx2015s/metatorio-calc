@@ -24,6 +24,7 @@
 
 <script lang="ts">
   import { untrack } from "svelte";
+  import { planningToggles } from "$lib/runtime/project-settings";
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import type {
     AutoBeaconPlan, BeaconConfig, BeaconLayoutStrategy, IdWithQuality, ModuleAction, PlanningAction, ProjectDocument,
@@ -136,23 +137,18 @@
       <div class="mini-title">规划偏好</div>
       <SettingsScope compact />
       {#key runtime.settingsOwner}
-      <div class="surface-setting">
-        <label>
-          <input type="checkbox" checked={planning.ignore_surface_conditions ?? false}
-            disabled={runtime.busy || runtime.autoPlanning}
-            onchange={e => commitToggle(e.currentTarget, () => planning?.ignore_surface_conditions ?? false,
-              ignore => submit({ "set-ignore-surface-conditions": { ignore } }))} />
-          忽略表面条件
-        </label>
-        <p>放宽表面属性、地砖、种植和抽水限制。地砖流体和植物也会参与可达性推算。保留当地矿藏、供暖、日照、科技依赖和机器兼容性。结果可能无法在当地建造。</p>
-      </div>
-      <label>
-        <input type="checkbox" checked={planning.preserve_existing_mechanics}
-          disabled={runtime.busy || runtime.autoPlanning}
-          onchange={e => commitToggle(e.currentTarget, () => planning?.preserve_existing_mechanics ?? false,
-            preserve => submit({ "set-preserve-existing-mechanics": { preserve } }))} />
-        保留已有机制
-      </label>
+      {#each planningToggles as { field, label, toggle } (field)}
+        <div class="surface-setting">
+          <label>
+            <input type="checkbox" checked={planning[field] ?? false}
+              disabled={runtime.busy || runtime.autoPlanning}
+              onchange={e => commitToggle(e.currentTarget, () => planning?.[field] ?? false,
+                next => submit((next ? toggle.on : toggle.off).planning))} />
+            {label}
+          </label>
+          {#if toggle.help}<p>{toggle.help}</p>{/if}
+        </div>
+      {/each}
       <div class="field">
         <label for="alt-count">替代数量（自动规划时每个配方枚举几个备选机器）</label>
         <input

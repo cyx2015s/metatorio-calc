@@ -193,7 +193,6 @@ impl Form {
         store: Option<&PrototypeStore>,
     ) -> Option<Edit> {
         let s = &active.settings;
-        let p = &active.planning;
         let mut result = None;
         if let Some(n) = &mut self.number {
             let (command, cancel) = n.show(ui, active);
@@ -209,15 +208,20 @@ impl Form {
             }
             return command;
         }
+        if let Some(toggle) = super::fields::CATALOG
+            .iter()
+            .find(|entry| entry.field == key)
+            .and_then(|entry| entry.toggle.as_ref())
+        {
+            let mut value = (toggle.read)(active);
+            let changed = ui.checkbox(&mut value, toggle.title).changed();
+            if !toggle.help.is_empty() {
+                ui.weak(toggle.help);
+            }
+            return changed.then(|| (toggle.edit)(value));
+        }
         match key {
             Key::MajorQuality | Key::QualityLimit => return quality(ui, key, active, store),
-            Key::AllAccessible => {
-                let mut enabled = s.all_accessible;
-                if ui.checkbox(&mut enabled, "全部原型可用").changed() {
-                    result = Some(Edit::SetAllAccessible { enabled });
-                }
-                ui.weak("开启后绕过科技与里程碑限制，并可使用全部品质。已配置的进度会保留。");
-            }
             Key::Milestones => return self.milestones(ui, active, store),
             Key::InfiniteLevels => {
                 ui.label("研究次数直接控制科技产能贡献。移除后按可达性自动推算。");
@@ -228,13 +232,6 @@ impl Form {
                         return Some(remove);
                     }
                 }
-            }
-            Key::IgnoreProductivity => {
-                let mut ignore = s.ignore_productivity;
-                if ui.checkbox(&mut ignore, "忽略自动推算的产能加成").changed() {
-                    result = Some(Edit::SetIgnoreProductivity { ignore });
-                }
-                ui.weak("手动设置的配方产能、采矿产能与无限科技研究次数仍然生效。");
             }
             Key::MiningProductivity => {
                 ui.weak("使用小数，例如 0.1 表示 10%。设为 0 恢复自动推算。");
@@ -306,29 +303,11 @@ impl Form {
                     self.number(ui, Number::new(Amount::Cost(kind), amount), active);
                 }
             }
-            Key::PreserveExistingMechanics => {
-                let mut preserve = p.preserve_existing_mechanics;
-                if ui
-                    .checkbox(&mut preserve, "保留已启用的手动机制并追加规划结果")
-                    .changed()
-                {
-                    result = Some(Edit::Planning(Plan::SetPreserveExistingMechanics {
-                        preserve,
-                    }));
-                }
-            }
-            Key::IgnoreSurfaceConditions => {
-                let mut ignore = p.ignore_surface_conditions;
-                if ui.checkbox(&mut ignore, "放宽地表条件和地格限制").changed() {
-                    result = Some(Edit::Planning(Plan::SetIgnoreSurfaceConditions { ignore }));
-                }
-                ui.weak("当地矿藏、科技依赖、设备兼容性、日照与供暖仍然生效。");
-            }
             Key::AlternativeCount => {
                 ui.label("增加候选数可保留运行条件不同的替代设备，但会增加规划规模。");
                 self.number(
                     ui,
-                    Number::new(Amount::Alternatives, p.alternative_count),
+                    Number::new(Amount::Alternatives, active.planning.alternative_count),
                     active,
                 );
             }
@@ -336,6 +315,9 @@ impl Form {
                 return self.preferences(ui, key, active, store);
             }
             Key::EnumerateBeacons => return beacons(ui, active),
+            _ => {
+                ui.weak("此设置没有可用的专用编辑器。");
+            }
         }
         result
     }

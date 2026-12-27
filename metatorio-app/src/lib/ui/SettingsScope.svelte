@@ -1,11 +1,10 @@
 <script lang="ts">
-  import type { SettingKey } from "$lib/runtime/bindings";
-  import { settingLabels } from "$lib/runtime/project-settings";
+  import { SETTINGS_CATALOG, type SettingKey } from "$lib/runtime/bindings";
   import { runtime, type EditGuard } from "$lib/runtime/store.svelte";
   import { diagnosticFrom } from "$lib/diagnostic";
 
   let { compact = false }: { compact?: boolean } = $props();
-  const fields = Object.keys(settingLabels) as SettingKey[];
+  const fields = SETTINGS_CATALOG.map(entry => entry.field);
   const scope = $derived(runtime.selectedScope);
   const local = $derived(runtime.settingsOwner.target != null);
   const overrides = $derived(new Set(scope?.overrides?.map(o => o.field)));
@@ -57,11 +56,12 @@
             <legend>选择要复制或恢复的设置</legend>
             <label><input type="checkbox" checked={checked.length === fields.length}
               onchange={e => choose(e.currentTarget.checked ? [...fields] : [])} />全选</label>
-            {#each fields as key (key)}
-              <label>
-                <input type="checkbox" checked={checked.includes(key)} aria-label={`选择${settingLabels[key]}`}
+            {#each SETTINGS_CATALOG as { field: key, label, group, impact }, i (key)}
+              {#if !i || SETTINGS_CATALOG[i - 1].group !== group}<strong>{group}</strong>{/if}
+              <label title={impact}>
+                <input type="checkbox" checked={checked.includes(key)} aria-label={`选择${label}`}
                   onchange={e => choose(e.currentTarget.checked ? [...checked, key] : checked.filter(f => f !== key))} />
-                {settingLabels[key]}
+                {label}
                 <span class:override={overrides.has(key)}>{overrides.has(key) ? "本地" : "继承"}</span>
               </label>
             {/each}
@@ -96,6 +96,7 @@
   p[role=alert] { color: var(--danger); }
   summary { color: var(--accent); cursor: pointer; font-size: 12px; }
   fieldset { display: grid; border: 0; min-width: 0; padding: 0; margin: 7px 0 0; }
+  fieldset strong { margin: 7px 0 2px; color: var(--accent); }
   label { display: flex; align-items: center; gap: 6px; cursor: pointer; min-height: 27px; font-size: 12px; }
   label span { margin-left: auto; font-size: 11px; color: var(--muted); }
   .override { color: var(--accent); font-weight: 600; }

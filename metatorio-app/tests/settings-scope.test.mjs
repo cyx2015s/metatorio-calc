@@ -1,9 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { effectiveProject, scopeDocument, settingLabels } from '../src/lib/runtime/project-settings.ts';
+import { SETTINGS_CATALOG } from '../src/lib/runtime/bindings.ts';
+import { effectiveProject, scopeDocument, settingLabels, planningToggles, toggleSetting } from '../src/lib/runtime/project-settings.ts';
 import { factoryImplicitSignature, factorySolveSignatures } from '../src/lib/mechanics/factory-signature.ts';
 import { universeSolveSignatures } from '../src/lib/mechanics/universe-signature.ts';
 import { solveVersions } from '../src/lib/runtime/solve-versions.ts';
+
+test('the registered toggles retain their typed messages and project projections', () => {
+  assert.deepEqual(Object.keys(settingLabels), SETTINGS_CATALOG.map(e => e.field));
+  assert.deepEqual(toggleSetting('all_accessible', false), { 'set-all-accessible': { enabled: false } });
+  assert.deepEqual(toggleSetting('ignore_productivity', true), { 'set-ignore-productivity': { ignore: true } });
+  assert.deepEqual(toggleSetting('preserve_existing_mechanics', true),
+    { planning: { 'set-preserve-existing-mechanics': { preserve: true } } });
+  assert.deepEqual(toggleSetting('ignore_surface_conditions', false),
+    { planning: { 'set-ignore-surface-conditions': { ignore: false } } });
+  for (const { field, toggle } of planningToggles) {
+    const project = effectiveProject(fixture(), [{ field, value: true }]);
+    assert.equal(project.planning[field], true);
+    assert.equal(Object.hasOwn(project.settings, field), false);
+    assert.ok(toggle.on.planning && toggle.off.planning);
+  }
+});
 
 function factory(id, overrides) {
   return { id, overrides, settings: { planet: 'nauvis' }, targets: [], target_expressions: [], mechanics: [], external_inputs: [] };

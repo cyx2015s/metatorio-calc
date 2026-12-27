@@ -82,7 +82,9 @@ impl ProjectDocument {
                 && quality != self.settings.major_quality
                 && !f.overrides.contains(crate::SettingKey::MajorQuality)
             {
-                f.overrides.set(crate::SettingValue::MajorQuality(quality));
+                f.overrides.set(crate::SettingValue::new::<
+                    crate::settings::fields::MajorQuality,
+                >(quality));
             }
         }
     }

@@ -496,7 +496,7 @@ impl ProjectDocument {
     // Persist it in the same transaction as the edit that removed the last
     // high-quality row. Explicit changes of owner or limit take precedence.
     pub(super) fn reconcile_quality(&mut self, old: Option<&Self>, store: &PrototypeStore) -> bool {
-        use crate::{SettingKey::QualityLimit, SettingValue};
+        use crate::{SettingKey, SettingValue};
         let mut required = self.increases(store);
         if let Some(old) = old.filter(|p| p.context_id == self.context_id) {
             let prior = old.increases(store);
@@ -505,8 +505,11 @@ impl ProjectDocument {
             }
             for (scope, above) in prior.local {
                 if self.overrides(scope).is_ok_and(|o| {
-                    o.get(QualityLimit)
-                        == old.overrides(scope).ok().and_then(|v| v.get(QualityLimit))
+                    o.get(SettingKey::QualityLimit)
+                        == old
+                            .overrides(scope)
+                            .ok()
+                            .and_then(|v| v.get(SettingKey::QualityLimit))
                 }) {
                     if let Some((_, target)) = required.local.iter_mut().find(|e| e.0 == scope) {
                         *target = (*target).max(above);
@@ -535,7 +538,9 @@ impl ProjectDocument {
                     .map(|s| &mut s.overrides),
             };
             if let Some(target) = target {
-                target.set(SettingValue::QualityLimit(Some(order[above].clone())));
+                target.set(SettingValue::new::<crate::settings::fields::QualityLimit>(
+                    Some(order[above].clone()),
+                ));
             }
         }
         changed

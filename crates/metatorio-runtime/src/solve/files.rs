@@ -9,6 +9,7 @@ use std::path::Path;
 
 mod tagged;
 mod tokens;
+pub(crate) use tagged::check_setting_fields;
 
 enum Contents {
     Current(AppDocument),
@@ -278,7 +279,7 @@ pub fn stage_document_file(
             .chain(project.universes.iter().map(|u| &u.overrides))
         {
             if !layer.is_empty() {
-                layer.validate()?;
+                crate::settings::builtin_settings().validate_layer(layer)?;
             }
         }
     }
@@ -326,7 +327,9 @@ mod tests {
         // serde_json serialize NaN as null in an otherwise readable project.
         document.projects[0].universes[0]
             .overrides
-            .set(crate::SettingValue::MiningProductivity(f64::NAN));
+            .set(crate::SettingValue::new::<
+                crate::settings::fields::MiningProductivity,
+            >(f64::NAN));
         assert!(write_document_file(&document, &path).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
