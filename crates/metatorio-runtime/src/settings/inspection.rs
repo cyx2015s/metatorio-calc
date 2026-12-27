@@ -2,7 +2,7 @@
 //! the installed set of inspectors. The payload crosses JS as JSON text:
 //! unknown providers and large integers survive a round trip without a VM.
 use super::*;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::OnceLock};
 
 /// File and wire view. Only a host registry can bind these strings to
 /// columns. Missing inspectors cannot affect any mathematical input.
@@ -10,14 +10,54 @@ use std::collections::BTreeMap;
 #[serde(transparent)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct InspectionSettings {
-    values: BTreeMap<String, String>,
-    #[serde(skip)]
-    bound: LocalSettings,
+    #[cfg_attr(feature = "specta", specta(type = BTreeMap<String, String>))]
+    values: BTreeMap<String, Entry>,
+}
+
+// Keep this cache on the detached view, never on an entity. A solve needs
+// the typed inputs but need not serialize every inspector to produce them.
+#[derive(Clone, Debug)]
+enum Entry {
+    Opaque(Arc<str>),
+    Typed(SettingValue, OnceLock<String>),
+}
+
+impl Entry {
+    fn value(&self) -> Option<&SettingValue> {
+        match self {
+            Self::Opaque(_) => None,
+            Self::Typed(value, _) => Some(value),
+        }
+    }
+
+    // Unknown text is already the canonical data for this host. Share it
+    // with snapshots instead of copying an entire missing plugin's payload.
+    fn opaque(&self) -> Arc<str> {
+        match self {
+            Self::Opaque(raw) => raw.clone(),
+            Self::Typed(..) => self.raw().into(),
+        }
+    }
+
+    fn raw(&self) -> &str {
+        match self {
+            Self::Opaque(raw) => raw,
+            Self::Typed(value, text) => {
+                text.get_or_init(|| encoded(value).expect("validated inspector value"))
+            }
+        }
+    }
+}
+
+impl Serialize for Entry {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.raw())
+    }
 }
 
 impl PartialEq for InspectionSettings {
     fn eq(&self, other: &Self) -> bool {
-        self.values == other.values
+        self.entries().eq(other.entries())
     }
 }
 
@@ -62,7 +102,11 @@ impl<'de> Deserialize<'de> for InspectionSettings {
                     check_id(&name).map_err(A::Error::custom)?;
                     crate::solve::strict_input::<serde_json::Value>(&raw)
                         .map_err(A::Error::custom)?;
-                    if settings.values.insert(name.clone(), raw).is_some() {
+                    if settings
+                        .values
+                        .insert(name.clone(), Entry::Opaque(raw.into()))
+                        .is_some()
+                    {
                         return Err(A::Error::custom(invalid(&name, "重复指定")));
                     }
                 }
@@ -78,21 +122,27 @@ impl InspectionSettings {
         self.values.is_empty()
     }
     pub fn raw(&self, name: &str) -> Option<&str> {
-        self.values.get(name).map(String::as_str)
+        self.values.get(name).map(Entry::raw)
     }
     pub fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
         self.values
             .iter()
-            .map(|(name, raw)| (name.as_str(), raw.as_str()))
+            .map(|(name, entry)| (name.as_str(), entry.raw()))
     }
     /// Only available for fields bound by the current host.
     pub fn get<F: SettingField>(&self) -> Option<&F::Value> {
-        self.bound.value::<F>()
+        self.bound(SettingKey::of::<F>())?.get::<F>()
+    }
+    fn bound(&self, key: SettingKey) -> Option<&SettingValue> {
+        self.values.get(key.name())?.value()
     }
     pub(crate) fn same_values(&self, layer: &LocalSettings) -> bool {
         // A report also depends on serialized display data that a
         // provider's PartialEq may intentionally leave out.
-        &self.bound == layer
+        self.values
+            .values()
+            .filter_map(Entry::value)
+            .eq(layer.iter())
             && layer.iter().all(|entry| {
                 encoded(entry).is_ok_and(|json| self.raw(entry.key().name()) == Some(json.as_str()))
             })
@@ -104,25 +154,26 @@ impl InspectionSettings {
     }
     pub(crate) fn capture(layer: LocalSettings) -> Self {
         let mut result = Self::default();
-        for entry in layer.iter() {
-            result.values.insert(
-                entry.key().name().to_owned(),
-                encoded(entry).expect("validated inspector value"),
-            );
+        for value in layer.0 {
+            result.snapshot(value);
         }
-        result.bound = layer;
         result
     }
+    fn snapshot(&mut self, value: SettingValue) {
+        self.values.insert(
+            value.key().name().to_owned(),
+            Entry::Typed(value, OnceLock::new()),
+        );
+    }
     pub(crate) fn forget(&mut self, name: &str) -> bool {
-        self.bound.0.retain(|v| v.key().name() != name);
         self.values.remove(name).is_some()
     }
     fn install(&mut self, value: SettingValue) -> Result<bool, RuntimeError> {
         let text = encoded(&value)?;
         let key = value.key().name();
-        let changed = self.values.get(key) != Some(&text);
-        self.values.insert(key.to_string(), text);
-        self.bound.set(value);
+        let changed = self.raw(key) != Some(text.as_str());
+        self.values
+            .insert(key.to_owned(), Entry::Typed(value, text.into()));
         Ok(changed)
     }
 }
@@ -165,7 +216,8 @@ impl InspectionRegistry {
             return Err(invalid(key.name(), "分析设置不能参与计算或规划"));
         }
         let v = SettingValue::new::<F>(default());
-        let typed = decode(v.field, &encoded(&v)?)?;
+        let default_json = encoded(&v)?;
+        let typed = decode(v.field, &default_json)?;
         if typed != v {
             return Err(invalid(key.name(), "默认值无法无损保存"));
         }
@@ -173,7 +225,7 @@ impl InspectionRegistry {
         self.controls.push(InspectionControl {
             field: key.name().to_owned(),
             label: key.label().to_owned(),
-            default_json: encoded(&v)?,
+            default_json,
         });
         self.defaults.set(v);
         Ok(())
@@ -231,12 +283,13 @@ impl InspectionRegistry {
         layer.install(field.0.snapshot(w, target)?)
     }
     pub(crate) fn bind(&self, layer: &mut InspectionSettings) -> Result<(), RuntimeError> {
-        layer.bound = LocalSettings::default();
-        for (name, raw) in &mut layer.values {
+        for (name, entry) in &mut layer.values {
             if let Some(field) = self.fields.binding(name) {
-                let value = decode(field, raw)?;
-                *raw = encoded(&value)?;
-                layer.bound.set(value);
+                let value = decode(field, entry.raw())?;
+                *entry = Entry::Typed(value, OnceLock::new());
+            } else if entry.value().is_some() {
+                // An imported in-memory view may come from another host.
+                *entry = Entry::Opaque(entry.opaque());
             }
         }
         Ok(())
@@ -268,7 +321,7 @@ fn decode(field: Binding, raw: &str) -> Result<SettingValue, RuntimeError> {
 #[derive(Clone, Default)]
 struct Layout {
     explicit: Vec<Binding>,
-    unavailable: BTreeMap<String, String>,
+    unavailable: BTreeMap<String, Arc<str>>,
 }
 
 impl InspectionRegistry {
@@ -282,12 +335,11 @@ impl InspectionRegistry {
         // All parsing and user validation completed before publication.
         for &field in &self.fields.keys {
             if let Some(p) = parent {
-                field.0.write_scope(w, id, p, layer.bound.get(field.1));
+                field.0.write_scope(w, id, p, layer.bound(field.1));
             } else {
                 // Absence restores the inspector's registered default on undo.
                 let v = layer
-                    .bound
-                    .get(field.1)
+                    .bound(field.1)
                     .unwrap_or_else(|| self.defaults.get(field.1).unwrap());
                 field.0.write_scope(w, id, id, Some(v));
             }
@@ -297,11 +349,11 @@ impl InspectionRegistry {
             return;
         }
         let mut layout = Layout::default();
-        for (name, raw) in &layer.values {
+        for (name, entry) in &layer.values {
             match self.fields.binding(name) {
                 Some(field) => layout.explicit.push(field),
                 None => {
-                    layout.unavailable.insert(name.clone(), raw.clone());
+                    layout.unavailable.insert(name.clone(), entry.opaque());
                 }
             }
         }
@@ -317,16 +369,18 @@ impl InspectionSettings {
         let Some(layout) = w.get::<Layout>(id) else {
             return Self::default();
         };
-        let mut result = Self {
-            values: layout.unavailable.clone(),
-            ..Self::default()
-        };
+        let mut result = Self::default();
+        for (name, text) in &layout.unavailable {
+            result
+                .values
+                .insert(name.clone(), Entry::Opaque(text.clone()));
+        }
         for field in &layout.explicit {
             let v = field
                 .0
                 .snapshot(w, id)
                 .expect("explicit inspector component");
-            result.install(v).expect("validated inspector value");
+            result.snapshot(v);
         }
         result
     }

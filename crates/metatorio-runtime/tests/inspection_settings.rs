@@ -396,3 +396,81 @@ fn reports_observe_only_their_effective_inspection_fields() {
     assert!(!f.inspections_current(&r));
     assert!(f.current(&r));
 }
+
+#[test]
+fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    static ENCODED: AtomicUsize = AtomicUsize::new(0);
+    #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+    struct Counter(u64);
+    impl serde::Serialize for Counter {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            ENCODED.fetch_add(1, Relaxed);
+            serializer.serialize_u64(self.0)
+        }
+    }
+    impl SettingField for Counter {
+        type Value = Counter;
+        const DEFINITION: Definition<Counter> =
+            Definition::new(KEY, "Display", SettingImpact::Display, || Counter(1));
+    }
+
+    let mut registry = InspectionRegistry::default();
+    registry.register::<Counter>().unwrap();
+    let mut initial = doc();
+    initial.schema_version = 4;
+    let absent = " [ 9007199254740993 ] ";
+    let data = json!({KEY: BIG.to_string(), "unavailable.list@1":absent});
+    initial.projects[0].factories[0].inspection_settings =
+        serde_json::from_value(data.clone()).unwrap();
+    let mut r = Runtime::with_document_and_inspectors(initial, registry).unwrap();
+    r.install_context(
+        "game".into(),
+        metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
+    );
+    r.set_active_context(Some("game".into()));
+    r.dispatch(set(None, 19)).unwrap();
+
+    ENCODED.store(0, Relaxed);
+    let f = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
+    let u = r.universe_snapshot_inputs(P, UniverseId(3)).unwrap();
+    assert!(r.document_matches(&f) && r.universe_document_matches(&u));
+    let local = &f.factory_doc.inspection_settings;
+    assert_eq!(local.get::<Counter>(), Some(&Counter(BIG)));
+    assert_eq!(local.raw("unavailable.list@1"), Some(absent));
+    assert_eq!(
+        f.project_doc.inspection_settings.get::<Counter>(),
+        Some(&Counter(BIG))
+    );
+    assert_eq!(
+        u.project_doc.inspection_settings.get::<Counter>(),
+        Some(&Counter(19))
+    );
+    assert_eq!(ENCODED.load(Relaxed), 0);
+
+    assert_eq!(serde_json::to_value(local).unwrap(), data);
+    assert_eq!(local.raw(KEY), Some("9007199254740993"));
+    assert_eq!(serde_json::to_value(local).unwrap(), data);
+    assert_eq!(ENCODED.load(Relaxed), 1);
+
+    // An in-memory export can cross hosts without going through a JSON file.
+    // The receiver must not trust the sender's concrete setting type.
+    let opaque = RuntimeState::new(r.state.read_snapshot().export_document()).unwrap();
+    let layer = opaque.read_scope(P, F).unwrap().inspection_settings();
+    assert_eq!(layer.get::<Counter>(), None);
+    assert_eq!(serde_json::to_value(&layer).unwrap(), data);
+    let rebound = Runtime::with_document_and_inspectors(
+        opaque.read_snapshot().export_document(),
+        registered(),
+    )
+    .unwrap();
+    let layer = rebound
+        .state
+        .read_scope(P, F)
+        .unwrap()
+        .inspection_settings();
+    assert_eq!(layer.get::<Top>(), Some(&BIG));
+    assert_eq!(layer.get::<Counter>(), None);
+    assert_eq!(serde_json::to_value(layer).unwrap(), data);
+}
