@@ -3161,12 +3161,22 @@ pub async fn universe_preview_offlock(
         r.universe_task(project, universe)
             .map_err(|e| e.to_string())
     })?;
-    tokio::task::spawn_blocking(move || {
-        let snapshot = task.resolve().map_err(|e| e.to_string())?;
-        Ok(snapshot.preview())
+    let (preview, cold) = tokio::task::spawn_blocking(move || {
+        let snapshot = task.resolve().map_err(|e| e.to_string())?.into_inner();
+        let accessibility = snapshot.resolve_accessibility();
+        let preview = snapshot.preview_with(&accessibility);
+        let cold =
+            (!snapshot.has_cached_accessibility()).then_some((snapshot.inputs, accessibility));
+        Ok::<_, String>((preview, cold))
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    // The worker drops the universe rows. A caller that abandoned the
+    // request must not publish its calculation after the detached job ends.
+    if let Some((inputs, accessibility)) = cold {
+        cache_snapshot_accessibility(host.as_ref(), &inputs, accessibility);
+    }
+    Ok(preview)
 }
 
 /// 锁外求解一个宇宙工厂：锁内只取快照，重型 LP 在阻塞线程池执行。
@@ -5482,6 +5492,109 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("限制"), "{error}");
         std::fs::remove_dir_all(&file.dir).unwrap();
+    }
+
+    #[test]
+    fn universe_preview_publishes_only_live_completed_local_accessibility() {
+        use metatorio_runtime::UniverseId;
+        use serde_json::json;
+        use std::future::Future;
+
+        let project = ProjectId(1);
+        let universe = UniverseId(2);
+        let host: Arc<dyn Host> = Arc::new(FileHost {
+            state: AppState::with_extensions(crate::extensions::Extensions::bundled().unwrap()),
+            dir: std::env::temp_dir(),
+        });
+        let mut runtime = Runtime::from_document(
+            serde_json::from_value(json!({
+                "projects":[{"id":1,"context_id":"demo","universes":[{"id":2,
+                    "overrides":[{"field":"all_accessible","value":true}],
+                    "mechanics":[{"id":3,"enabled":false,"mechanic":{
+                        "type":"local","location":{"kind":"planet","name":"home"},
+                        "mechanic":{"type":"recipe",
+                            "recipe":IdWithQuality::from("iron-gear-wheel"),
+                            "machine":IdWithQuality::from("assembling-machine-1")}
+                    }}]
+                }]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut dump: serde_json::Value = serde_json::from_str(DEMO_DUMP).unwrap();
+        dump["planet"] = json!({"home":{}});
+        runtime.install_context("demo".into(), PrototypeStore::load(&dump).unwrap());
+        *host.state().runtime.lock().unwrap() = runtime;
+
+        let capture = || {
+            let task = host
+                .state()
+                .runtime
+                .lock()
+                .unwrap()
+                .universe_task(project, universe)
+                .unwrap();
+            task.resolve().unwrap()
+        };
+        let preview = || universe_preview_offlock(&host, project, universe);
+        let reference = capture().preview();
+        assert_eq!(reference.mechanics.len(), 1);
+        assert!(!reference.mechanics[0].flows.is_empty());
+        assert!(!capture().has_cached_accessibility());
+
+        // Occupy the only worker so the request is pinned before either the
+        // cancel or the edit. No timers or assumptions about graph build time.
+        tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap()
+            .block_on(async {
+                for cancel in [true, false] {
+                    let (release, gate) = std::sync::mpsc::channel();
+                    let worker = tokio::task::spawn_blocking(move || gate.recv());
+                    let mut request = Box::pin(preview());
+                    std::future::poll_fn(|cx| {
+                        assert!(request.as_mut().poll(cx).is_pending());
+                        std::task::Poll::Ready(())
+                    })
+                    .await;
+                    if cancel {
+                        drop(request);
+                        release.send(()).unwrap();
+                        tokio::task::spawn_blocking(|| ()).await.unwrap();
+                    } else {
+                        // Same store and same options, only the revision changed.
+                        host.state()
+                            .runtime
+                            .try_lock()
+                            .unwrap()
+                            .dispatch(AppMessage::Project {
+                                project,
+                                action: ProjectAction::SetName {
+                                    name: "edited".into(),
+                                },
+                            })
+                            .unwrap();
+                        release.send(()).unwrap();
+                        assert_eq!(json!(request.await.unwrap()), json!(reference));
+                    }
+                    worker.await.unwrap().unwrap();
+                    assert!(!capture().has_cached_accessibility());
+                }
+
+                for _ in 0..2 {
+                    assert_eq!(json!(preview().await.unwrap()), json!(reference));
+                    assert!(capture().has_cached_accessibility());
+                }
+                let defaults = host
+                    .state()
+                    .runtime
+                    .lock()
+                    .unwrap()
+                    .settings_task(project, None)
+                    .unwrap();
+                assert!(!defaults.resolve().unwrap().has_cached_accessibility());
+            });
     }
 
     #[test]

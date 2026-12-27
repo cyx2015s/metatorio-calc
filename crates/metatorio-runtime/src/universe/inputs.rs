@@ -22,7 +22,13 @@ impl crate::solve::UniverseSnapshot {
 
     /// Expand the captured rows with the same effective settings as solve_with.
     pub fn preview(&self) -> UniversePreview {
-        super::preview_selected(&self.universe_inputs(&self.resolve_accessibility()))
+        self.preview_with(&self.resolve_accessibility())
+    }
+
+    /// Use this snapshot's resolved reachability. A host can return a cold
+    /// computation to its guarded cache after the preview worker completes.
+    pub fn preview_with(&self, accessibility: &Accessibility) -> UniversePreview {
+        super::preview_selected(&self.universe_inputs(accessibility))
     }
 }
 
