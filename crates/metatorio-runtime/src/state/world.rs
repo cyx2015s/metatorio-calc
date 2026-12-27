@@ -413,6 +413,19 @@ impl RuntimeState {
     ) -> Option<Entity> {
         Some(lookup(self.world(), parent, key)?.1)
     }
+    /// Stable IDs in the live sibling order, including disabled and cargo
+    /// rows. Sparse column order can differ after a drag or an undo.
+    pub(super) fn ordered_mechanic_ids(
+        &self,
+        project: ProjectId,
+        target: AnalysisScope,
+    ) -> Result<impl Iterator<Item = MechanicId> + '_, RuntimeError> {
+        let parent = self.settings_owner(project, Some(target))?;
+        let id = self.world().reader::<MechanicId>();
+        Ok(nodes::<MechanicId>(self.world(), parent)
+            .map(move |e| *id(e).expect("mechanic without a stable ID")))
+    }
+
     /// Query the same machine, module, fuel and temperature roles used
     /// for ordinary and located production. Cargo has no local roles.
     pub fn production(

@@ -19,6 +19,7 @@ use transaction::Edit;
 mod world;
 pub use consistency::mechanic_quality_level;
 use world::DocumentWorld;
+mod cleanup;
 mod history;
 mod ids;
 pub mod mechanism;
@@ -439,43 +440,14 @@ impl RuntimeState {
         action: CleanupAction,
         used: &HashMap<MechanicId, f64>,
     ) -> Result<DispatchResult, RuntimeError> {
-        self.apply_cleanup_retaining(project, factory, action, used, &[], None)
-    }
-
-    pub(crate) fn apply_cleanup_retaining(
-        &mut self,
-        project: ProjectId,
-        factory: FactoryId,
-        action: CleanupAction,
-        used: &HashMap<MechanicId, f64>,
-        witnesses: &[MechanicId],
-        store: Option<&PrototypeStore>,
-    ) -> Result<DispatchResult, RuntimeError> {
-        let mut edit = self.transaction();
-        let factory_doc = edit.factory_mut(project, factory)?;
-        match action {
-            CleanupAction::RemoveUnused | CleanupAction::RemoveUnsolvable => {
-                let before = factory_doc.mechanics.len();
-                factory_doc.mechanics.retain(|e| {
-                    used.get(&e.id).copied().unwrap_or(0.0) != 0.0 || witnesses.contains(&e.id)
-                });
-                if !witnesses.is_empty() && before == factory_doc.mechanics.len() {
-                    return edit.commit(
-                        Outcome::solve_factory_if(false, project, factory),
-                        "清理机制",
-                    );
-                }
-            }
-            CleanupAction::SortBySolutionRate => {
-                factory_doc.mechanics.sort_by(|a, b| {
-                    let rate = |entry: &MechanicEntry| used.get(&entry.id).copied().unwrap_or(0.0);
-                    rate(b)
-                        .partial_cmp(&rate(a))
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                });
-            }
-        }
-        edit.commit_writeback(Outcome::solve_factory(project, factory), "清理机制", store)
+        self.apply_cleanup_retaining(
+            project,
+            AnalysisScope::Factory(factory),
+            action,
+            used,
+            &[],
+            None,
+        )
     }
 
     /// 关闭（从工作区移除）一个项目（`RuntimeCommand::CloseProject` 的回写）。
@@ -657,39 +629,14 @@ impl RuntimeState {
         action: CleanupAction,
         used: &HashMap<MechanicId, f64>,
     ) -> Result<DispatchResult, RuntimeError> {
-        self.apply_universe_cleanup_retaining(project, universe, action, used, &[], None)
-    }
-
-    pub(crate) fn apply_universe_cleanup_retaining(
-        &mut self,
-        project: ProjectId,
-        universe: crate::UniverseId,
-        action: CleanupAction,
-        used: &HashMap<MechanicId, f64>,
-        witnesses: &[MechanicId],
-        store: Option<&PrototypeStore>,
-    ) -> Result<DispatchResult, RuntimeError> {
-        let mut edit = self.transaction();
-        let doc = edit.universe_mut(project, universe)?;
-        let before = doc.mechanics.clone();
-        match action {
-            CleanupAction::RemoveUnused | CleanupAction::RemoveUnsolvable => {
-                doc.mechanics.retain(|e| {
-                    used.get(&e.id).copied().unwrap_or(0.0) != 0.0 || witnesses.contains(&e.id)
-                })
-            }
-            CleanupAction::SortBySolutionRate => doc.mechanics.sort_by(|a, b| {
-                used.get(&b.id)
-                    .unwrap_or(&0.0)
-                    .total_cmp(used.get(&a.id).unwrap_or(&0.0))
-            }),
-        }
-        let changed = before != doc.mechanics;
-        let mut outcome = Outcome::meta_if(changed, project);
-        if changed {
-            outcome.universe = Some(universe);
-        }
-        edit.commit_writeback(outcome, "清理宇宙机制", store)
+        self.apply_cleanup_retaining(
+            project,
+            AnalysisScope::Universe(universe),
+            action,
+            used,
+            &[],
+            None,
+        )
     }
 }
 impl RuntimeState {

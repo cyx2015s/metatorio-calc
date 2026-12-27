@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     DispatchResult, MechanicId,
-    analysis::AnalysisSnapshot,
+    analysis::{AnalysisScope, AnalysisSnapshot},
     message::{CleanupAction, RuntimeCommand},
     universe::{UniverseSolveStatus, solve_universe_inner, solve_universe_probe},
 };
@@ -173,40 +173,33 @@ impl PreparedCleanup {
             ));
         }
         let count = (!self.witnesses.is_empty()).then_some(self.witnesses.len());
-        let (mut written, recompute) = match self.snapshot {
-            AnalysisSnapshot::Factory(s) => (
-                runtime.state.apply_cleanup_retaining(
-                    s.project,
-                    s.factory,
-                    self.action,
-                    &self.usage,
-                    &self.witnesses,
-                    Some(&s.store),
-                )?,
-                RuntimeCommand::Recompute {
-                    project: s.project,
-                    factory: s.factory,
-                },
-            ),
+        let (project, target, store) = match self.snapshot {
+            AnalysisSnapshot::Factory(s) => {
+                (s.project, AnalysisScope::Factory(s.factory), s.inputs.store)
+            }
             AnalysisSnapshot::Universe(s) => (
-                runtime.state.apply_universe_cleanup_retaining(
-                    s.project,
-                    s.universe_doc.id,
-                    self.action,
-                    &self.usage,
-                    &self.witnesses,
-                    Some(&s.store),
-                )?,
-                RuntimeCommand::RecomputeUniverse {
-                    project: s.project,
-                    universe: s.universe_doc.id,
-                },
+                s.project,
+                AnalysisScope::Universe(s.universe_doc.id),
+                s.inputs.store,
             ),
         };
+        let mut written = runtime.state.apply_cleanup_retaining(
+            project,
+            target,
+            self.action,
+            &self.usage,
+            &self.witnesses,
+            Some(&store),
+        )?;
         // A protected witness may be the only idle column. Report it without
         // creating a spurious history entry or modifying the document.
         if count.is_some() && !written.changed {
-            written.commands.push(recompute);
+            written.commands.push(match target {
+                AnalysisScope::Factory(factory) => RuntimeCommand::Recompute { project, factory },
+                AnalysisScope::Universe(universe) => {
+                    RuntimeCommand::RecomputeUniverse { project, universe }
+                }
+            });
         }
         Ok((written, count))
     }
