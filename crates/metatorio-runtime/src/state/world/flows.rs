@@ -1,4 +1,4 @@
-//! Edit a single typed row in the unpublished World. The sibling list only
+//! Edit typed rows in the unpublished World. The sibling list only
 //! changes on insert/delete/move. In particular a term is neither its parent
 //! expression nor a reason to invalidate a pending edit of the constant.
 use super::*;
@@ -77,11 +77,16 @@ where
     fn edit_target(&mut self, action: TargetAction<I::Flow>) -> Applied {
         use TargetAction::*;
         match action {
-            Add { id, flow, amount } => self.add_target(FlowTarget {
+            Add { id, flow, amount } => self.add_targets(once(FlowTarget {
                 id: id.unwrap_or_default(),
                 flow,
                 amount,
-            }),
+            })),
+            AddMany { targets } => self.add_targets(targets.into_iter().map(|target| FlowTarget {
+                id: TargetId::default(),
+                flow: target.flow,
+                amount: target.amount,
+            })),
             Remove { target } => self.remove_target(target),
             SetFlow { target, flow } => self.set_flow(target, flow),
             SetAmount { target, amount } => self.set_amount(target, amount),
@@ -272,17 +277,35 @@ where
         })
     }
 
-    fn add_target(&mut self, mut target: FlowTarget<I::Flow>) -> Applied {
-        if target.id.0 != 0 && lookup(self.edit.ecs(), self.owner, target.id).is_some() {
-            return Err(RuntimeError::DuplicateId("目标"));
+    fn add_targets(
+        &mut self,
+        targets: impl ExactSizeIterator<Item = FlowTarget<I::Flow>>,
+    ) -> Applied {
+        if targets.len() == 0 {
+            return Ok(Outcome::none());
         }
-        validate_finite("目标速率", target.amount)?;
-        self.edit.assign_edit_ids(once(&mut target.id.0));
-        let w = &mut self.edit.world.w;
-        quality::change_flow(w, self.owner, None, Some((self.base)(&target.flow)));
-        append(w, self.owner, &target, self.edit.rev, None);
+        let old = order::<TargetId>(self.edit.ecs(), self.owner);
+        let mut next = Vec::with_capacity(old.len() + targets.len());
+        next.extend_from_slice(old);
         let mut outcome = self.solve();
-        outcome.created.target(target.id);
+        outcome.created.targets.reserve(targets.len());
+        for mut target in targets {
+            if target.id.0 != 0 && lookup(self.edit.ecs(), self.owner, target.id).is_some() {
+                return Err(RuntimeError::DuplicateId("目标"));
+            }
+            validate_finite("目标速率", target.amount)?;
+            if target.id.0 == 0 {
+                target.id = self.edit.allocate_id();
+            } else {
+                // Only the single-row command can request an ID.
+                self.edit.assign_edit_ids(once(&mut target.id.0));
+            }
+            let w = &mut self.edit.world.w;
+            quality::change_flow(w, self.owner, None, Some((self.base)(&target.flow)));
+            next.push(tree::spawn(w, self.owner, &target, self.edit.rev));
+            outcome.created.target(target.id);
+        }
+        set_order::<TargetId>(&mut self.edit.world.w, self.owner, next);
         Ok(outcome)
     }
 

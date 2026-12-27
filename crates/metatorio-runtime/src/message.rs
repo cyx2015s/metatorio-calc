@@ -15,7 +15,9 @@ use crate::id::{
 };
 
 mod tables;
-pub use tables::{ExpressionTerm, ExternalInputAction, TargetAction, TargetExpressionAction};
+pub use tables::{
+    ExpressionTerm, ExternalInputAction, NewTarget, TargetAction, TargetExpressionAction,
+};
 
 // A missing setter argument must not be interpreted as a deliberate reset.
 // deserialize_with makes the key mandatory while accepting an explicit null.

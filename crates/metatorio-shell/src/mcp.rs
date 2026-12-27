@@ -51,7 +51,7 @@ use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_runtime::document::AutoBeaconPlan;
 use metatorio_runtime::message::{
     AppMessage, ExternalInputAction, ExternalPrice, FactoryAction, FactoryContextAction,
-    FactoryTemplate, PlanningAction, ProjectAction, TableAction, TargetAction,
+    FactoryTemplate, NewTarget, PlanningAction, ProjectAction, TableAction, TargetAction,
 };
 use metatorio_runtime::{FactoryId, ProjectId};
 
@@ -1448,11 +1448,16 @@ fn auto_plan_body_messages(
             action: FactoryAction::Table(action),
         });
     };
-    for (flow, amount) in targets {
-        table(TableAction::Target(TargetAction::add(
-            flow.clone(),
-            *amount,
-        )));
+    if !targets.is_empty() {
+        table(TableAction::Target(TargetAction::AddMany {
+            targets: targets
+                .iter()
+                .map(|(flow, amount)| NewTarget {
+                    flow: flow.clone(),
+                    amount: *amount,
+                })
+                .collect(),
+        }));
     }
     if !params.external_inputs.is_empty() {
         let prices = params
@@ -2397,6 +2402,7 @@ mod tests {
     /// `auto_plan` 的消息序列：顺序与形状就是这个工具的契约——星球/品质在目标
     /// 之前（决定求解环境）、`best` 在剔除之前（否则剔除被整体替换覆盖）、
     /// 插件塔逐条 append。配置序列里不能启动求解，须等真实 ID 分配并提交后再发起。
+    #[cfg(feature = "highs")]
     #[test]
     fn auto_plan_body_messages_are_ordered_and_complete() {
         let params = AutoPlanParams {
@@ -2451,8 +2457,8 @@ mod tests {
         ];
         let messages = auto_plan_body_messages(&params, ProjectId(7), FactoryId(9), &targets);
 
-        // 星球 → 主品质 → 两个目标 → 外部输入 → best → 剔除 → 插件塔×2。
-        assert_eq!(messages.len(), 9, "{messages:#?}");
+        // 星球 → 主品质 → 一批目标 → 外部输入 → best → 剔除 → 插件塔×2。
+        assert_eq!(messages.len(), 8, "{messages:#?}");
         let encoded: Vec<serde_json::Value> = messages
             .iter()
             .map(|message| serde_json::to_value(message).unwrap())
@@ -2473,39 +2479,34 @@ mod tests {
             encoded[1]["action"]["action"]["set-major-quality"]["quality"],
             "legendary"
         );
-        // 目标是「物品 + 品质 + 每秒速率」，两个目标各一条消息。
+        // 目标批次保留顺序、品质和每秒速率，用发布回执的同序 ID 逐项对应。
         assert_eq!(
-            encoded[2]["action"]["action"]["table"]["target"]["add"]["flow"]["Item"]["id"],
-            "iron-plate"
-        );
-        assert_eq!(
-            encoded[2]["action"]["action"]["table"]["target"]["add"]["amount"],
-            serde_json::json!(60.0)
-        );
-        assert_eq!(
-            encoded[3]["action"]["action"]["table"]["target"]["add"]["flow"]["Item"]["quality"],
-            "legendary"
+            encoded[2]["action"]["action"]["table"]["target"]["add-many"]["targets"],
+            serde_json::json!([
+                {"flow":{"Item":{"id":"iron-plate","quality":"normal"}},"amount":60.0},
+                {"flow":{"Item":{"id":"copper-plate","quality":"legendary"}},"amount":30.0}
+            ])
         );
         // 外部输入：penalty 省略时默认 1.0（严格供给下靠它声明原料来源）。
         assert_eq!(
-            encoded[4]["action"]["action"]["table"]["external-input"]["set-prices"]["prices"][0]["penalty"],
+            encoded[3]["action"]["action"]["table"]["external-input"]["set-prices"]["prices"][0]["penalty"],
             serde_json::json!(1.0)
         );
         // best 用工厂主品质（modules.quality 省略），且在剔除之前。
         assert_eq!(
-            encoded[5]["action"]["action"]["planning"]["use-best-modules"]["quality"],
+            encoded[4]["action"]["action"]["planning"]["use-best-modules"]["quality"],
             "legendary"
         );
         assert_eq!(
-            encoded[6]["action"]["action"]["planning"]["remove-enumerated-module"]["module"]["id"],
+            encoded[5]["action"]["action"]["planning"]["remove-enumerated-module"]["module"]["id"],
             "efficiency-module-3"
         );
         // 插件塔：先 append 空方案，再把方案写进该索引（index = 0）。
         assert_eq!(
-            encoded[7]["action"]["action"]["planning"],
+            encoded[6]["action"]["action"]["planning"],
             "add-enumerated-beacon"
         );
-        let plan = &encoded[8]["action"]["action"]["planning"]["set-enumerated-beacon"];
+        let plan = &encoded[7]["action"]["action"]["planning"]["set-enumerated-beacon"];
         assert_eq!(plan["beacon"], serde_json::json!(0));
         let beacon = &plan["plan"]["module_config"]["beacons"][0];
         assert_eq!(beacon["beacon"]["id"], "beacon");

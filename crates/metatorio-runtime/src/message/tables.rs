@@ -76,10 +76,25 @@ fn records<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
         .collect())
 }
 
+/// A fresh target. Explicit ID reservations remain single-row edits.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct NewTarget<F = DualVar> {
+    pub flow: F,
+    pub amount: f64,
+}
+
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum TargetAction<F = DualVar> {
+    /// 按输入顺序追加。相同资源仍各占一行，整批只记一次历史。
+    AddMany {
+        #[serde(deserialize_with = "records")]
+        #[cfg_attr(feature = "specta", specta(type = Vec<NewTarget<F>>))]
+        targets: Vec<NewTarget<F>>,
+    },
     Add {
         #[serde(
             default,
@@ -123,7 +138,7 @@ impl<F> TargetAction<F> {
             Self::SetAmount { target, .. }
             | Self::SetFlow { target, .. }
             | Self::Remove { target } => Some(*target),
-            Self::Add { .. } | Self::Reorder { .. } => None,
+            Self::AddMany { .. } | Self::Add { .. } | Self::Reorder { .. } => None,
         }
     }
 }

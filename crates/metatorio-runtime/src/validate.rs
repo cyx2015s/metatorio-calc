@@ -571,6 +571,7 @@ fn check_target<F>(
 ) -> Result<(), RuntimeError> {
     match action {
         TargetAction::Add { flow, .. } | TargetAction::SetFlow { flow, .. } => check(flow),
+        TargetAction::AddMany { targets } => targets.iter().try_for_each(|t| check(&t.flow)),
         TargetAction::Remove { .. }
         | TargetAction::Reorder { .. }
         | TargetAction::SetAmount { .. } => Ok(()),
