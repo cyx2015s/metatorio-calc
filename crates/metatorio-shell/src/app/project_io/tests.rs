@@ -1409,3 +1409,56 @@ async fn legacy_template_conflicts_are_scoped_to_the_import_and_protect_the_orig
         );
     }
 }
+
+#[tokio::test]
+async fn queued_autosaves_stage_the_latest_bound_revision_only_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (host, file, project) = fixture();
+    let path = file.dir.path().join("queued.metatorio");
+    persist_project(&host, project, save_as(&path))
+        .await
+        .unwrap();
+    let stages = Arc::new(AtomicUsize::new(0));
+    let save = |to| {
+        let stages = stages.clone();
+        persist_with(&host, project, to, None, move |doc, target| {
+            stages.fetch_add(1, Ordering::Relaxed);
+            metatorio_runtime::stage_document_file(doc, target).map_err(|e| e.to_string())
+        })
+    };
+
+    // Both requests reach the queue before either is allowed to take a snapshot.
+    let gate = file.state.project_io.lock().await;
+    rename(&file.state, project, "early");
+    let mut first = Box::pin(save(SaveTo::Automatic));
+    queue(first.as_mut()).await;
+    rename(&file.state, project, "latest");
+    let mut second = Box::pin(save(SaveTo::Automatic));
+    queue(second.as_mut()).await;
+    drop(gate);
+    first.await.unwrap();
+    second.await.unwrap();
+    assert_eq!(disk_name(&path), "latest");
+    assert!(!dirty(&file.state, project));
+    assert_eq!(stages.load(Ordering::Relaxed), 1);
+
+    // Explicit saves still write. A clean flag from a different destination
+    // is insufficient to deduplicate a new World revision.
+    save(SaveTo::Current).await.unwrap();
+    assert_eq!(stages.load(Ordering::Relaxed), 2);
+    rename(&file.state, project, "newer");
+    file.state.runtime.lock().unwrap().mark_saved(project);
+    save(SaveTo::Automatic).await.unwrap();
+    assert_eq!(disk_name(&path), "newer");
+    assert_eq!(stages.load(Ordering::Relaxed), 3);
+
+    // The destination can disappear or change even at the same revision.
+    fs::remove_file(&path).unwrap();
+    save(SaveTo::Automatic).await.unwrap();
+    assert_eq!(disk_name(&path), "newer");
+    fs::write(&path, b"external writer").unwrap();
+    assert!(save(SaveTo::Automatic).await.is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"external writer");
+    assert!(dirty(&file.state, project));
+}
