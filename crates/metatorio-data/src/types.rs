@@ -455,58 +455,31 @@ impl ItemProduct {
             None => f64::from(self.ignored_by_stats),
         }
         .floor();
-        match self.amount {
+        let (base, eligible, eligible_extra) = match self.amount {
             Some(amount) => {
-                // 产出分别为：
-                // amount (prob * (1 - extra))
-                // amount + 1 (prob * extra)
-                // 1 (1 - prob * extra)
                 let base = f64::from(amount);
-                let productivity = f64::max((base - ignore) * prob * (1.0 - extra), 0.0)
-                    + f64::max((base + 1.0 - ignore) * prob * extra, 0.0)
-                    + f64::max((1.0 - ignore) * (1.0 - prob) * extra, 0.0);
-                Production {
-                    base: base * prob + extra,
-                    productivity,
-                }
+                (base, base - ignore, base + 1.0 - ignore)
             }
             None => {
-                // 产出分别为：
-                // min ~ max (prob * (1 - extra))
-                // (min ~ max) + 1 (prob * extra)
-                // 1 (1 - prob * extra)
-                // 减去 ignore 前要先判断范围，还要求平均
-                let min = f64::from(self.amount_min.unwrap_or(0)).floor();
-                let max = match self.amount_max {
-                    Some(value) => f64::from(value),
-                    None => min,
-                }
-                .floor();
-                let max = f64::max(max, min);
-
-                let productivity = f64::max(
-                    // 首项加末项乘项数除以状态数乘概率除以二
-                    (max - ignore + f64::max(min - ignore, 0.0))
-                        * (max - f64::max(min - ignore, 0.0) + 1.0)
-                        / (max - min + 1.0)
-                        / 2.0
-                        * prob
-                        * (1.0 - extra),
-                    0.0,
-                ) + f64::max(
-                    (max + 1.0 - ignore + f64::max(min + 1.0 - ignore, 0.0))
-                        * (max - f64::max(min + 1.0 - ignore, 0.0) + 1.0)
-                        / (max - min + 1.0)
-                        / 2.0
-                        * prob
-                        * extra,
-                    0.0,
-                ) + f64::max((extra - ignore) * (1.0 - prob) * extra, 0.0);
-                Production {
-                    base: ((max + min) / 2.0) * prob + extra,
-                    productivity,
-                }
+                let min = f64::from(self.amount_min.unwrap_or(0));
+                let max = f64::from(self.amount_max.unwrap_or(0)).max(min);
+                // 整数等概率抽取。扣除忽略量后，正项为连续整数。
+                // 0 项不改变和，但仍须按原区间的全部抽取次数求平均。
+                let mean = |extra_item: f64| {
+                    let first = (min + extra_item - ignore).max(0.0);
+                    let last = (max + extra_item - ignore).max(0.0);
+                    (first + last) * (last - first + 1.0) / (max - min + 1.0) / 2.0
+                };
+                ((max + min) / 2.0, mean(0.0), mean(1.0))
             }
+        };
+        // 普通产出、普通产出加一件、仅额外一件。
+        let productivity = f64::max(eligible * prob * (1.0 - extra), 0.0)
+            + f64::max(eligible_extra * prob * extra, 0.0)
+            + f64::max((1.0 - ignore) * (1.0 - prob) * extra, 0.0);
+        Production {
+            base: base * prob + extra,
+            productivity,
         }
     }
 }

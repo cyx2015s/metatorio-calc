@@ -49,6 +49,103 @@ fn fixture() -> (PrototypeStore, GameState, EnumerateOptions, Accessibility) {
 }
 
 #[test]
+fn ranged_catalyst_gross_ports_net_column_and_pricing_match_hand_calculation() {
+    // Reduced se-vitamelange-extract + kr-advanced-chemical-plant. Keep the
+    // returned ingredients, recipe time, speed and receiver bonus. One speed
+    // module creates a delayed column without changing the per-craft yields.
+    let (store, mut game, mut options, access) = fixture_with(|data| {
+        data["item"]["extract"] = json!({});
+        data["item"]["spice"] = json!({});
+        data["module"]["fast"] = json!({"category":"fast","tier":1,"effect":{"speed":1.}});
+        data["assembling-machine"]["plant"] = json!({
+            "crafting_categories":["chemistry"], "crafting_speed":8., "module_slots":1,
+            "energy_source":{"type":"void"}, "allowed_effects":["speed","productivity"],
+            "effect_receiver":{"base_effect":{"productivity":0.25}},
+            "collision_box":[[-0.5,-0.5],[0.5,0.5]]
+        });
+        data["recipe"]["extract"] = json!({
+            "categories":["chemistry"], "enabled":true, "energy_required":15.,
+            "allow_speed":true, "allow_productivity":true,
+            "ingredients":[
+                {"type":"item","name":"spice","amount":30,"ignored_by_stats":20},
+                {"type":"item","name":"extract","amount":1,"ignored_by_stats":1}
+            ],
+            "results":[
+                {"type":"item","name":"spice","amount":20,"ignored_by_productivity":20},
+                {"type":"item","name":"extract","amount_min":4,"amount_max":8,"ignored_by_productivity":1}
+            ]
+        });
+        // Eliminate both returns without changing the ranged product.
+        let mut distinct = data["recipe"]["extract"].clone();
+        distinct["ingredients"] = json!([{"type":"item","name":"ore","amount":1}]);
+        data["recipe"]["distinct"] = distinct;
+    });
+    game.entities_require_heating = false;
+    options.enumerate_modules = vec![IdWithQuality::new("fast", "normal")];
+    options.enumerate_beacons.clear();
+    options.major_quality = 0;
+    let ctx = Context::new(&store, &game);
+    let seed = enumerate_seed_and_groups(&store, &ctx, &options, &access, Default::default());
+    for (id, returned) in [("extract", true), ("distinct", false)] {
+        let group = seed.groups.iter().find(|g| g.machine.id == "plant" &&
+            matches!(&g.activity, Activity::Recipe(r) if r.id == id && r.quality == "normal")).unwrap();
+        assert_eq!(&group.added, &[true, false]);
+        let extract = item_var("extract");
+        // A returned item needs the net matrix column. Only a disjoint
+        // variant may use the scalar kernel, in either phase.
+        let PricingKernel::Scalable(terms) = &group.kernel else {
+            panic!("missing compiled terms for {id}")
+        };
+        assert_eq!(terms.returned_items, returned);
+        assert_eq!(group.scalable_recipe().is_none(), returned);
+        let output = terms
+            .item_outputs
+            .iter()
+            .find(|o| o.dual_vars.contains(&extract))
+            .unwrap();
+        // Gross 6 on average. The eligible yields 3,4,5,6,7 average to 5.
+        assert_eq!((output.base, output.prod), (6., 5.));
+        let close = |actual: f64, expected: f64| {
+            assert!(
+                (actual - expected).abs() <= 8. * f64::EPSILON * expected.abs().max(1.),
+                "{actual} != {expected}"
+            );
+        };
+        for (index, speed) in [(0, 8.), (1, 16.)] {
+            let row = group.materialize(index);
+            let Mechanic::Recipe(recipe) = &row else {
+                unreachable!()
+            };
+            let (inputs, products) =
+                metatorio_core::expand::recipe_port_flows(recipe, &ctx).unwrap();
+            if returned {
+                close(inputs[&extract], -speed / 15.);
+            } else {
+                assert!(!inputs.contains_key(&extract));
+            }
+            close(products[&extract], 7.25 * speed / 15.);
+            let column = expand([(0, &row)], &ctx);
+            close(
+                column.variables[0].flow[&extract],
+                if returned { 6.25 } else { 7.25 } * speed / 15.,
+            );
+            close(
+                column.variables[0].flow[&item_var("spice")],
+                if returned { -10. } else { 20. } * speed / 15.,
+            );
+        }
+        let costs = OrbitalTransportCosts::default();
+        let duals = [(extract, 1.)].into_iter().collect();
+        let prices = Prices::new(&ctx, &costs, &duals, true);
+        let mut quotes = vec![];
+        scan_prices(group, &prices, 0., |i, rc, _, _| quotes.push((i, rc)));
+        assert_eq!(quotes.len(), 1);
+        assert_eq!(quotes[0].0, 1);
+        close(quotes[0].1, if returned { -100. } else { -116. } / 15.);
+    }
+}
+
+#[test]
 fn cancellations_must_not_hide_the_only_improving_column() {
     // All input coefficients and duals have exact binary representations.
     // In source order the scalar dot product used to round

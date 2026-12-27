@@ -183,3 +183,37 @@ fn fluid_fuel_and_fluid_heat_mechanics_expand() {
     let expansion = expand([("cold".to_string(), &cold)].into_iter(), &ctx);
     assert_eq!(expansion.len(), 0);
 }
+
+/// Real K2SE catalyst. Keep gross output for ports and net supply for the balance.
+#[test]
+fn vitamelange_extract_recovers_one_catalyst_outside_the_productivity_bonus() {
+    let bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/data-raw-dump-heavily-modded.json"
+    ))
+    .unwrap();
+    let store = load(serde_json::from_slice(&bytes).unwrap());
+    let game = GameState::default();
+    let ctx = Context::new(&store, &game);
+    let id = "se-vitamelange-extract";
+    let row = RecipeMechanic {
+        recipe: id.into(),
+        machine: "kr-advanced-chemical-plant".into(),
+        ..Default::default()
+    };
+    let extract = DualVar::Item(id.into());
+    let (inputs, products) = metatorio_core::expand::recipe_port_flows(&row, &ctx).unwrap();
+    let mechanic = Mechanic::Recipe(row);
+    let column = expand([((), &mechanic)], &ctx);
+    // Per 15 s, speed 8. Uniform [4, 8] less one catalyst leaves 5 eligible
+    // units on average. Receiver adds 25% even without a module.
+    let rate = 8.0 / 15.0;
+    let close = |x: f64, y: f64| assert!((x - y).abs() < 1e-12, "{x} != {y}");
+    close(inputs[&extract], -rate);
+    close(products[&extract], (6. + 0.25 * 5.) * rate);
+    close(column.variables[0].flow[&extract], 10. / 3.);
+    close(
+        column.variables[0].flow[&DualVar::Item("se-vitamelange-spice".into())],
+        -10. * rate,
+    );
+}
