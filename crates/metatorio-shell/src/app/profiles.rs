@@ -120,6 +120,28 @@ impl From<profile::Profile> for ProfileSummary {
     }
 }
 
+/// Shared by the desktop and MCP. The compiler can read facts only from
+/// the catalog installed from the exact input bytes named in the capture.
+pub fn preview_profile(
+    state: &AppState,
+    base: &str,
+    input: &str,
+    changes: Vec<crate::activities::editor::Change>,
+) -> Result<crate::profiles::ProfilePreview, String> {
+    state
+        .profile_compilers()?
+        .preview_with(base, input, changes, || {
+            with_loaded_context(state, base, |runtime| {
+                let store = runtime.context_arc_by_id(base).ok_or("找不到原始上下文")?;
+                let registry = state.contexts.lock().map_err(|_| "contexts 锁损坏")?;
+                if registry.store_content(base, &store) != Some(base) {
+                    return Err("无法核对采集记录与已载入原型的来源".into());
+                }
+                Ok((*store).clone())
+            })
+        })
+}
+
 /// Only data from a content-addressed, registered context may be read back.
 /// No compiler is needed for this read or for loading an existing project.
 pub fn profile_rules(state: &AppState, context: &str) -> Result<String, String> {

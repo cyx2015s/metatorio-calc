@@ -5,8 +5,10 @@ use serde::Serialize;
 use std::{io::Write, path::Path};
 
 mod capture;
+mod source;
 pub use capture::{Compilers, ProfileOption, ProfilePreview};
 pub use profile::context_id;
+pub use source::ProfileSource;
 
 #[derive(Serialize)]
 pub struct Description {

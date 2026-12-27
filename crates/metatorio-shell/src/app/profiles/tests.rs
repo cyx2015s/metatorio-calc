@@ -448,3 +448,64 @@ async fn blueprint_rejects_a_different_profile_installed_under_the_same_id() {
             .contains("规则档不同")
     );
 }
+
+#[tokio::test]
+async fn script_lookups_require_the_registered_catalog_even_after_a_same_id_reinstall() {
+    let dir = tempfile::tempdir().unwrap();
+    let spec = dir.path().join("profile.json");
+    fs::write(
+        &spec,
+        json!({"api":1, "kind":"factorio-profile", "title":"Gate",
+        "id":"gate","script":"gate.lua"})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("gate.lua"),
+        r#"
+local input, api = ...
+return api.array(), function()
+    local r = api.lookup("recipe", "new")
+    assert(not r.enabled)
+    return {selections=api.array{{source="test",choice="on",enabled_recipes=api.array{"new"}}}}
+end
+"#,
+    )
+    .unwrap();
+    let source = crate::profiles::ProfileSource::new(RAW.to_owned());
+    let base = source.id();
+    let input = json!({"version":1,"base_context":base,"save":"s","revision":"1","force":"player",
+        "providers":[{"id":"gate","version":"1","payload":{}}]})
+    .to_string();
+    let compilers = crate::extensions::Extensions::profiles([spec]).unwrap();
+    let expected = compilers
+        .preview(&source, &input, vec![])
+        .unwrap()
+        .into_rules()
+        .unwrap();
+    let open_compiler = || {
+        let mut state = AppState::default();
+        state.compilers = Ok(compilers.clone());
+        let host: Arc<dyn Host> = Arc::new(TemporaryHost {
+            state,
+            dir: dir.path().to_owned(),
+        });
+        restore_contexts(&host);
+        host
+    };
+    let first = open_compiler();
+    assert!(preview_profile(first.state(), base, &input, vec![]).is_err());
+    assert_eq!(seed(&first).await, base);
+    for host in [first, open_compiler()] {
+        let state = host.state();
+        let view = preview_profile(state, base, &input, vec![]).unwrap();
+        assert_eq!(view.into_rules().unwrap(), expected);
+        // Even matching values do not authorize an unverified replacement.
+        state.runtime.lock().unwrap().install_context(
+            base.to_owned(),
+            PrototypeStore::load(&serde_json::from_slice(RAW).unwrap()).unwrap(),
+        );
+        let error = preview_profile(state, base, &input, vec![]).unwrap_err();
+        assert!(error.contains("来源"), "{error}");
+    }
+}

@@ -18,8 +18,7 @@ mod tests;
 mod view;
 
 struct Source {
-    raw: Vec<u8>,
-    id: String,
+    base: profiles::ProfileSource,
     capture: String,
     compilers: Compilers,
 }
@@ -33,7 +32,7 @@ struct Document {
 
 impl Source {
     fn compile(self: Arc<Self>, changes: Vec<Change>) -> Result<Update, String> {
-        let preview = self.compilers.preview(&self.id, &self.capture, changes)?;
+        let preview = self.compilers.preview(&self.base, &self.capture, changes)?;
         let mut values = Vec::new();
         let mut search = Vec::new();
         for row in &preview.fields {
@@ -96,8 +95,7 @@ impl ProfilePanel {
                 .map_err(|e| format!("无法读取 {}，{e}", capture.display()))?;
             let raw = fs::read(&dump).map_err(|e| format!("无法读取 {}，{e}", dump.display()))?;
             Arc::new(Source {
-                id: profiles::context_id(&raw),
-                raw,
+                base: profiles::ProfileSource::new(raw),
                 capture,
                 compilers,
             })
@@ -188,7 +186,7 @@ impl ProfilePanel {
                     return Ok(Update::Cancelled);
                 };
                 let rules = doc.preview.rules.as_deref().ok_or("没有可应用的规则")?;
-                let receipt = profiles::derive_file(&doc.source.raw, rules, &path)
+                let receipt = profiles::derive_file(doc.source.base.bytes(), rules, &path)
                     .map_err(|e| format!("未能另存 {}，{e}", path.display()))?;
                 Ok(Update::Saved(path, receipt.context_id))
             },

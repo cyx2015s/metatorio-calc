@@ -57,9 +57,7 @@ async fn compile(host: &Arc<dyn Host>, params: Input) -> Result<ProfilePreview, 
             (None, Some(id)) => app::profile_rules(state, &id)?,
             _ => return Err("请指定 capture 或 source_context 其中一项".to_owned()),
         };
-        state
-            .profile_compilers()?
-            .preview(&params.base_context, &text, params.changes)
+        app::preview_profile(state, &params.base_context, &text, params.changes)
     })
     .await
     .map_err(|err| McpError::internal_error(err.to_string(), None))?

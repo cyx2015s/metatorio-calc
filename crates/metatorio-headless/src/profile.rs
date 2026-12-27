@@ -52,11 +52,16 @@ pub(super) fn run(args: Args) -> Result<(), Value> {
             Extensions::profiles(paths)
         }
         .map_err(invalid)?;
+        let source = profiles::ProfileSource::new(raw);
         let preview = compilers
-            .preview(&profiles::context_id(&raw), &text, args.edits)
+            .preview(&source, &text, args.edits)
             .map_err(invalid)?;
         if let Some(output) = args.output {
-            profiles::derive_file(&raw, &preview.into_rules().map_err(invalid)?, &output)
+            profiles::derive_file(
+                source.bytes(),
+                &preview.into_rules().map_err(invalid)?,
+                &output,
+            )
         } else if args.rules_only {
             let rules = preview.into_rules().map_err(invalid)?;
             let value: Value = serde_json::from_str(&rules).map_err(|e| invalid(e.to_string()))?;

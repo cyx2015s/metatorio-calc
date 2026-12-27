@@ -4,7 +4,10 @@ use super::*;
 use crate::extensions::Extensions;
 use std::{fs, path::PathBuf};
 
-const BASE: &str = "aabbccddeeff0011";
+use crate::profiles::ProfileSource;
+static BASE: std::sync::LazyLock<ProfileSource> = std::sync::LazyLock::new(|| {
+    ProfileSource::new(br#"{"recipe":{"gear":{},"wire":{}}}"#.to_vec())
+});
 const PERMIT: &str = include_str!("../../../../../example/extensions/recipe-permit/profile.lua");
 
 fn manifest(root: &Path, id: &str, source: &str) -> PathBuf {
@@ -26,7 +29,7 @@ fn provider(id: &str, name: &str) -> Value {
     json!({"id":id,"version":"0.1.0","payload":{"recipe":name,"enabled":true}})
 }
 fn doc(providers: Vec<Value>) -> String {
-    json!({"version":1,"base_context":BASE,"save":"s","revision":"tick 1","force":"player",
+    json!({"version":1,"base_context":BASE.id(),"save":"s","revision":"tick 1","force":"player",
         "providers":providers})
     .to_string()
 }
@@ -57,7 +60,7 @@ fn providers_compose_in_canonical_order_and_cannot_claim_each_others_fields() {
     let input = doc(vec![provider("iron", "gear"), provider("copper", "wire")]);
     let reversed = doc(vec![provider("copper", "wire"), provider("iron", "gear")]);
     let view = plugins
-        .preview(BASE, &input, vec![change("iron", "no")])
+        .preview(&BASE, &input, vec![change("iron", "no")])
         .unwrap();
     assert_eq!(view.fields[0].field.id, "copper/permission");
     assert_eq!(view.fields[1].captured, "yes");
@@ -66,7 +69,7 @@ fn providers_compose_in_canonical_order_and_cannot_claim_each_others_fields() {
         text,
         Extensions::profiles([&b, &a])
             .unwrap()
-            .preview(BASE, &reversed, vec![change("iron", "no")])
+            .preview(&BASE, &reversed, vec![change("iron", "no")])
             .unwrap()
             .into_rules()
             .unwrap()
@@ -77,13 +80,13 @@ fn providers_compose_in_canonical_order_and_cannot_claim_each_others_fields() {
     assert_eq!(
         text,
         plugins
-            .preview(BASE, &text, vec![])
+            .preview(&BASE, &text, vec![])
             .unwrap()
             .into_rules()
             .unwrap()
     );
     let replay = plugins
-        .preview(BASE, &text, vec![change("copper", "no")])
+        .preview(&BASE, &text, vec![change("copper", "no")])
         .unwrap();
     assert!(
         replay
@@ -95,11 +98,11 @@ fn providers_compose_in_canonical_order_and_cannot_claim_each_others_fields() {
     assert!(
         Extensions::profiles([&b])
             .unwrap()
-            .preview(BASE, &input, vec![])
+            .preview(&BASE, &input, vec![])
             .is_err()
     );
     let collision = doc(vec![provider("iron", "gear"), provider("copper", "gear")]);
-    assert!(plugins.preview(BASE, &collision, vec![]).is_err());
+    assert!(plugins.preview(&BASE, &collision, vec![]).is_err());
 }
 
 #[test]
@@ -107,7 +110,7 @@ fn replay_checks_both_the_installed_program_and_the_entire_old_projection_before
     let plugin = one(PERMIT);
     let input = doc(vec![provider("iron", "gear")]);
     let text = plugin
-        .preview(BASE, &input, vec![])
+        .preview(&BASE, &input, vec![])
         .unwrap()
         .into_rules()
         .unwrap();
@@ -132,26 +135,28 @@ fn replay_checks_both_the_installed_program_and_the_entire_old_projection_before
         vec![change("iron", "no")],
     ] {
         let error = plugin
-            .preview(BASE, &corrupt.to_string(), edits.clone())
+            .preview(&BASE, &corrupt.to_string(), edits.clone())
             .unwrap_err();
         assert!(error.contains("重新编译"), "{error}");
-        let error = plugin.preview(BASE, &restamped, edits.clone()).unwrap_err();
+        let error = plugin
+            .preview(&BASE, &restamped, edits.clone())
+            .unwrap_err();
         assert!(error.contains("重新编译与已保存"), "{error}");
         let revised = one(&format!("-- newer compiler\n{PERMIT}"));
         assert!(
             revised
-                .preview(BASE, &text, edits)
+                .preview(&BASE, &text, edits)
                 .unwrap_err()
                 .contains("版本")
         );
     }
     let after = plugin
-        .preview(BASE, &text, vec![change("iron", "no")])
+        .preview(&BASE, &text, vec![change("iron", "no")])
         .unwrap()
         .into_rules()
         .unwrap();
     let back = plugin
-        .preview(BASE, &after, vec![change("iron", "yes")])
+        .preview(&BASE, &after, vec![change("iron", "yes")])
         .unwrap()
         .into_rules()
         .unwrap();
@@ -170,15 +175,18 @@ fn unknown_ambiguous_and_malformed_records_are_not_partially_applied() {
         &doc(vec![]),
         &doc(vec![provider("unknown", "wire")]),
     ] {
-        assert!(c.preview(BASE, s, vec![]).is_err());
+        assert!(c.preview(&BASE, s, vec![]).is_err());
     }
-    assert!(c.preview("ffffffffffffffff", &input, vec![]).is_err());
+    assert!(
+        c.preview(&ProfileSource::new(b"{}".to_vec()), &input, vec![])
+            .is_err()
+    );
     for edits in [
         vec![change("iron", "unknown")],
         vec![change("other", "no")],
         vec![change("iron", "no"), change("iron", "yes")],
     ] {
-        assert!(c.preview(BASE, &input, edits).is_err());
+        assert!(c.preview(&BASE, &input, edits).is_err());
     }
     assert!(Extensions::profiles(["relative/profile.json"]).is_err());
 }
@@ -193,7 +201,7 @@ fn a_repairable_refusal_has_a_form_but_no_publishable_rules() {
     );
     let c = one(&script);
     let input = doc(vec![provider("iron", "gear")]);
-    let blocked = c.preview(BASE, &input, vec![]).unwrap();
+    let blocked = c.preview(&BASE, &input, vec![]).unwrap();
     assert_eq!(blocked.fields.len(), 1);
     assert!(
         blocked
@@ -202,7 +210,7 @@ fn a_repairable_refusal_has_a_form_but_no_publishable_rules() {
             .contains("iron · needs consent")
     );
     assert!(
-        c.preview(BASE, &input, vec![change("iron", "no")])
+        c.preview(&BASE, &input, vec![change("iron", "no")])
             .unwrap()
             .rules
             .is_some()
@@ -224,16 +232,16 @@ end
 
 #[test]
 fn inactive_contributor_keeps_editable_values_without_changing_the_other_rules() {
-    use metatorio_data::profile::{context_id, materialize};
+    use metatorio_data::profile::materialize;
 
     let root = tempfile::tempdir().unwrap();
     let a = manifest(root.path(), "iron", PERMIT);
     let b = manifest(root.path(), "copper", OPTIONAL);
     let plugins = Extensions::profiles([&a, &b]).unwrap();
     let raw = br#"{"recipe":{"gear":{"enabled":false},"wire":{"enabled":false}}}"#;
-    let base = context_id(raw);
-    let input =
-        doc(vec![provider("iron", "gear"), provider("copper", "wire")]).replace(BASE, &base);
+    let base = ProfileSource::new(raw.to_vec());
+    let input = doc(vec![provider("iron", "gear"), provider("copper", "wire")])
+        .replace(BASE.id(), base.id());
     let preview = plugins
         .preview(&base, &input, vec![change("copper", "no")])
         .unwrap();
@@ -287,12 +295,12 @@ fn all_inactive_is_editable_but_never_publishable_and_must_be_explicit() {
     provider["payload"]["enabled"] = false.into();
     let input = doc(vec![provider]);
     let plugins = one(OPTIONAL);
-    let blocked = plugins.preview(BASE, &input, vec![]).unwrap();
+    let blocked = plugins.preview(&BASE, &input, vec![]).unwrap();
     assert_eq!(blocked.fields[0].field.value, "no");
     assert!(blocked.into_rules().unwrap_err().contains("未启用"));
     assert!(
         plugins
-            .preview(BASE, &input, vec![change("iron", "yes")])
+            .preview(&BASE, &input, vec![change("iron", "yes")])
             .unwrap()
             .into_rules()
             .is_ok()
@@ -305,14 +313,14 @@ fn all_inactive_is_editable_but_never_publishable_and_must_be_explicit() {
     ] {
         let script = OPTIONAL.replace("inactive=true", invalid);
         assert!(
-            one(&script).preview(BASE, &input, vec![]).is_err(),
+            one(&script).preview(&BASE, &input, vec![]).is_err(),
             "{invalid}"
         );
     }
     let invalid = OPTIONAL.replace("return {selections=", "return {inactive=true, selections=");
     assert!(
         one(&invalid)
-            .preview(BASE, &input, vec![change("iron", "yes")])
+            .preview(&BASE, &input, vec![change("iron", "yes")])
             .is_err()
     );
 }
@@ -331,7 +339,7 @@ fn invalid_lua_forms_and_ambient_authority_fail_before_compilation() {
         "local _,a=... return a.array(), function() return {selections=a.array()} end",
     ] {
         assert!(
-            one(source).preview(BASE, &input, vec![]).is_err(),
+            one(source).preview(&BASE, &input, vec![]).is_err(),
             "{source}"
         );
     }
@@ -344,17 +352,17 @@ const CAPTURE: &str = include_str!("../../../../../example/extensions/refinery-l
 fn numbers_and_choices_are_typed_bounded_and_replayable_together() {
     let root = tempfile::tempdir().unwrap();
     let plugins = Extensions::profiles([manifest(root.path(), "refinery-lab", REFINERY)]).unwrap();
-    let input = CAPTURE.replace("003847031bc6add9", BASE);
+    let input = CAPTURE.replace("003847031bc6add9", BASE.id());
     let edit = |field: &str, value: &str| Change {
         id: format!("refinery-lab/{field}"),
         value: value.into(),
     };
-    let capture = plugins.preview(BASE, &input, vec![]).unwrap();
+    let capture = plugins.preview(&BASE, &input, vec![]).unwrap();
     assert_eq!(capture.fields[1].captured, "25");
     assert!(capture.fields[1].search_text().contains('%'));
     let edited = plugins
         .preview(
-            BASE,
+            &BASE,
             &input,
             vec![
                 edit("recipe", "advanced"),
@@ -379,14 +387,14 @@ fn numbers_and_choices_are_typed_bounded_and_replayable_together() {
     assert_eq!(row["machine_base_effects"][0]["consumption"], 0.0375);
     assert_eq!(
         plugins
-            .preview(BASE, &rules, Vec::new())
+            .preview(&BASE, &rules, Vec::new())
             .unwrap()
             .into_rules()
             .unwrap(),
         rules
     );
     let replay = plugins
-        .preview(BASE, &rules, vec![edit("speed", "100")])
+        .preview(&BASE, &rules, vec![edit("speed", "100")])
         .unwrap();
     assert_eq!(replay.fields[1].captured, "25");
     assert_eq!(replay.fields[1].field.value, "100");
@@ -401,14 +409,14 @@ fn numbers_and_choices_are_typed_bounded_and_replayable_together() {
         })
         .collect();
     assert_eq!(
-        plugins.preview(BASE, &rules, reset).unwrap().rules,
+        plugins.preview(&BASE, &rules, reset).unwrap().rules,
         capture.rules
     );
     for value in [
         "-80.0001", "101", "1e-400", "NaN", "", "infinity", "-", "25%",
     ] {
         let result = plugins.preview(
-            BASE,
+            &BASE,
             &rules,
             vec![edit("recipe", "basic"), edit("speed", value)],
         );
@@ -417,21 +425,25 @@ fn numbers_and_choices_are_typed_bounded_and_replayable_together() {
     }
     assert!(
         plugins
-            .preview(BASE, &rules, vec![edit("speed", "10"), edit("speed", "11")])
+            .preview(
+                &BASE,
+                &rules,
+                vec![edit("speed", "10"), edit("speed", "11")]
+            )
             .is_err()
     );
     let mut altered = value;
     altered["authoring"]["values"]["refinery-lab/speed"] = json!("-81");
     assert!(
         plugins
-            .preview(BASE, &altered.to_string(), vec![edit("speed", "25")])
+            .preview(&BASE, &altered.to_string(), vec![edit("speed", "25")])
             .is_err()
     );
     let invalid = input.replace("\"speed\": 25", "\"speed\": 101");
     assert_ne!(input, invalid);
     assert!(
         plugins
-            .preview(BASE, &invalid, vec![edit("speed", "25")])
+            .preview(&BASE, &invalid, vec![edit("speed", "25")])
             .is_err()
     );
 }
@@ -464,12 +476,12 @@ fn numeric_form_rejects_ambiguous_declarations_and_lossy_integer_literals() {
         r#"value="s",min=10,options=api.array{{label="s",value="s"}}"#,
     ] {
         assert!(
-            number_form(spec).preview(BASE, &input, vec![]).is_err(),
+            number_form(spec).preview(&BASE, &input, vec![]).is_err(),
             "{spec}"
         );
     }
     let err = number_form(r#"value=25,unit="%",maximum=100"#)
-        .preview(BASE, &input, Vec::new())
+        .preview(&BASE, &input, Vec::new())
         .unwrap_err();
     assert!(
         err.contains("iron/permission") && err.contains("maximum"),
@@ -479,7 +491,7 @@ fn numeric_form_rejects_ambiguous_declarations_and_lossy_integer_literals() {
     for token in ["9007199254740993", "-9223372036854775809"] {
         assert!(
             compiler
-                .preview(BASE, &input, vec![change("iron", token)])
+                .preview(&BASE, &input, vec![change("iron", token)])
                 .is_err(),
             "{token}"
         );
@@ -492,7 +504,7 @@ fn numeric_form_rejects_ambiguous_declarations_and_lossy_integer_literals() {
         "1.25e-12",
     ] {
         let view = compiler
-            .preview(BASE, &input, vec![change("iron", token)])
+            .preview(&BASE, &input, vec![change("iron", token)])
             .unwrap();
         let text = &view.fields[0].field.value;
         assert_eq!(
@@ -502,11 +514,103 @@ fn numeric_form_rejects_ambiguous_declarations_and_lossy_integer_literals() {
         let rules = view.into_rules().unwrap();
         assert_eq!(
             compiler
-                .preview(BASE, &rules, vec![])
+                .preview(&BASE, &rules, vec![])
                 .unwrap()
                 .into_rules()
                 .unwrap(),
             rules
+        );
+    }
+}
+
+#[test]
+fn lookup_reads_the_same_immutable_grants_in_forms_edits_and_replay() {
+    let source = ProfileSource::new(
+        serde_json::to_vec(&json!({
+            "item":{"gear":{}},
+            "recipe":{"gear":{"enabled":false},"wire":{}},
+            "technology":{
+                "z":{"hidden":true, "effects":[{"type":"unlock-recipe","recipe":"gear"}]},
+                "a":{"enabled":false, "effects":[{"type":"unlock-recipe","recipe":"gear"},
+                         {"type":"unlock-recipe","recipe":"gear"}]}
+            },
+            "assembling-machine":{"mill":{"fixed_recipe":"gear"}}
+        }))
+        .unwrap(),
+    );
+    let input = doc(vec![provider("iron", "gear")]).replace(BASE.id(), source.id());
+    let script = r#"
+local input, api = ...
+assert(api.lookup("recipe", "missing") == api.null)
+local old = api.lookup("recipe", input.payload.recipe)
+assert(not old.enabled and #old.fixed_machines == 1 and old.fixed_machines[1] == "mill")
+local tech = old.technologies
+assert(api.kind(tech) == "array" and #tech == 2)
+assert(tech[1].name == "a" and not tech[1].enabled and not tech[1].hidden)
+assert(tech[2].name == "z" and tech[2].enabled and tech[2].hidden)
+tech[1].name = "changed"
+old.fixed_machines[1] = "changed"
+local wire = api.lookup("recipe", "wire")
+assert(wire.enabled and api.kind(wire.technologies) == "array" and #wire.technologies == 0)
+local fields = api.array{{id="permission",label="allow",value="no",
+    options=api.array{{value="no",label="no"},{value="yes",label="yes"}}}}
+return fields, function(values)
+    local original = api.lookup("recipe", input.payload.recipe)
+    assert(original.technologies[1].name == "a" and original.fixed_machines[1] == "mill")
+    local effect = values.permission == "yes" and "enabled_recipes" or "disabled_recipes"
+    return {selections=api.array{{source="toggle", choice=values.permission, [effect]=api.array{"gear"}}}}
+end
+"#;
+    let c = one(script);
+    let initial = c
+        .preview(&source, &input, vec![])
+        .unwrap()
+        .into_rules()
+        .unwrap();
+    let mut reads = 0;
+    let updated = c
+        .preview_with(source.id(), &initial, vec![change("iron", "yes")], || {
+            reads += 1;
+            source.store()
+        })
+        .unwrap()
+        .into_rules()
+        .unwrap();
+    assert_eq!(reads, 1, "verify and compile must share one catalog");
+    assert_ne!(initial, updated);
+    assert_eq!(
+        initial,
+        c.preview(&source, &updated, vec![change("iron", "no")])
+            .unwrap()
+            .into_rules()
+            .unwrap()
+    );
+    let frozen =
+        ProfileSource::new(metatorio_data::profile::materialize(source.bytes(), &updated).unwrap());
+    let error = c
+        .preview(&frozen, &input.replace(source.id(), frozen.id()), vec![])
+        .unwrap_err();
+    assert!(error.contains("原始游戏数据"), "{error}");
+}
+
+#[test]
+fn scripts_load_a_base_only_on_demand_and_have_no_other_lookup_tables() {
+    let input = doc(vec![provider("iron", "gear")]);
+    one(PERMIT)
+        .preview_with(BASE.id(), &input, vec![], || panic!("unexpected load"))
+        .unwrap();
+    for bad in [
+        "'other','gear'",
+        "'recipe'",
+        "'recipe',1",
+        "'recipe',''",
+        "'recipe','gear','extra'",
+    ] {
+        let source = format!("local _,api=...; api.lookup({bad})\n{PERMIT}");
+        let problem = one(&source).preview(&BASE, &input, vec![]).unwrap_err();
+        assert!(
+            problem.contains("lookup") || problem.contains("查询") || problem.contains("字符串"),
+            "{problem}"
         );
     }
 }

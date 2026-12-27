@@ -5,7 +5,7 @@ use crate::activities::editor::{Change, Choice, Field, FieldKind, Fields};
 use ecs_app::{App, Slot, Slots};
 use metatorio_data::profile::{Authoring, Profile, Selection};
 use metatorio_json::json_record;
-use metatorio_lua::form::{Number, Program};
+use metatorio_lua::form::{Lookup, Number, Program};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
@@ -203,10 +203,26 @@ impl Compilers {
     /// edit. Replaying requires the original compiler bytes, solving does not.
     pub fn preview(
         &self,
-        base: &str,
+        source: &super::ProfileSource,
         input: &str,
         changes: Vec<Change>,
     ) -> Result<ProfilePreview, String> {
+        self.preview_with(source.id(), input, changes, || source.store())
+    }
+
+    pub(crate) fn preview_with(
+        &self,
+        base: &str,
+        input: &str,
+        changes: Vec<Change>,
+        open: impl FnOnce() -> Result<metatorio_data::store::PrototypeStore, String>,
+    ) -> Result<ProfilePreview, String> {
+        let catalog = std::cell::LazyCell::new(open);
+        // All providers, including verification before an edit, see one
+        // pinned source. Providers that need no lookups pay no load cost.
+        let lookup = |table: &str, key: &str| {
+            super::source::lookup(catalog.as_ref().map_err(Clone::clone)?, table, key)
+        };
         let json = parse(input)?;
         let prior = if json.get("authoring").is_some() {
             let mut old: Profile = serde_json::from_value(json).map_err(|e| e.to_string())?;
@@ -269,7 +285,8 @@ impl Compilers {
         if let Some(previous) = old.as_ref() {
             // Validate the entire saved projection even for an edit. Otherwise
             // an override (including a no-op) could silently drop a manual rule.
-            let checked = self.compile(&data, &providers, &compilers, replay, Vec::new())?;
+            let checked =
+                self.compile(&data, &providers, &compilers, &lookup, replay, Vec::new())?;
             let saved = serde_json::to_string(previous).map_err(|e| e.to_string())?;
             if checked.rules.as_deref() != Some(saved.as_str()) {
                 return Err("重新编译与已保存的规则不同，请用原采集文件新建方案".into());
@@ -278,7 +295,7 @@ impl Compilers {
                 return Ok(checked);
             }
         }
-        self.compile(&data, &providers, &compilers, replay, changes)
+        self.compile(&data, &providers, &compilers, &lookup, replay, changes)
     }
 
     fn compile(
@@ -286,6 +303,7 @@ impl Compilers {
         data: &Capture,
         providers: &BTreeMap<String, String>,
         compilers: &BTreeMap<String, String>,
+        lookup: &Lookup<'_>,
         replay: Option<&Authoring>,
         changes: Vec<Change>,
     ) -> Result<ProfilePreview, String> {
@@ -316,7 +334,7 @@ impl Compilers {
                     "base_context": base
                 });
                 program
-                    .evaluate(source, |form| result.resolve(fields, id, form))
+                    .evaluate(source, lookup, |form| result.resolve(fields, id, form))
                     .and_then(|v| result.append(id, v))
                     .map_err(|message| crate::activities::Failure::new("profile-error", message))?;
             }

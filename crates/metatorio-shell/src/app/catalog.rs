@@ -40,6 +40,14 @@ impl ContextRegistry {
         }
     }
 
+    pub(super) fn store_content(&self, id: &str, store: &Arc<PrototypeStore>) -> Option<&str> {
+        self.instances
+            .get(id)
+            .and_then(|i| i.source.as_ref())
+            .filter(|(installed, _)| installed.ptr_eq(&Arc::downgrade(store)))
+            .map(|(_, content)| content.as_str())
+    }
+
     pub(super) fn discard_catalog(&mut self, id: &str) -> Option<Arc<Slot>> {
         self.catalog.take_if(|slot| slot.id == id)
     }
@@ -82,12 +90,7 @@ impl Slot {
                 id: id.to_owned(),
                 store: Arc::downgrade(store),
                 instance: path.as_ref().map(|_| registry.instance(id).locale.clone()),
-                source: registry
-                    .instances
-                    .get(id)
-                    .and_then(|i| i.source.as_ref())
-                    .filter(|(installed, _)| installed.ptr_eq(&Arc::downgrade(store)))
-                    .map(|(_, content)| content.clone()),
+                source: registry.store_content(id, store).map(str::to_owned),
                 path,
                 labels: OnceLock::new(),
                 index: OnceLock::new(),

@@ -110,9 +110,7 @@ async fn preview_profile(
 ) -> Result<metatorio_shell::profiles::ProfilePreview, String> {
     let host = host_of(&host);
     tokio::task::spawn_blocking(move || {
-        host.state()
-            .profile_compilers()?
-            .preview(&base, &input, changes)
+        metatorio_shell::app::preview_profile(host.state(), &base, &input, changes)
     })
     .await
     .map_err(|e| e.to_string())?

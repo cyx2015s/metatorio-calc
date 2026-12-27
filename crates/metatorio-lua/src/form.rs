@@ -1,7 +1,11 @@
 //! A trusted transform declares its form from the original document, then
-//! receives only the validated values. The VM dies before the host loads
-//! prototypes or enumerates candidates. Neither step can read a file.
-use crate::{bridge::Bridge, read, sibling, vm};
+//! receives only the validated values. Lookups read bounded, detached facts
+//! from the same source. The VM dies before a derived catalog is installed
+//! or any candidate is enumerated. Neither step exposes file handles.
+use crate::{
+    bridge::{Bridge, charge},
+    read, sibling, vm,
+};
 use metatorio_activity_io::{Failure, editor::Fields};
 use metatorio_solver::control::check_cancelled;
 use mlua::{MultiValue, Value, chunk::ChunkMode};
@@ -79,6 +83,10 @@ fn exact(integer: i64) -> bool {
     integer as f64 as i128 == i128::from(integer)
 }
 
+/// A scoped read from the host's immutable input. No Lua values cross the
+/// host boundary. The caller determines which tables and keys are public.
+pub type Lookup<'a> = dyn Fn(&str, &str) -> Result<Json, String> + 'a;
+
 pub struct Program {
     pub id: String,
     pub title: String,
@@ -124,6 +132,7 @@ impl Program {
     pub fn evaluate(
         &self,
         input: Json,
+        lookup: &Lookup<'_>,
         resolve: impl FnOnce(Json) -> Result<Json, String>,
     ) -> Result<Json, String> {
         let result = (|| {
@@ -132,36 +141,53 @@ impl Program {
             let env = vm::environment(&lua).map_err(|e| e.to_string())?;
             let api = lua.create_table().map_err(|e| e.to_string())?;
             let bridge = Bridge::install(&lua, &api).map_err(|e| e.to_string())?;
-            let input = bridge.input(&lua, input).map_err(|e| e.to_string())?;
-            let mut result = lua
-                .load(&self.source)
-                .set_name(&self.id)
-                .set_mode(ChunkMode::Text)
-                .set_environment(env)
-                .call::<MultiValue>((input, api))
-                .map_err(|e| e.to_string())?;
-            let mut left = 16 << 20;
-            let (Some(form), Some(Value::Function(compile)), None) =
-                (result.pop_front(), result.pop_front(), result.pop_front())
-            else {
-                return Err("脚本应返回字段列表和编译函数".into());
-            };
-            let values = resolve(
-                bridge
-                    .output(form, 0, &mut left)
-                    .map_err(|e| e.to_string())?,
-            )?;
-            let values = bridge.input(&lua, values).map_err(|e| e.to_string())?;
-            let mut result = compile
-                .call::<MultiValue>(values)
-                .map_err(|e| e.to_string())?;
-            if result.len() != 1 {
-                return Err("编译函数必须返回一个 JSON 值".into());
-            }
-            check_cancelled().map_err(|e| e.to_string())?;
-            bridge
-                .output(result.pop_front().unwrap(), 0, &mut left)
-                .map_err(|e| e.to_string())
+            lua.scope(|scope| {
+                let mut left = 16 << 20;
+                let encoder = &bridge;
+                api.raw_set(
+                    "lookup",
+                    scope.create_function_mut(move |lua, args: MultiValue| {
+                        use mlua::Error;
+                        check_cancelled().map_err(Error::runtime)?;
+                        let mut args = vm::Args(args);
+                        let table = args.text(&mut left)?;
+                        let key = args.text(&mut left)?;
+                        if !args.0.is_empty() || table.is_empty() || key.is_empty() {
+                            return Err(Error::runtime("lookup 需要表名和键"));
+                        }
+                        charge(&mut left, 64)?;
+                        let answer = lookup(&table, &key).map_err(Error::runtime)?;
+                        charge(
+                            &mut left,
+                            serde_json::to_vec(&answer).map_err(Error::runtime)?.len(),
+                        )?;
+                        encoder.input(lua, answer)
+                    })?,
+                )?;
+                let input = bridge.input(&lua, input)?;
+                let mut result = lua
+                    .load(&self.source)
+                    .set_name(&self.id)
+                    .set_mode(ChunkMode::Text)
+                    .set_environment(env)
+                    .call::<MultiValue>((input, api))?;
+                let mut left = 16 << 20;
+                let (Some(form), Some(Value::Function(compile)), None) =
+                    (result.pop_front(), result.pop_front(), result.pop_front())
+                else {
+                    return Err(mlua::Error::runtime("脚本应返回字段列表和编译函数"));
+                };
+                let values =
+                    resolve(bridge.output(form, 0, &mut left)?).map_err(mlua::Error::runtime)?;
+                let values = bridge.input(&lua, values)?;
+                let mut result = compile.call::<MultiValue>(values)?;
+                if result.len() != 1 {
+                    return Err(mlua::Error::runtime("编译函数必须返回一个 JSON 值"));
+                }
+                check_cancelled().map_err(mlua::Error::runtime)?;
+                bridge.output(result.pop_front().unwrap(), 0, &mut left)
+            })
+            .map_err(|e| e.to_string())
         })();
         result.map_err(|mut message: String| {
             if message.len() > 4096 {

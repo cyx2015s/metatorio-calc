@@ -58,6 +58,26 @@ $env:METATORIO_LUA_PROFILES = $profiles.Path -join [IO.Path]::PathSeparator
 - 可选扩展在当前方案中不提供规则时，显式返回 `{inactive=true, selections=api.array()}`。仍可提供 `notes`，不得同时贡献规则或阻止原因。表单和编译器版本会随其他扩展的有效规则一起保存，重开后可以再启用。若所有扩展均停用，只能预览和改选，不能生成空副本。
 - 数组用 `api.array()` 或 `api.array{...}`。普通表是字符串键对象。用 `ipairs(api.keys(map))` 按键排序遍历，数组用 `ipairs`。用 `api.null` 表示 JSON 空值，`api.kind(v)` 区分数组、对象和空值。带洞的数组、未知契约字段、不可表示的数字会失败。业务自定义的 `payload` 仍由作者检查。
 
+### 只读查询原始配方
+
+字段声明与编译函数都可调用 `api.lookup("recipe", name)`。传入真实配方名，不需要给扩展复制一整份原型。不存在时返回 `api.null`。成功时得到独立的 Lua 表，修改它不会影响宿主、下次调用或其他扩展。
+
+```lua
+local r = api.lookup("recipe", input.payload.recipe)
+assert(r ~= api.null, "原始配方不存在")
+local routes = {}
+for _, tech in ipairs(r.technologies) do
+    if tech.enabled and not tech.hidden then
+        routes[#routes + 1] = tech.name
+    end
+end
+```
+
+- `enabled` 是原型的初始启用位。`technologies` 列出提供 `unlock-recipe` 的科技，含 `name`、`enabled`、`hidden`。`fixed_machines` 是使用这条固定配方的设备名数组。两份数组按原型名排序，同名科技只列一次。
+- 科技的初始标志与势力是否已研究是两个事实。玩家安装的其他脚本也可能改动权限。要重现当前状态，仍需从伴随 Mod 读取实际启用位。要保留基础科技依赖时，**不给配方写启停规则**。`enabled_recipes` 会越过原型初始锁，`disabled_recipes` 会将配方从当前副本退役，即使项目开启全部可达也不可选。
+- 表名、键均须为非空字符串。目前只公开 `recipe`。请求未知表、派生目录或无法核对身份的原始数据会失败。每个脚本单独计量查询参数和结果，合计预算 16 MiB，另计每次调用的固定开销。预览在首次查询时才需要解析原型。同一轮核对旧选择和改选使用同一份只读目录。
+- [Py 适配器](../example/extensions/py-turd/profile.lua)里 `ordinary_unlock` 调用了这个接口。是否授权由该脚本判断。宿主没有 Py 名称表，也不会在定价时再次调用 Lua。旧版宿主没有这个函数。依赖它的场景应明确报告最低能力，不能把缺少查询接口当作没有解锁条件。
+
 ## 3. 输出已有原型上的操作
 
 | 第 2 版选择字段 | 语义与边界 |
