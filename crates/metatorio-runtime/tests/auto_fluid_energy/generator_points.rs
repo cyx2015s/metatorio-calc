@@ -305,3 +305,54 @@ fn only_generators_that_destroy_inert_fluid_offer_a_disposal_column() {
         }
     }
 }
+
+#[test]
+fn only_retained_local_outlets_can_supply_a_turbine_at_a_non_catalog_grade() {
+    use metatorio_core::BoilerMechanic;
+    let mut d = turbine(false);
+    d["generator"]["engine"]["destroy_non_fuel_fluid"] = json!(false);
+    d["boiler"]["heater"] = json!({
+        "mode":"heat-fluid-inside","energy_consumption":"105W",
+        "fluid_box":{"filter":"steam"},"energy_source":{"type":"void"},
+        "collision_box":[[0,0],[1,1]]
+    });
+    // The user's 120°C outlet isn't in the dump (15 and 500) or balances.
+    // A 500°C engine would consume only 105/485 units of the required 1/s.
+    let mut p = signed_project(fluid("steam", 15), 1., (DualVar::Electricity, 105.));
+    p.planning.preserve_existing_mechanics = true;
+    p.factories[0].strict_sink = true;
+    p.universes[0].strict_sink = true;
+    let heater = Mechanic::Boiler(BoilerMechanic {
+        boiler: "heater".into(),
+        fluid: "steam".into(),
+        temperature: Some(15),
+        output_temperature: Some(120),
+        ..Default::default()
+    });
+    p.factories[0].mechanics.push(MechanicEntry {
+        id: MechanicId(70),
+        mechanic: heater.clone(),
+        ..Default::default()
+    });
+    p.universes[0].mechanics.push(UniverseMechanicEntry {
+        id: MechanicId(71),
+        mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
+            location: Location::planet("nauvis"),
+            mechanic: heater,
+        }),
+        ..Default::default()
+    });
+    let turbine = unit(false, 120);
+    for (preserve, enabled) in [(true, false), (false, true)] {
+        let mut draft = p.clone();
+        draft.planning.preserve_existing_mechanics = preserve;
+        draft.factories[0].mechanics[0].enabled = enabled;
+        let rt = install(&d, draft);
+        assert!(
+            !factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
+                .unwrap()
+                .contains(&turbine)
+        );
+    }
+    check_column(&d, p, turbine, 2.);
+}

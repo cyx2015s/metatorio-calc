@@ -120,13 +120,21 @@ impl LocalInputs<'_> {
         }
     }
 
+    pub(in crate::auto_plan) fn observe_retained(&mut self, ctx: &Context<'_>) {
+        // A disabled duplicate cannot erase an enabled manual outlet.
+        // Visit these once, not on each pass over the generated fuels.
+        for m in &self.retained {
+            if metatorio_solver::control::check_cancelled().is_err() {
+                return;
+            }
+            outputs(ctx, &mut self.grades, m);
+        }
+    }
+
     pub(super) fn observe_fixed(&mut self, ctx: &Context<'_>, fixed: &[Mechanic]) {
-        // Exclusions apply to generated columns. A disabled duplicate
-        // cannot erase the physical outlet of an enabled manual row.
         for m in fixed
             .iter()
             .filter(|m| is_producer(m) && !self.disabled.contains(m))
-            .chain(self.retained.iter().copied())
         {
             if metatorio_solver::control::check_cancelled().is_err() {
                 return;

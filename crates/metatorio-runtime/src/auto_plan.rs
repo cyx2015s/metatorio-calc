@@ -336,6 +336,9 @@ pub(crate) fn prepare_candidates<'a>(
     mut inputs: fluids::LocalInputs<'a>,
 ) -> (SurfaceEnvironment, Vec<Mechanic>, fluids::LocalInputs<'a>) {
     let mut environment = SurfaceEnvironment::new(store, options);
+    // A pinned user outlet may have no corresponding prototype temperature.
+    // It must be visible before building the fixed columns or quoting recipes.
+    inputs.observe_retained(ctx);
     let mut fixed = Vec::new();
     if !enumeration.recipes_only() {
         enumerate_simple(store, ctx, options, &environment, &mut fixed);
