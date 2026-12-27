@@ -122,6 +122,45 @@ def mapping(pairs):
     return result
 
 
+def contributions(rules):
+    """The same stable ID addresses a selection and its editable field."""
+    rows = mapping([(s["source"].removeprefix(PROVIDER + "/"), s) for s in rules["selections"]])
+    assert "choices" in rows
+    for master, row in rows.items():
+        assert row["source"] == f"{PROVIDER}/{master}"
+        assert not row["recipe_replacements"] and not row["machine_base_effects"]
+        if master != "choices":
+            assert row["choice"] == rules["authoring"]["values"][row["source"]] != "@none"
+            assert not any(row.get(k) for k in ("disabled_recipes", "reserved_modules", "reserved_beacons",
+                                                 "beacon_channels", "disable_beacons"))
+        # A target's enablement and every sibling alias belong together.
+        enabled = unique(row.get("enabled_recipes", []))
+        assert all(x["to"] in enabled for x in row.get("recipe_substitutions", []))
+    return rows
+
+
+def physical(rules):
+    """Compare the complete projection, without letting duplicate effects collapse."""
+    merged = {}
+    for row in contributions(rules).values():
+        for key, values in row.items():
+            if key == "beacon_channels":
+                assert key not in merged
+                merged[key] = values
+            elif key not in ("source", "choice"):
+                merged.setdefault(key, []).extend(values)
+    identity = {"recipe_substitutions": "from", "machine_replacements": "from", "scripted_beacons": "machine"}
+    for key, values in merged.items():
+        if key == "beacon_channels":
+            continue
+        field = identity.get(key)
+        unique([v[field] if field else v for v in values])
+        values.sort(key=lambda v: v[field] if field else v)
+    unique(merged.get("enabled_recipes", []) + merged.get("disabled_recipes", []) +
+           [x["from"] for x in merged.get("recipe_substitutions", [])])
+    return merged
+
+
 def compare(actual, expected, title):
     if actual != expected:
         for key in sorted(actual.keys() | expected.keys()):
@@ -156,10 +195,22 @@ def check_choices(rules, data, payload):
     expected.update({"@scope": "force", "@risk": "strict", "@first/numal": "@observed",
                      "@first/zungror": "@observed"})
     compare(replay["values"], {f"{PROVIDER}/{k}": v for k, v in expected.items()}, "choice")
-    selection, = rules["selections"]
-    assert selection["source"] == PROVIDER + "/choices" and selection["choice"] == "force"
-    assert not selection["recipe_replacements"] and not selection["machine_base_effects"]
-    return selection
+    rows = contributions(rules)
+    assert rows["choices"]["choice"] == "force"
+    for master, source in rows.items():
+        if master == "choices":
+            continue
+        effects = payload["masters"][master]["choices"][source["choice"]]
+        recipes = {e["new"] for e in effects if e["type"] == "recipe-replacement"}
+        unlocks = {e["recipe"] for e in effects if e["type"] == "unlock-recipe"
+                   and not e.get("also_unlocked_by_techs")}
+        assert {r["to"] for r in source.get("recipe_substitutions", [])} <= recipes
+        assert set(source.get("enabled_recipes", [])) <= recipes | unlocks
+        assert {r["to"] for r in source.get("machine_replacements", [])} == {
+            e["new"] for e in effects if e["type"] == "machine-replacement"}
+        assert {b["machine"] for b in source.get("scripted_beacons", [])} == {
+            machine for e in effects if e["type"] == "module-effects" for machine in e["modules"]}
+    return physical(rules)
 
 
 def check_effects(selection, payload, active):

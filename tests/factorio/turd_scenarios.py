@@ -9,7 +9,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from turd import COMPILER, PROVIDER, profile
+from turd import COMPILER, PROVIDER, contributions, physical, profile
 
 
 def read(path):
@@ -49,26 +49,30 @@ def run(cli, output, tmp):
         else:
             raise AssertionError(f"expected refusal: {message}")
 
-    def selection(doc):
-        s, = doc["selections"]
-        return s
-
-    def physical(doc):
-        return {k: v for k, v in selection(doc).items() if k not in ("source", "choice")}
-
     # The adapter sees only a baseline with no selections and the 60 master
     # values. No machine, coefficient, flag or FP map is copied from the target.
     reference = rules("unselected")
+    assert contributions(reference).keys() == {"choices"}
     for name in ("path1", "path2", "path3", "path4", "reset"):
         chosen = oracle["cases"][name]["selected"] or {}
         edited = rules("unselected", **chosen)
         fresh = rules(name)
-        for field in physical(fresh).keys() | physical(edited).keys():
-            expected, actual = physical(fresh).get(field), physical(edited).get(field)
+        original, proposed = physical(fresh), physical(edited)
+        for field in original.keys() | proposed.keys():
+            expected, actual = original.get(field), proposed.get(field)
             if expected != actual:
                 left = {json.dumps(e, sort_keys=True) for e in (expected or [])}
                 right = {json.dumps(e, sort_keys=True) for e in (actual or [])}
                 raise AssertionError((name, field, sorted(left - right)[:4], sorted(right - left)[:4]))
+        live, replay = contributions(fresh), contributions(edited)
+        assert live.keys() == replay.keys() == chosen.keys() | {"choices"}
+        assert all(live[master] == replay[master] for master in chosen)
+        if name == "path1":
+            assert "abacus" in live["arthurian-upgrade"]["enabled_recipes"]
+            assert "xeno-codex" in live["choices"]["enabled_recipes"]  # also unlocked by technology
+            assert {"from": "generator-1", "to": "generator-1-turd"} in live["auog-upgrade"]["machine_replacements"]
+            assert any(b["machine"] == "arthurian-pen-mk01" for b in live["arthurian-upgrade"]["scripted_beacons"])
+            assert {"from": "guar-1-guarpulse", "to": "guar-1-aquaguar"} in live["guar-upgrade"]["recipe_substitutions"]
         assert rules(edited) == edited
         assert rules(edited, **{key: "@none" for key in chosen}) == reference
         print(f"{name}: {len(chosen)} edits, identical projection, saved and reversed")
@@ -80,10 +84,16 @@ def run(cli, output, tmp):
                          ("conflict-late", "numal-earth-sample-turd")):
         pick = {"@first/numal": winner}
         projected = rules("unselected", **contenders, **pick)
-        assert physical(projected) == physical(rules(name))
-        assert selection(rules("conflict-nc", **pick))["choice"] == "scenario"
+        captured = rules(name)
+        assert physical(projected) == physical(captured)
+        # The force bit alone does not prove the order. Only an explicit
+        # assumption identifies the master whose substitution took precedence.
+        assert winner in contributions(captured)["choices"]["enabled_recipes"]
+        master = "numal-upgrade" if winner == "numal-neutron" else "creature-chamber-upgrade"
+        assert winner in contributions(projected)[master]["enabled_recipes"]
+        assert contributions(rules("conflict-nc", **pick))["choices"]["choice"] == "scenario"
     dormant = rules("latent", **contenders)
-    assert {"numal", "numal-neutron", "numal-earth-sample-turd"} <= set(selection(dormant)["disabled_recipes"])
+    assert {"numal", "numal-neutron", "numal-earth-sample-turd"} <= set(physical(dormant)["disabled_recipes"])
     blocked("latent", "numal", **contenders, **{"@scope": "research"})
 
     # The test mod simulates a migration with LuaTechnology.researched.
@@ -104,9 +114,15 @@ def run(cli, output, tmp):
         saved = rules("reversal/" + stage)
         observed[stage] = physical(saved)
         assert saved["authoring"]["values"][f"{PROVIDER}/{key}"] == ("@none" if empty else option)
-        by_name = {r["from"]: r["to"] for r in selection(saved)["machine_replacements"]}
+        by_name = {r["from"]: r["to"] for r in observed[stage]["machine_replacements"]}
         assert by_name.get(default, default) == built
-        assert ("path-1-advanced-recipe" in selection(saved)["enabled_recipes"]) is state["recipe"]
+        assert ("path-1-advanced-recipe" in observed[stage]["enabled_recipes"]) is state["recipe"]
+        rows = contributions(saved)
+        assert (key in rows) == (not empty)
+        if stage != "reset":
+            owner = rows["choices" if empty else key]
+            assert "path-1-advanced-recipe" in owner["enabled_recipes"]
+            assert {"from": default, "to": alternate} in owner["machine_replacements"]
         assert physical(rules(saved)) == observed[stage]
     assert all(observed[s] == observed["selected"] for s in observed if s != "reset")
     assert observed["reset"] == physical(rules("unresearched"))
@@ -122,14 +138,35 @@ def run(cli, output, tmp):
     # of the same master. One unlock can also be supplied by two masters.
     siblings = {"zipir1-pyvoid", "zipir1-pyvoid-hatchery"}
     a = read(captures / "unresearched.json")
-    assert siblings <= set(selection(rules(a, **{"@scope": "research"}))["enabled_recipes"])
+    plan = contributions(rules(a, **{"@scope": "research", "incubator-upgrade": "gs"}))
+    assert plan["choices"]["choice"] == "research"
+    assert "manure-bacteria-fish" in plan["incubator-upgrade"]["enabled_recipes"]
+    assert siblings <= set(contributions(rules(a, **{"@scope": "research"}))["choices"]["enabled_recipes"])
     blocked(a, "zipir-upgrade", **{"zipir-upgrade": "sr"})
     a["providers"][0]["payload"]["masters"]["zipir-upgrade"].update(researched=True, reported=True)
-    assert siblings <= set(selection(rules(a, **{"zipir-upgrade": "sr"}))["enabled_recipes"])
+    assert siblings <= set(contributions(rules(a, **{"zipir-upgrade": "sr"}))["choices"]["enabled_recipes"])
     both = rules("unselected", **{"guar-upgrade": "guarpulse", "tuuphra-upgrade": "fungicide"})
-    for master in ("guar-upgrade", "tuuphra-upgrade"):
-        remaining = rules(both, **{master: "@none"})
-        assert {"alcl3", "fungicide"} <= set(selection(remaining)["enabled_recipes"])
+    assert {"alcl3", "fungicide"} <= set(contributions(both)["choices"]["enabled_recipes"])
+    for removed, kept in (("guar-upgrade", "tuuphra-upgrade"), ("tuuphra-upgrade", "guar-upgrade")):
+        remaining = rules(both, **{removed: "@none"})
+        assert {"alcl3", "fungicide"} <= set(physical(remaining)["enabled_recipes"])
+        assert {"alcl3", "fungicide"} <= set(contributions(remaining)[kept]["enabled_recipes"])
+
+    # Independent force unlocks must not be attributed to a later edit.
+    independent = copy.deepcopy(unselected)
+    independent["providers"][0]["payload"]["recipes"]["abacus"]["enabled"] = True
+    abacus = contributions(rules(independent, **{"arthurian-upgrade": "abacus"}))
+    assert "abacus" in abacus["choices"]["enabled_recipes"] and abacus["arthurian-upgrade"]["scripted_beacons"]
+    # The same applies when an unrelated script has already made the full
+    # substitution that an edit would normally perform.
+    force = independent["providers"][0]["payload"]
+    old, target = "manure-bacteria", "manure-bacteria-fish"
+    force["recipes"][old]["enabled"], force["recipes"][target]["enabled"] = False, True
+    fp = force["fp"]["recipe_substitutions"]["substitutions"]
+    assert fp.pop(target) == old
+    fp[old] = target
+    preexisting = contributions(rules(independent, **{"incubator-upgrade": "gs"}))
+    assert "incubator-upgrade" not in preexisting and target in preexisting["choices"]["enabled_recipes"]
 
     blocked("extra-drones", "extra-drones")
     approx = rules("extra-drones", **{"@risk": "survival"})
@@ -150,9 +187,12 @@ def run(cli, output, tmp):
     assert physical(json.loads(translated["rules"])) == physical(reference)
 
     corrupt = copy.deepcopy(reference)
-    selection(corrupt)["enabled_recipes"].pop()
+    contributions(corrupt)["choices"]["enabled_recipes"].pop()
     for edit in ({}, {"@scope": "force"}, {"@scope": "research"}):
         invalid(corrupt, "重新编译", **edit)
+    mislabeled = rules("unselected", **{"incubator-upgrade": "gs"})
+    contributions(mislabeled)["incubator-upgrade"]["choice"] = "zero"
+    invalid(mislabeled, "重新编译")
     broken = copy.deepcopy(unselected)
     next(iter(broken["providers"][0]["payload"]["masters"].values()))["selected"] = "typo"
     invalid(broken, "未知的存档选择")

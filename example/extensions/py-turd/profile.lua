@@ -214,8 +214,15 @@ for _, old in ipairs(keys(recipes)) do
     end
 end
 
+-- false is sticky: two possible sources can never become a single owner
+-- just because another effect is processed later.
+local function claim(owners, target, master)
+    if owners[target] == nil then owners[target] = master or false
+    elseif owners[target] ~= master then owners[target] = false end
+end
+
 local function collect(values)
-    local state = {recipes={}, machines={}, unlocks={}, modules={}, generic={}, effects={}}
+    local state = {recipes={}, machines={}, unlocks={}, modules={}, generic={}, effects={}, module_owners={}}
     for _, name in ipairs(keys(masters)) do
         local id = values[name]
         if id ~= none then
@@ -230,11 +237,13 @@ local function collect(values)
                 elseif e.type == "unlock-recipe" then
                     local u = state.unlocks[e.recipe] or {}
                     u.also = u.also or e.also_unlocked_by_techs
+                    claim(u, "owner", name)
                     state.unlocks[e.recipe] = u
                 elseif e.type == "module-effects" then
                     for _, entity in ipairs(keys(e.modules)) do
                         assert(not state.modules[entity], "多个效果争用同一隐藏塔 " .. entity)
                         state.modules[entity] = e.modules[entity]
+                        state.module_owners[entity] = name
                         state.generic[entity] = id .. "-module"
                         state.effects[entity] = e.modules[entity].effects
                     end
@@ -309,7 +318,7 @@ end
 
 -- Resolve a group atomically. In particular, NEVER interpret the order of
 -- two selected records as their original in-game click/research order.
-local function resolve_recipes(values, desired, result, out)
+local function resolve_recipes(values, desired, result, out, owners)
     local plan = values["@scope"] == "research"
     local dormant, ambiguous = 0, {}
     for _, old in ipairs(keys(recipes)) do
@@ -334,12 +343,14 @@ local function resolve_recipes(values, desired, result, out)
                 end
             end
         end
+        local applied
         if #targets > 1 and (plan or not locked) then
             local first = values["@first/" .. old]
             if first ~= "@observed" and after[first] then
                 enabled[old] = nil
                 for _, alt in ipairs(targets) do enabled[alt] = nil end
                 enabled[first] = true
+                applied = first
                 if not plan then out.choice = "scenario" end
                 push(result.notes, old .. " 采用假设的替换顺序，优先使用 " .. first)
             elseif changed or locked then
@@ -349,6 +360,7 @@ local function resolve_recipes(values, desired, result, out)
             end
         elseif #targets == 1 and (changed or (locked and plan)) and enabled[old] then
             enabled[old], enabled[targets[1]] = nil, true
+            if not p.recipes[targets[1]].enabled then applied = targets[1] end
         elseif #targets == 1 and not locked and not enabled[targets[1]] then
             push(result.notes, old .. " 的选择与实际启用配方不同，保留势力状态。")
         end
@@ -356,6 +368,11 @@ local function resolve_recipes(values, desired, result, out)
         local active = keys(enabled)
         if #active == 1 then
             local current = active[1]
+            -- An explicit replacement or the force's sole matching selection.
+            -- Never infer the winner of competing selections from FP alone.
+            if current == applied or (#targets == 1 and before[current] and after[current]) then
+                claim(owners, current, recipes[old][current])
+            end
             push(out.enabled_recipes, current)
             for _, member in ipairs(members) do
                 if current ~= member then
@@ -389,8 +406,47 @@ local function resolve_recipes(values, desired, result, out)
         elseif before and not after and not before.also then
             enabled = false
         end
+        -- An already-enabled recipe without this selection, a shared
+        -- unlock or an ordinary technology can all explain the force bit.
+        if enabled and after and after.owner and not after.also and
+           (not p.recipes[name].enabled or (before and before.owner == after.owner and
+            not before.also and captured[after.owner] == values[after.owner])) then
+            claim(owners, name, after.owner)
+        end
         push(enabled and out.enabled_recipes or out.disabled_recipes, name)
     end
+end
+
+-- Partition only the final rules. All edges to the same target travel with
+-- its enablement, including inactive siblings. The generic choices record
+-- retains force defaults, reversals, dormant groups and global restrictions.
+local function publish(values, desired, result, out, owners)
+    local equipment, rows = {}, {}
+    for _, old in ipairs(keys(machines)) do
+        local target = desired.machines[old] or old
+        local effect = machines[old][target]
+        claim(equipment, target, effect and values[effect.master] == effect.choice and effect.master)
+    end
+    local function partition(field, sources, key)
+        local entries = out[field]
+        out[field] = array()
+        for _, entry in ipairs(entries) do
+            local master = sources[key and entry[key] or entry]
+            local row = out
+            if master and master ~= out.source then
+                row = rows[master] or {source=master, choice=values[master]}
+                rows[master] = row
+                row[field] = row[field] or array()
+            end
+            push(row[field], entry)
+        end
+    end
+    partition("recipe_substitutions", owners, "to")
+    partition("enabled_recipes", owners)
+    partition("machine_replacements", equipment, "to")
+    partition("scripted_beacons", desired.module_owners, "machine")
+    push(result.selections, out)
+    for _, master in ipairs(keys(rows)) do push(result.selections, rows[master]) end
 end
 
 return fields, function(values)
@@ -446,13 +502,14 @@ return fields, function(values)
         reserved_modules=keys(p.turd_modules), reserved_beacons=array(), scripted_beacons=array(),
         beacon_channels={channels=broadcast, exempt=exempt}, disable_beacons=ignored
     }
-    resolve_recipes(values, desired, result, out)
+    local owners = {}
+    resolve_recipes(values, desired, result, out, owners)
     push(out.reserved_beacons, p.hidden_beacon)
     for _, entity in ipairs(keys(desired.modules)) do
         local module = desired.modules[entity]
         push(out.scripted_beacons, {machine=entity, module=module.name,
             beacon=p.hidden_beacon, observed=module.effects})
     end
-    if #result.blocked == 0 then push(result.selections, out) end
+    if #result.blocked == 0 then publish(values, desired, result, out, owners) end
     return result
 end
