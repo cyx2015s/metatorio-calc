@@ -320,28 +320,43 @@ fn structural_changes_and_simultaneous_edits_cannot_be_lost() {
 
 #[test]
 fn immutable_views_share_the_commit_and_survive_history_eviction() {
-    use std::sync::Arc;
+    use metatorio_runtime::{analysis::AnalysisScope, state::Enabled};
     let mut s = state(1);
-    let first = s.document_snapshot();
-    assert!(Arc::ptr_eq(&first, &s.document_snapshot()));
+    let p = ProjectId(1);
+    let f = AnalysisScope::Factory(FactoryId(2));
+    let row = s
+        .child_entity(s.scope_entity(p, f).unwrap(), MechanicId(10))
+        .unwrap();
+    let first = s.read_snapshot();
+    let original = first.world().get::<Enabled>(row).unwrap();
+    let shares = |field: &Enabled, state: &RuntimeState| {
+        std::ptr::eq(field, state.world().get::<Enabled>(row).unwrap())
+    };
+    assert!(shares(original, &s));
     s.dispatch(enabled(10, false)).unwrap();
-    let second = s.document_snapshot();
-    assert!(!Arc::ptr_eq(&first, &second));
+    let second = s.read_snapshot();
+    let changed = second.world().get::<Enabled>(row).unwrap();
+    assert!(!std::ptr::eq(original, changed));
     s.undo().unwrap();
-    assert!(Arc::ptr_eq(&first, &s.document_snapshot()));
+    assert!(shares(original, &s));
+    assert!(!first.is_current(&s), "undo publishes a new revision");
     s.redo().unwrap();
-    assert!(Arc::ptr_eq(&second, &s.document_snapshot()));
-    let mut detached = s.document_snapshot();
-    Arc::make_mut(&mut detached).projects[0].name = "outside transaction".into();
-    assert_ne!(detached.as_ref(), s.document());
-    assert!(Arc::ptr_eq(&second, &s.document_snapshot()));
-    assert_eq!(s.document_snapshot().as_ref(), s.document());
+    assert!(shares(changed, &s));
+    let mut detached = second.export_document();
+    detached.projects[0].name = "outside transaction".into();
+    assert_ne!(detached, s.read_snapshot().export_document());
+    assert!(shares(changed, &s));
+    assert_eq!(
+        second.export_document(),
+        s.read_snapshot().export_document()
+    );
     for i in 0..140 {
         s.dispatch(rename(&format!("updated {i}"))).unwrap();
     }
-    assert!(first.projects[0].factories[0].mechanics[0].enabled);
-    assert!(!second.projects[0].factories[0].mechanics[0].enabled);
-    assert_eq!(first.projects[0].name, second.projects[0].name);
+    assert!(first.scope(p, f).unwrap().row(0).enabled);
+    assert!(!second.scope(p, f).unwrap().row(0).enabled);
+    assert_eq!(first.project_name(p), second.project_name(p));
+    assert_ne!(first.project_name(p), s.read_snapshot().project_name(p));
 }
 
 #[test]
@@ -413,10 +428,10 @@ fn document_sync_10k() {
 /// every change. It must never pin the live snapshot for the unshared path.
 #[test]
 fn reversible_rows_match_full_checkpoints_across_eviction_and_branches() {
-    use std::sync::Arc;
+    use metatorio_runtime::analysis::AnalysisScope;
     for pin_interval in [0, 1, 17] {
         let mut s = state(6);
-        let mut history = vec![(s.document().clone(), None)];
+        let mut history = vec![(s.read_snapshot().export_document(), None)];
         let mut cursor: usize = 0;
         let mut pin = None;
         let mut seed: u32 = 37;
@@ -424,7 +439,8 @@ fn reversible_rows_match_full_checkpoints_across_eviction_and_branches() {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             let old = s.revision;
             if pin_interval > 0 && step % pin_interval == 0 {
-                pin = Some((s.document_snapshot(), s.document().clone()));
+                let snapshot = s.read_snapshot();
+                pin = Some((snapshot.clone(), snapshot.export_document()));
             }
             // Cross the eviction boundary at both ends of a row-only run,
             // then mix structural and row changes, discarding redo branches.
@@ -446,24 +462,32 @@ fn reversible_rows_match_full_checkpoints_across_eviction_and_branches() {
                     cursor = (cursor + 1).min(history.len() - 1);
                 }
                 _ => {
-                    let p = &s.document().projects[0];
-                    let rows = &p.factories[0].mechanics;
-                    let row = &rows[(seed as usize >> 8) % rows.len()];
+                    let view = s.read_snapshot();
+                    let p = ProjectId(1);
+                    let rows = view.scope(p, AnalysisScope::Factory(FactoryId(2))).unwrap();
+                    let universe = UniverseId(3);
+                    let row = rows.row((seed as usize >> 8) % rows.len());
                     let mechanic = row.id;
                     let message = match op {
                         5 => rename(&format!("revision {step}")),
                         6 if rows.len() < 10 => factory(MechanicListAction::Clone { mechanic }),
                         7 if rows.len() > 2 => factory(MechanicListAction::Remove { mechanic }),
-                        8 if rows[0].id != mechanic => factory(MechanicListAction::Reorder {
-                            mechanic,
-                            position: 0,
-                        }),
+                        8 if rows.row_id(0) != Some(mechanic) => {
+                            factory(MechanicListAction::Reorder {
+                                mechanic,
+                                position: 0,
+                            })
+                        }
                         10 => AppMessage::Universe {
-                            project: p.id,
-                            universe: p.universes[0].id,
+                            project: p,
+                            universe,
                             action: UniverseAction::SetMechanicEnabled {
                                 mechanic: MechanicId(4),
-                                enabled: !p.universes[0].mechanics[0].enabled,
+                                enabled: !view
+                                    .scope(p, AnalysisScope::Universe(universe))
+                                    .unwrap()
+                                    .row(0)
+                                    .enabled,
                             },
                         },
                         _ => enabled(mechanic.0, !row.enabled),
@@ -471,7 +495,10 @@ fn reversible_rows_match_full_checkpoints_across_eviction_and_branches() {
                     let result = s.dispatch(message).unwrap();
                     assert_ne!(s.revision, old);
                     history.truncate(cursor + 1);
-                    history.push((s.document().clone(), result.history.undo_label));
+                    history.push((
+                        s.read_snapshot().export_document(),
+                        result.history.undo_label,
+                    ));
                     if history.len() > 128 {
                         history.remove(0);
                         history[0].1 = None; // its predecessor is no longer available
@@ -487,14 +514,19 @@ fn reversible_rows_match_full_checkpoints_across_eviction_and_branches() {
                 status.redo_label,
                 history.get(cursor + 1).and_then(|x| x.1.clone())
             );
-            assert_eq!(s.document(), &history[cursor].0, "step {step}");
-            assert_eq!(s.document_snapshot().as_ref(), s.document());
+            let frame = s.read_snapshot();
+            assert_eq!(frame.export_document(), history[cursor].0, "step {step}");
+            assert!(frame.is_current(&s));
             assert!(matches!(
                 s.sync_document(Some(s.revision)).update,
                 DocumentUpdate::Current { .. }
             ));
             if let Some((pinned, saved)) = &pin {
-                assert_eq!(Arc::as_ref(pinned), saved, "pinned snapshot at step {step}");
+                assert_eq!(
+                    &pinned.export_document(),
+                    saved,
+                    "pinned snapshot at step {step}"
+                );
             }
         }
     }
@@ -516,8 +548,8 @@ fn consecutive_changes_to_one_row_can_collapse_but_not_cross_checkpoints() {
     s.redo().unwrap();
     let unmodified = s.document().clone();
     s.redo().unwrap();
-    let mut detached = s.document_snapshot();
-    std::sync::Arc::make_mut(&mut detached).projects.clear();
+    let mut detached = s.read_snapshot().export_document();
+    detached.projects.clear();
     assert!(!s.document().projects.is_empty());
     s.undo().unwrap();
     assert_eq!(s.document(), &unmodified);
