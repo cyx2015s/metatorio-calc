@@ -2329,8 +2329,28 @@ mod tests {
         AppMessage, FactoryAction, FactoryTemplate, MechanicAction, MechanicListAction,
         ProjectAction,
     };
+    use crate::settings::fields;
     use metatorio_core::{DualVar, IdWithQuality};
+    use read::{ReadContent, ReadScope};
     use std::collections::HashSet;
+
+    fn factory_rows(state: &RuntimeState, project: ProjectId, factory: FactoryId) -> ReadScope<'_> {
+        state
+            .read_scope(project, AnalysisScope::Factory(factory))
+            .unwrap()
+    }
+
+    fn row_ids(rows: ReadScope<'_>) -> Vec<MechanicId> {
+        (0..rows.len()).map(|i| rows.row_id(i).unwrap()).collect()
+    }
+
+    fn recipe_modules(rows: ReadScope<'_>) -> &ModuleConfig {
+        let ReadContent::Local(row) = rows.row(0).content else {
+            panic!("expected local production")
+        };
+        assert_eq!(row.kind, MechanicKind::Recipe);
+        row.modules.unwrap()
+    }
 
     #[test]
     fn new_project_pins_active_context() {
@@ -2341,9 +2361,9 @@ mod tests {
                 name: "p".to_string(),
             }))
             .unwrap();
-        let project = &state.document().projects[0];
+        let project = state.project_rows().next().unwrap();
         assert_eq!(
-            project.context_id.as_deref(),
+            project.context_id(),
             Some("ctx-x"),
             "新建项目应固定到当前上下文"
         );
@@ -2368,7 +2388,7 @@ mod tests {
         assert_eq!(status.undo_label.as_deref(), Some("重命名项目"));
 
         let undone = state.undo().unwrap();
-        assert_eq!(state.project(project).unwrap().name, "project");
+        assert_eq!(state.read_project(project).unwrap().name(), "project");
         assert!(
             undone.revision > revision_before,
             "撤销是文档变更，revision 必须前进"
@@ -2384,7 +2404,7 @@ mod tests {
         assert!(state.history_status().can_redo);
 
         state.redo().unwrap();
-        assert_eq!(state.project(project).unwrap().name, "renamed");
+        assert_eq!(state.read_project(project).unwrap().name(), "renamed");
         assert!(!state.history_status().can_redo);
     }
 
@@ -2440,7 +2460,7 @@ mod tests {
         state.dispatch(rename("b")).unwrap();
         assert!(!state.history_status().can_redo, "新编辑应清空重做栈");
         state.redo().unwrap();
-        assert_eq!(state.project(project).unwrap().name, "b");
+        assert_eq!(state.read_project(project).unwrap().name(), "b");
     }
 
     #[test]
@@ -2451,24 +2471,34 @@ mod tests {
                 name: "p".to_string(),
             }))
             .unwrap();
-        let project = state.document().projects[0].id;
-        let factories = &state.document().projects[0].factories;
+        let created = state.read_snapshot();
+        let owner = created.project_rows().next().unwrap();
+        let project = owner.id();
         assert_eq!(result.created.projects, vec![project]);
-        assert_eq!(factories.len(), 1);
-        let factory = &factories[0];
-        let factory_id = factory.id;
+        assert_eq!(owner.factories().len(), 1);
+        let (factory_id, factory) = owner.factories().next().unwrap();
         assert_eq!(result.created.factories, vec![factory_id]);
-        assert!(factory.mechanics.is_empty());
-        assert!(factory.targets.is_empty());
-        assert!(factory.external_inputs.is_empty());
-        assert!(factory.target_expressions.is_empty());
-        assert_eq!(factory.settings.planet.as_deref(), Some("nauvis"));
+        assert!(factory.is_empty());
+        assert_eq!(factory.target_count(), 0);
+        assert_eq!(factory.external_input_count(), 0);
+        assert_eq!(factory.expression_count(), 0);
+        assert_eq!(
+            factory.factory_settings().unwrap().planet.as_deref(),
+            Some("nauvis")
+        );
         assert_ne!(project.0, factory_id.0);
         state.undo().unwrap();
-        assert!(state.document().projects.is_empty());
+        assert_eq!(state.project_rows().len(), 0);
+        assert!(!state.world().contains(owner.entity()));
+        assert!(!state.world().contains(factory.entity()));
         state.redo().unwrap();
-        assert_eq!(state.document().projects[0].id, project);
-        assert_eq!(state.document().projects[0].factories[0].id, factory_id);
+        let restored = state.project_rows().next().unwrap();
+        assert_eq!(restored.id(), project);
+        let (id, rows) = restored.factories().next().unwrap();
+        assert_eq!(id, factory_id);
+        assert_ne!(restored.entity(), owner.entity());
+        assert_ne!(rows.entity(), factory.entity());
+        assert!(!created.is_current(&state));
     }
 
     #[test]
@@ -2479,14 +2509,14 @@ mod tests {
                 name: "first".to_string(),
             }))
             .unwrap();
-        let first = state.document().projects[0].id;
+        let first = state.project_rows().next().unwrap().id();
         state.undo().unwrap();
         state
             .dispatch(AppMessage::Application(ApplicationAction::NewProject {
                 name: "second".to_string(),
             }))
             .unwrap();
-        let second = state.document().projects[0].id;
+        let second = state.project_rows().next().unwrap().id();
         assert!(
             second.0 > first.0,
             "撤销后新建对象不能复用旧 id（{first:?} -> {second:?}）"
@@ -2497,9 +2527,9 @@ mod tests {
     fn undo_close_project_focuses_the_restored_project() {
         let (mut state, project, _factory) = state_with_factory();
         state.close_project(project).unwrap();
-        assert!(state.document().projects.is_empty());
+        assert_eq!(state.project_rows().len(), 0);
         let undone = state.undo().unwrap();
-        assert_eq!(state.document().projects.len(), 1);
+        assert_eq!(state.project_rows().len(), 1);
         assert_eq!(
             undone.history.focus.and_then(|focus| focus.project),
             Some(project)
@@ -2518,10 +2548,10 @@ mod tests {
             }],
         };
         state.import_projects(&imported).unwrap();
-        assert_eq!(state.document().projects.len(), 1);
+        assert_eq!(state.project_rows().len(), 1);
         assert!(state.history_status().can_undo, "导入应记入历史");
         state.undo().unwrap();
-        assert!(state.document().projects.is_empty(), "撤销导入应移除项目");
+        assert_eq!(state.project_rows().len(), 0, "撤销导入应移除项目");
     }
 
     #[test]
@@ -2545,11 +2575,12 @@ mod tests {
             ..Default::default()
         };
         state.import_projects(&incoming).unwrap();
-        assert!(state.document().projects[0].id.0 > 11);
-        assert_eq!(state.document().projects[1..], incoming.projects[1..]);
+        let saved = state.read_snapshot().export_document();
+        assert!(saved.projects[0].id.0 > 11);
+        assert_eq!(saved.projects[1..], incoming.projects[1..]);
         state.undo().unwrap();
         state.undo().unwrap();
-        assert_eq!(state.document().projects[0].id, ProjectId(10));
+        assert_eq!(state.project_rows().next().unwrap().id(), ProjectId(10));
     }
 
     #[test]
@@ -2570,7 +2601,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        let original = state.document().clone();
+        let original = state.read_snapshot().export_document();
         state
             .import_projects(&AppDocument {
                 projects: vec![
@@ -2603,18 +2634,16 @@ mod tests {
             }
         }
         let mut all_ids = Vec::new();
-        ids(
-            &serde_json::to_value(&state.document()).unwrap(),
-            &mut all_ids,
-        );
+        let imported = state.read_snapshot().export_document();
+        ids(&serde_json::to_value(&imported).unwrap(), &mut all_ids);
         assert_eq!(all_ids.len(), 27);
         assert_eq!(all_ids.iter().copied().collect::<HashSet<_>>().len(), 27);
-        assert_eq!(state.document().projects[0], original.projects[0]);
+        assert_eq!(imported.projects[0], original.projects[0]);
         assert!(state.allocate_id::<ProjectId>().0 > *all_ids.iter().max().unwrap());
         state.undo().unwrap();
-        assert_eq!(state.document(), &original);
+        assert_eq!(state.read_snapshot().export_document(), original);
         state.redo().unwrap();
-        assert_eq!(state.document().projects.len(), 3);
+        assert_eq!(state.project_rows().len(), 3);
     }
 
     #[test]
@@ -2641,10 +2670,8 @@ mod tests {
         };
         state.import_projects(&imported).unwrap();
         let ids: Vec<u64> = state
-            .document()
-            .projects
-            .iter()
-            .flat_map(|project| project.universes.iter().map(|universe| universe.id.0))
+            .project_rows()
+            .flat_map(|p| p.universes().map(|(id, _)| id.0))
             .collect();
         let unique: std::collections::BTreeSet<u64> = ids.iter().copied().collect();
         assert_eq!(ids.len(), 2);
@@ -2722,7 +2749,7 @@ mod tests {
                 name: "project".to_string(),
             }))
             .unwrap();
-        let project = state.document().projects[0].id;
+        let project = state.project_rows().next().unwrap().id();
         state
             .dispatch(AppMessage::Project {
                 project,
@@ -2732,7 +2759,12 @@ mod tests {
                 },
             })
             .unwrap();
-        let factory = state.project(project).unwrap().factories[0].id;
+        let (factory, _) = state
+            .read_project(project)
+            .unwrap()
+            .factories()
+            .next()
+            .unwrap();
         (state, project, factory)
     }
 
@@ -2777,26 +2809,13 @@ mod tests {
                 })
                 .unwrap();
         }
-        let mechanics: Vec<MechanicId> = state
-            .factory(project, factory)
-            .unwrap()
-            .mechanics
-            .iter()
-            .map(|entry| entry.id)
+        let rows = factory_rows(&state, project, factory);
+        let mechanics = row_ids(rows);
+        let targets: Vec<_> = (0..rows.target_count())
+            .map(|i| rows.target_id(i).unwrap())
             .collect();
-        let targets: Vec<TargetId> = state
-            .factory(project, factory)
-            .unwrap()
-            .targets
-            .iter()
-            .map(|target| target.id)
-            .collect();
-        let inputs: Vec<ExternalInputId> = state
-            .factory(project, factory)
-            .unwrap()
-            .external_inputs
-            .iter()
-            .map(|input| input.id)
+        let inputs: Vec<_> = (0..rows.external_input_count())
+            .map(|i| rows.external_input_id(i).unwrap())
             .collect();
 
         let assert_meta_only = |result: DispatchResult, what: &str| {
@@ -2922,10 +2941,11 @@ mod tests {
                 .commands
                 .contains(&RuntimeCommand::Recompute { project, factory })
         );
-        let mechanics = &state.factory(project, factory).unwrap().mechanics;
+        let mechanics = factory_rows(&state, project, factory);
         assert_eq!(mechanics.len(), 2);
         assert_ne!(
-            mechanics[0].id, mechanics[1].id,
+            mechanics.row(0).id,
+            mechanics.row(1).id,
             "回写的机制应各自分配新 id"
         );
     }
@@ -2948,7 +2968,7 @@ mod tests {
         state
             .replace_factory_mechanics(project, factory, vec![original.clone(), disabled])
             .unwrap();
-        let mechanic = state.factory(project, factory).unwrap().mechanics[1].id;
+        let mechanic = factory_rows(&state, project, factory).row(1).id;
         state
             .dispatch(AppMessage::Factory {
                 project,
@@ -2959,7 +2979,10 @@ mod tests {
                 }),
             })
             .unwrap();
-        let before = state.factory(project, factory).unwrap().mechanics.clone();
+        let initial = state.read_snapshot();
+        let before = initial
+            .scope(project, AnalysisScope::Factory(factory))
+            .unwrap();
         let toggled = state
             .dispatch(AppMessage::Project {
                 project,
@@ -2970,20 +2993,26 @@ mod tests {
             .unwrap();
         assert!(toggled.changed);
         assert!(
-            state
-                .project(project)
+            *state
+                .read_project(project)
                 .unwrap()
-                .planning
-                .preserve_existing_mechanics
+                .setting::<fields::PreserveExistingMechanics>()
+                .unwrap()
         );
         let result = state
             .apply_auto_plan(project, factory, vec![added.clone(), added.clone()])
             .unwrap();
-        let after = &state.factory(project, factory).unwrap().mechanics;
-        assert_eq!(&after[..2], before.as_slice());
+        let after = factory_rows(&state, project, factory);
+        assert_eq!(before.len(), 2);
         assert_eq!(after.len(), 3);
+        for i in 0..before.len() {
+            assert_eq!(
+                after.factory_entry(i).unwrap(),
+                before.factory_entry(i).unwrap()
+            );
+        }
         assert_eq!(result.created.mechanics.len(), 1);
-        assert!(state.factory(project, factory).unwrap().strict_source);
+        assert!(after.strict_source());
         let result = state
             .apply_auto_plan(project, factory, vec![original, added])
             .unwrap();
@@ -3006,7 +3035,7 @@ mod tests {
             .default_mechanic()
             .expect("recipe 机制可用");
         assert!(
-            !state.factory(project, factory).unwrap().strict_source,
+            !factory_rows(&state, project, factory).strict_source(),
             "前置：默认不是严格供给"
         );
 
@@ -3022,7 +3051,7 @@ mod tests {
             "标记与列表应在同一次 finish 里落盘"
         );
         assert!(
-            state.factory(project, factory).unwrap().strict_source,
+            factory_rows(&state, project, factory).strict_source(),
             "自动规划回写必须把工厂标记为严格供给"
         );
         assert!(outcome.commands.contains(&RuntimeCommand::Persist {
@@ -3036,7 +3065,7 @@ mod tests {
         );
 
         // 2) 机制等价 + 已严格供给：无变化、无副作用命令。
-        let without = state.factory(project, factory).unwrap().mechanics.len();
+        let without = factory_rows(&state, project, factory).len();
         let outcome = state
             .apply_auto_plan(project, factory, vec![recipe.clone()])
             .unwrap();
@@ -3051,33 +3080,18 @@ mod tests {
                 action: FactoryAction::SetStrictSource { strict: false },
             })
             .unwrap();
-        let ids_before: Vec<MechanicId> = state
-            .factory(project, factory)
-            .unwrap()
-            .mechanics
-            .iter()
-            .map(|entry| entry.id)
-            .collect();
+        let ids_before = row_ids(factory_rows(&state, project, factory));
         let outcome = state
             .apply_auto_plan(project, factory, vec![recipe])
             .unwrap();
         assert!(outcome.changed, "只补标记也要落盘并重解（求解语义变了）");
-        assert!(state.factory(project, factory).unwrap().strict_source);
-        let ids_after: Vec<MechanicId> = state
-            .factory(project, factory)
-            .unwrap()
-            .mechanics
-            .iter()
-            .map(|entry| entry.id)
-            .collect();
+        assert!(factory_rows(&state, project, factory).strict_source());
+        let ids_after = row_ids(factory_rows(&state, project, factory));
         assert_eq!(
             ids_before, ids_after,
             "计划未变时不该重新分配机制 id（会让前端选择态失效）"
         );
-        assert_eq!(
-            state.factory(project, factory).unwrap().mechanics.len(),
-            without
-        );
+        assert_eq!(factory_rows(&state, project, factory).len(), without);
     }
 
     /// 清理回写：按用量删减/重排，同样走 reducer 收尾。
@@ -3095,13 +3109,7 @@ mod tests {
                 })
                 .unwrap();
         }
-        let ids: Vec<MechanicId> = state
-            .factory(project, factory)
-            .unwrap()
-            .mechanics
-            .iter()
-            .map(|entry| entry.id)
-            .collect();
+        let ids = row_ids(factory_rows(&state, project, factory));
 
         // 判据是「用量恰为 0」：
         // - ids[0] 给 1e-12（极小但非零）→ 精确解里它在用，必须**保留**；
@@ -3116,13 +3124,7 @@ mod tests {
             .apply_cleanup(project, factory, CleanupAction::RemoveUnused, &used)
             .unwrap();
         assert_eq!(state.revision, before + 1);
-        let remaining: Vec<MechanicId> = state
-            .factory(project, factory)
-            .unwrap()
-            .mechanics
-            .iter()
-            .map(|entry| entry.id)
-            .collect();
+        let remaining = row_ids(factory_rows(&state, project, factory));
         assert_eq!(
             remaining,
             vec![ids[0], ids[1], ids[2]],
@@ -3142,13 +3144,7 @@ mod tests {
             .apply_cleanup(project, factory, CleanupAction::SortBySolutionRate, &used)
             .unwrap();
         assert!(outcome.changed);
-        let reordered: Vec<MechanicId> = state
-            .factory(project, factory)
-            .unwrap()
-            .mechanics
-            .iter()
-            .map(|entry| entry.id)
-            .collect();
+        let reordered = row_ids(factory_rows(&state, project, factory));
         assert_eq!(reordered, vec![ids[2], ids[1], ids[0]], "应按用量降序重排");
     }
 
@@ -3158,7 +3154,7 @@ mod tests {
         let (mut state, project, _factory) = state_with_factory();
         let outcome = state.close_project(project).unwrap();
         assert!(outcome.changed);
-        assert!(state.project(project).is_err(), "项目应已被移除");
+        assert!(state.read_project(project).is_none(), "项目应已被移除");
         assert!(
             outcome.commands.is_empty(),
             "关闭项目不再产生副作用命令：{:?}",
@@ -3272,7 +3268,7 @@ mod tests {
                 .commands
                 .contains(&RuntimeCommand::Recompute { project, factory })
         );
-        assert_eq!(state.factory(project, factory).unwrap().mechanics.len(), 1);
+        assert_eq!(factory_rows(&state, project, factory).len(), 1);
     }
 
     #[test]
@@ -3315,10 +3311,10 @@ mod tests {
         };
         let modules = |state: &RuntimeState| {
             state
-                .project(project)
+                .read_project(project)
                 .unwrap()
-                .planning
-                .enumerate_modules
+                .setting::<fields::EnumerateModules>()
+                .unwrap()
                 .clone()
         };
 
@@ -3384,8 +3380,8 @@ mod tests {
                 }),
             })
             .unwrap();
-        let mechanic = state.factory(project, factory).unwrap().mechanics[0].id;
-        let before = state.clone();
+        let mechanic = factory_rows(&state, project, factory).row(0).id;
+        let before = state.read_snapshot();
         let error = state.dispatch(AppMessage::Factory {
             project,
             factory,
@@ -3397,8 +3393,12 @@ mod tests {
             },
         });
         assert!(matches!(error, Err(RuntimeError::InvalidOperation(_))));
-        assert_eq!(state.document(), before.document());
-        assert_eq!(state.revision, before.revision);
+        assert_eq!(
+            state.read_snapshot().export_document(),
+            before.export_document()
+        );
+        assert_eq!(state.revision, before.revision());
+        assert!(before.is_current(&state));
     }
 
     #[test]
@@ -3414,7 +3414,7 @@ mod tests {
                 }),
             })
             .unwrap();
-        let target = state.factory(project, factory).unwrap().targets[0].id;
+        let target = factory_rows(&state, project, factory).target_id(0).unwrap();
         state
             .dispatch(AppMessage::Factory {
                 project,
@@ -3425,10 +3425,9 @@ mod tests {
                 }),
             })
             .unwrap();
-        assert_eq!(
-            state.factory(project, factory).unwrap().targets[0].amount,
-            200.0
-        );
+        let edited = factory_rows(&state, project, factory);
+        assert_eq!(edited.target_id(0), Some(target));
+        assert_eq!(edited.target(0), (None, &DualVar::Electricity, 200.0));
 
         state
             .dispatch(AppMessage::Factory {
@@ -3439,7 +3438,7 @@ mod tests {
                 }),
             })
             .unwrap();
-        let mechanic = state.factory(project, factory).unwrap().mechanics[0].id;
+        let mechanic = factory_rows(&state, project, factory).row(0).id;
         state
             .dispatch(AppMessage::Factory {
                 project,
@@ -3455,13 +3454,9 @@ mod tests {
                 },
             })
             .unwrap();
-        let Mechanic::Recipe(recipe) =
-            &state.factory(project, factory).unwrap().mechanics[0].mechanic
-        else {
-            panic!("expected recipe mechanic");
-        };
-        assert_eq!(recipe.module_config.modules.len(), 1);
-        assert_eq!(recipe.module_config.modules[0].id, "speed-module-1");
+        let config = recipe_modules(factory_rows(&state, project, factory));
+        assert_eq!(config.modules.len(), 1);
+        assert_eq!(config.modules[0].id, "speed-module-1");
 
         let error = state.dispatch(AppMessage::Factory {
             project,
@@ -3488,7 +3483,7 @@ mod tests {
                 }),
             })
             .unwrap();
-        let mechanic = state.factory(project, factory).unwrap().mechanics[0].id;
+        let mechanic = factory_rows(&state, project, factory).row(0).id;
         let module = |action: ModuleAction| AppMessage::Factory {
             project,
             factory,
@@ -3510,14 +3505,10 @@ mod tests {
                 beacon: IdWithQuality::new("beacon", "normal"),
             }))
             .unwrap();
-        let Mechanic::Recipe(recipe) =
-            &state.factory(project, factory).unwrap().mechanics[0].mechanic
-        else {
-            panic!("expected recipe mechanic");
-        };
-        assert_eq!(recipe.module_config.beacons.len(), 1);
-        assert_eq!(recipe.module_config.beacons[0].count, 1);
-        assert_eq!(recipe.module_config.beacons[0].share, 1.0);
+        let config = recipe_modules(factory_rows(&state, project, factory));
+        assert_eq!(config.beacons.len(), 1);
+        assert_eq!(config.beacons[0].count, 1);
+        assert_eq!(config.beacons[0].share, 1.0);
 
         // 重复插件塔（同 id 同品质）拒绝
         let error = state.dispatch(module(ModuleAction::AddBeacon {
@@ -3531,12 +3522,8 @@ mod tests {
                 beacon: IdWithQuality::new("beacon", "uncommon"),
             }))
             .unwrap();
-        let Mechanic::Recipe(recipe) =
-            &state.factory(project, factory).unwrap().mechanics[0].mechanic
-        else {
-            panic!("expected recipe mechanic");
-        };
-        assert_eq!(recipe.module_config.beacons.len(), 2);
+        let config = recipe_modules(factory_rows(&state, project, factory));
+        assert_eq!(config.beacons.len(), 2);
 
         // SetBeacon 换到另一个已有插件塔（同 id 同品质）拒绝；
         // 换成同种但不同品质允许；换成新插件塔允许
@@ -3570,13 +3557,8 @@ mod tests {
                     action: FactoryAction::MechanicList(MechanicListAction::Add { kind }),
                 })
                 .unwrap();
-            state
-                .factory(project, factory)
-                .unwrap()
-                .mechanics
-                .last()
-                .unwrap()
-                .id
+            let rows = factory_rows(state, project, factory);
+            rows.row(rows.len() - 1).id
         };
         let act = |state: &mut RuntimeState, mechanic, action: MechanicAction| {
             state.dispatch(AppMessage::Factory {
@@ -3596,12 +3578,11 @@ mod tests {
             }),
         )
         .unwrap();
-        let Mechanic::FluidFuel(fuel) =
-            &state.factory(project, factory).unwrap().mechanics[0].mechanic
-        else {
+        let ReadContent::Local(fuel) = factory_rows(&state, project, factory).row(0).content else {
             panic!("expected fluid-fuel mechanic");
         };
-        assert_eq!(fuel.fluid, "rocket-fuel");
+        assert_eq!(fuel.kind, MechanicKind::FluidFuel);
+        assert_eq!(fuel.fluid.unwrap(), "rocket-fuel");
 
         // 空流体拒绝
         let mechanic = add_mechanic(&mut state, MechanicKind::FluidHeat);
@@ -3637,7 +3618,7 @@ mod tests {
                 }),
             })
             .unwrap();
-        let mechanic = state.factory(project, factory).unwrap().mechanics[0].id;
+        let mechanic = factory_rows(&state, project, factory).row(0).id;
         let act = |state: &mut RuntimeState, action: MechanicAction| {
             state.dispatch(AppMessage::Factory {
                 project,
@@ -3659,13 +3640,13 @@ mod tests {
             }),
         )
         .unwrap();
-        let Mechanic::Solar(solar) =
-            &state.factory(project, factory).unwrap().mechanics[0].mechanic
+        let ReadContent::Local(solar) = factory_rows(&state, project, factory).row(0).content
         else {
             panic!("expected solar mechanic");
         };
-        assert_eq!(solar.solar_panel.id, "solar-panel");
-        assert_eq!(solar.accumulator.id, "accumulator");
+        assert_eq!(solar.kind, MechanicKind::Solar);
+        assert_eq!(solar.machine.unwrap().id, "solar-panel");
+        assert_eq!(solar.accumulator.unwrap().id, "accumulator");
 
         // 种类不匹配拒绝：对 solar 机制发 reactor 动作
         let error = act(
@@ -3776,10 +3757,8 @@ mod tests {
         state.import_projects(&imported).unwrap();
 
         let f_ids: Vec<FactoryId> = state
-            .document()
-            .projects
-            .iter()
-            .flat_map(|p| p.factories.iter().map(|f| f.id))
+            .project_rows()
+            .flat_map(|p| p.factories().map(|(id, _)| id))
             .collect();
         let unique_f_ids: HashSet<FactoryId> = f_ids.iter().copied().collect();
         assert_eq!(
