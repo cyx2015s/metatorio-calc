@@ -119,6 +119,52 @@ fn metadata_is_undoable_without_dirtying_files_or_invalidating_solve() {
 }
 
 #[test]
+fn session_history_omits_focus_but_document_removals_keep_the_affected_project() {
+    let mut s = session();
+    annotate(&mut s);
+    for step in [HistoryAction::Undo, HistoryAction::Redo] {
+        let result = s.dispatch(AppMessage::History(step)).unwrap();
+        assert!(result.changed);
+        assert_eq!(result.history.focus, None);
+        assert!(
+            serde_json::to_value(result.history)
+                .unwrap()
+                .get("focus")
+                .is_none()
+        );
+    }
+
+    for message in [
+        AppMessage::Project {
+            project: P,
+            action: ProjectAction::SetName {
+                name: "demo".into(),
+            },
+        },
+        AppMessage::Project {
+            project: P,
+            action: ProjectAction::RemoveFactory { factory: F },
+        },
+        AppMessage::Application(ApplicationAction::CloseProject {
+            project: P,
+            decision: CloseDecision::Discard,
+        }),
+        AppMessage::Application(ApplicationAction::DeleteProject {
+            project: P,
+            decision: DeleteDecision::Confirm,
+        }),
+    ] {
+        let mut s = session();
+        assert!(s.dispatch(message).unwrap().changed);
+        for step in [HistoryAction::Undo, HistoryAction::Redo] {
+            let result = s.dispatch(AppMessage::History(step)).unwrap();
+            assert!(result.changed);
+            assert_eq!(result.history.focus.unwrap().project, Some(P));
+        }
+    }
+}
+
+#[test]
 fn a_successful_batch_with_no_net_change_keeps_the_branch_and_the_original_frame() {
     let mut s = session();
     annotate(&mut s);

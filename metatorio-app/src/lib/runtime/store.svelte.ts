@@ -709,16 +709,18 @@ class RuntimeStore {
     const result = await this.commitDispatch(() => dispatch({scope: "history", action}, cursor), "banner");
     // A single history step advances by one. If another write won the race
     // while effects ran, the host may already report the newer stack head.
-    if (result.changed && cursor.session === this.session && result.revision === cursor.revision + 1
+    // A session-only step does not request a document selection change.
+    if (result.changed && result.history.focus && cursor.session === this.session
+        && result.revision === cursor.revision + 1
         && result.revision === this.publishedRevision && result.revision === this.revision) {
       await this.applyHistoryFocus(result.history.focus);
     }
   }
 
   /** 撤销/重做后把选中态落到受影响对象上（删除类则落回第一个项目）。 */
-  private async applyHistoryFocus(focus: HistoryFocus | undefined): Promise<void> {
+  private async applyHistoryFocus(focus: HistoryFocus): Promise<void> {
     const projects = this.document?.projects ?? [];
-    if (focus?.project != null && projects.some((p) => p.id === focus.project)) {
+    if (focus.project != null && projects.some((p) => p.id === focus.project)) {
       await this.selectProject(focus.project);
       if(focus.universe!=null && this.selectedProject?.universes.some(u=>u.id===focus.universe)){await this.selectUniverse(focus.universe);return;}
       if (

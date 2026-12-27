@@ -23,6 +23,11 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
     doc.projects.push(b);
     window.edits = [];
     let revision = 1, history = { can_undo: true, can_redo: false };
+    let noteBase;
+    window.addSessionNote = () => {
+      noteBase = revision++;
+      history = { can_undo: true, can_redo: false, undo_label: '临时标注' };
+    };
     window.externalEdit = () => {
       a.factories[0].strict_source = !a.factories[0].strict_source;
       revision++;
@@ -30,14 +35,18 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
     api.invoke = async (command, args) => {
       if (command === 'sync_document')
         return { revision, history, session: 'browser', context_generations: [], dirty_projects: [], project_paths: [], offline_generations: [],
-          solve_generations: window.__scopeVersions(doc, revision),
-          update: { kind: 'full', document: structuredClone(doc) } };
+          solve_generations: window.__scopeVersions(doc, noteBase ?? revision),
+          update: noteBase != null && args.base === revision - 1
+            ? { kind: 'revision-only', base: args.base }
+            : { kind: 'full', document: structuredClone(doc) } };
       if (command !== 'dispatch') return invoke(command, args);
       const { message, expected } = args, created = {};
       if (message.action?.action?.solve)
         return { revision, changed: false, created, commands: [], history };
       if (message.scope === 'history') {
-        history = { can_undo: false, can_redo: true, focus: { project: b.id, factory: b.factories[0].id } };
+        history = noteBase == null
+          ? { can_undo: false, can_redo: true, focus: { project: b.id, factory: b.factories[0].id } }
+          : { can_undo: message.action === 'redo', can_redo: message.action === 'undo' };
       } else {
         if (expected && expected.revision !== revision)
           throw Error('stale workspace edit');
@@ -132,6 +141,22 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
   assert.equal(renamed.action['set-name'].name, '新名称');
   assert.deepEqual(closed, { 'close-project': { project: 1, decision: 'discard' } });
   assert.deepEqual(await page.evaluate(() => window.edits.map(e => e.expected?.project)), [1, 1, 1]);
+  // Session-only history updates the publication and buttons, never the
+  // selected document. Above, a real document focus still moved us to B.
+  await select(3);
+  await busyDone();
+  const steps = await page.evaluate(async () => {
+    const r = window.workspace, doc = r.document, start = r.captureEdit(3).revision;
+    window.addSessionNote();
+    await r.refresh();
+    const seen = [];
+    for (const step of ['undo', 'redo']) {
+      await r[step]();
+      seen.push([r.captureEdit(3).revision - start, r.document === doc, r.selectedProjectId, r.selectedFactoryId]);
+    }
+    return seen;
+  });
+  assert.deepEqual(steps, [[2, true, 3, 4], [3, true, 3, 4]]);
   assert.deepEqual(errors, []);
   await page.close();
   await environmentControls(browser, url);

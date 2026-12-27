@@ -297,7 +297,7 @@ impl RuntimeState {
         self.world = next;
         self.revision = rev;
         let mut result = self.finish(outcome)?;
-        result.history.focus = Some(focus);
+        result.history.focus = focus;
         Ok(result)
     }
 

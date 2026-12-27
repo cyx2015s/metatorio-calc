@@ -150,7 +150,7 @@ impl History {
         live: &DocumentWorld,
         redo: bool,
         revision: u64,
-    ) -> (DocumentWorld, HistoryFocus, Option<row::Address>) {
+    ) -> (DocumentWorld, Option<HistoryFocus>, Option<row::Address>) {
         let later = self.cursor + usize::from(redo);
         let next = if redo { later } else { later - 1 };
         let after = &self.frames[later];
@@ -163,9 +163,12 @@ impl History {
             after.authored,
             revision,
         );
-        let focus = after
-            .focus
-            .unwrap_or_else(|| after.world.focus(&before.world, after.authored));
+        // A session-only annotation has no document destination. In contrast,
+        // closing a project keeps its ID even when it is no longer present.
+        let focus = after.focus.or_else(|| {
+            (after.delta != Delta::Session)
+                .then(|| after.world.focus(&before.world, after.authored))
+        });
         let row = match after.delta {
             Delta::Row(key) => Some(key),
             Delta::Session | Delta::Full => None,
