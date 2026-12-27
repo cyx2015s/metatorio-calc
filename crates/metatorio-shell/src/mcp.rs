@@ -1364,72 +1364,92 @@ fn verify_expansion_read(
     Ok(())
 }
 
-/// 一个目标：**物品或流体**（原型 id 或本地化名）+ 可选品质 + 可选温度区间 + 每秒速率。
-#[derive(Debug, Clone, serde::Deserialize, JsonSchema)]
-struct AutoPlanTarget {
-    /// 目标名：原型 id（`iron-plate` / `steam`）或本地化名（`铁板` / `蒸汽`）都行；
-    /// 分隔符不敏感。**物品和流体都接受**。
-    item: String,
-    /// 品质（`normal` / `uncommon` / …）；省略 = `normal`。仅物品有意义。
-    #[serde(default)]
-    quality: Option<String>,
-    /// 流体温度区间 `[下限, 上限]`；省略 = 原型的 `[default_temperature, max_temperature]`。
-    ///
-    /// 温度是流体流的**身份的一部分**（`DualVar::Fluid { name, temperature }`），
-    /// 所以流体目标必须能表达它：`[500, 500]` = 只要 500°C 的蒸汽，`[15, 500]` =
-    /// 任意温度都行。只对流体有意义。
-    #[serde(default)]
-    temperature: Option<[i32; 2]>,
-    /// 目标速率（每秒；项目 time-scale 只影响显示）。
-    amount: f64,
+// Keep the public defaults, but reject misspelled fields before creating a
+// project. Shared game types also need a strict read at this command boundary.
+metatorio_json::json_record! {
+    /// 一个目标：**物品或流体**（原型 id 或本地化名）+ 可选品质 + 可选温度区间 + 每秒速率。
+    #[derive(Debug, Clone, JsonSchema)]
+    #[schemars(deny_unknown_fields)]
+    struct AutoPlanTarget {
+        /// 目标名：原型 id（`iron-plate` / `steam`）或本地化名（`铁板` / `蒸汽`）都行；
+        /// 分隔符不敏感。**物品和流体都接受**。
+        item: String,
+        /// 品质（`normal` / `uncommon` / …）；省略 = `normal`。仅物品有意义。
+        #[serde(default)]
+        quality: Option<String>,
+        /// 流体温度区间 `[下限, 上限]`；省略 = 原型的 `[default_temperature, max_temperature]`。
+        ///
+        /// 温度是流体流的**身份的一部分**（`DualVar::Fluid { name, temperature }`），
+        /// 所以流体目标必须能表达它：`[500, 500]` = 只要 500°C 的蒸汽，`[15, 500]` =
+        /// 任意温度都行。只对流体有意义。
+        #[serde(default)]
+        temperature: Option<[i32; 2]>,
+        /// 目标速率（每秒；项目 time-scale 只影响显示）。
+        amount: f64,
+    }
 }
 
-/// 插件策略。
-#[derive(Debug, Default, Clone, serde::Deserialize, JsonSchema)]
-struct AutoPlanModules {
-    /// 用「每类别 tier 最高的插件」填充枚举列表（需要 `quality`）。
-    #[serde(default)]
-    best: bool,
-    /// `best` 使用的品质；省略 = 工厂主品质。
-    #[serde(default)]
-    quality: Option<String>,
-    /// 从枚举列表里剔除的插件（在 `best` 之后应用，例如排除效率 3）。
-    #[serde(default)]
-    exclude: Vec<IdWithQuality>,
+metatorio_json::json_record! {
+    /// 插件策略。
+    #[derive(Debug, Default, Clone, JsonSchema)]
+    #[schemars(deny_unknown_fields)]
+    struct AutoPlanModules {
+        /// 用「每类别 tier 最高的插件」填充枚举列表（需要 `quality`）。
+        #[serde(default)]
+        best: bool,
+        /// `best` 使用的品质；省略 = 工厂主品质。
+        #[serde(default)]
+        quality: Option<String>,
+        /// 从枚举列表里剔除的插件（在 `best` 之后应用，例如排除效率 3）。
+        #[serde(default, deserialize_with = "metatorio_json::reject_unknown")]
+        exclude: Vec<IdWithQuality>,
+    }
 }
 
-/// 插件塔方案（自动规划叠加的插件塔配置）。
-#[derive(Debug, Clone, serde::Deserialize, JsonSchema)]
-struct AutoPlanBeacon {
-    /// 插件塔本体（id + 品质）。
-    beacon: IdWithQuality,
-    /// 插件塔数量；省略 = 1。
-    #[serde(default)]
-    count: Option<usize>,
-    /// 共享比例（平均一个塔覆盖几台机器）；省略 = 1.0。
-    #[serde(default)]
-    share: Option<f64>,
-    /// 塔内插件（数量是「塔内插件数」，不是塔数量）。
-    #[serde(default)]
-    modules: Vec<AutoPlanBeaconModule>,
+metatorio_json::json_record! {
+    /// 插件塔方案（自动规划叠加的插件塔配置）。
+    #[derive(Debug, Clone, JsonSchema)]
+    #[schemars(deny_unknown_fields)]
+    struct AutoPlanBeacon {
+        /// 插件塔本体（id + 品质）。
+        #[serde(deserialize_with = "metatorio_json::reject_unknown")]
+        beacon: IdWithQuality,
+        /// 插件塔数量；省略 = 1。
+        #[serde(default)]
+        count: Option<usize>,
+        /// 共享比例（平均一个塔覆盖几台机器）；省略 = 1.0。
+        #[serde(default)]
+        share: Option<f64>,
+        /// 塔内插件（数量是「塔内插件数」，不是塔数量）。
+        #[serde(default)]
+        modules: Vec<AutoPlanBeaconModule>,
+    }
 }
 
-#[derive(Debug, Clone, serde::Deserialize, JsonSchema)]
-struct AutoPlanBeaconModule {
-    module: IdWithQuality,
-    #[serde(default)]
-    count: Option<usize>,
+metatorio_json::json_record! {
+    #[derive(Debug, Clone, JsonSchema)]
+    #[schemars(deny_unknown_fields)]
+    struct AutoPlanBeaconModule {
+        #[serde(deserialize_with = "metatorio_json::reject_unknown")]
+        module: IdWithQuality,
+        #[serde(default)]
+        count: Option<usize>,
+    }
 }
 
-/// 外部输入：手动指定原料来源（**这才是「放宽严格供给」的正确做法**——
-/// 自动规划总是严格供给，缺什么就在这里声明什么，而不是关掉严格供给）。
-#[derive(Debug, Clone, serde::Deserialize, JsonSchema)]
-struct AutoPlanExternalInput {
-    /// 流（`{"Item":{"id":"iron-plate","quality":"normal"}}` / `{"Fluid":{…}}` / `"Electricity"`）。
-    flow: DualVar,
-    /// 惩罚系数；省略 = 1.0。
-    #[serde(default)]
-    penalty: Option<f64>,
+metatorio_json::json_record! {
+    /// 外部输入：手动指定原料来源（**这才是「放宽严格供给」的正确做法**——
+    /// 自动规划总是严格供给，缺什么就在这里声明什么，而不是关掉严格供给）。
+    #[derive(Debug, Clone, JsonSchema)]
+    #[schemars(deny_unknown_fields)]
+    struct AutoPlanExternalInput {
+        /// 流（`{"Item":{"id":"iron-plate","quality":"normal"}}` / `{"Fluid":{…}}` / `"Electricity"`）。
+        #[serde(deserialize_with = "metatorio_json::reject_unknown")]
+        flow: DualVar,
+        /// 惩罚系数；省略 = 1.0。
+        #[serde(default)]
+        penalty: Option<f64>,
+    }
 }
 
 /// `auto_plan` 的参数：把群里 bot 实际用过的配置序列收敛成**一个入口**。
@@ -1438,6 +1458,7 @@ struct AutoPlanExternalInput {
 /// 星球/主品质 → 目标（多个）→ 外部输入 → 插件策略 → 插件塔方案 → 触发自动规划。
 /// 与逐条 `dispatch` 相比，人只需记一个工具、AI 只需一次调用。
 #[derive(Debug, Clone, serde::Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct AutoPlanParams {
     /// 目标列表（至少一个）。
     targets: Vec<AutoPlanTarget>,
@@ -2404,6 +2425,48 @@ mod tests {
             "iron-plate"
         );
         assert!(factories[0].get("mechanics").is_some());
+    }
+
+    #[cfg(feature = "highs")]
+    #[test]
+    fn auto_plan_rejects_unknown_keys_before_defaults_can_change_the_request() {
+        use serde_json::json;
+
+        let valid = json!({
+            "targets":[{"item":"steam","amount":1}],
+            "modules":{"exclude":[{"id":"efficiency-module","quality":"normal"}]},
+            "beacons":[{"beacon":{"id":"beacon","quality":"normal"},
+                "modules":[{"module":{"id":"speed-module","quality":"normal"}}]}],
+            "external_inputs":[{"flow":"Electricity"},
+                {"flow":{"Item":{"id":"coal","quality":"normal"}},"penalty":0}]
+        });
+        let params: AutoPlanParams = serde_json::from_value(valid.clone()).unwrap();
+        assert_eq!(params.targets[0].temperature, None);
+        assert!(!params.modules.unwrap().best);
+        assert_eq!(params.beacons[0].modules[0].count, None);
+        assert_eq!(params.external_inputs[0].penalty, None);
+        assert_eq!(params.external_inputs[1].penalty, Some(0.));
+
+        for (owner, key) in [
+            ("", "external_input"),
+            ("/targets/0", "temprature"),
+            ("/external_inputs/0", "price"),
+            ("/external_inputs/1/flow/Item", "rank"),
+            ("/modules", "bset"),
+            ("/modules/exclude/0", "tier"),
+            ("/beacons/0", "shares"),
+            ("/beacons/0/beacon", "rank"),
+            ("/beacons/0/modules/0", "counts"),
+            ("/beacons/0/modules/0/module", "rank"),
+        ] {
+            let mut bad = valid.clone();
+            bad.pointer_mut(owner).unwrap()[key] = json!(2);
+            let error = serde_json::from_value::<AutoPlanParams>(bad).unwrap_err();
+            assert!(error.to_string().contains(key), "{error}");
+        }
+        let mut positional = valid;
+        positional["external_inputs"][0] = json!(["Heat", 7]);
+        assert!(serde_json::from_value::<AutoPlanParams>(positional).is_err());
     }
 
     /// `auto_plan` 的消息序列：顺序与形状就是这个工具的契约——星球/品质在目标

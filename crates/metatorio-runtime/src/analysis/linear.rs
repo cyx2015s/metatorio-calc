@@ -31,31 +31,13 @@ pub struct LinearIndicator {
 #[serde(deny_unknown_fields)]
 pub struct LinearTerm {
     /// Required in a universe. An ordinary factory has no location component.
-    #[serde(default, deserialize_with = "strict")]
+    #[serde(default, deserialize_with = "metatorio_json::reject_unknown")]
     #[cfg_attr(feature = "specta", specta(type = Option<Location>))]
     pub location: Option<Location>,
-    #[serde(deserialize_with = "strict")]
+    #[serde(deserialize_with = "metatorio_json::reject_unknown")]
     #[cfg_attr(feature = "specta", specta(type = Measure))]
     pub measure: Measure,
     pub factor: f64,
-}
-
-// Existing prototype IDs and flow keys are deliberately tolerant in legacy
-// documents. In a new rule, silently ignoring e.g. a machine tier predicate
-// would broaden its meaning. Apply strictness locally on *every* input path.
-pub(super) fn strict<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    let mut unused = None;
-    let value = serde_ignored::deserialize(deserializer, |path| {
-        unused.get_or_insert_with(|| path.to_string());
-    })?;
-    match unused {
-        Some(path) => Err(serde::de::Error::custom(format!("指标含未知字段 {path}"))),
-        None => Ok(value),
-    }
 }
 
 // Structural identity is used by budget conflict checks and edit snapshots.

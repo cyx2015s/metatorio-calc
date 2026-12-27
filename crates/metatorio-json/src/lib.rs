@@ -6,6 +6,24 @@ use serde::de::{self, Deserializer, Error, MapAccess, SeqAccess};
 use serde_json::{Map, Value, value::RawValue};
 use std::fmt;
 
+/// Require every key in a nested value to be consumed by the actual decoder.
+/// Use this for request fields whose types must stay tolerant in old saves.
+/// Deserialize from the original input to retain duplicate checks and paths.
+pub fn reject_unknown<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    let mut unknown = None;
+    let value = serde_ignored::deserialize(d, |path| {
+        unknown.get_or_insert_with(|| path.to_string());
+    })?;
+    match unknown {
+        Some(path) => Err(D::Error::custom(format!("输入含未知字段 {path}"))),
+        None => Ok(value),
+    }
+}
+
 /// Decode a numeric token already delimited by a JSON parser. Use this
 /// before conversion to a JSON value, which can lose a very small rate.
 pub fn parse_number(token: &str) -> Result<f64, String> {

@@ -108,7 +108,7 @@ pub type RuntimeMessage = AppMessage;
 // price, bound or tower configuration into its default during an edit.
 // Forward the original map so that duplicates still reach the typed decoder.
 fn named_input<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(d: D) -> Result<T, D::Error> {
-    use serde::de::{Error, MapAccess, Visitor, value::MapAccessDeserializer};
+    use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 
     struct Record<T>(std::marker::PhantomData<T>);
     impl<'de, T: Deserialize<'de>> Visitor<'de> for Record<T> {
@@ -119,14 +119,7 @@ fn named_input<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(d: D) -> R
         }
 
         fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
-            let mut unknown = None;
-            let value = serde_ignored::deserialize(MapAccessDeserializer::new(map), |path| {
-                unknown.get_or_insert_with(|| path.to_string());
-            })?;
-            match unknown {
-                Some(path) => Err(M::Error::custom(format!("编辑参数含未知字段 {path}"))),
-                None => Ok(value),
-            }
+            metatorio_json::reject_unknown(MapAccessDeserializer::new(map))
         }
     }
     d.deserialize_map(Record(std::marker::PhantomData))

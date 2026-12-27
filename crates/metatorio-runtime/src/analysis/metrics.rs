@@ -35,13 +35,13 @@ pub enum Indicator {
     Power,
     Machines,
     Machine(
-        #[serde(deserialize_with = "super::linear::strict")]
+        #[serde(deserialize_with = "metatorio_json::reject_unknown")]
         #[cfg_attr(feature = "specta", specta(type = IdWithQuality))]
         IdWithQuality,
     ),
     Pollution(String),
     Supply(
-        #[serde(deserialize_with = "super::linear::strict")]
+        #[serde(deserialize_with = "metatorio_json::reject_unknown")]
         #[cfg_attr(feature = "specta", specta(type = Resource))]
         Resource,
     ),

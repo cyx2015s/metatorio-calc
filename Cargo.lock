@@ -3576,6 +3576,7 @@ name = "metatorio-json"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_ignored",
  "serde_json",
 ]
 
