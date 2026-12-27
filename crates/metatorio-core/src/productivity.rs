@@ -69,7 +69,12 @@ pub fn compute_productivity(
                 Modifier::MiningDrillProductivityBonus(simple) => {
                     out.mining_productivity += simple.modifier * level_f;
                 }
-                Modifier::ChangeRecipeProductivity(change) => {
+                // A technology can name both the original and its force variant.
+                // The active bonus may be hidden. Redirecting the retired one
+                // to the same recipe would apply the bonus twice.
+                Modifier::ChangeRecipeProductivity(change)
+                    if !store.recipe_retired(&change.recipe) =>
+                {
                     *out.recipe_productivity
                         .entry(change.recipe.clone())
                         .or_insert(0.0) += change.change * level_f;
