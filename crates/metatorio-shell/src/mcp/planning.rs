@@ -7,12 +7,18 @@ use super::{
     AppState, Arc, FactoryId, McpError, Page, PageReport, ProjectId, PrototypeStore, page_overrides,
 };
 use metatorio_runtime::{
-    EditGuard, ResolvedSettings, RuntimeError,
+    EditGuard, MechanicId, ProjectSnapshot, ResolvedSettings, RuntimeError,
     analysis::AnalysisScope,
     settings::fields::MajorQuality,
+    solve::SnapshotTask,
     state::read::{ReadProject, ReadScope, ReadSnapshot},
 };
 use serde_json::{Value, json};
+
+pub(super) struct RowTask {
+    pub(super) id: MechanicId,
+    pub(super) task: SnapshotTask<ProjectSnapshot>,
+}
 
 pub(super) struct PlanningRead {
     pub(super) view: ReadSnapshot,
@@ -32,8 +38,9 @@ impl PlanningRead {
         state: &AppState,
         project: Option<ProjectId>,
         scope: Option<AnalysisScope>,
+        mechanic: Option<u64>,
         page: Page,
-    ) -> Result<Self, McpError> {
+    ) -> Result<(Self, Option<RowTask>), McpError> {
         let runtime = state
             .runtime
             .lock()
@@ -46,21 +53,43 @@ impl PlanningRead {
             (Some(p), None) => runtime.state.import_notices(p),
             _ => &[],
         };
-        Ok(Self {
-            view: runtime.state.read_snapshot(),
-            workspace: runtime.workspace_id(),
-            guard,
-            catalog: project
-                .filter(|_| scope.is_some())
-                .and_then(|p| runtime.context_arc(p).ok()),
-            notices: notices
-                .iter()
-                .skip(page.offset)
-                .take(page.limit)
-                .map(|d| d.message.clone())
-                .collect(),
-            notice_count: notices.len(),
-        })
+        // Pin coefficients, configuration and the response guard together.
+        // Ordinary pages need no worker or accessibility graph.
+        let row = match (mechanic, project, scope) {
+            (Some(id), Some(p), Some(target)) => Some(RowTask {
+                id: MechanicId(id),
+                task: runtime.settings_task(p, Some(target)).map_err(invalid)?,
+            }),
+            (None, _, _) => None,
+            _ => {
+                return Err(McpError::invalid_params(
+                    "mechanic 需要 project 和工厂",
+                    None,
+                ));
+            }
+        };
+        let view = match &row {
+            Some(row) => row.task.view().clone(),
+            None => runtime.state.read_snapshot(),
+        };
+        Ok((
+            Self {
+                view,
+                workspace: runtime.workspace_id(),
+                guard,
+                catalog: project
+                    .filter(|_| scope.is_some() && row.is_none())
+                    .and_then(|p| runtime.context_arc(p).ok()),
+                notices: notices
+                    .iter()
+                    .skip(page.offset)
+                    .take(page.limit)
+                    .map(|d| d.message.clone())
+                    .collect(),
+                notice_count: notices.len(),
+            },
+            row,
+        ))
     }
 
     pub(super) fn scope(

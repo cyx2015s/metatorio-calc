@@ -53,7 +53,7 @@ use metatorio_runtime::message::{
     AppMessage, ExternalInputAction, ExternalPrice, FactoryAction, FactoryContextAction,
     FactoryTemplate, FlowAction, PlanningAction, ProjectAction,
 };
-use metatorio_runtime::{FactoryId, MechanicId, ProjectId};
+use metatorio_runtime::{FactoryId, ProjectId};
 
 /// 端点常量已抽到 `metatorio-shell`（GUI 无关），这里再导出一次给 bin 用。
 pub use crate::{DEFAULT_MCP_BIND, DEFAULT_MCP_PORT, MCP_PATH};
@@ -329,7 +329,13 @@ impl MetatorioMcp {
                 None
             };
             let target = AnalysisScope::Universe(universe);
-            let read = PlanningRead::pin(host.state(), Some(project), Some(target), page)?;
+            let (read, row) = PlanningRead::pin(
+                host.state(),
+                Some(project),
+                Some(target),
+                params.mechanic,
+                page,
+            )?;
             let scope = read.scope(project, target)?;
             let guard = read.guard.as_ref().expect("project guard");
             let revision = guard.revision;
@@ -338,19 +344,17 @@ impl MetatorioMcp {
                 .transpose()?;
             let mut report = PageReport::default();
             let mut value = serde_json::json!({"project":project, "solve":solve, "revision":revision, "edit_guard":guard});
-            if let Some(mechanic) = params.mechanic {
-                let entry = scope
-                    .index(MechanicId(mechanic))
-                    .and_then(|index| scope.universe_entry(index))
+            if let Some(row) = row {
+                let index = scope
+                    .index(row.id)
                     .ok_or_else(|| McpError::invalid_params("机制不在该宇宙工厂中", None))?;
-                let preview = crate::app::universe_preview_offlock(&host, project, universe)
+                let (entry, preview) = universe_row_preview(host.state(), row.task, index)
                     .await
                     .map_err(|e| McpError::invalid_params(e, None))?;
                 verify_expansion_read(&host, guard)?;
                 value["universe"] = serde_json::json!(universe);
                 value["mechanic"] = serde_json::json!(entry);
-                value["expansion"] =
-                    serde_json::json!(preview.mechanics.iter().find(|e| e.id.0 == mechanic));
+                value["expansion"] = serde_json::json!(preview);
             } else {
                 value["effective"] =
                     effective_page(&read.effective(project, target)?, &mut report, page);
@@ -405,7 +409,7 @@ impl MetatorioMcp {
             _ => None,
         };
 
-        // 2) 取文档快照（短锁，只克隆）+ 锁外序列化。
+        // 2) 在短锁内固定同一版 World 和目录，锁外物化所选的行。
         if let Some(p) = project
             && params.mechanic.is_some()
         {
@@ -413,10 +417,11 @@ impl MetatorioMcp {
                 .await
                 .map_err(|e| McpError::invalid_params(e, None))?;
         }
-        let read = PlanningRead::pin(
+        let (read, row) = PlanningRead::pin(
             host.state(),
             project,
             factory.map(AnalysisScope::Factory),
+            params.mechanic,
             page,
         )?;
         let revision = read.view.revision();
@@ -436,10 +441,10 @@ impl MetatorioMcp {
                 McpError::internal_error(format!("solve 序列化失败: {error}"), None)
             })?;
 
-        // 1.5) 指定 mechanic：再下一层，**聚焦到这一个机制**（配置 + 系数 = 1 的每秒
+        // 3) 指定 mechanic：再下一层，**聚焦到这一个机制**（配置 + 系数 = 1 的每秒
         //      产/耗）。机制在文档里只有 machine/recipe/modules 这些零件，agent 光看
         //      机制名推不出它到底消耗/产出什么，尤其是插件、插件塔、机器速度都参与之后。
-        if let Some(mechanic) = params.mechanic {
+        if let Some(row) = row {
             let (Some(p), Some(f)) = (project, factory) else {
                 return Err(McpError::internal_error(
                     "mechanic 需要 project + factory",
@@ -449,9 +454,7 @@ impl MetatorioMcp {
             let scope = read.scope(p, AnalysisScope::Factory(f))?;
             let mut report = PageReport::default();
             let mut object =
-                match mechanic_level_value(&host, p.0, f.0, scope, mechanic, page, &mut report)
-                    .await?
-                {
+                match mechanic_level_value(&host, p.0, f.0, scope, row, page, &mut report).await? {
                     serde_json::Value::Object(object) => object,
                     _ => serde_json::Map::new(),
                 };
@@ -1974,11 +1977,11 @@ struct PlanningStateParams {
     /// 工厂 id；需要 `project`，返回该工厂的文档。
     #[serde(default)]
     factory: Option<u64>,
-    /// 机制 id（取自该工厂的 `mechanics`）；需要 `project` + `factory`，
-    /// 只返回这一个机制的配置 + 它在系数 = 1 时每秒的消耗/产出。
+    /// 机制 id（取自工厂的 `mechanics`）。需要 `project` 与 `factory` 或 `universe`。
+    /// 只返回这一行的配置和系数为 1 时每秒的消耗、产出。
     #[serde(default)]
     mechanic: Option<u64>,
-    /// 与 `project` + `factory` 同时给出时，同步跑一次求解并附上结果。
+    /// 同时指定项目和工厂时，执行一次相应的普通或宇宙求解并附上结果。
     #[serde(default)]
     recompute: bool,
     /// 每个集合的返回上限与偏移（默认 50、上限 1000）。
@@ -1997,34 +2000,26 @@ async fn mechanic_level_value(
     project: u64,
     factory: u64,
     scope: metatorio_runtime::state::read::ReadScope<'_>,
-    mechanic: u64,
+    row: planning::RowTask,
     page: Page,
     report: &mut PageReport,
 ) -> Result<serde_json::Value, McpError> {
-    let entry = scope
-        .index(MechanicId(mechanic))
-        .and_then(|index| scope.factory_entry(index))
-        .ok_or_else(|| {
-            McpError::invalid_params(
-                format!(
-                    "机制 {mechanic} 不在工厂 {factory} 里：先 get_planning_state \
+    let mechanic = row.id.0;
+    let index = scope.index(row.id).ok_or_else(|| {
+        McpError::invalid_params(
+            format!(
+                "机制 {mechanic} 不在工厂 {factory} 里：先 get_planning_state \
                      {{project, factory}} 读 mechanics 列表拿 id"
-                ),
-                None,
-            )
+            ),
+            None,
+        )
+    })?;
+    let (entry, flow) = factory_row_preview(host.state(), row.task, index)
+        .await
+        .map_err(|error| {
+            McpError::invalid_params(format!("读取机制 {mechanic} 的流失败: {error}"), None)
         })?;
     let config = serde_json::to_value(&entry.mechanic).unwrap_or(serde_json::Value::Null);
-    let flow = mechanic_flow_for(
-        host.state(),
-        ProjectId(project),
-        FactoryId(factory),
-        MechanicId(mechanic),
-    )
-    .await
-    .map_err(|error| {
-        McpError::invalid_params(format!("读取机制 {mechanic} 的流失败: {error}"), None)
-    })?;
-
     let (inputs, outputs) = split_mechanic_flow(&flow);
     let (inputs, inputs_total) = page.slice(&inputs);
     let (outputs, outputs_total) = page.slice(&outputs);

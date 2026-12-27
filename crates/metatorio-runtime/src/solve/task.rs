@@ -68,6 +68,11 @@ impl<T> SnapshotTask<T> {
         &self.view
     }
 
+    /// Borrow the precise table selected when this task was captured.
+    /// Project-wide computations have no table.
+    pub fn scope(&self) -> Option<crate::state::read::ReadScope<'_>> {
+        self.view.scope(self.project, self.target?)
+    }
     pub fn version(&self) -> InputVersion {
         self.source.version
     }

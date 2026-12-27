@@ -340,6 +340,61 @@ pub(crate) fn scoped_inputs(
     (selected, accessibility.clone())
 }
 
+/// Expand one saved row with the effective game and costs of its scope.
+/// All physical columns remain distinct for price and coefficient queries.
+pub fn expand_universe_entry(
+    store: &PrototypeStore,
+    base: &metatorio_core::GameState,
+    entry: &crate::UniverseMechanicEntry,
+    costs: &crate::document::OrbitalTransportCosts,
+) -> Result<Vec<(SolverFlow<LocatedDualVar>, f64)>, String> {
+    if let LocatedMechanic::Local(local) = &entry.mechanic {
+        crate::validate::configured_machine(store, entry.id, &local.mechanic)
+            .map_err(|e| e.to_string())?;
+    }
+    expand_located_mechanic_with_costs(store, base, &entry.mechanic, costs)
+}
+
+/// The same per-row coefficients and diagnostics as [`preview_universe`].
+/// Callers selecting one row need neither the other rows nor a source scan.
+pub fn preview_universe_entry(
+    store: &PrototypeStore,
+    base: &metatorio_core::GameState,
+    entry: &crate::UniverseMechanicEntry,
+    costs: &crate::document::OrbitalTransportCosts,
+) -> UniversePreviewEntry {
+    match expand_universe_entry(store, base, entry, costs) {
+        Ok(variants) => {
+            let mut total = SolverFlow::default();
+            for (flow, _) in variants {
+                for (key, amount) in flow {
+                    *total.entry(key).or_insert(0.0) += amount;
+                }
+            }
+            UniversePreviewEntry {
+                id: entry.id,
+                error: None,
+                solar_balance: located_solar_balance(store, base, &entry.mechanic),
+                flows: total
+                    .into_iter()
+                    .map(|(flow, amount)| LocatedFlow {
+                        flow,
+                        amount,
+                        rate: amount,
+                        scale: 1.0,
+                    })
+                    .collect(),
+            }
+        }
+        Err(error) => UniversePreviewEntry {
+            id: entry.id,
+            flows: vec![],
+            error: Some(error),
+            solar_balance: None,
+        },
+    }
+}
+
 /// Preview using this universe's effective settings, as in [`solve_universe`].
 pub fn preview_universe(
     store: &PrototypeStore,
@@ -353,49 +408,12 @@ pub fn preview_universe(
         .mechanics
         .iter()
         .map(|entry| {
-            let valid = if let LocatedMechanic::Local(local) = &entry.mechanic {
-                crate::validate::configured_machine(store, entry.id, &local.mechanic)
-                    .map_err(|e| e.to_string())
-            } else {
-                Ok(())
-            };
-            match valid.and_then(|()| {
-                expand_located_mechanic_with_costs(
-                    store,
-                    &base,
-                    &entry.mechanic,
-                    &project.settings.orbital_transport_costs,
-                )
-            }) {
-                Ok(variants) => {
-                    let mut total = SolverFlow::default();
-                    for (flow, _) in variants {
-                        for (key, amount) in flow {
-                            *total.entry(key).or_insert(0.0) += amount;
-                        }
-                    }
-                    UniversePreviewEntry {
-                        id: entry.id,
-                        error: None,
-                        solar_balance: located_solar_balance(store, &base, &entry.mechanic),
-                        flows: total
-                            .into_iter()
-                            .map(|(flow, amount)| LocatedFlow {
-                                flow,
-                                amount,
-                                rate: amount,
-                                scale: 1.0,
-                            })
-                            .collect(),
-                    }
-                }
-                Err(error) => UniversePreviewEntry {
-                    id: entry.id,
-                    flows: vec![],
-                    error: Some(error),
-                    solar_balance: None,
-                },
-            }
+            preview_universe_entry(
+                store,
+                &base,
+                entry,
+                &project.settings.orbital_transport_costs,
+            )
         })
         .collect();
     let sources = used_locations(

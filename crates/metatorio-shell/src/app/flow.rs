@@ -5,9 +5,8 @@ use crate::host::Host;
 use metatorio_core::{Accessibility, Context, DualVar, Location};
 use metatorio_runtime::{
     FactoryId, MechanicEntry, MechanicId, ProjectId, ProjectSnapshot, SolveSnapshot,
-    document::FactorySettings,
-    solve::SnapshotTask,
-    state::read::{ReadScope, ReadSnapshot},
+    UniverseMechanicEntry, document::FactorySettings, solve::SnapshotTask, state::read::ReadScope,
+    universe,
 };
 use metatorio_runtime::{InputVersion, analysis::AnalysisScope, validate};
 use std::sync::Arc;
@@ -35,74 +34,114 @@ pub async fn mechanic_flow_batch(
     if rows.len() > MECHANIC_FLOW_BATCH_LIMIT {
         return Err(format!("单次机制流预览最多 {MECHANIC_FLOW_BATCH_LIMIT} 行"));
     }
-    let results = read_flows(
+    let task = factory_flow_task(host.state(), project, factory, Some(revision)).await?;
+    let results = preview(
         host.state(),
-        project,
-        factory,
-        Some(revision),
-        move |scope| {
-            rows.into_iter()
-                .map(|(index, id)| scope.factory_entry(index).filter(|entry| entry.id == id))
-                .collect()
-        },
-    )
-    .await?;
-    Ok(results.into_iter().map(Result::ok).collect())
-}
-
-/// Shared by the single-row desktop command and MCP get_planning_state.
-pub(crate) async fn mechanic_flow_for(
-    state: &AppState,
-    project: ProjectId,
-    factory: FactoryId,
-    mechanic: MechanicId,
-) -> Result<Vec<(DualVar, f64)>, String> {
-    read_flows(state, project, factory, None, move |scope| {
-        vec![
-            scope
-                .index(mechanic)
-                .and_then(|index| scope.factory_entry(index)),
-        ]
-    })
-    .await?
-    .pop()
-    .ok_or("机制不存在")?
-}
-
-async fn read_flows(
-    state: &AppState,
-    project: ProjectId,
-    factory: FactoryId,
-    revision: Option<u64>,
-    select: impl FnOnce(ReadScope<'_>) -> Vec<Option<MechanicEntry>> + Send + 'static,
-) -> Result<Vec<RowPreview>, String> {
-    ensure_context_for_project_offlock(state, project).await?;
-    // Check the version and capture both settings and selected rows in
-    // one read. In particular, never clone a whole factory per page.
-    let target = AnalysisScope::Factory(factory);
-    let task = with_runtime(state, |runtime| {
-        if revision.is_some_and(|base| runtime.state.revision != base) {
-            return Err("机制流预览的工程版本已过期".into());
-        }
-        runtime
-            .settings_task(project, Some(target))
-            .map_err(|e| e.to_string())
-    })?;
-    preview(
-        state,
         task,
-        move |view| {
-            let scope = view.scope(project, target).ok_or("工厂不存在")?;
+        move |scope| {
             let settings = scope.factory_settings().ok_or("工厂不存在")?.clone();
-            Ok((settings, select(scope)))
+            let entries = rows
+                .into_iter()
+                .map(|(index, id)| scope.factory_entry(index).filter(|entry| entry.id == id))
+                .collect::<Vec<_>>();
+            Ok((settings, entries))
         },
-        move |(settings, entries), inputs, accessibility| {
+        |(settings, entries), inputs, accessibility| {
             expand_rows(
                 inputs,
                 &settings,
                 accessibility,
                 entries.iter().map(Option::as_ref),
             )
+        },
+    )
+    .await?;
+    Ok(results.into_iter().map(Result::ok).collect())
+}
+
+async fn factory_flow_task(
+    state: &AppState,
+    project: ProjectId,
+    factory: FactoryId,
+    revision: Option<u64>,
+) -> Result<SnapshotTask<ProjectSnapshot>, String> {
+    ensure_context_for_project_offlock(state, project).await?;
+    with_runtime(state, |runtime| {
+        if revision.is_some_and(|base| runtime.state.revision != base) {
+            return Err("机制流预览的工程版本已过期".into());
+        }
+        runtime
+            .settings_task(project, Some(AnalysisScope::Factory(factory)))
+            .map_err(|e| e.to_string())
+    })
+}
+
+pub(super) async fn mechanic_flow_for(
+    state: &AppState,
+    project: ProjectId,
+    factory: FactoryId,
+    mechanic: MechanicId,
+) -> Result<Vec<(DualVar, f64)>, String> {
+    let task = factory_flow_task(state, project, factory, None).await?;
+    let index = task
+        .scope()
+        .and_then(|scope| scope.index(mechanic))
+        .ok_or("机制不存在")?;
+    Ok(factory_row_preview(state, task, index).await?.1)
+}
+
+/// Return configuration and expansion together. Both come from the task's
+/// original World and catalog even if a new document has since been opened.
+pub(crate) async fn factory_row_preview(
+    state: &AppState,
+    task: SnapshotTask<ProjectSnapshot>,
+    index: usize,
+) -> Result<(MechanicEntry, Vec<(DualVar, f64)>), String> {
+    preview(
+        state,
+        task,
+        move |scope| {
+            Ok((
+                scope.factory_settings().ok_or("工厂不存在")?.clone(),
+                scope.factory_entry(index).ok_or("机制不存在")?,
+            ))
+        },
+        |(settings, entry), inputs, accessibility| {
+            let game = game_state(inputs, &settings, accessibility);
+            let flows = expand_entry(&Context::new(&inputs.store, &game), &entry)?;
+            Ok((entry, flows))
+        },
+    )
+    .await?
+}
+
+/// A located row also reports solar balance and per-row expansion errors.
+pub(crate) async fn universe_row_preview(
+    state: &AppState,
+    task: SnapshotTask<ProjectSnapshot>,
+    index: usize,
+) -> Result<(UniverseMechanicEntry, universe::UniversePreviewEntry), String> {
+    preview(
+        state,
+        task,
+        move |scope| {
+            scope
+                .universe_entry(index)
+                .ok_or_else(|| "机制不存在".into())
+        },
+        |entry, inputs, accessibility| {
+            let game = metatorio_runtime::solve::make_game_state_with_accessibility(
+                &inputs.store,
+                &inputs.project_doc,
+                accessibility,
+            );
+            let preview = universe::preview_universe_entry(
+                &inputs.store,
+                &game,
+                &entry,
+                &inputs.project_doc.settings.orbital_transport_costs,
+            );
+            (entry, preview)
         },
     )
     .await
@@ -125,7 +164,7 @@ pub async fn mechanic_columns(
 ) -> Result<Vec<MechanicColumn>, String> {
     enum Selected {
         Local(FactorySettings, MechanicEntry),
-        Located(metatorio_core::LocatedMechanic),
+        Located(UniverseMechanicEntry),
     }
     let state = host.state();
     let stale = "机制或游戏数据已更改，请重新选择";
@@ -139,8 +178,7 @@ pub async fn mechanic_columns(
     preview(
         state,
         task,
-        move |view| {
-            let rows = view.scope(project, scope).ok_or(stale)?;
+        move |rows| {
             if rows.row_id(index) != Some(id) {
                 return Err(stale.into());
             }
@@ -150,7 +188,7 @@ pub async fn mechanic_columns(
                     rows.factory_entry(index).ok_or(stale)?,
                 ),
                 AnalysisScope::Universe(_) => {
-                    Selected::Located(rows.universe_entry(index).ok_or(stale)?.mechanic)
+                    Selected::Located(rows.universe_entry(index).ok_or(stale)?)
                 }
             })
         },
@@ -162,20 +200,16 @@ pub async fn mechanic_columns(
                     .map(|flow| flow.into_iter().map(|(k, v)| (None, k, v)).collect())
                     .collect())
             }
-            Selected::Located(mechanic) => {
-                if let metatorio_core::LocatedMechanic::Local(local) = &mechanic {
-                    validate::configured_machine(&inputs.store, id, &local.mechanic)
-                        .map_err(|e| e.to_string())?;
-                }
+            Selected::Located(entry) => {
                 let game = metatorio_runtime::solve::make_game_state_with_accessibility(
                     &inputs.store,
                     &inputs.project_doc,
                     accessibility,
                 );
-                let variants = metatorio_runtime::universe::expand_located_mechanic_with_costs(
+                let variants = universe::expand_universe_entry(
                     &inputs.store,
                     &game,
-                    &mechanic,
+                    &entry,
                     &inputs.project_doc.settings.orbital_transport_costs,
                 )?;
                 Ok(variants
@@ -195,11 +229,11 @@ pub async fn mechanic_columns(
 async fn preview<S, T: Send + 'static>(
     state: &AppState,
     task: SnapshotTask<ProjectSnapshot>,
-    select: impl FnOnce(&ReadSnapshot) -> Result<S, String> + Send + 'static,
+    select: impl FnOnce(ReadScope<'_>) -> Result<S, String> + Send + 'static,
     expand: impl FnOnce(S, &ProjectSnapshot, &Accessibility) -> T + Send + 'static,
 ) -> Result<T, String> {
     let (inputs, accessibility, flows) = tokio::task::spawn_blocking(move || {
-        let selected = select(task.view())?;
+        let selected = select(task.scope().ok_or("工厂不存在")?)?;
         let inputs = task.resolve().map_err(|e| e.to_string())?;
         let accessibility = inputs.resolve_accessibility();
         let flows = expand(selected, &inputs, &accessibility);

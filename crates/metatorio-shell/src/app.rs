@@ -2257,11 +2257,12 @@ pub struct Suggestion {
 }
 
 mod flow;
-pub(crate) use flow::mechanic_flow_for;
+use flow::mechanic_flow_for;
 pub use flow::{
     MECHANIC_FLOW_BATCH_LIMIT, MechanicColumn, MechanicFlowBatch, mechanic_columns,
     mechanic_flow_batch, mechanic_flow_from_snapshot,
 };
+pub(crate) use flow::{factory_row_preview, universe_row_preview};
 
 /// 生成候选机制（与 suggest 命令共用；AutoPlan 也用它）。
 ///

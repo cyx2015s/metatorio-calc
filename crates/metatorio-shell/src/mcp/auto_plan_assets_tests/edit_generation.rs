@@ -68,6 +68,86 @@ async fn mcp_read_edit_retry_and_stale_undo_share_one_runtime_guard() {
 
 #[cfg(any(feature = "highs", feature = "microlp"))]
 #[tokio::test]
+async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_changes() {
+    use metatorio_runtime::{RuntimeState, UniverseId};
+    let _permit = GATE.acquire().await.unwrap();
+    let mcp = handler(BASE);
+    let state = mcp.host.state();
+    let project = ProjectId(1);
+    let universe = UniverseId(4);
+    let target = AnalysisScope::Universe(universe);
+    let planet = json!({"kind":"planet","name":"nauvis"});
+    let item = IdWithQuality::from("iron-plate");
+    let local = json!({"type":"local","location":planet,"mechanic":{"type":"solar",
+        "solar_panel":IdWithQuality::from("solar-panel"),
+        "accumulator":IdWithQuality::from("accumulator")}});
+    let rows = json!([
+        {"id":5, "enabled":false, "mechanic":local},
+        {"id":6, "mechanic":{"type":"rocket-export","location":planet,"item":item}},
+        {"id":7, "mechanic":{"type":"orbital-drop","location":planet,"item":item}},
+        {"id":8, "mechanic":{"type":"orbital-drop","location":{"kind":"space"},"item":item}}
+    ]);
+    state.runtime.lock().unwrap().state = RuntimeState::new(serde_json::from_value(json!({
+        "projects":[{"id":1, "context_id":"asset",
+           "universes":[{"id":4,"overrides":[{"field":"all_accessible","value":true}],"mechanics":rows}]}]
+    })).unwrap()).unwrap();
+    let full = universe_preview_offlock(&mcp.host, project, universe)
+        .await
+        .unwrap();
+    let guard = state.runtime.lock().unwrap().edit_guard(project).unwrap();
+    assert_eq!(full.mechanics.len(), 4);
+    assert!(full.mechanics[0].solar_balance.is_some());
+    assert!(
+        full.mechanics[1..3]
+            .iter()
+            .all(|r| r.error.is_none() && !r.flows.is_empty())
+    );
+    assert!(full.mechanics[3].error.is_some());
+    let request = |id| params(json!({"project":1,"universe":4,"mechanic":id}));
+    for (index, expected) in full.mechanics.iter().enumerate() {
+        let response = payload(
+            mcp.get_planning_state(request(expected.id.0))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(response["edit_guard"], json!(guard));
+        assert_eq!(response["mechanic"]["id"], expected.id.0);
+        assert_eq!(response["mechanic"]["enabled"], index != 0);
+        assert_eq!(response["expansion"], json!(expected));
+    }
+    assert!(mcp.get_planning_state(request(50)).await.is_err());
+
+    // A new catalog at the same key and revision must not replace the
+    // coefficients of a request already in flight or authorize its publication.
+    let (read, row) = PlanningRead::pin(
+        state,
+        Some(project),
+        Some(target),
+        Some(7),
+        Page {
+            offset: 0,
+            limit: 1,
+        },
+    )
+    .unwrap();
+    let row = row.unwrap();
+    let index = read.scope(project, target).unwrap().index(row.id).unwrap();
+    state
+        .runtime
+        .lock()
+        .unwrap()
+        .install_context("asset".into(), PrototypeStore::load(&json!({})).unwrap());
+    let (entry, preview) = universe_row_preview(state, row.task, index).await.unwrap();
+    assert_eq!(entry.id.0, 7);
+    assert_eq!(json!(preview), json!(full.mechanics[2]));
+    let stale = verify_expansion_read(&mcp.host, read.guard.as_ref().unwrap()).unwrap_err();
+    assert_eq!(stale.data.unwrap()["code"], "stale-read");
+    let current = payload(mcp.get_planning_state(request(7)).await.unwrap());
+    assert!(current["expansion"]["error"].is_string());
+    assert_ne!(current["edit_guard"], json!(guard));
+}
+
+#[tokio::test]
 async fn recompute_cannot_lend_a_guard_from_a_replacement_world() {
     use std::sync::atomic::{AtomicBool, Ordering};
     // Replace the World after the numerical result has been validated,
