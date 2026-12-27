@@ -34,7 +34,7 @@
     untrack(()=>runtime.loadUniverseSources(p,u)).then(values=>{if(alive)sources=values;}).catch(e=>{if(alive)error=String(e);}).finally(()=>{if(alive)loading=false;});
     return ()=>{alive=false;};
   });
-  const drag = dragOrigin(() => planningInputs.startInputDrag());
+  const drag = dragOrigin(() => planningInputs.startInputDrag(), () => { dragInputs = inputs; });
   const label=(flow:DualVar)=>presentFlow(flow,(k,n)=>runtime.localizedName(k,n)).description;
   function choose(input: typeof inputs[number]) {
     const commands = planningInputs, expected = runtime.captureEdit(project), location = input.flow.location;
@@ -71,13 +71,11 @@
       </div>
     {/if}
     <div class="rows" use:dndzone={{items:dragInputs,type:`universe-inputs-${project}-${universe.id}`,flipDurationMs:120}} onconsider={e=>{
-      drag.consider(e.detail.info);
+      if (drag.consider(e.detail.info, inputs)) dragInputs = e.detail.items;
+    }} onfinalize={e => drag.finalize(e.detail.info, inputs, commit => {
       dragInputs = e.detail.items;
-    }} onfinalize={async e=>{
-      dragInputs = e.detail.items;
-      const commit = drag.take(e.detail.info);
-      if (!commit || !await commit(dragInputs.map(input => input.id))) dragInputs = inputs;
-    }}>
+      return commit(dragInputs.map(input => input.id));
+    })}>
     {#each dragInputs as input (input.id)}
       <div class="input-row" data-external-input-id={input.id}>
         <LocationPicker {project} value={input.flow.location} label="外部输入地点"

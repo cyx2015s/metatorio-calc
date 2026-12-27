@@ -58,16 +58,16 @@
     dragInputs = externalInputs;
   });
 
-  const drag = dragOrigin(() => inputs.startInputDrag());
-  function handleInputsConsider(event: CustomEvent<DndEvent<ExternalInput>>) {
-    drag.consider(event.detail.info);
-    dragInputs = event.detail.items;
+  const drag = dragOrigin(() => inputs.startInputDrag(), () => { dragInputs = externalInputs; });
+  function handleInputsConsider({detail}: CustomEvent<DndEvent<ExternalInput>>) {
+    if (drag.consider(detail.info, externalInputs)) dragInputs = detail.items;
   }
 
-  async function handleInputsFinalize(event: CustomEvent<DndEvent<ExternalInput>>) {
-    dragInputs = event.detail.items;
-    const commit = drag.take(event.detail.info);
-    if (!commit || !await commit(dragInputs.map(input => input.id))) dragInputs = externalInputs;
+  function handleInputsFinalize({detail}: CustomEvent<DndEvent<ExternalInput>>) {
+    return drag.finalize(detail.info, externalInputs, commit => {
+      dragInputs = detail.items;
+      return commit(dragInputs.map(input => input.id));
+    });
   }
 
   /** 流的显示名：物品/流体/实体优先本地化名，否则内部 id。 */

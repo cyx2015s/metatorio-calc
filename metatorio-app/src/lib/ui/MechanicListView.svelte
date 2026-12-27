@@ -185,27 +185,27 @@
     const { scope } = actions.commands;
     return { scope, owner: runtime.settingsOwner, expected: runtime.captureEdit(scope.project) };
   }
-  const drag = dragOrigin(() => filterActive || groupLocations ? undefined : captureDrag());
+  const drag = dragOrigin(
+    () => filterActive || groupLocations ? undefined : captureDrag(),
+    () => { dragGroups = committed; },
+  );
   function handleMechanicsConsider(event: CustomEvent<DndEvent<DragItem>>) {
     const { info, items } = event.detail;
-    drag.consider(info);
-    if (filterActive || groupLocations) return;
+    if (!drag.consider(info, committed) || filterActive || groupLocations) return;
     if (items.some(item => !contents.has(item.key))) return;
     dragGroups = items;
   }
   function handleMechanicsFinalize(event: CustomEvent<DndEvent<DragItem>>) {
     const { info, items } = event.detail;
-    const source = drag.take(info);
-    if (!source || source.owner !== runtime.settingsOwner || filterActive || groupLocations
-        || items.length !== committed.length || items.some(item => !contents.has(item.key))
-        || items.every((item, i) => item.key === committed[i].key)) {
-      dragGroups = committed;
-      return;
-    }
-    dragGroups = items;
-    const order = items.flatMap(({ key }) => contents.get(key)!.entries.map(entry => entry.id));
-    runtime.mechanicCommands(source.scope, source.expected).reorderMechanics(order)
-      .catch(() => { dragGroups = committed; });
+    return drag.finalize(info, committed, source => {
+      if (!source || source.owner !== runtime.settingsOwner || filterActive || groupLocations
+          || items.length !== committed.length || items.some(item => !contents.has(item.key))
+          || items.every((item, i) => item.key === committed[i].key)) return;
+      dragGroups = items;
+      const order = items.flatMap(({ key }) => contents.get(key)!.entries.map(entry => entry.id));
+      return runtime.mechanicCommands(source.scope, source.expected).reorderMechanics(order)
+        .catch(() => {}); // The store displays rejected edits.
+    });
   }
 </script>
 

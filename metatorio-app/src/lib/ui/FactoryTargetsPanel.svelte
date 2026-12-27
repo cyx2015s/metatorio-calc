@@ -2,7 +2,7 @@
   import TargetAmount from './TargetAmount.svelte';
   import { rateUnit } from '$lib/target-rate';
   import { reorderIds } from '$lib/reorder';
-  import { dndzone, type DndEventInfo } from 'svelte-dnd-action';
+  import { dndzone } from 'svelte-dnd-action';
   import { dragOrigin } from './drag';
   import { runtime, type EditGuard } from '$lib/runtime/store.svelte';
   import type { TableEdit } from '$lib/runtime/table-message';
@@ -89,21 +89,12 @@
     input.value = String(read() ?? '');
   }
 
-  const drag = dragOrigin(() => runtime.captureEdit(scope.project));
-  async function reorder(info: DndEventInfo, order: number[], read: () => {id: number}[], move: (id: number, position: number) => TableEdit) {
-    const owner = inputs;
-    const expected = drag.take(info);
-    let accepted = false;
-    if (expected) {
-      accepted = true;
-      await reorderIds(order, read, async (id, position) => {
-        accepted = !!await owner.writeTarget(move(id, position), expected);
-      }).catch(() => { accepted = false; });
-    }
-    if (!accepted && owner === inputs) {
-      rows = targets;
-      resetExpressions();
-    }
+  const capture = () => runtime.captureEdit(scope.project);
+  const targetDrag = dragOrigin(capture, () => { rows = targets; });
+  const expressionDrag = dragOrigin(capture, resetExpressions);
+  function reorder(expected: EditGuard, order: number[], read: () => {id: number}[], move: (id: number, position: number) => TableEdit) {
+    return reorderIds(order, read, (id, position) =>
+      inputs.writeTarget(move(id, position), expected)).catch(() => {});
   }
 </script>
 <section class="panel targets-panel" data-guide="targets">
@@ -117,12 +108,13 @@
   </button>
   {#if targetsOpen}
     <div class="rows" use:dndzone={{items:rows,type:`targets-${scope.kind ?? 'factory'}-${scope.factory}`,flipDurationMs:120}}
-      onconsider={e => { drag.consider(e.detail.info); rows = e.detail.items; }} onfinalize={e => {
+      onconsider={e => { if (targetDrag.consider(e.detail.info, targets)) rows = e.detail.items; }}
+      onfinalize={e => targetDrag.finalize(e.detail.info, targets, expected => {
         rows = e.detail.items;
         const read = reader();
-        return reorder(e.detail.info, rows.map(t => t.id), () => read()?.targets ?? [],
+        return reorder(expected, rows.map(t => t.id), () => read()?.targets ?? [],
           (target, position) => ({target: {reorder: {target, position}}}));
-      }}>
+      })}>
       {#each rows as target (target.id)}
         <div class="row-item target-row">
           {#if target.location}<LocationPicker project={scope.project} value={target.location} label="目标地点" onChange={(location, expected)=>setTarget(target,target.flow,expected,location)} />{/if}
@@ -147,12 +139,13 @@
   </button>
   {#if expressionsOpen}
     <div use:dndzone={{items:exprRows,type:`expressions-${scope.kind??'factory'}-${scope.factory}`,flipDurationMs:120}}
-      onconsider={e => { drag.consider(e.detail.info); exprRows = e.detail.items; }} onfinalize={e => {
-      exprRows = e.detail.items;
-      const read = reader();
-      return reorder(e.detail.info, exprRows.map(e => e.id), () => read()?.target_expressions ?? [],
-        (expression, position) => ({'target-expression': {reorder: {expression, position}}}));
-    }}>
+      onconsider={e => { if (expressionDrag.consider(e.detail.info, expressions)) exprRows = e.detail.items; }}
+      onfinalize={e => expressionDrag.finalize(e.detail.info, expressions, expected => {
+        exprRows = e.detail.items;
+        const read = reader();
+        return reorder(expected, exprRows.map(e => e.id), () => read()?.target_expressions ?? [],
+          (expression, position) => ({'target-expression': {reorder: {expression, position}}}));
+      })}>
     {#each exprRows as expression (expression.id)}
       <div class="expr-card">
         <div class="row-item expr-head">
@@ -166,14 +159,15 @@
           <button class="icon-btn danger" title="移除表达式" onclick={()=>inputs.writeTarget({'target-expression':{remove:{expression:expression.id}}})}>×</button>
         </div>
         <div use:dndzone={{items:expression.terms,type:`expression-terms-${expression.id}`,flipDurationMs:120}}
-          onconsider={e => { drag.consider(e.detail.info); expression.terms = e.detail.items; }} onfinalize={e => {
-          expression.terms = e.detail.items;
-          const read = reader(), id = expression.id;
-          return reorder(e.detail.info, expression.terms.map(t => t.id), () => read()?.target_expressions.find(e => e.id === id)?.terms ?? [],
-            (term, position) => ({
-              'target-expression': {'reorder-term': {expression: id, term, position}},
-            }));
-        }}>
+          onconsider={e => { if (expressionDrag.consider(e.detail.info, expressions)) expression.terms = e.detail.items; }}
+          onfinalize={e => expressionDrag.finalize(e.detail.info, expressions, expected => {
+            expression.terms = e.detail.items;
+            const read = reader(), id = expression.id;
+            return reorder(expected, expression.terms.map(t => t.id), () => read()?.target_expressions.find(e => e.id === id)?.terms ?? [],
+              (term, position) => ({
+                'target-expression': {'reorder-term': {expression: id, term, position}},
+              }));
+          })}>
         {#each expression.terms as term (term.id)}
           <div class="row-item expr-term">
             {#if term.location}<LocationPicker project={scope.project} value={term.location} label="表达式项地点" onChange={(location, expected)=>editTerm(expression.id,term,term.flow,expected,location)} />{/if}
