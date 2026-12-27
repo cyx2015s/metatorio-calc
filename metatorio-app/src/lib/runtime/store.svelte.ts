@@ -381,7 +381,7 @@ class RuntimeStore {
     });
     // 外部（MCP dispatch）改动文档后，拉取最新快照，实现「外部 agent + 用户」
     // 在同一个界面上实时并存协同。
-    onDocumentChanged((revision) => {
+    const subscribed = onDocumentChanged((revision) => {
       if (typeof revision === 'number') {
         this.revision = Math.max(this.revision, revision);
         if (this.document && revision <= this.publishedRevision) return;
@@ -395,6 +395,9 @@ class RuntimeStore {
       this.setOperationError(diagnostics.length === 1 ? diagnostics[0] : {code: "command-failed", message: diagnostics.map(error => error.message).join("；"),
         no_provider: diagnostics.flatMap(error => error.no_provider), no_consumer: diagnostics.flatMap(error => error.no_consumer), flows: diagnostics.flatMap(error => error.flows)});
     });
+    // A write during subscription may have no listener yet. Capture the
+    // initial document after registration, including any such writes.
+    await subscribed.catch(error => this.setOperationError(error));
     try {
       await this.refresh();
       await this.refreshContexts();
@@ -424,7 +427,13 @@ class RuntimeStore {
           let generation: number;
           do {
             generation = this.refreshGeneration;
-            await this.refreshSnapshot(generation);
+            try {
+              await this.refreshSnapshot(generation);
+            } catch (error) {
+              // A newer notification shares this task. Read it from the last
+              // accepted base even if the obsolete request failed.
+              if (generation === this.refreshGeneration) throw error;
+            }
           } while (generation !== this.refreshGeneration);
         } finally {
           this.refreshTask = null;

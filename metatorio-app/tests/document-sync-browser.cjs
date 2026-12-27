@@ -134,14 +134,15 @@ function installServer({fixture, games}) {
     const started = new Promise(resolve => start = resolve);
     const gate = new Promise(resolve => release = resolve);
     hold = {command, start, gate};
-    return {started, release};
+    return {started, release, fail: () => release(new Error('sync IPC failed'))};
   }
   async function reply(command, value) {
     if (hold?.command === command) {
       const blocked = hold;
       hold = null;
       blocked.start();
-      await blocked.gate;
+      const error = await blocked.gate;
+      if (error) throw error;
     }
     return value;
   }
@@ -150,6 +151,13 @@ function installServer({fixture, games}) {
     install: generation => versions = generation == null ? [] : [[project.id, generation]],
     emit: (event, payload) => listeners.get(event)({payload}),
     rejectNextSolve: () => rejectSolve = true,
+    addTarget(base, flow) {
+      factory.targets.push({id:1000 + revision, flow, amount:1});
+      patch = {kind:'factory-table', base, project:project.id, factory:factory.id,
+        table:{targets:factory.targets}};
+      history = {can_undo:true, can_redo:false, undo_label:'add ' + flow};
+      revision++;
+    },
     swapSibling() {
       [project.universes, fixture.saved] = [fixture.saved ?? [], project.universes];
       patch = undefined;
@@ -189,6 +197,11 @@ function installServer({fixture, games}) {
   };
   ipc.invoke = async (command, args = {}) => {
     if (command === 'plugin:event|listen') {
+      if (fixture?.lateListener && args.event === 'document-changed') {
+        // An external edit finishes before this listener can receive it.
+        await Promise.resolve();
+        edit(0, false);
+      }
       listeners.set(args.event, callbacks.get(args.handler));
       if (args.event === 'document-changed') changed = callbacks.get(args.handler);
       // Wait for the callback *inside* listener registration. Waiting for
@@ -516,9 +529,47 @@ async function regressions(browser, url) {
     return [failed, safe, r.captureEdit(1).revision === revision + 1, before !== r.document];
   });
   assert.deepEqual(rejected, [true, true, true, true]);
+  // A failed older request cannot consume a newer document event.
+  // The retry still addresses the last *accepted* revision.
+  const recovered = await page.evaluate(async () => {
+    const r = window.__syncProbe.runtime, s = window.__server;
+    const base = r.captureEdit(1).revision, before = r.selectedFactory;
+    const begin = s.stats.length;
+    const old = s.delay('sync_document');
+    s.addTarget(base, 'Electricity');
+    const refreshing = r.refresh();
+    await old.started;
+    s.addTarget(base, 'Heat');
+    s.notify();
+    old.fail();
+    await refreshing;
+    const merged = r.selectedFactory;
+    const calls = s.stats.slice(begin).map(m => [m.kind, m.base - base]);
+    const live = s.delay('sync_document');
+    const pending = r.refresh();
+    await live.started;
+    live.fail();
+    const failed = await pending.then(() => false, () => true);
+    return {calls, failed, kept:r.selectedFactory === merged && merged.mechanics === before.mechanics,
+      added:merged.targets.slice(before.targets.length).map(x => x.flow),
+      revision:r.captureEdit(1).revision - base, history:r.history.undo_label};
+  });
+  assert.deepEqual(recovered, {
+    calls:[['factory-table',0],['factory-table',0]], failed:true, kept:true,
+    added:['Electricity','Heat'], revision:2, history:'add Heat',
+  });
   assert.deepEqual(restarted, {replies:['current','full'], changed:true, session:true, sameRevision:true, reset:true});
   await close();
   console.log(mode, 'document sync, races, history, identity, filtering and drag passed');
+}
+
+async function lateSubscription(browser, url) {
+  const {page, close} = await open(browser, url, 4, {lateListener:true});
+  assert.deepEqual(await page.evaluate(() => {
+    const {runtime:r} = window.__syncProbe;
+    return [r.captureEdit(1).revision, r.selectedFactory.mechanics[0].enabled, r.history.can_undo];
+  }), [1, false, true]);
+  await close();
 }
 
 async function gameRaces(browser, url) {
@@ -1191,6 +1242,7 @@ async function benchmark(browser, url, n, fixture, merged, full) {
 
 withSite(async (browser, url) => {
   await regressions(browser,url);
+  await lateSubscription(browser,url);
   await gameRaces(browser,url);
   await workspaceEvents(browser,url);
   await universeEdits(browser,url);
