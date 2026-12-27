@@ -72,7 +72,6 @@ impl DocumentWorld {
             root,
             instance: live.instance,
             issued: live.issued.clone(),
-            frames: OnceLock::new(),
         }
     }
 

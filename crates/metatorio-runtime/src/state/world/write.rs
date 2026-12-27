@@ -6,7 +6,6 @@ use rows::{CatalogId, Constraints};
 
 impl DocumentWorld {
     pub(in crate::state) fn finish_edit(&mut self) -> bool {
-        self.frames.take();
         let version = if InspectionSettings::present(&self.w) {
             crate::document::INSPECTION_SETTINGS_SCHEMA_VERSION
         } else if builtin_settings().has_overrides(&self.w) {

@@ -45,7 +45,6 @@ impl<'a> Edit<'a> {
     // normalizing old file versions or invalidating numerical caches.
     pub(super) fn publish(self, label: &'static str) -> &'a mut RuntimeState {
         let state = self.state;
-        state.views.advance(state.history.key(), self.rev);
         state
             .history
             .record(&self.world, self.row, self.focus, label, self.rev);

@@ -41,7 +41,6 @@ impl RuntimeState {
         }
         self.history = history;
         self.world = world;
-        self.views = Default::default();
         Ok(())
     }
 

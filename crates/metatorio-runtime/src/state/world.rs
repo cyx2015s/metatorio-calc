@@ -5,24 +5,22 @@ use super::*;
 use crate::settings::{InspectionRegistry, InspectionSettings};
 use crate::{UniverseDocument, UniverseId, settings::builtin_settings};
 use metatorio_ecs::{Entity, EntityLinks, EntityMap, World};
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::collections::BTreeMap;
 
 pub(super) mod flows;
 mod plan;
 mod production;
 pub mod read;
 mod restore;
-mod views;
-mod write;
-pub(super) use views::Views;
 mod tree;
+mod write;
 use tree::*;
 mod quality;
 mod rows;
 pub use rows::Enabled;
 mod guard;
+pub use guard::SolveGenerations;
 pub(super) use guard::ordered;
-pub use guard::{Generations, SolveGenerations};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ChildOf(pub Entity);
@@ -110,7 +108,6 @@ pub(super) struct DocumentWorld {
     // Project IDs also address open file bindings. Never reuse even a
     // closed ID from a discarded branch for another import.
     issued: Arc<BTreeSet<ProjectId>>,
-    frames: OnceLock<Arc<Generations>>,
 }
 
 impl DocumentWorld {
@@ -132,7 +129,6 @@ impl DocumentWorld {
             root,
             instance: Self::next_instance(),
             issued: Arc::new(doc.projects.iter().map(|p| p.id).collect()),
-            frames: OnceLock::new(),
         }
     }
     pub(super) fn inspectors(&self) -> &Arc<InspectionRegistry> {

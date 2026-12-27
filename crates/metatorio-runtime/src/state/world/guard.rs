@@ -98,39 +98,6 @@ pub(super) fn changed(w: &World, e: Entity) -> u64 {
     w.get::<Changed>(e).map_or(0, |v| v.0)
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Frame {
-    versions: Dependencies,
-    rows: HashMap<MechanicId, u64>,
-}
-
-/// A point-in-time view for native readers. Never updated in parallel
-/// with live mutations. Edit guards resolve against the World directly.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Generations(HashMap<(ProjectId, AnalysisScope), Frame>);
-impl Generations {
-    pub fn mechanic(
-        &self,
-        project: ProjectId,
-        scope: AnalysisScope,
-        id: MechanicId,
-    ) -> Option<u64> {
-        let frame = self.0.get(&(project, scope))?;
-        Some(
-            frame
-                .versions
-                .inputs
-                .max(frame.rows.get(&id).copied().unwrap_or(0)),
-        )
-    }
-    pub fn solve(&self, project: ProjectId, scope: AnalysisScope) -> Option<u64> {
-        Some(self.0.get(&(project, scope))?.versions.solve)
-    }
-    pub fn planning(&self, project: ProjectId, scope: AnalysisScope) -> Option<u64> {
-        Some(self.0.get(&(project, scope))?.versions.planning)
-    }
-}
-
 impl DocumentWorld {
     pub(super) fn dependencies(&self, project: Entity, scope: Entity) -> Dependencies {
         let base = deps(&self.w, project);
@@ -161,30 +128,6 @@ impl DocumentWorld {
                 );
             }
         }
-    }
-    pub(in crate::state) fn snapshot(&self) -> Arc<Generations> {
-        self.frames
-            .get_or_init(|| {
-                let mut view = Generations::default();
-                self.scopes(|p, s, versions| {
-                    view.0.insert(
-                        (p, s),
-                        Frame {
-                            versions,
-                            ..Default::default()
-                        },
-                    );
-                });
-                for (project, scope, id, stamp) in mechanism::rows::<Changed>(&self.w) {
-                    if let Some(frame) = view.0.get_mut(&(project, scope))
-                        && stamp.0 > frame.versions.inputs
-                    {
-                        frame.rows.insert(id, stamp.0);
-                    }
-                }
-                Arc::new(view)
-            })
-            .clone()
     }
     pub(in crate::state) fn solve_generations(&self) -> SolveGenerations {
         let mut result = SolveGenerations::default();
@@ -270,7 +213,6 @@ impl DocumentWorld {
         if old == new {
             return false;
         }
-        self.frames.take();
         let project = self.project(p).expect("published project");
         if old.shared != new.shared {
             set_default_revision(&mut self.w, project, fields::QualityLimit::KEY, revision);

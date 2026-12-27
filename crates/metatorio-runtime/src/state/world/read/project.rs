@@ -68,6 +68,15 @@ impl<'a> ReadProject<'a> {
             .0
             .as_deref()
     }
+    /// An effective field is borrowed from its owning entity. Change it with
+    /// a transaction so that dependent scopes and history advance together.
+    ///
+    /// ```compile_fail
+    /// use metatorio_runtime::{RuntimeState, settings::fields::Milestones};
+    /// let mut state = RuntimeState::default();
+    /// let project = state.project_rows().next().unwrap();
+    /// project.setting::<Milestones>().unwrap().clear();
+    /// ```
     pub fn setting<F: SettingField>(self) -> Result<&'a F::Value, RuntimeError> {
         Setting::<F>::resolve(&self.document.w, self.id)
     }

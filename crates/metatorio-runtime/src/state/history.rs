@@ -49,9 +49,6 @@ impl History {
         }
     }
 
-    pub(super) fn key(&self) -> u64 {
-        self.frames[self.cursor].authored
-    }
     pub(super) fn can_undo(&self) -> bool {
         self.cursor > 0
     }

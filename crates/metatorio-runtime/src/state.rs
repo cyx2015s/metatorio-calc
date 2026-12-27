@@ -33,7 +33,7 @@ mod settings;
 use history::History;
 mod sync;
 pub use sync::{DocumentSync, DocumentUpdate};
-pub use world::{Changed, ChildOf, Enabled, Generations, SolveGenerations, read};
+pub use world::{Changed, ChildOf, Enabled, SolveGenerations, read};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -60,7 +60,6 @@ use crate::message::{
 #[derive(Debug, PartialEq)]
 pub struct RuntimeState {
     world: DocumentWorld,
-    views: world::Views,
     pub revision: u64,
     pub dirty_projects: BTreeSet<ProjectId>,
     // Kept outside history and project files. An import warning follows
@@ -78,7 +77,6 @@ impl Clone for RuntimeState {
     fn clone(&self) -> Self {
         Self {
             world: self.world.independent(),
-            views: Default::default(),
             history: self.history.clone(),
             revision: self.revision,
             dirty_projects: self.dirty_projects.clone(),
@@ -147,7 +145,6 @@ impl RuntimeState {
         Self {
             import_notices,
             history: History::new(&world),
-            views: Default::default(),
             world,
             revision: 0,
             dirty_projects: BTreeSet::new(),
@@ -223,12 +220,6 @@ impl RuntimeState {
         edit.commit_edit(outcome, label, store)
     }
 
-    /// Read-only companion to document_snapshot(). Native views can keep it
-    /// across frames without holding a runtime lock.
-    pub fn generations(&self) -> Arc<Generations> {
-        self.world.snapshot()
-    }
-
     /// 当前撤销/重做可用性（随每次 DispatchResult 回传，也供只读查询）。
     pub fn history_status(&self) -> HistoryStatus {
         HistoryStatus {
@@ -264,7 +255,6 @@ impl RuntimeState {
         }) {
             return self.finish(Outcome::none());
         }
-        let old = self.history.key();
         let rev = self
             .revision
             .checked_add(1)
@@ -317,7 +307,6 @@ impl RuntimeState {
                 self.dirty_projects.remove(&p);
             }
         }
-        self.views.advance(old, self.history.key());
         self.world = next;
         self.revision = rev;
         let mut result = self.finish(outcome)?;
