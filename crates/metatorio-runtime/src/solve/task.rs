@@ -69,6 +69,12 @@ impl<T> SnapshotTask<T> {
         &self.view
     }
 
+    /// Address captured with the World. A worker queue can check it
+    /// before looking up a result, without materializing the table.
+    pub fn scope_key(&self) -> Option<(ProjectId, AnalysisScope)> {
+        Some((self.project, self.target?))
+    }
+
     /// Borrow the precise table selected when this task was captured.
     /// Project-wide computations have no table.
     pub fn scope(&self) -> Option<crate::state::read::ReadScope<'_>> {

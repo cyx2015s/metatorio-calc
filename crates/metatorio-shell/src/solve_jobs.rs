@@ -21,39 +21,12 @@ use std::time::Duration;
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     FactoryId, ProjectId, SolveSnapshot,
+    analysis::AnalysisScope,
     solve::{FixedSnapshot, InputVersion, SnapshotTask, WorkspaceId},
 };
 use metatorio_solver::control::CancellationToken;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
-pub trait JobSnapshot: Clone + Send + Sync + 'static {
-    /// Custom snapshots without a replaceable World retain the original
-    /// revision/epoch/store contract. Runtime snapshots also carry ownership.
-    fn workspace(&self) -> Option<WorkspaceId> {
-        None
-    }
-    fn revision(&self) -> u64;
-    fn epoch(&self) -> u64;
-    fn store(&self) -> &Arc<PrototypeStore>;
-}
-// 各专用快照通过 Deref 共享项目输入身份。
-impl<S> JobSnapshot for S
-where
-    S: std::ops::Deref<Target = metatorio_runtime::ProjectSnapshot> + Clone + Send + Sync + 'static,
-{
-    fn workspace(&self) -> Option<WorkspaceId> {
-        Some(self.workspace_id())
-    }
-    fn revision(&self) -> u64 {
-        self.revision
-    }
-    fn epoch(&self) -> u64 {
-        self.accessibility_epoch
-    }
-    fn store(&self) -> &Arc<PrototypeStore> {
-        &self.store
-    }
-}
 /// 求解的调度键：一个工厂的求解彼此无关，因此按工厂并行。
 /// Numerical queues have a specific ID type. The combined planning queue
 /// carries the tagged scope, including when both tables contain ID 1.
@@ -74,11 +47,11 @@ struct Slot<R> {
     last: Option<Cached<R>>,
 }
 
-/// Identity of one numerical problem, not of a view. Untracked legacy
-/// documents may be read, but their results must not enter the cache.
+/// A reader of labels and a numerical solve may share an address. Only
+/// numerical readers are allowed to reuse results across revisions.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Basis {
-    Document(Option<WorkspaceId>, u64, u64),
+    Document(InputVersion),
     Inputs(WorkspaceId, u64, u64),
     Untracked(InputVersion),
 }
@@ -159,7 +132,7 @@ impl<
     R: Clone + Send + 'static,
     E: From<String> + Send + 'static,
     S: Send + 'static,
-    K: std::hash::Hash + Eq + Send + 'static,
+    K: std::hash::Hash + Eq + Into<AnalysisScope> + Copy + Send + 'static,
 > SolveJobs<R, E, S, K>
 {
     /// MCP `auto_plan` 会立刻返回 running 状态；后台作业的排队/执行等待上限
@@ -279,32 +252,39 @@ impl<
     where
         E: From<metatorio_runtime::RuntimeError>,
     {
-        let task = take()?;
+        let task = Self::checked(key, take()?)?;
         self.run_once(key, move || compute(task.resolve()?)).await
     }
 
-    /// Whole-document clients retain revision semantics. Only callers
-    /// that depend solely on the numerical model use run_numeric.
+    fn checked(key: SolveKey<K>, task: SnapshotTask<S>) -> Result<SnapshotTask<S>, E> {
+        if task.scope_key() != Some((key.0, key.1.into())) {
+            return Err(E::from("求解任务与队列的项目或工厂不一致".to_owned()));
+        }
+        Ok(task)
+    }
+
+    /// Cache one revision-sensitive computation per queue. Use a dedicated
+    /// queue for each computation. Capture a task under the runtime lock;
+    /// its projection runs off-lock, only on a cache miss. A detached DTO
+    /// can have different rows under an unchanged revision and is ineligible.
+    ///
+    /// ```compile_fail
+    /// use metatorio_runtime::{FactoryId,ProjectId,SolveSnapshot};
+    /// use metatorio_shell::solve_jobs::SolveJobs;
+    /// async fn detached(draft: SolveSnapshot) {
+    ///     let jobs = SolveJobs::<bool>::default();
+    ///     let key = (ProjectId(1), FactoryId(2));
+    ///     jobs.run(key, || Ok(draft.clone()), |s| Ok(s.factory_doc.strict_source)).await.unwrap();
+    /// }
+    /// ```
     pub async fn run<F, G>(&self, key: SolveKey<K>, take: F, compute: G) -> Result<R, E>
     where
-        S: JobSnapshot,
-        F: FnMut() -> Result<S, E> + Send,
+        F: FnMut() -> Result<SnapshotTask<S>, E> + Send,
         G: Fn(&S) -> Result<R, E> + Send + Sync + 'static,
     {
-        self.read(
-            key,
-            take,
-            move |s| compute(&s),
-            |s| {
-                (
-                    Basis::Document(s.workspace(), s.revision(), s.epoch()),
-                    s.revision(),
-                    s.store(),
-                )
-            },
-        )
-        .await
-        .map(|v| v.0)
+        self.read(key, take, compute, |s| Basis::Document(s.version()))
+            .await
+            .map(|v| v.0)
     }
 
     /// The second return value is the document revision at which the
@@ -319,57 +299,50 @@ impl<
         F: FnMut() -> Result<SnapshotTask<S>, E> + Send,
         G: Fn(&S) -> Result<R, E> + Send + Sync + 'static,
     {
-        self.read(
-            key,
-            take,
-            move |task| {
-                let snapshot = task.resolve().map_err(|e| E::from(e.to_string()))?;
-                compute(&snapshot)
-            },
-            |task| {
-                let version = task.version();
-                let basis = match task.numerical_key() {
-                    Some((owner, generation, context)) => Basis::Inputs(owner, generation, context),
-                    None => Basis::Untracked(version),
-                };
-                (basis, version.revision, task.store())
-            },
-        )
+        self.read(key, take, compute, |task| match task.numerical_key() {
+            Some((owner, generation, context)) => Basis::Inputs(owner, generation, context),
+            None => Basis::Untracked(task.version()),
+        })
         .await
     }
 
     // Inspect a request's provenance before deciding whether it needs a
     // worker. In particular, a cache hit or successful revalidation must
     // never build a factory projection or access the prototype graph.
-    async fn read<T: Send + 'static>(
+    async fn read(
         &self,
         key: SolveKey<K>,
-        mut take: impl FnMut() -> Result<T, E> + Send,
-        compute: impl Fn(T) -> Result<R, E> + Send + Sync + 'static,
-        identify: fn(&T) -> (Basis, u64, &Arc<PrototypeStore>),
+        mut take: impl FnMut() -> Result<SnapshotTask<S>, E> + Send,
+        compute: impl Fn(&S) -> Result<R, E> + Send + Sync + 'static,
+        basis: fn(&SnapshotTask<S>) -> Basis,
     ) -> Result<(R, u64), E> {
         let mut slot = self.reserve(key).await?;
         let compute = Arc::new(compute);
-        let mut snapshot = take()?;
+        let mut capture = || Self::checked(key, take()?);
+        let mut snapshot = capture()?;
         for _ in 0..MAX_ROUNDS {
-            let (token, revision, store) = identify(&snapshot);
+            let token = basis(&snapshot);
             if let Some(cached) = &slot.last
-                && cached.matches(token, store)
+                && cached.matches(token, snapshot.store())
             {
                 let result = cached.result.clone();
                 self.remember(slot);
-                return Ok((result, revision));
+                return Ok((result, snapshot.version().revision));
             }
-            let store = store.clone();
+            let store = snapshot.store().clone();
             let task = compute.clone();
-            let (returned, result) = self.run_locked(slot, move || task(snapshot)).await?;
+            let (returned, result) = self
+                .run_locked(slot, move || {
+                    let inputs = snapshot.resolve().map_err(|e| E::from(e.to_string()))?;
+                    task(&inputs)
+                })
+                .await?;
             slot = returned;
             let result = result?;
             // Re-read while still holding the per-factory slot. A different
             // UI revision may still have the same input generation.
-            snapshot = take()?;
-            let (current, revision, current_store) = identify(&snapshot);
-            if token == current && Arc::ptr_eq(&store, current_store) {
+            snapshot = capture()?;
+            if token == basis(&snapshot) && Arc::ptr_eq(&store, snapshot.store()) {
                 if !matches!(token, Basis::Untracked(..)) {
                     let previous = slot.last.replace(Cached {
                         basis: token,
@@ -379,7 +352,7 @@ impl<
                     self.remember(slot);
                     drop(previous);
                 }
-                return Ok((result, revision));
+                return Ok((result, snapshot.version().revision));
             }
         }
         Err(E::from(
@@ -399,9 +372,7 @@ mod tests {
         AppMessage, ApplicationAction, FactoryAction, FactoryTemplate, ProjectAction, ScopeAction,
         TableAction,
     };
-    use metatorio_runtime::{
-        ProjectId, Runtime, SolveResult, SolveStatus, analysis::AnalysisScope,
-    };
+    use metatorio_runtime::{ProjectId, Runtime, SolveResult, SolveStatus};
 
     /// 造一个带项目/工厂的最小 runtime（内置示例 dump）。
     fn demo_runtime() -> (StdMutex<Runtime>, ProjectId, FactoryId) {
@@ -436,22 +407,6 @@ mod tests {
             .next()
             .unwrap();
         (StdMutex::new(runtime), project, factory)
-    }
-
-    fn snapshot_fn(
-        runtime: &Arc<StdMutex<Runtime>>,
-        project: ProjectId,
-        factory: FactoryId,
-    ) -> impl Fn() -> Result<SolveSnapshot, String> + Send + Sync + 'static {
-        // Whole-document jobs still test revision identity. Only capture the
-        // World under the lock, just like the numerical path below.
-        let capture = task_fn(runtime, project, factory);
-        move || {
-            capture()?
-                .resolve()
-                .map(FixedSnapshot::into_inner)
-                .map_err(|e| e.to_string())
-        }
     }
 
     fn task_fn(
@@ -491,6 +446,42 @@ mod tests {
             .map(|(factory, _)| (project, factory))
             .collect();
         (Arc::new(StdMutex::new(r)), keys)
+    }
+
+    #[tokio::test]
+    async fn queued_snapshots_must_belong_to_their_scheduler_key() {
+        let (runtime, keys) = working_set();
+        let [a, b] = [keys[0], keys[1]];
+        let jobs = SolveJobs::<FactoryId>::default();
+        let right = task_fn(&runtime, a.0, a.1);
+        let wrong = task_fn(&runtime, b.0, b.1);
+        let id = |s: &SolveSnapshot| Ok(s.factory);
+        assert!(jobs.run_numeric(a, &wrong, id).await.is_err());
+        assert!(jobs.run(a, &wrong, id).await.is_err());
+        assert!(!jobs.has_validated_result(a));
+
+        // Re-check after work too, even when a caller has changed selection.
+        let mut capture = 0;
+        let reply = jobs
+            .run_numeric(
+                a,
+                || {
+                    capture += 1;
+                    if capture == 1 { right() } else { wrong() }
+                },
+                id,
+            )
+            .await;
+        assert!(reply.is_err());
+        assert!(!jobs.has_validated_result(a));
+        assert_eq!(jobs.run_numeric(a, &right, id).await.unwrap().0, a.1);
+        assert!(jobs.run_numeric(a, &wrong, id).await.is_err());
+
+        let plans = SolveJobs::<(), metatorio_runtime::Diagnostic>::for_auto_plan();
+        let result = plans
+            .plan(a, || wrong().map_err(Into::into), |s| Ok(s.factory))
+            .await;
+        assert!(result.is_err());
     }
 
     #[tokio::test]
@@ -717,7 +708,7 @@ mod tests {
         let runtime = Arc::new(runtime);
         let jobs = SolveJobs::<SolveResult>::default();
         let key = (project, factory);
-        jobs.run(key, snapshot_fn(&runtime, project, factory), move |_| {
+        jobs.run(key, task_fn(&runtime, project, factory), move |_| {
             Ok(fake_result(project, factory, 7.))
         })
         .await
@@ -726,7 +717,7 @@ mod tests {
             assert_eq!(jobs.run_once(key, move || Ok(n)).await.unwrap(), n);
         }
         let solved = jobs
-            .run(key, snapshot_fn(&runtime, project, factory), |_| {
+            .run(key, task_fn(&runtime, project, factory), |_| {
                 panic!("the cached solve should still be valid")
             })
             .await
@@ -738,7 +729,7 @@ mod tests {
     async fn replacement_world_with_identical_versions_invalidates_cache_and_worker() {
         let (runtime, project, factory) = demo_runtime();
         let runtime = Arc::new(runtime);
-        let take = snapshot_fn(&runtime, project, factory);
+        let take = task_fn(&runtime, project, factory);
         let key = (project, factory);
         // A different file in the same host. Do not derive its contents or
         // revision from the workspace it replaces.
@@ -778,7 +769,6 @@ mod tests {
             replace(&runtime, setting);
             assert_eq!(jobs.run(key, &take, strict).await.unwrap(), setting);
         }
-        let take = task_fn(&runtime, project, factory);
         for setting in [false, true] {
             replace(&runtime, setting);
             let result = jobs.run_numeric(key, &take, strict).await.unwrap();
@@ -866,7 +856,10 @@ mod tests {
                 .external_input_id(1)
                 .unwrap()
         };
-        let frozen = snapshot_fn(&runtime, project, factory)().unwrap();
+        let frozen = task_fn(&runtime, project, factory)()
+            .unwrap()
+            .resolve()
+            .unwrap();
         let run = || {
             let calls = calls.clone();
             let transient = runtime.clone();
@@ -962,7 +955,7 @@ mod tests {
             let result = jobs
                 .run(
                     (project, factory),
-                    snapshot_fn(&runtime, project, factory),
+                    task_fn(&runtime, project, factory),
                     move |_| {
                         counter.fetch_add(1, Ordering::SeqCst);
                         Ok(fake_result(project, factory, 1.0))
@@ -986,7 +979,7 @@ mod tests {
         let counter = calls.clone();
         jobs.run(
             (project, factory),
-            snapshot_fn(&runtime, project, factory),
+            task_fn(&runtime, project, factory),
             move |_| {
                 counter.fetch_add(1, Ordering::SeqCst);
                 Ok(fake_result(project, factory, 1.0))
@@ -1012,7 +1005,7 @@ mod tests {
         let counter = calls.clone();
         jobs.run(
             (project, factory),
-            snapshot_fn(&runtime, project, factory),
+            task_fn(&runtime, project, factory),
             move |_| {
                 counter.fetch_add(1, Ordering::SeqCst);
                 Ok(fake_result(project, factory, 2.0))
@@ -1036,7 +1029,7 @@ mod tests {
             tokio::spawn(async move {
                 jobs.run(
                     (project, factory),
-                    snapshot_fn(&runtime, project, factory),
+                    task_fn(&runtime, project, factory),
                     move |_| {
                         calls.fetch_add(1, Ordering::SeqCst);
                         std::thread::sleep(Duration::from_millis(50));
@@ -1093,7 +1086,7 @@ mod tests {
             tokio::spawn(async move {
                 jobs.run(
                     (project, factory),
-                    snapshot_fn(&runtime, project, factory),
+                    task_fn(&runtime, project, factory),
                     move |_| {
                         let now = running.fetch_add(1, Ordering::SeqCst) + 1;
                         peak.fetch_max(now, Ordering::SeqCst);
@@ -1132,7 +1125,7 @@ mod tests {
         let result = jobs
             .run(
                 (project, factory),
-                snapshot_fn(&runtime, project, factory),
+                task_fn(&runtime, project, factory),
                 move |_| {
                     let n = counter.fetch_add(1, Ordering::SeqCst);
                     if n == 0 {
@@ -1168,7 +1161,7 @@ mod tests {
         let result = jobs
             .run(
                 (project, factory),
-                snapshot_fn(&runtime, project, factory),
+                task_fn(&runtime, project, factory),
                 move |_| {
                     std::thread::sleep(Duration::from_millis(300));
                     Ok(fake_result(project, factory, 1.0))
@@ -1191,7 +1184,7 @@ mod tests {
         let result = jobs
             .run(
                 (project, factory),
-                snapshot_fn(&runtime, project, factory),
+                task_fn(&runtime, project, factory),
                 move |_| {
                     let deadline = std::time::Instant::now() + Duration::from_secs(2);
                     while metatorio_solver::control::check_cancelled().is_ok() {
@@ -1218,7 +1211,7 @@ mod tests {
         let retry = jobs
             .run(
                 (project, factory),
-                snapshot_fn(&runtime, project, factory),
+                task_fn(&runtime, project, factory),
                 move |_| {
                     count.fetch_add(1, Ordering::SeqCst);
                     Ok(fake_result(project, factory, 2.0))
@@ -1231,7 +1224,7 @@ mod tests {
         let result = jobs
             .run(
                 (project, factory),
-                snapshot_fn(&runtime, project, factory),
+                task_fn(&runtime, project, factory),
                 move |_| Ok(fake_result(project, factory, 2.0)),
             )
             .await
@@ -1251,7 +1244,7 @@ mod tests {
         let task = tokio::spawn(async move {
             jobs.run(
                 (project, factory),
-                snapshot_fn(&runtime, project, factory),
+                task_fn(&runtime, project, factory),
                 move |_| {
                     let _ = started_tx.lock().unwrap().take().unwrap().send(());
                     let deadline = std::time::Instant::now() + Duration::from_secs(2);
@@ -1292,7 +1285,7 @@ mod tests {
         let first = jobs
             .run(
                 (project, factory),
-                snapshot_fn(&runtime, project, factory),
+                task_fn(&runtime, project, factory),
                 move |_| {
                     counter.fetch_add(1, Ordering::SeqCst);
                     Err("boom".to_string())
@@ -1305,7 +1298,7 @@ mod tests {
         let second = jobs
             .run(
                 (project, factory),
-                snapshot_fn(&runtime, project, factory),
+                task_fn(&runtime, project, factory),
                 move |_| {
                     counter.fetch_add(1, Ordering::SeqCst);
                     Ok(fake_result(project, factory, 1.0))

@@ -249,13 +249,7 @@ async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_l
                     (2., 1)
                 );
             } else {
-                let full = || {
-                    take()?
-                        .resolve()
-                        .map(|s| s.into_inner())
-                        .map_err(|e| e.to_string())
-                };
-                assert_eq!(jobs.run(key, full, calculate).await.unwrap(), 2.);
+                assert_eq!(jobs.run(key, take, calculate).await.unwrap(), 2.);
             }
         }
         assert_eq!(calls.load(Ordering::SeqCst), 2);
