@@ -19,6 +19,14 @@ impl Counts {
         }
     }
 
+    fn subtract(&mut self, name: &str, n: usize) {
+        let count = self.0.get_mut(name).expect("uncounted quality");
+        *count -= n;
+        if *count == 0 {
+            self.0.remove(name);
+        }
+    }
+
     fn rows(w: &World, entities: impl IntoIterator<Item = Entity>) -> Self {
         let local = mechanism::reader(w);
         let cargo = rows::cargo_reader(w);
@@ -100,6 +108,26 @@ pub(super) fn rebuild(w: &mut World, scope: Entity, rows_changed: bool, flows_ch
     }
 }
 
+pub(super) fn change_flow(
+    w: &mut World,
+    scope: Entity,
+    old: Option<&DualVar>,
+    new: Option<&DualVar>,
+) {
+    let old = old.and_then(consistency::flow_quality);
+    let new = new.and_then(consistency::flow_quality);
+    if old != new {
+        let refs = w.get_mut::<QualityRefs>(scope).expect("unindexed factory");
+        let counts = Arc::make_mut(&mut refs.flows);
+        if let Some(name) = old {
+            counts.subtract(name, 1);
+        }
+        if let Some(name) = new {
+            counts.add(name);
+        }
+    }
+}
+
 pub(super) fn add_row(w: &mut World, scope: Entity, id: Entity) {
     adjust(w, scope, Counts::default(), Counts::rows(w, [id]));
 }
@@ -127,16 +155,12 @@ fn adjust(w: &mut World, scope: Entity, before: Counts, after: Counts) {
     // exactly the same references. Do not detach the scope's CoW page.
     if before != after {
         let refs = w.get_mut::<QualityRefs>(scope).expect("unindexed factory");
-        let counts = &mut Arc::make_mut(&mut refs.mechanics).0;
+        let counts = Arc::make_mut(&mut refs.mechanics);
         for (name, n) in after.0 {
-            *counts.entry(name).or_default() += n;
+            *counts.0.entry(name).or_default() += n;
         }
         for (name, n) in before.0 {
-            let count = counts.get_mut(&name).expect("uncounted row quality");
-            *count -= n;
-            if *count == 0 {
-                counts.remove(&name);
-            }
+            counts.subtract(&name, n);
         }
     }
 }

@@ -6,6 +6,7 @@ use crate::{
     RuntimeError,
 };
 use metatorio_core::{DualVar, LocatedDualVar};
+use metatorio_solver::AIndexMap;
 use std::{borrow::Cow, collections::HashMap, hash::Hash};
 
 pub trait SupplyFlow: Clone + Eq + Hash {
@@ -83,13 +84,16 @@ macro_rules! entry {
 entry!(ExternalInput, DualVar);
 entry!(LocatedExternalInput, LocatedDualVar);
 
-pub(crate) fn find<'a, T: Entry>(rows: &'a [T], flow: &T::Flow) -> Option<&'a T> {
+pub(crate) fn find<'a, T: Entry + 'a>(
+    mut rows: impl Iterator<Item = &'a T>,
+    flow: &T::Flow,
+) -> Option<&'a T> {
     let key = flow.supply_key();
-    rows.iter().find(|row| row.flow().supply_key() == key)
+    rows.find(|row| row.flow().supply_key() == key)
 }
 
-pub(crate) fn check_move<T: Entry>(
-    rows: &[T],
+pub(crate) fn check_move<'a, T: Entry + 'a>(
+    rows: impl Iterator<Item = &'a T>,
     id: ExternalInputId,
     flow: &T::Flow,
 ) -> Result<(), RuntimeError> {
@@ -110,7 +114,13 @@ pub(crate) fn check_move<T: Entry>(
 pub fn check_prices<'a, F: SupplyFlow + 'a>(
     prices: impl IntoIterator<Item = (&'a F, f64)>,
 ) -> Result<(), RuntimeError> {
-    let mut seen = HashMap::new();
+    price_keys(prices).map(drop)
+}
+
+fn price_keys<'a, F: SupplyFlow + 'a>(
+    prices: impl IntoIterator<Item = (&'a F, f64)>,
+) -> Result<AIndexMap<Cow<'a, F>, (usize, f64)>, RuntimeError> {
+    let mut seen = AIndexMap::default();
     for (i, (flow, price)) in prices.into_iter().enumerate() {
         if !price.is_finite() || price < 0.0 {
             return Err(RuntimeError::InvalidValue(format!(
@@ -126,7 +136,7 @@ pub fn check_prices<'a, F: SupplyFlow + 'a>(
             )));
         }
     }
-    Ok(())
+    Ok(seen)
 }
 
 /// Final boundary for callers that assembled snapshots directly, bypassing
@@ -159,38 +169,27 @@ pub(crate) fn explicit_prices<T: Entry>(
 
 /// Unlike Add, an explicit price edit may update an existing row. Keep its
 /// document ID, flow spelling, and position. New rows follow request order.
-pub(crate) fn set_prices<T: Entry>(
-    rows: &mut Vec<T>,
-    prices: Vec<ExternalPrice<T::Flow>>,
-) -> Result<bool, RuntimeError> {
-    check_prices(prices.iter().map(|p| (&p.flow, p.penalty)))?;
-    let mut positions: HashMap<_, _> = rows
-        .iter()
-        .enumerate()
-        .map(|(i, r)| (r.flow().supply_key(), i))
-        .collect();
-    // Resolve borrowed keys before editing the transaction's owned table.
-    // Repeated aliases share the first new position, just like existing rows.
-    let mut next = rows.len();
-    let mut indices = Vec::with_capacity(prices.len());
-    for p in &prices {
-        let i = *positions.entry(p.flow.supply_key()).or_insert(next);
-        if i == next {
-            next += 1;
-        }
-        indices.push(i);
-    }
-    drop(positions);
-    let mut changed = false;
-    for (i, price) in indices.into_iter().zip(prices) {
-        if let Some(row) = rows.get_mut(i) {
-            changed |= row.set_price(price.penalty);
-        } else {
-            rows.push(T::new(ExternalInputId::default(), price));
-            changed = true;
+pub(crate) fn price_edits<'a, T: Entry + 'a, K>(
+    rows: impl Iterator<Item = (K, &'a T)>,
+    prices: &[ExternalPrice<T::Flow>],
+) -> Result<Vec<(usize, Option<K>)>, RuntimeError> {
+    // Index the request, not all existing inputs. Validation completes
+    // before the first write. An alias takes the first request's spelling.
+    let keys = price_keys(prices.iter().map(|p| (&p.flow, p.penalty)))?;
+    let mut edits: Vec<_> = keys.values().map(|&(line, _)| (line - 1, None)).collect();
+    let mut remaining = keys.len();
+    for (id, row) in rows {
+        if let Some(index) = keys.get_index_of(&row.flow().supply_key())
+            && edits[index].1.is_none()
+        {
+            edits[index].1 = Some(id);
+            remaining -= 1;
+            if remaining == 0 {
+                break;
+            }
         }
     }
-    Ok(changed)
+    Ok(edits)
 }
 
 /// Compatibility *only at import*. Historical IndexMap::insert used the

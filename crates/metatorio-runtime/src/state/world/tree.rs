@@ -60,6 +60,11 @@ pub(super) fn mark_retargeted<K: Key>(old: &World, w: &mut World, owner: Entity,
     }
     for &id in &changed {
         w.insert(id, Changed(rev));
+        // An expression's address is also part of every term address.
+        // Timestamp its children only on rebinding, not on a constant edit.
+        for term in order::<TargetTermId>(w, id).to_vec() {
+            w.insert(term, Changed(rev));
+        }
     }
     !changed.is_empty()
 }
@@ -94,9 +99,6 @@ pub(in crate::state) trait Node: Sized + PartialEq {
     fn put(&self, w: &mut World, id: Entity, parent: Entity, previous: Option<&Self>, rev: u64);
     fn read(w: &World, id: Entity) -> Self;
     fn children(_: &World, _: Entity, _: &mut Vec<Entity>) {}
-    fn changed(&self, old: &Self) -> bool {
-        self != old
-    }
 }
 
 pub(super) fn materialize<T: Node>(w: &World, owner: Entity) -> Vec<T> {
@@ -113,7 +115,7 @@ pub(super) fn collect<T: Node>(w: &World, owner: Entity, out: &mut Vec<Entity>) 
 }
 
 /// Build a fresh subtree at the file boundary or to append new values.
-fn spawn<T: Node>(w: &mut World, parent: Entity, value: &T, rev: u64) -> Entity {
+pub(super) fn spawn<T: Node>(w: &mut World, parent: Entity, value: &T, rev: u64) -> Entity {
     let id = w.spawn();
     w.insert(id, value.key());
     w.insert_linked(id, ChildOf(parent));
@@ -197,7 +199,7 @@ pub(super) fn erase<T: Node>(w: &mut World, parent: Entity, index: usize) {
 /// Bulk row edits preserve the entities of surviving file IDs, including
 /// user components that no file DTO can represent. There is no parent
 /// document to compare or replace. Handle duplicate legacy IDs in order.
-pub(super) fn replace_rows<T: Node>(
+pub(super) fn replace_rows<T: Node<Id = MechanicId>>(
     w: &mut World,
     parent: Entity,
     old: &[T],
@@ -248,8 +250,6 @@ pub(super) fn replace_rows<T: Node>(
 fn update<T: Node>(w: &mut World, parent: Entity, id: Entity, previous: &T, value: &T, rev: u64) {
     if previous != value {
         value.put(w, id, parent, Some(previous), rev);
-        if value.changed(previous) {
-            w.insert(id, Changed(rev));
-        }
+        w.insert(id, Changed(rev));
     }
 }

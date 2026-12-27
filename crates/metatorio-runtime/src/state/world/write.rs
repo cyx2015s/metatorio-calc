@@ -1,36 +1,8 @@
 //! Bounded mutations on the unpublished World. Tables own their children.
 //! Only importing a new tree visits all rows in its subtree.
 use super::*;
-use crate::document::LocatedExternalInput;
 use crate::settings::{Setting, SettingField};
 use rows::{CatalogId, Constraints};
-
-pub(in crate::state) trait FlowRow: Node + Clone + Send + Sync + 'static {
-    fn same_inputs(a: &[Self], b: &[Self]) -> bool;
-}
-impl<F: metatorio_solver::ItemIdent + Send + Sync + 'static> FlowRow for FlowTarget<F> {
-    fn same_inputs(a: &[Self], b: &[Self]) -> bool {
-        same_targets(a, b)
-    }
-}
-impl<F: metatorio_solver::ItemIdent + Send + Sync + 'static> FlowRow for TargetExpression<F> {
-    fn same_inputs(a: &[Self], b: &[Self]) -> bool {
-        same_expressions(a, b)
-    }
-}
-fn same_sources<T: Node<Id = ExternalInputId>>(a: &[T], b: &[T]) -> bool {
-    a == b || (a.len() == b.len() && ordered(a, Node::key) == ordered(b, Node::key))
-}
-impl FlowRow for ExternalInput {
-    fn same_inputs(a: &[Self], b: &[Self]) -> bool {
-        same_sources(a, b)
-    }
-}
-impl FlowRow for LocatedExternalInput {
-    fn same_inputs(a: &[Self], b: &[Self]) -> bool {
-        same_sources(a, b)
-    }
-}
 
 impl DocumentWorld {
     pub(in crate::state) fn finish_edit(&mut self) -> bool {
@@ -198,36 +170,6 @@ impl Edit<'_> {
         self.world.w.insert(id, CatalogId(context));
         invalidate(&mut self.world.w, id, self.rev);
         Ok(true)
-    }
-
-    pub(in crate::state) fn table<T: FlowRow>(
-        &self,
-        p: ProjectId,
-        target: AnalysisScope,
-    ) -> Result<Vec<T>, RuntimeError> {
-        let id = self.world.owner(p, Some(target))?;
-        Ok(materialize(self.ecs(), id))
-    }
-
-    pub(in crate::state) fn write_table<T: FlowRow>(
-        &mut self,
-        p: ProjectId,
-        target: AnalysisScope,
-        values: Vec<T>,
-    ) -> Result<(), RuntimeError> {
-        let scope = self.world.owner(p, Some(target))?;
-        let before = materialize::<T>(self.ecs(), scope);
-        if before == values {
-            return Ok(());
-        }
-        let w = &mut self.world.w;
-        replace_rows(w, scope, &before, &values, self.rev);
-        if !T::same_inputs(&before, &values) {
-            invalidation(w, scope).solve = self.rev;
-            quality::rebuild(w, scope, false, true);
-        }
-        self.touch(scope);
-        Ok(())
     }
 
     pub(in crate::state) fn change_context(

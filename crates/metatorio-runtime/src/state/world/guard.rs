@@ -22,36 +22,6 @@ pub(in crate::state) fn ordered<T, K: Ord>(entries: &[T], key: impl Fn(&T) -> K)
     refs
 }
 
-// Editing a name must not rebuild a possibly large target map. On a
-// reorder, equal rows by ID are necessary but the sums can still differ.
-pub(super) fn same_targets<F: metatorio_solver::ItemIdent>(
-    a: &[crate::FlowTarget<F>],
-    b: &[crate::FlowTarget<F>],
-) -> bool {
-    a == b
-        || (a.len() == b.len()
-            && ordered(a, |x| x.id) == ordered(b, |x| x.id)
-            && crate::solve::inputs::targets(a) == crate::solve::inputs::targets(b))
-}
-
-pub(super) fn same_expressions<F: metatorio_solver::ItemIdent>(
-    a: &[TargetExpression<F>],
-    b: &[TargetExpression<F>],
-) -> bool {
-    a == b
-        || (a.len() == b.len()
-            && ordered(a, |x| x.id)
-                .iter()
-                .zip(ordered(b, |x| x.id))
-                .all(|(a, b)| {
-                    a.id == b.id
-                        && a.constant == b.constant
-                        && ordered(&a.terms, |x| x.id) == ordered(&b.terms, |x| x.id)
-                        && crate::solve::inputs::expression(a).coefficients
-                            == crate::solve::inputs::expression(b).coefficients
-                }))
-}
-
 // Relative positions, bulk replacements, and operations that read
 // several rows still require a guard spanning the entire scope.
 fn factory(w: &World, scope: Entity, action: &FactoryAction) -> Option<Entity> {

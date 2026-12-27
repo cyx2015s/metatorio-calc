@@ -7,12 +7,12 @@ use crate::{UniverseDocument, UniverseId, settings::builtin_settings};
 use metatorio_ecs::{Entity, EntityLinks, EntityMap, World};
 use std::{collections::BTreeMap, sync::OnceLock};
 
+pub(super) mod flows;
 mod production;
 pub mod read;
 mod restore;
-mod write;
-pub(super) use write::FlowRow;
 mod views;
+mod write;
 pub(super) use views::Views;
 mod tree;
 use tree::*;
@@ -22,7 +22,6 @@ pub use rows::Enabled;
 mod guard;
 pub(super) use guard::ordered;
 pub use guard::{Generations, SolveGenerations};
-use guard::{same_expressions, same_targets};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ChildOf(pub Entity);

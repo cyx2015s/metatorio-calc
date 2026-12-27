@@ -130,19 +130,15 @@ impl<F: Clone + PartialEq + Send + Sync + 'static> Leaf for TargetTerm<F> {
 }
 
 #[derive(Clone)]
-struct Constant(f64);
+pub(super) struct Constant(pub(super) f64);
 impl<F: Clone + PartialEq + Send + Sync + 'static> Node for TargetExpression<F> {
     type Id = TargetExpressionId;
     fn key(&self) -> Self::Id {
         self.id
     }
-    fn put(&self, w: &mut World, id: Entity, _: Entity, old: Option<&Self>, rev: u64) {
+    fn put(&self, w: &mut World, id: Entity, _: Entity, _: Option<&Self>, rev: u64) {
         w.insert(id, Constant(self.constant));
-        if let Some(previous) = old {
-            replace_rows(w, id, &previous.terms, &self.terms, rev);
-        } else {
-            install(w, id, &self.terms, rev);
-        }
+        install(w, id, &self.terms, rev);
     }
     fn read(w: &World, id: Entity) -> Self {
         Self {
@@ -153,10 +149,6 @@ impl<F: Clone + PartialEq + Send + Sync + 'static> Node for TargetExpression<F> 
     }
     fn children(w: &World, id: Entity, items: &mut Vec<Entity>) {
         collect::<TargetTerm<F>>(w, id, items);
-    }
-    // A term edit does not invalidate an editor of the constant.
-    fn changed(&self, old: &Self) -> bool {
-        self.constant != old.constant
     }
 }
 

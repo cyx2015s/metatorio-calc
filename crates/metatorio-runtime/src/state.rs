@@ -22,7 +22,7 @@ use world::DocumentWorld;
 mod cleanup;
 mod components;
 pub use components::{ComponentEdit, Entity, EntityMap, SessionComponent};
-mod flows;
+use world::flows;
 mod history;
 mod ids;
 pub mod mechanism;
@@ -908,7 +908,7 @@ impl Edit<'_> {
         use metatorio_core::OrbitalCargoMechanic;
 
         let scope = AnalysisScope::Universe(universe_id);
-        self.world.owner(project_id, Some(scope))?;
+        let owner = self.world.owner(project_id, Some(scope))?;
         let recompute = !matches!(
             &action,
             UniverseAction::ReorderMechanic { .. }
@@ -917,7 +917,7 @@ impl Edit<'_> {
                 | UniverseAction::ReorderTargetExpressionTerm { .. }
                 | UniverseAction::ReorderExternalInput { .. }
         );
-        let mut tables = flows::Tables::universe(self, project_id, universe_id);
+        let mut tables = flows::Tables::universe(self, project_id, universe_id, owner);
         let mut outcome = match action {
             UniverseAction::SetBudgets {
                 budgets,
@@ -1195,8 +1195,8 @@ impl Edit<'_> {
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
         let scope = AnalysisScope::Factory(factory_id);
-        self.world.owner(project_id, Some(scope))?;
-        let mut tables = flows::Tables::factory(self, project_id, factory_id);
+        let owner = self.world.owner(project_id, Some(scope))?;
+        let mut tables = flows::Tables::factory(self, project_id, factory_id, owner);
 
         match action {
             FactoryAction::SetBudgets {

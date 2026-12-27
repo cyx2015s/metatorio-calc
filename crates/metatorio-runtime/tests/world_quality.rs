@@ -293,3 +293,97 @@ fn each_planning_field_follows_its_own_owner_including_explicit_null() {
         }
     }
 }
+
+#[test]
+fn scoped_flow_edits_match_the_full_quality_scan_through_history() {
+    let mut state = RuntimeState::new(document(
+        FactoryDocument::default(),
+        UniverseDocument::default(),
+    ))
+    .unwrap();
+    let store = only("rare");
+    let rare = || DualVar::Item(item("rare"));
+    let expr = TargetExpressionId(10);
+    let ordinary = |action| AppMessage::Factory {
+        project: P,
+        factory: F,
+        action: FactoryAction::TargetExpression(action),
+    };
+    let remote = |action| AppMessage::Universe {
+        project: P,
+        universe: U,
+        action,
+    };
+    let term = |n| TargetTerm {
+        id: TargetTermId(n),
+        flow: rare(),
+        coefficient: 0.,
+    };
+    let steps = [
+        (
+            ordinary(TargetExpressionAction::Add {
+                expression: TargetExpression {
+                    id: expr,
+                    constant: 1.,
+                    terms: vec![term(11), term(12)],
+                },
+            }),
+            true,
+        ),
+        (
+            ordinary(TargetExpressionAction::SetTermFlow {
+                expression: expr,
+                term: TargetTermId(11),
+                flow: DualVar::Heat,
+            }),
+            true,
+        ),
+        (
+            ordinary(TargetExpressionAction::Remove { expression: expr }),
+            false,
+        ),
+        (
+            remote(UniverseAction::SetExternalPrices {
+                prices: vec![ExternalPrice {
+                    flow: located(rare()),
+                    penalty: 0.,
+                }],
+            }),
+            true,
+        ),
+        (
+            remote(UniverseAction::SetExternalInputFlow {
+                input: ExternalInputId(13),
+                flow: located(DualVar::Heat),
+            }),
+            false,
+        ),
+        (
+            remote(UniverseAction::AddTarget {
+                flow: located(rare()),
+                amount: 0.,
+            }),
+            true,
+        ),
+        (
+            remote(UniverseAction::RemoveTarget {
+                target: TargetId(14),
+            }),
+            false,
+        ),
+    ];
+    let verify =
+        |s: &RuntimeState, high| check(s, &store, [Some(if high { "rare" } else { "normal" }); 3]);
+    for (action, high) in &steps {
+        assert!(state.dispatch(action.clone()).unwrap().changed);
+        verify(&state, *high);
+    }
+    for i in (0..steps.len()).rev() {
+        state.undo().unwrap();
+        verify(&state, i > 0 && steps[i - 1].1);
+    }
+    for (_, high) in steps {
+        state.redo().unwrap();
+        verify(&state, high);
+    }
+}

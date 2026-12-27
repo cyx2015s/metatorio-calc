@@ -315,3 +315,215 @@ fn adding_an_individual_term_checks_the_flow_when_a_catalog_is_installed() {
             .changed
     );
 }
+
+#[test]
+fn duplicate_expression_moves_keep_attachments_and_cannot_redirect_term_edits() {
+    #[derive(Clone, PartialEq, Debug)]
+    struct Tag;
+    impl state::SessionComponent for Tag {}
+
+    // A legacy DTO can name two expressions and their terms identically.
+    // The first occurrence owns the address, not the other row's attachments.
+    let expression_id = TargetExpressionId(10);
+    let term = TargetTermId(11);
+    let draft = || {
+        expression(TargetExpressionAction::SetTermCoefficient {
+            expression: expression_id,
+            term,
+            coefficient: 7.,
+        })
+    };
+    for action in [
+        TargetExpressionAction::Reorder {
+            expression: expression_id,
+            position: 1,
+        },
+        TargetExpressionAction::Remove {
+            expression: expression_id,
+        },
+    ] {
+        let mut doc = base();
+        doc.projects[0].factories[0].target_expressions = [1., 2.]
+            .map(|constant| TargetExpression {
+                id: expression_id,
+                constant,
+                terms: vec![TargetTerm {
+                    id: term,
+                    flow: DualVar::Electricity,
+                    coefficient: 1.,
+                }],
+            })
+            .to_vec();
+        let mut runtime = Runtime::from_document(doc).unwrap();
+        let scope = runtime
+            .state
+            .scope_entity(P, analysis::AnalysisScope::Factory(F))
+            .unwrap();
+        let current = |s: &RuntimeState| {
+            let expr = s.child_entity(scope, expression_id).unwrap();
+            s.child_entity(expr, term).unwrap()
+        };
+        let first = current(&runtime.state);
+        runtime
+            .state
+            .edit_components(&runtime.state.read_snapshot(), "标注", |e| {
+                e.set(first, Tag)
+            })
+            .unwrap();
+        let old = runtime.edit_guard(P).unwrap();
+        runtime.dispatch(expression(action)).unwrap();
+        assert!(runtime.dispatch_checked(&old, draft()).is_err());
+        let second = current(&runtime.state);
+        assert_ne!(first, second);
+        assert_eq!(runtime.state.world().get::<Tag>(second), None);
+        let next = runtime.edit_guard(P).unwrap();
+        runtime.state.undo().unwrap();
+        assert!(runtime.dispatch_checked(&next, draft()).is_err());
+        assert_eq!(
+            runtime.state.world().get::<Tag>(current(&runtime.state)),
+            Some(&Tag)
+        );
+        let restored = runtime.edit_guard(P).unwrap();
+        runtime.state.redo().unwrap();
+        assert!(runtime.dispatch_checked(&restored, draft()).is_err());
+        assert_eq!(current(&runtime.state), second);
+    }
+}
+
+#[test]
+fn each_rebound_leaf_invalidates_drafts_even_if_the_numbers_match() {
+    let mut doc = base();
+    let u = &mut doc.projects[0].universes[0];
+    let target = TargetId(10);
+    let input = ExternalInputId(10);
+    let expression = TargetExpressionId(10);
+    let term = TargetTermId(10);
+    let mut terms = Vec::new();
+    for flow in [space(DualVar::Heat), space(DualVar::Electricity)] {
+        u.targets.push(FlowTarget {
+            id: target,
+            flow: flow.clone(),
+            amount: 1.,
+        });
+        u.external_inputs.push(LocatedExternalInput {
+            id: input,
+            flow: flow.clone(),
+            penalty: 1.,
+        });
+        terms.push(TargetTerm {
+            id: term,
+            flow,
+            coefficient: 1.,
+        });
+    }
+    u.target_expressions.push(TargetExpression {
+        id: expression,
+        constant: 1.,
+        terms,
+    });
+    use UniverseAction as A;
+    for (reorder, remove, draft) in [
+        (
+            A::ReorderTarget {
+                target,
+                position: 1,
+            },
+            A::RemoveTarget { target },
+            A::SetTargetAmount { target, amount: 5. },
+        ),
+        (
+            A::ReorderExternalInput { input, position: 1 },
+            A::RemoveExternalInput { input },
+            A::SetExternalInputPenalty { input, penalty: 5. },
+        ),
+        (
+            A::ReorderTargetExpressionTerm {
+                expression,
+                term,
+                position: 1,
+            },
+            A::RemoveTargetExpressionTerm { expression, term },
+            A::SetTargetExpressionTermCoefficient {
+                expression,
+                term,
+                coefficient: 5.,
+            },
+        ),
+    ] {
+        for change in [reorder, remove] {
+            let mut runtime = Runtime::from_document(doc.clone()).unwrap();
+            for step in [
+                located(change),
+                AppMessage::History(HistoryAction::Undo),
+                AppMessage::History(HistoryAction::Redo),
+            ] {
+                let guard = runtime.edit_guard(P).unwrap();
+                let result = runtime.dispatch(step).unwrap();
+                assert!(result.changed);
+                assert_eq!(
+                    runtime
+                        .state
+                        .generations()
+                        .solve(P, analysis::AnalysisScope::Universe(U)),
+                    Some(result.revision)
+                );
+                assert!(
+                    runtime
+                        .dispatch_checked(&guard, located(draft.clone()))
+                        .is_err()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn renaming_and_editing_a_constant_and_a_term_keep_independent_guards() {
+    let expr = TargetExpressionId(10);
+    let term = TargetTermId(11);
+    let mut doc = base();
+    doc.projects[0].factories[0]
+        .target_expressions
+        .push(TargetExpression {
+            id: expr,
+            constant: 1.,
+            terms: vec![TargetTerm {
+                id: term,
+                flow: DualVar::Electricity,
+                coefficient: 1.,
+            }],
+        });
+    let mut runtime = Runtime::from_document(doc).unwrap();
+    for (i, reverse) in [(2., false), (3., true)] {
+        let old = runtime.edit_guard(P).unwrap();
+        assert!(
+            runtime
+                .dispatch_checked(
+                    &old,
+                    ordinary(FactoryAction::SetName {
+                        name: format!("工厂 {i}")
+                    })
+                )
+                .unwrap()
+                .changed
+        );
+        let mut edits = [
+            expression(TargetExpressionAction::SetConstant {
+                expression: expr,
+                constant: i,
+            }),
+            expression(TargetExpressionAction::SetTermCoefficient {
+                expression: expr,
+                term,
+                coefficient: i,
+            }),
+        ];
+        if reverse {
+            edits.reverse();
+        }
+        for msg in edits {
+            assert!(runtime.dispatch_checked(&old, msg.clone()).unwrap().changed);
+            assert!(runtime.dispatch_checked(&old, msg).is_err());
+        }
+    }
+}
