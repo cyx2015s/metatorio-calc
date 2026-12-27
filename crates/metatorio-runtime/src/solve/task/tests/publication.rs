@@ -10,11 +10,37 @@ use crate::{
 };
 use std::{cell::Cell, sync::Mutex};
 
-// This field gets cloned by the legacy settings projection. Read the counter
-// only for the duration of a commit, excluding work on the worker or in setup.
-thread_local! { static COPIES: Cell<usize> = const { Cell::new(0) }; }
-#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+// A shared field can be read or compared without ever being cloned.
+thread_local! {
+    static COPIES: Cell<usize> = const { Cell::new(0) };
+    static COMPARISONS: Cell<usize> = const { Cell::new(0) };
+}
+
+fn reset_probes() {
+    InspectionRegistry::take_reads();
+    COPIES.set(0);
+    COMPARISONS.set(0);
+}
+
+#[track_caller]
+fn assert_idle() {
+    assert_eq!(
+        InspectionRegistry::take_reads(),
+        0,
+        "resolved inspection settings"
+    );
+    assert_eq!(COPIES.get(), 0, "cloned inspector data");
+    assert_eq!(COMPARISONS.get(), 0, "called plugin comparison");
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 struct Probe(u64);
+impl PartialEq for Probe {
+    fn eq(&self, other: &Self) -> bool {
+        COMPARISONS.set(COMPARISONS.get() + 1);
+        self.0 == other.0
+    }
+}
 impl Clone for Probe {
     fn clone(&self) -> Self {
         COPIES.set(COPIES.get() + 1);
@@ -79,9 +105,9 @@ fn a_sibling_edit_does_not_rebuild_the_settings_under_the_host_lock() {
         let snapshot = task.resolve().unwrap();
         let mut live = rt.lock().unwrap();
         rename_sibling(&mut live);
-        COPIES.set(0);
+        reset_probes();
         assert!(snapshot.current(&live));
-        assert_eq!(COPIES.get(), 0, "{target:?}");
+        assert_idle();
         live.dispatch(AppMessage::History(HistoryAction::Undo))
             .unwrap();
     }
@@ -112,17 +138,17 @@ fn sealed_frontier_apply_preserves_earlier_budgets_and_avoids_reprojection() {
             penalty: None,
         }];
         let original = live.input_version();
-        COPIES.set(0);
+        reset_probes();
         let commit = run.prepare_point(0, Some(previous)).unwrap();
         let error = commit(&mut live).unwrap_err();
         assert_eq!(crate::Diagnostic::from(error).code, "stale-budgets");
         assert_eq!(live.input_version(), original);
-        assert_eq!(COPIES.get(), 0, "unchanged {target:?}");
+        assert_idle();
         rename_sibling(&mut live);
-        COPIES.set(0);
+        reset_probes();
         let written = run.apply(&mut live, 0).unwrap();
         assert!(written.changed);
-        assert_eq!(COPIES.get(), 0, "after sibling edit {target:?}");
+        assert_idle();
         assert_eq!(
             live.state.read_scope(P, target).unwrap().budgets()[0].max,
             Some(0.)
@@ -157,10 +183,10 @@ fn sibling_edit_allows_cleaning_either_table_without_projecting_settings() {
             .prepare_cleanup(CleanupAction::SortBySolutionRate)
             .unwrap();
         rename_sibling(&mut rt);
-        COPIES.set(0);
+        reset_probes();
         let (result, _) = cleanup.apply(&mut rt).unwrap();
         assert!(!result.changed);
-        assert_eq!(COPIES.get(), 0, "{target:?}");
+        assert_idle();
     }
 }
 
@@ -351,7 +377,7 @@ fn comparing_extracted_plans_does_not_clone_unrelated_inspector_values() {
     let rt = tables();
     let mut f = rt.solve_snapshot_inputs(P, F).unwrap();
     let mut u = rt.universe_snapshot_inputs(P, U).unwrap();
-    COPIES.set(0);
+    reset_probes();
     f.factory_doc.external_inputs.reverse();
     assert!(rt.document_matches(&f));
     assert!(rt.universe_document_matches(&u));
@@ -359,11 +385,7 @@ fn comparing_extracted_plans_does_not_clone_unrelated_inspector_values() {
     u.universe_doc.targets[0].amount += 1.;
     assert!(!rt.document_matches(&f));
     assert!(!rt.universe_document_matches(&u));
-    assert_eq!(
-        COPIES.get(),
-        0,
-        "publication must not invoke unrelated provider code"
-    );
+    assert_idle();
 }
 
 #[test]
@@ -375,9 +397,9 @@ fn report_checks_are_pinned_and_plugin_comparisons_run_outside_the_mutex() {
         let old = {
             let mut live = rt.lock().unwrap();
             rename_sibling(&mut live);
-            COPIES.set(0);
+            reset_probes();
             let check = snapshot.report_check(&live, true);
-            assert_eq!(COPIES.get(), 0);
+            assert_idle();
             check
         };
         let after = {
@@ -389,14 +411,15 @@ fn report_checks_are_pinned_and_plugin_comparisons_run_outside_the_mutex() {
                 action: crate::message::InspectionAction::Set { json: "42".into() },
             })
             .unwrap();
-            COPIES.set(0);
+            reset_probes();
             let check = snapshot.report_check(&live, true);
-            assert_eq!(COPIES.get(), 0, "provider cloned under the {target:?} lock");
+            assert_idle();
             check
         };
         assert!(old());
         assert!(!after());
-        assert!(COPIES.get() > 0, "did not compare the plugin values");
+        assert!(COMPARISONS.get() > 0, "did not compare the plugin values");
+        assert_eq!(COPIES.get(), 0, "a comparison copied plugin data");
         assert!(
             snapshot.current(&rt.lock().unwrap()),
             "display-only edits don't stale the plan"
@@ -437,18 +460,19 @@ fn synchronous_planning_reads_settings_for_planning_and_replay_only() {
         }))
         .unwrap();
         let mut rt = with_probe(doc, press_catalog());
-        COPIES.set(0);
+        reset_probes();
         rt.analysis_task(P, target).unwrap().resolve().unwrap();
-        let per_read = COPIES.get();
-        assert!(per_read > 0);
+        assert_eq!(InspectionRegistry::take_reads(), 1);
+        assert_eq!(COPIES.get(), 0);
 
         let revision = rt.state.revision;
-        COPIES.set(0);
+        reset_probes();
         let report = match target {
             AnalysisScope::Factory(id) => rt.auto_plan(P, id).unwrap().report,
             AnalysisScope::Universe(id) => rt.auto_plan_universe(P, id).unwrap().report,
         };
-        assert_eq!(COPIES.get(), 2 * per_read, "{target:?}");
+        assert_eq!(InspectionRegistry::take_reads(), 2, "{target:?}");
+        assert_eq!(COPIES.get(), 0, "{target:?}");
         assert_eq!(rt.state.revision, revision + 1);
         assert_eq!(report.solver, metatorio_solver::LpSolver::Highs);
         assert_eq!(report.candidates_used, 1);
@@ -474,11 +498,11 @@ fn both_price_books_hold_the_worker_origin_across_sibling_edits() {
             snapshot().candidate_recipe_prices(|_, _| {}).unwrap(),
         ];
         rename_sibling(&mut rt);
-        COPIES.set(0);
+        reset_probes();
         for book in &books {
             assert!(book.current(&rt));
             assert!(book.page_check(&rt)());
-            assert_eq!(COPIES.get(), 0);
+            assert_idle();
         }
         for book in &books {
             let AnalysisResult::RecipeLoss(page) = book.page(0, 1, Some("press")).unwrap().result

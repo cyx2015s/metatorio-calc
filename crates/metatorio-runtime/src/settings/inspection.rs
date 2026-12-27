@@ -195,7 +195,18 @@ pub struct InspectionRegistry {
     controls: Vec<InspectionControl>,
 }
 
+// Payloads are shared by Arc. Count actual projection calls separately from
+// user-defined Clone/PartialEq callbacks in the lock-boundary tests.
+#[cfg(test)]
+thread_local! {
+    static INSPECTION_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl InspectionRegistry {
+    #[cfg(test)]
+    pub(crate) fn take_reads() -> usize {
+        INSPECTION_READS.replace(0)
+    }
     pub fn register<F: SettingField>(&mut self) -> Result<(), RuntimeError> {
         let key = SettingKey::of::<F>();
         check_id(key.name())?;
@@ -236,6 +247,8 @@ impl InspectionRegistry {
         if self.fields.keys.is_empty() {
             return Ok(LocalSettings::default());
         }
+        #[cfg(test)]
+        INSPECTION_READS.set(INSPECTION_READS.get() + 1);
         let mut resolved = LocalSettings::default();
         for field in &self.fields.keys {
             resolved.0.push(field.0.snapshot(w, entity)?);
