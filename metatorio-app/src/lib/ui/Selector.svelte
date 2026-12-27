@@ -91,6 +91,7 @@
     "entity",
     "machine",
     "mining-machine",
+    "offshore-pump",
     "generator",
     "boiler",
     "reactor",
@@ -253,10 +254,14 @@
       ? flowTab === "item" || flowTab === "entity"
       : catalogKind != null && qualityKinds.has(catalogKind)),
   );
-  /** 真正"有品质可选"：品质适用且品质链多于 normal 一种。
-   *  只有 normal 时隐藏品质行与确认按钮，点击条目直接确认。 */
-  let hasQuality = $derived(
-    qualityApplies && (runtime.catalogIndex?.qualities ?? []).length > 1,
+  // 精简目录可能没有品质表。只有目录明确排除原品质时才要求重选。
+  const qualities = $derived(runtime.catalogIndex?.qualities ?? []);
+  const unavailableQuality = $derived(
+    qualityApplies && qualities.length > 0 && !qualities.includes(quality),
+  );
+  // 仅剩一种品质时，修复旧引用仍需显式选择。选完后保留确认按钮。
+  const hasQuality = $derived(
+    qualityApplies && (qualities.length > 1 || (qualities.length === 1 && (unavailableQuality || qualityPicked))),
   );
   /** 编辑模式（更改目标/外部输入时预置了初始条目/品质）：
    *  预置不算"点过"，自动确认按"两个都没点过"判定。 */
@@ -369,7 +374,7 @@
   onDestroy(() => { selectionVersion++; });
 
   async function confirm() {
-    if (!selected || !selectedEntry) return;
+    if (!selected || !selectedEntry || unavailableQuality) return;
     if (flowMode && onSelectFlow) {
       const version = ++selectionVersion;
       const name = selected;
@@ -555,7 +560,6 @@
 
   function handleQualityShortcut(event: KeyboardEvent): boolean {
     if (!event.altKey || event.ctrlKey || event.metaKey || !hasQuality) return false;
-    const qualities = runtime.catalogIndex?.qualities ?? [];
     const digit = /^[1-5]$/.test(event.key)
       ? Number(event.key)
       : /^Digit([1-5])$/.test(event.code)
@@ -707,8 +711,8 @@
 
       {#if hasQuality}
         <div class="quality-row">
-          <span class="q-label">{quickAdd ? "按此品质添加" : "品质"}</span>
-          {#each runtime.catalogIndex!.qualities as q (q)}
+          <span class="q-label">{unavailableQuality ? "当前品质不可用，请重选" : quickAdd ? "按此品质添加" : "品质"}</span>
+          {#each qualities as q (q)}
             <button
               class:active={quality === q}
               class="q-chip"
@@ -854,7 +858,7 @@
             class="btn primary"
             title="按 E 或 Enter 确认"
             onclick={confirm}
-            disabled={!selectedEntry}
+            disabled={!selectedEntry || unavailableQuality}
           >
             确定{selectedEntry
               ? ` · ${labelOf(selectedEntry)}${qualityLabel ? `（${qualityLabel}）` : ""}`

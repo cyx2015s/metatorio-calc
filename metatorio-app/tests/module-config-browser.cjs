@@ -22,17 +22,32 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
       mechanics: [local], targets: [], target_expressions: [] }];
 
     const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
-    const game = window.game = { revision: 1, generation: 7, attempts: [] };
+    const game = window.game = { revision: 1, generation: 7, attempts: [], pickerReads: [] };
+    // The menu reads the prototype display stats. The selector requests
+    // effective slot counts from the pinned World. Both see the same catalog.
+    const machineSlots = { module_slots: 2, module_slots_by_quality: { rare: 5 } };
+    const towerSlots = { beacon_module_slots: 2, module_slots_by_quality: { rare: 3 } };
     ipc.invoke = async (command, args) => {
       if (command === 'sync_document') {
         return { ...await invoke(command, args), revision: game.revision, context_generations: [[1, game.generation]] };
       }
+      if (command === 'mechanic_options' && (args.field === 'module' || args.field?.['beacon-module'])) {
+        const options = await invoke(command, args);
+        const row = args.request.scope.universe === 7 ? local.mechanic.mechanic
+          : project.factories[0].mechanics.find(m => m.id === args.mechanic).mechanic;
+        const tower = args.field === 'module' ? null : row.module_config.beacons[args.field['beacon-module'].beacon];
+        const slots = tower
+          ? (towerSlots.module_slots_by_quality[tower.beacon.quality] ?? towerSlots.beacon_module_slots) * tower.count
+          : (machineSlots.module_slots_by_quality[row.machine.quality] ?? machineSlots.module_slots);
+        game.pickerReads.push([args.mechanic, args.field, slots, options.used]);
+        return { ...options, slots };
+      }
       if (command === 'prototype_detail') {
         const detail = await invoke(command, args);
-        if (args.kind === 'beacon') return { ...detail, beacon_module_slots: 2, module_slots_by_quality: { rare: 3 } };
+        if (args.kind === 'beacon') return { ...detail, ...towerSlots };
         if (args.kind === 'machine' || args.kind === 'mining-machine') {
           if (game.hold) await game.hold;
-          return { ...detail, module_slots: 2, module_slots_by_quality: { rare: 5 },
+          return { ...detail, ...machineSlots,
             uses_beacon_effects: args.name !== 'limited-machine' };
         }
         return detail;
@@ -85,6 +100,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   await page.keyboard.press('Escape');
   await button('+ 塔内插件').click();
   await picker.getByText('选择塔内插件', { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.game.pickerReads),
+    [[1, 'module', 5, 3], [1, { 'beacon-module': { beacon: 0 } }, 24, 16]]);
   await page.keyboard.press('Escape');
   await button('填满剩余槽').click();
   await panel.locator('.me-slot').nth(4).waitFor();

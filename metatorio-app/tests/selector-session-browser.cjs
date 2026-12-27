@@ -409,5 +409,42 @@ async function checkMechanicEdits(browser, url) {
   assert.equal((await writes())[6].edit.mechanic, 901);
   assert.deepEqual(await page.evaluate(() => window.game.rows.slice(-2).map(r => r.mechanic.recipe.id)),
     ['steel-plate', 'iron-plate']);
+
+  // The saved machine still carries rare, but only normal is available.
+  // Opening or cancelling repair must not silently change its quality.
+  const revision = await page.evaluate(() => {
+    const game = window.game;
+    game.runtime.catalogIndex = {...game.runtime.catalogIndex, qualities: ['normal']};
+    return game.revision;
+  });
+  const machine = card(1).locator('.machine-button');
+  const confirm = modal.locator('.foot-actions .primary');
+  await machine.click();
+  await modal.waitFor();
+  assert.equal(await modal.locator('.q-chip').count(), 1);
+  assert.equal(await modal.locator('.q-chip.active').count(), 0);
+  assert.equal(await confirm.isDisabled(), true);
+  await modal.getByLabel('搜索原型').press('Enter');
+  assert.equal(await modal.isVisible(), true, 'Enter cannot submit an unavailable quality');
+  await modal.locator('.q-chip[aria-label="普通"]').click();
+  assert.equal(await confirm.isEnabled(), true);
+  await page.keyboard.press('Escape');
+  await modal.waitFor({state:'detached'});
+  assert.equal((await writes()).length, 7);
+  assert.equal(await page.evaluate(() => window.game.rows[0].mechanic.machine.quality), 'rare');
+
+  await machine.click();
+  await modal.getByLabel('搜索原型').press('Alt+1');
+  await confirm.click();
+  await committed(8);
+  const repaired = (await writes())[7];
+  assert.deepEqual(repaired.expected, guard(revision));
+  assert.deepEqual(repaired.edit, {
+    mechanic:1, action:{'set-machine':{id:'assembling-machine-2', quality:'normal'}},
+  });
+  await machine.click();
+  await modal.waitFor();
+  assert.equal(await modal.locator('.q-chip').count(), 0, 'valid single-quality selections stay one-click');
+  await page.keyboard.press('Escape');
   assert.deepEqual(errors, []);
 }
