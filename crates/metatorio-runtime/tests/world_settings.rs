@@ -528,11 +528,11 @@ fn foreign_settings_are_rejected_before_an_import_starts() {
         accepts_error(error);
 
         let mut state = RuntimeState::new(initial.clone()).unwrap();
-        state.import_projects(&initial).unwrap();
+        state.import_projects(initial.clone()).unwrap();
         state.undo().unwrap();
         let before = state.clone();
         let snapshot = state.read_snapshot();
-        accepts_error(state.import_projects(&batch).unwrap_err());
+        accepts_error(state.import_projects(batch).unwrap_err());
         assert_eq!(state, before);
         assert!(snapshot.is_current(&state));
         let owner = snapshot.project(ProjectId(1)).unwrap().entity();
@@ -545,7 +545,7 @@ fn foreign_settings_are_rejected_before_an_import_starts() {
         // A rejected batch neither consumed the first project's ID nor cleared redo.
         state.redo().unwrap();
         assert_eq!(state.project_rows().len(), 2);
-        state.import_projects(&initial).unwrap();
+        state.import_projects(initial.clone()).unwrap();
         assert_eq!(state.project_rows().nth(2).unwrap().id().0, 3);
     }
 }
@@ -685,7 +685,7 @@ fn project_defaults_cannot_serialize_nonfinite_numbers_as_null() {
         );
         assert_eq!(registry.project(&world, parent).unwrap(), active);
         assert!(RuntimeState::new(invalid.clone()).is_err());
-        assert!(state.import_projects(&invalid).is_err());
+        assert!(state.import_projects(invalid.clone()).is_err());
         assert!(write_document_file(&invalid, &path).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }

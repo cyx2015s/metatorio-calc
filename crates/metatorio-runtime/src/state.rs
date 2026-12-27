@@ -1960,7 +1960,7 @@ mod tests {
                 ..ProjectDocument::default()
             }],
         };
-        state.import_projects(&imported).unwrap();
+        state.import_projects(imported).unwrap();
         assert_eq!(state.project_rows().len(), 1);
         assert!(state.history_status().can_undo, "导入应记入历史");
         state.undo().unwrap();
@@ -1987,7 +1987,7 @@ mod tests {
                 .to_vec(),
             ..Default::default()
         };
-        state.import_projects(&incoming).unwrap();
+        state.import_projects(incoming.clone()).unwrap();
         let saved = state.read_snapshot().export_document();
         assert!(saved.projects[0].id.0 > 11);
         assert_eq!(saved.projects[1..], incoming.projects[1..]);
@@ -2016,7 +2016,7 @@ mod tests {
         .unwrap();
         let original = state.read_snapshot().export_document();
         state
-            .import_projects(&AppDocument {
+            .import_projects(AppDocument {
                 projects: vec![
                     project,
                     ProjectDocument {
@@ -2081,7 +2081,7 @@ mod tests {
                 ..ProjectDocument::default()
             }],
         };
-        state.import_projects(&imported).unwrap();
+        state.import_projects(imported).unwrap();
         let ids: Vec<u64> = state
             .project_rows()
             .flat_map(|p| p.universes().map(|(id, _)| id.0))
@@ -3142,7 +3142,7 @@ mod tests {
                 },
             ],
         };
-        state.import_projects(&imported).unwrap();
+        state.import_projects(imported).unwrap();
 
         let f_ids: Vec<FactoryId> = state
             .project_rows()

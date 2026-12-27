@@ -5406,7 +5406,7 @@ mod tests {
             project.factories.push(factory);
             runtime
                 .state
-                .import_projects(&AppDocument {
+                .import_projects(AppDocument {
                     projects: vec![project],
                     ..Default::default()
                 })

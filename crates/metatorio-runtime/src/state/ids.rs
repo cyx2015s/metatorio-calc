@@ -152,7 +152,7 @@ impl RuntimeState {
     /// lossy template choices against its assigned, session-local ID.
     pub(crate) fn import_legacy(
         &mut self,
-        document: &AppDocument,
+        document: AppDocument,
         notices: Vec<crate::Diagnostic>,
     ) -> Result<(), RuntimeError> {
         if document.projects.len() != 1 {
@@ -169,12 +169,13 @@ impl RuntimeState {
 
     /// Append projects. Preserve valid, unoccupied addresses. Copying an
     /// already-open project gives its entire subtree new identities.
-    pub fn import_projects(&mut self, imported: &AppDocument) -> Result<(), RuntimeError> {
+    /// Consume the decoded document so remapping IDs can mutate uniquely
+    /// owned mechanic rows in place, without detaching their CoW storage.
+    pub fn import_projects(&mut self, mut imported: AppDocument) -> Result<(), RuntimeError> {
         if imported.projects.is_empty() {
             return Ok(());
         }
-        let mut projects = imported.projects.clone();
-        for p in &mut projects {
+        for p in &mut imported.projects {
             validate_project_settings(p)?;
             self.inspection_registry().bind_project(p)?;
         }
@@ -183,7 +184,7 @@ impl RuntimeState {
         let mut live: HashSet<_> = edit.world.project_ids().collect();
         // File bindings and legacy unguarded commands can outlive even
         // a discarded history branch. Never reissue its project address.
-        for mut project in projects {
+        for mut project in imported.projects {
             let copy = live.contains(&project.id);
             if copy || edit.world.issued(project.id) || !available.remove(&project.id.0) {
                 project.id = edit.allocate_id();
@@ -304,16 +305,16 @@ mod tests {
     #[test]
     fn claims_match_full_scan_across_sparse_boundary_and_history() {
         let mut state = RuntimeState::default();
-        let file = serde_json::from_value(serde_json::json!({
+        let file: AppDocument = serde_json::from_value(serde_json::json!({
             "projects": [{"id": JS_MAX, "factories": [{"id": 7}],
                 "universes": [{"id": SPARSE + 1, "mechanics": [{"id": SPARSE}]}]}]
         }))
         .unwrap();
-        state.import_projects(&file).unwrap();
+        state.import_projects(file.clone()).unwrap();
         state.undo().unwrap();
         state.redo().unwrap();
         state.undo().unwrap();
-        state.import_projects(&file).unwrap();
+        state.import_projects(file).unwrap();
         let project = &state.world.export().projects[0];
         assert_eq!(project.id.0, 8); // discarded branch keeps its project address
         assert_eq!(project.factories[0].id.0, 7);
@@ -388,7 +389,7 @@ mod tests {
             ..Default::default()
         };
         let notice = crate::Diagnostic::new("migration", "old");
-        assert!(state.import_legacy(&legacy, vec![notice]).is_err());
+        assert!(state.import_legacy(legacy, vec![notice]).is_err());
         assert_eq!(state, before);
     }
 }

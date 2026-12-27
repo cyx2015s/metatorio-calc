@@ -288,7 +288,7 @@ fn prototype_gates_follow_the_project_after_refresh_and_preserve_history() {
     let saved: AppDocument =
         serde_json::from_slice(&serde_json::to_vec(&document).unwrap()).unwrap();
     assert_eq!(saved, first.export_document());
-    rt.state.import_projects(&saved).unwrap();
+    rt.state.import_projects(saved).unwrap();
     let copy = rt.state.project_rows().nth(1).unwrap();
     for (scope, cloned) in [
         (FACTORY, copy.factories().next().unwrap().1),

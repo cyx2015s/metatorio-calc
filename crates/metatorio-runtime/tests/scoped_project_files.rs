@@ -327,7 +327,7 @@ fn old_factory_quality_differences_migrate_once_and_never_shadow_a_v3_setting() 
     explicit["projects"][0]["settings"] = json!({"major_quality":"legendary"});
     let mut raw = Runtime::new();
     raw.state
-        .import_projects(&serde_json::from_value(explicit).unwrap())
+        .import_projects(serde_json::from_value(explicit).unwrap())
         .unwrap();
     let view = raw.state.read_snapshot();
     let p = view.project(ProjectId(11)).unwrap();

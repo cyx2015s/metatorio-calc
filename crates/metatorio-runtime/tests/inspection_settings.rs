@@ -156,7 +156,7 @@ fn malformed_or_uninstalled_options_never_partially_publish() {
     later.projects.push(later.projects[0].clone());
     later.projects[1].universes[0].inspection_settings =
         serde_json::from_value(json!({KEY:"0"})).unwrap();
-    assert!(r.state.import_projects(&later).is_err());
+    assert!(r.state.import_projects(later.clone()).is_err());
     for raw in ["0", "-1", "null", "[]", "1.5", r#"{"x":1,"x":2}"#] {
         assert!(
             r.dispatch(message(Some(U), Action::Set { json: raw.into() }))
@@ -279,7 +279,7 @@ fn embedded_history_rebinds_opaque_values_once_and_rejects_invalid_redo() {
     invalid.schema_version = 4;
     invalid.projects[0].universes[0].inspection_settings =
         serde_json::from_value(json!({KEY:"0"})).unwrap();
-    state.import_projects(&invalid).unwrap();
+    state.import_projects(invalid).unwrap();
     state.undo().unwrap();
     let before = state.clone();
     assert!(state.attach_inspectors(&registered()).is_err());
@@ -289,7 +289,7 @@ fn embedded_history_rebinds_opaque_values_once_and_rejects_invalid_redo() {
     let live = state.project_entity(P).unwrap();
     assert_ne!(owner, live);
     let held = state.read_snapshot();
-    state.import_projects(&doc()).unwrap();
+    state.import_projects(doc()).unwrap();
     state.undo().unwrap();
     state.attach_inspectors(&registered()).unwrap();
     assert_eq!(state.project_entity(P), Some(live));

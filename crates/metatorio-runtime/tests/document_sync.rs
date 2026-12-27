@@ -538,7 +538,7 @@ fn structural_changes_and_simultaneous_edits_cannot_be_lost() {
         verify(&s, &start, "full");
     }
     let mut s = seed.clone();
-    s.import_projects(&start.export_document()).unwrap();
+    s.import_projects(start.export_document()).unwrap();
     assert_eq!(s.revision, start.revision() + 1);
     verify(&s, &start, "full");
     let imported = s.read_snapshot();

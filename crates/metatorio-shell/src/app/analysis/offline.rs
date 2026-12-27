@@ -100,7 +100,7 @@ impl Project {
             };
             runtime
                 .state
-                .import_projects(&doc)
+                .import_projects(doc)
                 .map_err(|e| e.to_string())?;
             Some((i, j))
         };

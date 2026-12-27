@@ -107,7 +107,7 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
     let mut imported = Runtime::new();
     imported
         .state
-        .import_projects(&frame.export_document())
+        .import_projects(frame.export_document())
         .unwrap();
     let imported_frame = imported.state.read_snapshot();
     let (_, first) = imported_frame

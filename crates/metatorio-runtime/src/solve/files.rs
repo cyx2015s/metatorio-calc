@@ -215,14 +215,14 @@ impl Runtime {
     /// Legacy imports use the active game's quality order and milestone graph.
     pub fn import_project_file(&mut self, file: ProjectImport) -> Result<(), RuntimeError> {
         match file.0 {
-            Contents::Current(document) => self.state.import_projects(&document),
+            Contents::Current(document) => self.state.import_projects(document),
             Contents::Legacy(value) => {
                 let context = self.active_context.as_deref();
                 let store = context.and_then(|id| self.context_store_by_id(id));
                 let (document, notices) =
                     crate::migrate::migrate_old_project_with_notices(&value, context, &[], store)
                         .map_err(RuntimeError::DataLoad)?;
-                self.state.import_legacy(&document, notices)
+                self.state.import_legacy(document, notices)
             }
         }
     }
