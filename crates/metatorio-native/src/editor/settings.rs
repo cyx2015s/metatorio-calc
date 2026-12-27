@@ -3,8 +3,8 @@
 use super::{ACCENT, Intent, Scope, View, WARN};
 use egui::{Align, Button, Color32, Context, Label, Layout, RichText, ScrollArea, Ui, vec2};
 use metatorio_runtime::{
-    AppMessage, Diagnostic, EditGuard, LocalSettings, ProjectAction, ResolvedSettings, Runtime,
-    SettingAction, SettingKey as Key,
+    AppMessage, Diagnostic, EditGuard, ProjectAction, ResolvedSettings, Runtime, SettingAction,
+    SettingKey as Key,
     analysis::AnalysisScope,
     settings::{SettingField as _, fields},
 };
@@ -42,22 +42,14 @@ impl Panel {
     }
 
     fn read(state: &View, scope: Scope, defaults: bool, key: Key) -> Option<Self> {
-        let project = state.project(scope.project)?;
-        let layer = project.overrides(scope.target).ok()?;
         let store = state.context_store(scope.project);
-        let mut active = match store {
-            Some(store) => project
-                .resolved_inputs((!defaults).then_some(scope.target), store)
-                .ok()?,
-            None if defaults => LocalSettings::default().resolve(project),
-            None => layer.resolve(project),
-        };
-        // The control edits the saved value, including a local null. Keep the
-        // solver's ceiling separate even if an old document implies a raise.
-        let saved = match layer.value::<fields::QualityLimit>() {
-            Some(value) if !defaults => value,
-            _ => &project.settings.quality_limit,
-        };
+        let settings = state
+            .document
+            .settings(scope.project, scope.target, defaults, store)
+            .ok()?;
+        let inspections = inspection::Page::read(state, &settings, scope, defaults);
+        let mut active = settings.effective;
+        let saved = &settings.saved_quality_limit;
         let limit_note = store
             .filter(|_| !active.settings.all_accessible)
             .and_then(|store| {
@@ -88,10 +80,10 @@ impl Panel {
             active,
             limit_note,
             requested_limit: None,
-            detached: layer.iter().map(|entry| entry.key()).collect(),
+            detached: settings.local_fields,
             key,
             form: Form::default(),
-            inspections: inspection::Page::read(state, scope, defaults)?,
+            inspections,
             confirm: None,
             error: None,
         })

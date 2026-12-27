@@ -143,8 +143,8 @@ impl Session {
             .try_read(|runtime| {
                 let view = View::capture(runtime);
                 let mut editor = Editor::default();
-                for project in &view.document.projects {
-                    for notice in runtime.state.import_notices(project.id) {
+                for (project, _) in view.document.projects() {
+                    for notice in runtime.state.import_notices(project) {
                         editor.report(notice.clone());
                     }
                 }
@@ -180,6 +180,10 @@ impl Session {
         self.editor.running
             + usize::from(self.processes.as_ref().is_some_and(ProcessPanel::writing))
     }
+    pub fn first_scope(&self) -> Option<Scope> {
+        self.view.first_scope()
+    }
+
     pub fn revision(&self) -> u64 {
         self.view.version.revision
     }
@@ -311,11 +315,8 @@ impl Session {
                             for notice in opened.notices {
                                 self.editor.report(notice);
                             }
-                            let imported = opened
-                                .projects
-                                .iter()
-                                .filter_map(|id| state.project(*id))
-                                .find_map(Scope::first);
+                            let imported =
+                                opened.projects.iter().find_map(|&id| state.first_in(id));
                             match imported {
                                 Some(scope) if !self.editor.has_draft() => {
                                     self.editor.select(scope)
@@ -354,17 +355,25 @@ impl Session {
         let host = self.host.clone();
         self.waiting.extend(self.rx.try_iter());
         let available = host.state.try_read(|runtime| {
-            let version = runtime.input_version();
-            if self.view.version != version {
-                self.view = View::capture(runtime);
-            } else if self.view.dirty_projects != runtime.state.dirty_projects {
+            if self.view.version != runtime.input_version() {
+                return Some(View::capture(runtime));
+            }
+            if self.view.dirty_projects != runtime.state.dirty_projects {
                 self.view
                     .dirty_projects
                     .clone_from(&runtime.state.dirty_projects);
             }
+            None
         });
         match available {
-            Ok(Some(())) => self.drain(),
+            Ok(Some(next)) => {
+                // Dropping the previous view can release the last references
+                // to old component pages or game data. Keep it off the lock.
+                if let Some(view) = next {
+                    self.view = view;
+                }
+                self.drain();
+            }
             Ok(None) => ctx.request_repaint_after(Duration::from_millis(8)),
             Err(e) => {
                 egui::CentralPanel::default().show(ctx, |ui| {

@@ -1,6 +1,6 @@
 use super::{ACCENT, number};
 use crate::{
-    project::{Row, Rows},
+    project::{Row, RowText, Rows},
     solution::{label, unit},
 };
 use egui::{Color32, FontId, Response, Sense, Ui, Vec2, pos2, text::LayoutJob};
@@ -8,35 +8,13 @@ use egui::{Color32, FontId, Response, Sense, Ui, Vec2, pos2, text::LayoutJob};
 /// Display the primary output(s) without materializing all objectives on
 /// every frame. Additional targets are still visible in the dropdown.
 pub(super) fn summary(ui: &mut Ui, rows: Rows<'_>) {
-    let (count, external, expressions, budgets, strict_source, strict_sink) = match rows {
-        Rows::Factory(f) => (
-            f.targets.len(),
-            f.external_inputs.len(),
-            f.target_expressions.len(),
-            f.budgets.len(),
-            f.strict_source,
-            f.strict_sink,
-        ),
-        Rows::Universe(u) => (
-            u.targets.len(),
-            u.external_inputs.len(),
-            u.target_expressions.len(),
-            u.budgets.len(),
-            u.strict_source,
-            u.strict_sink,
-        ),
-    };
+    let count = rows.target_count();
+    let external = rows.external_input_count();
+    let expressions = rows.expression_count();
+    let budgets = rows.budgets().len();
     let target = |i: usize| {
-        let (location, flow, amount) = match rows {
-            Rows::Factory(f) => {
-                let t = &f.targets[i];
-                (String::new(), &t.flow, t.amount)
-            }
-            Rows::Universe(u) => {
-                let t = &u.targets[i];
-                (format!("{} · ", t.flow.location), &t.flow.flow, t.amount)
-            }
-        };
+        let (location, flow, amount) = rows.target(i);
+        let location = location.map_or_else(String::new, |at| format!("{at} · "));
         format!(
             "{location}{}  {} {}",
             label(flow),
@@ -74,8 +52,8 @@ pub(super) fn summary(ui: &mut Ui, rows: Rows<'_>) {
                 ui.label(format!("目标表达式 {expressions}    预算 {budgets}"));
                 ui.label(format!(
                     "严格供给 {}    严格消耗 {}",
-                    if strict_source { "开" } else { "关" },
-                    if strict_sink { "开" } else { "关" }
+                    if rows.strict_source() { "开" } else { "关" },
+                    if rows.strict_sink() { "开" } else { "关" }
                 ));
             });
         ui.weak(format!("外部输入 {external}    预算 {budgets}"));

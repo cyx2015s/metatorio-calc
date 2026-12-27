@@ -117,12 +117,12 @@ fn render_saved_factory() {
     let start = Instant::now();
     runtime.load_document_file(project).unwrap();
     let p = &runtime.state.document().projects[0];
-    let scope = Scope::first(p).expect("non-empty project");
     let id = p.context_id.clone().expect("pinned context");
     let store = load_store_from_dump(Path::new(&dump)).unwrap();
     runtime.install_context(id.clone(), store);
     runtime.set_active_context(Some(id));
     let mut session = Session::new(runtime, &ctx, workers.handle().clone()).unwrap();
+    let scope = session.first_scope().expect("non-empty project");
     session.editor.select(scope);
     println!("load project and game {:?}", start.elapsed());
     let times = until_rendered(&mut session, &gpu, &ctx, scope.solve(), false, "saved");

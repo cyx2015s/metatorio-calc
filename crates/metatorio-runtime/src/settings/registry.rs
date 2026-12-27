@@ -132,7 +132,7 @@ impl SettingRegistry {
             return Err(invalid_owner());
         }
         if world.get::<Owner>(project).is_none() {
-            world.insert(project, Owner::Project);
+            world.insert_linked(project, Owner::Project);
         }
         for &key in &self.keys {
             key.0.write_default(world, project, settings, planning);
@@ -161,7 +161,7 @@ impl SettingRegistry {
             Some(Owner::Scope(p)) if *p == parent => {}
             Some(Owner::Scope(p)) if world.contains(*p) => return Err(invalid_owner()),
             _ => {
-                world.insert(entity, Owner::Scope(parent));
+                world.insert_linked(entity, Owner::Scope(parent));
             }
         }
         let mut local = overrides.iter().peekable();
@@ -263,6 +263,23 @@ pub(super) enum Owner {
     Scope(Entity),
 }
 
+impl metatorio_ecs::EntityLinks for Owner {
+    fn remap(&self, map: &metatorio_ecs::EntityMap) -> Option<Self> {
+        match self {
+            Self::Project => None,
+            Self::Scope(parent) => map.get(*parent).map(Self::Scope),
+        }
+    }
+}
+impl<F: SettingField> metatorio_ecs::EntityLinks for Setting<F> {
+    fn remap(&self, map: &metatorio_ecs::EntityMap) -> Option<Self> {
+        match self {
+            Self::Own(_) => None,
+            Self::Inherit(parent) => map.get(*parent).map(Self::Inherit),
+        }
+    }
+}
+
 fn check_owner(world: &World, entity: Entity) -> Result<(), RuntimeError> {
     match world.get::<Owner>(entity) {
         Some(Owner::Project) => Ok(()),
@@ -287,7 +304,7 @@ fn own<F: SettingField>(world: &mut World, entity: Entity, value: &F::Value) -> 
     if matches!(world.get::<Setting<F>>(entity),Some(Setting::Own(v)) if v==value) {
         return false;
     }
-    world.insert(entity, Setting::<F>::Own(value.clone()));
+    world.insert_linked(entity, Setting::<F>::Own(value.clone()));
     true
 }
 
@@ -445,7 +462,7 @@ impl<F: SettingField> Column for Typed<F> {
                 own::<F>(world, entity, read(settings, planning));
             }
             Origin::Extension(default) if !self.owns(world, entity) => {
-                world.insert(entity, Setting::<F>::Own(default()));
+                world.insert_linked(entity, Setting::<F>::Own(default()));
             }
             _ => {}
         }
@@ -462,13 +479,13 @@ impl<F: SettingField> Column for Typed<F> {
             if matches!(F::DEFINITION.origin, Origin::Extension(_)) {
                 // Inspection edits compare canonical JSON. An extension's
                 // PartialEq may ignore a label, or equate -0.0 with 0.0.
-                world.insert(entity, Setting::<F>::Own(value.clone()));
+                world.insert_linked(entity, Setting::<F>::Own(value.clone()));
             } else {
                 own::<F>(world, entity, value);
             }
         } else if !matches!(world.get::<Setting<F>>(entity), Some(Setting::Inherit(p)) if *p==parent)
         {
-            world.insert(entity, Setting::<F>::Inherit(parent));
+            world.insert_linked(entity, Setting::<F>::Inherit(parent));
         }
     }
     fn resolve(

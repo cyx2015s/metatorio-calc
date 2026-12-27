@@ -124,7 +124,7 @@ fn universe(w: &World, scope: Entity, action: &UniverseAction) -> Option<Entity>
 fn deps(w: &World, e: Entity) -> Dependencies {
     w.get::<Dependencies>(e).copied().unwrap_or_default()
 }
-fn changed(w: &World, e: Entity) -> u64 {
+pub(super) fn changed(w: &World, e: Entity) -> u64 {
     w.get::<Changed>(e).map_or(0, |v| v.0)
 }
 
@@ -162,7 +162,7 @@ impl Generations {
 }
 
 impl DocumentWorld {
-    fn dependencies(&self, project: Entity, scope: Entity) -> Dependencies {
+    pub(super) fn dependencies(&self, project: Entity, scope: Entity) -> Dependencies {
         let base = deps(&self.w, project);
         let local = deps(&self.w, scope);
         let solve = base.solve.max(local.solve);

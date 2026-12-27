@@ -332,6 +332,96 @@ fn tick(session: &mut Session, ctx: &Context) -> FullOutput {
 }
 
 #[test]
+fn a_busy_runtime_keeps_search_interactive_and_defers_receipts_until_the_new_frame() {
+    let workers = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let ctx = Context::default();
+    metatorio_native::configure(&ctx);
+    let runtime = Runtime::from_document(scenario::demo()).unwrap();
+    let mut session = Session::new(runtime, &ctx, workers.handle().clone()).unwrap();
+    let host = session.host();
+    tick(&mut session, &ctx);
+    assert_eq!(session.editor.match_count(), 7);
+    session.send(scenario::cycle(7, 0)[0].1.clone());
+    run_worker(&workers);
+
+    // Commit has finished, but the frame with the new data cannot be
+    // captured yet. Even a full search must work on the previous frame.
+    let (ready, held) = std::sync::mpsc::sync_channel(0);
+    let (release, wait) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        host.state()
+            .try_read(|runtime| {
+                ready.send(runtime.state.revision).unwrap();
+                wait.recv_timeout(Duration::from_secs(10)).unwrap();
+            })
+            .unwrap()
+            .unwrap()
+    });
+    let published = held.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(published > session.revision());
+    session.editor.search("copper-plate".into());
+    let before = tick(&mut session, &ctx);
+    assert_eq!(session.editor.match_count(), 1);
+    assert!(text(&before, "15").is_some());
+    assert_eq!(session.pending(), 1);
+    release.send(()).unwrap();
+    worker.join().unwrap();
+
+    let after = tick(&mut session, &ctx);
+    assert_eq!(session.pending(), 0);
+    assert_eq!(session.revision(), published);
+    assert!(text(&after, "35").is_some());
+}
+
+#[test]
+fn pinned_rows_keep_order_and_input_versions_for_both_kinds_of_factory() {
+    use metatorio_runtime::state::read::ReadContent;
+    let mut runtime = Runtime::from_document(scenario::demo()).unwrap();
+    let view = View::capture(&runtime);
+    let scope = view.first_scope().unwrap();
+    let factory = view.document.scope(scope.project, scope.target).unwrap();
+    let here = factory.index(MechanicId(10)).unwrap();
+    let away = view
+        .document
+        .scope(
+            scope.project,
+            analysis::AnalysisScope::Universe(UniverseId(21)),
+        )
+        .unwrap();
+    assert_eq!(away.target_count(), 2);
+    assert_eq!(away.target(0).0, away.row(3).location);
+    assert_eq!(away.target(1).0, away.row(2).location);
+    assert!(matches!(away.row(2).content, ReadContent::RocketExport(_)));
+    assert!(matches!(away.row(3).content, ReadContent::OrbitalDrop(_)));
+    let id = MechanicId(10);
+    runtime.dispatch(scope.toggle(id, false)).unwrap();
+    runtime
+        .dispatch(AppMessage::Factory {
+            project: scope.project,
+            factory: FactoryId(2),
+            action: FactoryAction::MechanicList(MechanicListAction::Reorder {
+                mechanic: id,
+                position: 3,
+            }),
+        })
+        .unwrap();
+    let next = View::capture(&runtime);
+    let edited = next.document.scope(scope.project, scope.target).unwrap();
+    assert_eq!(factory.row_id(here), Some(id));
+    assert!(factory.row(here).enabled);
+    assert_eq!(factory.index(id), Some(here));
+    assert_eq!(edited.index(id), Some(3));
+    assert!(!edited.row(3).enabled);
+    assert_eq!(factory.mechanic_version(id), Some(0));
+    assert_eq!(edited.mechanic_version(id), Some(1));
+    assert_eq!(edited.solve_version(), 1);
+    assert_eq!(away.solve_version(), 0);
+}
+
+#[test]
 fn selection_survives_reorder_between_apply_and_receipt_and_the_next_edit() {
     // Advance the command worker without drawing a frame. The next frame will
     // receive both the local success and an external edit of the row order.

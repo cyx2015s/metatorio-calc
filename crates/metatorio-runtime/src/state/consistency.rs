@@ -171,15 +171,19 @@ fn select_machine(row: &mut Mechanic, store: &PrototypeStore, prefs: &[IdWithQua
     }
 }
 
-fn level(qualities: &[String], name: &str) -> usize {
+pub(super) fn level(qualities: &[String], name: &str) -> usize {
     qualities.iter().position(|q| q == name).unwrap_or(0)
 }
 
-fn flow_level(qualities: &[String], flow: &DualVar) -> usize {
+pub(super) fn flow_quality(flow: &DualVar) -> Option<&str> {
     match flow {
-        DualVar::Item(id) | DualVar::Entity(id) => level(qualities, &id.quality),
-        _ => 0,
+        DualVar::Item(id) | DualVar::Entity(id) => Some(&id.quality),
+        _ => None,
     }
+}
+
+fn flow_level(qualities: &[String], flow: &DualVar) -> usize {
+    flow_quality(flow).map_or(0, |id| level(qualities, id))
 }
 
 /// Include explicit references even when the current expansion doesn't
@@ -202,31 +206,20 @@ pub(super) fn located_quality_level(qualities: &[String], mechanic: &LocatedMech
     }
 }
 
-fn preference_level(
-    qualities: &[String],
-    settings: &crate::ProjectSettings,
-    prefs: &PlanningPreferences,
-) -> usize {
-    let major = level(qualities, &settings.major_quality);
-    prefs
-        .machine_preferences
-        .iter()
-        .chain(&prefs.enumerate_modules)
-        .chain(
-            prefs
-                .enumerate_beacons
-                .iter()
-                .flat_map(|b| b.module_config.quality_ids()),
-        )
-        .fold(major, |above, id| above.max(level(qualities, &id.quality)))
-}
+pub(super) mod quality;
 
 // Compute the lower bound for each actual owner, not a maximum across
 // unrelated scenarios. No allocation for a consistent, inherited project.
 #[derive(Default)]
-struct Increases {
-    shared: usize,
-    local: Vec<(AnalysisScope, usize)>,
+pub(super) struct Increases {
+    pub shared: usize,
+    pub local: Vec<(AnalysisScope, usize)>,
+}
+
+impl Increases {
+    pub(super) fn is_empty(&self) -> bool {
+        self.shared == 0 && self.local.is_empty()
+    }
 }
 
 // Sparse, transient dependencies for exact history replay. The generation
@@ -247,20 +240,7 @@ impl RuntimeState {
         scope: Option<AnalysisScope>,
         store: &PrototypeStore,
     ) -> Result<crate::ResolvedSettings, RuntimeError> {
-        let selected = self.resolved_settings(project, scope)?;
-        let owns_limit = scope.is_some_and(|s| {
-            self.scope_entity(project, s).is_some_and(|id| {
-                matches!(
-                    self.world()
-                        .get::<crate::settings::Setting<crate::settings::fields::QualityLimit>>(id),
-                    Some(crate::settings::Setting::Own(_))
-                )
-            })
-        });
-        Ok(self
-            .project(project)?
-            .increases(store)
-            .apply(store, scope, owns_limit, selected))
+        self.world.resolve(project, scope, Some(store))
     }
 }
 
@@ -296,11 +276,6 @@ impl ProjectDocument {
         out
     }
 
-    pub(super) fn has_implicit_quality(&self, qualities: &[String]) -> bool {
-        let current = self.increases_with(qualities, None, None);
-        current.shared > 0 || !current.local.is_empty()
-    }
-
     fn increases(&self, store: &PrototypeStore) -> Increases {
         self.increases_with(store.quality_order(), None, None)
     }
@@ -314,64 +289,17 @@ impl ProjectDocument {
         factory: Option<&FactoryDocument>,
         universe: Option<&crate::UniverseDocument>,
     ) -> Increases {
-        let mut out = Increases::default();
         if qualities.len() < 2 {
-            return out;
+            return Increases::default();
         }
-        let current = |t: &crate::ProjectSettings| {
-            t.quality_limit
-                .as_deref()
-                .map_or(0, |q| level(qualities, q))
-        };
-        let shared = current(&self.settings);
-        let last = qualities.len() - 1;
-        let defaults = if self.settings.all_accessible || shared == last {
-            0
-        } else {
-            preference_level(qualities, &self.settings, &self.planning)
-        };
-        if defaults > shared {
-            out.shared = defaults;
-        }
-        let mut collect = |scope, local: &crate::LocalSettings, rows: &dyn Fn() -> usize| {
-            let own = local.contains(fields::QualityLimit::KEY);
-            if !own && (shared == last || out.shared == last) {
-                return;
-            }
-            let (limit, selected) = if local.is_empty() {
-                if self.settings.all_accessible {
-                    return;
-                }
-                (shared, defaults)
-            } else {
-                let resolved = local.resolve(self);
-                if resolved.settings.all_accessible {
-                    return;
-                }
-                (
-                    current(&resolved.settings),
-                    preference_level(qualities, &resolved.settings, &resolved.planning),
-                )
-            };
-            if limit == last {
-                return;
-            }
-            let required = selected.max(rows());
-            if required > limit {
-                if own {
-                    out.local.push((scope, required));
-                } else {
-                    out.shared = out.shared.max(required);
-                }
-            }
-        };
+        let mut scan = quality::Scan::new(qualities, self);
         for f in self
             .factories
             .iter()
             .filter(|f| factory.is_none_or(|draft| f.id != draft.id))
             .chain(factory)
         {
-            collect(AnalysisScope::Factory(f.id), &f.overrides, &|| {
+            scan.scope(AnalysisScope::Factory(f.id), &f.overrides, || {
                 let flows = f
                     .targets
                     .iter()
@@ -399,7 +327,7 @@ impl ProjectDocument {
             .filter(|u| universe.is_none_or(|draft| u.id != draft.id))
             .chain(universe)
         {
-            collect(AnalysisScope::Universe(u.id), &u.overrides, &|| {
+            scan.scope(AnalysisScope::Universe(u.id), &u.overrides, || {
                 let flows = u
                     .targets
                     .iter()
@@ -421,7 +349,7 @@ impl ProjectDocument {
                     .unwrap_or(0)
             });
         }
-        out
+        scan.result
     }
 
     pub fn required_quality_increase<'a>(&self, store: &'a PrototypeStore) -> Option<&'a str> {
@@ -502,7 +430,7 @@ impl ProjectDocument {
 }
 
 impl Increases {
-    fn apply(
+    pub(super) fn apply(
         &self,
         store: &PrototypeStore,
         scope: Option<AnalysisScope>,

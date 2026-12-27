@@ -401,9 +401,9 @@ impl AppState {
         Self::with_extensions(extensions).embed(runtime)
     }
 
-    /// A native host can borrow the current document without cloning the
-    /// workspace. Never wait for a command in the frame loop. Read only the
-    /// visible rows here and submit edits after returning from the closure.
+    /// Pin a read snapshot and its version/guards under the same short lock.
+    /// Render, search and submit edits only after returning from this closure.
+    /// A busy writer returns None. The native host can reuse its last frame.
     pub fn try_read<T>(&self, read: impl FnOnce(&Runtime) -> T) -> Result<Option<T>, String> {
         match self.runtime.try_lock() {
             Ok(runtime) => Ok(Some(read(&runtime))),

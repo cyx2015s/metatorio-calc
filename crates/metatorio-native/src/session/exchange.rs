@@ -179,11 +179,7 @@ impl Panel {
             let AnalysisScope::Factory(factory) = scope.target else {
                 return None;
             };
-            let doc = view
-                .project(scope.project)?
-                .factories
-                .iter()
-                .find(|f| f.id == factory)?;
+            let doc = scope.rows(view)?;
             let guard = view.guard(scope.project)?.clone();
             Some((
                 Selection {
@@ -211,9 +207,9 @@ impl Panel {
                 };
                 self.select(Some(key));
                 self.poll();
-                ui.heading(&doc.name);
+                ui.heading(doc.name());
                 ui.label("只使用已启用的机制和当前模型。保留外供价格与预算，不写回工程。");
-                if !doc.strict_source {
+                if !doc.strict_source() {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
                         "请先启用严格供给，明确原料与电力来源。",

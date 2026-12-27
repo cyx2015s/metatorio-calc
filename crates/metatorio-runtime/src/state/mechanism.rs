@@ -53,9 +53,19 @@ macro_rules! columns {
         /// Borrow installed roles without cloning the row or its module
         /// vectors. A stale handle or a cargo row has no local components.
         pub(super) fn query(world: &World, entity: Entity) -> Option<MechanicComponents<'_>> {
-            Some(MechanicComponents {
-                kind: *world.get::<MechanicKind>(entity)?,
-                $( $field: world.get::<$column>(entity).map(|v| &v.0), )+
+            reader(world)(entity)
+        }
+
+        /// Bind each role once for a bulk scan; entity generation checks
+        /// still occur on every lookup, just as for a single row.
+        pub(super) fn reader<'a>(world: &'a World)
+            -> impl Fn(Entity) -> Option<MechanicComponents<'a>> + 'a
+        {
+            let kind = world.reader::<MechanicKind>();
+            $( let $field = world.reader::<$column>(); )+
+            move |entity| Some(MechanicComponents {
+                kind: *kind(entity)?,
+                $( $field: $field(entity).map(|v| &v.0), )+
             })
         }
 

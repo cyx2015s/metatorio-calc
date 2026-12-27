@@ -1,9 +1,10 @@
 //! Registry-driven controls, including offline editing. An integer may not
 //! round-trip through f64, so generic values are submitted as their JSON text.
 use super::{Scope, View};
-use crate::project::Rows;
 use egui::Ui;
-use metatorio_runtime::{AppMessage, message::InspectionAction as Action};
+use metatorio_runtime::{
+    AppMessage, message::InspectionAction as Action, state::read::ReadSettings,
+};
 
 struct Field {
     key: String,
@@ -22,15 +23,12 @@ pub(super) struct Page {
 }
 
 impl Page {
-    pub fn read(state: &View, scope: Scope, defaults: bool) -> Option<Self> {
-        let project = &state.project(scope.project)?.inspection_settings;
-        let local = match scope.rows(state)? {
-            Rows::Factory(f) => &f.inspection_settings,
-            Rows::Universe(u) => &u.inspection_settings,
-        };
+    pub fn read(state: &View, settings: &ReadSettings, scope: Scope, defaults: bool) -> Self {
+        let project = &settings.project_inspections;
+        let local = &settings.local_inspections;
         let fields = state
-            .inspectors
-            .controls()
+            .document
+            .inspection_controls()
             .iter()
             .map(|control| {
                 let own = if defaults { project } else { local }.raw(&control.field);
@@ -47,13 +45,13 @@ impl Page {
                 }
             })
             .collect();
-        Some(Self {
+        Self {
             visible: false,
             scope,
             defaults,
             fields,
             draft: None,
-        })
+        }
     }
 
     pub fn available(&self) -> bool {

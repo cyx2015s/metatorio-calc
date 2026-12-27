@@ -1,9 +1,12 @@
 //! Local drafts survive redraws and failed validations. No view can hold
 //! a mutable reference into the document or apply a stale draft.
 use super::{ACCENT, WARN};
-use crate::project::{Content, Row, Scope};
+use crate::project::{Content, Row, RowText, Scope};
 use egui::{ComboBox, RichText, TextEdit, Ui};
-use metatorio_core::{IdWithQuality, Mechanic};
+use metatorio_core::{
+    IdWithQuality,
+    mechanic::{MechanicComponents, MechanicKind},
+};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     AppMessage, EditGuard, MechanicAction, MechanicId, MiningMechanicAction, ModuleAction,
@@ -80,7 +83,7 @@ struct Slots {
 }
 
 impl Slots {
-    fn read(store: Option<&PrototypeStore>, m: &Mechanic) -> Option<Self> {
+    fn read(store: Option<&PrototypeStore>, m: MechanicComponents<'_>) -> Option<Self> {
         let store = store?;
         let refs = m.references();
         let machine = refs.machine?;
@@ -89,9 +92,9 @@ impl Slots {
         if capacity == 0 && installed.is_empty() {
             return None;
         }
-        let target = match m {
-            Mechanic::Recipe(_) => ModuleTarget::Crafting,
-            Mechanic::Mining(_) => ModuleTarget::Drill,
+        let target = match m.kind {
+            MechanicKind::Recipe => ModuleTarget::Crafting,
+            MechanicKind::Mining => ModuleTarget::Drill,
             _ => return None,
         };
         let choices = allowed_modules(
@@ -207,10 +210,7 @@ pub(super) struct Draft {
 
 impl Draft {
     pub fn current(&self, view: &crate::project::View, index: usize) -> bool {
-        self.scope
-            .rows(view)
-            .is_some_and(|rows| index < rows.len() && rows.row(index).id == self.id)
-            && view.current_row(&self.base, self.scope, self.id)
+        view.current_row(&self.base, self.scope, self.id, index)
     }
 
     pub fn read(

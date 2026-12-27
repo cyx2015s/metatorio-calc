@@ -1,7 +1,10 @@
 //! Borrowed views over the two existing document scopes. A transport row
 //! is never presented to the local mechanic editor as a fictitious recipe.
-use metatorio_core::{IdWithQuality, LocatedMechanic, Location, Mechanic};
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::state::read::ReadSnapshot;
+pub(crate) use metatorio_runtime::state::read::{
+    ReadContent as Content, ReadRow as Row, ReadScope as Rows,
+};
 use metatorio_runtime::{analysis::AnalysisScope, *};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -12,79 +15,90 @@ use std::{
 /// worker owns the runtime, even the current text field stays interactive.
 pub struct View {
     pub version: InputVersion,
-    pub document: Arc<AppDocument>,
+    pub document: ReadSnapshot,
     pub dirty_projects: BTreeSet<ProjectId>,
     pub history: HistoryStatus,
-    pub(crate) inspectors: Arc<metatorio_runtime::settings::InspectionRegistry>,
-    contexts: HashMap<ProjectId, Arc<PrototypeStore>>,
-    guards: HashMap<ProjectId, EditGuard>,
-    versions: Arc<metatorio_runtime::state::Generations>,
+    projects: HashMap<ProjectId, ProjectInputs>,
+}
+
+struct ProjectInputs {
+    guard: EditGuard,
+    store: Option<Arc<PrototypeStore>>,
 }
 
 impl View {
     pub fn capture(runtime: &Runtime) -> Self {
         let state = &runtime.state;
-        let document = state.document_snapshot();
+        let document = state.read_snapshot();
         Self {
             version: runtime.input_version(),
             dirty_projects: state.dirty_projects.clone(),
             history: state.history_status(),
-            inspectors: state.inspection_registry().clone(),
-            versions: state.generations(),
-            guards: document
-                .projects
-                .iter()
-                .map(|p| (p.id, runtime.edit_guard(p.id).expect("published project")))
-                .collect(),
-            contexts: document
-                .projects
-                .iter()
-                .filter_map(|p| Some((p.id, runtime.context_arc(p.id).ok()?)))
+            projects: document
+                .projects()
+                .map(|(id, _)| {
+                    (
+                        id,
+                        ProjectInputs {
+                            guard: runtime.edit_guard(id).expect("published project"),
+                            store: runtime.context_arc(id).ok(),
+                        },
+                    )
+                })
                 .collect(),
             document,
         }
     }
     pub fn guard(&self, project: ProjectId) -> Option<&EditGuard> {
-        self.guards.get(&project)
+        Some(&self.projects.get(&project)?.guard)
     }
 
-    pub(crate) fn current_row(&self, base: &EditGuard, scope: Scope, id: MechanicId) -> bool {
+    pub(crate) fn current_row(
+        &self,
+        base: &EditGuard,
+        scope: Scope,
+        id: MechanicId,
+        index: usize,
+    ) -> bool {
         self.guard(scope.project).is_some_and(|current| {
             !current.session.is_empty()
                 && base.project == current.project
                 && base.session == current.session
                 && base.context_generation == current.context_generation
                 && base.revision <= current.revision
-                && self
-                    .versions
-                    .mechanic(scope.project, scope.target, id)
-                    .is_some_and(|generation| base.revision >= generation)
+                && scope.rows(self).is_some_and(|rows| {
+                    rows.row_id(index) == Some(id)
+                        && rows
+                            .mechanic_version(id)
+                            .is_some_and(|v| base.revision >= v)
+                })
         })
     }
 
     pub(crate) fn current_result(&self, result: &crate::solution::ResultView) -> bool {
         let scope = result.scope;
         self.context_store(scope.project).is_some()
-            && scope.rows(self).is_some()
             && self.guard(scope.project).is_some_and(|g| {
                 !g.session.is_empty() && Some(g.context_generation) == result.context_generation
             })
-            && self
-                .versions
-                .solve(scope.project, scope.target)
-                .is_some_and(|generation| {
-                    result.revision >= generation && result.revision <= self.version.revision
-                })
+            && scope.rows(self).is_some_and(|rows| {
+                result.revision >= rows.solve_version() && result.revision <= self.version.revision
+            })
     }
 
-    pub fn project(&self, id: ProjectId) -> Option<&ProjectDocument> {
+    pub fn first_scope(&self) -> Option<Scope> {
         self.document
-            .projects
-            .iter()
-            .find(|project| project.id == id)
+            .projects()
+            .find_map(|(id, _)| self.first_in(id))
     }
+
+    pub(crate) fn first_in(&self, project: ProjectId) -> Option<Scope> {
+        let (target, _) = self.document.scopes(project).next()?;
+        Some(Scope { project, target })
+    }
+
     pub fn context_store(&self, id: ProjectId) -> Option<&PrototypeStore> {
-        self.contexts.get(&id).map(Arc::as_ref)
+        self.projects.get(&id)?.store.as_deref()
     }
 }
 
@@ -109,23 +123,8 @@ impl Scope {
         }
     }
 
-    pub fn first(p: &ProjectDocument) -> Option<Self> {
-        p.factories
-            .first()
-            .map(|f| Self::factory(p.id, f.id))
-            .or_else(|| p.universes.first().map(|u| Self::universe(p.id, u.id)))
-    }
-
     pub(crate) fn rows(self, state: &View) -> Option<Rows<'_>> {
-        let project = state.project(self.project)?;
-        Some(match self.target {
-            AnalysisScope::Factory(id) => {
-                Rows::Factory(project.factories.iter().find(|f| f.id == id)?)
-            }
-            AnalysisScope::Universe(id) => {
-                Rows::Universe(project.universes.iter().find(|u| u.id == id)?)
-            }
-        })
+        state.document.scope(self.project, self.target)
     }
 
     fn address(
@@ -178,103 +177,45 @@ impl Scope {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Rows<'a> {
-    Factory(&'a FactoryDocument),
-    Universe(&'a UniverseDocument),
+pub(crate) trait RowText<'a> {
+    fn title(self) -> &'a str;
+    fn detail(self) -> String;
+    fn matches(self, needle: &str) -> bool;
 }
 
-impl<'a> Rows<'a> {
-    pub fn name(self) -> &'a str {
-        match self {
-            Self::Factory(f) => &f.name,
-            Self::Universe(u) => &u.name,
-        }
-    }
-    pub fn len(self) -> usize {
-        match self {
-            Self::Factory(f) => f.mechanics.len(),
-            Self::Universe(u) => u.mechanics.len(),
-        }
-    }
-    pub fn row(self, i: usize) -> Row<'a> {
-        match self {
-            Self::Factory(f) => {
-                let e = &f.mechanics[i];
-                Row {
-                    id: e.id,
-                    enabled: e.enabled,
-                    location: None,
-                    content: Content::Local(&e.mechanic),
-                }
-            }
-            Self::Universe(u) => {
-                let e = &u.mechanics[i];
-                Row {
-                    id: e.id,
-                    enabled: e.enabled,
-                    location: Some(e.mechanic.location()),
-                    content: match &e.mechanic {
-                        LocatedMechanic::Local(local) => Content::Local(&local.mechanic),
-                        LocatedMechanic::RocketExport(cargo) => {
-                            Content::Cargo("火箭发射", &cargo.item)
-                        }
-                        LocatedMechanic::OrbitalDrop(cargo) => {
-                            Content::Cargo("轨道投送", &cargo.item)
-                        }
-                    },
-                }
-            }
-        }
+fn cargo_direction(content: Content<'_>) -> &'static str {
+    match content {
+        Content::RocketExport(_) => "火箭发射",
+        Content::OrbitalDrop(_) => "轨道投送",
+        Content::Local(_) => unreachable!(),
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Content<'a> {
-    Local(&'a Mechanic),
-    Cargo(&'static str, &'a IdWithQuality),
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct Row<'a> {
-    pub id: MechanicId,
-    pub enabled: bool,
-    pub location: Option<&'a Location>,
-    pub content: Content<'a>,
-}
-
-impl<'a> Row<'a> {
-    pub fn title(self) -> &'a str {
+impl<'a> RowText<'a> for Row<'a> {
+    fn title(self) -> &'a str {
         let m = match self.content {
-            Content::Cargo(_, item) => return &item.id,
+            Content::RocketExport(c) | Content::OrbitalDrop(c) => return &c.item.id,
             Content::Local(m) => m,
         };
-        match m {
-            Mechanic::Mining(m) => &m.resource,
-            Mechanic::FluidFuel(m) => &m.fluid,
-            Mechanic::FluidHeat(m) => &m.fluid,
-            Mechanic::TileExtract(m) => &m.tile,
-            Mechanic::TileDispose(m) => &m.tile,
-            _ => {
-                let refs = m.references();
-                refs.recipe
-                    .or(refs.item)
-                    .or(refs.machine)
-                    .map_or("未配置", |id| &id.id)
-            }
-        }
+        let name = match m.kind {
+            MechanicKind::Mining => m.resource,
+            MechanicKind::FluidFuel | MechanicKind::FluidHeat => m.fluid,
+            MechanicKind::TileExtract | MechanicKind::TileDispose => m.tile,
+            _ => m.recipe.or(m.item).or(m.machine).map(|id| &id.id),
+        };
+        name.map_or("未配置", String::as_str)
     }
 
-    pub fn detail(self) -> String {
+    fn detail(self) -> String {
         let mut parts = vec![];
         if let Some(location) = self.location {
             parts.push(location.to_string());
         }
         match self.content {
-            Content::Cargo(direction, item) => {
-                parts.push(direction.to_owned());
-                if item.quality != "normal" {
-                    parts.push(item.quality.clone());
+            Content::RocketExport(c) | Content::OrbitalDrop(c) => {
+                parts.push(cargo_direction(self.content).to_owned());
+                if c.item.quality != "normal" {
+                    parts.push(c.item.quality.clone());
                 }
             }
             Content::Local(m) => {
@@ -311,20 +252,22 @@ impl<'a> Row<'a> {
                     }
                 }
                 if parts.is_empty() {
-                    parts.push(format!("{:?}", MechanicKind::of(m)));
+                    parts.push(format!("{:?}", m.kind));
                 }
             }
         }
         parts.join("  ·  ")
     }
 
-    pub fn matches(self, needle: &str) -> bool {
+    fn matches(self, needle: &str) -> bool {
         let contains = |s: &str| s.contains(needle) || s.to_lowercase().contains(needle);
         if contains(self.title()) || self.location.is_some_and(|loc| contains(&loc.to_string())) {
             return true;
         }
         match self.content {
-            Content::Cargo(direction, item) => contains(direction) || contains(&item.quality),
+            Content::RocketExport(c) | Content::OrbitalDrop(c) => {
+                contains(cargo_direction(self.content)) || contains(&c.item.quality)
+            }
             Content::Local(m) => m
                 .references()
                 .quality_ids()

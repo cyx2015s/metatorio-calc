@@ -4,11 +4,13 @@
 use super::*;
 use crate::settings::{InspectionRegistry, InspectionSettings};
 use crate::{UniverseDocument, UniverseId, settings::builtin_settings};
-use metatorio_ecs::{Entity, World};
+use metatorio_ecs::{Entity, EntityLinks, EntityMap, World};
 use std::{collections::BTreeMap, sync::OnceLock};
 
+pub mod read;
 mod tree;
 use tree::*;
+mod quality;
 mod rows;
 pub use rows::Enabled;
 mod guard;
@@ -18,6 +20,12 @@ use guard::{same_expressions, same_targets};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ChildOf(pub Entity);
+impl EntityLinks for ChildOf {
+    fn remap(&self, map: &EntityMap) -> Option<Self> {
+        map.get(self.0).map(Self)
+    }
+}
+
 #[derive(Clone)]
 struct Schema {
     version: u32,
@@ -33,12 +41,6 @@ impl From<&AppDocument> for Schema {
 }
 #[derive(Clone)]
 struct Title(String);
-
-/// No scope in this project needs an implicit raise under this exact order.
-/// Only a successful scan records this fact. A changed project loses it
-/// unless the sole change is a row with the same maximum quality.
-#[derive(Clone)]
-struct VerifiedQualities(Box<[String]>);
 
 /// The last revision of the actual value, independent of its position.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -89,15 +91,16 @@ fn scope_id(w: &World, project: Entity, scope: AnalysisScope) -> Option<Entity> 
     Some(scope_index(w, project, scope)?.1)
 }
 
+#[derive(Clone)]
 pub(super) struct DocumentWorld {
     w: World,
     root: Entity,
-    // Moves preserve identity. A fresh world, including Clone, starts
-    // another publication lifetime even if every stable ID is identical.
+    // Read snapshots and edits are part of the same publication lifetime.
+    // Cloning the runtime creates a new one.
     instance: u64,
     // Project IDs also address open file bindings. Never reuse even a
     // closed ID from a discarded branch for another import.
-    issued: BTreeSet<ProjectId>,
+    issued: Arc<BTreeSet<ProjectId>>,
     frames: OnceLock<Arc<Generations>>,
 }
 
@@ -119,7 +122,7 @@ impl DocumentWorld {
             w,
             root,
             instance: Self::next_instance(),
-            issued: doc.projects.iter().map(|p| p.id).collect(),
+            issued: Arc::new(doc.projects.iter().map(|p| p.id).collect()),
             frames: OnceLock::new(),
         }
     }
@@ -165,6 +168,46 @@ impl DocumentWorld {
     pub(super) fn issued(&self, id: ProjectId) -> bool {
         self.issued.contains(&id)
     }
+    pub(super) fn owner(
+        &self,
+        project: ProjectId,
+        scope: Option<AnalysisScope>,
+    ) -> Result<Entity, RuntimeError> {
+        let p = self
+            .project(project)
+            .ok_or(RuntimeError::ProjectNotFound(project))?;
+        let Some(s) = scope else { return Ok(p) };
+        scope_id(&self.w, p, s).ok_or_else(|| match s {
+            AnalysisScope::Factory(factory) => RuntimeError::FactoryNotFound { project, factory },
+            AnalysisScope::Universe(universe) => {
+                RuntimeError::UniverseNotFound { project, universe }
+            }
+        })
+    }
+
+    pub(super) fn resolve(
+        &self,
+        project: ProjectId,
+        scope: Option<AnalysisScope>,
+        store: Option<&PrototypeStore>,
+    ) -> Result<crate::ResolvedSettings, RuntimeError> {
+        use crate::settings::{Setting, fields::QualityLimit};
+        let owner = self.owner(project, scope)?;
+        let mut effective = builtin_settings().resolve(&self.w, owner)?;
+        effective.extensions = self.inspectors().resolve(&self.w, owner)?;
+        if let Some(store) = store {
+            let owns = scope.is_some()
+                && matches!(
+                    self.w.get::<Setting<QualityLimit>>(owner),
+                    Some(Setting::Own(_))
+                );
+            effective = self
+                .increases(project, store.quality_order())?
+                .apply(store, scope, owns, effective);
+        }
+        Ok(effective)
+    }
+
     fn project(&self, id: ProjectId) -> Option<Entity> {
         Some(lookup(&self.w, self.root, id)?.1)
     }
@@ -176,7 +219,7 @@ impl DocumentWorld {
     /// preserving handles and independent extension columns on survivors.
     pub(super) fn publish(&mut self, before: &AppDocument, after: &AppDocument, rev: u64) {
         self.frames.take();
-        self.issued.extend(after.projects.iter().map(|p| p.id));
+        Arc::make_mut(&mut self.issued).extend(after.projects.iter().map(|p| p.id));
         if before
             .projects
             .iter()
@@ -214,7 +257,7 @@ impl DocumentWorld {
     }
 
     pub(super) fn quality_verified(
-        &mut self,
+        &self,
         row: &row::Row,
         before: &AppDocument,
         order: &[String],
@@ -226,20 +269,8 @@ impl DocumentWorld {
             return false;
         }
         let project = row.project(before);
-        let (row::Row::Factory(pos, _) | row::Row::Universe(pos, _)) = row;
-        let id = at(&self.w, self.root, pos.project, project.id);
-        if self
-            .w
-            .get::<VerifiedQualities>(id)
-            .is_some_and(|v| v.0.as_ref() == order)
-        {
-            return true;
-        }
-        if project.has_implicit_quality(order) {
-            return false;
-        }
-        self.w.insert(id, VerifiedQualities(order.into()));
-        true
+        self.increases(project.id, order)
+            .is_ok_and(|q| q.is_empty())
     }
 
     /// Replace exactly one row and publish its actual component values.
@@ -259,18 +290,11 @@ impl DocumentWorld {
         };
         let id = at(&self.w, parent, pos.index, key);
         let w = &mut self.w;
-        // History and offline writes may have no store, or a different one.
-        // Check the order under which this project was actually verified.
-        if w.get::<VerifiedQualities>(owner)
-            .is_some_and(|v| row.changes_quality(before, &v.0))
-        {
-            w.remove::<VerifiedQualities>(owner);
-        }
         for changed in [owner, parent, id] {
             w.insert(changed, Changed(rev));
         }
         invalidation(w, parent).solve = rev;
-        match row {
+        quality::replace_row(w, parent, id, |w| match row {
             row::Row::Factory(pos, v) => {
                 let old = &before.projects[pos.project].factories[pos.scope].mechanics[pos.index];
                 v.put(w, id, parent, Some(old), rev);
@@ -281,7 +305,7 @@ impl DocumentWorld {
                 v.put(w, id, parent, Some(old), rev);
                 row::Row::Universe(*pos, crate::UniverseMechanicEntry::read(w, id))
             }
-        }
+        })
     }
 
     fn ordered_nodes(&self) -> Vec<Entity> {
@@ -294,25 +318,15 @@ impl DocumentWorld {
         (self.w.get(id), self.w.get(id), self.w.get(id))
     }
 }
-impl Clone for DocumentWorld {
-    fn clone(&self) -> Self {
-        // A clone is an independent workspace. Remap inherited values and
-        // parent edges by import, never copy a foreign-world handle.
-        let mut copy = Self::with_inspectors(&self.export(), self.inspectors().clone());
-        copy.issued.clone_from(&self.issued);
-        for (a, b) in self.ordered_nodes().into_iter().zip(copy.ordered_nodes()) {
-            let (changed, deps, defaults) = self.versions(a);
-            if let Some(x) = changed {
-                copy.w.insert(b, *x);
-            }
-            if let Some(x) = deps {
-                copy.w.insert(b, *x);
-            }
-            if let Some(x) = defaults {
-                copy.w.insert(b, x.clone());
-            }
+impl DocumentWorld {
+    pub(super) fn independent(&self) -> Self {
+        let (w, remap) = self.w.restored_after(&World::default());
+        Self {
+            w,
+            root: remap.resolve(self.root),
+            instance: Self::next_instance(),
+            ..self.clone()
         }
-        copy
     }
 }
 impl PartialEq for DocumentWorld {
@@ -372,18 +386,8 @@ impl RuntimeState {
         project: ProjectId,
         scope: Option<AnalysisScope>,
     ) -> Result<Entity, RuntimeError> {
-        let p = self
-            .project_entity(project)
-            .ok_or(RuntimeError::ProjectNotFound(project))?;
-        let Some(s) = scope else { return Ok(p) };
-        scope_id(self.world(), p, s).ok_or_else(|| match s {
-            AnalysisScope::Factory(factory) => RuntimeError::FactoryNotFound { project, factory },
-            AnalysisScope::Universe(universe) => {
-                RuntimeError::UniverseNotFound { project, universe }
-            }
-        })
+        self.world.owner(project, scope)
     }
-
     /// Borrow one live field without copying an entire planning profile.
     /// A field's stored value can be lower than a loaded catalog's implicit
     /// quality floor. Calculations use `resolved_inputs` for the latter.
@@ -400,10 +404,7 @@ impl RuntimeState {
         project: ProjectId,
         scope: Option<AnalysisScope>,
     ) -> Result<crate::ResolvedSettings, RuntimeError> {
-        let owner = self.settings_owner(project, scope)?;
-        let mut resolved = builtin_settings().resolve(self.world(), owner)?;
-        resolved.extensions = self.world.inspectors().resolve(self.world(), owner)?;
-        Ok(resolved)
+        self.world.resolve(project, scope, None)
     }
     /// Find a direct child in a typed stable ID namespace.
     pub fn child_entity<K: Copy + Eq + std::hash::Hash + Send + Sync + 'static>(

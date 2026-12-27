@@ -3,7 +3,6 @@ use metatorio_native::{
     configure,
     process::ProcessPanel,
     profiles::ProfilePanel,
-    project::Scope,
     scenario,
     session::{Dialog, Session},
 };
@@ -195,14 +194,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             let workspace = if let Some((dump, capture)) = profile {
                 Workspace::Profiles(Box::new(ProfilePanel::open(dump, capture)))
             } else if let Some((runtime, handle)) = project_host {
-                let first = runtime
-                    .state
-                    .document()
-                    .projects
-                    .iter()
-                    .find_map(Scope::first);
                 let mut session = Session::new(runtime, &cc.egui_ctx, handle)?;
-                if let Some(first) = first {
+                if let Some(first) = session.first_scope() {
                     session.send(first.solve());
                 }
                 Workspace::Projects(Box::new(session))

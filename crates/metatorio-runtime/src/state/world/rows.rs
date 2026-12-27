@@ -8,10 +8,20 @@ use metatorio_core::{DualVar, LocatedDualVar, OrbitalCargoMechanic};
 pub struct Enabled(pub bool);
 
 #[derive(Clone, Debug, PartialEq)]
-enum Place {
+pub(super) enum Place {
     Local(Location),
     Export(OrbitalCargoMechanic),
     Drop(OrbitalCargoMechanic),
+}
+
+pub(super) fn cargo_reader<'a>(
+    w: &'a World,
+) -> impl Fn(Entity) -> Option<&'a metatorio_core::IdWithQuality> + 'a {
+    let place = w.reader::<Place>();
+    move |id| match place(id)? {
+        Place::Export(cargo) | Place::Drop(cargo) => Some(&cargo.item),
+        Place::Local(_) => None,
+    }
 }
 
 impl Node for MechanicEntry {
@@ -144,10 +154,10 @@ impl<F: Clone + PartialEq + Send + Sync + 'static> Node for TargetExpression<F> 
 }
 
 #[derive(Clone, PartialEq)]
-struct Constraints {
-    strict_source: bool,
-    strict_sink: bool,
-    budgets: Vec<crate::analysis::Budget>,
+pub(super) struct Constraints {
+    pub(super) strict_source: bool,
+    pub(super) strict_sink: bool,
+    pub(super) budgets: Vec<crate::analysis::Budget>,
 }
 
 /// Both scopes have the same four tables, with distinct flow and row
@@ -174,8 +184,15 @@ impl<
         let rows_changed = !std::ptr::eq(old.mechanics, self.mechanics)
             && reconcile(w, id, old.mechanics, self.mechanics, rev);
         let prices_changed = reconcile(w, id, old.external_inputs, self.external_inputs, rev);
-        reconcile(w, id, old.targets, self.targets, rev);
-        reconcile(w, id, old.target_expressions, self.target_expressions, rev);
+        let targets_changed = reconcile(w, id, old.targets, self.targets, rev);
+        let expressions_changed =
+            reconcile(w, id, old.target_expressions, self.target_expressions, rev);
+        quality::rebuild(
+            w,
+            id,
+            rows_changed,
+            prices_changed || targets_changed || expressions_changed,
+        );
         rows_changed
             || prices_changed
             || !same_targets(old.targets, self.targets)
@@ -324,14 +341,13 @@ impl Node for UniverseDocument {
 }
 
 #[derive(Clone)]
-struct CatalogId(Option<String>);
+pub(super) struct CatalogId(pub(super) Option<String>);
 impl Node for ProjectDocument {
     type Id = ProjectId;
     fn key(&self) -> Self::Id {
         self.id
     }
     fn put(&self, w: &mut World, id: Entity, _: Entity, old: Option<&Self>, rev: u64) {
-        w.remove::<VerifiedQualities>(id);
         w.insert(id, Title(self.name.clone()));
         if old.is_none_or(|o| o.context_id != self.context_id) {
             w.insert(id, CatalogId(self.context_id.clone()));

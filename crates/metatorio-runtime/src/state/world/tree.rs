@@ -12,6 +12,19 @@ pub(super) struct Links<K> {
     order: Arc<Vec<Entity>>,
     by_id: Arc<HashMap<K, usize>>,
 }
+impl<K: Key> EntityLinks for Links<K> {
+    fn remap(&self, map: &EntityMap) -> Option<Self> {
+        let mut result = None;
+        for (pos, &old) in self.order.iter().enumerate() {
+            if let Some(new) = map.get(old) {
+                let links = result.get_or_insert_with(|| self.clone());
+                Arc::make_mut(&mut links.order)[pos] = new;
+            }
+        }
+        result
+    }
+}
+
 pub(super) fn lookup<K: Key>(world: &World, parent: Entity, key: K) -> Option<(usize, Entity)> {
     let links = world.get::<Links<K>>(parent)?;
     let i = *links.by_id.get(&key)?;
@@ -26,11 +39,14 @@ pub(super) fn at<K: Key>(w: &World, parent: Entity, index: usize, key: K) -> Ent
     id
 }
 
-pub(super) fn nodes<K: Key>(world: &World, parent: Entity) -> impl Iterator<Item = Entity> + '_ {
+pub(super) fn order<K: Key>(world: &World, parent: Entity) -> &[Entity] {
     world
         .get::<Links<K>>(parent)
-        .into_iter()
-        .flat_map(|c| c.order.iter().copied())
+        .map_or(&[], |links| &links.order)
+}
+
+pub(super) fn nodes<K: Key>(world: &World, parent: Entity) -> impl Iterator<Item = Entity> + '_ {
+    order::<K>(world, parent).iter().copied()
 }
 
 pub(super) fn part<T: Send + Sync + 'static>(world: &World, id: Entity) -> &T {
@@ -101,7 +117,7 @@ pub(super) fn reconcile<T: Node>(
             None => {
                 let id = w.spawn();
                 w.insert(id, key);
-                w.insert(id, ChildOf(parent));
+                w.insert_linked(id, ChildOf(parent));
                 (id, None)
             }
         };
@@ -125,7 +141,7 @@ pub(super) fn reconcile<T: Node>(
         assert!(w.despawn(id));
     }
     if !order.is_empty() {
-        w.insert(
+        w.insert_linked(
             parent,
             Links {
                 order: Arc::new(order),

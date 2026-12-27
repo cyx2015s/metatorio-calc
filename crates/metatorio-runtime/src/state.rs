@@ -31,14 +31,14 @@ mod settings;
 use history::History;
 mod sync;
 pub use sync::{DocumentSync, DocumentUpdate};
-pub use world::{Changed, ChildOf, Enabled, Generations, SolveGenerations};
+pub use world::{Changed, ChildOf, Enabled, Generations, SolveGenerations, read};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::document::{
     AppDocument, AutoBeaconPlan, ExternalInput, FactoryDocument, FlowTarget, MechanicEntry,
-    MechanicKind, PlanningPreferences, ProjectDocument, TargetExpression, TargetTerm,
+    MechanicKind, ProjectDocument, TargetExpression, TargetTerm,
 };
 use crate::id::{
     ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
@@ -55,7 +55,7 @@ use crate::message::{
 };
 
 /// 独立于任何 GUI 框架的可变应用状态。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct RuntimeState {
     world: DocumentWorld,
     pub revision: u64,
@@ -69,6 +69,20 @@ pub struct RuntimeState {
     ids: ids::IdSpace,
     /// 内存中的撤销/重做时间线。只快照 `AppDocument`；不落盘、不跨重启。
     history: History,
+}
+
+impl Clone for RuntimeState {
+    fn clone(&self) -> Self {
+        Self {
+            world: self.world.independent(),
+            history: self.history.clone(),
+            revision: self.revision,
+            dirty_projects: self.dirty_projects.clone(),
+            import_notices: self.import_notices.clone(),
+            active_context: self.active_context.clone(),
+            ids: self.ids.clone(),
+        }
+    }
 }
 
 impl Default for RuntimeState {
@@ -3854,7 +3868,7 @@ mod tests {
             .unwrap();
         assert!(!result.changed);
         assert!(result.commands.is_empty());
-        let old: PlanningPreferences = serde_json::from_str("{}").unwrap();
+        let old: crate::PlanningPreferences = serde_json::from_str("{}").unwrap();
         assert!(!old.preserve_existing_mechanics);
     }
 

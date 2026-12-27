@@ -1,7 +1,7 @@
 //! Immediate-mode document view. The editor only keeps selection, drafts
 //! and a presentation of the last solve. It cannot write to the runtime.
 use crate::{
-    project::{Rows, Scope, View},
+    project::{RowText, Rows, Scope, View},
     solution::ResultView,
 };
 use egui::{Align, Button, Color32, Context, Key, Layout, RichText, ScrollArea, TextEdit};
@@ -47,7 +47,7 @@ fn scope_title(state: &View, scope: Scope) -> Option<String> {
     };
     Some(format!(
         "{}   /   {}  ·  {kind}",
-        state.project(scope.project)?.name,
+        state.document.project_name(scope.project)?,
         scope.rows(state)?.name()
     ))
 }
@@ -58,30 +58,21 @@ fn scope_title(state: &View, scope: Scope) -> Option<String> {
 struct Selection {
     id: MechanicId,
     index: Option<usize>,
-    revision: u64,
 }
 
 impl Selection {
-    fn at(rows: Rows<'_>, index: usize, revision: u64) -> Self {
+    fn at(rows: Rows<'_>, index: usize) -> Self {
         Self {
-            id: rows.row(index).id,
+            id: rows.row_id(index).expect("selected row"),
             index: Some(index),
-            revision,
         }
     }
 
-    fn locate(&mut self, rows: Rows<'_>, revision: u64) -> Option<usize> {
-        // A moved row needs one lookup. A deleted row stays unselected until
-        // an explicit click or an undo, without rescanning on every redraw.
-        if self
-            .index
-            .is_some_and(|i| i < rows.len() && rows.row(i).id == self.id)
-        {
-            return self.index;
-        }
-        if self.index.is_some() || self.revision != revision {
-            self.index = (0..rows.len()).find(|&i| rows.row(i).id == self.id);
-            self.revision = revision;
+    fn locate(&mut self, rows: Rows<'_>) -> Option<usize> {
+        // Preserve the exact position when a legacy file repeats an ID.
+        // A moved or temporarily deleted selection uses the stable index.
+        if !self.index.is_some_and(|i| rows.row_id(i) == Some(self.id)) {
+            self.index = rows.index(self.id);
         }
         self.index
     }
@@ -177,7 +168,7 @@ impl Editor {
             .universe
             .map(|id| Scope::universe(project, id))
             .or_else(|| focus.factory.map(|id| Scope::factory(project, id)))
-            .or_else(|| state.project(project).and_then(Scope::first));
+            .or_else(|| state.first_in(project));
         if let Some(s) = scope
             && Some(s) != self.scope
             && s.rows(state).is_some()
@@ -245,7 +236,7 @@ impl Editor {
         let blocked = self.has_draft() || self.submitting || self.panel.is_some();
         if self.scope.and_then(|s| s.rows(state)).is_none() && !blocked {
             self.scope = None;
-            if let Some(s) = state.document.projects.iter().find_map(Scope::first) {
+            if let Some(s) = state.first_scope() {
                 self.select(s)
             }
         }
@@ -279,36 +270,31 @@ impl Editor {
                     .id_salt("tree")
                     .max_height((ui.available_height() - 82.).max(120.))
                     .show(ui, |ui| {
-                        for project in &state.document.projects {
+                        for (project, name) in state.document.projects() {
                             ui.add_space(9.);
-                            ui.strong(format!("{}  ·  #{}", project.name, project.id.0));
-                            if Scope::first(project).is_none() {
+                            ui.strong(format!("{name}  ·  #{}", project.0));
+                            let mut scopes = state.document.scopes(project).peekable();
+                            if scopes.peek().is_none() {
                                 ui.weak("无工厂，本预览暂不支持编辑");
                             }
                             ui.add_enabled_ui(!blocked, |ui| {
-                                for f in &project.factories {
-                                    let s = Scope::factory(project.id, f.id);
+                                for (target, name) in scopes {
+                                    let scope = Scope { project, target };
+                                    let label = match target {
+                                        AnalysisScope::Factory(_) => egui::WidgetText::from(name),
+                                        AnalysisScope::Universe(_) => {
+                                            format!("星际 · {name}").into()
+                                        }
+                                    };
                                     if ui
-                                        .selectable_label(self.scope == Some(s), &f.name)
+                                        .selectable_label(self.scope == Some(scope), label)
                                         .clicked()
                                     {
-                                        self.select(s);
-                                    }
-                                }
-                                for u in &project.universes {
-                                    let s = Scope::universe(project.id, u.id);
-                                    if ui
-                                        .selectable_label(
-                                            self.scope == Some(s),
-                                            format!("星际 · {}", u.name),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.select(s);
+                                        self.select(scope);
                                     }
                                 }
                             });
-                            if state.dirty_projects.contains(&project.id) {
+                            if state.dirty_projects.contains(&project) {
                                 ui.colored_label(WARN, "更改尚未保存");
                             }
                         }
@@ -367,7 +353,10 @@ impl Editor {
                                 Button::new(format!("另存项目 #{}…", scope.project.0)),
                             )
                             .on_hover_text(
-                                state.project(scope.project).map_or("", |p| p.name.as_str()),
+                                state
+                                    .document
+                                    .project_name(scope.project)
+                                    .unwrap_or_default(),
                             )
                             .clicked()
                         {
@@ -452,13 +441,10 @@ impl Editor {
             return intent;
         };
         let revision = state.version.revision;
-        if self.selection.is_none() && rows.len() != 0 {
-            self.selection = Some(Selection::at(rows, 0, revision));
+        if self.selection.is_none() && !rows.is_empty() {
+            self.selection = Some(Selection::at(rows, 0));
         }
-        let selected = self
-            .selection
-            .as_mut()
-            .and_then(|s| s.locate(rows, revision));
+        let selected = self.selection.as_mut().and_then(|s| s.locate(rows));
         if !blocked {
             if let Some(index) = selected {
                 if self.draft.as_ref().is_none_or(|d| !d.current(state, index)) {
@@ -670,7 +656,7 @@ impl Editor {
                                     egui::vec2((width - 124.).max(70.), height),
                                 );
                                 if response.clicked() && editable {
-                                    self.selection = Some(Selection::at(rows, index, revision));
+                                    self.selection = Some(Selection::at(rows, index));
                                     self.draft = Some(Draft::read(
                                         scope,
                                         row,

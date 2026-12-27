@@ -1,0 +1,291 @@
+//! Live quality floors are a projection, not an automatic edit. Use stores
+//! with independent quality chains to expose lower or formerly unknown names.
+use metatorio_core::{
+    BeaconConfig, DualVar, Fuel, IdWithQuality, LocatedDualVar, LocatedMechanic, Location,
+    Mechanic, ModuleConfig, OrbitalCargoMechanic, RecipeMechanic, SolarMechanic,
+};
+use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::{analysis::AnalysisScope as Scope, *};
+use serde_json::json;
+
+const P: ProjectId = ProjectId(1);
+const F: FactoryId = FactoryId(2);
+const U: UniverseId = UniverseId(2);
+const FACTORY: Scope = Scope::Factory(F);
+const UNIVERSE: Scope = Scope::Universe(U);
+
+fn item(name: &str) -> IdWithQuality {
+    IdWithQuality::new("part", name)
+}
+
+fn only(name: &str) -> PrototypeStore {
+    PrototypeStore::load(&json!({"quality":{
+        "normal":{"level":0,"next":name},
+        (name):{"level":5}
+    }}))
+    .unwrap()
+}
+
+fn document(mut factory: FactoryDocument, mut universe: UniverseDocument) -> AppDocument {
+    factory.id = F;
+    universe.id = U;
+    let mut p = ProjectDocument {
+        id: P,
+        factories: vec![factory],
+        universes: vec![universe],
+        ..Default::default()
+    };
+    p.settings.all_accessible = false;
+    p.settings.quality_limit = Some("normal".into());
+    let mut doc = AppDocument {
+        projects: vec![p],
+        ..Default::default()
+    };
+    doc.update_schema_version();
+    doc
+}
+
+fn check(state: &RuntimeState, store: &PrototypeStore, expected: [Option<&str>; 3]) {
+    let doc = state.project(P).unwrap();
+    for (scope, want) in [None, Some(FACTORY), Some(UNIVERSE)]
+        .into_iter()
+        .zip(expected)
+    {
+        let live = state.resolved_inputs(P, scope, store).unwrap();
+        assert_eq!(
+            live.settings.quality_limit.as_deref(),
+            want,
+            "{scope:?} {:?}",
+            store.quality_order()
+        );
+        assert_eq!(
+            live,
+            doc.resolved_inputs(scope, store).unwrap(),
+            "{scope:?}"
+        );
+    }
+}
+
+fn located(flow: DualVar) -> LocatedDualVar {
+    LocatedDualVar::new(Location::Space, flow)
+}
+
+fn transport(id: u64, export: bool, name: &str) -> UniverseMechanicEntry {
+    let cargo = OrbitalCargoMechanic {
+        item: item(name),
+        location: Location::planet("planet"),
+    };
+    UniverseMechanicEntry {
+        id: MechanicId(id),
+        enabled: false,
+        mechanic: if export {
+            LocatedMechanic::RocketExport(cargo)
+        } else {
+            LocatedMechanic::OrbitalDrop(cargo)
+        },
+    }
+}
+
+#[test]
+fn every_role_is_counted_even_when_disabled_or_zero_and_never_crosses_a_local_limit() {
+    let mut f = FactoryDocument::default();
+    f.mechanics.push(MechanicEntry {
+        id: MechanicId(5),
+        enabled: false,
+        mechanic: Mechanic::Recipe(RecipeMechanic {
+            machine: item("machine"),
+            recipe: item("recipe"),
+            fuel: Some(Fuel::Item { item: item("fuel") }),
+            module_config: ModuleConfig {
+                modules: vec![item("module")],
+                beacons: vec![BeaconConfig {
+                    beacon: item("tower"),
+                    modules: vec![(item("tower-module"), 0)],
+                    count: 0,
+                    share: 1.,
+                }],
+            },
+        }),
+    });
+    f.targets.push(FlowTarget {
+        id: TargetId(7),
+        flow: DualVar::Entity(item("target")),
+        amount: 0.,
+    });
+    f.target_expressions.push(TargetExpression {
+        id: TargetExpressionId(8),
+        constant: 0.,
+        terms: vec![TargetTerm {
+            id: TargetTermId(9),
+            flow: DualVar::Item(item("term")),
+            coefficient: 0.,
+        }],
+    });
+    f.external_inputs.push(ExternalInput {
+        id: ExternalInputId(10),
+        flow: DualVar::Item(item("source")),
+        penalty: 0.,
+    });
+
+    let mut u = UniverseDocument {
+        overrides: serde_json::from_value(json!([{"field":"quality_limit","value":null}])).unwrap(),
+        ..Default::default()
+    };
+    u.mechanics.push(transport(5, true, "export"));
+    u.mechanics.push(transport(6, false, "drop"));
+    u.mechanics.push(UniverseMechanicEntry {
+        id: MechanicId(11),
+        enabled: false,
+        mechanic: LocatedMechanic::Local(metatorio_core::LocalLocatedMechanic {
+            location: Location::Space,
+            mechanic: Mechanic::Solar(SolarMechanic {
+                solar_panel: item("panel"),
+                accumulator: item("storage"),
+            }),
+        }),
+    });
+    u.targets.push(LocatedTarget {
+        id: TargetId(7),
+        flow: located(DualVar::Entity(item("located-target"))),
+        amount: 0.,
+    });
+    u.target_expressions.push(TargetExpression {
+        id: TargetExpressionId(8),
+        constant: 0.,
+        terms: vec![TargetTerm {
+            id: TargetTermId(9),
+            flow: located(DualVar::Item(item("located-term"))),
+            coefficient: 0.,
+        }],
+    });
+    u.external_inputs.push(LocatedExternalInput {
+        id: ExternalInputId(10),
+        flow: located(DualVar::Entity(item("located-source"))),
+        penalty: 0.,
+    });
+
+    let doc = document(f, u);
+    let state = RuntimeState::new(doc.clone()).unwrap();
+    for id in [
+        "machine",
+        "recipe",
+        "fuel",
+        "module",
+        "tower",
+        "tower-module",
+        "target",
+        "term",
+        "source",
+    ] {
+        check(&state, &only(id), [Some(id), Some(id), None]);
+    }
+    for id in [
+        "export",
+        "drop",
+        "panel",
+        "storage",
+        "located-target",
+        "located-term",
+        "located-source",
+    ] {
+        check(
+            &state,
+            &only(id),
+            [Some("normal"), Some("normal"), Some(id)],
+        );
+    }
+    check(
+        &state,
+        &only("unmentioned"),
+        [Some("normal"), Some("normal"), None],
+    );
+    assert_eq!(state.document(), &doc);
+    assert_eq!(state.revision, 0);
+}
+
+#[test]
+fn offline_deltas_preserve_duplicate_references_across_bulk_edits_and_history() {
+    let mut u = UniverseDocument::default();
+    u.mechanics.push(transport(5, true, "rare"));
+    u.mechanics.push(transport(6, false, "rare"));
+    let mut state = RuntimeState::new(document(FactoryDocument::default(), u)).unwrap();
+    let store = only("rare");
+    let assert_state = |state: &RuntimeState, needed: bool| {
+        check(
+            state,
+            &store,
+            [Some(if needed { "rare" } else { "normal" }); 3],
+        );
+    };
+    let edit = |mechanic| AppMessage::Universe {
+        project: P,
+        universe: U,
+        action: UniverseAction::SetTransportItem {
+            mechanic: MechanicId(mechanic),
+            item: item("normal"),
+        },
+    };
+    let target = AppMessage::Factory {
+        project: P,
+        factory: F,
+        action: FactoryAction::Flow(FlowAction::AddToTarget {
+            flow: DualVar::Item(item("rare")),
+            amount: 1.,
+        }),
+    };
+    assert_state(&state, true);
+    for (action, needed) in [(edit(5), true), (edit(6), false), (target, true)] {
+        assert!(state.dispatch(action).unwrap().changed);
+        assert_state(&state, needed);
+    }
+    for needed in [false, true, true] {
+        state.undo().unwrap();
+        assert_state(&state, needed);
+    }
+    for needed in [true, false, true] {
+        state.redo().unwrap();
+        assert_state(&state, needed);
+    }
+    let mut other = state.clone();
+    other.undo().unwrap();
+    assert_state(&other, false);
+    assert_state(&state, true);
+}
+
+#[test]
+fn each_planning_field_follows_its_own_owner_including_explicit_null() {
+    let store = only("rare");
+    for field in [
+        json!({"field":"major_quality","value":"rare"}),
+        json!({"field":"machine_preferences","value":[item("rare")]}),
+        json!({"field":"enumerate_modules","value":[item("rare")]}),
+        json!({"field":"enumerate_beacons","value":[{"module_config":{
+            "beacons":[{"modules":[[item("rare"),0]],"beacon":item("normal"),"count":1,"share":1.}]
+        }}]}),
+    ] {
+        for own in [true, false] {
+            for all in [true, false] {
+                let mut layer = vec![field.clone(), json!({"field":"all_accessible","value":all})];
+                if own {
+                    layer.push(json!({"field":"quality_limit","value":null}));
+                }
+                let u = UniverseDocument {
+                    overrides: serde_json::from_value(json!(layer)).unwrap(),
+                    ..Default::default()
+                };
+                let mut d = document(FactoryDocument::default(), u);
+                d.projects[0].settings.all_accessible = !all;
+                let s = RuntimeState::new(d).unwrap();
+                let shared = Some(if !all && !own { "rare" } else { "normal" });
+                let local = if !all {
+                    Some("rare")
+                } else if own {
+                    None
+                } else {
+                    shared
+                };
+                check(&s, &store, [shared, shared, local]);
+            }
+        }
+    }
+}
