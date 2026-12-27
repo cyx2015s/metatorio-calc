@@ -39,7 +39,7 @@ fn captured_scopes_keep_their_own_settings_and_lazy_graph_across_reinstall() {
     let second = r.universe_task(P, U).unwrap();
     let settings = r.settings_task(P, None).unwrap();
     let graph = first.source.installed.graph.clone();
-    assert!(graph.get().is_none());
+    assert!(!graph.is_initialized());
 
     // Independent compatibility oracle: use the public file projection
     // and its pre-existing quality calculation, without taking a task.
@@ -76,14 +76,18 @@ fn captured_scopes_keep_their_own_settings_and_lazy_graph_across_reinstall() {
     assert_eq!(first.resolved_context_id, "game");
     assert_eq!(second.resolved_context_id, "game");
     assert!(Arc::ptr_eq(&first.store, &store));
-    assert!(Arc::ptr_eq(&first.graph, graph.get().unwrap()));
-    assert!(Arc::ptr_eq(&second.graph, graph.get().unwrap()));
-    assert!(r.contexts["game"].graph.get().is_none());
+    assert!(Arc::ptr_eq(&first.graph, &graph));
+    assert!(Arc::ptr_eq(&second.graph, &graph));
+    assert!(Arc::ptr_eq(&settings.graph, &graph));
+    assert!(!graph.is_initialized());
+    let _ = first.resolve_accessibility();
+    assert!(graph.is_initialized());
+    assert!(!r.contexts["game"].graph.is_initialized());
     assert!(first.publish(&mut r, vec![]).is_err());
     assert!(second.publish(&mut r, vec![]).is_err());
     let new = r.factory_task(P, F).unwrap().resolve().unwrap();
     assert!(!new.factory_doc.strict_source);
-    assert!(!Arc::ptr_eq(&new.graph, graph.get().unwrap()));
+    assert!(!Arc::ptr_eq(&new.graph, &graph));
 }
 
 #[test]

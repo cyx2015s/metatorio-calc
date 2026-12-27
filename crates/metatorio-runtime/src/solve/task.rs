@@ -1,6 +1,6 @@
 //! Pin the document generation and installed catalog in one short read.
-//! Worker threads materialize the selected scope, its effective settings and
-//! the graph. A rejected or already cached request never does any of that.
+//! Worker threads materialize the selected scope and effective settings.
+//! Only a graph query needs to compile the shared dependencies.
 use super::*;
 use crate::{
     UniverseId,
@@ -32,11 +32,6 @@ impl Source {
             .lock()
             .unwrap()
             .find(&self.installed.store, &accessibility_options);
-        let graph = self
-            .installed
-            .graph
-            .get_or_init(|| Arc::new(metatorio_core::build_graph(&self.installed.store)))
-            .clone();
         ProjectSnapshot {
             session: self.version.session,
             target,
@@ -48,7 +43,7 @@ impl Source {
             context_generation: self.context_generation,
             store: self.installed.store,
             resolved_context_id: self.context_id,
-            graph,
+            graph: self.installed.graph,
             accessibility_options,
             accessibility,
             selected,

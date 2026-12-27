@@ -3,8 +3,7 @@
 use metatorio_core::{
     Accessibility, AccessibilityOptions,
     Accessible::{self, Electricity, Entity, Fluid, Heat, Item, Quality, Recipe, Tech},
-    build_graph, compute_accessibility, compute_accessibility_with_graph,
-    milestone_order_with_graph,
+    build_graph, compute_accessibility,
 };
 use metatorio_data::store::PrototypeStore;
 use serde_json::json;
@@ -78,7 +77,7 @@ fn cached_graph_matches_a_declarative_scan_including_enqueue_order() {
             }
             cursor += 1;
         }
-        let actual = compute_accessibility_with_graph(&store, &options, &graph);
+        let actual = graph.compute(&options);
         assert_eq!(trace(&actual), expected, "mask={mask}");
     }
     let all = AccessibilityOptions {
@@ -88,7 +87,7 @@ fn cached_graph_matches_a_declarative_scan_including_enqueue_order() {
         ..Default::default()
     };
     // In all mode only catalog nodes are listed, even with forced overrides.
-    let actual = compute_accessibility_with_graph(&store, &all, &graph);
+    let actual = graph.compute(&all);
     assert_eq!(
         trace(&actual),
         rules.iter().map(|(name, _)| tech(name)).collect::<Vec<_>>()
@@ -115,13 +114,13 @@ fn milestone_distance_can_cross_the_catalog_boundary() {
     options.forced_accessible.insert(fresh.clone());
     for all in [false, true] {
         options.all_accessible = all;
-        let actual = compute_accessibility_with_graph(&store, &options, &graph);
+        let actual = graph.compute(&options);
         assert!(actual.is_accessible(&fresh));
         assert!(!actual.is_accessible(&waste));
     }
     // Spoilage without a corresponding prototype contributes an edge to
     // milestone ordering, but does not create a propagating catalog node.
-    let sort = |items: &[Accessible]| milestone_order_with_graph(&store, &graph, items);
+    let sort = |items: &[Accessible]| graph.milestone_order(items);
     assert_eq!(sort(&[waste.clone(), fresh.clone()]), [fresh, waste]);
     // One hop beats two, equal distance preserves input, cycles come last.
     assert_eq!(sort(&[tech("x"), tech("y")]), [tech("y"), tech("x")]);
@@ -187,7 +186,7 @@ fn surface_seeds_propagate_only_for_this_query_and_respect_locks() {
             expected.extend([tech("field"), Quality("rare".into())]);
         }
         for result in [
-            compute_accessibility_with_graph(&store, &options, &graph),
+            graph.compute(&options),
             compute_accessibility(&store, &options),
         ] {
             assert_eq!(trace(&result), expected);
@@ -238,7 +237,7 @@ fn even_a_blocked_branch_can_trigger_a_satisfied_alternative() {
             forced_inaccessible: blocked.into_iter().collect(),
             ..Default::default()
         };
-        let result = compute_accessibility_with_graph(&store, &options, &graph);
+        let result = graph.compute(&options);
         assert_eq!(
             trace(&result),
             [Electricity, Heat]
@@ -248,7 +247,57 @@ fn even_a_blocked_branch_can_trigger_a_satisfied_alternative() {
         );
     }
     assert_eq!(
-        milestone_order_with_graph(&store, &graph, &[shared.clone(), Item("missing".into())]),
+        graph.milestone_order(&[shared.clone(), Item("missing".into())]),
         [Item("missing".into()), shared]
     );
+}
+
+#[test]
+fn concurrent_scope_queries_only_share_the_definition() {
+    let store = PrototypeStore::load(&json!({
+        "technology":{
+            "start":{},
+            "finish":{"prerequisites":["start"]}
+        }
+    }))
+    .unwrap();
+    let graph = build_graph(&store);
+    let start = tech("start");
+    let finish = tech("finish");
+    let barrier = std::sync::Barrier::new(8);
+    assert!(!graph.is_initialized());
+    std::thread::scope(|s| {
+        for i in 0..8 {
+            let run = |i: usize| {
+                let mut options = AccessibilityOptions {
+                    all_accessible: i & 1 != 0,
+                    ..Default::default()
+                };
+                if i & 2 != 0 {
+                    options.forced_inaccessible.insert(start.clone());
+                }
+                if i & 4 != 0 {
+                    options.forced_accessible.insert(finish.clone());
+                }
+                barrier.wait();
+                for _ in 0..16 {
+                    let result = graph.compute(&options);
+                    assert_eq!(
+                        result.is_accessible(&start),
+                        options.all_accessible || i & 2 == 0
+                    );
+                    assert_eq!(
+                        result.is_accessible(&finish),
+                        options.all_accessible || i & 2 == 0 || i & 4 != 0
+                    );
+                    assert_eq!(
+                        graph.milestone_order(&[finish.clone(), start.clone()]),
+                        [start.clone(), finish.clone()]
+                    );
+                }
+            };
+            s.spawn(move || run(i));
+        }
+    });
+    assert!(graph.is_initialized());
 }

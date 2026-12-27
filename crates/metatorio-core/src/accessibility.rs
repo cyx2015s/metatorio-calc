@@ -16,7 +16,10 @@
 //!    / [`AccessibilityOptions::forced_inaccessible`]（显式剪枝，永不可达）
 //!    / [`AccessibilityOptions::all_accessible`]（无视一切，全可达）。
 
+mod compiled;
+
 use std::collections::{HashMap, VecDeque};
+use std::sync::OnceLock;
 
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::types::{BoilerMode, Ingredient, Modifier, Product, TriggerEffect};
@@ -96,27 +99,6 @@ pub enum Requirement {
     Node(Accessible),
 }
 
-impl Requirement {
-    fn is_satisfied(&self, accessible: &AIndexSet<Accessible>) -> bool {
-        match self {
-            Requirement::All(list) => list.iter().all(|r| r.is_satisfied(accessible)),
-            Requirement::Any(list) => list.iter().any(|r| r.is_satisfied(accessible)),
-            Requirement::Node(node) => accessible.contains(node),
-        }
-    }
-
-    fn leaves(&self, out: &mut Vec<Accessible>) {
-        match self {
-            Requirement::All(list) | Requirement::Any(list) => {
-                for r in list {
-                    r.leaves(out);
-                }
-            }
-            Requirement::Node(node) => out.push(node.clone()),
-        }
-    }
-}
-
 /// 用户层可达性选项。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AccessibilityOptions {
@@ -186,9 +168,128 @@ impl Accessibility {
     }
 }
 
-/// 依赖图构建的辅助反向表（一次遍历缓存，避免每次查询全量扫描）。
+/// Snapshot of one immutable catalog. Expensive indexes are initialized
+/// off the document lock on first use. All scopes share the graph but never
+/// share mutable propagation counters or scenario-specific seeds.
 #[derive(Debug)]
 pub struct GraphData {
+    store: PrototypeStore,
+    index: OnceLock<Index>,
+    all: OnceLock<Accessibility>,
+}
+
+#[derive(Debug)]
+struct Index {
+    rules: compiled::Program,
+    unguarded: Vec<Accessible>,
+}
+
+impl Index {
+    fn compile(store: &PrototypeStore, extra: &[Accessible]) -> Self {
+        let sources = sources(store);
+        let rules = compiled::Program::compile(collect_nodes(store), extra, |node| {
+            requirements(store, &sources, node)
+        });
+        let unguarded = store
+            .quality_order()
+            .iter()
+            .cloned()
+            .map(Accessible::Quality)
+            .filter(|node| !sources.techs_by_unlock.contains_key(node))
+            .collect();
+        // The reverse maps and temporary Requirement trees can now be dropped.
+        Self { rules, unguarded }
+    }
+}
+
+/// Pin a catalog. Creating a handle never walks its prototypes.
+pub fn build_graph(store: &PrototypeStore) -> GraphData {
+    GraphData {
+        store: store.clone(),
+        index: OnceLock::new(),
+        all: OnceLock::new(),
+    }
+}
+
+impl GraphData {
+    fn index(&self) -> &Index {
+        self.index.get_or_init(|| Index::compile(&self.store, &[]))
+    }
+
+    /// Has an unrestricted catalog view or a first propagation been requested?
+    pub fn is_initialized(&self) -> bool {
+        self.index.get().is_some() || self.all.get().is_some()
+    }
+
+    pub fn compute(&self, options: &AccessibilityOptions) -> Accessibility {
+        let store = &self.store;
+        if options.all_accessible {
+            return self
+                .all
+                .get_or_init(|| Accessibility {
+                    accessible: collect_nodes(store)
+                        .into_iter()
+                        .collect::<AIndexSet<_>>()
+                        .into(),
+                    ..Default::default()
+                })
+                .clone();
+        }
+        let index = self.index();
+        let accessible = index.rules.resolve(&options.forced_inaccessible, |seed| {
+            initial_inputs(store, options, seed);
+        });
+        let ungated_grades = index
+            .unguarded
+            .iter()
+            .filter_map(|node| {
+                let Accessible::Quality(name) = node else {
+                    return None;
+                };
+                (!accessible.contains(node) && !options.forced_inaccessible.contains(node))
+                    .then(|| name.clone())
+            })
+            .collect();
+        let mut locked_modules = Vec::new();
+        for node in &options.forced_inaccessible {
+            if let Accessible::Item(name) = node
+                && store
+                    .item(name)
+                    .is_some_and(|r| r.component::<metatorio_data::ModuleComponent>().is_some())
+            {
+                locked_modules.push(name.clone());
+            }
+        }
+        locked_modules.sort_unstable();
+        Accessibility {
+            accessible: accessible.into(),
+            ungated_grades,
+            locked_modules: locked_modules.into(),
+        }
+    }
+
+    pub fn milestone_order(&self, milestones: &[Accessible]) -> Vec<Accessible> {
+        if milestones.len() < 2 {
+            return milestones.to_vec();
+        }
+        let rules = &self.index().rules;
+        let extra;
+        // An old file may name an undeclared result (for example a spoil
+        // product). Expand missing origins in a throwaway graph only for
+        // that request. Never add them to the shared propagation domain.
+        let rules = if milestones.iter().all(|node| rules.knows(node)) {
+            rules
+        } else {
+            extra = Index::compile(&self.store, milestones);
+            &extra.rules
+        };
+        ordered(milestones, rules)
+    }
+}
+
+/// 依赖图构建的辅助反向表（一次遍历缓存，避免每次查询全量扫描）。
+#[derive(Debug)]
+struct Sources {
     /// 物品/流体名 → 产出它的配方名。
     recipes_by_product: HashMap<String, Vec<String>>,
     /// 物品名 → 可采出它的矿藏实体名（minable 产出）。
@@ -333,9 +434,7 @@ fn build_resource_planets(store: &PrototypeStore) -> HashMap<String, Vec<String>
     map
 }
 
-/// 构建可达性依赖图（一次遍历，供 `compute_accessibility` / `milestone_order`
-/// 复用；`Runtime` 会按上下文缓存，避免每次交互重建）。
-pub fn build_graph(store: &PrototypeStore) -> GraphData {
+fn sources(store: &PrototypeStore) -> Sources {
     let mut recipes_by_product: HashMap<String, Vec<String>> = HashMap::new();
     let mut resources_by_product: HashMap<String, Vec<String>> = HashMap::new();
     let mut spoil_sources: HashMap<String, Vec<String>> = HashMap::new();
@@ -611,7 +710,7 @@ pub fn build_graph(store: &PrototypeStore) -> GraphData {
             .push((record.name.clone(), input));
     }
 
-    GraphData {
+    Sources {
         recipes_by_product,
         resources_by_product,
         spoil_sources,
@@ -654,22 +753,16 @@ fn space_node(store: &PrototypeStore, name: &str) -> Accessible {
 /// …`，visited 去重防环），收集它**传递依赖**的其它里程碑，再 Kahn 排序。
 /// 依赖环内节点按原序附加（UI 不崩）。
 pub fn milestone_order(store: &PrototypeStore, milestones: &[Accessible]) -> Vec<Accessible> {
-    let graph = build_graph(store);
-    milestone_order_with_graph(store, &graph, milestones)
+    build_graph(store).milestone_order(milestones)
 }
 
-/// 用已构建的依赖图做里程碑依赖排序（供 `Runtime` 复用缓存的图）。
-pub fn milestone_order_with_graph(
-    store: &PrototypeStore,
-    graph: &GraphData,
-    milestones: &[Accessible],
-) -> Vec<Accessible> {
+fn ordered(milestones: &[Accessible], rules: &compiled::Program) -> Vec<Accessible> {
     // 依赖图本身存在环：`Any` 节点只需满足其中一支，但闭包会把两支都当作
     // 依赖，于是同一对里程碑可能互相"依赖"。不过真实的解锁链是**更短**的那
     // 条（例如 logistic→automation 直接可达，而 automation→logistic 要绕行整
     // 个星球科技树，路径长得多）。因此对每对里程碑，以最短路径（BFS 跳数）判
     // 定方向：较短的即为真实依赖，据此有向即可打破环。
-    let dist = milestone_pair_distances(store, graph, milestones);
+    let dist = rules.distances(milestones);
 
     // 有向边：前置 → 后置；indeg = 该节点"必须先满足"的里程碑数（去重）。
     let mut adj: HashMap<Accessible, Vec<Accessible>> = HashMap::new();
@@ -739,51 +832,8 @@ pub fn milestone_order_with_graph(
     out
 }
 
-/// 每对里程碑之间的最短依赖跳数（BFS 于需求闭包上、全节点类型展开）。
-/// `dist[&a][&b]` = 从 a 出发沿需求最少几步可达 b（b 是 a 的（传递）前提）。
-/// BFS 首次到达即最短；不可达则无对应项。
-fn milestone_pair_distances(
-    store: &PrototypeStore,
-    graph: &GraphData,
-    milestones: &[Accessible],
-) -> HashMap<Accessible, HashMap<Accessible, usize>> {
-    let mut result = HashMap::new();
-    for m in milestones {
-        let mut order_index: HashMap<Accessible, usize> = HashMap::new();
-        let mut dist: HashMap<Accessible, usize> = HashMap::new();
-        // BFS 层级：dist[node] = 里程碑 → node 的最小跳数。
-        dist.insert(m.clone(), 0);
-        let mut queue: VecDeque<Accessible> = VecDeque::new();
-        queue.push_back(m.clone());
-        while let Some(node) = queue.pop_front() {
-            let cur = dist[&node];
-            let mut leaves = Vec::new();
-            requirements(store, graph, &node).leaves(&mut leaves);
-            for leaf in leaves {
-                // 只记录首次（最短）到达。
-                if dist.contains_key(&leaf) {
-                    continue;
-                }
-                dist.insert(leaf.clone(), cur + 1);
-                queue.push_back(leaf.clone());
-            }
-        }
-        // 抽取里程碑节点的最短距离。
-        for milestone in milestones {
-            if milestone == m {
-                continue;
-            }
-            if let Some(&d) = dist.get(milestone) {
-                order_index.entry(milestone.clone()).or_insert(d);
-            }
-        }
-        result.insert(m.clone(), order_index);
-    }
-    result
-}
-
 /// 对象 → 依赖声明（按类型 match 分发）。
-fn requirements(store: &PrototypeStore, graph: &GraphData, node: &Accessible) -> Requirement {
+fn requirements(store: &PrototypeStore, graph: &Sources, node: &Accessible) -> Requirement {
     match node {
         Accessible::Tech(name) => {
             let tech = store
@@ -1140,54 +1190,14 @@ pub fn compute_accessibility(
     store: &PrototypeStore,
     options: &AccessibilityOptions,
 ) -> Accessibility {
-    if options.all_accessible {
-        let accessible: AIndexSet<_> = collect_nodes(store).into_iter().collect();
-        return Accessibility {
-            accessible: accessible.into(),
-            ..Default::default()
-        };
-    }
-    let graph = build_graph(store);
-    compute_accessibility_with_graph(store, options, &graph)
+    build_graph(store).compute(options)
 }
 
-/// 用已构建的依赖图计算可达性（供 `Runtime` 复用缓存的图，避免每交互重建）。
-pub fn compute_accessibility_with_graph(
+fn initial_inputs(
     store: &PrototypeStore,
     options: &AccessibilityOptions,
-    graph: &GraphData,
-) -> Accessibility {
-    if options.all_accessible {
-        let accessible: AIndexSet<_> = collect_nodes(store).into_iter().collect();
-        return Accessibility {
-            accessible: accessible.into(),
-            ..Default::default()
-        };
-    }
-
-    let nodes = collect_nodes(store);
-
-    // 反向依赖表：依赖某个对象的对象集合（用于传播时触发重新评估）。
-    let mut reverse: HashMap<Accessible, Vec<Accessible>> = HashMap::new();
-    for node in &nodes {
-        let mut leaves = Vec::new();
-        requirements(store, graph, node).leaves(&mut leaves);
-        for leaf in leaves {
-            reverse.entry(leaf).or_default().push(node.clone());
-        }
-    }
-
-    let mut accessible: AIndexSet<Accessible> = AIndexSet::default();
-    let mut queue: VecDeque<Accessible> = VecDeque::new();
-    let mut seed = |node: Accessible| {
-        if options.forced_inaccessible.contains(&node) {
-            return;
-        }
-        if accessible.insert(node.clone()) {
-            queue.push_back(node);
-        }
-    };
-
+    seed: &mut dyn FnMut(Accessible),
+) {
     // 强制可达（里程碑 unlocked=true）：并入根种子。
     for node in &options.forced_accessible {
         // Force-specific exclusions outrank milestones. Unknown sources
@@ -1231,58 +1241,6 @@ pub fn compute_accessibility_with_graph(
                 seed(Accessible::Entity(plant.clone()));
             }
         }
-    }
-    // 无依赖对象（enabled 配方/科技、矿藏实体、normal 品质……）作为根种子。
-    for node in &nodes {
-        if matches!(requirements(store, graph, node), Requirement::All(ref list) if list.is_empty())
-        {
-            seed(node.clone());
-        }
-    }
-
-    // 正向传播。
-    while let Some(node) = queue.pop_front() {
-        let dependents = reverse.get(&node).cloned().unwrap_or_default();
-        for dependent in dependents {
-            if options.forced_inaccessible.contains(&dependent) {
-                continue;
-            }
-            if accessible.contains(&dependent) {
-                continue;
-            }
-            if requirements(store, graph, &dependent).is_satisfied(&accessible) {
-                accessible.insert(dependent.clone());
-                queue.push_back(dependent);
-            }
-        }
-    }
-
-    let ungated_grades = store
-        .quality_order()
-        .iter()
-        .filter(|name| {
-            let node = Accessible::Quality((*name).clone());
-            !accessible.contains(&node)
-                && !options.forced_inaccessible.contains(&node)
-                && !graph.techs_by_unlock.contains_key(&node)
-        })
-        .cloned()
-        .collect();
-    let mut locked_modules = Vec::new();
-    for node in &options.forced_inaccessible {
-        if let Accessible::Item(name) = node
-            && store
-                .item(name)
-                .is_some_and(|r| r.component::<metatorio_data::ModuleComponent>().is_some())
-        {
-            locked_modules.push(name.clone());
-        }
-    }
-    locked_modules.sort_unstable();
-    Accessibility {
-        accessible: accessible.into(),
-        ungated_grades,
-        locked_modules: locked_modules.into(),
     }
 }
 

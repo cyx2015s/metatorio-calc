@@ -259,7 +259,7 @@ pub struct RecipeProductivityView {
 struct InstalledContext {
     // One initializer for workers sharing this installation. Replacing the
     // store cannot redirect an in-flight build to the new installation.
-    graph: Arc<std::sync::OnceLock<Arc<metatorio_core::GraphData>>>,
+    graph: Arc<metatorio_core::GraphData>,
     store: Arc<PrototypeStore>,
     generation: u64,
 }
@@ -418,9 +418,9 @@ impl Runtime {
         self.contexts.insert(
             context_id,
             InstalledContext {
+                graph: Arc::new(metatorio_core::build_graph(&store)),
                 store,
                 generation,
-                graph: Default::default(),
             },
         );
     }
@@ -874,9 +874,7 @@ impl Runtime {
 
     /// 同步求解单个工厂；外层宿主应从专用后台工作线程调用，而非命令主线程。
     ///
-    /// 复用 runtime 缓存的可达性（`project_accessibility`）：求解内部依赖的
-    /// 配方/采矿产能自动推算需要可达性，若每次重新 `compute_accessibility`
-    /// 在 py 上下文下就要多花 ~2.5s（"创建新工厂都卡"的主因）。
+    /// 配方与采矿产能推算复用当前安装目录的依赖图和当前设置下的可达性。
     ///
     /// 等价于「取快照 → [`solve_snapshot`]」；锁外路径请直接用后者。
     pub fn solve_factory(
@@ -1441,7 +1439,7 @@ fn plan_universe(
 /// 项目级读取快照：与 [`SolveSnapshot`] 同构，但不需要工厂。
 ///
 /// 供可达性 / 产能 / 里程碑排序等**只读重计算**在锁外执行——这些计算在
-/// 大型 mod 上下文里同样耗时（可达性 BFS 约 2.5s），不应占着 runtime 锁。
+/// 大型 mod 上下文里可能需要首次构建依赖图，不应占着 runtime 锁。
 #[derive(Debug, Clone)]
 pub struct ProjectSnapshot {
     session: WorkspaceId,
@@ -1460,7 +1458,7 @@ pub struct ProjectSnapshot {
     /// 当前项目实际使用的游戏数据的代次。
     pub context_generation: u64,
     pub store: Arc<PrototypeStore>,
-    pub graph: Arc<metatorio_core::GraphData>,
+    graph: Arc<metatorio_core::GraphData>,
     /// 当可达性缓存未命中时，基于项目配置派生的计算选项。
     accessibility_options: AccessibilityOptions,
     edit_sessions: Arc<EditSessions>,
@@ -1493,11 +1491,7 @@ impl ProjectSnapshot {
     pub fn resolve_accessibility(&self) -> Accessibility {
         match &self.accessibility {
             Some(cached) => cached.clone(),
-            None => metatorio_core::compute_accessibility_with_graph(
-                &self.store,
-                &self.accessibility_options,
-                &self.graph,
-            ),
+            None => self.graph.compute(&self.accessibility_options),
         }
     }
 }
@@ -1574,8 +1568,7 @@ pub fn productivity_view(
 pub fn ordered_milestones(snapshot: &ProjectSnapshot) -> Vec<crate::document::Milestone> {
     let settings = &snapshot.selected.settings;
     let nodes: Vec<Accessible> = settings.milestones.iter().map(|m| m.node.clone()).collect();
-    let order =
-        metatorio_core::milestone_order_with_graph(&snapshot.store, &snapshot.graph, &nodes);
+    let order = snapshot.graph.milestone_order(&nodes);
     order
         .into_iter()
         .map(|node| {
@@ -5404,8 +5397,14 @@ mod tests {
             t.elapsed().as_millis()
         );
         let t = now();
-        let _graph = metatorio_core::build_graph(runtime.context_store(project).unwrap());
-        eprintln!("[py] build_graph: {} ms", t.elapsed().as_millis());
+        let graph = metatorio_core::build_graph(runtime.context_store(project).unwrap());
+        let options = AccessibilityOptions::default();
+        let first = graph.compute(&options);
+        eprintln!("[py] compile + first propagation: {:?}", t.elapsed());
+        let t = now();
+        let repeated = graph.compute(&options);
+        eprintln!("[py] propagation: {:?}", t.elapsed());
+        assert!(first.accessible().iter().eq(repeated.accessible()));
         let owner = runtime.state.read_project(project).unwrap();
         let nodes: Vec<Accessible> = owner
             .setting::<fields::Milestones>()
@@ -5414,7 +5413,7 @@ mod tests {
             .map(|m| m.node.clone())
             .collect();
         let t = now();
-        let _ = metatorio_core::milestone_order(runtime.context_store(project).unwrap(), &nodes);
+        let _ = graph.milestone_order(&nodes);
         eprintln!(
             "[py] milestone_order ({} 个里程碑): {} ms",
             nodes.len(),

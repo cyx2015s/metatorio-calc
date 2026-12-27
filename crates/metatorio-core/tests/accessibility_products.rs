@@ -1,7 +1,4 @@
-use metatorio_core::{
-    AccessibilityOptions, Accessible, build_graph, compute_accessibility,
-    compute_accessibility_with_graph, milestone_order_with_graph,
-};
+use metatorio_core::{AccessibilityOptions, Accessible, build_graph, compute_accessibility};
 use metatorio_data::ItemComponent;
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use serde_json::{Value, json};
@@ -36,7 +33,7 @@ fn fixture() -> Value {
 fn burnt_and_tile_products_propagate_into_the_recorded_set_and_technology_dependencies() {
     let store = PrototypeStore::load(&fixture()).unwrap();
     let graph = build_graph(&store);
-    let result = compute_accessibility_with_graph(&store, &AccessibilityOptions::default(), &graph);
+    let result = graph.compute(&AccessibilityOptions::default());
     for node in [
         Accessible::Item("fuel".into()),
         Accessible::Item("ash".into()),
@@ -62,7 +59,7 @@ fn burnt_and_tile_products_propagate_into_the_recorded_set_and_technology_depend
         Accessible::Fluid("water".into()),
         Accessible::Item("fuel".into()),
     ];
-    let ordered = milestone_order_with_graph(&store, &graph, &milestones);
+    let ordered = graph.milestone_order(&milestones);
     let position = |node: &Accessible| {
         ordered
             .iter()
@@ -87,7 +84,7 @@ fn forced_overrides_and_alternative_burnt_sources_work_with_the_cached_graph() {
     options
         .forced_accessible
         .insert(Accessible::Item("invalid-fuel".into()));
-    let blocked = compute_accessibility_with_graph(&store, &options, &graph);
+    let blocked = graph.compute(&options);
     for item in ["fuel", "ash", "slag", "pack"] {
         assert!(!blocked.is_item_accessible(item));
     }
@@ -99,14 +96,14 @@ fn forced_overrides_and_alternative_burnt_sources_work_with_the_cached_graph() {
     options
         .forced_accessible
         .insert(Accessible::Planet("remote".into()));
-    let forced = compute_accessibility_with_graph(&store, &options, &graph);
+    let forced = graph.compute(&options);
     assert!(forced.is_item_accessible("slag"));
     assert!(forced.is_accessible(&Accessible::Tech("advanced".into())));
     assert!(forced.is_accessible(&Accessible::Fluid("acid".into())));
     options
         .forced_inaccessible
         .insert(Accessible::Fluid("water".into()));
-    let no_water = compute_accessibility_with_graph(&store, &options, &graph);
+    let no_water = graph.compute(&options);
     assert!(!no_water.is_item_accessible("pack"));
     assert!(!no_water.is_accessible(&Accessible::Tech("advanced".into())));
 }
@@ -188,7 +185,7 @@ fn real_assets_expose_burnt_fuel_products_and_nauvis_water() {
             }
         }
         assert!(!products.is_empty());
-        let result = compute_accessibility_with_graph(&store, &options, &graph);
+        let result = graph.compute(&options);
         for product in products {
             assert!(result.is_item_accessible(&product), "{product}");
         }
