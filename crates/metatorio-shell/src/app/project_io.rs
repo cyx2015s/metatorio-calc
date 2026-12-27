@@ -5,10 +5,10 @@
 //! queries never take the gate. Acquire project_io, runtime and project_files in that order.
 
 use super::{
-    AppState, Host, ProjectFileOpen, ProjectId, Runtime, RuntimeCommand, emit,
-    ensure_context_loaded_offlock, with_runtime,
+    AppState, Host, ProjectFileOpen, ProjectId, Runtime, emit, ensure_context_loaded_offlock,
+    with_runtime,
 };
-use metatorio_runtime::{AppDocument, solve::WorkspaceId};
+use metatorio_runtime::{AppDocument, DispatchResult, solve::WorkspaceId};
 use std::{
     collections::HashMap,
     fs::{self, File},
@@ -327,7 +327,7 @@ pub(super) async fn persist_project(
     host: &Arc<dyn Host>,
     project: ProjectId,
     destination: SaveTo,
-) -> Result<Vec<RuntimeCommand>, String> {
+) -> Result<Option<DispatchResult>, String> {
     persist_checked(host, project, destination, None).await
 }
 
@@ -336,7 +336,7 @@ pub(super) async fn persist_checked(
     project: ProjectId,
     destination: SaveTo,
     expected: Option<&metatorio_runtime::EditGuard>,
-) -> Result<Vec<RuntimeCommand>, String> {
+) -> Result<Option<DispatchResult>, String> {
     persist_with(
         host,
         project,
@@ -355,7 +355,7 @@ async fn persist_with(
     destination: SaveTo,
     expected: Option<metatorio_runtime::EditGuard>,
     stage: impl FnOnce(&AppDocument, &Path) -> Result<tempfile::NamedTempFile, String> + Send + 'static,
-) -> Result<Vec<RuntimeCommand>, String> {
+) -> Result<Option<DispatchResult>, String> {
     // Capture the workspace before waiting. Ordinary edits while queued must
     // still be included when the writer reaches the head of the queue.
     let workspace = with_runtime(host.state(), |runtime| Ok(runtime.workspace_id()))?;
@@ -374,7 +374,7 @@ async fn persist_with(
             Ok(host.state().files_for(runtime)?.destination(project))
         })? {
             Some((path, version)) => (path, Some(version)),
-            None if matches!(destination, SaveTo::Automatic) => return Ok(vec![]),
+            None if matches!(destination, SaveTo::Automatic) => return Ok(None),
             None => {
                 return Err(format!(
                     "项目 {} 尚无保存路径：请先用 save-project-as 指定路径",
@@ -385,7 +385,7 @@ async fn persist_with(
     };
     let host = host.clone();
     tokio::task::spawn_blocking(move || {
-        let _gate = guard;
+        let gate = guard;
         let state = host.state();
         let target = Path::new(&path);
         let origin =
@@ -456,7 +456,7 @@ async fn persist_with(
             Some(view) => (view.revision(), view.export_project(project).map_err(|e| e.to_string())? == snapshot.projects[0]),
             None => (saved_at, true),
         };
-        with_runtime(state, |runtime| {
+        let closed = with_runtime(state, |runtime| {
             same_workspace(runtime)?;
             let revision = runtime.state().project_revision(project).map_err(|e| e.to_string())?;
             let unchanged = same_content && revision <= checked_at && check(runtime).is_ok();
@@ -468,11 +468,11 @@ async fn persist_with(
                 if close {
                     return Err("保存期间项目已修改，已保留项目，请重新保存后关闭。".to_owned());
                 }
-                return Ok(vec![]);
+                return Ok(None);
             }
             runtime.mark_saved(project);
             if !close {
-                return Ok(vec![]);
+                return Ok(None);
             }
             let result = runtime
                 .close_project(project)
@@ -480,8 +480,16 @@ async fn persist_with(
             if let Some(source) = state.files_for(runtime)?.sources.get_mut(saved_path) {
                 source.binding = Binding::Closed;
             }
-            Ok(result.commands)
-        })
+            Ok(Some(result))
+        })?;
+        // A cancelled IPC waiter cannot cancel an in-flight file replacement.
+        // Keep the matching close notification with its writer. Release every
+        // lock before notifying and never sample a later edit's revision.
+        drop(gate);
+        if let Some(receipt) = &closed && receipt.changed {
+            emit(&host, "document-changed", receipt.revision);
+        }
+        Ok(closed)
     })
     .await
     .map_err(|e| e.to_string())?

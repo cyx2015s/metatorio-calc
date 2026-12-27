@@ -3292,16 +3292,13 @@ async fn execute_guarded_command(
                 _ => SaveTo::BeforeClose,
             };
             match project_io::persist_checked(host, *project, destination, expected).await {
-                Ok(commands) => {
-                    let mut outcome = CommandOutcome::default();
-                    if matches!(command, RuntimeCommand::CloseProject { .. }) {
-                        outcome.changed = true;
-                        let revision = with_runtime(state, |r| Ok(r.state().revision));
-                        if let Ok(revision) = revision {
-                            emit(host, "document-changed", revision);
-                        }
-                    }
-                    for command in &commands {
+                Ok(None) => CommandOutcome::default(),
+                Ok(Some(closed)) => {
+                    let mut outcome = CommandOutcome {
+                        changed: closed.changed,
+                        ..CommandOutcome::default()
+                    };
+                    for command in &closed.commands {
                         outcome.absorb(Box::pin(execute_command(host, state, command)).await);
                     }
                     outcome

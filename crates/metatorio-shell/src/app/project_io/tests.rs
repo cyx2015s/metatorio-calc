@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::{dispatch, execute_command};
+use crate::app::{RuntimeCommand, dispatch, execute_command};
 use metatorio_runtime::message::{AppMessage, ApplicationAction, CloseDecision, ProjectAction};
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Mutex, task::Poll};
 use tokio::sync::oneshot;
@@ -8,6 +8,8 @@ struct FileHost {
     state: AppState,
     dir: tempfile::TempDir,
     errors: Mutex<Vec<serde_json::Value>>,
+    revisions: Mutex<Vec<u64>>,
+    changed: tokio::sync::Notify,
 }
 
 impl Host for FileHost {
@@ -19,7 +21,8 @@ impl Host for FileHost {
     }
     fn emit(&self, event: &str, value: serde_json::Value) {
         if event == "document-changed" {
-            assert!(value.is_u64());
+            self.revisions.lock().unwrap().push(value.as_u64().unwrap());
+            self.changed.notify_one();
             // A host can query the document or open another file from here.
             assert!(self.state.project_io.try_lock().is_ok());
             assert!(self.state.runtime.try_lock().is_ok());
@@ -59,6 +62,8 @@ fn fixture() -> (Arc<dyn Host>, Arc<FileHost>, ProjectId) {
         state: AppState::default(),
         dir: tempfile::tempdir().unwrap(),
         errors: Mutex::default(),
+        revisions: Mutex::default(),
+        changed: tokio::sync::Notify::new(),
     });
     let project = create(&file.state, "original");
     (file.clone(), file, project)
@@ -130,7 +135,7 @@ async fn paused(
     destination: SaveTo,
 ) -> (
     oneshot::Sender<()>,
-    tokio::task::JoinHandle<Result<Vec<RuntimeCommand>, String>>,
+    tokio::task::JoinHandle<Result<Option<DispatchResult>, String>>,
 ) {
     let (started, ready) = oneshot::channel();
     let (release, wait) = oneshot::channel();
@@ -405,6 +410,36 @@ async fn late_save_does_not_mark_new_edits_clean_and_ignores_other_projects() {
     assert!(!dirty(&file.state, p));
     assert!(dirty(&file.state, other));
     assert_eq!(disk_name(&path), "new edit");
+}
+
+#[tokio::test]
+async fn save_before_close_notifies_the_committed_revision_even_if_the_waiter_left() {
+    let (host, file, p) = fixture();
+    let path = file.dir.path().join("closing.metatorio");
+    persist_project(&host, p, save_as(&path)).await.unwrap();
+    rename(&file.state, p, "final state");
+    let expected = file.state.runtime.lock().unwrap().state().revision + 1;
+    let (release, task) = paused(&host, p, SaveTo::BeforeClose).await;
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    release.send(()).unwrap();
+
+    // The FIFO writer owns both the file and the close. Losing the IPC
+    // waiter must not leave another view editing a non-existent project.
+    tokio::time::timeout(std::time::Duration::from_secs(4), file.changed.notified())
+        .await
+        .expect("missing notification for the closed project");
+    assert_eq!(disk_name(&path), "final state");
+    assert!(
+        file.state
+            .runtime
+            .lock()
+            .unwrap()
+            .state()
+            .read_project(p)
+            .is_none()
+    );
+    assert_eq!(*file.revisions.lock().unwrap(), [expected]);
 }
 
 #[tokio::test]
@@ -797,7 +832,9 @@ async fn close_only_after_successful_current_save_but_discard_still_works() {
     release.send(()).unwrap();
     assert!(task.await.unwrap().unwrap_err().contains("已修改"));
     assert!(still_open() && dirty(&file.state, p));
-    dispatch(&host, close(CloseDecision::Save)).await.unwrap();
+    let closed = dispatch(&host, close(CloseDecision::Save)).await.unwrap();
+    assert!(closed.changed && closed.history.can_undo);
+    assert_eq!(*file.revisions.lock().unwrap(), [closed.revision]);
     assert!(!still_open());
     assert_eq!(disk_name(&path), "edited while saving");
     let other = create(&file.state, "discard");
