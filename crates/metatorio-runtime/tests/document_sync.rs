@@ -258,6 +258,19 @@ fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) {
     let cold = state.sync_document(None);
     let wire: Value = serde_json::to_value(cold).unwrap();
     assert_eq!(actual, wire["update"]["document"]);
+    // An opt-in cross-language check replays exactly these Rust cases through
+    // the desktop client's merge function. No Node dependency for cargo test.
+    if std::env::var("METATORIO_TRACE_SYNC").as_deref() == Ok("1") {
+        println!(
+            "METATORIO_SYNC {}",
+            json!({
+                "previous": old.export_document(),
+                "base": old.revision(),
+                "sync": sync,
+                "expected": actual,
+            })
+        );
+    }
     assert_eq!(
         actual,
         serde_json::to_value(state.read_snapshot().export_document()).unwrap()

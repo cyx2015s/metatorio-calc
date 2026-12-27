@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "test:desktop": "pnpm build && node tests/desktop-smoke.cjs",
+    "test:world-sync": "node tests/world-sync.mjs",
     "test:factory-analysis": "node --test tests/factory-analysis.test.mjs",
     "test:factory-analysis-browser": "node tests/factory-analysis-browser.cjs",
     "test:recipe-comparison-browser": "node tests/recipe-comparison-browser.cjs",

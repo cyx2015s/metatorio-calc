@@ -49,6 +49,8 @@ node --test tests/ipc.test.mjs tests/snapshot.test.mjs
 
 每次都应用同帧的历史、游戏数据代次和各工厂的[求解代次](../metatorio-app/src/lib/runtime/solve-versions.ts)，包括 `current`。`implicit_factory_quality` 只列出有效品质上限高于存档值的普通工厂。`inspection_catalog` 为空时可省略。客户端按请求顺序丢弃迟到结果。差量拼接失败或 `solve_generations` 不完整时用 `syncDocument(null)` 重取一次，完整响应仍无效就报告错误。新会话必须从完整文档开始，可以从较小的修订号重新计数。
 
+从仓库根目录执行 `pnpm --dir metatorio-app test:world-sync` 可校验差量语义。脚本用 HiGHS 构建并运行 [Rust 同步回归](../crates/metatorio-runtime/tests/document_sync.rs)，把上次读帧、基线版本、本次响应和同期全量文档交给[客户端实际使用的合并函数](../metatorio-app/src/lib/runtime/snapshot.ts)。旧对象在合并前递归冻结，合并结果要与全量文档深度相等。脚本还会检查八类响应和四类标量都曾出现。普通 `cargo test` 无需 Node，只有脚本显式设置 `METATORIO_TRACE_SYNC=1` 时才输出这些内存样本。这个检查不启动 WebView，也不能代替 `bindings:check`。
+
 ### 目标、外供与表达式
 
 普通和宇宙工厂共用[流表动作](../crates/metatorio-runtime/src/message/tables.rs)，分别填 `DualVar` 和 `LocatedDualVar`。使用具名参数。新增行可省略 `id` 让服务端分配，显式 `null` 会报错。下例把目标 5 的数量改为 12，展示的是内层动作。
