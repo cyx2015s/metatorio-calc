@@ -55,7 +55,6 @@ fn improves(rc: f64, original_cost_lower_bound: f64) -> bool {
 pub struct ColumnGenStats {
     /// 恢复零负荷候选以保留降温转换时单独计数。
     pub temperature_witnesses: usize,
-    pub module_search_limit: Option<crate::auto_plan::ModuleSearchLimit>,
     pub planning_notices: Vec<String>,
     /// 初始放进 RMP 的种子候选数。
     pub seed_candidates: usize,
@@ -441,7 +440,6 @@ pub(crate) fn solve_factory_columns(
         recipe_seed_links,
         raw_full_candidates,
         total_unique_candidates,
-        module_search_limit,
         machine_search,
     } = enumerate_seed_and_groups(store, ctx, options, accessibility, inputs);
     crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
@@ -486,7 +484,6 @@ pub(crate) fn solve_factory_columns(
     on_solving(master.num_cols(), master.num_rows());
 
     let mut stats = ColumnGenStats {
-        module_search_limit,
         planning_notices: machine_search.notices(),
         seed_candidates,
         total_unique_candidates,
@@ -599,9 +596,8 @@ pub(crate) fn solve_factory_columns(
                             format!("无可行解（无供给：{}）", names.join("、"))
                         };
                         return Err((
-                            crate::auto_plan::with_limit_note(
+                            crate::auto_plan::with_planning_notices(
                                 description,
-                                &stats.module_search_limit,
                                 &stats.planning_notices,
                             ),
                             no_provider,
@@ -1107,7 +1103,6 @@ pub fn solve_universe_autoplan_column_gen(
     let mut cache = pricing::EffectCache::default();
     let mut raw_full_candidates = 0usize;
     let mut total_unique_candidates = 0usize;
-    let mut module_search_limit = None;
     let mut machine_search = crate::auto_plan::MachineSearch::default();
 
     for location in &locations {
@@ -1147,7 +1142,6 @@ pub fn solve_universe_autoplan_column_gen(
             recipe_seed_links,
             raw_full_candidates: loc_raw,
             total_unique_candidates: loc_unique,
-            module_search_limit: loc_limit,
             machine_search: loc_search,
         } = {
             let ctx = Context::new(store, &game);
@@ -1161,7 +1155,6 @@ pub fn solve_universe_autoplan_column_gen(
         crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
         raw_full_candidates = raw_full_candidates.saturating_add(loc_raw);
         total_unique_candidates = total_unique_candidates.saturating_add(loc_unique);
-        module_search_limit = module_search_limit.or(loc_limit);
         machine_search.merge(loc_search);
 
         let base_mechanic_id = next_mechanic;
@@ -1275,7 +1268,6 @@ pub fn solve_universe_autoplan_column_gen(
     on_solving(master.num_cols(), master.num_rows());
 
     let mut stats = ColumnGenStats {
-        module_search_limit,
         planning_notices: machine_search.notices(),
         seed_candidates,
         total_unique_candidates,
@@ -1473,11 +1465,7 @@ pub fn solve_universe_autoplan_column_gen(
                             format!("无可行解（无供给：共 {} 项）", no_provider.len())
                         };
                         return Err((
-                            crate::auto_plan::with_limit_note(
-                                desc,
-                                &stats.module_search_limit,
-                                &stats.planning_notices,
-                            ),
+                            crate::auto_plan::with_planning_notices(desc, &stats.planning_notices),
                             no_provider,
                         ));
                     }

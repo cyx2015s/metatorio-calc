@@ -31,9 +31,7 @@ function fixtures() {
       recipes:[recipe,{...recipe,id:2,recipe:item('iron-gear-wheel'),status:'unpriced',loss:null},
         {...recipe,id:3, machine:item('assembler-2'), loss:0.4, reduced_cost:1.2}],
     }}},
-    quotes:{...common,module_search_limit:{
-      machine:'assembler-2',operation:'iron-gear-wheel',slots:7,compatible_modules:6,combinations:7,
-    },result:{'recipe-loss':{
+    quotes:{...common,planning_notices:['机型候选已截断。例如 iron-gear-wheel 选取 1/4，未选 assembler-2'],result:{'recipe-loss':{
       quotes:true,cost:1,dual_cost:1,target_prices:[],budgets:[],prices:[],
       max_complementarity:0,max_dual_violation:0,
       recipes:[{...recipe,id:4,status:'opportunity',reduced_cost:-1,loss:-1/3},
@@ -210,7 +208,7 @@ withBrowser({
     await button('开始分析').click();
     await dialog.getByRole('button',{name:/^缺少影子价/}).waitFor();
     if (!process.env.ANALYSIS_REPORTS) {
-      assert.match(await dialog.locator('.module-search-notice').innerText(), /插件组合未穷举.*assembler-2.*7 个槽.*6 种兼容插件.*7 种组合/s);
+      assert.match(await dialog.locator('.planning-notice').innerText(), /机型候选已截断.*iron-gear-wheel.*1\/4.*assembler-2/);
     }
     assert.equal(await button('定位机制').count(),0);
     await dialog.getByRole('button',{name:/^缺少影子价/}).click();

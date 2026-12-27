@@ -107,8 +107,6 @@ pub struct SolveDiagnostics {
     pub candidates_total: usize,
     pub candidates_considered: usize,
     pub candidates_used: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub module_search_limit: Option<crate::auto_plan::ModuleSearchLimit>,
     /// 为使原解的温度转换可重算，额外保留的候选解零负荷配置数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature_witnesses: Option<usize>,
@@ -1127,7 +1125,6 @@ pub fn attach_auto_plan_report(result: &mut SolveResult, report: AutoPlanReport)
 
 fn attach_planning_diagnostics(diagnostics: &mut SolveDiagnostics, report: AutoPlanReport) {
     diagnostics.planning_notices = report.planning_notices;
-    diagnostics.module_search_limit = report.module_search_limit;
     diagnostics.temperature_witnesses =
         (report.temperature_witnesses > 0).then_some(report.temperature_witnesses);
     diagnostics.candidates_total = report.candidates_total;
@@ -1141,14 +1138,7 @@ pub(crate) fn universe_candidates(
     universe_doc: &crate::UniverseDocument,
     accessibility: &Accessibility,
     recipes_only: bool,
-) -> Result<
-    (
-        crate::UniverseDocument,
-        Option<crate::auto_plan::ModuleSearchLimit>,
-        Vec<String>,
-    ),
-    RuntimeError,
-> {
+) -> Result<(crate::UniverseDocument, Vec<String>), RuntimeError> {
     use crate::document::{UniverseDocument, UniverseMechanicEntry};
     use metatorio_core::{LocatedMechanic, Location, OrbitalCargoMechanic};
     let universe_id = universe_doc.id;
@@ -1167,7 +1157,6 @@ pub(crate) fn universe_candidates(
         .collect();
     locations.push(Location::Space);
     let mut entries: Vec<UniverseMechanicEntry> = Vec::new();
-    let mut module_search_limit = None;
     let mut machine_search = crate::auto_plan::MachineSearch::default();
     let mut next_mechanic = 1u64;
     for location in &locations {
@@ -1211,7 +1200,6 @@ pub(crate) fn universe_candidates(
                 project_doc.planning.preserve_existing_mechanics,
             ),
         );
-        module_search_limit = module_search_limit.or(candidates.module_search_limit);
         machine_search.merge(candidates.machine_search);
         for mechanic in candidates.mechanics {
             let id = MechanicId(next_mechanic);
@@ -1285,7 +1273,7 @@ pub(crate) fn universe_candidates(
         strict_sink: universe_doc.strict_sink,
         budgets: universe_doc.budgets.clone(),
     };
-    Ok((temp, module_search_limit, machine_search.notices()))
+    Ok((temp, machine_search.notices()))
 }
 
 fn with_planning_notices<T>(
@@ -1407,7 +1395,6 @@ fn plan_universe(
                 let candidates_used = used.len() - stats.temperature_witnesses;
                 let report = AutoPlanReport {
                     temperature_witnesses: stats.temperature_witnesses,
-                    module_search_limit: stats.module_search_limit,
                     planning_notices: stats.planning_notices,
                     candidates_total: stats.final_cols,
                     candidates_considered: stats.seed_candidates + stats.added_columns,
@@ -1429,7 +1416,7 @@ fn plan_universe(
             }
         }
     }
-    let (temp, module_search_limit, planning_notices) =
+    let (temp, planning_notices) =
         universe_candidates(store, project_doc, universe_doc, accessibility, false)?;
     let candidates_total = temp.mechanics.len();
     progress(AutoPlanProgress {
@@ -1460,9 +1447,8 @@ fn plan_universe(
         } => {
             let mut diagnostic = crate::Diagnostic::new(
                 "auto-plan-not-solved",
-                crate::auto_plan::with_limit_note(
+                crate::auto_plan::with_planning_notices(
                     format!("宇宙自动规划未求解：{description}"),
-                    &module_search_limit,
                     &planning_notices,
                 ),
             );
@@ -1500,7 +1486,6 @@ fn plan_universe(
     )?;
     let report = AutoPlanReport {
         temperature_witnesses,
-        module_search_limit,
         planning_notices,
         candidates_total,
         candidates_considered: candidates_total,
@@ -1964,7 +1949,6 @@ fn plan_factory(
                     AutoPlanReport {
                         planning_notices: stats.planning_notices,
                         temperature_witnesses: stats.temperature_witnesses,
-                        module_search_limit: stats.module_search_limit,
                         cutoff: 1e-9,
                         candidates_total: stats.final_cols,
                         candidates_considered: stats.seed_candidates + stats.added_columns,
@@ -2001,7 +1985,6 @@ fn plan_factory(
 
     let crate::auto_plan::CandidateSet {
         mechanics: candidates,
-        module_search_limit,
         machine_search,
         ..
     } = enumerate_factory_candidates(snapshot, &context, accessibility, &options, false, phase)?;
@@ -2053,9 +2036,8 @@ fn plan_factory(
         };
         let mut diagnostic = crate::Diagnostic::new(
             "auto-plan-not-solved",
-            crate::auto_plan::with_limit_note(
+            crate::auto_plan::with_planning_notices(
                 format!("自动规划未求解：{description}{environment_note}"),
-                &module_search_limit,
                 &planning_notices,
             ),
         );
@@ -2092,7 +2074,6 @@ fn plan_factory(
         AutoPlanReport {
             planning_notices,
             temperature_witnesses,
-            module_search_limit,
             cutoff: filtered.cutoff,
             candidates_total: candidates.len(),
             candidates_considered: filtered.considered,
@@ -2285,7 +2266,6 @@ pub struct AutoPlanReport {
     pub planning_notices: Vec<String>,
     /// 另行保留的零负荷温度配置，不计作候选解非零变量。
     pub temperature_witnesses: usize,
-    pub module_search_limit: Option<crate::auto_plan::ModuleSearchLimit>,
     /// 候选过滤阈值。
     pub cutoff: f64,
     /// 进入 LP 的候选总数。
@@ -3222,7 +3202,6 @@ mod tests {
             candidates_total: 100,
             candidates_considered: 90,
             candidates_used: 2,
-            module_search_limit: None,
             temperature_witnesses: 1,
         };
         let mut universe = crate::universe::UniverseSolveResult {

@@ -328,7 +328,6 @@ pub(super) struct SeedSet {
     pub recipe_seed_links: Vec<(usize, usize)>,
     pub raw_full_candidates: usize,
     pub total_unique_candidates: usize,
-    pub module_search_limit: Option<crate::auto_plan::ModuleSearchLimit>,
     pub machine_search: crate::auto_plan::MachineSearch,
 }
 
@@ -510,7 +509,6 @@ pub(super) fn enumerate_cached(
         recipe_seed_links,
         raw_full_candidates,
         total_unique_candidates,
-        module_search_limit: None,
         machine_search,
     }
 }

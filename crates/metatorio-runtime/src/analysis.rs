@@ -81,8 +81,6 @@ impl AnalysisRequest {
 #[derive(Debug, Clone, Serialize)]
 pub struct AnalysisReport {
     pub revision: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub module_search_limit: Option<crate::auto_plan::ModuleSearchLimit>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub planning_notices: Vec<String>,
     pub solver: metatorio_solver::LpSolver,
@@ -196,7 +194,6 @@ fn analysis_error(e: ResolutionError) -> RuntimeError {
 #[derive(Default)]
 struct AnalysisSearch {
     candidates: bool,
-    module_search_limit: Option<crate::auto_plan::ModuleSearchLimit>,
     planning_notices: Vec<String>,
 }
 
@@ -206,13 +203,9 @@ impl AnalysisSearch {
         // base problem cannot be caused by the additional candidate set.
         let candidate_failure = self.candidates && matches!(error, ResolutionError::Infeasible);
         match analysis_error(error) {
-            RuntimeError::InvalidValue(message) if candidate_failure => {
-                RuntimeError::InvalidValue(crate::auto_plan::with_limit_note(
-                    message,
-                    &self.module_search_limit,
-                    &self.planning_notices,
-                ))
-            }
+            RuntimeError::InvalidValue(message) if candidate_failure => RuntimeError::InvalidValue(
+                crate::auto_plan::with_planning_notices(message, &self.planning_notices),
+            ),
             other => other,
         }
     }
@@ -304,7 +297,6 @@ impl AnalysisSnapshot {
                         quote,
                         |_, _| {},
                     )?;
-                    search.module_search_limit = all.module_search_limit;
                     search.planning_notices = all.machine_search.notices();
                     factory.mechanics = all
                         .mechanics
@@ -353,14 +345,13 @@ impl AnalysisSnapshot {
             Self::Universe(snapshot) => {
                 let access = snapshot.resolve_accessibility();
                 let expanded = if candidates || quote {
-                    let (document, limit, notices) = crate::solve::universe_candidates(
+                    let (document, notices) = crate::solve::universe_candidates(
                         &snapshot.store,
                         &snapshot.project_doc,
                         &snapshot.universe_doc,
                         &access,
                         quote,
                     )?;
-                    search.module_search_limit = limit;
                     search.planning_notices = notices;
                     Some(document)
                 } else {
@@ -526,7 +517,6 @@ fn analyze<K: Key, R: ItemIdent>(
     let size = model.size();
     Ok(AnalysisReport {
         revision,
-        module_search_limit: search.module_search_limit,
         planning_notices: search.planning_notices,
         solver: model.data().solver,
         strict_source: model.data().strict_source,

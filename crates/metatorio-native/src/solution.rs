@@ -110,12 +110,6 @@ impl ResultView {
             ),
         };
         let mut notices = report.planning_notices.clone();
-        if let Some(limit) = &report.module_search_limit {
-            notices.push(format!(
-                "{} 只枚举了 {} 个插件组合，可能有更优方案。",
-                limit.machine, limit.combinations
-            ));
-        }
         if let Some(count) = report.temperature_witnesses {
             notices.push(format!("保留 {count} 条用于温度转换的零负荷配置。"));
         }

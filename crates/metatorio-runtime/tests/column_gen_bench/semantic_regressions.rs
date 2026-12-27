@@ -465,7 +465,7 @@ fn millions_of_loadouts_use_the_best_mixed_machine_in_both_scopes() {
     for report in [local.report, located.report] {
         assert_eq!(report.candidates_used, 1);
         assert!(report.candidates_considered < 100);
-        assert!(report.module_search_limit.is_none());
+        assert!(report.planning_notices.is_empty());
     }
 }
 
@@ -499,9 +499,8 @@ fn large_module_catalogue_is_complete_in_both_scopes_and_queries() {
         assert!(
             matches!(located.status, UniverseSolveStatus::Solved {cost,..} if (cost-1./14.).abs()<1e-8)
         );
-        assert!(local.report.module_search_limit.is_none());
-        assert!(located.report.module_search_limit.is_none());
-        assert!(serde_json::to_value(&local).unwrap()["report"]["module_search_limit"].is_null());
+        assert!(local.report.planning_notices.is_empty());
+        assert!(located.report.planning_notices.is_empty());
         for scope in [
             AnalysisScope::Factory(FactoryId(2)),
             AnalysisScope::Universe(UniverseId(3)),
@@ -510,13 +509,22 @@ fn large_module_catalogue_is_complete_in_both_scopes_and_queries() {
             let current = snap
                 .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
                 .unwrap();
-            assert_eq!(current.module_search_limit, None);
+            assert!(current.planning_notices.is_empty());
             for (candidates, query) in [
                 (true, AnalysisQuery::RecipeLoss),
                 (false, AnalysisQuery::RecipeQuotes),
             ] {
                 let report = snap.analyze(candidates, &query, |_, _| {}).unwrap();
-                assert!(report.module_search_limit.is_none());
+                assert!(report.planning_notices.is_empty());
+                let metatorio_runtime::analysis::AnalysisResult::RecipeLoss(prices) = report.result
+                else {
+                    panic!("expected recipe prices")
+                };
+                // Six allowed modules in seven slots have C(13,6)
+                // distinct physical assignments for one normal recipe.
+                assert!(prices.recipes.len() >= 1716, "{}", prices.recipes.len());
+                assert_eq!(prices.quotes, !candidates);
+                assert!((prices.cost - 1. / 14.).abs() < 1e-8);
             }
         }
     };

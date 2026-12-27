@@ -136,17 +136,6 @@ pub(crate) fn heat_temperature(flow: &metatorio_core::DualVar) -> Option<f64> {
     }
 }
 
-/// 历史版本记录的首个插件组合截断。保留报告兼容性，当前按槽位完整遍历。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ModuleSearchLimit {
-    pub machine: String,
-    pub operation: String,
-    pub slots: usize,
-    pub compatible_modules: usize,
-    pub combinations: usize,
-}
-
 #[derive(Clone, Copy)]
 struct OmittedMachine<'a> {
     first: &'a str,
@@ -209,17 +198,7 @@ impl MachineSearch {
     }
 }
 
-pub(crate) fn with_limit_note(
-    mut message: String,
-    limit: &Option<ModuleSearchLimit>,
-    notices: &[String],
-) -> String {
-    if let Some(limit) = limit {
-        message.push_str(&format!(
-            "。插件组合未穷举，可能漏解。例如 {} / {} 有 {} 个槽、{} 种兼容插件，搜索了 {} 种组合，可缩减规划偏好中的插件列表重试。",
-            limit.machine, limit.operation, limit.slots, limit.compatible_modules, limit.combinations
-        ));
-    }
+pub(crate) fn with_planning_notices(mut message: String, notices: &[String]) -> String {
     for notice in notices {
         message.push('\n');
         message.push_str(notice);
@@ -230,7 +209,6 @@ pub(crate) fn with_limit_note(
 #[derive(Default)]
 pub struct CandidateSet {
     pub mechanics: Vec<Mechanic>,
-    pub module_search_limit: Option<ModuleSearchLimit>,
     pub machine_search: MachineSearch,
     pub skipped_locked_recipes: usize,
 }
@@ -1801,7 +1779,6 @@ mod tests {
             let actual =
                 enumerate_with_coverage(&store, &ctx, &planning, Some(&accessibility), false);
             assert_eq!(actual.mechanics, reference);
-            assert!(actual.module_search_limit.is_none());
         }
     }
 

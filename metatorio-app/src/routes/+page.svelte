@@ -36,7 +36,7 @@
   import FirstRunGuide from "$lib/ui/FirstRunGuide.svelte";
   import AppTopBar from "$lib/ui/AppTopBar.svelte";
   import ErrorBanner from "$lib/ui/ErrorBanner.svelte";
-  import ModuleSearchNotice from "$lib/ui/ModuleSearchNotice.svelte";
+  import PlanningNotices from "$lib/ui/PlanningNotices.svelte";
   import FactoryExternalInputsPanel from "$lib/ui/FactoryExternalInputsPanel.svelte";
   import ProjectMilestones from "$lib/ui/ProjectMilestones.svelte";
   import ProjectSettingsPanel from "$lib/ui/ProjectSettingsPanel.svelte";
@@ -1330,11 +1330,9 @@
     }}
   />
 
-  <ModuleSearchNotice
-    limit={(universe ? runtime.universeSolve : solve)?.report?.module_search_limit}
+  <PlanningNotices
     temperatureWitnesses={(universe ? runtime.universeSolve : solve)?.report?.temperature_witnesses}
     notices={(universe ? runtime.universeSolve : solve)?.report?.planning_notices}
-    openPreferences={() => (prefsOpen = true)}
   />
 
   {#if compact.current && project}

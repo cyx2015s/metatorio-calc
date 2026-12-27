@@ -106,7 +106,7 @@ fn check(store: PrototypeStore, recipe: &str, second_module: bool) {
         // The machine preference limit is independent of physical slots.
         let notes = reply.report.planning_notices.join("\n");
         assert!(notes.contains("3/4") && notes.contains(FARMS[0]), "{notes}");
-        assert!(reply.report.module_search_limit.is_none());
+        assert_eq!(reply.report.planning_notices.len(), 1);
     };
     with_full_enumeration(&mut run);
     run();
@@ -201,7 +201,7 @@ fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
         assert!(
             matches!(reply.status, SolveStatus::Solved { cost, .. } if (cost - 36.).abs() < 1e-8)
         );
-        assert!(reply.report.module_search_limit.is_none());
+        assert_eq!(reply.report.planning_notices.len(), 1);
         let notes = reply.report.planning_notices.join("\n");
         assert!(notes.contains("1/4") && notes.contains(BEST), "{notes}");
     };
