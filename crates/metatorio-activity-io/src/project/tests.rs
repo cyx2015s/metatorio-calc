@@ -163,3 +163,78 @@ fn catalog_and_package_keep_the_same_signed_zero_revision() {
         );
     }
 }
+
+#[test]
+fn native_archive_uses_the_same_single_read_of_labels_as_its_revision() {
+    use crate::{Fidelity, Model, NativeProgram};
+    use metatorio_solver::activities::{Builder, Program, Row};
+
+    // Simulate a lookup table changing between two reads. The adapter still
+    // owes stable names across requests, but a single pack must be coherent.
+    struct Mill {
+        program: Program<usize, usize>,
+        rows: AtomicUsize,
+        columns: [AtomicUsize; 2],
+    }
+    impl NativeProgram for Mill {
+        type Resource = usize;
+        type Activity = usize;
+        fn model(&self) -> Model {
+            Model {
+                id: ID.into(),
+                cost_unit: "cr".into(),
+                fidelity: Fidelity::Exact,
+                assumptions: vec![],
+            }
+        }
+        fn program(&self) -> &Program<usize, usize> {
+            &self.program
+        }
+        fn row(&self, _: &usize) -> (String, String) {
+            let unit = if self.rows.fetch_add(1, SeqCst) == 0 {
+                "kg/s"
+            } else {
+                "g/s"
+            };
+            ("steel".into(), unit.into())
+        }
+        fn activity(&self, key: &usize) -> (String, String) {
+            let version = self.columns[*key].fetch_add(1, SeqCst);
+            (format!("mill-{key}-v{version}"), "mills".into())
+        }
+    }
+
+    let mut b = Builder::new();
+    b.row(0, Row::Equal(6.)).unwrap();
+    b.activity(0, 3., [(0, 3.), (0, -1.)]).unwrap();
+    b.activity(1, 9., [(0, 1.)]).unwrap();
+    let mill = Arc::new(Mill {
+        program: b.finish().unwrap(),
+        rows: Default::default(),
+        columns: Default::default(),
+    });
+    let plugin = mill.clone();
+    let loader = Loader::native("Mill", "Steel mill", move |_, request| {
+        request.native(plugin.as_ref())
+    });
+    let mut app = App::new().add(loaders::install);
+    app.provide::<Adapter>(Adapter::new(ID, loader));
+    let registry = app.try_finish(Loaders::assemble).unwrap();
+    let encoded = pack(&registry, ID, SOURCE, None).unwrap();
+    let recovered = read(&encoded, None).unwrap();
+    let replay = evaluate(&recovered.catalog, Mode::Preview, false).unwrap();
+    assert_eq!(replay.revision(), recovered.revision);
+    assert_eq!(recovered.source, SOURCE);
+    let Outcome::Preview { rows, activities, .. } = replay.outcome() else {
+        panic!()
+    };
+    assert_eq!(rows[0].unit, "kg/s");
+    assert_eq!(activities[0].id, "mill-0-v0");
+    assert_eq!(activities[0].terms.len(), 1);
+    assert_eq!(activities[0].terms[0].rate, 2.);
+    assert_eq!(activities[1].id, "mill-1-v0");
+    assert_eq!(mill.rows.load(SeqCst), 1);
+    assert!(mill.columns.iter().all(|c| c.load(SeqCst) == 1));
+    let error = pack(&registry, ID, SOURCE, Some(&recovered.revision)).unwrap_err();
+    assert_eq!(error.code, "stale-preview");
+}

@@ -50,7 +50,8 @@ impl NativeExport {
 /// Implemented by a *compiled* game model, which may borrow its input.
 /// Native keys never need to implement Serialize, nor be parsed back from
 /// display strings. Each label is (stable ID, unit) within its namespace.
-/// Labels must be deterministic; validation can request them again.
+/// Labels must be deterministic. A preview reads each key once. Solving can
+/// request it again to avoid keeping display strings for unused activities.
 pub trait NativeProgram {
     type Resource: ItemIdent;
     type Activity: ItemIdent;
@@ -203,21 +204,24 @@ impl<'a> NativeRequest<'a> {
             let program = source.program();
             let rows = |_: usize, k: &N::Resource| source.row(k);
             let activities = |_: usize, k: &N::Activity| source.activity(k);
+            if matches!(mode, Mode::Preview) {
+                // Bind the revision to the labels the caller will actually see
+                // and freeze. Check it before expanding any per-term strings.
+                let (rows, activities) = catalog_labels(program, rows, activities)?;
+                let revision = verify_labels(program, &rows, &activities, digest)?;
+                let outcome = preview(program, rows, activities)?;
+                return Ok((revision, Output::Report(outcome)));
+            }
             let revision = digest.verify(program, rows, activities)?;
-            let outcome = match mode {
-                Mode::Preview => preview(program, rows, activities),
-                _ => {
-                    let hasher = RandomState::new();
-                    check_activity_ids(program, |k| source.activity(k), |id| hasher.hash_one(id))?;
-                    solve(program, mode, rows, activities, |plan, solver, cg| {
-                        if export {
-                            source.export(plan, solver, cg)
-                        } else {
-                            None
-                        }
-                    })
+            let hasher = RandomState::new();
+            check_activity_ids(program, |k| source.activity(k), |id| hasher.hash_one(id))?;
+            let outcome = solve(program, mode, rows, activities, |plan, solver, cg| {
+                if export {
+                    source.export(plan, solver, cg)
+                } else {
+                    None
                 }
-            }?;
+            })?;
             Ok((revision, Output::Report(outcome)))
         })
     }
@@ -252,7 +256,12 @@ impl<'a> NativeRequest<'a> {
                 let data = Data::catalog(program, rows, activities);
                 return Ok((revision, Output::Compiled(Box::new(data))));
             };
-            // Transfer labels directly. Only preview requires per-term names.
+            if matches!(mode, Mode::Preview) {
+                // compile already validated these IDs and took the raw terms.
+                let outcome = preview(&program, rows, activities)?;
+                return Ok((revision, Output::Report(outcome)));
+            }
+            // Transfer only labels needed in the sparse result.
             let mut rows = rows;
             let row = |i: usize, _: &String| {
                 (
@@ -266,12 +275,9 @@ impl<'a> NativeRequest<'a> {
                     std::mem::take(&mut activities[i].unit),
                 )
             };
-            let outcome = match mode {
-                Mode::Preview => preview(&program, row, activity),
-                _ => solve(&program, mode, row, activity, |plan, _, _| {
-                    export_plan.and_then(|render| render(plan))
-                }),
-            }?;
+            let outcome = solve(&program, mode, row, activity, |plan, _, _| {
+                export_plan.and_then(|render| render(plan))
+            })?;
             Ok((revision, Output::Report(outcome)))
         })
     }
@@ -376,12 +382,21 @@ fn compile(
             .map_err(Failure::invalid)?;
     }
     let program = builder.finish().map_err(Failure::invalid)?;
-    let revision = digest.verify(
-        &program,
+    let revision = verify_labels(&program, rows, activities, digest)?;
+    Ok((program, revision))
+}
+
+fn verify_labels<I: ItemIdent, A: ItemIdent>(
+    program: &Program<I, A>,
+    rows: &[Constraint],
+    activities: &[Activity],
+    digest: Revision<'_>,
+) -> Result<String, Failure> {
+    digest.verify(
+        program,
         |i, _| (&rows[i].id, &rows[i].unit),
         |i, _| (&activities[i].id, &activities[i].unit),
-    )?;
-    Ok((program, revision))
+    )
 }
 
 // A selected activity cannot safely be identified by an ID that also names a
@@ -468,9 +483,7 @@ fn constraints<I: ItemIdent, A: ItemIdent>(
     Ok(rows)
 }
 
-/// Only a preview or an explicit exchange-file export needs to expand every
-/// coefficient to a string key. Solving a native program skips this path.
-pub(super) fn catalog_parts<I: ItemIdent, A: ItemIdent>(
+fn catalog_labels<I: ItemIdent, A: ItemIdent>(
     program: &Program<I, A>,
     row: impl FnMut(usize, &I) -> (String, String),
     mut activity: impl FnMut(usize, &A) -> (String, String),
@@ -482,19 +495,11 @@ pub(super) fn catalog_parts<I: ItemIdent, A: ItemIdent>(
             check_cancelled()?;
         }
         let (id, unit) = activity(i, column.key);
-        let terms = column
-            .indexed_terms()
-            .iter()
-            .map(|&(index, rate)| Term {
-                row: rows[index].id.clone(),
-                rate,
-            })
-            .collect();
         activities.push(Activity {
             id,
             unit,
             cost: column.cost,
-            terms,
+            terms: Vec::new(),
         });
     }
     distinct(
@@ -504,12 +509,45 @@ pub(super) fn catalog_parts<I: ItemIdent, A: ItemIdent>(
     Ok((rows, activities))
 }
 
-fn preview<I: ItemIdent, A: ItemIdent>(
+/// Only a preview or an explicit exchange-file export needs to expand every
+/// coefficient to a string key. Solving a native program skips this path.
+fn fill_terms<I: ItemIdent, A: ItemIdent>(
+    program: &Program<I, A>,
+    rows: &[Constraint],
+    activities: &mut [Activity],
+) -> Result<(), Failure> {
+    for (i, column) in program.activities().enumerate() {
+        if i.is_multiple_of(4096) {
+            check_cancelled()?;
+        }
+        activities[i].terms = column
+            .indexed_terms()
+            .iter()
+            .map(|&(index, rate)| Term {
+                row: rows[index].id.clone(),
+                rate,
+            })
+            .collect();
+    }
+    Ok(())
+}
+
+pub(super) fn catalog_parts<I: ItemIdent, A: ItemIdent>(
     program: &Program<I, A>,
     row: impl FnMut(usize, &I) -> (String, String),
     activity: impl FnMut(usize, &A) -> (String, String),
+) -> Result<(Vec<Constraint>, Vec<Activity>), Failure> {
+    let (rows, mut activities) = catalog_labels(program, row, activity)?;
+    fill_terms(program, &rows, &mut activities)?;
+    Ok((rows, activities))
+}
+
+fn preview<I: ItemIdent, A: ItemIdent>(
+    program: &Program<I, A>,
+    rows: Vec<Constraint>,
+    mut activities: Vec<Activity>,
 ) -> Result<Outcome, Failure> {
-    let (rows, activities) = catalog_parts(program, row, activity)?;
+    fill_terms(program, &rows, &mut activities)?;
     let mut available_solvers: Vec<_> = LpSolver::ALL
         .into_iter()
         .filter(|s| s.is_available())
