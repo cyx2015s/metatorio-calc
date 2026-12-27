@@ -33,6 +33,16 @@ pub(crate) struct LocalInputs<'a> {
 }
 
 impl<'a> LocalInputs<'a> {
+    /// A measurement is a request for an exact controllable grade, not a
+    /// provider. It cannot authorize converters or supply on its own. Unlike
+    /// balances, interval measurements match neither endpoint individually.
+    pub(crate) fn requesting(mut self, measured: &[&DualVar]) -> Self {
+        for key in measured {
+            include_grade(&mut self.requested, key);
+        }
+        self
+    }
+
     pub(crate) fn retained(&self) -> &[&'a Mechanic] {
         &self.retained
     }

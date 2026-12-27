@@ -1,7 +1,9 @@
 //! Freeze the base optimum and the physical candidate order together. Asking
 //! for another window must never run a solver or select different duals.
 use super::{
-    AnalysisQuery, AnalysisReport, AnalysisResult, AnalysisSnapshot, metrics::Origin, pricing,
+    AnalysisQuery, AnalysisReport, AnalysisResult, AnalysisSnapshot,
+    metrics::{MeasuredFluids, Origin},
+    pricing,
 };
 use crate::{
     MechanicEntry, MechanicId, Runtime, RuntimeError, UniverseMechanicEntry,
@@ -115,6 +117,7 @@ impl AnalysisSnapshot {
                     &ctx,
                     &access,
                     &options,
+                    MeasuredFluids::saved(&s.factory_doc.budgets),
                     &mut enumeration,
                     |_, _| {},
                 )?;
@@ -122,8 +125,11 @@ impl AnalysisSnapshot {
                 report.planning_notices.extend(s.module_notices(&access));
             }
             Self::Universe(s) => {
-                let (_, notices) =
-                    solve::enumerate_universe_rows(&s.universe_inputs(&access), &mut enumeration)?;
+                let (_, notices) = solve::enumerate_universe_rows(
+                    &s.universe_inputs(&access),
+                    MeasuredFluids::saved(&s.universe_doc.budgets),
+                    &mut enumeration,
+                )?;
                 report.planning_notices.extend(notices);
                 report.planning_notices.extend(s.module_notices(&access));
             }

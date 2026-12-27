@@ -132,6 +132,7 @@ impl CandidateSites<'_> {
     pub(crate) fn at(
         &mut self,
         location: &Location,
+        measured: &crate::analysis::metrics::MeasuredFluids<'_>,
     ) -> (GameState, &EnumerateOptions, LocalInputs<'_>) {
         let (store, project, universe, _) = self.inputs.parts();
         let (planet, surface) = environment_for(location);
@@ -141,7 +142,8 @@ impl CandidateSites<'_> {
             universe,
             location,
             project.planning.preserve_existing_mechanics,
-        );
+        )
+        .requesting(measured.at(Some(location)));
         (
             game_at(store, self.inputs.base(), location),
             &self.options,

@@ -99,6 +99,39 @@ pub(crate) fn expected_budgets<'de, D: serde::Deserializer<'de>>(
     Option::<Expected>::deserialize(input).map(|guard| guard.map(|x| x.0))
 }
 
+/// A physical-column metric may put a price or a bound on a selectable
+/// temperature. Index the referenced keys once, even for many planets. A
+/// supply measurement prices existing sources and never requests a step.
+#[derive(Default)]
+pub(crate) struct MeasuredFluids<'a>(HashMap<Option<&'a Location>, Vec<&'a DualVar>>);
+
+impl<'a> MeasuredFluids<'a> {
+    pub(crate) fn saved(limits: &'a [Budget]) -> Self {
+        Self::new(limits.iter().map(|b| &b.metric))
+    }
+
+    pub(super) fn new(metrics: impl Iterator<Item = &'a Indicator>) -> Self {
+        let mut flows = Self::default();
+        for metric in metrics {
+            let Indicator::Linear(definition) = metric else {
+                continue;
+            };
+            for term in &definition.terms {
+                if let Measure::NetInput(key) | Measure::NetOutput(key) = &term.measure
+                    && matches!(key, DualVar::Fluid { .. })
+                {
+                    flows.0.entry(term.location.as_ref()).or_default().push(key);
+                }
+            }
+        }
+        flows
+    }
+
+    pub(crate) fn at<'s>(&'s self, site: Option<&'s Location>) -> &'s [&'s DualVar] {
+        self.0.get(&site).map(Vec::as_slice).unwrap_or_default()
+    }
+}
+
 impl Indicator {
     /// Only an explicit supply term needs that location's natural sources.
     /// A power, recipe or product measurement does not create external inputs.

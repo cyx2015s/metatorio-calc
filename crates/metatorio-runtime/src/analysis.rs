@@ -27,7 +27,7 @@ use metatorio_solver::{
     analysis::{FrontierOptions, Model},
     lp_model::ResolutionError,
 };
-use metrics::{Columns, Key};
+use metrics::{Columns, Key, MeasuredFluids};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -308,18 +308,18 @@ impl AnalysisSnapshot {
             Self::Factory(s) => (&s.store, &s.factory_doc.budgets, false),
             Self::Universe(s) => (&s.store, &s.universe_doc.budgets, true),
         };
-        if let AnalysisQuery::Frontier { x, y, budgets, .. } = query {
-            linear::validate_definitions(
-                [x, y].into_iter().chain(budgets.iter().map(|b| &b.metric)),
-            )?;
-            crate::validate::indicators(
-                store,
-                [x, y].into_iter().chain(budgets.iter().map(|b| &b.metric)),
-                located,
-            )?;
-        } else {
-            crate::validate::indicators(store, saved.iter().map(|b| &b.metric), located)?;
+        let (axes, limits) = match query {
+            AnalysisQuery::Frontier { x, y, budgets, .. } => (Some([x, y]), budgets),
+            _ => (None, saved),
+        };
+        let metrics = axes
+            .into_iter()
+            .flatten()
+            .chain(limits.iter().map(|b| &b.metric));
+        if axes.is_some() {
+            linear::validate_definitions(metrics.clone())?;
         }
+        crate::validate::indicators(store, metrics.clone(), located)?;
         let mut search = AnalysisSearch {
             candidates,
             pricing,
@@ -343,6 +343,7 @@ impl AnalysisSnapshot {
                         &context,
                         &access,
                         &options,
+                        MeasuredFluids::new(metrics.clone()),
                         enumeration,
                         |_, _| {},
                     )?;
@@ -407,8 +408,11 @@ impl AnalysisSnapshot {
             Self::Universe(snapshot) => {
                 let inputs = snapshot.universe_inputs(&access);
                 let expanded = if candidates || quote {
-                    let (document, notices) =
-                        crate::solve::universe_candidates(&inputs, enumeration)?;
+                    let (document, notices) = crate::solve::universe_candidates(
+                        &inputs,
+                        MeasuredFluids::new(metrics.clone()),
+                        enumeration,
+                    )?;
                     search.planning_notices = notices;
                     search.planning_notices.extend(if candidates {
                         snapshot.planning_notices(&access, &[])
@@ -426,16 +430,10 @@ impl AnalysisSnapshot {
                 };
                 check_solve_cancelled()?;
                 let build = |doc: &crate::UniverseDocument| {
-                    let (axes, limits) = match query {
-                        AnalysisQuery::Frontier { x, y, budgets, .. } => (Some([x, y]), budgets),
-                        _ => (None, &doc.budgets),
-                    };
                     crate::universe::build_universe_problem(
                         &inputs,
                         doc,
-                        axes.into_iter()
-                            .flatten()
-                            .chain(limits.iter().map(|b| &b.metric)),
+                        metrics.clone(),
                         enumeration,
                         None,
                     )

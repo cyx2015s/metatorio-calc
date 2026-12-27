@@ -297,5 +297,7 @@ mod dumps;
 mod generator_points;
 #[path = "auto_fluid_energy/inlet_bounds.rs"]
 mod inlet_bounds;
+#[path = "auto_fluid_energy/metric_grades.rs"]
+mod metric_grades;
 #[path = "auto_fluid_energy/thermal.rs"]
 mod thermal;
