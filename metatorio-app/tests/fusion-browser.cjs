@@ -19,7 +19,7 @@ withBrowser({ port: 5222 }, async (browser, url) => {
      for(const [kind,name,localized_name] of [['fusion-reactor','r','测试聚变堆'],['fusion-generator','g','测试聚变机'],['item','cell','聚变燃料棒'],['fluid','plasma','等离子体']])index.entries.push({kind,name,localized_name,categories:[],fuel_categories:kind==='item'?['fusion']:[],fuel_value_j:kind==='item'?4e10:null,group:'test',subgroup:'test'});
      return index;
     }
-    if(command==='allowed_fuels'&&args.kind==='fusion-reactor'&&args.machine==='r')return {kind:'item',names:['cell']};
+    if(command==='mechanic_options'&&args.field==='fuel'&&args.mechanic===1&&args.request.scope.factory===2)return {kind:'item',names:['cell']};
     if(command==='prototype_detail'&&['r','g'].includes(args.name))return {kind:args.kind,name:args.name,localized_name:args.name==='r'?'测试聚变堆':'测试聚变机',categories:[],ingredients:[],products:[],module_slots:0,burner_fuel_categories:args.name==='r'?['fusion']:[],machine_energy_source:args.name==='r'?'electric':null,fluid_filter:args.name==='r'?'cold':'plasma',output_fluid_filter:args.name==='r'?'plasma':'hot',neighbour_bonus:args.name==='r'?1:null};
     if(command==='icon'){
      const c=document.createElement('canvas');c.width=c.height=32;const ctx=c.getContext('2d');ctx.fillStyle=args.name==='r'?'#b033aa':'#3456ab';ctx.fillRect(0,0,32,32);

@@ -17,7 +17,8 @@ test('generated commands preserve wire names, argument casing and UI adapters', 
   const flow = { Item: { id: 'iron-plate', quality: 'normal' } };
   assert.equal(await client.prototypeDetail('item', 'iron-plate', 'ctx'), 'reply');
   await client.suggest(flow, 'ctx');
-  await client.allowedModules('machine', 'assembler', null, 'ctx');
+  const request = {session: 'app', revision: 7, project: 1, scope: {factory: 2}, context_generation: 19};
+  await client.mechanicOptions(request, 12, {'beacon-module': {beacon: 3}});
   await client.loadGameContext('factorio.exe');
   const message = { scope: 'application', action: { 'new-project': { name: 'test' } } };
   await client.dispatch(message);
@@ -32,17 +33,18 @@ test('generated commands preserve wire names, argument casing and UI adapters', 
     'set-name': { name: 'Orbit' },
   } } };
   await client.dispatch(rename, expected);
-  await client.allowedMachines('ctx', 'recipe', 'cooling-water');
+  const universe = {...request, scope:{universe: 3}};
+  await client.mechanicOptions(universe, 19, 'machine');
   assert.deepEqual(calls, [
     ['prototype_detail', { contextId: 'ctx', kind: 'item', name: 'iron-plate' }],
     ['suggest', { contextId: 'ctx', flow }],
-    ['allowed_modules', { contextId: 'ctx', machineKind: 'machine', machine: 'assembler', recipe: null }],
+    ['mechanic_options', {request, mechanic: 12, field: {'beacon-module': {beacon: 3}}}],
     ['load_game_context', { executablePath: 'factorio.exe', modDir: null }],
     ['dispatch', { message, expected: undefined }],
     ['dispatch', { message, expected: null }],
     ['dispatch', { message: edit, expected }],
     ['dispatch', { message: rename, expected }],
-    ['allowed_machines', { contextId: 'ctx', kind: 'recipe', selection: 'cooling-water' }],
+    ['mechanic_options', {request: universe, mechanic: 19, field: 'machine'}],
   ]);
   // The legacy one-argument JS call omits undefined on Tauri's JSON boundary.
   assert.deepEqual(JSON.parse(JSON.stringify(calls[4][1])), {message});

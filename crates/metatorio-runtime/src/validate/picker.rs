@@ -1,0 +1,192 @@
+//! Physical choices for one manual production row. The caller pins the
+//! World and the prototype store together. Picking never expands a row,
+//! enumerates loadouts or relaxes a constraint in the eventual edit.
+use super::{ModuleSite, RuntimeError, allowed_machines, category, module_edit};
+use crate::prototype::{AllowedFuels, allowed_fuels};
+use metatorio_core::{
+    mechanic::{MechanicComponents, MechanicKind},
+    modules::ModuleHost,
+};
+use metatorio_data::{
+    BoilerComponent, GeneratorComponent, MiningDrillComponent, ModuleComponent,
+    ResourceEntityComponent,
+    store::{PrototypeGroup, PrototypeStore},
+};
+
+/// A field address, independent of the host UI, machine ID and location.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum MechanicPicker {
+    Machine,
+    Resource,
+    Module,
+    BeaconModule { beacon: usize },
+    Fuel,
+    WorkingFluid,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ModuleOptions {
+    pub names: Vec<String>,
+    /// Total installed count and capacity, including beacon multiplicity.
+    pub used: usize,
+    pub slots: usize,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum MechanicOptions {
+    Machine { names: Vec<String> },
+    MiningMachine { names: Vec<String> },
+    Module(ModuleOptions),
+    Resource { names: Vec<String> },
+    Item { names: Vec<String> },
+    Fluid { names: Vec<String> },
+}
+
+fn compatible(store: &PrototypeStore, host: ModuleHost<'_>) -> Vec<String> {
+    let mut names = store
+        .query::<ModuleComponent>()
+        .filter(|(r, module)| r.group == PrototypeGroup::Item && host.accepts(module))
+        .map(|(item, _)| item.name.clone())
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    names
+}
+
+/// None means the row can accept a draft before the recipient is selected.
+/// A known machine that accepts nothing returns an explicit empty list.
+pub fn module_options(
+    store: &PrototypeStore,
+    row: MechanicComponents<'_>,
+    beacon: Option<usize>,
+) -> Result<Option<ModuleOptions>, RuntimeError> {
+    let (site, config) = ModuleSite::of(row)?;
+    let (host, used, slots) = if let Some(index) = beacon {
+        let b = config
+            .beacons
+            .get(index)
+            .ok_or_else(|| RuntimeError::InvalidValue("插件塔下标越界".into()))?;
+        site.accepts_towers(store)?;
+        let host = module_edit::tower(store, &b.beacon)?;
+        let overflow = || RuntimeError::InvalidValue("插件塔或塔内插件总数溢出".into());
+        let used = b
+            .modules
+            .iter()
+            .try_fold(0usize, |total, (_, n)| total.checked_add(*n))
+            .ok_or_else(overflow)?;
+        (
+            host,
+            used,
+            host.slots(store, &b.beacon.quality)
+                .checked_mul(b.count)
+                .ok_or_else(overflow)?,
+        )
+    } else {
+        if site.unfinished() {
+            return Ok(None);
+        }
+        let (machine, host) = site.device(store, true)?;
+        let used = config.modules.len();
+        if host.receiver().is_some_and(|r| !r.uses_module_effects) {
+            return Ok(Some(ModuleOptions {
+                names: vec![],
+                used,
+                slots: 0,
+            }));
+        }
+        (host, used, host.slots(store, &machine.quality))
+    };
+    Ok(Some(ModuleOptions {
+        names: if slots == 0 {
+            vec![]
+        } else {
+            compatible(store, host)
+        },
+        used,
+        slots,
+    }))
+}
+
+impl MechanicPicker {
+    /// Some(empty) excludes every entry. None means no name filter is
+    /// required (for example, a boiler without a working-fluid filter).
+    pub fn options(
+        self,
+        store: &PrototypeStore,
+        row: MechanicComponents<'_>,
+    ) -> Result<Option<MechanicOptions>, RuntimeError> {
+        use MechanicOptions as Choices;
+        let missing = || RuntimeError::InvalidOperation("该机制没有此选择字段");
+        let machine = || row.machine.map(|m| m.id.as_str()).ok_or_else(missing);
+        Ok(Some(match self {
+            Self::Machine => match row.kind {
+                MechanicKind::Recipe => Choices::Machine {
+                    names: allowed_machines(store, row.kind, &row.recipe.ok_or_else(missing)?.id)?,
+                },
+                MechanicKind::Mining => Choices::MiningMachine {
+                    names: allowed_machines(store, row.kind, row.resource.ok_or_else(missing)?)?,
+                },
+                _ => return Err(missing()),
+            },
+            Self::Resource => {
+                row.resource.ok_or_else(missing)?;
+                let Some(drill) = store
+                    .entity(machine()?)
+                    .and_then(|r| r.component::<MiningDrillComponent>())
+                else {
+                    return Ok(None);
+                };
+                let mut names: Vec<_> = store
+                    .query::<ResourceEntityComponent>()
+                    .filter(|(r, ore)| {
+                        r.group == PrototypeGroup::Entity
+                            && drill.supports_resource(ore) != Some(false)
+                    })
+                    .map(|(r, _)| r.name.clone())
+                    .collect();
+                names.sort_unstable();
+                Choices::Resource { names }
+            }
+            Self::Module => return Ok(module_options(store, row, None)?.map(Choices::Module)),
+            Self::BeaconModule { beacon } => {
+                return Ok(module_options(store, row, Some(beacon))?.map(Choices::Module));
+            }
+            Self::Fuel => {
+                row.fuel.ok_or_else(missing)?;
+                match allowed_fuels(store, row.kind, machine()?)
+                    .ok_or(RuntimeError::InvalidOperation("当前设备没有可选的燃料入口"))?
+                {
+                    AllowedFuels::Item(names) => Choices::Item { names },
+                    AllowedFuels::Fluid(names) => Choices::Fluid { names },
+                }
+            }
+            Self::WorkingFluid => {
+                row.fluid.ok_or_else(missing)?;
+                let name = machine()?;
+                let filter = match row.kind {
+                    MechanicKind::Generator => {
+                        if category::generator(store, name)?.is_some() {
+                            return Err(missing());
+                        }
+                        store
+                            .entity(name)
+                            .and_then(|r| r.component::<GeneratorComponent>())
+                            .and_then(|g| g.fluid_box.filter.as_ref())
+                    }
+                    MechanicKind::Boiler => store
+                        .entity(name)
+                        .and_then(|r| r.component::<BoilerComponent>())
+                        .and_then(|b| b.fluid_box.filter.as_ref()),
+                    _ => return Err(missing()),
+                };
+                return Ok(filter.filter(|s| !s.is_empty()).map(|id| Choices::Fluid {
+                    names: vec![id.clone()],
+                }));
+            }
+        }))
+    }
+}

@@ -99,8 +99,26 @@ async function seed(page, count, withHeat = false) {
      const product={kind:'item',name:'iron-plate',amount:2,base_rate:1,probability:0.5,productivity:1,amount_min:2,amount_max:6,quality_min:'rare',quality_max:'legendary',quality_change:1,temperature:null,min_temperature:null,max_temperature:null};
      return {kind:args.kind,name:args.name,localized_name:names[args.name]||args.name,module_slots:3,beacon_module_slots:2,uses_beacon_effects:true,machine_energy_source:withHeat&&args.kind==='boiler'?'heat':'electric',heat_working_temperature:withHeat&&args.kind==='boiler'?5000:null,boiler_mode:'heat-fluid-inside',boiler_burns_fluid:false,ingredients:[],results:args.kind==='recipe'?[product,{...product,productivity:2}]:[],categories:[],fuel_value_j:null,fuel_categories:[],rocket_launch_products:[],surface_conditions:[],calculation:{stats:args.kind==='recipe'?[stat('craft-time',2,'seconds')]:[],qualities,tile}};
     }
-    if(command==='allowed_machines') return index.entries.filter(entry=>entry.kind===(args.kind==='mining'?'mining-machine':'machine')).map(entry=>entry.name);
-    if(command==='allowed_modules') return ['speed-module-3','quality-module-3'];
+    if(command==='mechanic_options') {
+     const {project,scope}=args.request;
+     const p=doc.projects.find(p=>p.id===project);
+     const table='universe' in scope?p?.universes?.find(u=>u.id===scope.universe):p?.factories?.find(f=>f.id===scope.factory);
+     const source=table?.mechanics.find(row=>row.id===args.mechanic)?.mechanic;
+     const row=source?.type==='local'?source.mechanic:source;
+     if(!row) throw Error('missing picker row');
+     if(args.field==='machine') {
+       const kind=row.type==='mining'?'mining-machine':'machine';
+       return {kind,names:index.entries.filter(entry=>entry.kind===kind).map(entry=>entry.name)};
+     }
+     if(args.field==='module'||args.field?.['beacon-module']){
+       const config=row.module_config;
+       const tower=config?.beacons[args.field?.['beacon-module']?.beacon];
+       return {kind:'module',names:['speed-module-3','quality-module-3'],
+         slots:tower?2*tower.count:3,used:tower?tower.modules.reduce((n,[,count])=>n+count,0):config.modules.length};
+     }
+     if(args.field==='resource'||args.field==='working-fluid') return null;
+     throw Error('unexpected fixture picker '+JSON.stringify(args));
+    }
     if(command==='universe_sources')return [];
     if(command==='mechanic_preview_batch') {
      const {project,scope}=args.request;
@@ -180,10 +198,10 @@ async function checkFluidFuel(browser, url) {
     factory.mechanics[2].mechanic.fuel = {kind:'fluid', fluid:'water', temperature:91};
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__TAURI_INTERNALS__.invoke = async (command, args={}) => {
-      if (command === 'allowed_fuels') {
-        const devices = {recipe:'assembling-machine-2', mining:'assembling-machine-2', boiler:'boiler', reactor:'nuclear-reactor'};
-        if (devices[args.kind] !== args.machine) throw Error('wrong fuel inlet: ' + JSON.stringify(args));
-        return {kind:'fluid', names:[args.kind === 'mining' ? 'water' : 'steam']};
+      if (command === 'mechanic_options' && args.field === 'fuel') {
+        const row = factory.mechanics.find(row => row.id === args.mechanic);
+        if (args.request.scope.factory !== factory.id || !row) throw Error('wrong fuel inlet: ' + JSON.stringify(args));
+        return {kind:'fluid', names:[row.mechanic.type === 'mining' ? 'water' : 'steam']};
       }
       const result = await invoke(command, args);
       if (command === 'catalog_index') {
@@ -260,7 +278,7 @@ async function checkStoredFuels(browser, url) {
     window.__fuelRequests = 0;
     window.__TAURI_INTERNALS__.invoke = async (command, args={}) => {
       if (command === 'prototype_detail' && args.kind === 'boiler') return null;
-      if (command === 'allowed_fuels') window.__fuelRequests++;
+      if (command === 'mechanic_options' && args.field === 'fuel') window.__fuelRequests++;
       return invoke(command,args);
     };
   });

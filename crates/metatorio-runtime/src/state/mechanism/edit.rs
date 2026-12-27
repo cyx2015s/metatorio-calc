@@ -124,14 +124,7 @@ impl Production<'_> {
     }
 
     fn modules(&mut self, action: ModuleAction) -> Result<bool, RuntimeError> {
-        let before = self.local()?;
-        let (Some(machine), Some(config)) = (before.machine, before.modules) else {
-            return Err(RuntimeError::InvalidOperation("该机制没有插件配置"));
-        };
-        let site = match before.recipe {
-            Some(recipe) => ModuleSite::Recipe(machine, recipe),
-            None => ModuleSite::Mining(machine),
-        };
+        let (site, config) = ModuleSite::of(self.local()?)?;
         let mut proposed = config.clone();
         if !apply_module_action(&mut proposed, action, self.store, site)? {
             return Ok(false);

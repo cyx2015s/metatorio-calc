@@ -7,7 +7,9 @@ use metatorio_core::{
 };
 use metatorio_data::crafting::RecipeMismatch;
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
-use metatorio_data::{MiningDrillComponent, RecipeComponent, ResourceEntityComponent};
+use metatorio_data::{
+    CraftingMachineComponent, MiningDrillComponent, RecipeComponent, ResourceEntityComponent,
+};
 
 // Buildings also have minable results so that the player can dismantle
 // them. Only a resource prototype can be the input of a mining drill.
@@ -34,38 +36,30 @@ pub fn allowed_machines(
     kind: MechanicKind,
     selection: &str,
 ) -> Result<Vec<String>, RuntimeError> {
-    let entities = store.group(PrototypeGroup::Entity);
-    let choices = match kind {
+    let mut choices: Vec<_> = match kind {
         MechanicKind::Recipe => {
             let recipe = store
                 .get(PrototypeGroup::Recipe, selection)
                 .and_then(|record| record.component::<RecipeComponent>());
-            entities
-                .filter(|machine| {
-                    let fits = match recipe {
-                        Some(recipe) => machine.recipe_machine(selection, recipe).is_ok(),
-                        None => machine
-                            .component::<metatorio_data::CraftingMachineComponent>()
-                            .is_some(),
-                    };
-                    fits && super::profile::retired_fixed_recipe(store, &machine.name).is_none()
+            store
+                .query::<CraftingMachineComponent>()
+                .filter(|(machine, _)| {
+                    machine.group == PrototypeGroup::Entity
+                        && recipe.is_none_or(|r| machine.recipe_machine(selection, r).is_ok())
+                        && super::profile::retired_fixed_recipe(store, &machine.name).is_none()
                 })
-                .map(|machine| machine.name.clone())
+                .map(|(machine, _)| machine.name.clone())
                 .collect()
         }
         MechanicKind::Mining => {
             let resource = resource(store, selection)?;
-            entities
-                .filter(|machine| {
-                    machine
-                        .component::<MiningDrillComponent>()
-                        .is_some_and(|drill| {
-                            resource.is_none_or(|resource| {
-                                drill.supports_resource(resource) != Some(false)
-                            })
-                        })
+            store
+                .query::<MiningDrillComponent>()
+                .filter(|(machine, drill)| {
+                    machine.group == PrototypeGroup::Entity
+                        && resource.is_none_or(|r| drill.supports_resource(r) != Some(false))
                 })
-                .map(|machine| machine.name.clone())
+                .map(|(machine, _)| machine.name.clone())
                 .collect()
         }
         _ => {
@@ -74,6 +68,7 @@ pub fn allowed_machines(
             ));
         }
     };
+    choices.sort_unstable();
     Ok(choices)
 }
 

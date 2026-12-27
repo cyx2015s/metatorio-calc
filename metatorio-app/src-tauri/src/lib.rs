@@ -179,43 +179,13 @@ async fn mechanic_preview_batch(
 
 #[tauri::command]
 #[specta::specta]
-async fn allowed_machines(
+async fn mechanic_options(
     host: HostState<'_>,
-    context_id: String,
-    kind: metatorio_runtime::MechanicKind,
-    selection: String,
-) -> Result<Vec<String>, String> {
-    metatorio_shell::app::allowed_machines(&host_of(&host), context_id, kind, selection).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn allowed_fuels(
-    host: HostState<'_>,
-    context_id: String,
-    kind: metatorio_runtime::MechanicKind,
-    machine: String,
-) -> Result<Option<metatorio_runtime::prototype::AllowedFuels>, String> {
-    metatorio_shell::app::allowed_fuels(&host_of(&host), context_id, kind, machine).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn allowed_modules(
-    host: HostState<'_>,
-    context_id: String,
-    machine_kind: String,
-    machine: String,
-    recipe: Option<String>,
-) -> Result<Vec<String>, String> {
-    metatorio_shell::app::allowed_modules(
-        &host_of(&host),
-        context_id,
-        machine_kind,
-        machine,
-        recipe,
-    )
-    .await
+    request: metatorio_shell::app::PreviewRequest,
+    mechanic: MechanicId,
+    field: metatorio_runtime::validate::MechanicPicker,
+) -> Result<Option<metatorio_runtime::validate::MechanicOptions>, String> {
+    metatorio_shell::app::mechanic_options(&host_of(&host), request, mechanic, field).await
 }
 
 #[tauri::command]

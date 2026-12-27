@@ -85,6 +85,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
       const host = {
         document, selectedProjectId: 1, selectedFactoryId: 2, effectiveContextId: 'test',
         captureEdit: project => ({...guard, project}),
+        previewRequest: ({project, factory}) => ({...guard, project, scope:{factory}}),
         mechanicFactory: ({project, factory}) => document.projects.find(p=>p.id===project)?.factories.find(f=>f.id===factory) ?? null,
         localizedName: (_kind, name) => name,
         mechanicCommands(scope) {
@@ -95,7 +96,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
         },
       };
       const actions = createMechanicActions(host, {project: 1, factory: 2}, {
-        select: request => requests.push(request), selectFlow: request => requests.push(request), notice() {},
+        select: request => requests.push(request), notice() {},
       });
       await actions.pick(15, 'tile');
       const extract = requests.at(-1);
@@ -107,7 +108,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
       host.selectedFactoryId = 2;
       const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
       let release;
-      ipc.invoke = (command, args) => command === 'allowed_machines'
+      ipc.invoke = (command, args) => command === 'mechanic_options' && args.field === 'machine'
         ? new Promise(resolve => { release = resolve; }) : invoke(command, args);
       try {
         for (const invalidate of [
@@ -120,7 +121,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
           release = undefined;
           const pending = actions.pick(1, 'machine');
           invalidate();
-          release(['assembling-machine-2']);
+          release({kind:'machine',names:['assembling-machine-2']});
           await pending;
         }
       } finally {
@@ -207,15 +208,19 @@ async function checkMechanicEdits(browser, url) {
       if (command === 'prototype_detail' && args.kind === 'machine') {
         return {...await invoke(command, args), machine_energy_source: 'burner', burner_fuel_categories: ['chemical']};
       }
-      if (command === 'allowed_fuels') {
-        if (args.kind !== 'recipe' || args.machine !== 'assembling-machine-2') throw Error('wrong fuel inlet');
+      if (command === 'mechanic_options' && args.field === 'fuel') {
+        if (args.mechanic !== 1 || args.request.scope.factory !== 2 || args.request.project !== 1 ||
+            args.request.context_generation !== 20 || args.request.revision !== game.revision ||
+            args.request.session !== 'browser') throw Error('wrong fuel inlet or frame');
         if (game.holdFuel) {
           game.fuelPending = true;
           await game.holdFuel;
         }
         return {kind:'item', names:game.fuels ?? []};
       }
-      if (command === 'allowed_modules' && game.hold) {
+      if (command === 'mechanic_options' && args.field === 'module' && game.noModules)
+        return {kind:'module', names:[], used:3, slots:4};
+      if (command === 'mechanic_options' && args.field === 'module' && game.hold) {
         game.waiting = true;
         await game.hold;
       }
@@ -326,6 +331,22 @@ async function checkMechanicEdits(browser, url) {
   }
   assert.equal((await writes()).length, 4);
   await page.keyboard.press('Escape');
+
+  // The previous module is still selected in the draft, but an empty
+  // list from Rust must not authorize it or the rest of the catalogue.
+  await page.evaluate(() => {window.game.noModules = true;});
+  await card(1).locator('.config-preview').click();
+  await page.locator('.module-editor [aria-label^="插件槽 1"]').click();
+  await modal.locator('.empty').waitFor();
+  assert.equal(await modal.locator('.sg-items > button').count(), 0);
+  assert.equal(await modal.locator('.foot-actions .primary').isDisabled(), true);
+  await modal.getByRole('textbox', {name:'搜索原型'}).fill('速度');
+  assert.equal(await modal.locator('.search-list > button').count(), 0);
+  await page.keyboard.press('Enter');
+  assert.equal((await writes()).length, 4);
+  await page.keyboard.press('Escape');
+  await modal.waitFor({state:'detached'});
+  if (await page.locator('.module-editor').isVisible()) await page.keyboard.press('Escape');
 
   // No compatible fuel means an empty choice, never a free-form flow picker.
   await card(1).locator('.settings-button').click();

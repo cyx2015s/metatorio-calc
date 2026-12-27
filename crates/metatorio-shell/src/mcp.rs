@@ -259,6 +259,8 @@ impl MetatorioMcp {
         每个重复集合都按 `limit`（默认 50、上限 1000）+ `offset` 分页，返回始终带\
         `page.totals`（截断前总数）与 `page.truncated`（哪些集合被截断），绝不静默\
         丢数据。  \
+        `picker` 需要 project、factory 或 universe、mechanic。仅查该行当前字段的物理候选，支持未完成的行。\
+        options=null 表示无需名称过滤，options.names 为空且总数为零表示没有候选。返回时的 edit_guard 用于提交。  \
         `check_machines=true` 只检查启用的设备配置，需 project 及 factory 或 universe。\
         结果 issues 分页，确认后以原 edit_guard 作为 expected 提交 disable-incompatible。  \
         `recompute`（需 project + factory）额外同步跑一次求解并附上结果（它的\
@@ -277,13 +279,15 @@ impl MetatorioMcp {
         let page = params.page.resolve();
         let project = params.project.map(ProjectId);
         let factory = params.factory.map(FactoryId);
-        if params.check_machines {
-            use metatorio_runtime::{UniverseId, analysis::AnalysisScope};
+        if params.check_machines || params.picker.is_some() {
+            use metatorio_runtime::UniverseId;
             let invalid = || {
-                McpError::invalid_params(
-                    "check_machines 需要 project 与单个 factory 或 universe，不能与 recompute 或 mechanic 合用",
-                    None,
-                )
+                let message = if params.picker.is_some() {
+                    "picker 需要 project、单个 factory 或 universe 以及 mechanic，不能与 check_machines 或 recompute 合用"
+                } else {
+                    "check_machines 需要 project 与单个 factory 或 universe，不能与 recompute 或 mechanic 合用"
+                };
+                McpError::invalid_params(message, None)
             };
             let project = project.ok_or_else(invalid)?;
             let target = match (factory, params.universe) {
@@ -291,7 +295,18 @@ impl MetatorioMcp {
                 (None, Some(id)) => AnalysisScope::Universe(UniverseId(id)),
                 _ => return Err(invalid()),
             };
-            if params.mechanic.is_some() || params.recompute {
+            if params.recompute {
+                return Err(invalid());
+            }
+            if let Some(field) = params.picker {
+                let mechanic = params
+                    .mechanic
+                    .filter(|_| !params.check_machines)
+                    .ok_or_else(invalid)?;
+                let value = planning::picker(&host, project, target, mechanic, field, page).await?;
+                return Ok(CallToolResult::structured(value));
+            }
+            if params.mechanic.is_some() {
                 return Err(invalid());
             }
             let review = crate::app::machine_review(host.state(), project, target)
@@ -1927,6 +1942,9 @@ struct PlanningStateParams {
     /// 只返回这一行的配置和系数为 1 时每秒的消耗、产出。
     #[serde(default)]
     mechanic: Option<u64>,
+    /// 只读物理选择器。插件塔编号从 0 开始。不会执行展开、求解或按科技进度过滤。
+    #[serde(default)]
+    picker: Option<metatorio_runtime::validate::MechanicPicker>,
     /// 同时指定项目和工厂时，执行一次相应的普通或宇宙求解并附上结果。
     #[serde(default)]
     recompute: bool,

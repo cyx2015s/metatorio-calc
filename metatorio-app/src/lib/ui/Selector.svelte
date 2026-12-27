@@ -193,7 +193,7 @@
   /** 目录 kind → 可达性 kind（见 types.accessibleKindFor；无对应则不过滤）。 */
   const accessibleKindFor = catalogAccessibleKindFor;
 
-  let allowedNameSet = $derived(allowedNames && allowedNames.length > 0 ? new Set(allowedNames) : null);
+  let allowedNameSet = $derived(allowedNames != null ? new Set(allowedNames) : null);
   let categoryFilterSet = $derived(categoryFilter && categoryFilter.length > 0 ? new Set(categoryFilter) : null);
 
   let visible = $derived(

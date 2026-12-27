@@ -597,3 +597,66 @@ async fn machine_review_can_page_and_repair_unsolvable_projects_without_trusting
     let factory = project.scope(AnalysisScope::Factory(FactoryId(2))).unwrap();
     assert!((0..factory.len()).all(|i| !factory.row(i).enabled));
 }
+
+#[tokio::test]
+async fn field_choices_share_the_world_even_before_expansion_and_page_before_delivery() {
+    let _permit = GATE.acquire().await.unwrap();
+    let mcp = handler(BASE);
+    let row = json!({"type":"recipe","recipe":{"id":"iron-gear-wheel","quality":"normal"}});
+    mcp.host.state().runtime.lock().unwrap().import_document_value(json!({"projects":[{"id":1,"context_id":"asset",
+        "factories":[{"id":2,"mechanics":[{"id":3,"enabled":true,"mechanic":row}]}],
+        "universes":[{"id":6,"mechanics":[
+           {"id":7,"enabled":false,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":row}},
+           {"id":8,"enabled":false,"mechanic":{"type":"orbital-drop","location":{"kind":"planet","name":"nauvis"}}}
+        ]}]
+    }]})).unwrap();
+    let read = |request| mcp.get_planning_state(params(request));
+    for invalid in [
+        json!({"picker":"machine","mechanic":3}),
+        json!({"project":1,"factory":2,"picker":"machine"}),
+        json!({"project":1,"factory":2,"universe":6,"mechanic":3,"picker":"machine"}),
+        json!({"project":1,"factory":2,"mechanic":3,"picker":"machine","recompute":true}),
+        json!({"project":1,"factory":2,"mechanic":3,"picker":"machine","check_machines":true}),
+        json!({"project":1,"factory":2,"mechanic":7,"picker":"machine"}),
+        json!({"project":1,"universe":6,"mechanic":8,"picker":"machine"}),
+        json!({"project":1,"universe":6,"mechanic":7,"picker":{"beacon-module":{"beacon":0}}}),
+    ] {
+        assert!(read(invalid.clone()).await.is_err(), "{invalid}");
+    }
+    let full = payload(
+        read(json!({"project":1,"universe":6,"mechanic":7,"picker":"machine"}))
+            .await
+            .unwrap(),
+    );
+    let names = full["options"]["names"].as_array().unwrap();
+    assert!(names.contains(&json!("assembling-machine-2")));
+    assert!(!names.contains(&json!("stone-furnace")));
+    assert!(names.len() >= 2);
+    for (i, name) in names.iter().enumerate() {
+        let part=payload(read(json!({"project":1,"factory":2,"mechanic":3,"picker":"machine","limit":1,"offset":i})).await.unwrap());
+        assert_eq!(part["options"], json!({"kind":"machine","names":[name]}));
+        assert_eq!(part["page"]["totals"]["options.names"], names.len());
+        assert_eq!(part["page"]["truncated"], json!(["options.names"]));
+        assert_eq!(part["edit_guard"], full["edit_guard"]);
+    }
+    let modules = || read(json!({"project":1,"factory":2,"mechanic":3,"picker":"module"}));
+    assert_eq!(payload(modules().await.unwrap())["options"], Value::Null);
+    let message = json!({"scope":"edit","action":{"project":1,"target":{"factory":2},
+        "action":{"mechanic":{"mechanic":3,"action":{"set-machine":{"id":"assembling-machine-2","quality":"normal"}}}}}});
+    let send = |id| {
+        mcp.dispatch(params(
+            json!({"message":message,"expected":full["edit_guard"],"request_id":id}),
+        ))
+    };
+    assert_eq!(payload(send("first").await.unwrap())["changed"], true);
+    assert!(send("stale").await.is_err());
+    let now = payload(modules().await.unwrap());
+    assert_eq!(now["options"]["slots"], 2);
+    assert!(
+        now["options"]["names"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("speed-module"))
+    );
+    assert_ne!(now["edit_guard"], full["edit_guard"]);
+}

@@ -1196,7 +1196,7 @@ class RuntimeStore {
     if (index != null) return {index, row: rows[index]};
   }
 
-  private previewRequest(scope: MechanicScope) {
+  previewRequest(scope: MechanicScope) {
     const { project } = scope;
     return {
       session:this.session, project, scope:scopeTarget(scope), revision:this.publishedRevision,

@@ -30,6 +30,8 @@ mod category;
 pub use category::allowed_machines;
 pub(crate) use category::machine_pair;
 mod module_edit;
+mod picker;
+pub use picker::{MechanicOptions, MechanicPicker, ModuleOptions, module_options};
 mod profile;
 pub(crate) use profile::{
     check_located_profile_row, check_profile_content, factory_profile, scope_profile,

@@ -3,14 +3,11 @@
 use super::{ACCENT, WARN};
 use crate::project::{Content, Row, RowText, Scope};
 use egui::{ComboBox, RichText, TextEdit, Ui};
-use metatorio_core::{
-    IdWithQuality,
-    mechanic::{MechanicComponents, MechanicKind},
-};
+use metatorio_core::{IdWithQuality, mechanic::MechanicComponents};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     AppMessage, EditGuard, MechanicAction, MechanicId, ModuleAction, TemperatureEdit,
-    prototype::{ModuleTarget, allowed_modules, effective_module_slots},
+    validate::module_options,
 };
 
 mod fuel;
@@ -86,24 +83,15 @@ struct Slots {
 impl Slots {
     fn read(store: Option<&PrototypeStore>, m: MechanicComponents<'_>) -> Option<Self> {
         let store = store?;
-        let refs = m.references();
-        let machine = refs.machine?;
-        let installed = refs.modules?.modules.clone();
-        let capacity = effective_module_slots(store, &machine.id, &machine.quality);
+        let installed = m.modules?.modules.clone();
+        // Keep stale installed rows removable even if the old recipient
+        // cannot be resolved in this catalogue.
+        let options = module_options(store, m, None).ok().flatten();
+        let capacity = options.as_ref().map_or(0, |options| options.slots);
         if capacity == 0 && installed.is_empty() {
             return None;
         }
-        let target = match m.kind {
-            MechanicKind::Recipe => ModuleTarget::Crafting,
-            MechanicKind::Mining => ModuleTarget::Drill,
-            _ => return None,
-        };
-        let choices = allowed_modules(
-            store,
-            target,
-            &machine.id,
-            refs.recipe.map(|r| r.id.as_str()),
-        );
+        let choices = options.map_or_else(Vec::new, |o| o.names);
         Some(Self {
             capacity,
             index: 0,

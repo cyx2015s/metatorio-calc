@@ -91,9 +91,13 @@ async function checkModuleContext(page) {
         return {...await invoke(command, args), module_slots:game.slots,
           machine_energy_source:game.slots === 4 ? 'burner' : 'electric'};
       }
-      if (command === 'allowed_modules') {
-        game.allowedContext = args.contextId;
+      if (command === 'mechanic_options' && args.field === 'module') {
+        game.frame = args.request;
+        const slots = game.slots;
         if (game.hold) await game.hold;
+        if (slots == null) throw Error('missing device');
+        const choice = await invoke(command, args);
+        return {...choice, slots};
       }
       if (command === 'dispatch' && args.message.action?.action?.mechanic) game.writes++;
       const data = await invoke(command, args);
@@ -107,9 +111,11 @@ async function checkModuleContext(page) {
       select: request => game.opened.push(request), notice: () => {},
     });
     await game.actions.pick(1, 'module', 0);
-    return [runtime.effectiveContextId, game.allowedContext, game.opened.length];
+    return [runtime.effectiveContextId, game.frame, game.opened.length];
   });
-  assert.deepEqual(initial, ['test', 'test', 1], 'an unpinned project follows the active game');
+  assert.deepEqual(initial, ['test', {
+    session:'browser',project:1,revision:0,scope:{factory:2},context_generation:1,
+  }, 1], 'an unpinned project follows the active game in the published World frame');
   const card = page.locator('[data-mechanic-id="1"]');
   await card.locator('.settings-button').waitFor();
   await card.locator('.config-preview').click();
@@ -205,6 +211,7 @@ async function checkPinnedContext(page) {
   const latest = await page.evaluate(async () => {
     const game = window.__equipment, runtime = game.runtime;
     await game.actions.pick(1, 'module', 0);
+    if (game.frame.context_generation !== 4) throw Error('picker read a different context');
     const picker = game.opened.at(-1);
     const key = runtime.prototypeKey, requests = game.machineRequests, writes = game.writes;
     // Two old requests finish after C, one successfully and one with an error.

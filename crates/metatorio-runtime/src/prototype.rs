@@ -97,55 +97,9 @@ pub fn effective_resource_category(resource: &ResourceEntityComponent) -> String
     resource.effective_category().to_owned()
 }
 
-#[derive(Clone, Copy)]
-pub enum ModuleTarget {
-    Crafting,
-    Drill,
-    Beacon,
-}
-
-/// Shared manual picker. Keep the machine, recipe and module effect
-/// restrictions in the same domain as automatic candidate enumeration.
-pub fn allowed_modules(
-    store: &PrototypeStore,
-    target: ModuleTarget,
-    machine: &str,
-    recipe: Option<&str>,
-) -> Vec<String> {
-    use metatorio_core::modules::ModuleHost;
-    let Some(record) = store.entity(machine) else {
-        return Vec::new();
-    };
-    let host = match target {
-        ModuleTarget::Crafting => {
-            let recipe = recipe.and_then(|name| {
-                store
-                    .get(PrototypeGroup::Recipe, name)?
-                    .component::<RecipeComponent>()
-            });
-            record.component().map(|m| ModuleHost::Crafting(m, recipe))
-        }
-        ModuleTarget::Drill => record.component().map(ModuleHost::Drill),
-        ModuleTarget::Beacon => record.component().map(ModuleHost::Beacon),
-    };
-    let Some(host) = host.filter(|host| host.receiver().is_none_or(|r| r.uses_module_effects))
-    else {
-        return Vec::new();
-    };
-    let mut modules = store
-        .group(PrototypeGroup::Item)
-        .filter(|item| item.component().is_some_and(|module| host.accepts(module)))
-        .map(|item| item.name.clone())
-        .collect::<Vec<_>>();
-    modules.sort();
-    modules
-}
-
 /// A missing inlet and an inlet without compatible prototypes are distinct.
 /// The names are physical choices, before applying any UI search filter.
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(tag = "kind", content = "names", rename_all = "kebab-case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AllowedFuels {
     Item(Vec<String>),
     Fluid(Vec<String>),
@@ -156,31 +110,34 @@ pub fn allowed_fuels(
     kind: metatorio_core::mechanic::MechanicKind,
     machine: &str,
 ) -> Option<AllowedFuels> {
-    use metatorio_core::energy::{burner_item, fluid_energy_bounds, integer_temperature_range};
+    use metatorio_core::energy::{
+        check_burner_item, fluid_energy_bounds, integer_temperature_range,
+    };
     use metatorio_core::mechanic::FuelSource;
     Some(match kind.fuel_source(store, machine)? {
         FuelSource::Item(source) => {
             let mut names: Vec<_> = store
-                .group(PrototypeGroup::Item)
-                .filter(|item| burner_item(store, source, &item.name).is_ok())
-                .map(|item| item.name.clone())
+                .query::<ItemComponent>()
+                .filter(|(r, item)| {
+                    r.group == PrototypeGroup::Item && check_burner_item(source, item).is_ok()
+                })
+                .map(|(r, _)| r.name.clone())
                 .collect();
             names.sort_unstable();
             AllowedFuels::Item(names)
         }
         FuelSource::Fluid(source) => {
             let mut names: Vec<_> = store
-                .group(PrototypeGroup::Fluid)
-                .filter(|fluid| {
-                    fluid.component::<FluidComponent>().is_some_and(|f| {
-                        fluid_energy_bounds(source, &fluid.name, f)
+                .query::<FluidComponent>()
+                .filter(|(r, f)| {
+                    r.group == PrototypeGroup::Fluid
+                        && fluid_energy_bounds(source, &r.name, f)
                             .and_then(integer_temperature_range)
                             .is_some_and(|[_, high]| {
                                 source.burns_fluid() || f64::from(high) > f.default_temperature
                             })
-                    })
                 })
-                .map(|fluid| fluid.name.clone())
+                .map(|(r, _)| r.name.clone())
                 .collect();
             names.sort_unstable();
             AllowedFuels::Fluid(names)

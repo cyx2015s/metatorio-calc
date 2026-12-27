@@ -24,9 +24,7 @@ export const commands = {
 	suggest: (contextId: string, flow: DualVar_Deserialize) => __TAURI_INVOKE<Suggestion_Serialize[]>("suggest", { contextId, flow }),
 	implicitSources: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<DualVar_Serialize[]>("implicit_sources", { project, factory }),
 	mechanicPreviewBatch: (request: PreviewRequest_Deserialize, rows: ([number, MechanicId])[]) => __TAURI_INVOKE<(MechanicPreview_Serialize | null)[]>("mechanic_preview_batch", { request, rows }),
-	allowedMachines: (contextId: string, kind: MechanicKind, selection: string) => __TAURI_INVOKE<string[]>("allowed_machines", { contextId, kind, selection }),
-	allowedFuels: (contextId: string, kind: MechanicKind, machine: string) => __TAURI_INVOKE<AllowedFuels | null>("allowed_fuels", { contextId, kind, machine }),
-	allowedModules: (contextId: string, machineKind: string, machine: string, recipe: string | null) => __TAURI_INVOKE<string[]>("allowed_modules", { contextId, machineKind, machine, recipe }),
+	mechanicOptions: (request: PreviewRequest_Deserialize, mechanic: MechanicId, field: MechanicPicker) => __TAURI_INVOKE<MechanicOptions | null>("mechanic_options", { request, mechanic, field }),
 	dispatch: (message: AppMessage_Deserialize, expected: DispatchGuard | null) => __TAURI_INVOKE<DispatchResult_Serialize>("dispatch", { message, expected }),
 	parseLinearIndicator: (json: string) => __TAURI_INVOKE<LinearIndicator_Serialize>("parse_linear_indicator", { json }),
 	activityLoaders: () => __TAURI_INVOKE<LoaderDescriptor_Serialize[]>("activity_loaders"),
@@ -316,12 +314,6 @@ export type ActivityUsage = {
 	unit_cost: number | null,
 	cost: number | null,
 };
-
-/**
- *  A missing inlet and an inlet without compatible prototypes are distinct.
- *  The names are physical choices, before applying any UI search filter.
- */
-export type AllowedFuels = { kind: "item"; names: string[] } | { kind: "fluid"; names: string[] };
 
 export type AnalysisProgress = {
 	run_id: string,
@@ -3147,6 +3139,15 @@ export type MechanicListAction =
 	enabled: boolean,
 } }) & { "set-order"?: never; clone?: never; remove?: never; reorder?: never };
 
+export type MechanicOptions = { kind: "machine"; names: string[] } | { kind: "mining-machine"; names: string[] } | {
+	kind: "module",
+} & ModuleOptions | { kind: "resource"; names: string[] } | { kind: "item"; names: string[] } | { kind: "fluid"; names: string[] };
+
+/**  A field address, independent of the host UI, machine ID and location. */
+export type MechanicPicker = "machine" | "resource" | "module" | { "beacon-module": {
+	beacon: number,
+} } | "fuel" | "working-fluid";
+
 export type MechanicPreview = MechanicPreview_Serialize | MechanicPreview_Deserialize;
 
 export type MechanicPreview_Deserialize = {
@@ -3472,6 +3473,13 @@ export type ModuleConfig_Deserialize = {
 export type ModuleConfig_Serialize = {
 	modules: IdWithQuality[],
 	beacons: BeaconConfig_Serialize[],
+};
+
+export type ModuleOptions = {
+	names: string[],
+	/**  Total installed count and capacity, including beacon multiplicity. */
+	used: number,
+	slots: number,
 };
 
 /**  新增与首次配置共享一次事务。地点由所属工厂的类型决定。 */

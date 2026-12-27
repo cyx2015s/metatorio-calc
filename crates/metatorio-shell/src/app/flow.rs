@@ -102,7 +102,9 @@ pub async fn mechanic_preview_batch(
         return Err(format!("单次机制流预览最多 {MECHANIC_FLOW_BATCH_LIMIT} 行"));
     }
     let state = host.state();
-    let task = request.pin(state, Some(&rows)).await?;
+    let task = request
+        .pin_rows(state, rows.iter().map(|row| row.1))
+        .await?;
     match request.scope {
         AnalysisScope::Factory(_) => {
             preview(
@@ -161,7 +163,13 @@ pub async fn universe_sources(
     if !matches!(request.scope, AnalysisScope::Universe(_)) {
         return Err("请选择宇宙工厂".into());
     }
-    let task = request.pin(host.state(), None).await?;
+    let task = request.pin(host.state()).await?;
+    if task
+        .scope()
+        .is_none_or(|scope| scope.solve_version() > request.revision)
+    {
+        return Err(STALE_VIEW.into());
+    }
     preview(
         host.state(),
         task,
@@ -175,46 +183,72 @@ pub async fn universe_sources(
     .await
 }
 
+/// The client supplies an address, never a second description of the
+/// machine/recipe pair. A physical picker works even on unfinished rows.
+pub async fn mechanic_options(
+    host: &Arc<dyn Host>,
+    request: PreviewRequest,
+    mechanic: MechanicId,
+    field: validate::MechanicPicker,
+) -> Result<Option<validate::MechanicOptions>, String> {
+    let task = request.pin_rows(host.state(), [mechanic]).await?;
+    read_options(task, mechanic, field).await
+}
+
+pub(crate) async fn read_options(
+    task: SnapshotTask<ProjectSnapshot>,
+    mechanic: MechanicId,
+    field: validate::MechanicPicker,
+) -> Result<Option<validate::MechanicOptions>, String> {
+    tokio::task::spawn_blocking(move || {
+        let scope = task.scope().ok_or(STALE_VIEW)?;
+        let index = scope.index(mechanic).ok_or("机制不存在")?;
+        let row = scope.row(index).local().ok_or("运输机制没有此字段")?;
+        field
+            .options(task.store(), row)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+const STALE_VIEW: &str = "机制或游戏数据已过期，请刷新后重试";
 impl PreviewRequest {
-    async fn pin(
-        &self,
-        state: &AppState,
-        rows: Option<&[(usize, MechanicId)]>,
-    ) -> Result<SnapshotTask<ProjectSnapshot>, String> {
-        let stale = "机制流预览的工程或游戏数据已过期";
+    async fn pin(&self, state: &AppState) -> Result<SnapshotTask<ProjectSnapshot>, String> {
         if self.context_generation.is_none() {
             ensure_context_for_project_offlock(state, self.project).await?;
         }
-        let task = with_runtime(state, |runtime| {
+        with_runtime(state, |runtime| {
             if self.revision > runtime.state().revision
                 || self.session != runtime.workspace_id().wire_session()
                 || self
                     .context_generation
                     .is_some_and(|v| runtime.context_generation(self.project) != Some(v))
             {
-                return Err(stale.into());
+                return Err(STALE_VIEW.into());
             }
             runtime
                 .settings_task(self.project, Some(self.scope))
                 .map_err(|e| e.to_string())
-        })?;
-        // The pinned World may already contain edits outside the visible page.
-        // Never reject a valid read for an unrelated revision: its view has
-        // no reason to invalidate a cached promise and issue another request.
-        let scope = task.scope().ok_or(stale)?;
-        let changed = match rows {
-            None => scope.solve_version() > self.revision,
-            Some(rows) => {
-                scope.inputs_version() > self.revision
-                    || rows.iter().any(|&(_, id)| {
-                        scope
-                            .mechanic_version(id)
-                            .is_some_and(|v| v > self.revision)
-                    })
-            }
-        };
-        if changed {
-            return Err(stale.into());
+        })
+    }
+
+    async fn pin_rows(
+        &self,
+        state: &AppState,
+        rows: impl IntoIterator<Item = MechanicId>,
+    ) -> Result<SnapshotTask<ProjectSnapshot>, String> {
+        let task = self.pin(state).await?;
+        // An unrelated edit need not invalidate a visible page or menu.
+        let scope = task.scope().ok_or(STALE_VIEW)?;
+        if scope.inputs_version() > self.revision
+            || rows.into_iter().any(|id| {
+                scope
+                    .mechanic_version(id)
+                    .is_some_and(|v| v > self.revision)
+            })
+        {
+            return Err(STALE_VIEW.into());
         }
         Ok(task)
     }

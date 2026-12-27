@@ -201,18 +201,19 @@ fn incompatible_preferences_keep_bare_machines_and_valid_alternatives() {
         }
     });
     {
-        use metatorio_runtime::prototype::{ModuleTarget, allowed_modules};
         let store = rt.context_arc(P).unwrap();
-        let picker = |machine, recipe| {
-            allowed_modules(&store, ModuleTarget::Crafting, machine, Some(recipe))
+        let picker = |machine, name, tower| {
+            let mut row: Mechanic = serde_json::from_value(recipe(machine, name)).unwrap();
+            row.components_mut().modules.unwrap().beacons = vec![beacon("tower", 0)];
+            validate::module_options(&store, row.components(), tower)
+                .unwrap()
+                .unwrap()
+                .names
         };
-        assert_eq!(picker("free", "plain"), ["gain"]);
-        assert!(picker("free", "other").is_empty());
-        assert!(picker("restricted", "plain").is_empty());
-        assert_eq!(
-            allowed_modules(&store, ModuleTarget::Beacon, "tower", None),
-            ["gain"]
-        );
+        assert_eq!(picker("free", "plain", None), ["gain"]);
+        assert!(picker("free", "other", None).is_empty());
+        assert!(picker("restricted", "plain", None).is_empty());
+        assert_eq!(picker("free", "other", Some(0)), ["gain"]);
     }
     let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     let (mut bare, mut legal, mut tower) = (false, false, false);
@@ -257,9 +258,16 @@ fn incompatible_preferences_keep_bare_machines_and_valid_alternatives() {
 /// K2SE admits a specialised speed module while rejecting the ordinary
 /// speed module. A check of positive effects alone cannot tell them apart.
 pub(super) fn check_core_miner(store: &PrototypeStore) {
-    use metatorio_runtime::prototype::{ModuleTarget, allowed_modules};
     let drill = "se-core-miner-drill";
-    let choices = allowed_modules(store, ModuleTarget::Drill, drill, None);
+    let host = Mechanic::Mining(metatorio_core::MiningMechanic {
+        machine: drill.into(),
+        resource: "se-core-fragment-omni".into(),
+        ..Default::default()
+    });
+    let choices = validate::module_options(store, host.components(), None)
+        .unwrap()
+        .unwrap()
+        .names;
     let game = GameState::default();
     let ctx = Context::new(store, &game);
     for (module, valid) in [("speed-module", false), ("core-miner-module-1", true)] {
@@ -371,4 +379,113 @@ fn invalid_legacy_tower_types_are_reported_without_removing_bare_candidates() {
         notices.contains("part") && notices.contains("free"),
         "{notices}"
     );
+}
+
+#[test]
+fn world_picker_uses_the_committed_recipient_and_real_quality_capacity() {
+    use validate::{MechanicOptions as Choices, MechanicPicker as Pick, ModuleOptions};
+    let mut tower = beacon("tower", 3);
+    tower.beacon.quality = "rare".into();
+    tower.count = 2;
+    let mut row = recipe("override", "plain");
+    row["machine"]["quality"] = json!("rare");
+    let rt = installed(row, config(1, vec![tower]));
+    let store = rt.context_store(P).unwrap();
+    for target in [F.into(), U.into()] {
+        let row = rt
+            .state()
+            .read_scope(P, target)
+            .unwrap()
+            .row(0)
+            .local()
+            .unwrap();
+        assert_eq!(
+            Pick::Module.options(store, row).unwrap(),
+            Some(Choices::Module(ModuleOptions {
+                slots: 1,
+                used: 1,
+                names: vec!["gain".into()]
+            }))
+        );
+        assert_eq!(
+            Pick::BeaconModule { beacon: 0 }
+                .options(store, row)
+                .unwrap(),
+            Some(Choices::Module(ModuleOptions {
+                slots: 4,
+                used: 3,
+                names: vec!["gain".into()]
+            }))
+        );
+        for other in [
+            Pick::Resource,
+            Pick::BeaconModule { beacon: 1 },
+            Pick::Fuel,
+            Pick::WorkingFluid,
+        ] {
+            assert!(other.options(store, row).is_err(), "{other:?}");
+        }
+    }
+
+    let blank = MechanicKind::Recipe.default_mechanic().unwrap();
+    assert_eq!(
+        Pick::Module.options(store, blank.components()).unwrap(),
+        None
+    );
+    let other: Mechanic = serde_json::from_value(recipe("restricted", "plain")).unwrap();
+    assert_eq!(
+        Pick::Module.options(store, other.components()).unwrap(),
+        Some(Choices::Module(ModuleOptions {
+            slots: 1,
+            used: 0,
+            names: vec![]
+        }))
+    );
+    let drill = Mechanic::Mining(metatorio_core::MiningMechanic {
+        machine: "drill".into(),
+        ..Default::default()
+    });
+    assert_eq!(
+        Pick::Resource.options(store, drill.components()).unwrap(),
+        Some(Choices::Resource {
+            names: vec!["ore".into()]
+        })
+    );
+}
+
+#[test]
+fn world_picker_keeps_a_boilers_working_fluid_separate_from_its_fuel() {
+    use validate::{MechanicOptions as Choices, MechanicPicker as Pick};
+    let store=PrototypeStore::load(&json!({
+        "fluid":{"water":{"default_temperature":15},"oil":{"default_temperature":15,"fuel_value":"1MJ"}},
+        "boiler":{
+            "b":{"fluid_box":{"filter":"water"},"energy_source":{"type":"fluid","burns_fluid":true,"fluid_box":{"filter":"oil"}}},
+            "empty":{"energy_source":{"type":"fluid","burns_fluid":true,"fluid_box":{"filter":"water"}}}
+        }
+    })).unwrap();
+    for (machine, water, oil) in [
+        (
+            "b",
+            Some(Choices::Fluid {
+                names: vec!["water".into()],
+            }),
+            vec!["oil".to_string()],
+        ),
+        ("empty", None, vec![]),
+    ] {
+        let boiler = Mechanic::Boiler(metatorio_core::BoilerMechanic {
+            boiler: machine.into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            Pick::WorkingFluid
+                .options(&store, boiler.components())
+                .unwrap(),
+            water
+        );
+        assert_eq!(
+            Pick::Fuel.options(&store, boiler.components()).unwrap(),
+            Some(Choices::Fluid { names: oil })
+        );
+    }
 }

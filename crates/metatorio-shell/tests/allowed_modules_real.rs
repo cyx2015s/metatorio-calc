@@ -1,10 +1,17 @@
-//! `metatorio_shell::app::allowed_modules` 集成测试：通过 `load_dump` 载入合成原型仓库，
-//! 直接覆盖 CraftingMachine / Beacon 及配方禁用效果过滤。
+//! Exercise a real context load and the same World picker as the desktop.
+use metatorio_runtime::{
+    AppMessage, ApplicationAction, FactoryAction, FactoryTemplate, MechanicAction, MechanicKind,
+    ModuleAction, NewMechanic, ProjectAction, ScopeAction,
+    validate::{MechanicOptions, MechanicPicker as Pick, ModuleOptions},
+};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use metatorio_shell::app::{AppState, allowed_modules, load_dump, restore_contexts};
+use metatorio_shell::app::{
+    AppState, PreviewRequest, dispatch, load_dump, mechanic_options, restore_contexts,
+    sync_document,
+};
 use metatorio_shell::host::Host;
 use serde_json::json;
 
@@ -85,6 +92,7 @@ fn synthetic_dump_json() -> serde_json::Value {
             "beacon": {
                 "name": "beacon",
                 "type": "beacon",
+                "module_slots": 4,
                 "allowed_effects": ["speed", "consumption"],
                 "allowed_module_categories": ["speed", "efficiency"],
                 "energy_usage": "480kW",
@@ -118,28 +126,142 @@ async fn allowed_modules_filters_by_machine_and_recipe() {
         .await
         .expect("load_dump");
 
-    let allowed = allowed_modules(
+    let project = dispatch(
         &host,
-        ctx.id.clone(),
-        "crafting-machine".to_string(),
-        "assembling-machine-1".to_string(),
-        Some("electronic-circuit".to_string()),
+        AppMessage::Application(ApplicationAction::NewProject {
+            name: "test".into(),
+        }),
     )
     .await
-    .expect("allowed_modules");
-
-    assert_eq!(allowed, vec!["efficiency-module", "speed-module"]);
-
-    let beacon_allowed = allowed_modules(
+    .unwrap()
+    .created
+    .projects[0];
+    dispatch(
         &host,
-        ctx.id,
-        "beacon".to_string(),
-        "beacon".to_string(),
-        None,
+        AppMessage::Project {
+            project,
+            action: ProjectAction::SetContext {
+                context: Some(ctx.id),
+            },
+        },
     )
     .await
-    .expect("beacon allowed_modules");
-
-    assert_eq!(beacon_allowed, vec!["efficiency-module", "speed-module"]);
+    .unwrap();
+    let factory = dispatch(
+        &host,
+        AppMessage::Project {
+            project,
+            action: ProjectAction::AddFactory {
+                name: "pick".into(),
+                template: FactoryTemplate::Empty,
+            },
+        },
+    )
+    .await
+    .unwrap()
+    .created
+    .factories[0];
+    let mechanic = dispatch(
+        &host,
+        AppMessage::Factory {
+            project,
+            factory,
+            action: FactoryAction::AddMechanic(NewMechanic {
+                kind: MechanicKind::Recipe,
+                initial: Some(MechanicAction::SetRecipe("electronic-circuit".into())),
+            }),
+        },
+    )
+    .await
+    .unwrap()
+    .created
+    .mechanics[0];
+    let edit =
+        |action| AppMessage::edit(project, factory, ScopeAction::Mechanic { mechanic, action });
+    for action in [
+        MechanicAction::SetMachine("assembling-machine-1".into()),
+        MechanicAction::Module(ModuleAction::AddBeacon {
+            beacon: "beacon".into(),
+        }),
+    ] {
+        dispatch(&host, edit(action)).await.unwrap();
+    }
+    let sync = sync_document(&host, None).await.unwrap();
+    let version = sync
+        .context_generations
+        .into_iter()
+        .find(|(id, _)| *id == project)
+        .unwrap()
+        .1;
+    let request = PreviewRequest {
+        project,
+        scope: factory.into(),
+        session: sync.session,
+        revision: sync.revision,
+        context_generation: Some(version),
+    };
+    for (field, slots) in [(Pick::Module, 2), (Pick::BeaconModule { beacon: 0 }, 4)] {
+        let options = mechanic_options(&host, request.clone(), mechanic, field)
+            .await
+            .unwrap();
+        assert_eq!(
+            options,
+            Some(MechanicOptions::Module(ModuleOptions {
+                names: vec!["efficiency-module".into(), "speed-module".into()],
+                slots,
+                used: 0,
+            }))
+        );
+    }
+    for stale in [
+        PreviewRequest {
+            session: "reopened".into(),
+            ..request.clone()
+        },
+        PreviewRequest {
+            context_generation: Some(version + 1),
+            ..request.clone()
+        },
+        PreviewRequest {
+            revision: request.revision + 1,
+            ..request.clone()
+        },
+    ] {
+        assert!(
+            mechanic_options(&host, stale, mechanic, Pick::Module)
+                .await
+                .is_err()
+        );
+    }
+    // The picker reads a specific row, not the entire revision.
+    dispatch(
+        &host,
+        AppMessage::Project {
+            project,
+            action: ProjectAction::SetName {
+                name: "renamed".into(),
+            },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        mechanic_options(&host, request.clone(), mechanic, Pick::Module)
+            .await
+            .is_ok()
+    );
+    dispatch(
+        &host,
+        edit(MechanicAction::Module(ModuleAction::RemoveBeacon {
+            beacon: 0,
+        })),
+    )
+    .await
+    .unwrap();
+    assert!(
+        mechanic_options(&host, request, mechanic, Pick::Module)
+            .await
+            .is_err()
+    );
     let _ = std::fs::remove_dir_all(&root);
 }

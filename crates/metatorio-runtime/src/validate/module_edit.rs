@@ -3,6 +3,21 @@ use metatorio_core::{IdWithQuality, modules::ModuleHost};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 
 impl<'a> ModuleSite<'a> {
+    /// Resolve the same roles from the committed row (picker) and the
+    /// working row (including earlier changes in a compound edit).
+    pub(crate) fn of(
+        row: metatorio_core::mechanic::MechanicComponents<'a>,
+    ) -> Result<(Self, &'a metatorio_core::ModuleConfig), RuntimeError> {
+        let (Some(machine), Some(config)) = (row.machine, row.modules) else {
+            return Err(RuntimeError::InvalidOperation("该机制没有插件配置"));
+        };
+        let site = match row.recipe {
+            Some(recipe) => Self::Recipe(machine, recipe),
+            None => Self::Mining(machine),
+        };
+        Ok((site, config))
+    }
+
     /// Resolve the recipient for both whole replacements and individual
     /// inserts. A recipe can restrict machine slots, never tower contents.
     pub(super) fn device<'s>(
@@ -48,7 +63,7 @@ impl<'a> ModuleSite<'a> {
         Ok((machine, host))
     }
 
-    fn unfinished(&self) -> bool {
+    pub(super) fn unfinished(&self) -> bool {
         matches!(self, Self::Recipe(m, _) | Self::Mining(m) if m.id.is_empty())
     }
 

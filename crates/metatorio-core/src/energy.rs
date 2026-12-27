@@ -143,6 +143,15 @@ pub fn burner_item<'a>(
         .get(PrototypeGroup::Item, name)
         .and_then(|record| record.component::<ItemComponent>())
         .ok_or("找不到燃料物品")?;
+    check_burner_item(source, item)?;
+    Ok(item)
+}
+
+/// Same physical check for an already borrowed item during a catalogue scan.
+pub fn check_burner_item(
+    source: &BurnerEnergySource,
+    item: &ItemComponent,
+) -> Result<(), &'static str> {
     let value = item.fuel_value().amount;
     if !value.is_finite() || value <= 0. {
         return Err("物品没有有效热值");
@@ -157,7 +166,7 @@ pub fn burner_item<'a>(
     if !item.burnt_result.is_empty() && source.burnt_inventory_size.unwrap_or(0) == 0 {
         return Err("设备没有燃尽产物槽");
     }
-    Ok(item)
+    Ok(())
 }
 
 fn burner_demand(source: &BurnerEnergySource) -> DualVar {

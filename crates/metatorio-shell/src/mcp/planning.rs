@@ -135,6 +135,46 @@ impl PlanningRead {
     }
 }
 
+/// Field lookup also works while a card is incomplete and has no flow.
+/// Return the edit guard that owns this result, never one read afterwards.
+pub(super) async fn picker(
+    host: &Arc<dyn crate::host::Host>,
+    project: ProjectId,
+    target: AnalysisScope,
+    mechanic: u64,
+    field: metatorio_runtime::validate::MechanicPicker,
+    page: Page,
+) -> Result<Value, McpError> {
+    use metatorio_runtime::validate::{MechanicOptions as Options, ModuleOptions};
+    let state = host.state();
+    crate::app::ensure_context_for_project_offlock(state, project)
+        .await
+        .map_err(|e| McpError::invalid_params(e, None))?;
+    let (read, row) = PlanningRead::pin(state, Some(project), Some(target), Some(mechanic), page)?;
+    let guard = read.guard.as_ref().expect("project guard");
+    let row = row.expect("mechanic address");
+    let mut options = crate::app::read_options(row.task, row.id, field)
+        .await
+        .map_err(|e| McpError::invalid_params(e, None))?;
+    let mut report = PageReport::default();
+    if let Some(options) = &mut options {
+        let names = match options {
+            Options::Machine { names }
+            | Options::MiningMachine { names }
+            | Options::Resource { names }
+            | Options::Fluid { names }
+            | Options::Item { names }
+            | Options::Module(ModuleOptions { names, .. }) => names,
+        };
+        report.trim(names, "options.names", page);
+    }
+    super::verify_expansion_read(host, guard)?;
+    Ok(
+        json!({"project":project,"target":target,"mechanic":mechanic,"picker":field,
+        "options":options,"edit_guard":guard,"revision":guard.revision,"page":report.value(page)}),
+    )
+}
+
 fn project_summary(project: ReadProject<'_>) -> Value {
     let (mut mechanics, mut targets) = (0, 0);
     let factories = project.factories();

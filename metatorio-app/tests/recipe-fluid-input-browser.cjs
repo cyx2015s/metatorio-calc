@@ -9,12 +9,12 @@ withBrowser({ port: 5225 }, async (browser, url) => {
    const raw=window.__TAURI_INTERNALS__.invoke;window.__fluidRequired=true;
    window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
     const solid = ['stone-furnace','steel-furnace','assembling-machine-1','blast-furnace'];
-    if (command === 'allowed_machines') {
+    if (command === 'mechanic_options' && args.field === 'machine') {
       (window.__pickerQueries ??= []).push(args);
       // This host ties 'fixed-furnace' to a different recipe. It shares
       // both the smelting category and fluid input with the blast furnace.
-      if (window.__noCandidates) return [];
-      return window.__fluidRequired ? ['blast-furnace'] : solid;
+      const names = window.__noCandidates ? [] : window.__fluidRequired ? ['blast-furnace'] : solid;
+      return {kind:'machine',names};
     }
     const value=await raw(command,args);
     if (command === 'catalog_index') {
@@ -44,7 +44,7 @@ withBrowser({ port: 5225 }, async (browser, url) => {
   await page.locator('.machine-button').click();
   await page.getByText('当前目录没有符合条件的制造机', {exact: true}).waitFor();
   assert.equal(await picker.count(), 0, 'an empty result must not expose the unfiltered catalog');
-  const query = {contextId:'test',kind:'recipe',selection:'iron-plate'};
+  const query = {request:{session:'browser',revision:0,project:1,scope:{factory:2},context_generation:null},mechanic:1,field:'machine'};
   assert.deepEqual(await page.evaluate(() => window.__pickerQueries), [query,query,query]);
   assert.deepEqual(errors,[]);
   console.log('Recipe fluid-input selector passed: incompatible machines hidden, solid-only recipe unaffected.');

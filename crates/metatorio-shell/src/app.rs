@@ -1893,9 +1893,9 @@ use flow::mechanic_flow_from_snapshot;
 pub(crate) use flow::request as preview_request;
 pub use flow::{
     MECHANIC_FLOW_BATCH_LIMIT, MechanicColumn, MechanicPreview, PreviewRequest, mechanic_columns,
-    mechanic_preview_batch, universe_sources,
+    mechanic_options, mechanic_preview_batch, universe_sources,
 };
-pub(crate) use flow::{factory_row_preview, universe_row_preview};
+pub(crate) use flow::{factory_row_preview, read_options, universe_row_preview};
 
 /// 科技的最低等级：名字以 `-<number>` 结尾时取该数字（Factorio 规则），
 /// 否则为 0（非升级档科技）。
@@ -3220,66 +3220,6 @@ pub async fn suggest(
 ) -> Result<Vec<Suggestion>, String> {
     let state = host.state();
     suggest_for(state, &context_id, flow).await
-}
-
-pub async fn allowed_machines(
-    host: &Arc<dyn Host>,
-    context_id: String,
-    kind: metatorio_runtime::MechanicKind,
-    selection: String,
-) -> Result<Vec<String>, String> {
-    if context_id.is_empty() {
-        return Ok(Vec::new());
-    }
-    let store = context_store_arc(host.state(), &context_id).await?;
-    tokio::task::spawn_blocking(move || {
-        metatorio_runtime::validate::allowed_machines(&store, kind, &selection)
-            .map_err(|error| error.to_string())
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-pub async fn allowed_fuels(
-    host: &Arc<dyn Host>,
-    context_id: String,
-    kind: metatorio_runtime::MechanicKind,
-    machine: String,
-) -> Result<Option<metatorio_runtime::prototype::AllowedFuels>, String> {
-    if context_id.is_empty() {
-        return Ok(None);
-    }
-    let store = context_store_arc(host.state(), &context_id).await?;
-    tokio::task::spawn_blocking(move || {
-        metatorio_runtime::prototype::allowed_fuels(&store, kind, &machine)
-    })
-    .await
-    .map_err(|error| error.to_string())
-}
-
-pub async fn allowed_modules(
-    host: &Arc<dyn Host>,
-    context_id: String,
-    machine_kind: String,
-    machine: String,
-    recipe: Option<String>,
-) -> Result<Vec<String>, String> {
-    if context_id.is_empty() {
-        return Ok(Vec::new());
-    }
-    let state = host.state();
-    let store = context_store_arc(state, &context_id).await?;
-    tokio::task::spawn_blocking(move || {
-        use metatorio_runtime::prototype::{ModuleTarget, allowed_modules};
-        let target = match machine_kind.as_str() {
-            "mining-machine" => ModuleTarget::Drill,
-            "beacon" => ModuleTarget::Beacon,
-            _ => ModuleTarget::Crafting,
-        };
-        allowed_modules(&store, target, &machine, recipe.as_deref())
-    })
-    .await
-    .map_err(|error| error.to_string())
 }
 
 pub fn prototype_detail(
@@ -5338,15 +5278,7 @@ mod tests {
                     .mechanics[0];
                 (project, target, mechanic)
             };
-            let offered = allowed_machines(
-                &app,
-                "test".into(),
-                metatorio_runtime::MechanicKind::Recipe,
-                "reduce-iron-chloride".into(),
-            )
-            .await
-            .unwrap();
-            assert_eq!(offered, ["blast-furnace"]);
+            let empty = preview_request(app.state(), project, target);
             for (edit, valid) in [
                 (
                     serde_json::json!({"set-recipe":{"id":"reduce-iron-chloride","quality":"normal"}}),
@@ -5363,6 +5295,25 @@ mod tests {
                         "action":{"mechanic":{"mechanic":mechanic,"action":edit}}
                     }
                 });
+                if !valid {
+                    use metatorio_runtime::validate::{MechanicOptions, MechanicPicker};
+                    let machine = MechanicPicker::Machine;
+                    assert!(
+                        mechanic_options(&app, empty.clone(), mechanic, machine)
+                            .await
+                            .is_err()
+                    );
+                    let current = preview_request(app.state(), project, target);
+                    let offered = mechanic_options(&app, current, mechanic, machine)
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        offered,
+                        Some(MechanicOptions::Machine {
+                            names: vec!["blast-furnace".into()]
+                        })
+                    );
+                }
                 let before = concrete
                     .state
                     .runtime

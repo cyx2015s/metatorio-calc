@@ -1,4 +1,4 @@
-import { allowedFuels, allowedMachines, allowedModules } from '../runtime/client';
+import { mechanicOptions } from '../runtime/client';
 import { diagnosticFrom } from '../diagnostic';
 import type { CatalogKind, DualVar, Mechanic, MechanicEntry, MechanicId, PrototypeDetail } from '../runtime/types';
 import type { MechanicScope } from '../runtime/mechanic-commands';
@@ -143,13 +143,11 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
         case "mining-machine": {
           // The physical pair is checked by the same Rust rules as SetMachine.
           // In particular, a category match does not override a fixed recipe.
-          const mining = kind === "mining-machine";
-          const selection = mining ? entry?.mechanic.resource : entry?.mechanic.recipe?.id;
-          const allowedNames = await allowedMachines(
-            runtime.effectiveContextId, mining ? "mining" : "recipe", selection ?? "",
-          );
+          const result = await mechanicOptions(runtime.previewRequest(scope), mechanic, "machine");
           if (!ready()) return;
-          // Selector treats an empty whitelist as unrestricted.
+          if (result?.kind !== kind) return showNotice("机制类型已改变，请刷新后重试");
+          const mining = kind === "mining-machine";
+          const allowedNames = result.names;
           if (!allowedNames.length) {
             return showNotice(mining ? "当前目录没有符合条件的采矿机" : "当前目录没有符合条件的制造机");
           }
@@ -195,18 +193,14 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
           break;
         }
         case "resource": {
-          // 资源列表按当前采矿机的 resource_categories 过滤
-          const machineId = entry?.mechanic.machine?.id;
-          const filter = machineId
-            ? (await runtime.getDetail("mining-machine", machineId))?.categories ?? []
-            : [];
+          const options = await mechanicOptions(runtime.previewRequest(scope), mechanic, "resource");
           openSelector(
             "resource",
             "选择资源",
             (name) => commands.setResource(mechanic, name),
             [{ kind: "resource", label: "资源" }],
-            filter,
             undefined,
+            options?.names,
             entry?.mechanic.resource,
           );
           break;
@@ -224,20 +218,14 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
             );
             break;
           }
-          const entityId =
-            mechKind === "generator"
-              ? entry?.mechanic.generator?.id
-              : mechKind === "boiler"
-                ? entry?.mechanic.boiler?.id
-                : undefined;
-          const filter = entityId ? await fluidFilterOf(mechKind, entityId) : [];
+          const options = await mechanicOptions(runtime.previewRequest(scope), mechanic, "working-fluid");
           openSelector(
             "fluid",
             "选择流体",
             (name) => commands.setFluid(mechanic, name),
             [],
-            [],
-            filter,
+            undefined,
+            options?.names,
           );
           break;
         }
@@ -311,35 +299,21 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
           );
           break;
         case "module": {
-          // 机器插件：按机器允许的插件鉴权（类别 + 效果类型 + 配方开关）
-          // 过滤；添加前校验槽数。
-          const machineId = entry?.mechanic.machine?.id;
-          const detailKind = entry?.mechanic.type === "mining" ? "mining-machine" : "machine";
-          const filled = entry?.mechanic.module_config?.modules.length ?? 0;
-          if (machineId && a != null && a >= filled) {
-            const detail = await runtime.getDetail(detailKind, machineId);
-            if (!ready()) return;
-            const slots = moduleSlots(detail, entry?.mechanic.machine?.quality ?? "normal");
-            if (slots == null) return showNotice("设备或游戏数据不可用，请重新选择");
-            if (a >= slots) return showNotice(`插件槽已满（${slots} 个）`);
-          }
-          const recipeId = entry?.mechanic.type === "recipe" ? (entry?.mechanic.recipe?.id ?? null) : null;
-          const allowed = machineId
-            ? await allowedModules(detailKind, machineId, recipeId, runtime.effectiveContextId)
-            : [];
-          // 已选机器但鉴权后无可用插件：用不可能匹配的哨兵让选择器显示空。
-          const allowedNames =
-            machineId && allowed.length === 0 ? [""] : allowed.length > 0 ? allowed : undefined;
+          const options = await mechanicOptions(runtime.previewRequest(scope), mechanic, "module");
+          if (!ready()) return;
+          if (options && options.kind !== "module") return showNotice("该机制没有插件配置");
+          if (options && a != null && a >= options.used && a >= options.slots)
+            return showNotice(`插件槽已满（${options.slots} 个）`);
           // 编辑已有槽位：预选当前插件（只改品质也可确认）。
           const currentModule =
             a != null ? entry?.mechanic.module_config?.modules[a] : undefined;
           openSelector(
             "module",
-            machineId ? "选择插件" : "选择插件（先选择机器）",
+            options ? "选择插件" : "选择插件（先选择机器）",
             (name, quality) => commands.setModuleSlot(mechanic, a ?? 0, name, quality),
             [],
             [],
-            allowedNames,
+            options?.names,
             currentModule?.id,
             currentModule?.quality,
           );
@@ -361,30 +335,15 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
           const moduleIdx = b ?? 0;
           const beaconCfg = entry?.mechanic.module_config?.beacons[beacon];
           const beaconModuleCount = beaconCfg?.modules.length ?? 0;
-          // 添加新塔内插件前校验：总数量 ≤ 插件塔插件槽数 × 插件塔数量。
-          if (moduleIdx >= beaconModuleCount && beaconCfg) {
-            const detail = await runtime.getDetail("beacon", beaconCfg.beacon.id);
-            if (!ready()) return;
-            const slots = moduleSlots(detail, beaconCfg.beacon.quality);
-            if (slots == null) return showNotice("插件塔或游戏数据不可用，请重新选择");
-            const beaconSlots = slots * beaconCfg.count;
-            const total = beaconCfg.modules.reduce((sum, [, count]) => sum + count, 0);
-            if (beaconSlots > 0 && total >= beaconSlots) {
-              showNotice(`插件塔插件已满（${beaconSlots} 个槽位）`);
-              break;
-            }
+          const options = await mechanicOptions(runtime.previewRequest(scope), mechanic, {"beacon-module": {beacon}});
+          if (!ready()) return;
+          if (options?.kind !== "module") return showNotice("该插件塔不存在，请刷新后重试");
+          if (moduleIdx >= beaconModuleCount && options.slots > 0 && options.used >= options.slots) {
+            return showNotice(`插件塔插件已满（${options.slots} 个槽位）`);
           }
-          // 塔内插件按该插件塔允许的插件鉴权过滤（类别 + 效果类型；与机器同理）
-          const beaconId = beaconCfg?.beacon.id;
-          const allowed = beaconId
-            ? await allowedModules("beacon", beaconId, null, runtime.effectiveContextId)
-            : [];
-          // 已选插件塔但鉴权后无可用插件：用不可能匹配的哨兵让选择器显示空。
-          const allowedNames =
-            beaconId && allowed.length === 0 ? [""] : allowed.length > 0 ? allowed : undefined;
           openSelector(
             "module",
-            beaconId ? "选择塔内插件" : "选择塔内插件（先选择插件塔）",
+            "选择塔内插件",
             (name, quality) => {
               const value = { id: name, quality };
               if (moduleIdx >= beaconModuleCount) {
@@ -401,7 +360,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
             },
             [],
             [],
-            allowedNames,
+            options.names,
           );
           break;
         }
@@ -413,24 +372,17 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
     }
   }
 
-  /** 发电机/锅炉允许的流体（流体箱 filter；无则空 = 不限制）。 */
-  async function fluidFilterOf(mechKind: string | undefined, entityId: string): Promise<string[]> {
-    const detailKind = mechKind === "generator" ? "generator" : "boiler";
-    const detail = await runtime.getDetail(detailKind, entityId);
-    return detail?.fluid_filter ? [detail.fluid_filter] : [];
-  }
-
-  /** Query the same physical inlet as the native editor, only when opened.
-   * Selector treats an empty allowlist as unrestricted. Never open it empty. */
+  /** Query the same physical inlet as the native editor, only when opened. */
   async function pickFuel(mechanic: MechanicId) {
     const { commands, openSelector, ready } = beginSelection(mechanic);
     const m = getEntry(mechanic)?.mechanic;
     const device = m && fuelDevice(m);
     if (!m || !device?.id) return;
     try {
-      const inlet = await allowedFuels(runtime.effectiveContextId, m.type, device.id);
+      const inlet = await mechanicOptions(runtime.previewRequest(scope), mechanic, "fuel");
       if (!ready()) return;
-      if (!inlet) return showNotice("当前设备没有可选的燃料入口");
+      if (inlet?.kind !== "item" && inlet?.kind !== "fluid")
+        return showNotice("当前设备没有可选的燃料入口");
       const { kind, names } = inlet;
       if (!names.length) {
         return showNotice(kind === "item"
