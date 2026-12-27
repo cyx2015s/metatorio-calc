@@ -1218,3 +1218,25 @@ fn only_placed_towers_and_installed_modules_need_to_exist() {
             .is_empty()
     );
 }
+
+#[test]
+fn out_of_range_blueprint_stack_never_aliases_slot_zero() {
+    use crate::schema::*;
+    let module = ("speed-module".to_owned(), "normal".to_owned());
+    let requests = build_module_insert_plans(
+        &vec![module; usize::from(u16::MAX) + 2],
+        INVENTORY_ASSEMBLING_MACHINE_MODULES,
+    );
+    let slots = &requests[0].items.in_inventory;
+    let last = slots.last().unwrap();
+    assert_ne!(
+        slots[0], *last,
+        "a wrapped slot would silently overwrite the first request"
+    );
+    assert_eq!(
+        serde_json::to_value(&slots[usize::from(u16::MAX)]).unwrap()["stack"],
+        u16::MAX
+    );
+    assert!(serde_json::to_value(last).is_err());
+    assert!(serde_json::from_str::<InventoryPosition>(r#"{"inventory":4,"stack":65536}"#).is_err());
+}

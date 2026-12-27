@@ -956,11 +956,16 @@ pub(crate) fn verify_layout(
                 .machine_modules
                 .iter()
                 .chain(tower.into_iter().flat_map(|b| &b.modules_per_beacon));
-            if let Err(message) = crate::extract::check_module_requests(
-                store,
-                tower.map(|b| b.beacon.as_str()),
-                names.map(|(name, _)| name.as_str()),
-            ) {
+            let check = || {
+                crate::extract::check_quality(store, &branch.machine_quality)?;
+                crate::extract::check_quality(store, &branch.recipe_quality)?;
+                crate::extract::check_module_requests(
+                    store,
+                    tower.map(|b| (b.beacon.as_str(), b.quality.as_str())),
+                    names.map(|(name, grade)| (name.as_str(), grade.as_str())),
+                )
+            };
+            if let Err(message) = check() {
                 item_transport_errors.push(message);
                 break;
             }

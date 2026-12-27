@@ -1105,22 +1105,40 @@ pub(crate) struct PhysicalRows<'a> {
     pub inferred_fuels: Vec<(String, f64)>,
 }
 
+// Empty and normal serialize as the default. Any other grade is a
+// concrete request in the blueprint, including one formerly supplied
+// by a mod. A dangling quality progression link is insufficient.
+pub(crate) fn check_quality(store: &PrototypeStore, grade: &str) -> Result<(), String> {
+    if !grade.is_empty()
+        && grade != NORMAL_QUALITY
+        && store
+            .get(metatorio_data::store::PrototypeGroup::Quality, grade)
+            .is_none()
+    {
+        return Err(format!("当前游戏数据中找不到蓝图所需的品质 {grade}"));
+    }
+    Ok(())
+}
+
 // A legacy row can retain references to a missing mod. Expansion omits
 // those effects, but the game cannot fulfill a blueprint request by that ID.
 pub(crate) fn check_module_requests<'a>(
     store: &PrototypeStore,
-    beacon: Option<&str>,
-    modules: impl Iterator<Item = &'a str>,
+    beacon: Option<(&str, &str)>,
+    modules: impl Iterator<Item = (&'a str, &'a str)>,
 ) -> Result<(), String> {
-    if let Some(name) = beacon
-        && store
+    if let Some((name, grade)) = beacon {
+        check_quality(store, grade)?;
+        if store
             .entity(name)
             .and_then(|r| r.component::<metatorio_data::BeaconComponent>())
             .is_none()
-    {
-        return Err(format!("当前游戏数据中找不到蓝图所需的插件塔 {name}"));
+        {
+            return Err(format!("当前游戏数据中找不到蓝图所需的插件塔 {name}"));
+        }
     }
-    for name in modules {
+    for (name, grade) in modules {
+        check_quality(store, grade)?;
         if store
             .item(name)
             .and_then(|r| r.component::<metatorio_data::ModuleComponent>())
@@ -1190,24 +1208,26 @@ pub(crate) fn physical_rows<'a>(
         if let Mechanic::Recipe(rm) = mechanic {
             let config = &rm.module_config;
             let store = ctx.prototype;
+            check_quality(store, &rm.machine.quality).map_err(ExtractError::Mechanic)?;
+            check_quality(store, &rm.recipe.quality).map_err(ExtractError::Mechanic)?;
             check_module_requests(
                 store,
                 None,
                 config
                     .placed_modules(store, &rm.machine.id)
                     .iter()
-                    .map(|m| m.id.as_str()),
+                    .map(|m| (m.id.as_str(), m.quality.as_str())),
             )
             .map_err(ExtractError::Mechanic)?;
             for tower in config.placed_beacons(store, &rm.machine.id) {
                 check_module_requests(
                     store,
-                    Some(&tower.beacon.id),
+                    Some((&tower.beacon.id, &tower.beacon.quality)),
                     tower
                         .modules
                         .iter()
                         .filter(|(_, n)| *n > 0)
-                        .map(|(m, _)| m.id.as_str()),
+                        .map(|(m, _)| (m.id.as_str(), m.quality.as_str())),
                 )
                 .map_err(ExtractError::Mechanic)?;
             }

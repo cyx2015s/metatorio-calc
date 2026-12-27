@@ -295,7 +295,7 @@ fn every_quality_slot_is_requested_and_a_missing_mod_breaks_replay() {
     assert_eq!(request.id.name, "boost");
     assert_eq!(request.items.in_inventory.len(), 25);
     for (i, slot) in request.items.in_inventory.iter().enumerate() {
-        assert_eq!(usize::from(slot.stack), i);
+        assert_eq!(slot.stack, i);
         assert_eq!(slot.count, Some(1));
     }
 
@@ -322,4 +322,34 @@ fn every_quality_slot_is_requested_and_a_missing_mod_breaks_replay() {
                 .any(|m| m.contains("boost")),
         "{report:?}"
     );
+}
+
+#[test]
+fn absent_mod_quality_is_not_an_implicit_normal_blueprint_request() {
+    let mut raw = base_dump();
+    raw["assembling-machine"]["press"]["module_slots"] = json!(1);
+    raw["module"]["boost"] =
+        json!({"name":"boost","category":"speed","tier":1,"effect":{"speed":0.01}});
+    // The old mod contributed an extra grade. A dangling progression
+    // link is not proof that the game can build or insert it.
+    raw["quality"]["normal"]["next"] = json!("mod-grade");
+    let missing = PrototypeStore::load(&raw).unwrap();
+    let ports = FluidPortRegistry::from_raw_dump(&raw);
+    let game = GameState::default();
+    let options = LayoutOptions::default();
+    for field in ["machine", "recipe", "module"] {
+        let (mut doc, status) = solved(&[("basic", "press", 1.)]);
+        let Mechanic::Recipe(row) = &mut doc.mechanics[0].mechanic else {
+            unreachable!()
+        };
+        row.module_config.modules = vec!["boost".into()];
+        let entry = match field {
+            "machine" => &mut row.machine,
+            "recipe" => &mut row.recipe,
+            _ => &mut row.module_config.modules[0],
+        };
+        entry.quality = "mod-grade".into();
+        let err = production_plan(&doc, &status, &missing, &ports, &game, &options).unwrap_err();
+        assert!(err.to_string().contains("mod-grade"), "{field}: {err}");
+    }
 }

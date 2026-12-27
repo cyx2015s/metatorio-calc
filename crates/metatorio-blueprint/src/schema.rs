@@ -231,9 +231,29 @@ pub struct ItemsInInventory {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InventoryPosition {
     pub inventory: u32,
-    pub stack: u16,
+    // Keep the physical index intact until it is checked against
+    // Factorio's uint16 ItemStackIndex at the JSON boundary.
+    #[serde(with = "stack_index")]
+    pub stack: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
+}
+
+mod stack_index {
+    use super::*;
+
+    pub fn serialize<S: serde::Serializer>(slot: &usize, s: S) -> Result<S::Ok, S::Error> {
+        let index = u16::try_from(*slot).map_err(|_| {
+            serde::ser::Error::custom(format!(
+                "inventory slot {slot} exceeds Factorio ItemStackIndex"
+            ))
+        })?;
+        s.serialize_u16(index)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<usize, D::Error> {
+        u16::deserialize(d).map(usize::from)
+    }
 }
 
 #[derive(Debug)]
@@ -294,15 +314,15 @@ pub fn build_module_insert_plans(
     inventory_id: u32,
 ) -> Vec<InsertPlan> {
     // Group identical (name, quality) pairs into one InsertPlan with explicit stack indices.
-    let mut grouped: Vec<(String, String, Vec<u16>)> = Vec::new();
+    let mut grouped: Vec<(String, String, Vec<usize>)> = Vec::new();
     for (slot_idx, (name, quality)) in modules.iter().enumerate() {
         if let Some(entry) = grouped
             .iter_mut()
             .find(|(n, q, _)| n == name && q == quality)
         {
-            entry.2.push(slot_idx as u16);
+            entry.2.push(slot_idx);
         } else {
-            grouped.push((name.clone(), quality.clone(), vec![slot_idx as u16]));
+            grouped.push((name.clone(), quality.clone(), vec![slot_idx]));
         }
     }
     grouped
