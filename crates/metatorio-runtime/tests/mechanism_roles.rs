@@ -178,10 +178,11 @@ fn changing_place_and_replacing_a_disabled_local_keep_the_same_entity() {
             }))
             .is_err()
     );
-    let switch = universe(UniverseAction::SetLocalMechanic {
+    let switch = universe(UniverseAction::ReplaceMechanic(MechanicReplacement {
         mechanic: ROW,
-        mechanic_json: json!({"type":"solar"}).to_string(),
-    });
+        kind: MechanicKind::Solar,
+        fields: vec![],
+    }));
     assert!(state.dispatch(switch.clone()).unwrap().changed);
     assert!(!state.dispatch(switch).unwrap().changed);
     assert!(state.world().get::<Machine>(e).is_some());
@@ -253,4 +254,161 @@ fn only_the_modified_loadout_is_detached_from_a_pinned_page() {
         state.read_scope(PROJECT, target).unwrap().row(0).local(),
         Some(original)
     );
+}
+
+fn replace_local(
+    target: AnalysisScope,
+    kind: MechanicKind,
+    fields: Vec<MechanicAction>,
+) -> AppMessage {
+    let row = MechanicReplacement {
+        mechanic: ROW,
+        kind,
+        fields,
+    };
+    match target {
+        AnalysisScope::Factory(factory) => AppMessage::Factory {
+            project: PROJECT,
+            factory,
+            action: FactoryAction::ReplaceMechanic(row),
+        },
+        AnalysisScope::Universe(_) => universe(UniverseAction::ReplaceMechanic(row)),
+    }
+}
+
+const BOTH: [AnalysisScope; 2] = [
+    AnalysisScope::Factory(FACTORY),
+    AnalysisScope::Universe(UNIVERSE),
+];
+
+#[test]
+fn every_kind_accepts_exactly_the_roles_present_on_its_native_record() {
+    use MechanicAction::*;
+    let base = session();
+    for kind in MechanicKind::ALL {
+        let template = kind.default_mechanic().unwrap();
+        let row = template.components();
+        // An empty but present slot is editable even when clearing the value is a no-op.
+        for (action, accepts) in [
+            (SetMachine("machine".into()), row.machine.is_some()),
+            (SetRecipe("recipe".into()), row.recipe.is_some()),
+            (SetResource("ore".into()), row.resource.is_some()),
+            (SetFuel(None), row.fuel.is_some()),
+            (
+                Module(ModuleAction::SetModuleSlot {
+                    slot: 0,
+                    module: Some("speed".into()),
+                }),
+                row.modules.is_some(),
+            ),
+            (SetItem("item".into()), row.item.is_some()),
+            (SetFluid("water".into()), row.fluid.is_some()),
+            (SetTile("tile".into()), row.tile.is_some()),
+            (SetAccumulator("cell".into()), row.accumulator.is_some()),
+            (SetNeighbours(None), row.neighbours.is_some()),
+            (SetWeightMode(true), row.weight_mode.is_some()),
+        ] {
+            for target in BOTH {
+                let mut state = base.clone();
+                let before = state.read_snapshot();
+                let result = state.dispatch(replace_local(target, kind, vec![action.clone()]));
+                assert_eq!(
+                    result.is_ok(),
+                    accepts,
+                    "{target:?} {kind:?} {action:?}: {result:?}"
+                );
+                if !accepts {
+                    assert!(before.is_current(&state));
+                    continue;
+                }
+                let scope = state.read_scope(PROJECT, target).unwrap();
+                let current = scope.row(0).local().unwrap();
+                assert_eq!(current.kind, kind);
+                assert!(
+                    current.to_mechanic().is_some(),
+                    "leaked role from previous kind"
+                );
+                assert_eq!(
+                    scope.row_entity(0),
+                    before.scope(PROJECT, target).unwrap().row_entity(0)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn replace_commits_once_keeps_entity_and_checks_all_fields_in_order() {
+    use MechanicAction::*;
+    for target in BOTH {
+        let mut rt = Runtime::new();
+        rt.state = session();
+        let pinned = rt.state.read_snapshot();
+        let original = pinned.scope(PROJECT, target).unwrap();
+        let entity = original.row_entity(0).unwrap();
+        let label = pinned.world().get::<Caption>(entity).unwrap();
+        let guard = rt.edit_guard(PROJECT).unwrap();
+        let change = |last| {
+            replace_local(
+                target,
+                MechanicKind::Boiler,
+                vec![
+                    SetMachine("boiler".into()),
+                    SetFluid("steam".into()),
+                    SetTemperature(TemperatureEdit::Input(Some(165))),
+                    last,
+                ],
+            )
+        };
+        let heat = |t| SetTemperature(TemperatureEdit::Heat(Some(t)));
+        for invalid in [
+            change(heat(0.)),
+            change(SetMachine("duplicate".into())),
+            change(SetItem("ore".into())),
+            replace_local(target, MechanicKind::Unsupported, vec![]),
+        ] {
+            assert!(rt.dispatch_checked(&guard, invalid).is_err());
+            assert!(pinned.is_current(&rt.state));
+            assert_eq!(rt.edit_guard(PROJECT).unwrap(), guard);
+        }
+        let edit = replace_local(
+            target,
+            MechanicKind::Boiler,
+            vec![
+                heat(750.5),
+                SetTemperature(TemperatureEdit::Input(Some(165))),
+                SetFluid("steam".into()),
+                SetMachine("boiler".into()),
+            ],
+        );
+        assert!(rt.dispatch_checked(&guard, edit.clone()).unwrap().changed);
+        let after = rt.state.read_snapshot();
+        let scope = after.scope(PROJECT, target).unwrap();
+        assert_eq!(scope.row_entity(0), Some(entity));
+        assert_eq!(scope.row(0).location, original.row(0).location);
+        assert!(!scope.row(0).enabled);
+        assert_eq!(after.world().get::<Caption>(entity), Some(label));
+        assert!(after.world().get::<InstalledModules>(entity).is_none());
+        let updated = scope.row(0).local().unwrap();
+        assert_eq!(updated.kind, MechanicKind::Boiler);
+        assert_eq!(updated.machine.unwrap().id, "boiler");
+        assert_eq!(updated.fluid.unwrap(), "steam");
+        assert_eq!(updated.input, Some(&Some(165)));
+        assert_eq!(updated.heat, Some(&Some(750.5)));
+        assert_eq!(
+            rt.dispatch_checked(&guard, edit.clone()).unwrap_err().code,
+            "stale-edit"
+        );
+        assert!(!rt.dispatch(edit.clone()).unwrap().changed);
+        assert!(after.is_current(&rt.state));
+        rt.state.undo().unwrap();
+        assert_eq!(rt.state.production(entity), original.row(0).local());
+        assert_eq!(rt.state.world().get::<Caption>(entity), Some(label));
+        assert_eq!(
+            rt.dispatch_checked(&guard, edit).unwrap_err().code,
+            "stale-edit"
+        );
+        rt.state.redo().unwrap();
+        assert_eq!(rt.state.production(entity), Some(updated));
+    }
 }

@@ -395,8 +395,15 @@ pub enum FactoryAction {
     TargetExpression(TargetExpressionAction),
     ExternalInput(ExternalInputAction),
     MechanicList(MechanicListAction),
+    ReplaceMechanic(
+        #[serde(deserialize_with = "named_input")]
+        #[cfg_attr(feature = "specta", specta(type = MechanicReplacement))]
+        MechanicReplacement,
+    ),
     Mechanic {
         mechanic: MechanicId,
+        #[serde(deserialize_with = "named_input")]
+        #[cfg_attr(feature = "specta", specta(type = MechanicAction))]
         action: MechanicAction,
     },
     Flow(FlowAction),
@@ -499,14 +506,16 @@ pub enum UniverseAction {
         mechanic: MechanicId,
         location: Location,
     },
-    /// 高级入口：用 JSON 整体替换 Local 承载的原机制（用于尚无专用编辑器的种类）。
-    SetLocalMechanic {
-        mechanic: MechanicId,
-        mechanic_json: String,
-    },
+    ReplaceMechanic(
+        #[serde(deserialize_with = "named_input")]
+        #[cfg_attr(feature = "specta", specta(type = MechanicReplacement))]
+        MechanicReplacement,
+    ),
     /// 编辑生产或运输行上的字段。
     Mechanic {
         mechanic: MechanicId,
+        #[serde(deserialize_with = "named_input")]
+        #[cfg_attr(feature = "specta", specta(type = MechanicAction))]
         action: MechanicAction,
     },
     AddTarget {
@@ -734,6 +743,45 @@ pub enum TemperatureEdit {
     Heat(Option<f64>),
 }
 
+/// 在同一实体上重建本地生产内容。先按 kind 初始化空行，
+/// 若提供机器，先选择该设备（只允许一条），再按顺序应用其余字段。
+/// 任一字段或最终配置不合法时，整次替换回滚。
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MechanicReplacement {
+    pub mechanic: MechanicId,
+    pub kind: MechanicKind,
+    pub fields: Vec<MechanicAction>,
+}
+
+// Fuel is internally tagged. Serde buffers those variants, hiding ignored
+// fields from the surrounding map visitor. Keep the stricter decoder local
+// to edit requests so that historical files keep their original defaults.
+fn requested_fuel<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Fuel>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(
+        remote = "Fuel",
+        tag = "kind",
+        rename_all = "kebab-case",
+        deny_unknown_fields
+    )]
+    enum Choice {
+        Item {
+            #[serde(deserialize_with = "named_input")]
+            item: IdWithQuality,
+        },
+        Fluid {
+            fluid: String,
+            temperature: Option<i32>,
+        },
+    }
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct Requested(#[serde(with = "Choice")] Fuel);
+    Ok(Option::<Requested>::deserialize(d)?.map(|value| value.0))
+}
+
 /// 修改行上已有的字段。由当前 World 校验字段是否存在及原型限制。
 /// 普通生产、带地点的生产和轨道货运共用这组操作。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -741,15 +789,35 @@ pub enum TemperatureEdit {
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum MechanicAction {
     SetTemperature(TemperatureEdit),
-    SetMachine(IdWithQuality),
-    SetRecipe(IdWithQuality),
+    SetMachine(
+        #[serde(deserialize_with = "named_input")]
+        #[cfg_attr(feature = "specta", specta(type = IdWithQuality))]
+        IdWithQuality,
+    ),
+    SetRecipe(
+        #[serde(deserialize_with = "named_input")]
+        #[cfg_attr(feature = "specta", specta(type = IdWithQuality))]
+        IdWithQuality,
+    ),
     SetResource(String),
-    SetFuel(Option<Fuel>),
+    SetFuel(
+        #[serde(deserialize_with = "requested_fuel")]
+        #[cfg_attr(feature = "specta", specta(type = Option<Fuel>))]
+        Option<Fuel>,
+    ),
     Module(ModuleAction),
-    SetItem(IdWithQuality),
+    SetItem(
+        #[serde(deserialize_with = "named_input")]
+        #[cfg_attr(feature = "specta", specta(type = IdWithQuality))]
+        IdWithQuality,
+    ),
     SetFluid(String),
     SetTile(String),
-    SetAccumulator(IdWithQuality),
+    SetAccumulator(
+        #[serde(deserialize_with = "named_input")]
+        #[cfg_attr(feature = "specta", specta(type = IdWithQuality))]
+        IdWithQuality,
+    ),
     SetNeighbours(Option<u8>),
     SetWeightMode(bool),
 }
@@ -822,10 +890,6 @@ pub enum ModuleAction {
         #[schemars(schema_with = "Option::<IdWithQuality>::json_schema")]
         #[cfg_attr(feature = "specta", specta(type = Option<IdWithQuality>))]
         module: Option<IdWithQuality>,
-    },
-    /// 钳制插件数量到机器槽位上限（由外层适配层触发）。
-    ClampModules {
-        max: usize,
     },
     ClearModules,
     /// 添加一个插件塔配置。必须携带插件塔本体（不允许空 id），且不能与已有

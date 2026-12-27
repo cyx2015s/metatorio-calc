@@ -102,26 +102,28 @@ fn invalid_burner_choices_cannot_change_document_history_or_revision() {
                 .changed
         );
     }
-    let mut row = r
+    let row = r
         .state
         .read_scope(P, analysis::AnalysisScope::Factory(F))
         .unwrap()
-        .factory_entry(0)
-        .unwrap()
-        .mechanic;
-    let metatorio_core::Mechanic::Recipe(m) = &mut row else {
-        panic!()
-    };
-    m.fuel = Some(item("iron-plate"));
+        .row(0)
+        .local()
+        .unwrap();
+    let fields = vec![
+        MechanicAction::SetRecipe(row.recipe.unwrap().clone()),
+        MechanicAction::SetMachine(row.machine.unwrap().clone()),
+        MechanicAction::SetFuel(Some(item("iron-plate"))),
+    ];
     let before = r.state.clone();
     let error = r
         .dispatch(AppMessage::Universe {
             project: P,
             universe: U,
-            action: UniverseAction::SetLocalMechanic {
+            action: UniverseAction::ReplaceMechanic(MechanicReplacement {
                 mechanic: MechanicId(5),
-                mechanic_json: serde_json::to_string(&row).unwrap(),
-            },
+                kind: MechanicKind::Recipe,
+                fields,
+            }),
         })
         .unwrap_err();
     assert!(error.to_string().contains("热值"));

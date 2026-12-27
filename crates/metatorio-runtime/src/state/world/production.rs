@@ -72,30 +72,6 @@ impl Edit<'_> {
         Ok(true)
     }
 
-    pub(in crate::state) fn set_local(
-        &mut self,
-        key: row::Key,
-        parsed: Mechanic,
-        store: Option<&PrototypeStore>,
-    ) -> Result<bool, RuntimeError> {
-        self.edit_production(key, |w, id, _, previous| {
-            let previous = previous
-                .ok_or_else(|| RuntimeError::InvalidValue("轨道货运不支持普通机制编辑".into()))?;
-            if let Some(store) = store {
-                if part::<Enabled>(w, id).0 {
-                    crate::validate::configured_machine(store, key.2, &parsed)?;
-                } else {
-                    crate::validate::check_profile_row(store, key.2, &parsed)?;
-                }
-            }
-            if previous == parsed.components() {
-                return Ok(false);
-            }
-            mechanism::write(w, id, &parsed);
-            Ok(true)
-        })
-    }
-
     pub(in crate::state) fn set_location(
         &mut self,
         key: row::Key,

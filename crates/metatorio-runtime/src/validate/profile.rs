@@ -118,7 +118,15 @@ pub fn check_profile_row(
     id: impl Into<Option<MechanicId>>,
     row: &Mechanic,
 ) -> Result<(), RuntimeError> {
-    row_result(id, row_issue(store, row.references()))
+    check_refs(store, id, row.references())
+}
+
+pub(super) fn check_refs(
+    store: &PrototypeStore,
+    id: impl Into<Option<MechanicId>>,
+    refs: metatorio_core::mechanic::MechanicRefs<'_>,
+) -> Result<(), RuntimeError> {
+    row_result(id, row_issue(store, refs))
 }
 
 pub(crate) fn check_located_profile_row(

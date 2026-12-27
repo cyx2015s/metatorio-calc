@@ -1,6 +1,5 @@
-//! Production actions update only the role(s) they own. The immutable
-//! components come from the previous frame. The working World is private
-//! until the whole command (including any dependent edits) succeeds.
+//! Read each role from the private working World, including earlier writes
+//! in the same replacement. Nothing is published until the command succeeds.
 use super::*;
 use crate::state::*;
 
@@ -8,7 +7,6 @@ pub(in crate::state) fn apply(
     world: &mut World,
     entity: Entity,
     id: MechanicId,
-    before: Option<MechanicComponents<'_>>,
     action: MechanicAction,
     store: Option<&PrototypeStore>,
 ) -> Result<bool, RuntimeError> {
@@ -16,7 +14,6 @@ pub(in crate::state) fn apply(
         world,
         entity,
         id,
-        before,
         store,
     }
     .apply(action)
@@ -50,13 +47,12 @@ struct Production<'a> {
     world: &'a mut World,
     entity: Entity,
     id: MechanicId,
-    before: Option<MechanicComponents<'a>>,
     store: Option<&'a PrototypeStore>,
 }
 
 impl Production<'_> {
     fn local(&self) -> Result<MechanicComponents<'_>, RuntimeError> {
-        self.before
+        super::query(self.world, self.entity)
             .ok_or(RuntimeError::InvalidOperation("轨道货运不支持普通机制编辑"))
     }
 
@@ -158,7 +154,7 @@ impl Production<'_> {
     fn machine(&mut self, machine: IdWithQuality) -> Result<bool, RuntimeError> {
         use metatorio_core::mechanic::MechanicKind as Kind;
         let mut changed = false;
-        if let Some(row) = self.before {
+        if let Some(row) = super::query(self.world, self.entity) {
             match row.kind {
                 // Reselecting a burner also fixes an obsolete inlet in a saved row.
                 Kind::Generator if self.burns_items(&machine) => {
@@ -189,8 +185,12 @@ impl Production<'_> {
     }
 
     fn apply(mut self, action: MechanicAction) -> Result<bool, RuntimeError> {
-        if let (Some(store), Some(row)) = (self.store, self.before) {
-            crate::validate::validate_mechanic_site(store, row.kind, &action)?;
+        if let (Some(store), Some(kind)) = (
+            self.store,
+            self.world
+                .get::<metatorio_core::mechanic::MechanicKind>(self.entity),
+        ) {
+            crate::validate::validate_mechanic_site(store, *kind, &action)?;
         }
         match action {
             MechanicAction::SetTemperature(edit) => self.temperature(edit),

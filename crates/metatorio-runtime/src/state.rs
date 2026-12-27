@@ -969,14 +969,8 @@ impl Edit<'_> {
                 let changed = self.set_location((project_id, scope, mechanic), location)?;
                 Ok(Outcome::solve_if(changed, project_id, scope))
             }
-            UniverseAction::SetLocalMechanic {
-                mechanic,
-                mechanic_json,
-            } => {
-                let parsed: metatorio_core::Mechanic = serde_json::from_str(&mechanic_json)
-                    .map_err(|error| RuntimeError::InvalidValue(error.to_string()))?;
-                let changed = self.set_local((project_id, scope, mechanic), parsed, store)?;
-                Ok(Outcome::solve_if(changed, project_id, scope))
+            UniverseAction::ReplaceMechanic(replacement) => {
+                self.replace_mechanic(project_id, scope, replacement, store)
             }
             UniverseAction::Mechanic { mechanic, action } => {
                 self.edit_mechanic(project_id, scope, mechanic, action, store)
@@ -1157,13 +1151,12 @@ impl Edit<'_> {
             FactoryAction::MechanicList(action) => {
                 self.apply_mechanic_list(project_id, factory_id, action, store)
             }
-            FactoryAction::Mechanic { mechanic, action } => self.edit_mechanic(
-                project_id,
-                AnalysisScope::Factory(factory_id),
-                mechanic,
-                action,
-                store,
-            ),
+            FactoryAction::ReplaceMechanic(replacement) => {
+                self.replace_mechanic(project_id, scope, replacement, store)
+            }
+            FactoryAction::Mechanic { mechanic, action } => {
+                self.edit_mechanic(project_id, scope, mechanic, action, store)
+            }
             FactoryAction::Flow(action) => match action {
                 FlowAction::AddToTarget { flow, amount } => tables.add_target(FlowTarget {
                     id: TargetId::default(),
@@ -1715,11 +1708,6 @@ fn apply_module_action(
             } else {
                 Ok(false)
             }
-        }
-        ModuleAction::ClampModules { max } => {
-            let changed = config.modules.len() > max;
-            config.modules.truncate(max);
-            Ok(changed)
         }
         ModuleAction::ClearModules => {
             let changed = !config.modules.is_empty() || !config.beacons.is_empty();
@@ -2303,11 +2291,11 @@ mod tests {
                 mechanic,
                 action: MechanicAction::SetItem(Default::default()),
             },
-            UniverseAction::SetLocalMechanic {
+            UniverseAction::ReplaceMechanic(crate::MechanicReplacement {
                 mechanic,
-                mechanic_json: serde_json::to_string(&Mechanic::Recipe(Default::default()))
-                    .unwrap(),
-            },
+                kind: MechanicKind::Recipe,
+                fields: Vec::new(),
+            }),
             UniverseAction::Mechanic {
                 mechanic,
                 action: MechanicAction::SetRecipe(Default::default()),

@@ -30,6 +30,7 @@ fn factory(w: &World, scope: Entity, action: &FactoryAction) -> Option<Entity> {
     };
     Some(match action {
         FactoryAction::Mechanic { mechanic, .. }
+        | FactoryAction::ReplaceMechanic(crate::MechanicReplacement { mechanic, .. })
         | FactoryAction::MechanicList(
             MechanicListAction::SetEnabled { mechanic, .. }
             | MechanicListAction::Clone { mechanic }
@@ -67,7 +68,7 @@ fn universe(w: &World, scope: Entity, action: &UniverseAction) -> Option<Entity>
         U::Mechanic { mechanic, .. }
         | U::SetMechanicLocation { mechanic, .. }
         | U::SetMechanicEnabled { mechanic, .. }
-        | U::SetLocalMechanic { mechanic, .. }
+        | U::ReplaceMechanic(crate::MechanicReplacement { mechanic, .. })
         | U::RemoveMechanic { mechanic }
         | U::CloneMechanic { mechanic } => lookup(w, scope, *mechanic)?.1,
         U::SetExternalInputPenalty { input, .. }

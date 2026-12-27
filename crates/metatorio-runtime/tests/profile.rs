@@ -262,10 +262,16 @@ fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
         .universe_entry(0)
         .unwrap()
         .mechanic;
-    rejected(rt.dispatch(universe(UniverseAction::SetLocalMechanic {
-        mechanic: U_ROW,
-        mechanic_json: serde_json::to_string(&old).unwrap(),
-    })));
+    rejected(rt.dispatch(universe(UniverseAction::ReplaceMechanic(
+        MechanicReplacement {
+            mechanic: U_ROW,
+            kind: MechanicKind::Recipe,
+            fields: vec![
+                MechanicAction::SetRecipe(old.components().recipe.unwrap().clone()),
+                MechanicAction::SetMachine(old.components().machine.unwrap().clone()),
+            ],
+        },
+    ))));
     rejected(rt.publish_plan(&rt.solve_snapshot_inputs(P, F).unwrap(), vec![old]));
     rejected(rt.publish_universe_plan(&rt.universe_snapshot_inputs(P, U).unwrap(), vec![located]));
     let project = |action| AppMessage::Project { project: P, action };

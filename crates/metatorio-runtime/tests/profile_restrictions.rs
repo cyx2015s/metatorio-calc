@@ -188,10 +188,22 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
             key,
         );
         let edit = |row: &Value| {
-            universe(UniverseAction::SetLocalMechanic {
+            let metatorio_core::Mechanic::Recipe(recipe) =
+                serde_json::from_value(row.clone()).unwrap()
+            else {
+                unreachable!()
+            };
+            universe(UniverseAction::ReplaceMechanic(MechanicReplacement {
                 mechanic: LOCAL,
-                mechanic_json: row.to_string(),
-            })
+                kind: MechanicKind::Recipe,
+                fields: vec![
+                    MechanicAction::SetRecipe(recipe.recipe),
+                    MechanicAction::SetMachine(recipe.machine),
+                    MechanicAction::Module(ModuleAction::ReplaceConfig {
+                        config: recipe.module_config.into(),
+                    }),
+                ],
+            }))
         };
         reject(rt.dispatch(edit(&stale)), key);
         assert_eq!(rt.state, disabled);

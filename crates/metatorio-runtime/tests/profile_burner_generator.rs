@@ -174,10 +174,14 @@ fn a_whole_row_and_a_saved_row_cannot_downgrade_a_missing_quality_to_normal() {
     let edit = AppMessage::Universe {
         project: P,
         universe: U,
-        action: UniverseAction::SetLocalMechanic {
+        action: UniverseAction::ReplaceMechanic(MechanicReplacement {
             mechanic: MechanicId(5),
-            mechanic_json: row.to_string(),
-        },
+            kind: MechanicKind::Generator,
+            fields: vec![MechanicAction::SetMachine(IdWithQuality::new(
+                "new-generator",
+                "rare",
+            ))],
+        }),
     };
     assert!(rt.dispatch(edit).unwrap_err().to_string().contains("rare"));
     assert_eq!(rt.state, before);
@@ -197,7 +201,7 @@ fn a_whole_row_and_a_saved_row_cannot_downgrade_a_missing_quality_to_normal() {
 }
 
 #[test]
-fn another_entity_is_not_a_generator_even_in_a_stored_row_or_local_json() {
+fn another_entity_is_rejected_in_saved_and_replacement_generators() {
     let mut rt = runtime("assembler", "", None);
     for scope in [Factory(F), Universe(U)] {
         let review = rt
@@ -222,14 +226,14 @@ fn another_entity_is_not_a_generator_even_in_a_stored_row_or_local_json() {
     );
     let mut rt = runtime("new-generator", "", None);
     let before = rt.state.clone();
-    let wrong = json!({"type":"generator","generator":IdWithQuality::from("assembler")});
     let edit = AppMessage::Universe {
         project: P,
         universe: U,
-        action: UniverseAction::SetLocalMechanic {
+        action: UniverseAction::ReplaceMechanic(MechanicReplacement {
             mechanic: MechanicId(5),
-            mechanic_json: wrong.to_string(),
-        },
+            kind: MechanicKind::Generator,
+            fields: vec![MechanicAction::SetMachine("assembler".into())],
+        }),
     };
     assert!(
         rt.dispatch(edit)
@@ -302,4 +306,43 @@ fn unusable_burner_power_is_reported_even_if_the_generator_would_be_idle() {
             .to_string()
             .contains("zero-output")
     );
+}
+
+#[test]
+fn a_whole_replacement_never_repairs_away_an_explicit_inlet() {
+    let mut rt = runtime("steam-generator", "steam", Some(165));
+    let before = rt.state.read_snapshot();
+    for scope in [Factory(F), Universe(U)] {
+        for inlet in [
+            MechanicAction::SetFluid("steam".into()),
+            MechanicAction::SetTemperature(TemperatureEdit::Input(Some(165))),
+        ] {
+            let burner = select("new-generator");
+            for fields in [vec![inlet.clone(), burner.clone()], vec![burner, inlet]] {
+                let row = MechanicReplacement {
+                    mechanic: if scope == Factory(F) {
+                        MechanicId(4)
+                    } else {
+                        MechanicId(5)
+                    },
+                    kind: MechanicKind::Generator,
+                    fields,
+                };
+                let message = match scope {
+                    Factory(factory) => AppMessage::Factory {
+                        project: P,
+                        factory,
+                        action: FactoryAction::ReplaceMechanic(row),
+                    },
+                    Universe(universe) => AppMessage::Universe {
+                        project: P,
+                        universe,
+                        action: UniverseAction::ReplaceMechanic(row),
+                    },
+                };
+                assert!(rt.dispatch(message).is_err());
+                assert!(before.is_current(&rt.state));
+            }
+        }
+    }
 }

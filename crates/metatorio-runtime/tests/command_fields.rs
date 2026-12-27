@@ -169,3 +169,55 @@ fn mcp_schema_requires_the_key_and_still_advertises_null() {
     );
     assert_eq!(action["additionalProperties"], false);
 }
+
+#[test]
+fn replacement_and_scalar_edits_share_the_same_strict_wire_roles() {
+    let machine = json!({"set-machine":{"id":"turbine","quality":"normal"}});
+    let wire = json!({"replace-mechanic":{"mechanic":3,"kind":"generator","fields":[machine,{"set-temperature":{"input":165}}]}});
+    let ground: FactoryAction = serde_json::from_value(wire.clone()).unwrap();
+    let orbit: UniverseAction = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(ground).unwrap(), wire);
+    assert_eq!(serde_json::to_value(orbit).unwrap(), wire);
+    for bad in [
+        json!({"set-local-mechanic":{"mechanic":3,"mechanic_json":"{}"}}),
+        json!({"replace-mechanic":{"mechanic":3,"kind":"solar"}}),
+        json!({"replace-mechanic":[3,"solar",[]]}),
+        json!({"replace-mechanic":{"mechanic":3,"kind":"solar","fields":[],"modules":[]}}),
+        json!({"mechanic":{"mechanic":3,"action":{"reactor":{"set-reactor":{"reactor":{"id":"reactor","quality":"normal"}}}}}}),
+        json!({"set-transport-item":{"mechanic":3,"item":{"id":"iron-ore","quality":"normal"}}}),
+    ] {
+        assert!(
+            serde_json::from_value::<FactoryAction>(bad.clone()).is_err(),
+            "{bad}"
+        );
+        assert!(
+            serde_json::from_value::<UniverseAction>(bad.clone()).is_err(),
+            "{bad}"
+        );
+    }
+    for bad in [
+        json!({"set-machine":{"id":"turbine","quality":"normal","rank":3}}),
+        json!({"set-machine":{"machine":{"id":"turbine","quality":"normal"}}}),
+        json!({"module":{"clamp-modules":{"max":0}}}),
+        json!({"set-neighbors":null}),
+        json!({"set-fuel":{"kind":"fluid","fluid":"steam","temperatur":500}}),
+        json!({"set-fuel":{"kind":"item","item":{"id":"coal","quality":"normal","rank":1}}}),
+        json!({"set-fuel":{"kind":"item","item":{"id":"coal","quality":"normal"},"temperature":165}}),
+        json!({"set-fuel":{"kind":"item","item":["coal","normal"]}}),
+        json!({"set-machine":["turbine","normal"]}),
+    ] {
+        for wire in [
+            json!({"mechanic":{"mechanic":3,"action":bad}}),
+            json!({"replace-mechanic":{"mechanic":3,"kind":"generator","fields":[bad]}}),
+        ] {
+            assert!(
+                serde_json::from_value::<FactoryAction>(wire.clone()).is_err(),
+                "{wire}"
+            );
+            assert!(
+                serde_json::from_value::<UniverseAction>(wire.clone()).is_err(),
+                "{wire}"
+            );
+        }
+    }
+}

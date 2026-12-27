@@ -10,6 +10,53 @@ use metatorio_data::{
 };
 
 impl Edit<'_> {
+    pub(super) fn replace_mechanic(
+        &mut self,
+        project: ProjectId,
+        scope: AnalysisScope,
+        replacement: crate::MechanicReplacement,
+        store: Option<&PrototypeStore>,
+    ) -> Result<Outcome, RuntimeError> {
+        let crate::MechanicReplacement {
+            mechanic,
+            kind,
+            mut fields,
+        } = replacement;
+        // A scalar machine switch repairs an old inlet. A replacement has
+        // no old inlet: validate every explicit choice against the final
+        // machine and never clear it as a side effect of field ordering.
+        let selects_machine =
+            |field: &MechanicAction| matches!(field, MechanicAction::SetMachine(_));
+        if let Some(index) = fields.iter().position(selects_machine) {
+            if fields[index + 1..].iter().any(selects_machine) {
+                return Err(RuntimeError::InvalidValue(
+                    "一次替换只能选择一台机器".into(),
+                ));
+            }
+            fields[..=index].rotate_right(1);
+        }
+        let changed = self.edit_production((project, scope, mechanic), |w, id, _, before| {
+            let before = before.ok_or(RuntimeError::InvalidOperation(
+                "不能将轨道货运替换为本地生产",
+            ))?;
+            let blank = kind
+                .default_mechanic()
+                .ok_or(RuntimeError::UnsupportedMechanic)?;
+            mechanism::write(w, id, &blank);
+            // The whole row is specified by the caller. A transient machine
+            // choice must not pick a different configuration or trim slots.
+            for action in fields {
+                mechanism::apply(w, id, mechanic, action, store)?;
+            }
+            let after = mechanism::query(w, id).expect("configured production row");
+            if let Some(store) = store {
+                crate::validate::configured_components(store, mechanic, after)?;
+            }
+            Ok(after != before)
+        })?;
+        Ok(Outcome::solve_if(changed, project, scope))
+    }
+
     /// The same controls edit an ordinary row and a local row in a universe.
     pub(super) fn edit_mechanic(
         &mut self,
@@ -26,7 +73,7 @@ impl Edit<'_> {
                 action,
                 MechanicAction::SetRecipe(_) | MechanicAction::SetResource(_)
             );
-            if !mechanism::apply(w, id, mechanic, before, action, store)? {
+            if !mechanism::apply(w, id, mechanic, action, store)? {
                 return Ok(false);
             }
             let Some(before) = before else {

@@ -187,6 +187,10 @@ fn validate_universe(
             require_id(store, PrototypeGroup::Item, "物品", item)
         }
         UniverseAction::Mechanic { action, .. } => validate_mechanic(store, action),
+        UniverseAction::ReplaceMechanic(row) => row
+            .fields
+            .iter()
+            .try_for_each(|edit| validate_mechanic(store, edit)),
         UniverseAction::SetExternalPrices { prices } => prices.iter().try_for_each(|price| {
             validate_location(store, &price.flow.location)?;
             require_flow(store, &price.flow.flow)
@@ -285,8 +289,17 @@ pub fn configured_machine(
     id: MechanicId,
     row: &Mechanic,
 ) -> Result<(), RuntimeError> {
-    check_profile_row(store, id, row)?;
+    configured_components(store, id, row.components())
+}
+
+pub(crate) fn configured_components(
+    store: &PrototypeStore,
+    id: MechanicId,
+    row: metatorio_core::mechanic::MechanicComponents<'_>,
+) -> Result<(), RuntimeError> {
+    profile::check_refs(store, id, row.references())?;
     category::check(store, id, row)?;
+
     // Stored rows and whole-row imports do not go through the individual
     // quality pickers. Never silently interpret a quality lost in a context
     // switch as the first tier. Empty references are still editable drafts.
@@ -302,21 +315,24 @@ pub fn configured_machine(
     let Some(fuel) = refs.fuel else {
         return Ok(());
     };
-    match row {
-        Mechanic::Recipe(m) if m.recipe.id.is_empty() => return Ok(()),
-        Mechanic::Mining(m) if m.resource.is_empty() => return Ok(()),
-        Mechanic::Boiler(m) if m.fluid.is_empty() => {
-            let filter = store
-                .entity(&m.boiler.id)
-                .and_then(|r| r.component::<metatorio_data::BoilerComponent>())
-                .and_then(|b| b.fluid_box.filter.as_deref());
-            if filter.is_none_or(str::is_empty) {
-                return Ok(());
-            }
-        }
-        _ => {}
+    if row.recipe.is_some_and(|recipe| recipe.id.is_empty())
+        || row.resource.is_some_and(String::is_empty)
+    {
+        return Ok(());
     }
-    burner_choice(store, id, row.components(), fuel)
+    if row.kind == metatorio_core::mechanic::MechanicKind::Boiler
+        && row.fluid.is_some_and(String::is_empty)
+    {
+        let filter = row
+            .machine
+            .and_then(|m| store.entity(&m.id))
+            .and_then(|r| r.component::<metatorio_data::BoilerComponent>())
+            .and_then(|b| b.fluid_box.filter.as_deref());
+        if filter.is_none_or(str::is_empty) {
+            return Ok(());
+        }
+    }
+    burner_choice(store, id, row, fuel)
 }
 
 /// Check the prospective fuel before a typed edit mutates the card. An empty
@@ -472,6 +488,10 @@ fn validate_factory(store: &PrototypeStore, action: &FactoryAction) -> Result<()
             FactoryContextAction::SetDebug { .. } => Ok(()),
         },
         FactoryAction::Mechanic { action, .. } => validate_mechanic(store, action),
+        FactoryAction::ReplaceMechanic(row) => row
+            .fields
+            .iter()
+            .try_for_each(|edit| validate_mechanic(store, edit)),
         // 目标 / 目标表达式 / 外部输入里都带 `DualVar`：写错物品或流体名以前会被
         // **原样写进文档**（实测 `add-to-external-input` 传 `not-a-real-item` 时那份
         // 外部输入确实进了文档、自动规划还照常报成功），所以这里逐条校验。
