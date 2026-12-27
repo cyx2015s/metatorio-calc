@@ -52,6 +52,10 @@ script.on_nth_tick(2, function(event)
     local a, b = game.forces.player, game.create_force("workshop")
     set_recipe(a, "metatorio-dense")
     set_recipe(b, "metatorio-coarse")
+    -- The editable bridge and the legacy resolved bridge can coexist.
+    -- Each has its own explicit set of expected provider interfaces.
+    write("permit", remote.call("metatorio-export", "collect_capture_v1", base,
+        "isolated-test", a.name, {"metatorio-permit"}))
     local player = query(a)
     write("player", player)
     write("workshop", query(b))

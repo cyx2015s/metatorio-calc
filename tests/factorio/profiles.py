@@ -36,6 +36,7 @@ def fixture(context, recipe):
 def verify(game, cli):
     lab = Game(game, "profile-lab", [
         ROOT / "example/extensions/factorio-bridge/metatorio-export_0.1.0",
+        ROOT / "example/extensions/recipe-permit/metatorio-permit_0.1.0",
         HERE / "metatorio-wire_0.1.0",
         HERE / "metatorio-gears_0.1.0"
     ])
@@ -56,6 +57,14 @@ def verify(game, cli):
     (lab.mods / "metatorio-gears_0.1.0/fixture.lua").write_text(f'return "{base}"\n', encoding="utf-8")
     lab.simulate(6)
     exports = lab.output / "metatorio"
+    permit = ["profile", dump, "--capture", exports / "permit.json",
+              "--compiler", ROOT / "example/extensions/recipe-permit/profile.json"]
+    original_permit, = tool("permission", *permit)["fields"]
+    assert original_permit["captured"] == "no" and original_permit["field"]["label"] == "iron-gear-wheel"
+    allowed = work / "permission-dump.json"
+    receipt = tool("permission-edit", *permit, "--set", "metatorio-permit/permission=yes", "--output", allowed)
+    assert receipt["profile"]["selections"][0]["enabled_recipes"] == ["iron-gear-wheel"]
+    assert json.loads(allowed.read_bytes())["recipe"]["iron-gear-wheel"]["enabled"] is True
     errors = json.loads((exports / "rejections.json").read_bytes())
     assert set(errors) == {"missing", "omitted", "duplicate", "wrong_interface", "estimated",
                            "wrong", "gap", "none", "ambiguous", "wire"}

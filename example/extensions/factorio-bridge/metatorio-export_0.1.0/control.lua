@@ -1,6 +1,8 @@
 -- A synchronous, opt-in snapshot. Installing the bridge never changes a
 -- force or loads any code from a project. Providers own the game semantics.
-local prefix = "metatorio-profile:"
+local profile_prefix = "metatorio-profile:"
+local capture_prefix = "metatorio-capture:"
+local translations = require("translations")
 
 local function text(value)
     return type(value) == "string" and value:find("%S") and not value:find("%c")
@@ -51,7 +53,7 @@ local function retained(src, dst)
     for k, v in pairs(src) do retained(v, dst[k]) end
 end
 
-local function snapshot(base, save, name, providers)
+local function snapshot(prefix, method, base, save, name, providers)
     assert(text(base) and #base == 16 and base:match("^%x+$"), "expected a 16-digit dump ID")
     assert(text(save) and text(name), "missing save or force")
     local force = game.forces[name]
@@ -64,7 +66,7 @@ local function snapshot(base, save, name, providers)
         assert(text(id) and script.active_mods[id], "missing provider mod " .. tostring(id))
         assert(not expected[id], "duplicate provider " .. id)
         local interface = interfaces[prefix .. id]
-        assert(interface and interface.snapshot_v1, "missing snapshot_v1 for " .. id)
+        assert(interface and interface[method], "missing " .. method .. " for " .. id)
         expected[id], ids[i] = true, id
     end
     for key in pairs(interfaces) do
@@ -76,14 +78,23 @@ local function snapshot(base, save, name, providers)
     local tick = game.tick
     local revisions = {"base@" .. script.active_mods.base, "tick=" .. tick,
                        "metatorio-export@" .. script.active_mods["metatorio-export"]}
-    local profile = {version = 1, base_context = base:lower(), save = save,
-                     force = name, selections = {}}
+    local profile = {version = 1, base_context = base:lower(), save = save, force = name}
+    if prefix == profile_prefix then profile.selections = {} else profile.providers = {} end
     for _, id in ipairs(ids) do
         revisions[#revisions + 1] = id .. "@" .. script.active_mods[id]
-        local reply = remote.call(prefix .. id, "snapshot_v1", {
+        local reply = remote.call(prefix .. id, method, {
             force = name, tick = tick, save = save, base_context = profile.base_context
         })
-        append(profile.selections, reply, id, force)
+        if profile.selections then
+            append(profile.selections, reply, id, force)
+        else
+            -- Data only. The host independently chooses which compilers
+            -- it trusts. A capture cannot supply a script or a file path.
+            assert(type(reply) == "table" and next(reply), id .. ": empty capture")
+            profile.providers[#profile.providers + 1] = {
+                id = id, version = script.active_mods[id], payload = reply
+            }
+        end
     end
     profile.revision = table.concat(revisions, " ")
     local json = helpers.table_to_json(profile)
@@ -97,19 +108,33 @@ local function collect(...)
     return {error = tostring(result)}
 end
 
-remote.add_interface("metatorio-export", {collect_v1 = collect})
+local function resolved(...)
+    return collect(profile_prefix, "snapshot_v1", ...)
+end
+
+local function captured(...)
+    return collect(capture_prefix, "capture_v1", ...)
+end
+
+remote.add_interface("metatorio-export", {collect_v1 = resolved, collect_capture_v1 = captured})
 
 -- Only the local player issuing this command receives a file. No arbitrary
 -- destination, server-side request or automatic per-tick publication.
-commands.add_command("metatorio-profile", "<dump-id> <save-id> <mod1> [mod2 ...]", function(event)
+local function export(event, method, kind)
     local player = event.player_index and game.get_player(event.player_index)
-    if not player then return end
+    if not player or not player.connected then return end
+    if kind == "capture" and translations.busy(player.index) then
+        player.print("Metatorio: a capture is already being translated.")
+        return
+    end
     local args = {}
     for word in (event.parameter or ""):gmatch("%S+") do args[#args + 1] = word end
     local base, save = table.remove(args, 1), table.remove(args, 1)
-    local result = collect(base, save, player.force.name, args)
+    local result = method(base, save, player.force.name, args)
     if result.error then player.print("Metatorio: " .. result.error) return end
-    local path = "metatorio/profile-" .. player.index .. "-" .. game.tick .. ".json"
-    helpers.write_file(path, result.json, false, player.index)
-    player.print("Metatorio: script-output/" .. path)
-end)
+    local path = "metatorio/" .. kind .. "-" .. player.index .. "-" .. game.tick .. ".json"
+    translations.export(player, path, result.json, kind == "capture" and capture_prefix or nil)
+end
+local usage = "<dump-id> <save-id> <mod1> [mod2 ...]"
+commands.add_command("metatorio-profile", usage, function(event) export(event, resolved, "profile") end)
+commands.add_command("metatorio-capture", usage, function(event) export(event, captured, "capture") end)

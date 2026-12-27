@@ -15,14 +15,20 @@ def write(path, data):
 
 
 class Game:
-    def __init__(self, executable, name, packages, *, quality=False, space_age=False):
+    def __init__(self, executable, name, packages, *, quality=False, space_age=False,
+                 work=None, archives=(), timeout=180):
         self.game = Path(executable).resolve(strict=True)
+        self.timeout = timeout
         data = self.game.parents[2] / "data"
         if not (data / "base/info.json").is_file():
             raise ValueError(f"Cannot locate base prototypes in {data}")
-        parent = ROOT / "target"
-        parent.mkdir(exist_ok=True)
-        self.work = Path(tempfile.mkdtemp(prefix=f"factorio-{name}-", dir=parent))
+        if work is None:
+            parent = ROOT / "target"
+            parent.mkdir(exist_ok=True)
+            self.work = Path(tempfile.mkdtemp(prefix=f"factorio-{name}-", dir=parent))
+        else:
+            self.work = Path(work).resolve()
+            self.work.mkdir(parents=True, exist_ok=False)
         print(f"Private working directory: {self.work}", flush=True)
         self.mods = self.work / "mods"
         self.output = self.work / "write-data/script-output"
@@ -34,6 +40,14 @@ class Game:
         quality = quality or space_age
         states = {"base": True, "space-age": space_age, "elevated-rails": space_age,
                   "quality": quality, "recycler": quality}
+        # Only explicitly supplied, versioned archives. Never copy a player's
+        # mod list, startup settings or unpacked overrides.
+        for archive in archives:
+            mod, _, version = archive.stem.rpartition("_")
+            if archive.suffix != ".zip" or not mod or not version or mod in states:
+                raise ValueError(f"Invalid or duplicate test archive: {archive.name}")
+            shutil.copyfile(archive, self.mods / archive.name)
+            states[mod] = True
         for folder in packages:
             info = json.loads((folder / "info.json").read_bytes())
             mod = info["name"]
@@ -57,7 +71,7 @@ class Game:
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("METATORIO_")}
         result = subprocess.run(command, cwd=self.work, env=env, stdin=subprocess.DEVNULL,
                                 capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                                timeout=180)
+                                timeout=self.timeout)
         (self.work / f"{label}.out").write_bytes(result.stdout)
         (self.work / f"{label}.err").write_bytes(result.stderr)
         return result
