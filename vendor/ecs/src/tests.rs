@@ -50,6 +50,8 @@ fn stale_and_foreign_handles_do_not_touch_the_new_occupant() {
         assert!(catch_unwind(AssertUnwindSafe(|| w.insert(rejected, 6_u32))).is_err());
         assert!(!w.contains(rejected));
         assert_eq!(w.get::<u32>(rejected), None);
+        assert_eq!(w.reader::<u32>()(rejected), None);
+        assert_eq!(w.reader::<u32>()(b), Some(&4));
         assert_eq!(w.get_mut::<u32>(rejected), None);
         assert_eq!(w.remove::<u32>(rejected), None);
         assert!(!w.despawn(rejected));

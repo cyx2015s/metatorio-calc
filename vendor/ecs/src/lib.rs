@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod entity;
+mod hash;
 mod membership;
 mod sparse;
 
@@ -37,7 +38,7 @@ impl<T: Send + Sync + 'static> Column for SparseSet<T> {
 pub struct World {
     ids: EntityAllocator,
     members: Membership,
-    indices: HashMap<TypeId, usize>,
+    indices: HashMap<TypeId, usize, hash::TypeIdHasher>,
     columns: Vec<Box<dyn Column>>,
 }
 
@@ -114,6 +115,15 @@ impl World {
     fn column<T: 'static>(&self) -> Option<&SparseSet<T>> {
         let id = self.indices.get(&TypeId::of::<T>())?;
         (&*self.columns[*id] as &dyn Any).downcast_ref()
+    }
+
+    /// Resolve a column once for a group traversal or join. The returned
+    /// borrow prevents mutation and still checks world and generation.
+    pub fn reader<'a, T: Send + Sync + 'static>(
+        &'a self,
+    ) -> impl Fn(Entity) -> Option<&'a T> + Copy + 'a {
+        let set = self.column::<T>();
+        move |id| set?.get(id)
     }
 
     /// Return None for missing components, stale handles or foreign worlds.
