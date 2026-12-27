@@ -77,8 +77,7 @@ impl Exposure {
         }
         let nominal = rm
             .module_config
-            .beacons
-            .iter()
+            .placed_beacons(ctx.prototype, &rm.machine.id)
             .map(|c| c.count)
             .sum::<usize>();
         if nominal > 64 {

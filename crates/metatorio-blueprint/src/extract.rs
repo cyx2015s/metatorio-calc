@@ -355,9 +355,8 @@ pub(crate) fn unsplit_plan(
     let nearby = active.iter().find_map(|row| match row.mechanic {
         Mechanic::Recipe(r) => r
             .module_config
-            .beacons
-            .iter()
-            .find(|c| c.count > 0)
+            .placed_beacons(store, &r.machine.id)
+            .next()
             .cloned(),
         _ => None,
     });
@@ -428,13 +427,14 @@ pub(crate) fn unsplit_plan(
                 let machine_count = (sol.amount - 1e-9).ceil().max(1.0) as usize;
                 let machine_modules: Vec<(String, String)> = rm
                     .module_config
-                    .modules
+                    .placed_modules(store, &rm.machine.id)
                     .iter()
                     .map(|m| (m.id.clone(), m.quality.clone()))
                     .collect();
 
-                let mut towers = rm.module_config.beacons.iter().filter(|b| b.count > 0);
-                let beacon = if let Some(bc) = towers.next() {
+                let mut towers = rm.module_config.placed_beacons(store, &rm.machine.id);
+                let local = towers.next();
+                let beacon = if let Some(bc) = local {
                     let unsupported = || ExtractError::UnsupportedBeacon(rm.recipe.id.clone());
                     if towers.next().is_some() {
                         return Err(unsupported());
@@ -470,12 +470,7 @@ pub(crate) fn unsplit_plan(
                 };
 
                 if !options.search.fixed_beacons
-                    && let Some(field) = rm
-                        .module_config
-                        .beacons
-                        .iter()
-                        .find(|b| b.count > 0)
-                        .or(nearby.as_ref())
+                    && let Some(field) = local.or(nearby.as_ref())
                     && let Some(mut profile) = capacity::Exposure::new(rm, &flows, &ctx, field)
                 {
                     if let Some(max) =

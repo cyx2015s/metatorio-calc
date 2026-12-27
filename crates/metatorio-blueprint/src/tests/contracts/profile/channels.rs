@@ -181,3 +181,63 @@ fn the_plan_cannot_hide_an_added_tower_even_if_its_type_was_never_planned() {
         "{result:?}"
     );
 }
+
+#[test]
+fn dormant_equipment_does_not_enter_blueprint_or_neighbour_exposure() {
+    let mut base = base_dump();
+    base["assembling-machine"]["press"]["effect_receiver"]["uses_module_effects"] = false.into();
+    base["module"]["boost"] = json!({"category":"speed","tier":1,"effect":{"speed":0.5}});
+    base["beacon"]["wide"] = json!({
+        "name":"wide","collision_box":[[-2.2,-2.2],[2.2,2.2]],
+        "supply_area_distance":3,"module_slots":2,"distribution_effectivity":1,
+        "energy_source":{"type":"electric"},"energy_usage":"1MW"
+    });
+    let raw = serde_json::to_vec(&base).unwrap();
+    let rules = json!({
+        "version":2,"base_context":context_id(&raw),"save":"fixture","force":"player","revision":"1",
+        "selections":[{"source":"demo","choice":"off","disable_beacons":["press"]}]
+    });
+    let effective =
+        serde_json::from_slice(&materialize(&raw, &rules.to_string()).unwrap()).unwrap();
+    let store = PrototypeStore::load(&effective).unwrap();
+    let ports = FluidPortRegistry::from_raw_dump(&effective);
+    let game = GameState::default();
+    let mut options = LayoutOptions::default();
+    let (mut doc, status) = solved(&[("basic", "press", 1.)]);
+    let clean = production_plan(&doc, &status, &store, &ports, &game, &options).unwrap();
+    let Mechanic::Recipe(row) = &mut doc.mechanics[0].mechanic else {
+        unreachable!()
+    };
+    row.module_config.modules.push("boost".into());
+    row.module_config.beacons = vec![
+        BeaconConfig {
+            beacon: "wide".into(),
+            ..Default::default()
+        };
+        2
+    ];
+    let saved = doc.mechanics[0].mechanic.clone();
+    for fixed in [false, true] {
+        options.search.fixed_beacons = fixed;
+        let extracted =
+            crate::extract::unsplit_plan(&doc, &status, &store, &ports, &game, &options).unwrap();
+        assert_eq!(extracted.plan.branches, clean.branches);
+        assert!(extracted.exposures.iter().all(Option::is_none));
+        assert!(extracted.curves.iter().all(Option::is_none));
+    }
+    let generated =
+        build_factory_blueprint(&doc, &status, &store, &ports, &game, &options).unwrap();
+    assert!(
+        generated.verification.passed,
+        "{:?}",
+        generated.verification
+    );
+    assert!(
+        generated
+            .blueprint
+            .entities
+            .iter()
+            .all(|e| e.name != "wide" && e.items.iter().all(|i| i.id.name != "boost"))
+    );
+    assert_eq!(doc.mechanics[0].mechanic, saved);
+}

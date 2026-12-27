@@ -20,7 +20,7 @@ fn store() -> PrototypeStore {
             "beacon_counter":counter, "profile":[1,0.5,0.25],
             "distribution_effectivity":1, "module_slots":1, "allowed_effects":["speed"],
             "collision_box":[[-1,-1],[1,1]],
-            "energy_usage":"10kW","energy_source":{"type":"electric"}
+            "energy_usage":"10kW","energy_source":{"type":"electric"},"heating_energy":"12kW"
         })
     };
     let raw = serde_json::to_vec(&json!({
@@ -136,4 +136,33 @@ fn receiver_and_recipe_restrictions_apply_before_the_intrinsic_effect() {
     let mut row = recipe("plant");
     row.recipe = "limited".into();
     check(&ctx, row, 1.125, 1., 154., 1.);
+}
+
+#[test]
+fn dormant_towers_change_neither_flows_nor_cost() {
+    let store = store();
+    let game = GameState {
+        entities_require_heating: true,
+        ..Default::default()
+    };
+    let ctx = Context::new(&store, &game);
+    let column = |row| {
+        expand([((), &Mechanic::Recipe(row))], &ctx)
+            .variables
+            .remove(0)
+    };
+    let mut row = recipe("isolated");
+    row.module_config.modules.push("boost".into());
+    let clean = column(row.clone());
+    row.module_config.beacons.push(BeaconConfig {
+        beacon: "total".into(),
+        share: 2.,
+        ..Default::default()
+    });
+    assert_eq!(column(row.clone()), clean);
+    // Restore reception. Even an empty 2x2 tower shared by two machines
+    // now costs each receiver two tiles, 5 kW of power and 6 kW of heating.
+    row.machine = "plain".into();
+    check(&ctx, row.clone(), 1.625, 1., 129., 3.);
+    assert_eq!(column(row).flow[&DualVar::Heat], -6000.);
 }

@@ -240,6 +240,47 @@ pub fn check_beacons(store: &PrototypeStore, beacons: &[BeaconConfig]) -> Result
     Ok(())
 }
 
+fn machine_host<'a>(store: &'a PrototypeStore, machine: &str) -> Option<ModuleHost<'a>> {
+    let record = store.entity(machine)?;
+    record
+        .component()
+        .map(|m| ModuleHost::Crafting(m, None))
+        .or_else(|| record.component().map(ModuleHost::Drill))
+}
+
+impl ModuleConfig {
+    /// Saved templates survive a receiver change. Only the physical towers
+    /// assigned to this row cost power, heating and space or enter its layout.
+    pub fn placed_beacons(
+        &self,
+        store: &PrototypeStore,
+        machine: &str,
+    ) -> impl Iterator<Item = &BeaconConfig> {
+        let mut towers = self.beacons.as_slice();
+        if !towers.is_empty()
+            && machine_host(store, machine)
+                .and_then(ModuleHost::receiver)
+                .is_some_and(|r| !r.uses_beacon_effects)
+        {
+            towers = &[];
+        }
+        towers.iter().filter(|b| b.count > 0)
+    }
+
+    /// Keep dormant modules in the project, out of blueprint insert requests.
+    pub fn placed_modules(&self, store: &PrototypeStore, machine: &str) -> &[IdWithQuality] {
+        if !self.modules.is_empty()
+            && machine_host(store, machine)
+                .and_then(ModuleHost::receiver)
+                .is_some_and(|r| !r.uses_module_effects)
+        {
+            &[]
+        } else {
+            &self.modules
+        }
+    }
+}
+
 /// Templates have no receiver. Resolve channels only when the actual machine
 /// is known, and leave unused tower rows on non-receiving machines inert.
 pub fn beacon_channel_rules<'a>(
@@ -247,12 +288,8 @@ pub fn beacon_channel_rules<'a>(
     machine: &str,
 ) -> Option<metatorio_data::store::ForceRules<'a>> {
     let rules = store.restrictions().filter(|r| r.has_beacon_channels())?;
-    let record = store.entity(machine)?;
-    let host = record
-        .component()
-        .map(|m| ModuleHost::Crafting(m, None))
-        .or_else(|| record.component().map(ModuleHost::Drill))?;
-    host.receiver()
+    machine_host(store, machine)?
+        .receiver()
         .is_none_or(|r| r.uses_beacon_effects)
         .then_some(rules)
 }
@@ -277,14 +314,7 @@ pub fn check_beacon_channels(
 }
 
 pub fn effective_module_slots(store: &PrototypeStore, machine: &str, quality: &str) -> usize {
-    let Some(record) = store.entity(machine) else {
-        return 0;
-    };
-    record
-        .component::<CraftingMachineComponent>()
-        .map(|m| ModuleHost::Crafting(m, None))
-        .or_else(|| record.component().map(ModuleHost::Drill))
-        .map_or(0, |m| m.slots(store, quality))
+    machine_host(store, machine).map_or(0, |m| m.slots(store, quality))
 }
 
 pub fn effective_beacon_module_slots(store: &PrototypeStore, id: &IdWithQuality) -> usize {

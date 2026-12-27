@@ -2104,7 +2104,11 @@ pub(super) fn accepts(
         if let metatorio_core::Mechanic::Recipe(r) = &entry.mechanic {
             // Beacon banks have their own structured packer. They remain
             // available when the free placement budget is zero.
-            if r.module_config.beacons.iter().any(|b| b.count > 0) {
+            if r.module_config
+                .placed_beacons(store, &r.machine.id)
+                .next()
+                .is_some()
+            {
                 return true;
             }
             count += 1;

@@ -91,6 +91,20 @@ pub fn expand<'a, C>(
     expansion
 }
 
+fn beacon_load(
+    store: &PrototypeStore,
+    machine: &str,
+    config: Option<&ModuleConfig>,
+    value: impl Fn(&str) -> f64,
+) -> f64 {
+    config.map_or(0., |modules| {
+        modules
+            .placed_beacons(store, machine)
+            .map(|b| value(&b.beacon.id) * b.count as f64 / b.share.max(1.))
+            .sum()
+    })
+}
+
 /// 每单位机制实际占用实体的持续供暖功率（W）。独立于工作速度、插件能耗
 /// 和品质；在机制展开后叠加，避免被产出倍率缩放或覆盖已有热流。
 pub fn mechanic_heating(ctx: &Context, mechanic: &Mechanic) -> f64 {
@@ -99,13 +113,6 @@ pub fn mechanic_heating(ctx: &Context, mechanic: &Mechanic) -> f64 {
     }
     let entity = |name: &str| {
         entity_component(ctx, name).map_or(0.0, |entity| entity.heating_energy().amount * 60.0)
-    };
-    let beacons = |modules: &ModuleConfig| {
-        modules
-            .beacons
-            .iter()
-            .map(|beacon| entity(&beacon.beacon.id) * beacon.count as f64 / beacon.share.max(1.0))
-            .sum::<f64>()
     };
     let refs = mechanic.references();
     if let Some(machine) = refs.machine {
@@ -116,7 +123,7 @@ pub fn mechanic_heating(ctx: &Context, mechanic: &Mechanic) -> f64 {
                     balance.recommended_accumulators * entity(&panel.accumulator.id)
                 })
             }
-            _ => main + refs.modules.map_or(0.0, beacons),
+            _ => main + beacon_load(ctx.prototype, &machine.id, refs.modules, entity),
         };
     }
     // A growing plant is heated, not an extra tower. Commodity conversions
@@ -147,16 +154,9 @@ fn entity_area(store: &PrototypeStore, name: &str) -> Option<f64> {
 /// - 其余（种植/物品燃料/发射）：固定 16.0。
 pub fn instance_cost(store: &PrototypeStore, mechanic: &Mechanic) -> f64 {
     let area = |name: &str| entity_area(store, name).unwrap_or(16.0);
-    let beacon_area = |config: &ModuleConfig| -> f64 {
-        config
-            .beacons
-            .iter()
-            .map(|beacon| area(&beacon.beacon.id) * beacon.count as f64 / beacon.share.max(1.0))
-            .sum()
-    };
     let refs = mechanic.references();
     if let Some(machine) = refs.machine {
-        return area(&machine.id) + refs.modules.map_or(0.0, beacon_area);
+        return area(&machine.id) + beacon_load(store, &machine.id, refs.modules, area);
     }
     match mechanic {
         // 每秒销毁 1 个物品 ≈ 1/16 格（一台机械臂/一段传送带的吞吐量级）。

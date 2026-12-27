@@ -239,7 +239,11 @@ pub(super) fn extract(
                 && row.flows.len() <= 2
                 && !matches!(rm.fuel, Some(metatorio_core::Fuel::Item { .. }))
                 && !meta.fluid_powered(machine))
-            || rm.module_config.beacons.iter().any(|b| b.count > 0)
+            || rm
+                .module_config
+                .placed_beacons(store, machine)
+                .next()
+                .is_some()
         {
             return Err(format!("暂不支持设备配置 {machine}"));
         }
@@ -298,7 +302,7 @@ pub(super) fn extract(
             machine_count: (sol.amount - 1e-9).ceil().max(1.0) as usize,
             machine_modules: rm
                 .module_config
-                .modules
+                .placed_modules(store, machine)
                 .iter()
                 .map(|m| (m.id.clone(), m.quality.clone()))
                 .collect(),
