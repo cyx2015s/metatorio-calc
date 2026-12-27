@@ -29,7 +29,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
     const towerSlots = { beacon_module_slots: 2, module_slots_by_quality: { rare: 3 } };
     ipc.invoke = async (command, args) => {
       if (command === 'sync_document') {
-        return { ...await invoke(command, args), revision: game.revision, context_generations: [[1, game.generation]] };
+        const stamps = [[1, game.generation]];
+        return { ...await invoke(command, args), revision: game.revision,
+          context_generations: game.offline ? [] : stamps, offline_generations: game.offline ? stamps : [] };
       }
       if (command === 'mechanic_options' && (args.field === 'module' || args.field?.['beacon-module'])) {
         const options = await invoke(command, args);
@@ -43,6 +45,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
         return { ...options, slots };
       }
       if (command === 'prototype_detail') {
+        if (game.offline) return null;
         const detail = await invoke(command, args);
         if (args.kind === 'beacon') return { ...detail, ...towerSlots };
         if (args.kind === 'machine' || args.kind === 'mining-machine') {
@@ -70,7 +73,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
       if (action['replace-config']) mechanic.module_config = structuredClone(action['replace-config'].config);
       else if (action['set-beacon-count']) row.count = action['set-beacon-count'].count;
       else if (action['set-beacon-share']) row.share = action['set-beacon-share'].share;
-      else if (action['set-beacon-module-count']) row.modules[0][1] = action['set-beacon-module-count'].count;
+      else if (action['set-beacon-module-count']) {
+        const { module, count } = action['set-beacon-module-count'];
+        row.modules[module][1] = count;
+      }
       else throw Error('unexpected module action: ' + JSON.stringify(action));
       const revision = ++game.revision;
       if (game.interleave) game.revision++;
@@ -211,6 +217,51 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
       module: { 'replace-config': { config: filled } },
     } } },
   } }, 'original clipboard survives target truncation and later edits');
+
+  // Like runtime/tests/module_config.rs, import an overloaded tower.
+  // Two normal beacons have four slots. Improving [6, 2] to [4, 2]
+  // must be possible without clearing either stack or changing the towers.
+  await page.evaluate(async () => {
+    const tower = window.__layoutDocument.projects[0].universes[0].mechanics[0].mechanic.mechanic.module_config.beacons[0];
+    tower.beacon.quality = 'normal';
+    tower.count = 2;
+    tower.modules[0][1] = 6;
+    tower.modules.push([structuredClone(tower.modules[0][0]), 2]);
+    window.game.revision++;
+    await window.game.runtime.refresh();
+  });
+  const firstStack = total.first();
+  const quantity = async value => {
+    await firstStack.fill(String(value));
+    await firstStack.press('Tab');
+    await idle();
+  };
+  await total.nth(1).waitFor();
+  assert.equal(await firstStack.inputValue(), '6');
+  await quantity(4);
+  assert.equal((await attempts()).length, writes.length + 1, 'allow a partial repair');
+  await quantity(5);
+  await panel.getByText(/超出槽位上限.*2 座塔 × 每塔 2 槽 = 4/).waitFor();
+  assert.equal(await firstStack.inputValue(), '4');
+  assert.equal((await attempts()).length, writes.length + 1, 'still reject growth above capacity');
+
+  const generation = await page.evaluate(async () => {
+    window.game.offline = true;
+    window.game.generation++;
+    await window.game.runtime.refresh();
+    return window.game.generation;
+  });
+  await quantity(2);
+  assert.equal(await firstStack.inputValue(), '2');
+  await quantity(3);
+  await panel.getByText(/插件塔或游戏数据已变更或不可用/).waitFor();
+  assert.equal(await firstStack.inputValue(), '2');
+  await quantity(0);
+  assert.equal(await total.nth(1).inputValue(), '2');
+  const repairs = (await attempts()).slice(writes.length);
+  assert.deepEqual(repairs.map(a => a.action['set-beacon-module-count']),
+    [4, 2, 0].map(count => ({ beacon: 0, module: 0, count })));
+  assert.deepEqual(repairs.slice(1).map(a => a.expected.context_generation), [generation, generation]);
   assert.deepEqual(errors, []);
   console.log('Atomic module editor passed: factory and universe, quality slots, focus guards and delayed responses.');
 }).catch(error => { console.error(error); process.exitCode = 1; });

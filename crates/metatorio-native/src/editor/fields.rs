@@ -92,11 +92,10 @@ struct Slots {
 
 impl Slots {
     fn read(store: Option<&PrototypeStore>, m: MechanicComponents<'_>) -> Option<Self> {
-        let store = store?;
         let installed = m.modules?.modules.clone();
-        // Keep stale installed rows removable even if the old recipient
-        // cannot be resolved in this catalogue.
-        let options = module_options(store, m, None).ok().flatten();
+        // Removing a saved module only needs its position. Installing a
+        // replacement requires a known recipient in a loaded catalogue.
+        let options = store.and_then(|s| module_options(s, m, None).ok().flatten());
         let capacity = options.as_ref().map_or(0, |options| options.slots);
         if capacity == 0 && installed.is_empty() {
             return None;
@@ -106,7 +105,7 @@ impl Slots {
             capacity,
             index: 0,
             choices,
-            qualities: editor_qualities(Some(store)),
+            qualities: editor_qualities(store),
             chosen: installed.first().cloned(),
             installed,
         })
@@ -118,11 +117,15 @@ impl Slots {
 
     fn show(&mut self, ui: &mut Ui) -> Option<MechanicAction> {
         ui.separator();
-        ui.strong(format!(
-            "插件   {} / {}",
-            self.installed.len(),
-            self.capacity
-        ));
+        if self.capacity == 0 {
+            ui.strong(format!("已装插件   {} · 仅可移除", self.installed.len()));
+        } else {
+            ui.strong(format!(
+                "插件   {} / {}",
+                self.installed.len(),
+                self.capacity
+            ));
+        }
         ui.horizontal_wrapped(|ui| {
             if self.changed() {
                 ui.disable();
@@ -159,7 +162,11 @@ impl Slots {
                     );
                 }
             });
-        if let Some(module) = &mut self.chosen {
+        if self.capacity == 0 {
+            if let Some(module) = &self.chosen {
+                ui.weak(format!("品质 {}", module.quality));
+            }
+        } else if let Some(module) = &mut self.chosen {
             ComboBox::from_id_salt("quality")
                 .width(ui.available_width())
                 .selected_text(&module.quality)
@@ -174,7 +181,7 @@ impl Slots {
                 && self.choices.contains(&v.id)
                 && self.qualities.contains(&v.quality)
         });
-        if !available {
+        if !available && self.capacity > 0 {
             ui.colored_label(WARN, "当前原型不支持此插件、槽位或品质。");
         }
         if ui

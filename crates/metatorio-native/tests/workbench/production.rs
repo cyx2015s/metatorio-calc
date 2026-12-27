@@ -181,6 +181,50 @@ fn a_missing_grade_requires_an_explicit_choice_even_if_only_normal_exists() {
 }
 
 #[test]
+fn an_installed_module_can_be_removed_without_its_machine_or_catalogue() {
+    fn installed(rt: &Runtime, scope: Scope) -> &[IdWithQuality] {
+        let rows = rt.state().read_scope(P, scope.target).unwrap();
+        &rows.row(0).local().unwrap().modules.unwrap().modules
+    }
+
+    let factory = Scope::new(P, FactoryId(2));
+    let universe = Scope::new(P, UniverseId(2));
+    let modules = [IdWithQuality::new("retired", "rare"), "spare".into()];
+    for (scope, other) in [(factory, universe), (universe, factory)] {
+        for offline in [true, false] {
+            let mut rt = paired(json!({
+                "type":"recipe","machine":IdWithQuality::from("press"),
+                "recipe":IdWithQuality::from("plate"),"module_config":{"modules":modules}
+            }));
+            if offline {
+                rt.remove_context("demo");
+            } else {
+                rt.install_context("demo".into(), PrototypeStore::load(&json!({})).unwrap());
+            }
+            let mut f = Frame::new(&rt);
+            f.editor.select(scope);
+            f.events(vec![]);
+            f.click("retired");
+            f.click("空槽");
+            assert!(f.editor.has_draft());
+            assert_eq!(installed(&rt, scope), modules);
+            f.click("应用插件");
+            let clear = ModuleAction::SetModuleSlot {
+                slot: 0,
+                module: None,
+            };
+            apply(&mut f, &mut rt, scope.edit(M, MechanicAction::Module(clear)));
+            assert_eq!(installed(&rt, scope), &modules[1..]);
+            assert_eq!(installed(&rt, other), modules);
+            rt.undo().unwrap();
+            assert_eq!(installed(&rt, scope), modules);
+            rt.redo().unwrap();
+            assert_eq!(installed(&rt, scope), &modules[1..]);
+        }
+    }
+}
+
+#[test]
 fn retooling_previews_module_loss_and_resets_it_when_the_choice_changes() {
     let mut rt = paired(
         json!({"type":"recipe","machine":IdWithQuality::from("press"),

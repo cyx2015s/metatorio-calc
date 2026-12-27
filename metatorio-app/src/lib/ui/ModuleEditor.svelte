@@ -168,7 +168,9 @@
       if (!Number.isSafeInteger(value) || value < 0 || underflowed(input)) {
         return reject("插件数量必须是不小于 0 的整数");
       }
-      if (value > 0) {
+      // An imported tower can be overloaded or its prototype unavailable.
+      // Match tower_edit: a decrease need not fix the whole row at once.
+      if (value > read()) {
         const detail = await runtime.getDetail("beacon", row.beacon.id);
         if (!unchanged()) return;
         const perBeacon = moduleSlots(detail, row.beacon.quality);
