@@ -2378,7 +2378,7 @@ impl FactoryTemplate {
                 .iter()
                 .zip(&f.target_expressions)
                 .all(|(a, b)| a.terms == b.terms)
-            && old.mechanics == f.mechanics
+            && (old.mechanics.same_storage(&f.mechanics) || old.mechanics == f.mechanics)
     }
 }
 
@@ -2579,9 +2579,8 @@ fn solve_document(
             lp,
             variable_costs,
         });
-        if let Ok(mut guard) = slot.lock() {
-            *guard = Some(next);
-        }
+        // A retired matrix can be large. Release it after unlocking the slot.
+        let _retired = slot.lock().ok().and_then(|mut guard| guard.replace(next));
     }
     Ok(result)
 }

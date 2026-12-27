@@ -82,6 +82,7 @@ impl AnalysisSnapshot {
                     return Err(unsolved());
                 };
                 let doc = &snapshot.factory_doc;
+                let mut trial = None;
                 let witnesses = verify_deletion(
                     &usage,
                     doc.mechanics.iter().map(|e| e.id),
@@ -89,10 +90,11 @@ impl AnalysisSnapshot {
                     removing && !doc.budgets.is_empty(),
                     cost,
                     |ids| {
-                        let mut probe = snapshot.clone();
+                        let probe = trial.get_or_insert_with(|| snapshot.clone());
+                        probe.factory_doc.mechanics = doc.mechanics.clone();
                         probe.factory_doc.mechanics.retain(|e| ids.contains(&e.id));
                         match solve_document(
-                            &probe,
+                            probe,
                             std::borrow::Cow::Borrowed(&game),
                             None,
                             None,
@@ -131,6 +133,7 @@ impl AnalysisSnapshot {
                     .into_iter()
                     .map(|m| (m.mechanic, m.amount))
                     .collect();
+                let mut trial = None;
                 let witnesses = verify_deletion(
                     &usage,
                     doc.mechanics.iter().map(|e| e.id),
@@ -138,9 +141,10 @@ impl AnalysisSnapshot {
                     removing && !doc.budgets.is_empty(),
                     cost,
                     |ids| {
-                        let mut probe = doc.clone();
+                        let probe = trial.get_or_insert_with(|| doc.clone());
+                        probe.mechanics = doc.mechanics.clone();
                         probe.mechanics.retain(|e| ids.contains(&e.id));
-                        match solve_universe_probe(&inputs, &probe)
+                        match solve_universe_probe(&inputs, probe)
                             .map_err(RuntimeError::InvalidValue)?
                             .status
                         {

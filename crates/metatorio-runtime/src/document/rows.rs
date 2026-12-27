@@ -13,6 +13,28 @@ use std::{
 pub struct MechanicRows<T>(Arc<Vec<T>>);
 
 impl<T> MechanicRows<T> {
+    pub(crate) fn same_storage(&self, rhs: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &rhs.0)
+    }
+
+    /// Cleanup probes start with a shared frozen table. Keep the shared
+    /// handle for a no-op and never clone a row the probe will discard.
+    pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool)
+    where
+        T: Clone,
+    {
+        if let Some(rows) = Arc::get_mut(&mut self.0) {
+            rows.retain(keep);
+            return;
+        }
+        let Some(first) = self.iter().position(|row| !keep(row)) else {
+            return;
+        };
+        let mut rows = self[..first].to_vec();
+        rows.extend(self[first + 1..].iter().filter(|row| keep(row)).cloned());
+        *self = rows.into();
+    }
+
     /// Discarding an entire shared view must not first copy all its rows.
     pub fn clear(&mut self) {
         if let Some(rows) = Arc::get_mut(&mut self.0) {
@@ -96,5 +118,46 @@ impl<T> FrozenRows<T> {
         let rows = Arc::new(build());
         *slot = Arc::downgrade(&rows);
         MechanicRows(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    struct Row<'a>(usize, &'a Cell<usize>);
+    impl Clone for Row<'_> {
+        fn clone(&self) -> Self {
+            self.1.set(self.1.get() + 1);
+            Row(self.0, self.1)
+        }
+    }
+
+    #[test]
+    fn shared_cleanup_clones_only_survivors_and_visits_each_row_once() {
+        let copied = Cell::new(0);
+        let table: MechanicRows<_> = (0..10_000).map(|i| Row(i, &copied)).collect();
+        let mut trial = table.clone();
+        let mut visited = 0;
+        trial.retain(|row| {
+            assert_eq!(row.0, visited);
+            visited += 1;
+            matches!(row.0, 0 | 1 | 9_999)
+        });
+        assert_eq!(visited, 10_000);
+        assert_eq!(copied.get(), 3);
+        assert_eq!(table.len(), 10_000);
+        assert_eq!(trial.iter().map(|r| r.0).collect::<Vec<_>>(), [0, 1, 9_999]);
+        trial.retain(|row| row.0 != 1);
+        assert_eq!(copied.get(), 3);
+        assert_eq!(trial.len(), 2);
+
+        let mut all = table.clone();
+        all.retain(|_| true);
+        assert!(Arc::ptr_eq(&table.0, &all.0));
+        all.retain(|_| false);
+        assert!(all.is_empty());
+        assert_eq!(copied.get(), 3);
     }
 }
