@@ -66,7 +66,7 @@ fn check_transfers(
             if !b.is_direct_drop
                 || from.1 != RECYCLER_CHUTE
                 || lanes.outgoing.get(source).is_none_or(|v| v.len() != 1)
-                || ports.changes_quality(&b.machine_modules)
+                || ports.changes_quality(b)
             {
                 return Err(fault());
             }

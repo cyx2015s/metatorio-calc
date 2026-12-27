@@ -285,14 +285,8 @@ pub(crate) fn check_profile_recipes(
     ports
         .check_profile(Some(store))
         .map_err(ExtractError::Mechanic)?;
-    if !store.has_recipe_replacements() {
-        return Ok(());
-    }
-    for entry in factory.mechanics.iter().filter(|entry| entry.enabled) {
-        metatorio_runtime::validate::check_profile_row(store, None, &entry.mechanic)
-            .map_err(|error| ExtractError::Mechanic(format!("机制 #{}：{error}", entry.id.0)))?;
-    }
-    Ok(())
+    metatorio_runtime::validate::check_profile_factory(store, factory)
+        .map_err(|error| ExtractError::Mechanic(error.to_string()))
 }
 
 /// Return the solved production rows before physical partitioning. This
@@ -484,7 +478,9 @@ pub(crate) fn unsplit_plan(
                         .or(nearby.as_ref())
                     && let Some(mut profile) = capacity::Exposure::new(rm, &flows, &ctx, field)
                 {
-                    if let Some(max) = proto_meta.receiver_limit() {
+                    if let Some(max) =
+                        proto_meta.receiver_limit_for(&rm.machine.id, &field.beacon.id)
+                    {
                         profile.limit_receivers(max);
                     }
                     // With one receiver and a single transmitter there is

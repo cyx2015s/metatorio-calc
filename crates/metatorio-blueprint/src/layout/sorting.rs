@@ -66,10 +66,7 @@ impl<'a> Sorter<'a> {
             return None;
         }
         let n = b.item_outputs.len();
-        let mixed_quality = ports.changes_quality(&b.machine_modules)
-            || b.beacon
-                .as_ref()
-                .is_some_and(|t| ports.changes_quality(&t.modules_per_beacon))
+        let mixed_quality = ports.changes_quality(b)
             || b.item_outputs
                 .iter()
                 .any(|(k, _)| k.split_once('@').map_or("normal", |(_, q)| q) != b.recipe_quality);

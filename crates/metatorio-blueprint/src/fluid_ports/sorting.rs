@@ -111,10 +111,27 @@ impl FluidPortRegistry {
             && spec.max_stack > 1)
             .then(|| spec.hand(tech, None))
     }
-    pub(crate) fn changes_quality(&self, modules: &[(String, String)]) -> bool {
+    fn has_quality_module(&self, modules: &[(String, String)]) -> bool {
         modules
             .iter()
             .any(|(k, _)| self.sorting.quality_modules.contains(k))
+    }
+    pub(crate) fn machine_changes_quality(
+        &self,
+        machine: &str,
+        modules: &[(String, String)],
+    ) -> bool {
+        self.has_quality_module(modules)
+            || self.profile.as_ref().is_some_and(|p| {
+                p.as_ref()
+                    .is_ok_and(|p| p.scripted_quality.contains(machine))
+            })
+    }
+    pub(crate) fn changes_quality(&self, b: &crate::extract::BranchSpec) -> bool {
+        self.machine_changes_quality(&b.machine, &b.machine_modules)
+            || b.beacon
+                .as_ref()
+                .is_some_and(|t| self.has_quality_module(&t.modules_per_beacon))
     }
     pub(crate) fn result_slots(&self, machine: &str) -> Option<usize> {
         self.sorting.hoppers.get(machine).copied()

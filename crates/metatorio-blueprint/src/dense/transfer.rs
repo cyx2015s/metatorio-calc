@@ -415,7 +415,7 @@ pub(super) fn search(
         || !node.fluid_inputs.is_empty()
         || !node.catalyst_items.is_empty()
         || node.has_return()
-        || ports.changes_quality(&node.machine_modules)
+        || ports.machine_changes_quality(&node.machine, &node.machine_modules)
         || demand.outputs.len() < 2
         || node.outputs.len() != demand.outputs.len()
         || *rate > parts.speed + crate::boundary::EPS

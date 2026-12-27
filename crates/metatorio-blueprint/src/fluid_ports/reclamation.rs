@@ -272,10 +272,7 @@ impl FluidPortRegistry {
         if !b.is_direct_drop
             || !b.fluid_inputs.is_empty()
             || !b.fluid_outputs.is_empty()
-            || self.changes_quality(&b.machine_modules)
-            || b.beacon
-                .as_ref()
-                .is_some_and(|t| self.changes_quality(&t.modules_per_beacon))
+            || self.changes_quality(b)
             || key.contains('@')
             || b.recipe_quality != "normal"
         {
@@ -401,6 +398,43 @@ mod tests {
         let upgrades = with_floor(d, "quality_limits", 0.1);
         assert!(!upgrades.can_reclaim(&b, "dust", |_| 0.));
         assert_eq!(upgrades.automatic_recipe("mill", "dust"), Some("fines"));
+    }
+
+    #[test]
+    fn script_quality_prevents_a_normal_only_loop_even_with_empty_slots() {
+        use metatorio_data::profile::{context_id, materialize};
+
+        let (mut dump, b) = fixture();
+        // The standalone port fixture needs no material tags. Passing a
+        // complete dump through the typed store does.
+        for recipe in dump["recipe"].as_object_mut().unwrap().values_mut() {
+            for side in ["ingredients", "results"] {
+                for item in recipe[side].as_array_mut().unwrap() {
+                    item["type"] = "item".into();
+                }
+            }
+        }
+        dump["module"]["refine"]["hidden"] = true.into();
+        dump["module"]["refine"]["category"] = "quality".into();
+        dump["beacon"]["script"] = json!({
+            "hidden":true, "module_slots":1, "distribution_effectivity":1.,
+            "energy_source":{"type":"void"}
+        });
+        for accepts in [true, false] {
+            dump["furnace"]["mill"]["effect_receiver"]["uses_beacon_effects"] = accepts.into();
+            let raw = serde_json::to_vec(&dump).unwrap();
+            let rules = json!({
+                "version":2,"base_context":context_id(&raw),"save":"fixture","force":"player","revision":"1",
+                "selections":[{"source":"demo","choice":"refine",
+                    "reserved_modules":["refine"],"reserved_beacons":["script"],
+                    "scripted_beacons":[{"machine":"mill","module":"refine","beacon":"script"}]
+                }]
+            });
+            let effective = materialize(&raw, &rules.to_string()).unwrap();
+            let p = FluidPortRegistry::from_raw_dump(&serde_json::from_slice(&effective).unwrap());
+            assert_eq!(p.changes_quality(&b), accepts);
+            assert_eq!(p.can_reclaim(&b, "dust", |_| 0.), !accepts);
+        }
     }
 
     #[test]

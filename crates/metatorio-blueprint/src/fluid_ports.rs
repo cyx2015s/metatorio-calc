@@ -4,7 +4,7 @@
 //! or modded crafting machine (`assembling-machine`, `chemical-plant`, `oil-refinery`,
 //! `foundry`, `electromagnetic-plant`, `cryogenic-plant`, `biochamber`, etc.).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use metatorio_data::profile::{ProfileId, read_projection};
@@ -14,7 +14,9 @@ use crate::schema::Direction;
 
 mod assignment;
 mod energy;
+mod profile;
 mod reclamation;
+use profile::PortProfile;
 pub use reclamation::ReclamationWork;
 mod sorting;
 pub(crate) mod transfer;
@@ -185,12 +187,6 @@ fn construction_sites_ignore_helpers_and_relay_only_chargers() {
     assert_eq!(bases[0].name, "mod-base");
     assert_eq!(bases[0].footprint, (3, 4));
     assert_eq!(bases[0].connection_distance, 9.);
-}
-
-#[derive(Debug)]
-struct PortProfile {
-    id: ProfileId,
-    replacements: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -671,10 +667,7 @@ impl FluidPortRegistry {
             energy,
             profile: match read_projection(dump) {
                 Ok(None) => None,
-                Ok(Some(p)) => Some(Ok(Arc::new(PortProfile {
-                    id: p.id,
-                    replacements: p.replacements,
-                }))),
+                Ok(Some(p)) => Some(Ok(Arc::new(PortProfile::new(p, dump)))),
                 Err(err) => Some(Err(err)),
             },
             recipe_stats,
@@ -703,19 +696,6 @@ impl FluidPortRegistry {
             return Err("蓝图设备数据与生产原型的规则档不同，请从同一份游戏数据重新加载。".into());
         }
         Ok(id)
-    }
-
-    pub(crate) fn recipe_replacement<'a>(
-        &'a self,
-        store: Option<&'a metatorio_data::store::PrototypeStore>,
-        old: &str,
-    ) -> Option<&'a str> {
-        store.and_then(|s| s.recipe_replacement(old)).or_else(|| {
-            let Some(Ok(profile)) = &self.profile else {
-                return None;
-            };
-            profile.replacements.get(old).map(String::as_str)
-        })
     }
 
     pub(crate) fn crafting_entity(&self, name: &str) -> Option<CraftingEntity> {

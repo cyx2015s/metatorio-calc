@@ -309,33 +309,27 @@ pub(crate) fn verify_layout(
     } else if let Some(r) = &options.roboport {
         sizes.insert(r.name.as_str(), (r.footprint, false));
     }
+    let channels = prototypes
+        .and_then(crate::FluidPortRegistry::channel_layout)
+        .filter(|(rules, _)| {
+            bp.entities
+                .iter()
+                .any(|e| rules.has_channel_beacon(&e.name))
+        });
     let mut machines = HashSet::new();
     let mut radii = HashMap::new();
-    let mut recipe_error = None;
-    let mut check_recipe = |id: &str| {
-        if recipe_error.is_none()
-            && let Some(new) = prototypes.and_then(|p| p.recipe_replacement(store, id))
-        {
-            recipe_error = Some(format!(
-                "配方「{id}」已被「{new}」替换，请重新求解并生成蓝图。"
-            ));
-        }
-    };
     if let Some((plan, _)) = generated {
         for branch in &plan.branches {
-            // Automatic furnaces need not encode a recipe on the entity.
-            if !branch.is_spoil_buffer {
-                check_recipe(&branch.recipe);
-                for mode in &branch.furnace_modes {
-                    check_recipe(&mode.recipe);
-                }
-            }
             sizes.insert(
                 branch.machine.as_str(),
                 (branch.footprint, branch.is_direct_drop),
             );
             machines.insert(branch.machine.as_str());
-            if let Some(b) = &branch.beacon {
+            // Channel towers take their footprint and quality-specific
+            // reach from the actual prototype, never a planned row.
+            if let Some(b) = &branch.beacon
+                && !channels.is_some_and(|(rules, _)| rules.has_channel_beacon(&b.beacon))
+            {
                 let (size, radius) = b
                     .geometry
                     .map_or(((3, 3), 3), |g| (g.beacon_size, g.radius));
@@ -356,6 +350,7 @@ pub(crate) fn verify_layout(
                 store
                     .and_then(|s| crate::catalog::entity_footprint_from_store(s, &e.name))
                     .or_else(|| crafting(&e.name)?.size)
+                    .or_else(|| channels?.1.size(&e.name))
                     .or_else(|| {
                         prototypes?
                             .transfer
@@ -390,9 +385,6 @@ pub(crate) fn verify_layout(
     let mut id_to_idx: HashMap<u32, usize> = HashMap::new();
 
     for (idx, e) in bp.entities.iter().enumerate() {
-        if let Some(id) = &e.recipe {
-            check_recipe(id);
-        }
         if e.entity_number == 0 || id_to_idx.insert(e.entity_number, idx).is_some() {
             tile_collisions.push(format!(
                 "invalid or duplicate entity id #{}",
@@ -778,18 +770,47 @@ pub(crate) fn verify_layout(
     // Count real intersections in the emitted blueprint, including towers in neighbouring branches.
     let mut uncovered_beacons = Vec::new();
     let mut beacon_count_mismatches = Vec::new();
-    let placed_machines: Vec<_> = bp.entities.iter().filter(|e| is_machine(&e.name)).collect();
+    let placed_machines: Vec<_> = bp
+        .entities
+        .iter()
+        .filter(|e| is_machine(&e.name) || channels.is_some_and(|(_, g)| g.extra_receiver(&e.name)))
+        .collect();
     let mut effects = vec![Vec::new(); placed_machines.len()];
+    let mut receiver_boxes = None;
     for e in &bp.entities {
-        let radius = radii
-            .get(&(e.name.as_str(), e.quality.as_deref().unwrap_or("normal")))
-            .copied()
+        let quality = e.quality.as_deref().unwrap_or("normal");
+        let channel_radius = if let Some((_, geometry)) = channels {
+            match geometry.radius(&e.name, quality) {
+                Ok(radius) => radius,
+                Err(message) => {
+                    beacon_count_mismatches.push(format!("#{} {message}", e.entity_number));
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        let radius = channel_radius
+            .or_else(|| radii.get(&(e.name.as_str(), quality)).copied())
             .or_else(|| (e.name == "beacon").then_some(3));
         let Some(r) = radius else { continue };
         let (bx, by, bw, bh) = entity_top_left(e);
+        // Resolve dimensions and receiver flags once per machine, and
+        // only when there is a tower to test against them.
+        let boxes = receiver_boxes.get_or_insert_with(|| {
+            placed_machines
+                .iter()
+                .map(|m| {
+                    let accepts = channels.is_none_or(|(_, g)| g.accepts(&m.name));
+                    (entity_top_left(m), accepts)
+                })
+                .collect::<Vec<_>>()
+        });
         let mut reaches_machine = false;
-        for (m, hits) in placed_machines.iter().zip(&mut effects) {
-            let (mx, my, mw, mh) = entity_top_left(m);
+        for (&((mx, my, mw, mh), accepts), hits) in boxes.iter().zip(&mut effects) {
+            if channel_radius.is_some() && !accepts {
+                continue;
+            }
             if bx - r < mx + mw && bx + bw + r > mx && by - r < my + mh && by + bh + r > my {
                 reaches_machine = true;
                 hits.push(e);
@@ -800,6 +821,28 @@ pub(crate) fn verify_layout(
                 "#{} {} at ({bx},{by}) reaches no machine",
                 e.entity_number, e.name
             ));
+        }
+    }
+    // Interference depends on the towers covering each receiver, even if
+    // empty, omitted from the plan or supplied by neighbouring branches.
+    if let Some((rules, geometry)) = channels {
+        for (m, hits) in placed_machines.iter().zip(&effects) {
+            if !geometry.accepts(&m.name) {
+                continue;
+            }
+            if crafting(&m.name).and_then(|c| c.size).is_none() && geometry.size(&m.name).is_none()
+            {
+                beacon_count_mismatches.push(format!(
+                    "#{} 无法核对设备 {} 的插件塔覆盖尺寸",
+                    m.entity_number, m.name
+                ));
+            }
+            if hits.len() > 1
+                && let Err(reason) =
+                    rules.check_beacon_channels(&m.name, hits.iter().map(|e| (e.name.as_str(), 1)))
+            {
+                beacon_count_mismatches.push(format!("#{} {reason}", m.entity_number));
+            }
         }
     }
     if let Some((plan, layout)) = generated {
@@ -904,7 +947,6 @@ pub(crate) fn verify_layout(
     } = prototypes
         .map(|ports| crate::topology::verify_transport(bp, generated, ports, options))
         .unwrap_or_default();
-    item_transport_errors.extend(recipe_error);
     if let (Some((plan, _)), Some(store), Some(ports)) = (generated, store, prototypes) {
         for (&id, inventory) in &plan.transfer_inventories {
             let batch = options.belt_stack_size.max(1);
@@ -968,6 +1010,10 @@ pub(crate) fn verify_layout(
     // Identical recipe and machine IDs need not imply the same throughput.
     // Check the plan even after an independent codec/JSON round trip.
     if let Some(ports) = prototypes {
+        if let Err(message) = ports.check_profile_usage(store, bp, generated.map(|(plan, _)| plan))
+        {
+            report.item_transport_errors.push(message);
+        }
         match (ports.check_profile(store), generated) {
             (Err(message), _) => report.item_transport_errors.push(message),
             (Ok(id), Some((plan, _))) if plan.profile_id != id => report

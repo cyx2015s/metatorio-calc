@@ -5,6 +5,9 @@ use crate::extract::production_plan;
 use metatorio_data::profile::{context_id, materialize};
 use serde_json::{Value, json};
 
+mod channels;
+mod restrictions;
+
 fn base_dump() -> Value {
     let recipe = |name: &str| {
         json!({
