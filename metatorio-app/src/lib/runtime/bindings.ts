@@ -1676,20 +1676,26 @@ export type DocumentSync_Serialize = {
 /**
  *  A replacement includes the whole entry, never a client-side replay of
  *  the mechanism operation. Structural changes always return a full document.
+ *  RevisionOnly carries a new history revision without file changes. Keep
+ *  the document only when the receiver accepted the exact base revision.
  */
 export type DocumentUpdate = DocumentUpdate_Serialize | DocumentUpdate_Deserialize;
 
 /**
  *  A replacement includes the whole entry, never a client-side replay of
  *  the mechanism operation. Structural changes always return a full document.
+ *  RevisionOnly carries a new history revision without file changes. Keep
+ *  the document only when the receiver accepted the exact base revision.
  */
-export type DocumentUpdate_Deserialize = { kind: "full"; document: AppDocument_Deserialize; tracked: boolean } | { kind: "current"; base: number } | { kind: "factory-row"; base: number; project: ProjectId; factory: FactoryId; index: number; entry: MechanicEntry_Deserialize } | { kind: "universe-row"; base: number; project: ProjectId; universe: UniverseId; index: number; entry: UniverseMechanicEntry_Deserialize };
+export type DocumentUpdate_Deserialize = { kind: "full"; document: AppDocument_Deserialize; tracked: boolean } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "factory-row"; base: number; project: ProjectId; factory: FactoryId; index: number; entry: MechanicEntry_Deserialize } | { kind: "universe-row"; base: number; project: ProjectId; universe: UniverseId; index: number; entry: UniverseMechanicEntry_Deserialize };
 
 /**
  *  A replacement includes the whole entry, never a client-side replay of
  *  the mechanism operation. Structural changes always return a full document.
+ *  RevisionOnly carries a new history revision without file changes. Keep
+ *  the document only when the receiver accepted the exact base revision.
  */
-export type DocumentUpdate_Serialize = { kind: "full"; document: AppDocument_Serialize; tracked: boolean } | { kind: "current"; base: number } | { kind: "factory-row"; base: number; project: ProjectId; factory: FactoryId; index: number; entry: MechanicEntry_Serialize } | { kind: "universe-row"; base: number; project: ProjectId; universe: UniverseId; index: number; entry: UniverseMechanicEntry_Serialize };
+export type DocumentUpdate_Serialize = { kind: "full"; document: AppDocument_Serialize; tracked: boolean } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "factory-row"; base: number; project: ProjectId; factory: FactoryId; index: number; entry: MechanicEntry_Serialize } | { kind: "universe-row"; base: number; project: ProjectId; universe: UniverseId; index: number; entry: UniverseMechanicEntry_Serialize };
 
 /**
  *  流标识。

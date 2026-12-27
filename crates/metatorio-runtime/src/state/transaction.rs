@@ -1,6 +1,7 @@
 //! A command owns an isolated CoW branch of the live World. Only recording a
 //! successful edit can publish that branch, the reserved file IDs and notices.
 use super::*;
+use history::Delta;
 
 pub(super) struct Edit<'a> {
     pub(super) state: &'a mut RuntimeState,
@@ -35,19 +36,21 @@ impl RuntimeState {
 
 impl<'a> Edit<'a> {
     pub(super) fn record(mut self, label: &'static str) -> &'a mut RuntimeState {
-        if self.world.finish_edit() {
-            self.row = None;
-        }
-        self.publish(label)
+        let delta = if self.world.finish_edit() {
+            Delta::Full
+        } else {
+            self.row.map_or(Delta::Full, Delta::Row)
+        };
+        self.publish(label, delta)
     }
 
     // Components outside the file schema can publish a frame without
     // normalizing old file versions or invalidating numerical caches.
-    pub(super) fn publish(self, label: &'static str) -> &'a mut RuntimeState {
+    pub(super) fn publish(self, label: &'static str, delta: Delta) -> &'a mut RuntimeState {
         let state = self.state;
         state
             .history
-            .record(&self.world, self.row, self.focus, label, self.rev);
+            .record(&self.world, delta, self.focus, label, self.rev);
         state.world = self.world;
         state.ids = self.ids;
         state.revision = self.rev;

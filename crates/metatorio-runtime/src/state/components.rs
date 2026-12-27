@@ -101,6 +101,7 @@ impl RuntimeState {
         if !changed {
             return edit.state.finish(Outcome::none());
         }
-        edit.publish(label).finish(Outcome::meta_without_project())
+        edit.publish(label, history::Delta::Session)
+            .finish(Outcome::meta_without_project())
     }
 }

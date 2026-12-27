@@ -1,6 +1,6 @@
-//! IPC updates come from the committed frame. Consecutive edits can share
-//! a patch only when their entire history range names the same live row.
-use super::{HistoryStatus, RuntimeState};
+//! IPC updates come from the committed frame. Ignore session-only edits
+//! when testing whether all file changes affect the same live row.
+use super::{HistoryStatus, RuntimeState, history::Delta};
 use crate::{
     AppDocument, FactoryDocument, FactoryId, MechanicEntry, ProjectId, UniverseDocument,
     UniverseId, UniverseMechanicEntry,
@@ -30,6 +30,8 @@ pub struct DocumentSync {
 
 /// A replacement includes the whole entry, never a client-side replay of
 /// the mechanism operation. Structural changes always return a full document.
+/// RevisionOnly carries a new history revision without file changes. Keep
+/// the document only when the receiver accepted the exact base revision.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -40,6 +42,9 @@ pub enum DocumentUpdate {
         tracked: bool,
     },
     Current {
+        base: u64,
+    },
+    RevisionOnly {
         base: u64,
     },
     FactoryRow {
@@ -69,16 +74,15 @@ impl RuntimeState {
         let world = self.world.clone();
         let revision = self.revision;
         let history = self.history_status();
-        let row = base
+        let delta = base
             .filter(|&b| b != revision)
-            .and_then(|b| self.history.updated_row(b));
+            .map_or(Delta::Full, |b| self.history.delta_since(b));
         move || {
-            let update = match base {
-                Some(base) if base == revision => Some(DocumentUpdate::Current { base }),
-                Some(base) => {
-                    row.and_then(|key| world.row_at(key).map(|row| row.update(key, base)))
-                }
-                None => None,
+            let update = match (base, delta) {
+                (Some(base), _) if base == revision => Some(DocumentUpdate::Current { base }),
+                (Some(base), Delta::Session) => Some(DocumentUpdate::RevisionOnly { base }),
+                (Some(base), Delta::Row(key)) => world.row_at(key).map(|row| row.update(key, base)),
+                _ => None,
             };
             DocumentSync {
                 session: String::new(),

@@ -31,6 +31,7 @@ export function mergeDocument(previous: AppDocument | null, base: number | null,
   if (update.kind === 'full') return reconcileSnapshot<AppDocument>(previous, update.document);
   if (!previous || base == null || update.base !== base) return;
   if (update.kind === 'current') return base === revision ? previous : undefined;
+  if (update.kind === 'revision-only') return base < revision ? previous : undefined;
   if (revision === base || !Number.isSafeInteger(update.index) || update.index < 0) return;
   const i = previous.projects.findIndex(p => p.id === update.project);
   if (i < 0) return;

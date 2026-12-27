@@ -140,6 +140,11 @@ function installServer({fixture, games}) {
     install: generation => versions = generation == null ? [] : [[project.id, generation]],
     emit: (event, payload) => listeners.get(event)({payload}),
     rejectNextSolve: () => rejectSolve = true,
+    note() {
+      patch = {kind:'revision-only', base:revision};
+      revision++;
+      history = {can_undo:true, can_redo:false, undo_label:'session-note'};
+    },
     change(index, diff) {
       const entry = rows[index];
       previous.push([index, entry]);
@@ -172,7 +177,7 @@ function installServer({fixture, games}) {
         update = forced === 'bad-base' ? {...patch, base:base + 1} : patch;
       }
       const solve_generations = inputs ?? {
-        factories:[[project.id, factory.id, revision]],
+        factories:[[project.id, factory.id, patch?.kind === 'revision-only' ? patch.base : revision]],
         universes: (project.universes ?? []).map(u => [project.id, u.id, universeVersions.get(u.id) ?? 0]),
       };
       const value = {session, revision, history, offline_generations:fixture?.offline_generations
@@ -332,7 +337,16 @@ async function regressions(browser, url) {
     await tick();
     const external = [r.revision === s.revision, !rows()[3].enabled, !rows()[4].enabled,
       rows()[0] !== before[0], rows().at(-1) === before.at(-1)];
-    return {retry, identity, undo, redo, ack, external};
+    const doc = r.document, cursor = s.revision, mark = s.stats.length;
+    const target = {project:1, factory:2}, solve = r.analysisVersion(target);
+    s.note();
+    await r.refresh();
+    const note = [r.document === doc, r.revision === s.revision,
+      r.history.undo_label === 'session-note', r.captureEdit(1).revision === cursor + 1,
+      solve != null && r.analysisVersion(target) === solve,
+      s.stats[mark]?.kind === 'revision-only', s.stats[mark]?.base === cursor,
+      !s.stats.slice(mark).some(request => request.kind === 'full')];
+    return {retry, identity, undo, redo, ack, external, note};
   });
   assert.deepEqual(state.retry, [['factory-row',0],['full',null]]);
   for (const [key, values] of Object.entries(state)) {

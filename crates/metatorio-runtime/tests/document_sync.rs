@@ -178,6 +178,13 @@ fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) {
             actual = update["document"].clone();
         }
         "current" => assert_eq!(sync.revision, old.revision()),
+        "revision-only" => {
+            assert!(sync.revision > old.revision());
+            assert_eq!(
+                update,
+                json!({"kind":"revision-only","base":old.revision()})
+            );
+        }
         _ => {
             let project = &mut actual["projects"][0];
             assert_eq!(update["project"], project["id"]);
@@ -423,6 +430,92 @@ fn a_detached_write_cannot_change_a_patch_base() {
     assert_eq!(s.read_snapshot().export_document(), base.export_document());
 }
 
+fn annotate(s: &mut RuntimeState, n: u32) {
+    #[derive(Clone, PartialEq)]
+    struct Note(u32);
+    impl metatorio_runtime::state::SessionComponent for Note {}
+
+    let base = s.read_snapshot();
+    let project = base.project(ProjectId(1)).unwrap().entity();
+    let receipt = s
+        .edit_components(&base, "标注", |edit| edit.set(project, Note(n)))
+        .unwrap();
+    assert!(receipt.changed && receipt.commands.is_empty());
+}
+
+#[test]
+fn session_only_intervals_advance_history_and_never_guess_a_lost_base() {
+    let mut s = state(2);
+    let original = s.read_snapshot();
+    annotate(&mut s, 1);
+    annotate(&mut s, 2);
+    verify(&s, &original, "revision-only");
+    let latest = s.read_snapshot();
+    verify(&s, &latest, "current");
+    s.undo().unwrap();
+    s.undo().unwrap();
+    verify(&s, &latest, "revision-only");
+    verify(&s, &original, "full"); // republished slot
+    let undone = s.read_snapshot();
+    s.redo().unwrap();
+    s.redo().unwrap();
+    verify(&s, &undone, "revision-only");
+    let abandoned = s.read_snapshot();
+    s.undo().unwrap();
+    annotate(&mut s, 3);
+    verify(&s, &abandoned, "full");
+    let old = s.read_snapshot();
+    for i in 4..140 {
+        annotate(&mut s, i);
+    }
+    verify(&s, &old, "full");
+}
+
+#[test]
+fn session_edits_can_bridge_one_row_but_not_a_different_row_or_structure() {
+    let mut s = state(2);
+    let original = s.read_snapshot();
+    annotate(&mut s, 1);
+    s.dispatch(enabled(10, false)).unwrap();
+    annotate(&mut s, 2);
+    s.dispatch(enabled(10, true)).unwrap();
+    annotate(&mut s, 3);
+    verify(&s, &original, "factory-row");
+    let latest = s.read_snapshot();
+    for _ in 0..5 {
+        s.undo().unwrap();
+    }
+    verify(&s, &latest, "factory-row");
+    let restored = s.read_snapshot();
+    s.dispatch(enabled(10, false)).unwrap();
+    annotate(&mut s, 4);
+    s.dispatch(enabled(11, false)).unwrap();
+    verify(&s, &restored, "full");
+    let mixed = s.read_snapshot();
+    annotate(&mut s, 5);
+    s.dispatch(AppMessage::Universe {
+        project: ProjectId(1),
+        universe: UniverseId(3),
+        action: UniverseAction::SetMechanicEnabled {
+            mechanic: MechanicId(4),
+            enabled: false,
+        },
+    })
+    .unwrap();
+    annotate(&mut s, 6);
+    verify(&s, &mixed, "universe-row");
+    s.dispatch(factory(MechanicListAction::Remove {
+        mechanic: MechanicId(10),
+    }))
+    .unwrap();
+    annotate(&mut s, 7);
+    verify(&s, &mixed, "full");
+    let removed = s.read_snapshot();
+    s.undo().unwrap();
+    s.undo().unwrap(); // revives a removed entity
+    verify(&s, &removed, "full");
+}
+
 #[test]
 #[ignore = "time and bytes, run with --release --ignored --nocapture"]
 fn document_sync_10k() {
@@ -435,9 +528,16 @@ fn document_sync_10k() {
         s.sync_document(Some(base)).update,
         DocumentUpdate::FactoryRow { index: 9999, .. }
     ));
+    let before_note = s.revision;
+    annotate(&mut s, 1);
+    assert!(matches!(
+        s.sync_document(Some(before_note)).update,
+        DocumentUpdate::RevisionOnly { .. }
+    ));
     for (mode, version) in [
         ("full", None),
         ("row", Some(base)),
+        ("revision-only", Some(before_note)),
         ("current", Some(s.revision)),
     ] {
         let mut times = Vec::new();

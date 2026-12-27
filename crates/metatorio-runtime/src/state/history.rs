@@ -1,10 +1,19 @@
 //! A checkpoint is an immutable CECS World. A cursor move restores the
 //! checkpoint's content and advances session-local lifetimes and stamps.
-//! The optional row address is only a hint for IPC, never undo data.
+//! The document delta is only a hint for IPC, never undo data.
 use super::*;
 use crate::settings::InspectionRegistry;
 
 pub(super) const CAPACITY: usize = 128;
+
+/// Only a session component edit can be omitted from the file projection.
+/// An unclassified change must keep the full-document fallback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Delta {
+    Full,
+    Session,
+    Row(row::Address),
+}
 
 #[derive(Clone, Debug, PartialEq)]
 struct Frame {
@@ -16,7 +25,7 @@ struct Frame {
     published: Option<u64>,
     /// An override when derived invalidations also stamped unedited peers.
     focus: Option<HistoryFocus>,
-    row: Option<row::Address>,
+    delta: Delta,
 }
 
 #[derive(Clone, Debug)]
@@ -42,7 +51,7 @@ impl History {
                 authored: 0,
                 published: Some(0),
                 focus: None,
-                row: None,
+                delta: Delta::Full,
             }],
             cursor: 0,
             replay: DocumentWorld::replay(),
@@ -62,20 +71,29 @@ impl History {
         self.frames.get(self.cursor + 1).map(|s| s.label)
     }
 
-    pub(super) fn updated_row(&self, base: u64) -> Option<row::Address> {
-        let at = self.frames.iter().position(|s| s.published == Some(base))?;
+    /// Only a still-published checkpoint can authorize a delta. Undo
+    /// walks the same edges in reverse, then reads the live row.
+    pub(super) fn delta_since(&self, base: u64) -> Delta {
+        let Some(at) = self.frames.iter().position(|s| s.published == Some(base)) else {
+            return Delta::Full;
+        };
         let (lo, hi) = (at.min(self.cursor), at.max(self.cursor));
-        let key = self.frames[hi].row?;
-        self.frames[lo + 1..=hi]
+        let mut edits = self.frames[lo + 1..=hi]
             .iter()
-            .all(|s| s.row == Some(key))
-            .then_some(key)
+            .map(|s| s.delta)
+            .filter(|d| *d != Delta::Session);
+        let first = edits.next().unwrap_or(Delta::Session);
+        if edits.all(|d| d == first) {
+            first
+        } else {
+            Delta::Full
+        }
     }
 
     pub(super) fn record(
         &mut self,
         world: &DocumentWorld,
-        row: Option<row::Address>,
+        delta: Delta,
         focus: Option<HistoryFocus>,
         label: &'static str,
         revision: u64,
@@ -85,7 +103,7 @@ impl History {
             world: world.clone(),
             authored: revision,
             published: Some(revision),
-            row,
+            delta,
             focus,
             label,
         });
@@ -135,7 +153,10 @@ impl History {
         let focus = after
             .focus
             .unwrap_or_else(|| after.world.focus(&before.world, after.authored));
-        let row = after.row;
+        let row = match after.delta {
+            Delta::Row(key) => Some(key),
+            Delta::Session | Delta::Full => None,
+        };
         self.cursor = next;
         self.frames[next].published = Some(revision);
         (revived, focus, row)

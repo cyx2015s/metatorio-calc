@@ -82,6 +82,22 @@ test('document updates replace the addressed row and retain all other identities
   }
 });
 
+test('session-only revisions retain the exact file and require the accepted base', () => {
+  const previous = fixture();
+  const update = {kind: 'revision-only', base: 5};
+  const ack = {revision: 8, update};
+  assert.equal(mergeDocument(previous, 5, ack), previous);
+  assert.equal(mergeDocument(null, 5, ack), undefined);
+  assert.equal(mergeDocument(previous, null, ack), undefined);
+  assert.equal(mergeDocument(previous, 4, ack), undefined);
+  for (const revision of [4, 5]) assert.equal(mergeDocument(previous, 5, {revision, update}), undefined);
+  assert.equal(mergeDocument(previous, 5, {revision: 8, update: {kind:'current', base:5}}), undefined);
+  const entry = {...previous.projects[0].factories[0].mechanics[0], enabled:false};
+  const next = {revision:10, update:{kind:'factory-row', project:1, factory:2, index:0, base:8, entry}};
+  assert.equal(mergeDocument(previous, 5, next), undefined);
+  assert.equal(mergeDocument(previous, 8, next).projects[0].factories[0].mechanics[0].enabled, false);
+});
+
 test('wrong revisions, positions, IDs and scopes request a complete snapshot without mutation', () => {
   const previous = fixture(), saved = structuredClone(previous);
   const update = {kind: 'factory-row', project: 1, factory: 2, base: 5, index: 0, entry:{id: 3, enabled: false}};
