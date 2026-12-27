@@ -353,3 +353,59 @@ fn mass_import_bounds_notices_but_still_keeps_the_final_effective_price() {
     assert!(notices.len() < 100);
     assert!(notices.last().unwrap().message.contains("9999"));
 }
+
+#[test]
+fn duplicate_input_ids_cannot_bypass_the_price_conflict_check() {
+    let input = ExternalInputId(8);
+    let mut doc = base();
+    let p = &mut doc.projects[0];
+    for (flow, penalty) in [(DualVar::Electricity, 3.), (DualVar::Heat, 4.)] {
+        p.factories[0].external_inputs.push(ExternalInput {
+            id: input,
+            flow: flow.clone(),
+            penalty,
+        });
+        p.universes[0].external_inputs.push(LocatedExternalInput {
+            id: input,
+            flow: space(flow),
+            penalty,
+        });
+    }
+    let mut state = RuntimeState::new(doc.clone()).unwrap();
+    // The address resolves to electricity, the *first* row. The second row
+    // is a different entity even when a legacy file reused its stable ID.
+    let local = |flow| ordinary(ExternalInputAction::SetFlow { input, flow });
+    let remote = |flow| {
+        located(UniverseAction::SetExternalInputFlow {
+            input,
+            flow: space(flow),
+        })
+    };
+    for msg in [local(DualVar::HeatSupply), remote(DualVar::HeatSupply)] {
+        assert!(
+            matches!(state.dispatch(msg), Err(RuntimeError::InvalidValue(s)) if s.contains("#8"))
+        );
+    }
+    for msg in [local(DualVar::Electricity), remote(DualVar::Electricity)] {
+        let result = state.dispatch(msg).unwrap();
+        assert!(!result.changed);
+        assert_eq!(result.revision, 0);
+    }
+    assert_eq!(state.document(), &doc);
+
+    // Batch prices resolve by resource and must still hit the second row.
+    for msg in [
+        ordinary(ExternalInputAction::SetPrices {
+            prices: vec![price(DualVar::HeatSupply, 7.)],
+        }),
+        located(UniverseAction::SetExternalPrices {
+            prices: vec![price(space(DualVar::HeatSupply), 7.)],
+        }),
+    ] {
+        assert!(state.dispatch(msg).unwrap().changed);
+    }
+    let p = &mut doc.projects[0];
+    p.factories[0].external_inputs[1].penalty = 7.;
+    p.universes[0].external_inputs[1].penalty = 7.;
+    assert_eq!(state.document(), &doc);
+}

@@ -93,13 +93,10 @@ pub(crate) fn find<'a, T: Entry + 'a>(
 }
 
 pub(crate) fn check_move<'a, T: Entry + 'a>(
-    rows: impl Iterator<Item = &'a T>,
-    id: ExternalInputId,
+    other_rows: impl Iterator<Item = &'a T>,
     flow: &T::Flow,
 ) -> Result<(), RuntimeError> {
-    if let Some(row) = find(rows, flow)
-        && row.id() != id
-    {
+    if let Some(row) = find(other_rows, flow) {
         return Err(RuntimeError::InvalidValue(format!(
             "该资源已有外供 #{}，价格为 {}。请编辑已有价格或先删除重复行。",
             row.id().0,

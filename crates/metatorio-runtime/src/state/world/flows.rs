@@ -369,13 +369,18 @@ where
         })
     }
 
+    fn inputs(&self) -> impl Iterator<Item = (Entity, &I)> {
+        let w = self.edit.ecs();
+        let read = w.reader::<I>();
+        nodes::<ExternalInputId>(w, self.owner)
+            .map(move |id| (id, read(id).expect("missing input")))
+    }
+
     pub(in crate::state) fn set_prices(&mut self, prices: Vec<ExternalPrice<I::Flow>>) -> Applied {
         if prices.is_empty() {
             return Ok(Outcome::none());
         }
-        let w = self.edit.ecs();
-        let rows = nodes::<ExternalInputId>(w, self.owner).map(|id| (id, part::<I>(w, id)));
-        let plan = supply::price_edits(rows, &prices)?;
+        let plan = supply::price_edits(self.inputs(), &prices)?;
         let mut changed = false;
         let mut added = Vec::new();
         let mut next = None;
@@ -447,7 +452,12 @@ where
         if matches!(self.scope, AnalysisScope::Universe(_)) && index.is_err() {
             return Err(MISSING);
         }
-        supply::check_move(leaves::<I>(self.edit.ecs(), self.owner), input, &flow)?;
+        // Only skip the addressed entity. Legacy siblings can share a file ID.
+        let current = index.as_ref().ok().map(|&(_, e)| e);
+        let others = self
+            .inputs()
+            .filter_map(|(id, row)| (Some(id) != current).then_some(row));
+        supply::check_move(others, &flow)?;
         let (_, id) = index.map_err(|_| RuntimeError::ExternalInputNotFound(input))?;
         self.change::<I>(id, |r| replace(r.flow_mut(), flow), |r| Some(r.flow()))
     }
