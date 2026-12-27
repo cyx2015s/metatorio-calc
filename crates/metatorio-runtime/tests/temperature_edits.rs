@@ -171,6 +171,16 @@ fn unsupported_fields_invalid_numbers_and_wrong_legacy_tags_are_atomic() {
     );
     for bad in [15., 14., f64::NAN, f64::INFINITY] {
         reject(&mut rt, edit(3, TemperatureEdit::Heat(Some(bad))));
+        // RuntimeState can also be used offline, without preflight validation.
+        reject(
+            &mut rt,
+            message(
+                5,
+                MechanicAction::Boiler(BoilerMechanicAction::SetHeatTemperature {
+                    temperature: Some(bad),
+                }),
+            ),
+        );
     }
     reject(&mut rt, edit(5, TemperatureEdit::Fuel(Some(300))));
     reject(&mut rt, edit(6, TemperatureEdit::Input(None)));
@@ -252,6 +262,49 @@ fn prototype_gates_follow_the_project_after_refresh_and_preserve_history() {
 }
 
 #[test]
+fn legacy_boiler_controls_obey_the_current_device_in_both_scopes() {
+    use BoilerMechanicAction::{SetHeatTemperature, SetOutputTemperature};
+    let mut rt = runtime(json!({"type":"boiler","boiler":{"id":"test","quality":"normal"}}));
+    rt.install_context(
+        "game".into(),
+        PrototypeStore::load(&json!({"boiler":{"test":{
+            "mode":"output-to-separate-pipe",
+            "energy_source":{"type":"heat","min_working_temperature":4999.75}
+        }}}))
+        .unwrap(),
+    );
+    for id in [3, 5] {
+        let legacy = |action| message(id, MechanicAction::Boiler(action));
+        reject(
+            &mut rt,
+            legacy(SetOutputTemperature {
+                temperature: Some(500),
+            }),
+        );
+        for invalid in [100., 4999.75] {
+            reject(
+                &mut rt,
+                legacy(SetHeatTemperature {
+                    temperature: Some(invalid),
+                }),
+            );
+        }
+        assert!(
+            rt.dispatch(legacy(SetHeatTemperature {
+                temperature: Some(4999.76)
+            }))
+            .unwrap()
+            .changed
+        );
+        assert!(
+            !rt.dispatch(edit(id, TemperatureEdit::Heat(Some(4999.76))))
+                .unwrap()
+                .changed
+        );
+    }
+}
+
+#[test]
 fn fluid_fuel_requires_a_matching_thermal_source_on_each_machine() {
     for (kind, group, field) in [
         ("recipe", "assembling-machine", "machine"),
@@ -289,6 +342,13 @@ fn fluid_fuel_requires_a_matching_thermal_source_on_each_machine() {
                     assert_eq!(rt.state.document, before);
                 } else {
                     reject(&mut rt, set);
+                    if kind != "reactor" {
+                        let old = serde_json::from_value(json!({
+                            (kind): {"set-fuel-temperature": {"temperature":115}}
+                        }))
+                        .unwrap();
+                        reject(&mut rt, message(id, old));
+                    }
                 }
             }
         }

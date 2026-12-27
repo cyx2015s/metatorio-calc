@@ -28,17 +28,6 @@ mod sync;
 pub use generations::{Generations, SolveGenerations};
 pub use sync::{DocumentSync, DocumentUpdate};
 
-/// 设置流体燃料的温度。仅 `Fuel::Fluid` 有意义（物品燃料无温度，忽略）。
-fn set_fuel_temperature(fuel: &mut Option<Fuel>, temperature: Option<i32>) -> bool {
-    let Some(Fuel::Fluid { temperature: t, .. }) = fuel else {
-        return false;
-    };
-    if *t == temperature {
-        return false;
-    }
-    *t = temperature;
-    true
-}
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -2560,33 +2549,48 @@ fn mechanic_repair_needs(action: &MechanicAction) -> (bool, bool) {
     )
 }
 
+/// Current and legacy actions resolve the same slots, after the legacy
+/// action has matched the row type. An offline edit still checks heat limits.
+fn set_temperature(
+    row: &mut Mechanic,
+    store: Option<&PrototypeStore>,
+    edit: TemperatureEdit,
+) -> Result<bool, RuntimeError> {
+    let fields = row.temperature_fields_mut(store);
+    let (field, value, reason) = match edit {
+        TemperatureEdit::Input(t) => (fields.input, t, "该机制不支持输入温度"),
+        TemperatureEdit::Output(t) => (fields.output, t, "该机制不支持自定义输出温度"),
+        TemperatureEdit::Fuel(t) => (fields.fuel, t, "设备需要匹配的显热流体燃料"),
+        TemperatureEdit::Heat(t) => {
+            let (field, floor) = fields
+                .heat
+                .ok_or(RuntimeError::InvalidOperation("该机制不使用热网供热"))?;
+            crate::validate::validate_heat_temperature(t, floor)?;
+            return Ok(replace(field, t));
+        }
+    };
+    Ok(replace(
+        field.ok_or(RuntimeError::InvalidOperation(reason))?,
+        value,
+    ))
+}
+
 /// 普通工厂与宇宙工厂的本地机制共享此入口。能力从当前文档解析，
 /// 不信任前端缓存的机制种类或原型详情。
 fn apply_mechanic_action(
-    mechanic: &mut Mechanic,
+    row: &mut Mechanic,
     action: MechanicAction,
     store: Option<&PrototypeStore>,
 ) -> Result<bool, RuntimeError> {
-    match (action, mechanic) {
-        (MechanicAction::SetTemperature(edit), mechanic) => {
-            let fields = mechanic.temperature_fields_mut(store);
-            let (field, value, reason) = match edit {
-                TemperatureEdit::Input(t) => (fields.input, t, "该机制不支持输入温度"),
-                TemperatureEdit::Output(t) => (fields.output, t, "该机制不支持自定义输出温度"),
-                TemperatureEdit::Fuel(t) => (fields.fuel, t, "设备需要匹配的显热流体燃料"),
-                TemperatureEdit::Heat(t) => {
-                    let (field, floor) = fields
-                        .heat
-                        .ok_or(RuntimeError::InvalidOperation("该机制不使用热网供热"))?;
-                    crate::validate::validate_heat_temperature(t, floor)?;
-                    return Ok(replace(field, t));
-                }
-            };
-            Ok(replace(
-                field.ok_or(RuntimeError::InvalidOperation(reason))?,
-                value,
-            ))
+    let legacy_fuel = |row: &mut Mechanic, t| {
+        // Older clients sent this for solid and automatic fuel too.
+        if !matches!(row.references().fuel, Some(Fuel::Fluid { .. })) {
+            return Ok(false);
         }
+        set_temperature(row, store, TemperatureEdit::Fuel(t))
+    };
+    match (action, &mut *row) {
+        (MechanicAction::SetTemperature(edit), _) => set_temperature(row, store, edit),
         (MechanicAction::Recipe(action), Mechanic::Recipe(mechanic)) => match action {
             RecipeMechanicAction::SetRecipe { recipe } => Ok(replace(&mut mechanic.recipe, recipe)),
             RecipeMechanicAction::SetMachine { machine } => {
@@ -2594,7 +2598,7 @@ fn apply_mechanic_action(
             }
             RecipeMechanicAction::SetFuel { fuel } => Ok(replace(&mut mechanic.fuel, fuel)),
             RecipeMechanicAction::SetFuelTemperature { temperature } => {
-                Ok(set_fuel_temperature(&mut mechanic.fuel, temperature))
+                legacy_fuel(row, temperature)
             }
             RecipeMechanicAction::Module(action) => apply_module_action(
                 &mut mechanic.module_config,
@@ -2617,7 +2621,7 @@ fn apply_mechanic_action(
             }
             MiningMechanicAction::SetFuel { fuel } => Ok(replace(&mut mechanic.fuel, fuel)),
             MiningMechanicAction::SetFuelTemperature { temperature } => {
-                Ok(set_fuel_temperature(&mut mechanic.fuel, temperature))
+                legacy_fuel(row, temperature)
             }
             MiningMechanicAction::Module(action) => apply_module_action(
                 &mut mechanic.module_config,
@@ -2658,14 +2662,16 @@ fn apply_mechanic_action(
                     }
                     Ok(changed)
                 }
-                _ if burns_items(&mechanic.generator.id) => Err(RuntimeError::InvalidOperation(
-                    "固体燃料发电机没有流体入口，不能编辑流体或温度",
-                )),
+                GeneratorMechanicAction::SetFluid { .. } if burns_items(&mechanic.generator.id) => {
+                    Err(RuntimeError::InvalidOperation(
+                        "固体燃料发电机没有流体入口，不能编辑流体或温度",
+                    ))
+                }
                 GeneratorMechanicAction::SetFluid { fluid } => {
                     Ok(replace(&mut mechanic.fluid, fluid))
                 }
                 GeneratorMechanicAction::SetTemperature { temperature } => {
-                    Ok(replace(&mut mechanic.temperature, temperature))
+                    set_temperature(row, store, TemperatureEdit::Input(temperature))
                 }
             }
         }
@@ -2678,17 +2684,17 @@ fn apply_mechanic_action(
             }
             BoilerMechanicAction::SetFluid { fluid } => Ok(replace(&mut mechanic.fluid, fluid)),
             BoilerMechanicAction::SetTemperature { temperature } => {
-                Ok(replace(&mut mechanic.temperature, temperature))
+                set_temperature(row, store, TemperatureEdit::Input(temperature))
             }
             BoilerMechanicAction::SetOutputTemperature { temperature } => {
-                Ok(replace(&mut mechanic.output_temperature, temperature))
+                set_temperature(row, store, TemperatureEdit::Output(temperature))
             }
             BoilerMechanicAction::SetHeatTemperature { temperature } => {
-                Ok(replace(&mut mechanic.heat_temperature, temperature))
+                set_temperature(row, store, TemperatureEdit::Heat(temperature))
             }
             BoilerMechanicAction::SetFuel { fuel } => Ok(replace(&mut mechanic.fuel, fuel)),
             BoilerMechanicAction::SetFuelTemperature { temperature } => {
-                Ok(set_fuel_temperature(&mut mechanic.fuel, temperature))
+                legacy_fuel(row, temperature)
             }
         },
         (MechanicAction::FusionGenerator(action), Mechanic::FusionGenerator(mechanic)) => {
@@ -2697,7 +2703,7 @@ fn apply_mechanic_action(
                     Ok(replace(&mut mechanic.generator, generator))
                 }
                 crate::message::FusionGeneratorMechanicAction::SetTemperature { temperature } => {
-                    Ok(replace(&mut mechanic.temperature, temperature))
+                    set_temperature(row, store, TemperatureEdit::Input(temperature))
                 }
             }
         }
@@ -2737,7 +2743,7 @@ fn apply_mechanic_action(
                 Ok(replace(&mut mechanic.fluid, fluid))
             }
             FluidHeatMechanicAction::SetTemperature { temperature } => {
-                Ok(replace(&mut mechanic.temperature, temperature))
+                set_temperature(row, store, TemperatureEdit::Input(temperature))
             }
         },
         (MechanicAction::TileExtract(action), Mechanic::TileExtract(mechanic)) => match action {
