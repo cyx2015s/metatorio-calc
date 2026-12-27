@@ -718,3 +718,6 @@ fn display_units_are_independent_of_an_in_flight_plan() {
     assert!(!r.universe_document_matches(&u));
     assert!(r.document_matches(&a));
 }
+
+#[path = "settings_scopes/best_modules.rs"]
+mod best_modules;

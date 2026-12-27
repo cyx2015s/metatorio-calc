@@ -1237,7 +1237,13 @@ async fn dispatch_message(
         })?;
     let reduce_app = host.clone();
     let guard = expected.clone();
-    let outcome = tokio::task::spawn_blocking(move || {
+    let edit_error = |error: metatorio_runtime::Diagnostic| {
+        McpError::invalid_params(
+            format!("dispatch 执行失败: {error}"),
+            serde_json::to_value(&error).ok(),
+        )
+    };
+    let pending = tokio::task::spawn_blocking(move || {
         let state = reduce_app.state();
         let mut runtime = state
             .runtime
@@ -1247,12 +1253,8 @@ async fn dispatch_message(
     })
     .await
     .map_err(|error| McpError::internal_error(format!("dispatch join 失败: {error}"), None))?
-    .map_err(|error| {
-        McpError::invalid_params(
-            format!("dispatch 执行失败: {error}"),
-            serde_json::to_value(&error).ok(),
-        )
-    })?;
+    .map_err(edit_error)?;
+    let outcome = pending.finish(host.state()).await.map_err(edit_error)?;
 
     // 2) 副作用：求解在锁外跑（不阻塞 GUI 与其它 MCP 调用）。
     let (solve, universe_solve, commands, errors, diagnostics) =

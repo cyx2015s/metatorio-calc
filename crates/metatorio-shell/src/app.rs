@@ -4404,6 +4404,33 @@ pub(crate) async fn prepare_edit_context(
     Ok(())
 }
 
+/// The initial edit check and capture share one short lock. A worker may
+/// prepare values, but cannot commit anything if the caller goes away.
+pub(crate) enum PendingEdit {
+    Complete(DispatchResult),
+    BestModules(metatorio_runtime::solve::BestModulesTask),
+}
+
+impl PendingEdit {
+    pub(crate) async fn finish(
+        self,
+        state: &AppState,
+    ) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
+        let task = match self {
+            Self::Complete(result) => return Ok(result),
+            Self::BestModules(task) => task,
+        };
+        let prepared = tokio::task::spawn_blocking(move || task.resolve())
+            .await
+            .map_err(|e| format!("最佳插件计算线程异常：{e}"))??;
+        let mut runtime = state
+            .runtime
+            .lock()
+            .map_err(|_| "runtime 锁已损坏".to_string())?;
+        prepared.publish(&mut runtime)
+    }
+}
+
 /// Shared by all live hosts. A selected destination can disappear between
 /// reading it and taking the document lock. File import and offline repair
 /// intentionally permit a document to refer to a missing context.
@@ -4411,7 +4438,7 @@ pub(crate) fn commit_edit(
     runtime: &mut Runtime,
     expected: Option<&metatorio_runtime::EditGuard>,
     message: AppMessage,
-) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
+) -> Result<PendingEdit, metatorio_runtime::Diagnostic> {
     if let AppMessage::Project {
         action: metatorio_runtime::ProjectAction::SetContext { context: Some(id) },
         ..
@@ -4420,10 +4447,17 @@ pub(crate) fn commit_edit(
     {
         return Err(metatorio_runtime::RuntimeError::ContextNotFound(id.clone()).into());
     }
+    if let Some(task) = runtime.best_modules_task(&message) {
+        if let Some(guard) = expected {
+            runtime.check_edit(guard, &message)?;
+        }
+        return Ok(PendingEdit::BestModules(task?));
+    }
     match expected {
         Some(guard) => runtime.dispatch_checked(guard, message),
         None => runtime.dispatch(message).map_err(Into::into),
     }
+    .map(PendingEdit::Complete)
 }
 
 pub async fn dispatch(
@@ -4452,6 +4486,7 @@ pub async fn dispatch_edit(
             .map_err(|_| "runtime 锁已损坏（poisoned）".to_string())?;
         commit_edit(&mut runtime, Some(&expected), message)?
     };
+    let outcome = outcome.finish(host.state()).await?;
     finish_dispatch(host, outcome, Some(&expected))
         .await
         .map_err(Into::into)
@@ -4479,6 +4514,7 @@ pub async fn dispatch_at(
         }
         commit_edit(&mut runtime, None, message)?
     };
+    let outcome = outcome.finish(host.state()).await?;
     finish_dispatch(host, outcome, None)
         .await
         .map_err(metatorio_runtime::Diagnostic::from)
@@ -4649,6 +4685,113 @@ mod tests {
     use metatorio_runtime::{SolveStatus, analysis::AnalysisScope};
 
     use super::*;
+
+    #[tokio::test]
+    async fn best_modules_checks_the_displayed_edit_and_projects_without_the_runtime_lock() {
+        use metatorio_runtime::settings::{
+            Definition, InspectionRegistry, SettingField, SettingImpact,
+        };
+        use std::sync::{OnceLock, Weak};
+        use std::thread::{ThreadId, current};
+
+        // A plugin setting observes the first projection of the captured
+        // inputs. No sleeps, no dependency on the size of the game graph.
+        static OWNER: OnceLock<Weak<FileHost>> = OnceLock::new();
+        static FIRST: OnceLock<(ThreadId, bool)> = OnceLock::new();
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        struct Probe(u64);
+        impl Clone for Probe {
+            fn clone(&self) -> Self {
+                if let Some(host) = OWNER.get().and_then(Weak::upgrade) {
+                    FIRST.get_or_init(|| (current().id(), host.state.runtime.try_lock().is_ok()));
+                }
+                Self(self.0)
+            }
+        }
+        impl SettingField for Probe {
+            type Value = Self;
+            const DEFINITION: Definition<Self> = Definition::new(
+                "test.best-modules@1",
+                "读者",
+                SettingImpact::Display,
+                || Self(7),
+            );
+        }
+
+        let project = ProjectId(1);
+        let mut registry = InspectionRegistry::default();
+        registry.register::<Probe>().unwrap();
+        let doc = serde_json::from_value(serde_json::json!({"projects":[{
+            "id":1,"context_id":"game","settings":{"all_accessible":true}
+        }]}))
+        .unwrap();
+        let mut runtime = Runtime::with_document_and_inspectors(doc, registry).unwrap();
+        runtime.install_context(
+            "game".into(),
+            PrototypeStore::load(&serde_json::json!({
+                "module":{"boost":{"category":"speed","tier":1}}
+            }))
+            .unwrap(),
+        );
+        let version = runtime.input_version();
+        let old = runtime.edit_guard(project).unwrap();
+        runtime
+            .dispatch(AppMessage::Project {
+                project,
+                action: ProjectAction::SetName { name: "new".into() },
+            })
+            .unwrap();
+        let fresh = runtime.edit_guard(project).unwrap();
+        let file = Arc::new(FileHost {
+            state: AppState::with_extensions(crate::extensions::Extensions::bundled().unwrap()),
+            dir: PathBuf::new(),
+        });
+        *file.state.runtime.lock().unwrap() = runtime;
+        let host: Arc<dyn Host> = file.clone();
+        let message = || AppMessage::Project {
+            project,
+            action: ProjectAction::Planning(metatorio_runtime::PlanningAction::UseBestModules {
+                quality: "normal".into(),
+            }),
+        };
+        assert_eq!(
+            dispatch_at(&host, Some(version), message())
+                .await
+                .unwrap_err()
+                .code,
+            "stale-document"
+        );
+        assert_eq!(
+            dispatch_edit(&host, Some(old), message())
+                .await
+                .unwrap_err()
+                .code,
+            "stale-edit"
+        );
+        assert_eq!(
+            file.state.runtime.lock().unwrap().state.revision,
+            fresh.revision
+        );
+        assert!(OWNER.set(Arc::downgrade(&file)).is_ok());
+        let done = dispatch_edit(&host, Some(fresh), message()).await.unwrap();
+        assert!(done.changed);
+        let (worker, unlocked) = FIRST.get().copied().expect("read plugin setting");
+        assert_ne!(worker, current().id());
+        assert!(unlocked);
+        assert_eq!(
+            file.state
+                .runtime
+                .lock()
+                .unwrap()
+                .state
+                .read_project(project)
+                .unwrap()
+                .setting::<metatorio_runtime::settings::fields::EnumerateModules>()
+                .unwrap()
+                .as_slice(),
+            [IdWithQuality::from("boost")],
+        );
+    }
 
     #[test]
     fn planning_report_can_cross_metadata_but_not_another_context_or_preference_aba() {

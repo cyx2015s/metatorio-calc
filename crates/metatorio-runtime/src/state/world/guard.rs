@@ -321,6 +321,28 @@ impl DocumentWorld {
 }
 
 impl RuntimeState {
+    /// A settings-derived write must still own its destination. Local
+    /// dependencies cover changes to effective *and* inherited fields.
+    /// Project Changed would also include every sibling's production rows.
+    pub(crate) fn settings_version(
+        &self,
+        project: ProjectId,
+        scope: Option<AnalysisScope>,
+    ) -> Option<u64> {
+        let world = &self.world;
+        if let Some(scope) = scope {
+            return Some(world.scope_versions(project, scope)?.inputs);
+        }
+        let id = world.project(project)?;
+        let mut version = deps(&world.w, id).inputs;
+        if let Some(fields) = world.w.get::<Defaults>(id) {
+            for &stamp in fields.0.values() {
+                version = version.max(stamp);
+            }
+        }
+        Some(version)
+    }
+
     pub(crate) fn check_generation(
         &self,
         project: ProjectId,

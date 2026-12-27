@@ -4,6 +4,8 @@ use std::{collections::HashMap, sync::Arc};
 
 mod access;
 mod cleanup;
+mod modules;
+pub use modules::{BestModulesTask, PreparedBestModules};
 mod edit;
 mod task;
 pub use task::{FixedSnapshot, SnapshotTask};
@@ -354,6 +356,9 @@ impl Runtime {
         {
             return self.set_default_milestones(*project);
         }
+        if let Some(task) = self.best_modules_task(&message) {
+            return task?.resolve()?.commit(self);
+        }
         // 进入 reducer 之前先校验消息引用的原型名（配方/机器/物品/品质/…）。
         // 同一份原型也供 reducer 在找到编辑目标后检查该设备实际支持的字段。
         // 项目还没绑定/载入上下文时跳过（此时无从校验，也不应阻塞）。
@@ -384,30 +389,12 @@ impl Runtime {
                         crate::settings::fields::Milestones,
                     >(self.default_milestones(*project)?))
                 }
-                ProjectAction::Planning(PlanningAction::UseBestModules { quality }) => {
-                    let snapshot = self.settings_snapshot(*project, Some(*target))?;
-                    let access = snapshot.resolve_accessibility();
-                    let modules = crate::auto_plan::best_modules(&snapshot.store, &access, quality);
-                    self.cache_accessibility_if_current(&snapshot, access);
-                    Some(crate::SettingValue::new::<
-                        crate::settings::fields::EnumerateModules,
-                    >(modules))
-                }
                 _ => None,
             };
             if let Some(value) = prepared {
                 let store = self.context_arc(*project)?;
                 return self.state.set_local_value(*project, *target, value, &store);
             }
-        }
-        // 「使用最佳插件」要遍历仓库（每类别最高 tier）并按可达性过滤，同样在
-        // 进入 reducer 之前解析。放在校验之后，品质参数照常先被校验。
-        if let AppMessage::Project {
-            project,
-            action: ProjectAction::Planning(PlanningAction::UseBestModules { quality }),
-        } = &message
-        {
-            return self.use_best_modules(*project, quality.clone());
         }
         self.state.dispatch_with_store(message, store.as_deref())
     }
@@ -696,11 +683,9 @@ impl Runtime {
         project_id: ProjectId,
         quality: String,
     ) -> Result<DispatchResult, RuntimeError> {
-        let store = self.context_arc(project_id)?;
-        let accessibility = self.project_accessibility(project_id)?;
-        let modules = crate::auto_plan::best_modules(&store, &accessibility, &quality);
-        self.state
-            .replace_enumerated_modules_checked(project_id, modules, Some(&store))
+        self.capture_best_modules(project_id, None, quality)?
+            .resolve()?
+            .commit(self)
     }
 
     /// 同步构造完整输入。持有宿主锁时用 [Runtime::factory_task]，解锁后再解析。
