@@ -2,6 +2,8 @@
 use metatorio_core::{Accessibility, BeaconConfig, IdWithQuality, ModuleConfig};
 use metatorio_core::{AccessibilityOptions, Accessible, Context, GameState, Mechanic};
 use metatorio_data::store::PrototypeStore;
+#[cfg(feature = "highs")]
+use metatorio_runtime::analysis::AnalysisScope;
 use metatorio_runtime::{
     auto_plan::{EnumerateOptions, enumerate_all},
     *,
@@ -357,7 +359,7 @@ fn disposal_covers_the_quality_range_without_duplicating_equivalent_tiles() {
 #[cfg(feature = "highs")]
 #[test]
 fn strict_sink_disposes_the_coproduct_at_its_own_quality_in_both_scopes() {
-    use metatorio_core::{DualVar, LocatedDualVar, LocatedMechanic, Location};
+    use metatorio_core::{DualVar, LocatedDualVar, Location};
     let dump = json!({
         "quality":{"normal":{"level":0, "next":"legendary"}, "legendary":{"level":5}},
         "tile":{"lava":{"destroys_dropped_items":true}},
@@ -400,28 +402,20 @@ fn strict_sink_disposes_the_coproduct_at_its_own_quality_in_both_scopes() {
     rt.auto_plan(p, f).unwrap();
     rt.auto_plan_universe(p, u).unwrap();
     let slag = IdWithQuality::new("slag", "legendary");
-    let dumps_slag =
-        |m: &Mechanic| matches!(m, Mechanic::TileDispose(d) if d.tile == "lava" && d.item == slag);
-    assert!(
-        rt.state
-            .factory(p, f)
-            .unwrap()
-            .mechanics
-            .iter()
-            .any(|row| row.enabled && dumps_slag(&row.mechanic))
-    );
-    assert!(
-        rt.state
-            .universe(p, u)
-            .unwrap()
-            .mechanics
-            .iter()
-            .any(|row| {
-                row.enabled
-                    && matches!(&row.mechanic, LocatedMechanic::Local(m)
-            if m.location == here && dumps_slag(&m.mechanic))
-            })
-    );
+    for (scope, location) in [
+        (AnalysisScope::Factory(f), None),
+        (AnalysisScope::Universe(u), Some(&here)),
+    ] {
+        assert!(rt.state.read_scope(p, scope).unwrap().rows().any(|row| {
+            row.enabled
+                && row.location == location
+                && row.local().is_some_and(|m| {
+                    m.kind == MechanicKind::TileDispose
+                        && m.tile.is_some_and(|tile| tile == "lava")
+                        && m.item == Some(&slag)
+                })
+        }));
+    }
     let SolveStatus::Solved { cost, .. } = rt.solve_factory(p, f).unwrap().status else {
         panic!("factory cannot replay its disposal");
     };
@@ -492,12 +486,14 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
     let mut runtime = Runtime::new();
     runtime.install_context("test".into(), PrototypeStore::load(&fixture()).unwrap());
     runtime.set_active_context(Some("test".into()));
-    runtime
+    let created = runtime
         .dispatch(AppMessage::Application(ApplicationAction::NewProject {
             name: "test".into(),
         }))
-        .unwrap();
-    let project = runtime.state.document().projects[0].id;
+        .unwrap()
+        .created;
+    let project = created.projects[0];
+    let factory = created.factories[0];
     runtime
         .dispatch(AppMessage::Project {
             project,
@@ -513,7 +509,6 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
             },
         })
         .unwrap();
-    let factory = runtime.state.project(project).unwrap().factories[0].id;
     runtime
         .dispatch(AppMessage::Factory {
             project,
@@ -544,7 +539,7 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
         runtime.auto_plan(project, factory).is_err(),
         "不能把下方星球的水凭空搬上平台"
     );
-    let before = runtime.state.document().clone();
+    let before = runtime.state.read_snapshot().export_document();
     runtime
         .dispatch(AppMessage::Project {
             project,
@@ -565,7 +560,7 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
     runtime
         .dispatch(AppMessage::History(HistoryAction::Undo))
         .unwrap();
-    assert_eq!(runtime.state.document(), &before);
+    assert_eq!(runtime.state.read_snapshot().export_document(), before);
     assert!(!runtime.document_matches(&snapshot));
     runtime
         .dispatch(AppMessage::Project {
@@ -980,10 +975,13 @@ fn fourth_machine_restores_feasibility_without_an_electricity_source() {
     let solved = runtime.auto_plan(project, factory).unwrap();
     assert!(matches!(solved.status, SolveStatus::Solved { .. }));
     assert!(solved.report.planning_notices.is_empty());
-    assert!(matches!(
-        &runtime.state.project(project).unwrap().factories[0].mechanics[0].mechanic,
-        Mechanic::Recipe(r) if r.machine.id == "manual"
-    ));
+    let scope = runtime
+        .state
+        .read_scope(project, AnalysisScope::Factory(factory))
+        .unwrap();
+    let recipe = scope.row(0).local().unwrap();
+    assert_eq!(recipe.kind, MechanicKind::Recipe);
+    assert_eq!(recipe.machine.unwrap().id, "manual");
 }
 
 #[test]
@@ -1124,10 +1122,16 @@ fn explicitly_selected_second_grade_is_available_to_a_hard_machine_budget() {
         })
         .unwrap();
     let check = |r: &Runtime, quality: &str| {
-        let rows = &r.state.project(project).unwrap().factories[0].mechanics;
-        assert!(
-            matches!(rows.as_slice(), [entry] if matches!(&entry.mechanic,
-            Mechanic::Recipe(m) if m.machine == IdWithQuality::new("mill", quality)))
+        let scope = r
+            .state
+            .read_scope(project, AnalysisScope::Factory(factory))
+            .unwrap();
+        assert_eq!(scope.len(), 1);
+        let recipe = scope.row(0).local().unwrap();
+        assert_eq!(recipe.kind, MechanicKind::Recipe);
+        assert_eq!(
+            recipe.machine.unwrap(),
+            &IdWithQuality::new("mill", quality)
         );
     };
     check(&runtime, "normal");

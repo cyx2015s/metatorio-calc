@@ -82,7 +82,7 @@ fn direct_solve_preview_and_detached_draft_apply_their_own_bonus() {
     let access = snap.resolve_accessibility();
     let expected = load(runtime.solve_universe(P, U).unwrap());
     assert_eq!(expected, 0.5);
-    let project = runtime.state.project(P).unwrap();
+    let project = &runtime.state.export_project(P).unwrap();
     let u = &project.universes[0];
     for p in [project, &snap.project_doc] {
         assert_eq!(
@@ -112,7 +112,7 @@ fn factory_graph_does_not_invent_an_external_source_for_local_productivity() {
     let mut r = setup();
     let status = r.solve_factory(P, F).unwrap().status;
     let snap = r.solve_snapshot_inputs(P, F).unwrap();
-    let project = r.state.project(P).unwrap();
+    let project = &r.state.export_project(P).unwrap();
     for p in [project, &snap.project_doc] {
         let graph = extract_factory_graph(p, &snap.factory_doc, &status, &snap.store, 45.).unwrap();
         assert_eq!(graph.edges.len(), 1, "{:?}", graph.edges);
@@ -128,7 +128,7 @@ fn factory_graph_does_not_invent_an_external_source_for_local_productivity() {
 fn detached_quality_uses_its_own_rows_and_only_shared_siblings() {
     let r = setup();
     let store = r.context_store(P).unwrap();
-    let mut p = r.state.project(P).unwrap().clone();
+    let mut p = r.state.export_project(P).unwrap();
     let mut u = p.universes[0].clone();
     u.overrides = LocalSettings::default();
     let LocatedMechanic::Local(m) = &mut u.mechanics[0].mechanic else {
@@ -157,7 +157,7 @@ fn public_column_generation_resolves_reachability_only_when_inputs_change() {
     use metatorio_runtime::column_gen::solve_universe_autoplan_column_gen;
     let runtime = setup();
     let store = runtime.context_store(P).unwrap();
-    let p = runtime.state.project(P).unwrap();
+    let p = &runtime.state.export_project(P).unwrap();
     let mut u = p.universes[0].clone();
     u.mechanics.clear();
     let empty = Accessibility::default();

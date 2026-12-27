@@ -273,12 +273,12 @@ fn exchanger_matches_engine_at_zero_partial_and_rated_heat() {
         // throughput at every grade instead of relying on the document size.
         let mut used = 0.;
         let mut equipment = 0.;
-        for entry in &rt.state.factory(P, F).unwrap().mechanics {
-            let Mechanic::Boiler(b) = &entry.mechanic else {
-                panic!()
-            };
+        let factory = rt.state.read_scope(P, AnalysisScope::Factory(F)).unwrap();
+        for entry in factory.rows() {
+            let b = entry.local().unwrap();
+            assert_eq!(b.kind, MechanicKind::Boiler);
             let solved = mechanics.iter().find(|m| m.mechanic == entry.id).unwrap();
-            if b.heat_temperature == (mw < 560.).then_some(t) {
+            if *b.heat.unwrap() == (mw < 560.).then_some(t) {
                 used += solved.amount;
             } else {
                 assert!(solved.amount.abs() < 1e-9);
@@ -329,15 +329,14 @@ fn a_limited_warm_source_and_a_hot_source_can_split_the_same_exchanger_duty() {
     else {
         panic!()
     };
-    let factory = rt.state.factory(P, F).unwrap();
-    assert_eq!(factory.mechanics.len(), 2);
+    let factory = rt.state.read_scope(P, AnalysisScope::Factory(F)).unwrap();
+    assert_eq!(factory.len(), 2);
     let mut equipment = 0.;
-    for entry in &factory.mechanics {
-        let Mechanic::Boiler(b) = &entry.mechanic else {
-            panic!()
-        };
+    for entry in factory.rows() {
+        let b = entry.local().unwrap();
+        assert_eq!(b.kind, MechanicKind::Boiler);
         let result = mechanics.iter().find(|m| m.mechanic == entry.id).unwrap();
-        let duty = if b.heat_temperature == Some(5001.) {
+        let duty = if *b.heat.unwrap() == Some(5001.) {
             60.
         } else {
             560.
@@ -357,19 +356,22 @@ fn automatic_plan_replays_the_required_heat_source_despite_cheap_low_grade_impor
     let mut rt = fixture(&[], &[("hot", 1.)], &[heat(1000.)], false);
     let result = rt.auto_plan(P, F).unwrap();
     assert!(matches!(result.status, SolveStatus::Solved { .. }));
-    let factory = rt.state.factory(P, F).unwrap();
-    assert!(factory.mechanics.iter().any(|entry| matches!(
-        &entry.mechanic, Mechanic::Reactor(r)
-            if matches!(r.reactor.id.as_str(), "equal" | "antimatter")
-    )));
+    let hot = |row: state::read::ReadRow<'_>| {
+        row.local().is_some_and(|m| {
+            m.kind == MechanicKind::Reactor
+                && matches!(m.machine.unwrap().id.as_str(), "equal" | "antimatter")
+        })
+    };
+    let factory = rt.state.read_scope(P, AnalysisScope::Factory(F)).unwrap();
+    assert!(factory.rows().any(hot));
     let result = rt.auto_plan_universe(P, U).unwrap();
     assert!(matches!(result.status, UniverseSolveStatus::Solved { .. }));
-    let universe = rt.state.universe(P, U).unwrap();
-    assert!(universe.mechanics.iter().any(|entry| matches!(
-        &entry.mechanic, LocatedMechanic::Local(LocalLocatedMechanic {
-            mechanic: Mechanic::Reactor(r), location
-        }) if location == &home() && matches!(r.reactor.id.as_str(), "equal" | "antimatter")
-    )));
+    let universe = rt.state.read_scope(P, AnalysisScope::Universe(U)).unwrap();
+    assert!(
+        universe
+            .rows()
+            .any(|row| row.location == Some(&home()) && hot(row))
+    );
 }
 
 #[test]

@@ -94,12 +94,10 @@ fn a_delayed_efficiency_module_raises_production_under_a_hard_fuel_limit() {
     let mut rt = install(&d, p);
     // A 300 W recipe on a 60 W inlet runs at 20%, twice the seed's throughput.
     check_both(&mut rt, oil(), 5.);
-    let Mechanic::Recipe(r) = &rt.state.document().projects[0].factories[0].mechanics[0].mechanic
-    else {
-        panic!()
-    };
+    let recipe = factory_scope(&rt).row(0).local().unwrap();
+    assert_eq!(recipe.kind, MechanicKind::Recipe);
     assert_eq!(
-        r.module_config.modules,
+        recipe.modules.unwrap().modules,
         [IdWithQuality::new("save", "normal")]
     );
 }
@@ -135,11 +133,10 @@ fn mines_boilers_and_reactors_pay_for_the_same_physical_fuel() {
         panic!()
     };
     close(cost, 10.);
-    let factory = &rt.state.document().projects[0].factories[0];
     check_spent_balance(
-        factory.mechanics.iter().map(|m| {
+        factory_scope(&rt).rows().map(|m| {
             (
-                &m.mechanic,
+                m.local().unwrap(),
                 mechanics
                     .iter()
                     .find(|s| s.mechanic == m.id)
@@ -158,15 +155,11 @@ fn mines_boilers_and_reactors_pay_for_the_same_physical_fuel() {
         panic!()
     };
     close(cost, 10.);
-    let universe = &rt.state.document().projects[0].universes[0];
     check_spent_balance(
-        universe.mechanics.iter().map(|m| {
-            let LocatedMechanic::Local(l) = &m.mechanic else {
-                panic!()
-            };
-            assert_eq!(l.location, Location::planet("nauvis"));
+        universe_scope(&rt).rows().map(|m| {
+            assert_eq!(m.location, Some(&Location::planet("nauvis")));
             (
-                &l.mechanic,
+                m.local().unwrap(),
                 mechanics
                     .iter()
                     .find(|s| s.mechanic == m.id)
@@ -233,15 +226,17 @@ fn mines_boilers_and_reactors_pay_for_the_same_physical_fuel() {
 }
 
 fn check_spent_balance<'a>(
-    rows: impl Iterator<Item = (&'a Mechanic, f64)>,
+    rows: impl Iterator<Item = (metatorio_core::mechanic::MechanicComponents<'a>, f64)>,
     flows: impl Iterator<Item = (DualVar, f64)>,
 ) {
     let mut machines = 0.;
     let mut converted = 0.;
     for (m, amount) in rows {
-        match m {
-            Mechanic::Mining(m) if m.fuel == Some(oil()) => machines += amount,
-            Mechanic::FluidHeat(h) if h.fluid == "used" && h.temperature == Some(35) => {
+        match m.kind {
+            MechanicKind::Mining if m.fuel == Some(&Some(oil())) => machines += amount,
+            MechanicKind::FluidHeat
+                if m.fluid.is_some_and(|id| id == "used") && m.input == Some(&Some(35)) =>
+            {
                 converted += amount
             }
             _ => panic!("unexpected process {m:?}"),

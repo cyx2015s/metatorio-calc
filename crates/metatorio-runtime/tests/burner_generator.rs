@@ -2,9 +2,9 @@
 //! item conversion must survive reachability checks, planning and replay.
 #![cfg(feature = "highs")]
 
-use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, LocatedMechanic, Location, Mechanic};
+use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::*;
+use metatorio_runtime::{analysis::AnalysisScope, *};
 use serde_json::{Value, json};
 
 const P: ProjectId = ProjectId(1);
@@ -79,23 +79,23 @@ fn both_scopes_dispatch_by_prototype_and_pay_for_the_fuel() {
             panic!("{f:?}")
         };
         check_cost(cost, expected_cost);
-        let p = &rt.state.document().projects[0];
-        let rows = &p.factories[0].mechanics;
-        assert_eq!(rows.len(), 2);
-        for row in rows {
+        let factory = rt.state.read_scope(P, AnalysisScope::Factory(F)).unwrap();
+        assert_eq!(factory.len(), 2);
+        for row in factory.rows() {
             let amount = mechanics
                 .iter()
                 .find(|m| m.mechanic == row.id)
                 .unwrap()
                 .amount;
-            match &row.mechanic {
-                Mechanic::Generator(g) => {
-                    assert_eq!(g.generator, IdWithQuality::from("wheel"));
-                    assert!(g.fluid.is_empty() && g.temperature.is_none());
+            let local = row.local().unwrap();
+            match local.kind {
+                MechanicKind::Generator => {
+                    assert_eq!(local.machine.unwrap(), &IdWithQuality::from("wheel"));
+                    assert!(local.fluid.unwrap().is_empty() && local.input.unwrap().is_none());
                     check_cost(amount, 1.);
                 }
-                Mechanic::ItemFuel(fuel) => {
-                    assert_eq!(fuel.item, IdWithQuality::from("charged"));
+                MechanicKind::ItemFuel => {
+                    assert_eq!(local.item.unwrap(), &IdWithQuality::from("charged"));
                     check_cost(amount, cells);
                 }
                 other => panic!("{other:?}"),
@@ -105,15 +105,12 @@ fn both_scopes_dispatch_by_prototype_and_pay_for_the_fuel() {
             panic!("{u:?}")
         };
         check_cost(cost, expected_cost);
-        let located = &p.universes[0].mechanics;
-        assert_eq!(located.len(), rows.len());
-        for row in rows {
-            assert!(
-                located
-                    .iter()
-                    .any(|m| matches!(&m.mechanic,LocatedMechanic::Local(l)
-                if l.location==Location::planet("nauvis") && l.mechanic==row.mechanic))
-            );
+        let universe = rt.state.read_scope(P, AnalysisScope::Universe(U)).unwrap();
+        assert_eq!(universe.len(), factory.len());
+        for row in factory.rows() {
+            assert!(universe.rows().any(|m| {
+                m.location == Some(&Location::planet("nauvis")) && m.local() == row.local()
+            }));
         }
         let SolveStatus::Solved { cost, .. } = rt.solve_factory(P, F).unwrap().status else {
             panic!()

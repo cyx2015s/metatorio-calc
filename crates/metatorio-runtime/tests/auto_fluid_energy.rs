@@ -6,7 +6,10 @@ use metatorio_core::{
     DualVar, Fuel, IdWithQuality, LocatedDualVar, LocatedMechanic, Location, Mechanic,
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{document::LocatedExternalInput, solve::factory_candidates, *};
+use metatorio_runtime::{
+    analysis::AnalysisScope, document::LocatedExternalInput, solve::factory_candidates,
+    state::read::ReadScope, *,
+};
 use serde_json::{Value, json};
 
 const P: ProjectId = ProjectId(1);
@@ -113,6 +116,13 @@ fn close(actual: f64, expected: f64) {
     assert!((actual - expected).abs() < 1e-7, "{actual} vs {expected}");
 }
 
+fn factory_scope(rt: &Runtime) -> ReadScope<'_> {
+    rt.state.read_scope(P, AnalysisScope::Factory(F)).unwrap()
+}
+
+fn universe_scope(rt: &Runtime) -> ReadScope<'_> {
+    rt.state.read_scope(P, AnalysisScope::Universe(U)).unwrap()
+}
 fn check_both(rt: &mut Runtime, expected: Fuel, cost: f64) {
     let f = rt.auto_plan(P, F).unwrap();
     let SolveStatus::Solved { cost: actual, .. } = f.status else {
@@ -124,19 +134,15 @@ fn check_both(rt: &mut Runtime, expected: Fuel, cost: f64) {
         panic!("{u:?}")
     };
     close(actual, cost);
-    let p = &rt.state.document().projects[0];
-    let [factory] = p.factories[0].mechanics.as_slice() else {
-        panic!("{:?}", p.factories[0].mechanics)
-    };
-    assert_eq!(factory.mechanic.references().fuel, Some(&expected));
-    let [located] = p.universes[0].mechanics.as_slice() else {
-        panic!("{:?}", p.universes[0].mechanics)
-    };
-    let LocatedMechanic::Local(local) = &located.mechanic else {
-        panic!("{located:?}")
-    };
-    assert_eq!(local.location, Location::planet("nauvis"));
-    assert_eq!(local.mechanic, factory.mechanic);
+    let factory = factory_scope(rt);
+    let universe = universe_scope(rt);
+    assert_eq!(factory.len(), 1);
+    assert_eq!(universe.len(), 1);
+    let machine = factory.row(0).local().unwrap();
+    assert_eq!(machine.references().fuel, Some(&expected));
+    let located = universe.row(0);
+    assert_eq!(located.location, Some(&Location::planet("nauvis")));
+    assert_eq!(located.local(), Some(machine));
     let SolveStatus::Solved { cost: actual, .. } = rt.solve_factory(P, F).unwrap().status else {
         panic!("factory replay failed")
     };

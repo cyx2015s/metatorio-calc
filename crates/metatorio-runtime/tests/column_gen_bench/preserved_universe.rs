@@ -105,8 +105,13 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                     .iter()
                     .any(|f| f.flow == initial.targets[0].flow && (f.amount - 5.).abs() < 1e-8)
             );
-            let saved = &rt.state.document().projects[0].universes[0].mechanics;
-            assert!(saved.starts_with(&initial.mechanics));
+            let saved = rt
+                .state
+                .read_scope(ProjectId(1), AnalysisScope::Universe(UniverseId(2)))
+                .unwrap();
+            for (i, existing) in initial.mechanics.iter().enumerate() {
+                assert_eq!(saved.universe_entry(i).as_ref(), Some(existing));
+            }
             assert_eq!(saved.len(), 4);
             assert_eq!(mechanics.len(), 2);
             for disabled in initial.mechanics.iter().filter(|e| !e.enabled) {
@@ -114,8 +119,22 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
             }
             for leg in &required {
                 let row = saved
-                    .iter()
-                    .find(|e| e.enabled && e.mechanic == *leg)
+                    .rows()
+                    .find(|e| {
+                        use metatorio_runtime::state::read::ReadContent;
+                        e.enabled
+                            && match (e.content, leg) {
+                                (
+                                    ReadContent::RocketExport(actual),
+                                    LocatedMechanic::RocketExport(expected),
+                                )
+                                | (
+                                    ReadContent::OrbitalDrop(actual),
+                                    LocatedMechanic::OrbitalDrop(expected),
+                                ) => actual == expected,
+                                _ => false,
+                            }
+                    })
                     .unwrap();
                 assert!(
                     mechanics
@@ -124,17 +143,17 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                 );
             }
 
-            let after = rt.state.document().clone();
+            let after = rt.state.read_snapshot().export_document();
             let revision = before + u64::from(!complete);
             assert_eq!(rt.state.revision, revision);
             rt.auto_plan_universe(ProjectId(1), UniverseId(2)).unwrap();
             assert_eq!(rt.state.revision, revision);
-            assert_eq!(rt.state.document(), &after);
+            assert_eq!(rt.state.read_snapshot().export_document(), after);
             if !complete {
                 rt.state.undo().unwrap();
-                assert_eq!(rt.state.document(), &doc);
+                assert_eq!(rt.state.read_snapshot().export_document(), doc);
                 rt.state.redo().unwrap();
-                assert_eq!(rt.state.document(), &after);
+                assert_eq!(rt.state.read_snapshot().export_document(), after);
             }
             result.report.candidates_total
         };

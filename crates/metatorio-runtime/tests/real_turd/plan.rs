@@ -6,8 +6,9 @@ use super::*;
 use metatorio_core::Accessible;
 use metatorio_data::store::PrototypeGroup;
 use metatorio_runtime::{
-    AppDocument, ExternalInput, ExternalInputId, FactoryDocument, FactoryId, FlowTarget, Milestone,
-    ProjectDocument, ProjectId, Runtime, SolveStatus, TargetId,
+    AppDocument, ExternalInput, ExternalInputId, FactoryDocument, FactoryId, FlowTarget,
+    MechanicKind, Milestone, ProjectDocument, ProjectId, Runtime, SolveStatus, TargetId,
+    analysis::AnalysisScope,
 };
 
 fn near(actual: f64, expected: f64) {
@@ -157,8 +158,11 @@ pub(super) fn check(store: PrototypeStore, case: &str) {
     else {
         panic!("{case}: {:?}", reply.status)
     };
-    let rows = &runtime.state.document().projects[0].factories[0].mechanics;
-    assert_eq!(rows.len(), recipes.len() + 2);
+    let factory = runtime
+        .state
+        .read_scope(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
+        .unwrap();
+    assert_eq!(factory.len(), recipes.len() + 2);
     let cells = watts / efficiency / 800_000_000.;
     let generators = watts / power;
     // Area from the collision boxes plus paid cells. A returned laser
@@ -166,26 +170,29 @@ pub(super) fn check(store: PrototypeStore, case: &str) {
     let extra = if case == "path2" { 121. + 1. } else { 0. };
     let expected = 49. + 100. + 49. * generators + 800. * cells + extra;
     near(cost, expected);
-    for row in rows {
+    for row in factory.rows() {
         let amount = mechanics
             .iter()
             .find(|x| x.mechanic == row.id)
             .unwrap()
             .amount;
-        match &row.mechanic {
-            Mechanic::Recipe(m) => {
-                assert!(recipes.contains(&m.recipe.id.as_str()));
-                assert_eq!(m.recipe.quality, "normal");
-                assert!(m.module_config.modules.is_empty() && m.module_config.beacons.is_empty());
+        let m = row.local().unwrap();
+        match m.kind {
+            MechanicKind::Recipe => {
+                let recipe = m.recipe.unwrap();
+                let config = m.modules.unwrap();
+                assert!(recipes.contains(&recipe.id.as_str()));
+                assert_eq!(recipe.quality, "normal");
+                assert!(config.modules.is_empty() && config.beacons.is_empty());
                 near(amount, 1.);
             }
-            Mechanic::Generator(m) => {
-                assert_eq!(m.generator, IdWithQuality::from(wheel));
-                assert!(m.fluid.is_empty() && m.temperature.is_none());
+            MechanicKind::Generator => {
+                assert_eq!(m.machine.unwrap(), &IdWithQuality::from(wheel));
+                assert!(m.fluid.unwrap().is_empty() && m.input.unwrap().is_none());
                 near(amount, generators);
             }
-            Mechanic::ItemFuel(m) => {
-                assert_eq!(m.item, IdWithQuality::from("charged-auog"));
+            MechanicKind::ItemFuel => {
+                assert_eq!(m.item.unwrap(), &IdWithQuality::from("charged-auog"));
                 near(amount, cells);
             }
             other => panic!("{case}: {other:?}"),

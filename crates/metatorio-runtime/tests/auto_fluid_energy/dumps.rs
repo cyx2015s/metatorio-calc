@@ -89,24 +89,29 @@ fn vanilla_165_degree_steam_supplies_30_kj_without_equipment() {
         f.as_ref().err(),
         u.as_ref().err()
     );
-    let p = &rt.state.document().projects[0];
-    let convert = |m: &Mechanic| matches!(m,Mechanic::FluidHeat(h) if h.fluid=="steam"&&h.temperature==Some(165));
+    let factory = factory_scope(&rt);
+    let universe = universe_scope(&rt);
+    let convert = |row: state::read::ReadRow<'_>| {
+        row.local().is_some_and(|m| {
+            m.kind == MechanicKind::FluidHeat
+                && m.fluid.is_some_and(|id| id == "steam")
+                && m.input == Some(&Some(165))
+        })
+    };
     assert!(
-        p.factories[0]
-            .mechanics
-            .iter()
-            .any(|m| convert(&m.mechanic)),
+        factory.rows().any(convert),
         "factory {:?}, universe {:?}, f status {:?}",
-        p.factories[0].mechanics,
-        p.universes[0].mechanics,
+        factory.rows().map(|r| r.local()).collect::<Vec<_>>(),
+        universe
+            .rows()
+            .map(|r| (r.location, r.local()))
+            .collect::<Vec<_>>(),
         f.as_ref().unwrap().status
     );
     assert!(
-        p.universes[0]
-            .mechanics
-            .iter()
-            .any(|m| matches!(&m.mechanic,LocatedMechanic::Local(local)
-        if local.location==Location::planet("nauvis") && convert(&local.mechanic)))
+        universe
+            .rows()
+            .any(|r| { r.location == Some(&Location::planet("nauvis")) && convert(r) })
     );
     let SolveStatus::Solved { cost, .. } = f.unwrap().status else {
         panic!()

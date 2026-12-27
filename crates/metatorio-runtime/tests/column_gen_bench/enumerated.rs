@@ -5,7 +5,7 @@ use super::*;
 mod candidate_prices;
 use metatorio_core::{LocatedDualVar, LocatedMechanic, Location, Mechanic, RecipeMechanic};
 use metatorio_runtime::{
-    MechanicEntry, MechanicId, UniverseId,
+    MechanicEntry, MechanicId, MechanicKind, UniverseId,
     analysis::{AnalysisQuery, AnalysisResult, AnalysisScope, Budget, Indicator, PlanColumn},
     document::{LocatedExternalInput, LocatedTarget, UniverseDocument},
 };
@@ -135,22 +135,10 @@ fn exact_aliases_survive_disabled_rows_budgets_and_frontier_witnesses() {
         let SolveStatus::Solved { cost, .. } = result.status else {
             panic!("{:?}", result.status)
         };
-        let rows = &rt.state.document().projects[0].factories[0].mechanics;
-        assert!(
-            !rows
-                .iter()
-                .find(|r| r.id == MechanicId(79))
-                .unwrap()
-                .enabled
-        );
-        let m = rows
-            .iter()
-            .find(|r| r.enabled)
-            .unwrap()
-            .mechanic
-            .references()
-            .modules
-            .unwrap();
+        let scope = bench_factory(&rt);
+        assert!(!scope.row(scope.index(MechanicId(79)).unwrap()).enabled);
+        let row = scope.rows().find(|r| r.enabled).unwrap();
+        let m = row.local().unwrap().modules.unwrap();
         assert_eq!(m.modules.len(), S);
         assert!(m.modules.iter().any(|v| v.id == "a"));
         (cost, result.report.candidates_total)
@@ -170,9 +158,15 @@ fn exact_aliases_survive_disabled_rows_budgets_and_frontier_witnesses() {
         panic!()
     };
     assert!((cost - 1.).abs() < 1e-8);
-    let rows = &rt.state.document().projects[0].universes[0].mechanics;
-    assert!(rows.iter().any(|r| matches!(&r.mechanic, LocatedMechanic::Local(m)
-        if m.location==Location::planet("nauvis") && m.mechanic.references().modules.unwrap().modules.len()==S)));
+    let universe = rt
+        .state
+        .read_scope(ProjectId(1), AnalysisScope::Universe(UniverseId(3)))
+        .unwrap();
+    assert!(universe.rows().any(|r| {
+        r.location == Some(&Location::planet("nauvis"))
+            && r.local()
+                .is_some_and(|m| m.modules.unwrap().modules.len() == S)
+    }));
 }
 
 // One kind has no duplicate effect pair. A physical list repeats 720,600
@@ -212,12 +206,16 @@ fn lazy_ranges_keep_the_interior_optimum_and_manual_ids() {
         rt.analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
             .unwrap(),
     );
-    let rows = &rt.state.document().projects[0].factories[0].mechanics;
-    assert!(rows.contains(&saved(62, true, "stamp", 100)));
+    let scope = bench_factory(&rt);
+    let manual = saved(62, true, "stamp", 100);
+    assert_eq!(
+        scope.factory_entry(scope.index(manual.id).unwrap()),
+        Some(manual)
+    );
     assert!(
-        rows.iter()
-            .any(|row| row.enabled
-                && row.mechanic.references().modules.unwrap().modules.len() == 512)
+        scope.rows().any(|row| {
+            row.enabled && row.local().unwrap().modules.unwrap().modules.len() == 512
+        })
     );
 }
 
@@ -299,12 +297,20 @@ fn zero_load_temperature_witness_has_the_actual_modules_after_apply() {
             let result = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
             assert_eq!(result.report.temperature_witnesses, Some(1));
         }
-        let rows = &rt.state.document().projects[0].factories[0].mechanics;
+        let scope = bench_factory(&rt);
         assert!(
-            rows.iter().any(|row| row.enabled
-                && matches!(&row.mechanic,Mechanic::Recipe(r)
-            if r.recipe.id=="witness" && !r.module_config.modules.is_empty())),
-            "apply={apply} {rows:?}"
+            scope.rows().any(|row| {
+                let m = row.local().unwrap();
+                row.enabled
+                    && m.kind == MechanicKind::Recipe
+                    && m.recipe.unwrap().id == "witness"
+                    && !m.modules.unwrap().modules.is_empty()
+            }),
+            "apply={apply} {:?}",
+            scope
+                .rows()
+                .map(|r| (r.enabled, r.local()))
+                .collect::<Vec<_>>()
         );
     }
 }
@@ -355,10 +361,10 @@ fn more_than_usize_loads_can_still_have_a_small_exact_solution() {
     with_full_enumeration(|| {
         let mut rt = Runtime::from_document(d.clone()).unwrap();
         rt.install_context("bench".into(), store.clone());
-        let before = rt.state.document().clone();
+        let before = rt.state.read_snapshot().export_document();
         let err = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap_err();
         assert!(err.to_string().contains("物理候选列表"), "{err}");
-        assert_eq!(rt.state.document(), &before);
+        assert_eq!(rt.state.read_snapshot().export_document(), before);
     });
     for budget in [false, true] {
         let mut doc = d.clone();
@@ -370,15 +376,8 @@ fn more_than_usize_loads_can_still_have_a_small_exact_solution() {
         rt.install_context("bench".into(), store.clone());
         let result = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
         assert!(matches!(result.status,SolveStatus::Solved{cost,..} if (cost-1.).abs()<1e-8));
-        let rows = &rt.state.document().projects[0].factories[0].mechanics;
-        let m = rows
-            .iter()
-            .find(|r| r.enabled)
-            .unwrap()
-            .mechanic
-            .references()
-            .modules
-            .unwrap();
+        let row = bench_factory(&rt).rows().find(|r| r.enabled).unwrap();
+        let m = row.local().unwrap().modules.unwrap();
         assert_eq!(m.modules.len(), 200);
         assert!(m.modules.iter().any(|i| i.id != "m19"));
         // Exact costing is representable. A distinct ID per physical

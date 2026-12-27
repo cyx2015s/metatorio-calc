@@ -1,8 +1,8 @@
 #![cfg(feature = "highs")]
 
-use metatorio_core::{DualVar, IdWithQuality, Mechanic};
+use metatorio_core::{DualVar, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::*;
+use metatorio_runtime::{analysis::AnalysisScope, *};
 use serde_json::json;
 
 fn setup() -> (Runtime, ProjectId, FactoryId) {
@@ -19,12 +19,14 @@ fn setup() -> (Runtime, ProjectId, FactoryId) {
     let mut runtime = Runtime::new();
     runtime.install_context("test".into(), store);
     runtime.set_active_context(Some("test".into()));
-    runtime
+    let created = runtime
         .dispatch(AppMessage::Application(ApplicationAction::NewProject {
             name: "test".into(),
         }))
-        .unwrap();
-    let project = runtime.state.document().projects[0].id;
+        .unwrap()
+        .created;
+    let project = created.projects[0];
+    let factory = created.factories[0];
     runtime
         .dispatch(AppMessage::Project {
             project,
@@ -40,7 +42,6 @@ fn setup() -> (Runtime, ProjectId, FactoryId) {
             },
         })
         .unwrap();
-    let factory = runtime.state.project(project).unwrap().factories[0].id;
     for action in [
         FactoryAction::SetStrictSource { strict: true },
         FactoryAction::Context(FactoryContextAction::SetSurface {
@@ -103,15 +104,11 @@ fn implicit_source_promotion_overrides_zero_cost_and_supports_history_and_reload
         cost(runtime.solve_factory(project, factory).unwrap()),
         baseline + 6.0
     );
-    assert_eq!(
-        runtime
-            .state
-            .factory(project, factory)
-            .unwrap()
-            .external_inputs
-            .len(),
-        1
-    );
+    let scope = AnalysisScope::Factory(factory);
+    let active = runtime.state.read_scope(project, scope).unwrap();
+    assert_eq!(active.external_input_count(), 1);
+    assert_eq!(active.external_input(0), (None, &flow, 3.0));
+    let original = active.external_input_id(0).unwrap();
     let document = runtime.document_for_save(project).unwrap();
     let serialized = serde_json::to_string(&document).unwrap();
     let reloaded: AppDocument = serde_json::from_str(&serialized).unwrap();
@@ -122,13 +119,13 @@ fn implicit_source_promotion_overrides_zero_cost_and_supports_history_and_reload
     runtime
         .dispatch(AppMessage::History(HistoryAction::Undo))
         .unwrap();
-    assert!(
+    assert_eq!(
         runtime
             .state
-            .factory(project, factory)
+            .read_scope(project, scope)
             .unwrap()
-            .external_inputs
-            .is_empty()
+            .external_input_count(),
+        0
     );
     assert_eq!(
         cost(runtime.solve_factory(project, factory).unwrap()),
@@ -149,10 +146,11 @@ fn implicit_source_promotion_overrides_zero_cost_and_supports_history_and_reload
     );
     let input = runtime
         .state
-        .factory(project, factory)
+        .read_scope(project, scope)
         .unwrap()
-        .external_inputs[0]
-        .id;
+        .external_input_id(0)
+        .unwrap();
+    assert_eq!(input, original);
     send(
         &mut runtime,
         project,
@@ -199,11 +197,14 @@ fn auto_plan_converts_legendary_science_and_writes_back_zero_cost_mechanism() {
     );
     let result = runtime.auto_plan(project, factory).unwrap();
     assert_eq!(cost(result), 6.0);
-    let doc = runtime.state.factory(project, factory).unwrap();
-    assert_eq!(doc.mechanics.len(), 1);
-    assert!(
-        matches!(&doc.mechanics[0].mechanic, Mechanic::VirtualScience(m) if m.item.quality == "legendary")
-    );
+    let scope = runtime
+        .state
+        .read_scope(project, AnalysisScope::Factory(factory))
+        .unwrap();
+    assert_eq!(scope.len(), 1);
+    let science = scope.row(0).local().unwrap();
+    assert_eq!(science.kind, MechanicKind::VirtualScience);
+    assert_eq!(science.item.unwrap().quality, "legendary");
     assert_eq!(cost(runtime.solve_factory(project, factory).unwrap()), 6.0);
     for name in ["not-science", "missing"] {
         let error = runtime.dispatch(AppMessage::Factory {

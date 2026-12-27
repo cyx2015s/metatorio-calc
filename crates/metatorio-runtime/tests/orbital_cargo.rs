@@ -4,9 +4,13 @@ use metatorio_core::{
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     AppMessage, MechanicId, ProjectId, Runtime, UniverseAction, UniverseId,
+    analysis::AnalysisScope,
     document::AppDocument,
+    state::read::ReadScope,
     universe::{UniverseSolveStatus, expand_located_mechanic},
 };
+#[cfg(feature = "highs")]
+use metatorio_runtime::{settings::fields, state::read::ReadContent};
 use serde_json::json;
 
 fn cargo() -> OrbitalCargoMechanic {
@@ -28,6 +32,11 @@ fn with_universe(configure: impl FnOnce(&mut metatorio_runtime::UniverseDocument
     r.install_context("cargo".into(), store());
     r.set_active_context(Some("cargo".into()));
     r
+}
+fn universe(r: &Runtime) -> ReadScope<'_> {
+    r.state
+        .read_scope(ProjectId(1), AnalysisScope::Universe(UniverseId(3)))
+        .unwrap()
 }
 #[test]
 fn opposite_directions_preserve_quality_and_charge_weight_or_stacks() {
@@ -154,16 +163,26 @@ fn joint_planning_writes_both_directions_with_actual_delivery_cost() {
         panic!("{result:?}")
     };
     assert!((cost - 52_428_928.0).abs() < 1e-8);
-    let entries = &r.state.document().projects[0].universes[0].mechanics;
+    let entries = universe(&r);
     assert_eq!(entries.len(), 2);
-    assert!(entries.iter().any(|e|matches!(&e.mechanic,LocatedMechanic::RocketExport(c) if c.location==Location::planet("a")&&c.item.quality=="rare")));
-    assert!(entries.iter().any(|e|matches!(&e.mechanic,LocatedMechanic::OrbitalDrop(c) if c.location==Location::planet("b")&&c.item.quality=="rare")));
+    assert!(
+        entries
+            .rows()
+            .any(|e| matches!(e.content, ReadContent::RocketExport(c)
+        if c.location == Location::planet("a") && c.item.quality == "rare"))
+    );
+    assert!(
+        entries
+            .rows()
+            .any(|e| matches!(e.content, ReadContent::OrbitalDrop(c)
+        if c.location == Location::planet("b") && c.item.quality == "rare"))
+    );
     assert!(r.state.history_status().can_undo);
 }
 #[test]
 fn transport_commands_are_editable_clonable_and_undoable() {
     let mut r = runtime();
-    let before = r.state.document().clone();
+    let before = r.state.read_snapshot().export_document();
     let reply=r.dispatch(serde_json::from_value(json!({"scope":"universe","action":{"project":1,"universe":3,"action":{"add-orbital-drop":{"location":{"kind":"planet","name":"b"},"item":{"id":"ore","quality":"normal"}}}}})).unwrap()).unwrap();
     let id = reply.created.mechanics[0];
     for action in [
@@ -178,15 +197,15 @@ fn transport_commands_are_editable_clonable_and_undoable() {
         )
         .unwrap();
     }
-    assert_eq!(
-        r.state.document().projects[0].universes[0].mechanics.len(),
-        2
-    );
+    let cloned = universe(&r);
+    assert_eq!(cloned.len(), 2);
+    assert_ne!(cloned.row_entity(0).unwrap(), cloned.row_entity(1).unwrap());
+    assert_eq!(cloned.row_id(0), Some(id));
     for _ in 0..3 {
         r.dispatch(serde_json::from_value(json!({"scope":"history","action":"undo"})).unwrap())
             .unwrap();
     }
-    assert_eq!(r.state.document(), &before);
+    assert_eq!(r.state.read_snapshot().export_document(), before);
     assert!(serde_json::from_value::<LocatedMechanic>(json!({"type":"transfer"})).is_err());
 }
 
@@ -239,33 +258,34 @@ fn project_price_overrides_roundtrip_and_reach_joint_planning() {
         metatorio_runtime::RuntimeCommand::RecomputeUniverse { .. }
     )));
     assert_eq!(
-        r.state.document().projects[0]
-            .settings
-            .orbital_transport_costs
+        r.state
+            .setting::<fields::OrbitalTransportCosts>(ProjectId(1), None)
+            .unwrap()
             .orbital_drop_spoil_penalty,
         262_144.0
     );
+    let saved = r.state.read_snapshot().export_document();
     let document: AppDocument =
-        serde_json::from_value(serde_json::to_value(r.state.document()).unwrap()).unwrap();
-    assert_eq!(&document, r.state.document());
+        serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap();
+    assert_eq!(document, saved);
     let result = r.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
     let UniverseSolveStatus::Solved { cost, .. } = result.status else {
         panic!("{result:?}")
     };
     assert!((cost - 800.0).abs() < 1e-8);
-    let document = r.state.document().clone();
+    let document = r.state.read_snapshot().export_document();
     assert!(r.dispatch(serde_json::from_value(json!({"scope":"project","action":{"project":1,"action":{"set-orbital-transport-costs":{"costs":{"orbital_drop_spoil_penalty":-1}}}}})).unwrap()).is_err());
-    assert_eq!(r.state.document(), &document);
+    assert_eq!(r.state.read_snapshot().export_document(), document);
     // Undo planning, then the price edit; coefficients use the normal history path.
     for _ in 0..2 {
         r.dispatch(serde_json::from_value(json!({"scope":"history","action":"undo"})).unwrap())
             .unwrap();
     }
     assert_eq!(
-        r.state.document().projects[0]
-            .settings
-            .orbital_transport_costs,
-        default
+        r.state
+            .setting::<fields::OrbitalTransportCosts>(ProjectId(1), None)
+            .unwrap(),
+        &default
     );
     for bad in [-1.0, f64::NAN, f64::INFINITY] {
         for costs in [
@@ -317,7 +337,7 @@ fn positive_export_price_avoids_surplus_without_strict_space_balance() {
     };
     assert_eq!(cost, 0.0);
     assert!(mechanics.iter().all(|m| m.amount == 0.0));
-    assert!(!r.state.document().projects[0].universes[0].strict_sink);
+    assert!(!universe(&r).strict_sink());
 }
 
 #[test]
@@ -382,10 +402,9 @@ fn spoil_penalty_reaches_joint_planning_and_written_mechanic_cost() {
     let expected_drop = 1.28 + 262_144.0 / 7200.0;
     let expected = 100.0 * (2.0 * 262_144.0 + expected_drop);
     assert!((cost - expected).abs() <= 4.0 * f64::EPSILON * expected);
-    let entries = &r.state.document().projects[0].universes[0].mechanics;
-    let drop = entries
-        .iter()
-        .find(|e| matches!(e.mechanic, LocatedMechanic::OrbitalDrop(_)))
+    let drop = universe(&r)
+        .rows()
+        .find(|e| matches!(e.content, ReadContent::OrbitalDrop(_)))
         .unwrap();
     assert!(
         (mechanics

@@ -6,8 +6,8 @@
 use super::*;
 use metatorio_core::{Accessible, Mechanic};
 use metatorio_data::store::PrototypeGroup;
-use metatorio_runtime::Milestone;
 use metatorio_runtime::analysis::{Budget, Indicator};
+use metatorio_runtime::{MechanicKind, Milestone};
 use serde_json::json;
 
 const FARMS: [&str; 4] = [
@@ -90,12 +90,19 @@ fn check(store: PrototypeStore, recipe: &str, second_module: bool) {
             panic!("{recipe}: {:?}", reply.status);
         };
         assert!((cost - 36.).abs() < 1e-8, "{recipe}: {cost}");
-        let rows = &runtime.state.document().projects[0].factories[0].mechanics;
-        let row = rows.iter().find(|row| matches!(&row.mechanic,
-            Mechanic::Recipe(r) if row.enabled && r.recipe.id == recipe && r.machine.id == BEST
-                && r.module_config.modules == vec![IdWithQuality::from("moss-mk04"); 60]
-                && r.module_config.beacons.is_empty()
-        )).expect("one fully populated mk04");
+        let expected = vec![IdWithQuality::from("moss-mk04"); 60];
+        let row = bench_factory(&runtime)
+            .rows()
+            .find(|row| {
+                let m = row.local().unwrap();
+                row.enabled
+                    && m.kind == MechanicKind::Recipe
+                    && m.recipe.unwrap().id == recipe
+                    && m.machine.unwrap().id == BEST
+                    && m.modules.unwrap().modules == expected
+                    && m.modules.unwrap().beacons.is_empty()
+            })
+            .expect("one fully populated mk04");
         let units = mechanics
             .iter()
             .find(|x| x.mechanic == row.id)
@@ -361,14 +368,17 @@ fn two_hundred_physical_slots_allow_a_mix_after_disabling_the_fastest_fill() {
             (cost - 100.).abs() < 1e-8,
             "expected one 10x10 enclosure, got {cost}"
         );
-        let rows = &runtime.state.document().projects[0].factories[0].mechanics;
+        let factory = bench_factory(&runtime);
         assert_eq!(
-            rows.iter().filter(|r| !r.enabled).count(),
+            factory.rows().filter(|r| !r.enabled).count(),
             usize::from(disabled)
         );
-        let recipe = rows
-            .iter()
-            .find(|r| r.enabled && matches!(&r.mechanic,Mechanic::Recipe(m) if m.machine.id==HOST))
+        let recipe = factory
+            .rows()
+            .find(|r| {
+                let m = r.local().unwrap();
+                r.enabled && m.kind == MechanicKind::Recipe && m.machine.unwrap().id == HOST
+            })
             .unwrap();
         assert!(
             (mechanics
@@ -380,15 +390,13 @@ fn two_hundred_physical_slots_allow_a_mix_after_disabling_the_fastest_fill() {
                 .abs()
                 < 1e-9
         );
-        let Mechanic::Recipe(m) = &recipe.mechanic else {
-            unreachable!()
-        };
+        let config = recipe.local().unwrap().modules.unwrap();
         let fastest = vec![IdWithQuality::from("kmauts-mk04"); 200];
         let mut expected = fastest.clone();
         if disabled {
             expected[0] = "kmauts-mk03".into();
         }
-        assert_eq!(m.module_config.modules, expected);
+        assert_eq!(config.modules, expected);
 
         // The LP may merge identical effects. A physical quote must still
         // distinguish all C(204,4) configurations except the claimed ones.

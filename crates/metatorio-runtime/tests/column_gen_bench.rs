@@ -34,6 +34,13 @@ use metatorio_runtime::solve::{Runtime, SolveStatus};
 use metatorio_solver::LpSolver;
 
 use metatorio_runtime::auto_plan::with_full_enumeration;
+use metatorio_runtime::{analysis::AnalysisScope, state::read::ReadScope};
+
+fn bench_factory(rt: &Runtime) -> ReadScope<'_> {
+    rt.state
+        .read_scope(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
+        .unwrap()
+}
 
 // Avoid competing for memory and CPU during large comparisons. The
 // per-thread reference mode itself does not require synchronization.

@@ -29,7 +29,7 @@ fn reserved() -> Value {
     json!({"reserved_modules":["script-module"],"reserved_beacons":["script-tower"]})
 }
 
-fn runtime(mut selection: Value, row: Value) -> Runtime {
+fn load(mut selection: Value, doc: AppDocument) -> Runtime {
     let machine = json!({"crafting_categories":["crafting"],"crafting_speed":1,"module_slots":1,
         "energy_source":{"type":"void"}});
     let make = json!({"enabled":true,"energy_required":1,
@@ -49,8 +49,14 @@ fn runtime(mut selection: Value, row: Value) -> Runtime {
         "force":"player","revision":"1","selections":[selection]});
     let store = prepare(&raw, &rules.to_string()).unwrap().store;
     assert!(!store.has_recipe_replacements());
+    let mut rt = Runtime::from_document(doc).unwrap();
+    rt.install_context("force".into(), store);
+    rt
+}
+
+fn document(row: Value) -> AppDocument {
     let target = DualVar::Item("part".into());
-    let mut rt = Runtime::from_document(serde_json::from_value(json!({"projects":[{
+    serde_json::from_value(json!({"projects":[{
         "id":P,"context_id":"force","settings":{"all_accessible":true},
         "planning":{"preserve_existing_mechanics":true},
         "factories":[{"id":F,"targets":[{"id":6,"flow":target,"amount":1}],
@@ -58,10 +64,7 @@ fn runtime(mut selection: Value, row: Value) -> Runtime {
         "universes":[{"id":U,"targets":[{"id":7,"flow":{"location":Location::Space,"flow":target},"amount":1}],
             "mechanics":[{"id":LOCAL,"enabled":true,"mechanic":{
                 "type":"local","location":Location::Space,"mechanic":row}}]}]
-    }]})).unwrap())
-    .unwrap();
-    rt.install_context("force".into(), store);
-    rt
+    }]})).unwrap()
 }
 
 fn factory(action: FactoryAction) -> AppMessage {
@@ -126,7 +129,7 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
             "script-module",
         ),
     ] {
-        let mut rt = runtime(rules, stale.clone());
+        let mut rt = load(rules, document(stale.clone()));
         let before = rt.state.clone();
         reject(rt.solve_factory(P, F), key);
         reject(rt.solve_universe(P, U), key);
@@ -210,7 +213,10 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
             rt.dispatch(AppMessage::History(HistoryAction::Undo))
                 .unwrap();
         }
-        assert_eq!(rt.state.document(), before.document());
+        assert_eq!(
+            rt.state.read_snapshot().export_document(),
+            before.read_snapshot().export_document()
+        );
     }
 }
 
@@ -219,8 +225,7 @@ fn old_references_can_be_removed_without_unlocking_or_aliasing_them() {
     let mut rule = replacement();
     rule["disabled_recipes"] = json!(["locked"]);
     rule["reserved_modules"] = json!(["script-module"]);
-    let mut rt = runtime(rule, recipe("assemble", "upgraded"));
-    let mut doc = rt.state.document().clone();
+    let mut doc = document(recipe("assemble", "upgraded"));
     let owner = &mut doc.projects[0];
     owner.planning.machine_preferences.push("press".into());
     owner
@@ -231,7 +236,7 @@ fn old_references_can_be_removed_without_unlocking_or_aliasing_them() {
         {"recipe":"locked","productivity":0.5}
     ]))
     .unwrap();
-    rt.state = RuntimeState::new(doc).unwrap();
+    let mut rt = load(rule, doc);
     for (name, node) in [
         ("locked", Accessible::Recipe("locked".into())),
         ("press", Accessible::Entity("press".into())),
@@ -283,7 +288,6 @@ fn hard_caps_in_old_documents_do_not_become_free_on_other_machines() {
             "locked",
         ),
     ] {
-        let mut rt = runtime(rules, recipe("assemble", "upgraded"));
         let cap = |location| Budget {
             metric: Indicator::Linear(Box::new(LinearIndicator {
                 version: 1,
@@ -301,10 +305,10 @@ fn hard_caps_in_old_documents_do_not_become_free_on_other_machines() {
             max: Some(0.),
             penalty: None,
         };
-        let mut doc = rt.state.document().clone();
+        let mut doc = document(recipe("assemble", "upgraded"));
         doc.projects[0].factories[0].budgets = vec![cap(None)];
         doc.projects[0].universes[0].budgets = vec![cap(Some(Location::Space))];
-        rt.state = RuntimeState::new(doc).unwrap();
+        let mut rt = load(rules, doc);
         reject(rt.solve_factory(P, F), key);
         reject(rt.solve_universe(P, U), key);
         reject(rt.auto_plan(P, F), "test:quota");
@@ -315,8 +319,7 @@ fn hard_caps_in_old_documents_do_not_become_free_on_other_machines() {
 #[cfg(feature = "highs")]
 #[test]
 fn protected_flows_are_caught_before_aggregation_and_in_orbital_cargo() {
-    let mut rt = runtime(reserved(), recipe("assemble", "upgraded"));
-    let mut doc = rt.state.document().clone();
+    let mut doc = document(recipe("assemble", "upgraded"));
     let flow = DualVar::Item("script-module".into());
     let project = &mut doc.projects[0];
     project.planning.preserve_existing_mechanics = false;
@@ -328,7 +331,7 @@ fn protected_flows_are_caught_before_aggregation_and_in_orbital_cargo() {
         "id":11,"flow":{"location":Location::Space,"flow":flow},"penalty":0
     }]))
     .unwrap();
-    rt.state = RuntimeState::new(doc.clone()).unwrap();
+    let mut rt = load(reserved(), doc.clone());
     reject(rt.solve_factory(P, F), "script-module");
     reject(rt.solve_universe(P, U), "script-module");
     reject(rt.auto_plan(P, F), "script-module");

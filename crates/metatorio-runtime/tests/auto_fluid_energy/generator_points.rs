@@ -87,11 +87,9 @@ fn thermal_generators_can_use_a_local_grade_absent_from_the_dump() {
             panic!()
         };
         close(cost, 1.);
-        let p = &rt.state.document().projects[0];
-        assert_eq!(p.factories[0].mechanics[0].mechanic, expected);
-        assert!(
-            matches!(&p.universes[0].mechanics[0].mechanic, LocatedMechanic::Local(m) if m.mechanic==expected)
-        );
+        for scope in [factory_scope(&rt), universe_scope(&rt)] {
+            assert_eq!(scope.row(0).local(), Some(expected.components()));
+        }
     }
 }
 

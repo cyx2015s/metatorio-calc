@@ -342,8 +342,13 @@ fn a_disabled_duplicate_does_not_hide_the_enabled_rows_steam_grade() {
         panic!("an enabled warmer can provide all 150 W")
     };
     close(cost, 1.);
-    let f = &rt.state.document().projects[0].factories[0];
-    assert!(f.mechanics.iter().any(|m| m.id == ids[0] && !m.enabled));
-    assert!(f.mechanics.iter().any(|m| m.id == ids[1] && m.enabled));
-    assert_eq!(f.mechanics.iter().filter(|m| m.mechanic == hot).count(), 2);
+    let f = factory_scope(&rt);
+    assert!(f.rows().any(|m| m.id == ids[0] && !m.enabled));
+    assert!(f.rows().any(|m| m.id == ids[1] && m.enabled));
+    assert_eq!(
+        f.rows()
+            .filter(|m| m.local() == Some(hot.components()))
+            .count(),
+        2
+    );
 }

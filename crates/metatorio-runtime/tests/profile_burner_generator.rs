@@ -82,12 +82,15 @@ fn select(id: &str) -> MechanicAction {
 #[test]
 fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
     use GeneratorMechanicAction::{SetFluid, SetTemperature};
-    let clean = runtime("new-generator", "", None).state.document().clone();
+    let clean = runtime("new-generator", "", None)
+        .state
+        .read_snapshot()
+        .export_document();
     for scope in [Factory(F), Universe(U)] {
         // Reselecting the same burner also repairs a stale historical row.
         for original in ["steam-generator", "new-generator"] {
             let mut rt = runtime(original, "steam", Some(165));
-            let before = rt.state.document().clone();
+            let before = rt.state.read_snapshot().export_document();
             let mut expected = before.clone();
             let project = &mut expected.projects[0];
             match scope {
@@ -95,11 +98,18 @@ fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
                 Universe(_) => project.universes.clone_from(&clean.projects[0].universes),
             }
             let revision = rt.state.revision;
+            let owner = rt.state.read_scope(P, scope).unwrap();
+            let id = owner.row_id(0).unwrap();
             let request = edit(scope, select("new-generator"));
             // The online entry point passes the pinned prototype store to
             // the state reducer. An unbound document cannot infer the kind.
             assert!(rt.dispatch(request.clone()).unwrap().changed);
-            assert_eq!(rt.state.document(), &expected);
+            let current = rt.state.read_scope(P, scope).unwrap();
+            assert_eq!(current.row_id(0), Some(id));
+            let burner = current.row(0).local().unwrap();
+            assert_eq!(burner.fluid.unwrap(), "");
+            assert_eq!(burner.input, Some(&None));
+            assert_eq!(rt.state.read_snapshot().export_document(), expected);
             assert_eq!(rt.state.revision, revision + 1);
             let switched = rt.state.clone();
             assert!(!rt.dispatch(request).unwrap().changed);
@@ -120,11 +130,11 @@ fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
             }
             rt.dispatch(AppMessage::History(HistoryAction::Undo))
                 .unwrap();
-            assert_eq!(rt.state.document(), &before);
+            assert_eq!(rt.state.read_snapshot().export_document(), before);
             assert!(!rt.state.history_status().can_undo);
             rt.dispatch(AppMessage::History(HistoryAction::Redo))
                 .unwrap();
-            assert_eq!(rt.state.document(), &expected);
+            assert_eq!(rt.state.read_snapshot().export_document(), expected);
             assert!(!rt.state.history_status().can_redo);
             // A genuine fluid machine must restore both editing capabilities.
             for action in [
@@ -137,7 +147,7 @@ fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
                 assert!(rt.dispatch(edit(scope, action)).unwrap().changed);
             }
             if original == "steam-generator" {
-                assert_eq!(rt.state.document(), &before);
+                assert_eq!(rt.state.read_snapshot().export_document(), before);
             }
         }
     }
@@ -146,22 +156,23 @@ fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
 #[test]
 fn offline_state_cannot_infer_that_a_new_machine_name_removes_the_inlet() {
     let mut state = runtime("steam-generator", "steam", Some(165)).state;
-    let before = state.document().clone();
+    let before = state.read_snapshot().export_document();
     state
         .dispatch(edit(Factory(F), select("new-generator")))
         .unwrap();
-    let expected = runtime("new-generator", "steam", Some(165))
-        .state
-        .document()
-        .clone();
+    let expected = runtime("new-generator", "steam", Some(165));
+    let factory = state.read_scope(P, Factory(F)).unwrap();
+    let inlet = factory.row(0).local().unwrap();
+    assert_eq!(inlet.fluid.unwrap(), "steam");
+    assert_eq!(inlet.input, Some(&Some(165)));
     assert_eq!(
-        state.document().projects[0].factories,
-        expected.projects[0].factories
+        state.export_project(P).unwrap().factories,
+        expected.state.export_project(P).unwrap().factories
     );
     state
         .dispatch(AppMessage::History(HistoryAction::Undo))
         .unwrap();
-    assert_eq!(state.document(), &before);
+    assert_eq!(state.read_snapshot().export_document(), before);
 }
 
 #[test]

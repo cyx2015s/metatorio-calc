@@ -102,7 +102,13 @@ fn invalid_burner_choices_cannot_change_document_history_or_revision() {
                 .changed
         );
     }
-    let mut row = r.state.factory(P, F).unwrap().mechanics[0].mechanic.clone();
+    let mut row = r
+        .state
+        .read_scope(P, analysis::AnalysisScope::Factory(F))
+        .unwrap()
+        .factory_entry(0)
+        .unwrap()
+        .mechanic;
     let metatorio_core::Mechanic::Recipe(m) = &mut row else {
         panic!()
     };

@@ -38,14 +38,14 @@ fn fractional_limits_must_not_admit_a_colder_supply() {
     for kind in ["plant", "generator", "fusion-generator"] {
         let (d, key, demand) = source(kind, 15.5, 16.9);
         let mut rt = make_runtime(&d, fluid("oil", 15), &[(key.clone(), demand)]);
-        let before = rt.state.document().clone();
+        let before = rt.state.read_snapshot().export_document();
         let f = rt.auto_plan(P, F);
         let u = rt.auto_plan_universe(P, U);
         assert!(
             f.is_err() && u.is_err(),
             "{kind} @15 must be infeasible, {f:?} {u:?}"
         );
-        assert_eq!(rt.state.document(), &before);
+        assert_eq!(rt.state.read_snapshot().export_document(), before);
         let mut rt = make_runtime(&d, fluid("oil", 16), &[(key, demand)]);
         let name = if kind == "plant" { "plant" } else { "motor" };
         let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
@@ -99,7 +99,7 @@ fn failed_replay_distinguishes_unrepresentable_inlets_from_invalid_limits() {
         let mut rt = make_runtime(&d, fluid("oil", 16), &[(key, demand)]);
         rt.auto_plan(P, F).unwrap();
         rt.auto_plan_universe(P, U).unwrap();
-        let before = rt.state.document().clone();
+        let before = rt.state.read_snapshot().export_document();
         // Loading revised prototype data must not change the user's mechanisms.
         for (lo, hi, representability) in
             [(15.5, 15.9, true), (15.9, 15.5, false), (17., 18., false)]
@@ -125,7 +125,7 @@ fn failed_replay_distinguishes_unrepresentable_inlets_from_invalid_limits() {
                     );
                 }
             }
-            assert_eq!(rt.state.document(), &before);
+            assert_eq!(rt.state.read_snapshot().export_document(), before);
         }
     }
 }
@@ -167,7 +167,7 @@ fn an_empty_integer_inlet_is_skipped_and_explained() {
     for kind in ["plant", "generator", "fusion-generator"] {
         let (d, key, demand) = source(kind, 15.5, 15.9);
         let mut rt = make_runtime(&d, fluid("oil", 15), &[(key, demand)]);
-        let before = rt.state.document().clone();
+        let before = rt.state.read_snapshot().export_document();
         let name = if kind == "plant" { "plant" } else { "motor" };
         let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
         assert!(
@@ -185,6 +185,6 @@ fn an_empty_integer_inlet_is_skipped_and_explained() {
                 assert!(msg.contains(expected), "{kind} {msg}");
             }
         }
-        assert_eq!(rt.state.document(), &before);
+        assert_eq!(rt.state.read_snapshot().export_document(), before);
     }
 }
