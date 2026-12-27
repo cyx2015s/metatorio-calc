@@ -17,11 +17,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "test".into(),
         metatorio_shell::app::load_store_from_dump(&dump).unwrap(),
     );
-    let start = runtime.sync_document(Some(runtime.state.revision));
-    let mut data = json!({"document":runtime.state.document(),"revision":start.revision,
-                          "history":start.history,"session":start.session,"offline_generations":start.offline_generations,
-                          "solve_generations":start.solve_generations,
-                          "context_generations":start.context_generations});
+    // Initial file and host versions must come from one real IPC response.
+    let mut data = {
+        let start = runtime.sync_document(None);
+        let DocumentUpdate::Full {
+            document,
+            tracked: true,
+        } = start.update
+        else {
+            panic!("the first request must return a tracked full document");
+        };
+        json!({"document":document,"revision":start.revision,
+            "history":start.history,"session":start.session,"offline_generations":start.offline_generations,
+            "solve_generations":start.solve_generations,
+            "context_generations":start.context_generations})
+    };
     let mut tasks = Vec::new();
     let mut edits = Vec::new();
     for round in 0..24 {

@@ -218,7 +218,7 @@ fn installed_equipment_provider_owns_its_setting_and_splits_only_the_observation
     })).unwrap();
     let mut r = RuntimeState::new(source).unwrap();
     r.attach_inspectors(inspectors.settings()).unwrap();
-    let selected = &r.document().projects[0].inspection_settings;
+    let selected = r.project_rows().next().unwrap().inspection_settings();
     let mut input = report();
     let AnalysisResult::Frontier(frontier) = &mut input.result else {
         unreachable!()
@@ -241,7 +241,7 @@ fn installed_equipment_provider_owns_its_setting_and_splits_only_the_observation
     assert_eq!(totals.len(), 3);
     let summary = serde_json::to_value(totals).unwrap();
     inspectors
-        .inspect_with_settings(SCOPE, true, &mut input, selected)
+        .inspect_with_settings(SCOPE, true, &mut input, &selected)
         .unwrap();
     let details = &observations(&input)[0].facts;
     assert_eq!(serde_json::to_value(&details[..3]).unwrap(), summary);

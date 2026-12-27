@@ -4,6 +4,10 @@
 //! Use 10000 128 --settings to fill the undo log while editing defaults and overrides.
 //! Use 10000 127 --world to measure pinned native edits and history after deleting a subtree.
 //! The only output is JSON. Compare "signature" exactly, "ns" per operation.
+//! Default mode retains a full file projection for pinned/frame/first_read.
+//! repeat_read reuses that export while the revision is unchanged. Each reader
+//! now pins a World for stamps, replacing the old cached generations table.
+//! --world exports only the final checksum after all timed operations.
 use metatorio_core::{
     GeneratorMechanic, IdWithQuality, LocalLocatedMechanic, LocatedMechanic, Location, Mechanic,
     ModuleConfig, RecipeMechanic,
@@ -12,7 +16,7 @@ use metatorio_runtime::settings::{SettingField as _, fields};
 use metatorio_runtime::{analysis::AnalysisScope as Scope, *};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{hint::black_box, time::Instant};
+use std::{hint::black_box, sync::Arc, time::Instant};
 
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
@@ -125,13 +129,26 @@ fn checksum(value: &impl Serialize) -> String {
 }
 
 fn stamps(state: &RuntimeState, row: MechanicId) -> Value {
-    let g = state.generations();
     let scopes = [
         (P, Scope::Factory(F), row),
         (P, Scope::Universe(U), LOCAL),
         (Q, Scope::Factory(G), OTHER),
     ];
-    json!(scopes.map(|(p, s, id)| [g.solve(p, s), g.planning(p, s), g.mechanic(p, s, id)]))
+    json!(scopes.map(|(p, s, id)| {
+        let Some(scope) = state.read_scope(p, s) else {
+            return [None; 3];
+        };
+        // Legacy signatures recorded the scope's input stamp even after a
+        // row was deleted. Only this comparison uses that wire convention.
+        let stamp = scope
+            .mechanic_version(id)
+            .unwrap_or_else(|| scope.inputs_version());
+        [
+            Some(scope.solve_version()),
+            Some(scope.planning_version()),
+            Some(stamp),
+        ]
+    }))
 }
 
 // Small cold trace. Record every transition, including error and no-op, to
@@ -162,13 +179,16 @@ fn trace() -> Result<Value, RuntimeError> {
                 json!({"error":error.to_string()})
             }
         };
-        let doc = state.document_snapshot();
-        let wire = serde_json::to_vec(&*doc).unwrap();
-        assert_eq!(serde_json::from_slice::<AppDocument>(&wire).unwrap(), *doc);
-        log.push(
-            json!({"name":name, "doc":checksum(&*doc), "outcome":outcome,
-            "sync":checksum(&sync),"stamps":stamps(&state,row)}),
+        let scope = state.read_scope(P, Scope::Factory(F)).unwrap();
+        assert_eq!(
+            scope.mechanic_version(row).is_none(),
+            matches!(name, "remove" | "error-deleted" | "redo-remove")
         );
+        let doc = state.read_snapshot().export_document();
+        let wire = serde_json::to_vec(&doc).unwrap();
+        assert_eq!(serde_json::from_slice::<AppDocument>(&wire).unwrap(), doc);
+        log.push(json!({"name":name, "doc":checksum(&doc), "outcome":outcome,
+            "sync":checksum(&sync),"stamps":stamps(&state,row)}));
         new_id
     };
     let undo = || AppMessage::History(HistoryAction::Undo);
@@ -249,7 +269,7 @@ fn run(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     let start = Instant::now();
     let mut state = RuntimeState::new(doc)?;
     ns["new"] = json!(start.elapsed().as_nanos());
-    sig["initial"] = json!(checksum(&*state.document_snapshot()));
+    sig["initial"] = json!(checksum(&state.read_snapshot().export_document()));
     let mut rev = 0;
     let mut batch =
         |label: &str,
@@ -284,25 +304,41 @@ fn run(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     batch("undo", count, &mut state, &mut |s, _| s.undo().unwrap());
     batch("redo", count, &mut state, &mut |s, _| s.redo().unwrap());
 
-    let frozen = state.document_snapshot();
-    let frozen_gen = state.generations();
-    let old_stamp = frozen_gen.mechanic(P, Scope::Factory(F), row);
-    let old_doc = checksum(&*frozen);
+    let frozen = state.read_snapshot();
+    let pinned = frozen.export_document();
+    let old_stamp = frozen
+        .scope(P, Scope::Factory(F))
+        .unwrap()
+        .mechanic_version(row)
+        .unwrap();
+    let old_doc = checksum(&pinned);
     batch("pinned", edits, &mut state, &mut |s, i| {
         s.dispatch(temperature(row, 220 + (i % 20) as i32)).unwrap()
     });
-    assert_eq!(old_doc, checksum(&*frozen));
-    assert_eq!(old_stamp, frozen_gen.mechanic(P, Scope::Factory(F), row));
-    assert_ne!(
-        old_stamp,
-        state.generations().mechanic(P, Scope::Factory(F), row)
+    assert_eq!(old_doc, checksum(&pinned));
+    assert_eq!(frozen.export_document(), pinned);
+    assert_eq!(
+        frozen
+            .scope(P, Scope::Factory(F))
+            .unwrap()
+            .mechanic_version(row),
+        Some(old_stamp)
     );
-    drop((frozen, frozen_gen));
+    assert_ne!(
+        state
+            .read_scope(P, Scope::Factory(F))
+            .unwrap()
+            .mechanic_version(row)
+            .unwrap(),
+        old_stamp
+    );
+    drop((frozen, pinned));
 
     batch("frame", count, &mut state, &mut |s, i| {
-        let frame = (s.document_snapshot(), s.generations());
+        let frame = s.read_snapshot();
+        let export = Arc::new(frame.export_document());
         let r = s.dispatch(temperature(row, 250 + i as i32)).unwrap();
-        drop(black_box(frame));
+        drop(black_box((export, frame)));
         r
     });
     batch("sync", count, &mut state, &mut |s, i| {
@@ -355,15 +391,19 @@ fn run(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     });
 
     let start = Instant::now();
-    let final_doc = state.document_snapshot();
+    let final_doc = Arc::new(state.read_snapshot().export_document());
     ns["first_read"] = json!(start.elapsed().as_nanos());
     let start = Instant::now();
     for _ in 0..edits {
-        drop(black_box((state.document_snapshot(), state.generations())));
+        drop(black_box((Arc::clone(&final_doc), state.read_snapshot())));
     }
     ns["repeat_read"] = json!(start.elapsed().as_nanos() / edits as u128);
     sig["pinned_doc"] = json!(old_doc);
-    sig["final"] = json!({"doc":checksum(&*final_doc), "sync":checksum(&state.sync_document(None)),
+    let full = state.sync_document(None);
+    assert!(
+        matches!(&full.update, DocumentUpdate::Full { document, tracked: true } if document == final_doc.as_ref())
+    );
+    sig["final"] = json!({"doc":checksum(&*final_doc), "sync":checksum(&full),
         "history":state.history_status(), "revision":rev});
     assert_eq!(final_doc.projects[0].factories[0].mechanics[0].id, row);
     Ok(json!({"signature":sig, "ns":ns}))
@@ -423,7 +463,7 @@ fn online(rows: usize, edits: usize, path: String) -> Result<Value, RuntimeError
         });
         measure("after", edits, &|i| temperature(row, 240 + (i % 20) as i32));
         sig[if accessible { "all_final" } else { "final" }] =
-            json!(checksum(runtime.state.document()));
+            json!(checksum(&runtime.state.read_snapshot().export_document()));
     }
     Ok(json!({"signature":sig, "ns":ns}))
 }
@@ -432,9 +472,10 @@ fn online(rows: usize, edits: usize, path: String) -> Result<Value, RuntimeError
 // Include both scope kinds and keep an older view pinned until the end.
 fn settings_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     let mut state = RuntimeState::new(fixture(rows))?;
-    let original = state.document_snapshot();
+    let original = state.read_snapshot();
+    let initial = original.export_document();
     let row = MechanicId(99 + rows as u64);
-    let mut sig = json!({"rows":rows,"edits":edits,"initial":checksum(&*original)});
+    let mut sig = json!({"rows":rows,"edits":edits,"initial":checksum(&initial)});
     let mut ns = json!({});
     let mut measure = |name: &str, n: usize, message: &dyn Fn(usize) -> AppMessage| {
         let mut log = Vec::with_capacity(n);
@@ -445,7 +486,7 @@ fn settings_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
         ns[name] = json!(start.elapsed().as_nanos() / n as u128);
         assert!(log.iter().all(|r| r.changed), "{name}");
         sig[name] = json!({
-            "receipts":checksum(&log), "view":checksum(state.document()),
+            "receipts":checksum(&log), "view":checksum(&state.read_snapshot().export_document()),
             "stamps":stamps(&state,row), "history":state.history_status()
         });
     };
@@ -461,12 +502,13 @@ fn settings_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     let steps = edits.min(127);
     measure("undo", steps, &|_| AppMessage::History(HistoryAction::Undo));
     measure("redo", steps, &|_| AppMessage::History(HistoryAction::Redo));
-    assert_eq!(sig["initial"], checksum(&*original));
+    assert_eq!(sig["initial"], checksum(&initial));
+    assert_eq!(original.export_document(), initial);
     assert_eq!(sig["set"]["view"], sig["redo"]["view"]);
     Ok(json!({"signature":sig, "ns":ns}))
 }
 
-/// Keep the file/IPC benchmarks above unchanged for paired comparisons.
+/// The file/IPC benchmark above times full exports. This one times native reads.
 /// Here a native editor pins a World, reads one row and submits one edit.
 /// Deletion in the last frame exercises repeated restoration past a rekey.
 fn world_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
@@ -540,7 +582,13 @@ fn world_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
             state.read_snapshot().scope(P, scope).map(|s| s.len())
         );
         assert!(receipts.iter().all(|r| r.changed));
-        sig[case] = json!({"receipts":checksum(&receipts),"file":checksum(state.document()),
+        let current = state.read_scope(P, scope);
+        assert_eq!(current.is_none(), case == "factory");
+        assert_eq!(
+            current.and_then(|s| s.mechanic_version(row)).is_some(),
+            case == "value"
+        );
+        sig[case] = json!({"receipts":checksum(&receipts),"file":checksum(&state.read_snapshot().export_document()),
             "revision":state.revision,"stamps":stamps(&state,row)});
     }
     Ok(json!({"signature":sig,"ns":ns}))
