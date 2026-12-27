@@ -16,19 +16,21 @@ pub(super) struct Loaded {
 }
 
 impl Loaded {
-    pub fn read(path: &Path, expected: Option<&str>) -> Result<Self, String> {
+    pub fn read(
+        path: &Path,
+        expected: Option<&str>,
+        passes: &metatorio_insights::CatalogPasses,
+    ) -> Result<Self, String> {
         let raw = fs::read(path).map_err(|e| e.to_string())?;
-        Self::parse(&raw, expected)
-    }
-
-    fn parse(raw: &[u8], expected: Option<&str>) -> Result<Self, String> {
+        let raw = raw.as_slice();
         let id = if let Some(id) = expected {
             profile::check_binding(id, raw)?;
             id.to_owned()
         } else {
             context_id_of(raw)
         };
-        let crate::profiles::Parsed { store, profile, .. } = crate::profiles::parse(raw)?;
+        let crate::profiles::Parsed { store, profile, .. } =
+            crate::profiles::parse_with(raw, passes)?;
         let profile = profile.map(ProfileSummary::from);
         Ok(Self { id, store, profile })
     }
@@ -165,7 +167,8 @@ fn derive(state: &AppState, base: &str, rules: &str) -> Result<ContextInfo, Stri
     };
     let raw = fs::read(dump).map_err(|e| e.to_string())?;
     profile::check_binding(base, &raw)?;
-    let prepared = profile::prepare(&raw, rules)?;
+    let passes = state.catalog_passes()?;
+    let prepared = profile::prepare_with(&raw, rules, |b| passes.attach(b))?;
     drop(raw);
     let header = ProfileSummary::from(prepared.profile);
     let id = context_id_of(&prepared.raw);

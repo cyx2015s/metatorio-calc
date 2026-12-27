@@ -348,6 +348,13 @@ impl Default for AppState {
 }
 
 impl AppState {
+    fn catalog_passes(&self) -> Result<metatorio_insights::CatalogPasses, String> {
+        self.inspections
+            .as_ref()
+            .map(|s| s.catalog_passes().clone())
+            .map_err(Clone::clone)
+    }
+
     pub fn profile_compilers(&self) -> Result<&crate::profiles::Compilers, String> {
         self.compilers.as_ref().map_err(Clone::clone)
     }
@@ -1094,21 +1101,40 @@ pub fn load_context_dump(
     dump_path: &Path,
     expected: Option<&str>,
 ) -> Result<(String, PrototypeStore), String> {
-    let loaded = profiles::Loaded::read(dump_path, expected)?;
+    let providers = crate::extensions::Extensions::inspectors(std::iter::empty::<PathBuf>())?;
+    load_context_dump_with(dump_path, expected, providers.catalog_passes())
+}
+
+/// Load a detached catalog for a caller-owned native plugin group. Pass the
+/// same group to the eventual host. No global catalog registry is involved.
+pub fn load_context_dump_with(
+    dump_path: &Path,
+    expected: Option<&str>,
+    passes: &metatorio_insights::CatalogPasses,
+) -> Result<(String, PrototypeStore), String> {
+    let loaded = profiles::Loaded::read(dump_path, expected, passes)?;
     Ok((loaded.id, loaded.store))
 }
 
-/// 同步版：调用方已持有 runtime 锁时用（读盘仍在锁内）。
-pub(crate) fn ensure_context_loaded(
+// Synchronous callers must also release the runtime before reading files
+// and invoking third-party passes. Installation rechecks the manifest.
+fn with_loaded_context<R>(
     state: &AppState,
-    runtime: &mut Runtime,
     id: &str,
-) -> Result<(), String> {
-    if runtime.context_store_by_id(id).is_some() {
-        return Ok(());
+    read: impl FnOnce(&mut Runtime) -> Result<R, String>,
+) -> Result<R, String> {
+    {
+        let mut runtime = state.runtime.lock().map_err(|_| "runtime 锁已损坏")?;
+        if runtime.context_store_by_id(id).is_some() {
+            return read(&mut runtime);
+        }
     }
     let dump_path = context_dump_path(state, id)?;
-    profiles::Loaded::read(&dump_path, Some(id))?.install(state, runtime)
+    let loaded = profiles::Loaded::read(&dump_path, Some(id), &state.catalog_passes()?)?;
+    with_runtime(state, |runtime| {
+        loaded.install(state, runtime)?;
+        read(runtime)
+    })
 }
 
 /// 锁外版：读盘/解析在阻塞线程池上完成，只在最后短暂上锁装入 store。
@@ -1132,10 +1158,12 @@ pub(crate) async fn ensure_context_loaded_offlock(
     }
     let dump_path = context_dump_path(state, id)?;
     let expected = id.to_owned();
-    let loaded =
-        tokio::task::spawn_blocking(move || profiles::Loaded::read(&dump_path, Some(&expected)))
-            .await
-            .map_err(|error| error.to_string())??;
+    let passes = state.catalog_passes()?;
+    let loaded = tokio::task::spawn_blocking(move || {
+        profiles::Loaded::read(&dump_path, Some(&expected), &passes)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
     with_runtime(state, |runtime| loaded.install(state, runtime))
 }
 
@@ -1195,7 +1223,7 @@ fn register_context_files(
         dump,
         store,
         profile,
-    } = crate::profiles::parse(raw)?;
+    } = crate::profiles::parse_with(raw, &state.catalog_passes()?)?;
     let meta = ContextMeta {
         id,
         name,
@@ -4025,17 +4053,16 @@ pub fn prototype_detail(
     kind: String,
     name: String,
 ) -> Result<Option<PrototypeDetail>, String> {
-    let mut runtime = state
-        .runtime
-        .lock()
-        .map_err(|_| "runtime 锁已损坏（poisoned）".to_string())?;
     if context_id.is_empty() {
         return Ok(None);
     }
-    ensure_context_loaded(state, &mut runtime, &context_id)?;
-    let store = runtime
-        .context_store_by_id(&context_id)
-        .ok_or("上下文未载入")?;
+    let pinned = with_loaded_context(state, &context_id, |runtime| {
+        runtime
+            .context_store_by_id(&context_id)
+            .cloned()
+            .ok_or_else(|| "上下文未载入".into())
+    })?;
+    let store = &pinned;
     let record = match kind.as_str() {
         "item" | "module" => store.get(PrototypeGroup::Item, &name),
         "fluid" => store.get(PrototypeGroup::Fluid, &name),
@@ -4550,11 +4577,11 @@ pub fn restore_contexts(host: &Arc<dyn Host>) {
     }
     let newest = state.contexts.lock().ok().and_then(|r| r.newest_default());
     if let Some(id) = newest {
-        let mut runtime = state.runtime.lock().expect("runtime 锁");
-        if let Err(error) = ensure_context_loaded(state, &mut runtime, &id) {
+        if let Err(error) = with_loaded_context(state, &id, |runtime| {
+            runtime.set_active_context(Some(id.clone()));
+            Ok(())
+        }) {
             eprintln!("载入缓存上下文失败：{error}");
-        } else {
-            runtime.set_active_context(Some(id));
         }
     }
 }

@@ -9,7 +9,12 @@ use metatorio_runtime::analysis::{
 
 use metatorio_runtime::settings::{InspectionRegistry, InspectionSettings, SettingField};
 
+mod catalog;
 mod equipment;
+mod profile;
+pub use catalog::{CatalogPass, CatalogPasses};
+use metatorio_data::store::PrototypeCatalog;
+pub use profile::profile_trace;
 mod supply;
 #[cfg(test)]
 mod tests;
@@ -27,6 +32,9 @@ pub struct PointViewV1<'a> {
     pub cost: f64,
     pub mechanics: &'a [PlanUsage],
     pub supplies: &'a [SupplyUsage],
+    /// The exact catalog pinned by the solve. A standalone inspection of
+    /// an exported report has no catalog and cannot infer one by name.
+    pub catalog: Option<&'a PrototypeCatalog>,
     settings: &'a InspectionSettings,
 }
 
@@ -72,12 +80,14 @@ impl Slot for NamedInspector {
 
 /// Immutable run list. The host chooses when to lend it a solved report.
 pub struct Inspectors {
+    catalog: CatalogPasses,
     providers: Vec<NamedInspector>,
     settings: InspectionRegistry,
 }
 
 impl Inspectors {
     pub fn assemble(slots: &mut Slots<'_>) -> Result<Self, String> {
+        let catalog = CatalogPasses::assemble(slots)?;
         let native = slots
             .take_ordered_with_ids::<dyn Inspector>()
             .map_err(|e| e.to_string())?;
@@ -103,9 +113,14 @@ impl Inspectors {
                 .map_err(|e| format!("{id}: {e}"))?;
         }
         Ok(Self {
+            catalog,
             providers,
             settings,
         })
+    }
+
+    pub fn catalog_passes(&self) -> &CatalogPasses {
+        &self.catalog
     }
 
     pub fn settings(&self) -> &InspectionRegistry {
@@ -128,6 +143,48 @@ impl Inspectors {
         report: &mut AnalysisReport,
         settings: &InspectionSettings,
     ) -> Result<(), String> {
+        self.inspect_point_set(scope, candidates, report, settings, None)
+    }
+
+    /// Live hosts always supply the snapshot used to produce the result.
+    /// Derive the scope, effective settings and prototypes from that one source.
+    pub fn inspect_snapshot(
+        &self,
+        snapshot: &metatorio_runtime::analysis::AnalysisSnapshot,
+        candidates: bool,
+        report: &mut AnalysisReport,
+    ) -> Result<(), String> {
+        use metatorio_runtime::analysis::AnalysisSnapshot;
+        let (scope, revision, store) = match snapshot {
+            AnalysisSnapshot::Factory(f) => {
+                (AnalysisScope::Factory(f.factory), f.revision, &f.store)
+            }
+            AnalysisSnapshot::Universe(u) => (
+                AnalysisScope::Universe(u.universe_doc.id),
+                u.revision,
+                &u.store,
+            ),
+        };
+        if revision != report.revision {
+            return Err("分析结果与工程快照版本不一致".into());
+        }
+        self.inspect_point_set(
+            scope,
+            candidates,
+            report,
+            snapshot.inspection_settings(),
+            Some(store),
+        )
+    }
+
+    fn inspect_point_set(
+        &self,
+        scope: AnalysisScope,
+        candidates: bool,
+        report: &mut AnalysisReport,
+        settings: &InspectionSettings,
+        catalog: Option<&PrototypeCatalog>,
+    ) -> Result<(), String> {
         let AnalysisResult::Frontier(frontier) = &mut report.result else {
             return Ok(());
         };
@@ -139,6 +196,7 @@ impl Inspectors {
                 cost: point.cost,
                 mechanics: &point.mechanics,
                 supplies: &point.supplies,
+                catalog,
                 settings,
             };
             let mut results = Vec::new();

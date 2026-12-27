@@ -46,6 +46,7 @@ fn finish<T>(
 fn bundled_inspectors() -> Result<App, String> {
     Ok(App::new()
         .add(metatorio_insights::equipment)
+        .add(metatorio_insights::profile_trace)
         .add(metatorio_insights::space_exploration()?))
 }
 

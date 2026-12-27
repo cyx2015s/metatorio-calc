@@ -284,12 +284,7 @@ fn evaluate(
         .analyze(request.candidates, &request.query, progress)
         .map_err(|e| e.to_string())?;
     if matches!(report.result, AnalysisResult::Frontier(_)) {
-        inspectors?.inspect_with_settings(
-            request.scope,
-            request.candidates,
-            &mut report,
-            snapshot.inspection_settings(),
-        )?;
+        inspectors?.inspect_snapshot(snapshot, request.candidates, &mut report)?;
     }
     Ok(report)
 }

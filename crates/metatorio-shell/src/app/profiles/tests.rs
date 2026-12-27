@@ -255,6 +255,7 @@ async fn offlock_read_cannot_resurrect_an_unregistered_context() {
     let pending = Loaded::read(
         &registered(&host, &id).join("data-raw-dump.json"),
         Some(&id),
+        &host.state().catalog_passes().unwrap(),
     )
     .unwrap();
     delete_registered_context(&host, id.clone()).await.unwrap();

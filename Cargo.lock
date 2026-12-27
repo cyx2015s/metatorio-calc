@@ -3565,6 +3565,7 @@ version = "0.1.0"
 dependencies = [
  "ecs-app",
  "metatorio-core",
+ "metatorio-data",
  "metatorio-runtime",
  "metatorio-solver",
  "serde_json",

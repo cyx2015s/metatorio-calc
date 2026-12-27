@@ -60,9 +60,21 @@ impl Project {
         project: Option<u64>,
         scope: Option<AnalysisScope>,
     ) -> Result<Self, String> {
+        let providers = Extensions::inspectors(std::iter::empty::<std::path::PathBuf>())?;
+        Self::read_with(project_path, dump_path, project, scope, &providers)
+    }
+
+    fn read_with(
+        project_path: &Path,
+        dump_path: &Path,
+        project: Option<u64>,
+        scope: Option<AnalysisScope>,
+        providers: &metatorio_insights::Inspectors,
+    ) -> Result<Self, String> {
         let file = ProjectImport::read(project_path).map_err(|e| e.to_string())?;
-        let (context_id, store) = crate::app::load_context_dump(dump_path, None)?;
-        let mut runtime = Runtime::new();
+        let (context_id, store) =
+            crate::app::load_context_dump_with(dump_path, None, providers.catalog_passes())?;
+        let mut runtime = Runtime::with_inspectors(providers.settings().clone());
         runtime.install_context(context_id.clone(), store);
         runtime.set_active_context(Some(context_id.clone()));
         let locate = |doc: &AppDocument| -> Result<_, String> {
@@ -159,11 +171,13 @@ pub fn analyze_window(
     {
         return Err("报价窗口需要 recipe-quotes 和 candidates=false".into());
     }
-    let project = Project::read(
+    let inspections = Extensions::configured_inspections()?;
+    let project = Project::read_with(
         project_path,
         dump_path,
         Some(request.project.0),
         Some(request.scope),
+        &inspections,
     )?;
     let snapshot = project
         .runtime
@@ -182,13 +196,7 @@ pub fn analyze_window(
             .and_then(|book| book.page(range.offset, range.limit.get(), range.recipe))
             .map_err(|e| e.to_string())?
     } else {
-        let inspections = Extensions::configured_inspections();
-        super::evaluate(
-            &snapshot,
-            &request,
-            inspections.as_ref().map_err(String::as_str),
-            |_, _| {},
-        )?
+        super::evaluate(&snapshot, &request, Ok(&inspections), |_, _| {})?
     };
     let context_id = project.context_id.clone();
     Ok(project.receipt(Analysis {

@@ -1,0 +1,290 @@
+//! A foreign crate owns both annotation types. There is no host-side
+//! branch for the extra dump field, the derived component or its reader.
+use ecs_app::{App, order::Node};
+use metatorio_data::{
+    profile,
+    store::{Annotation, CatalogBuilder},
+};
+use metatorio_insights::{CatalogPass, Findings, InspectionFact, Inspector, PointViewV1};
+use metatorio_shell::{
+    Host,
+    activities::loaders,
+    app::{self, AppState},
+    extensions::Extensions,
+};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock, Weak},
+};
+
+struct LoadClass(u64);
+impl Annotation for LoadClass {}
+struct Adjusted(u64);
+impl Annotation for Adjusted {}
+
+// Observe that no callback has been invoked with the application locked.
+#[derive(Default)]
+struct ExtraField(Arc<OnceLock<Weak<dyn Host>>>);
+impl CatalogPass for ExtraField {
+    fn attach(&self, b: &mut CatalogBuilder<'_>) -> Result<(), String> {
+        let host = self.0.get().unwrap().upgrade().unwrap();
+        if host.state().try_read(|_| ())?.is_none() {
+            return Err("host locked during import".into());
+        }
+        let n = b.source()["assembling-machine"]["press"]["community_load_class"]
+            .as_u64()
+            .ok_or("missing load class")?;
+        let id = b.catalog().entity("press").unwrap().id();
+        b.attach(id, LoadClass(n))
+    }
+}
+
+struct Derived;
+impl CatalogPass for Derived {
+    fn attach(&self, b: &mut CatalogBuilder<'_>) -> Result<(), String> {
+        let press = b.catalog().entity("press").unwrap();
+        let rating = press.component::<LoadClass>().ok_or("pass order")?.0;
+        if rating == 0 {
+            return Err("invalid load class".into());
+        }
+        let choices = b.rules().map_or(0, |p| p.selections.len() as u64);
+        b.attach(press.id(), Adjusted(rating + choices))
+    }
+}
+impl Inspector for Derived {
+    fn inspect(&self, point: &PointViewV1<'_>) -> Result<Option<Findings>, String> {
+        let rating = point
+            .catalog
+            .unwrap()
+            .entity("press")
+            .unwrap()
+            .component::<Adjusted>()
+            .unwrap();
+        Ok(Some(Findings {
+            title: "Community".into(),
+            facts: vec![InspectionFact {
+                label: "class".into(),
+                value: rating.0 as f64,
+                unit: "x".into(),
+            }],
+            notes: vec![],
+        }))
+    }
+}
+
+struct Local {
+    state: AppState,
+    root: PathBuf,
+}
+impl Host for Local {
+    fn state(&self) -> &AppState {
+        &self.state
+    }
+    fn app_data_dir(&self) -> PathBuf {
+        self.root.clone()
+    }
+    fn emit(&self, _: &str, _: Value) {}
+}
+fn open(root: &Path) -> Arc<dyn Host> {
+    let reader = Arc::new(OnceLock::new());
+    let mut a = App::new()
+        .add(loaders::install)
+        .add(metatorio_insights::equipment)
+        .add(metatorio_insights::profile_trace);
+    // Intentionally reversed. A dependency orders columns, not UI panels.
+    a.provide::<dyn CatalogPass>(
+        Node::new(
+            "community.adjust",
+            Box::new(Derived) as Box<dyn CatalogPass>,
+        )
+        .after("community.class"),
+    );
+    a.provide::<dyn CatalogPass>(Node::new(
+        "community.class",
+        Box::new(ExtraField(reader.clone())),
+    ));
+    a.provide::<dyn Inspector>(Node::new("community.adjust", Box::new(Derived)));
+    let state = AppState::with_extensions(Extensions::assemble(a).unwrap());
+    let host: Arc<dyn Host> = Arc::new(Local {
+        state,
+        root: root.to_owned(),
+    });
+    assert!(reader.set(Arc::downgrade(&host)).is_ok());
+    app::restore_contexts(&host);
+    host
+}
+
+fn dump(rating: u64) -> Vec<u8> {
+    let mut raw: Value = serde_json::from_str(include_str!(
+        "../../../example/extensions/line-exchange/dump.json"
+    ))
+    .unwrap();
+    raw["recipe"]["old"] = raw["recipe"]["smelt"].clone();
+    raw["assembling-machine"]["press"]["community_load_class"] = json!(rating);
+    serde_json::to_vec(&raw).unwrap()
+}
+fn path(file: &Path) -> String {
+    file.to_string_lossy().into_owned()
+}
+fn rating(host: &Arc<dyn Host>, id: &str) -> Option<u64> {
+    host.state()
+        .try_read(|rt| {
+            rt.context_store_by_id(id)
+                .and_then(|s| s.entity("press")?.component::<Adjusted>().map(|x| x.0))
+        })
+        .unwrap()
+        .unwrap()
+}
+fn rules(base: &str) -> String {
+    json!({"version":1,"save":"lab","force":"player","revision":"10","base_context":base,
+        "selections":[{"source":"machines","choice":"efficient","machine_base_effects":[{"machine":"press","consumption":0.125}]},
+        {"source":"process","choice":"fast","recipe_replacements":[{"from":"old","to":"smelt"}],
+        "machine_base_effects":[{"machine":"press","speed":0.25}]}]}).to_string()
+}
+
+#[test]
+fn missing_catalog_dependency_is_rejected_before_any_import() {
+    let mut a = App::new().add(loaders::install);
+    a.provide::<dyn CatalogPass>(
+        Node::new("consume", Box::new(Derived) as Box<dyn CatalogPass>).requires("missing"),
+    );
+    let error = Extensions::assemble(a).err().unwrap();
+    assert!(
+        error.contains("CatalogPass") && error.contains("missing"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn pass_failure_cannot_publish_a_partial_store_or_replace_the_active_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = open(dir.path());
+    let file = dir.path().join("one.json");
+    fs::write(&file, dump(7)).unwrap();
+    let base = app::load_dump(&h, path(&file)).await.unwrap().id;
+    assert_eq!(rating(&h, &base), Some(7));
+    let bad = dump(0);
+    let bad_id = profile::context_id(&bad);
+    fs::write(&file, bad).unwrap();
+    let error = app::load_dump(&h, path(&file)).await.err().unwrap();
+    assert!(
+        error.contains("community.adjust") && error.contains("invalid load class"),
+        "{error}"
+    );
+    assert_eq!(rating(&h, &bad_id), None);
+    assert!(!dir.path().join("contexts").join(&bad_id).exists());
+    let registry = app::list_contexts(h.state());
+    assert_eq!(registry.active.as_ref(), Some(&base));
+    assert_eq!(registry.contexts.len(), 1);
+    assert_eq!(rating(&h, &base), Some(7));
+}
+
+#[tokio::test]
+async fn import_projection_restart_and_detached_analysis_share_the_checked_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join("game.json");
+    let raw = dump(7);
+    fs::write(&file, &raw).unwrap();
+    let h = open(root);
+    let base = app::load_dump(&h, path(&file)).await.unwrap().id;
+    let input = rules(&base);
+    let projected = app::install_profile(&h, base.clone(), input.clone())
+        .await
+        .unwrap()
+        .id;
+    assert_eq!(rating(&h, &base), Some(7));
+    assert_eq!(rating(&h, &projected), Some(9));
+    let data = root
+        .join("contexts")
+        .join(&projected)
+        .join("data-raw-dump.json");
+    assert_eq!(
+        fs::read(&data).unwrap(),
+        profile::materialize(&raw, &input).unwrap()
+    );
+    // A detached reader with no such plugin has the exact same projected
+    // prototypes and file ID, but does not invent another plugin's column.
+    let (id, plain) = app::load_context_dump(&data, Some(&projected)).unwrap();
+    assert_eq!(id, projected);
+    assert_eq!(plain.recipe_replacement("old"), Some("smelt"));
+    assert!(
+        plain
+            .entity("press")
+            .unwrap()
+            .component::<Adjusted>()
+            .is_none()
+    );
+    drop(h);
+
+    let h = open(root);
+    assert_eq!(rating(&h, &base), Some(7));
+    assert_eq!(rating(&h, &projected), None);
+    assert!(
+        app::prototype_detail(
+            h.state(),
+            projected.clone(),
+            "entity".into(),
+            "press".into()
+        )
+        .unwrap()
+        .is_some()
+    );
+    assert_eq!(rating(&h, &projected), Some(9));
+    drop(h);
+
+    let h = open(root);
+    let mut doc: Value = serde_json::from_str(include_str!(
+        "../../../example/extensions/line-exchange/factory.metatorio"
+    ))
+    .unwrap();
+    doc["schema_version"] = json!(4);
+    let p = &mut doc["projects"][0];
+    p["context_id"] = json!(projected);
+    p["inspection_settings"] = json!({"equipment.details@1":"true"});
+    let source = root.join("project.metatorio");
+    fs::write(&source, serde_json::to_vec(&doc).unwrap()).unwrap();
+    app::import_project_copy(&h, path(&source)).await.unwrap();
+    let query = include_str!("../../../example/extensions/purchases/factory.json");
+    let result = app::analyze_factory(&h, "live".into(), serde_json::from_str(query).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(rating(&h, &projected), Some(9));
+    let offline = app::offline::analyze(&source, &data, query)
+        .unwrap()
+        .result
+        .report;
+    let point =
+        |report| serde_json::to_value(report).unwrap()["result"]["frontier"]["points"][0].clone();
+    let local = point(result);
+    let file = point(offline);
+    assert_eq!(local["cost"], file["cost"]);
+    fn stats<'a>(p: &'a Value, id: &str) -> &'a Value {
+        p["inspections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == id)
+            .unwrap()
+    }
+    assert_eq!(stats(&local, "community.adjust")["facts"][0]["value"], 9.);
+    for id in ["factory:equipment", "factorio:rule-targets"] {
+        assert_eq!(stats(&local, id), stats(&file, id));
+    }
+    assert_eq!(
+        stats(&local, "factory:equipment")["facts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    let groups = stats(&file, "factorio:rule-targets")["facts"]
+        .as_array()
+        .unwrap();
+    assert_eq!(groups.len(), 3);
+    assert!(groups.iter().all(|fact| fact["value"] == 1.));
+    assert_eq!(groups[1]["label"], "machines · efficient");
+    assert_eq!(groups[2]["label"], "process · fast");
+}
