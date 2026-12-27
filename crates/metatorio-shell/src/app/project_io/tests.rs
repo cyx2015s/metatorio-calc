@@ -859,6 +859,39 @@ async fn bound_file_cross_editor_conflict_keeps_clean_project_open_for_explicit_
     assert_eq!(disk_name(&path), "chosen version");
 }
 
+#[test]
+fn a_wait_for_the_editor_discards_the_previous_disk_check() {
+    let state = AppState::default();
+    let mut checks = 0;
+    let observed = commit_after_check(
+        &state,
+        || {
+            let lock = state
+                .runtime
+                .try_lock()
+                .expect("must check the disk outside the editor");
+            checks += 1;
+            // The first check ends with the editor still busy. Release it
+            // exactly when the stale observation is discarded, without timers.
+            (checks, (checks == 1).then_some(lock))
+        },
+        |_, (generation, lock)| {
+            assert!(lock.is_none());
+            Ok(generation)
+        },
+    )
+    .unwrap();
+    assert_eq!(observed, 2);
+}
+
+#[test]
+fn selecting_a_non_file_rejects_it_before_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(Destination::selected(dir.path()).is_err());
+    #[cfg(unix)]
+    assert!(Destination::selected(Path::new("/dev/null")).is_err());
+}
+
 #[tokio::test]
 async fn save_as_cannot_take_the_path_of_a_project_restored_while_staging() {
     let (host, file, a) = fixture();

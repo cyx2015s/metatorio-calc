@@ -115,6 +115,7 @@ impl DiskVersion {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Destination {
     New,
     Bound(DiskVersion),
@@ -128,8 +129,11 @@ impl Destination {
     // Save As. Selecting an existing file does not authorize replacing a
     // newer version which arrived while this save was being staged.
     fn selected(target: &Path) -> io::Result<Self> {
-        match File::open(target) {
-            Ok(mut file) => DiskVersion::read(&mut file).map(Self::Selected),
+        // Reject directories, devices and pipes before trying to consume
+        // an unbounded stream while holding the project's file queue.
+        match fs::metadata(target) {
+            Ok(meta) if !meta.is_file() => Err(io::Error::other("另存目标不是普通文件")),
+            Ok(_) => DiskVersion::read(&mut File::open(target)?).map(Self::Selected),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::New),
             Err(e) => Err(e),
         }
@@ -516,19 +520,16 @@ async fn persist_with(
         // Hash the staged handle and verify the on-disk bytes outside all
         // runtime/path locks. File ownership can still change through Undo
         // or Close(Discard) without waiting for the project I/O queue.
-        let verified = DiskVersion::read(staged.as_file_mut()).and_then(|version| {
-            let replace = existing_destination(target, &origin, destination)?;
-            Ok((version, replace))
-        });
+        let written = DiskVersion::read(staged.as_file_mut());
         let mut metadata_changed = false;
-        let closed = with_runtime(state, |runtime| {
+        let closed = commit_after_check(state, ||existing_destination(target, &origin, destination), |runtime, replace| {
             // Keep the final ownership check, rename and binding change in
             // one critical section. No serialization, hashing or flush here.
             let mut files = writable(runtime)?;
             let revision = runtime.state().project_revision(project).map_err(|e| e.to_string())?;
             let remains_dirty = !same_content || revision > checked_at || check(runtime).is_err();
-            let (version, actual) = verified.and_then(|(version, replace)| {
-                if replace {
+            let (version, actual) = written.and_then(|version| {
+                if replace? {
                     staged.persist(target).map_err(|e| e.error)?;
                 } else {
                     staged.persist_noclobber(target).map_err(|e| e.error)?;
@@ -590,6 +591,23 @@ async fn persist_with(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Don't carry a filesystem observation across a wait for the editor.
+/// If busy, join the lock queue without doing any I/O, then check again.
+fn commit_after_check<V, T>(
+    state: &AppState,
+    mut check: impl FnMut() -> V,
+    commit: impl FnOnce(&mut Runtime, V) -> Result<T, String>,
+) -> Result<T, String> {
+    loop {
+        let verified = check();
+        if let Ok(mut runtime) = state.runtime.try_lock() {
+            return commit(&mut runtime, verified);
+        }
+        drop(verified);
+        with_runtime(state, |_| Ok(()))?;
+    }
 }
 
 /// Verify the destination after the slow serialization and flush. A missing
