@@ -35,6 +35,8 @@ fn identity_scale() -> f64 {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LocatedMechanicSolution {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fuel_draws: Option<Vec<crate::solve::FuelDraw>>,
     pub mechanic: MechanicId,
     pub location: Location,
     pub amount: f64,
@@ -476,6 +478,7 @@ type UniverseProblem = (
     SolverData<LocatedDualVar, UniverseVarId>,
     HashMap<UniverseVarId, MechanicId>,
     u64,
+    crate::solve::combustion::Routing<LocatedDualVar, UniverseVarId>,
 );
 
 /// Expand only the supplied rows, reusing each site's environment. Both
@@ -518,6 +521,13 @@ pub(crate) fn visit_universe_columns(
     Ok(())
 }
 
+/// A restricted master can omit fuel allocation only at sites where the
+/// accepted cost and side rows do not observe combustion emissions.
+pub(crate) struct RestrictedSites<'a> {
+    pub planets: &'a [Location],
+    pub emissions: std::collections::HashSet<&'a Location>,
+}
+
 /// Analysis can temporarily replace saved budgets and introduce new axes.
 /// A restricted master can defer all cargo columns but the corresponding
 /// planets still contribute their implicit sources, just as in the full LP.
@@ -526,24 +536,34 @@ pub(crate) fn build_universe_problem<'a>(
     universe: &UniverseDocument,
     metrics: impl IntoIterator<Item = &'a crate::analysis::Indicator>,
     enumeration: &crate::auto_plan::Enumeration,
-    deferred_planets: &[Location],
+    restricted: Option<RestrictedSites<'_>>,
 ) -> Result<UniverseProblem, String> {
     let (store, project, source, accessibility) = inputs.parts();
     debug_assert_eq!(source.id, universe.id);
     let mut locations = SourceSites::document(universe, metrics).locations(store, accessibility);
-    locations.extend(deferred_planets.iter().cloned());
+    if let Some(sites) = &restricted {
+        locations.extend(sites.planets.iter().cloned());
+    }
     crate::validate::universe_profile(store, universe, false, &[]).map_err(|e| e.to_string())?;
     let mut flows: metatorio_core::AIndexMap<UniverseVarId, (SolverFlow<LocatedDualVar>, f64)> =
         metatorio_core::AIndexMap::default();
     let mut var_to_mechanic: HashMap<UniverseVarId, MechanicId> = HashMap::new();
     let mut next_id = 0u64;
+    let mut fuel = crate::solve::combustion::Inputs::default();
 
     visit_universe_columns(
         inputs,
         &universe.mechanics,
         enumeration,
-        |mechanic, _, flow, cost| {
+        |mechanic, row, flow, cost| {
             let id = UniverseVarId(next_id);
+            if let LocatedMechanic::Local(local) = row
+                && restricted
+                    .as_ref()
+                    .is_none_or(|sites| sites.emissions.contains(&local.location))
+            {
+                fuel.note(store, id, &local.mechanic);
+            }
             next_id += 1;
             flows.insert(id, (flow, cost));
             var_to_mechanic.insert(id, mechanic);
@@ -585,9 +605,16 @@ pub(crate) fn build_universe_problem<'a>(
     problem.sources = sources;
     problem.strict_source = universe.strict_source;
     problem.strict_sink = universe.strict_sink;
+    let routing = fuel
+        .lower(&mut problem, || {
+            let id = UniverseVarId(next_id);
+            next_id += 1;
+            id
+        })
+        .map_err(|e| e.to_string())?;
     crate::solve::classify_balances(&mut problem, |i| &i.flow);
     problem.solver = project.settings.solver;
-    Ok((problem, var_to_mechanic, next_id))
+    Ok((problem, var_to_mechanic, next_id, routing))
 }
 
 /// 使用该宇宙工厂的有效设置求解。传入的工厂可以是独立草稿。
@@ -632,14 +659,14 @@ pub(crate) fn solve_universe_inner(
     crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
     crate::validate::indicators(store, universe.budgets.iter().map(|b| &b.metric), true)
         .map_err(|e| e.to_string())?;
-    let (problem, mapping, _) = build_universe_problem(
+    let (problem, mapping, _, routing) = build_universe_problem(
         inputs,
         universe,
         universe.budgets.iter().map(|b| &b.metric),
         support
             .as_ref()
             .map_or(&crate::auto_plan::Enumeration::Physical, |(rows, _)| *rows),
-        &[],
+        None,
     )?;
     let witnesses = support.map(|(_, ids)| ids);
     let cooling = witnesses
@@ -672,7 +699,7 @@ pub(crate) fn solve_universe_inner(
         })
         .collect();
     crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
-    let (solution, budgets) = if universe.budgets.is_empty() {
+    let (mut solution, budgets) = if universe.budgets.is_empty() && !routing.ambiguous() {
         (problem.solve_for_edit(session, progress), vec![])
     } else {
         crate::analysis::solve_universe_budgets(
@@ -680,6 +707,7 @@ pub(crate) fn solve_universe_inner(
             &universe.budgets,
             &entries,
             &mapping,
+            &routing.exclusive,
             session,
             progress,
         )
@@ -687,6 +715,9 @@ pub(crate) fn solve_universe_inner(
     };
     crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
 
+    let mut receipts = routing
+        .decode(&mut solution, |id| mapping[&id])
+        .map_err(|e| e.to_string())?;
     let (prim, prim_scale, dual_scale, flow_totals, report, cost) = match solution {
         SolverSolution::Solved {
             prim,
@@ -771,6 +802,7 @@ pub(crate) fn solve_universe_inner(
                 .into_iter()
                 .map(
                     |(mechanic, (location, amount, rate, cost))| LocatedMechanicSolution {
+                        fuel_draws: receipts.remove(&mechanic),
                         mechanic,
                         location,
                         amount,

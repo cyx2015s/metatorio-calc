@@ -18,6 +18,7 @@ pub(super) fn resolve<'a>(
     factory: &FactoryDocument,
     rows: &[ActiveRow<'_>],
     ctx: &Context<'_>,
+    demands: &[Port<'_>],
 ) -> Option<Port<'a, Source>> {
     let watts = -balance.amount;
     if !watts.is_finite() || watts <= 1e-6 {
@@ -64,11 +65,19 @@ pub(super) fn resolve<'a>(
         return None;
     }
 
+    // Abstract imports carry no multiplier. A solved burner may only
+    // receive neutral material here, even when a cheaper fuel exists.
+    let neutral_only = demands.iter().any(|d| {
+        d.reserved.is_some() && d.available() > 0. && d.compatible(categories, burnt, exact)
+    });
     let candidate = |item: &IdWithQuality| {
         let p = prototype(&item.id)?;
         // Don't introduce an unmodelled spent product, consume an internal
         // product, or change a target expression by choosing its material.
-        if !compatible(p) || !p.burnt_result.is_empty() {
+        if !compatible(p)
+            || !p.burnt_result.is_empty()
+            || neutral_only && p.fuel_emissions_multiplier != 1.
+        {
             return None;
         }
         let key = DualVar::Item(item.clone());
@@ -125,5 +134,6 @@ pub(super) fn resolve<'a>(
         categories,
         burnt,
         watts,
+        reserved: None,
     })
 }

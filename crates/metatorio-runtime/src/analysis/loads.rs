@@ -4,8 +4,10 @@
 
 use super::metrics::{Evaluator, Origin};
 use super::{Budget, Indicator, Measure};
-use crate::{FactoryDocument, SolveStatus};
-use metatorio_core::{Context, DualVar, IdWithQuality, Mechanic, expand::expand};
+use crate::solve::combustion::{MW, adjusted_emissions, electric_emissions, emission_rates};
+use crate::{FactoryDocument, MechanicId, MechanicSolution, SolveStatus};
+use metatorio_core::{Context, DualVar, Flow, IdWithQuality, Mechanic, expand::expand};
+use metatorio_data::{ItemComponent, store::PrototypeStore};
 use metatorio_solver::{CompensatedSum, FlowSpec};
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
@@ -23,9 +25,93 @@ fn material(flow: &DualVar) -> bool {
 }
 
 struct Activity<'a> {
-    mechanic: &'a Mechanic,
+    origin: Option<Origin<'a>>,
     amount: f64,
     spec: FlowSpec<DualVar>,
+}
+
+/// Reconstruct the emission-only columns of the fuel assignment LP. A mixed
+/// load can emit and remove the same pollutant on different assignments.
+/// NetOutput and NetInput take the positive/negative parts *before* summing.
+fn split_emissions(
+    store: &PrototypeStore,
+    entries: &HashMap<MechanicId, &Mechanic>,
+    mechanic: &Mechanic,
+    row: &MechanicSolution,
+    flow: &mut Flow,
+    out: &mut Vec<Activity<'_>>,
+) -> Result<(), String> {
+    let Some(draws) = &row.fuel_draws else {
+        return Ok(());
+    };
+    let (demand, watts) = flow
+        .iter()
+        .find(|(k, v)| matches!(k, DualVar::ItemFuel { .. }) && **v < 0.)
+        .ok_or("无法还原物品燃料需求")?;
+    let mw = -watts / MW;
+    let capacity = row.amount * mw * MW;
+    if !capacity.is_finite() || capacity <= 0. {
+        return Err("物品燃料负载无效".into());
+    }
+    let fixed = electric_emissions(store, mechanic).unwrap_or_default();
+    let rates = emission_rates(flow, demand, &fixed, mw);
+    // Keep the original activity, including its cost and energy demand, once.
+    flow.retain(|k, _| !matches!(k, DualVar::Pollution { .. }));
+    let mut emit = |watts: f64, multiplier: f64| -> Result<(), String> {
+        let mut coefficients = Flow::default();
+        for (k, nominal, electric) in &rates {
+            let rate = adjusted_emissions(
+                f64::from_bits(*nominal),
+                f64::from_bits(*electric),
+                multiplier,
+            );
+            if !rate.is_finite() {
+                return Err("物品燃料的单位排放无效".into());
+            }
+            if rate != 0. {
+                coefficients.insert(k.clone(), rate);
+            }
+        }
+        if !coefficients.is_empty() {
+            out.push(Activity {
+                origin: None,
+                amount: watts / MW,
+                spec: FlowSpec {
+                    coefficients,
+                    cost: 0.,
+                    fixed: None,
+                },
+            });
+        }
+        Ok(())
+    };
+    let mut remaining = CompensatedSum::default();
+    remaining.add(capacity);
+    for draw in draws {
+        let Some(Mechanic::ItemFuel(fuel)) = entries.get(&draw.source) else {
+            return Err(format!("无法还原物品燃料来源 #{}", draw.source.0));
+        };
+        let item = store
+            .item(&fuel.item.id)
+            .and_then(|r| r.component::<ItemComponent>())
+            .ok_or("缺少分配的燃料原型")?;
+        if !draw.watts.is_finite()
+            || draw.watts <= 0.
+            || !item.fuel_emissions_multiplier.is_finite()
+        {
+            return Err("物品燃料分配无效".into());
+        }
+        remaining.add(-draw.watts);
+        emit(draw.watts, item.fuel_emissions_multiplier)?;
+    }
+    let neutral = remaining.value();
+    if neutral < -tolerance(capacity) {
+        return Err("分配的物品燃料超过设备负载".into());
+    }
+    if neutral > 0. {
+        emit(neutral, 1.)?;
+    }
+    Ok(())
 }
 
 struct Check<'a> {
@@ -139,22 +225,30 @@ impl<'a> SolvedLoads<'a> {
                 if columns.len() != active.count() {
                     return Err("无法还原求解时的活动列".into());
                 }
-                Ok(columns
-                    .variables
-                    .into_iter()
-                    .map(|v| {
-                        let (row, mechanic) = v.config;
-                        Activity {
-                            mechanic,
-                            amount: row.amount,
-                            spec: FlowSpec {
-                                coefficients: v.flow,
-                                cost: row.cost,
-                                fixed: None,
-                            },
-                        }
-                    })
-                    .collect())
+                let mut activities = Vec::with_capacity(columns.len());
+                let mut emissions = Vec::new();
+                for mut v in columns.variables {
+                    let (row, mechanic) = v.config;
+                    split_emissions(
+                        self.context.prototype,
+                        &entries,
+                        mechanic,
+                        row,
+                        &mut v.flow,
+                        &mut emissions,
+                    )?;
+                    activities.push(Activity {
+                        origin: Some(Origin::Factory(mechanic)),
+                        amount: row.amount,
+                        spec: FlowSpec {
+                            coefficients: v.flow,
+                            cost: row.cost,
+                            fixed: None,
+                        },
+                    });
+                }
+                activities.extend(emissions);
+                Ok(activities)
             })
             .as_deref()
             .map_err(Clone::clone)
@@ -292,7 +386,7 @@ impl<'a> SolvedLoads<'a> {
                 if !matches!(b.metric, Indicator::Supply(_) | Indicator::ExternalCost) {
                     for a in self.activities()? {
                         let k = eval
-                            .coefficient(Origin::Factory(a.mechanic), &a.spec)
+                            .coefficient(a.origin, &a.spec)
                             .map_err(|e| e.to_string())?;
                         total.add(k * a.amount);
                     }

@@ -1,7 +1,26 @@
 use super::*;
 
+mod combustion;
 mod replay;
 mod scripted_beacons;
+
+fn enumerate_seed_and_groups(
+    store: &PrototypeStore,
+    ctx: &Context,
+    options: &EnumerateOptions,
+    accessibility: &Accessibility,
+    inputs: LocalInputs<'_>,
+) -> SeedSet {
+    enumerate_cached(
+        store,
+        ctx,
+        options,
+        accessibility,
+        inputs,
+        &mut EffectCache::default(),
+        false,
+    )
+}
 
 fn item_var(name: &str) -> DualVar {
     DualVar::Item(IdWithQuality::new(name, "normal"))

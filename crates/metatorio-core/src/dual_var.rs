@@ -105,9 +105,38 @@ pub enum DualVar {
     },
     /// 仅用于求解的外供热量入口。与普通供暖分开，避免反向升温。
     HeatSupply,
+    /// An equation local to one compiled model. No project, extension or
+    /// IPC payload can name it, including via a custom flow of the same name.
+    #[doc(hidden)]
+    #[serde(skip)]
+    #[schemars(skip)]
+    #[cfg_attr(feature = "specta", specta(skip))]
+    Internal(u32),
 }
 
 impl DualVar {
+    pub fn internal(&self) -> bool {
+        matches!(self, Self::Internal(_))
+    }
+
+    /// Compatibility is directed and non-transitive. Keep physical fuel and
+    /// ordinary category conversions on exactly the same acceptance rule.
+    pub fn supplies_burner(&self, demand: &Self) -> bool {
+        match (self, demand) {
+            (
+                Self::ItemFuelSupply {
+                    category: fuels,
+                    has_burnt_result: spent,
+                },
+                Self::ItemFuel {
+                    category: accepts,
+                    has_burnt_result: slot,
+                },
+            ) => (!spent || *slot) && fuels.iter().any(|c| accepts.contains(c)),
+            _ => false,
+        }
+    }
+
     /// The item conversion emits its spent item up front. A free surplus on
     /// either side of the compatibility link would manufacture it without
     /// any compatible burner consuming the corresponding energy.

@@ -561,6 +561,9 @@ fn check_flow(store: Option<&PrototypeStore>, flow: &DualVar) -> Result<(), Runt
     // FluidHeat/FluidFuel allow an empty filter. HeatSupply also has
     // established expression and external price semantics.
     let result = match (flow, store) {
+        (DualVar::Internal(_), _) => Err(RuntimeError::InvalidValue(
+            "不能编辑求解器的内部平衡行".into(),
+        )),
         (DualVar::Unknown, _) => Err(RuntimeError::InvalidValue(
             "流未指定：目标 / 外部输入必须给出具体的物品、流体或实体".into(),
         )),

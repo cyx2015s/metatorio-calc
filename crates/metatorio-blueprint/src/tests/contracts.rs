@@ -11,6 +11,7 @@ use metatorio_runtime::{
 
 use crate::{FluidPortRegistry, LayoutOptions, build_factory_blueprint};
 
+mod fuel_draws;
 mod profile;
 mod surface;
 
@@ -41,6 +42,7 @@ fn solved(recipes: &[(&str, &str, f64)]) -> (FactoryDocument, SolveStatus) {
             cost: 0.0,
             scale: 1.0,
             is_virtual: false,
+            fuel_draws: None,
         });
         doc.mechanics.push(entry);
     }
@@ -623,6 +625,7 @@ fn unpowered_burner_is_rejected_and_solved_fuel_preserves_quality() {
         cost: 0.,
         scale: 1.,
         is_virtual: false,
+        fuel_draws: None,
     });
     doc.mechanics.push(fuel);
     let plan = get(&doc, &status).unwrap();

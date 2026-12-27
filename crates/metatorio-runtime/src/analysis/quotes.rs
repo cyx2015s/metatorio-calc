@@ -118,13 +118,13 @@ impl AnalysisSnapshot {
                     &mut enumeration,
                     |_, _| {},
                 )?;
-                report.planning_notices = set.machine_search.notices();
+                report.planning_notices.extend(set.machine_search.notices());
                 report.planning_notices.extend(s.module_notices(&access));
             }
             Self::Universe(s) => {
                 let (_, notices) =
                     solve::enumerate_universe_rows(&s.universe_inputs(&access), &mut enumeration)?;
-                report.planning_notices = notices;
+                report.planning_notices.extend(notices);
                 report.planning_notices.extend(s.module_notices(&access));
             }
         }

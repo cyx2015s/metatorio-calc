@@ -206,6 +206,7 @@ pub(crate) struct Expected {
 }
 
 pub(crate) fn factory<'a>(
+    store: &metatorio_data::store::PrototypeStore,
     used: &mut Vec<Mechanic>,
     retained: impl Iterator<Item = &'a Mechanic>,
     witnesses: impl Iterator<Item = &'a Mechanic>,
@@ -222,11 +223,18 @@ pub(crate) fn factory<'a>(
         witnesses,
         expected.verify_support || !budgets.is_empty(),
         |entries| {
-            let probe = build(entries);
-            let result = if budgets.is_empty() {
+            let mut probe = build(entries);
+            let routing = super::combustion::candidates(store, entries, &mut probe)?;
+            let result = if budgets.is_empty() && !routing.ambiguous() {
                 probe.solve()
             } else {
-                crate::analysis::solve_candidate_budgets(probe, entries, budgets, |_| {})?
+                crate::analysis::solve_candidate_budgets(
+                    probe,
+                    entries,
+                    budgets,
+                    &routing.exclusive,
+                    |_| {},
+                )?
             };
             match result {
                 SolverSolution::Solved { cost, .. } => check_cost(cost, expected.cost),

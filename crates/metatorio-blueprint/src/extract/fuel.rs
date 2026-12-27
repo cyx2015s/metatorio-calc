@@ -2,6 +2,7 @@
 //! Reconstruct a feasible allocation in watts before materializing item ports.
 mod fluid;
 mod import;
+mod replay;
 pub(super) use fluid::restore_fluid_inputs;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -32,16 +33,34 @@ struct Port<'a, T = usize> {
     categories: &'a [String],
     burnt: bool,
     watts: f64,
+    /// Some on supplies with a non-unit multiplier and on burners whose
+    /// fuel split was solved. The residual graph cannot connect two such
+    /// ports, even if one reserved zero watts.
+    reserved: Option<f64>,
+}
+
+impl<T> Port<'_, T> {
+    fn available(&self) -> f64 {
+        (self.watts - self.reserved.unwrap_or_default()).max(0.)
+    }
 }
 
 impl Port<'_> {
     fn accepts(&self, fuel: &Port<'_, Source>) -> bool {
+        self.compatible(
+            fuel.categories,
+            fuel.burnt,
+            matches!(fuel.row, Source::Import { exact: true, .. }),
+        )
+    }
+
+    fn compatible(&self, categories: &[String], burnt: bool, exact: bool) -> bool {
         // A negative ItemFuel balance is dedicated to that exact burner
         // class. Overlapping classes cannot borrow it through transitivity.
-        if matches!(fuel.row, Source::Import { exact: true, .. }) {
-            return self.categories == fuel.categories && self.burnt == fuel.burnt;
+        if exact {
+            return self.categories == categories && self.burnt == burnt;
         }
-        (!fuel.burnt || self.burnt) && self.categories.iter().any(|c| fuel.categories.contains(c))
+        (!burnt || self.burnt) && self.categories.iter().any(|c| categories.contains(c))
     }
 }
 
@@ -52,10 +71,10 @@ fn allocate(
     supply: &[Port<'_, Source>],
     demand: &[Port<'_>],
 ) -> Result<Vec<Vec<f64>>, (usize, f64)> {
-    let mut free: Vec<_> = supply.iter().map(|s| s.watts).collect();
+    let mut free: Vec<_> = supply.iter().map(Port::available).collect();
     let mut draw = vec![vec![0.0; supply.len()]; demand.len()];
     for (sink, d) in demand.iter().enumerate() {
-        let mut need = d.watts;
+        let mut need = d.available();
         while need > (d.watts * 1e-8).max(1e-6) {
             // Search backwards, from the unsatisfied demand to any free fuel.
             let mut todo = VecDeque::from([sink]);
@@ -64,7 +83,10 @@ fn allocate(
             let mut found = None;
             'search: while let Some(i) = todo.pop_front() {
                 for (j, fuel) in supply.iter().enumerate() {
-                    if via_demand[j].is_some() || !demand[i].accepts(fuel) {
+                    if via_demand[j].is_some()
+                        || demand[i].reserved.is_some() && fuel.reserved.is_some()
+                        || !demand[i].accepts(fuel)
+                    {
                         continue;
                     }
                     via_demand[j] = Some(i);
@@ -156,6 +178,7 @@ pub(super) fn assign(
     let mut supplies = Vec::new();
     let mut demands = Vec::new();
     for (row, active) in rows.iter().enumerate() {
+        let before = demands.len();
         for (key, value) in active.flows.iter().flatten() {
             let watts = value.abs() * active.sol.amount;
             match key {
@@ -165,6 +188,7 @@ pub(super) fn assign(
                 } if *value > 0.0 => {
                     supplies.push(Port {
                         row: Source::Row(row),
+                        reserved: None,
                         categories: category,
                         burnt: *has_burnt_result,
                         watts,
@@ -176,6 +200,7 @@ pub(super) fn assign(
                 } if *value < 0.0 => {
                     demands.push(Port {
                         row,
+                        reserved: active.sol.fuel_draws.as_ref().map(|_| 0.),
                         categories: category,
                         burnt: *has_burnt_result,
                         watts,
@@ -184,10 +209,19 @@ pub(super) fn assign(
                 _ => {}
             }
         }
+        if active.sol.fuel_draws.is_some() && demands.len() != before + 1 {
+            return Err(ExtractError::Fuel(format!(
+                "机制 #{} 没有唯一的匿名物品燃料需求，无法回放燃料分配",
+                active.sol.mechanic.0
+            )));
+        }
     }
-    let draws = allocate(&supplies, &demands).or_else(|missing| {
+    // Never seed the residual flow graph with prescribed draws. Its
+    // augmenting paths are allowed to reroute any flow present in it.
+    let fixed = replay::reserve(rows, ctx, &mut supplies, &mut demands)?;
+    let mut draws = allocate(&supplies, &demands).or_else(|missing| {
         let physical = supplies.len();
-        supplies.extend(balances.iter().filter_map(|b| import::resolve(b, factory, rows, ctx)));
+        supplies.extend(balances.iter().filter_map(|b| import::resolve(b, factory, rows, ctx, &demands)));
         if supplies.len() == physical { Err(missing) } else { allocate(&supplies, &demands) }
     }).map_err(|(sink, need)| {
         let d = &demands[sink];
@@ -197,11 +231,19 @@ pub(super) fn assign(
             _ => format!("机制 #{}", row.sol.mechanic.0),
         };
         let slot = if d.burnt { "" } else { "，不能使用有燃尽产物的燃料" };
+        let restriction = if d.reserved.is_some() {
+            "，剩余功率只能由排放倍率为 1 的燃料提供"
+        } else {
+            ""
+        };
         ExtractError::Fuel(format!(
-            "{name} 缺少 {need:.3} W 兼容燃料（{}{}）。请在机器上指定燃料，或添加对应的物品燃料机制后重新求解。",
-            d.categories.join(" / "), slot
+            "{name} 缺少 {need:.3} W 兼容燃料（{}{slot}{restriction}）。请在机器上指定燃料，或添加对应的物品燃料机制后重新求解。",
+            d.categories.join(" / ")
         ))
     })?;
+    for (sink, source, watts) in fixed {
+        draws[sink][source] += watts;
+    }
     let mut inferred = BTreeMap::new();
     let mut extra = Vec::new();
     for (d, draw) in demands.iter().zip(draws) {
@@ -255,12 +297,14 @@ mod tests {
         let both = vec!["b".to_owned(), "a".to_owned()];
         let supply = [
             Port {
+                reserved: None,
                 row: Source::Row(0),
                 categories: &a,
                 burnt: false,
                 watts: 10.0,
             },
             Port {
+                reserved: None,
                 row: Source::Row(1),
                 categories: &b,
                 burnt: true,
@@ -269,12 +313,14 @@ mod tests {
         ];
         let mut demand = [
             Port {
+                reserved: None,
                 row: 2,
                 categories: &both,
                 burnt: true,
                 watts: 8.0,
             },
             Port {
+                reserved: None,
                 row: 3,
                 categories: &a,
                 burnt: false,

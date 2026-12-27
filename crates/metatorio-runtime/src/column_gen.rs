@@ -31,7 +31,7 @@ pub(crate) use limits::supports as supports_budgets;
 mod pricing;
 mod transport;
 use cone::{prune_single_factory_backward_cone, prune_universe_backward_cone};
-use pricing::{PricingGroup, enumerate_seed_and_groups, price_all_groups, reserve_pricing_slots};
+use pricing::{PricingGroup, price_all_groups, reserve_pricing_slots};
 use transport::TransportPricingPool;
 
 /// A unit-independent stopping test for the nonnegative Factorio objective.
@@ -371,6 +371,19 @@ fn defer_single_factory_back_edges(
 /// with the unsupplied resources in the same location domain.
 pub type ColumnPlan<M, I> = Result<(Vec<M>, f64, ColumnGenStats), (String, Vec<I>)>;
 
+/// None requests the exact directional model. An unresolved export direction
+/// is a disjunction, not infeasibility, and cannot be priced as one LP.
+type ColumnAttempt<M, I> = Result<Option<(Vec<M>, f64, ColumnGenStats)>, (String, Vec<I>)>;
+
+fn columns_only<M, I>(result: ColumnAttempt<M, I>) -> ColumnPlan<M, I> {
+    result?.ok_or_else(|| {
+        (
+            "燃料净出口方向取决于混合目标，需使用完整定向模型".into(),
+            vec![],
+        )
+    })
+}
+
 /// Build all paths from one resolved set of local supplies, manual rows
 /// and planning preferences. A temperature witness cannot see a different
 /// list of exclusions from the delayed pricer.
@@ -382,6 +395,7 @@ pub(crate) struct FactoryColumns<'a> {
     pub accessibility: &'a Accessibility,
     pub inputs: crate::auto_plan::fluids::LocalInputs<'a>,
     pub budgets: &'a [crate::analysis::Budget],
+    pub price_emissions: bool,
 }
 
 /// 运行基于 HiGHS 延迟列生成的单工厂自动规划，返回 `(选中机制, 最优成本, 统计信息)`。
@@ -404,7 +418,12 @@ pub fn solve_autoplan_column_gen(
         base.sources.keys(),
         extra_seed_mechanics.iter(),
     );
-    solve_factory_columns(
+    let price_emissions = base.target.iter().any(|t| {
+        t.coefficients
+            .iter()
+            .any(|(k, &c)| c != 0. && matches!(k, DualVar::Pollution { .. }))
+    });
+    columns_only(solve_factory_columns(
         FactoryColumns {
             store,
             ctx,
@@ -413,17 +432,18 @@ pub fn solve_autoplan_column_gen(
             accessibility,
             inputs,
             budgets: &[],
+            price_emissions,
         },
         build_seed_problem,
         on_solving,
-    )
+    ))
 }
 
 pub(crate) fn solve_factory_columns(
     columns: FactoryColumns<'_>,
     build_seed_problem: impl Fn(&[Mechanic]) -> SolverData<DualVar, ExpandedVarId>,
     mut on_solving: impl FnMut(usize, usize),
-) -> ColumnPlan<Mechanic, DualVar> {
+) -> ColumnAttempt<Mechanic, DualVar> {
     let FactoryColumns {
         store,
         ctx,
@@ -432,6 +452,7 @@ pub(crate) fn solve_factory_columns(
         accessibility,
         inputs,
         budgets,
+        price_emissions,
     } = columns;
     let retained = inputs.retained().to_vec();
     let t_enum = Instant::now();
@@ -443,7 +464,15 @@ pub(crate) fn solve_factory_columns(
         raw_full_candidates,
         total_unique_candidates,
         machine_search,
-    } = enumerate_seed_and_groups(store, ctx, options, accessibility, inputs);
+    } = pricing::enumerate_cached(
+        store,
+        ctx,
+        options,
+        accessibility,
+        inputs,
+        &mut pricing::EffectCache::default(),
+        price_emissions,
+    );
     if let Some(reason) = unavailable {
         return Err((reason, Vec::new()));
     }
@@ -458,6 +487,13 @@ pub(crate) fn solve_factory_columns(
     }
 
     let mut seed_problem = build_seed_problem(&active_mechanics);
+    if price_emissions
+        && crate::solve::combustion::candidates(store, &active_mechanics, &mut seed_problem)
+            .map_err(|e| (e.to_string(), vec![]))?
+            .ambiguous()
+    {
+        return Ok(None);
+    }
     let cooling = crate::solve::support::TemperatureSupport::collect(&seed_problem, |id| {
         id.mechanic().is_some()
     })
@@ -589,7 +625,7 @@ pub(crate) fn solve_factory_columns(
                         let no_provider: Vec<DualVar> = p1
                             .effective_duals
                             .iter()
-                            .filter(|&(_, &y)| y > 1e-6)
+                            .filter(|&(key, &y)| y > 1e-6 && !key.internal())
                             .map(|(item, _)| item.clone())
                             .collect();
                         let description = if no_provider.is_empty() {
@@ -667,6 +703,7 @@ pub(crate) fn solve_factory_columns(
                         crate::auto_plan::used_candidates(&active_mechanics, primal_flows);
                     let mut used = filtered.used;
                     let verified = crate::solve::support::factory(
+                        store,
                         &mut used,
                         retained.iter().copied(),
                         witnesses.into_iter(),
@@ -683,7 +720,7 @@ pub(crate) fn solve_factory_columns(
                         Err(error) => return Err((error.to_string(), Vec::new())),
                     }
                     let _ = LpSolver::Highs;
-                    return Ok((used, cost, stats));
+                    return Ok(Some((used, cost, stats)));
                 }
 
                 stats.added_columns +=
@@ -1077,14 +1114,14 @@ pub fn solve_universe_autoplan_column_gen(
     crate::validate::indicators(store, universe_doc.budgets.iter().map(|b| &b.metric), true)
         .map_err(|e| (e.to_string(), Vec::new()))?;
     crate::universe::scoped_inputs(store, project_doc, universe_doc, accessibility, |inputs| {
-        plan_universe_selected(inputs, on_solving)
+        columns_only(plan_universe_selected(inputs, on_solving))
     })
 }
 
 pub(crate) fn plan_universe_selected(
     inputs: &crate::universe::UniverseInputs<'_>,
     mut on_solving: impl FnMut(usize, usize),
-) -> ColumnPlan<metatorio_core::LocatedMechanic, metatorio_core::LocatedDualVar> {
+) -> ColumnAttempt<metatorio_core::LocatedMechanic, metatorio_core::LocatedDualVar> {
     use crate::document::{UniverseDocument, UniverseMechanicEntry};
     use crate::universe::UniverseVarId;
     use metatorio_core::{LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location};
@@ -1100,6 +1137,12 @@ pub(crate) fn plan_universe_selected(
     }
     crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
     let t_enum = Instant::now();
+    let emissions: HashSet<_> = crate::solve::combustion::emission_targets(
+        &universe_doc.targets,
+        &universe_doc.target_expressions,
+    )
+    .map(|flow| &flow.location)
+    .collect();
     let mut sites = inputs.sites();
     let locations = sites.locations();
     let planet_locations = locations
@@ -1147,7 +1190,15 @@ pub(crate) fn plan_universe_selected(
             machine_search: loc_search,
         } = {
             let ctx = Context::new(store, &game);
-            pricing::enumerate_cached(store, &ctx, options, accessibility, local, &mut cache)
+            pricing::enumerate_cached(
+                store,
+                &ctx,
+                options,
+                accessibility,
+                local,
+                &mut cache,
+                emissions.contains(location),
+            )
         };
         crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
         if let Some(reason) = unavailable {
@@ -1218,15 +1269,22 @@ pub(crate) fn plan_universe_selected(
     } else {
         &transport_pool.planets
     };
-    let (mut seed_problem, mut var_to_mechanic, mut next_var_id) =
+    let (mut seed_problem, mut var_to_mechanic, mut next_var_id, routing) =
         crate::universe::build_universe_problem(
             inputs,
             &temp,
             budgets.iter().map(|b| &b.metric),
             &crate::auto_plan::Enumeration::Physical,
-            pending_planets,
+            Some(crate::universe::RestrictedSites {
+                planets: pending_planets,
+                emissions,
+            }),
         )
         .map_err(|e| (e, Vec::new()))?;
+    if routing.ambiguous() {
+        return Ok(None);
+    }
+    drop(routing);
     let cooling = crate::solve::support::TemperatureSupport::collect(&seed_problem, |id| {
         var_to_mechanic.contains_key(id)
     })
@@ -1512,7 +1570,7 @@ pub(crate) fn plan_universe_selected(
                         let no_provider: Vec<LocatedDualVar> = p1
                             .effective_duals
                             .iter()
-                            .filter(|&(_, &y)| y > 1e-6)
+                            .filter(|&(key, &y)| y > 1e-6 && !key.flow.internal())
                             .map(|(item, _)| item.clone())
                             .collect();
                         let desc = if no_provider.is_empty() {
@@ -1646,7 +1704,7 @@ pub(crate) fn plan_universe_selected(
                         match verified {
                             Ok(count) => {
                                 stats.temperature_witnesses = count;
-                                return Ok((used, cost, stats));
+                                return Ok(Some((used, cost, stats)));
                             }
                             Err(_) if !universe_doc.strict_sink && master.refine_bound_scale() => {
                                 prev_cost = None;
@@ -1687,7 +1745,7 @@ pub(crate) fn plan_universe_selected(
                             .map(|entry| entry.mechanic)
                             .collect()
                     };
-                    return Ok((used, cost, stats));
+                    return Ok(Some((used, cost, stats)));
                 }
 
                 let a1 = add_local_winners(

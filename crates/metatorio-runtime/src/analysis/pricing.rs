@@ -6,11 +6,12 @@ use super::metrics::{Budget, BudgetRows, Columns, Key, Resource};
 use super::metrics::{Evaluator, Origin};
 use super::{AnalysisReport, AnalysisResult, BudgetUsage, RuntimeError};
 use crate::solve::check_solve_cancelled;
+use crate::solve::combustion::{MW, Routing};
 use crate::{
     MechanicId,
     auto_plan::{RecipeIndex, RecipeValues},
 };
-use metatorio_core::{IdWithQuality, Location, Mechanic, ModuleConfig};
+use metatorio_core::{DualVar, IdWithQuality, Location, Mechanic, ModuleConfig};
 use metatorio_solver::{
     CompensatedSum, ItemIdent,
     analysis::{Model, Sensitivity},
@@ -21,6 +22,10 @@ use std::collections::HashMap;
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct PriceReport {
+    // Per-fuel opportunity values used only by this snapshot's quote book.
+    #[serde(skip)]
+    #[cfg_attr(feature = "specta", specta(skip))]
+    fuels: std::sync::Arc<[FuelPrice]>,
     /// True when only additional columns are priced, keeping the original LP fixed.
     pub quotes: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -115,14 +120,41 @@ pub struct ValueTerm {
     pub missing: bool,
 }
 
+#[derive(Debug)]
+struct FuelPrice {
+    supply: Resource,
+    multiplier: f64,
+    per_watt: f64,
+}
+
 pub(super) fn price<K: Key, R: ItemIdent>(
     model: &Model<K, R>,
     columns: &Columns<R>,
+    routing: &Routing<K, R>,
     s: Sensitivity<K, R>,
     budgets: &[Budget],
     rows: &[BudgetRows],
     mut book: Option<&mut RecipeValues>,
 ) -> Result<PriceReport, RuntimeError> {
+    let fuels: std::sync::Arc<[_]> = routing
+        .grades
+        .iter()
+        .map(|(key, m, private)| FuelPrice {
+            supply: key.resource(),
+            multiplier: *m,
+            per_watt: s.prices.get(key).copied().unwrap_or_default()
+                + s.prices.get(private).copied().unwrap_or_default() / MW,
+        })
+        .collect();
+    let weights: Vec<_> = budgets
+        .iter()
+        .zip(rows)
+        .filter(|_| !fuels.is_empty())
+        .map(|(b, r)| {
+            let price = r.max.map_or(0., |i| s.limits[i]) - r.min.map_or(0., |i| s.limits[i]);
+            (price, Evaluator::new(&b.metric))
+        })
+        .collect();
     let mut recipes = Vec::new();
     let mut max_complementarity = 0f64;
     let mut max_dual_violation = 0f64;
@@ -145,17 +177,23 @@ pub(super) fn price<K: Key, R: ItemIdent>(
             }
             continue;
         }
-        if let Some(row) = value_recipe(
+        if !matches!(origin.local(), Some((Mechanic::Recipe(_), _))) {
+            continue;
+        }
+        let nominal = routing.nominal(spec, model.data());
+        if let Some(row) = price_recipe(
             mechanic,
             origin,
-            spec,
+            nominal.as_ref().unwrap_or(spec),
             |flow| (s.prices.get(flow).copied(), false),
-            Valuation::Current {
+            &fuels,
+            &weights,
+            Some(Valuation::Current {
                 amount,
                 rc,
-                constrained: !s.limits.is_empty(),
-            },
-        ) {
+                constrained: !budgets.is_empty(),
+            }),
+        )? {
             recipes.push(row);
         }
     }
@@ -164,6 +202,7 @@ pub(super) fn price<K: Key, R: ItemIdent>(
         .target
         .iter()
         .zip(&s.targets)
+        .filter(|(t, _)| !t.coefficients.keys().any(|k| k.flow().internal()))
         .map(|(t, &price)| TargetPrice {
             constant: t.constant,
             terms: t
@@ -188,6 +227,7 @@ pub(super) fn price<K: Key, R: ItemIdent>(
         })
         .collect();
     Ok(PriceReport {
+        fuels,
         quotes: false,
         quote_window: None,
         cost: s.solution.cost,
@@ -197,6 +237,7 @@ pub(super) fn price<K: Key, R: ItemIdent>(
         prices: s
             .prices
             .into_iter()
+            .filter(|(k, _)| !k.flow().internal())
             .map(|(key, price)| ShadowPrice {
                 resource: key.resource(),
                 price,
@@ -217,6 +258,142 @@ enum Valuation {
     Additional {
         budget_cost: f64,
     },
+}
+
+fn budget_cost<K: Key>(
+    budgets: &[(f64, Evaluator<'_>)],
+    origin: Origin<'_>,
+    spec: &metatorio_solver::FlowSpec<K>,
+) -> Result<f64, RuntimeError> {
+    let mut sum = CompensatedSum::default();
+    for (price, evaluator) in budgets {
+        sum.add(-price * evaluator.coefficient(origin, spec)?);
+    }
+    let value = sum.value();
+    if !value.is_finite() {
+        return Err(RuntimeError::InvalidValue(
+            "预算定价溢出，请调整单位".into(),
+        ));
+    }
+    Ok(value)
+}
+
+/// Eliminate the hidden load row at the optimum. The minimum over the
+/// neutral bridge and compatible metered draws is the price of serving a
+/// marginal machine. Keep the public demand coordinate, including for
+/// NetInput budgets. The returned terms never expose internal equations.
+fn price_recipe<K: Key>(
+    id: MechanicId,
+    origin: Origin<'_>,
+    spec: &metatorio_solver::FlowSpec<K>,
+    lookup: impl Fn(&K) -> (Option<f64>, bool),
+    fuels: &[FuelPrice],
+    budgets: &[(f64, Evaluator<'_>)],
+    current: Option<Valuation>,
+) -> Result<Option<RecipePrice>, RuntimeError> {
+    let mut chosen = None;
+    let mut metered = false;
+    if !fuels.is_empty()
+        && let Some((d, &raw)) = spec
+            .coefficients
+            .iter()
+            .find(|(k, v)| **v < 0. && matches!(k.flow(), DualVar::ItemFuel { .. }))
+        && let (Some(neutral), false) = lookup(d)
+    {
+        let mut best = 0.;
+        let mut pollutant_cost = None;
+        for fuel in fuels {
+            if d.location() != fuel.supply.location.as_ref()
+                || !fuel.supply.flow.supplies_burner(d.flow())
+            {
+                continue;
+            }
+            metered = true;
+            let base = match &pollutant_cost {
+                Some(value) => *value,
+                None => {
+                    let value = emission_cost(spec, 1., &lookup, budgets)?;
+                    pollutant_cost = Some(value);
+                    value
+                }
+            };
+            // Negative emissions can be relevant to a signed measure.
+            // NetInput and NetOutput use the sign of each physical column.
+            let cost = if fuel.multiplier >= 0. {
+                base * fuel.multiplier
+            } else {
+                emission_cost(spec, fuel.multiplier, &lookup, budgets)?
+            };
+            let delta = (-raw) * (fuel.per_watt - neutral) + (cost - base);
+            if delta < best {
+                best = delta;
+                chosen = Some((d, fuel));
+            }
+        }
+    }
+    // The LP replaces emissions with a load coordinate. Report these
+    // terms last in both materialized and independently expanded quotes,
+    // including when the cheapest fuel is neutral.
+    let mut physical;
+    let spec = if metered {
+        physical = spec.clone();
+        physical
+            .coefficients
+            .sort_by_key(|k, _| matches!(k.flow(), DualVar::Pollution { .. }));
+        if let Some((_, fuel)) = chosen {
+            for (key, v) in &mut physical.coefficients {
+                if matches!(key.flow(), DualVar::Pollution { .. }) {
+                    *v *= fuel.multiplier;
+                }
+            }
+        }
+        &physical
+    } else {
+        spec
+    };
+    let valuation = match current {
+        Some(v) => v,
+        None => Valuation::Additional {
+            budget_cost: budget_cost(budgets, origin, spec)?,
+        },
+    };
+    Ok(value_recipe(
+        id,
+        origin,
+        spec,
+        |flow| match chosen {
+            Some((d, fuel)) if d == flow => (Some(fuel.per_watt), false),
+            _ => lookup(flow),
+        },
+        valuation,
+    ))
+}
+
+fn emission_cost<K: Key>(
+    spec: &metatorio_solver::FlowSpec<K>,
+    m: f64,
+    lookup: impl Fn(&K) -> (Option<f64>, bool),
+    budgets: &[(f64, Evaluator<'_>)],
+) -> Result<f64, RuntimeError> {
+    let emissions = metatorio_solver::FlowSpec {
+        coefficients: spec
+            .coefficients
+            .iter()
+            .filter(|(k, _)| matches!(k.flow(), DualVar::Pollution { .. }))
+            .map(|(k, &v)| (k.clone(), v * m))
+            .collect(),
+        cost: 0.,
+        fixed: None,
+    };
+    let mut value = CompensatedSum::default();
+    for (k, &v) in &emissions.coefficients {
+        value.add(-v * lookup(k).0.unwrap_or_default());
+    }
+    // No machine, recipe, or power cost belongs to this assignment.
+    for (price, evaluator) in budgets {
+        value.add(-price * evaluator.coefficient(None, &emissions)?);
+    }
+    Ok(value.value())
 }
 
 fn value_recipe<K: Key>(
@@ -359,6 +536,7 @@ pub(super) fn quote_additional<K: Key, R: ItemIdent>(
 /// LP's actual activity amounts and reduced costs for every physical rank.
 pub(super) struct QuoteValues<'a> {
     lookup: HashMap<&'a Resource, f64>,
+    fuels: &'a [FuelPrice],
     budgets: Vec<(f64, Evaluator<'a>)>,
     current: Option<(&'a RecipeIndex, bool)>,
 }
@@ -373,7 +551,7 @@ impl<'a> QuoteValues<'a> {
         let budgets = prices
             .budgets
             .iter()
-            .filter(|_| current.is_none())
+            .filter(|_| current.is_none() || !prices.fuels.is_empty())
             .map(|b| {
                 let price = b.min_price.unwrap_or_default() + b.max_price.unwrap_or_default();
                 (price, Evaluator::new(&b.budget.metric))
@@ -381,6 +559,7 @@ impl<'a> QuoteValues<'a> {
             .collect();
         Self {
             lookup,
+            fuels: &prices.fuels,
             budgets,
             current: current.map(|i| (i, !prices.budgets.is_empty())),
         }
@@ -420,27 +599,15 @@ impl<'a> QuoteValues<'a> {
             // Preserve every LP row's contribution, including nonseparable
             // target expressions and the shadow prices of binding budgets.
             let (amount, rc) = index.value(id)?;
-            Valuation::Current {
+            Some(Valuation::Current {
                 amount,
                 rc,
                 constrained,
-            }
+            })
         } else {
-            // Supply limits are already reflected in balance prices. Only
-            // the activity's direct coefficient enters the budget term.
-            let mut sum = CompensatedSum::default();
-            for (price, evaluator) in &self.budgets {
-                sum.add(-price * evaluator.coefficient(origin, spec)?);
-            }
-            let budget_cost = sum.value();
-            if !budget_cost.is_finite() {
-                return Err(RuntimeError::InvalidValue(
-                    "预算定价溢出，请调整单位".into(),
-                ));
-            }
-            Valuation::Additional { budget_cost }
+            None
         };
-        Ok(value_recipe(
+        price_recipe(
             id,
             origin,
             spec,
@@ -451,7 +618,9 @@ impl<'a> QuoteValues<'a> {
                     && !crate::solve::unconstrained_flow(flow.flow());
                 (price, missing)
             },
+            self.fuels,
+            &self.budgets,
             valuation,
-        ))
+        )
     }
 }

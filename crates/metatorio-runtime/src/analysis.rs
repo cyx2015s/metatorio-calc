@@ -376,12 +376,13 @@ impl AnalysisSnapshot {
                         crate::solve::inputs::targets(&doc.targets),
                         enumeration,
                     )
-                    .map(|(problem, _)| problem)
+                    .map(|(problem, _, routing)| (problem, routing))
                 };
+                let (problem, routing) = build(base)?;
                 let mut report = analyze(
                     snapshot.revision,
-                    Model::new(build(base)?).map_err(|e| search.error(e))?,
-                    Columns::factory(base),
+                    Model::new(problem).map_err(|e| search.error(e))?,
+                    (Columns::factory(base), routing),
                     search,
                     &base.budgets,
                     query,
@@ -392,7 +393,7 @@ impl AnalysisSnapshot {
                     progress(2, 2);
                     pricing::quote_additional(
                         &mut report,
-                        &build(&factory)?,
+                        &build(&factory)?.0,
                         &Columns::factory(&factory),
                     )?;
                 }
@@ -431,15 +432,15 @@ impl AnalysisSnapshot {
                             .flatten()
                             .chain(limits.iter().map(|b| &b.metric)),
                         enumeration,
-                        &[],
+                        None,
                     )
                     .map_err(RuntimeError::InvalidValue)
                 };
-                let (problem, ids, _) = build(doc)?;
+                let (problem, ids, _, routing) = build(doc)?;
                 let mut report = analyze(
                     snapshot.revision,
                     Model::new(problem).map_err(|e| search.error(e))?,
-                    Columns::universe(&doc.enabled_by_id()?, &ids),
+                    (Columns::universe(&doc.enabled_by_id()?, &ids), routing),
                     search,
                     &doc.budgets,
                     query,
@@ -449,7 +450,7 @@ impl AnalysisSnapshot {
                     check_solve_cancelled()?;
                     progress(2, 2);
                     let expanded = expanded.as_ref().unwrap();
-                    let (problem, ids, _) = build(expanded)?;
+                    let (problem, ids, _, _) = build(expanded)?;
                     pricing::quote_additional(
                         &mut report,
                         &problem,
@@ -478,8 +479,8 @@ impl AnalysisSnapshot {
 fn analyze<K: Key, R: ItemIdent>(
     revision: u64,
     mut model: Model<K, R>,
-    columns: Columns<R>,
-    search: AnalysisSearch<'_>,
+    (columns, routing): (Columns<R>, crate::solve::combustion::Routing<K, R>),
+    mut search: AnalysisSearch<'_>,
     current: &[Budget],
     query: &AnalysisQuery,
     mut progress: impl FnMut(usize, usize),
@@ -495,10 +496,19 @@ fn analyze<K: Key, R: ItemIdent>(
                     1
                 },
             );
+            if routing.ambiguous() {
+                model
+                    .select_face(&routing.exclusive, None)
+                    .map_err(|e| search.error(e))?;
+                search.planning_notices.push(
+                    "混合目标中的燃料可以净输入或净输出。影子价格只适用于当前最优解的流向。".into(),
+                );
+            }
             let s = model.sensitivity().map_err(|e| search.error(e))?;
             AnalysisResult::RecipeLoss(pricing::price(
                 &model,
                 &columns,
+                &routing,
                 s,
                 current,
                 &metrics,
@@ -526,14 +536,18 @@ fn analyze<K: Key, R: ItemIdent>(
             let metrics = columns.constrain(&mut model, budgets)?;
             let x = columns.metric(&model, x)?;
             let y = columns.metric(&model, y)?;
+            if routing.ambiguous() {
+                search.planning_notices.push("混合目标中的燃料可以净输入或净输出。只展示加权优化找到的可行点，两点之间不保证可行。每次优化可能需要分别求解多个流向。".into());
+            }
             let frontier = model
-                .frontier(
+                .supported_frontier(
                     &x,
                     &y,
                     FrontierOptions {
                         budget: *budget,
                         tolerance: *tolerance,
                     },
+                    &routing.exclusive,
                     progress,
                 )
                 .map_err(|e| search.error(e))?;
@@ -550,6 +564,7 @@ fn analyze<K: Key, R: ItemIdent>(
             for p in frontier.points {
                 check_solve_cancelled()?;
                 let exchange = previous
+                    .filter(|_| !routing.ambiguous())
                     .map(|(x, y)| (y - p.y) / (p.x - x))
                     .filter(|v| v.is_finite());
                 previous = Some((p.x, p.y));
@@ -575,7 +590,11 @@ fn analyze<K: Key, R: ItemIdent>(
                         })
                         .collect(),
                     limits,
-                    binding: model.binding(sol).map(Key::resource).collect(),
+                    binding: model
+                        .binding(sol)
+                        .filter(|k| !k.flow().internal())
+                        .map(Key::resource)
+                        .collect(),
                     inspections: Vec::new(),
                 });
             }

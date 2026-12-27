@@ -556,6 +556,7 @@ mod tests {
             scale: 1.,
             cost: 0.,
             is_virtual: false,
+            fuel_draws: None,
         });
         factory.mechanics.push(fuel);
         extract(&factory, &status, store, ports, &Default::default()).unwrap()

@@ -206,7 +206,7 @@ impl Column {
 type Problem = SolverData<DualVar, Column>;
 type Terms = Vec<(Column, f64)>;
 
-fn factory(snapshot: &SolveSnapshot) -> Result<Problem, RuntimeError> {
+fn factory(snapshot: &SolveSnapshot) -> Result<(Problem, Vec<[Column; 2]>), RuntimeError> {
     let doc = &snapshot.factory_doc;
     if !doc.strict_source {
         return Err(RuntimeError::InvalidValue(
@@ -219,7 +219,7 @@ fn factory(snapshot: &SolveSnapshot) -> Result<Problem, RuntimeError> {
     let game = snapshot.game_state(&access);
     // Only item and electricity ports are admitted: neither introduces a new
     // temperature, fuel category or heat grade into the conversion graph.
-    let (base, _) = solve::build_factory_problem(
+    let (base, _, routing) = solve::build_factory_problem(
         store,
         &snapshot.selected,
         doc,
@@ -231,18 +231,26 @@ fn factory(snapshot: &SolveSnapshot) -> Result<Problem, RuntimeError> {
         .into_iter()
         .map(|(id, spec)| (Column::Native(id), spec))
         .collect();
-    Ok(SolverData {
-        target: base.target,
-        flows,
-        sources: base.sources,
-        sinks: base.sinks,
-        strict_source: base.strict_source,
-        strict_sink: base.strict_sink,
-        pruned_missing: base.pruned_missing,
-        unconstrained: base.unconstrained,
-        exact_balance: base.exact_balance,
-        solver: base.solver,
-    })
+    let pairs = routing
+        .exclusive
+        .into_iter()
+        .map(|p| p.map(Column::Native))
+        .collect();
+    Ok((
+        SolverData {
+            target: base.target,
+            flows,
+            sources: base.sources,
+            sinks: base.sinks,
+            strict_source: base.strict_source,
+            strict_sink: base.strict_sink,
+            pruned_missing: base.pruned_missing,
+            unconstrained: base.unconstrained,
+            exact_balance: base.exact_balance,
+            solver: base.solver,
+        },
+        pairs,
+    ))
 }
 
 fn attach(
@@ -346,7 +354,7 @@ pub fn solve(
     ports: &[Port],
 ) -> Result<Report, RuntimeError> {
     check_solve_cancelled()?;
-    let mut problem = factory(snapshot)?;
+    let (mut problem, pairs) = factory(snapshot)?;
     let private = attach(snapshot, program, ports, &mut problem)?;
     // Add every port before assembling target expressions and native
     // conservation rows. A product port can itself satisfy a target.
@@ -368,7 +376,7 @@ pub fn solve(
                 .map_err(|e| RuntimeError::InvalidValue(format!("外部活动约束 {id} 无效：{e}")))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let solution = model.solve(None).map_err(analysis_error)?;
+    let solution = model.select_face(&pairs, None).map_err(analysis_error)?;
     check_solve_cancelled()?;
     let mut mechanics = Vec::new();
     let mut loads = vec![0.; program.activities().len()];

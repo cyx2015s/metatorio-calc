@@ -422,6 +422,7 @@ fn stress_matrix_belts_stacks_and_sandbox_io() {
                 cost: 0.0,
                 scale: 1.0,
                 is_virtual: false,
+                fuel_draws: None,
             })
             .collect(),
     };
@@ -597,6 +598,7 @@ fn minimal_single_mechanic_suite() {
                 cost: 0.0,
                 scale: 1.0,
                 is_virtual: false,
+                fuel_draws: None,
             }],
         };
         let doc = FactoryDocument {

@@ -1114,19 +1114,42 @@ pub(crate) fn physical_rows<'a>(
     ctx: &Context<'_>,
     ports: &FluidPortRegistry,
 ) -> Result<PhysicalRows<'a>, ExtractError> {
-    let entry_by_id: BTreeMap<_, _> = factory
-        .mechanics
-        .iter()
-        .filter(|entry| entry.enabled)
-        .map(|entry| (entry.id, &entry.mechanic))
-        .collect();
+    let replay = mechanics.iter().any(|row| row.fuel_draws.is_some());
+    let mut entry_by_id = BTreeMap::new();
+    for entry in factory.mechanics.iter().filter(|e| e.enabled) {
+        if entry_by_id.insert(entry.id, &entry.mechanic).is_some() && replay {
+            return Err(ExtractError::Fuel(format!(
+                "已启用的机制 #{} 重复，无法回放燃料分配",
+                entry.id.0
+            )));
+        }
+    }
 
     // Expand only solved, active rows once. The solver's fuel conversion columns
     // are virtual, so restore the actual solid inputs and spent items here.
     let mut active = Vec::new();
+    let mut solved = BTreeSet::new();
     for sol in mechanics {
-        if sol.is_virtual || sol.amount.abs() <= 1e-9 {
+        // A tiny number of high-energy items may still supply significant
+        // watts. Preserve both ends of a solved fuel allocation.
+        let keep = replay
+            && sol.amount > 0.
+            && (sol.fuel_draws.is_some()
+                || matches!(entry_by_id.get(&sol.mechanic), Some(Mechanic::ItemFuel(_))));
+        if sol.is_virtual || (!keep && sol.amount.abs() <= 1e-9) {
+            if sol.fuel_draws.as_ref().is_some_and(|v| !v.is_empty()) {
+                return Err(ExtractError::Fuel(format!(
+                    "机制 #{} 没有实际用量，不能分配燃料",
+                    sol.mechanic.0
+                )));
+            }
             continue;
+        }
+        if replay && !solved.insert(sol.mechanic) {
+            return Err(ExtractError::Fuel(format!(
+                "已求解的机制 #{} 重复，无法回放燃料分配",
+                sol.mechanic.0
+            )));
         }
         if !sol.amount.is_finite() || sol.amount < 0.0 {
             return Err(ExtractError::Mechanic(format!(

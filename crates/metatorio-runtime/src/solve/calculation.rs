@@ -102,6 +102,7 @@ impl Input<'_> {
                         inputs.project,
                         factory,
                         base.solver,
+                        HashMap::new(),
                     ));
                 }
                 // The game changed, or we need the full feasibility diagnostics.

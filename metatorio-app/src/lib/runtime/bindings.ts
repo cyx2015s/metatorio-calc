@@ -2444,6 +2444,32 @@ export type FrontierReport_Serialize = {
  */
 export type Fuel = Fuel_Serialize | Fuel_Deserialize;
 
+export type FuelDraw = FuelDraw_Serialize | FuelDraw_Deserialize;
+
+export type FuelDraw_Deserialize = {
+	/**  Enabled item conversion row, including the exact fuel quality. */
+	source: MechanicId,
+	watts: number | null,
+	/**
+	 *  Add these totals per second to the nominal preview times activity.
+	 *  They belong to the consuming row at its own location, including
+	 *  pollutants with a zero nominal balance.
+	 */
+	emission_delta?: ([string, number | null])[],
+};
+
+export type FuelDraw_Serialize = {
+	/**  Enabled item conversion row, including the exact fuel quality. */
+	source: MechanicId,
+	watts: number | null,
+	/**
+	 *  Add these totals per second to the nominal preview times activity.
+	 *  They belong to the consuming row at its own location, including
+	 *  pollutants with a zero nominal balance.
+	 */
+	emission_delta?: ([string, number | null])[],
+};
+
 /**
  *  明确燃料：语义上直接区分**物品燃料**（带品质）与**流体燃料**（名称 + 温度）。
  *
@@ -2923,6 +2949,7 @@ export type LocatedMechanic = LocatedMechanic_Serialize | LocatedMechanic_Deseri
 export type LocatedMechanicSolution = LocatedMechanicSolution_Serialize | LocatedMechanicSolution_Deserialize;
 
 export type LocatedMechanicSolution_Deserialize = {
+	fuel_draws?: FuelDraw_Deserialize[] | null,
 	mechanic: MechanicId,
 	location: Location,
 	amount: number | null,
@@ -2932,6 +2959,7 @@ export type LocatedMechanicSolution_Deserialize = {
 };
 
 export type LocatedMechanicSolution_Serialize = {
+	fuel_draws?: FuelDraw_Serialize[],
 	mechanic: MechanicId,
 	location: Location,
 	amount: number | null,
@@ -3128,7 +3156,40 @@ export type MechanicReplacement_Serialize = {
 	fields: MechanicAction_Serialize[],
 };
 
-export type MechanicSolution = {
+export type MechanicSolution = MechanicSolution_Serialize | MechanicSolution_Deserialize;
+
+export type MechanicSolution_Deserialize = {
+	/**
+	 *  None for a plain compatibility group. In a metered group only these
+	 *  draws may have a non-unit multiplier. The remainder burns at 1x.
+	 */
+	fuel_draws?: FuelDraw_Deserialize[] | null,
+	mechanic: MechanicId,
+	amount: number | null,
+	/**
+	 *  `amount / scale`：剔除逐变量 Ruiz 缩放后的**可比量**。
+	 *
+	 *  判断「这条机制几乎没被用到」请用它，而不是表观 `amount`——单次产出
+	 *  大的配方表观量小但实际很重要。
+	 */
+	rate: number | null,
+	/**  单台实例成本（机器碰撞箱面积；无数据时 16.0）。 */
+	cost: number | null,
+	/**  该变量的 Ruiz 均衡缩放系数（`rate = amount / scale`）。 */
+	scale: number | null,
+	/**
+	 *  展开阶段引入的「转换流」辅助变量：`mechanic` 为 `u64::MAX`，
+	 *  **不对应文档里的任何机制**，不要拿它去查机制。
+	 */
+	is_virtual: boolean,
+};
+
+export type MechanicSolution_Serialize = {
+	/**
+	 *  None for a plain compatibility group. In a metered group only these
+	 *  draws may have a non-unit multiplier. The remainder burns at 1x.
+	 */
+	fuel_draws?: FuelDraw_Serialize[],
 	mechanic: MechanicId,
 	amount: number | null,
 	/**
@@ -4894,7 +4955,7 @@ export type SolveStatus = SolveStatus_Serialize | SolveStatus_Deserialize;
 
 export type SolveStatus_Deserialize = ({ solved: {
 	cost: number | null,
-	mechanics: MechanicSolution[],
+	mechanics: MechanicSolution_Deserialize[],
 	flows: FlowBalance_Deserialize[],
 } }) & { "not-solved"?: never } | ({ "not-solved": {
 	no_provider: DualVar_Deserialize[],
@@ -4904,7 +4965,7 @@ export type SolveStatus_Deserialize = ({ solved: {
 
 export type SolveStatus_Serialize = ({ solved: {
 	cost: number | null,
-	mechanics: MechanicSolution[],
+	mechanics: MechanicSolution_Serialize[],
 	flows: FlowBalance_Serialize[],
 } }) & { "not-solved"?: never } | ({ "not-solved": {
 	no_provider: DualVar_Serialize[],

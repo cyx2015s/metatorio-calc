@@ -1,0 +1,203 @@
+//! A load witness checks the minimum physical imports, which can differ from
+//! what a non-strict LP bought. Metered activity must match the LP before that
+//! substitution, including the split into positive and negative columns.
+use super::*;
+use metatorio_core::{Context, FusionReactorMechanic};
+use metatorio_runtime::analysis::SolvedLoads;
+
+fn joint(min: f64, other: impl IntoIterator<Item = Measure>) -> Budget {
+    let mut metric = linear(Measure::Supply(item(CARBON)), 1.);
+    let Indicator::Linear(def) = &mut metric else {
+        unreachable!()
+    };
+    def.id = "meter:boundary".into();
+    def.terms
+        .extend(other.into_iter().map(|measure| LinearTerm {
+            measure,
+            factor: 1.,
+            location: None,
+        }));
+    Budget {
+        metric,
+        min: Some(min),
+        max: None,
+        penalty: None,
+    }
+}
+
+fn audit(
+    store: PrototypeStore,
+    factory: FactoryDocument,
+    usages: &[f64],
+    draws: Option<&[(u64, f64)]>,
+    carbon: f64,
+    wood: f64,
+) -> Result<(), String> {
+    let rt = runtime(store, vec![factory]);
+    let snap = rt.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
+    let (result, game) = snap
+        .solve_with_environment(&snap.resolve_accessibility())
+        .unwrap();
+    check(&result, usages);
+    let SolveStatus::Solved { mechanics, .. } = &result.status else {
+        unreachable!()
+    };
+    let actual = mechanics.iter().find_map(|row| row.fuel_draws.as_ref());
+    assert_eq!(actual.map(Vec::len), draws.map(|list| list.len()));
+    if let (Some(actual), Some(draws)) = (actual, draws) {
+        for &(id, watts) in draws {
+            near(
+                actual
+                    .iter()
+                    .find(|d| d.source == MechanicId(id))
+                    .unwrap()
+                    .watts,
+                watts,
+            );
+        }
+    }
+
+    SolvedLoads::new(
+        &snap.factory_doc,
+        &result.status,
+        Context::new(&snap.store, &game),
+    )
+    .check(&[], |flow| {
+        if flow == &item(CARBON) {
+            Some(carbon)
+        } else if flow == &item("wood") {
+            Some(wood)
+        } else {
+            None
+        }
+    })
+}
+
+#[test]
+fn multiple_draws_do_not_repeat_the_machine_or_its_energy_input() {
+    let mut data = raw();
+    data["item"]["wood"]["fuel_emissions_multiplier"] = json!(0.5);
+    let mut f = anonymous(2, 0.3, true);
+    // 1/3 carbon, 2/3 wood. 0.010 purchases + 0.30 emissions + 1 machine + 0.075 MW.
+    f.budgets.push(joint(
+        1.385,
+        [
+            Measure::NetOutput(air()),
+            Measure::Machine(MACHINE.into()),
+            Measure::NetInput(demand()),
+        ],
+    ));
+    audit(
+        PrototypeStore::load(&data).unwrap(),
+        f,
+        &[0.3, 0.01, 0.025, 1.385],
+        Some(&[(26, 25_000.), (27, 50_000.)]),
+        0.01,
+        0.025,
+    )
+    .unwrap();
+}
+
+#[test]
+fn extra_imports_cannot_be_credited_as_nominal_emissions() {
+    let mut data = raw();
+    data["item"][CARBON]["fuel_emissions_multiplier"] = json!(0.);
+    let mut f = anonymous(2, 0., false);
+    // The LP discards 0.01 of the 0.04 it bought. The boundary supplies
+    // only the 0.03 actually burned. A nominal 0.2/s would hide the gap.
+    f.budgets.push(joint(0.04, [Measure::NetOutput(air())]));
+    let reason = audit(
+        PrototypeStore::load(&data).unwrap(),
+        f,
+        &[0., 0.04, 0.04],
+        Some(&[(26, 75_000.)]),
+        0.03,
+        0.,
+    )
+    .unwrap_err();
+    assert!(reason.contains("按蓝图外供重算"), "{reason}");
+}
+
+#[test]
+fn explicit_and_fully_neutral_loads_preserve_their_own_rates() {
+    let mut explicit = line(2, 1., false, true);
+    explicit
+        .budgets
+        .push(joint(0.73, [Measure::NetOutput(air())]));
+    audit(fixture(), explicit, &[0.7, 0.03, 0.73], None, 0.03, 0.).unwrap();
+
+    let mut neutral = anonymous(2, 0.2, true);
+    neutral.budgets[1].max = Some(0.);
+    neutral
+        .budgets
+        .push(joint(0.2, [Measure::NetOutput(air())]));
+    audit(
+        fixture(),
+        neutral,
+        &[0.2, 0., 0.0375, 0.2],
+        Some(&[]),
+        0.,
+        0.0375,
+    )
+    .unwrap();
+}
+
+#[test]
+fn fusion_gross_emissions_split_by_draw_and_recover_a_cancelled_pollutant() {
+    let mut data = raw();
+    data["airborne-pollutant"]["trace"] = json!({});
+    data["fluid"] = json!({
+        "cold": {"default_temperature":15, "max_temperature":15},
+        "plasma": {"default_temperature":1000000, "max_temperature":1000000, "heat_capacity":"1J"}
+    });
+    data["fusion-reactor"] = json!({"r":{
+        "max_fluid_usage":1.0/60.0,"power_input":"10kW",
+        "burner":{"fuel_categories":["biomass"],"effectivity":1,"fuel_inventory_size":1,
+                  "emissions_per_minute":{"pollution":60,"trace":60}},
+        "energy_source":{"type":"electric","usage_priority":"primary-input",
+                         "emissions_per_minute":{"pollution":-120,"trace":-60}},
+        "input_fluid_box":{"filter":"cold"},"output_fluid_box":{"filter":"plasma"}
+    }});
+    let mut f = anonymous(2, 0.5, true);
+    f.mechanics[0].mechanic = Mechanic::FusionReactor(FusionReactorMechanic {
+        reactor: "r".into(),
+        neighbours: Some(0),
+        fuel: None,
+    });
+    f.external_inputs[0].flow = DualVar::Fluid {
+        name: "cold".into(),
+        temperature: [15; 2],
+    };
+    f.external_inputs.push(ExternalInput {
+        id: ExternalInputId(24),
+        flow: DualVar::Electricity,
+        penalty: 0.,
+    });
+    f.targets[0].flow = DualVar::Fluid {
+        name: "plasma".into(),
+        temperature: [1_000_000; 2],
+    };
+    f.targets[0].amount = 2.;
+    // 2 x 1 MW, split equally. A dirty MW emits +1.5 and a neutral MW
+    // removes 1. Their signed net is 0.5, but gross output + input is 2.5.
+    // The second pollutant cancels at 1x and contributes another 2.5 at 3.5x.
+    f.budgets.push(joint(
+        5.4,
+        [
+            Measure::NetOutput(air()),
+            Measure::NetInput(air()),
+            Measure::NetOutput(DualVar::Pollution {
+                name: "trace".into(),
+            }),
+        ],
+    ));
+    audit(
+        PrototypeStore::load(&data).unwrap(),
+        f,
+        &[0.5, 0.4, 0.5, 5.4],
+        Some(&[(26, 1_000_000.)]),
+        0.4,
+        0.5,
+    )
+    .unwrap();
+}

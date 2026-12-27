@@ -58,6 +58,7 @@ fn factory(n: u64) -> SolveResult {
             cost: 5.25,
             mechanics: (0..n)
                 .map(|i| MechanicSolution {
+                    fuel_draws: None,
                     mechanic: MechanicId(i + 1),
                     amount: 2.,
                     rate: 1.,
@@ -176,6 +177,7 @@ fn universe_pages_include_location_and_infeasibility_windows() {
             cost: 5.25,
             mechanics: (0..3)
                 .map(|i| LocatedMechanicSolution {
+                    fuel_draws: None,
                     mechanic: MechanicId(i + 1),
                     location: Location::Space,
                     amount: 2.,

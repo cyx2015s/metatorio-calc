@@ -4,6 +4,7 @@ use std::{collections::HashMap, sync::Arc};
 
 mod access;
 mod calculation;
+pub(crate) mod combustion;
 use crate::ResolvedSettings;
 pub use calculation::FactoryCalculation;
 use calculation::solve_document;
@@ -169,7 +170,24 @@ pub enum SolveStatus {
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FuelDraw {
+    /// Enabled item conversion row, including the exact fuel quality.
+    pub source: MechanicId,
+    pub watts: f64,
+    /// Add these totals per second to the nominal preview times activity.
+    /// They belong to the consuming row at its own location, including
+    /// pollutants with a zero nominal balance.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emission_delta: Vec<(String, f64)>,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MechanicSolution {
+    /// None for a plain compatibility group. In a metered group only these
+    /// draws may have a non-unit multiplier. The remainder burns at 1x.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fuel_draws: Option<Vec<FuelDraw>>,
     pub mechanic: MechanicId,
     pub amount: f64,
     /// `amount / scale`：剔除逐变量 Ruiz 缩放后的**可比量**。
@@ -1305,7 +1323,7 @@ fn plan_universe(
                 },
             ));
         }) {
-            Ok((used, _cost, stats)) => {
+            Ok(Some((used, _cost, stats))) => {
                 if std::env::var_os("METATORIO_CG_TRACE").is_some() {
                     eprintln!("[UNIV-CG] cost={_cost} {stats:?}");
                 }
@@ -1323,6 +1341,8 @@ fn plan_universe(
                 };
                 return Ok((used, report));
             }
+            // A mixed fuel goal needs the full directional model.
+            Ok(None) => check_solve_cancelled()?,
             Err((description, _)) if !universe_doc.budgets.is_empty() => {
                 check_solve_cancelled()?;
                 if std::env::var_os("METATORIO_CG_TRACE").is_some() {
@@ -1940,6 +1960,12 @@ fn plan_factory(
                     effective.planning.preserve_existing_mechanics,
                 ),
                 budgets: &factory_doc.budgets,
+                price_emissions: combustion::emission_targets(
+                    &factory_doc.targets,
+                    &factory_doc.target_expressions,
+                )
+                .next()
+                .is_some(),
             },
             problem_for,
             |variables, constraints| {
@@ -1953,7 +1979,7 @@ fn plan_factory(
             },
         );
         match cg_result {
-            Ok((used, _cost, stats)) => {
+            Ok(Some((used, _cost, stats))) => {
                 if profile {
                     eprintln!("[CG] {stats:?}");
                 }
@@ -1974,6 +2000,8 @@ fn plan_factory(
                     },
                 ));
             }
+            // A mixed fuel goal needs the full directional model.
+            Ok(None) => check_solve_cancelled()?,
             Err((description, _)) if !factory_doc.budgets.is_empty() => {
                 check_solve_cancelled()?;
                 if profile {
@@ -2019,18 +2047,20 @@ fn plan_factory(
         ..AutoPlanProgress::preparing()
     });
     let expansion = enumeration.expand(indexed(&candidates), &context, false)?;
-    let problem = build(&candidates, expansion);
+    let mut problem = build(&candidates, expansion);
+    let routing = combustion::candidates(store, &candidates, &mut problem)?;
     let cooling = support::TemperatureSupport::collect(&problem, |id| id.mechanic().is_some())?;
     phase("expanded", problem.flows.len());
     check_solve_cancelled()?;
     let on_size = |size| progress(AutoPlanProgress::sized(AutoPlanStage::Solving, size));
-    let solution = if factory_doc.budgets.is_empty() {
+    let solution = if factory_doc.budgets.is_empty() && !routing.ambiguous() {
         problem.solve_with_progress(on_size)
     } else {
         crate::analysis::solve_candidate_budgets(
             problem,
             &candidates,
             &factory_doc.budgets,
+            &routing.exclusive,
             on_size,
         )?
     };
@@ -2065,8 +2095,8 @@ fn plan_factory(
                 &planning_notices,
             ),
         );
-        diagnostic.no_provider = no_provider;
-        diagnostic.no_consumer = no_consumer;
+        diagnostic.no_provider = no_provider.into_iter().filter(|k| !k.internal()).collect();
+        diagnostic.no_consumer = no_consumer.into_iter().filter(|k| !k.internal()).collect();
         return Err(RuntimeError::Diagnostic(Box::new(diagnostic)));
     };
     if enumeration.compact() {
@@ -2089,6 +2119,7 @@ fn plan_factory(
     let mut used = filtered.used;
     let candidates_used = used.len();
     let temperature_witnesses = support::factory(
+        store,
         &mut used,
         factory_doc
             .mechanics
@@ -2141,7 +2172,7 @@ pub(crate) fn classify_balances<I: ItemIdent, R: ItemIdent>(
         let flow = key(item);
         if unconstrained_flow(flow) {
             problem.unconstrained.insert(item.clone());
-        } else if flow.requires_energy_use() {
+        } else if flow.internal() || flow.requires_energy_use() {
             problem.exact_balance.insert(item.clone());
         }
     }
@@ -2393,6 +2424,7 @@ pub(crate) fn factory_source_prices(
 type FactoryProblem = (
     SolverData<DualVar, ExpandedVarId>,
     HashMap<ExpandedVarId, f64>,
+    combustion::Routing<DualVar, ExpandedVarId>,
 );
 
 pub(crate) fn build_factory_problem(
@@ -2453,13 +2485,15 @@ pub(crate) fn build_enumerated_factory_problem(
     let all_sources = factory_source_prices(prototype, factory)?;
     let mut flows = AIndexMap::default();
     let mut variable_costs = HashMap::new();
+    let mut fuel = combustion::Inputs::default();
     visit_factory_columns(
         &Context::new(prototype, game),
         &project.settings.orbital_transport_costs,
         &factory.mechanics,
         enumeration,
-        |id, _, flow, cost| {
+        |id, mechanism, flow, cost| {
             let flow_id = ExpandedVarId::Mechanic(id);
+            fuel.note(prototype, flow_id, mechanism);
             variable_costs.insert(flow_id, cost);
             flows.insert(flow_id, (flow, cost));
             Ok(())
@@ -2476,9 +2510,13 @@ pub(crate) fn build_enumerated_factory_problem(
     problem.strict_sink = factory.strict_sink;
     problem.solver = project.settings.solver;
     problem.target.extend(targets.expressions);
+    let mut next = problem.flows.len()..;
+    let routing = fuel.lower(&mut problem, || {
+        ExpandedVarId::Conversion(next.next().unwrap())
+    })?;
     classify_balances(&mut problem, |i| i);
 
-    Ok((problem, variable_costs))
+    Ok((problem, variable_costs, routing))
 }
 
 fn solve_cold(
@@ -2495,13 +2533,14 @@ fn solve_cold(
     // Planning checks the eligible prototypes as a set, including candidates
     // that could not be enumerated. A failed replay only checks active rows.
     let replay = witnesses.is_none();
-    let finish = |solution, costs: &HashMap<_, _>| {
+    let finish = |solution, costs: &HashMap<_, _>, receipts| {
         let mut result = factory_result(
             solution,
             costs,
             snapshot.project,
             factory_id,
             project.settings.solver,
+            receipts,
         );
         if replay && let SolveStatus::NotSolved { description, .. } = &mut result.status {
             crate::auto_plan::fluids::explain_inlets(
@@ -2531,7 +2570,7 @@ fn solve_cold(
                 .collect(),
         )
     });
-    let (problem, variable_costs) =
+    let (problem, variable_costs, routing) =
         build_factory_problem(prototype, project, factory, &game, target)?;
     let cooling = witnesses
         .as_ref()
@@ -2539,13 +2578,15 @@ fn solve_cold(
         .transpose()?;
     check_solve_cancelled()?;
     let mut prepared = None;
-    let (solution, budgets) = if factory.budgets.is_empty() {
+    // Explicit energy outlets have RHS-dependent direction and capacity.
+    let templates = templates.filter(|_| !routing.active());
+    let (mut solution, budgets) = if factory.budgets.is_empty() && !routing.ambiguous() {
         (
             problem.solve_and_prepare(session, |_| {}, templates.map(|_| &mut prepared)),
             vec![],
         )
     } else {
-        crate::analysis::solve_factory_budgets(problem, factory, session)?
+        crate::analysis::solve_factory_budgets(problem, factory, &routing.exclusive, session)?
     };
     check_solve_cancelled()?;
     if let (Some(cooling), Some(witnesses), SolverSolution::Solved { prim, .. }) =
@@ -2553,7 +2594,10 @@ fn solve_cold(
     {
         witnesses.extend(cooling.active(prim).filter_map(|id| id.mechanic()));
     }
-    let mut result = finish(solution, &variable_costs);
+    let receipts = routing.decode(&mut solution, |id| {
+        id.mechanic().expect("physical fuel row")
+    })?;
+    let mut result = finish(solution, &variable_costs, receipts);
     result.report.budgets = budgets;
     if let (Some(slot), Some(lp)) = (templates, prepared) {
         let next = Arc::new(FactoryTemplate {
@@ -2591,6 +2635,7 @@ fn factory_result(
     project_id: ProjectId,
     factory_id: FactoryId,
     solver: metatorio_solver::LpSolver,
+    mut receipts: HashMap<MechanicId, Vec<FuelDraw>>,
 ) -> SolveResult {
     match solution {
         SolverSolution::Solved {
@@ -2613,6 +2658,7 @@ fn factory_result(
                     .map(|(id, amount)| {
                         let scale = prim_scale.get(&id).copied().unwrap_or(1.0);
                         MechanicSolution {
+                            fuel_draws: id.mechanic().and_then(|m| receipts.remove(&m)),
                             mechanic: id.mechanic().unwrap_or(MechanicId(u64::MAX)),
                             amount,
                             rate: amount / scale.max(1e-12),
@@ -2843,53 +2889,19 @@ pub fn add_conversion_flows(
     // DualVar，转换因此严格单向（供给 → 需求），无关类别集合不会经中间键
     // 互相桥接（重叠关系不可传递）。带燃尽产物的燃料只能供给带燃尽产物
     // 物品栏的机器；无燃尽产物的燃料可供给任何机器。
+    let demands: Vec<_> = seen
+        .keys()
+        .filter(|k| matches!(k, DualVar::ItemFuel { .. }))
+        .collect();
+    for supply in seen
+        .keys()
+        .filter(|k| matches!(k, DualVar::ItemFuelSupply { .. }))
     {
-        let mut supplies: Vec<(Vec<String>, bool)> = Vec::new();
-        let mut demands: Vec<(Vec<String>, bool)> = Vec::new();
-        for key in seen.keys() {
-            match key {
-                DualVar::ItemFuelSupply {
-                    category,
-                    has_burnt_result,
-                } if !category.is_empty()
-                    && !supplies.contains(&(category.clone(), *has_burnt_result)) =>
-                {
-                    supplies.push((category.clone(), *has_burnt_result));
-                }
-                DualVar::ItemFuel {
-                    category,
-                    has_burnt_result,
-                } if !category.is_empty()
-                    && !demands.contains(&(category.clone(), *has_burnt_result)) =>
-                {
-                    demands.push((category.clone(), *has_burnt_result));
-                }
-                _ => {}
-            }
-        }
-        for (supply, supply_burnt) in &supplies {
-            for (demand, demand_burnt) in &demands {
-                if !supply.iter().any(|category| demand.contains(category)) {
-                    continue;
-                }
-                if *supply_burnt && !*demand_burnt {
-                    continue;
-                }
+        for &demand in &demands {
+            if supply.supplies_burner(demand) {
                 let mut flow = Flow::default();
-                flow.insert(
-                    DualVar::ItemFuelSupply {
-                        category: supply.clone(),
-                        has_burnt_result: *supply_burnt,
-                    },
-                    -1.0,
-                );
-                flow.insert(
-                    DualVar::ItemFuel {
-                        category: demand.clone(),
-                        has_burnt_result: *demand_burnt,
-                    },
-                    1.0,
-                );
+                flow.insert(supply.clone(), -1.);
+                flow.insert(demand.clone(), 1.);
                 add_aux(flows, flow);
             }
         }

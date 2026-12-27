@@ -258,6 +258,7 @@ impl Budget {
 
 pub(crate) trait Key: ItemIdent {
     fn flow(&self) -> &DualVar;
+    fn at_site(&self, flow: DualVar) -> Self;
     fn location(&self) -> Option<&Location>;
     fn resource(&self) -> Resource {
         Resource {
@@ -286,6 +287,9 @@ pub(crate) trait Key: ItemIdent {
     }
 }
 impl Key for DualVar {
+    fn at_site(&self, flow: DualVar) -> Self {
+        flow
+    }
     fn flow(&self) -> &DualVar {
         self
     }
@@ -294,6 +298,9 @@ impl Key for DualVar {
     }
 }
 impl Key for LocatedDualVar {
+    fn at_site(&self, flow: DualVar) -> Self {
+        LocatedDualVar::new(self.location.clone(), flow)
+    }
     fn flow(&self) -> &DualVar {
         &self.flow
     }
@@ -479,7 +486,32 @@ impl<R: ItemIdent> Columns<'_, R> {
                     // column, in contrast, has physical flows but no machine.
                     Some(key) => match self.0.get(key) {
                         Some(&(_, origin)) => Some(origin),
-                        None => return Ok(0.),
+                        None => {
+                            // The physical energy has already been charged on
+                            // the burner and the item converter. Only their
+                            // allocated emissions belong to this metric.
+                            if spec
+                                .coefficients
+                                .keys()
+                                .any(|k| matches!(k.flow(), DualVar::Pollution { .. }))
+                                && spec.coefficients.keys().any(|k| k.flow().internal())
+                            {
+                                let emissions = metatorio_solver::FlowSpec {
+                                    coefficients: spec
+                                        .coefficients
+                                        .iter()
+                                        .filter(|(k, _)| {
+                                            matches!(k.flow(), DualVar::Pollution { .. })
+                                        })
+                                        .map(|(k, &v)| (k.clone(), v))
+                                        .collect(),
+                                    cost: 0.,
+                                    fixed: None,
+                                };
+                                return evaluator.coefficient(None, &emissions);
+                            }
+                            return Ok(0.);
+                        }
                     },
                     None => None,
                 };
@@ -547,13 +579,14 @@ impl<R: ItemIdent> Columns<'_, R> {
         &self,
         problem: SolverData<K, R>,
         budgets: &[Budget],
+        pairs: &[[R; 2]],
         session: Option<&EditSession>,
         mut progress: impl FnMut(ProblemSize),
     ) -> Result<BudgetSolution<K, R>, RuntimeError> {
         let mut model = Model::new(problem).map_err(analysis_error)?;
         let metrics = self.constrain(&mut model, budgets)?;
         progress(model.size());
-        match model.solve(session) {
+        match model.select_face(pairs, session) {
             Ok(solution) => {
                 let usage = budgets
                     .iter()
@@ -580,15 +613,17 @@ impl<R: ItemIdent> Columns<'_, R> {
 pub(crate) fn solve_factory_budgets(
     problem: SolverData<DualVar, ExpandedVarId>,
     doc: &FactoryDocument,
+    pairs: &[[ExpandedVarId; 2]],
     session: Option<&EditSession>,
 ) -> Result<BudgetSolution<DualVar, ExpandedVarId>, RuntimeError> {
-    Columns::factory(doc).solve(problem, &doc.budgets, session, |_| {})
+    Columns::factory(doc).solve(problem, &doc.budgets, pairs, session, |_| {})
 }
 
 pub(crate) fn solve_candidate_budgets(
     problem: SolverData<DualVar, ExpandedVarId>,
     candidates: &[Mechanic],
     budgets: &[Budget],
+    pairs: &[[ExpandedVarId; 2]],
     progress: impl FnMut(ProblemSize),
 ) -> Result<SolverSolution<DualVar, ExpandedVarId>, RuntimeError> {
     let cols = Columns(
@@ -601,7 +636,7 @@ pub(crate) fn solve_candidate_budgets(
             })
             .collect(),
     );
-    cols.solve(problem, budgets, None, progress)
+    cols.solve(problem, budgets, pairs, None, progress)
         .map(|(solution, _)| solution)
 }
 
@@ -610,8 +645,9 @@ pub(crate) fn solve_universe_budgets(
     budgets: &[Budget],
     by_id: &HashMap<MechanicId, &LocatedMechanic>,
     ids: &HashMap<UniverseVarId, MechanicId>,
+    pairs: &[[UniverseVarId; 2]],
     session: Option<&EditSession>,
     progress: impl FnMut(ProblemSize),
 ) -> Result<BudgetSolution<LocatedDualVar, UniverseVarId>, RuntimeError> {
-    Columns::universe(by_id, ids).solve(problem, budgets, session, progress)
+    Columns::universe(by_id, ids).solve(problem, budgets, pairs, session, progress)
 }

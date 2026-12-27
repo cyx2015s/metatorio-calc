@@ -19,6 +19,7 @@ fn no_cache_has_the_same_physical_columns_and_prices_in_both_phases() {
         &access,
         Default::default(),
         &mut EffectCache(0),
+        false,
     );
     let mut remaining = set.seeds.clone();
     let thermal_keys: HashSet<_> = expand(set.seeds.iter().enumerate(), &ctx)
@@ -150,6 +151,7 @@ fn exclusions_and_sparse_winners_never_confuse_raw_and_cached_ordinals() {
             &access,
             LocalInputs::factory(&f, true),
             &mut EffectCache(budget),
+            false,
         )
         .groups
         .into_iter()
@@ -307,6 +309,7 @@ fn equivalent_prefixes_keep_the_first_allowed_physical_representative() {
                 &access,
                 LocalInputs::factory(&f, true),
                 &mut EffectCache(bound),
+                false,
             )
             .groups
             .into_iter()

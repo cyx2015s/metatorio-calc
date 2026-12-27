@@ -128,7 +128,7 @@ impl LinearIndicator {
                         return Err(error("换算到资源单位后权重下溢，请调整单位"));
                     }
                     match flow {
-                        DualVar::Unknown | DualVar::HeatSupply => {
+                        DualVar::Unknown | DualVar::HeatSupply | DualVar::Internal(_) => {
                             return Err(error("请指定可见的资源键，外供热量用 Heat"));
                         }
                         DualVar::HeatAt { temperature }

@@ -2,7 +2,7 @@
 //! scan. Thermal grades, mining and net item penalties on returned ingredients
 //! use ordinary expansion. Both paths feed the same reduced-cost selector.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use rayon::prelude::*;
@@ -17,7 +17,7 @@ use metatorio_core::{
     Accessibility, Context, DualVar, Fuel, IdWithQuality, Mechanic, ModuleConfig, RecipeMechanic,
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_data::types::Effect;
+use metatorio_data::types::{Effect, EnergySource};
 use metatorio_solver::{AIndexMap, AIndexSet, control};
 
 mod loadouts;
@@ -336,28 +336,8 @@ pub(super) struct SeedSet {
     pub machine_search: crate::auto_plan::MachineSearch,
 }
 
-/// 枚举列生成所需的「初始种子机制」、「延迟定价分组」与「配方种子 -> 定价组映射」。
-///
-/// 初始种子包含非插件机制以及每个 `(配方/采矿, 机器, 品质, 燃料)` 的无插件塔空槽 1 列；
-/// 所有插件组合与插件塔变体均进入定价组延迟定价，随后再依据纯图论前向分层自动将
-/// 反馈回边与纯耗散自环配方种子退回定价组（完全不依赖配方名或类别名）。
-pub(super) fn enumerate_seed_and_groups(
-    store: &PrototypeStore,
-    ctx: &Context,
-    options: &EnumerateOptions,
-    accessibility: &Accessibility,
-    inputs: LocalInputs<'_>,
-) -> SeedSet {
-    enumerate_cached(
-        store,
-        ctx,
-        options,
-        accessibility,
-        inputs,
-        &mut EffectCache::default(),
-    )
-}
-
+/// Keep a complete, de-duplicated set of affected loads in the master.
+/// Ordinary groups may still price their empty seed again after deferral.
 pub(super) fn enumerate_cached(
     store: &PrototypeStore,
     ctx: &Context,
@@ -365,6 +345,7 @@ pub(super) fn enumerate_cached(
     accessibility: &Accessibility,
     inputs: LocalInputs<'_>,
     cache: &mut EffectCache,
+    price_emissions: bool,
 ) -> SeedSet {
     let mut probe = crate::auto_plan::Enumeration::for_solve();
     let (environment, mut seeds, mut local) =
@@ -380,6 +361,23 @@ pub(super) fn enumerate_cached(
     if !local.disabled().is_empty() {
         seeds.retain(|mechanic| !local.disabled().contains(&mechanic));
     }
+    // Only installed or admissible converters at this site can change a
+    // burner's emissions. Look up each machine's compatibility once, never
+    // multiply module combinations by individual fuels or their qualities.
+    let mut fuels = HashSet::new();
+    if price_emissions {
+        for row in seeds.iter().chain(local.retained().iter().copied()) {
+            if let Mechanic::ItemFuel(f) = row
+                && let Some(item) = store
+                    .item(&f.item.id)
+                    .and_then(|r| r.component::<metatorio_data::ItemComponent>())
+                && item.fuel_emissions_multiplier != 1.
+            {
+                fuels.insert(f.item.id.clone());
+            }
+        }
+    }
+    let mut metered = HashMap::new();
     raw_full_candidates += seeds.len();
     total_unique_candidates += seeds.len();
 
@@ -393,6 +391,20 @@ pub(super) fn enumerate_cached(
             if unavailable.is_some() {
                 return;
             }
+            let source = match family.operation {
+                Operation::Recipe { machine, .. } => &machine.energy_source,
+                Operation::Mining(drill) => &drill.energy_source,
+            };
+            let pin = match source {
+                EnergySource::Burner(source) if !fuels.is_empty() => {
+                    *metered.entry(family.machine.id.clone()).or_insert_with(|| {
+                        fuels.iter().any(|name| {
+                            metatorio_core::energy::burner_item(store, source, name).is_ok()
+                        })
+                    })
+                }
+                _ => false,
+            };
             let first_seed = seeds.len();
             let first_group = groups.len();
             let disabled = local.disabled();
@@ -437,7 +449,12 @@ pub(super) fn enumerate_cached(
                 );
                 let count = family.slots.count();
                 let mut compile = |excluded| {
-                    cache.compile(&family, &module_effects, &beacon_effects, bonus, excluded)
+                    // Pinned tables are released immediately. A depleted
+                    // delayed cache must not force their entire Cartesian
+                    // product into the master when exact grouping still fits.
+                    let mut scratch = EffectCache::default();
+                    let table = if pin { &mut scratch } else { &mut *cache };
+                    table.compile(&family, &module_effects, &beacon_effects, bonus, excluded)
                 };
                 let common = (!affected).then(|| compile(Vec::new()));
                 raw_full_candidates =
@@ -479,7 +496,7 @@ pub(super) fn enumerate_cached(
                             combos.len()
                         });
                     let fast = match activity {
-                        Activity::Recipe(_) if fuel.is_none() => {
+                        Activity::Recipe(_) if !pin && fuel.is_none() => {
                             compile_recipe(ctx, family.name, q, &family.machine, beacons)
                         }
                         // The fuel draw may cap throughput and change pollution
@@ -503,6 +520,19 @@ pub(super) fn enumerate_cached(
                         replay,
                         combos,
                     };
+                    if pin {
+                        // Even a zero-emission load can compete for the same
+                        // fuel. Include every tower/quality and no back-edge
+                        // link. The normal physical lowering prices all these
+                        // columns, including the otherwise deferred seed.
+                        group.visit_loadouts(
+                            None,
+                            true,
+                            || control::check_cancelled().is_err(),
+                            |i, _, _, load| seeds.push(group.materialize_loadout(i, load)),
+                        );
+                        continue;
+                    }
                     let recipe = matches!(group.activity, Activity::Recipe(_));
                     if !*seeded {
                         *seeded = true;
