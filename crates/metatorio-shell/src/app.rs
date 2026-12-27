@@ -2964,6 +2964,9 @@ async fn solve_factory_tracked(
     factory: FactoryId,
     origin: &mut SolveOrigin,
 ) -> Result<metatorio_runtime::SolveResult, String> {
+    // All readers, including MCP recompute and post-plan solves, may be
+    // the first to request a pinned catalog restored only on disk.
+    ensure_context_for_project_offlock(state, project).await?;
     let compute_host = host.clone();
     let (mut solution, revision) = state
         .solve_jobs
@@ -3190,6 +3193,41 @@ impl CommandOutcome {
         }
     }
 
+    /// A catalog can change without a document edit. Nested commands may
+    /// also return a sibling's solve if the original factory failed.
+    fn cleanup_report(
+        &mut self,
+        publication: SolveOrigin,
+        project: ProjectId,
+        scope: metatorio_runtime::analysis::AnalysisScope,
+        witnesses: usize,
+    ) -> Option<Solution<'_>> {
+        use metatorio_runtime::{CommandEffect, analysis::AnalysisScope};
+        let current = |owner, revision, generation| {
+            project == owner
+                && publication.revision == revision
+                && publication.context_generation.is_some()
+                && publication.context_generation == generation
+        };
+        match (scope, self.effect.as_mut()?) {
+            (AnalysisScope::Factory(id), CommandEffect::Solve(r))
+                if id == r.factory
+                    && current(r.project, r.revision, r.report.context_generation) =>
+            {
+                r.report.temperature_witnesses = Some(witnesses);
+                Some(Solution::Factory(r))
+            }
+            (AnalysisScope::Universe(id), CommandEffect::UniverseSolve(r))
+                if id == r.universe
+                    && current(r.project, r.revision, r.report.context_generation) =>
+            {
+                r.report.temperature_witnesses = Some(witnesses);
+                Some(Solution::Universe(r))
+            }
+            _ => None,
+        }
+    }
+
     /// 合并嵌套命令的结果：保留第一个求解产出，错误全部累积。
     fn absorb(&mut self, other: CommandOutcome) {
         if self.effect.is_none() {
@@ -3357,7 +3395,7 @@ async fn cleanup_offlock(
     action: metatorio_runtime::message::CleanupAction,
     expected: Option<&metatorio_runtime::EditGuard>,
 ) -> CommandOutcome {
-    use metatorio_runtime::{CommandEffect, analysis::AnalysisScope};
+    use metatorio_runtime::analysis::AnalysisScope;
     let mut origin = SolveOrigin::initial(state, project);
     let prepared: Result<_, String> = async {
         ensure_context_for_project_offlock(state, project).await?;
@@ -3411,18 +3449,14 @@ async fn cleanup_offlock(
     for command in &written.commands {
         outcome.absorb(Box::pin(execute_command(host, state, command)).await);
     }
-    if witnesses.is_some() {
-        match outcome.effect.as_mut() {
-            Some(CommandEffect::Solve(result)) if result.revision == written.revision => {
-                result.report.temperature_witnesses = witnesses;
-                host.publish_solution(Solution::Factory(result));
-            }
-            Some(CommandEffect::UniverseSolve(result)) if result.revision == written.revision => {
-                result.report.temperature_witnesses = witnesses;
-                host.publish_solution(Solution::Universe(result));
-            }
-            _ => {}
-        }
+    let publication = SolveOrigin {
+        revision: written.revision,
+        ..origin
+    };
+    if let Some(count) = witnesses
+        && let Some(solution) = outcome.cleanup_report(publication, project, scope, count)
+    {
+        host.publish_solution(solution);
     }
     outcome
 }
@@ -3510,12 +3544,6 @@ async fn execute_guarded_command(
         RuntimeCommand::Recompute { project, factory } => {
             let (project, factory) = (*project, *factory);
             let mut origin = SolveOrigin::initial(state, project);
-            // 先确保项目的上下文 store 在内存里（读盘在锁外完成）。
-            if let Err(error) = ensure_context_for_project_offlock(state, project).await {
-                emit_factory_solve_error(host, project, factory, origin, error.clone());
-                return CommandOutcome::failed(error);
-            }
-            // 锁外求解。
             match solve_factory_tracked(host, state, project, factory, &mut origin).await {
                 Ok(result) => {
                     host.publish_solution(Solution::Factory(&result));
@@ -3731,12 +3759,7 @@ async fn execute_guarded_command(
                 outcome.absorb(Box::pin(execute_command(host, state, command)).await);
             }
             outcome.effect = None;
-            let solved = async {
-                ensure_context_for_project_offlock(state, project).await?;
-                solve_factory_tracked(host, state, project, factory, &mut origin).await
-            }
-            .await;
-            match solved {
+            match solve_factory_tracked(host, state, project, factory, &mut origin).await {
                 Ok(mut result) => {
                     if publication.covers_plan(
                         state,
@@ -4757,6 +4780,146 @@ mod tests {
             dir,
         })
     }
+    #[cfg(any(feature = "highs", feature = "microlp"))]
+    #[tokio::test]
+    async fn mcp_factory_recompute_warms_a_cold_pinned_catalog_without_activating_it() {
+        use metatorio_runtime::{
+            ExternalInput, ExternalInputId, FactoryDocument, FlowTarget, ProjectDocument, TargetId,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::with_extensions(crate::extensions::Extensions::bundled().unwrap());
+        state.contexts.lock().unwrap().dir = dir.path().join("contexts");
+        let (cached, _) = register_context_files(
+            &state,
+            "pinned".into(),
+            None,
+            Vec::new(),
+            br#"{"item":{"ore":{}}}"#,
+            None,
+            &IconSource::None,
+        )
+        .unwrap();
+
+        let project = ProjectId(1);
+        let factory = FactoryId(2);
+        let ore = DualVar::Item(IdWithQuality::new("ore", "normal"));
+        // The manifest remains registered. The new workspace only has
+        // its active catalog in memory, as after a restart.
+        let mut runtime = Runtime::from_document(AppDocument {
+            projects: vec![ProjectDocument {
+                id: project,
+                context_id: Some(cached.id.clone()),
+                factories: vec![FactoryDocument {
+                    id: factory,
+                    strict_source: true,
+                    targets: vec![FlowTarget {
+                        id: TargetId(3),
+                        flow: ore.clone(),
+                        amount: 2.,
+                    }],
+                    external_inputs: vec![ExternalInput {
+                        id: ExternalInputId(4),
+                        flow: ore,
+                        penalty: 3.,
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+        runtime.install_context(
+            "other".into(),
+            PrototypeStore::load(&serde_json::json!({})).unwrap(),
+        );
+        runtime.set_active_context(Some("other".into()));
+        assert!(runtime.context_generation(project).is_none());
+        *state.runtime.lock().unwrap() = runtime;
+        let host: Arc<dyn Host> = Arc::new(FileHost {
+            state,
+            dir: dir.path().to_owned(),
+        });
+        let result = solve_factory_offlock(&host, host.state(), project, factory)
+            .await
+            .unwrap();
+        assert!(
+            matches!(result.status, SolveStatus::Solved {cost, ..} if (cost - 6.).abs() < 1e-9)
+        );
+        let runtime = host.state().runtime.lock().unwrap();
+        assert_eq!(runtime.active_context(), Some("other"));
+        assert!(runtime.context_store_by_id(&cached.id).is_some());
+        assert_eq!(
+            result.report.context_generation,
+            runtime.context_generation(project)
+        );
+    }
+
+    #[cfg(any(feature = "highs", feature = "microlp"))]
+    #[test]
+    fn cleanup_witnesses_are_bound_to_the_scope_and_catalog_of_the_write() {
+        use metatorio_runtime::{
+            CommandEffect, FactoryDocument, ProjectDocument, UniverseDocument, UniverseId,
+            analysis::AnalysisScope,
+        };
+        let project = ProjectId(1);
+        let factory = FactoryId(2);
+        let universe = UniverseId(3);
+        let mut runtime = Runtime::from_document(AppDocument {
+            projects: vec![ProjectDocument {
+                id: project,
+                context_id: Some("pinned".into()),
+                factories: vec![FactoryDocument {
+                    id: factory,
+                    ..Default::default()
+                }],
+                universes: vec![UniverseDocument {
+                    id: universe,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+        let install = |r: &mut Runtime| {
+            r.install_context(
+                "pinned".into(),
+                PrototypeStore::load(&serde_json::json!({})).unwrap(),
+            );
+        };
+        install(&mut runtime);
+        let written = SolveOrigin::capture(&runtime, project);
+        install(&mut runtime);
+        let fresh = SolveOrigin::capture(&runtime, project);
+        assert_eq!(written.revision, fresh.revision);
+        assert_ne!(written.context_generation, fresh.context_generation);
+        for (scope, effect) in [
+            (
+                AnalysisScope::Factory(factory),
+                CommandEffect::Solve(runtime.solve_factory(project, factory).unwrap()),
+            ),
+            (
+                AnalysisScope::Universe(universe),
+                CommandEffect::UniverseSolve(runtime.solve_universe(project, universe).unwrap()),
+            ),
+        ] {
+            let mut outcome = CommandOutcome::done(Some(effect));
+            assert!(outcome.cleanup_report(written, project, scope, 7).is_none());
+            let sibling = match scope {
+                AnalysisScope::Factory(_) => AnalysisScope::Factory(FactoryId(4)),
+                AnalysisScope::Universe(_) => AnalysisScope::Universe(UniverseId(4)),
+            };
+            assert!(outcome.cleanup_report(fresh, project, sibling, 7).is_none());
+            let solution = outcome.cleanup_report(fresh, project, scope, 1).unwrap();
+            let count = match solution {
+                Solution::Factory(r) => r.report.temperature_witnesses,
+                Solution::Universe(r) => r.report.temperature_witnesses,
+            };
+            assert_eq!(count, Some(1));
+        }
+    }
+
     #[cfg(any(feature = "highs", feature = "microlp"))]
     #[tokio::test]
     async fn factory_analysis_previews_are_read_only_cancelable_and_single_use() {
