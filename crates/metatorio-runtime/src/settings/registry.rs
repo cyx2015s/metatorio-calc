@@ -458,7 +458,14 @@ impl<F: SettingField> Column for Typed<F> {
         value: Option<&SettingValue>,
     ) {
         if let Some(value) = value {
-            own::<F>(world, entity, value.typed::<F>());
+            let value = value.typed::<F>();
+            if matches!(F::DEFINITION.origin, Origin::Extension(_)) {
+                // Inspection edits compare canonical JSON. An extension's
+                // PartialEq may ignore a label, or equate -0.0 with 0.0.
+                world.insert(entity, Setting::<F>::Own(value.clone()));
+            } else {
+                own::<F>(world, entity, value);
+            }
         } else if !matches!(world.get::<Setting<F>>(entity), Some(Setting::Inherit(p)) if *p==parent)
         {
             world.insert(entity, Setting::<F>::Inherit(parent));

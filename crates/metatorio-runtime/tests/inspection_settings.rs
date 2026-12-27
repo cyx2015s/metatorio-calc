@@ -254,6 +254,63 @@ fn embedded_history_rebinds_opaque_values_once_and_rejects_invalid_redo() {
 }
 
 #[test]
+fn equal_typed_values_can_have_distinct_inspection_payloads() {
+    // A provider may compare only its stable identity, ignoring display text.
+    #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+    struct Label(u32, String);
+    impl PartialEq for Label {
+        fn eq(&self, other: &Self) -> bool {
+            self.0 == other.0
+        }
+    }
+    struct Display;
+    impl SettingField for Display {
+        type Value = Label;
+        const DEFINITION: Definition<Label> =
+            Definition::new(KEY, "Display", SettingImpact::Display, || {
+                Label(1, "a".into())
+            });
+    }
+    let mut registry = InspectionRegistry::default();
+    registry.register::<Display>().unwrap();
+    let mut r = Runtime::with_document_and_inspectors(doc(), registry).unwrap();
+    r.install_context(
+        "game".into(),
+        metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
+    );
+    r.set_active_context(Some("game".into()));
+    let before = r.analysis_snapshot(P, F).unwrap();
+    r.dispatch(message(Some(U), Action::Localize)).unwrap();
+    let put = |target| {
+        message(
+            target,
+            Action::Set {
+                json: r#"[1,"b"]"#.into(),
+            },
+        )
+    };
+    assert!(r.dispatch(put(None)).unwrap().changed);
+    assert!(before.current(&r));
+    assert!(!before.inspections_current(&r));
+    let label = |scope| {
+        r.state
+            .setting::<Display>(P, Some(scope))
+            .unwrap()
+            .1
+            .as_str()
+    };
+    assert_eq!([label(F), label(U)], ["b", "a"]);
+    assert!(r.dispatch(put(Some(U))).unwrap().changed);
+    let saved = r.document_for_save(P).unwrap();
+    assert_eq!(&saved, r.state.document());
+    r.state.undo().unwrap();
+    assert_eq!(r.state.setting::<Display>(P, Some(U)).unwrap().1, "a");
+    r.state.redo().unwrap();
+    assert_eq!(r.document_for_save(P).unwrap(), saved);
+    assert_eq!(r.state.setting::<Display>(P, Some(U)).unwrap().1, "b");
+}
+
+#[test]
 fn reports_observe_only_their_effective_inspection_fields() {
     let mut r = Runtime::with_document_and_inspectors(doc(), registered()).unwrap();
     r.install_context(

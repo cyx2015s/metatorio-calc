@@ -90,7 +90,12 @@ impl InspectionSettings {
         self.bound.value::<F>()
     }
     pub(crate) fn same_values(&self, layer: &LocalSettings) -> bool {
+        // A report also depends on serialized display data that a
+        // provider's PartialEq may intentionally leave out.
         &self.bound == layer
+            && layer.iter().all(|entry| {
+                encoded(entry).is_ok_and(|json| self.raw(entry.key().name()) == Some(json.as_str()))
+            })
     }
     /// Resolved by RuntimeState from the active host. Preserve the same wire
     /// representation used in files and by display editors, including u64.
