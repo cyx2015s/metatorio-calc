@@ -1,0 +1,350 @@
+use super::*;
+#[cfg(any(feature = "highs", feature = "microlp"))]
+use crate::{
+    CleanupAction,
+    analysis::{AnalysisQuery, Budget, Indicator},
+};
+use crate::{
+    ExternalInputAction, ExternalInputId, HistoryAction, SettingAction, TimeScale,
+    settings::{Definition, InspectionRegistry, SettingField, SettingImpact, fields},
+};
+use std::{cell::Cell, sync::Mutex};
+
+// This field gets cloned by the legacy settings projection. Read the counter
+// only for the duration of a commit, excluding work on the worker or in setup.
+thread_local! { static COPIES: Cell<usize> = const { Cell::new(0) }; }
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Probe(u64);
+impl Clone for Probe {
+    fn clone(&self) -> Self {
+        COPIES.set(COPIES.get() + 1);
+        Self(self.0)
+    }
+}
+impl SettingField for Probe {
+    type Value = Self;
+    const DEFINITION: Definition<Self> = Definition::new(
+        "test.projection@1",
+        "projection",
+        SettingImpact::Display,
+        || Self(7),
+    );
+}
+
+fn tables() -> Runtime {
+    let power = json!({"location":{"kind":"space"},"flow":"Electricity"});
+    let doc = serde_json::from_value(json!({
+        "projects":[{"id":1,"context_id":"game",
+            "factories":[
+                {"id":2,"strict_source":true,
+                    "targets":[{"id":10,"flow":"Electricity","amount":1.}],
+                    "external_inputs":[
+                        {"id":11,"flow":"Electricity","penalty":5.},
+                        {"id":12,"flow":"Heat","penalty":2.}]},
+                {"id":4}],
+            "universes":[{"id":3,"strict_source":true,
+                    "targets":[{"id":20,"flow":power,"amount":1.}],
+                    "external_inputs":[{"id":21,"flow":power,"penalty":5.}]}]}]
+    }))
+    .unwrap();
+    let mut inspections = InspectionRegistry::default();
+    inspections.register::<Probe>().unwrap();
+    let mut rt = Runtime::with_document_and_inspectors(doc, inspections).unwrap();
+    rt.install_context("game".into(), catalog());
+    rt
+}
+
+fn rename_sibling(rt: &mut Runtime) {
+    rt.dispatch(AppMessage::Factory {
+        project: P,
+        factory: FactoryId(4),
+        action: FactoryAction::SetName {
+            name: "renamed".into(),
+        },
+    })
+    .unwrap();
+}
+
+const TARGETS: [AnalysisScope; 2] = [AnalysisScope::Factory(F), AnalysisScope::Universe(U)];
+
+#[test]
+fn a_sibling_edit_does_not_rebuild_the_settings_under_the_host_lock() {
+    let rt = Mutex::new(tables());
+    for target in TARGETS {
+        let task = rt.lock().unwrap().analysis_task(P, target).unwrap();
+        let snapshot = task.resolve().unwrap();
+        let mut live = rt.lock().unwrap();
+        rename_sibling(&mut live);
+        COPIES.set(0);
+        assert!(snapshot.current(&live));
+        assert_eq!(COPIES.get(), 0, "{target:?}");
+        live.dispatch(AppMessage::History(HistoryAction::Undo))
+            .unwrap();
+    }
+}
+
+#[cfg(any(feature = "highs", feature = "microlp"))]
+#[test]
+fn sealed_frontier_apply_preserves_earlier_budgets_and_avoids_reprojection() {
+    let query = AnalysisQuery::Frontier {
+        x: Indicator::Cost,
+        y: Indicator::Machines,
+        budgets: vec![],
+        budget: 5,
+        tolerance: 1e-6,
+    };
+    for target in TARGETS {
+        let rt = Mutex::new(tables());
+        let task = rt.lock().unwrap().analysis_task(P, target).unwrap();
+        let snapshot = task.resolve().unwrap();
+        let report = snapshot.analyze(false, &query, |_, _| {}).unwrap();
+        let mut live = rt.lock().unwrap();
+        let previous = vec![Budget {
+            metric: Indicator::Machines,
+            min: None,
+            max: Some(9.),
+            penalty: None,
+        }];
+        let original = live.input_version();
+        COPIES.set(0);
+        let error = snapshot
+            .apply_with_expected_budgets(&mut live, false, &query, &report, 0, Some(previous))
+            .unwrap_err();
+        assert_eq!(crate::Diagnostic::from(error).code, "stale-budgets");
+        assert_eq!(live.input_version(), original);
+        assert_eq!(COPIES.get(), 0, "unchanged {target:?}");
+        rename_sibling(&mut live);
+        COPIES.set(0);
+        let written = snapshot
+            .apply(&mut live, false, &query, &report, 0)
+            .unwrap();
+        assert!(written.changed);
+        assert_eq!(COPIES.get(), 0, "after sibling edit {target:?}");
+        assert_eq!(
+            live.state.read_scope(P, target).unwrap().budgets()[0].max,
+            Some(0.)
+        );
+        live.dispatch(AppMessage::History(HistoryAction::Undo))
+            .unwrap();
+        assert!(
+            live.state
+                .read_scope(P, target)
+                .unwrap()
+                .budgets()
+                .is_empty()
+        );
+        assert!(
+            !snapshot.current(&live),
+            "same inputs after undo are still a new lifetime"
+        );
+        assert!(
+            snapshot
+                .apply(&mut live, false, &query, &report, 0)
+                .is_err()
+        );
+    }
+}
+
+#[cfg(any(feature = "highs", feature = "microlp"))]
+#[test]
+fn sibling_edit_allows_cleaning_either_table_without_projecting_settings() {
+    for target in TARGETS {
+        let mut rt = tables();
+        let cleanup = rt
+            .analysis_task(P, target)
+            .unwrap()
+            .resolve()
+            .unwrap()
+            .prepare_cleanup(CleanupAction::SortBySolutionRate)
+            .unwrap();
+        rename_sibling(&mut rt);
+        COPIES.set(0);
+        let (result, _) = cleanup.apply(&mut rt).unwrap();
+        assert!(!result.changed);
+        assert_eq!(COPIES.get(), 0, "{target:?}");
+    }
+}
+
+#[test]
+fn a_storeless_sibling_edit_cannot_lower_a_captured_implicit_limit() {
+    let mut rt = runtime();
+    let factory = rt.factory_task(P, F).unwrap().resolve().unwrap();
+    let local = rt
+        .analysis_task(P, AnalysisScope::Universe(U))
+        .unwrap()
+        .resolve()
+        .unwrap();
+    assert_eq!(
+        factory.project_doc.settings.quality_limit.as_deref(),
+        Some("rare")
+    );
+    rt.state
+        .dispatch(AppMessage::Project {
+            project: P,
+            action: ProjectAction::RemoveFactory {
+                factory: FactoryId(4),
+            },
+        })
+        .unwrap();
+    assert_eq!(
+        rt.effective_settings(P, AnalysisScope::Factory(F))
+            .unwrap()
+            .settings
+            .quality_limit,
+        None
+    );
+    assert!(!rt.document_matches(&factory));
+    assert!(!factory.current(&rt));
+    assert!(local.current(&rt));
+}
+
+#[test]
+fn sealed_checks_agree_with_full_dto_checks_for_reorders_and_inheritance() {
+    let mut rt = tables();
+    let target = AnalysisScope::Factory(F);
+    let original = rt.analysis_task(P, target).unwrap().resolve().unwrap();
+    let check = |rt: &Runtime, expected| {
+        assert_eq!(original.current(rt), expected);
+        assert_eq!(AnalysisSnapshot::current(&original, rt), expected);
+    };
+    rt.dispatch(AppMessage::Factory {
+        project: P,
+        factory: F,
+        action: FactoryAction::ExternalInput(ExternalInputAction::Reorder {
+            input: ExternalInputId(12),
+            position: 0,
+        }),
+    })
+    .unwrap();
+    assert_eq!(
+        rt.state.read_scope(P, target).unwrap().external_input_id(0),
+        Some(ExternalInputId(12))
+    );
+    check(&rt, true);
+    rt.dispatch(AppMessage::Project {
+        project: P,
+        action: ProjectAction::SetTimeScale {
+            time_scale: TimeScale::Hours,
+        },
+    })
+    .unwrap();
+    check(&rt, true);
+    let local = |action| AppMessage::Settings {
+        project: P,
+        target,
+        action,
+    };
+    rt.dispatch(local(SettingAction::Localize {
+        fields: vec![fields::Solver::KEY],
+    }))
+    .unwrap();
+    check(&rt, false);
+    rt.dispatch(local(SettingAction::Inherit {
+        fields: vec![fields::Solver::KEY],
+    }))
+    .unwrap();
+    check(&rt, true);
+    rt.dispatch(AppMessage::Factory {
+        project: P,
+        factory: F,
+        action: FactoryAction::SetName {
+            name: "changed".into(),
+        },
+    })
+    .unwrap();
+    check(&rt, false);
+}
+
+#[test]
+fn report_checks_are_pinned_and_plugin_comparisons_run_outside_the_mutex() {
+    for target in TARGETS {
+        let rt = Mutex::new(tables());
+        let task = rt.lock().unwrap().analysis_task(P, target).unwrap();
+        let snapshot = task.resolve().unwrap();
+        let old = {
+            let mut live = rt.lock().unwrap();
+            rename_sibling(&mut live);
+            COPIES.set(0);
+            let check = snapshot.report_check(&live, true);
+            assert_eq!(COPIES.get(), 0);
+            check
+        };
+        let after = {
+            let mut live = rt.lock().unwrap();
+            live.dispatch(AppMessage::Inspection {
+                project: P,
+                target: Some(target),
+                field: "test.projection@1".into(),
+                action: crate::message::InspectionAction::Set { json: "42".into() },
+            })
+            .unwrap();
+            COPIES.set(0);
+            let check = snapshot.report_check(&live, true);
+            assert_eq!(COPIES.get(), 0, "provider cloned under the {target:?} lock");
+            check
+        };
+        assert!(old());
+        assert!(!after());
+        assert!(COPIES.get() > 0, "did not compare the plugin values");
+        assert!(
+            snapshot.current(&rt.lock().unwrap()),
+            "display-only edits don't stale the plan"
+        );
+    }
+}
+
+#[cfg(feature = "highs")]
+#[test]
+fn both_price_books_hold_the_worker_origin_across_sibling_edits() {
+    use crate::analysis::AnalysisResult;
+
+    // The fixed model can be priced with just a supply and a target. The
+    // candidate LP additionally needs a real machine/recipe pair to enumerate.
+    let game = || {
+        PrototypeStore::load(&json!({
+            "item":{"ore":{"stack_size":50,"weight":2000},"gear":{"stack_size":100,"weight":1000}},
+            "planet":{"nauvis":{}},
+            "assembling-machine":{"assembler":{
+                "crafting_speed":1,"crafting_categories":["crafting"],
+                "energy_usage":"0J","energy_source":{"type":"void"}}},
+            "recipe":{"press":{"enabled":true,"energy_required":1,
+                "ingredients":[{"type":"item","name":"ore","amount":1}],
+                "results":[{"type":"item","name":"gear","amount":1}]}}
+        }))
+        .unwrap()
+    };
+    for target in TARGETS {
+        let mut rt = tables();
+        rt.install_context("game".into(), game());
+        rt.dispatch(AppMessage::Project {
+            project: P,
+            action: ProjectAction::SetAllAccessible { enabled: true },
+        })
+        .unwrap();
+        let snapshot = || rt.analysis_task(P, target).unwrap().resolve().unwrap();
+        let books = [
+            snapshot().recipe_quotes(|_, _| {}).unwrap(),
+            snapshot().candidate_recipe_prices(|_, _| {}).unwrap(),
+        ];
+        rename_sibling(&mut rt);
+        COPIES.set(0);
+        for book in &books {
+            assert!(book.current(&rt));
+            assert!(book.page_check(&rt)());
+            assert_eq!(COPIES.get(), 0);
+        }
+        for book in &books {
+            let AnalysisResult::RecipeLoss(page) = book.page(0, 1, Some("press")).unwrap().result
+            else {
+                unreachable!()
+            };
+            assert_eq!(page.recipes.len(), 1, "{target:?}");
+            assert_eq!(page.recipes[0].recipe.id, "press");
+        }
+        rt.install_context("game".into(), game());
+        for book in &books {
+            assert!(!book.current(&rt));
+            assert!(!book.page_check(&rt)());
+        }
+    }
+}

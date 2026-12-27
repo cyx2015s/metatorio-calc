@@ -125,7 +125,7 @@ impl<T> FixedSnapshot<T> {
 
 impl FixedSnapshot<SolveSnapshot> {
     pub fn current(&self, runtime: &Runtime) -> bool {
-        self.version == runtime.input_version() || runtime.document_matches(self)
+        PlanSource::Factory(self).current(runtime, Some(self.version))
     }
 
     pub fn publish(
@@ -143,19 +143,52 @@ impl FixedSnapshot<UniverseSnapshot> {
         runtime: &mut Runtime,
         mechanics: Vec<metatorio_core::LocatedMechanic>,
     ) -> Result<DispatchResult, RuntimeError> {
-        let current =
-            self.version == runtime.input_version() || runtime.universe_document_matches(self);
-        runtime.write_universe_plan(self, mechanics, current)
+        runtime.write_universe_plan(
+            self,
+            mechanics,
+            PlanSource::Universe(self).current(runtime, Some(self.version)),
+        )
     }
 }
 
 impl FixedSnapshot<AnalysisSnapshot> {
     pub fn current(&self, runtime: &Runtime) -> bool {
-        self.version == runtime.input_version() || self.value.current(runtime)
+        self.value.current_at(runtime, Some(self.version))
     }
 
     pub fn inspections_current(&self, runtime: &Runtime) -> bool {
         self.version == runtime.input_version() || self.value.inspections_current(runtime)
+    }
+
+    /// Pin report dependencies at one instant. Call the returned check after
+    /// unlocking: inspector fields can have custom Clone, PartialEq and Serialize.
+    /// Committing a plan still checks inputs in the transaction itself.
+    pub fn report_check<'a>(
+        &'a self,
+        runtime: &Runtime,
+        inspections: bool,
+    ) -> impl FnOnce() -> bool + use<'a> {
+        self.value
+            .check_at(runtime, Some(self.version), inspections)
+    }
+
+    /// Retain the immutable worker origin for every page of the price book.
+    pub fn recipe_quotes(
+        self,
+        progress: impl FnMut(usize, usize),
+    ) -> Result<crate::analysis::RecipeQuotes, RuntimeError> {
+        let mut book = self.value.recipe_quotes(progress)?;
+        book.version = Some(self.version);
+        Ok(book)
+    }
+
+    pub fn candidate_recipe_prices(
+        self,
+        progress: impl FnMut(usize, usize),
+    ) -> Result<crate::analysis::RecipeQuotes, RuntimeError> {
+        let mut book = self.value.candidate_recipe_prices(progress)?;
+        book.version = Some(self.version);
+        Ok(book)
     }
 
     pub fn prepare_cleanup(

@@ -237,22 +237,19 @@ impl AnalysisSnapshot {
     /// A report may become stale even though the numerical plan can still
     /// be committed. Check its display inputs only when reading observations.
     pub fn inspections_current(&self, runtime: &Runtime) -> bool {
+        self.inspections_match(&runtime.state.read_snapshot())
+    }
+
+    pub(crate) fn inspections_match(&self, view: &crate::state::read::ReadSnapshot) -> bool {
         let (project, scope) = match self {
             Self::Factory(f) => (f.project, AnalysisScope::Factory(f.factory)),
             Self::Universe(u) => (u.project, AnalysisScope::Universe(u.universe_doc.id)),
         };
-        let state = &runtime.state;
-        state
-            .scope_entity(project, scope)
-            .and_then(|id| state.inspection_registry().resolve(state.world(), id).ok())
-            .is_some_and(|layer| self.inspection_settings().same_values(&layer))
+        view.inspections_match(project, scope, self.inspection_settings())
     }
 
     pub fn current(&self, runtime: &Runtime) -> bool {
-        match self {
-            Self::Factory(f) => runtime.document_matches(f),
-            Self::Universe(u) => runtime.universe_document_matches(u),
-        }
+        self.current_at(runtime, None)
     }
 
     pub fn analyze(
@@ -644,6 +641,34 @@ fn plan_usage<K: Key, R: ItemIdent>(
     usage.into_values().collect()
 }
 
+impl crate::solve::FixedSnapshot<AnalysisSnapshot> {
+    /// Keep the worker's seal through publication. Dereferencing to the public
+    /// AnalysisSnapshot before applying would require a full comparison.
+    pub fn apply(
+        &self,
+        runtime: &mut Runtime,
+        candidates: bool,
+        query: &AnalysisQuery,
+        report: &AnalysisReport,
+        index: usize,
+    ) -> Result<DispatchResult, RuntimeError> {
+        self.apply_with_expected_budgets(runtime, candidates, query, report, index, None)
+    }
+
+    pub fn apply_with_expected_budgets(
+        &self,
+        runtime: &mut Runtime,
+        candidates: bool,
+        query: &AnalysisQuery,
+        report: &AnalysisReport,
+        index: usize,
+        expected: Option<Vec<Budget>>,
+    ) -> Result<DispatchResult, RuntimeError> {
+        self.checked(self.current(runtime))?
+            .apply_current(runtime, candidates, query, report, index, expected)
+    }
+}
+
 impl AnalysisSnapshot {
     /// Only trusted snapshot results enter the reducer. The public wire command
     /// supplies an opaque run ID and index, never a list of client-made columns.
@@ -669,11 +694,27 @@ impl AnalysisSnapshot {
         index: usize,
         expected: Option<Vec<Budget>>,
     ) -> Result<DispatchResult, RuntimeError> {
-        if !self.current(runtime) {
-            return Err(RuntimeError::InvalidOperation(
+        self.checked(self.current(runtime))?
+            .apply_current(runtime, candidates, query, report, index, expected)
+    }
+
+    fn checked(&self, current: bool) -> Result<&Self, RuntimeError> {
+        current
+            .then_some(self)
+            .ok_or(RuntimeError::InvalidOperation(
                 "分析后工厂、项目或游戏数据已变化，请重新计算",
-            ));
-        }
+            ))
+    }
+
+    fn apply_current(
+        &self,
+        runtime: &mut Runtime,
+        candidates: bool,
+        query: &AnalysisQuery,
+        report: &AnalysisReport,
+        index: usize,
+        expected: Option<Vec<Budget>>,
+    ) -> Result<DispatchResult, RuntimeError> {
         let (AnalysisQuery::Frontier { x, y, budgets, .. }, AnalysisResult::Frontier(frontier)) =
             (query, &report.result)
         else {

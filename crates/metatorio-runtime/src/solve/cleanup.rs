@@ -169,7 +169,7 @@ impl PreparedCleanup {
         runtime: &mut Runtime,
     ) -> Result<(DispatchResult, Option<usize>), RuntimeError> {
         check_solve_cancelled()?;
-        if self.version != Some(runtime.input_version()) && !self.snapshot.current(runtime) {
+        if !self.snapshot.current_at(runtime, self.version) {
             return Err(RuntimeError::InvalidOperation(
                 "清理期间工厂、项目或游戏数据已变化，已放弃清理",
             ));

@@ -239,3 +239,5 @@ fn current_sync_and_removal_read_live_bindings_in_project_order() {
     assert_eq!(published.offline_generations, [guard(&r, other), offline]);
     assert_eq!(published.revision, 0);
 }
+
+mod publication;

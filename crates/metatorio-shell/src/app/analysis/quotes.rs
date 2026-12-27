@@ -54,7 +54,7 @@ impl PriceMode {
 
     pub(super) fn open(
         self,
-        snapshot: AnalysisSnapshot,
+        snapshot: metatorio_runtime::solve::FixedSnapshot<AnalysisSnapshot>,
         progress: impl FnMut(usize, usize),
     ) -> Result<RecipeQuotes, String> {
         match self {
@@ -70,7 +70,6 @@ type Owner = (ProjectId, AnalysisScope, PriceMode);
 pub(super) struct Book {
     window: usize,
     owner: Owner,
-    version: metatorio_runtime::solve::InputVersion,
     quotes: RecipeQuotes,
 }
 
@@ -113,9 +112,8 @@ pub(crate) async fn read_quotes(
         if owner.is_some_and(|expected| expected != book.owner) {
             return Err("报价任务属于另一个工厂或采用了不同的定价方式，请使用新的任务标识".into());
         }
-        if !with_runtime(state, |r| {
-            Ok(book.version == r.input_version() || book.quotes.current(r))
-        })? {
+        let current = with_runtime(state, |r| Ok(book.quotes.page_check(r)))?;
+        if !current() {
             return Err("报价所用的工厂或游戏数据已变化，请重新分析".into());
         }
         Source::Cached(book)
@@ -138,8 +136,7 @@ pub(crate) async fn read_quotes(
             let book = match source {
                 Source::Cached(existing) => existing,
                 Source::Start(owner, task) => {
-                    let version = task.version();
-                    let snapshot = task.resolve().map_err(|e| e.to_string())?.into_inner();
+                    let snapshot = task.resolve().map_err(|e| e.to_string())?;
                     let quotes = owner.2.open(snapshot, |step, budget| {
                         emit(
                             &worker,
@@ -154,7 +151,6 @@ pub(crate) async fn read_quotes(
                     let window = INITIAL_ROWS.min(quotes.suggested_rows(32 * 1024 * 1024));
                     Arc::new(Book {
                         owner,
-                        version,
                         quotes,
                         window,
                     })
@@ -201,9 +197,8 @@ pub(crate) async fn read_quotes(
     if complete {
         prices.quote_window = None;
     }
-    if !with_runtime(state, |r| {
-        Ok(book.version == r.input_version() || book.quotes.current(r))
-    })? {
+    let current = with_runtime(state, |r| Ok(book.quotes.page_check(r)))?;
+    if !current() {
         return Err("报价所用的工厂或游戏数据已变化，请重新分析".into());
     }
     let mut jobs = state.analyses.lock().map_err(|_| "分析任务锁已损坏")?;

@@ -193,9 +193,10 @@ pub fn analyze_window(
     )?;
     let snapshot = project
         .runtime
-        .analysis_snapshot(project.id, project.scope)
+        .analysis_task(project.id, project.scope)
+        .and_then(|task| task.resolve())
         .map_err(|e| e.to_string())?;
-    let saved = match &snapshot {
+    let saved = match &*snapshot {
         AnalysisSnapshot::Factory(s) => &s.factory_doc.budgets,
         AnalysisSnapshot::Universe(s) => &s.universe_doc.budgets,
     };

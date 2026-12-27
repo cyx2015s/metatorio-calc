@@ -11,7 +11,9 @@ mod task;
 pub use task::{FixedSnapshot, SnapshotTask};
 mod files;
 mod prepare;
+mod publication;
 pub use prepare::PreparedProject;
+use publication::PlanSource;
 pub(crate) mod inputs;
 pub use edit::EditGuard;
 pub(crate) mod support;
@@ -725,42 +727,7 @@ impl Runtime {
             .into_inner())
     }
     pub fn universe_document_matches(&self, snapshot: &UniverseSnapshot) -> bool {
-        self.project_inputs_match(
-            snapshot,
-            crate::analysis::AnalysisScope::Universe(snapshot.universe_doc.id),
-        ) && self
-            .state
-            .universe(snapshot.project, snapshot.universe_doc.id)
-            .is_ok_and(|u| u.same_plan_source(&snapshot.universe_doc))
-    }
-    fn project_inputs_match(
-        &self,
-        snapshot: &ProjectSnapshot,
-        scope: crate::analysis::AnalysisScope,
-    ) -> bool {
-        // Comparing the bytes alone misses a user changing a solver input
-        // and restoring it while this plan was running (ABA).
-        snapshot.session == self.workspace_id()
-            && snapshot.revision <= self.state.revision
-            && self
-                .state
-                .planning_version(snapshot.project, scope)
-                .is_some_and(|generation| generation <= snapshot.revision)
-            && self.context_generation(snapshot.project) == Some(snapshot.context_generation)
-            && self
-                .context_arc(snapshot.project)
-                .is_ok_and(|s| Arc::ptr_eq(&s, &snapshot.store))
-            && self
-                .state
-                .read_snapshot()
-                .calculation_project(snapshot.project, Some(scope), &snapshot.store)
-                .is_ok_and(|current| {
-                    // Display units can change while a planner uses rates per second.
-                    !crate::settings::builtin_settings()
-                        .changes(&current, None, &snapshot.project_doc, None)
-                        .iter()
-                        .any(|change| change.impact.planning())
-                })
+        PlanSource::Universe(snapshot).current(self, None)
     }
 
     /// 完整项目快照，保留工厂与宇宙工厂，供规划、求解等锁外计算使用。
@@ -841,13 +808,7 @@ impl Runtime {
     /// - 项目级设置与规划偏好没被改过（它们参与自动规划的枚举与求解）；
     /// - 上下文仓库实例与可达性失效代次没变（计划基于它们算出来）。
     pub fn document_matches(&self, snapshot: &SolveSnapshot) -> bool {
-        self.project_inputs_match(
-            snapshot,
-            crate::analysis::AnalysisScope::Factory(snapshot.factory),
-        ) && self
-            .state
-            .factory(snapshot.project, snapshot.factory)
-            .is_ok_and(|factory| factory.same_plan_source(&snapshot.factory_doc))
+        PlanSource::Factory(snapshot).current(self, None)
     }
 
     /// Publish a completed plan under the same lock as the lifetime check.
