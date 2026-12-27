@@ -1,13 +1,18 @@
 //! A guard is sampled with the displayed values, never at the end of a
 //! dialog, network round trip or catalog request.
 use metatorio_runtime::*;
+use metatorio_runtime::{
+    analysis::AnalysisScope,
+    state::read::{ReadContent, ReadScope},
+};
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
+const FACTORY: AnalysisScope = AnalysisScope::Factory(FactoryId(2));
+const UNIVERSE: AnalysisScope = AnalysisScope::Universe(UniverseId(6));
 
-fn fixture() -> Runtime {
-    Runtime::from_document(
-        serde_json::from_value(json!({"projects":[
+fn document() -> AppDocument {
+    serde_json::from_value(json!({"projects":[
             {"id":1,"context_id":"A","factories":[{"id":2,"mechanics":[
                 {"id":3,"enabled":true,"mechanic":{"type":"boiler"}},
                 {"id":4,"enabled":true,"mechanic":{"type":"boiler"}}
@@ -15,10 +20,28 @@ fn fixture() -> Runtime {
                 {"id":7,"enabled":true,"mechanic":{"type":"local","location":{"kind":"space"},
                     "mechanic":{"type":"boiler"}}}]}]},
             {"id":8,"factories":[{"id":9}]}
-        ]}))
-        .unwrap(),
-    )
+    ]}))
     .unwrap()
+}
+
+fn fixture() -> Runtime {
+    Runtime::from_document(document()).unwrap()
+}
+
+fn local(scope: ReadScope<'_>, at: usize) -> metatorio_core::mechanic::MechanicComponents<'_> {
+    let ReadContent::Local(row) = scope.row(at).content else {
+        panic!("expected a local row")
+    };
+    row
+}
+
+fn assert_rows(scope: ReadScope<'_>, saved: ReadScope<'_>) {
+    assert_eq!(scope.len(), saved.len());
+    for i in 0..saved.len() {
+        let (a, b) = (scope.row(i), saved.row(i));
+        assert_eq!((a.id, a.enabled, a.location), (b.id, b.enabled, b.location));
+        assert_eq!(local(scope, i), local(saved, i));
+    }
 }
 
 fn project(project: ProjectId, action: ProjectAction) -> AppMessage {
@@ -60,11 +83,21 @@ fn stamps(r: &Runtime) -> (u64, u64, u64) {
     let reply = r.sync_document(Some(r.state.revision));
     let versions = reply.solve_generations.unwrap();
     assert_eq!(versions.factories[2].2, 0);
-    (
-        versions.factories[0].2,
-        versions.factories[1].2,
-        versions.universes[0].2,
-    )
+    let read = |target| r.state.read_scope(P, target).unwrap().solve_version();
+    let pinned = (
+        read(FACTORY),
+        read(AnalysisScope::Factory(FactoryId(5))),
+        read(UNIVERSE),
+    );
+    assert_eq!(
+        pinned,
+        (
+            versions.factories[0].2,
+            versions.factories[1].2,
+            versions.universes[0].2
+        )
+    );
+    pinned
 }
 
 fn stale(r: &mut Runtime, guard: &EditGuard, action: AppMessage) {
@@ -89,7 +122,7 @@ fn independent_drafts_commit_and_aba_is_rejected_in_either_scope() {
         },
     ))
     .unwrap();
-    let initial = r.state.document().clone();
+    let initial = r.state.read_snapshot();
     for id in [3, 4, 7] {
         let action = temperature(id, 135);
         assert!(r.dispatch_checked(&guard, action.clone()).unwrap().changed);
@@ -99,7 +132,16 @@ fn independent_drafts_commit_and_aba_is_rejected_in_either_scope() {
     for _ in 0..3 {
         r.state.undo().unwrap();
     }
-    assert_eq!(r.state.document(), &initial);
+    for scope in [FACTORY, UNIVERSE] {
+        assert_rows(
+            r.state.read_scope(P, scope).unwrap(),
+            initial.scope(P, scope).unwrap(),
+        );
+    }
+    assert_eq!(
+        r.state.read_project(ProjectId(8)).unwrap().name(),
+        "another"
+    );
     assert_eq!(stamps(&r), (7, 0, 5));
     for id in [3, 4, 7] {
         stale(&mut r, &guard, temperature(id, 160));
@@ -144,16 +186,21 @@ fn project_positions_follow_membership_and_order_but_not_unrelated_edits() {
 fn reordering_preserves_row_identity_but_removal_and_reinsertion_do_not() {
     let mut r = fixture();
     let start = r.edit_guard(P).unwrap();
+    let original = r
+        .state
+        .read_scope(P, FACTORY)
+        .unwrap()
+        .row_entity(0)
+        .unwrap();
     let list = |action| factory(FactoryAction::MechanicList(action));
     r.dispatch(list(MechanicListAction::Reorder {
         mechanic: MechanicId(3),
         position: 1,
     }))
     .unwrap();
-    assert_eq!(
-        r.state.factory(P, FactoryId(2)).unwrap().mechanics[1].id,
-        MechanicId(3)
-    );
+    let rows = r.state.read_scope(P, FACTORY).unwrap();
+    assert_eq!(rows.row_id(1), Some(MechanicId(3)));
+    assert_eq!(rows.row_entity(1), Some(original));
     assert_eq!(stamps(&r), (0, 0, 0));
     r.dispatch_checked(&start, temperature(3, 180)).unwrap();
     let opened = r.edit_guard(P).unwrap();
@@ -161,7 +208,11 @@ fn reordering_preserves_row_identity_but_removal_and_reinsertion_do_not() {
         mechanic: MechanicId(3),
     }))
     .unwrap();
+    assert!(!r.state.world().contains(original));
     r.state.undo().unwrap();
+    let restored = r.state.read_scope(P, FACTORY).unwrap();
+    assert_eq!(restored.row_id(1), Some(MechanicId(3)));
+    assert_ne!(restored.row_entity(1), Some(original));
     stale(&mut r, &opened, enabled(3, false));
     assert!(
         r.dispatch_checked(&start, enabled(4, false))
@@ -289,8 +340,8 @@ fn numerical_generations_ignore_display_edits_and_follow_actual_changes() {
 fn disconnected_drafts_cannot_authorize_edits_even_when_bytes_match_again() {
     let mut r = fixture();
     let opened = r.edit_guard(P).unwrap();
-    let original = r.state.document_snapshot();
-    let mut detached = original.as_ref().clone();
+    let original = r.state.read_snapshot();
+    let mut detached = original.export_document();
     detached.projects[0].name = "off protocol".into();
     let mut fork = Runtime::from_document(detached).unwrap();
     let foreign = fork.edit_guard(P).unwrap();
@@ -332,7 +383,10 @@ fn disconnected_drafts_cannot_authorize_edits_even_when_bytes_match_again() {
     };
     assert_eq!(gui, native);
     r.state.undo().unwrap();
-    assert_eq!(r.state.document(), original.as_ref());
+    assert_eq!(
+        r.state.read_snapshot().export_document(),
+        original.export_document()
+    );
     stale(&mut r, &opened, enabled(4, false));
     stale(&mut r, &native, enabled(4, false));
     stale(&mut r, &gui, enabled(4, false));
@@ -381,14 +435,23 @@ fn planning_snapshots_reject_same_scope_aba_without_blocking_other_work() {
     );
     let ordinary = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
     let universe = r.universe_snapshot_inputs(P, UniverseId(6)).unwrap();
-    let original = r.state.document().clone();
+    let original = r.state.read_snapshot();
+    let assert_restored = |r: &Runtime| {
+        for scope in [FACTORY, UNIVERSE] {
+            let current = r.state.read_scope(P, scope).unwrap();
+            let saved = original.scope(P, scope).unwrap();
+            assert_eq!(current.strict_source(), saved.strict_source());
+            assert_eq!(current.strict_sink(), saved.strict_sink());
+            assert_rows(current, saved);
+        }
+    };
     for strict in [true, false] {
         r.dispatch(factory(FactoryAction::SetStrictSource { strict }))
             .unwrap();
         assert!(!r.document_matches(&ordinary));
         assert!(r.universe_document_matches(&universe));
     }
-    assert_eq!(r.state.document(), &original);
+    assert_restored(&r);
     let newer = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
     for strict in [true, false] {
         r.dispatch(AppMessage::Universe {
@@ -400,14 +463,14 @@ fn planning_snapshots_reject_same_scope_aba_without_blocking_other_work() {
         assert!(!r.universe_document_matches(&universe));
         assert!(r.document_matches(&newer));
     }
-    assert_eq!(r.state.document(), &original);
+    assert_restored(&r);
     assert!(!r.document_matches(&ordinary));
     assert!(r.universe_document_matches(&r.universe_snapshot_inputs(P, UniverseId(6)).unwrap()));
 }
 
 #[test]
 fn restored_planning_preferences_retire_both_plans_without_expiring_numeric_results() {
-    use metatorio_runtime::analysis::AnalysisScope;
+    use metatorio_runtime::settings::fields::PreserveExistingMechanics;
     let mut r = fixture();
     r.install_context(
         "A".into(),
@@ -415,12 +478,12 @@ fn restored_planning_preferences_retire_both_plans_without_expiring_numeric_resu
     );
     let f = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
     let u = r.universe_snapshot_inputs(P, UniverseId(6)).unwrap();
-    let original = r
+    let original = *r
         .state
-        .project(P)
+        .read_project(P)
         .unwrap()
-        .planning
-        .preserve_existing_mechanics;
+        .setting::<PreserveExistingMechanics>()
+        .unwrap();
     for preserve in [!original, original] {
         r.dispatch(AppMessage::Project {
             project: P,
@@ -435,7 +498,13 @@ fn restored_planning_preferences_retire_both_plans_without_expiring_numeric_resu
             AnalysisScope::Factory(FactoryId(2)),
             AnalysisScope::Universe(UniverseId(6)),
         ] {
-            assert_eq!(r.state.generations().solve(P, scope), Some(f.revision));
+            let rows = r.state.read_scope(P, scope).unwrap();
+            assert_eq!(rows.solve_version(), f.revision);
+            assert_eq!(rows.planning_version(), r.state.revision);
+            assert_eq!(
+                *rows.setting::<PreserveExistingMechanics>().unwrap(),
+                preserve
+            );
         }
     }
 }
@@ -476,34 +545,41 @@ mod inputs;
 fn replanning_matches_duplicate_rows_individually_and_keeps_the_surviving_editor() {
     let mut r = fixture();
     let scope = FactoryId(2);
-    let old = r.state.document().projects[0].factories[0].mechanics[0]
-        .mechanic
-        .clone();
+    let old = local(r.state.read_scope(P, FACTORY).unwrap(), 0)
+        .to_mechanic()
+        .unwrap();
     let original = vec![old.clone(), old.clone()];
     r.state.apply_auto_plan(P, scope, original.clone()).unwrap();
     let changed =
         serde_json::from_value(json!({"type":"boiler","output_temperature":500})).unwrap();
     let guard = r.edit_guard(P).unwrap();
-    let before = r.state.document().clone();
+    let before = r.state.read_snapshot();
+    let survivor = before.scope(P, FACTORY).unwrap().row_entity(0).unwrap();
     let patch = r
         .state
         .apply_auto_plan(P, scope, vec![changed, old])
         .unwrap();
-    let after = r.state.document().clone();
-    let entries = &after.projects[0].factories[0].mechanics;
-    assert_eq!(entries[1].id, MechanicId(3));
-    assert_ne!(entries[0].id, MechanicId(4));
-    assert_eq!(patch.created.mechanics, [entries[0].id]);
+    let after = r.state.read_snapshot();
+    let entries = after.scope(P, FACTORY).unwrap();
+    assert_eq!(entries.row_id(1), Some(MechanicId(3)));
+    assert_eq!(entries.row_entity(1), Some(survivor));
+    let new_id = entries.row_id(0).unwrap();
+    assert_ne!(new_id, MechanicId(4));
+    assert_eq!(patch.created.mechanics, [new_id]);
     r.check_edit(&guard, &temperature(3, 160)).unwrap();
     r.state.undo().unwrap();
-    assert_eq!(r.state.document(), &before);
+    let restored = r.state.read_scope(P, FACTORY).unwrap();
+    assert_rows(restored, before.scope(P, FACTORY).unwrap());
+    assert_eq!(restored.row_entity(0), Some(survivor));
     r.check_edit(&guard, &temperature(3, 160)).unwrap();
     assert_eq!(
         r.check_edit(&guard, &temperature(4, 160)).unwrap_err().code,
         "stale-edit"
     );
     r.state.redo().unwrap();
-    assert_eq!(r.state.document(), &after);
+    let redone = r.state.read_scope(P, FACTORY).unwrap();
+    assert_rows(redone, entries);
+    assert_eq!(redone.row_entity(1), Some(survivor));
     r.dispatch_checked(&guard, temperature(3, 160)).unwrap();
 }
 

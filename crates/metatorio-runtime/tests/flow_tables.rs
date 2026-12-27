@@ -38,6 +38,9 @@ fn space(flow: DualVar) -> LocatedDualVar {
     LocatedDualVar::new(Location::Space, flow)
 }
 
+const FACTORY: analysis::AnalysisScope = analysis::AnalysisScope::Factory(F);
+const UNIVERSE: analysis::AnalysisScope = analysis::AnalysisScope::Universe(U);
+
 #[test]
 fn expression_import_reserves_explicit_ids_in_order_and_undoes_as_a_unit() {
     let mut state = RuntimeState::new(base()).unwrap();
@@ -53,7 +56,7 @@ fn expression_import_reserves_explicit_ids_in_order_and_undoes_as_a_unit() {
             terms: vec![term(0), term(8), term(8), term(F.0)],
         },
     });
-    let before = state.document().clone();
+    assert_eq!(state.read_scope(P, FACTORY).unwrap().expression_count(), 0);
     let receipt = state.dispatch(add.clone()).unwrap();
     let ids = &receipt.created.target_terms;
     assert_eq!(receipt.created.target_expressions, [TargetExpressionId(7)]);
@@ -63,9 +66,15 @@ fn expression_import_reserves_explicit_ids_in_order_and_undoes_as_a_unit() {
         4
     );
     assert!(ids.iter().all(|id| id.0 > U.0 && id.0 != 7));
-    let rows = &state.document().projects[0].factories[0].target_expressions;
-    assert_eq!(rows[0].terms.iter().map(|t| t.id).collect::<Vec<_>>(), *ids);
-    let after = state.document().clone();
+    let after = state.read_snapshot();
+    let saved = after.scope(P, FACTORY).unwrap();
+    assert_eq!(saved.expression_id(0), Some(TargetExpressionId(7)));
+    assert_eq!(saved.expression_constant(0), Some(0.));
+    assert_eq!(saved.term_count(0), Some(ids.len()));
+    assert_eq!(saved.term_count(1), None);
+    for (i, &term) in ids.iter().enumerate() {
+        assert_eq!(saved.term_id(0, i), Some(term));
+    }
     assert_eq!(
         state.dispatch(add).unwrap_err(),
         RuntimeError::DuplicateId("目标表达式")
@@ -78,11 +87,19 @@ fn expression_import_reserves_explicit_ids_in_order_and_undoes_as_a_unit() {
         state.dispatch(duplicate).unwrap_err(),
         RuntimeError::DuplicateId("目标项")
     );
-    assert_eq!(state.document(), &after);
+    assert!(after.is_current(&state));
+    assert_eq!(
+        state.read_scope(P, FACTORY).unwrap().term_count(0),
+        Some(ids.len())
+    );
     state.undo().unwrap();
-    assert_eq!(state.document(), &before);
+    assert_eq!(state.read_scope(P, FACTORY).unwrap().expression_count(), 0);
+    assert_eq!(state.read_snapshot().export_document(), base());
     state.redo().unwrap();
-    assert_eq!(state.document(), &after);
+    assert_eq!(
+        state.read_snapshot().export_document(),
+        after.export_document()
+    );
 }
 
 #[test]
@@ -141,17 +158,34 @@ fn add_shortcuts_and_located_terms_preserve_created_ids_recompute_and_noop() {
     };
     let noop = state.dispatch(set(1.0)).unwrap();
     assert!(!noop.changed && noop.commands.is_empty() && noop.revision == receipt.revision);
-    let before = state.document().clone();
+    let factory = state.read_scope(P, FACTORY).unwrap();
+    assert_eq!(factory.target_id(0), Some(target));
+    assert_eq!(factory.target(0), (None, &DualVar::Electricity, -1.));
+    let scope = state.read_scope(P, UNIVERSE).unwrap();
+    let parent = state.child_entity(scope.entity(), expression).unwrap();
+    let entity = state.child_entity(parent, term).unwrap();
+    let check = |s: &RuntimeState, coefficient| {
+        let u = s.read_scope(P, UNIVERSE).unwrap();
+        assert_eq!(u.expression_constant(0), Some(1.0));
+        assert_eq!(u.term_count(0), Some(1));
+        assert_eq!(u.term_id(0, 0), Some(term));
+        assert_eq!(s.child_entity(parent, term), Some(entity));
+        let item = s.world().get::<TargetTerm<LocatedDualVar>>(entity).unwrap();
+        assert_eq!(item.flow, space(DualVar::Heat));
+        assert_eq!(item.coefficient, coefficient);
+    };
+    check(&state, 1.);
     state.dispatch(set(-2.0)).unwrap();
-    let project = &state.document().projects[0];
-    assert_eq!(project.factories[0].targets[0].id, target);
-    let item = &project.universes[0].target_expressions[0];
-    assert_eq!(item.constant, 1.0);
-    assert_eq!(item.terms[0].coefficient, -2.0);
+    check(&state, -2.);
     state.undo().unwrap();
-    assert_eq!(state.document(), &before);
+    check(&state, 1.);
     let remove = located(UniverseAction::RemoveTargetExpressionTerm { expression, term });
     state.dispatch(remove.clone()).unwrap();
+    assert_eq!(
+        state.read_scope(P, UNIVERSE).unwrap().term_count(0),
+        Some(0)
+    );
+    assert!(!state.world().contains(entity));
     assert_eq!(
         state.dispatch(remove).unwrap_err(),
         RuntimeError::InvalidValue("目标表达式项不存在".into())
@@ -178,7 +212,7 @@ fn duplicate_flow_precedes_duplicate_id_and_missing_row_errors_keep_their_order(
             penalty: 0.0,
         }))
         .unwrap();
-    let before = state.document().clone();
+    let before = state.read_snapshot();
     let alias = state.dispatch(add(10, DualVar::HeatSupply)).unwrap();
     assert_eq!(
         alias.existing_external_input.unwrap().id,
@@ -206,7 +240,16 @@ fn duplicate_flow_precedes_duplicate_id_and_missing_row_errors_keep_their_order(
         state.dispatch(missing).unwrap_err(),
         RuntimeError::InvalidOperation("找不到物品")
     );
-    assert_eq!(state.document(), &before);
+    assert!(before.is_current(&state));
+    let f = state.read_scope(P, FACTORY).unwrap();
+    assert_eq!(f.external_input_count(), 2);
+    assert_eq!(f.external_input(1), (None, &DualVar::Heat, 3.));
+    let u = state.read_scope(P, UNIVERSE).unwrap();
+    assert_eq!(u.external_input_count(), 1);
+    assert_eq!(
+        u.external_input(0),
+        (Some(&Location::Space), &DualVar::Heat, 0.)
+    );
 }
 
 #[test]
@@ -219,7 +262,7 @@ fn every_insertion_path_rejects_nonfinite_values_without_publishing() {
         .unwrap()
         .created
         .target_expressions[0];
-    let before = state.document().clone();
+    let before = state.read_snapshot();
     let term = TargetTerm {
         flow: DualVar::Heat,
         coefficient: f64::NEG_INFINITY,
@@ -263,10 +306,16 @@ fn every_insertion_path_rejects_nonfinite_values_without_publishing() {
             Err(RuntimeError::InvalidValue(_))
         ));
         assert_eq!(state.revision, 1);
-        assert_eq!(state.document(), &before);
+        assert!(before.is_current(&state));
+        for scope in [FACTORY, UNIVERSE] {
+            let view = state.read_scope(P, scope).unwrap();
+            assert_eq!(view.target_count(), 0);
+            assert_eq!(view.expression_count(), usize::from(scope == FACTORY));
+        }
+        assert_eq!(state.read_scope(P, FACTORY).unwrap().term_count(0), Some(0));
     }
     state.undo().unwrap();
-    assert_eq!(state.document(), &base());
+    assert_eq!(state.read_snapshot().export_document(), base());
 }
 
 #[test]
@@ -293,7 +342,7 @@ fn adding_an_individual_term_checks_the_flow_when_a_catalog_is_installed() {
             },
         })
     };
-    let before = runtime.state.document().clone();
+    let before = runtime.state.read_snapshot();
     for flow in [
         DualVar::Unknown,
         DualVar::Item(metatorio_core::IdWithQuality::new(
@@ -304,7 +353,11 @@ fn adding_an_individual_term_checks_the_flow_when_a_catalog_is_installed() {
         assert!(
             matches!(runtime.dispatch(add(flow)), Err(RuntimeError::Diagnostic(d)) if d.code=="invalid-flow")
         );
-        assert_eq!(runtime.state.document(), &before);
+        assert!(before.is_current(&runtime.state));
+        assert_eq!(
+            runtime.state.read_scope(P, FACTORY).unwrap().term_count(0),
+            Some(0)
+        );
     }
     assert!(
         runtime
@@ -313,6 +366,10 @@ fn adding_an_individual_term_checks_the_flow_when_a_catalog_is_installed() {
             }))
             .unwrap()
             .changed
+    );
+    assert_eq!(
+        runtime.state.read_scope(P, FACTORY).unwrap().term_count(0),
+        Some(1)
     );
 }
 
@@ -355,10 +412,7 @@ fn duplicate_expression_moves_keep_attachments_and_cannot_redirect_term_edits() 
             })
             .to_vec();
         let mut runtime = Runtime::from_document(doc).unwrap();
-        let scope = runtime
-            .state
-            .scope_entity(P, analysis::AnalysisScope::Factory(F))
-            .unwrap();
+        let scope = runtime.state.read_scope(P, FACTORY).unwrap().entity();
         let current = |s: &RuntimeState| {
             let expr = s.child_entity(scope, expression_id).unwrap();
             s.child_entity(expr, term).unwrap()
@@ -371,9 +425,14 @@ fn duplicate_expression_moves_keep_attachments_and_cannot_redirect_term_edits() 
             })
             .unwrap();
         let old = runtime.edit_guard(P).unwrap();
+        let removing = matches!(action, TargetExpressionAction::Remove { .. });
         runtime.dispatch(expression(action)).unwrap();
         assert!(runtime.dispatch_checked(&old, draft()).is_err());
         let second = current(&runtime.state);
+        let view = runtime.state.read_scope(P, FACTORY).unwrap();
+        assert_eq!(view.expression_constant(0), Some(2.));
+        assert_eq!(view.expression_constant(1), (!removing).then_some(1.));
+        assert_eq!(runtime.state.world().contains(first), !removing);
         assert_ne!(first, second);
         assert_eq!(runtime.state.world().get::<Tag>(second), None);
         let next = runtime.edit_guard(P).unwrap();

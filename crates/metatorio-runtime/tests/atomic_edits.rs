@@ -1,8 +1,13 @@
 //! These invariants must hold immediately in the published runtime, before
 //! a host can persist, solve, broadcast, or receive another edit.
-use metatorio_core::{DualVar, IdWithQuality, LocatedMechanic, Mechanic, RecipeMechanic};
+use metatorio_core::{DualVar, IdWithQuality, mechanic::MechanicComponents};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::*;
+use metatorio_runtime::{
+    analysis::AnalysisScope,
+    settings::fields::QualityLimit,
+    state::read::{ReadContent, ReadScope, ReadSnapshot},
+};
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
@@ -61,27 +66,52 @@ fn edit(universe: bool, a: RecipeMechanicAction) -> AppMessage {
         }
     }
 }
-fn row(r: &Runtime, universe: bool) -> &RecipeMechanic {
-    let project = &r.state.document().projects[0];
-    let mechanic = if universe {
-        let LocatedMechanic::Local(m) = &project.universes[0].mechanics[0].mechanic else {
-            panic!()
-        };
-        &m.mechanic
+
+fn scope(universe: bool) -> AnalysisScope {
+    if universe {
+        AnalysisScope::Universe(U)
     } else {
-        &project.factories[0].mechanics[0].mechanic
+        AnalysisScope::Factory(F)
+    }
+}
+
+fn row(s: ReadScope<'_>) -> MechanicComponents<'_> {
+    let ReadContent::Local(components) = s.row(0).content else {
+        panic!("expected a local recipe")
     };
-    let Mechanic::Recipe(recipe) = mechanic else {
-        panic!()
-    };
-    recipe
+    assert_eq!(components.kind, MechanicKind::Recipe);
+    components
+}
+
+fn assert_published(state: &RuntimeState, snapshot: &ReadSnapshot) {
+    let current = state.read_project(P).unwrap();
+    let expected = snapshot.project(P).unwrap();
+    assert_eq!(
+        current.setting::<QualityLimit>().unwrap(),
+        expected.setting::<QualityLimit>().unwrap()
+    );
+    for target in [scope(false), scope(true)] {
+        let actual = current.scope(target).unwrap();
+        let saved = expected.scope(target).unwrap();
+        assert_eq!(
+            actual.setting::<QualityLimit>().unwrap(),
+            current.setting::<QualityLimit>().unwrap()
+        );
+        assert_eq!(actual.row_entity(0), saved.row_entity(0));
+        assert_eq!(row(actual), row(saved));
+        assert_eq!(actual.external_input_count(), saved.external_input_count());
+        for i in 0..saved.external_input_count() {
+            assert_eq!(actual.external_input_id(i), saved.external_input_id(i));
+            assert_eq!(actual.external_input(i), saved.external_input(i));
+        }
+    }
 }
 
 #[test]
 fn preferred_machine_clamp_and_project_quality_are_one_undoable_request() {
     for u in [false, true] {
         let mut r = runtime();
-        let before = r.state.document().clone();
+        let before = r.state.read_snapshot();
         let guard = r.edit_guard(P).unwrap();
         let msg = edit(
             u,
@@ -90,15 +120,26 @@ fn preferred_machine_clamp_and_project_quality_are_one_undoable_request() {
             },
         );
         let receipt = r.dispatch_checked(&guard, msg.clone()).unwrap();
-        let target = row(&r, u);
-        assert_eq!(target.machine.id, "preferred");
-        assert_eq!(target.module_config.modules.len(), 1);
-        assert_eq!(row(&r, !u).machine.id, "basic");
-        let after = r.state.document().clone();
+        let after = r.state.read_snapshot();
+        let updated = after.scope(P, scope(u)).unwrap();
+        let target = row(updated);
+        assert_eq!(target.recipe.unwrap(), &IdWithQuality::new("chip", "rare"));
+        assert_eq!(target.machine.unwrap().id, "preferred");
+        assert_eq!(target.modules.unwrap().modules.len(), 1);
+        let peer = after.scope(P, scope(!u)).unwrap();
+        assert_eq!(row(peer).machine.unwrap().id, "basic");
+        assert_eq!(row(peer), row(before.scope(P, scope(!u)).unwrap()));
         assert_eq!(
-            after.projects[0].settings.quality_limit.as_deref(),
+            after
+                .project(P)
+                .unwrap()
+                .setting::<QualityLimit>()
+                .unwrap()
+                .as_deref(),
             Some("rare")
         );
+        assert_eq!(updated.solve_version(), receipt.revision);
+        assert_eq!(peer.solve_version(), receipt.revision);
         assert_eq!(receipt.revision, 1);
         // The quality ceiling also affects the other scope.
         assert!(receipt.commands.contains(&RuntimeCommand::Recompute {
@@ -124,10 +165,12 @@ fn preferred_machine_clamp_and_project_quality_are_one_undoable_request() {
                 .count(),
             2
         );
-        assert_eq!(r.state.document_snapshot().as_ref(), &after);
+        assert!(after.is_current(&r.state));
+        assert_published(&r.state, &after);
         r.dispatch(AppMessage::History(HistoryAction::Undo))
             .unwrap();
-        assert_eq!(r.state.document(), &before);
+        assert_published(&r.state, &before);
+        assert!(!after.is_current(&r.state));
         assert!(!r.state.history_status().can_undo);
         assert_eq!(
             r.dispatch_checked(&guard, msg).unwrap_err().code,
@@ -135,7 +178,7 @@ fn preferred_machine_clamp_and_project_quality_are_one_undoable_request() {
         );
         r.dispatch(AppMessage::History(HistoryAction::Redo))
             .unwrap();
-        assert_eq!(r.state.document(), &after);
+        assert_published(&r.state, &after);
     }
 }
 
@@ -143,7 +186,7 @@ fn preferred_machine_clamp_and_project_quality_are_one_undoable_request() {
 fn shrinking_a_machine_drops_excess_modules_in_the_same_snapshot() {
     for u in [false, true] {
         let mut r = runtime();
-        let before = r.state.document().clone();
+        let before = r.state.read_snapshot();
         let receipt = r
             .dispatch(edit(
                 u,
@@ -153,18 +196,26 @@ fn shrinking_a_machine_drops_excess_modules_in_the_same_snapshot() {
             ))
             .unwrap();
         assert_eq!(receipt.revision, 1);
-        assert_eq!(row(&r, u).machine.id, "small");
-        assert_eq!(row(&r, u).module_config.modules.len(), 0);
-        assert_eq!(row(&r, !u).module_config.modules.len(), 2);
+        let target = row(r.state.read_scope(P, scope(u)).unwrap());
+        assert_eq!(target.machine.unwrap().id, "small");
+        assert!(target.modules.unwrap().modules.is_empty());
+        assert_eq!(
+            row(r.state.read_scope(P, scope(!u)).unwrap())
+                .modules
+                .unwrap()
+                .modules
+                .len(),
+            2
+        );
         r.state.undo().unwrap();
-        assert_eq!(r.state.document(), &before);
+        assert_published(&r.state, &before);
     }
 }
 
 #[test]
 fn a_supply_edit_that_raises_quality_publishes_both_changes_at_once() {
     let mut r = runtime();
-    let before = r.state.document().clone();
+    let before = r.state.read_snapshot();
     let price = ExternalPrice {
         flow: DualVar::Item(IdWithQuality::new("gear", "rare")),
         penalty: 5.0,
@@ -173,20 +224,31 @@ fn a_supply_edit_that_raises_quality_publishes_both_changes_at_once() {
         project: P,
         factory: F,
         action: FactoryAction::ExternalInput(ExternalInputAction::SetPrices {
-            prices: vec![price],
+            prices: vec![price.clone()],
         }),
     };
     let result = r.dispatch(msg).unwrap();
     assert_eq!(result.revision, 1);
+    let published = r.state.read_snapshot();
+    let factory = published.scope(P, scope(false)).unwrap();
     assert_eq!(
-        r.state
+        factory.external_input_id(0),
+        Some(result.created.external_inputs[0])
+    );
+    assert_eq!(
+        factory.external_input(0),
+        (None, &price.flow, price.penalty)
+    );
+    assert_eq!(
+        published
             .project(P)
             .unwrap()
-            .settings
-            .quality_limit
+            .setting::<QualityLimit>()
+            .unwrap()
             .as_deref(),
         Some("rare")
     );
+    assert_published(&r.state, &published);
     assert!(
         result
             .commands
@@ -196,7 +258,7 @@ fn a_supply_edit_that_raises_quality_publishes_both_changes_at_once() {
             })
     );
     r.state.undo().unwrap();
-    assert_eq!(r.state.document(), &before);
+    assert_published(&r.state, &before);
 }
 
 #[test]

@@ -50,6 +50,21 @@ fn space(flow: DualVar) -> LocatedDualVar {
     LocatedDualVar::new(Location::Space, flow)
 }
 
+const FACTORY: analysis::AnalysisScope = analysis::AnalysisScope::Factory(F);
+const UNIVERSE: analysis::AnalysisScope = analysis::AnalysisScope::Universe(U);
+
+fn assert_prices(state: &RuntimeState, expected: &state::read::ReadSnapshot) {
+    for target in [FACTORY, UNIVERSE] {
+        let rows = state.read_scope(P, target).unwrap();
+        let saved = expected.scope(P, target).unwrap();
+        assert_eq!(rows.external_input_count(), saved.external_input_count());
+        for i in 0..saved.external_input_count() {
+            assert_eq!(rows.external_input_id(i), saved.external_input_id(i));
+            assert_eq!(rows.external_input(i), saved.external_input(i));
+        }
+    }
+}
+
 #[test]
 fn duplicate_add_reuses_id_preserves_price_and_does_not_consume_an_id_or_history() {
     let mut state = RuntimeState::new(base()).unwrap();
@@ -67,7 +82,7 @@ fn duplicate_add_reuses_id_preserves_price_and_does_not_consume_an_id_or_history
         .created
         .external_inputs[0];
     state.dirty_projects.clear();
-    let before = state.document().clone();
+    let before = state.read_snapshot();
     for (message, id, penalty) in [
         (add(DualVar::Heat, 7.0), factory, 7.0),
         (add(DualVar::HeatSupply, 2.0), factory, 7.0),
@@ -98,18 +113,21 @@ fn duplicate_add_reuses_id_preserves_price_and_does_not_consume_an_id_or_history
         assert!(receipt.created.external_inputs.is_empty());
         let row = receipt.existing_external_input.unwrap();
         assert_eq!((row.id, row.penalty), (id, penalty));
-        assert_eq!(state.document(), &before);
+        assert!(before.is_current(&state));
+        assert_prices(&state, &before);
         assert!(state.dirty_projects.is_empty());
     }
     let next = state.dispatch(add(DualVar::heat_at(165.0), 1.0)).unwrap();
     assert_eq!(next.created.external_inputs[0].0, universe.0 + 1);
     state.undo().unwrap();
-    assert_eq!(state.document(), &before);
+    assert_prices(&state, &before);
     state.undo().unwrap();
-    assert!(
-        state.document().projects[0].universes[0]
-            .external_inputs
-            .is_empty()
+    assert_eq!(
+        state
+            .read_scope(P, UNIVERSE)
+            .unwrap()
+            .external_input_count(),
+        0
     );
 }
 
@@ -121,7 +139,7 @@ fn explicit_quotes_are_atomic_and_each_scope_undoes_in_one_step() {
         .unwrap()
         .created
         .external_inputs[0];
-    let before = s.document().clone();
+    let before = s.read_snapshot();
     let prices = vec![
         price(DualVar::HeatSupply, 5.0),
         price(DualVar::Electricity, 3.0),
@@ -132,14 +150,13 @@ fn explicit_quotes_are_atomic_and_each_scope_undoes_in_one_step() {
     assert_eq!(receipt.created.external_inputs.len(), 1);
     let electricity = receipt.created.external_inputs[0];
     assert!(!s.dispatch(update).unwrap().changed);
-    let rows = &s.document().projects[0].factories[0].external_inputs;
-    assert_eq!(rows.len(), 2);
-    assert_eq!(
-        (&rows[0].flow, rows[0].id, rows[0].penalty),
-        (&DualVar::Heat, id, 5.0)
-    );
-    assert_eq!((rows[1].id, rows[1].penalty), (electricity, 3.0));
-    let middle = s.document().clone();
+    let rows = s.read_scope(P, FACTORY).unwrap();
+    assert_eq!(rows.external_input_count(), 2);
+    assert_eq!(rows.external_input_id(0), Some(id));
+    assert_eq!(rows.external_input(0), (None, &DualVar::Heat, 5.));
+    assert_eq!(rows.external_input_id(1), Some(electricity));
+    assert_eq!(rows.external_input(1), (None, &DualVar::Electricity, 3.));
+    let middle = s.read_snapshot();
     let other = LocatedDualVar::new(Location::planet("nauvis"), DualVar::Heat);
     let receipt = s
         .dispatch(located(UniverseAction::SetExternalPrices {
@@ -159,7 +176,16 @@ fn explicit_quotes_are_atomic_and_each_scope_undoes_in_one_step() {
             })
     );
     assert_eq!(receipt.created.external_inputs.len(), 2);
-    let after = s.document().clone();
+    let after = s.read_snapshot();
+    let rows = after.scope(P, UNIVERSE).unwrap();
+    assert_eq!(
+        rows.external_input(0),
+        (Some(&Location::Space), &DualVar::HeatSupply, 2.)
+    );
+    assert_eq!(
+        rows.external_input(1),
+        (Some(&Location::planet("nauvis")), &DualVar::Heat, 3.)
+    );
     let planet = receipt.created.external_inputs[1];
     for collision in [
         ordinary(ExternalInputAction::SetFlow {
@@ -177,6 +203,8 @@ fn explicit_quotes_are_atomic_and_each_scope_undoes_in_one_step() {
                 .to_string()
                 .contains("已有外供")
         );
+        assert!(after.is_current(&s));
+        assert_prices(&s, &after);
     }
     for bad in [6.0, -1.0, f64::NAN, f64::INFINITY] {
         for message in [
@@ -200,16 +228,17 @@ fn explicit_quotes_are_atomic_and_each_scope_undoes_in_one_step() {
             if bad == 6.0 {
                 assert!(reason.contains("第 1") && reason.contains("冲突"));
             }
-            assert_eq!(s.document(), &after);
+            assert!(after.is_current(&s));
+            assert_prices(&s, &after);
         }
     }
     s.undo().unwrap();
-    assert_eq!(s.document(), &middle);
+    assert_prices(&s, &middle);
     s.undo().unwrap();
-    assert_eq!(s.document(), &before);
+    assert_prices(&s, &before);
     s.redo().unwrap();
     s.redo().unwrap();
-    assert_eq!(s.document(), &after);
+    assert_prices(&s, &after);
 }
 
 #[test]
@@ -239,6 +268,12 @@ fn overlapping_temperature_ranges_and_distinct_qualities_keep_independent_prices
         .unwrap();
     assert_eq!(result.created.external_inputs.len(), flows.len());
     for (i, flow) in flows.into_iter().enumerate() {
+        let rows = s.read_scope(P, FACTORY).unwrap();
+        assert_eq!(
+            rows.external_input_id(i),
+            Some(result.created.external_inputs[i])
+        );
+        assert_eq!(rows.external_input(i), (None, &flow, i as f64));
         let reused = s
             .dispatch(add(flow, 100.0))
             .unwrap()
@@ -280,18 +315,16 @@ fn old_conflicting_prices_are_migrated_once_preserving_the_pre_migration_objecti
                 .any(|m| m.message.contains(name) && m.message.contains("价格 3"))
         );
     }
-    let p = &r.state.document().projects[0];
-    let f = &p.factories[0].external_inputs;
-    let u = &p.universes[0].external_inputs;
-    assert_eq!(
-        (f.len(), f[0].id, f[0].penalty),
-        (1, ExternalInputId(5), 3.0)
-    );
-    assert_eq!(
-        (u.len(), u[0].id, u[0].penalty),
-        (1, ExternalInputId(15), 3.0)
-    );
-    let clean = RuntimeState::new(r.state.document().clone()).unwrap();
+    for (scope, id, place) in [(FACTORY, 5, None), (UNIVERSE, 15, Some(Location::Space))] {
+        let rows = r.state.read_scope(P, scope).unwrap();
+        assert_eq!(rows.external_input_count(), 1);
+        assert_eq!(rows.external_input_id(0), Some(ExternalInputId(id)));
+        assert_eq!(
+            rows.external_input(0),
+            (place.as_ref(), &DualVar::Electricity, 3.)
+        );
+    }
+    let clean = RuntimeState::new(r.state.read_snapshot().export_document()).unwrap();
     assert!(clean.import_notices(P).is_empty());
     let SolveStatus::Solved { cost, .. } = r.solve_factory(P, F).unwrap().status else {
         panic!()
@@ -346,9 +379,10 @@ fn mass_import_bounds_notices_but_still_keeps_the_final_effective_price() {
         })
         .collect();
     let state = RuntimeState::new(doc).unwrap();
-    let prices = &state.document().projects[0].factories[0].external_inputs;
-    assert_eq!(prices.len(), 1);
-    assert_eq!(prices[0].penalty, 9999.);
+    let rows = state.read_scope(P, FACTORY).unwrap();
+    assert_eq!(rows.external_input_count(), 1);
+    assert_eq!(rows.external_input_id(0), Some(ExternalInputId(4)));
+    assert_eq!(rows.external_input(0), (None, &DualVar::Electricity, 9999.));
     let notices = state.import_notices(P);
     assert!(notices.len() < 100);
     assert!(notices.last().unwrap().message.contains("9999"));
@@ -371,7 +405,7 @@ fn duplicate_input_ids_cannot_bypass_the_price_conflict_check() {
             penalty,
         });
     }
-    let mut state = RuntimeState::new(doc.clone()).unwrap();
+    let mut state = RuntimeState::new(doc).unwrap();
     // The address resolves to electricity, the *first* row. The second row
     // is a different entity even when a legacy file reused its stable ID.
     let local = |flow| ordinary(ExternalInputAction::SetFlow { input, flow });
@@ -391,7 +425,23 @@ fn duplicate_input_ids_cannot_bypass_the_price_conflict_check() {
         assert!(!result.changed);
         assert_eq!(result.revision, 0);
     }
-    assert_eq!(state.document(), &doc);
+    let check = |state: &RuntimeState, heat| {
+        for (scope, place) in [(FACTORY, None), (UNIVERSE, Some(Location::Space))] {
+            let rows = state.read_scope(P, scope).unwrap();
+            assert_eq!(rows.external_input_count(), 2);
+            assert_eq!(rows.external_input_id(0), Some(input));
+            assert_eq!(rows.external_input_id(1), Some(input));
+            assert_eq!(
+                rows.external_input(0),
+                (place.as_ref(), &DualVar::Electricity, 3.)
+            );
+            assert_eq!(
+                rows.external_input(1),
+                (place.as_ref(), &DualVar::Heat, heat)
+            );
+        }
+    };
+    check(&state, 4.);
 
     // Batch prices resolve by resource and must still hit the second row.
     for msg in [
@@ -404,8 +454,5 @@ fn duplicate_input_ids_cannot_bypass_the_price_conflict_check() {
     ] {
         assert!(state.dispatch(msg).unwrap().changed);
     }
-    let p = &mut doc.projects[0];
-    p.factories[0].external_inputs[1].penalty = 7.;
-    p.universes[0].external_inputs[1].penalty = 7.;
-    assert_eq!(state.document(), &doc);
+    check(&state, 7.);
 }

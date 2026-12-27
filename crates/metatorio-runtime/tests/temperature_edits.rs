@@ -2,6 +2,10 @@
 use metatorio_core::{Context, DualVar, GameState, Mechanic, expand::expand};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::*;
+use metatorio_runtime::{
+    analysis::AnalysisScope,
+    state::read::{ReadContent, ReadScope, ReadSnapshot},
+};
 use serde_json::{Value, json};
 
 fn runtime(mechanic: Value) -> Runtime {
@@ -41,13 +45,43 @@ fn edit(id: u64, edit: TemperatureEdit) -> AppMessage {
     message(id, MechanicAction::SetTemperature(edit))
 }
 
+const P: ProjectId = ProjectId(1);
+const FACTORY: AnalysisScope = AnalysisScope::Factory(FactoryId(2));
+const UNIVERSE: AnalysisScope = AnalysisScope::Universe(UniverseId(4));
+
+fn local(scope: ReadScope<'_>) -> metatorio_core::mechanic::MechanicComponents<'_> {
+    let ReadContent::Local(components) = scope.row(0).content else {
+        panic!("expected a local machine")
+    };
+    components
+}
+
+fn assert_rows(state: &RuntimeState, expected: &ReadSnapshot) {
+    for scope in [FACTORY, UNIVERSE] {
+        let live = state.read_scope(P, scope).unwrap();
+        let saved = expected.scope(P, scope).unwrap();
+        assert_eq!(live.len(), saved.len());
+        assert_eq!(live.row_entity(0), saved.row_entity(0));
+        assert_eq!(local(live), local(saved));
+        if scope == UNIVERSE {
+            let (ReadContent::OrbitalDrop(a), ReadContent::OrbitalDrop(b)) =
+                (live.row(1).content, saved.row(1).content)
+            else {
+                panic!("expected an orbital drop")
+            };
+            assert_eq!(a, b);
+        }
+    }
+}
 fn reject(runtime: &mut Runtime, message: AppMessage) {
-    let before = runtime.state.clone();
+    let before = runtime.state.read_snapshot();
+    let history = runtime.state.history_status();
+    let dirty = runtime.state.dirty_projects.clone();
     assert!(runtime.dispatch(message).is_err());
-    assert_eq!(runtime.state.document(), before.document());
-    assert_eq!(runtime.state.revision, before.revision);
-    assert_eq!(runtime.state.history_status(), before.history_status());
-    assert_eq!(runtime.state.dirty_projects, before.dirty_projects);
+    assert!(before.is_current(&runtime.state));
+    assert_rows(&runtime.state, &before);
+    assert_eq!(runtime.state.history_status(), history);
+    assert_eq!(runtime.state.dirty_projects, dirty);
 }
 
 #[test]
@@ -121,7 +155,7 @@ fn original_protocol_and_capability_edits_have_identical_effects_in_both_scopes(
         for id in [3, 5] {
             let mut legacy = runtime(m.clone());
             let mut current = runtime(m.clone());
-            let before = current.state.document().clone();
+            let before = current.state.read_snapshot();
             let expected = legacy.dispatch(message(id, old.clone())).unwrap();
             let request = edit(id, change);
             let wire = serde_json::to_string(&request).unwrap();
@@ -130,8 +164,23 @@ fn original_protocol_and_capability_edits_have_identical_effects_in_both_scopes(
                 .unwrap();
             assert!(result.changed, "{kind} {operation}");
             assert_eq!(expected, result);
-            assert_eq!(legacy.state.document(), current.state.document());
-            let after = current.state.document().clone();
+            let after = current.state.read_snapshot();
+            // The wire protocols must export exactly the same project.
+            assert_eq!(
+                legacy.state.read_snapshot().export_document(),
+                after.export_document()
+            );
+            for scope in [FACTORY, UNIVERSE] {
+                let saved = before.scope(P, scope).unwrap();
+                let next = after.scope(P, scope).unwrap();
+                assert_eq!(next.row_entity(0), saved.row_entity(0));
+                let expected = if next.row_id(0) == Some(MechanicId(id)) {
+                    result.revision
+                } else {
+                    0
+                };
+                assert_eq!(next.mechanic_version(next.row(0).id), Some(expected));
+            }
             let repeated = current.dispatch(request).unwrap();
             assert!(!repeated.changed);
             assert!(repeated.commands.is_empty());
@@ -139,11 +188,11 @@ fn original_protocol_and_capability_edits_have_identical_effects_in_both_scopes(
             current
                 .dispatch(AppMessage::History(HistoryAction::Undo))
                 .unwrap();
-            assert_eq!(current.state.document(), &before);
+            assert_rows(&current.state, &before);
             current
                 .dispatch(AppMessage::History(HistoryAction::Redo))
                 .unwrap();
-            assert_eq!(current.state.document(), &after);
+            assert_rows(&current.state, &after);
             let reset = match change {
                 Input(_) => Input(None),
                 Output(_) => Output(None),
@@ -151,7 +200,7 @@ fn original_protocol_and_capability_edits_have_identical_effects_in_both_scopes(
                 Heat(_) => Heat(None),
             };
             current.dispatch(edit(id, reset)).unwrap();
-            assert_eq!(current.state.document(), &before);
+            assert_rows(&current.state, &before);
         }
     }
 }
@@ -235,7 +284,7 @@ fn prototype_gates_follow_the_project_after_refresh_and_preserve_history() {
                 .changed
         );
     }
-    let first = rt.state.document().clone();
+    let first = rt.state.read_snapshot();
     rt.install_context("game".into(), electric());
     for id in [3, 5] {
         reject(&mut rt, edit(id, TemperatureEdit::Heat(Some(5001.))));
@@ -247,21 +296,23 @@ fn prototype_gates_follow_the_project_after_refresh_and_preserve_history() {
     }
     rt.state.undo().unwrap();
     rt.state.undo().unwrap();
-    assert_eq!(rt.state.document(), &first);
-    let saved: AppDocument = serde_json::from_slice(&serde_json::to_vec(&first).unwrap()).unwrap();
-    assert_eq!(saved, first);
+    assert_rows(&rt.state, &first);
+    let document = rt.state.read_snapshot().export_document();
+    let saved: AppDocument =
+        serde_json::from_slice(&serde_json::to_vec(&document).unwrap()).unwrap();
+    assert_eq!(saved, first.export_document());
     rt.state.import_projects(&saved).unwrap();
-    let copy = &rt.state.document().projects[1];
-    assert_ne!(copy.factories[0].mechanics[0].id, MechanicId(3));
-    assert_ne!(copy.universes[0].mechanics[0].id, MechanicId(5));
-    assert_eq!(
-        copy.factories[0].mechanics[0].mechanic,
-        saved.projects[0].factories[0].mechanics[0].mechanic
-    );
-    assert_eq!(
-        copy.universes[0].mechanics[0].mechanic,
-        saved.projects[0].universes[0].mechanics[0].mechanic
-    );
+    let copy = rt.state.project_rows().nth(1).unwrap();
+    for (scope, cloned) in [
+        (FACTORY, copy.factories().next().unwrap().1),
+        (UNIVERSE, copy.universes().next().unwrap().1),
+    ] {
+        let source = first.scope(P, scope).unwrap();
+        assert_ne!(cloned.row_id(0), source.row_id(0));
+        assert_ne!(cloned.row_entity(0), source.row_entity(0));
+        assert_eq!(cloned.row(0).location, source.row(0).location);
+        assert_eq!(local(cloned), local(source));
+    }
 }
 
 #[test]
@@ -319,7 +370,7 @@ fn fluid_fuel_requires_a_matching_thermal_source_on_each_machine() {
             "type":kind, (field):{"id":"device","quality":"normal"},
             "fuel":{"kind":"fluid","fluid":"steam"}
         }));
-        let before = rt.state.document().clone();
+        let before = rt.state.read_snapshot();
         for (source, allowed) in [
             (json!({"type":"fluid"}), true),
             (json!({"type":"fluid","fluid_box":{"filter":"steam"}}), true),
@@ -342,7 +393,7 @@ fn fluid_fuel_requires_a_matching_thermal_source_on_each_machine() {
                             .unwrap()
                             .changed
                     );
-                    assert_eq!(rt.state.document(), &before);
+                    assert_rows(&rt.state, &before);
                 } else {
                     reject(&mut rt, set);
                     if kind != "reactor" {
@@ -389,10 +440,11 @@ fn a_fluid_powered_reactor_uses_the_same_fuel_edit_in_actual_expansion() {
     for (t, rate) in [(115, 10.), (215, 5.)] {
         rt.dispatch(edit(3, TemperatureEdit::Fuel(Some(t))))
             .unwrap();
-        let m = &rt.state.document().projects[0].factories[0].mechanics[0].mechanic;
-        assert!(matches!(m, Mechanic::Reactor(_)));
+        let components = local(rt.state.read_scope(P, FACTORY).unwrap());
+        assert_eq!(components.kind, MechanicKind::Reactor);
+        let m = components.to_mechanic().unwrap();
         let ctx = Context::new(rt.context_store(ProjectId(1)).unwrap(), &game);
-        let result = expand([(0, m)], &ctx);
+        let result = expand([(0, &m)], &ctx);
         let flow = &result.variables[0].flow;
         let input = DualVar::Fluid {
             name: "steam".into(),

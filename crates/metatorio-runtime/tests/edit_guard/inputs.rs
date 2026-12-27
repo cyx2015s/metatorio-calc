@@ -5,7 +5,7 @@ use super::*;
 use metatorio_core::{DualVar, LocatedDualVar, Location};
 
 fn inputs() -> Runtime {
-    let mut doc = fixture().state.document().clone();
+    let mut doc = document();
     let p = &mut doc.projects[0];
     fn populate<F: Clone>(
         targets: &mut Vec<FlowTarget<F>>,
@@ -109,7 +109,7 @@ fn edits(n: u64) -> [AppMessage; 6] {
 fn rapid_edits_are_independent_but_do_not_cross_an_undo_or_a_unit_change() {
     let mut r = inputs();
     let guard = r.edit_guard(P).unwrap();
-    let before = r.state.document().clone();
+    let before = r.state.read_snapshot();
     let messages: Vec<_> = edits(10).into_iter().chain(edits(11)).collect();
     for msg in &messages {
         assert!(
@@ -121,7 +121,10 @@ fn rapid_edits_are_independent_but_do_not_cross_an_undo_or_a_unit_change() {
     for _ in &messages {
         r.state.undo().unwrap();
     }
-    assert_eq!(r.state.document(), &before);
+    assert_eq!(
+        r.state.read_snapshot().export_document(),
+        before.export_document()
+    );
     for msg in &messages {
         stale(&mut r, &guard, msg.clone());
     }
@@ -145,6 +148,10 @@ fn a_price_or_quantity_follows_its_row_across_a_move_and_rejects_a_changed_resou
     let guard = r.edit_guard(P).unwrap();
     let target = TargetId(10);
     let input = ExternalInputId(10);
+    let scope = r.state.read_scope(P, FACTORY).unwrap().entity();
+    let located = r.state.read_scope(P, UNIVERSE).unwrap().entity();
+    let first_target = r.state.child_entity(scope, target).unwrap();
+    let first_price = r.state.child_entity(located, input).unwrap();
     r.dispatch(factory(FactoryAction::Target(TargetAction::Reorder {
         target,
         position: 1,
@@ -158,13 +165,16 @@ fn a_price_or_quantity_follows_its_row_across_a_move_and_rejects_a_changed_resou
     let draft = edits(10);
     r.dispatch_checked(&guard, draft[0].clone()).unwrap();
     r.dispatch_checked(&guard, draft[3].clone()).unwrap();
+    let f = r.state.read_scope(P, FACTORY).unwrap();
+    let u = r.state.read_scope(P, UNIVERSE).unwrap();
+    assert_eq!(f.target_id(1), Some(target));
+    assert_eq!(u.external_input_id(1), Some(input));
+    assert_eq!(r.state.child_entity(scope, target), Some(first_target));
+    assert_eq!(r.state.child_entity(located, input), Some(first_price));
+    assert_eq!(f.target(1), (None, &DualVar::Electricity, 2.));
     assert_eq!(
-        r.state.factory(P, FactoryId(2)).unwrap().targets[1].amount,
-        2.
-    );
-    assert_eq!(
-        r.state.document().projects[0].universes[0].external_inputs[1].penalty,
-        2.
+        u.external_input(1),
+        (Some(&Location::Space), &DualVar::Electricity, 2.)
     );
     let current = r.edit_guard(P).unwrap();
     r.dispatch(factory(FactoryAction::Target(TargetAction::SetFlow {
@@ -178,6 +188,8 @@ fn a_price_or_quantity_follows_its_row_across_a_move_and_rejects_a_changed_resou
         .unwrap();
     r.state.undo().unwrap();
     r.state.undo().unwrap();
+    assert_eq!(r.state.child_entity(scope, target), Some(first_target));
+    assert_ne!(r.state.child_entity(located, input).unwrap(), first_price);
     stale(&mut r, &current, draft[0].clone());
     stale(&mut r, &current, draft[3].clone());
     r.dispatch_checked(&current, edits(11)[0].clone()).unwrap();

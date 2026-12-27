@@ -131,6 +131,20 @@ impl<F: Clone + PartialEq + Send + Sync + 'static> Leaf for TargetTerm<F> {
 
 #[derive(Clone)]
 pub(super) struct Constant(pub(super) f64);
+
+impl read::ReadScope<'_> {
+    /// Read the expression at its displayed position, even for duplicate file IDs.
+    pub fn expression_constant(self, index: usize) -> Option<f64> {
+        let id = *order::<TargetExpressionId>(self.w, self.id).get(index)?;
+        Some(part::<Constant>(self.w, id).0)
+    }
+
+    pub fn term_count(self, expression: usize) -> Option<usize> {
+        let id = *order::<TargetExpressionId>(self.w, self.id).get(expression)?;
+        Some(order::<TargetTermId>(self.w, id).len())
+    }
+}
+
 impl<F: Clone + PartialEq + Send + Sync + 'static> Node for TargetExpression<F> {
     type Id = TargetExpressionId;
     fn key(&self) -> Self::Id {
