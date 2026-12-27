@@ -152,14 +152,6 @@ impl Replay {
         to: &World,
         adjust: impl FnOnce(&mut World, Option<&EntityMap>),
     ) -> World {
-        if live.ids.shares_slots(&to.ids) {
-            // No rekeying to amortize. Restore as cheaply as cloning the
-            // frame, including the caller's usual full stamp adjustment.
-            self.last = None;
-            let mut next = to.clone();
-            adjust(&mut next, Some(&EntityMap::default()));
-            return next;
-        }
         let (mut next, map) = match self.values(live, from, to) {
             Some(w) => (w, None),
             None => {

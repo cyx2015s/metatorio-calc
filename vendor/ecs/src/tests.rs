@@ -622,3 +622,46 @@ fn replay_rejects_a_divergent_adjustment_and_pins_no_payload() {
     assert_eq!(Arc::strong_count(&retained), 1);
     drop(replay);
 }
+
+#[test]
+fn adjacent_value_replays_keep_live_stamps_without_recopying_the_whole_column() {
+    let mut first = World::default();
+    let a = first.spawn();
+    let b = first.spawn();
+    first.insert(a, Position(1));
+    first.insert(b, Position(2));
+    first.insert(a, Velocity(0));
+    let mut next = first.clone();
+    next.insert(a, Position(11));
+    next.insert(a, Velocity(1));
+    let mut batch = next.clone();
+    batch.insert(a, Position(21));
+    batch.insert(b, Position(22));
+    batch.insert(a, Velocity(2));
+    batch.insert(b, Velocity(2));
+
+    let mut replay = Replay::new([TypeId::of::<Velocity>()]);
+    let undo = replay.restore(&batch, &batch, &next, |w, _| {
+        // Undoing the batch stamped both rows, including a first edit of b.
+        w.insert(a, Velocity(3));
+        w.insert(b, Velocity(3));
+    });
+    let earlier = replay.restore(&undo, &next, &first, |w, map| {
+        assert!(
+            map.is_none(),
+            "an adjacent value edit needs no full stamp carry"
+        );
+        w.insert(a, Velocity(4));
+    });
+    assert_eq!(earlier.get::<Position>(a), Some(&Position(1)));
+    assert_eq!(earlier.get::<Position>(b), Some(&Position(2)));
+    assert_eq!(earlier.get::<Velocity>(b), Some(&Velocity(3)));
+    let again = replay.restore(&earlier, &first, &next, |w, map| {
+        assert!(map.is_none());
+        w.insert(a, Velocity(5));
+    });
+    assert_eq!(again.get::<Position>(a), Some(&Position(11)));
+    assert_eq!(again.get::<Velocity>(a), Some(&Velocity(5)));
+    assert_eq!(again.get::<Velocity>(b), Some(&Velocity(3)));
+    assert_eq!(first.get::<Velocity>(b), None);
+}

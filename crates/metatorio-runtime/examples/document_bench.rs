@@ -4,6 +4,7 @@
 //! Use 10000 128 --inspection to resolve a page with a small or a 1 MiB inspector field.
 //! Use 10000 128 --settings to fill the undo log while editing defaults and overrides.
 //! Use 10000 127 --world to measure pinned native edits and history after deleting a subtree.
+//! Use 10000 127 --batch to undo scalar edits after a single bulk disable.
 //! The only output is JSON. Compare "signature" exactly, "ns" per operation.
 //! Default mode retains a full file projection for pinned/frame/first_read.
 //! repeat_read reuses that export while the revision is unchanged. Each reader
@@ -643,6 +644,88 @@ fn world_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     Ok(json!({"signature":sig,"ns":ns}))
 }
 
+// A catalog replacement makes all assembly rows incompatible. The review
+// disables them in one transaction. Their edit stamps must survive the rest
+// of the undo/redo sequence even though it only edits one unrelated row.
+fn batch_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
+    let steps = edits.min(127);
+    let target = Scope::Factory(F);
+    let mut state = RuntimeState::new(fixture(rows))?;
+    let start_doc = state.read_snapshot();
+    let last = MechanicId(99 + rows as u64);
+    for i in 0..steps - 1 {
+        assert!(
+            state
+                .dispatch(temperature(last, 180 + (i % 20) as i32))?
+                .changed
+        );
+    }
+    let mut rt = Runtime::new();
+    rt.replace_workspace(state)?;
+    let store = metatorio_data::store::PrototypeStore::load(&json!({
+        "recipe":{"iron-gear-wheel":{},"copper-cable":{},"electronic-circuit":{}},
+        "assembling-machine":{"assembling-machine-3":{"crafting_categories":["other"]}}
+    }))
+    .unwrap();
+    rt.install_context("bench".into(), store);
+    rt.set_active_context(Some("bench".into()));
+    let review = rt.machine_review_snapshot(P, target)?.inspect()?;
+    let mechanics: Vec<_> = review.issues.iter().map(|i| i.mechanic).collect();
+    assert!(mechanics.len() > rows / 2);
+    let changed = mechanics.len();
+    rt.dispatch_checked(
+        &review.guard,
+        AppMessage::DisableIncompatible {
+            project: P,
+            target,
+            mechanics,
+        },
+    )
+    .expect("apply reviewed rows");
+    let disabled = rt.state().read_snapshot();
+    let mut ns = json!({});
+    let mut receipts = Vec::with_capacity(2 * steps);
+    let start = Instant::now();
+    receipts.push(rt.undo()?);
+    ns["undo_batch"] = json!(start.elapsed().as_nanos());
+    let stamp = rt.state().revision;
+    let start = Instant::now();
+    for _ in 1..steps {
+        receipts.push(rt.undo()?);
+    }
+    ns["undo_row"] = json!(start.elapsed().as_nanos() / (steps - 1) as u128);
+    let restored = rt.state().read_snapshot();
+    let start = Instant::now();
+    for _ in 1..steps {
+        receipts.push(rt.redo()?);
+    }
+    ns["redo_row"] = json!(start.elapsed().as_nanos() / (steps - 1) as u128);
+    for snapshot in [&restored, &rt.state().read_snapshot()] {
+        let scope = snapshot.scope(P, target).unwrap();
+        for issue in &review.issues {
+            assert_eq!(scope.mechanic_version(issue.mechanic), Some(stamp));
+        }
+    }
+    let start = Instant::now();
+    receipts.push(rt.redo()?);
+    ns["redo_batch"] = json!(start.elapsed().as_nanos());
+    assert_eq!(start_doc.export_document(), restored.export_document());
+    let end = rt.state().read_snapshot();
+    assert_eq!(end.export_document(), disabled.export_document());
+    assert!(receipts.iter().all(|r| r.changed));
+    let mut sig = json!({"rows":rows,"changed":changed,"steps":steps,"receipts":checksum(&receipts),
+        "file":checksum(&end.export_document()),"revision":rt.state().revision});
+    let scope = end.scope(P, target).unwrap();
+    sig["versions"] = checksum(
+        &scope
+            .rows()
+            .map(|r| scope.mechanic_version(r.id))
+            .collect::<Vec<_>>(),
+    )
+    .into();
+    Ok(json!({"signature":sig,"ns":ns}))
+}
+
 fn main() -> Result<(), RuntimeError> {
     let mut args = std::env::args().skip(1);
     let rows = args
@@ -656,6 +739,7 @@ fn main() -> Result<(), RuntimeError> {
         Some(mode) if mode == "--inspection" => inspection_pages(rows, edits)?,
         Some(mode) if mode == "--settings" => settings_history(rows, edits)?,
         Some(mode) if mode == "--world" => world_history(rows, edits)?,
+        Some(mode) if mode == "--batch" => batch_history(rows, edits)?,
         Some(path) => online(rows, edits, path)?,
         None => run(rows, edits)?,
     };
