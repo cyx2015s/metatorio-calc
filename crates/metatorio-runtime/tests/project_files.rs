@@ -5,6 +5,9 @@ use metatorio_runtime::{
 };
 use std::fs;
 
+#[path = "project_files/persisted.rs"]
+mod persisted;
+
 #[test]
 fn bom_legacy_and_typed_documents_append_without_changing_existing_projects() {
     use metatorio_runtime::ProjectImport;
@@ -683,14 +686,14 @@ fn automatic_terms_and_subsequent_edits_share_the_same_safe_id_space() {
                 .unwrap(),
         )
         .unwrap();
-    let action = || AppMessage::Factory {
+    let add_term = |flow| AppMessage::Factory {
         project: ProjectId(1),
         factory: FactoryId(2),
         action: FactoryAction::Table(metatorio_runtime::TableAction::TargetExpression(
             TargetExpressionAction::AddTerm {
                 expression: TargetExpressionId(JS_MAX),
                 id: None,
-                flow: Default::default(),
+                flow,
                 coefficient: 1.0,
             },
         )),
@@ -702,7 +705,19 @@ fn automatic_terms_and_subsequent_edits_share_the_same_safe_id_space() {
             .term_id(0, 0)
             .unwrap()
     };
+    let mut control = state.clone();
+    let action = || add_term(metatorio_core::DualVar::Electricity);
+    // Rejected edits must not consume an ID, even at the safe integer limit.
+    assert!(
+        state
+            .dispatch(add_term(metatorio_core::DualVar::Unknown))
+            .is_err()
+    );
     let created = state.dispatch(action()).unwrap().created;
+    assert_eq!(
+        created.target_terms,
+        control.dispatch(action()).unwrap().created.target_terms
+    );
     let first = first_term(&state);
     assert_eq!(created.target_terms, [first]);
     let ids = stable_ids(&state);
@@ -813,7 +828,7 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
     let target = edit(FactoryAction::Table(
         metatorio_runtime::TableAction::Target(TargetAction::Add {
             id: Some(TargetId(25)),
-            flow: Default::default(),
+            flow: metatorio_core::DualVar::Electricity,
             amount: 0.0,
         }),
     ));
@@ -830,7 +845,7 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
     let input = edit(FactoryAction::Table(
         metatorio_runtime::TableAction::ExternalInput(ExternalInputAction::Add {
             id: Some(ExternalInputId(u64::MAX)),
-            flow: Default::default(),
+            flow: metatorio_core::DualVar::Electricity,
             penalty: 1.0,
         }),
     ));

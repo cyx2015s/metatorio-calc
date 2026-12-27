@@ -188,12 +188,7 @@ impl ProjectImport {
                 .map(|f| (&f.budgets, false))
                 .chain(project.universes.iter().map(|u| (&u.budgets, true)));
             for (budgets, located) in scopes {
-                if budgets
-                    .iter()
-                    .any(|b| matches!(b.metric, crate::analysis::Indicator::Linear(_)))
-                {
-                    crate::analysis::Budget::validate_edit(&[], None, budgets, located)?;
-                }
+                crate::analysis::Budget::validate_persisted(budgets, located)?;
             }
         }
         Ok(Self(Contents::Current(document)))
@@ -303,7 +298,7 @@ pub fn stage_document_file(
     } = document;
     supported_version(*schema_version)?;
     for project in projects {
-        crate::state::validate_project_settings(project)?;
+        project.validate_persisted()?;
     }
     let snapshot = Snapshot {
         schema_version: document.required_schema_version(),

@@ -93,22 +93,6 @@ impl Default for RuntimeState {
     }
 }
 
-// An in-memory layer may have been decoded by another host's registry.
-// Reject incompatible components before reserving IDs or publishing any entity.
-pub(crate) fn validate_project_settings(project: &ProjectDocument) -> Result<(), RuntimeError> {
-    let registry = crate::settings::builtin_settings();
-    registry.check_persisted_defaults(project)?;
-    for layer in project
-        .factories
-        .iter()
-        .map(|factory| &factory.overrides)
-        .chain(project.universes.iter().map(|universe| &universe.overrides))
-    {
-        registry.validate_layer(layer)?;
-    }
-    Ok(())
-}
-
 impl RuntimeState {
     pub fn new(document: AppDocument) -> Result<Self, RuntimeError> {
         Self::with_document_and_inspectors(document, Default::default())
@@ -119,7 +103,7 @@ impl RuntimeState {
         registry: crate::settings::InspectionRegistry,
     ) -> Result<Self, RuntimeError> {
         for p in &mut document.projects {
-            validate_project_settings(p)?;
+            p.validate_persisted()?;
             registry.bind_project(p)?;
         }
         Ok(Self::from_validated(document, Arc::new(registry)))

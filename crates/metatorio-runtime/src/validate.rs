@@ -557,13 +557,28 @@ pub(crate) fn require_flow(store: &PrototypeStore, flow: &DualVar) -> Result<(),
     check_flow(Some(store), flow)
 }
 
+/// Even a draft that cannot currently be solved must round-trip its key.
+/// Solver-only variables have no file representation. JSON maps NaN to null.
+pub(crate) fn persisted_flow(flow: &DualVar) -> Result<(), RuntimeError> {
+    match flow {
+        DualVar::Internal(_) => Err(RuntimeError::InvalidValue(
+            "工程不能引用求解器的内部平衡行".into(),
+        )),
+        DualVar::HeatAt { temperature } if !temperature.0.is_finite() => {
+            Err(RuntimeError::InvalidValue("供热温度必须是有限数".into()))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn check_flow(store: Option<&PrototypeStore>, flow: &DualVar) -> Result<(), RuntimeError> {
+    // This private key must never end up in a serializable diagnostic.
+    if flow.internal() {
+        return persisted_flow(flow);
+    }
     // FluidHeat/FluidFuel allow an empty filter. HeatSupply also has
     // established expression and external price semantics.
     let result = match (flow, store) {
-        (DualVar::Internal(_), _) => Err(RuntimeError::InvalidValue(
-            "不能编辑求解器的内部平衡行".into(),
-        )),
         (DualVar::Unknown, _) => Err(RuntimeError::InvalidValue(
             "流未指定：目标 / 外部输入必须给出具体的物品、流体或实体".into(),
         )),

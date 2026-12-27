@@ -1,6 +1,7 @@
 //! The two kinds of factory share the same document operations. Native
 //! Factorio coefficients and candidate expansion stay in metatorio-core.
 use super::*;
+mod persisted;
 use crate::document::{FrozenRows, MechanicRows};
 use crate::document::{LocatedExternalInput, UniverseMechanicEntry};
 use metatorio_core::{DualVar, LocatedDualVar, OrbitalCargoMechanic};

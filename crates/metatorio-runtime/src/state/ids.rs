@@ -1,9 +1,7 @@
 //! Stable document addresses. LP variables and virtual mechanisms use their
 //! own ID schemes and never pass through this file or edit boundary.
 
-use super::{
-    AppDocument, Edit, ProjectDocument, RuntimeError, RuntimeState, validate_project_settings,
-};
+use super::{AppDocument, Edit, ProjectDocument, RuntimeError, RuntimeState};
 use std::collections::{BTreeSet, HashSet};
 use std::iter::once;
 
@@ -176,7 +174,7 @@ impl RuntimeState {
             return Ok(());
         }
         for p in &mut imported.projects {
-            validate_project_settings(p)?;
+            p.validate_persisted()?;
             self.inspection_registry().bind_project(p)?;
         }
         let mut edit = self.transaction();
@@ -222,7 +220,7 @@ impl RuntimeState {
         &mut self,
         mut project: ProjectDocument,
     ) -> Result<super::DispatchResult, RuntimeError> {
-        validate_project_settings(&project)?;
+        project.validate_persisted()?;
         self.inspection_registry().bind_project(&mut project)?;
         let mut edit = self.transaction();
         project.id = edit.allocate_id();

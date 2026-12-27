@@ -153,7 +153,43 @@ impl Indicator {
 }
 
 impl Budget {
+    // Preserve finite legacy drafts. A linear definition, on the other hand,
+    // has always required structural and scope checks at the file boundary.
+    pub(crate) fn validate_persisted(budgets: &[Self], located: bool) -> Result<(), RuntimeError> {
+        if budgets
+            .iter()
+            .any(|b| matches!(b.metric, Indicator::Linear(_)))
+        {
+            return Self::validate_edit(&[], None, budgets, located);
+        }
+        for (i, budget) in budgets.iter().enumerate() {
+            budget
+                .check_storage()
+                .map_err(|e| RuntimeError::InvalidValue(format!("预算 {}：{e}", i + 1)))?;
+        }
+        Ok(())
+    }
+
+    fn check_storage(&self) -> Result<(), RuntimeError> {
+        for (key, value) in [
+            ("min", self.min),
+            ("max", self.max),
+            ("penalty", self.penalty),
+        ] {
+            if value.is_some_and(|n| !n.is_finite()) {
+                return Err(RuntimeError::InvalidValue(format!(
+                    "预算 {key} 必须是有限数"
+                )));
+            }
+        }
+        if let Indicator::Supply(r) = &self.metric {
+            crate::validate::persisted_flow(&r.flow)?;
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<(), RuntimeError> {
+        self.check_storage()?;
         if let Indicator::Linear(metric) = &self.metric {
             metric.validate()?;
         }
@@ -161,9 +197,8 @@ impl Budget {
             return Err(RuntimeError::InvalidValue("请指定排放物".into()));
         }
         if self.min.is_none() && self.max.is_none()
-            || self.min.into_iter().chain(self.max).any(|v| !v.is_finite())
             || self.min.zip(self.max).is_some_and(|(lo, hi)| lo > hi)
-            || self.penalty.is_some_and(|v| !v.is_finite() || v <= 0.)
+            || self.penalty.is_some_and(|v| v <= 0.)
             || self.penalty.is_some() && self.metric == Indicator::Cost
         {
             return Err(RuntimeError::InvalidValue(
