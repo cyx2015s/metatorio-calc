@@ -173,3 +173,86 @@ fn switching_devices_keeps_the_explicit_fluid_available_for_repair() {
         assert_eq!(issues(&rt, target).len(), 1);
     }
 }
+
+#[test]
+fn changing_work_keeps_a_manual_pair_but_never_guesses_a_new_machine_from_missing_categories() {
+    let output = json!([{"type":"item","name":"part","amount":1}]);
+    let raw = json!({
+        "item":{"part":{}},
+        "module":{"gain":{"category":"boost","effect":{"speed":0.2}}},
+        "recipe":{"first":{"results":output},"second":{"results":output}},
+        "assembling-machine":{
+            "legacy":{"crafting_speed":2,"module_slots":1,"energy_source":{"type":"void"}},
+            "fixed":{"crafting_speed":1,"fixed_recipe":"first","energy_source":{"type":"void"}},
+            "mill":{"crafting_speed":1,"crafting_categories":["crafting"],"energy_source":{"type":"void"}}
+        },
+        "resource":{
+            "first":{"category":"hard","minable":{"mining_time":1,"result":"part"}},
+            "second":{"minable":{"mining_time":1,"result":"part"}}
+        },
+        "mining-drill":{
+            "unlisted":{"mining_speed":1,"module_slots":1,"energy_source":{"type":"void"}},
+            "hard-only":{"mining_speed":1,"resource_categories":["hard"],"energy_source":{"type":"void"}},
+            "drill":{"mining_speed":1,"resource_categories":["basic-solid"],"energy_source":{"type":"void"}}
+        }
+    });
+    for target in [Factory(F), Universe(U)] {
+        for (action, manual, incompatible, replacement) in [
+            (
+                MechanicAction::SetRecipe("second".into()),
+                "legacy",
+                "fixed",
+                "mill",
+            ),
+            (
+                SetResource("second".into()),
+                "unlisted",
+                "hard-only",
+                "drill",
+            ),
+        ] {
+            for machine in [manual, incompatible, "removed", ""] {
+                let mut row = if matches!(action, SetResource(_)) {
+                    json!({"type":"mining","resource":"first","machine":IdWithQuality::from(machine)})
+                } else {
+                    recipe(machine, "first")
+                };
+                if machine == manual {
+                    row["module_config"] = json!({"modules":[IdWithQuality::from("gain")]});
+                }
+                let mut doc = document(row, true);
+                // A manually compatible host is not automatically eligible, even when preferred.
+                doc.projects[0].planning.machine_preferences = vec![manual.into()];
+                let mut rt = Runtime::from_document(doc).unwrap();
+                rt.install_context("game".into(), PrototypeStore::load(&raw).unwrap());
+                let before = rt.state().read_snapshot();
+                let original = before.scope(P, target).unwrap().row(0).local().unwrap();
+                rt.dispatch(edit(target, action.clone())).unwrap();
+                let row = rt
+                    .state()
+                    .read_scope(P, target)
+                    .unwrap()
+                    .row(0)
+                    .local()
+                    .unwrap();
+                let expected = if machine == manual {
+                    manual
+                } else {
+                    replacement
+                };
+                assert_eq!(row.machine.unwrap().id, expected, "{target:?} {machine}");
+                assert_eq!(
+                    row.recipe.map(|r| &r.id).or(row.resource).unwrap(),
+                    "second"
+                );
+                assert_eq!(row.modules, original.modules);
+                assert!(issues(&rt, target).is_empty());
+                rt.undo().unwrap();
+                assert_eq!(
+                    rt.state().read_scope(P, target).unwrap().row(0).local(),
+                    Some(original)
+                );
+            }
+        }
+    }
+}

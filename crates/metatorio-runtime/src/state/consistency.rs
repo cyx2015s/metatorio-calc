@@ -5,9 +5,7 @@ use crate::prototype::effective_module_slots;
 use crate::settings::{SettingField as _, fields};
 use metatorio_core::{DualVar, IdWithQuality, mechanic::MechanicComponents};
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord};
-use metatorio_data::{
-    CraftingMachineComponent, MiningDrillComponent, RecipeComponent, ResourceEntityComponent,
-};
+use metatorio_data::{MiningDrillComponent, RecipeComponent, ResourceEntityComponent};
 
 impl Edit<'_> {
     pub(super) fn replace_mechanic(
@@ -100,7 +98,7 @@ pub(super) fn apply_field(
     // machine choice has already passed the pair check in Production::machine.
     let selected = if selection {
         let prefs = state.setting::<fields::MachinePreferences>(project, Some(scope))?;
-        select_machine(current, store, prefs)
+        select_machine(mechanic, current, store, prefs)
     } else {
         None
     };
@@ -112,22 +110,14 @@ pub(super) fn apply_field(
     Ok(true)
 }
 
-// A compatible machine always wins. Otherwise prefer the first compatible
-// user preference, then the fastest machine, breaking ties by prototype ID.
+// For a new machine, try preferences before the fastest candidate, breaking
+// ties by prototype ID. Both paths need positive evidence of compatibility.
 fn choose(
     current: &IdWithQuality,
     store: &PrototypeStore,
     prefs: &[IdWithQuality],
     score: impl Fn(PrototypeRecord<'_>) -> Option<f64>,
 ) -> Option<IdWithQuality> {
-    if !current.id.is_empty()
-        && store
-            .get(PrototypeGroup::Entity, &current.id)
-            .and_then(&score)
-            .is_some()
-    {
-        return None;
-    }
     let compatible = prefs.iter().find(|p| {
         store
             .get(PrototypeGroup::Entity, &p.id)
@@ -163,31 +153,41 @@ fn choose(
 }
 
 fn select_machine(
+    id: MechanicId,
     row: MechanicComponents<'_>,
     store: &PrototypeStore,
     prefs: &[IdWithQuality],
 ) -> Option<IdWithQuality> {
     let current = row.machine?;
+    // Keep an existing machine under the same rules as a manual choice,
+    // even if a reduced dump omits its categories. Ok(None) means we
+    // couldn't resolve a physical pair, so still try to find a replacement.
+    if !current.id.is_empty()
+        && matches!(
+            crate::validate::machine_pair(store, id, row, &current.id),
+            Ok(Some(_))
+        )
+    {
+        return None;
+    }
     match (row.recipe, row.resource) {
         (Some(selected), _) => {
             let recipe = store
-                .get(PrototypeGroup::Recipe, &selected.id)
-                .and_then(|r| r.component::<RecipeComponent>());
+                .get(PrototypeGroup::Recipe, &selected.id)?
+                .component::<RecipeComponent>()?;
             choose(current, store, prefs, |record| {
-                let machine = match recipe {
-                    Some(recipe) => record.candidate_for_recipe(&selected.id, recipe)?,
-                    None => record.component::<CraftingMachineComponent>()?,
-                };
-                Some(machine.crafting_speed)
+                record
+                    .candidate_for_recipe(&selected.id, recipe)
+                    .map(|m| m.crafting_speed)
             })
         }
         (_, Some(selected)) => {
             let resource = store
-                .get(PrototypeGroup::Entity, selected)
-                .and_then(|r| r.component::<ResourceEntityComponent>());
+                .entity(selected)?
+                .component::<ResourceEntityComponent>()?;
             choose(current, store, prefs, |record| {
                 let drill = record.component::<MiningDrillComponent>()?;
-                (drill.supports_resource(resource?) == Some(true)).then_some(0.)
+                (drill.supports_resource(resource) == Some(true)).then_some(0.)
             })
         }
         _ => None,
