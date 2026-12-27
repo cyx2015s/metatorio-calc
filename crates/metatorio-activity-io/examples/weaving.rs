@@ -5,7 +5,7 @@
 use ecs_app::{App, order::Node};
 use metatorio_activity_io::{
     Failure, Fidelity, Mode, Model, NativeProgram, Outcome,
-    editor::{Change, Editor},
+    editor::{Change, Editor, FieldKind},
     loaders::{self, Loader, Loaders},
     project,
 };
@@ -20,8 +20,14 @@ enum Resource {
 struct Weaving(Program<Resource, &'static str>);
 
 fn demand(text: &str) -> Result<u16, Failure> {
-    text.strip_prefix("ribbon ")
-        .ok_or_else(|| Failure::invalid("expected a ribbon order"))?
+    let token = text
+        .strip_prefix("ribbon ")
+        .ok_or_else(|| Failure::invalid("expected a ribbon order"))?;
+    metres(token)
+}
+
+fn metres(token: &str) -> Result<u16, Failure> {
+    token
         .parse()
         .map_err(|_| Failure::invalid("expected an integer in 0..=65535"))
 }
@@ -75,9 +81,13 @@ fn install(app: &mut App) {
     app.provide::<Loaders>(Node::new("weaving", loader));
     let editor = Editor::with_writer(
         |text, fields| {
-            let mut length = f64::from(demand(text)?);
-            fields.number("length", "Ribbon", "m/hour", &mut length)?;
-            Ok(length)
+            let length = demand(text)?;
+            // Check the original token before a fractional order can round to
+            // a whole metre. The shared numeric control still owns the form.
+            let requested = fields.pending_value("length").map(metres);
+            let mut display = f64::from(length);
+            fields.number("length", "Ribbon", "m/hour", &mut display)?;
+            requested.unwrap_or(Ok(length))
         },
         |length| Ok(format!("ribbon {length}")),
     );
@@ -91,6 +101,10 @@ fn main() {
         .try_finish(Loaders::assemble)
         .unwrap();
     let order = "ribbon 7";
+    let initial = loaders.configure("weaving", order.into(), vec![]).unwrap();
+    assert!(initial.document.is_none() && initial.preview.is_none());
+    assert_eq!(initial.fields[0].value, "7");
+    assert!(matches!(&initial.fields[0].kind, FieldKind::Number { unit } if unit == "m/hour"));
     let edit = |value: &str| {
         let change = Change {
             id: "length".into(),
@@ -101,7 +115,25 @@ fn main() {
     let edited = edit("8").unwrap();
     assert_eq!(edited.document.as_deref(), Some("ribbon 8"));
     assert_eq!(edited.fields[0].value, "8");
-    assert_eq!(edit("1.5").unwrap_err().code, "invalid-model");
+    assert_eq!(edit("0").unwrap().document.as_deref(), Some("ribbon 0"));
+    assert_eq!(
+        edit("65535").unwrap().document.as_deref(),
+        Some("ribbon 65535")
+    );
+    assert_eq!(edit("eight").unwrap_err().code, "invalid-change");
+    for invalid in [
+        "1.5",
+        "11.0000000000000001",
+        "7.99999999999999999",
+        "-1",
+        "65536",
+    ] {
+        assert_eq!(
+            edit(invalid).unwrap_err().code,
+            "invalid-model",
+            "{invalid}"
+        );
+    }
     let preview = loaders
         .evaluate("weaving", order.into(), Mode::Preview, false)
         .unwrap();
