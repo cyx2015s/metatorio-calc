@@ -3,11 +3,15 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     FactoryId, MechanicKind, ProjectId, UniverseId,
     analysis::AnalysisScope,
-    auto_plan::{EnumerateOptions, enumerate_all},
     message::{AppMessage, ProjectAction},
     settings::fields::ReactorNeighbours,
-    solve::{Runtime, SolveStatus, make_game_state},
+    solve::Runtime,
     state::read::{ReadContent, ReadScope},
+};
+#[cfg(feature = "highs")]
+use metatorio_runtime::{
+    auto_plan::{EnumerateOptions, enumerate_all},
+    solve::{SolveStatus, make_game_state},
 };
 use serde_json::{Value, json};
 fn dump() -> Value {
@@ -69,15 +73,6 @@ fn setup() -> (Runtime, ProjectId, FactoryId) {
         action: ProjectAction::SetAllAccessible { enabled: true },
     })
     .unwrap();
-    if metatorio_solver::LpSolver::Soplex.is_available() {
-        rt.dispatch(AppMessage::Project {
-            project,
-            action: ProjectAction::SetSolver {
-                solver: metatorio_solver::LpSolver::Soplex,
-            },
-        })
-        .unwrap();
-    }
     (rt, project, factory)
 }
 
@@ -135,6 +130,7 @@ fn hidden_neighbour_estimates_validate_persist_undo_and_invalidate_snapshots() {
         5
     );
 }
+#[cfg(feature = "highs")]
 #[test]
 fn enumeration_uses_overridden_temperatures_and_major_quality() {
     let (mut rt, project, _) = setup();
@@ -170,6 +166,7 @@ fn enumeration_uses_overridden_temperatures_and_major_quality() {
             .any(|m| matches!(m,Mechanic::Reactor(r) if r.neighbours.is_none()))
     );
 }
+#[cfg(feature = "highs")]
 #[test]
 fn automatic_planning_and_writeback_can_supply_net_fusion_electricity() {
     let (mut rt, p, f) = setup();
@@ -239,6 +236,7 @@ fn both_new_mechanisms_are_editable_in_factories_and_universe_locations() {
     );
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn universe_auto_plan_uses_fusion_and_inherits_project_estimates() {
     let (mut rt, p, _) = setup();

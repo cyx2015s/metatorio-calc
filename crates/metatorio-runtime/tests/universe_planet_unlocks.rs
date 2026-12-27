@@ -1,3 +1,5 @@
+#![cfg(feature = "highs")]
+
 use metatorio_core::{Accessible, LocatedMechanic};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
@@ -50,13 +52,6 @@ fn setup(
     ] {
         runtime
             .dispatch(action(ProjectAction::AddMilestone { node, unlocked }))
-            .unwrap();
-    }
-    if metatorio_solver::LpSolver::Soplex.is_available() {
-        runtime
-            .dispatch(action(ProjectAction::SetSolver {
-                solver: metatorio_solver::LpSolver::Soplex,
-            }))
             .unwrap();
     }
     send(

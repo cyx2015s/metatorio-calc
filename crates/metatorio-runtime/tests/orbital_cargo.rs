@@ -9,16 +9,6 @@ use metatorio_runtime::{
 };
 use serde_json::json;
 
-fn solver() -> metatorio_solver::LpSolver {
-    #[cfg(feature = "soplex")]
-    {
-        metatorio_solver::LpSolver::Soplex
-    }
-    #[cfg(not(feature = "soplex"))]
-    {
-        metatorio_solver::LpSolver::Microlp
-    }
-}
 fn cargo() -> OrbitalCargoMechanic {
     OrbitalCargoMechanic {
         location: Location::planet("a"),
@@ -33,7 +23,6 @@ fn runtime() -> Runtime {
 }
 fn with_universe(configure: impl FnOnce(&mut metatorio_runtime::UniverseDocument)) -> Runtime {
     let mut doc:AppDocument=serde_json::from_value(json!({"projects":[{"id":1,"settings":{"all_accessible":true,"quality_limit":"rare"},"planning":{"preserve_existing_mechanics":false},"universes":[{"id":3,"strict_source":true,"targets":[{"id":4,"flow":{"location":{"kind":"planet","name":"b"},"flow":{"Item":{"id":"ore","quality":"rare"}}},"amount":100}],"external_inputs":[{"id":5,"flow":{"location":{"kind":"planet","name":"a"},"flow":{"Item":{"id":"ore","quality":"rare"}}},"penalty":0},{"id":6,"flow":{"location":{"kind":"planet","name":"a"},"flow":"RocketWeightCapacity"},"penalty":0}]}]}]})).unwrap();
-    doc.projects[0].settings.solver = solver();
     configure(&mut doc.projects[0].universes[0]);
     let mut r = Runtime::from_document(doc).unwrap();
     r.install_context("cargo".into(), store());
@@ -156,6 +145,7 @@ fn no_hidden_delivery_and_disabled_drop_cannot_satisfy_target() {
         UniverseSolveStatus::NotSolved { .. }
     ));
 }
+#[cfg(feature = "highs")]
 #[test]
 fn joint_planning_writes_both_directions_with_actual_delivery_cost() {
     let mut r = runtime();
@@ -220,6 +210,7 @@ fn default_prices_match_50kg_and_50_item_stack_examples() {
     assert_eq!(down[0].1, 1.28);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn project_price_overrides_roundtrip_and_reach_joint_planning() {
     use metatorio_runtime::document::OrbitalTransportCosts;
@@ -372,6 +363,7 @@ fn drop_spoil_penalty_uses_ticks_and_quality_but_exports_are_unaffected() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn spoil_penalty_reaches_joint_planning_and_written_mechanic_cost() {
     let mut r = runtime();

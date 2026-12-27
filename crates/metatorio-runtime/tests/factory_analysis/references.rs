@@ -41,6 +41,7 @@ fn rejected<T>(result: Result<T, RuntimeError>, name: &str) {
     assert!(error.to_string().contains(name), "{error}");
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn check_axes_and_caps_before_any_enumeration_or_commit() {
     let metric = Indicator::Machine(id("assembler-typo"));

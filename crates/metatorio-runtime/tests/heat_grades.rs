@@ -176,6 +176,7 @@ fn prices(rt: &Runtime, scope: AnalysisScope) -> PriceReport {
     p
 }
 
+#[cfg(feature = "highs")]
 fn exchanger(t: f64) -> Runtime {
     let store = PrototypeStore::load(&json!({
         "planet": {"nauvis": {}, "remote": {}},
@@ -223,6 +224,7 @@ fn exchanger(t: f64) -> Runtime {
     build_runtime(store, factory, false)
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn exchanger_matches_engine_at_zero_partial_and_rated_heat() {
     // Factorio 2.1.25, SE 0.7.64. A 1 MJ/°C buffer at 5001 °C allows
@@ -287,6 +289,7 @@ fn exchanger_matches_engine_at_zero_partial_and_rated_heat() {
         close(cost - equipment, 60.);
     }
 }
+#[cfg(feature = "highs")]
 #[test]
 fn a_limited_warm_source_and_a_hot_source_can_split_the_same_exchanger_duty() {
     let mut rt = exchanger(5001.);
@@ -348,6 +351,7 @@ fn a_limited_warm_source_and_a_hot_source_can_split_the_same_exchanger_duty() {
     close(p.budgets[0].usage.value, 30.);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn automatic_plan_replays_the_required_heat_source_despite_cheap_low_grade_imports() {
     let mut rt = fixture(&[], &[("hot", 1.)], &[heat(1000.)], false);

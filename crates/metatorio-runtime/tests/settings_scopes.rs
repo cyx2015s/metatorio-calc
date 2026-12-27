@@ -551,6 +551,7 @@ fn detached_quality_limits_bound_only_their_own_requirements() {
     assert_eq!(ceiling(&r), [1, 1, 0]);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn local_preservation_and_candidate_settings_are_used_by_both_publication_paths() {
     for s in [A, U] {

@@ -243,7 +243,7 @@ impl Slots {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "highs"))]
 mod tests {
     use super::*;
     use std::collections::HashSet;

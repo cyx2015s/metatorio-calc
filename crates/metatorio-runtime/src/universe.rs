@@ -1079,6 +1079,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "highs")]
     #[test]
     fn vanilla_factory_auto_plan_iron_plate() {
         use crate::document::{
@@ -1139,6 +1140,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "highs")]
     #[test]
     #[ignore = "full global strict LP; Rust backend takes minutes, run with --release --ignored"]
     fn vanilla_universe_auto_plan_iron_plate() {
@@ -1200,6 +1202,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "highs")]
     #[test]
     #[ignore = "full vanilla universe auto-plan (33k candidates); run with --release --ignored"]
     fn vanilla_auto_plan_finds_quantum_processor_without_target_location() {

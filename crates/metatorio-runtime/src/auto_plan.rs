@@ -1253,7 +1253,7 @@ pub fn mechanic_accessible(
 }
 
 /// 旧版先展开后过滤的对照实现。实际规划在展开前按配方检查一次。
-#[cfg(test)]
+#[cfg(all(test, feature = "highs"))]
 pub(crate) fn filter_accessible_candidates(
     store: &PrototypeStore,
     accessible: &Accessibility,
@@ -1323,7 +1323,7 @@ pub fn recipe_unlocked(store: &PrototypeStore, accessible: &Accessibility, name:
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "highs"))]
 mod tests {
     use super::*;
 

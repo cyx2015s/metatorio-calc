@@ -1,9 +1,11 @@
 use metatorio_data::store::PrototypeStore;
+#[cfg(feature = "highs")]
+use metatorio_runtime::message::{PlanningAction, ProjectAction, UniverseAction};
 use metatorio_runtime::{
     analysis::AnalysisScope,
     document::AppDocument,
     id::{FactoryId, ProjectId, UniverseId},
-    message::{AppMessage, PlanningAction, ProjectAction, UniverseAction},
+    message::AppMessage,
     solve::Runtime,
     state::read::{ReadScope, ReadSnapshot},
 };
@@ -19,7 +21,7 @@ fn setup(factory: Value, universe: Value) -> Runtime {
 }
 
 fn setup_with(factory: Value, universe: Value, preserve: bool) -> Runtime {
-    let doc:AppDocument=serde_json::from_value(json!({"projects":[{"id":1,"settings":{"all_accessible":true,"solver":"microlp"},"planning":{"preserve_existing_mechanics":preserve},"factories":[factory],"universes":[universe]}]})).unwrap();
+    let doc:AppDocument=serde_json::from_value(json!({"projects":[{"id":1,"settings":{"all_accessible":true},"planning":{"preserve_existing_mechanics":preserve},"factories":[factory],"universes":[universe]}]})).unwrap();
     open(doc)
 }
 
@@ -41,6 +43,7 @@ fn local() -> Value {
 fn location() -> Value {
     json!({"kind":"planet","name":"nauvis"})
 }
+#[cfg(feature = "highs")]
 #[test]
 fn expression_conversion_parity() {
     let narrow = json!({"Fluid":{"name":"steam","temperature":[165,165]}});
@@ -71,6 +74,7 @@ fn expression_conversion_parity() {
     ));
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn equivalent_replacement_plan_preserves_original_ids_without_history_noise() {
     let item = json!({"Item":{"id":"plate","quality":"normal"}});
@@ -108,6 +112,7 @@ fn edit_side_effects_parity() {
     assert!(format!("{:?}", b.commands).contains("RepairUniverseMechanic"));
     assert!(format!("{:?}", b.commands).contains("RecomputeUniverse"));
 }
+#[cfg(feature = "highs")]
 #[test]
 fn auto_plan_commit_parity() {
     let item = json!({"Item":{"id":"plate","quality":"normal"}});
@@ -174,6 +179,7 @@ fn invalid_location_parity() {
     assert!(b.is_err());
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn rare_transfer_candidate_parity() {
     let plate = json!({"Item":{"id":"plate","quality":"rare"}});
@@ -273,6 +279,7 @@ fn universe_cleanup_is_one_undoable_commit_and_keeps_tiny_support() {
     );
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn cancelled_universe_planning_never_mutates_document() {
     let runtime = setup(json!({"id":2}), json!({"id":3}));
@@ -321,6 +328,7 @@ fn headless_cleanup_executes_the_universe_command() {
     );
 }
 
+#[cfg(feature = "highs")]
 #[test]
 #[cfg(not(feature = "clarabel"))]
 fn unsupported_backend_is_not_relabelled_as_infeasible() {

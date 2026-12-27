@@ -3,10 +3,9 @@ use metatorio_core::{
     Context, DualVar, GameState, IdWithQuality, Mechanic, SolarMechanic, solar_balance,
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{
-    auto_plan::{EnumerateOptions, enumerate_all},
-    solve::apply_environment_to_game_state,
-};
+#[cfg(feature = "highs")]
+use metatorio_runtime::auto_plan::{EnumerateOptions, enumerate_all};
+use metatorio_runtime::solve::apply_environment_to_game_state;
 use serde_json::json;
 
 fn fixture() -> PrototypeStore {
@@ -134,6 +133,7 @@ fn custom_property_overrides_orbit_coefficient_and_environment_switch_resets_sta
     );
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn orbit_enumeration_works_without_any_accumulator_prototype() {
     let store = PrototypeStore::load(&json!({
@@ -211,6 +211,7 @@ fn real_assets_match_ground_and_orbit_power() {
 
 // Raw nameplate power still ranks viable alternatives. Neither an unavailable
 // storage pair nor a panel whose local coefficient is zero can fill a slot.
+#[cfg(feature = "highs")]
 #[test]
 fn unusable_panels_dont_displace_working_choices_before_the_user_limit() {
     let store = PrototypeStore::load(&json!({

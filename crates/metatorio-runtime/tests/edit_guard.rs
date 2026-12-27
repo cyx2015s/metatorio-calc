@@ -471,6 +471,7 @@ fn a_blueprint_uses_the_captured_store_for_its_dump_and_its_graph() {
 #[path = "edit_guard/inputs.rs"]
 mod inputs;
 
+#[cfg(feature = "highs")]
 #[test]
 fn replanning_matches_duplicate_rows_individually_and_keeps_the_surviving_editor() {
     let mut r = fixture();

@@ -331,6 +331,7 @@ fn frontier_caps_are_persistent_undoable_and_bound_to_the_input_snapshot() {
     close(cost(&mut rt), f.points[0].y);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn auto_candidates_are_not_written_until_confirmation() {
     let mut rt = fixture();
@@ -504,6 +505,7 @@ fn invalid_budget_edits_are_rejected_before_history_or_document_changes() {
     assert_eq!(rt.state.revision, revision);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn new_recipe_columns_use_the_current_dual_and_never_assume_unknown_inputs_are_free() {
     let mut rt = fixture();
@@ -569,6 +571,7 @@ fn new_recipe_columns_use_the_current_dual_and_never_assume_unknown_inputs_are_f
     assert_untouched(&rt, &before);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn quotes_never_borrow_a_price_from_another_location() {
     let mut rt = fixture();
@@ -606,6 +609,7 @@ fn quotes_never_borrow_a_price_from_another_location() {
     assert_untouched(&rt, &before);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn indexed_quotes_match_full_column_valuation_and_reject_replaced_inputs() {
     let mut rt = fixture();

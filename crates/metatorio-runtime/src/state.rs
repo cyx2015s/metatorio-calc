@@ -2930,6 +2930,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "highs")]
     #[test]
     fn preserving_auto_plan_appends_without_changing_existing_ids_or_enabled_flags() {
         let (mut state, project, factory) = state_with_factory();
@@ -2997,6 +2998,7 @@ mod tests {
     /// - 机制等价但未严格供给 → **不动机制列表**（保住机制 id，前端选择态不失效），
     ///   只补标记（仍要落盘 + 重解，因为求解语义变了）；
     /// - 机制等价且已严格供给 → `changed = false`、无副作用命令（调用方可直接重解）。
+    #[cfg(feature = "highs")]
     #[test]
     fn auto_plan_writeback_forces_strict_source() {
         let (mut state, project, factory) = state_with_factory();

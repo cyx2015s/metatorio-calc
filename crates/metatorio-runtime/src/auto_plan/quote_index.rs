@@ -321,7 +321,7 @@ fn matching_ranks(
     check_solve_cancelled()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "highs"))]
 mod rank_tests {
     use super::*;
 

@@ -84,6 +84,7 @@ fn check_error(rt: &mut Runtime, problem: &str) {
     assert!(!expanded(rt));
 }
 
+#[cfg(feature = "highs")]
 fn preserve_existing(rt: &mut Runtime) {
     rt.dispatch(AppMessage::Project {
         project: P,
@@ -94,6 +95,7 @@ fn preserve_existing(rt: &mut Runtime) {
     .unwrap();
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn no_phantom_output_and_no_preserved_plan_commit_for_invalid_active_rows() {
     for (row, problem) in [
@@ -165,6 +167,7 @@ fn editor_preserves_the_unmatched_row_and_replaces_only_with_a_compatible_machin
     );
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn fixed_recipe_and_partial_legacy_prototypes_do_not_turn_into_blanket_exclusions() {
     for row in [

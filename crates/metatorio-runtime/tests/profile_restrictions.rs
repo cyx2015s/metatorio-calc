@@ -2,13 +2,12 @@
 //! table must not turn off force restrictions in solvers or old documents.
 use metatorio_core::{Accessible, DualVar, IdWithQuality, Location};
 use metatorio_data::profile::{context_id, prepare};
-use metatorio_runtime::{
-    analysis::{
-        AnalysisScope::{Factory, Universe},
-        Budget, Indicator, LinearIndicator, LinearTerm, Measure,
-    },
-    *,
+#[cfg(feature = "highs")]
+use metatorio_runtime::analysis::{
+    AnalysisScope::{Factory, Universe},
+    Budget, Indicator, LinearIndicator, LinearTerm, Measure,
 };
+use metatorio_runtime::*;
 use serde_json::{Value, json};
 
 const P: ProjectId = ProjectId(1);
@@ -25,6 +24,7 @@ fn replacement() -> Value {
     json!({"machine_replacements":[{"from":"press","to":"upgraded"}]})
 }
 
+#[cfg(feature = "highs")]
 fn reserved() -> Value {
     json!({"reserved_modules":["script-module"],"reserved_beacons":["script-tower"]})
 }
@@ -72,6 +72,7 @@ fn factory(action: FactoryAction) -> AppMessage {
     }
 }
 
+#[cfg(feature = "highs")]
 fn universe(action: UniverseAction) -> AppMessage {
     AppMessage::Universe {
         project: P,
@@ -92,6 +93,7 @@ fn reject<T>(outcome: Result<T, RuntimeError>, name: &str) {
     assert!(message.contains(name), "{name:?} missing in {message}");
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
     let disabled = json!({"disabled_recipes":["locked"]});
@@ -270,6 +272,7 @@ fn old_references_can_be_removed_without_unlocking_or_aliasing_them() {
     rt.dispatch(target(DualVar::Item("press".into()))).unwrap();
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn hard_caps_in_old_documents_do_not_become_free_on_other_machines() {
     for (rules, measure, key) in [
@@ -309,6 +312,7 @@ fn hard_caps_in_old_documents_do_not_become_free_on_other_machines() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn protected_flows_are_caught_before_aggregation_and_in_orbital_cargo() {
     let mut rt = runtime(reserved(), recipe("assemble", "upgraded"));

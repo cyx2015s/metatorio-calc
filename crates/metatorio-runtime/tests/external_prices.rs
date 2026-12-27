@@ -303,6 +303,7 @@ fn old_conflicting_prices_are_migrated_once_preserving_the_pre_migration_objecti
     assert_eq!(cost, 18.0);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn forged_snapshots_cannot_bypass_the_unique_price_rule() {
     let mut r = Runtime::from_document(base()).unwrap();

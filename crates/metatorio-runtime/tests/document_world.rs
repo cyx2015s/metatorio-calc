@@ -433,6 +433,7 @@ fn duplicated_scope_ids_in_a_dto_keep_all_owners_and_guard_the_first() {
     );
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
     // Public Rust constructors can contain duplicate sibling keys. The

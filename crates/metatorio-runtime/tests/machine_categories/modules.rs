@@ -112,6 +112,7 @@ fn switching_machines_retains_the_module_for_repair_and_undo_without_phantom_spe
     assert!(rt.dispatch(replace(1)).is_err());
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn invalid_saved_machine_modules_are_diagnosed_in_both_workspaces_and_preserve_mode() {
     for row in [
@@ -177,6 +178,7 @@ fn capacities_are_quality_aware_and_towers_cannot_borrow_slots_from_neighbours()
     assert_eq!(flow[&DualVar::Electricity], -6000.);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn incompatible_preferences_keep_bare_machines_and_valid_alternatives() {
     // The saved preferences include an invalid automatic tower that the editor rejects.

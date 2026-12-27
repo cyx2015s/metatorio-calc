@@ -1,5 +1,7 @@
 //! A liquid power source must bind the actual fluid before pricing the machine.
 //! No game dump is required. Run both normally and with METATORIO_FULL_ENUM_AUTOPLAN=1.
+#![cfg(feature = "highs")]
+
 use metatorio_core::{
     DualVar, Fuel, IdWithQuality, LocatedDualVar, LocatedMechanic, Location, Mechanic,
 };

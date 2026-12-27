@@ -1,5 +1,7 @@
 //! Run normally and with METATORIO_FULL_ENUM_AUTOPLAN=1. The same generator and
 //! item conversion must survive reachability checks, planning and replay.
+#![cfg(feature = "highs")]
+
 use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, LocatedMechanic, Location, Mechanic};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::*;

@@ -2,8 +2,11 @@
 //! a location's natural supply or a temperature grade used by the solution.
 
 use super::*;
+#[cfg(feature = "highs")]
 use metatorio_core::Accessible;
-use metatorio_runtime::universe::{UniverseSolveStatus, preview_universe};
+use metatorio_runtime::universe::UniverseSolveStatus;
+#[cfg(feature = "highs")]
+use metatorio_runtime::universe::preview_universe;
 use metatorio_solver::LpSolver;
 
 fn setup(
@@ -190,8 +193,7 @@ fn check_history(rt: &mut Runtime, before: ReadSnapshot) {
 }
 
 // These checks distinguish an exactly idle witness from an arbitrarily
-// small but necessary positive flow. Run them on vertex solvers. Clarabel
-// keeps a dense interior solution and has a separate replay check below.
+// small but necessary positive flow. Cleanup also runs on the other vertex solvers.
 #[cfg(any(feature = "highs", feature = "microlp", feature = "soplex"))]
 fn vertex_solvers() -> impl Iterator<Item = LpSolver> {
     [LpSolver::Highs, LpSolver::Microlp, LpSolver::Soplex]
@@ -300,12 +302,12 @@ fn stale_or_cancelled_cleanup_cannot_remove_later_edits() {
     assert_eq!(rt.state.revision, revision);
 }
 
-#[cfg(any(feature = "highs", feature = "microlp", feature = "soplex"))]
+#[cfg(feature = "highs")]
 #[test]
 fn unused_remote_cards_can_be_removed_without_invalidating_natural_supply_budgets() {
     for linear in [false, true] {
         for enabled in [false, true] {
-            let mut rt = setup(vertex_solvers().next().unwrap(), false, false, |project| {
+            let mut rt = setup(LpSolver::Highs, false, false, |project| {
                 let doc = &mut project.universes[0];
                 doc.mechanics.push(UniverseMechanicEntry {
                     id: MechanicId(88),
@@ -342,15 +344,23 @@ fn unused_remote_cards_can_be_removed_without_invalidating_natural_supply_budget
     }
 }
 
-#[cfg(any(feature = "highs", feature = "microlp", feature = "soplex"))]
+// Use the same backend for both models so differences are attributable
+// to candidate generation, not to how a solver selects an optimal basis.
+#[cfg(feature = "highs")]
+fn both_planners(check: impl Fn()) {
+    check();
+    metatorio_runtime::auto_plan::with_full_enumeration(check);
+}
+
+#[cfg(feature = "highs")]
 #[test]
 fn automatic_plans_preserve_only_a_needed_zero_load_temperature_witness() {
     // 500 -> 165 releases heat. 165 can then satisfy [120,200]. Removing the
     // unused recipe that observes 165 breaks this path in the compact LP.
-    for solver in vertex_solvers() {
+    both_planners(|| {
         for budgeted in [false, true] {
             for existing in [false, true] {
-                let mut rt = setup(solver, existing, true, |p| {
+                let mut rt = setup(LpSolver::Highs, existing, true, |p| {
                     if budgeted {
                         p.factories[0].budgets = vec![budget(Indicator::Machines)];
                         p.universes[0].budgets = vec![budget(Indicator::Machines)];
@@ -416,14 +426,15 @@ fn automatic_plans_preserve_only_a_needed_zero_load_temperature_witness() {
                 ));
             }
         }
-    }
+    });
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn disabled_factory_candidate_is_not_resurrected_to_supply_a_temperature() {
-    for solver in LpSolver::ALL.into_iter().filter(|s| s.is_available()) {
+    both_planners(|| {
         for budgeted in [false, true] {
-            let mut rt = setup(solver, true, true, |p| {
+            let mut rt = setup(LpSolver::Highs, true, true, |p| {
                 p.factories[0].mechanics.push(MechanicEntry {
                     id: MechanicId(99),
                     enabled: false,
@@ -439,14 +450,14 @@ fn disabled_factory_candidate_is_not_resurrected_to_supply_a_temperature() {
             assert_untouched(&rt, &before);
             assert_eq!(rt.state.revision, revision);
         }
-    }
+    });
 }
 
-#[cfg(any(feature = "highs", feature = "microlp", feature = "soplex"))]
+#[cfg(feature = "highs")]
 #[test]
 fn a_target_already_naming_its_grade_needs_no_temperature_witness() {
-    for solver in vertex_solvers() {
-        let mut rt = setup(solver, false, true, |p| {
+    both_planners(|| {
+        let mut rt = setup(LpSolver::Highs, false, true, |p| {
             p.factories[0].targets[1].flow = DualVar::Fluid {
                 name: "steam".into(),
                 temperature: [165, 165],
@@ -456,10 +467,10 @@ fn a_target_already_naming_its_grade_needs_no_temperature_witness() {
         assert!(matches!(f.status, SolveStatus::Solved { .. }));
         assert_eq!(f.report.temperature_witnesses, None);
         assert_eq!(ordinary(&rt.state.read_snapshot()).len(), 1);
-    }
+    });
 }
 
-#[cfg(any(feature = "highs", feature = "microlp", feature = "soplex"))]
+#[cfg(feature = "highs")]
 #[test]
 fn applying_a_candidate_vertex_retains_its_temperature_support() {
     for scope in [
@@ -519,6 +530,7 @@ fn an_axis_can_measure_a_real_remote_source_before_any_budget_has_been_saved() {
     );
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn measuring_a_supply_never_unlocks_a_planet_or_creates_a_nonexistent_source() {
     for locked in [false, true] {
@@ -552,11 +564,12 @@ fn measuring_a_supply_never_unlocks_a_planet_or_creates_a_nonexistent_source() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn a_temperature_witness_must_be_eligible_at_the_same_location() {
-    for solver in LpSolver::ALL.into_iter().filter(|s| s.is_available()) {
+    both_planners(|| {
         for budgeted in [true, false] {
-            let mut rt = setup(solver, false, true, |p| {
+            let mut rt = setup(LpSolver::Highs, false, true, |p| {
                 let u = &mut p.universes[0];
                 // The 165° recipe is only available on the pressurized planet.
                 // Both the 500° supply and [120,200] target are elsewhere.
@@ -572,14 +585,14 @@ fn a_temperature_witness_must_be_eligible_at_the_same_location() {
             assert_eq!(rt.state.revision, revision);
             assert_untouched(&rt, &before);
         }
-    }
+    });
 }
 
-#[cfg(any(feature = "highs", feature = "microlp", feature = "soplex"))]
+#[cfg(feature = "highs")]
 #[test]
 fn strict_sink_cooling_keeps_the_released_heat_and_the_temperature_witness() {
-    for solver in vertex_solvers() {
-        let mut rt = setup(solver, false, true, |p| {
+    both_planners(|| {
+        let mut rt = setup(LpSolver::Highs, false, true, |p| {
             let heat = DualVar::FluidHeat {
                 filter: "steam".into(),
             };
@@ -619,20 +632,21 @@ fn strict_sink_cooling_keeps_the_released_heat_and_the_temperature_witness() {
             .unwrap();
         close(heat.amount, 67000.);
         assert_eq!(u.report.temperature_witnesses, Some(1));
-    }
+    });
 }
 
-#[cfg(feature = "clarabel")]
+#[cfg(feature = "highs")]
 #[test]
-fn dense_backend_replays_without_cutting_small_positive_amounts() {
+fn planned_support_replays_without_cutting_small_positive_amounts() {
     for budgeted in [false, true] {
-        let mut rt = setup(LpSolver::Clarabel, false, true, |p| {
+        let mut rt = setup(LpSolver::Highs, false, true, |p| {
             if budgeted {
                 p.factories[0].budgets = vec![budget(Indicator::Machines)];
                 p.universes[0].budgets = vec![budget(Indicator::Machines)];
             }
         });
         let f = rt.auto_plan(PROJECT, FACTORY).unwrap();
+        assert_eq!(f.report.solver, LpSolver::Highs);
         let SolveStatus::Solved {
             cost: objective, ..
         } = f.status
@@ -652,6 +666,7 @@ fn dense_backend_replays_without_cutting_small_positive_amounts() {
         );
         close(cost(&mut rt), 1.);
         let u = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap();
+        assert_eq!(u.report.solver, LpSolver::Highs);
         let UniverseSolveStatus::Solved {
             cost: objective, ..
         } = u.status
@@ -668,6 +683,19 @@ fn dense_backend_replays_without_cutting_small_positive_amounts() {
             entries.len(),
             u.report.candidates_used + u.report.temperature_witnesses.unwrap_or_default()
         );
+        // The fixed support must remain feasible for the interior solver
+        // as well. Selection above always uses the HiGHS planner.
+        #[cfg(feature = "clarabel")]
+        {
+            rt.dispatch(AppMessage::Project {
+                project: PROJECT,
+                action: ProjectAction::SetSolver {
+                    solver: LpSolver::Clarabel,
+                },
+            })
+            .unwrap();
+            close(cost(&mut rt), 1.);
+        }
         assert!(matches!(
             rt.solve_universe(PROJECT, UNIVERSE).unwrap().status,
             UniverseSolveStatus::Solved { .. }

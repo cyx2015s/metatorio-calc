@@ -3253,6 +3253,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "highs")]
     #[test]
     fn plan_reports_preserve_writeback_counts_and_universe_dimensions() {
         let mut result = crate::SolveResult {
@@ -3310,6 +3311,7 @@ mod tests {
         assert_eq!(universe.report, expected);
     }
 
+    #[cfg(feature = "highs")]
     #[test]
     fn existing_candidates_are_deduplicated_and_disabled_entries_stay_excluded() {
         let make = |name: &str| {
@@ -3348,6 +3350,7 @@ mod tests {
         assert!(!factory.mechanics[1].enabled);
     }
 
+    #[cfg(feature = "highs")]
     #[test]
     fn failed_planning_explains_existing_recipe_surface_mismatch() {
         let store=PrototypeStore::load(&json!({
@@ -4307,6 +4310,7 @@ mod tests {
         }));
     }
 
+    #[cfg(feature = "highs")]
     #[test]
     fn run_command_processes_recompute_and_auto_plan() {
         // 模拟 MCP/无 UI 流程：发 AppMessage 得到 RuntimeCommand，再用 run_command
@@ -4403,6 +4407,7 @@ mod tests {
     /// 能给出一个可解但依赖未声明供给的计划，而自动规划会拒绝它。两者用不同语义
     /// 就会给出两套结果，人/agent 无从判断哪个算数。所以自动规划必须始终严格，
     /// 并且回写时把工厂标记过来（见下一个测试）。
+    #[cfg(feature = "highs")]
     #[test]
     fn auto_plan_always_solves_strict_even_when_the_factory_is_not_strict() {
         let mut runtime = load_runtime();
@@ -4522,6 +4527,7 @@ mod tests {
     /// 走完整消息链路（`dispatch(solve:auto-plan)` → `RuntimeCommand::AutoPlan` →
     /// `run_command`）验证自动规划回写会把工厂标记为**严格供给**：规划本身按严格
     /// 供给算，文档必须落在同一模式，否则之后任何一次普通重解又会给出另一套结果。
+    #[cfg(feature = "highs")]
     #[test]
     fn auto_plan_command_forces_strict_source_end_to_end() {
         let mut runtime = load_runtime();
@@ -4619,6 +4625,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "highs")]
     #[test]
     fn auto_plan_progress_covers_full_model_and_writeback_verification() {
         let mut runtime = load_runtime();
@@ -4685,6 +4692,7 @@ mod tests {
         assert!(updates[2].constraints.unwrap() > 0);
     }
 
+    #[cfg(feature = "highs")]
     #[test]
     fn cancelled_snapshot_and_auto_plan_remain_unfinished() {
         let mut runtime = load_runtime();
@@ -6049,6 +6057,7 @@ mod tests {
     /// 优先用本机 app-data 缓存里**该 context id 的那份 dump**（内容哈希与工程
     /// 一致，最忠实复现）；没有时回退到仓库内 `assets/data-raw-dump.json`——但
     /// 两者原型集合若有差异，可能**复现不出**同一问题。
+    #[cfg(feature = "highs")]
     fn legendary_biter_egg_runtime() -> Option<(Runtime, ProjectId, FactoryId)> {
         let doc: crate::document::AppDocument =
             serde_json::from_str(include_str!("../tests/data/legendary-biter-egg.json"))
@@ -6091,6 +6100,7 @@ mod tests {
     ///
     /// 真实 dump 上自动规划要全量枚举候选（数十秒），故 `#[ignore]`；诊断时用：
     /// `cargo test -p metatorio-runtime --lib legendary_biter_egg -- --ignored --nocapture`
+    #[cfg(feature = "highs")]
     #[test]
     #[ignore = "真实 dump 全量枚举候选，耗时较长；复现/诊断时手动运行"]
     fn legendary_biter_egg_document_solves_but_auto_plan_fails() {
@@ -6136,6 +6146,7 @@ mod tests {
     /// AUTOPLAN_FIXTURE=... AUTOPLAN_DUMP=... \
     ///   cargo test -p metatorio-runtime --lib autoplan_writeback -- --ignored --nocapture
     /// ```
+    #[cfg(feature = "highs")]
     #[test]
     #[ignore = "需要真实工程 fixture + dump（AUTOPLAN_FIXTURE / AUTOPLAN_DUMP）"]
     fn autoplan_writeback_fixture_solves() {

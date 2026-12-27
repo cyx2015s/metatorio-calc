@@ -1,7 +1,12 @@
-use metatorio_core::{Context, GameState, IdWithQuality, Mechanic, RecipeMechanic, expand::expand};
+#[cfg(feature = "highs")]
+use metatorio_core::IdWithQuality;
+use metatorio_core::{Context, GameState, Mechanic, RecipeMechanic, expand::expand};
 use metatorio_data::{CraftingMachineComponent, store::PrototypeStore};
+#[cfg(feature = "highs")]
 use metatorio_runtime::auto_plan::{EnumerateOptions, enumerate_all};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(feature = "highs")]
+use serde_json::json;
 
 fn dump() -> Value {
     serde_json::from_str(include_str!(
@@ -10,6 +15,7 @@ fn dump() -> Value {
     .unwrap()
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn ammonia_fluid_smelting_enumerates_only_input_capable_machines_even_when_preferred() {
     let mut raw = dump();

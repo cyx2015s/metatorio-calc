@@ -3,6 +3,8 @@
 //! cargo test -p metatorio-runtime --no-default-features --features highs --test real_turd -- --ignored --nocapture
 //! Repeat with METATORIO_FULL_ENUM_AUTOPLAN=1 for full enumeration. No game
 //! install, adapter, mod files or scripts are opened by the runtime here.
+#![cfg(feature = "highs")]
+
 use metatorio_core::{
     Context, DualVar, Flow, GameState, GeneratorMechanic, IdWithQuality, ItemFuelMechanic,
     Mechanic, RecipeMechanic,

@@ -33,6 +33,7 @@ fn bound(d: LinearIndicator, max: f64) -> Budget {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn same_definition_drives_solve_prices_and_auto_plan() {
     let mut rt = fixture();
@@ -84,6 +85,7 @@ fn same_definition_drives_solve_prices_and_auto_plan() {
     close(cost(&mut rt), soft.cost);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn signed_coefficient_prices_a_column_missing_from_the_current_factory() {
     let mut rt = fixture();
@@ -126,6 +128,7 @@ fn signed_coefficient_prices_a_column_missing_from_the_current_factory() {
     assert_untouched(&rt, &before);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn frontier_apply_reload_undo_redo_and_store_replacement() {
     let mut rt = fixture();
@@ -224,6 +227,7 @@ fn frontier_rejects_edits_that_predate_its_snapshot_in_both_scopes() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn located_terms_are_validated_and_used_in_universe_planning() {
     let mut rt = fixture_with_items(json!({

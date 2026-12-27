@@ -1,3 +1,5 @@
+#![cfg(feature = "highs")]
+
 use metatorio_core::{DualVar, IdWithQuality, Mechanic};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::*;

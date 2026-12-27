@@ -154,7 +154,7 @@ pub(crate) fn additional_located<'a>(
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "highs"))]
 mod tests {
     use super::*;
     use metatorio_core::{BeaconConfig, LocalLocatedMechanic, RecipeMechanic};

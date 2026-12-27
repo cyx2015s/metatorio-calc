@@ -1,7 +1,6 @@
-use metatorio_core::{
-    Accessibility, AccessibilityOptions, Accessible, BeaconConfig, Context, GameState,
-    IdWithQuality, Mechanic, ModuleConfig,
-};
+#[cfg(feature = "highs")]
+use metatorio_core::{Accessibility, BeaconConfig, IdWithQuality, ModuleConfig};
+use metatorio_core::{AccessibilityOptions, Accessible, Context, GameState, Mechanic};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     auto_plan::{EnumerateOptions, enumerate_all},
@@ -81,6 +80,7 @@ fn enumerate(store: &PrototypeStore, options: &EnumerateOptions) -> Vec<Mechanic
     enumerate_all(store, &Context::new(store, &game), options)
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn script_only_heat_buffers_never_supply_the_network_even_with_surface_checks_off() {
     let reactor = |ports: Value| {
@@ -110,6 +110,7 @@ fn script_only_heat_buffers_never_supply_the_network_even_with_surface_checks_of
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn platform_does_not_inherit_ground_tiles_mines_plants_or_silos() {
     let store = PrototypeStore::load(&fixture()).unwrap();
@@ -152,6 +153,7 @@ fn platform_does_not_inherit_ground_tiles_mines_plants_or_silos() {
     assert!(!airless.iter().any(|m| matches!(m, Mechanic::Plant(_))));
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn ignoring_surface_conditions_relaxes_both_prototype_and_tile_filters() {
     let mut dump = fixture();
@@ -205,6 +207,7 @@ fn ignoring_surface_conditions_relaxes_both_prototype_and_tile_filters() {
     )));
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn accessible_machines_are_selected_before_truncation_and_locked_fallback_is_removed() {
     let store = PrototypeStore::load(&fixture()).unwrap();
@@ -259,6 +262,7 @@ fn accessible_machines_are_selected_before_truncation_and_locked_fallback_is_rem
     )));
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn energy_equipment_and_launch_infrastructure_obey_surface_and_accessibility() {
     let store = PrototypeStore::load(&fixture()).unwrap();
@@ -309,6 +313,7 @@ fn energy_equipment_and_launch_infrastructure_obey_surface_and_accessibility() {
     )));
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn mining_candidates_are_not_duplicated_by_product_quality_limit() {
     let store = PrototypeStore::load(&fixture()).unwrap();
@@ -324,6 +329,7 @@ fn mining_candidates_are_not_duplicated_by_product_quality_limit() {
     assert_eq!(count(&opts), 1);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn disposal_covers_the_quality_range_without_duplicating_equivalent_tiles() {
     let mut dump = fixture();
@@ -348,6 +354,7 @@ fn disposal_covers_the_quality_range_without_duplicating_equivalent_tiles() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn strict_sink_disposes_the_coproduct_at_its_own_quality_in_both_scopes() {
     use metatorio_core::{DualVar, LocatedDualVar, LocatedMechanic, Location};
@@ -425,6 +432,7 @@ fn strict_sink_disposes_the_coproduct_at_its_own_quality_in_both_scopes() {
     assert!((cost - expected).abs() < 1e-7, "{cost}");
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn resources_and_plants_obey_their_own_surface_conditions() {
     let mut dump = fixture();
@@ -442,6 +450,7 @@ fn resources_and_plants_obey_their_own_surface_conditions() {
     assert!(ground.iter().any(|m| matches!(m, Mechanic::Plant(_))));
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn vanilla_planets_keep_their_ground_resources_out_of_orbit_candidates() {
     let dump = serde_json::from_str(include_str!("../../../assets/data-raw-dump.json")).unwrap();
@@ -477,6 +486,7 @@ fn vanilla_planets_keep_their_ground_resources_out_of_orbit_candidates() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exceptions() {
     let mut runtime = Runtime::new();
@@ -574,6 +584,7 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
     );
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn tile_reachability_recurses_on_ground_and_platform_without_crossing_environments() {
     let mut dump = fixture();
@@ -633,6 +644,7 @@ fn tile_reachability_recurses_on_ground_and_platform_without_crossing_environmen
     assert!(!tiles.contains("pool"));
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn platform_starter_tiles_are_roots_and_do_not_require_an_orbit_planet() {
     let mut dump = fixture();
@@ -678,6 +690,7 @@ fn vanilla_tile_closure_reaches_foundations_without_importing_planet_terrain() {
     assert!(!ground.contains("space-platform-foundation"));
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn tile_constraints_filter_preferred_machines_before_ranking_and_allow_paved_tiles() {
     let mut dump = fixture();
@@ -779,6 +792,7 @@ fn buildability_regions_require_compatible_tiles_in_each_region() {
     );
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn tile_constraints_apply_to_beacons_energy_and_launch_infrastructure() {
     let mut dump = fixture();
@@ -898,6 +912,7 @@ fn relaxed_tiles_reach_dependent_machines_without_unlocking_explicit_milestones(
     assert!(!locked.is_accessible(&machine));
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn machine_shortlist_counts_available_types_even_with_an_unbounded_request() {
     let mut dump = fixture();
@@ -926,6 +941,7 @@ fn machine_shortlist_counts_available_types_even_with_an_unbounded_request() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn fourth_machine_restores_feasibility_without_an_electricity_source() {
     let electric = json!({"crafting_speed":2, "crafting_categories":["crafting"],
@@ -983,6 +999,7 @@ fn planning_wire_schema_advertises_a_positive_count_without_a_three_machine_cap(
     assert!(count["maximum"].as_u64().is_none_or(|n| n > 3), "{count}");
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn machine_preference_grades_are_explicit_accessible_and_count_as_one_type() {
     let store = PrototypeStore::load(&fixture()).unwrap();
@@ -1060,6 +1077,7 @@ fn machine_preference_grades_are_explicit_accessible_and_count_as_one_type() {
     run(&opts, &["normal"]);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn explicitly_selected_second_grade_is_available_to_a_hard_machine_budget() {
     let store = PrototypeStore::load(&json!({

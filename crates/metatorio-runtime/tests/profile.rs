@@ -1,19 +1,21 @@
 //! A force decision removes production routes. Historical rows and budgets
 //! retain their original meaning until the user explicitly edits them.
+#[cfg(feature = "highs")]
 use metatorio_core::{
-    AccessibilityOptions, Accessible, Context, DualVar, GameState, IdWithQuality, LocatedMechanic,
-    Location, Mechanic, compute_accessibility, expand::expand,
+    AccessibilityOptions, Context, GameState, LocatedMechanic, Mechanic, compute_accessibility,
+    expand::expand,
 };
+use metatorio_core::{Accessible, DualVar, IdWithQuality, Location};
 use metatorio_data::{
     profile::{context_id, materialize},
     store::PrototypeStore,
 };
+#[cfg(feature = "highs")]
+use metatorio_runtime::analysis::{
+    AnalysisQuery, Budget, Indicator, LinearIndicator, LinearTerm, Measure,
+};
 use metatorio_runtime::{
-    analysis::{
-        AnalysisQuery,
-        AnalysisScope::{self, Factory, Universe},
-        Budget, Indicator, LinearIndicator, LinearTerm, Measure,
-    },
+    analysis::AnalysisScope::{self, Factory, Universe},
     *,
 };
 use serde_json::json;
@@ -103,6 +105,7 @@ fn edit(scope: AnalysisScope, edit: RecipeMechanicAction) -> AppMessage {
         }),
     }
 }
+#[cfg(feature = "highs")]
 fn enable(scope: AnalysisScope) -> AppMessage {
     match scope {
         Factory(_) => factory(FactoryAction::MechanicList(
@@ -131,6 +134,7 @@ fn explanation(error: &str) {
     );
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn force_flags_fixed_machines_and_technology_cannot_revive_a_retired_recipe() {
     let store = store();
@@ -155,6 +159,7 @@ fn force_flags_fixed_machines_and_technology_cannot_revive_a_retired_recipe() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn enabled_conflicts_fail_before_planning_and_are_repairable_in_sync() {
     for (recipe, machine) in [("basic", "oil-refinery"), ("advanced", "fixed")] {
@@ -293,6 +298,7 @@ fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
     assert!(settings.recipe_productivity.is_empty() && settings.milestones.is_empty());
 }
 
+#[cfg(feature = "highs")]
 fn cap(location: Option<Location>) -> Budget {
     Budget {
         metric: Indicator::Linear(Box::new(LinearIndicator {
@@ -313,6 +319,7 @@ fn cap(location: Option<Location>) -> Budget {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn a_hard_cap_cannot_disappear_or_migrate_to_the_replacement() {
     let mut rt = runtime("advanced", "oil-refinery", true, false);
@@ -350,6 +357,7 @@ fn a_hard_cap_cannot_disappear_or_migrate_to_the_replacement() {
     assert_eq!(rt.state.document(), &doc);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn preserve_mode_keeps_disabled_retired_rows_verbatim_and_uses_only_the_new_route() {
     let mut rt = runtime("basic", "fixed", false, true);
@@ -363,9 +371,6 @@ fn preserve_mode_keeps_disabled_retired_rows_verbatim_and_uses_only_the_new_rout
         !all.iter()
             .any(|m| matches!(m, Mechanic::Recipe(r) if r.recipe.id == "basic"))
     );
-    if !LpSolver::default().is_available() {
-        return;
-    }
     assert!(matches!(
         rt.auto_plan(P, F).unwrap().status,
         SolveStatus::Solved { .. }
@@ -387,6 +392,7 @@ fn preserve_mode_keeps_disabled_retired_rows_verbatim_and_uses_only_the_new_rout
         if local.mechanic == ordinary[1].mechanic));
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn replacement_mode_uses_only_active_combinations_and_absolute_effects() {
     let mut rt = runtime("basic", "oil-refinery", true, false);
@@ -408,9 +414,6 @@ fn replacement_mode_uses_only_active_combinations_and_absolute_effects() {
     // 2 products every 2 s at +25% speed. The old machine had +10%.
     assert_eq!(flow[&DualVar::Item("resin".into())], 1.25);
     assert!((flow[&DualVar::Electricity] + 130_000.).abs() < 1e-8);
-    if !LpSolver::default().is_available() {
-        return;
-    }
     let SolveStatus::Solved { mechanics, .. } = rt.auto_plan(P, F).unwrap().status else {
         panic!("factory")
     };

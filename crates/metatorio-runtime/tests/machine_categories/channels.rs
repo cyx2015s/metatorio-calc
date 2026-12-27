@@ -1,6 +1,8 @@
 //! A channel belongs to the actual receiver, not to a project-wide plan.
 use super::*;
-use metatorio_core::{Accessibility, BeaconConfig, LocatedMechanic, ModuleConfig};
+#[cfg(feature = "highs")]
+use metatorio_core::LocatedMechanic;
+use metatorio_core::{Accessibility, BeaconConfig, ModuleConfig};
 use metatorio_data::profile;
 use metatorio_runtime::analysis::AnalysisScope::{Factory, Universe};
 use metatorio_runtime::beacon_strategy::resolve_auto_beacon_plan;
@@ -245,6 +247,7 @@ fn automatic_templates_are_checked_after_geometry_for_the_specific_receiver() {
     );
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn only_a_compatible_pair_can_join_the_scripted_bonus_in_either_planner() {
     let mut rt = fixture("press", vec![]);

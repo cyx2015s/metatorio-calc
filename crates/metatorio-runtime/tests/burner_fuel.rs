@@ -170,6 +170,7 @@ fn disabled_rows_and_unfinished_cards_do_not_turn_into_global_fuel_errors() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn preserving_an_invalid_burner_must_fail_before_writing_any_plan() {
     for located in [false, true] {
