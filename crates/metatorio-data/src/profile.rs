@@ -434,6 +434,14 @@ pub fn provenance(dump: &Value) -> Result<Option<Profile>, String> {
 /// Direct readers (e.g. the port registry) must not silently forget a
 /// blocked recipe, even if they operate without a typed PrototypeStore.
 pub fn read_projection(dump: &Value) -> Result<Option<Projection<'_>>, String> {
+    Ok(checked_projection(dump)?.map(|(_, projection)| projection))
+}
+
+/// Return the canonical, validated rules only for the duration of loading.
+/// Compiled annotations may use those rules without reparsing the archive.
+pub(crate) fn checked_projection(
+    dump: &Value,
+) -> Result<Option<(Profile, Projection<'_>)>, String> {
     let Some(mut rules) = provenance(dump)? else {
         return Ok(None);
     };
@@ -473,13 +481,14 @@ pub fn read_projection(dump: &Value) -> Result<Option<Projection<'_>>, String> {
             return Err(format!("设备 {name} 的基础效果 {field} 与规则记录不一致"));
         }
     }
-    Ok(Some(Projection {
+    let projection = Projection {
         id,
         replacements: index.replacements,
         retired,
         restrictions: index.restrictions,
         scripted,
-    }))
+    };
+    Ok(Some((rules, projection)))
 }
 
 /// Validate all contributions before publishing any derived bytes. This
@@ -497,6 +506,16 @@ pub struct Prepared {
 }
 
 pub fn prepare(raw: &[u8], rules: &str) -> Result<Prepared, String> {
+    prepare_with(raw, rules, |_| Ok(()))
+}
+
+/// Decorate only the final, checked projection. No extension columns or
+/// runtime entity IDs are written to the portable file.
+pub fn prepare_with(
+    raw: &[u8],
+    rules: &str,
+    decorate: impl FnOnce(&mut crate::store::CatalogBuilder<'_>) -> Result<(), String>,
+) -> Result<Prepared, String> {
     let json = metatorio_json::parse(rules.strip_prefix('\u{feff}').unwrap_or(rules))
         .map_err(|e| format!("规则档 JSON 无效，{e}"))?;
     let mut profile: Profile = serde_json::from_value(json).map_err(|e| e.to_string())?;
@@ -554,7 +573,7 @@ pub fn prepare(raw: &[u8], rules: &str) -> Result<Prepared, String> {
     // Cargo feature unification may enable preserve_order in one host but
     // not another. Make the derived identity independent of that choice.
     dump.sort_all_objects();
-    let store = PrototypeStore::load(&dump).map_err(|e| e.to_string())?;
+    let store = PrototypeStore::load_with(&dump, decorate).map_err(|e| e.to_string())?;
     let raw = serde_json::to_vec(&dump).map_err(|e| e.to_string())?;
     Ok(Prepared {
         raw,

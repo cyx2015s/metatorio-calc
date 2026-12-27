@@ -205,14 +205,29 @@ pub struct PrototypeCatalog {
 /// changing the Factorio schema. Foreign crates cannot implement this for
 /// the game's original component types.
 pub trait Annotation: Send + Sync + 'static {}
-pub struct CatalogBuilder<'a>(&'a mut PrototypeCatalog);
+pub struct CatalogBuilder<'a> {
+    catalog: &'a mut PrototypeCatalog,
+    source: &'a Value,
+    rules: Option<&'a crate::profile::Profile>,
+}
 impl CatalogBuilder<'_> {
     pub fn catalog(&self) -> &PrototypeCatalog {
-        self.0
+        self.catalog
+    }
+
+    /// The supplied dump, including extra mod fields not in the Factorio
+    /// schema. Only available before publication. Use catalog() for the
+    /// effective, adapted game data and rules() for checked selections.
+    pub fn source(&self) -> &Value {
+        self.source
+    }
+
+    pub fn rules(&self) -> Option<&crate::profile::Profile> {
+        self.rules
     }
 
     pub fn attach<T: Annotation>(&mut self, id: Entity, value: T) -> Result<(), String> {
-        let Some(record) = self.0.record(id) else {
+        let Some(record) = self.catalog.record(id) else {
             return Err("原型实体不属于当前可用目录".into());
         };
         if record.component::<T>().is_some() {
@@ -222,7 +237,7 @@ impl CatalogBuilder<'_> {
                 std::any::type_name::<T>()
             ));
         }
-        self.0.world.insert(id, value);
+        self.catalog.world.insert(id, value);
         Ok(())
     }
 }
@@ -237,8 +252,13 @@ impl PrototypeStore {
         dump: &Value,
         decorate: impl FnOnce(&mut CatalogBuilder<'_>) -> Result<(), String>,
     ) -> Result<Self, LoadError> {
-        let mut catalog = PrototypeCatalog::decode(dump)?;
-        decorate(&mut CatalogBuilder(&mut catalog)).map_err(|e| LoadError {
+        let (mut catalog, rules) = PrototypeCatalog::decode(dump)?;
+        decorate(&mut CatalogBuilder {
+            catalog: &mut catalog,
+            source: dump,
+            rules: rules.as_ref(),
+        })
+        .map_err(|e| LoadError {
             total: 1,
             succeeded: 0,
             failures: vec![("extension".into(), "catalog".into(), e)],
@@ -358,12 +378,14 @@ impl PrototypeCatalog {
     ///
     /// 加载前先做 [`crate::adapt::normalize_dump`]，迁移历史字段到当前 schema。
     /// 只有检测到旧字段时才克隆并改写，当前版本的 dump 直接复用。
-    fn decode(dump: &Value) -> Result<Self, LoadError> {
-        let projection = crate::profile::read_projection(dump).map_err(|message| LoadError {
-            failures: vec![("profile".into(), "projection".into(), message)],
-            total: 1,
-            succeeded: 0,
-        })?;
+    fn decode(dump: &Value) -> Result<(Self, Option<crate::profile::Profile>), LoadError> {
+        let (rules, projection) = crate::profile::checked_projection(dump)
+            .map_err(|message| LoadError {
+                failures: vec![("profile".into(), "projection".into(), message)],
+                total: 1,
+                succeeded: 0,
+            })?
+            .unzip();
         let mut normalized;
         let dump = if crate::adapt::needs_adaptation(dump) {
             normalized = dump.clone();
@@ -493,7 +515,7 @@ impl PrototypeCatalog {
             };
             result.world.insert(id, FluidTemperatures(temperatures));
         }
-        Ok(result)
+        Ok((result, rules))
     }
 
     fn derive_science(&mut self) {
