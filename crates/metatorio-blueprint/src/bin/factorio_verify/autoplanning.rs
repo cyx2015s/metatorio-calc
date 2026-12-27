@@ -325,18 +325,21 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        DualVar, Runtime, build_doc, load_store_and_ports, matrix, scale_scenario, solve_case,
-    };
+    #[cfg(feature = "highs")]
+    use crate::{DualVar, Runtime, matrix, scale_scenario, solve_case};
+    use crate::{build_doc, load_store_and_ports};
     use serde_json::json;
+    #[cfg(feature = "highs")]
     use std::path::Path;
 
+    #[cfg(feature = "highs")]
     fn sample(edition: &str) -> matrix::Matrix {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(format!("../../docs/blueprint-{edition}-auto-matrix.json"));
         matrix::Matrix::load(&path).unwrap()
     }
 
+    #[cfg(feature = "highs")]
     #[test]
     fn sample_matrices_share_demands_and_plan_real_multi_output_factories() {
         let spec = sample("vanilla");
@@ -378,6 +381,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "highs")]
     #[test]
     fn independent_outputs_get_local_exits_without_stealing_recovered_inputs() {
         use metatorio_blueprint::schema::Direction;
@@ -426,6 +430,7 @@ mod tests {
         assert!(report.area() < 80_000, "{:?}", report.dimensions());
     }
 
+    #[cfg(feature = "highs")]
     #[test]
     fn a_faster_export_cannot_drain_the_shared_cable_supply() {
         let spec = sample("vanilla");
@@ -459,6 +464,7 @@ mod tests {
         assert!(counter.gates.contains_key("small-electric-pole"));
     }
 
+    #[cfg(feature = "highs")]
     #[test]
     fn fluid_terminals_meter_coproducts_and_cannot_import_the_target() {
         let spec = matrix::Matrix::load(
@@ -598,6 +604,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "highs")]
     #[test]
     fn auto_plan_keeps_normal_products_with_researched_equipment() {
         let mut value = json!({

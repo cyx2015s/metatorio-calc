@@ -466,6 +466,7 @@ mod tests {
         assert!(!eligible(&recipe, false));
     }
 
+    #[cfg(feature = "highs")]
     #[test]
     fn fixed_variants_supply_utilities_and_empty_a_short_hatching_input() {
         let dump =
@@ -537,6 +538,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "highs")]
     #[test]
     fn slow_hands_and_wet_perishables_still_use_minimum_external_belts() {
         let dump =

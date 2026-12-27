@@ -2,20 +2,24 @@ use super::*;
 
 // Exercise the same auto-planner, prototype dump and options as the
 // headless suite. No Factorio install is needed for these regressions.
+#[cfg(feature = "highs")]
 fn generate_case(prefix: &str) -> metatorio_blueprint::GeneratedBlueprint {
     generate_scaled(prefix, 1.)
 }
 
+#[cfg(feature = "highs")]
 fn generate_scaled(prefix: &str, scale: f64) -> metatorio_blueprint::GeneratedBlueprint {
     generate_configured(prefix, scale, |_| {})
 }
 
+#[cfg(feature = "highs")]
 fn data() -> &'static (PrototypeStore, FluidPortRegistry) {
     use std::sync::OnceLock;
     static DATA: OnceLock<(PrototypeStore, FluidPortRegistry)> = OnceLock::new();
     DATA.get_or_init(load_store_and_ports)
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn shared_coal_includes_each_burner_and_the_recipe_on_one_inlet() {
     for (slug, inferred) in [("x14_", true), ("x15_", false)] {
@@ -45,6 +49,7 @@ fn shared_coal_includes_each_burner_and_the_recipe_on_one_inlet() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn site_places_mixed_intakes_at_each_selected_edge_before_sandbox_equipment() {
     use metatorio_blueprint::{InputSide, schema::Direction::*};
@@ -112,6 +117,7 @@ fn site_places_mixed_intakes_at_each_selected_edge_before_sandbox_equipment() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn site_uses_modded_footprints_and_rejects_disconnected_or_forged_stations() {
     use metatorio_blueprint::verify_generated;
@@ -166,6 +172,7 @@ fn site_uses_modded_footprints_and_rejects_disconnected_or_forged_stations() {
     assert!(!v.passed && !v.site_errors.is_empty());
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn belt_outputs_and_all_intakes_choose_edges_independently() {
     use metatorio_blueprint::{InputSide::*, schema::Direction};
@@ -221,6 +228,7 @@ fn belt_outputs_and_all_intakes_choose_edges_independently() {
     }
 }
 
+#[cfg(feature = "highs")]
 fn delivery_hand<'a>(
     bp: &'a metatorio_blueprint::GeneratedBlueprint,
     opts: &LayoutOptions,
@@ -255,6 +263,7 @@ fn delivery_hand<'a>(
     )
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn shop_chests_consume_only_their_own_metered_outputs() {
     use metatorio_blueprint::{InputSide, schema::Direction, verify_generated};
@@ -355,6 +364,7 @@ fn shop_chests_consume_only_their_own_metered_outputs() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn boxed_targets_leave_the_machine_directly_and_keep_internal_demand() {
     use metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS as TRIALS;
@@ -417,6 +427,7 @@ fn boxed_targets_leave_the_machine_directly_and_keep_internal_demand() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn selective_boxing_preserves_other_belt_exports_in_the_same_space() {
     use metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS as TRIALS;
@@ -451,6 +462,7 @@ fn selective_boxing_preserves_other_belt_exports_in_the_same_space() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn direct_storage_can_share_a_factory_with_a_metered_belt_and_parallel_bins() {
     let (bp, opts) = demand_configured(
@@ -495,6 +507,7 @@ fn direct_storage_can_share_a_factory_with_a_metered_belt_and_parallel_bins() {
     assert_eq!((direct, pooled), (1, 2));
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn fast_outputs_require_multiple_independently_powered_chest_loaders() {
     for (case, count, rate) in [("gear", 1, 0.35), ("gearHigh", 4, 7.5)] {
@@ -510,6 +523,7 @@ fn fast_outputs_require_multiple_independently_powered_chest_loaders() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn store_one_quality_without_hiding_other_products_of_the_same_recipe() {
     let bp = generate_configured("x12_", 1., |o| {
@@ -531,6 +545,7 @@ fn store_one_quality_without_hiding_other_products_of_the_same_recipe() {
     assert_eq!(bp.layout_report.output_chests[0].resource, "iron-plate");
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn site_turns_a_shared_edge_without_an_extra_perimeter_line() {
     use metatorio_blueprint::{InputSide, schema::Direction};
@@ -552,6 +567,7 @@ fn site_turns_a_shared_edge_without_an_extra_perimeter_line() {
     );
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn independent_logistics_grades_survive_export_and_detect_a_downgrade() {
     let (store, ports) = data();
@@ -627,6 +643,7 @@ fn independent_logistics_grades_survive_export_and_detect_a_downgrade() {
 
 // A hand-built factory can solve against an unbound fuel balance. Keep the
 // real solver in this test so the watts are measured before rounding machines.
+#[cfg(feature = "highs")]
 #[test]
 fn unbound_burner_power_becomes_a_physical_item_inlet() {
     let mut cfg = ScenarioConfig::default_nauvis("burner", "burner");
@@ -637,6 +654,7 @@ fn unbound_burner_power_becomes_a_physical_item_inlet() {
 
 // The old error used the position among active rows, not the mechanic ID.
 // Keep all 25 independent electric rows live before the only burner.
+#[cfg(feature = "highs")]
 #[test]
 fn implicit_fuel_for_the_twenty_sixth_active_row() {
     let mut cfg = ScenarioConfig::default_nauvis("burner-26", "burner-26");
@@ -675,6 +693,7 @@ fn implicit_fuel_for_the_twenty_sixth_active_row() {
     check_unbound_burner(cfg, 17);
 }
 
+#[cfg(feature = "highs")]
 fn check_unbound_burner(cfg: ScenarioConfig<'_>, inlets: usize) {
     let (store, ports) = data();
     let mut doc = build_doc(&cfg);
@@ -719,6 +738,7 @@ fn check_unbound_burner(cfg: ScenarioConfig<'_>, inlets: usize) {
     );
 }
 
+#[cfg(feature = "highs")]
 fn generate_configured(
     prefix: &str,
     scale: f64,
@@ -726,6 +746,7 @@ fn generate_configured(
 ) -> metatorio_blueprint::GeneratedBlueprint {
     generate_using(prefix, scale, settings, None)
 }
+#[cfg(feature = "highs")]
 fn generate_using(
     prefix: &str,
     scale: f64,
@@ -775,6 +796,7 @@ fn generate_using(
     out
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn only_real_catalyst_inputs_can_seed_a_measured_product() {
     let mut bp = generate_case("x08_");
@@ -789,6 +811,7 @@ fn only_real_catalyst_inputs_can_seed_a_measured_product() {
     assert!(!recovery::internal_seed(&seed, &bp.plan));
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn scrap_needs_a_physical_route_for_every_byproduct() {
     let mut bp = generate_case("x02_");
@@ -818,6 +841,7 @@ fn scrap_needs_a_physical_route_for_every_byproduct() {
     assert!(!check.passed);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn repeated_groups_have_one_global_boundary_and_preserve_installed_counts() {
     for (slug, machines, belts, fluid_count, max_area) in [
@@ -880,6 +904,7 @@ fn repeated_groups_have_one_global_boundary_and_preserve_installed_counts() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn faces_red_pair_makes_cable_instead_of_recycling_green_circuits() {
     let bp = generate_case("f15_");
@@ -906,6 +931,7 @@ fn faces_red_pair_makes_cable_instead_of_recycling_green_circuits() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn compact_face_search_preserves_rate_and_minimal_ports_with_external_fluids() {
     for (slug, machines, fluid_count, upper_bound) in [
@@ -966,6 +992,7 @@ fn compact_face_search_preserves_rate_and_minimal_ports_with_external_fluids() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn orthogonal_engine_transfers_are_physical_and_individually_necessary() {
     use metatorio_blueprint::schema::Direction;
@@ -1027,6 +1054,7 @@ fn orthogonal_engine_transfers_are_physical_and_individually_necessary() {
     assert_eq!(bp.blueprint_string, generate_case("f22_").blueprint_string);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn dual_fluid_labels_and_sandbox_keep_the_same_machine_ports() {
     let clean = generate_case("f07_");
@@ -1041,6 +1069,7 @@ fn dual_fluid_labels_and_sandbox_keep_the_same_machine_ports() {
     assert!(bp.blueprint.entities.len() > clean.blueprint.entities.len());
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn distributed_wet_columns_preserve_one_global_delivery_and_pipeline_extent() {
     let (store, ports) = data();
@@ -1080,6 +1109,7 @@ fn distributed_wet_columns_preserve_one_global_delivery_and_pipeline_extent() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn tall_wet_banks_can_use_the_space_above_shorter_neighbours() {
     for (prefix, max) in [
@@ -1101,6 +1131,7 @@ fn tall_wet_banks_can_use_the_space_above_shorter_neighbours() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn fuel_recirculation_keeps_its_own_burners_and_private_seed_returns() {
     for cfg in recovery::renewal() {
@@ -1204,6 +1235,7 @@ fn fuel_recirculation_keeps_its_own_burners_and_private_seed_returns() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn fuel_gate_and_egg_priority_are_independently_protected() {
     let bp = generate_case("s07_");
@@ -1280,6 +1312,7 @@ fn fuel_gate_and_egg_priority_are_independently_protected() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn dense_capacity_cuts_cover_parallel_imports_and_large_chains() {
     for (slug, ports, ceiling) in [
@@ -1323,6 +1356,7 @@ fn dense_capacity_cuts_cover_parallel_imports_and_large_chains() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn long_transfer_requires_a_correctly_oriented_relay() {
     // The default multi-row floor fits within a single fluid segment.
@@ -1357,6 +1391,7 @@ fn long_transfer_requires_a_correctly_oriented_relay() {
     );
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn dense_fluid_networks_cover_competing_consumers_and_long_transfers() {
     use metatorio_blueprint::schema::Direction;
@@ -1515,6 +1550,7 @@ fn dense_fluid_networks_cover_competing_consumers_and_long_transfers() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn dense_beacons_keep_the_full_receiver_loadout() {
     let (store, ports) = data();
@@ -1565,6 +1601,7 @@ fn dense_beacons_keep_the_full_receiver_loadout() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn dense_parallel_frame_banks_share_supply_at_twice_the_default_rate() {
     let mut options = LayoutOptions::default();
@@ -1586,6 +1623,7 @@ fn dense_parallel_frame_banks_share_supply_at_twice_the_default_rate() {
     assert!(banks.iter().max().unwrap() - banks.iter().min().unwrap() <= 1);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn dense_export_uses_both_sides_and_powers_flush_rows() {
     let mut options = LayoutOptions::default();
@@ -1613,6 +1651,7 @@ fn dense_export_uses_both_sides_and_powers_flush_rows() {
     assert!(!v.passed && !v.item_transport_errors.is_empty());
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn dense_stacked_factory_contains_all_distribution_and_collection() {
     let (store, meta) = data();
@@ -1653,6 +1692,7 @@ fn dense_stacked_factory_contains_all_distribution_and_collection() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn interleaved_strips_preserve_disjoint_recipe_regions_at_an_odd_lane_split() {
     let (store, meta) = data();
@@ -1684,6 +1724,7 @@ fn interleaved_strips_preserve_disjoint_recipe_regions_at_an_odd_lane_split() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn dense_direct_cable_survives_labels_and_rejects_missing_handoffs() {
     let (store, meta) = data();
@@ -1742,6 +1783,7 @@ fn dense_direct_cable_survives_labels_and_rejects_missing_handoffs() {
     assert!(!v.passed && v.item_transport_errors.iter().any(|e| e.contains("dense:")));
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn dense_offsets_keep_direct_transfers_together_and_tunnel_below_machines() {
     let mut options = LayoutOptions::default();
@@ -1772,6 +1814,7 @@ fn dense_offsets_keep_direct_transfers_together_and_tunnel_below_machines() {
     assert_eq!(bp.blueprint_string, generate_case("s15_").blueprint_string);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn dense_serial_routes_keep_intermediates_internal_and_share_only_disjoint_tracks() {
     let (store, meta) = data();
@@ -1823,6 +1866,7 @@ fn dense_serial_routes_keep_intermediates_internal_and_share_only_disjoint_track
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn dense_rounded_furnaces_do_not_take_the_last_assembler_share() {
     let bp = generate_case("d11_");
@@ -1837,6 +1881,7 @@ fn dense_rounded_furnaces_do_not_take_the_last_assembler_share() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn dense_full_side_uses_a_spare_drop_site_at_the_end_of_the_row() {
     use metatorio_blueprint::schema::Direction;
@@ -1865,6 +1910,7 @@ fn dense_full_side_uses_a_spare_drop_site_at_the_end_of_the_row() {
     assert!(drops >= 4);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn dense_results_are_repeatable_and_respect_area_ordering() {
     for slug in ["d01_", "d03_", "d04_", "d05_"] {
@@ -1875,6 +1921,7 @@ fn dense_results_are_repeatable_and_respect_area_ordering() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn blue_science_keeps_both_fluid_feeds_with_substations() {
     // An early substation between the gas and water rows used to
@@ -1889,6 +1936,7 @@ fn blue_science_keeps_both_fluid_feeds_with_substations() {
     );
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn export_uses_the_reduced_grid_and_checks_the_last_connection() {
     use metatorio_blueprint::schema::WIRE_CONNECTOR_POLE_COPPER as COPPER;
@@ -1928,6 +1976,7 @@ fn export_uses_the_reduced_grid_and_checks_the_last_connection() {
     assert_eq!(result.power_grid_components, 2);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn dense_equipment_includes_the_substations_and_output_control() {
     for slug in ["s22_", "s23_"] {
@@ -1950,6 +1999,7 @@ fn dense_equipment_includes_the_substations_and_output_control() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn sandbox_loaders_and_filters_are_part_of_the_verified_path() {
     let (store, ports) = data();
@@ -2020,6 +2070,7 @@ fn sandbox_loaders_and_filters_are_part_of_the_verified_path() {
     rejected(&bad);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn all_fluid_inputs_skip_the_belt_hold() {
     let bp = generate_case("s05_");
@@ -2030,6 +2081,7 @@ fn all_fluid_inputs_skip_the_belt_hold() {
 
 // Trace only uninterrupted belts, stopping *before* the first sorter. A
 // shared export downstream of a splitter does not count as a shared drop.
+#[cfg(feature = "highs")]
 fn recycler_collectors(
     bp: &metatorio_blueprint::GeneratedBlueprint,
     opposed: bool,
@@ -2102,6 +2154,7 @@ fn recycler_collectors(
     (sizes, taps)
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn dense_mixed_tap_cannot_bypass_local_demand() {
     use metatorio_blueprint::schema::Direction;
@@ -2172,6 +2225,7 @@ fn dense_mixed_tap_cannot_bypass_local_demand() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn dense_scrap_factories_route_the_full_chain_including_relief_and_internal_fluids() {
     for (prefix, feeds, limit) in [("s06_", 2, 7_448), ("s06b_", 1, 7_182), ("s21_", 3, 11_544)] {
@@ -2252,6 +2306,7 @@ fn dense_scrap_factories_route_the_full_chain_including_relief_and_internal_flui
     }
 }
 
+#[cfg(feature = "highs")]
 fn dense_demand(
     matrix: &str,
     slug: &str,
@@ -2261,6 +2316,7 @@ fn dense_demand(
     demand_with_trials(matrix, slug, 0)
 }
 
+#[cfg(feature = "highs")]
 fn demand_with_trials(
     matrix: &str,
     slug: &str,
@@ -2269,6 +2325,7 @@ fn demand_with_trials(
     demand_configured(matrix, slug, trials, |_| {})
 }
 
+#[cfg(feature = "highs")]
 fn demand_configured(
     matrix: &str,
     slug: &str,
@@ -2278,6 +2335,7 @@ fn demand_configured(
     demand_using(matrix, slug, trials, configure, &data().1)
 }
 
+#[cfg(feature = "highs")]
 fn demand_using(
     matrix: &str,
     slug: &str,
@@ -2314,6 +2372,7 @@ fn demand_using(
     (bp, options)
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn free_floorplans_pack_dry_wet_and_larger_chains_reproducibly() {
     use metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS as TRIALS;
@@ -2349,6 +2408,7 @@ fn free_floorplans_pack_dry_wet_and_larger_chains_reproducibly() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn one_shared_counter_requires_each_pulse_path_and_isolated_feedback() {
     let (store, ports) = data();
@@ -2404,6 +2464,7 @@ fn one_shared_counter_requires_each_pulse_path_and_isolated_feedback() {
     assert!(!verify(&altered).invalid_wires.is_empty());
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn transmitters_are_shared_across_recipes_and_receiver_counts() {
     use metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS as TRIALS;
@@ -2435,6 +2496,7 @@ fn transmitters_are_shared_across_recipes_and_receiver_counts() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn reducing_transmission_and_adding_a_receiver_preserves_gross_flows() {
     use metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS as TRIALS;
@@ -2543,6 +2605,7 @@ fn reducing_transmission_and_adding_a_receiver_preserves_gross_flows() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn dual_lane_smelting_still_fills_a_yellow_belt_when_long_arms_are_unavailable() {
     for (slug, n, limit, splits) in [
@@ -2586,6 +2649,7 @@ fn dual_lane_smelting_still_fills_a_yellow_belt_when_long_arms_are_unavailable()
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn facing_rows_share_the_pickup_and_discharge_mouths_in_both_directions() {
     for (slug, n, limit, splits) in [
@@ -2619,6 +2683,7 @@ fn facing_rows_share_the_pickup_and_discharge_mouths_in_both_directions() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn shared_ingredient_keeps_separate_two_sided_collectors() {
     use metatorio_blueprint::{InputSide, schema::Direction};
@@ -2651,6 +2716,7 @@ fn shared_ingredient_keeps_separate_two_sided_collectors() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn short_arms_collect_from_both_directions_without_an_external_balancer() {
     use metatorio_blueprint::schema::Direction;
@@ -2705,6 +2771,7 @@ fn short_arms_collect_from_both_directions_without_an_external_balancer() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn station_sites_survive_shortlisting_and_unequal_rows() {
     use metatorio_blueprint::InputSide;
@@ -2739,6 +2806,7 @@ fn station_sites_survive_shortlisting_and_unequal_rows() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn small_mixed_feeds_only_pay_for_the_station_footprint() {
     use metatorio_blueprint::{InputSide, verify_generated};
@@ -2783,6 +2851,7 @@ fn small_mixed_feeds_only_pay_for_the_station_footprint() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn central_splitter_inlets_share_the_full_belt_without_expanding_for_a_station() {
     use metatorio_blueprint::{InputSide, schema::Direction::*, verify_generated};
@@ -2842,6 +2911,7 @@ fn central_splitter_inlets_share_the_full_belt_without_expanding_for_a_station()
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn shared_second_feed_leaves_room_for_a_station_inside_a_full_array() {
     use metatorio_blueprint::{InputSide, schema::Direction};
@@ -2891,6 +2961,7 @@ fn shared_second_feed_leaves_room_for_a_station_inside_a_full_array() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn alternating_suppliers_feed_both_inputs_of_every_receiver() {
     let (store, ports) = data();
@@ -2932,6 +3003,7 @@ fn alternating_suppliers_feed_both_inputs_of_every_receiver() {
     assert!(!v.passed && !v.item_transport_errors.is_empty(), "{v:?}");
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn extra_machine_limit_still_allows_the_ordinary_route() {
     let (bp, _) = demand_configured("interlock", "w08_production-science-pack", 0, |o| {
@@ -2942,6 +3014,7 @@ fn extra_machine_limit_still_allows_the_ordinary_route() {
     assert_eq!(bp.layout_report.item_ports.len(), 7);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn independent_tracks_use_both_mouths_without_an_external_mixer() {
     let (bp, options) = demand_with_trials("crossfeed", "m12_rocket-turret_8", 0);
@@ -2972,6 +3045,7 @@ fn independent_tracks_use_both_mouths_without_an_external_mixer() {
     );
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn full_ore_belt_supports_internal_processing_and_a_separate_plate_export() {
     for (slug, machines, ports, area, plates, gears) in [
@@ -2998,6 +3072,7 @@ fn full_ore_belt_supports_internal_processing_and_a_separate_plate_export() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn direct_handoffs_cross_the_dual_feed_and_filter_the_secondary_pickups() {
     let (store, ports) = data();
@@ -3055,6 +3130,7 @@ fn direct_handoffs_cross_the_dual_feed_and_filter_the_secondary_pickups() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn unresearched_hands_add_only_the_consumer_needed_for_the_missing_contacts() {
     let (bp, options) = demand_with_trials("ore-early", "oe08_walls", 0);
@@ -3073,6 +3149,7 @@ fn unresearched_hands_add_only_the_consumer_needed_for_the_missing_contacts() {
     assert!(metatorio_blueprint::boundary::measure(&bp.plan, r, &options).is_minimal());
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn shared_inlet_forks_once_between_independent_raw_materials() {
     // Two roots, an odd direct-insertion chain, then a second ingredient
@@ -3129,6 +3206,7 @@ fn lab_games_preserve_the_map_control_table_for_se_orbits() {
     );
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn routed_beacon_fields_cover_droppers_and_fluid_machines_exactly() {
     use metatorio_blueprint::{boundary::measure, dense::DEFAULT_PLACEMENT_TRIALS};
@@ -3167,6 +3245,7 @@ fn routed_beacon_fields_cover_droppers_and_fluid_machines_exactly() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn quota_must_feed_its_own_bank_even_when_another_uses_the_same_item() {
     let (store, ports) = data();
@@ -3198,6 +3277,7 @@ fn quota_must_feed_its_own_bank_even_when_another_uses_the_same_item() {
     );
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn crowded_intermediates_share_recovered_items_without_extra_ports() {
     use metatorio_blueprint::{boundary::measure, dense::DEFAULT_PLACEMENT_TRIALS};
@@ -3242,6 +3322,7 @@ fn crowded_intermediates_share_recovered_items_without_extra_ports() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn fluid_ports_and_high_rate_inlets_leave_space_for_perishable_pickups() {
     use metatorio_blueprint::{boundary::measure, dense::DEFAULT_PLACEMENT_TRIALS};
@@ -3263,6 +3344,7 @@ fn fluid_ports_and_high_rate_inlets_leave_space_for_perishable_pickups() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn constrained_biological_recipe_is_planned_on_its_own_planet() {
     use metatorio_blueprint::{boundary::measure, dense::DEFAULT_PLACEMENT_TRIALS};
@@ -3271,6 +3353,7 @@ fn constrained_biological_recipe_is_planned_on_its_own_planet() {
     assert!(measure(&bp.plan, &bp.layout_report, &options).is_minimal());
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn saturated_circuit_bank_keeps_the_four_external_ports_above_96_machines() {
     use metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS;
@@ -3297,6 +3380,7 @@ fn saturated_circuit_bank_keeps_the_four_external_ports_above_96_machines() {
     assert_eq!(poles, bp.production.poles);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn raw_ore_chains_keep_minimal_imports_and_count_after_converging_drops() {
     use metatorio_blueprint::{dense::DEFAULT_PLACEMENT_TRIALS, schema::Direction};
@@ -3393,6 +3477,7 @@ fn raw_ore_chains_keep_minimal_imports_and_count_after_converging_drops() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn two_ingredients_on_one_pickup_cannot_spend_the_same_arm_time_twice() {
     for long_arms in [false, true] {
@@ -3400,6 +3485,7 @@ fn two_ingredients_on_one_pickup_cannot_spend_the_same_arm_time_twice() {
     }
 }
 
+#[cfg(feature = "highs")]
 fn check_shared_arm_capacity(long_arms: bool) {
     let (store, ports) = data();
     let (mut bp, options) = demand_configured("smelting", "sf04_iron", 0, |o| {
@@ -3448,6 +3534,7 @@ fn check_shared_arm_capacity(long_arms: bool) {
     );
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn a_fourth_ingredient_can_join_a_second_mixed_belt_inside_a_tower_bank() {
     let (bp, options) = demand_with_trials("beacon-scale", "tm24_flying-robot-frame", 0);
@@ -3462,6 +3549,7 @@ fn a_fourth_ingredient_can_join_a_second_mixed_belt_inside_a_tower_bank() {
     assert!(metatorio_blueprint::boundary::measure(&bp.plan, r, &options).is_minimal());
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn split_beacon_banks_account_for_each_receiver_once() {
     let matrix = "beacon-scale";
@@ -3532,6 +3620,7 @@ fn split_beacon_banks_account_for_each_receiver_once() {
     assert!(!result.beacon_count_mismatches.is_empty());
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn refinery_can_use_an_unboosted_operating_point_without_losing_a_coproduct() {
     let matrix = "beacon-fluids";
@@ -3552,6 +3641,7 @@ fn refinery_can_use_an_unboosted_operating_point_without_losing_a_coproduct() {
     assert_eq!(old.fluid_outputs, new.fluid_outputs);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn one_sparse_beacon_serves_five_distinct_operations_in_a_powered_sandbox() {
     let (store, ports) = data();
@@ -3615,6 +3705,7 @@ fn one_sparse_beacon_serves_five_distinct_operations_in_a_powered_sandbox() {
     assert!(result.passed);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn slow_batch_pulses_are_bound_to_the_unique_arm_and_secondary_drop() {
     use metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS as TRIALS;
@@ -3654,6 +3745,7 @@ fn slow_batch_pulses_are_bound_to_the_unique_arm_and_secondary_drop() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn mixed_target_rations_its_consumer_without_stopping_the_collector() {
     let (store, ports) = data();
@@ -3705,6 +3797,7 @@ fn mixed_target_rations_its_consumer_without_stopping_the_collector() {
     );
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn a_shortfall_inlet_must_yield_to_local_production() {
     let (store, ports) = data();
@@ -3741,6 +3834,7 @@ fn a_shortfall_inlet_must_yield_to_local_production() {
     );
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn direct_drops_can_share_a_belt_but_still_need_filtered_pickups() {
     let (store, ports) = data();
@@ -3764,6 +3858,7 @@ fn direct_drops_can_share_a_belt_but_still_need_filtered_pickups() {
     assert!(!check.passed && !check.item_transport_errors.is_empty());
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn dense_secondary_recyclers_share_drops_and_require_their_pickup_filters() {
     // Pairing every possible drop can lose to shorter independent outlets.
@@ -3811,6 +3906,7 @@ fn dense_secondary_recyclers_share_drops_and_require_their_pickup_filters() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn dense_shared_supplies_pace_the_export_or_the_recovery_feed() {
     use metatorio_blueprint::schema::Direction;
@@ -3883,6 +3979,7 @@ fn dense_shared_supplies_pace_the_export_or_the_recovery_feed() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn dense_shared_products_only_meter_the_competing_pickup() {
     use metatorio_blueprint::schema::Direction;
@@ -3911,6 +4008,7 @@ fn dense_shared_products_only_meter_the_competing_pickup() {
     assert!(bp.layout_report.branch_clocks.is_empty());
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn dense_independent_clocks_each_require_a_feedback_path() {
     let (store, ports) = data();
@@ -3934,6 +4032,7 @@ fn dense_independent_clocks_each_require_a_feedback_path() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn dense_relief_cannot_steal_copper_from_the_last_internal_consumer() {
     let (store, ports) = data();
@@ -3971,6 +4070,7 @@ fn dense_relief_cannot_steal_copper_from_the_last_internal_consumer() {
     assert!(!check.passed);
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn cracking_uses_the_right_pipe_and_rejects_a_damaged_control() {
     let (store, ports) = data();
@@ -4374,6 +4474,7 @@ fn invalid_measurement_parameters_cannot_bypass_the_threshold() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn dense_stacked_banks_meet_each_materials_minimum_from_ore_to_six_targets() {
     use metatorio_blueprint::schema::Direction;
@@ -4471,6 +4572,7 @@ fn dense_stacked_banks_meet_each_materials_minimum_from_ore_to_six_targets() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn dense_stack_height_accounts_for_hand_override_and_research() {
     // Even one item per swing is fast enough for a slow science machine.
@@ -4568,6 +4670,7 @@ fn dense_trace_direct_handoff_counts_each_endpoint_at_its_own_tick() {
     assert!(lua.wait().unwrap().success());
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn stacked_discharge_needs_a_real_inventory_and_exclusive_full_hand_filters() {
     let (store, ports) = data();
@@ -4686,6 +4789,7 @@ fn stacked_discharge_needs_a_real_inventory_and_exclusive_full_hand_filters() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn partial_recovery_yields_to_closed_channels_in_a_stacked_scrap_plant() {
     let (bp, options) = demand_with_trials("sort-science", "pink10k-4", 0);
@@ -4706,6 +4810,7 @@ fn partial_recovery_yields_to_closed_channels_in_a_stacked_scrap_plant() {
     }));
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn quality_discharge_distinguishes_normal_from_any_quality() {
     let (store, ports) = data();
@@ -4789,6 +4894,7 @@ fn quality_discharge_distinguishes_normal_from_any_quality() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn stacked_collectors_share_full_hands_without_changing_signal_ownership() {
     let (store, ports) = data();
@@ -4846,6 +4952,7 @@ fn stacked_collectors_share_full_hands_without_changing_signal_ownership() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn strict_recovery_keeps_real_closed_receivers_and_no_surplus_outlet() {
     let (store, ports) = data();
