@@ -122,3 +122,71 @@ fn vanilla_165_degree_steam_supplies_30_kj_without_equipment() {
     };
     close(cost, 0.);
 }
+
+#[test]
+#[ignore = "loads two unfiltered generators and their fluids from the repository's heavy mod pack"]
+fn se_and_k2_fluid_burners_convert_the_expected_amount_without_a_filter() {
+    use metatorio_core::{Context, GameState, GeneratorMechanic, expand::expand};
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/data-raw-dump-heavily-modded.json");
+    let data: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    for (id, carrier, usage, power, area) in [
+        ("se-fluid-burner-generator", "kr-hydrogen", 40., 2e6, 15.),
+        ("kr-gas-power-station", "petroleum-gas", 5., 4.5e6, 25.),
+    ] {
+        // Actual collision masks on a one-tile test site. This isolates the
+        // generator from competing recipes without ignoring placement rules.
+        let ground = "grass-1";
+        let orbit = "se-space-platform-scaffold";
+        let (tile, blocked) = if id.starts_with("se-") {
+            (orbit, ground)
+        } else {
+            (ground, orbit)
+        };
+        let mut d = json!({"quality":{"normal":{"level":0}},
+            "planet":{"nauvis":{"map_gen_settings":{"autoplace_settings":{"tile":{"settings":{(tile):{}}}}}}},
+            "tile":{(tile):data["tile"][tile],(blocked):data["tile"][blocked]},
+            "fluid":{(carrier):data["fluid"][carrier]},
+            "generator":{(id):data["generator"][id]}});
+        let expected = Mechanic::Generator(GeneratorMechanic {
+            generator: id.into(),
+            fluid: carrier.into(),
+            temperature: None,
+        });
+        let store = PrototypeStore::load(&d).unwrap();
+        let game = GameState::default();
+        let e = expand([((), &expected)], &Context::new(&store, &game));
+        let [col] = e.variables.as_slice() else {
+            panic!("{id}")
+        };
+        close(col.flow[&DualVar::Electricity], power);
+        close(
+            col.flow
+                .iter()
+                .filter_map(|(key, v)| {
+                    matches!(key,DualVar::Fluid{name,..} if name==carrier).then_some(*v)
+                })
+                .sum(),
+            -usage,
+        );
+        if id.starts_with("kr-") {
+            close(
+                col.flow[&DualVar::Pollution {
+                    name: "pollution".into(),
+                }],
+                30. / 60. * 1.25,
+            );
+        }
+        check_column(
+            &d,
+            energy_project(fluid(carrier, 25), &[(DualVar::Electricity, power)]),
+            expected.clone(),
+            area,
+        );
+        d["planet"]["nauvis"]["map_gen_settings"]["autoplace_settings"]["tile"]["settings"] =
+            json!({(blocked):{}});
+        let rt = make_runtime(&d, fluid(carrier, 25), &[]);
+        let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+        assert!(!candidates.contains(&expected), "{id} on {blocked}");
+    }
+}

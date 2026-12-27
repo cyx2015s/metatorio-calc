@@ -894,22 +894,19 @@ pub(crate) fn enumerate_simple(
         }
     }
     // 流体燃料 / 流体热
-    for record in store.group(PrototypeGroup::Fluid) {
-        let Some(fluid) = record.component::<FluidComponent>() else {
-            continue;
-        };
+    for (name, fluid) in fluids::matching(store, None) {
         if fluid.fuel_value().amount > 0.0 {
             // 燃料只看热值、与温度无关 → 每个热值流体只需**一个**候选
             // （展开时用覆盖整个可行温度区间的变量，温度交给温度转换去挑）。
             out.push(Mechanic::FluidFuel(metatorio_core::FluidFuelMechanic {
-                fluid: record.name.clone(),
+                fluid: name.to_owned(),
             }));
         }
         // 保留最高温档。外供和当地可生产的其他档位由 fluids::bind 补齐。
         let temperature = fluid.max_temperature.unwrap_or(fluid.default_temperature);
         if temperature > fluid.default_temperature {
             out.push(Mechanic::FluidHeat(metatorio_core::FluidHeatMechanic {
-                fluid: record.name.clone(),
+                fluid: name.to_owned(),
                 temperature: Some(temperature as i32),
             }));
         }
@@ -948,56 +945,13 @@ pub(crate) fn enumerate_energy(
             continue;
         }
         if let Some(generator) = record.component::<GeneratorComponent>() {
-            let Some(fluid_name) = generator.fluid_box.filter.clone() else {
-                continue;
-            };
-            let Some(fluid) = fluid_record(ctx, &fluid_name) else {
-                continue;
-            };
-            let Some([lo, hi]) = integer_temperature_range(fluid_input_bounds(
-                fluid,
-                generator.minimum_input_temperature,
-                generator.maximum_input_temperature,
-            )) else {
-                continue;
-            };
-            // 燃料型发电机（burns_fluid = true）：出力来自 fluid.fuel_value，与温度
-            // **无关**——加热不增加任何电量。所以不逐温度枚举，只出一个候选，由
-            // expand_generator 展开成"覆盖整个可行温度区间"的流体温度变量；具体
-            // 温度交给辅助的温度转换去挑（既少枚举，也不会逼求解器为无意义的温度
-            // 去加热燃料）。
-            if generator.burns_fluid {
-                out.push(Mechanic::Generator(metatorio_core::GeneratorMechanic {
-                    generator: IdWithQuality::new(record.name.clone(), major_quality.clone()),
-                    fluid: fluid_name.clone(),
-                    temperature: None,
-                }));
-            } else {
-                // maximum_temperature 只封顶出力；输入硬上限是 maximum_input_temperature。
-                // 保留低于额定温度的供应（如 SE 的 415°C 蒸汽）及更高温的副产物。
-                let fallback = if generator.maximum_temperature > 0.0 {
-                    generator.maximum_temperature
-                } else {
-                    fluid.default_temperature
-                };
-                let temperatures = inputs.generator_points(
-                    &fluid_name,
-                    fluid_temperatures
-                        .get(&fluid_name)
-                        .map(Vec::as_slice)
-                        .unwrap_or_default(),
-                    [lo, hi],
-                    fluid.default_temperature,
-                    Some(fallback as i32),
-                );
-                for temperature in temperatures {
-                    out.push(Mechanic::Generator(metatorio_core::GeneratorMechanic {
-                        generator: IdWithQuality::new(record.name.clone(), major_quality.clone()),
-                        fluid: fluid_name.clone(),
-                        temperature: Some(temperature),
-                    }));
-                }
-            }
+            inputs.generators(
+                store,
+                IdWithQuality::new(&record.name, &major_quality),
+                generator,
+                &fluid_temperatures,
+                out,
+            );
         }
         if let Some(generator) = record.component::<BurnerGeneratorComponent>()
             && metatorio_core::energy::validate_burner_generator(generator).is_ok()
@@ -1948,6 +1902,7 @@ mod tests {
                     "fluid_usage_per_tick": 0.1,
                     "effectivity": 1,
                     "burns_fluid": false,
+                    "destroy_non_fuel_fluid": false,
                     "fluid_box": { "filter": "steam" }
                 }
             }
@@ -1976,7 +1931,7 @@ mod tests {
         );
         assert!(
             !temperatures.contains(&15),
-            "≤ 流体默认温度的档不产电，应当滤掉：{temperatures:?}"
+            "禁用销毁时，默认温度的档不产电也不耗液，应当滤掉：{temperatures:?}"
         );
     }
 

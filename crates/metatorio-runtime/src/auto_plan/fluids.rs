@@ -11,6 +11,8 @@ use std::sync::Arc;
 
 mod grades;
 mod inlet_limits;
+mod inlets;
+pub(super) use inlets::matching;
 mod notices;
 use grades::is_producer;
 pub(crate) use inlet_limits::explain_inlets;
@@ -188,17 +190,17 @@ fn lossless(store: &PrototypeStore, s: &FluidEnergySource) -> bool {
         return false;
     }
     let mut compatible = false;
-    for r in store.group(PrototypeGroup::Fluid) {
-        let Some(fluid) = r.component::<FluidComponent>() else {
-            continue;
-        };
+    for (name, fluid) in matching(
+        store,
+        s.fluid_box.filter.as_deref().filter(|v| !v.is_empty()),
+    ) {
         // Compare with what independent FluidFuel/FluidHeat conversions
         // can put on the shared row, even an entirely excluded inlet range.
-        if !metatorio_core::energy::fluid_energy_carrier(s, &r.name, fluid) {
+        if !metatorio_core::energy::fluid_energy_carrier(s, name, fluid) {
             continue;
         }
         let bounds = [fluid.default_temperature, fluid.max_temperature()];
-        if fluid_energy_bounds(s, &r.name, fluid) != Some(bounds)
+        if fluid_energy_bounds(s, name, fluid) != Some(bounds)
             || integer_temperature_range(bounds).is_none()
             || s.effective_spent_fluid(fluid).is_some()
             || (fluid.emissions_multiplier != 1.
@@ -231,18 +233,13 @@ impl FuelCatalog {
         if inputs.has_abstract_balance(s) && lossless(store, s) {
             choices.push(None);
         }
-        for r in store.group(PrototypeGroup::Fluid) {
-            let Some(fluid) = r.component::<FluidComponent>() else {
-                continue;
-            };
-            let Some([lo, hi]) =
-                fluid_energy_bounds(s, &r.name, fluid).and_then(integer_temperature_range)
-            else {
+        for (name, fluid, bounds) in inlets::energy(store, s, None) {
+            let Some([lo, hi]) = integer_temperature_range(bounds) else {
                 continue;
             };
             let mut add = |temperature| {
                 choices.push(Some(Arc::new(Fuel::Fluid {
-                    fluid: r.name.clone(),
+                    fluid: name.to_owned(),
                     temperature,
                 })))
             };
@@ -250,7 +247,7 @@ impl FuelCatalog {
                 // One interval-valued inlet, independent of temperature.
                 add(None);
             } else {
-                let mut points = inputs.grades.get(&r.name).cloned().unwrap_or_default();
+                let mut points = inputs.grades.get(name).cloned().unwrap_or_default();
                 // Retain the highest accepted grade even when external sources
                 // are implicit. Never borrow producer grades from another planet.
                 points.insert(hi);

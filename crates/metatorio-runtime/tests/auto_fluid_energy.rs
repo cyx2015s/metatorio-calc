@@ -127,14 +127,73 @@ fn signed_project(key: DualVar, rate: f64, demand: (DualVar, f64)) -> ProjectDoc
 }
 
 fn expect_unit_cost(f: SolveStatus, u: UniverseSolveStatus) {
+    expect_cost(f, u, 1.);
+}
+
+fn expect_cost(f: SolveStatus, u: UniverseSolveStatus, expected: f64) {
     let SolveStatus::Solved { cost, .. } = f else {
         panic!("{f:?}")
     };
-    close(cost, 1.);
+    close(cost, expected);
     let UniverseSolveStatus::Solved { cost, .. } = u else {
         panic!("{u:?}")
     };
-    close(cost, 1.);
+    close(cost, expected);
+}
+
+/// Require a manual witness, one matching candidate, and matching solved
+/// and replayed costs in both locations under either planning strategy.
+fn check_column(dump: &Value, project: ProjectDocument, expected: Mechanic, cost: f64) {
+    use metatorio_core::LocalLocatedMechanic;
+    use metatorio_runtime::auto_plan::{with_default_planner, with_full_enumeration};
+    let mut manual = project.clone();
+    manual.factories[0].mechanics.push(MechanicEntry {
+        id: MechanicId(63),
+        mechanic: expected.clone(),
+        ..Default::default()
+    });
+    manual.universes[0].mechanics.push(UniverseMechanicEntry {
+        id: MechanicId(69),
+        mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
+            location: Location::planet("nauvis"),
+            mechanic: expected.clone(),
+        }),
+        ..Default::default()
+    });
+    let mut rt = install(dump, manual);
+    expect_cost(
+        rt.solve_factory(P, F).unwrap().status,
+        rt.solve_universe(P, U).unwrap().status,
+        cost,
+    );
+    let run = || {
+        let mut rt = install(dump, project.clone());
+        let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+        assert_eq!(
+            candidates.iter().filter(|m| **m == expected).count(),
+            1,
+            "{expected:?}"
+        );
+        expect_cost(
+            rt.auto_plan(P, F).unwrap().status,
+            rt.auto_plan_universe(P, U).unwrap().status,
+            cost,
+        );
+        expect_cost(
+            rt.solve_factory(P, F).unwrap().status,
+            rt.solve_universe(P, U).unwrap().status,
+            cost,
+        );
+        for scope in [factory_scope(&rt), universe_scope(&rt)] {
+            assert!(
+                scope
+                    .rows()
+                    .any(|m| m.local() == Some(expected.components()))
+            );
+        }
+    };
+    with_default_planner(run);
+    with_full_enumeration(run);
 }
 
 fn install(data: &Value, project: ProjectDocument) -> Runtime {

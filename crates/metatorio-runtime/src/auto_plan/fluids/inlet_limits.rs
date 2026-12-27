@@ -41,66 +41,54 @@ fn inspect(
         }
     };
     if let Some(s) = source(record) {
-        let name = if let Some(m) = selected {
+        let carrier = if let Some(m) = selected {
             let Some(Fuel::Fluid { fluid, .. }) = m.references().fuel else {
-                return; // Unspecified manual fuel remains abstract.
+                return;
             };
             Some(fluid.as_str())
         } else {
-            s.fluid_box.filter.as_deref().filter(|v| !v.is_empty())
+            None
         };
-        let mut consider = |r: PrototypeRecord<'_>| {
-            if let Some(f) = r.component::<FluidComponent>()
-                && let Some(bounds) = fluid_energy_bounds(s, &r.name, f)
-            {
-                check(&r.name, bounds);
-            }
-        };
-        if let Some(name) = name {
-            if let Some(r) = store.get(PrototypeGroup::Fluid, name) {
-                consider(r);
-            }
-        } else {
-            for r in store.group(PrototypeGroup::Fluid) {
-                consider(r);
-            }
+        for (name, _, bounds) in inlets::energy(store, s, carrier) {
+            check(name, bounds);
         }
         return;
     }
 
-    let (name, burns, minimum, maximum) = if let Some(g) = record.component::<GeneratorComponent>()
-    {
-        let name = g.fluid_box.filter.as_deref().or(match selected {
+    if let Some(g) = record.component::<GeneratorComponent>() {
+        let carrier = match selected {
             Some(Mechanic::Generator(m)) => Some(m.fluid.as_str()),
             _ => None,
-        });
-        (
-            name,
-            g.burns_fluid,
-            g.minimum_input_temperature,
-            g.maximum_input_temperature,
-        )
-    } else if let Some(g) = record.component::<FusionGeneratorComponent>() {
-        (
-            g.input_fluid_box.filter.as_deref(),
-            g.burns_fluid,
-            g.minimum_input_temperature,
-            g.maximum_input_temperature,
-        )
-    } else {
+        };
+        match inlets::generator(store, g, carrier) {
+            Ok(inlets) => {
+                for (name, _, bounds) in inlets {
+                    check(name, bounds);
+                }
+            }
+            Err(reason) => report(format!("发电机 {} 未参与自动规划，{reason}。", record.name)),
+        }
         return;
-    };
-    if let Some(name) = name
+    }
+    if let Some(g) = record.component::<FusionGeneratorComponent>()
+        && let Some(name) = g.input_fluid_box.filter.as_deref()
         && let Some(fluid) = store
             .get(PrototypeGroup::Fluid, name)
             .and_then(|r| r.component::<FluidComponent>())
-        && (if burns {
+        && (if g.burns_fluid {
             fluid.fuel_value().amount
         } else {
             fluid.heat_capacity().amount
         }) > 0.
     {
-        check(name, fluid_input_bounds(fluid, minimum, maximum));
+        check(
+            name,
+            fluid_input_bounds(
+                fluid,
+                g.minimum_input_temperature,
+                g.maximum_input_temperature,
+            ),
+        );
     }
 }
 
