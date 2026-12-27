@@ -466,6 +466,54 @@ fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
 }
 
 #[test]
+fn reordering_a_mechanic_only_notifies_the_solver_when_the_file_key_rebinds() {
+    for scope in [HERE, THERE] {
+        for duplicate in [false, true] {
+            let mut d = session().read_snapshot().export_document();
+            if duplicate {
+                d.projects[0].factories[0].mechanics[1].id = M;
+                d.projects[0].universes[0].mechanics[1].id = M;
+            }
+            let mut s = RuntimeState::new(d).unwrap();
+            let before = s.read_scope(P, scope).unwrap().solve_version();
+            let (action, command) = match scope {
+                AnalysisScope::Factory(factory) => (
+                    list(MechanicListAction::Reorder {
+                        mechanic: M,
+                        position: 1,
+                    }),
+                    RuntimeCommand::Recompute {
+                        project: P,
+                        factory,
+                    },
+                ),
+                AnalysisScope::Universe(universe) => (
+                    AppMessage::Universe {
+                        project: P,
+                        universe,
+                        action: UniverseAction::ReorderMechanic {
+                            mechanic: M,
+                            position: 1,
+                        },
+                    },
+                    RuntimeCommand::RecomputeUniverse {
+                        project: P,
+                        universe,
+                    },
+                ),
+            };
+            let moved = s.dispatch(action).unwrap();
+            assert!(moved.changed);
+            assert_eq!(
+                s.read_scope(P, scope).unwrap().solve_version(),
+                if duplicate { moved.revision } else { before }
+            );
+            assert_eq!(moved.commands.contains(&command), duplicate, "{scope:?}");
+        }
+    }
+}
+
+#[test]
 fn rebinding_a_legacy_duplicate_key_cannot_retarget_a_pending_edit() {
     for action in [
         MechanicListAction::Reorder {

@@ -1057,7 +1057,8 @@ impl Edit<'_> {
             }
             UniverseAction::ReorderMechanic { mechanic, position } => {
                 let changed = self.move_mechanic((project_id, scope, mechanic), position)?;
-                Ok(Outcome::meta_if(changed, project_id))
+                // Only a legacy duplicate ID can change the addressed row.
+                Ok(Outcome::reorder_if(changed, project_id, scope))
             }
             UniverseAction::SetMechanicEnabled { mechanic, enabled } => {
                 let changed = self.set_enabled((project_id, scope, mechanic), enabled, store)?;
@@ -1389,7 +1390,8 @@ impl Edit<'_> {
             }
             MechanicListAction::Reorder { mechanic, position } => {
                 let changed = self.move_mechanic((project_id, scope, mechanic), position)?;
-                Ok(Outcome::meta_if(changed, project_id))
+                // Only a legacy duplicate ID can change the addressed row.
+                Ok(Outcome::reorder_if(changed, project_id, scope))
             }
             MechanicListAction::SetEnabled { mechanic, enabled } => {
                 let changed = self.set_enabled((project_id, scope, mechanic), enabled, store)?;
