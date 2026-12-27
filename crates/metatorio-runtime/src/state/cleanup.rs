@@ -67,17 +67,10 @@ impl RuntimeState {
             }
             CleanupAction::SortBySolutionRate => entries.sort_by(|a, b| cleanup.compare(a.1, b.1)),
         })?;
-        let mut outcome = Outcome::meta(project);
         let label = match target {
-            AnalysisScope::Factory(id) => {
-                outcome.factory = Some(id);
-                "清理机制"
-            }
-            AnalysisScope::Universe(id) => {
-                outcome.universe = Some(id);
-                "清理宇宙机制"
-            }
+            AnalysisScope::Factory(_) => "清理机制",
+            AnalysisScope::Universe(_) => "清理宇宙机制",
         };
-        edit.commit_writeback(outcome, label, store)
+        edit.commit_edit(Outcome::solve(project, target), label, store)
     }
 }

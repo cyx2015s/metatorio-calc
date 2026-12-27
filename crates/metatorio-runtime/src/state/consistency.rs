@@ -11,7 +11,6 @@ use metatorio_data::{
 
 impl Edit<'_> {
     /// The same controls edit an ordinary row and a local row in a universe.
-    /// Keep the original command trace for clients displaying the checks.
     pub(super) fn edit_mechanic(
         &mut self,
         project: ProjectId,
@@ -47,44 +46,7 @@ impl Edit<'_> {
             let trimmed = mechanism::repair(w, id, selected, max);
             Ok(!restored || trimmed)
         })?;
-        if !changed {
-            return Ok(Outcome::none());
-        }
-        let mut outcome = Outcome::meta(project);
-        match scope {
-            AnalysisScope::Factory(factory) => {
-                outcome.factory = Some(factory);
-                if compat {
-                    outcome.commands.push(RuntimeCommand::EnsureMachineCompat {
-                        project,
-                        factory,
-                        mechanic,
-                    });
-                }
-                if clamp {
-                    outcome.commands.push(RuntimeCommand::ClampModules {
-                        project,
-                        factory,
-                        mechanic,
-                    });
-                }
-            }
-            AnalysisScope::Universe(universe) => {
-                outcome.universe = Some(universe);
-                if compat || clamp {
-                    outcome
-                        .commands
-                        .push(RuntimeCommand::RepairUniverseMechanic {
-                            project,
-                            universe,
-                            mechanic,
-                            compat,
-                            clamp,
-                        });
-                }
-            }
-        }
-        Ok(outcome)
+        Ok(Outcome::solve_if(changed, project, scope))
     }
 }
 

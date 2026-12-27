@@ -1037,8 +1037,7 @@ pub enum SolveAction {
     AutoPlan,
 }
 
-/// 编辑回执。检查类命令记录本次编辑请求的检查，有原型时在同一事务内完成。
-/// 宿主只执行落盘、求解等后续副作用，不能拿着旧检查命令再编辑当前文档。
+/// 提交后仍需宿主执行的操作。品质和设备修复已在本次编辑中完成。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -1056,33 +1055,9 @@ pub enum RuntimeCommand {
         universe: UniverseId,
         action: CleanupAction,
     },
-    RepairUniverseMechanic {
-        project: ProjectId,
-        universe: UniverseId,
-        mechanic: MechanicId,
-        compat: bool,
-        clamp: bool,
-    },
     Recompute {
         project: ProjectId,
         factory: FactoryId,
-    },
-    /// 提交前检查机器兼容性，必要时按偏好回退。
-    EnsureMachineCompat {
-        project: ProjectId,
-        factory: FactoryId,
-        mechanic: MechanicId,
-    },
-    /// 提交前校验项目品质上限是否低于文档中出现的品质
-    /// （目标/外部输入/机制），低于则自动提升。
-    EnsureQualityLimit {
-        project: ProjectId,
-    },
-    /// 提交前按实际机器槽位上限钳制插件数量。
-    ClampModules {
-        project: ProjectId,
-        factory: FactoryId,
-        mechanic: MechanicId,
     },
     AutoPlan {
         project: ProjectId,

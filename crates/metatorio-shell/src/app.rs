@@ -3636,12 +3636,6 @@ async fn execute_guarded_command(
             )
             .await
         }
-        // Compatibility trace only. The reducer already finished these
-        // checks against the edited row, before publishing its revision.
-        RuntimeCommand::RepairUniverseMechanic { .. }
-        | RuntimeCommand::EnsureMachineCompat { .. }
-        | RuntimeCommand::EnsureQualityLimit { .. }
-        | RuntimeCommand::ClampModules { .. } => CommandOutcome::default(),
         RuntimeCommand::Recompute { project, factory } => {
             let (project, factory) = (*project, *factory);
             let mut origin = SolveOrigin::initial(state, project);

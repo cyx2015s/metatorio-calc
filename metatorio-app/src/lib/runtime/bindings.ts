@@ -4638,61 +4638,30 @@ export type RoboportSpec = {
 	connection_distance: number | null,
 };
 
-/**
- *  编辑回执。检查类命令记录本次编辑请求的检查，有原型时在同一事务内完成。
- *  宿主只执行落盘、求解等后续副作用，不能拿着旧检查命令再编辑当前文档。
- */
+/**  提交后仍需宿主执行的操作。品质和设备修复已在本次编辑中完成。 */
 export type RuntimeCommand = RuntimeCommand_Serialize | RuntimeCommand_Deserialize;
 
-/**
- *  编辑回执。检查类命令记录本次编辑请求的检查，有原型时在同一事务内完成。
- *  宿主只执行落盘、求解等后续副作用，不能拿着旧检查命令再编辑当前文档。
- */
+/**  提交后仍需宿主执行的操作。品质和设备修复已在本次编辑中完成。 */
 export type RuntimeCommand_Deserialize = ({ "recompute-universe": {
 	project: ProjectId,
 	universe: UniverseId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "auto-plan-universe": {
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "auto-plan-universe": {
 	project: ProjectId,
 	universe: UniverseId,
-} }) & { "auto-plan"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "cleanup-universe": {
+} }) & { "auto-plan"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "cleanup-universe": {
 	project: ProjectId,
 	universe: UniverseId,
 	action: CleanupAction,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "repair-universe-mechanic": {
-	project: ProjectId,
-	universe: UniverseId,
-	mechanic: MechanicId,
-	compat: boolean,
-	clamp: boolean,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ recompute: {
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ recompute: {
 	project: ProjectId,
 	factory: FactoryId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never } |
-/**  提交前检查机器兼容性，必要时按偏好回退。 */
-({ "ensure-machine-compat": {
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never } | ({ "auto-plan": {
 	project: ProjectId,
 	factory: FactoryId,
-	mechanic: MechanicId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
-/**
- *  提交前校验项目品质上限是否低于文档中出现的品质
- *  （目标/外部输入/机制），低于则自动提升。
- */
-({ "ensure-quality-limit": {
-	project: ProjectId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
-/**  提交前按实际机器槽位上限钳制插件数量。 */
-({ "clamp-modules": {
-	project: ProjectId,
-	factory: FactoryId,
-	mechanic: MechanicId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "auto-plan": {
-	project: ProjectId,
-	factory: FactoryId,
-} }) & { "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ persist: {
+} }) & { "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ persist: {
 	project: ProjectId,
 	path?: string | null,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; recompute?: never } |
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; recompute?: never } |
 /**
  *  显式保存到「已记忆的路径」：与自动落盘的 [`Self::Persist`] 不同，这里
  *  没有记忆路径时由 app 层**报错**（而不是静默 no-op），否则 agent 会把
@@ -4700,30 +4669,30 @@ export type RuntimeCommand_Deserialize = ({ "recompute-universe": {
  */
 ({ "save-project": {
 	project: ProjectId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "load-project": {
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "load-project": {
 	path: string,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "load-game-context": {
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "load-game-context": {
 	executable_path: string,
 	mod_path?: string | null,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | "load-cached-context" |
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | "load-cached-context" |
 /**
  *  切换当前激活的上下文（`None` = 不激活；项目需自带 `context_id`）。
  *  上下文注册表在 app 层，reducer 只发命令。
  */
 ({ "set-active-context": {
 	context?: string | null,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; cleanup?: never; persist?: never; recompute?: never } |
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; cleanup?: never; persist?: never; recompute?: never } |
 /**  重命名已注册的上下文（只改显示名；`id` 是内容哈希，不可变）。 */
 ({ "rename-context": {
 	id: string,
 	name: string,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
 /**  删除已注册的上下文；被项目引用时由 app 层拒绝。 */
 ({ "delete-context": {
 	id: string,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "close-project": {
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "close-project": {
 	project: ProjectId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
 /**
  *  以下三条命令**已在 reducer 中声明但 app 层未实现**（`execute_command`
  *  返回明确的「未实现」错误）：更新三连由前端 updater 插件承担，
@@ -4735,66 +4704,38 @@ export type RuntimeCommand_Deserialize = ({ "recompute-universe": {
 	project: ProjectId,
 	factory: FactoryId,
 	location: ExternalLocation,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "request-suggestions": {
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "request-suggestions": {
 	project: ProjectId,
 	factory: FactoryId,
 	flow: DualVar_Deserialize,
 	amount: number | null,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ cleanup: {
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ cleanup: {
 	project: ProjectId,
 	factory: FactoryId,
 	action: CleanupAction,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; persist?: never; recompute?: never };
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; persist?: never; recompute?: never };
 
-/**
- *  编辑回执。检查类命令记录本次编辑请求的检查，有原型时在同一事务内完成。
- *  宿主只执行落盘、求解等后续副作用，不能拿着旧检查命令再编辑当前文档。
- */
+/**  提交后仍需宿主执行的操作。品质和设备修复已在本次编辑中完成。 */
 export type RuntimeCommand_Serialize = ({ "recompute-universe": {
 	project: ProjectId,
 	universe: UniverseId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "auto-plan-universe": {
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "auto-plan-universe": {
 	project: ProjectId,
 	universe: UniverseId,
-} }) & { "auto-plan"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "cleanup-universe": {
+} }) & { "auto-plan"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "cleanup-universe": {
 	project: ProjectId,
 	universe: UniverseId,
 	action: CleanupAction,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "repair-universe-mechanic": {
-	project: ProjectId,
-	universe: UniverseId,
-	mechanic: MechanicId,
-	compat: boolean,
-	clamp: boolean,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ recompute: {
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ recompute: {
 	project: ProjectId,
 	factory: FactoryId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never } |
-/**  提交前检查机器兼容性，必要时按偏好回退。 */
-({ "ensure-machine-compat": {
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never } | ({ "auto-plan": {
 	project: ProjectId,
 	factory: FactoryId,
-	mechanic: MechanicId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
-/**
- *  提交前校验项目品质上限是否低于文档中出现的品质
- *  （目标/外部输入/机制），低于则自动提升。
- */
-({ "ensure-quality-limit": {
-	project: ProjectId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
-/**  提交前按实际机器槽位上限钳制插件数量。 */
-({ "clamp-modules": {
-	project: ProjectId,
-	factory: FactoryId,
-	mechanic: MechanicId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "auto-plan": {
-	project: ProjectId,
-	factory: FactoryId,
-} }) & { "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ persist: {
+} }) & { "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ persist: {
 	project: ProjectId,
 	path: string | null,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; recompute?: never } |
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; recompute?: never } |
 /**
  *  显式保存到「已记忆的路径」：与自动落盘的 [`Self::Persist`] 不同，这里
  *  没有记忆路径时由 app 层**报错**（而不是静默 no-op），否则 agent 会把
@@ -4802,30 +4743,30 @@ export type RuntimeCommand_Serialize = ({ "recompute-universe": {
  */
 ({ "save-project": {
 	project: ProjectId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "load-project": {
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "load-project": {
 	path: string,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "load-game-context": {
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "load-game-context": {
 	executable_path: string,
 	mod_path: string | null,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | "load-cached-context" |
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | "load-cached-context" |
 /**
  *  切换当前激活的上下文（`None` = 不激活；项目需自带 `context_id`）。
  *  上下文注册表在 app 层，reducer 只发命令。
  */
 ({ "set-active-context": {
 	context: string | null,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; cleanup?: never; persist?: never; recompute?: never } |
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; cleanup?: never; persist?: never; recompute?: never } |
 /**  重命名已注册的上下文（只改显示名；`id` 是内容哈希，不可变）。 */
 ({ "rename-context": {
 	id: string,
 	name: string,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
 /**  删除已注册的上下文；被项目引用时由 app 层拒绝。 */
 ({ "delete-context": {
 	id: string,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "close-project": {
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "close-project": {
 	project: ProjectId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
 /**
  *  以下三条命令**已在 reducer 中声明但 app 层未实现**（`execute_command`
  *  返回明确的「未实现」错误）：更新三连由前端 updater 插件承担，
@@ -4837,16 +4778,16 @@ export type RuntimeCommand_Serialize = ({ "recompute-universe": {
 	project: ProjectId,
 	factory: FactoryId,
 	location: ExternalLocation,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "request-suggestions": {
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "request-suggestions": {
 	project: ProjectId,
 	factory: FactoryId,
 	flow: DualVar_Serialize,
 	amount: number | null,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ cleanup: {
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ cleanup: {
 	project: ProjectId,
 	factory: FactoryId,
 	action: CleanupAction,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; persist?: never; recompute?: never };
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; persist?: never; recompute?: never };
 
 /**
  *  Local edits never modify the defaults. Switching to local snapshots the

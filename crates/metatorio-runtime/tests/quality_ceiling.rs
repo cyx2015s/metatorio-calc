@@ -587,9 +587,7 @@ fn display_edits_do_not_persist_an_implicit_floor_in_another_scope() {
             assert!(r.check_edit(&guard, &edit).is_err());
             assert!(!receipt.commands.iter().any(|command| matches!(
                 command,
-                RuntimeCommand::EnsureQualityLimit { .. }
-                    | RuntimeCommand::Recompute { .. }
-                    | RuntimeCommand::RecomputeUniverse { .. }
+                RuntimeCommand::Recompute { .. } | RuntimeCommand::RecomputeUniverse { .. }
             )));
             let saved = r.state.read_snapshot().export_project(P).unwrap();
             assert_eq!(saved.settings, original.settings);

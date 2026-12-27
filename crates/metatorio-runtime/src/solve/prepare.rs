@@ -53,11 +53,7 @@ impl PreparedProject {
             for command in &receipt.commands {
                 if !matches!(
                     command,
-                    RuntimeCommand::Persist { path: None, .. }
-                        | RuntimeCommand::EnsureQualityLimit { .. }
-                        | RuntimeCommand::EnsureMachineCompat { .. }
-                        | RuntimeCommand::ClampModules { .. }
-                        | RuntimeCommand::Recompute { .. }
+                    RuntimeCommand::Persist { path: None, .. } | RuntimeCommand::Recompute { .. }
                 ) {
                     return Err(RuntimeError::InvalidValue(format!(
                         "新项目草稿不能执行外部命令 {command:?}"

@@ -289,16 +289,7 @@ impl RuntimeState {
                 .chain(next.scope_ids(p).filter(|&s| Some(s) != primary))
             {
                 if next.solve(p, target) == Some(rev) {
-                    outcome.commands.push(match target {
-                        AnalysisScope::Factory(factory) => RuntimeCommand::Recompute {
-                            project: p,
-                            factory,
-                        },
-                        AnalysisScope::Universe(universe) => RuntimeCommand::RecomputeUniverse {
-                            project: p,
-                            universe,
-                        },
-                    });
+                    outcome.commands.push(recompute(p, target));
                 }
             }
         }
@@ -359,9 +350,10 @@ impl RuntimeState {
     ) -> Result<DispatchResult, RuntimeError> {
         let mut edit = self.transaction();
         let applied = edit.install_factory_plan(project, factory, mechanics, store)?;
-        let mut outcome = Outcome::solve_factory_if(applied.changed, project, factory);
+        let mut outcome =
+            Outcome::solve_if(applied.changed, project, AnalysisScope::Factory(factory));
         outcome.created.mechanics = applied.created;
-        edit.commit_writeback(outcome, "自动规划", store)
+        edit.commit_edit(outcome, "自动规划", store)
     }
 
     /// 求解后清理回写：按每机制用量删减/重排机制（同样走 reducer 收尾）。
@@ -429,43 +421,20 @@ impl RuntimeState {
                 if let Some(scope) = outcome.reordered
                     && self.solve_inputs_changed(project, scope)
                 {
-                    match scope {
-                        AnalysisScope::Factory(id) => outcome.factory = Some(id),
-                        AnalysisScope::Universe(id) => outcome.universe = Some(id),
-                    }
+                    outcome.primary = Some(scope);
                 }
                 // Command consumers return the first solution. A quality
                 // change may affect peers, but its own edited scope must
                 // receive the planning or cleanup report.
-                if let Some(factory) = outcome.factory {
-                    outcome
-                        .commands
-                        .push(RuntimeCommand::Recompute { project, factory });
-                }
-                if let Some(universe) = outcome.universe {
-                    outcome
-                        .commands
-                        .push(RuntimeCommand::RecomputeUniverse { project, universe });
+                if let Some(scope) = outcome.primary {
+                    outcome.commands.push(recompute(project, scope));
                 }
                 if outcome.recompute_all {
                     for scope in self.world.scope_ids(project) {
-                        if !self.calculation_inputs_changed(project, scope) {
-                            continue;
-                        }
-                        match scope {
-                            AnalysisScope::Factory(factory) if Some(factory) != outcome.factory => {
-                                outcome
-                                    .commands
-                                    .push(RuntimeCommand::Recompute { project, factory })
-                            }
-                            AnalysisScope::Universe(universe)
-                                if Some(universe) != outcome.universe =>
-                            {
-                                outcome
-                                    .commands
-                                    .push(RuntimeCommand::RecomputeUniverse { project, universe })
-                            }
-                            _ => {}
+                        if Some(scope) != outcome.primary
+                            && self.calculation_inputs_changed(project, scope)
+                        {
+                            outcome.commands.push(recompute(project, scope));
                         }
                     }
                 }
@@ -545,12 +514,10 @@ impl RuntimeState {
     ) -> Result<DispatchResult, RuntimeError> {
         let mut edit = self.transaction();
         let applied = edit.install_universe_plan(project, universe, mechanics, store)?;
-        let mut outcome = Outcome::meta_if(applied.changed, project);
-        if applied.changed {
-            outcome.universe = Some(universe);
-            outcome.created.mechanics = applied.created;
-        }
-        edit.commit_writeback(outcome, "宇宙自动规划", store)
+        let mut outcome =
+            Outcome::solve_if(applied.changed, project, AnalysisScope::Universe(universe));
+        outcome.created.mechanics = applied.created;
+        edit.commit_edit(outcome, "宇宙自动规划", store)
     }
     pub fn apply_universe_cleanup(
         &mut self,
@@ -605,17 +572,11 @@ impl Edit<'_> {
         // Metadata, visual order, and exact history restoration never
         // rewrite a pre-existing document as a side effect.
         if outcome.changed
-            && (outcome.factory.is_some() || outcome.universe.is_some() || outcome.recompute_all)
-            && let Some(project) = outcome.project
+            && (outcome.primary.is_some() || outcome.recompute_all)
+            && let (Some(project), Some(store)) = (outcome.project, store)
+            && self.apply_quality_floor(project, store)?
         {
-            if let Some(store) = store
-                && self.apply_quality_floor(project, store)?
-            {
-                outcome.recompute_all = true;
-            }
-            outcome
-                .commands
-                .push(RuntimeCommand::EnsureQualityLimit { project });
+            outcome.recompute_all = true;
         }
         self.commit(outcome, label)
     }
@@ -640,20 +601,6 @@ impl Edit<'_> {
             self.state
         };
         state.finish(outcome)
-    }
-
-    // The legacy standalone state API has no catalog. Runtime writebacks
-    // always carry the same store the worker used to compute the plan.
-    fn commit_writeback(
-        self,
-        outcome: Outcome,
-        label: &'static str,
-        store: Option<&PrototypeStore>,
-    ) -> Result<DispatchResult, RuntimeError> {
-        match store {
-            Some(_) => self.commit_edit(outcome, label, store),
-            None => self.commit(outcome, label),
-        }
     }
 
     fn create_project(
@@ -793,14 +740,14 @@ impl Edit<'_> {
                 let template_mechanics: Vec<MechanicId> =
                     factory.mechanics.iter().map(|entry| entry.id).collect();
                 self.add_scope(project_id, &factory)?;
-                let mut outcome = Outcome::solve_factory(project_id, factory_id);
+                let mut outcome = Outcome::solve(project_id, AnalysisScope::Factory(factory_id));
                 outcome.created.factory(factory_id);
                 outcome.created.mechanics.extend(template_mechanics);
                 Ok(outcome)
             }
             ProjectAction::CloneFactory { factory } => {
                 let clone_id = self.clone_factory(project_id, factory)?;
-                let mut outcome = Outcome::solve_factory(project_id, clone_id);
+                let mut outcome = Outcome::solve(project_id, AnalysisScope::Factory(clone_id));
                 outcome.created.factory(clone_id);
                 Ok(outcome)
             }
@@ -875,16 +822,8 @@ impl Edit<'_> {
 
         let scope = AnalysisScope::Universe(universe_id);
         let owner = self.world.owner(project_id, Some(scope))?;
-        let recompute = !matches!(
-            &action,
-            UniverseAction::ReorderMechanic { .. }
-                | UniverseAction::ReorderTarget { .. }
-                | UniverseAction::ReorderTargetExpression { .. }
-                | UniverseAction::ReorderTargetExpressionTerm { .. }
-                | UniverseAction::ReorderExternalInput { .. }
-        );
         let mut tables = flows::Tables::universe(self, project_id, universe_id, owner);
-        let mut outcome = match action {
+        match action {
             UniverseAction::SetBudgets {
                 budgets,
                 expected,
@@ -902,7 +841,8 @@ impl Edit<'_> {
                     .unwrap_or_default();
                 let budgets_changed = self
                     .change_constraints(project_id, scope, |c| replace(&mut c.budgets, budgets))?;
-                let mut outcome = Outcome::meta_if(budgets_changed || applied.changed, project_id);
+                let mut outcome =
+                    Outcome::solve_if(budgets_changed || applied.changed, project_id, scope);
                 outcome.created.mechanics = applied.created;
                 Ok(outcome)
             }
@@ -943,13 +883,13 @@ impl Edit<'_> {
             }
             UniverseAction::CloneMechanic { mechanic } => {
                 let id = self.duplicate_mechanic((project_id, scope, mechanic), store)?;
-                let mut outcome = Outcome::meta(project_id);
+                let mut outcome = Outcome::solve(project_id, scope);
                 outcome.created.mechanic(id);
                 Ok(outcome)
             }
             UniverseAction::SetTransportItem { mechanic, item } => {
                 let changed = self.set_transport_item((project_id, scope, mechanic), item)?;
-                Ok(Outcome::meta_if(changed, project_id))
+                Ok(Outcome::solve_if(changed, project_id, scope))
             }
 
             UniverseAction::AddLocalMechanic { location, kind } => {
@@ -970,7 +910,7 @@ impl Edit<'_> {
                     },
                     None,
                 )?;
-                let mut outcome = Outcome::meta(project_id);
+                let mut outcome = Outcome::solve(project_id, scope);
                 outcome.created.mechanic(mechanic_id);
                 Ok(outcome)
             }
@@ -1005,13 +945,13 @@ impl Edit<'_> {
                     },
                     None,
                 )?;
-                let mut outcome = Outcome::meta(project_id);
+                let mut outcome = Outcome::solve(project_id, scope);
                 outcome.created.mechanic(mechanic_id);
                 Ok(outcome)
             }
             UniverseAction::RemoveMechanic { mechanic } => {
                 self.remove_mechanic((project_id, scope, mechanic))?;
-                Ok(Outcome::meta(project_id))
+                Ok(Outcome::solve(project_id, scope))
             }
             UniverseAction::ReorderMechanic { mechanic, position } => {
                 let changed = self.move_mechanic((project_id, scope, mechanic), position)?;
@@ -1020,23 +960,23 @@ impl Edit<'_> {
             }
             UniverseAction::SetMechanicEnabled { mechanic, enabled } => {
                 let changed = self.set_enabled((project_id, scope, mechanic), enabled, store)?;
-                Ok(Outcome::meta_if(changed, project_id))
+                Ok(Outcome::solve_if(changed, project_id, scope))
             }
             UniverseAction::SetStrictSource { strict } => {
                 let changed = self.change_constraints(project_id, scope, |c| {
                     replace(&mut c.strict_source, strict)
                 })?;
-                Ok(Outcome::meta_if(changed, project_id))
+                Ok(Outcome::solve_if(changed, project_id, scope))
             }
             UniverseAction::SetStrictSink { strict } => {
                 let changed = self.change_constraints(project_id, scope, |c| {
                     replace(&mut c.strict_sink, strict)
                 })?;
-                Ok(Outcome::meta_if(changed, project_id))
+                Ok(Outcome::solve_if(changed, project_id, scope))
             }
             UniverseAction::SetMechanicLocation { mechanic, location } => {
                 let changed = self.set_location((project_id, scope, mechanic), location)?;
-                Ok(Outcome::meta_if(changed, project_id))
+                Ok(Outcome::solve_if(changed, project_id, scope))
             }
             UniverseAction::SetLocalMechanic {
                 mechanic,
@@ -1045,15 +985,11 @@ impl Edit<'_> {
                 let parsed: metatorio_core::Mechanic = serde_json::from_str(&mechanic_json)
                     .map_err(|error| RuntimeError::InvalidValue(error.to_string()))?;
                 let changed = self.set_local((project_id, scope, mechanic), parsed, store)?;
-                Ok(Outcome::meta_if(changed, project_id))
+                Ok(Outcome::solve_if(changed, project_id, scope))
             }
-            UniverseAction::Mechanic { mechanic, action } => self.edit_mechanic(
-                project_id,
-                AnalysisScope::Universe(universe_id),
-                mechanic,
-                action,
-                store,
-            ),
+            UniverseAction::Mechanic { mechanic, action } => {
+                self.edit_mechanic(project_id, scope, mechanic, action, store)
+            }
             UniverseAction::AddTarget { flow, amount } => tables.add_target(FlowTarget {
                 id: TargetId::default(),
                 flow,
@@ -1105,11 +1041,7 @@ impl Edit<'_> {
                 term,
                 position,
             } => tables.reorder_term(expression, term, position),
-        }?;
-        if outcome.changed && recompute {
-            outcome.universe = Some(universe_id);
         }
-        Ok(outcome)
     }
 
     fn apply_factory(
@@ -1141,11 +1073,8 @@ impl Edit<'_> {
                     .unwrap_or_default();
                 let budgets_changed = self
                     .change_constraints(project_id, scope, |c| replace(&mut c.budgets, budgets))?;
-                let mut outcome = Outcome::solve_factory_if(
-                    budgets_changed || applied.changed,
-                    project_id,
-                    factory_id,
-                );
+                let mut outcome =
+                    Outcome::solve_if(budgets_changed || applied.changed, project_id, scope);
                 outcome.created.mechanics = applied.created;
                 Ok(outcome)
             }
@@ -1159,17 +1088,17 @@ impl Edit<'_> {
                 let changed = self.change_constraints(project_id, scope, |c| {
                     replace(&mut c.strict_source, strict)
                 })?;
-                Ok(Outcome::solve_factory_if(changed, project_id, factory_id))
+                Ok(Outcome::solve_if(changed, project_id, scope))
             }
             FactoryAction::SetStrictSink { strict } => {
                 let changed = self.change_constraints(project_id, scope, |c| {
                     replace(&mut c.strict_sink, strict)
                 })?;
-                Ok(Outcome::solve_factory_if(changed, project_id, factory_id))
+                Ok(Outcome::solve_if(changed, project_id, scope))
             }
             FactoryAction::Context(action) => {
                 let changed = self.change_context(project_id, factory_id, action)?;
-                Ok(Outcome::solve_factory_if(changed, project_id, factory_id))
+                Ok(Outcome::solve_if(changed, project_id, scope))
             }
             FactoryAction::Target(action) => match action {
                 TargetAction::Add { target } => tables.add_target(target),
@@ -1298,17 +1227,17 @@ impl Edit<'_> {
                 let entry =
                     MechanicEntry::new(id, kind).ok_or(RuntimeError::UnsupportedMechanic)?;
                 self.insert_mechanic(project_id, scope, &entry, None)?;
-                let mut outcome = Outcome::solve_factory(project_id, factory_id);
+                let mut outcome = Outcome::solve(project_id, scope);
                 outcome.created.mechanic(id);
                 Ok(outcome)
             }
             MechanicListAction::Remove { mechanic } => {
                 self.remove_mechanic((project_id, scope, mechanic))?;
-                Ok(Outcome::solve_factory(project_id, factory_id))
+                Ok(Outcome::solve(project_id, scope))
             }
             MechanicListAction::Clone { mechanic } => {
                 let clone_id = self.duplicate_mechanic((project_id, scope, mechanic), store)?;
-                let mut outcome = Outcome::solve_factory(project_id, factory_id);
+                let mut outcome = Outcome::solve(project_id, scope);
                 outcome.created.mechanic(clone_id);
                 Ok(outcome)
             }
@@ -1319,7 +1248,7 @@ impl Edit<'_> {
             }
             MechanicListAction::SetEnabled { mechanic, enabled } => {
                 let changed = self.set_enabled((project_id, scope, mechanic), enabled, store)?;
-                Ok(Outcome::solve_factory_if(changed, project_id, factory_id))
+                Ok(Outcome::solve_if(changed, project_id, scope))
             }
         }
     }
@@ -1595,13 +1524,21 @@ pub struct ExistingExternalInput {
     pub penalty: f64,
 }
 
+fn recompute(project: ProjectId, scope: AnalysisScope) -> RuntimeCommand {
+    match scope {
+        AnalysisScope::Factory(factory) => RuntimeCommand::Recompute { project, factory },
+        AnalysisScope::Universe(universe) => {
+            RuntimeCommand::RecomputeUniverse { project, universe }
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct Outcome {
     existing_external_input: Option<ExistingExternalInput>,
     changed: bool,
     project: Option<ProjectId>,
-    factory: Option<FactoryId>,
-    universe: Option<crate::UniverseId>,
+    primary: Option<AnalysisScope>,
     reordered: Option<AnalysisScope>,
     removed_scope: bool,
     recompute_all: bool,
@@ -1614,7 +1551,7 @@ struct Outcome {
 ///
 /// - [`Outcome::meta`] —— 文档变了但**不影响求解**（改名/排序等元数据）：
 ///   只落盘，不追加 `Recompute`。
-/// - [`Outcome::solve_factory`] —— 影响该工厂的求解：落盘 + 重解该工厂。
+/// - [`Outcome::solve`] —— 影响该工厂的求解：落盘 + 重解该工厂。
 /// - [`Outcome::solve_all`] —— 影响项目内所有工厂（可达性/产能/上下文等）：
 ///   落盘 + 重解全部工厂。
 ///
@@ -1648,18 +1585,16 @@ impl Outcome {
         }
     }
 
-    fn solve_factory(project: ProjectId, factory: FactoryId) -> Self {
+    fn solve(project: ProjectId, scope: AnalysisScope) -> Self {
         Self {
-            changed: true,
-            project: Some(project),
-            factory: Some(factory),
-            ..Self::default()
+            primary: Some(scope),
+            ..Self::meta(project)
         }
     }
 
-    fn solve_factory_if(changed: bool, project: ProjectId, factory: FactoryId) -> Self {
+    fn solve_if(changed: bool, project: ProjectId, scope: AnalysisScope) -> Self {
         if changed {
-            Self::solve_factory(project, factory)
+            Self::solve(project, scope)
         } else {
             Self::none()
         }
@@ -2959,7 +2894,7 @@ mod tests {
     }
 
     #[test]
-    fn document_changes_request_quality_limit_check() {
+    fn offline_target_keeps_its_quality_and_only_requests_real_work() {
         let (mut state, project, factory) = state_with_factory();
         let result = state
             .dispatch(AppMessage::Factory {
@@ -2971,10 +2906,19 @@ mod tests {
                 }),
             })
             .unwrap();
-        assert!(
-            result
-                .commands
-                .contains(&RuntimeCommand::EnsureQualityLimit { project })
+        assert_eq!(
+            factory_rows(&state, project, factory).target(0).1,
+            &DualVar::Item(IdWithQuality::new("iron-plate", "uncommon"))
+        );
+        assert_eq!(
+            result.commands,
+            [
+                RuntimeCommand::Persist {
+                    project,
+                    path: None
+                },
+                RuntimeCommand::Recompute { project, factory },
+            ]
         );
     }
 

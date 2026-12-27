@@ -255,7 +255,7 @@ impl Edit<'_> {
         if mechanics.is_empty() && order::<MechanicId>(self.ecs(), owner).is_empty() {
             return Ok(Outcome::none());
         }
-        let mut outcome = Outcome::solve_factory(project, factory);
+        let mut outcome = Outcome::solve(project, target);
         let selected = vec![None; mechanics.len()];
         outcome.created.mechanics =
             self.replace_selected(owner, mechanics, selected, |id, mechanic| MechanicEntry {

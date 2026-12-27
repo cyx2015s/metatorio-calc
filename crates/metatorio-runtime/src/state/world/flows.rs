@@ -68,11 +68,7 @@ where
     fn solve(&mut self) -> Outcome {
         invalidation(&mut self.edit.world.w, self.owner).solve = self.edit.rev;
         self.edit.touch(self.owner);
-        match self.scope {
-            AnalysisScope::Factory(f) => Outcome::solve_factory(self.project, f),
-            // apply_universe attaches the recompute request at its common exit.
-            AnalysisScope::Universe(_) => Outcome::meta(self.project),
-        }
+        Outcome::solve(self.project, self.scope)
     }
 
     fn change<T: Clone + Send + Sync + 'static>(

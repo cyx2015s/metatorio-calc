@@ -144,19 +144,14 @@ impl RuntimeState {
             ));
         }
 
-        let mut outcome = Outcome::meta(project);
         for &id in &ids {
             edit.set_enabled((project, target, id), false, None)?;
         }
         if ids.len() > 1 {
             edit.row = None;
         }
-        match target {
-            AnalysisScope::Factory(id) => outcome.factory = Some(id),
-            AnalysisScope::Universe(id) => outcome.universe = Some(id),
-        }
         // Quality floors include disabled cards. No setting, reference or
         // quantity changes, including implicit legacy floors.
-        edit.commit(outcome, "禁用不兼容设备")
+        edit.commit(Outcome::solve(project, target), "禁用不兼容设备")
     }
 }

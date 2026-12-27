@@ -5,7 +5,7 @@ use metatorio_runtime::{
     analysis::AnalysisScope,
     document::AppDocument,
     id::{FactoryId, ProjectId, UniverseId},
-    message::AppMessage,
+    message::{AppMessage, RuntimeCommand},
     solve::Runtime,
     state::read::{ReadScope, ReadSnapshot},
 };
@@ -96,9 +96,11 @@ fn equivalent_replacement_plan_preserves_original_ids_without_history_noise() {
 }
 #[test]
 fn edit_side_effects_parity() {
-    // Blank machine in both documents, then set it through the normal command.
+    // Changing the machine must repair the loadout before either receipt is published.
     let mut blank = local();
     blank["machine"]["id"] = json!("");
+    blank["module_config"] =
+        json!({"modules":vec![json!({"id":"legacy-module","quality":"normal"}); 3]});
     let mut r = setup(
         json!({"id":2,"mechanics":[{"id":10,"mechanic":blank}]}),
         json!({"id":3,"mechanics":[{"id":20,"mechanic":{"type":"local","location":location(),"mechanic":blank}}]}),
@@ -107,10 +109,36 @@ fn edit_side_effects_parity() {
         json!({"recipe":{"set-machine":{"machine":{"id":"assembler","quality":"normal"}}}});
     let a=r.dispatch(serde_json::from_value::<AppMessage>(json!({"scope":"factory","action":{"project":1,"factory":2,"action":{"mechanic":{"mechanic":10,"action":action}}}})).unwrap()).unwrap();
     let b=r.dispatch(serde_json::from_value::<AppMessage>(json!({"scope":"universe","action":{"project":1,"universe":3,"action":{"mechanic":{"mechanic":20,"action":action}}}})).unwrap()).unwrap();
-    println!("EDIT ordinary={:?} universe={:?}", a.commands, b.commands);
-    assert!(format!("{:?}", a.commands).contains("ClampModules"));
-    assert!(format!("{:?}", b.commands).contains("RepairUniverseMechanic"));
-    assert!(format!("{:?}", b.commands).contains("RecomputeUniverse"));
+    let project = ProjectId(1);
+    let factory = FactoryId(2);
+    let universe = UniverseId(3);
+    let persist = RuntimeCommand::Persist {
+        project,
+        path: None,
+    };
+    assert_eq!(
+        a.commands,
+        [
+            persist.clone(),
+            RuntimeCommand::Recompute { project, factory }
+        ]
+    );
+    assert_eq!(
+        b.commands,
+        [
+            persist,
+            RuntimeCommand::RecomputeUniverse { project, universe }
+        ]
+    );
+    let current = r.state.read_snapshot();
+    let ordinary = current
+        .scope(project, AnalysisScope::Factory(factory))
+        .unwrap();
+    for scope in [ordinary, universe_rows(&current)] {
+        let row = scope.row(0).local().unwrap();
+        assert_eq!(row.machine.unwrap().id, "assembler");
+        assert_eq!(row.modules.unwrap().modules.len(), 2);
+    }
 }
 #[cfg(feature = "highs")]
 #[test]
