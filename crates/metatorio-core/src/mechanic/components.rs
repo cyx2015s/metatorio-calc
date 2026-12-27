@@ -255,7 +255,7 @@ impl<I, H> Default for TemperatureSlots<I, H> {
 // In particular, missing prototype data must not prevent editing a draft.
 struct Device<'a> {
     kind: MechanicKind,
-    record: Option<&'a PrototypeRecord>,
+    record: Option<PrototypeRecord<'a>>,
 }
 
 impl<'a> Device<'a> {

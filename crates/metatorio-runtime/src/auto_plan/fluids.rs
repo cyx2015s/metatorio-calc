@@ -127,7 +127,7 @@ fn include_grade(grades: &mut Grades, key: &DualVar) {
     }
 }
 
-fn source(record: &PrototypeRecord) -> Option<&FluidEnergySource> {
+fn source(record: PrototypeRecord<'_>) -> Option<&FluidEnergySource> {
     let energy = record
         .component::<CraftingMachineComponent>()
         .map(|m| &m.energy_source)
@@ -293,7 +293,7 @@ pub(super) fn bind(
         }
         environment.fuels.compile(store, inputs, &r.name, s);
         if !s.burns_fluid() {
-            thermal.push((&r.name, s));
+            thermal.push((&r.identity().name, s));
         }
     }
     // Recipe-only quotes omit fixed columns from their result, but the

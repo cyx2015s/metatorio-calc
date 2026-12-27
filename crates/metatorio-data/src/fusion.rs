@@ -1,5 +1,5 @@
 //! 聚变温度表与项目无关的默认邻居估算。
-use crate::store::{AIndexMap, PrototypeGroup, PrototypeStore};
+use crate::store::{AIndexMap, PrototypeCatalog, PrototypeGroup};
 use crate::{FluidComponent, FusionReactorComponent};
 use std::collections::BTreeMap;
 
@@ -23,14 +23,18 @@ pub fn fusion_temperature(
     (value.is_finite() && value >= f64::from(i32::MIN) && value <= f64::from(i32::MAX))
         .then_some(value as i32)
 }
-impl PrototypeStore {
+impl PrototypeCatalog {
     /// 静态原型温度表叠加项目级邻居数覆盖。连接端口数只用于扩展可选温度集合，
     /// 不代表实际工厂布局。
     pub fn fluid_temperatures_with_reactors(
         &self,
         estimates: &BTreeMap<String, u8>,
     ) -> AIndexMap<String, Vec<i32>> {
-        let mut out = self.fluid_temperatures().clone();
+        let mut out = self
+            .fluid_temperatures()
+            .iter()
+            .map(|(name, temps)| (name.to_owned(), temps.clone()))
+            .collect();
         self.add_fusion_temperatures(&mut out, estimates);
         out
     }

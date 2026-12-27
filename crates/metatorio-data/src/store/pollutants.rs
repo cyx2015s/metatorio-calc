@@ -1,72 +1,98 @@
-use super::{AIndexMap, ComponentValue as C, PrototypeGroup, PrototypeRecord};
+use super::PrototypeCatalog;
 use crate::types::EnergySource;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// 只查合并后仍有效的组件。同名原型合并时，已被覆盖的排放字段不能作证。
-pub(super) fn references(
-    groups: &AIndexMap<PrototypeGroup, AIndexMap<String, PrototypeRecord>>,
-) -> BTreeSet<String> {
+/// Only final merged components count. An overridden field must not add
+/// a stale pollutant. Traversal is proportional to the relevant columns.
+pub(super) fn references(catalog: &PrototypeCatalog) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
-    let components = [PrototypeGroup::Entity, PrototypeGroup::Tile]
-        .into_iter()
-        .filter_map(|group| groups.get(&group))
-        .flat_map(|records| records.values())
-        .flat_map(|record| record.components.values());
-    for component in components {
-        visit(component, |rates| {
-            for name in rates.keys() {
-                if !names.contains(name) {
-                    names.insert(name.clone());
-                }
+    let mut add = |rates: &BTreeMap<String, f64>| {
+        for name in rates.keys() {
+            if !names.contains(name) {
+                names.insert(name.clone());
             }
-        });
+        }
+    };
+    for (_, c) in catalog.query::<crate::EntityComponent>() {
+        add(&c.emissions_per_second);
+    }
+    for (_, c) in catalog.query::<crate::AsteroidComponent>() {
+        add(&c.emissions_per_second);
+    }
+    for (_, c) in catalog.query::<crate::PlantComponent>() {
+        add(&c.harvest_emissions);
+    }
+    for (_, c) in catalog.query::<crate::TileComponent>() {
+        add(&c.absorptions_per_second);
+    }
+    for (_, c) in catalog.query::<crate::AccumulatorComponent>() {
+        add(&c.energy_source.emissions_per_minute);
+    }
+    for (_, c) in catalog.query::<crate::GeneratorComponent>() {
+        add(&c.energy_source.emissions_per_minute);
+    }
+    for (_, c) in catalog.query::<crate::FusionGeneratorComponent>() {
+        add(&c.energy_source.emissions_per_minute);
+    }
+    for (_, c) in catalog.query::<crate::SolarPanelComponent>() {
+        add(&c.energy_source.emissions_per_minute);
+    }
+    for (_, c) in catalog.query::<crate::BurnerGeneratorComponent>() {
+        add(&c.burner.emissions_per_minute);
+        add(&c.energy_source.emissions_per_minute);
+    }
+    for (_, c) in catalog.query::<crate::FusionReactorComponent>() {
+        add(&c.burner.emissions_per_minute);
+        add(&c.energy_source.emissions_per_minute);
+    }
+    let mut add_source = |source: &EnergySource| {
+        add(match source {
+            EnergySource::Void => return,
+            EnergySource::Electric(c) => &c.emissions_per_minute,
+            EnergySource::Burner(c) => &c.emissions_per_minute,
+            EnergySource::Heat(c) => &c.emissions_per_minute,
+            EnergySource::Fluid(c) => &c.emissions_per_minute,
+        })
+    };
+    for (_, c) in catalog.query::<crate::AgriculturalTowerComponent>() {
+        add_source(&c.energy_source);
+    }
+    for (_, c) in catalog.query::<crate::AsteroidCollectorComponent>() {
+        add_source(&c.energy_source);
+    }
+    for (_, c) in catalog.query::<crate::BeaconComponent>() {
+        add_source(&c.energy_source);
+    }
+    for (_, c) in catalog.query::<crate::BoilerComponent>() {
+        add_source(&c.energy_source);
+    }
+    for (_, c) in catalog.query::<crate::CraftingMachineComponent>() {
+        add_source(&c.energy_source);
+    }
+    for (_, c) in catalog.query::<crate::InserterComponent>() {
+        add_source(&c.energy_source);
+    }
+    for (_, c) in catalog.query::<crate::LabComponent>() {
+        add_source(&c.energy_source);
+    }
+    for (_, c) in catalog.query::<crate::LoaderComponent>() {
+        if let Some(source) = &c.energy_source {
+            add_source(source)
+        }
+    }
+    for (_, c) in catalog.query::<crate::MiningDrillComponent>() {
+        add_source(&c.energy_source);
+    }
+    for (_, c) in catalog.query::<crate::OffshorePumpComponent>() {
+        add_source(&c.energy_source);
+    }
+    for (_, c) in catalog.query::<crate::PumpComponent>() {
+        add_source(&c.energy_source);
+    }
+    for (_, c) in catalog.query::<crate::ReactorComponent>() {
+        add_source(&c.energy_source);
     }
     names
-}
-
-/// 标量排放倍率不定义污染物。双能源设备的两个字典都要检查。
-fn visit(component: &C, mut add: impl FnMut(&BTreeMap<String, f64>)) {
-    let source = match component {
-        C::EntityComponent(c) => return add(&c.emissions_per_second),
-        C::AsteroidComponent(c) => return add(&c.emissions_per_second),
-        C::PlantComponent(c) => return add(&c.harvest_emissions),
-        C::TileComponent(c) => return add(&c.absorptions_per_second),
-        C::AccumulatorComponent(c) => return add(&c.energy_source.emissions_per_minute),
-        C::GeneratorComponent(c) => return add(&c.energy_source.emissions_per_minute),
-        C::FusionGeneratorComponent(c) => return add(&c.energy_source.emissions_per_minute),
-        C::SolarPanelComponent(c) => return add(&c.energy_source.emissions_per_minute),
-        C::BurnerGeneratorComponent(c) => {
-            add(&c.burner.emissions_per_minute);
-            return add(&c.energy_source.emissions_per_minute);
-        }
-        C::FusionReactorComponent(c) => {
-            add(&c.burner.emissions_per_minute);
-            return add(&c.energy_source.emissions_per_minute);
-        }
-        C::AgriculturalTowerComponent(c) => &c.energy_source,
-        C::AsteroidCollectorComponent(c) => &c.energy_source,
-        C::BeaconComponent(c) => &c.energy_source,
-        C::BoilerComponent(c) => &c.energy_source,
-        C::CraftingMachineComponent(c) => &c.energy_source,
-        C::InserterComponent(c) => &c.energy_source,
-        C::LabComponent(c) => &c.energy_source,
-        C::LoaderComponent(c) => match &c.energy_source {
-            Some(source) => source,
-            None => return,
-        },
-        C::MiningDrillComponent(c) => &c.energy_source,
-        C::OffshorePumpComponent(c) => &c.energy_source,
-        C::PumpComponent(c) => &c.energy_source,
-        C::ReactorComponent(c) => &c.energy_source,
-        _ => return,
-    };
-    add(match source {
-        EnergySource::Void => return,
-        EnergySource::Electric(c) => &c.emissions_per_minute,
-        EnergySource::Burner(c) => &c.emissions_per_minute,
-        EnergySource::Heat(c) => &c.emissions_per_minute,
-        EnergySource::Fluid(c) => &c.emissions_per_minute,
-    });
 }
 
 #[cfg(test)]

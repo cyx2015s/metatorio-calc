@@ -1,4 +1,4 @@
-//! Search only when a filter changes. Keep indices into the immutable store,
+//! Search only when a filter changes. Keep IDs in the immutable store,
 //! never cloned prototype lists or references across frames.
 use super::{
     Key, ProjectAction as Edit, ResolvedSettings, Ui,
@@ -7,7 +7,7 @@ use super::{
 use metatorio_core::{Accessible, IdWithQuality};
 use metatorio_data::{
     TechnologyComponent,
-    store::{PrototypeGroup as Group, PrototypeRecord, PrototypeStore},
+    store::{PrototypeGroup as Group, PrototypeId, PrototypeRecord, PrototypeStore},
 };
 use metatorio_runtime::PlanningAction as Plan;
 use metatorio_shell::app::{technology_base_level, technology_max_level_value};
@@ -17,7 +17,8 @@ pub(super) struct Picker {
     group: Group,
     quality: Option<String>,
     search: String,
-    matches: Option<Vec<usize>>,
+    first: Option<PrototypeId>,
+    matches: Option<Vec<PrototypeId>>,
 }
 
 impl Picker {
@@ -34,11 +35,12 @@ impl Picker {
             group,
             quality: None,
             search: String::new(),
+            first: None,
             matches: None,
         }
     }
 
-    fn include(&self, record: &PrototypeRecord) -> bool {
+    fn include(&self, record: PrototypeRecord<'_>) -> bool {
         match self.key {
             Key::InfiniteLevels => record
                 .component::<TechnologyComponent>()
@@ -57,6 +59,35 @@ impl Picker {
             }
             _ => true,
         }
+    }
+
+    // IDs include their owning World. Check the entire group, including
+    // when a previous search returned no rows. A replacement context may
+    // have the same names in the same order with different capabilities.
+    fn bind(&mut self, store: &PrototypeStore) {
+        let first = store.group(self.group).next().map(|record| record.id());
+        if self.first != first {
+            self.first = first;
+            self.matches = None;
+            self.quality = None;
+        }
+    }
+
+    fn refresh(&mut self, store: &PrototypeStore) -> bool {
+        if self.matches.is_some() {
+            return false;
+        }
+        let query = self.search.trim().to_lowercase();
+        self.matches = Some(
+            store
+                .group(self.group)
+                .filter(|&r| {
+                    self.include(r) && (query.is_empty() || r.name.to_lowercase().contains(&query))
+                })
+                .map(|r| r.id())
+                .collect(),
+        );
+        true
     }
 
     pub(super) fn show(
@@ -85,6 +116,7 @@ impl Picker {
             });
             ui.weak("新里程碑默认解锁，添加后可以切换。");
         }
+        self.bind(store);
         if matches!(self.key, Key::MachinePreferences | Key::EnumerateModules) {
             let q = self.quality.get_or_insert_with(|| s.major_quality.clone());
             ui.horizontal_wrapped(|ui| {
@@ -112,25 +144,11 @@ impl Picker {
         if cancel {
             return (None, true);
         }
-        let Some(records) = store.group_map(self.group) else {
+        if self.first.is_none() {
             ui.weak("当前游戏数据不含这类原型。");
             return (None, false);
-        };
-        let reset = self.matches.is_none();
-        if reset {
-            let query = self.search.trim().to_lowercase();
-            self.matches = Some(
-                records
-                    .values()
-                    .enumerate()
-                    .filter(|(_, r)| {
-                        self.include(r)
-                            && (query.is_empty() || r.name.to_lowercase().contains(&query))
-                    })
-                    .map(|(i, _)| i)
-                    .collect(),
-            );
         }
+        let reset = self.refresh(store);
         let rows = self.matches.as_deref().unwrap_or_default();
         ui.weak(format!("匹配 {} 项", rows.len()));
         let mut scroll = egui::ScrollArea::vertical()
@@ -142,9 +160,10 @@ impl Picker {
         let mut action = None;
         scroll.show_rows(ui, 25., rows.len(), |ui, range| {
             for i in range {
-                let Some((name, _)) = records.get_index(rows[i]) else {
+                let Some(record) = store.record(rows[i]) else {
                     continue;
                 };
+                let name = &record.name;
                 let pick = |ui: &mut Ui, exists: bool| {
                     ui.add_enabled(
                         !exists,
@@ -203,5 +222,34 @@ impl Picker {
             }
         });
         (action, number.is_some())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn switching_data_invalidates_even_an_empty_search_and_identical_names() {
+        let first = PrototypeStore::load(&json!({"recipe":{"same":{}}})).unwrap();
+        let second = PrototypeStore::load(&json!({"recipe":{"same":{},"added":{}}})).unwrap();
+        let mut picker = Picker::new(Key::RecipeProductivity);
+        picker.search = "added".into();
+        picker.bind(&first);
+        assert!(picker.refresh(&first));
+        assert!(picker.matches.as_ref().unwrap().is_empty());
+        assert!(!picker.refresh(&first));
+
+        picker.bind(&second);
+        assert!(picker.refresh(&second));
+        let rows = picker.matches.as_ref().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(second.record(rows[0]).unwrap().name, "added");
+        assert!(first.record(rows[0]).is_none());
+
+        picker.bind(&first);
+        assert!(picker.refresh(&first));
+        assert!(picker.matches.as_ref().unwrap().is_empty());
     }
 }

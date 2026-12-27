@@ -88,11 +88,5 @@ fn heavily_modded_dump_loads_all_concerned_prototypes() {
         "原版炉子应有 Crafter 组件"
     );
 
-    dbg!(
-        store
-            .groups
-            .keys()
-            .cloned()
-            .collect::<std::collections::HashSet<_>>()
-    );
+    assert_eq!(store.groups().map(|(_, n)| n).sum::<usize>(), store.len());
 }

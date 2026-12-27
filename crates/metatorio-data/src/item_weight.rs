@@ -1,6 +1,6 @@
 //! Factorio 2.1.23 物品重量推导算法。保留原始 `ItemComponent::weight`，
 //! 推导后的重量（单位：克，与品质无关）缓存在原型仓库中。
-use crate::store::{AIndexMap, PrototypeGroup, PrototypeRecord, PrototypeStore};
+use crate::store::{AIndexMap, PrototypeCatalog, PrototypeGroup, PrototypeRecord};
 use crate::types::{Ingredient, Product};
 use crate::{ItemComponent, PrototypeBaseComponent, RecipeComponent};
 use serde::Serialize;
@@ -64,13 +64,13 @@ pub struct ItemWeight {
     pub fallback: Option<&'static str>,
 }
 
-impl PrototypeStore {
+impl PrototypeCatalog {
     pub fn weight_constants(&self) -> &WeightConstants {
         &self.weight_constants
     }
 
     pub fn item_weight(&self, name: &str) -> Option<&ItemWeight> {
-        self.item_weights.get_or_init(|| calculate(self)).get(name)
+        self.item(name)?.component::<ItemWeight>()
     }
 }
 
@@ -85,7 +85,7 @@ struct RecipeOrderKey {
     name: String,
 }
 
-fn recipe_key(store: &PrototypeStore, record: &PrototypeRecord, item: &str) -> RecipeOrderKey {
+fn recipe_key(store: &PrototypeCatalog, record: PrototypeRecord<'_>, item: &str) -> RecipeOrderKey {
     let recipe = record.component_required::<RecipeComponent>();
     let base = record.component_required::<PrototypeBaseComponent>();
     let (derived_subgroup, derived_order) = store.recipe_derived_order(record);
@@ -121,8 +121,8 @@ fn fixed_weight(value: f64) -> f64 {
     (value * 65536.0).floor() / 65536.0
 }
 
-fn calculate(store: &PrototypeStore) -> AIndexMap<String, ItemWeight> {
-    let mut selected: AIndexMap<String, &PrototypeRecord> = AIndexMap::default();
+pub(crate) fn calculate(store: &PrototypeCatalog) -> AIndexMap<String, ItemWeight> {
+    let mut selected: AIndexMap<String, PrototypeRecord<'_>> = AIndexMap::default();
     // A force's substitutions affect selectable production, not cargo mass.
     // recipe_key ends with the unique name, independent of iteration order.
     for record in store.weight_recipes() {
@@ -142,7 +142,7 @@ fn calculate(store: &PrototypeStore) -> AIndexMap<String, ItemWeight> {
         }
     }
     let mut values = AIndexMap::default();
-    let fallback = |reason, recipe: Option<&PrototypeRecord>| ItemWeight {
+    let fallback = |reason, recipe: Option<PrototypeRecord<'_>>| ItemWeight {
         weight: store.weight_constants.default_item_weight,
         source: WeightSource::Default,
         recipe: recipe.map(|r| r.name.clone()),

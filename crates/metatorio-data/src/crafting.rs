@@ -30,7 +30,7 @@ pub enum RecipeMismatch<'a> {
     FluidInput,
 }
 
-impl PrototypeRecord {
+impl<'w> PrototypeRecord<'w> {
     /// Checks physical recipe support, independently of technology, enabled
     /// flags and surface policies. Some legacy extracts lack the machine's
     /// mandatory category list. Preserve manual rows in that case, without
@@ -39,7 +39,7 @@ impl PrototypeRecord {
         &self,
         name: &str,
         recipe: &RecipeComponent,
-    ) -> Result<&CraftingMachineComponent, RecipeMismatch<'_>> {
+    ) -> Result<&'w CraftingMachineComponent, RecipeMismatch<'w>> {
         let machine = self
             .component::<CraftingMachineComponent>()
             .ok_or(RecipeMismatch::NotCrafter)?;
@@ -66,7 +66,7 @@ impl PrototypeRecord {
         &self,
         name: &str,
         recipe: &RecipeComponent,
-    ) -> Option<&CraftingMachineComponent> {
+    ) -> Option<&'w CraftingMachineComponent> {
         self.recipe_machine(name, recipe)
             .ok()
             .filter(|m| !m.crafting_categories.is_empty())

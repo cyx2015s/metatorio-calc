@@ -1,82 +1,121 @@
-//! 原型仓库（PrototypeStore）。
-//!
-//! 把游戏 dump 反序列化为**按 (type, name) 唯一**的组件化原型记录：
-//! - 每个原型按 `COMPONENT_LIST`（继承链组件 + 组合组件）反序列化，
-//!   结果存入 `components: AIndexMap<String, ComponentValue>`
-//! - **聚合标签**（参考游戏 `LuaPrototypes`）：含 `EntityComponent` → `Entity` 组、
-//!   含 `ItemComponent` → `Item` 组，其余按原始 type_ 记录为 `Other(type_)`
-//! - 主键语义 = `(PrototypeGroup, name)`：同名跨组是不同原型
-//!   （如 "assembling-machine-1" 的 item 与 entity 是两条记录；"speed-module" 的
-//!   recipe/module/technology 是三条记录）；存储上**先按组分类**（外层 map 的 key
-//!   是 PrototypeGroup，内层是 name → 记录），组内查询与排序（如按 order 排序）更直接
-//! - 惰性派生（加载后不可变，`OnceLock` 惰性构建）：组内 order 排序、科技反向依赖
-
+//! Immutable Factorio prototype world. The group/name index is the game
+//! namespace and defines group traversal order. Components live in typed
+//! columns. A retired prototype keeps its identity for diagnostics and
+//! item weight derivation, but never leaks into gameplay queries.
 use crate::generated_components::prototype_groups::prototype_group_from_type;
 use crate::generated_components::{
-    BoilerComponent, COMPONENT_LIST, Component, ComponentValue, CraftingMachineComponent,
-    FluidComponent, GeneratorComponent, ItemComponent, ItemSubGroupComponent,
-    PrototypeBaseComponent, QualityComponent, RecipeComponent, SpentFluidSpecification,
-    TechnologyComponent, deserialize_component,
+    BoilerComponent, COMPONENT_LIST, CraftingMachineComponent, FluidComponent, GeneratorComponent,
+    ItemComponent, ItemSubGroupComponent, PrototypeBaseComponent, QualityComponent,
+    RecipeComponent, SpentFluidSpecification, TechnologyComponent, component_by_name, decode_into,
 };
 use crate::types::Product;
+pub use metatorio_ecs::Entity as PrototypeId;
+use metatorio_ecs::{Entity, World};
 use serde_json::Value;
 use std::{
     fmt,
+    ops::Deref,
     sync::{Arc, OnceLock},
 };
 
+mod force;
 mod pollutants;
+pub use force::{ForceRules, Retired, ScriptedBeacon};
 
-/// 带 ahash 的索引 Map（与 metatorio_egui 的 AIndexMap 同构）。
 pub type AIndexMap<K, V> = indexmap::IndexMap<K, V, ahash::RandomState>;
-
-/// 聚合组（生成器生成：Entity/Item + 每个关注类型一个变体 + Unknown 兜底）。
 pub use crate::generated_components::prototype_groups::PrototypeGroup;
 
-/// 单个原型记录：组件集合 + 聚合标签。
-#[derive(Debug, Clone)]
-pub struct PrototypeRecord {
-    /// 原型名（dump 内唯一）。
+#[derive(Debug)]
+pub struct PrototypeIdentity {
     pub name: String,
-    /// 原始 dump 键名（如 "assembling-machine"、"recipe"）。
     pub type_: String,
-    /// 聚合标签（组件推导）。
     pub group: PrototypeGroup,
-    /// 组件集合：组件名（COMPONENT_LIST 条目）→ 反序列化后的组件。
-    pub components: AIndexMap<&'static str, ComponentValue>,
 }
 
-impl PrototypeRecord {
-    /// 是否含某组件（按组件名，如 "CraftingMachineComponent"）。
-    pub fn has(&self, component: &str) -> bool {
-        self.components.contains_key(component)
-    }
+/// Runtime inspection of generated components without a global value enum.
+pub trait Inspectable: std::any::Any + fmt::Debug + Send + Sync {}
+impl<T: std::any::Any + fmt::Debug + Send + Sync> Inspectable for T {}
 
-    /// 取组件（按组件名）。
-    pub fn get(&self, component: &str) -> Option<&ComponentValue> {
-        self.components.get(component)
+/// A cheap borrow of one prototype, never a second copy of its components.
+#[derive(Clone, Copy)]
+pub struct PrototypeRecord<'a> {
+    world: &'a World,
+    id: Entity,
+}
+impl fmt::Debug for PrototypeRecord<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.identity().fmt(f)
     }
-
-    /// 类型安全地取组件（`component::<CraftingMachineComponent>()`）。
-    /// 组件缺失 → None；类型不匹配 → panic（插入时已保证变体正确）。
-    pub fn component<T: Component>(&self) -> Option<&T> {
-        self.components.get(T::TYPENAME).and_then(T::as_ref_opt)
+}
+impl Deref for PrototypeRecord<'_> {
+    type Target = PrototypeIdentity;
+    fn deref(&self) -> &Self::Target {
+        self.identity()
     }
-
-    /// 类型安全地取组件，缺失时 panic（带记录名与组件名）。
+}
+impl<'a> PrototypeRecord<'a> {
+    pub fn id(self) -> Entity {
+        self.id
+    }
+    pub fn identity(self) -> &'a PrototypeIdentity {
+        self.component_required()
+    }
+    pub fn has(self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+    /// Inspection by generated component name. Typed clients, including
+    /// extension authors, can skip the string dispatch altogether.
+    pub fn get(self, name: &str) -> Option<&'a dyn Inspectable> {
+        component_by_name(self.world, self.id, name)
+    }
+    pub fn component<T: Send + Sync + 'static>(self) -> Option<&'a T> {
+        self.world.get(self.id)
+    }
     #[track_caller]
-    pub fn component_required<T: Component>(&self) -> &T {
-        match self.components.get(T::TYPENAME) {
-            Some(cv) => T::as_ref(cv),
-            None => panic!(
-                "原型 {} ({}) 缺少组件 {}",
-                self.name,
-                self.type_,
-                T::TYPENAME
-            ),
-        }
+    pub fn component_required<T: Send + Sync + 'static>(self) -> &'a T {
+        self.component()
+            .unwrap_or_else(|| panic!("原型 {:?} 缺少组件 {}", self.id, std::any::type_name::<T>()))
     }
 }
+
+#[derive(Debug)]
+pub struct SciencePack;
+#[derive(Debug)]
+pub struct FluidTemperatures(pub Vec<i32>);
+/// A borrowed index over temperature components, including fluids
+/// mentioned only in a partial dump. No cloned table on inspection.
+#[derive(Clone, Copy)]
+pub struct TemperatureTable<'a>(&'a PrototypeCatalog);
+impl<'a> TemperatureTable<'a> {
+    pub fn get(self, name: &str) -> Option<&'a Vec<i32>> {
+        let id = self.0.find(PrototypeGroup::Fluid, name)?;
+        Some(&self.0.world.get::<FluidTemperatures>(id)?.0)
+    }
+    pub fn iter(self) -> impl Iterator<Item = (&'a str, &'a Vec<i32>)> {
+        let world = &self.0.world;
+        let identity = world.reader::<PrototypeIdentity>();
+        world.iter::<FluidTemperatures>().map(move |(id, t)| {
+            let name = &identity(id).expect("temperature owner").name;
+            (name.as_str(), &t.0)
+        })
+    }
+}
+impl fmt::Debug for TemperatureTable<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map().entries(self.iter()).finish()
+    }
+}
+impl std::ops::Index<&str> for TemperatureTable<'_> {
+    type Output = Vec<i32>;
+    fn index(&self, name: &str) -> &Self::Output {
+        self.get(name).expect("no temperatures for fluid")
+    }
+}
+
+/// The Factorio schema requires a slot count. In legacy extracts a missing
+/// field needs to stay distinguishable from an explicit zero.
+#[derive(Debug)]
+pub struct MissingBeaconSlots;
 
 /// 加载失败汇总（不 panic：收集全部失败，由调用方决定处理）。
 #[derive(Debug, Clone)]
@@ -124,87 +163,185 @@ pub type OrderInfo = AIndexMap<String, AIndexMap<String, Vec<String>>>;
 /// 用于按顺序渲染配方预览中的原料和产物（参考原始 get_reverse_order_info）。
 pub type ReverseOrderInfo = AIndexMap<String, (usize, usize, usize)>;
 
-/// A force can retire a recipe without changing the game's item masses.
-/// Keep those records out of every prototype index and derived gameplay cache.
-#[derive(Debug)]
-struct ProjectedCatalog {
-    id: crate::profile::ProfileId,
-    replacements: std::collections::BTreeMap<String, String>,
-    retired: Vec<PrototypeRecord>,
-    restrictions: crate::profile::Restrictions,
-    scripted: std::collections::BTreeMap<String, crate::types::Effect>,
+/// Clones share one sealed set of columns and their lazily built query indexes.
+#[derive(Clone, Default)]
+pub struct PrototypeStore(Arc<PrototypeCatalog>);
+impl fmt::Debug for PrototypeStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PrototypeStore")
+            .field("records", &self.len())
+            .field("profile", &self.profile_id())
+            .finish_non_exhaustive()
+    }
+}
+impl Deref for PrototypeStore {
+    type Target = PrototypeCatalog;
+    fn deref(&self) -> &PrototypeCatalog {
+        &self.0
+    }
 }
 
-/// 原型仓库：按 (PrototypeGroup, name) 索引的全部原型记录。
-#[derive(Debug, Clone, Default)]
-pub struct PrototypeStore {
-    pub(crate) item_weights: OnceLock<AIndexMap<String, crate::item_weight::ItemWeight>>,
+/// Members preserve dump order. Counts are maintained while sealing
+/// the catalog, so listing loaded contexts never scans their components.
+#[derive(Default)]
+struct Namespace {
+    ids: AIndexMap<String, Entity>,
+    hidden: usize,
+}
+#[derive(Default)]
+pub struct PrototypeCatalog {
+    world: World,
+    index: AIndexMap<PrototypeGroup, Namespace>,
+    profile: Option<crate::profile::ProfileId>,
     pub(crate) weight_constants: crate::item_weight::WeightConstants,
-    projection: Option<Arc<ProjectedCatalog>>,
-    science_packs: OnceLock<std::collections::BTreeSet<String>>,
     referenced_pollutants: std::collections::BTreeSet<String>,
-    /// 按聚合组分类：组 → (name → 记录)。主键语义 (PrototypeGroup, name) 不变。
-    pub mut(self) groups: AIndexMap<PrototypeGroup, AIndexMap<String, PrototypeRecord>>,
-    /// 惰性派生：每组的排序信息（大组 → 小组 → 条目，加载后不可变）。
     order_info: OnceLock<AIndexMap<PrototypeGroup, OrderInfo>>,
-    /// 惰性派生：每组的反查索引（条目名 → 三层索引）。
     reverse_order_info: OnceLock<AIndexMap<PrototypeGroup, ReverseOrderInfo>>,
-    /// 惰性派生：按 order 排序的品质名列表（0 = normal；品质等级 ↔ 名字映射）。
     quality_order: OnceLock<Vec<String>>,
-    /// BeaconPrototype.module_slots is mandatory (u16), but old partial
-    /// extracts may omit it. The generated decoder gives both cases zero.
-    /// Only these incomplete prototypes need extra storage.
-    beacons_without_slots: std::collections::BTreeSet<String>,
-    /// 惰性派生：流体可用温度表（流体名 → 排序去重的温度集合，i32 精度妥协）。
-    fluid_temps: OnceLock<AIndexMap<String, Vec<i32>>>,
-    /// 惰性派生：科技反向依赖（科技原型只声明 prerequisites，这里预处理"谁依赖我"）。
     technology_dependents: OnceLock<AIndexMap<String, Vec<String>>>,
 }
 
+/// A local extension can define and register a new component type without
+/// changing the Factorio schema. Foreign crates cannot implement this for
+/// the game's original component types.
+pub trait Annotation: Send + Sync + 'static {}
+pub struct CatalogBuilder<'a>(&'a mut PrototypeCatalog);
+impl CatalogBuilder<'_> {
+    pub fn catalog(&self) -> &PrototypeCatalog {
+        self.0
+    }
+
+    pub fn attach<T: Annotation>(&mut self, id: Entity, value: T) -> Result<(), String> {
+        let Some(record) = self.0.record(id) else {
+            return Err("原型实体不属于当前可用目录".into());
+        };
+        if record.component::<T>().is_some() {
+            return Err(format!(
+                "原型 {} 重复指定组件 {}",
+                record.name,
+                std::any::type_name::<T>()
+            ));
+        }
+        self.0.world.insert(id, value);
+        Ok(())
+    }
+}
+
 impl PrototypeStore {
-    /// A retired recipe is absent from the catalog. This lookup is for
-    /// diagnosing stale references, never an implicit alias during expansion.
-    pub fn recipe_replacement(&self, old: &str) -> Option<&str> {
-        self.projection
-            .as_ref()?
-            .replacements
-            .get(old)
-            .map(String::as_str)
+    pub fn load(dump: &Value) -> Result<Self, LoadError> {
+        Self::load_with(dump, |_| Ok(()))
     }
-
-    pub fn has_recipe_replacements(&self) -> bool {
-        self.projection
-            .as_ref()
-            .is_some_and(|p| !p.replacements.is_empty())
+    /// Complete every pass before publishing the world. No reader can
+    /// observe partial work or mutate coefficients used by an active job.
+    pub fn load_with(
+        dump: &Value,
+        decorate: impl FnOnce(&mut CatalogBuilder<'_>) -> Result<(), String>,
+    ) -> Result<Self, LoadError> {
+        let mut catalog = PrototypeCatalog::decode(dump)?;
+        decorate(&mut CatalogBuilder(&mut catalog)).map_err(|e| LoadError {
+            total: 1,
+            succeeded: 0,
+            failures: vec![("extension".into(), "catalog".into(), e)],
+        })?;
+        Ok(Self(Arc::new(catalog)))
     }
+}
 
-    pub fn profile_id(&self) -> Option<crate::profile::ProfileId> {
-        self.projection.as_ref().map(|p| p.id)
+impl PrototypeCatalog {
+    fn intern(&mut self, group: PrototypeGroup, name: &str, type_: &str) -> Entity {
+        let slot = &mut self.index.entry(group).or_default().ids;
+        if let Some(id) = slot.get(name) {
+            return *id;
+        }
+        let id = self.world.spawn();
+        self.world.insert(
+            id,
+            PrototypeIdentity {
+                name: name.into(),
+                group,
+                type_: type_.into(),
+            },
+        );
+        slot.insert(name.to_owned(), id);
+        id
     }
-
-    pub fn restrictions(&self) -> Option<&crate::profile::Restrictions> {
-        self.projection.as_ref().map(|p| &p.restrictions)
+    fn find(&self, group: PrototypeGroup, name: &str) -> Option<Entity> {
+        self.index.get(&group)?.ids.get(name).copied()
     }
-
-    pub fn recipe_retired(&self, name: &str) -> bool {
-        self.projection.as_ref().is_some_and(|p| {
-            p.replacements.contains_key(name) || p.restrictions.disabled_recipes.contains(name)
+    fn retire(&mut self, id: Entity, reason: Retired) {
+        if self.world.insert(id, reason).is_none() {
+            let group = self.borrow(id).group;
+            self.index.get_mut(&group).expect("interned group").hidden += 1;
+        }
+    }
+    fn visible(&self, id: Entity) -> bool {
+        self.world.get::<Retired>(id).is_none()
+    }
+    fn borrow(&self, id: Entity) -> PrototypeRecord<'_> {
+        PrototypeRecord {
+            world: &self.world,
+            id,
+        }
+    }
+    pub fn record(&self, id: Entity) -> Option<PrototypeRecord<'_>> {
+        (self.world.contains(id) && self.visible(id)).then(|| self.borrow(id))
+    }
+    pub fn get(&self, group: PrototypeGroup, name: &str) -> Option<PrototypeRecord<'_>> {
+        let ns = self.index.get(&group)?;
+        let id = *ns.ids.get(name)?;
+        (ns.hidden == 0 || self.visible(id)).then(|| self.borrow(id))
+    }
+    pub fn entity(&self, name: &str) -> Option<PrototypeRecord<'_>> {
+        self.get(PrototypeGroup::Entity, name)
+    }
+    pub fn item(&self, name: &str) -> Option<PrototypeRecord<'_>> {
+        self.get(PrototypeGroup::Item, name)
+    }
+    pub fn group(&self, group: PrototypeGroup) -> impl Iterator<Item = PrototypeRecord<'_>> {
+        let retired = self.world.reader::<Retired>();
+        let ns = self.index.get(&group);
+        let all_visible = ns.is_none_or(|n| n.hidden == 0);
+        ns.into_iter()
+            .flat_map(|n| n.ids.values())
+            .copied()
+            .filter(move |&id| all_visible || retired(id).is_none())
+            .map(|id| self.borrow(id))
+    }
+    pub fn groups(&self) -> impl Iterator<Item = (PrototypeGroup, usize)> + '_ {
+        self.index.iter().filter_map(|(&g, ns)| {
+            let count = ns.ids.len() - ns.hidden;
+            (count != 0).then_some((g, count))
         })
     }
-
-    pub fn scripted_beacon_effect(&self, machine: &str) -> Option<crate::types::Effect> {
-        self.projection.as_ref()?.scripted.get(machine).copied()
+    /// Sparse iteration in column order. Use group() for stable UI order.
+    pub fn query<T: Send + Sync + 'static>(
+        &self,
+    ) -> impl Iterator<Item = (PrototypeRecord<'_>, &T)> {
+        let retired = self.world.reader::<Retired>();
+        self.world
+            .iter::<T>()
+            .filter(move |(id, _)| retired(*id).is_none())
+            .map(|(id, v)| (self.borrow(id), v))
     }
-
-    pub(crate) fn weight_recipes(&self) -> impl Iterator<Item = &PrototypeRecord> {
-        self.group(PrototypeGroup::Recipe)
-            .chain(self.projection.iter().flat_map(|profile| &profile.retired))
+    pub(crate) fn weight_recipes(&self) -> impl Iterator<Item = PrototypeRecord<'_>> {
+        self.index
+            .get(&PrototypeGroup::Recipe)
+            .into_iter()
+            .flat_map(|m| m.ids.values())
+            .map(|&id| self.borrow(id))
     }
-
     pub fn beacon_slots_missing(&self, name: &str) -> bool {
-        self.beacons_without_slots.contains(name)
+        self.entity(name)
+            .is_some_and(|r| r.component::<MissingBeaconSlots>().is_some())
     }
-
+    pub fn is_science_pack(&self, name: &str) -> bool {
+        self.item(name)
+            .is_some_and(|r| r.component::<SciencePack>().is_some())
+    }
+    pub fn science_pack_names(&self) -> impl Iterator<Item = &str> {
+        self.query::<SciencePack>()
+            .map(|(r, _)| r.identity().name.as_str())
+    }
     /// 精简 dump 可能只保留排放或吸收字典，省略污染物原型表。
     /// 名称已知不代表当前工厂一定有对应的非零流量。
     pub fn knows_pollutant(&self, name: &str) -> bool {
@@ -221,7 +358,7 @@ impl PrototypeStore {
     ///
     /// 加载前先做 [`crate::adapt::normalize_dump`]，迁移历史字段到当前 schema。
     /// 只有检测到旧字段时才克隆并改写，当前版本的 dump 直接复用。
-    pub fn load(dump: &Value) -> Result<Self, LoadError> {
+    fn decode(dump: &Value) -> Result<Self, LoadError> {
         let projection = crate::profile::read_projection(dump).map_err(|message| LoadError {
             failures: vec![("profile".into(), "projection".into(), message)],
             total: 1,
@@ -247,11 +384,13 @@ impl PrototypeStore {
             .and_then(|constants| constants.get("default_collision_masks"))
             .and_then(|masks| serde_json::from_value(masks.clone()).ok())
             .unwrap_or_default();
-        let mut records: AIndexMap<PrototypeGroup, AIndexMap<String, PrototypeRecord>> =
-            AIndexMap::default();
+        let mut result = Self {
+            profile: projection.as_ref().map(|p| p.id),
+            weight_constants: crate::item_weight::WeightConstants::from_dump(dump),
+            ..Self::default()
+        };
         let mut failures: Vec<(String, String, String)> = Vec::new();
         let mut total = 0usize;
-        let mut retired_recipes = Vec::new();
 
         for (typename, component_list) in COMPONENT_LIST {
             let entries = dump.get(*typename).and_then(Value::as_object);
@@ -265,185 +404,121 @@ impl PrototypeStore {
             let archived = retired.into_iter().flatten().map(|entry| (entry, true));
             for ((name, value), retired) in visible.chain(archived) {
                 total += 1;
-                let mut components: AIndexMap<&'static str, ComponentValue> = AIndexMap::default();
-                let mut ok = true;
-                for comp in *component_list {
-                    match deserialize_component(comp, value) {
-                        Ok(mut cv) => {
-                            let receiver = match &cv {
-                                ComponentValue::CraftingMachineComponent(m) => {
-                                    m.effect_receiver.as_ref()
-                                }
-                                ComponentValue::MiningDrillComponent(m) => {
-                                    m.effect_receiver.as_ref()
-                                }
-                                _ => None,
-                            };
-                            if let Some(receiver) = receiver
-                                && let Err(e) = receiver.validate_effect_limits()
-                            {
-                                failures.push((
-                                    (*typename).to_string(),
-                                    name.clone(),
-                                    format!("{comp}: {e}"),
-                                ));
-                                ok = false;
-                                break;
-                            }
-                            if let ComponentValue::EntityComponent(entity) = &mut cv
-                                && entity.collision_mask.is_none()
-                            {
-                                entity.collision_mask =
-                                    default_collision_masks.get(*typename).cloned();
-                            }
-                            if let ComponentValue::ItemComponent(item) = &mut cv
-                                && item.spoil_ticks.unwrap_or_default() == 0
-                            {
-                                item.spoil_result = None;
-                            }
-                            components.insert(comp, cv);
-                        }
-                        Err(e) => {
-                            failures.push((
-                                (*typename).to_string(),
-                                name.clone(),
-                                format!("{comp}: {e}"),
-                            ));
-                            ok = false;
-                            break;
-                        }
+                let group = derive_group(typename, component_list);
+                // A duplicate group/name reuses the original identity. Only
+                // components supplied by the later definition are overwritten.
+                let id = result.intern(group, name, typename);
+                for &component in *component_list {
+                    if let Err(e) = decode_into(&mut result.world, id, component, value) {
+                        failures.push((
+                            (*typename).into(),
+                            name.clone(),
+                            format!("{component}: {e}"),
+                        ));
+                        break;
+                    }
+                    let receiver = match component {
+                        "CraftingMachineComponent" => result
+                            .world
+                            .get::<CraftingMachineComponent>(id)
+                            .and_then(|c| c.effect_receiver.as_ref()),
+                        "MiningDrillComponent" => result
+                            .world
+                            .get::<crate::MiningDrillComponent>(id)
+                            .and_then(|c| c.effect_receiver.as_ref()),
+                        _ => None,
+                    };
+                    if let Some(receiver) = receiver
+                        && let Err(e) = receiver.validate_effect_limits()
+                    {
+                        failures.push((
+                            (*typename).into(),
+                            name.clone(),
+                            format!("{component}: {e}"),
+                        ));
+                        break;
                     }
                 }
-                if !ok {
-                    continue;
+                if component_list.contains(&"EntityComponent")
+                    && let Some(entity) = result.world.get_mut::<crate::EntityComponent>(id)
+                    && entity.collision_mask.is_none()
+                {
+                    entity.collision_mask = default_collision_masks.get(*typename).cloned();
                 }
-                let group = derive_group(typename, &components);
-                let record = PrototypeRecord {
-                    name: name.clone(),
-                    type_: (*typename).to_string(),
-                    group,
-                    components,
-                };
+                if component_list.contains(&"ItemComponent")
+                    && let Some(item) = result.world.get_mut::<ItemComponent>(id)
+                    && item.spoil_ticks.unwrap_or_default() == 0
+                {
+                    item.spoil_result = None;
+                }
+                if *typename == "beacon" && value.get("module_slots").is_none() {
+                    result.world.insert(id, MissingBeaconSlots);
+                }
                 if retired {
-                    retired_recipes.push(record);
-                    continue;
-                }
-                match records.entry(group) {
-                    indexmap::map::Entry::Vacant(v) => {
-                        let mut inner = AIndexMap::default();
-                        inner.insert(name.clone(), record);
-                        v.insert(inner);
-                    }
-                    indexmap::map::Entry::Occupied(mut o) => {
-                        match o.get_mut().entry(name.clone()) {
-                            indexmap::map::Entry::Vacant(v) => {
-                                v.insert(record);
-                            }
-                            indexmap::map::Entry::Occupied(mut e) => {
-                                // 同 (group, name) 重复（罕见）：组件并集（后到覆盖）
-                                e.get_mut().components.extend(record.components);
-                            }
-                        }
-                    }
+                    result.retire(id, Retired::Disabled);
                 }
             }
         }
-
-        if failures.is_empty() {
-            Ok(Self {
-                item_weights: OnceLock::new(),
-                weight_constants: crate::item_weight::WeightConstants::from_dump(dump),
-                projection: projection.map(|profile| {
-                    Arc::new(ProjectedCatalog {
-                        id: profile.id,
-                        replacements: profile.replacements,
-                        retired: retired_recipes,
-                        restrictions: profile.restrictions,
-                        scripted: profile.scripted,
-                    })
-                }),
-                science_packs: OnceLock::new(),
-                referenced_pollutants: pollutants::references(&records),
-                groups: records,
-                order_info: OnceLock::new(),
-                reverse_order_info: OnceLock::new(),
-                quality_order: OnceLock::new(),
-                beacons_without_slots: dump
-                    .get("beacon")
-                    .and_then(Value::as_object)
-                    .into_iter()
-                    .flatten()
-                    .filter(|(_, value)| value.get("module_slots").is_none())
-                    .map(|(id, _)| id.clone())
-                    .collect(),
-                fluid_temps: OnceLock::new(),
-                technology_dependents: OnceLock::new(),
-            })
-        } else {
-            Err(LoadError {
+        if !failures.is_empty() {
+            return Err(LoadError {
                 succeeded: total - failures.len(),
                 failures,
                 total,
-            })
+            });
         }
-    }
-
-    /// 实验室或科技声明使用的科研包原型名（缓存，不带品质）。
-    pub fn science_pack_names(&self) -> &std::collections::BTreeSet<String> {
-        self.science_packs.get_or_init(|| {
-            let mut names = std::collections::BTreeSet::new();
-            for record in self.group(PrototypeGroup::Entity) {
-                if let Some(lab) = record.component::<crate::LabComponent>() {
-                    names.extend(lab.inputs.iter().cloned());
-                }
+        if let Some(profile) = projection {
+            result.install_force(profile).map_err(|message| LoadError {
+                total,
+                succeeded: total.saturating_sub(1),
+                failures: vec![("profile".into(), "projection".into(), message)],
+            })?;
+        }
+        result.referenced_pollutants = pollutants::references(&result);
+        result.derive_science();
+        for (name, weight) in crate::item_weight::calculate(&result) {
+            if let Some(id) = result.find(PrototypeGroup::Item, &name) {
+                result.world.insert(id, weight);
             }
-            for record in self.group(PrototypeGroup::Technology) {
-                if let Some(tech) = record.component::<TechnologyComponent>()
-                    && let Some(unit) = &tech.unit
-                {
-                    names.extend(
-                        unit.ingredients
-                            .iter()
-                            .map(|ingredient| ingredient.0.clone()),
-                    );
+        }
+        for (name, temperatures) in result.collect_temperatures() {
+            // A partial dump can reference an absent fluid. Keep the
+            // temperature evidence without making this a real fluid.
+            let id = match result.find(PrototypeGroup::Fluid, &name) {
+                Some(id) => id,
+                None => {
+                    let id = result.intern(PrototypeGroup::Fluid, &name, "fluid");
+                    result.retire(id, Retired::ReferenceOnly);
+                    id
                 }
+            };
+            result.world.insert(id, FluidTemperatures(temperatures));
+        }
+        Ok(result)
+    }
+
+    fn derive_science(&mut self) {
+        let mut names = std::collections::BTreeSet::new();
+        for (_, lab) in self.query::<crate::LabComponent>() {
+            names.extend(lab.inputs.iter().cloned());
+        }
+        for (_, tech) in self.query::<TechnologyComponent>() {
+            if let Some(unit) = &tech.unit {
+                names.extend(unit.ingredients.iter().map(|i| i.0.clone()));
             }
-            names.retain(|name| self.item(name).is_some());
-            names
-        })
-    }
-
-    /// 按名字查 Entity 组记录。
-    pub fn entity(&self, name: &str) -> Option<&PrototypeRecord> {
-        self.groups.get(&PrototypeGroup::Entity)?.get(name)
-    }
-
-    /// 按名字查 Item 组记录。
-    pub fn item(&self, name: &str) -> Option<&PrototypeRecord> {
-        self.groups.get(&PrototypeGroup::Item)?.get(name)
-    }
-
-    /// 按 (组变体, name) 查记录（统一入口：`get(&PrototypeGroup::Recipe, "iron-plate")`）。
-    pub fn get(&self, group: PrototypeGroup, name: &str) -> Option<&PrototypeRecord> {
-        self.groups.get(&group)?.get(name)
-    }
-
-    /// 取某组的 name → 记录 map（按组分类的直接入口）。
-    pub fn group_map(&self, group: PrototypeGroup) -> Option<&AIndexMap<String, PrototypeRecord>> {
-        self.groups.get(&group)
-    }
-
-    /// 遍历某组的所有记录。
-    pub fn group(&self, group: PrototypeGroup) -> impl Iterator<Item = &PrototypeRecord> {
-        self.groups.get(&group).into_iter().flat_map(|m| m.values())
+        }
+        for name in names {
+            if let Some(item) = self.item(&name) {
+                self.world.insert(item.id(), SciencePack);
+            }
+        }
     }
 
     /// 惰性派生：每组的排序信息（大组 → 小组 → 条目，均按 order 排序）。
     pub fn order_info(&self) -> &AIndexMap<PrototypeGroup, OrderInfo> {
         self.order_info.get_or_init(|| {
             let mut out: AIndexMap<PrototypeGroup, OrderInfo> = AIndexMap::default();
-            for (group, _) in &self.groups {
-                out.insert(*group, self.build_order_info(*group));
+            for (group, _) in self.groups() {
+                out.insert(group, self.build_order_info(group));
             }
             out
         })
@@ -472,7 +547,7 @@ impl PrototypeStore {
     /// （单产物 → main_product → 与配方同名的产物），优先 item，其次 fluid。
     pub(crate) fn recipe_derived_order(
         &self,
-        record: &PrototypeRecord,
+        record: PrototypeRecord<'_>,
     ) -> (Option<String>, String) {
         let Some(recipe) = record.component::<RecipeComponent>() else {
             return (None, String::new());
@@ -515,8 +590,9 @@ impl PrototypeStore {
         // 小组 → 大组 映射、小组 order、大组 order（原型数据）
         let mut subgroup_group: AIndexMap<String, String> = AIndexMap::default();
         let mut subgroup_order: AIndexMap<String, String> = AIndexMap::default();
-        if let Some(sgs) = self.groups.get(&PrototypeGroup::ItemSubgroup) {
-            for (name, r) in sgs {
+        {
+            for r in self.group(PrototypeGroup::ItemSubgroup) {
+                let name = &r.name;
                 let group_name = r
                     .component::<ItemSubGroupComponent>()
                     .map(|c| c.group.clone())
@@ -530,8 +606,9 @@ impl PrototypeStore {
             }
         }
         let mut group_order: AIndexMap<String, String> = AIndexMap::default();
-        if let Some(gs) = self.groups.get(&PrototypeGroup::ItemGroup) {
-            for (name, r) in gs {
+        {
+            for r in self.group(PrototypeGroup::ItemGroup) {
+                let name = &r.name;
                 let order = r
                     .component::<PrototypeBaseComponent>()
                     .map(|b| b.order.clone())
@@ -561,8 +638,9 @@ impl PrototypeStore {
         };
         let mut grouped: AIndexMap<String, AIndexMap<String, Vec<(String, String)>>> =
             AIndexMap::default();
-        if let Some(records) = self.groups.get(&group) {
-            for (name, r) in records {
+        {
+            for r in self.group(group) {
+                let name = &r.name;
                 let base = r.component::<PrototypeBaseComponent>();
                 let own_subgroup = base.and_then(|b| b.subgroup.clone());
                 let own_order = base.map(|b| b.order.clone()).unwrap_or_default();
@@ -626,15 +704,15 @@ impl PrototypeStore {
     /// 品质分布计算与品质倍率查询复用——避免每次调用重复排序。
     pub fn quality_order(&self) -> &[String] {
         self.quality_order.get_or_init(|| {
-            let qualities = self.groups.get(&PrototypeGroup::Quality);
+            let qualities = self.index.get(&PrototypeGroup::Quality).map(|ns| &ns.ids);
             let Some(qualities) = qualities else {
                 return Vec::new();
             };
             // name → next 链映射（品质等级顺序由 next 链定义，非 order）
             let next_of: AIndexMap<String, String> = qualities
                 .iter()
-                .filter_map(|(name, record)| {
-                    record
+                .filter_map(|(name, &id)| {
+                    self.borrow(id)
                         .component::<QualityComponent>()
                         .and_then(|q| q.next.clone())
                         .map(|next| (name.clone(), next))
@@ -664,21 +742,6 @@ impl PrototypeStore {
                     None => break,
                 }
             }
-            // 链外品质（无 next 关系的独立品质不用管）
-            // let mut extra: Vec<(String, String)> = qualities
-            //     .keys()
-            //     .filter(|n| !visited.contains(*n))
-            //     .map(|name| {
-            //         let order = qualities
-            //             .get(name)
-            //             .and_then(|r| r.component::<PrototypeBaseComponent>())
-            //             .map(|b| b.order.clone())
-            //             .unwrap_or_default();
-            //         (order, name.clone())
-            //     })
-            //     .collect();
-            // extra.sort_by(|a, b| a.0.cmp(&b.0));
-            // order.extend(extra.into_iter().map(|(_, n)| n));
             order
         })
     }
@@ -703,7 +766,7 @@ impl PrototypeStore {
         effective: impl Fn(&'a FluidComponent) -> Option<&'a SpentFluidSpecification>,
         mut include: impl FnMut(&str, f64),
     ) {
-        let mut visit = |record: &'a PrototypeRecord| {
+        let mut visit = |record: PrototypeRecord<'a>| {
             if let Some(spent) = record.component::<FluidComponent>().and_then(&effective) {
                 include(&spent.name, self.spent_fluid_temperature(spent));
             }
@@ -727,102 +790,91 @@ impl PrototypeStore {
     /// ② 机器及流体能量源的输入温度限制、废液出口温度以及 Boiler.target_temperature；
     /// ③ 流体自身的默认温度与最高温度。
     /// 调用方可据此构造温度区间子类型或显式候选流；仓库本身不展开决策。
-    pub fn fluid_temperatures(&self) -> &AIndexMap<String, Vec<i32>> {
-        self.fluid_temps.get_or_init(|| {
-            let mut out: AIndexMap<String, Vec<i32>> = AIndexMap::default();
-            let add = |out: &mut AIndexMap<String, Vec<i32>>, name: &str, temp: f64| {
-                let t = temp as i32;
-                if let Some(list) = out.get_mut(name) {
-                    if !list.contains(&t) {
-                        list.push(t);
-                    }
-                } else {
-                    out.insert(name.to_string(), vec![t]);
+    fn collect_temperatures(&self) -> AIndexMap<String, Vec<i32>> {
+        let mut out: AIndexMap<String, Vec<i32>> = AIndexMap::default();
+        let add = |out: &mut AIndexMap<String, Vec<i32>>, name: &str, temp: f64| {
+            let t = temp as i32;
+            if let Some(list) = out.get_mut(name) {
+                if !list.contains(&t) {
+                    list.push(t);
                 }
+            } else {
+                out.insert(name.to_string(), vec![t]);
+            }
+        };
+        let add_bounds = |out: &mut AIndexMap<String, Vec<i32>>,
+                          box_: &crate::generated_components::FluidBox,
+                          minimum: Option<f64>,
+                          maximum: Option<f64>| {
+            let Some(filter) = &box_.filter else {
+                return;
             };
-            let add_bounds = |out: &mut AIndexMap<String, Vec<i32>>,
-                              box_: &crate::generated_components::FluidBox,
-                              minimum: Option<f64>,
-                              maximum: Option<f64>| {
-                let Some(filter) = &box_.filter else {
-                    return;
-                };
-                if let Some(t) = minimum {
-                    add(out, filter, t);
-                }
-                if let Some(t) = maximum {
-                    add(out, filter, t);
-                }
-            };
-            // 收集点 1：配方的流体温度——输入区间上下界（ingredient）+ 产物温度（result）
-            for record in self
-                .groups
-                .get(&PrototypeGroup::Recipe)
-                .into_iter()
-                .flat_map(|m| m.values())
-            {
-                if let Some(recipe) = record.component::<RecipeComponent>() {
-                    for ingredient in &recipe.ingredients {
-                        if let crate::types::Ingredient::Fluid(fluid) = ingredient {
-                            if let Some(t) = fluid.temperature {
-                                add(&mut out, &fluid.name, t);
-                            }
-                            if let Some(t) = fluid.minimum_temperature {
-                                add(&mut out, &fluid.name, t);
-                            }
-                            if let Some(t) = fluid.maximum_temperature {
-                                add(&mut out, &fluid.name, t);
-                            }
+            if let Some(t) = minimum {
+                add(out, filter, t);
+            }
+            if let Some(t) = maximum {
+                add(out, filter, t);
+            }
+        };
+        // 收集点 1：配方的流体温度——输入区间上下界（ingredient）+ 产物温度（result）
+        for record in self.group(PrototypeGroup::Recipe) {
+            if let Some(recipe) = record.component::<RecipeComponent>() {
+                for ingredient in &recipe.ingredients {
+                    if let crate::types::Ingredient::Fluid(fluid) = ingredient {
+                        if let Some(t) = fluid.temperature {
+                            add(&mut out, &fluid.name, t);
+                        }
+                        if let Some(t) = fluid.minimum_temperature {
+                            add(&mut out, &fluid.name, t);
+                        }
+                        if let Some(t) = fluid.maximum_temperature {
+                            add(&mut out, &fluid.name, t);
                         }
                     }
-                    for result in &recipe.results {
-                        if let crate::types::Product::Fluid(f) = result
-                            && let Some(t) = f.temperature
-                        {
-                            add(&mut out, &f.name, t);
-                        }
+                }
+                for result in &recipe.results {
+                    if let crate::types::Product::Fluid(f) = result
+                        && let Some(t) = f.temperature
+                    {
+                        add(&mut out, &f.name, t);
                     }
                 }
             }
-            // 收集点 2：2.1.22 的消费者输入温度筛选（不再位于 FluidBox）。
-            for record in self
-                .groups
-                .get(&PrototypeGroup::Entity)
-                .into_iter()
-                .flat_map(|m| m.values())
-            {
-                if let Some(b) = record.component::<BoilerComponent>() {
-                    add_bounds(
-                        &mut out,
-                        &b.fluid_box,
-                        b.minimum_input_temperature,
-                        b.maximum_input_temperature,
-                    );
-                    if let Some(t) = b.target_temperature
-                        && let Some(filter) = &b.output_fluid_box.filter
-                    {
-                        add(&mut out, filter, t);
-                    }
+        }
+        // 收集点 2：2.1.22 的消费者输入温度筛选（不再位于 FluidBox）。
+        for record in self.group(PrototypeGroup::Entity) {
+            if let Some(b) = record.component::<BoilerComponent>() {
+                add_bounds(
+                    &mut out,
+                    &b.fluid_box,
+                    b.minimum_input_temperature,
+                    b.maximum_input_temperature,
+                );
+                if let Some(t) = b.target_temperature
+                    && let Some(filter) = &b.output_fluid_box.filter
+                {
+                    add(&mut out, filter, t);
                 }
-                if let Some(g) = record.component::<GeneratorComponent>() {
-                    add_bounds(
-                        &mut out,
-                        &g.fluid_box,
-                        g.minimum_input_temperature,
-                        g.maximum_input_temperature,
-                    );
-                    if let Some(filter) = &g.fluid_box.filter {
-                        add(&mut out, filter, g.maximum_temperature);
-                    }
-                    if g.output_fluid_box.is_some() {
-                        self.visit_spent_temperatures(
-                            g.fluid_box.filter.as_deref(),
-                            |input| g.effective_spent_fluid(input),
-                            |name, temp| add(&mut out, name, temp),
-                        );
-                    }
+            }
+            if let Some(g) = record.component::<GeneratorComponent>() {
+                add_bounds(
+                    &mut out,
+                    &g.fluid_box,
+                    g.minimum_input_temperature,
+                    g.maximum_input_temperature,
+                );
+                if let Some(filter) = &g.fluid_box.filter {
+                    add(&mut out, filter, g.maximum_temperature);
                 }
-                macro_rules! input_bounds {
+                if g.output_fluid_box.is_some() {
+                    self.visit_spent_temperatures(
+                        g.fluid_box.filter.as_deref(),
+                        |input| g.effective_spent_fluid(input),
+                        |name, temp| add(&mut out, name, temp),
+                    );
+                }
+            }
+            macro_rules! input_bounds {
                     ($($component:ty),*) => {$(
                         if let Some(c) = record.component::<$component>() {
                             add_bounds(
@@ -832,35 +884,35 @@ impl PrototypeStore {
                         }
                     )*};
                 }
-                input_bounds!(
-                    crate::FusionGeneratorComponent,
-                    crate::FusionReactorComponent
+            input_bounds!(
+                crate::FusionGeneratorComponent,
+                crate::FusionReactorComponent
+            );
+            if let Some(c) = record.component::<crate::MiningDrillComponent>()
+                && let Some(box_) = &c.input_fluid_box
+            {
+                add_bounds(
+                    &mut out,
+                    box_,
+                    c.minimum_input_temperature,
+                    c.maximum_input_temperature,
                 );
-                if let Some(c) = record.component::<crate::MiningDrillComponent>()
-                    && let Some(box_) = &c.input_fluid_box
-                {
-                    add_bounds(
-                        &mut out,
-                        box_,
-                        c.minimum_input_temperature,
-                        c.maximum_input_temperature,
-                    );
-                }
-                if let Some(c) = record.component::<crate::ThrusterComponent>() {
-                    add_bounds(
-                        &mut out,
-                        &c.fuel_fluid_box,
-                        c.minimum_fuel_temperature,
-                        c.maximum_fuel_temperature,
-                    );
-                    add_bounds(
-                        &mut out,
-                        &c.oxidizer_fluid_box,
-                        c.minimum_oxidizer_temperature,
-                        c.maximum_oxidizer_temperature,
-                    );
-                }
-                macro_rules! source_bounds {
+            }
+            if let Some(c) = record.component::<crate::ThrusterComponent>() {
+                add_bounds(
+                    &mut out,
+                    &c.fuel_fluid_box,
+                    c.minimum_fuel_temperature,
+                    c.maximum_fuel_temperature,
+                );
+                add_bounds(
+                    &mut out,
+                    &c.oxidizer_fluid_box,
+                    c.minimum_oxidizer_temperature,
+                    c.maximum_oxidizer_temperature,
+                );
+            }
+            macro_rules! source_bounds {
                     ($($component:ty),*) => {$(
                         if let Some(c) = record.component::<$component>()
                             && let crate::types::EnergySource::Fluid(source) = &c.energy_source
@@ -879,45 +931,49 @@ impl PrototypeStore {
                         }
                     )*};
                 }
-                source_bounds!(
-                    BoilerComponent,
-                    CraftingMachineComponent,
-                    crate::MiningDrillComponent,
-                    crate::ReactorComponent,
-                    crate::OffshorePumpComponent,
-                    crate::AgriculturalTowerComponent
-                );
+            source_bounds!(
+                BoilerComponent,
+                CraftingMachineComponent,
+                crate::MiningDrillComponent,
+                crate::ReactorComponent,
+                crate::OffshorePumpComponent,
+                crate::AgriculturalTowerComponent
+            );
+        }
+        // 收集点 ③：流体自身的默认温度与最高温度。
+        //
+        // 少了这两项，`BoilerMechanic.temperature: None`（语义 = 用流体默认温度）
+        // 连自己工作在哪一档都不在表里，枚举层就没有落点；而发电机的可行温度
+        // 区间上界也来自这里。
+        for record in self.group(PrototypeGroup::Fluid) {
+            let name = &record.name;
+            if let Some(fluid) = record.component::<FluidComponent>() {
+                add(&mut out, name, fluid.default_temperature);
+                add(&mut out, name, fluid.max_temperature());
             }
-            // 收集点 ③：流体自身的默认温度与最高温度。
-            //
-            // 少了这两项，`BoilerMechanic.temperature: None`（语义 = 用流体默认温度）
-            // 连自己工作在哪一档都不在表里，枚举层就没有落点；而发电机的可行温度
-            // 区间上界也来自这里。
-            for (name, record) in self
-                .groups
-                .get(&PrototypeGroup::Fluid)
-                .into_iter()
-                .flat_map(|group| group.iter())
-            {
-                if let Some(fluid) = record.component::<FluidComponent>() {
-                    add(&mut out, name, fluid.default_temperature);
-                    add(&mut out, name, fluid.max_temperature());
-                }
-            }
-            self.add_fusion_temperatures(&mut out, &Default::default());
-            for list in out.values_mut() {
-                list.sort_unstable();
-                list.dedup();
-            }
-            out
-        })
+        }
+        self.add_fusion_temperatures(&mut out, &Default::default());
+        for list in out.values_mut() {
+            list.sort_unstable();
+            list.dedup();
+        }
+        out
     }
+
+    pub fn fluid_temperatures(&self) -> TemperatureTable<'_> {
+        TemperatureTable(self)
+    }
+    pub fn temperatures(&self, name: &str) -> Option<&[i32]> {
+        self.fluid_temperatures().get(name).map(Vec::as_slice)
+    }
+
     /// 惰性派生：科技反向依赖（科技只声明 `prerequisites`，这里预处理"谁依赖我"）。
     pub fn technology_dependents(&self) -> &AIndexMap<String, Vec<String>> {
         self.technology_dependents.get_or_init(|| {
             let mut out: AIndexMap<String, Vec<String>> = AIndexMap::default();
-            if let Some(techs) = self.groups.get(&PrototypeGroup::Technology) {
-                for (tech_name, record) in techs {
+            {
+                for record in self.group(PrototypeGroup::Technology) {
+                    let tech_name = &record.name;
                     if let Some(tech) = record.component::<TechnologyComponent>() {
                         for prereq in &tech.prerequisites {
                             out.entry(prereq.clone())
@@ -933,12 +989,12 @@ impl PrototypeStore {
 
     /// 记录总数。
     pub fn len(&self) -> usize {
-        self.groups.values().map(|m| m.len()).sum()
+        self.groups().map(|(_, n)| n).sum()
     }
 
     /// 是否为空。
     pub fn is_empty(&self) -> bool {
-        self.groups.is_empty()
+        self.groups().next().is_none()
     }
 }
 
@@ -946,13 +1002,10 @@ impl PrototypeStore {
 ///
 /// 含 EntityComponent → Entity；含 ItemComponent → Item；
 /// 否则 → Other(原始 type_)。与游戏 `LuaPrototypes` 的聚合一致。
-pub fn derive_group(
-    type_: &str,
-    components: &AIndexMap<&'static str, ComponentValue>,
-) -> PrototypeGroup {
-    if components.contains_key("EntityComponent") {
+pub fn derive_group(type_: &str, components: &[&str]) -> PrototypeGroup {
+    if components.contains(&"EntityComponent") {
         PrototypeGroup::Entity
-    } else if components.contains_key("ItemComponent") {
+    } else if components.contains(&"ItemComponent") {
         PrototypeGroup::Item
     } else {
         prototype_group_from_type(type_)
@@ -963,40 +1016,24 @@ pub fn derive_group(
 mod tests {
     use super::*;
 
-    fn comp(name: &'static str) -> AIndexMap<&'static str, ComponentValue> {
-        let mut m = AIndexMap::default();
-        m.insert(
-            name,
-            deserialize_component(name, &serde_json::json!({})).unwrap(),
-        );
-        m
-    }
-
     #[test]
     fn derive_group_by_components() {
-        // EntityComponent → Entity（组装机等实体子类型）
-        assert_eq!(
-            derive_group("assembling-machine", &comp("EntityComponent")),
-            PrototypeGroup::Entity
-        );
-        // ItemComponent → Item
-        assert_eq!(
-            derive_group("item", &comp("ItemComponent")),
-            PrototypeGroup::Item
-        );
-        // 无 Entity/Item 组件 → 强类型变体（关注类型）
-        assert_eq!(
-            derive_group("recipe", &comp("RecipeComponent")),
-            PrototypeGroup::Recipe
-        );
-
-        // 同时含 Entity 与 Item（物品实体）→ Entity 优先（LuaPrototypes 语义）
-        let mut m = comp("EntityComponent");
-        m.insert(
-            "ItemComponent",
-            deserialize_component("ItemComponent", &serde_json::json!({})).unwrap(),
-        );
-        assert_eq!(derive_group("item", &m), PrototypeGroup::Entity);
+        for (type_, components, expected) in [
+            (
+                "assembling-machine",
+                &["EntityComponent"][..],
+                PrototypeGroup::Entity,
+            ),
+            ("item", &["ItemComponent"][..], PrototypeGroup::Item),
+            ("recipe", &["RecipeComponent"][..], PrototypeGroup::Recipe),
+            (
+                "item",
+                &["ItemComponent", "EntityComponent"][..],
+                PrototypeGroup::Entity,
+            ),
+        ] {
+            assert_eq!(derive_group(type_, components), expected);
+        }
     }
 
     #[test]

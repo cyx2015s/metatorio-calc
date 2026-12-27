@@ -2,9 +2,7 @@
 //! 验证 (group, name) 主键、聚合标签与跨键分组。
 
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
-use metatorio_data::{
-    ComponentValue, CraftingMachineComponent, ItemComponent, PrototypeBaseComponent,
-};
+use metatorio_data::{CraftingMachineComponent, ItemComponent, PrototypeBaseComponent};
 use serde_json::Value;
 
 fn load_fixture() -> Value {
@@ -36,10 +34,14 @@ fn assembling_machine_is_two_records() {
         (crafter.crafting_speed - 0.5).abs() < 1e-9,
         "组装机1 速度 0.5"
     );
-    match entity.get("CraftingMachineComponent") {
-        Some(ComponentValue::CraftingMachineComponent(_)) => {}
-        _ => panic!("ComponentValue 变体不匹配"),
-    }
+    assert!(std::ptr::eq(
+        entity
+            .get("CraftingMachineComponent")
+            .unwrap()
+            .downcast_ref::<CraftingMachineComponent>()
+            .unwrap(),
+        crafter
+    ));
 
     // Item 组：item 键 → 含物品组件（同名不同组 = 不同原型）
     let item = store
@@ -99,13 +101,7 @@ fn group_iteration_and_length() {
     // 总数 = 各组之和（Entity + Item + 全部 Other）
     assert!(store.len() >= entity_count + item_count);
 
-    dbg!(
-        store
-            .groups
-            .keys()
-            .cloned()
-            .collect::<std::collections::HashSet<_>>()
-    );
+    assert_eq!(store.groups().map(|(_, n)| n).sum::<usize>(), store.len());
 }
 
 #[test]

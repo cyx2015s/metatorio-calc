@@ -37,7 +37,7 @@ pub fn item_tags(store: &PrototypeStore, name: &str) -> Vec<String> {
     if !item.rocket_launch_products.is_empty() {
         tags.push("launchable".to_string());
     }
-    if metatorio_core::science::science_pack_names(store).contains(name) {
+    if store.is_science_pack(name) {
         tags.push("science-pack".to_string());
     }
     tags

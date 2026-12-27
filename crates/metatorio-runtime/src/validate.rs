@@ -524,7 +524,7 @@ fn validate_target(store: &PrototypeStore, target: &FlowTarget) -> Result<(), Ru
 
 fn require_science_pack(store: &PrototypeStore, name: &str) -> Result<(), RuntimeError> {
     require(store, PrototypeGroup::Item, "科研包", name)?;
-    if metatorio_core::science::science_pack_names(store).contains(name) {
+    if store.is_science_pack(name) {
         Ok(())
     } else {
         Err(RuntimeError::InvalidValue(format!(

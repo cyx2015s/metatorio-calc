@@ -228,7 +228,7 @@ impl Default for RenderOptions {
 /// **不带推导**：只按原型自己的 `icon`/`icons` 画。要按官方规则推导（配方 → 主产物）
 /// 用 [`render_record_icon`]。
 pub fn render_prototype_icon(
-    record: &PrototypeRecord,
+    record: PrototypeRecord<'_>,
     sources: &IconSources,
 ) -> Result<Rgba8, IconRenderError> {
     render_prototype_icon_with(record, sources, RenderOptions::default())
@@ -236,7 +236,7 @@ pub fn render_prototype_icon(
 
 /// 带参数的版本（定标/试验用）。
 pub fn render_prototype_icon_with(
-    record: &PrototypeRecord,
+    record: PrototypeRecord<'_>,
     sources: &IconSources,
     options: RenderOptions,
 ) -> Result<Rgba8, IconRenderError> {
@@ -254,7 +254,7 @@ pub fn render_prototype_icon_with(
 }
 
 /// 原型是否自带图标定义（`icons` 或 `icon`）。
-pub fn has_icon_definition(record: &PrototypeRecord) -> bool {
+pub fn has_icon_definition(record: PrototypeRecord<'_>) -> bool {
     record
         .component::<IconComponent>()
         .is_some_and(|component| !(component.icons.is_empty() && component.icon.is_none()))
@@ -270,8 +270,8 @@ pub fn has_icon_definition(record: &PrototypeRecord) -> bool {
 /// 其他类型官方没有推导规则，一律返回 `None`。
 pub fn derived_product<'a>(
     store: &'a PrototypeStore,
-    record: &PrototypeRecord,
-) -> Option<&'a PrototypeRecord> {
+    record: PrototypeRecord<'_>,
+) -> Option<PrototypeRecord<'a>> {
     if record.type_ != "recipe" {
         return None;
     }
@@ -294,7 +294,7 @@ pub fn derived_product<'a>(
 /// 渲染一个原型的图标，**含官方写明的推导**（配方 → 主产物/唯一产物）。
 pub fn render_record_icon(
     store: &PrototypeStore,
-    record: &PrototypeRecord,
+    record: PrototypeRecord<'_>,
     sources: &IconSources,
 ) -> Result<Rgba8, IconRenderError> {
     render_record_icon_with(store, record, sources, RenderOptions::default())
@@ -303,7 +303,7 @@ pub fn render_record_icon(
 /// 带参数的版本（定标/试验用）。
 pub fn render_record_icon_with(
     store: &PrototypeStore,
-    record: &PrototypeRecord,
+    record: PrototypeRecord<'_>,
     sources: &IconSources,
     options: RenderOptions,
 ) -> Result<Rgba8, IconRenderError> {
@@ -398,7 +398,7 @@ fn product_name(product: &Product) -> &str {
 }
 
 /// 说明「为什么推不出来」，让失败信息可定位。
-fn no_icon_detail(record: &PrototypeRecord) -> String {
+fn no_icon_detail(record: PrototypeRecord<'_>) -> String {
     if record.type_ != "recipe" {
         return format!("{} 类型官方没有推导规则", record.type_);
     }
@@ -536,7 +536,7 @@ impl RenderReport {
         self.no_icon + self.derived_missing + self.missing_source + self.decode_failed
     }
 
-    fn record_failure(&mut self, record: &PrototypeRecord, error: &IconRenderError) {
+    fn record_failure(&mut self, record: PrototypeRecord<'_>, error: &IconRenderError) {
         match error {
             IconRenderError::NoIcon { .. } => self.no_icon += 1,
             IconRenderError::DerivedMissing { .. } => self.derived_missing += 1,
@@ -564,12 +564,12 @@ impl RenderReport {
 /// 前端的目录索引正是按归类取图标的（条目 `icon_type`：物品一律 `item`、实体一律 `entity`），
 /// 所以**按原型 type 建目录会让这些图标全部取不到**——实测踩过：插件 / 投掷物 / 枪械 /
 /// 装甲 / 载具的物品图标、以及所有机器图标都不显示。
-fn output_folder(record: &PrototypeRecord) -> &str {
+fn output_folder(record: PrototypeRecord<'_>) -> &str {
     match record.group {
         PrototypeGroup::Item => "item",
         PrototypeGroup::Entity => "entity",
         PrototypeGroup::Planet => "space-location",
-        _ => &record.type_,
+        _ => &record.identity().type_,
     }
 }
 
@@ -584,8 +584,8 @@ pub fn render_all_icons(
     options: RenderOptions,
 ) -> Result<RenderReport, String> {
     let mut report = RenderReport::default();
-    for records in store.groups.values() {
-        for record in records.values() {
+    for (group, _) in store.groups() {
+        for record in store.group(group) {
             let derived = !has_icon_definition(record);
             match render_record_icon_with(store, record, sources, options) {
                 Ok(image) => {
@@ -897,7 +897,7 @@ mod tests {
         let mut derived = 0;
         for record in store
             .group(PrototypeGroup::Tile)
-            .filter(|record| !has_icon_definition(record))
+            .filter(|&record| !has_icon_definition(record))
         {
             let tile = record.component::<TileComponent>().unwrap();
             assert!(
@@ -995,14 +995,7 @@ mod tests {
                 }
             }
         }));
-        let recipe = |name: &str| {
-            store
-                .groups
-                .values()
-                .flat_map(|records| records.values())
-                .find(|record| record.type_ == "recipe" && record.name == name)
-                .expect("配方存在")
-        };
+        let recipe = |name: &str| store.get(PrototypeGroup::Recipe, name).expect("配方存在");
         let derived = |name: &str| derived_product(&store, recipe(name)).map(|p| p.name.clone());
 
         assert_eq!(derived("single").as_deref(), Some("iron-plate"));

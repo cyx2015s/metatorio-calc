@@ -353,43 +353,23 @@ pub fn generate(schema: &Schema, config: &Config) -> (String, GenStats) {
     }
     out.push_str("];\n");
 
-    // 5.5 生成 ComponentValue 枚举 + deserialize_component 分发
-    // （all_components 已在第 5 步提前收集：关注组件集合）
-    out.push_str("/// 全部组件变体（原型继承链层 + 组合组件）。\n");
-    out.push_str("#[derive(Debug, Clone)]\npub enum ComponentValue {\n");
-    for n in &all_components {
-        out.push_str(&format!("    {n}({n}),\n"));
-    }
-    out.push_str("}\n\n");
-    out.push_str("/// 按组件名反序列化分发表。\n");
-    out.push_str(
-        "pub fn deserialize_component(\n    name: &str,\n    value: &serde_json::Value,\n) -> Result<ComponentValue, serde_json::Error> {\n    match name {\n",
-    );
+    // The generated boundary is the only string dispatch. Once loaded, a
+    // prototype has regular typed columns, including extension components.
+    out.push_str("pub(crate) fn decode_into(world: &mut metatorio_ecs::World, id: metatorio_ecs::Entity, name: &str, value: &serde_json::Value) -> Result<(), serde_json::Error> {\n    match name {\n");
     for n in &all_components {
         out.push_str(&format!(
-            "        {n:?} => Deserialize::deserialize(value).map(ComponentValue::{n}),\n"
+            // Serde remote derives also expose an inherent deserialize().
+            // Only the trait implementation handles single/plural alternatives.
+            "        {n:?} => {{ world.insert(id, <{n} as Deserialize>::deserialize(value)?); }},\n"
         ));
     }
-    out.push_str("        _ => Err(serde::de::Error::custom(format!(\"未知组件名: {name}\"))),\n    }\n}\n\n");
-
-    // 5.6 Component trait：组件类型安全的类型名 + 提取
-    out.push_str("/// 组件 trait：类型安全的组件名（&'static str）与提取。\n");
-    out.push_str("pub trait Component: Sized {\n");
-    out.push_str("    /// 组件名（COMPONENT_LIST 条目，也是 components map 的键）。\n");
-    out.push_str("    const TYPENAME: &'static str;\n");
-    out.push_str(
-        "    /// 从 ComponentValue 按引用提取（类型不匹配时 panic——插入时已保证正确）。\n",
-    );
-    out.push_str("    #[track_caller]\n");
-    out.push_str("    fn as_ref(cv: &ComponentValue) -> &Self;\n");
-    out.push_str("    /// 从 ComponentValue 按引用提取（Option 版本）。\n");
-    out.push_str("    fn as_ref_opt(cv: &ComponentValue) -> Option<&Self>;\n");
-    out.push_str("}\n\n");
+    out.push_str("        _ => return Err(serde::de::Error::custom(format!(\"未知组件名: {name}\"))),\n    }\n    Ok(())\n}\n\n");
+    // Dynamic inspection is still useful to tools. No component is cloned.
+    out.push_str("pub(crate) fn component_by_name<'a>(world: &'a metatorio_ecs::World, id: metatorio_ecs::Entity, name: &str) -> Option<&'a dyn crate::store::Inspectable> {\n    match name {\n");
     for n in &all_components {
-        out.push_str(&format!(
-            "impl Component for {n} {{\n    const TYPENAME: &'static str = {n:?};\n    fn as_ref(cv: &ComponentValue) -> &Self {{\n        match cv {{\n            ComponentValue::{n}(c) => c,\n            _ => panic!(\"ComponentValue 类型不匹配: 期望 {n}\"),\n        }}\n    }}\n    fn as_ref_opt(cv: &ComponentValue) -> Option<&Self> {{\n        match cv {{\n            ComponentValue::{n}(c) => Some(c),\n            _ => None,\n        }}\n    }}\n}}\n\n"
-        ));
+        out.push_str(&format!("        {n:?} => Some(world.get::<{n}>(id)?),\n"));
     }
+    out.push_str("        _ => None,\n    }\n}\n\n");
 
     // 5.7 PrototypeGroup 强类型枚举（关注类型 → 变体）+ 映射函数
     // 包进 pub mod 隔离：types 里可能有同名 struct（如 "Item"），顶层会撞名

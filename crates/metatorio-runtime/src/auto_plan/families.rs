@@ -309,7 +309,7 @@ pub(crate) fn visit_families(
     };
     let crafters: Vec<_> = store
         .group(PrototypeGroup::Entity)
-        .filter(|record| {
+        .filter(|&record| {
             record.component::<CraftingMachineComponent>().is_some()
                 && entity_available(store, record, options, environment)
                 && !environment.fuels.choices(&record.name).is_empty()

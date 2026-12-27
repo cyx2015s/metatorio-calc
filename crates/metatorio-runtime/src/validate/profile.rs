@@ -4,22 +4,21 @@ use super::{DualVar, Fuel, Mechanic, MechanicId, PrototypeGroup, PrototypeStore,
 use metatorio_core::{Accessible, LocatedMechanic, ModuleConfig};
 
 pub(super) fn retired(store: &PrototypeStore, group: PrototypeGroup, name: &str) -> Option<String> {
-    let rules = store.restrictions()?;
+    let status = store.retired(group, name)?;
     match group {
-        PrototypeGroup::Recipe if rules.disabled_recipes.contains(name) => {
+        PrototypeGroup::Recipe if status == metatorio_data::store::Retired::Disabled => {
             Some(format!("当前规则已禁用配方 {name}，请核对后重新选择"))
         }
         PrototypeGroup::Recipe => store
             .recipe_replacement(name)
             .map(|to| format!("当前规则已将配方 {name} 替换为 {to}，请核对后重新选择")),
-        PrototypeGroup::Entity if rules.reserved_beacons.contains(name) => {
+        PrototypeGroup::Entity if status == metatorio_data::store::Retired::ScriptOnly => {
             Some(format!("插件塔 {name} 由脚本管理，不能手工放置"))
         }
-        PrototypeGroup::Entity => rules
-            .machine_replacements
-            .get(name)
+        PrototypeGroup::Entity => store
+            .replacement(group, name)
             .map(|to| format!("当前规则已将设备 {name} 替换为 {to}，请核对后重新选择")),
-        PrototypeGroup::Item if rules.reserved_modules.contains(name) => {
+        PrototypeGroup::Item if status == metatorio_data::store::Retired::ScriptOnly => {
             Some(format!("插件 {name} 由脚本管理，不能作为普通物品使用"))
         }
         _ => None,
@@ -51,13 +50,7 @@ pub(super) fn check_milestone(
 }
 
 pub(super) fn retired_config(store: &PrototypeStore, config: &ModuleConfig) -> Option<String> {
-    let rules = store.restrictions()?;
-    if rules.reserved_modules.is_empty()
-        && rules.reserved_beacons.is_empty()
-        && rules.machine_replacements.is_empty()
-    {
-        return None;
-    }
+    store.profile_id()?;
     let item = |name: &str| retired(store, PrototypeGroup::Item, name);
     config
         .modules
@@ -72,11 +65,10 @@ pub(super) fn retired_config(store: &PrototypeStore, config: &ModuleConfig) -> O
 }
 
 fn row_issue(store: &PrototypeStore, row: &Mechanic) -> Option<String> {
-    let rules = store.restrictions()?;
+    store.profile_id()?;
     let refs = row.references();
     if let (Some(recipe), Some(machine)) = (refs.recipe, refs.machine)
         && !recipe.id.is_empty()
-        && (store.has_recipe_replacements() || !rules.disabled_recipes.is_empty())
         && let Some(issue) = retired(store, PrototypeGroup::Recipe, &recipe.id)
             .or_else(|| retired_fixed_recipe(store, &machine.id))
     {

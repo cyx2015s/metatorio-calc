@@ -1303,11 +1303,10 @@ pub(crate) fn context_info_from(
         groups: store
             .map(|store| {
                 store
-                    .groups
-                    .iter()
-                    .map(|(group, records)| GroupCount {
+                    .groups()
+                    .map(|(group, count)| GroupCount {
                         name: format!("{group:?}"),
-                        count: records.len(),
+                        count,
                     })
                     .collect()
             })

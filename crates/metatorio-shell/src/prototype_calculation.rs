@@ -76,7 +76,10 @@ fn stat(out: &mut Vec<CalculationStat>, key: &'static str, value: f64, unit: Sta
     }
 }
 
-pub fn calculation_detail(store: &PrototypeStore, record: &PrototypeRecord) -> CalculationDetail {
+pub fn calculation_detail(
+    store: &PrototypeStore,
+    record: PrototypeRecord<'_>,
+) -> CalculationDetail {
     use StatUnit::*;
     let mut detail = CalculationDetail {
         tile: (record.group == PrototypeGroup::Tile)
@@ -356,7 +359,9 @@ pub fn calculation_detail(store: &PrototypeStore, record: &PrototypeRecord) -> C
             );
         }
         if record.group == PrototypeGroup::Item
-            && store.science_pack_names().contains(&record.name)
+            && record
+                .component::<metatorio_data::store::SciencePack>()
+                .is_some()
             && let Some(value) = science_value(store, &IdWithQuality::new(&record.name, name))
         {
             stat(&mut stats, "science-value", value, Number);

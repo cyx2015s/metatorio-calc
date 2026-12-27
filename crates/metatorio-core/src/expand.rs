@@ -44,7 +44,7 @@ pub fn expand<'a, C>(
     for (config, mechanic) in mechanics {
         let flow = match mechanic {
             Mechanic::VirtualScience(mechanic) => {
-                if crate::science::science_pack_names(ctx.prototype).contains(&mechanic.item.id) {
+                if ctx.prototype.is_science_pack(&mechanic.item.id) {
                     crate::science::science_value(ctx.prototype, &mechanic.item).map(|value| {
                         let mut temp = TempFlow::new();
                         temp.add(DualVar::Item(mechanic.item.clone()), -1.0);

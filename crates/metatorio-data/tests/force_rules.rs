@@ -89,6 +89,8 @@ fn channels_are_scoped_to_one_policy_and_use_actual_coverage_not_amortized_share
     check("regular", [("a", 1), ("c", 1)]).unwrap();
     check("regular", [("a", 1), ("b", 0)]).unwrap();
     check("changed", [("a", 2), ("b", 1)]).unwrap();
+    assert!(p.store.entity("maker").is_none());
+    check("maker", [("a", 2), ("b", 1)]).unwrap();
     assert!(
         check("regular", [("a", 1), ("b", 1)])
             .unwrap_err()
@@ -152,7 +154,7 @@ fn unlock_is_independent_of_substitution_and_placement_survives_reopen() {
             "changed"
         );
         assert_eq!(
-            s.restrictions().unwrap().machine_replacements["maker"],
+            s.replacement(PrototypeGroup::Entity, "maker").unwrap(),
             "changed"
         );
         assert_eq!(s.scripted_beacon_effect("changed").unwrap().speed, 3.6);

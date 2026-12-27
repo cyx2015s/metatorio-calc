@@ -479,7 +479,7 @@ impl SurfaceEnvironment {
 /// 表面属性与地格放置限制都是硬约束；在候选排名/截取之前检查。
 pub(crate) fn buildable_on_surface(
     store: &PrototypeStore,
-    record: &PrototypeRecord,
+    record: PrototypeRecord<'_>,
     environment: &SurfaceEnvironment,
 ) -> bool {
     let Some(entity) = record.component::<EntityComponent>() else {
@@ -524,7 +524,7 @@ pub(crate) fn buildable_on_surface(
 /// 在排名/截取替代机器之前过滤，避免未解锁的高速机器占满候选名额。
 pub(crate) fn entity_available(
     store: &PrototypeStore,
-    record: &PrototypeRecord,
+    record: PrototypeRecord<'_>,
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
 ) -> bool {
@@ -599,7 +599,7 @@ pub use metatorio_core::modules::module_allowed;
 /// (1+基础效果速度) × (1+基础效果产能×2) × 电动机器×8 × (1+插件槽)）。
 /// 自动枚举出的机器品质 = 主品质；与用户偏好重复时优先用户的品质。
 fn pick_machines<'a, F, S>(
-    records: impl Iterator<Item = &'a PrototypeRecord>,
+    records: impl Iterator<Item = PrototypeRecord<'a>>,
     prefs: &[IdWithQuality],
     alternative_count: usize,
     major_quality: &str,
@@ -607,11 +607,11 @@ fn pick_machines<'a, F, S>(
     score: S,
 ) -> (Vec<IdWithQuality>, Option<OmittedMachine<'a>>)
 where
-    F: Fn(&PrototypeRecord) -> bool,
-    S: Fn(&PrototypeRecord) -> f64,
+    F: Fn(PrototypeRecord<'a>) -> bool,
+    S: Fn(PrototypeRecord<'a>) -> f64,
 {
-    let mut candidates: Vec<(&PrototypeRecord, f64)> = records
-        .filter(|record| matches(record))
+    let mut candidates: Vec<_> = records
+        .filter(|&record| matches(record))
         .map(|record| (record, score(record)))
         .collect();
     let mut out: Vec<IdWithQuality> = Vec::new();
@@ -637,7 +637,7 @@ where
     for (record, _) in candidates {
         if out.len() >= alternative_count.clamp(1, 3) {
             let omitted = OmittedMachine {
-                first: &record.name,
+                first: &record.identity().name,
                 selected: out.len(),
                 available,
             };
@@ -752,7 +752,6 @@ pub(crate) fn enumerate_simple(
             && entity_available(store, record, options, environment)
     });
     // 变质 / 种植 / 物品燃料 / 火箭发射
-    let science_packs = metatorio_core::science::science_pack_names(store);
     for record in store.group(PrototypeGroup::Item) {
         if metatorio_solver::control::check_cancelled().is_err() {
             return;
@@ -764,7 +763,9 @@ pub(crate) fn enumerate_simple(
         let has_plant = item.plant_result.as_deref().is_some_and(|r| !r.is_empty());
         let has_fuel = item.fuel_value().amount > 0.0;
         let has_launch = !item.rocket_launch_products.is_empty();
-        let has_science = science_packs.contains(&record.name);
+        let has_science = record
+            .component::<metatorio_data::store::SciencePack>()
+            .is_some();
         if !has_spoil && !has_plant && !has_fuel && !has_launch && !has_science {
             continue;
         }

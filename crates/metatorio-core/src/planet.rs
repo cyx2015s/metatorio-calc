@@ -295,7 +295,7 @@ pub fn planet_autoplaced_flows(store: &PrototypeStore, planet: &str) -> Flow {
         .map(|settings| settings.settings.keys().cloned().collect())
         .unwrap_or_default();
 
-    let autoplaced = |record: &PrototypeRecord| -> bool {
+    let autoplaced = |record: PrototypeRecord<'_>| -> bool {
         let Some(entity) = record.component::<EntityComponent>() else {
             return false;
         };

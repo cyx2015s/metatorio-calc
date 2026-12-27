@@ -126,7 +126,7 @@ fn science_values_use_capacity_quality_and_tool_durability_without_machine_bonus
         metatorio_core::science::science_value(&store, &IdWithQuality::new("tool-pack", "custom")),
         Some(30.0)
     );
-    assert!(metatorio_core::science::science_pack_names(&store).contains("tech-only"));
+    assert!(store.is_science_pack("tech-only"));
     let invalid = Mechanic::VirtualScience(VirtualScienceMechanic {
         item: IdWithQuality::new("not-science", "normal"),
     });

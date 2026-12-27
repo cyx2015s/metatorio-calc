@@ -97,7 +97,7 @@ fn lab_site(store: &PrototypeStore, recipe: &str, machine: &str) -> Option<LabSi
     for group in [PrototypeGroup::Planet, PrototypeGroup::Surface] {
         let name = store
             .group(group)
-            .map(|r| &r.name)
+            .map(|r| &r.identity().name)
             .filter(|name| {
                 let props = if group == PrototypeGroup::Planet {
                     surface_properties_of(store, Some(name), None)

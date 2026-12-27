@@ -245,7 +245,7 @@ pub fn check_beacons(store: &PrototypeStore, beacons: &[BeaconConfig]) -> Result
 pub fn beacon_channel_rules<'a>(
     store: &'a PrototypeStore,
     machine: &str,
-) -> Option<&'a metatorio_data::profile::Restrictions> {
+) -> Option<metatorio_data::store::ForceRules<'a>> {
     let rules = store.restrictions().filter(|r| r.has_beacon_channels())?;
     let record = store.entity(machine)?;
     let host = record

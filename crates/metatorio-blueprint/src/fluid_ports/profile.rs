@@ -7,7 +7,7 @@ use super::FluidPortRegistry;
 use crate::{extract::FactoryPlan, schema::Blueprint};
 use channels::ChannelLayout;
 use metatorio_data::profile::{ProfileId, Projection, Restrictions};
-use metatorio_data::store::PrototypeStore;
+use metatorio_data::store::{PrototypeGroup as Group, PrototypeStore, Retired};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug)]
@@ -73,52 +73,71 @@ impl PortProfile {
 
 // A retained registry can be older than the live store. Report the
 // concrete forbidden prototype as well as their identity mismatch.
-struct Usage<'a> {
-    restrictions: &'a Restrictions,
-    registry: Option<&'a PortProfile>,
-    store: Option<&'a PrototypeStore>,
+enum Usage<'a> {
+    Live(&'a PrototypeStore),
+    Frozen(&'a PortProfile),
 }
 
 impl Usage<'_> {
+    fn checks_materials(&self) -> bool {
+        match self {
+            Self::Live(s) => s.has_scripted_modules(),
+            Self::Frozen(r) => !r.restrictions.reserved_modules.is_empty(),
+        }
+    }
     fn recipe(&self, id: &str) -> Result<(), String> {
-        if let Some(new) = self
-            .store
-            .and_then(|s| s.recipe_replacement(id))
-            .or_else(|| self.registry?.replacements.get(id).map(String::as_str))
-        {
+        let (replacement, disabled) = match self {
+            Self::Live(s) => (
+                s.recipe_replacement(id),
+                s.retired(Group::Recipe, id) == Some(Retired::Disabled),
+            ),
+            Self::Frozen(r) => (
+                r.replacements.get(id).map(String::as_str),
+                r.restrictions.disabled_recipes.contains(id),
+            ),
+        };
+        if let Some(new) = replacement {
             return Err(format!(
                 "配方「{id}」已被「{new}」替换，请重新求解并生成蓝图。"
             ));
         }
-        if self.restrictions.disabled_recipes.contains(id) {
+        if disabled {
             return Err(format!("当前规则已禁用配方「{id}」。"));
         }
         Ok(())
     }
 
     fn entity(&self, id: &str) -> Result<(), String> {
-        if let Some(new) = self.restrictions.machine_replacements.get(id) {
+        let (replacement, scripted) = match self {
+            Self::Live(s) => (
+                s.replacement(Group::Entity, id),
+                s.retired(Group::Entity, id) == Some(Retired::ScriptOnly),
+            ),
+            Self::Frozen(r) => (
+                r.restrictions
+                    .machine_replacements
+                    .get(id)
+                    .map(String::as_str),
+                r.restrictions.reserved_beacons.contains(id),
+            ),
+        };
+        if let Some(new) = replacement {
             return Err(format!(
                 "设备「{id}」已被「{new}」替换，请重新求解并生成蓝图。"
             ));
         }
-        if self.restrictions.reserved_beacons.contains(id) {
+        if scripted {
             return Err(format!("插件塔「{id}」由脚本管理，不能写入蓝图。"));
         }
-        if let Some(fixed) = self
-            .registry
-            .and_then(|r| r.invalid_fixed.get(id))
-            .map(String::as_str)
-            .or_else(|| {
-                let store = self.store?;
-                let m = store
-                    .entity(id)?
-                    .component::<metatorio_data::AssemblingMachineComponent>()?;
-                store
-                    .recipe_retired(&m.fixed_recipe)
-                    .then_some(m.fixed_recipe.as_str())
-            })
-        {
+        let invalid = match self {
+            Self::Frozen(r) => r.invalid_fixed.get(id).map(String::as_str),
+            Self::Live(store) => store
+                .entity(id)
+                .and_then(|record| record.component::<metatorio_data::AssemblingMachineComponent>())
+                .map(|m| m.fixed_recipe.as_str())
+                .filter(|name| store.recipe_retired(name)),
+        };
+        if let Some(fixed) = invalid {
             self.recipe(fixed)
                 .map_err(|e| format!("设备「{id}」的固定配方失效。{e}"))?;
         }
@@ -126,7 +145,11 @@ impl Usage<'_> {
     }
 
     fn item(&self, id: &str) -> Result<(), String> {
-        if self.restrictions.reserved_modules.contains(id) {
+        let scripted = match self {
+            Self::Live(s) => s.retired(Group::Item, id) == Some(Retired::ScriptOnly),
+            Self::Frozen(r) => r.restrictions.reserved_modules.contains(id),
+        };
+        if scripted {
             return Err(format!("插件「{id}」由脚本管理，不能写入蓝图。"));
         }
         Ok(())
@@ -168,22 +191,16 @@ impl FluidPortRegistry {
         let registry = self.profile.as_ref().and_then(|r| r.as_deref().ok());
         // Use a single source for all name lookups. A different active
         // projection supersedes the old registry, regardless of overlap.
-        let store =
-            store.filter(|s| s.profile_id().is_some() && s.profile_id() != registry.map(|r| r.id));
-        let registry = registry.filter(|_| store.is_none());
-        let Some(restrictions) = store
-            .and_then(PrototypeStore::restrictions)
-            .or_else(|| registry.map(|r| &r.restrictions))
+        let Some(p) = store
+            .filter(|s| s.profile_id().is_some() && s.profile_id() != registry.map(|r| r.id))
+            .map(Usage::Live)
+            .or_else(|| registry.map(Usage::Frozen))
         else {
             return Ok(());
         };
-        let p = Usage {
-            restrictions,
-            registry,
-            store,
-        };
+        let check_materials = p.checks_materials();
         if let Some(plan) = plan {
-            if !restrictions.reserved_modules.is_empty() {
+            if check_materials {
                 for (key, _) in plan
                     .external_items
                     .iter()
@@ -208,7 +225,7 @@ impl FluidPortRegistry {
                     }
                 }
                 p.entity(&branch.machine)?;
-                if !restrictions.reserved_modules.is_empty() {
+                if check_materials {
                     for (key, _) in branch.item_inputs.iter().chain(&branch.item_outputs) {
                         p.material(key)?;
                     }
@@ -229,7 +246,7 @@ impl FluidPortRegistry {
                 p.recipe(recipe)?;
             }
             p.entity(&e.name)?;
-            if p.restrictions.reserved_modules.is_empty() {
+            if !check_materials {
                 continue;
             }
             for insert in &e.items {

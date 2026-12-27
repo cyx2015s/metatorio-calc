@@ -2,11 +2,6 @@
 use crate::IdWithQuality;
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::{ItemComponent, QualityComponent, ToolComponent};
-use std::collections::BTreeSet;
-
-pub fn science_pack_names(store: &PrototypeStore) -> &BTreeSet<String> {
-    store.science_pack_names()
-}
 
 /// 每个包可提供的科研单位；不叠加实验室品质、速度或产能。
 pub fn science_value(store: &PrototypeStore, item: &IdWithQuality) -> Option<f64> {

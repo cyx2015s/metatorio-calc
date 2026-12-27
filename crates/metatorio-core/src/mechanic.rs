@@ -32,7 +32,7 @@ use metatorio_data::{BeaconComponent, ModuleComponent, QualityComponent};
 fn module_prototype<'a>(
     ctx: &'a Context,
     name: &str,
-) -> Option<&'a metatorio_data::store::PrototypeRecord> {
+) -> Option<metatorio_data::store::PrototypeRecord<'a>> {
     // module 原型含 ItemComponent → Item 组
     ctx.prototype.item(name)
 }
@@ -40,7 +40,7 @@ fn module_prototype<'a>(
 fn beacon_prototype<'a>(
     ctx: &'a Context,
     name: &str,
-) -> Option<&'a metatorio_data::store::PrototypeRecord> {
+) -> Option<metatorio_data::store::PrototypeRecord<'a>> {
     // beacon 原型含 EntityComponent → Entity 组
     ctx.prototype.entity(name)
 }

@@ -136,7 +136,7 @@ impl ReferenceIndex {
 /// `module`、`armor`、`capsule` …）都进 `item/`，**实体类型**都进 `entity/`，其余用自己的
 /// `type`。只看名字会踩同名：`module/fish` 会拿到 `entity/fish.png`（实测差 2.86%），
 /// 而它对应的其实是 `item/fish.png`。
-fn reference_folder(record: &metatorio_data::store::PrototypeRecord) -> String {
+fn reference_folder(record: metatorio_data::store::PrototypeRecord<'_>) -> String {
     use metatorio_data::store::PrototypeGroup;
     match record.group {
         PrototypeGroup::Item => "item".to_string(),
@@ -337,9 +337,8 @@ fn main() -> Result<(), String> {
     );
     // 原型仓库里的全部名字（含未参与比对的类型），用来区分「真没这条原型」与「同名多份」。
     let store_names: std::collections::BTreeSet<String> = store
-        .groups
-        .values()
-        .flat_map(|records| records.values())
+        .groups()
+        .flat_map(|(group, _)| store.group(group))
         .map(|record| record.name.clone())
         .collect();
 
@@ -423,8 +422,8 @@ fn main() -> Result<(), String> {
     // 我们渲染出来的画布尺寸（并集口径下会不会出现离谱的大图，看尺寸最直接）。
     let mut canvas_sizes: Vec<(u32, u32)> = Vec::new();
 
-    for (_, records) in &store.groups {
-        for record in records.values() {
+    for (group, _) in store.groups() {
+        for record in store.group(group) {
             if let Some(only) = &args.only_type {
                 if &record.type_ != only {
                     continue;
@@ -707,9 +706,8 @@ fn write_sheet(
     let mut rows: Vec<(Rgba8, Rgba8)> = Vec::new();
     for (_, type_, name) in entries {
         let record = store
-            .groups
-            .values()
-            .flat_map(|records| records.values())
+            .groups()
+            .flat_map(|(group, _)| store.group(group))
             .find(|record| &record.type_ == type_ && &record.name == name)
             .ok_or_else(|| format!("找不到原型 {type_}/{name}"))?;
         let ours = metatorio_icons::render_record_icon_with(
@@ -804,9 +802,8 @@ fn show_prototype(
         .split_once('/')
         .ok_or_else(|| format!("--show 取值应为 <type>/<name>：{target}"))?;
     let record = store
-        .groups
-        .values()
-        .flat_map(|records| records.values())
+        .groups()
+        .flat_map(|(group, _)| store.group(group))
         .find(|record| record.type_ == type_ && record.name == name)
         .ok_or_else(|| format!("找不到原型 {target}"))?;
     let component = record
@@ -906,8 +903,8 @@ fn fit_layer_scale(
     use std::collections::BTreeMap;
     let mut buckets: BTreeMap<(String, u32, u32), Vec<f64>> = BTreeMap::new();
     let mut visited = 0usize;
-    for records in store.groups.values() {
-        for record in records.values() {
+    for (group, _) in store.groups() {
+        for record in store.group(group) {
             if let Some(only) = only_type {
                 if record.type_ != only {
                     continue;
@@ -1124,8 +1121,8 @@ fn canvas_sweep(
     let mut per_type_miss: Vec<std::collections::BTreeMap<String, usize>> =
         vec![Default::default(); combos.len()];
     let mut visited = 0usize;
-    'outer: for records in store.groups.values() {
-        for record in records.values() {
+    'outer: for (group, _) in store.groups() {
+        for record in store.group(group) {
             if let Some(only) = only_type {
                 if record.type_ != only {
                     continue;
@@ -1216,8 +1213,8 @@ fn check_canvas(
     // 并集口径算错时，「官方边长 / 我们边长」落在哪个比例上（1/2？1/4？其它？）。
     let mut ratio_buckets: std::collections::BTreeMap<String, usize> = Default::default();
     let mut visited = 0usize;
-    'outer: for records in store.groups.values() {
-        for record in records.values() {
+    'outer: for (group, _) in store.groups() {
+        for record in store.group(group) {
             if let Some(only) = only_type {
                 if record.type_ != only {
                     continue;
@@ -1388,8 +1385,8 @@ fn sweep_multipliers(
     for multiplier in [1.0f64, 1.25, 1.5, 1.75, 1.875, 2.0, 2.25, 2.5, 3.0] {
         let mut report = CompareReport::default();
         let mut visited = 0usize;
-        'outer: for records in store.groups.values() {
-            for record in records.values() {
+        'outer: for (group, _) in store.groups() {
+            for record in store.group(group) {
                 if let Some(only) = only_type {
                     if record.type_ != only {
                         continue;
@@ -1478,8 +1475,8 @@ fn sweep_kernels(
         };
         let mut report = CompareReport::default();
         let mut visited = 0usize;
-        'outer: for records in store.groups.values() {
-            for record in records.values() {
+        'outer: for (group, _) in store.groups() {
+            for record in store.group(group) {
                 if let Some(only) = only_type {
                     if record.type_ != only {
                         continue;
@@ -1557,8 +1554,8 @@ fn sweep_laws(
             };
             let mut report = CompareReport::default();
             let mut visited = 0usize;
-            'outer: for records in store.groups.values() {
-                for record in records.values() {
+            'outer: for (group, _) in store.groups() {
+                for record in store.group(group) {
                     if let Some(only) = only_type {
                         if record.type_ != only {
                             continue;

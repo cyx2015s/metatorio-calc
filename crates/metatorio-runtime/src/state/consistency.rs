@@ -123,7 +123,7 @@ fn choose(
     current: &mut IdWithQuality,
     store: &PrototypeStore,
     prefs: &[IdWithQuality],
-    score: impl Fn(&PrototypeRecord) -> Option<f64>,
+    score: impl Fn(PrototypeRecord<'_>) -> Option<f64>,
 ) -> bool {
     if !current.id.is_empty()
         && store

@@ -13,7 +13,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-mod channels;
+pub(crate) mod channels;
 mod projection;
 
 pub const KEY: &str = "__metatorio_profile";
@@ -188,7 +188,7 @@ pub struct Restrictions {
     pub machine_replacements: BTreeMap<String, String>,
     pub reserved_modules: BTreeSet<String>,
     pub reserved_beacons: BTreeSet<String>,
-    channels: Vec<BeaconChannels>,
+    pub(crate) channels: Vec<BeaconChannels>,
 }
 
 #[derive(Default)]

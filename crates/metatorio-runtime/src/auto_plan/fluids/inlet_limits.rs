@@ -5,7 +5,7 @@ use metatorio_data::FusionGeneratorComponent;
 
 fn inspect(
     store: &PrototypeStore,
-    record: &PrototypeRecord,
+    record: PrototypeRecord<'_>,
     selected: Option<&Mechanic>,
     mut report: impl FnMut(String),
 ) {
@@ -41,7 +41,7 @@ fn inspect(
         } else {
             s.fluid_box.filter.as_deref().filter(|v| !v.is_empty())
         };
-        let mut consider = |r: &PrototypeRecord| {
+        let mut consider = |r: PrototypeRecord<'_>| {
             if let Some(f) = r.component::<FluidComponent>()
                 && let Some(bounds) = fluid_energy_bounds(s, &r.name, f)
             {
@@ -128,7 +128,7 @@ pub(super) fn candidate_limits(
                 } else {
                     for p in store.group(PrototypeGroup::Planet) {
                         if access.is_accessible(&Accessible::Planet(p.name.clone())) {
-                            add(Some(p.name.as_str()), None);
+                            add(Some(p.identity().name.as_str()), None);
                         }
                     }
                     let (planet, surface) = crate::universe::environment_for(&Location::Space);

@@ -484,7 +484,7 @@ fn quality(
     } else {
         Some(s.major_quality.as_str())
     };
-    let qualities = store.map_or(&[][..], PrototypeStore::quality_order);
+    let qualities = store.map_or(&[][..], |s| s.quality_order());
     ui.horizontal(|ui| {
         ui.strong(if limit { "上限设置" } else { "当前值" });
         ui.colored_label(ACCENT, selected.unwrap_or("默认（最低品质）"));

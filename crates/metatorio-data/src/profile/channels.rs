@@ -65,36 +65,51 @@ impl Restrictions {
         if !self.has_beacon_channels() {
             return Ok(());
         }
-        let mut used = BTreeMap::new();
-        for (name, count) in beacons {
-            if count == 0 {
-                continue;
-            }
-            for (i, policy) in self.channels.iter().enumerate() {
-                let Some(channels) = policy.channels.get(name) else {
-                    continue;
+        check_channels(receiver, beacons, |name| {
+            self.channels
+                .iter()
+                .enumerate()
+                .filter_map(move |(i, policy)| {
+                    let channels = policy.channels.get(name)?;
+                    policy
+                        .exempt
+                        .binary_search_by(|s| s.as_str().cmp(receiver))
+                        .is_err()
+                        .then_some((i, channels.as_slice()))
+                })
+        })
+    }
+}
+
+/// The blueprint verifier reads the frozen dump directly. The planner
+/// queries the sealed catalog. Both must reject exactly the same conflicts.
+pub(crate) fn check_channels<'a, 'c, I>(
+    receiver: &str,
+    beacons: impl IntoIterator<Item = (&'a str, usize)>,
+    lookup: impl Fn(&'a str) -> I,
+) -> Result<(), String>
+where
+    I: IntoIterator<Item = (usize, &'c [String])>,
+{
+    let mut used = BTreeMap::new();
+    for (name, count) in beacons {
+        if count == 0 {
+            continue;
+        }
+        for (i, channels) in lookup(name) {
+            for channel in channels {
+                let prior = if count > 1 {
+                    Some(name)
+                } else {
+                    used.insert((i, channel), name)
                 };
-                if policy
-                    .exempt
-                    .binary_search_by(|s| s.as_str().cmp(receiver))
-                    .is_ok()
-                {
-                    continue;
-                }
-                for channel in channels {
-                    let prior = if count > 1 {
-                        Some(name)
-                    } else {
-                        used.insert((i, channel), name)
-                    };
-                    if let Some(other) = prior {
-                        return Err(format!(
-                            "{receiver} 的插件塔 {other} 和 {name} 发生频道冲突（{channel}），设备会停机"
-                        ));
-                    }
+                if let Some(other) = prior {
+                    return Err(format!(
+                        "{receiver} 的插件塔 {other} 和 {name} 发生频道冲突（{channel}），设备会停机"
+                    ));
                 }
             }
         }
-        Ok(())
     }
+    Ok(())
 }

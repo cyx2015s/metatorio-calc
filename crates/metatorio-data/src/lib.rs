@@ -1,5 +1,3 @@
-#![feature(mut_restriction)]
-
 //! metatorio-data：Factorio 游戏原型（Prototype）数据与模型仓储层。
 //!
 //! 本 crate 负责高效、准确地反序列化、存储并索引异星工厂的原型 dump 数据：

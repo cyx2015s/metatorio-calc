@@ -1202,15 +1202,12 @@ pub fn compute_accessibility_with_graph(
     for node in &options.forced_accessible {
         // Force-specific exclusions outrank milestones. Unknown sources
         // without such a restriction are still valid user-supplied roots.
-        if store.restrictions().is_some_and(|limits| match node {
+        if match node {
             Accessible::Recipe(name) => store.recipe_retired(name),
-            Accessible::Entity(name) => {
-                limits.machine_replacements.contains_key(name)
-                    || limits.reserved_beacons.contains(name)
-            }
-            Accessible::Item(name) => limits.reserved_modules.contains(name),
+            Accessible::Entity(name) => store.retired(PrototypeGroup::Entity, name).is_some(),
+            Accessible::Item(name) => store.retired(PrototypeGroup::Item, name).is_some(),
             _ => false,
-        }) {
+        } {
             continue;
         }
         seed(node.clone());
