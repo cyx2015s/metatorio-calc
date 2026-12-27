@@ -1,12 +1,19 @@
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
+    analysis::AnalysisScope,
     document::AppDocument,
     id::{FactoryId, ProjectId, UniverseId},
     message::{AppMessage, PlanningAction, ProjectAction, UniverseAction},
     solve::Runtime,
+    state::read::{ReadScope, ReadSnapshot},
 };
 use serde_json::{Value, json};
 
+fn universe_rows(frame: &ReadSnapshot) -> ReadScope<'_> {
+    frame
+        .scope(ProjectId(1), AnalysisScope::Universe(UniverseId(3)))
+        .unwrap()
+}
 fn setup(factory: Value, universe: Value) -> Runtime {
     setup_with(factory, universe, true)
 }
@@ -72,11 +79,14 @@ fn equivalent_replacement_plan_preserves_original_ids_without_history_noise() {
         json!({"id":3,"strict_source":true,"mechanics":[{"id":20,"mechanic":{"type":"local","location":location(),"mechanic":local()}}],"targets":[{"id":21,"flow":{"location":location(),"flow":item},"amount":1}],"external_inputs":[{"id":22,"flow":{"location":location(),"flow":{"Item":{"id":"ore","quality":"normal"}}},"penalty":0},{"id":23,"flow":{"location":location(),"flow":"Electricity"},"penalty":0}]}),
         false,
     );
-    let before = runtime.state.document().clone();
+    let before = runtime.state.read_snapshot();
     runtime
         .auto_plan_universe(ProjectId(1), UniverseId(3))
         .unwrap();
-    assert_eq!(runtime.state.document(), &before);
+    assert_eq!(
+        runtime.state.read_snapshot().export_document(),
+        before.export_document()
+    );
     assert_eq!(runtime.state.revision, 0);
     assert!(!runtime.state.history_status().can_undo);
 }
@@ -106,7 +116,12 @@ fn auto_plan_commit_parity() {
     let rev = r.state.revision;
     let before = r.state.history_status();
     let result = r.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
-    let u = &r.state.document().projects[0].universes[0];
+    let after = r.state.read_snapshot();
+    let u = universe_rows(&after);
+    let original_disabled = (0..u.len()).any(|i| {
+        let row = u.row(i);
+        row.id.0 == 20 && !row.enabled
+    });
     println!(
         "AUTO revision {} -> {}; dirty={:?}; undo {} -> {}; strict={}; original_disabled_preserved={}; report_candidates={}; status={:?}",
         rev,
@@ -114,31 +129,33 @@ fn auto_plan_commit_parity() {
         r.state.dirty_projects,
         before.can_undo,
         r.state.history_status().can_undo,
-        u.strict_source,
-        u.mechanics.iter().any(|e| e.id.0 == 20 && !e.enabled),
+        u.strict_source(),
+        original_disabled,
         result.report.candidates_total,
         result.status
     );
-    assert!(!u.mechanics.is_empty());
+    assert!(!u.is_empty());
     assert!(r.state.revision > rev);
     assert!(r.state.dirty_projects.contains(&ProjectId(1)));
     assert!(r.state.history_status().can_undo);
-    assert!(u.strict_source);
-    assert!(u.mechanics.iter().any(|e| e.id.0 == 20 && !e.enabled));
-    let after = r.state.document().clone();
+    assert!(u.strict_source());
+    assert!(original_disabled);
     let rev = r.state.revision;
     r.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
     assert_eq!(r.state.revision, rev);
-    assert_eq!(r.state.document(), &after);
+    assert!(after.is_current(&r.state));
+    assert_eq!(
+        r.state.read_snapshot().export_document(),
+        after.export_document()
+    );
     let undone = r
         .dispatch(serde_json::from_value(json!({"scope":"history","action":"undo"})).unwrap())
         .unwrap();
     assert_eq!(undone.history.focus.unwrap().universe, Some(UniverseId(3)));
-    assert_eq!(
-        r.state.document().projects[0].universes[0].mechanics.len(),
-        1
-    );
-    assert!(!r.state.document().projects[0].universes[0].strict_source);
+    let frame = r.state.read_snapshot();
+    let rows = universe_rows(&frame);
+    assert_eq!(rows.len(), 1);
+    assert!(!rows.strict_source());
 }
 #[test]
 fn invalid_location_parity() {
@@ -229,7 +246,7 @@ fn universe_cleanup_is_one_undoable_commit_and_keeps_tiny_support() {
         json!({"id":2}),
         json!({"id":3,"mechanics":[{"id":20,"mechanic":{"type":"local","location":location(),"mechanic":local()}},{"id":21,"mechanic":{"type":"local","location":location(),"mechanic":local()}}]}),
     );
-    let before = runtime.state.document().clone();
+    let before = runtime.state.read_snapshot();
     let revision = runtime.state.revision;
     runtime
         .state
@@ -243,16 +260,17 @@ fn universe_cleanup_is_one_undoable_commit_and_keeps_tiny_support() {
         )
         .unwrap();
     assert_eq!(runtime.state.revision, revision + 1);
-    assert_eq!(
-        runtime.state.document().projects[0].universes[0]
-            .mechanics
-            .len(),
-        1
-    );
+    let frame = runtime.state.read_snapshot();
+    let rows = universe_rows(&frame);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.row_id(0), Some(metatorio_runtime::MechanicId(20)));
     runtime
         .dispatch(serde_json::from_value(json!({"scope":"history","action":"undo"})).unwrap())
         .unwrap();
-    assert_eq!(runtime.state.document(), &before);
+    assert_eq!(
+        runtime.state.read_snapshot().export_document(),
+        before.export_document()
+    );
 }
 
 #[test]
@@ -281,7 +299,7 @@ fn headless_cleanup_executes_the_universe_command() {
         json!({"id":2}),
         json!({"id":3,"strict_source":true,"mechanics":[{"id":20,"mechanic":{"type":"local","location":location(),"mechanic":local()}},{"id":21,"mechanic":{"type":"local","location":location(),"mechanic":local()}}],"targets":[{"id":22,"flow":{"location":location(),"flow":{"Item":{"id":"plate","quality":"normal"}}},"amount":1}],"external_inputs":[{"id":23,"flow":{"location":location(),"flow":{"Item":{"id":"ore","quality":"normal"}}},"penalty":0},{"id":24,"flow":{"location":location(),"flow":"Electricity"},"penalty":0}]}),
     );
-    let before = runtime.state.document().clone();
+    let before = runtime.state.read_snapshot();
     let effect = runtime
         .run_command(&metatorio_runtime::RuntimeCommand::CleanupUniverse {
             project: ProjectId(1),
@@ -293,16 +311,14 @@ fn headless_cleanup_executes_the_universe_command() {
         effect,
         metatorio_runtime::solve::CommandEffect::Mutated
     ));
-    assert_eq!(
-        runtime.state.document().projects[0].universes[0]
-            .mechanics
-            .len(),
-        1
-    );
+    assert_eq!(universe_rows(&runtime.state.read_snapshot()).len(), 1);
     runtime
         .dispatch(serde_json::from_value(json!({"scope":"history","action":"undo"})).unwrap())
         .unwrap();
-    assert_eq!(runtime.state.document(), &before);
+    assert_eq!(
+        runtime.state.read_snapshot().export_document(),
+        before.export_document()
+    );
 }
 
 #[test]
@@ -312,7 +328,7 @@ fn unsupported_backend_is_not_relabelled_as_infeasible() {
         json!({"id":2}),
         json!({"id":3,"targets":[{"id":20,"flow":{"location":location(),"flow":{"Item":{"id":"plate","quality":"normal"}}},"amount":1}]}),
     );
-    let before = runtime.state.document().clone();
+    let before = runtime.state.read_snapshot();
     let refused = runtime
         .dispatch(AppMessage::Project {
             project: ProjectId(1),
@@ -322,10 +338,13 @@ fn unsupported_backend_is_not_relabelled_as_infeasible() {
         })
         .unwrap_err();
     assert!(refused.to_string().contains("unavailable"));
-    assert_eq!(runtime.state.document(), &before);
+    assert_eq!(
+        runtime.state.read_snapshot().export_document(),
+        before.export_document()
+    );
     // A document created on another build can still request this solver.
     // Exercise the planning diagnostic independently of the edit validator.
-    let mut doc = before;
+    let mut doc = before.export_document();
     doc.projects[0].settings.solver = metatorio_solver::LpSolver::Clarabel;
     let mut runtime = open(doc);
     let error = runtime

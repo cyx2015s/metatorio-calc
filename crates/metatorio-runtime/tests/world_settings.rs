@@ -77,13 +77,15 @@ fn native_and_generated_controls_use_the_same_actions_and_backend_fields() {
                 action: SettingAction::Set(Box::new(action)),
             })
             .unwrap();
-            let project = r.state.project(p).unwrap();
-            let layer = project.overrides(target).unwrap();
-            assert_eq!(
-                layer.iter().map(|v| v.key()).collect::<Vec<_>>(),
-                [field.field]
-            );
-            assert_eq!((toggle.read)(&layer.resolve(project)), on);
+            let scope = r.state.read_scope(p, target).unwrap();
+            assert_eq!(scope.local_fields().collect::<Vec<_>>(), [field.field]);
+            let effective = builtin_settings()
+                .resolve(r.state.world(), scope.entity())
+                .unwrap();
+            assert_eq!((toggle.read)(&effective), on);
+            // The portable layer must still resolve to the same settings.
+            let exported = r.state.read_snapshot().export_project(p).unwrap();
+            assert_eq!(exported.resolved_settings(target).unwrap(), effective);
         }
     }
 }
@@ -491,8 +493,8 @@ fn a_wider_registry_cannot_mask_tracked_settings() {
 
 #[test]
 fn foreign_settings_are_rejected_before_an_import_starts() {
+    use metatorio_runtime::ProjectId;
     use metatorio_runtime::{AppDocument, Runtime, RuntimeError, RuntimeState};
-    use std::sync::Arc;
 
     let mut provider = builtin_settings().clone();
     provider.register::<StressLimit>().unwrap();
@@ -523,16 +525,22 @@ fn foreign_settings_are_rejected_before_an_import_starts() {
         state.import_projects(&initial).unwrap();
         state.undo().unwrap();
         let before = state.clone();
-        let snapshot = state.document_snapshot();
+        let snapshot = state.read_snapshot();
         accepts_error(state.import_projects(&batch).unwrap_err());
         assert_eq!(state, before);
-        assert!(Arc::ptr_eq(&snapshot, &state.document_snapshot()));
+        assert!(snapshot.is_current(&state));
+        let owner = snapshot.project(ProjectId(1)).unwrap().entity();
+        assert_eq!(state.read_project(ProjectId(1)).unwrap().entity(), owner);
+        assert!(std::ptr::eq(
+            snapshot.world().get::<ProjectId>(owner).unwrap(),
+            state.world().get::<ProjectId>(owner).unwrap()
+        ));
 
         // A rejected batch neither consumed the first project's ID nor cleared redo.
         state.redo().unwrap();
-        assert_eq!(state.document().projects.len(), 2);
+        assert_eq!(state.project_rows().len(), 2);
         state.import_projects(&initial).unwrap();
-        assert_eq!(state.document().projects[2].id.0, 3);
+        assert_eq!(state.project_rows().nth(2).unwrap().id().0, 3);
     }
 }
 
@@ -560,7 +568,7 @@ fn offline_list_commands_obey_the_same_checks_before_changing_history() {
         .unwrap();
     state.undo().unwrap();
     let before = state.clone();
-    let view = state.document_snapshot();
+    let view = state.read_snapshot();
     let mut plan = metatorio_runtime::AutoBeaconPlan::default();
     plan.module_config
         .beacons
@@ -597,7 +605,18 @@ fn offline_list_commands_obey_the_same_checks_before_changing_history() {
         );
     }
     assert_eq!(state, before);
-    assert!(std::sync::Arc::ptr_eq(&view, &state.document_snapshot()));
+    assert!(view.is_current(&state));
+    let held = view.project(project).unwrap();
+    let live = state.read_project(project).unwrap();
+    assert_eq!(held.entity(), live.entity());
+    assert!(std::ptr::eq(
+        held.setting::<fields::InfiniteLevels>().unwrap(),
+        live.setting::<fields::InfiniteLevels>().unwrap()
+    ));
+    assert!(std::ptr::eq(
+        held.setting::<fields::EnumerateBeacons>().unwrap(),
+        live.setting::<fields::EnumerateBeacons>().unwrap()
+    ));
     state.redo().unwrap();
     let target = AnalysisScope::Factory(FactoryId(2));
     state
@@ -664,7 +683,7 @@ fn project_defaults_cannot_serialize_nonfinite_numbers_as_null() {
         assert!(write_document_file(&invalid, &path).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
-    assert_eq!(state.document(), &valid);
+    assert_eq!(state.read_snapshot().export_document(), valid);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
@@ -680,7 +699,7 @@ fn repairable_old_defaults_can_be_preserved_and_cleaned_one_at_a_time() {
     let mut state = RuntimeState::new(doc.clone()).unwrap();
     let path = tempfile::tempdir().unwrap();
     let file = path.path().join("old.metatorio");
-    write_document_file(state.document(), &file).unwrap();
+    write_document_file(&state.read_snapshot().export_document(), &file).unwrap();
     assert_eq!(
         ProjectImport::read(&file).unwrap().into_document().unwrap(),
         doc

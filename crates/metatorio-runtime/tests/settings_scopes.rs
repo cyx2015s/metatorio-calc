@@ -94,7 +94,8 @@ fn effective(r: &Runtime, target: Scope) -> ProjectSnapshot {
     r.settings_snapshot(P, Some(target)).unwrap()
 }
 fn stamps(r: &Runtime) -> [u64; 3] {
-    [A, B, U].map(|s| r.state.generations().solve(P, s).unwrap())
+    let frame = r.state.read_snapshot();
+    [A, B, U].map(|s| frame.scope(P, s).unwrap().solve_version())
 }
 fn requests(receipt: &DispatchResult) -> Vec<Scope> {
     receipt
@@ -111,8 +112,8 @@ fn requests(receipt: &DispatchResult) -> Vec<Scope> {
 #[test]
 fn every_field_can_be_detached_and_reattached_without_invalidating_unchanged_lps() {
     let mut r = setup();
-    let start = r.state.document().clone();
-    let p = r.state.project(P).unwrap();
+    let start = r.state.read_snapshot();
+    let p = start.export_project(P).unwrap();
     let keys = SettingKey::ALL;
     let count = |v: serde_json::Value| v.as_object().unwrap().len();
     assert_eq!(
@@ -124,17 +125,22 @@ fn every_field_can_be_detached_and_reattached_without_invalidating_unchanged_lps
         let first = r.dispatch(message.clone()).unwrap();
         assert!(first.changed);
         assert_eq!(requests(&first), []);
-        assert_eq!(r.state.document().schema_version, 3);
-        let layer = r.state.project(P).unwrap().overrides(scope).unwrap();
+        let frame = r.state.read_snapshot();
+        assert_eq!(frame.schema_version(), 3);
+        let local: Vec<_> = frame.scope(P, scope).unwrap().local_fields().collect();
+        assert_eq!(local.len(), keys.len());
+        assert!(keys.iter().all(|key| local.contains(key)));
+        let saved = frame.export_project(P).unwrap();
+        let layer = saved.overrides(scope).unwrap();
         assert_eq!(layer.iter().count(), keys.len());
         let wire = serde_json::to_value(layer).unwrap();
         for key in keys {
             let encoded = serde_json::to_value(key).unwrap();
             let field = encoded.as_str().unwrap();
-            let expected = if let Some(value) = json!(start.projects[0].settings).get(field) {
+            let expected = if let Some(value) = json!(p.settings).get(field) {
                 value.clone()
             } else {
-                json!(start.projects[0].planning)[field].clone()
+                json!(p.planning)[field].clone()
             };
             let entry = wire
                 .as_array()
@@ -151,10 +157,16 @@ fn every_field_can_be_detached_and_reattached_without_invalidating_unchanged_lps
         assert!(!r.dispatch(message).unwrap().changed);
         let undo = r.state.undo().unwrap();
         assert_eq!(requests(&undo), []);
-        assert_eq!(r.state.document(), &start);
+        assert_eq!(
+            r.state.read_snapshot().export_document(),
+            start.export_document()
+        );
         r.state.redo().unwrap();
         r.dispatch(inherit(scope, keys)).unwrap();
-        assert_eq!(r.state.document(), &start);
+        assert_eq!(
+            r.state.read_snapshot().export_document(),
+            start.export_document()
+        );
         assert_eq!(stamps(&r), [0, 0, 0]);
     }
 }
@@ -317,10 +329,10 @@ fn old_commands_and_field_writes_commit_the_same_state_including_undo_and_access
     );
     assert_eq!(
         new.state
-            .project(P)
+            .read_project(P)
             .unwrap()
-            .settings
-            .quality_limit
+            .setting::<fields::QualityLimit>()
+            .unwrap()
             .as_deref(),
         Some("rare")
     );
@@ -358,7 +370,12 @@ fn only_followers_observe_project_updates_including_history_and_paused_calculati
         10
     );
     assert_eq!(
-        r.state.project(P).unwrap().settings.infinite_levels[0].level,
+        r.state
+            .read_project(P)
+            .unwrap()
+            .setting::<fields::InfiniteLevels>()
+            .unwrap()[0]
+            .level,
         7
     );
 }
@@ -430,7 +447,7 @@ fn interleaved_catalog_queries_match_a_cold_start_even_for_the_same_project_id()
             let cold =
                 solve::make_game_state_with_accessibility(&snap.store, &snap.project_doc, &access);
             let mut copy = setup();
-            copy.state = RuntimeState::new(r.state.document().clone()).unwrap();
+            copy.state = RuntimeState::new(r.state.read_snapshot().export_document()).unwrap();
             let isolated = effective(&copy, target).resolve_accessibility();
             assert_eq!(isolated.accessible(), access.accessible());
             assert!(r.cache_accessibility_if_current(&snap, access.clone()));
@@ -519,10 +536,10 @@ fn detached_quality_limits_bound_only_their_own_requirements() {
     assert_eq!(ceiling(&r), [2, 1, 0]);
     assert_eq!(
         r.state
-            .project(P)
+            .read_project(P)
             .unwrap()
-            .settings
-            .quality_limit
+            .setting::<fields::QualityLimit>()
+            .unwrap()
             .as_deref(),
         Some("rare")
     );
@@ -545,7 +562,7 @@ fn local_preservation_and_candidate_settings_are_used_by_both_publication_paths(
         r.dispatch(edit(s, preserve(true))).unwrap();
         assert!(!snapshot.current(&r));
         assert_eq!(stamps(&r), [0, 0, 0]);
-        let before = r.state.document().clone();
+        let before = r.state.read_snapshot();
         let unchanged = match s {
             Scope::Factory(f) => r.publish_plan(&r.solve_snapshot_inputs(P, f).unwrap(), vec![]),
             Scope::Universe(u) => {
@@ -554,7 +571,11 @@ fn local_preservation_and_candidate_settings_are_used_by_both_publication_paths(
         }
         .unwrap();
         assert!(!unchanged.changed);
-        assert_eq!(r.state.document(), &before);
+        assert!(before.is_current(&r.state));
+        assert_eq!(
+            r.state.read_snapshot().export_document(),
+            before.export_document()
+        );
         r.dispatch(edit(s, preserve(false))).unwrap();
         let replaced = match s {
             Scope::Factory(f) => r.publish_plan(&r.solve_snapshot_inputs(P, f).unwrap(), vec![]),
@@ -659,7 +680,17 @@ fn external_editors_can_use_the_same_field_address_for_a_single_write_and_a_batc
         &mut r,
         serde_json::json!({"inherit":{"fields":["quality_limit","infinite_levels"]}}),
     );
-    assert!(!r.state.project(P).unwrap().has_local_settings());
+    let owner = r.state.read_project(P).unwrap();
+    assert!(
+        owner
+            .factories()
+            .all(|(_, scope)| scope.local_fields().next().is_none())
+    );
+    assert!(
+        owner
+            .universes()
+            .all(|(_, scope)| scope.local_fields().next().is_none())
+    );
 }
 
 #[test]

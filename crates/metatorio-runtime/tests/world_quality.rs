@@ -46,12 +46,16 @@ fn document(mut factory: FactoryDocument, mut universe: UniverseDocument) -> App
 }
 
 fn check(state: &RuntimeState, store: &PrototypeStore, expected: [Option<&str>; 3]) {
-    let doc = state.project(P).unwrap();
+    let frame = state.read_snapshot();
+    // Independently recompute from the exported project, including dormant
+    // entries and every explicit reference in its scopes.
+    let doc = frame.export_project(P).unwrap();
     for (scope, want) in [None, Some(FACTORY), Some(UNIVERSE)]
         .into_iter()
         .zip(expected)
     {
         let live = state.resolved_inputs(P, scope, store).unwrap();
+        assert_eq!(live, frame.resolved_inputs(P, scope, store).unwrap());
         assert_eq!(
             live.settings.quality_limit.as_deref(),
             want,
@@ -199,7 +203,7 @@ fn every_role_is_counted_even_when_disabled_or_zero_and_never_crosses_a_local_li
         &only("unmentioned"),
         [Some("normal"), Some("normal"), None],
     );
-    assert_eq!(state.document(), &doc);
+    assert_eq!(state.read_snapshot().export_document(), doc);
     assert_eq!(state.revision, 0);
 }
 
