@@ -187,6 +187,8 @@ mod devices;
 #[cfg(feature = "highs")]
 #[path = "auto_fluid_energy/dumps.rs"]
 mod dumps;
+#[path = "auto_fluid_energy/generator_points.rs"]
+mod generator_points;
 #[path = "auto_fluid_energy/inlet_bounds.rs"]
 mod inlet_bounds;
 #[path = "auto_fluid_energy/thermal.rs"]

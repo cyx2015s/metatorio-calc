@@ -208,3 +208,51 @@ fn real_assets_match_ground_and_orbit_power() {
         near(balance.recommended_accumulators, 0.0);
     }
 }
+
+// Raw nameplate power still ranks viable alternatives. Neither an unavailable
+// storage pair nor a panel whose local coefficient is zero can fill a slot.
+#[test]
+fn unusable_panels_dont_displace_working_choices_before_the_user_limit() {
+    let store = PrototypeStore::load(&json!({
+        "planet":{"home":{"surface_properties":{"glow":0,"day-night-cycle":25200}}},
+        "surface-property":{"glow":{"default_value":1}},
+        "solar-panel":{
+            "peaky":{"production":"1MW","performance_at_day":1,"performance_at_night":0},
+            "dark":{"production":"2MW","performance_at_day":1,"performance_at_night":1,
+                    "solar_coefficient_property":"glow"},
+            "steady":{"production":"60W","performance_at_day":1,"performance_at_night":1},
+            "small":{"production":"50W","performance_at_day":1,"performance_at_night":1}
+        },
+        "quality":{"normal":{"level":0}}
+    }))
+    .unwrap();
+    let state = game(&store, "home", None);
+    let ctx = Context::new(&store, &state);
+    for alternative_count in [1, 2] {
+        let options = EnumerateOptions {
+            heat_temperatures: Vec::new(),
+            ignore_surface_conditions: false,
+            planet: Some("home".into()),
+            surface: None,
+            alternative_count,
+            machine_preferences: Vec::new(),
+            enumerate_modules: Vec::new(),
+            enumerate_beacons: Vec::new(),
+            quality_limit: 0,
+            major_quality: 0,
+            accessibility: None,
+        };
+        let names: Vec<_> = enumerate_all(&store, &ctx, &options)
+            .into_iter()
+            .filter_map(|m| {
+                let Mechanic::Solar(panel) = m else {
+                    return None;
+                };
+                assert!(panel.accumulator.id.is_empty());
+                assert!(solar_balance(&ctx, &panel).unwrap().average_power > 0.);
+                Some(panel.solar_panel.id)
+            })
+            .collect();
+        assert_eq!(names, ["steady", "small"][..alternative_count]);
+    }
+}

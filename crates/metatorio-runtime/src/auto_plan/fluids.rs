@@ -98,6 +98,31 @@ impl<'a> LocalInputs<'a> {
         )
     }
 
+    /// A local external supply can be hotter or colder than any catalog
+    /// outlet. Add only its exact grade, within the same physical bounds.
+    /// Do not change the shared temperature table or split boiler steps.
+    pub(super) fn generator_points(
+        &self,
+        name: &str,
+        catalog: &[i32],
+        [lo, hi]: [i32; 2],
+        zero_power: f64,
+        fallback: Option<i32>,
+    ) -> Vec<i32> {
+        let usable = |t: &i32| f64::from(*t) > zero_power && (lo..=hi).contains(t);
+        let mut points: Vec<_> = catalog.iter().copied().filter(usable).collect();
+        if points.is_empty() {
+            // Preserve the existing rated fallback, even with a local supply.
+            points.extend(fallback.filter(usable));
+        }
+        if let Some(local) = self.grades.get(name) {
+            points.extend(local.iter().copied().filter(usable));
+            points.sort_unstable();
+            points.dedup();
+        }
+        points
+    }
+
     fn has_abstract_supply(&self, source: &FluidEnergySource) -> bool {
         self.abstract_supply.iter().any(|key| {
             let filter = match key {
@@ -300,7 +325,7 @@ pub(super) fn bind(
     let mut quote_basis = Vec::new();
     let basis = if !thermal.is_empty() && fixed.is_empty() {
         enumerate_simple(store, ctx, options, environment, &mut quote_basis);
-        enumerate_energy(store, ctx, options, environment, &mut quote_basis);
+        enumerate_energy(store, ctx, options, environment, inputs, &mut quote_basis);
         quote_basis.as_slice()
     } else {
         fixed.as_slice()

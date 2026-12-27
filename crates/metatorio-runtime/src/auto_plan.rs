@@ -300,7 +300,8 @@ pub(crate) fn prepare_candidates<'a>(
     let mut fixed = Vec::new();
     if !enumeration.recipes_only() {
         enumerate_simple(store, ctx, options, &environment, &mut fixed);
-        environment.fixed_search = enumerate_energy(store, ctx, options, &environment, &mut fixed);
+        environment.fixed_search =
+            enumerate_energy(store, ctx, options, &environment, &inputs, &mut fixed);
         enumerate_tiles(store, ctx, options, &mut environment, &mut fixed);
     }
     fluids::bind(
@@ -859,6 +860,7 @@ pub(crate) fn enumerate_energy(
     ctx: &Context,
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
+    inputs: &fluids::LocalInputs<'_>,
     out: &mut Vec<Mechanic>,
 ) -> MachineSearch {
     let energy_start = out.len();
@@ -907,53 +909,23 @@ pub(crate) fn enumerate_energy(
                     temperature: None,
                 }));
             } else {
-                // 发电机的温度**不是一个点，而是一段可行区间**：`maximum_temperature`
-                // 只是出力上限的锚点（见 `ext::GeneratorComponent::get_output`，出力按
-                // `temperature - fluid.default_temperature` 线性增长，超过它就封顶），
-                // 原型在更低的输入温度上照样能跑，只是出力更低。
-                //
-                // 旧实现只枚举 `maximum_temperature` 一个落点，一旦上游产不出那个温度，
-                // 整条链就在温度边界上断掉、目标变成「无可行解」。实测：SE 汽轮机要
-                // 900°C 蒸汽，热交换机只产 415°C。这里改成在**原型声明的可行温度**上各
-                // 枚举一份，让求解器自己挑真正接得上的工作点。
-                //
-                // 这也是唯一不违反热力学第二定律的做法：想要某个温度只能由原型声明的
-                // 产出点提供（锅炉 target_temperature / 配方产物温度 / 流体默认温度），
-                // 不能靠消耗热量凭空升温——升温边已从 `add_conversion_flows` 移除。
-                // maximum_temperature 只封顶出力；maximum_input_temperature 才是输入硬上限。
-                // 未指定输入硬上限时，发电机自己会处理温度溢出（超出的品位只是被浪费掉），
-                // 但全局上不能假设「喂低温更划算」：高温流体可能本来就是你想要的某个链的
-                // 副产物，生产它再浪费一部分，有可能比专门生产低温流体更高效。这个取舍属于
-                // **求解器**，不属于枚举层——在枚举层砍掉，求解器就永远考虑不到那种方案了。
-                // 所以 > `maximum_temperature` 的档一律保留。
-                let mut temperatures: Vec<i32> = fluid_temperatures
-                    .get(&fluid_name)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default()
-                    .iter()
-                    .copied()
-                    .filter(|temperature| {
-                        // 温度型发电机：≤ 默认温度的档在 get_output 里
-                        // (temperature - default).max(0) 恒为 0，不产电，滤掉；
-                        // 流体盒声明的最低温度是硬约束。
-                        f64::from(*temperature) > fluid.default_temperature
-                            && (lo..=hi).contains(temperature)
-                    })
-                    .collect();
-                if temperatures.is_empty() {
-                    // 表里没有可用档位（上下文没载入 / 该流体没有温度记录）时退回旧行为，
-                    // 至少不静默少一个候选。
-                    let fallback = if generator.maximum_temperature > 0.0 {
-                        generator.maximum_temperature
-                    } else {
-                        fluid.default_temperature
-                    };
-                    if f64::from(fallback as i32) > fluid.default_temperature
-                        && (lo..=hi).contains(&(fallback as i32))
-                    {
-                        temperatures.push(fallback as i32);
-                    }
-                }
+                // maximum_temperature 只封顶出力；输入硬上限是 maximum_input_temperature。
+                // 保留低于额定温度的供应（如 SE 的 415°C 蒸汽）及更高温的副产物。
+                let fallback = if generator.maximum_temperature > 0.0 {
+                    generator.maximum_temperature
+                } else {
+                    fluid.default_temperature
+                };
+                let temperatures = inputs.generator_points(
+                    &fluid_name,
+                    fluid_temperatures
+                        .get(&fluid_name)
+                        .map(Vec::as_slice)
+                        .unwrap_or_default(),
+                    [lo, hi],
+                    fluid.default_temperature,
+                    Some(fallback as i32),
+                );
                 for temperature in temperatures {
                     out.push(Mechanic::Generator(metatorio_core::GeneratorMechanic {
                         generator: IdWithQuality::new(record.name.clone(), major_quality.clone()),
@@ -1054,22 +1026,26 @@ pub(crate) fn enumerate_energy(
                     },
                 ));
             } else if !generator.burns_fluid {
-                for &temperature in fluid_temperatures
-                    .get(name)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default()
-                {
-                    if temperature > 0 && (lo..=hi).contains(&temperature) {
-                        out.push(Mechanic::FusionGenerator(
-                            metatorio_core::FusionGeneratorMechanic {
-                                generator: IdWithQuality::new(
-                                    record.name.clone(),
-                                    major_quality.clone(),
-                                ),
-                                temperature: Some(temperature),
-                            },
-                        ));
-                    }
+                // 聚变发电机按绝对温度计算能量，非燃烧蒸汽机按温差计算。
+                for temperature in inputs.generator_points(
+                    name,
+                    fluid_temperatures
+                        .get(name)
+                        .map(Vec::as_slice)
+                        .unwrap_or_default(),
+                    [lo, hi],
+                    0.0,
+                    None,
+                ) {
+                    out.push(Mechanic::FusionGenerator(
+                        metatorio_core::FusionGeneratorMechanic {
+                            generator: IdWithQuality::new(
+                                record.name.clone(),
+                                major_quality.clone(),
+                            ),
+                            temperature: Some(temperature),
+                        },
+                    ));
                 }
             }
         }
@@ -1156,8 +1132,36 @@ pub(crate) fn enumerate_energy(
             .map(|(name, _)| name.clone())
             .collect::<Vec<_>>()
     };
-    let panel_names = pick_top(&mut panels, options.alternative_count.max(1));
     let accumulator_names = pick_top(&mut accumulators, options.alternative_count.max(1));
+    // Apply the requested top N to panels that can actually generate here.
+    // E.g. without an accumulator a stronger day-only panel must not crowd
+    // out a constant-output one. Use the same cycle and property as expansion.
+    let mut needs_storage = std::collections::HashSet::new();
+    let storage = IdWithQuality::new(
+        accumulator_names.first().cloned().unwrap_or_default(),
+        major_quality.clone(),
+    );
+    panels.retain(|(name, _)| {
+        let Some(balance) = (0..quality_range)
+            .filter_map(|q| {
+                metatorio_core::solar_balance(
+                    ctx,
+                    &metatorio_core::SolarMechanic {
+                        solar_panel: IdWithQuality::new(name.clone(), quality_name(ctx, q)),
+                        accumulator: storage.clone(),
+                    },
+                )
+            })
+            .find(|b| b.average_power > 0.)
+        else {
+            return false;
+        };
+        if balance.surplus_per_cycle > 0. {
+            needs_storage.insert(name.clone());
+        }
+        true
+    });
+    let panel_names = pick_top(&mut panels, options.alternative_count);
     let mut search = MachineSearch::default();
     let mut note = |label: &str, list: &[(String, f64)], selected: usize| {
         if let Some((first, _)) = list.get(selected) {
@@ -1173,14 +1177,7 @@ pub(crate) fn enumerate_energy(
     };
     note("太阳能板", &panels, panel_names.len());
     for panel in &panel_names {
-        let component = store
-            .entity(panel)
-            .and_then(|record| record.component::<SolarPanelComponent>())
-            .unwrap();
-        let needs_storage = options.surface.is_none()
-            && ctx.game.day_night_cycle != 0.0
-            && component.performance_at_day != component.performance_at_night;
-        let storage = if needs_storage {
+        let storage = if needs_storage.contains(panel) {
             note("蓄电器", &accumulators, accumulator_names.len());
             accumulator_names.clone()
         } else {
