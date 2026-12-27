@@ -36,10 +36,9 @@ impl Runtime {
     /// active context and inspector registrations. Validate every checkpoint
     /// before retiring the old workspace, even when file IDs coincide.
     pub fn replace_workspace(&mut self, mut next: RuntimeState) -> Result<(), RuntimeError> {
-        let inspectors = self.state.inspection_registry();
-        if !inspectors.controls().is_empty() {
-            next.attach_inspectors(inspectors)?;
-        }
+        // An empty registration set also belongs to this host. A workspace
+        // prepared elsewhere cannot implicitly install its providers here.
+        next.attach_inspectors(self.state.inspection_registry())?;
         next.renew_document_instance();
         self.state = next;
         Ok(())

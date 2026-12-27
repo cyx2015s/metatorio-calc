@@ -263,6 +263,28 @@ fn binding_a_prepared_runtime_invalidates_old_guards_and_normalized_row_bases() 
 }
 
 #[test]
+fn a_prepared_workspace_cannot_install_a_foreign_inspector_on_an_empty_host() {
+    let mut host = Runtime::from_document(doc()).unwrap();
+    let view = host.state().read_snapshot();
+    let incoming = RuntimeState::with_document_and_inspectors(doc(), registered()).unwrap();
+    assert!(host.replace_workspace(incoming.clone()).is_err());
+    assert!(view.is_current(host.state()));
+    assert!(
+        host.state()
+            .read_snapshot()
+            .inspection_controls()
+            .is_empty()
+    );
+    assert!(host.dispatch(set(Some(F), 17)).is_err());
+    assert!(view.is_current(host.state()));
+
+    host.attach_inspectors(&registered()).unwrap();
+    host.replace_workspace(incoming).unwrap();
+    host.dispatch(set(Some(F), 17)).unwrap();
+    assert_eq!(values(&host), [5, 17, 5]);
+}
+
+#[test]
 fn embedded_history_rebinds_opaque_values_once_and_rejects_invalid_redo() {
     let mut original = doc();
     original.schema_version = 4;
