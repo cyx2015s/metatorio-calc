@@ -1,4 +1,4 @@
-use crate::{Entity, pages::Pages};
+use crate::{Entity, EntityMap, pages::Pages};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -34,6 +34,15 @@ impl<T> Dense<T> {
             Self::Paged(v) => v.get(i),
         }
     }
+    fn shares_chunk(&self, earlier: &Self, i: usize) -> bool {
+        match (self, earlier) {
+            (Self::Paged(a), Self::Paged(b)) => b
+                .chunks()
+                .get(i)
+                .is_some_and(|previous| Arc::ptr_eq(&a.chunks()[i], previous)),
+            _ => false,
+        }
+    }
     fn chunks(&self) -> impl Iterator<Item = &[T]> {
         let (single, pages): (_, &[Arc<Vec<T>>]) = match self {
             Self::Packed(v) => (Some(v.as_slice()), &[]),
@@ -63,11 +72,14 @@ impl<T: Clone> Dense<T> {
     }
 }
 
+pub(crate) type Remap<T> = fn(&T, &EntityMap) -> Option<T>;
+
 #[derive(Clone)]
 pub(crate) struct SparseSet<T> {
     sparse: Arc<Vec<Option<Arc<Page>>>>,
     entities: Dense<Entity>,
     components: Dense<T>,
+    pub remap: Option<Remap<T>>,
 }
 
 impl<T> SparseSet<T> {
@@ -76,6 +88,7 @@ impl<T> SparseSet<T> {
             sparse: Arc::default(),
             entities: Dense::new(packed),
             components: Dense::new(packed),
+            remap: None,
         }
     }
     #[inline]
@@ -90,6 +103,23 @@ impl<T> SparseSet<T> {
         self.components.get(self.dense_index(entity)?)
     }
 
+    pub fn changed_pages<'a>(
+        &'a self,
+        earlier: Option<&'a Self>,
+    ) -> impl Iterator<Item = (Entity, &'a T)> {
+        self.entities
+            .chunks()
+            .zip(self.components.chunks())
+            .enumerate()
+            .filter(move |(i, _)| {
+                !earlier.is_some_and(|prev| {
+                    self.entities.shares_chunk(&prev.entities, *i)
+                        && self.components.shares_chunk(&prev.components, *i)
+                })
+            })
+            .flat_map(|(_, (keys, values))| keys.iter().copied().zip(values))
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (Entity, &T)> {
         self.entities
             .chunks()
@@ -99,6 +129,20 @@ impl<T> SparseSet<T> {
 }
 
 impl<T: Clone> SparseSet<T> {
+    pub fn rekey(&mut self, from: Entity, to: Entity) {
+        let dense = self.dense_index(from).expect("live key in member column");
+        *self.entities.value_mut(dense) = to;
+    }
+
+    pub fn relink(&mut self, map: &EntityMap) {
+        let remap = self.remap.expect("registered entity links");
+        for i in 0..self.components.len() {
+            if let Some(value) = remap(self.components.get(i).unwrap(), map) {
+                *self.components.value_mut(i) = value;
+            }
+        }
+    }
+
     pub fn value_mut(&mut self, dense: usize) -> &mut T {
         self.components.value_mut(dense)
     }

@@ -8,8 +8,8 @@ mod membership;
 mod pages;
 mod sparse;
 
-pub use entity::Entity;
 use entity::EntityAllocator;
+pub use entity::{Entity, EntityMap};
 use membership::Membership;
 use sparse::SparseSet;
 use std::any::{Any, TypeId};
@@ -17,9 +17,19 @@ use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 
+/// Components containing local entity handles opt into rekeying by using
+/// [World::insert_linked]. Return a replacement only for a changed value.
+/// Ordinary components need no mapper and always travel with their entity.
+pub trait EntityLinks: Clone + Send + Sync + 'static {
+    fn remap(&self, map: &EntityMap) -> Option<Self>;
+}
+
 trait Column: Any + Send + Sync {
     fn fork(&self) -> Arc<dyn Column>;
     fn prepare_remove(&mut self, entity: Entity);
+    fn rekey(&mut self, from: Entity, to: Entity);
+    fn has_links(&self) -> bool;
+    fn relink(&mut self, map: &EntityMap);
     fn erase(&mut self, entity: Entity);
 }
 
@@ -47,6 +57,15 @@ impl<T: Clone + Send + Sync + 'static> Column for SparseSet<T> {
         SparseSet::prepare_remove(self, entity);
     }
 
+    fn rekey(&mut self, from: Entity, to: Entity) {
+        SparseSet::rekey(self, from, to);
+    }
+    fn has_links(&self) -> bool {
+        self.remap.is_some()
+    }
+    fn relink(&mut self, map: &EntityMap) {
+        SparseSet::relink(self, map);
+    }
     fn erase(&mut self, entity: Entity) {
         // Detach the value and fix the moved slot before running user Drop.
         drop(self.remove(entity));
@@ -77,6 +96,38 @@ impl World {
             packed: true,
             ..Self::default()
         }
+    }
+
+    /// The current incarnation of a live entity from a related snapshot.
+    /// Returns None if either side is dead or the slot has another birth.
+    pub fn counterpart(&self, previous: &Self, entity: Entity) -> Option<Entity> {
+        self.ids.counterpart(&previous.ids, entity)
+    }
+
+    /// Restore this snapshot after `current` without reviving handles that
+    /// have since been deleted. Survivors retain their current handles. All
+    /// components, including opaque ones, come from the requested snapshot.
+    ///
+    /// Pass an empty world as `current` to fork an independent handle space.
+    /// Both source worlds remain valid even if a component's Clone or
+    /// [EntityLinks::remap] panics.
+    pub fn restored_after(&self, current: &Self) -> (Self, EntityMap) {
+        let mut next = self.clone();
+        let map = next.ids.continue_from(&current.ids);
+        if !map.0.is_empty() {
+            let columns = Arc::make_mut(&mut next.columns);
+            for &(from, to) in &map.0 {
+                for id in next.members.columns(from) {
+                    writable(&mut columns[id]).rekey(from, to);
+                }
+            }
+            for column in columns {
+                if column.has_links() {
+                    writable(column).relink(&map);
+                }
+            }
+        }
+        (next, map)
     }
 
     /// Allocate an empty entity owned by this world.
@@ -147,6 +198,23 @@ impl World {
         entity: Entity,
         value: T,
     ) -> Result<Option<T>, T> {
+        self.put(entity, value, None)
+    }
+
+    /// Insert a component and register its local entity references for
+    /// [World::restored_after]. Registration is per type, within this world.
+    #[track_caller]
+    pub fn insert_linked<T: EntityLinks>(&mut self, entity: Entity, value: T) -> Option<T> {
+        self.put(entity, value, Some(T::remap))
+            .unwrap_or_else(|_| panic!("cannot insert into stale or foreign entity {entity:?}"))
+    }
+
+    fn put<T: Clone + Send + Sync + 'static>(
+        &mut self,
+        entity: Entity,
+        value: T,
+        remap: Option<sparse::Remap<T>>,
+    ) -> Result<Option<T>, T> {
         if !self.contains(entity) {
             return Err(value);
         }
@@ -161,6 +229,9 @@ impl World {
             id
         };
         let set = writable(&mut columns[id]).set_mut::<T>();
+        if remap.is_some() {
+            set.remap = remap;
+        }
         Ok(set.insert(entity, value, || self.members.insert(entity, id)))
     }
 
@@ -213,6 +284,20 @@ impl World {
             .remove(entity)?;
         self.members.remove(entity, id);
         Some(removed)
+    }
+
+    /// Visit rows whose key or value page is not shared with `earlier`.
+    /// A candidate may still compare equal. Removed rows can be inspected
+    /// by calling this in the other direction.
+    pub fn changed_pages<'a, T: Send + Sync + 'static>(
+        &'a self,
+        earlier: &'a Self,
+    ) -> impl Iterator<Item = (Entity, &'a T)> + 'a {
+        let prior = earlier.column::<T>();
+        self.column::<T>()
+            .filter(|set| !prior.is_some_and(|p| std::ptr::eq(*set, p)))
+            .into_iter()
+            .flat_map(move |set| set.changed_pages(prior))
     }
 
     /// Iterate the dense column. Removal may move its last row to fill a hole.

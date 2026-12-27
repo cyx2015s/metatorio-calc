@@ -33,6 +33,19 @@ impl<T, const N: usize> Pages<T, N> {
         self.pages.get(i / N)?.get(i % N)
     }
 
+    pub fn shares_table(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.pages, &other.pages)
+    }
+
+    /// Skip unchanged shared pages without inspecting their rows.
+    pub fn changed_since<'a>(&'a self, previous: &'a Self) -> impl Iterator<Item = (usize, &'a T)> {
+        self.pages
+            .iter()
+            .enumerate()
+            .filter(|(i, page)| !previous.pages.get(*i).is_some_and(|p| Arc::ptr_eq(p, page)))
+            .flat_map(|(i, page)| page.iter().enumerate().map(move |(j, x)| (i * N + j, x)))
+    }
+
     pub fn chunks(&self) -> &[Arc<Vec<T>>] {
         &self.pages
     }

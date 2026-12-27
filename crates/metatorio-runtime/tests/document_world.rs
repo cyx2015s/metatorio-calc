@@ -469,3 +469,54 @@ fn mixed_history_branches_keep_the_world_and_read_model_identical() {
         drop(pinned);
     }
 }
+
+#[test]
+fn backtracking_past_a_deletion_keeps_the_new_incarnation_and_its_links() {
+    let mut r = Runtime::from_document(session().document().clone()).unwrap();
+    r.state.dispatch(toggle(false)).unwrap();
+    r.state
+        .dispatch(local(SettingAction::Localize {
+            fields: vec![SettingKey::of::<QualityLimit>()],
+        }))
+        .unwrap();
+    let draft = r.edit_guard(P).unwrap();
+    let held = r.state.document_snapshot();
+    let p = r.state.project_entity(P).unwrap();
+    let f = r.state.scope_entity(P, HERE).unwrap();
+    let row = r.state.child_entity(f, M).unwrap();
+    r.state.close_project(P).unwrap();
+    r.mark_saved(P);
+    r.state.undo().unwrap();
+    assert!(r.state.dirty_projects.contains(&P));
+    let owner = r.state.project_entity(P).unwrap();
+    let scope = r.state.scope_entity(P, HERE).unwrap();
+    let renewed = r.state.child_entity(scope, M).unwrap();
+    assert_eq!(r.state.document(), held.as_ref());
+    for (forward, enabled) in [(false, false), (false, true), (true, false)] {
+        if forward {
+            r.state.redo().unwrap();
+        } else {
+            r.state.undo().unwrap();
+        }
+        let w = r.state.world();
+        for expired in [p, f, row] {
+            assert!(!w.contains(expired));
+        }
+        assert_eq!(r.state.project_entity(P), Some(owner));
+        assert_eq!(r.state.scope_entity(P, HERE), Some(scope));
+        assert_eq!(r.state.child_entity(scope, M), Some(renewed));
+        assert_eq!(w.get::<ChildOf>(renewed), Some(&ChildOf(scope)));
+        assert_eq!(w.get::<Enabled>(renewed), Some(&Enabled(enabled)));
+        assert!(
+            matches!(w.get::<Setting<QualityLimit>>(scope), Some(Setting::Inherit(parent)) if *parent == owner)
+        );
+        assert!(r.check_edit(&draft, &toggle(true)).is_err());
+        assert_eq!(
+            &r.state.export_project(P).unwrap(),
+            r.state.project(P).unwrap()
+        );
+    }
+    r.state.redo().unwrap();
+    assert_eq!(r.state.document(), held.as_ref());
+    assert_eq!(r.state.child_entity(scope, M), Some(renewed));
+}

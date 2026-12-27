@@ -389,3 +389,109 @@ fn history_depth_never_multiplies_the_copy_cost() {
         }
     }
 }
+
+#[derive(Clone, Debug, PartialEq)]
+struct Link(Entity);
+impl EntityLinks for Link {
+    fn remap(&self, map: &EntityMap) -> Option<Self> {
+        map.get(self.0).map(Self)
+    }
+}
+
+#[test]
+fn restore_avoids_aba_and_remaps_only_live_links_from_this_snapshot() {
+    for mut start in [World::default(), World::packed()] {
+        let parent = start.spawn();
+        let mut children = Vec::new();
+        for n in 0..513 {
+            let e = start.spawn();
+            start.insert(e, Position(n));
+            start.insert_linked(e, Link(parent));
+            children.push(e);
+        }
+        let key = children[256];
+        start.insert_linked(parent, Link(key));
+        let mut mid = start.clone();
+        mid.insert(key, Position(123));
+        let mut end = mid.clone();
+        assert!(end.despawn(key));
+        let other = end.spawn();
+        end.insert(other, Position(777));
+        end.insert_linked(parent, Link(other));
+        let (back, undo) = mid.restored_after(&end);
+        let revived = undo.get(key).unwrap();
+        assert_ne!(revived, key);
+        assert_ne!(revived, other);
+        assert_eq!(undo.get(other), None);
+        assert_eq!(back.get::<Link>(parent), Some(&Link(revived)));
+        assert_eq!(back.get::<Link>(revived), Some(&Link(parent)));
+        assert_eq!(back.get::<Position>(revived), Some(&Position(123)));
+        assert!(!back.contains(key) && !back.contains(other));
+        let (earlier, _) = start.restored_after(&back);
+        assert!(earlier.contains(revived) && !earlier.contains(key));
+        assert_eq!(earlier.get::<Position>(revived), Some(&Position(256)));
+        let (independent, all) = earlier.restored_after(&World::default());
+        let root = all.get(parent).unwrap();
+        assert!(!independent.contains(parent));
+        assert_eq!(
+            independent.get::<Link>(root),
+            Some(&Link(all.resolve(revived)))
+        );
+        for e in children {
+            let before = undo.resolve(e);
+            assert!(!independent.contains(before));
+            assert_eq!(
+                independent.get::<Link>(all.resolve(before)),
+                Some(&Link(root))
+            );
+        }
+        assert_eq!(end.get::<Link>(parent), Some(&Link(other)));
+        assert_eq!(start.get::<Link>(parent), Some(&Link(key)));
+    }
+}
+
+#[test]
+fn same_generation_on_different_branches_is_not_a_survivor() {
+    let root = World::default();
+    let mut a = root.clone();
+    let mut b = root.clone();
+    let left = a.spawn();
+    let right = b.spawn();
+    a.insert(left, Position(5));
+    let (reset, map) = a.restored_after(&b);
+    assert_eq!(map.get(right), None);
+    assert!(!reset.contains(left) && !reset.contains(right));
+    assert_eq!(reset.get::<Position>(map.resolve(left)), Some(&Position(5)));
+}
+
+#[test]
+fn changed_pages_skip_shared_columns_and_detect_moved_tail_keys() {
+    let mut base = World::default();
+    let keys: Vec<_> = (0..256)
+        .map(|i| {
+            let e = base.spawn();
+            base.insert(e, Position(i));
+            base.insert(e, Frozen);
+            e
+        })
+        .collect();
+    let mut next = base.clone();
+    assert_eq!(next.changed_pages::<Position>(&base).count(), 0);
+    next.get_mut::<Position>(keys[65]).unwrap().0 = 1234;
+    assert_eq!(next.changed_pages::<Position>(&base).count(), 64);
+    assert_eq!(next.changed_pages::<Frozen>(&base).count(), 0);
+    next.despawn(keys[0]);
+    assert_eq!(next.counterpart(&base, keys[0]), None);
+    let (restored, map) = base.restored_after(&next);
+    let renewed = map.get(keys[0]).unwrap();
+    assert_eq!(restored.counterpart(&base, keys[0]), Some(renewed));
+    assert!(
+        restored
+            .changed_pages::<Position>(&base)
+            .any(|(e, _)| e == renewed)
+    );
+    assert!(
+        next.changed_pages::<Position>(&base)
+            .any(|(e, _)| e == keys[255])
+    );
+}

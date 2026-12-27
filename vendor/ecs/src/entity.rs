@@ -43,6 +43,9 @@ pub(crate) struct EntityAllocator {
 #[derive(Clone, Copy)]
 struct EntitySlot {
     generation: u32,
+    // The birth issuer never changes. The live owner is renewed when a
+    // previously absent identity returns via history.
+    birth: AllocatorId,
     owner: Option<AllocatorId>,
 }
 
@@ -64,6 +67,7 @@ impl EntityAllocator {
         let index = if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
             slot.generation += 1;
+            slot.birth = owner;
             slot.owner = Some(owner);
             index
         } else {
@@ -75,6 +79,7 @@ impl EntityAllocator {
             let index = self.slots.len() as u32;
             self.slots.push(EntitySlot {
                 generation: 0,
+                birth: owner,
                 owner: Some(owner),
             });
             index
@@ -84,6 +89,52 @@ impl EntityAllocator {
             generation: self.slots[index as usize].generation,
             owner,
         }
+    }
+
+    pub fn counterpart(&self, previous: &Self, entity: Entity) -> Option<Entity> {
+        if !previous.contains(entity) {
+            return None;
+        }
+        let slot = self.slots.get(entity.index())?;
+        let prior = &previous.slots[entity.index()];
+        if slot.birth != prior.birth || slot.generation != prior.generation {
+            return None;
+        }
+        Some(Entity {
+            owner: slot.owner?,
+            ..entity
+        })
+    }
+
+    /// Keep current handles for survivors and mint fresh handles for
+    /// entities missing at the cursor, even if an old slot was reused.
+    pub fn continue_from(&mut self, current: &Self) -> EntityMap {
+        let mut replacements = EntityMap::default();
+        if self.slots.shares_table(&current.slots) {
+            return replacements;
+        }
+        let mut issuer = None;
+        for (index, slot) in self.slots.changed_since(&current.slots) {
+            let Some(owner) = slot.owner else { continue };
+            let live = current
+                .slots
+                .get(index)
+                .filter(|s| s.birth == slot.birth && s.generation == slot.generation)
+                .and_then(|s| s.owner)
+                .unwrap_or_else(|| *issuer.get_or_insert_with(AllocatorId::default));
+            if owner != live {
+                let old = Entity {
+                    index: index as u32,
+                    generation: slot.generation,
+                    owner,
+                };
+                replacements.0.push((old, Entity { owner: live, ..old }));
+            }
+        }
+        for &(_, new) in &replacements.0 {
+            self.slots[new.index()].owner = Some(new.owner);
+        }
+        replacements
     }
 
     pub fn contains(&self, entity: Entity) -> bool {
@@ -102,6 +153,30 @@ impl EntityAllocator {
         }
         self.slots[entity.index()].owner = None;
         true
+    }
+}
+
+/// Changed handles from a restored snapshot, ordered by slot. Only exact
+/// old keys match, so stale or foreign references never follow slot reuse.
+#[derive(Default)]
+pub struct EntityMap(pub(crate) Vec<(Entity, Entity)>);
+
+impl EntityMap {
+    pub fn iter(&self) -> impl Iterator<Item = (Entity, Entity)> + '_ {
+        self.0.iter().copied()
+    }
+
+    pub fn get(&self, entity: Entity) -> Option<Entity> {
+        let i = self
+            .0
+            .binary_search_by_key(&entity.index, |(e, _)| e.index)
+            .ok()?;
+        let (old, new) = self.0[i];
+        (old == entity).then_some(new)
+    }
+
+    pub fn resolve(&self, entity: Entity) -> Entity {
+        self.get(entity).unwrap_or(entity)
     }
 }
 
