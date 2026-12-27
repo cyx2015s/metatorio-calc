@@ -37,16 +37,6 @@ fn project_ids(project: &ProjectDocument) -> impl Iterator<Item = u64> + '_ {
         .chain(project.universes.iter().flat_map(|u| scope_ids!(u)))
 }
 
-fn reserve(next: &mut u64, sparse: &mut BTreeSet<u64>, ids: impl Iterator<Item = u64>) {
-    for id in ids {
-        if id < SPARSE {
-            *next = (*next).max(id + 1);
-        } else if id <= JS_MAX && id >= *next {
-            sparse.insert(id);
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct IdSpace {
     pub(super) next: u64,
@@ -88,14 +78,54 @@ impl IdSpace {
         }
     }
 
-    // IDs issued before a snapshot was recorded (including a pending copy)
-    // must not be reused on undo, redo or a subsequent import.
+    // Generated addresses must skip all explicit IDs, including those
+    // that only occur in snapshots retained by undo/redo.
     pub(super) fn reserve_document(&mut self, document: &AppDocument) {
-        reserve(
-            &mut self.next,
-            std::sync::Arc::make_mut(&mut self.sparse),
-            document.projects.iter().flat_map(project_ids),
-        );
+        self.reserve(document.projects.iter().flat_map(project_ids));
+    }
+
+    // All live addresses are below the cursor or in the sparse set. Undo
+    // restores the World, never the allocator. The converse is false:
+    // reservations may cover gaps, closed projects or abandoned branches.
+    // For distinct inputs, return the number still needing a live lookup.
+    fn reserve(&mut self, ids: impl Iterator<Item = u64>) -> usize {
+        let before = self.next;
+        let mut pending = 0;
+        for id in ids {
+            // Use the cursor *before* this unordered batch for every ID.
+            if id < before {
+                pending += 1;
+            } else if id < SPARSE {
+                self.next = self.next.max(id + 1);
+            } else if id <= JS_MAX && !std::sync::Arc::make_mut(&mut self.sparse).insert(id) {
+                pending += 1;
+            }
+        }
+        pending
+    }
+
+    // Every valid incoming address is reserved before generating a single
+    // replacement. Removing a claim on first use catches sibling collisions.
+    // Memory is proportional to supplied IDs, not the open document.
+    fn claimable_ids<I: Iterator<Item = u64>>(
+        &mut self,
+        incoming: impl Iterator<Item = u64>,
+        live: impl FnOnce() -> I,
+    ) -> HashSet<u64> {
+        let mut available: HashSet<_> = incoming.filter(|id| (1..=JS_MAX).contains(id)).collect();
+        let mut pending = self.reserve(available.iter().copied());
+        if pending == 0 {
+            return available;
+        }
+        for id in live() {
+            if available.remove(&id) {
+                pending -= 1;
+                if pending == 0 {
+                    break;
+                }
+            }
+        }
+        available
     }
 
     pub(super) fn allocate<T: From<u64>>(&mut self) -> T {
@@ -225,25 +255,8 @@ impl Edit<'_> {
         self.ids.allocate()
     }
 
-    // Every valid incoming address is reserved before generating a single
-    // replacement. Removing a claim on first use catches sibling collisions.
-    // Memory is proportional to supplied IDs, not the open document.
     fn claimable_ids(&mut self, incoming: impl Iterator<Item = u64>) -> HashSet<u64> {
-        let mut available: HashSet<_> = incoming.filter(|id| (1..=JS_MAX).contains(id)).collect();
-        if !available.is_empty() {
-            reserve(
-                &mut self.ids.next,
-                std::sync::Arc::make_mut(&mut self.ids.sparse),
-                available.iter().copied(),
-            );
-            for id in self.world.stable_ids() {
-                available.remove(&id);
-                if available.is_empty() {
-                    break;
-                }
-            }
-        }
-        available
+        self.ids.claimable_ids(incoming, || self.world.stable_ids())
     }
 
     pub(super) fn assign_edit_ids<'a>(&mut self, ids: impl Iterator<Item = &'a mut u64>) {
@@ -261,6 +274,94 @@ impl Edit<'_> {
 mod tests {
     use super::*;
     use crate::settings::{Definition, SettingField, fields};
+
+    #[test]
+    fn only_possible_collisions_need_to_visit_live_addresses() {
+        let mut ids = IdSpace::default();
+        let live = [1, 1, 7, 9, SPARSE + 1];
+        ids.reserve(live.into_iter());
+
+        // No address in this batch was ever reserved. The order of the
+        // batch must not make a smaller fresh address look like a collision.
+        let fresh = [99, SPARSE + 3, 10, 10, JS_MAX, 0, JS_MAX + 1];
+        let mut visited = 0;
+        let kept = ids.claimable_ids(fresh.into_iter(), || {
+            live.into_iter().inspect(|_| visited += 1)
+        });
+        assert_eq!(kept, HashSet::from([10, 99, SPARSE + 3, JS_MAX]));
+        assert_eq!(visited, 0);
+
+        // Old DTOs may share a numeric ID across kinds. Encountering the
+        // same number twice must not use up the check for a different ID.
+        let mixed = [7, 7, 1, 101, SPARSE + 4];
+        let kept = ids.claimable_ids(mixed.into_iter(), || {
+            live.into_iter().inspect(|_| visited += 1)
+        });
+        assert_eq!(kept, HashSet::from([101, SPARSE + 4]));
+        assert_eq!(visited, 3);
+    }
+
+    #[test]
+    fn claims_match_full_scan_across_sparse_boundary_and_history() {
+        let mut state = RuntimeState::default();
+        let file = serde_json::from_value(serde_json::json!({
+            "projects": [{"id": JS_MAX, "factories": [{"id": 7}],
+                "universes": [{"id": SPARSE + 1, "mechanics": [{"id": SPARSE}]}]}]
+        }))
+        .unwrap();
+        state.import_projects(&file).unwrap();
+        state.undo().unwrap();
+        state.redo().unwrap();
+        state.undo().unwrap();
+        state.import_projects(&file).unwrap();
+        let project = &state.world.export().projects[0];
+        assert_eq!(project.id.0, 8); // discarded branch keeps its project address
+        assert_eq!(project.factories[0].id.0, 7);
+        assert_eq!(project.universes[0].id.0, SPARSE + 1);
+        let live: HashSet<_> = state.world.stable_ids().collect();
+        assert_eq!(live, HashSet::from([8, 7, SPARSE + 1, SPARSE]));
+
+        // Include holes, stale reservations and addresses below, equal to
+        // and above the cursor before and after it enters the sparse range.
+        let values = [
+            0,
+            2,
+            7,
+            8,
+            9,
+            SPARSE - 1,
+            SPARSE,
+            SPARSE + 1,
+            SPARSE + 2,
+            JS_MAX,
+            JS_MAX + 1,
+            u64::MAX,
+        ];
+        for next in [9, SPARSE, SPARSE + 3] {
+            assert_eq!(state.ids.next, next);
+            for a in values {
+                for b in values {
+                    let expected: HashSet<_> = [a, b]
+                        .into_iter()
+                        .filter(|id| (1..=JS_MAX).contains(id) && !live.contains(id))
+                        .collect();
+                    let mut edit = state.transaction();
+                    assert_eq!(
+                        edit.claimable_ids([a, b, a].into_iter()),
+                        expected,
+                        "cursor {next}, addresses {a}, {b}"
+                    );
+                }
+            }
+            match next {
+                9 => {
+                    state.ids.reserve(once(SPARSE - 1));
+                }
+                SPARSE => assert_eq!(state.allocate_id::<u64>(), SPARSE + 2),
+                _ => {}
+            }
+        }
+    }
 
     #[test]
     fn private_publishers_check_marker_identity_before_assigning_ids_or_notices() {
