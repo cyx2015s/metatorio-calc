@@ -108,7 +108,7 @@ end
 local function other_unlock(effect, id)
     assert(effect.also_unlocked_by_techs == nil or type(effect.also_unlocked_by_techs) == "boolean",
         "未知解锁条件 " .. id)
-    return effect.also_unlocked_by_techs and "（也可由科技解锁）" or ""
+    return effect.also_unlocked_by_techs and "（游戏内重置升级时不撤回授权）" or ""
 end
 
 local function describe(tech, id, effect)
@@ -320,11 +320,35 @@ local function emit(map)
     return list
 end
 
+-- A reversal flag describes Py's click handler. It is not a list of
+-- technology effects. Only the original catalog can answer that question.
+-- Leaving a recipe alone retains the project's normal technology gate;
+-- explicitly disabling it removes it even under "all accessible".
+local function ordinary_unlock(name, result, replacement)
+    assert(api.lookup, "研究试算需要支持查询原始配方的宿主。")
+    local recipe = api.lookup("recipe", name)
+    assert(recipe ~= api.null, "找不到升级涉及的原配方 " .. name)
+    -- Some alternatives are initially enabled, then disabled by Py itself.
+    -- The observed set takes precedence if there is no independent route.
+    if replacement and #recipe.technologies == 0 and #recipe.fixed_machines == 0 then return false end
+    if recipe.enabled or #recipe.fixed_machines > 0 then
+        push(result.blocked, name .. " 存在初始或固定设备授权，无法从未启用的势力状态推断普通研究路径。")
+        return false
+    end
+    for _, tech in ipairs(recipe.technologies) do
+        if not tech.enabled or tech.hidden then
+            push(result.blocked, name .. " 的研究路径包含隐藏或停用科技 " .. tech.name .. "，需要额外的脚本授权信息。")
+            return false
+        end
+    end
+    return #recipe.technologies > 0
+end
+
 -- Resolve a group atomically. In particular, NEVER interpret the order of
 -- two selected records as their original in-game click/research order.
 local function resolve_recipes(values, desired, result, out, owners)
     local plan = values["@scope"] == "research"
-    local dormant, ambiguous = 0, {}
+    local dormant, ambiguous, ordinary = 0, {}, {}
     for _, old in ipairs(keys(recipes)) do
         local members, enabled = {old}, {}
         if p.recipes[old].enabled then enabled[old] = true end
@@ -357,7 +381,7 @@ local function resolve_recipes(values, desired, result, out, owners)
                 for _, alt in ipairs(targets) do
                     if alt ~= first and enabled[alt] and after[alt].also_unlocked_by_techs then
                         push(result.blocked, old .. " 的替代配方 " .. alt ..
-                            " 已启用且可由科技解锁，指定替换顺序无法确定其停用条件。")
+                            " 已启用且重置升级时保留授权，指定替换顺序无法确定其停用条件。")
                     end
                     enabled[alt] = nil
                 end
@@ -377,6 +401,18 @@ local function resolve_recipes(values, desired, result, out, owners)
             push(result.notes, old .. " 的选择与实际启用配方不同，保留势力状态。")
         end
 
+        -- A compatibility mod may also grant a replacement independently.
+        -- It can then coexist with the group winner. Redirecting this name
+        -- would make the original technology point to a retired recipe.
+        local conditional = {}
+        if plan then
+            for _, alt in ipairs(keys(recipes[old])) do
+                if not enabled[alt] and ordinary_unlock(alt, result, true) then
+                    conditional[alt] = true
+                    push(ordinary, alt)
+                end
+            end
+        end
         local active = keys(enabled)
         if #active == 1 then
             local current = active[1]
@@ -388,7 +424,7 @@ local function resolve_recipes(values, desired, result, out, owners)
             end
             push(out.enabled_recipes, current)
             for _, member in ipairs(members) do
-                if current ~= member then
+                if current ~= member and not conditional[member] then
                     push(out.recipe_substitutions, {from=member, to=current})
                 end
             end
@@ -401,7 +437,9 @@ local function resolve_recipes(values, desired, result, out, owners)
                 push(result.notes, old .. " 同时启用多个配方，按实际状态保留 " .. table.concat(active, "、"))
             end
             for _, member in ipairs(members) do
-                push(enabled[member] and out.enabled_recipes or out.disabled_recipes, member)
+                if not conditional[member] then
+                    push(enabled[member] and out.enabled_recipes or out.disabled_recipes, member)
+                end
             end
         end
     end
@@ -426,7 +464,14 @@ local function resolve_recipes(values, desired, result, out, owners)
             not before.also and captured[after.owner] == values[after.owner])) then
             claim(owners, name, after.owner)
         end
-        push(enabled and out.enabled_recipes or out.disabled_recipes, name)
+        if plan and not enabled and ordinary_unlock(name, result, false) then
+            push(ordinary, name)
+        else
+            push(enabled and out.enabled_recipes or out.disabled_recipes, name)
+        end
+    end
+    if #ordinary > 0 then
+        push(result.notes, "以下配方仍需工程的普通科技解锁：" .. table.concat(ordinary, "、"))
     end
 end
 

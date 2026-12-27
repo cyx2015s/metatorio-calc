@@ -16,6 +16,109 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
+def check_ordinary_unlocks(cli, base, captures, tmp, rules):
+    # Use the real technology effects as an independent reference. The test
+    # mod's controlled "unselected" baseline and Py's reversal flag both
+    # miss two of these routes. Do not infer a permit from either of them.
+    payload = read(captures / "unresearched.json")["providers"][0]["payload"]
+    grants = {e["recipe"] for t in payload["masters"].values() for choice in t["choices"].values()
+              for e in choice if e["type"] == "unlock-recipe"}
+    raw = read(base)
+    ordinary = {e["recipe"] for t in raw["technology"].values()
+                if t.get("enabled", True) and not t.get("hidden", False)
+                for e in t.get("effects", []) if e["type"] == "unlock-recipe" and e["recipe"] in grants}
+    xeno, unit, only = "xeno-codex", "desulfurizator-unit", "acid-gas-fawogae"
+    assert len(grants) == 123 and len(ordinary) == 8 and {xeno, unit} <= ordinary and only not in ordinary
+    assert all(raw["recipe"][r]["enabled"] is False and not payload["recipes"][r]["enabled"] for r in grants)
+    assert "production-science-pack" in raw["technology"]["xeno"]["prerequisites"]
+    del raw
+
+    def applied(saved):
+        # Inspect the frozen catalog, including --rules without any Lua VM.
+        # Absent and present-but-requiring-research are different outcomes.
+        with tempfile.TemporaryDirectory(dir=tmp) as work:
+            source, target = Path(work) / "rules.json", Path(work) / "derived.json"
+            source.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+            profile(cli, base, "--rules", source, "--output", target)
+            recipes = read(target)["recipe"]
+            return {r: recipes[r]["enabled"] for r in grants & recipes.keys()}
+
+    research = {"@scope": "research"}
+    cold = rules("unresearched")
+    assert not applied(cold)
+    future = rules(cold, **research)
+    assert applied(future) == dict.fromkeys(ordinary, False)
+    assert rules(future, **{"@scope": "force"}) == cold
+
+    # A chosen grant bypasses the technology gate even for an exclusive
+    # recipe. An unselected sibling still needs its usual technology.
+    chosen = rules(future, **{"fawogae-upgrade": "acidosis"})
+    expected = dict.fromkeys(ordinary, False)
+    expected.update({xeno: True, unit: True, only: True})
+    assert applied(chosen) == expected
+    assert rules(chosen, **{"fawogae-upgrade": "@none"}) == future
+
+    # In a real force the reversal flag tells Py to keep xeno, but not
+    # desulfurizator-unit. A later planning assumption may open its ordinary
+    # route without downgrading an already captured grant or restoring "only".
+    reset = rules("path1", **{"fawogae-upgrade": "@none"})
+    live = applied(reset)
+    assert live[xeno] is True and unit not in live and only not in live
+    assert applied(rules(reset, **research)) == {**dict.fromkeys(ordinary, False), **live}
+    print("Ordinary technology gates, exclusive grants and reversal checked in frozen catalogs")
+
+
+def check_mixed_unlocks(cli, compiler, captures, tmp):
+    # Synthetic compatibility mod. The real capture is unchanged. Only the
+    # recipe catalog and its unlock sources vary, so a hard-coded list of
+    # Py names or a best-effort guess based on reversal flags cannot pass.
+    capture = read(captures / "unresearched.json")
+    observed = capture["providers"][0]["payload"]["recipes"]
+    base, source = tmp / "compatibility.json", tmp / "capture.json"
+    grant, old, alt = "xeno-codex", "manure-bacteria", "manure-bacteria-fish"
+
+    def preview(name, *, other=None, fixed=False, active=False, research=True, pick=False):
+        recipes = {n: {"enabled": False} for n in observed}
+        recipes[name]["enabled"] = active
+        route = {"effects": [{"type": "unlock-recipe", "recipe": name}]}
+        data = {"recipe": recipes, "technology": {"plain": route}}
+        if other:
+            data["technology"]["second"] = {**route, **other}
+        if fixed:
+            data["assembling-machine"] = {"only": {"fixed_recipe": name, "crafting_speed": 1,
+                                                    "crafting_categories": ["crafting"]}}
+        base.write_text(json.dumps(data), encoding="utf-8")
+        key = profile(cli, base)["context_id"]
+        source.write_text(json.dumps({**capture, "base_context": key}), encoding="utf-8")
+        args = ["--set", f"{PROVIDER}/@scope=research"] if research else []
+        if pick:
+            action = "fawogae-upgrade=acidosis" if name == grant else "incubator-upgrade=gs"
+            args.extend(["--set", f"{PROVIDER}/{action}"])
+        return profile(cli, base, "--capture", source, "--compiler", compiler, *args)
+
+    def rules(result):
+        assert not result["blocked"] and result["rules"], result["blocked"]
+        return physical(json.loads(result["rules"]))
+
+    for name in (grant, alt):
+        for extra in ({"other": {"hidden": True}}, {"other": {"enabled": False}},
+                      {"fixed": True}, {"active": True}):
+            result = preview(name, **extra)
+            assert result["rules"] is None and name in str(result["blocked"]), (name, extra, result["blocked"])
+        # A known force bit needs no inferred research path. The positive
+        # choice itself also grants this particular recipe unconditionally.
+        captured = rules(preview(name, fixed=True, research=False))
+        assert name not in captured["enabled_recipes"]
+        assert name in rules(preview(name, fixed=True, pick=True))["enabled_recipes"]
+        result = preview(name)
+        projection = rules(result)
+        assert name in str(result["notes"])
+        assert name not in projection["enabled_recipes"] + projection["disabled_recipes"]
+        assert name not in {edge["from"] for edge in projection["recipe_substitutions"]}
+        assert old in projection["enabled_recipes"]
+    print("Independent replacement grants and uncertain mixed unlock sources OK")
+
+
 def run(cli, output, tmp, compiler=COMPILER):
     base = output / "data-raw-dump.json"
     captures = output / "turd"
@@ -167,6 +270,9 @@ def run(cli, output, tmp, compiler=COMPILER):
     del partial["providers"][0]["payload"]["machine_replacements"][default]
     invalid(partial, "在用设备")
     print("Scripted research reversal, residual placement and actual Py reset OK")
+
+    check_ordinary_unlocks(cli, base, captures, tmp, rules)
+    check_mixed_unlocks(cli, compiler, captures, tmp)
 
     # Independently enabled siblings survive changing an unrelated option
     # of the same master. One unlock can also be supplied by two masters.
