@@ -70,7 +70,7 @@ fn document(n_caps: usize) -> AppDocument {
                 }
             },
             "planning":{
-                "alternative_count":1, "preserve_existing_mechanics":false,
+                "alternative_count":32, "preserve_existing_mechanics":false,
                 "ignore_surface_conditions":false, "enumerate_beacons":[],
                 "enumerate_modules":[id(SPEED), id("productivity-module-3")]
             },
@@ -213,6 +213,11 @@ fn timed(store: &PrototypeStore, physical: bool) -> (f64, usize) {
     let planned = start.elapsed();
     assert_eq!(report.solver, LpSolver::Highs);
     assert_eq!(report.candidates_used, 3);
+    assert!(
+        report.planning_notices.is_empty(),
+        "{:?}",
+        report.planning_notices
+    );
     assert_eq!(report.temperature_witnesses, 0);
     let [(first_cols, constraints)] = matrices[..] else {
         panic!("{label} expected one LP build, possible fallback: {matrices:?}");
@@ -267,6 +272,10 @@ fn timed(store: &PrototypeStore, physical: bool) -> (f64, usize) {
 
 #[test]
 fn space_age_universe_hard_budget() {
+    super::column_generation_session(compare_plans);
+}
+
+fn compare_plans() {
     let store = super::load_real_store();
 
     // Independent controls through the actual synchronous host entry point.
@@ -277,6 +286,11 @@ fn space_age_universe_hard_budget() {
         let t = Instant::now();
         let plan = with_default_planner(|| rt.auto_plan_universe(P, U)).unwrap();
         let elapsed = t.elapsed();
+        assert!(
+            plan.report.planning_notices.is_empty(),
+            "{:?}",
+            plan.report.planning_notices
+        );
         let cost = verify(&rt, &plan, n_caps);
         assert!(cost > previous);
         previous = cost;
