@@ -47,11 +47,12 @@ async function click(control) {
   await control.evaluate(node => node.click());
 }
 
-async function withDesktop(manifest, test) {
+async function withDesktop(manifest, test, compiler) {
   const profile = fs.mkdtempSync(path.join(path.dirname(project), 'profile-'));
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(?:METATORIO_|WEBVIEW2_)/i.test(key)));
   env.METATORIO_LUA_ADAPTERS = manifest;
+  if (compiler) env.METATORIO_LUA_PROFILES = compiler;
   env.METATORIO_LUA_INSPECTORS = path.join(fixtures, 'se-exposure.json');
   env.WEBVIEW2_USER_DATA_FOLDER = profile;
   env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-address=127.0.0.1 --remote-debugging-port=0 ' +
@@ -301,6 +302,9 @@ async function main() {
     const manifests = ['twin-mill','etching-lab'].map(name => path.join(fixtures, name, 'adapter.json'));
     const data = await withDesktop(manifests.join(path.delimiter), order);
     await withDesktop(path.join(path.dirname(project), 'missing.json'), page => reopen(page, data));
+    if (process.env.METATORIO_TURD_OUTPUT) {
+      await require('./desktop-turd.cjs')({contexts, project, fixtures, withDesktop, click, attached, button});
+    }
   } finally {
     fs.unlinkSync(meta);
     fs.unlinkSync(dump);

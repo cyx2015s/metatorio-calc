@@ -1,0 +1,8 @@
+{
+  "name": "metatorio-py-paired-test",
+  "title": "Metatorio Py test · paired beacon channels",
+  "version": "0.1.0",
+  "author": "Metatorio",
+  "factorio_version": "2.1",
+  "dependencies": ["pycoalprocessing = 3.1.9"]
+}

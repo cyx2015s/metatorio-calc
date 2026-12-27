@@ -1,0 +1,7 @@
+{
+  "api": 1,
+  "kind": "factorio-profile",
+  "id": "metatorio-py-turd",
+  "title": "PyAlienLife · T.U.R.D.",
+  "script": "profile.lua"
+}

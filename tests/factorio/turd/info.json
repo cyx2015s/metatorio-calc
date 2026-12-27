@@ -1,0 +1,13 @@
+{
+  "name": "metatorio-turd-test",
+  "version": "0.1.0",
+  "title": "Metatorio isolated Py TURD integration test",
+  "author": "Metatorio",
+  "factorio_version": "2.1",
+  "dependencies": [
+    "base >= 2.1.25",
+    "pyalienlife = 3.1.9",
+    "metatorio-export",
+    "metatorio-py-turd"
+  ]
+}
