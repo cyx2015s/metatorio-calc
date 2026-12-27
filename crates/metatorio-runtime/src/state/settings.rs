@@ -140,12 +140,27 @@ impl Edit<'_> {
         next: LocalSettings,
     ) -> Result<Outcome, RuntimeError> {
         next.validate()?;
+        // Display-only edits must not reconcile implicit quality floors in
+        // unrelated factories. Classify only fields this batch actually edits.
+        let owner = self.project(project)?;
+        let changes = crate::settings::builtin_settings().changes(
+            owner,
+            Some(owner.overrides(target)?),
+            owner,
+            Some(&next),
+        );
         let slot = match target {
             AnalysisScope::Factory(f) => &mut self.factory_mut(project, f)?.overrides,
             AnalysisScope::Universe(u) => &mut self.universe_mut(project, u)?.overrides,
         };
         let changed = replace(slot, next);
-        Ok(Outcome::solve_all_if(changed, project))
+        Ok(
+            if changes.iter().all(|c| c.impact == SettingImpact::Display) {
+                Outcome::meta_if(changed, project)
+            } else {
+                Outcome::solve_all_if(changed, project)
+            },
+        )
     }
 }
 

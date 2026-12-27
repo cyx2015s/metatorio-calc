@@ -521,6 +521,45 @@ fn offline_row_history_tracks_only_its_effective_quality_owner() {
 }
 
 #[test]
+fn display_edits_do_not_persist_an_implicit_floor_in_another_scope() {
+    for local in [false, true] {
+        let mut r = implicit_runtime(true, local);
+        r.install_context("game".into(), game());
+        let before = r.state.document_snapshot();
+        let source = r.universe_snapshot_inputs(P, UniverseId(5)).unwrap();
+        let key = fields::TimeScale::KEY;
+        for action in [
+            SettingAction::Localize { fields: vec![key] },
+            SettingAction::Set(Box::new(ProjectAction::SetTimeScale {
+                time_scale: TimeScale::Hours,
+            })),
+            SettingAction::Inherit { fields: vec![key] },
+        ] {
+            let edit = AppMessage::Settings {
+                project: P,
+                target: Scope::Factory(F),
+                action,
+            };
+            let guard = r.edit_guard(P).unwrap();
+            let receipt = r.dispatch_checked(&guard, edit.clone()).unwrap();
+            assert!(receipt.changed);
+            assert!(r.check_edit(&guard, &edit).is_err());
+            assert!(!receipt.commands.iter().any(|command| matches!(
+                command,
+                RuntimeCommand::EnsureQualityLimit { .. }
+                    | RuntimeCommand::Recompute { .. }
+                    | RuntimeCommand::RecomputeUniverse { .. }
+            )));
+            let p = r.state.project(P).unwrap();
+            assert_eq!(p.settings, before.projects[0].settings);
+            assert_eq!(p.universes, before.projects[0].universes);
+            assert!(r.universe_document_matches(&source));
+        }
+        assert_eq!(r.state.document(), before.as_ref());
+    }
+}
+
+#[test]
 fn inspecting_an_old_quality_limit_matches_the_solve_and_never_repairs_the_file() {
     for local in [true, false] {
         let mut r = implicit_runtime(true, local);
