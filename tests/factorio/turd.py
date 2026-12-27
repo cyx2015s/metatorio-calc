@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 
 from sandbox import Game, HERE, ROOT
 
@@ -369,6 +370,54 @@ def check_oracle(oracle):
         {"name": "hidden-beacon-turd", "module": "acidosis-module-mk02", "count": 1}]
 
 
+def check_optional_provider(cli, dump, compiler, unselected, baseline, folder):
+    """A second compiler can leave all Py rules intact and still offer controls."""
+    addon, target = "community-unlock", "automation-science-pack"
+    key = addon + "/permission"
+    assert target not in unselected["providers"][0]["payload"]["recipes"]
+    extra = folder / "profile.json"
+    extra.write_text(json.dumps(dict(api=1, kind="factorio-profile", id=addon,
+                                     title="Optional permission", script="grant.lua")), encoding="utf-8")
+    (folder / "grant.lua").write_text("""
+local input,a = ...
+local choices = a.array{{value="no",label="Keep original"},{value="yes",label="Grant"}}
+return a.array{{id="permission",label=input.payload.recipe,value="no",options=choices}},
+function(v)
+  if v.permission=="no" then return {inactive=true,selections=a.array()} end
+  return {selections=a.array{{source="grant",choice="yes",enabled_recipes=a.array{input.payload.recipe}}}}
+end
+""", encoding="utf-8")
+    capture = folder / "capture.json"
+    other = dict(id=addon, version="0.1.0", payload=dict(recipe=target))
+    combined = dict(unselected, providers=[*unselected["providers"], other])
+    capture.write_text(json.dumps(combined, ensure_ascii=False), encoding="utf-8")
+
+    def compile_profile(path, *args):
+        return profile(cli, dump, "--capture", path, "--compiler", compiler, "--compiler", extra, *args)
+
+    preview = compile_profile(capture)
+    assert not preview["blocked"], preview["blocked"]
+    off = json.loads(preview["rules"])
+    assert off["selections"] == baseline["selections"]
+    assert off["authoring"]["values"][key] == "no"
+    first = folder / "off.json"
+    first.write_text(preview["rules"], encoding="utf-8")
+    on = compile_profile(first, "--set", key + "=yes", "--rules-only")
+    assert on["authoring"]["values"][key] == "yes"
+    assert [s for s in on["selections"] if s["source"] != addon + "/grant"] == baseline["selections"]
+    second = folder / "on.json"
+    second.write_text(json.dumps(on, ensure_ascii=False), encoding="utf-8")
+    assert compile_profile(second, "--set", key + "=no", "--rules-only") == off
+    ids = set()
+    for path, rules, expected in [(first, off, False), (second, on, True)]:
+        out = folder / (path.stem + ".dump.json")
+        result = compile_profile(path, "--output", out)
+        assert result["profile"] == rules
+        ids.add(result["context_id"])
+        assert json.loads(out.read_bytes())["recipe"][target]["enabled"] is expected
+    assert len(ids) == 2
+
+
 def verify(cli, output, base, derived, compiler=COMPILER):
     meter = output / "turd/cycles.json"
     if meter.exists():
@@ -410,6 +459,10 @@ def verify(cli, output, base, derived, compiler=COMPILER):
             assert unique(selection["disable_beacons"]) == radio["ignored"].keys()
             assert {"assembling-machine-1", "assembling-machine-2", "electric-furnace"} <= radio["ignored"].keys()
             assert "ground-borer" not in radio["ignored"]
+        if case == "unselected":
+            with TemporaryDirectory(prefix="metatorio-py-addon-") as tmp:
+                check_optional_provider(cli, dump, compiler, data, rules, Path(tmp))
+            print("optional provider off/on/off, ", end="", flush=True)
         if derived is not None:
             destination = derived / path.name
             result = profile(cli, dump, *args, "--output", destination, reject=blocked)

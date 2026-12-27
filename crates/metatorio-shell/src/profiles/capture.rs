@@ -58,6 +58,8 @@ json_record! {
     struct Contribution {
         selections: Vec<Selection>,
         #[serde(default)]
+        inactive: bool,
+        #[serde(default)]
         notes: Vec<String>,
         #[serde(default)]
         blocked: Vec<String>,
@@ -296,6 +298,12 @@ impl Compilers {
                 details,
             })
             .collect();
+        if result.selections.is_empty() && result.blocked.is_empty() {
+            // Keep the form editable. Never publish an empty profile.
+            result
+                .blocked
+                .push("当前所有扩展均未启用规则。请至少启用一项再生成副本。".into());
+        }
         let rules = if result.blocked.is_empty() {
             let mut rules = Profile {
                 version: 2,
@@ -391,9 +399,17 @@ impl Assembly {
             .iter()
             .chain(&c.notes)
             .any(|s| s.trim().is_empty())
-            || (c.blocked.is_empty() && c.selections.is_empty())
+            || (!c.inactive && c.blocked.is_empty() && c.selections.is_empty())
         {
             return Err(format!("{id} 没有规则或缺少原因"));
+        }
+        if c.inactive {
+            if !c.selections.is_empty() || !c.blocked.is_empty() {
+                return Err(format!("{id} 声明 inactive 时不能同时提交规则或阻止原因"));
+            }
+            // Only physical rules are absent. The provider still participates
+            // in authoring, version checks and replay of the combined form.
+            self.notes.push(format!("{id} · 本方案未启用此扩展的规则"));
         }
         self.notes
             .extend(c.notes.into_iter().map(|s| format!("{id} · {s}")));

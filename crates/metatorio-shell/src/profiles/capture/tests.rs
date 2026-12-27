@@ -209,6 +209,114 @@ fn a_repairable_refusal_has_a_form_but_no_publishable_rules() {
     );
 }
 
+const OPTIONAL: &str = r#"
+local input, api = ...
+local fields = api.array{{id="permission", label="额外解锁", value=input.payload.enabled and "yes" or "no",
+    options=api.array{{value="no",label="不干预"},{value="yes",label="启用"}}}}
+return fields, function(values)
+    if values.permission == "no" then
+        return {inactive=true, selections=api.array()}
+    end
+    return {selections=api.array{{source="grant",choice="yes",
+        enabled_recipes=api.array{input.payload.recipe}}}}
+end
+"#;
+
+#[test]
+fn inactive_contributor_keeps_editable_values_without_changing_the_other_rules() {
+    use metatorio_data::profile::{context_id, materialize};
+
+    let root = tempfile::tempdir().unwrap();
+    let a = manifest(root.path(), "iron", PERMIT);
+    let b = manifest(root.path(), "copper", OPTIONAL);
+    let plugins = Extensions::profiles([&a, &b]).unwrap();
+    let raw = br#"{"recipe":{"gear":{"enabled":false},"wire":{"enabled":false}}}"#;
+    let base = context_id(raw);
+    let input =
+        doc(vec![provider("iron", "gear"), provider("copper", "wire")]).replace(BASE, &base);
+    let preview = plugins
+        .preview(&base, &input, vec![change("copper", "no")])
+        .unwrap();
+    assert_eq!(preview.fields[0].captured, "yes");
+    assert_eq!(preview.fields[0].field.value, "no");
+    assert_eq!(preview.fields.len(), 2);
+    let off = preview.into_rules().unwrap();
+    let rules: Profile = serde_json::from_str(&off).unwrap();
+    assert_eq!(rules.selections.len(), 1);
+    assert_eq!(rules.selections[0].source, "iron/permission");
+    let authoring = rules.authoring.unwrap();
+    assert_eq!(authoring.values["copper/permission"], "no");
+    assert!(authoring.compilers.contains_key("copper"));
+    assert!(
+        Extensions::profiles([&a])
+            .unwrap()
+            .preview(&base, &off, vec![])
+            .is_err()
+    );
+
+    let toggle = |text: &str, value: &str| {
+        plugins
+            .preview(&base, text, vec![change("copper", value)])
+            .unwrap()
+            .into_rules()
+            .unwrap()
+    };
+    let on = toggle(&off, "yes");
+    assert_eq!(toggle(&on, "no"), off);
+    for (rules, enabled) in [(&off, false), (&on, true)] {
+        let bytes = materialize(raw, rules).unwrap();
+        let dump: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(dump["recipe"]["gear"]["enabled"], true);
+        // Inactive keeps the recipe present with its original technology gate.
+        assert_eq!(dump["recipe"]["wire"]["enabled"], enabled);
+        let saved = serde_json::to_string(&crate::profiles::read_rules(&bytes).unwrap()).unwrap();
+        assert_eq!(
+            plugins
+                .preview(&base, &saved, vec![])
+                .unwrap()
+                .into_rules()
+                .unwrap(),
+            *rules
+        );
+    }
+}
+
+#[test]
+fn all_inactive_is_editable_but_never_publishable_and_must_be_explicit() {
+    let mut provider = provider("iron", "gear");
+    provider["payload"]["enabled"] = false.into();
+    let input = doc(vec![provider]);
+    let plugins = one(OPTIONAL);
+    let blocked = plugins.preview(BASE, &input, vec![]).unwrap();
+    assert_eq!(blocked.fields[0].field.value, "no");
+    assert!(blocked.into_rules().unwrap_err().contains("未启用"));
+    assert!(
+        plugins
+            .preview(BASE, &input, vec![change("iron", "yes")])
+            .unwrap()
+            .into_rules()
+            .is_ok()
+    );
+    for invalid in [
+        "notes=api.array{'empty'}",
+        "inactive=false",
+        "inactive='true'",
+        "inactive=true, blocked=api.array{'cannot compile'}",
+    ] {
+        let script = OPTIONAL.replace("inactive=true", invalid);
+        assert!(
+            one(&script).preview(BASE, &input, vec![]).is_err(),
+            "{invalid}"
+        );
+    }
+    let invalid = OPTIONAL.replace("return {selections=", "return {inactive=true, selections=");
+    assert!(
+        one(&invalid)
+            .preview(BASE, &input, vec![change("iron", "yes")])
+            .is_err()
+    );
+}
+
 #[test]
 fn invalid_lua_forms_and_ambient_authority_fail_before_compilation() {
     let input = doc(vec![provider("iron", "gear")]);
