@@ -80,7 +80,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       if (amount) row.amount = amount.amount;
       else if (price) row.penalty = price.penalty;
       else if (constant) row.constant = constant.constant;
-      else if (expression?.add) {
+      else if (expression?.['set-term-coefficient']) {
+        const {term, coefficient} = expression['set-term-coefficient'];
+        row.terms.find(t => t.id === term).coefficient = coefficient;
+      } else if (expression?.add) {
         owner.target_expressions.push({id:5, ...JSON.parse(JSON.stringify(expression.add))});
       } else if (expression?.['add-term']) {
         const {expression: id, flow, coefficient} = expression['add-term'];
@@ -208,9 +211,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       assert.equal(await page.evaluate(() => window.probe.writes.splice(0).length), 1);
     }
 
-    // Both scopes now use the same action names. The old starting constants
-    // are intentionally different. Neither insert sends placeholder IDs.
-    const inserted = async (click, edit) => {
+    const commitExpression = async (click, edit) => {
       const revision = await page.evaluate(() => window.probe.rev);
       await click();
       await page.waitForFunction(() => window.probe.writes.length && !window.probe.runtime.busy);
@@ -219,12 +220,37 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
         expected:{session:'targets', project:1, revision, context_generation:5},
       }]);
     };
-    await inserted(() => page.getByRole('button', {name:'+ 添加表达式', exact:true}).click(),
+    // A blank, a partial number or an underflow must not remove a constraint.
+    // Zero is still a valid value when typed explicitly.
+    for (const [input, edit] of [
+      [constant, {'set-constant': {expression:3, constant:0}}],
+      [coefficient, {'set-term-coefficient': {expression:3, term:4, coefficient:0}}],
+    ]) {
+      const prior = await input.inputValue();
+      assert.notEqual(prior, '0');
+      for (const bad of ['', '1e-400', '1e']) {
+        if (bad === '1e') {
+          await input.focus();
+          await input.press('Control+a');
+          await input.pressSequentially(bad);
+        } else await input.fill(bad);
+        await input.press('Tab');
+        await settled();
+        assert.equal(await input.inputValue(), prior);
+        assert.deepEqual(await page.evaluate(() => window.probe.writes.splice(0)), []);
+      }
+      await commitExpression(async () => { await input.fill('0'); await input.press('Tab'); }, edit);
+      assert.equal(await input.inputValue(), '0');
+    }
+
+    // Both scopes now use the same action names. The old starting constants
+    // are intentionally different. Neither insert sends placeholder IDs.
+    await commitExpression(() => page.getByRole('button', {name:'+ 添加表达式', exact:true}).click(),
       {add:{constant:normal ? 0 : 1, terms:[]}});
     const card = page.locator('.expr-card').nth(1);
     assert.equal(await card.getByLabel('目标表达式常数').inputValue(), normal ? '0' : '1');
     const location = await page.evaluate(() => window.probe.runtime.universeAddLocation);
-    await inserted(async () => {
+    await commitExpression(async () => {
       await card.getByRole('button', {name:'+ 添加项', exact:true}).click();
       const filter = page.getByRole('dialog', {name:'添加目标表达式项'}).getByLabel('搜索原型');
       await filter.fill('铁矿石');

@@ -9,7 +9,7 @@
   import type { FlowTarget, TargetExpression, DualVar, Location } from '$lib/runtime/types';
   import type { PlanningInputs } from '$lib/planning-inputs.svelte';
   import { beginEdit, continueEdit, editGuard, sameEdit } from './edit-guard';
-  import { publishedValue } from './input';
+  import { publishedValue, underflowed } from './input';
   import type { MechanicFlowSelection } from '$lib/mechanics/actions';
   import FlowRef from './FlowRef.svelte';
   import FlowRangeEditor from './FlowRangeEditor.svelte';
@@ -74,8 +74,14 @@
 
   async function setNumber(input: HTMLInputElement, read: () => number | null, build: (value: number) => TableEdit) {
     if (!input.isConnected) return;
-    const raw = input.value, value = Number(raw);
-    if (!Number.isFinite(value)) { input.value = String(read() ?? ''); return; }
+    const raw = input.value, value = input.valueAsNumber;
+    if (!Number.isFinite(value) || underflowed(input)) {
+      input.value = String(read() ?? '');
+      input.setCustomValidity('请输入有效的常数或系数，清零请填 0');
+      input.reportValidity();
+      input.setCustomValidity('');
+      return;
+    }
     const expected = editGuard(input, scope.project);
     const receipt = await inputs.writeTarget(build(value), expected);
     if (!sameEdit(input, expected, raw)) return;
