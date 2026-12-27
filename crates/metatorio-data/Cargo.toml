@@ -9,6 +9,7 @@ license = "MIT"
 specta = ["dep:specta"]
 
 [dependencies]
+metatorio-ecs.workspace = true
 metatorio-json.workspace = true
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 specta = { workspace = true, optional = true }

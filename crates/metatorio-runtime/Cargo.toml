@@ -15,6 +15,7 @@ microlp = ["metatorio-solver/microlp"]
 soplex = ["metatorio-solver/soplex"]
 
 [dependencies]
+metatorio-ecs.workspace = true
 metatorio-json.workspace = true
 rayon = { version = "1", optional = true }
 specta = { workspace = true, optional = true }
