@@ -255,13 +255,16 @@ fn exact_temperature(
 
 impl FluidPortRegistry {
     pub(crate) fn fluid_powered(&self, name: &str) -> bool {
-        matches!(self.energy.get(name), Some(Interface::Fluid { .. }))
+        matches!(
+            self.physical.energy.get(name),
+            Some(Interface::Fluid { .. })
+        )
     }
 
     fn recipe_uses(&self, recipe: &str, fluid: &str, kind: Kind) -> bool {
         let map = match kind {
-            Kind::Input => &self.recipe_fluid_in_indices,
-            Kind::Output => &self.recipe_fluid_out_indices,
+            Kind::Input => &self.physical.recipe_fluid_in_indices,
+            Kind::Output => &self.physical.recipe_fluid_out_indices,
             Kind::InputOutput => unreachable!(),
         };
         map.get(recipe)
@@ -277,7 +280,7 @@ impl FluidPortRegistry {
     ) -> Result<(), String> {
         let machine = &rm.machine.id;
         let recipe = &rm.recipe.id;
-        let Some(Interface::Fluid { input, output }) = self.energy.get(machine) else {
+        let Some(Interface::Fluid { input, output }) = self.physical.energy.get(machine) else {
             return Ok(());
         };
         let Some(Fuel::Fluid { fluid, .. }) = &rm.fuel else {
@@ -322,7 +325,7 @@ impl FluidPortRegistry {
         if let Some(plan) = plan {
             for b in &plan.branches {
                 let name = &b.machine;
-                match self.energy.get(name) {
+                match self.physical.energy.get(name) {
                     Some(Interface::Heat) => {
                         notes.insert(heat(name));
                     }
@@ -359,7 +362,7 @@ impl FluidPortRegistry {
                             }
                         }
                     }
-                    None if !self.crafting.contains_key(name) => {
+                    None if !self.physical.crafting.contains_key(name) => {
                         match store.and_then(|s| source(s, name)) {
                             Some(EnergySource::Heat(_)) => {
                                 notes.insert(heat(name));
@@ -373,9 +376,9 @@ impl FluidPortRegistry {
                     None => {}
                 }
             }
-        } else if !self.energy.is_empty() {
+        } else if !self.physical.energy.is_empty() {
             for entity in &bp.entities {
-                match self.energy.get(&entity.name) {
+                match self.physical.energy.get(&entity.name) {
                     Some(Interface::Heat) => {
                         notes.insert(heat(&entity.name));
                     }

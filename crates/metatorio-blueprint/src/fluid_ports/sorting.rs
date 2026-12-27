@@ -137,7 +137,8 @@ impl FluidPortRegistry {
         self.sorting.hoppers.get(machine).copied()
     }
     pub(crate) fn can_read_result(&self, machine: &str, arm: &str, distance: f64) -> bool {
-        self.crafting
+        self.physical
+            .crafting
             .get(machine)
             .and_then(|m| m.wire_reach)
             .zip(self.sorting.hands.get(arm))

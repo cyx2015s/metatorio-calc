@@ -5,9 +5,11 @@ use super::{FluidPortRegistry, output_distribution};
 use crate::extract::BranchSpec;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 struct Rule {
+    slot: usize,
     recipe: String,
     products: BTreeMap<String, f64>,
     seconds: f64,
@@ -24,7 +26,9 @@ struct Furnace {
 
 #[derive(Default, Debug, Clone)]
 pub(super) struct Catalog {
-    machines: BTreeMap<String, Furnace>,
+    machines: Arc<BTreeMap<String, Furnace>>,
+    // Only this mask changes with factory milestones. Never clone product maps.
+    enabled: Vec<bool>,
 }
 
 fn names<'a>(v: &'a Value, one: &'a Value) -> impl Iterator<Item = &'a str> {
@@ -113,7 +117,10 @@ impl Catalog {
                             *products.entry(child.to_owned()).or_default() += n;
                         }
                     }
+                    let slot = catalog.enabled.len();
+                    catalog.enabled.push(true);
                     Some(Rule {
+                        slot,
                         recipe: recipe.clone(),
                         products,
                         seconds: v["energy_required"].as_f64().unwrap_or(0.5),
@@ -131,7 +138,7 @@ impl Catalog {
                         .unwrap_or_default()
                         .max(0.)
                 };
-                catalog.machines.insert(
+                Arc::make_mut(&mut catalog.machines).insert(
                     name.clone(),
                     Furnace {
                         rules,
@@ -145,11 +152,16 @@ impl Catalog {
     }
 
     pub(super) fn restrict(&mut self, allowed: impl Fn(&str) -> bool) {
-        for furnace in self.machines.values_mut() {
-            furnace
-                .rules
-                .retain(|_, r| r.as_ref().is_some_and(|r| allowed(&r.recipe)));
+        for furnace in self.machines.values() {
+            for rule in furnace.rules.values().flatten() {
+                self.enabled[rule.slot] &= allowed(&rule.recipe);
+            }
         }
+    }
+
+    fn rule<'a>(&self, furnace: &'a Furnace, item: &str) -> Option<&'a Rule> {
+        let rule = furnace.rules.get(item)?.as_ref()?;
+        self.enabled[rule.slot].then_some(rule)
     }
 }
 
@@ -240,13 +252,8 @@ fn finite_work(
 impl FluidPortRegistry {
     pub(crate) fn automatic_recipe(&self, machine: &str, key: &str) -> Option<&str> {
         let name = key.split('@').next()?;
-        let rule = self
-            .reclamation
-            .machines
-            .get(machine)?
-            .rules
-            .get(name)?
-            .as_ref()?;
+        let furnace = self.reclamation.machines.get(machine)?;
+        let rule = self.reclamation.rule(furnace, name)?;
         Some(&rule.recipe)
     }
 
@@ -294,7 +301,7 @@ impl FluidPortRegistry {
             if self.spoil_ticks(item).is_some() || keys.len() > slots / 2 {
                 return None;
             }
-            let r = furnace.rules.get(item)?.as_ref()?;
+            let r = self.reclamation.rule(furnace, item)?;
             // Load excludes positive module and base productivity. A positive
             // receiver minimum still applies before research. Ignoring recipe
             // caps remains conservative for this upper bound on returns.
@@ -375,9 +382,12 @@ mod tests {
         assert!(!p.can_reclaim(&b, "part", |r| if r == "fines" { 3. } else { 0. }));
         assert!(!p.can_reclaim(&b, "part@rare", |_| 0.));
         assert!(!p.can_reclaim(&b, "unknown", |_| 0.));
-        let mut p = p;
-        std::sync::Arc::make_mut(&mut p.reclamation).restrict(|r| r != "fines");
-        assert!(!p.can_reclaim(&b, "part", |_| 0.));
+        let mut locked = p.clone();
+        locked.reclamation.restrict(|r| r != "fines");
+        assert!(!locked.can_reclaim(&b, "part", |_| 0.));
+        locked.reclamation.restrict(|_| true);
+        assert!(locked.automatic_recipe("mill", "dust").is_none());
+        assert!(p.can_reclaim(&b, "part", |_| 0.));
     }
 
     #[test]
@@ -436,7 +446,8 @@ mod tests {
                 }});
             }
             let store = PrototypeStore::load(&dump).unwrap();
-            for unlocked in [true, false] {
+            let template = FluidPortRegistry::from_raw_dump(&dump);
+            for unlocked in [true, false, true] {
                 let mut project = ProjectDocument {
                     id: ProjectId(1),
                     context_id: Some("mill".into()),
@@ -472,7 +483,7 @@ mod tests {
                     unlocked
                 );
                 for manual in [false, true] {
-                    let mut ports = FluidPortRegistry::from_raw_dump(&dump);
+                    let mut ports = template.clone();
                     let menu = crate::LogisticsCatalog::for_factory(
                         &snapshot, &mut ports, &access, manual,
                     );
@@ -480,6 +491,11 @@ mod tests {
                         menu.inserters.iter().any(|a| a.name == "arm"),
                         has_arm && manual
                     );
+                    assert!(Arc::ptr_eq(&ports.physical, &template.physical));
+                    assert!(Arc::ptr_eq(
+                        &ports.reclamation.machines,
+                        &template.reclamation.machines
+                    ));
                     assert_eq!(ports.buffer(16), Some("vault"));
                     assert_eq!(ports.automatic_recipe("mill", "part"), Some("split"));
                     assert_eq!(

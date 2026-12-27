@@ -76,15 +76,15 @@ impl FluidPortRegistry {
         fallback: usize,
     ) -> Vec<usize> {
         let slots = match kind {
-            FluidPortKind::Input => &self.recipe_fluid_in_indices,
-            FluidPortKind::Output => &self.recipe_fluid_out_indices,
+            FluidPortKind::Input => &self.physical.recipe_fluid_in_indices,
+            FluidPortKind::Output => &self.physical.recipe_fluid_out_indices,
             FluidPortKind::InputOutput => return Vec::new(),
         }
         .get(recipe)
         .map(Vec::as_slice)
         .unwrap_or_default();
         let mut physical = self.ports_for(entity);
-        if let Some(energy) = self.energy.get(entity)
+        if let Some(energy) = self.physical.energy.get(entity)
             && let Some(count) = energy.recipe_port_count()
         {
             if !slots.iter().any(|slot| slot.name == fluid) {

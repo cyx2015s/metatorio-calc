@@ -189,13 +189,10 @@ fn construction_sites_ignore_helpers_and_relay_only_chargers() {
     assert_eq!(bases[0].connection_distance, 9.);
 }
 
+// Unfiltered per-dump geometry, recipes and item properties. Cloning the registry
+// for a factory or a speed override shares all these potentially large maps.
 #[derive(Debug, Clone, Default)]
-pub struct FluidPortRegistry {
-    // Some control-stage mods disable a machine even when its ordinary
-    // prototype profile would merely reduce the transmitted effect.
-    receiver_limit: Option<usize>,
-    pub(crate) roboports: Vec<crate::RoboportSpec>,
-    inserter_scale: Option<f64>,
+struct PhysicalTables {
     crafting: HashMap<String, CraftingEntity>,
     ports: HashMap<String, Vec<FluidPortDef>>,
     // A modded fluid box may have more than one physical connection. Recipe
@@ -204,6 +201,25 @@ pub struct FluidPortRegistry {
     // Energy boxes are physically connected, but never take a recipe's
     // fluidbox_index or participate in automatic ingredient assignment.
     energy: HashMap<String, energy::Interface>,
+    recipe_stats: HashMap<String, RecipeOutputStats>,
+    variable_results: HashMap<String, HashMap<String, RecipeOutputStats>>,
+    item_stacks: HashMap<String, u32>,
+    spoil_ticks: HashMap<String, u64>,
+    spoil_results: HashMap<String, String>,
+    recipe_catalysts: HashMap<String, Vec<String>>,
+    recipe_fluid_catalysts: HashMap<String, Vec<String>>,
+    recipe_fluid_in_indices: HashMap<String, Vec<RecipeFluid>>,
+    recipe_fluid_out_indices: HashMap<String, Vec<RecipeFluid>>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FluidPortRegistry {
+    physical: Arc<PhysicalTables>,
+    // Some control-stage mods disable a machine even when its ordinary
+    // prototype profile would merely reduce the transmitted effect.
+    receiver_limit: Option<usize>,
+    pub(crate) roboports: Vec<crate::RoboportSpec>,
+    inserter_scale: Option<f64>,
     inserters: Option<std::collections::BTreeMap<String, InserterSpec>>,
     underground_pipe_span: Option<i32>,
     pub(crate) underground_pipe_volume: f64,
@@ -215,22 +231,13 @@ pub struct FluidPortRegistry {
     // An imported blueprint can be checked without a typed PrototypeStore.
     // Keep invalid projections distinct from ordinary, unprojected dumps.
     profile: Option<Result<Arc<PortProfile>, String>>,
-    recipe_stats: HashMap<String, RecipeOutputStats>,
-    variable_results: HashMap<String, HashMap<String, RecipeOutputStats>>,
-    item_stacks: HashMap<String, u32>,
-    spoil_ticks: HashMap<String, u64>,
-    spoil_results: HashMap<String, String>,
     cleanup_chest: bool,
     sorting: sorting::Sorting,
     pub(crate) transfer: transfer::Catalog,
-    reclamation: std::sync::Arc<reclamation::Catalog>,
+    reclamation: reclamation::Catalog,
     /// Nominal one-sided, unstacked throughput of circuit-compatible belts.
     pub(crate) clock_lane_rates: HashMap<String, f64>,
     pub(crate) pulse_counter: bool,
-    recipe_catalysts: HashMap<String, Vec<String>>,
-    recipe_fluid_catalysts: HashMap<String, Vec<String>>,
-    recipe_fluid_in_indices: HashMap<String, Vec<RecipeFluid>>,
-    recipe_fluid_out_indices: HashMap<String, Vec<RecipeFluid>>,
 }
 
 // Each shared interval tests the same uniform random draw. Intersecting
@@ -595,11 +602,26 @@ impl FluidPortRegistry {
             }
         }
         Self {
+            physical: Arc::new(PhysicalTables {
+                crafting,
+                ports,
+                port_boxes,
+                energy,
+                recipe_stats,
+                variable_results,
+                item_stacks,
+                spoil_ticks,
+                spoil_results,
+                recipe_catalysts,
+                recipe_fluid_catalysts,
+                recipe_fluid_in_indices,
+                recipe_fluid_out_indices,
+            }),
             roboports: construction_bases(dump),
             clock_lane_rates,
             sorting: sorting::Sorting::load(dump),
             transfer: transfer::Catalog::load(dump),
-            reclamation: std::sync::Arc::new(reclamation::Catalog::load(dump)),
+            reclamation: reclamation::Catalog::load(dump),
             pulse_counter: dump
                 .pointer("/decider-combinator/decider-combinator")
                 .is_some_and(|p| {
@@ -661,29 +683,17 @@ impl FluidPortRegistry {
                 .flatten()
                 .find_map(|p| p["max_underground_distance"].as_u64())
                 .and_then(|n| i32::try_from(n).ok()),
-            crafting,
-            ports,
-            port_boxes,
-            energy,
             profile: match read_projection(dump) {
                 Ok(None) => None,
                 Ok(Some(p)) => Some(Ok(Arc::new(PortProfile::new(p, dump)))),
                 Err(err) => Some(Err(err)),
             },
-            recipe_stats,
-            variable_results,
-            item_stacks,
-            spoil_ticks,
-            spoil_results,
             cleanup_chest: dump.pointer("/container/steel-chest").is_some(),
-            recipe_catalysts,
-            recipe_fluid_catalysts,
-            recipe_fluid_in_indices,
-            recipe_fluid_out_indices,
         }
     }
 
-    pub(crate) fn check_profile(
+    /// Reject an invalid projection or a mismatch with the store used for the solve.
+    pub fn check_profile(
         &self,
         store: Option<&metatorio_data::store::PrototypeStore>,
     ) -> Result<Option<ProfileId>, String> {
@@ -699,7 +709,7 @@ impl FluidPortRegistry {
     }
 
     pub(crate) fn crafting_entity(&self, name: &str) -> Option<CraftingEntity> {
-        self.crafting.get(name).copied()
+        self.physical.crafting.get(name).copied()
     }
 
     /// A result chute describes unloading. The prototype category determines
@@ -709,7 +719,10 @@ impl FluidPortRegistry {
     }
 
     pub(crate) fn is_furnace(&self, name: &str) -> Option<bool> {
-        self.crafting.get(name).map(|entity| entity.is_furnace)
+        self.physical
+            .crafting
+            .get(name)
+            .map(|entity| entity.is_furnace)
     }
 
     pub(crate) fn inserter_reach(&self, name: &str) -> Option<i32> {
@@ -762,7 +775,7 @@ impl FluidPortRegistry {
             .restrict(available, |node| access.is_accessible(&node));
         // A standby furnace must be able to run every downstream recipe,
         // even with manual equipment or a dump that omits inserters.
-        Arc::make_mut(&mut self.reclamation)
+        self.reclamation
             .restrict(|name| access.is_accessible(&Accessible::Recipe(name.to_owned())));
         if !manual_equipment && let Some(catalog) = &mut self.inserters {
             self.sorting.restrict(available);
@@ -782,7 +795,7 @@ impl FluidPortRegistry {
     pub(crate) fn hand_limit_for_item(&self, item: &str, requested: Option<u32>) -> Option<u32> {
         let name = item.split_once('@').map_or(item, |(name, _)| name);
         let requested = requested.filter(|&n| n > 0);
-        match self.item_stacks.get(name) {
+        match self.physical.item_stacks.get(name) {
             Some(&size) => Some(requested.unwrap_or(size).min(size)),
             None => requested,
         }
@@ -940,7 +953,10 @@ impl FluidPortRegistry {
         (x, y): (f64, f64),
         direction: Direction,
     ) -> Option<(f64, f64)> {
-        let (dx, dy) = rotate_offset(self.crafting.get(machine)?.result_offset?, direction);
+        let (dx, dy) = rotate_offset(
+            self.physical.crafting.get(machine)?.result_offset?,
+            direction,
+        );
         Some((x + dx, y + dy))
     }
 
@@ -957,14 +973,16 @@ impl FluidPortRegistry {
     }
 
     pub fn ports_for(&self, entity_name: &str) -> &[FluidPortDef] {
-        self.ports
+        self.physical
+            .ports
             .get(entity_name)
             .map(Vec::as_slice)
             .unwrap_or(&[])
     }
 
     pub(crate) fn box_for_port(&self, entity: &str, index: usize) -> usize {
-        self.port_boxes
+        self.physical
+            .port_boxes
             .get(entity)
             .and_then(|v| v.get(index))
             .copied()
@@ -979,18 +997,18 @@ impl FluidPortRegistry {
     }
 
     pub fn recipe_output_stats(&self, recipe: &str) -> Option<RecipeOutputStats> {
-        self.recipe_stats.get(recipe).copied()
+        self.physical.recipe_stats.get(recipe).copied()
     }
 
     pub(crate) fn variable_results(
         &self,
         recipe: &str,
     ) -> Option<&HashMap<String, RecipeOutputStats>> {
-        self.variable_results.get(recipe)
+        self.physical.variable_results.get(recipe)
     }
 
     pub(crate) fn stochastic(&self, recipe: &str) -> bool {
-        self.variable_results.contains_key(recipe)
+        self.physical.variable_results.contains_key(recipe)
             || self
                 .recipe_output_stats(recipe)
                 .is_some_and(|s| s.var_per_craft > 1e-9)
@@ -1029,7 +1047,8 @@ impl FluidPortRegistry {
     }
 
     pub(crate) fn spoil_result(&self, item: &str) -> Option<&str> {
-        self.spoil_results
+        self.physical
+            .spoil_results
             .get(item.split('@').next()?)
             .map(String::as_str)
     }
@@ -1039,18 +1058,23 @@ impl FluidPortRegistry {
     }
 
     pub fn spoil_ticks(&self, item: &str) -> Option<u64> {
-        self.spoil_ticks.get(item.split('@').next()?).copied()
+        self.physical
+            .spoil_ticks
+            .get(item.split('@').next()?)
+            .copied()
     }
 
     pub fn recipe_catalysts(&self, recipe: &str) -> &[String] {
-        self.recipe_catalysts
+        self.physical
+            .recipe_catalysts
             .get(recipe)
             .map(Vec::as_slice)
             .unwrap_or(&[])
     }
 
     pub fn recipe_fluid_catalysts(&self, recipe: &str) -> &[String] {
-        self.recipe_fluid_catalysts
+        self.physical
+            .recipe_fluid_catalysts
             .get(recipe)
             .map(Vec::as_slice)
             .unwrap_or(&[])
