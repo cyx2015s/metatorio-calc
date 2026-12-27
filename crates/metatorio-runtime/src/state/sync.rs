@@ -22,7 +22,7 @@ pub struct DocumentSync {
     /// Project IDs paired with their effective in-memory game version.
     /// No entry for unavailable games or a standalone document-only reader.
     pub context_generations: Vec<(ProjectId, u64)>,
-    /// Absent only on uncommitted documents outside the reducer.
+    /// Always populated by a transactional document.
     pub solve_generations: Option<super::SolveGenerations>,
     pub update: DocumentUpdate,
 }
@@ -35,8 +35,7 @@ pub struct DocumentSync {
 pub enum DocumentUpdate {
     Full {
         document: AppDocument,
-        // False only for callers that edited a public document directly
-        // outside the transaction history. Such a copy is never a base.
+        // Preserved in the wire protocol for older readers.
         tracked: bool,
     },
     Current {
@@ -59,28 +58,21 @@ pub enum DocumentUpdate {
 }
 
 impl RuntimeState {
-    /// Publish an immutable snapshot to native readers. Reuse the committed
-    /// history allocation; legacy code can also build an uncommitted document
-    /// directly, in which case it must have its own independent copy.
+    /// Native readers share the immutable publication with the history cursor.
     pub fn document_snapshot(&self) -> std::sync::Arc<AppDocument> {
-        if self.history.current() == &self.document {
-            self.history.shared()
-        } else {
-            std::sync::Arc::new(self.document.clone())
-        }
+        self.history.shared()
     }
 
     /// `base` is the last document revision accepted by this client. It is
     /// not the highest revision seen in events or command acknowledgements.
     pub fn sync_document(&self, base: Option<u64>) -> DocumentSync {
-        let tracked = self.history.current() == &self.document;
-        let update = base.filter(|_| tracked).and_then(|base| {
+        let update = base.and_then(|base| {
             if base == self.revision {
                 return Some(DocumentUpdate::Current { base });
             }
             self.history
                 .updated_row(base)
-                .map(|row| row.update(&self.document, base))
+                .map(|row| row.update(self.document(), base))
         });
         DocumentSync {
             session: String::new(),
@@ -88,14 +80,10 @@ impl RuntimeState {
             revision: self.revision,
             history: self.history_status(),
             context_generations: Vec::new(),
-            solve_generations: if tracked {
-                self.generations.solve_generations(&self.document)
-            } else {
-                None
-            },
+            solve_generations: Some(self.world.solve_generations()),
             update: update.unwrap_or_else(|| DocumentUpdate::Full {
-                document: self.document.clone(),
-                tracked,
+                document: self.document().clone(),
+                tracked: true,
             }),
         }
     }
@@ -127,8 +115,8 @@ macro_rules! scope_comparison {
             pub(crate) fn same_prices(&self, other:&Self)->bool {
                 self.external_inputs==other.external_inputs ||
                     (self.external_inputs.len()==other.external_inputs.len()
-                      && super::generations::ordered(&self.external_inputs, |x| x.id)
-                      == super::generations::ordered(&other.external_inputs, |x| x.id))
+                      && super::world::ordered(&self.external_inputs, |x| x.id)
+                      == super::world::ordered(&other.external_inputs, |x| x.id))
             }
             pub(crate) fn same_plan_source(&self, other:&Self)->bool {
                 self.same_header(other) && self.mechanics == other.mechanics && self.same_prices(other)

@@ -1,7 +1,7 @@
 //! Opt-in fixture bridge: load a saved project inside test code, expand/solve it
 //! with real prototypes, then let the browser test render that exact topology.
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{LpSolver, Runtime};
+use metatorio_runtime::{AppMessage, LpSolver, ProjectAction, Runtime};
 use serde_json::json;
 
 #[test]
@@ -39,7 +39,7 @@ fn prepare(override_for_soplex: bool) {
             .unwrap();
     let contexts: Vec<_> = runtime
         .state
-        .document
+        .document()
         .projects
         .iter()
         .map(|p| p.context_id.clone().unwrap_or_else(|| "fixture".into()))
@@ -49,16 +49,26 @@ fn prepare(override_for_soplex: bool) {
     }
     runtime.set_active_context(contexts.first().cloned());
     if override_for_soplex {
-        for project in &mut runtime.state.document.projects {
-            project.settings.solver = LpSolver::Soplex;
-            project
-                .settings
-                .orbital_transport_costs
-                .orbital_drop_spoil_penalty = 216000.0;
+        for project in &runtime.state.document_snapshot().projects {
+            let mut costs = project.settings.orbital_transport_costs;
+            costs.orbital_drop_spoil_penalty = 216000.0;
+            for action in [
+                ProjectAction::SetSolver {
+                    solver: LpSolver::Soplex,
+                },
+                ProjectAction::SetOrbitalTransportCosts { costs },
+            ] {
+                runtime
+                    .dispatch(AppMessage::Project {
+                        project: project.id,
+                        action,
+                    })
+                    .unwrap();
+            }
         }
     }
     let mut universes = Vec::new();
-    for project in runtime.state.document.projects.clone() {
+    for project in runtime.state.document().projects.clone() {
         for universe in &project.universes {
             let snapshot = runtime
                 .universe_snapshot_inputs(project.id, universe.id)
@@ -126,7 +136,7 @@ fn prepare(override_for_soplex: bool) {
     );
     std::fs::write(
         output,
-        serde_json::to_vec(&json!({"document":runtime.state.document,"universes":universes}))
+        serde_json::to_vec(&json!({"document":runtime.state.document(),"universes":universes}))
             .unwrap(),
     )
     .unwrap();

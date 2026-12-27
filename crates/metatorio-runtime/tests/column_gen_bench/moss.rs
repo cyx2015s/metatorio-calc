@@ -90,7 +90,7 @@ fn check(store: PrototypeStore, recipe: &str, second_module: bool) {
             panic!("{recipe}: {:?}", reply.status);
         };
         assert!((cost - 36.).abs() < 1e-8, "{recipe}: {cost}");
-        let rows = &runtime.state.document.projects[0].factories[0].mechanics;
+        let rows = &runtime.state.document().projects[0].factories[0].mechanics;
         let row = rows.iter().find(|row| matches!(&row.mechanic,
             Mechanic::Recipe(r) if row.enabled && r.recipe.id == recipe && r.machine.id == BEST
                 && r.module_config.modules == vec![IdWithQuality::from("moss-mk04"); 60]

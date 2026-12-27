@@ -10,7 +10,7 @@ pub(super) struct Applied {
     pub created: Vec<MechanicId>,
 }
 
-impl RuntimeState {
+impl Edit<'_> {
     pub(super) fn install_factory_plan(
         &mut self,
         project: ProjectId,
@@ -18,11 +18,10 @@ impl RuntimeState {
         plan: Vec<Mechanic>,
         store: Option<&PrototypeStore>,
     ) -> Result<Applied, RuntimeError> {
-        let preserve = self
-            .project(project)?
-            .resolved_settings(AnalysisScope::Factory(factory))?
-            .planning
-            .preserve_existing_mechanics;
+        let preserve = *self.setting::<crate::settings::fields::PreserveExistingMechanics>(
+            project,
+            Some(AnalysisScope::Factory(factory)),
+        )?;
         let doc = self.factory_mut(project, factory)?;
         if let Some(store) = store {
             crate::validate::factory_profile(store, doc, preserve, &plan)?;
@@ -74,11 +73,10 @@ impl RuntimeState {
         plan: Vec<LocatedMechanic>,
         store: Option<&PrototypeStore>,
     ) -> Result<Applied, RuntimeError> {
-        let preserve = self
-            .project(project)?
-            .resolved_settings(AnalysisScope::Universe(universe))?
-            .planning
-            .preserve_existing_mechanics;
+        let preserve = *self.setting::<crate::settings::fields::PreserveExistingMechanics>(
+            project,
+            Some(AnalysisScope::Universe(universe)),
+        )?;
         let doc = self.universe_mut(project, universe)?;
         if let Some(store) = store {
             crate::validate::universe_profile(store, doc, preserve, &plan)?;

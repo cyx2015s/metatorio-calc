@@ -386,7 +386,7 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
             name: "test".into(),
         }))
         .unwrap();
-    let project = runtime.state.document.projects[0].id;
+    let project = runtime.state.document().projects[0].id;
     runtime
         .dispatch(AppMessage::Project {
             project,
@@ -433,7 +433,7 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
         runtime.auto_plan(project, factory).is_err(),
         "不能把下方星球的水凭空搬上平台"
     );
-    let before = runtime.state.document.clone();
+    let before = runtime.state.document().clone();
     runtime
         .dispatch(AppMessage::Project {
             project,
@@ -454,7 +454,7 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
     runtime
         .dispatch(AppMessage::History(HistoryAction::Undo))
         .unwrap();
-    assert_eq!(runtime.state.document, before);
+    assert_eq!(runtime.state.document(), &before);
     assert!(!runtime.document_matches(&snapshot));
     runtime
         .dispatch(AppMessage::Project {

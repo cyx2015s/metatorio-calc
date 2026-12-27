@@ -213,7 +213,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let report = snapshot.analyze(true, &query, |_, _| {})?;
     fs::write(output.join("frontier.json"), serde_json::to_vec(&report)?)?;
-    let baseline = runtime.state.document.clone();
+    let baseline = runtime.state.document().clone();
     if let AnalysisResult::Frontier(f) = &report.result {
         println!(
             "six science: {} points in {} LP solves, {} pending",
@@ -230,7 +230,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let fresh = runtime.analysis_snapshot(ProjectId(1), AnalysisScope::Factory(six))?;
             let replay = fresh.analyze(true, &query, |_, _| {})?;
             fresh.apply(&mut runtime, true, &query, &replay, i)?;
-            let selected = runtime.state.document.clone();
+            let selected = runtime.state.document().clone();
             let solved = runtime.solve_factory(ProjectId(1), six)?;
             if let SolveStatus::Solved { flows, cost, .. } = &solved.status {
                 let targets = &selected.projects[0].factories[0].targets;
@@ -316,9 +316,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             point.projects[0].factories.retain(|f| f.id == six);
             write_document_file(&point, &output.join(format!("point-{i}.metatorio")))?;
             runtime.dispatch(AppMessage::History(HistoryAction::Undo))?;
-            assert_eq!(runtime.state.document, baseline);
+            assert_eq!(runtime.state.document(), &baseline);
             runtime.dispatch(AppMessage::History(HistoryAction::Redo))?;
-            assert_eq!(runtime.state.document, selected);
+            assert_eq!(runtime.state.document(), &selected);
             runtime.dispatch(AppMessage::History(HistoryAction::Undo))?;
         }
     }
@@ -459,7 +459,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(
         runtime
             .state
-            .document
+            .document()
             .projects
             .last()
             .unwrap()
@@ -469,7 +469,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     for (name, reference) in &exports {
         runtime.load_document_file(output.join(format!("{name}.metatorio")))?;
-        let project = runtime.state.document.projects.last().unwrap();
+        let project = runtime.state.document().projects.last().unwrap();
         assert_ne!(project.id, ProjectId(1));
         assert_eq!(project.factories.len(), 1);
         let factory = &project.factories[0];
@@ -514,7 +514,7 @@ fn verify_script_inputs(
     let metric = LinearIndicator::parse(include_str!(
         "../../../example/extensions/se-script-inputs.json"
     ))?;
-    let before = runtime.state.document.clone();
+    let before = runtime.state.document().clone();
     runtime.dispatch(AppMessage::Factory {
         project: ProjectId(1),
         factory,
@@ -562,7 +562,7 @@ fn verify_script_inputs(
     doc.projects[0].factories.retain(|f| f.id == factory);
     write_document_file(&doc, &output.join("script-inputs.metatorio"))?;
     runtime.dispatch(AppMessage::History(HistoryAction::Undo))?;
-    assert_eq!(runtime.state.document, before);
+    assert_eq!(runtime.state.document(), &before);
     println!(
         "Verified scripted inputs {:.9}/s, charge {:.9}, cost {:.9} vs {:.9} direct",
         usage.value, usage.charge, actual.cost, reference
@@ -616,7 +616,7 @@ fn verify_universe(
     let file = output.join("universe.metatorio");
     write_document_file(&document, &file)?;
     runtime.load_document_file(&file)?;
-    let project = runtime.state.document.projects.last().unwrap();
+    let project = runtime.state.document().projects.last().unwrap();
     let uid = project.universes[0].id;
     let scope = AnalysisScope::Universe(uid);
     let pid = project.id;
@@ -639,7 +639,7 @@ fn verify_universe(
     };
     assert_eq!(curve.pending, 0);
     assert!(curve.points.len() >= 2);
-    let baseline = runtime.state.document.clone();
+    let baseline = runtime.state.document().clone();
     for (index, vertex) in curve.points.iter().enumerate() {
         let fresh = runtime.analysis_snapshot(pid, scope)?;
         let latest = fresh.analyze(true, &query, |_, _| {})?;
@@ -693,7 +693,7 @@ fn verify_universe(
             prices.dual_cost
         );
         runtime.dispatch(AppMessage::History(HistoryAction::Undo))?;
-        assert_eq!(runtime.state.document, baseline);
+        assert_eq!(runtime.state.document(), &baseline);
     }
     Ok(())
 }

@@ -178,7 +178,7 @@ async fn price_conflict_precedes_all_writes_and_equal_quotes_coalesce() {
         .unwrap();
     assert!(matches!(replay.status, SolveStatus::Solved { cost, .. } if (cost-0.1).abs()<1e-9));
     assert_eq!(
-        state().document.projects[0].factories[0]
+        state().document().projects[0].factories[0]
             .external_inputs
             .len(),
         1
@@ -214,7 +214,7 @@ async fn undo_configuration_never_resurrects_an_intermediate_form() {
     let done = finish(&mcp, &ids).await;
     assert_solved(&mcp, &ids, &done);
     let mut r = host.state().runtime.lock().unwrap();
-    let complete = r.state.document.clone();
+    let complete = r.state.document_snapshot();
     let want = |doc: &metatorio_runtime::AppDocument| {
         let p = &doc.projects[0];
         assert_eq!(p.id.0, ids["project"]);
@@ -233,14 +233,14 @@ async fn undo_configuration_never_resurrects_an_intermediate_form() {
         "one configuration and one solver write-back"
     );
     r.state.undo().unwrap();
-    want(&r.state.document);
+    want(r.state.document());
     r.state.undo().unwrap();
-    assert!(r.state.document.projects.is_empty());
+    assert!(r.state.document().projects.is_empty());
     assert!(!r.state.history_status().can_undo);
     r.state.redo().unwrap();
-    want(&r.state.document);
+    want(r.state.document());
     r.state.redo().unwrap();
-    assert_eq!(r.state.document, complete);
+    assert_eq!(r.state.document(), complete.as_ref());
 }
 
 #[tokio::test]

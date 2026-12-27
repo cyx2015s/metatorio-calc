@@ -29,7 +29,7 @@ fn disable_only_the_known_fixed_recipe_conflicts() {
         let raw = fs::read(&input).unwrap();
         let mut runtime = Runtime::new();
         runtime.load_document_file(&input).unwrap();
-        let before = runtime.state.document.clone();
+        let before = runtime.state.document().clone();
         let owner = &before.projects[0];
         let p = owner.id;
         let f = owner.factories[0].id;
@@ -69,15 +69,15 @@ fn disable_only_the_known_fixed_recipe_conflicts() {
                 row.enabled = false;
             }
         }
-        assert_eq!(expected, runtime.state.document);
+        assert_eq!(&expected, runtime.state.document());
         runtime
             .dispatch(AppMessage::History(HistoryAction::Undo))
             .unwrap();
-        assert_eq!(runtime.state.document, before);
+        assert_eq!(runtime.state.document(), &before);
         runtime
             .dispatch(AppMessage::History(HistoryAction::Redo))
             .unwrap();
-        assert_eq!(runtime.state.document, expected);
+        assert_eq!(runtime.state.document(), &expected);
         let SolveStatus::Solved {
             cost,
             mechanics,

@@ -1704,7 +1704,7 @@ pub(crate) async fn delete_registered_context(
             .runtime
             .lock()
             .map_err(|_| "runtime 锁已损坏（poisoned）")?;
-        if context_referenced(&runtime.state.document, &id) {
+        if context_referenced(runtime.state.document(), &id) {
             return Err("有项目正在引用该上下文，请先解除关联".to_string());
         }
         {
@@ -4454,7 +4454,7 @@ async fn finish_dispatch(
 }
 
 pub async fn get_document(host: &Arc<dyn Host>) -> Result<AppDocument, String> {
-    run_blocking(host, |runtime| Ok(runtime.state.document.clone())).await
+    run_blocking(host, |runtime| Ok(runtime.state.document().clone())).await
 }
 
 pub async fn sync_document(
@@ -4858,19 +4858,18 @@ mod tests {
         .unwrap();
         let (project, factory) = {
             let mut runtime = file.state.runtime.lock().unwrap();
-            let id = runtime
-                .dispatch(AppMessage::Application(ApplicationAction::NewProject {
-                    name: "FP11".into(),
-                }))
-                .unwrap()
-                .created
-                .projects[0];
-            let project = &mut runtime.state.document.projects[0];
+            let mut project = fixture_project(1);
+            project.name = "FP11".into();
+            project.context_id = runtime.active_context().map(str::to_owned);
             project.settings.all_accessible = true;
-            let factory = &mut project.factories[0];
-            factory.name = "雷达与修理包".into();
-            factory.strict_source = true;
-            factory.strict_sink = false;
+            let mut factory = metatorio_runtime::document::FactoryDocument {
+                id: FactoryId(2),
+                name: "雷达与修理包".into(),
+                strict_source: true,
+                strict_sink: false,
+                ..Default::default()
+            };
+            factory.settings.planet = Some("nauvis".into());
             let item = |name| DualVar::Item(IdWithQuality::new(name, "normal"));
             factory.external_inputs = [
                 item("copper-plate"),
@@ -4913,7 +4912,13 @@ mod tests {
                 }),
             })
             .collect();
-            (id, factory.id)
+            project.factories.push(factory);
+            runtime.state.import_projects(&AppDocument {
+                projects: vec![project],
+                ..Default::default()
+            });
+            let imported = runtime.state.document().projects.last().unwrap();
+            (imported.id, imported.factories[0].id)
         };
         let catalog = get_blueprint_logistics_catalog(&host, project, factory, Some(false))
             .await
@@ -5039,7 +5044,7 @@ mod tests {
                     },
                 ))
                 .unwrap();
-            let project = runtime.state.document.projects[0].id;
+            let project = runtime.state.document().projects[0].id;
             (project, runtime.project_snapshot(project).unwrap())
         };
         let current = || {
@@ -5217,16 +5222,28 @@ mod tests {
             project_save_path(&host.state, result.projects[0]).unwrap(),
             result.path
         );
-        host.state
-            .runtime
-            .lock()
-            .unwrap()
-            .state
-            .document
-            .projects
-            .last_mut()
-            .unwrap()
-            .name = "unsaved edit".into();
+        {
+            let mut runtime = host.state.runtime.lock().unwrap();
+            let project = result.projects[0];
+            let snapshot = runtime.state.document_snapshot();
+            let guard = runtime.edit_guard(project).unwrap();
+            let rename = |name: &str| AppMessage::Project {
+                project,
+                action: ProjectAction::SetName { name: name.into() },
+            };
+            runtime
+                .dispatch_checked(&guard, rename("unsaved edit"))
+                .unwrap();
+            let stale = runtime
+                .dispatch_checked(&guard, rename("stale edit"))
+                .unwrap_err();
+            assert_eq!(stale.code, "stale-edit");
+            assert_eq!(
+                snapshot.projects.last().unwrap().name,
+                document.projects[0].name
+            );
+            assert!(runtime.state.dirty_projects.contains(&project));
+        }
         let alias = host.dir.join(".").join("中文 空格.metatorio");
         let repeated = open_project_file(&app, alias.to_string_lossy().into())
             .await
@@ -5239,9 +5256,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .state
-                .document
-                .projects
-                .last()
+                .project(result.projects[0])
                 .unwrap()
                 .name,
             "unsaved edit"
@@ -5300,7 +5315,7 @@ mod tests {
                     .lock()
                     .unwrap()
                     .state
-                    .document
+                    .document()
                     .projects
                     .is_empty()
             );
@@ -5358,8 +5373,13 @@ mod tests {
                     .unwrap()
                     .created
                     .projects[0];
-                let factory = runtime.state.document.projects[0].factories[0].id;
-                runtime.state.document.projects[0].settings.all_accessible = true;
+                let factory = runtime.state.project(project).unwrap().factories[0].id;
+                runtime
+                    .dispatch(AppMessage::Project {
+                        project,
+                        action: ProjectAction::SetAllAccessible { enabled: true },
+                    })
+                    .unwrap();
                 let universe=runtime.dispatch(serde_json::from_value(serde_json::json!({"scope":"project","action":{"project":project,"action":{"add-universe":{"name":"test"}}}})).unwrap()).unwrap().created.universes[0];
                 let add = if universe_mode {
                     serde_json::json!({"scope":"universe","action":{"project":project,"universe":universe,"action":{"add-local-mechanic":{"location":{"kind":"planet","name":"nauvis"},"kind":"recipe"}}}})
@@ -5390,7 +5410,7 @@ mod tests {
                 let runtime = concrete.state.runtime.lock().unwrap();
                 let selected = if universe_mode {
                     let metatorio_core::LocatedMechanic::Local(local) =
-                        &runtime.state.document.projects[0].universes[0].mechanics[0].mechanic
+                        &runtime.state.document().projects[0].universes[0].mechanics[0].mechanic
                     else {
                         panic!("local expected")
                     };
@@ -5400,7 +5420,7 @@ mod tests {
                     recipe
                 } else {
                     let Mechanic::Recipe(recipe) =
-                        &runtime.state.document.projects[0].factories[0].mechanics[0].mechanic
+                        &runtime.state.document().projects[0].factories[0].mechanics[0].mechanic
                     else {
                         panic!("recipe expected")
                     };
@@ -5471,7 +5491,7 @@ mod tests {
                 name: "p".to_string(),
             }))
             .unwrap();
-        let project = runtime.state.document.projects[0].id;
+        let project = runtime.state.document().projects[0].id;
         runtime
             .dispatch(AppMessage::Project {
                 project,
@@ -6373,8 +6393,8 @@ mod tests {
                     name: "p".into(),
                 }))
                 .unwrap();
-            let project = runtime.state.document.projects[0].id;
-            let factory = runtime.state.document.projects[0].factories[0].id;
+            let project = runtime.state.document().projects[0].id;
+            let factory = runtime.state.document().projects[0].factories[0].id;
             runtime
                 .dispatch(AppMessage::Project {
                     project,
@@ -6688,7 +6708,7 @@ mod tests {
                 name: "test".to_string(),
             }))
             .unwrap();
-        let project = runtime.state.document.projects[0].id;
+        let project = runtime.state.document().projects[0].id;
         // 2. 新建工厂。
         runtime
             .dispatch(AppMessage::Project {

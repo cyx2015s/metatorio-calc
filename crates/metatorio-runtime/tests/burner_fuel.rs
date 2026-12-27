@@ -173,9 +173,13 @@ fn disabled_rows_and_unfinished_cards_do_not_turn_into_global_fuel_errors() {
 fn preserving_an_invalid_burner_must_fail_before_writing_any_plan() {
     for located in [false, true] {
         let mut r = fixture(true, true);
-        r.state.document.projects[0]
-            .planning
-            .preserve_existing_mechanics = true;
+        let preserve = |preserve| AppMessage::Project {
+            project: P,
+            action: ProjectAction::Planning(PlanningAction::SetPreserveExistingMechanics {
+                preserve,
+            }),
+        };
+        r.dispatch(preserve(true)).unwrap();
         r.install_context("game".into(), context());
         let before = r.state.clone();
         let error = if located {
@@ -192,9 +196,7 @@ fn preserving_an_invalid_burner_must_fail_before_writing_any_plan() {
 
         // Replacing the old plan is a valid recovery. Coal is actually
         // available and covers the 600 W load through an ItemFuel column.
-        r.state.document.projects[0]
-            .planning
-            .preserve_existing_mechanics = false;
+        r.dispatch(preserve(false)).unwrap();
         if located {
             assert!(matches!(
                 r.auto_plan_universe(P, U).unwrap().status,

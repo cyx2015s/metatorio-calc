@@ -62,7 +62,7 @@ fn edit(universe: bool, a: RecipeMechanicAction) -> AppMessage {
     }
 }
 fn row(r: &Runtime, universe: bool) -> &RecipeMechanic {
-    let project = &r.state.document.projects[0];
+    let project = &r.state.document().projects[0];
     let mechanic = if universe {
         let LocatedMechanic::Local(m) = &project.universes[0].mechanics[0].mechanic else {
             panic!()
@@ -81,7 +81,7 @@ fn row(r: &Runtime, universe: bool) -> &RecipeMechanic {
 fn preferred_machine_clamp_and_project_quality_are_one_undoable_request() {
     for u in [false, true] {
         let mut r = runtime();
-        let before = r.state.document.clone();
+        let before = r.state.document().clone();
         let guard = r.edit_guard(P).unwrap();
         let msg = edit(
             u,
@@ -94,7 +94,7 @@ fn preferred_machine_clamp_and_project_quality_are_one_undoable_request() {
         assert_eq!(target.machine.id, "preferred");
         assert_eq!(target.module_config.modules.len(), 1);
         assert_eq!(row(&r, !u).machine.id, "basic");
-        let after = r.state.document.clone();
+        let after = r.state.document().clone();
         assert_eq!(
             after.projects[0].settings.quality_limit.as_deref(),
             Some("rare")
@@ -127,7 +127,7 @@ fn preferred_machine_clamp_and_project_quality_are_one_undoable_request() {
         assert_eq!(r.state.document_snapshot().as_ref(), &after);
         r.dispatch(AppMessage::History(HistoryAction::Undo))
             .unwrap();
-        assert_eq!(r.state.document, before);
+        assert_eq!(r.state.document(), &before);
         assert!(!r.state.history_status().can_undo);
         assert_eq!(
             r.dispatch_checked(&guard, msg).unwrap_err().code,
@@ -135,7 +135,7 @@ fn preferred_machine_clamp_and_project_quality_are_one_undoable_request() {
         );
         r.dispatch(AppMessage::History(HistoryAction::Redo))
             .unwrap();
-        assert_eq!(r.state.document, after);
+        assert_eq!(r.state.document(), &after);
     }
 }
 
@@ -143,7 +143,7 @@ fn preferred_machine_clamp_and_project_quality_are_one_undoable_request() {
 fn shrinking_a_machine_drops_excess_modules_in_the_same_snapshot() {
     for u in [false, true] {
         let mut r = runtime();
-        let before = r.state.document.clone();
+        let before = r.state.document().clone();
         let receipt = r
             .dispatch(edit(
                 u,
@@ -157,14 +157,14 @@ fn shrinking_a_machine_drops_excess_modules_in_the_same_snapshot() {
         assert_eq!(row(&r, u).module_config.modules.len(), 0);
         assert_eq!(row(&r, !u).module_config.modules.len(), 2);
         r.state.undo().unwrap();
-        assert_eq!(r.state.document, before);
+        assert_eq!(r.state.document(), &before);
     }
 }
 
 #[test]
 fn a_supply_edit_that_raises_quality_publishes_both_changes_at_once() {
     let mut r = runtime();
-    let before = r.state.document.clone();
+    let before = r.state.document().clone();
     let price = ExternalPrice {
         flow: DualVar::Item(IdWithQuality::new("gear", "rare")),
         penalty: 5.0,
@@ -196,7 +196,7 @@ fn a_supply_edit_that_raises_quality_publishes_both_changes_at_once() {
             })
     );
     r.state.undo().unwrap();
-    assert_eq!(r.state.document, before);
+    assert_eq!(r.state.document(), &before);
 }
 
 #[test]

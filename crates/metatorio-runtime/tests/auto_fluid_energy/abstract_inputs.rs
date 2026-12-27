@@ -9,7 +9,7 @@ fn abstract_oil() -> DualVar {
 #[test]
 fn abstract_supply_cannot_bypass_a_flow_cap_and_the_mismatch_is_explained() {
     let mut rt = make_runtime(&data(), abstract_oil(), &[(product(), 1.)]);
-    let before = rt.state.document.clone();
+    let before = rt.state.document().clone();
     let revision = rt.state.revision;
     for error in [
         rt.auto_plan(P, F).unwrap_err(),
@@ -21,7 +21,7 @@ fn abstract_supply_cannot_bypass_a_flow_cap_and_the_mismatch_is_explained() {
             "{message}"
         );
     }
-    assert_eq!(before, rt.state.document);
+    assert_eq!(&before, rt.state.document());
     assert_eq!(revision, rt.state.revision);
     another_source(&mut rt, fluid("oil", 15));
     let f = rt.auto_plan(P, F).unwrap();
@@ -65,15 +65,15 @@ fn exchangeable_external_energy_and_manual_legacy_mechanics_stay_available() {
     let u = rt.auto_plan_universe(P, U).unwrap();
     assert!(f.report.planning_notices.is_empty());
     assert!(u.report.planning_notices.is_empty());
-    let p = &rt.state.document.projects[0];
+    let p = &rt.state.document().projects[0];
     assert_eq!(p.factories[0].mechanics.len(), 1);
     assert_eq!(p.factories[0].mechanics[0].mechanic.references().fuel, None);
     // An explicit user choice to retain this hand-authored anonymous inlet
     // must preserve its pre-existing abstract semantics even with a rate cap.
-    let mut manual = make_runtime(&data(), abstract_oil(), &[(product(), 1.)]);
-    let q = &mut manual.state.document.projects[0];
+    let mut q = energy_project(abstract_oil(), &[(product(), 1.)]);
     q.factories[0].mechanics = p.factories[0].mechanics.clone();
     q.universes[0].mechanics = p.universes[0].mechanics.clone();
+    let mut manual = install(&data(), q);
     let SolveStatus::Solved { cost, .. } = manual.solve_factory(P, F).unwrap().status else {
         panic!()
     };
@@ -83,9 +83,7 @@ fn exchangeable_external_energy_and_manual_legacy_mechanics_stay_available() {
         panic!()
     };
     close(cost, 1.);
-    manual.state.document.projects[0]
-        .planning
-        .preserve_existing_mechanics = true;
+    preserve_existing(&mut manual);
     let f = manual.auto_plan(P, F).unwrap();
     let u = manual.auto_plan_universe(P, U).unwrap();
     for report in [f.report, u.report] {

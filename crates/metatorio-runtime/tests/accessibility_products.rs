@@ -24,7 +24,7 @@ fn cached_accessibility_tracks_product_dependencies_after_milestone_changes_and_
             name: "test".into(),
         }))
         .unwrap();
-    let project = runtime.state.document.projects[0].id;
+    let project = runtime.state.document().projects[0].id;
     let check = |runtime: &Runtime, ash, water, tech| {
         // 第二次读取经过结果缓存，记录的集合也必须一致。
         for _ in 0..2 {

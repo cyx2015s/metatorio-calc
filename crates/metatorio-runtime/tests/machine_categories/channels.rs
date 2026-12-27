@@ -53,7 +53,7 @@ fn fixture(machine: &str, towers: Vec<BeaconConfig>) -> Runtime {
         recipe(machine, "part")
     };
     row["module_config"] = json!(config(towers));
-    let mut rt = document(row, true);
+    let mut rt = Runtime::from_document(document(row, true));
     rt.install_context(
         "game".into(),
         profile::prepare(&raw, &rules.to_string()).unwrap().store,
@@ -91,7 +91,7 @@ fn saved_empty_towers_stop_production_preview_review_and_writeback() {
             assert_eq!(review.issues.len(), 1);
             assert!(review.issues[0].diagnostic.message.contains("AM1"));
         }
-        let p = &before.document.projects[0];
+        let p = &before.document().projects[0];
         let preview = universe::preview_universe(
             &rt.context_arc(P).unwrap(),
             p,
@@ -253,7 +253,7 @@ fn only_a_compatible_pair_can_join_the_scripted_bonus_in_either_planner() {
         ..tower(id, count)
     };
     let pair = vec![boosted("A", 1), boosted("C", 1)];
-    let mut doc = rt.state.document.clone();
+    let mut doc = rt.state.document().clone();
     let p = &mut doc.projects[0];
     #[cfg(feature = "highs")]
     {
@@ -297,7 +297,7 @@ fn only_a_compatible_pair_can_join_the_scripted_bonus_in_either_planner() {
         panic!()
     };
     assert!((cost - 11.).abs() < 1e-9, "{cost}");
-    let p = &rt.state.document.projects[0];
+    let p = &rt.state.document().projects[0];
     let LocatedMechanic::Local(local) = &p.universes[0].mechanics[0].mechanic else {
         panic!()
     };

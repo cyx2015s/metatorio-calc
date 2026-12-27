@@ -329,7 +329,7 @@ mod tests {
                 name: "p".to_string(),
             }))
             .unwrap();
-        let project = runtime.state.document.projects[0].id;
+        let project = runtime.state.document().projects[0].id;
         runtime
             .dispatch(AppMessage::Project {
                 project,

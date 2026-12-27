@@ -364,7 +364,7 @@ mod tests {
         let mut rt = Runtime::from_document(doc);
         rt.install_context("demo".into(), store);
         let result = solve_case(&mut rt, &cfg).unwrap();
-        let report = Report::new(&cfg, &rt.state.document.projects[0].factories[0], &result);
+        let report = Report::new(&cfg, &rt.state.document().projects[0].factories[0], &result);
         assert!(report.candidates_used > 0 && report.candidates_total >= report.candidates_used);
         assert_eq!(report.targets_per_sec.len(), 2);
         for item in ["automation-science-pack", "logistic-science-pack"] {
@@ -397,7 +397,7 @@ mod tests {
         let mut rt = Runtime::from_document(build_doc(&cfg));
         rt.install_context("demo".into(), store.clone());
         let solve = solve_case(&mut rt, &cfg).unwrap();
-        let project = &rt.state.document.projects[0];
+        let project = &rt.state.document().projects[0];
         let game = metatorio_runtime::solve::make_game_state(&store, project);
         let options = spec
             .logistics(&crate::LogisticsCatalog::from_store(&store, &ports, None))
@@ -440,7 +440,7 @@ mod tests {
         let mut rt = Runtime::from_document(build_doc(&cfg));
         rt.install_context("demo".into(), store.clone());
         let solve = solve_case(&mut rt, &cfg).unwrap();
-        let project = &rt.state.document.projects[0];
+        let project = &rt.state.document().projects[0];
         let game = metatorio_runtime::solve::make_game_state(&store, project);
         let options = spec
             .logistics(&crate::LogisticsCatalog::from_store(&store, &ports, None))
@@ -475,7 +475,7 @@ mod tests {
             let mut rt = Runtime::from_document(build_doc(cfg));
             rt.install_context("demo".into(), store.clone());
             let solve = solve_case(&mut rt, cfg).unwrap();
-            let project = &rt.state.document.projects[0];
+            let project = &rt.state.document().projects[0];
             let game = metatorio_runtime::solve::make_game_state(&store, project);
             let mut bp = metatorio_blueprint::dense::build_with_budget(
                 &project.factories[0],
@@ -624,7 +624,7 @@ mod tests {
         let mut rt = Runtime::from_document(build_doc(&cfg));
         rt.install_context("demo".into(), store.clone());
         let solve = solve_case(&mut rt, &cfg).unwrap();
-        let project = &rt.state.document.projects[0];
+        let project = &rt.state.document().projects[0];
         let game = metatorio_runtime::solve::make_game_state(&store, project);
         let bp = crate::build_factory_blueprint(
             &project.factories[0],

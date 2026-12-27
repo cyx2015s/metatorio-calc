@@ -23,24 +23,23 @@ pub struct View {
 impl View {
     pub fn capture(runtime: &Runtime) -> Self {
         let state = &runtime.state;
+        let document = state.document_snapshot();
         Self {
             version: runtime.input_version(),
-            document: state.document_snapshot(),
             dirty_projects: state.dirty_projects.clone(),
             history: state.history_status(),
             versions: state.generations(),
-            guards: state
-                .document
+            guards: document
                 .projects
                 .iter()
                 .map(|p| (p.id, runtime.edit_guard(p.id).expect("published project")))
                 .collect(),
-            contexts: state
-                .document
+            contexts: document
                 .projects
                 .iter()
                 .filter_map(|p| Some((p.id, runtime.context_arc(p.id).ok()?)))
                 .collect(),
+            document,
         }
     }
     pub fn guard(&self, project: ProjectId) -> Option<&EditGuard> {

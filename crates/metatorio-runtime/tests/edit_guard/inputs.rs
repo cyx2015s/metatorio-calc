@@ -5,7 +5,7 @@ use super::*;
 use metatorio_core::{DualVar, LocatedDualVar, Location};
 
 fn inputs() -> Runtime {
-    let mut doc = fixture().state.document.clone();
+    let mut doc = fixture().state.document().clone();
     let p = &mut doc.projects[0];
     fn populate<F: Clone>(
         targets: &mut Vec<FlowTarget<F>>,
@@ -109,7 +109,7 @@ fn edits(n: u64) -> [AppMessage; 6] {
 fn rapid_edits_are_independent_but_do_not_cross_an_undo_or_a_unit_change() {
     let mut r = inputs();
     let guard = r.edit_guard(P).unwrap();
-    let before = r.state.document.clone();
+    let before = r.state.document().clone();
     let messages: Vec<_> = edits(10).into_iter().chain(edits(11)).collect();
     for msg in &messages {
         assert!(
@@ -121,7 +121,7 @@ fn rapid_edits_are_independent_but_do_not_cross_an_undo_or_a_unit_change() {
     for _ in &messages {
         r.state.undo().unwrap();
     }
-    assert_eq!(r.state.document, before);
+    assert_eq!(r.state.document(), &before);
     for msg in &messages {
         stale(&mut r, &guard, msg.clone());
     }
@@ -163,7 +163,7 @@ fn a_price_or_quantity_follows_its_row_across_a_move_and_rejects_a_changed_resou
         2.
     );
     assert_eq!(
-        r.state.document.projects[0].universes[0].external_inputs[1].penalty,
+        r.state.document().projects[0].universes[0].external_inputs[1].penalty,
         2.
     );
     let current = r.edit_guard(P).unwrap();

@@ -156,7 +156,7 @@ pub(super) fn check(store: PrototypeStore, case: &str) {
     else {
         panic!("{case}: {:?}", reply.status)
     };
-    let rows = &runtime.state.document.projects[0].factories[0].mechanics;
+    let rows = &runtime.state.document().projects[0].factories[0].mechanics;
     assert_eq!(rows.len(), recipes.len() + 2);
     let cells = watts / efficiency / 800_000_000.;
     let generators = watts / power;

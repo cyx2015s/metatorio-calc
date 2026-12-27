@@ -16,7 +16,7 @@ fn an_installed_activity_can_supply_a_live_factory_without_publishing_machine_ro
     runtime
         .load_document_file(root.join("factory.metatorio"))
         .unwrap();
-    let before = runtime.state.document.clone();
+    let before = runtime.state.document_snapshot();
     let ctx = Context::default();
     metatorio_native::configure(&ctx);
     let workers = tokio::runtime::Builder::new_multi_thread()
@@ -86,9 +86,9 @@ fn an_installed_activity_can_supply_a_live_factory_without_publishing_machine_ro
     assert!(!session.show_processes);
     assert_eq!(session.revision(), revision);
     assert_eq!(
-        workers
+        &workers
             .block_on(app::get_document(&session.host()))
             .unwrap(),
-        before
+        before.as_ref()
     );
 }

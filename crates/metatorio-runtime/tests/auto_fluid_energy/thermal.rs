@@ -157,8 +157,7 @@ fn a_productivity_module_can_be_the_only_source_of_a_thermal_grade() {
         json!([{"type":"fluid","name":"steam","temperature":165,"amount":1}]);
     d["module"]["boost"] =
         json!({"category":"a","tier":1,"stack_size":10,"effect":{"productivity":0.5}});
-    let mut rt = make_runtime(
-        &d,
+    let mut p = energy_project(
         fluid("oil", 15),
         &[(
             DualVar::FluidHeat {
@@ -167,8 +166,8 @@ fn a_productivity_module_can_be_the_only_source_of_a_thermal_grade() {
             150.,
         )],
     );
-    rt.state.document.projects[0].planning.enumerate_modules =
-        vec![IdWithQuality::new("boost", "normal")];
+    p.planning.enumerate_modules = vec![IdWithQuality::new("boost", "normal")];
+    let mut rt = install(&d, p);
     // The seed returns exactly what it consumed. Only a loaded machine has
     // positive net output. 2 * 0.5 unit/s * 150 J/unit = 150 W.
     let SolveStatus::Solved { cost, .. } = rt.auto_plan(P, F).unwrap().status else {
@@ -180,6 +179,26 @@ fn a_productivity_module_can_be_the_only_source_of_a_thermal_grade() {
         panic!()
     };
     close(cost, 2.);
+}
+
+fn disable_first(rt: &mut Runtime, rows: Vec<Mechanic>) -> Vec<MechanicId> {
+    preserve_existing(rt);
+    let ids = rt
+        .state
+        .replace_factory_mechanics(P, F, rows)
+        .unwrap()
+        .created
+        .mechanics;
+    rt.dispatch(AppMessage::Factory {
+        project: P,
+        factory: F,
+        action: FactoryAction::MechanicList(MechanicListAction::SetEnabled {
+            mechanic: ids[0],
+            enabled: false,
+        }),
+    })
+    .unwrap();
+    ids
 }
 
 #[test]
@@ -216,13 +235,7 @@ fn newly_available_thermal_inlet_can_make_another_usable_spent_grade() {
             )
         })
         .unwrap();
-    let p = &mut rt.state.document.projects[0];
-    p.planning.preserve_existing_mechanics = true;
-    p.factories[0].mechanics.push(MechanicEntry {
-        id: MechanicId(99),
-        enabled: false,
-        mechanic: candidate,
-    });
+    disable_first(&mut rt, vec![candidate]);
     // Only the 165-degree plant emits usable spent fluid now. Four warmers,
     // one plant (4 steam/s -> 1 spent/s), one dryer (1 spent/s -> 50 W).
     let SolveStatus::Solved { cost, .. } = rt.auto_plan(P, F).unwrap().status else {
@@ -234,7 +247,7 @@ fn newly_available_thermal_inlet_can_make_another_usable_spent_grade() {
 #[test]
 fn a_budget_alone_can_require_an_intermediate_temperature() {
     use metatorio_runtime::analysis::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
-    let mut rt = make_runtime(&hot_output(), fluid("oil", 15), &[(product(), 1.)]);
+    let mut p = energy_project(fluid("oil", 15), &[(product(), 1.)]);
     let budget = |location| Budget {
         metric: Indicator::Linear(Box::new(LinearIndicator {
             version: 1,
@@ -254,11 +267,11 @@ fn a_budget_alone_can_require_an_intermediate_temperature() {
         max: None,
         penalty: None,
     };
-    let p = &mut rt.state.document.projects[0];
     p.factories[0].budgets.push(budget(None));
     p.universes[0]
         .budgets
         .push(budget(Some(Location::planet("nauvis"))));
+    let mut rt = install(&hot_output(), p);
     let SolveStatus::Solved { cost, .. } = rt.auto_plan(P, F).unwrap().status else {
         panic!()
     };
@@ -296,13 +309,7 @@ fn disabled_hot_output_is_not_a_local_temperature_witness() {
         .into_iter()
         .find(|m| matches!(m,Mechanic::Recipe(r) if r.recipe.id=="heat"))
         .unwrap();
-    let p = &mut rt.state.document.projects[0];
-    p.planning.preserve_existing_mechanics = true;
-    p.factories[0].mechanics.push(MechanicEntry {
-        id: MechanicId(99),
-        enabled: false,
-        mechanic: candidate,
-    });
+    disable_first(&mut rt, vec![candidate]);
     let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     assert!(
         !candidates.iter().any(
@@ -323,15 +330,9 @@ fn a_disabled_duplicate_does_not_hide_the_enabled_rows_steam_grade() {
         .into_iter()
         .find(|m| matches!(m, Mechanic::Recipe(r) if r.recipe.id == "heat"))
         .unwrap();
-    let p = &mut rt.state.document.projects[0];
-    p.planning.preserve_existing_mechanics = true;
-    for (id, enabled) in [(99, false), (100, true)] {
-        p.factories[0].mechanics.push(MechanicEntry {
-            id: MechanicId(id),
-            enabled,
-            mechanic: hot.clone(),
-        });
-    }
+    let ids = disable_first(&mut rt, vec![hot.clone(), hot.clone()]);
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
     let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     assert_eq!(candidates.iter().filter(|m| **m == hot).count(), 1);
     assert!(candidates.iter().any(
@@ -341,16 +342,8 @@ fn a_disabled_duplicate_does_not_hide_the_enabled_rows_steam_grade() {
         panic!("an enabled warmer can provide all 150 W")
     };
     close(cost, 1.);
-    let f = &rt.state.document.projects[0].factories[0];
-    assert!(
-        f.mechanics
-            .iter()
-            .any(|m| m.id == MechanicId(99) && !m.enabled)
-    );
-    assert!(
-        f.mechanics
-            .iter()
-            .any(|m| m.id == MechanicId(100) && m.enabled)
-    );
+    let f = &rt.state.document().projects[0].factories[0];
+    assert!(f.mechanics.iter().any(|m| m.id == ids[0] && !m.enabled));
+    assert!(f.mechanics.iter().any(|m| m.id == ids[1] && m.enabled));
     assert_eq!(f.mechanics.iter().filter(|m| m.mechanic == hot).count(), 2);
 }

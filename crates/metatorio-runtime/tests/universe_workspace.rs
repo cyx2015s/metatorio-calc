@@ -20,12 +20,12 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
         &mut runtime,
         json!({"scope":"application","action":{"new-project":{"name":"test"}}}),
     );
-    let p = runtime.state.document.projects[0].id;
+    let p = runtime.state.document().projects[0].id;
     dispatch(
         &mut runtime,
         json!({"scope":"project","action":{"project":p,"action":{"add-universe":{"name":"宇宙"}}}}),
     );
-    let u = runtime.state.document.projects[0].universes[0].id;
+    let u = runtime.state.document().projects[0].universes[0].id;
     let send = |runtime: &mut Runtime, action: Value| {
         dispatch(
             runtime,
@@ -60,10 +60,10 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
         runtime.state.universe(p, u).unwrap().external_inputs[0].penalty,
         2.0
     );
-    let before = runtime.state.document.clone();
+    let before = runtime.state.document().clone();
     let invalid=serde_json::from_value(json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"set-external-input-penalty":{"input":id,"penalty":-1}}}})).unwrap();
     assert!(runtime.dispatch(invalid).is_err());
-    assert_eq!(runtime.state.document, before);
+    assert_eq!(runtime.state.document(), &before);
     send(
         &mut runtime,
         json!({"set-external-input-flow":{"input":id,"flow":{"location":{"kind":"space"},"flow":"Heat"}}}),
@@ -78,12 +78,12 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
         &mut runtime,
         json!({"scope":"project","action":{"project":p,"action":{"clone-universe":{"universe":u}}}}),
     );
-    let cloned = &runtime.state.document.projects[0].universes[1];
+    let cloned = &runtime.state.document().projects[0].universes[1];
     assert_ne!(cloned.external_inputs[0].id, id);
     let mut imported = Runtime::new();
-    imported.state.import_projects(&runtime.state.document);
-    let imported_id = imported.state.document.projects[0].universes[0].external_inputs[0].id;
-    let wire = serde_json::to_value(&imported.state.document).unwrap();
+    imported.state.import_projects(runtime.state.document());
+    let imported_id = imported.state.document().projects[0].universes[0].external_inputs[0].id;
+    let wire = serde_json::to_value(imported.state.document()).unwrap();
     assert!(wire["projects"][0]["universes"][0]["external_inputs"].is_array());
     send(&mut runtime, json!({"remove-external-input":{"input":id}}));
     assert_eq!(
@@ -154,13 +154,13 @@ fn universe_editor_commands_clone_and_transfer_edits_are_undoable_and_scoped() {
         &mut runtime,
         json!({"scope":"application","action":{"new-project":{"name":"test"}}}),
     );
-    let p = runtime.state.document.projects[0].id;
-    let factory = runtime.state.document.projects[0].factories[0].clone();
+    let p = runtime.state.document().projects[0].id;
+    let factory = runtime.state.document().projects[0].factories[0].clone();
     dispatch(
         &mut runtime,
         json!({"scope":"project","action":{"project":p,"action":{"add-universe":{"name":"宇宙"}}}}),
     );
-    let u = runtime.state.document.projects[0].universes[0].id;
+    let u = runtime.state.document().projects[0].universes[0].id;
     let send = |runtime: &mut Runtime, action: Value| {
         dispatch(
             runtime,
@@ -183,11 +183,11 @@ fn universe_editor_commands_clone_and_transfer_edits_are_undoable_and_scoped() {
     assert_eq!(entries[0].mechanic, entries[1].mechanic);
     dispatch(&mut runtime, json!({"scope":"history","action":"undo"}));
     assert_eq!(runtime.state.universe(p, u).unwrap().mechanics.len(), 1);
-    assert_eq!(runtime.state.document.projects[0].factories[0], factory);
-    let before = runtime.state.document.clone();
+    assert_eq!(runtime.state.document().projects[0].factories[0], factory);
+    let before = runtime.state.document().clone();
     let invalid:AppMessage=serde_json::from_value(json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"set-transport-item":{"mechanic":m,"item":{"id":"missing","quality":"normal"}}}}})).unwrap();
     assert!(runtime.dispatch(invalid).is_err());
-    assert_eq!(runtime.state.document, before);
+    assert_eq!(runtime.state.document(), &before);
 }
 
 #[test]
@@ -197,12 +197,12 @@ fn universe_expression_reordering_uses_the_same_wire_contract_as_shared_panels()
         &mut runtime,
         json!({"scope":"application","action":{"new-project":{"name":"test"}}}),
     );
-    let p = runtime.state.document.projects[0].id;
+    let p = runtime.state.document().projects[0].id;
     dispatch(
         &mut runtime,
         json!({"scope":"project","action":{"project":p,"action":{"add-universe":{"name":"宇宙"}}}}),
     );
-    let u = runtime.state.document.projects[0].universes[0].id;
+    let u = runtime.state.document().projects[0].universes[0].id;
     let send = |runtime: &mut Runtime, action: Value| {
         dispatch(
             runtime,

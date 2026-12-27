@@ -165,7 +165,7 @@ fn cleanup_also_prevents_losing_a_borrowed_input_in_relaxed_supply_mode() {
         };
         assert_eq!(solved.report.temperature_witnesses, Some(1));
         assert_eq!(rt.state.revision, revision);
-        assert!(!rt.state.document.projects[0].factories[0].strict_source);
+        assert!(!rt.state.document().projects[0].factories[0].strict_source);
         close(cost(&mut rt), 0.);
     }
 }
@@ -180,12 +180,12 @@ fn budget(metric: Indicator) -> Budget {
 }
 
 fn check_history(rt: &mut Runtime, before: AppDocument) {
-    let after = rt.state.document.clone();
+    let after = rt.state.document().clone();
     assert_ne!(before, after);
     rt.state.undo().unwrap();
-    assert_eq!(rt.state.document, before);
+    assert_eq!(rt.state.document(), &before);
     rt.state.redo().unwrap();
-    assert_eq!(rt.state.document, after);
+    assert_eq!(rt.state.document(), &after);
 }
 
 // These checks distinguish an exactly idle witness from an arbitrarily
@@ -233,12 +233,12 @@ fn cleanup_preserves_required_temperature_ids_but_removes_other_idle_mechanisms(
             universe: UNIVERSE,
             action,
         };
-        let before = rt.state.document.clone();
+        let before = rt.state.document().clone();
         let CommandEffect::Solve(result) = rt.run_command(&f).unwrap() else {
             panic!()
         };
         assert_eq!(result.report.temperature_witnesses, Some(1));
-        let ids: Vec<_> = rt.state.document.projects[0].factories[0]
+        let ids: Vec<_> = rt.state.document().projects[0].factories[0]
             .mechanics
             .iter()
             .map(|e| e.id.0)
@@ -247,12 +247,12 @@ fn cleanup_preserves_required_temperature_ids_but_removes_other_idle_mechanisms(
         close(result.report.budgets[0].value, 1.);
         check_history(&mut rt, before);
         close(cost(&mut rt), 1.);
-        let before = rt.state.document.clone();
+        let before = rt.state.document().clone();
         let CommandEffect::UniverseSolve(result) = rt.run_command(&u).unwrap() else {
             panic!()
         };
         assert_eq!(result.report.temperature_witnesses, Some(1));
-        let ids: Vec<_> = rt.state.document.projects[0].universes[0]
+        let ids: Vec<_> = rt.state.document().projects[0].universes[0]
             .mechanics
             .iter()
             .map(|e| e.id.0)
@@ -281,7 +281,7 @@ fn stale_or_cancelled_cleanup_cannot_remove_later_edits() {
         .prepare_cleanup(CleanupAction::RemoveUnused)
         .unwrap();
     save(&mut rt, vec![budget(Indicator::Machines)]);
-    let before = rt.state.document.clone();
+    let before = rt.state.document().clone();
     let revision = rt.state.revision;
     assert!(stale.apply(&mut rt).is_err());
     let pending = snapshot(&rt)
@@ -295,7 +295,7 @@ fn stale_or_cancelled_cleanup_cannot_remove_later_edits() {
             .scope(|| snapshot(&rt).prepare_cleanup(CleanupAction::RemoveUnused))
             .is_err()
     );
-    assert_eq!(rt.state.document, before);
+    assert_eq!(rt.state.document(), &before);
     assert_eq!(rt.state.revision, revision);
 }
 
@@ -316,12 +316,12 @@ fn unused_remote_cards_can_be_removed_without_invalidating_natural_supply_budget
                 });
                 doc.budgets = vec![budget(resource_metric(linear))];
             });
-            let before = rt.state.document.clone();
+            let before = rt.state.document().clone();
             let result = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap();
             assert!(matches!(result.status, UniverseSolveStatus::Solved { .. }));
             close(result.report.budgets[0].value, 0.);
             assert_eq!(
-                rt.state.document.projects[0].universes[0].mechanics.len(),
+                rt.state.document().projects[0].universes[0].mechanics.len(),
                 1
             );
             check_history(&mut rt, before);
@@ -373,7 +373,7 @@ fn automatic_plans_preserve_only_a_needed_zero_load_temperature_witness() {
                         });
                     }
                 });
-                let before = rt.state.document.clone();
+                let before = rt.state.document().clone();
                 let f = rt.auto_plan(PROJECT, FACTORY).unwrap();
                 let SolveStatus::Solved {
                     cost: objective, ..
@@ -388,12 +388,12 @@ fn automatic_plans_preserve_only_a_needed_zero_load_temperature_witness() {
                     close(f.report.budgets[0].value, 1.);
                 }
                 assert_eq!(
-                    rt.state.document.projects[0].factories[0].mechanics.len(),
+                    rt.state.document().projects[0].factories[0].mechanics.len(),
                     2
                 );
                 check_history(&mut rt, before);
                 close(cost(&mut rt), 1.);
-                let before = rt.state.document.clone();
+                let before = rt.state.document().clone();
                 let u = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap();
                 let UniverseSolveStatus::Solved {
                     cost: objective, ..
@@ -407,7 +407,7 @@ fn automatic_plans_preserve_only_a_needed_zero_load_temperature_witness() {
                 if budgeted {
                     close(u.report.budgets[0].value, 1.);
                 }
-                let entries = &rt.state.document.projects[0].universes[0].mechanics;
+                let entries = &rt.state.document().projects[0].universes[0].mechanics;
                 assert_eq!(entries.len(), 2);
                 assert!(
                     entries
@@ -438,10 +438,10 @@ fn disabled_factory_candidate_is_not_resurrected_to_supply_a_temperature() {
                     p.factories[0].budgets = vec![budget(Indicator::Machines)];
                 }
             });
-            let before = rt.state.document.clone();
+            let before = rt.state.document().clone();
             let revision = rt.state.revision;
             assert!(rt.auto_plan(PROJECT, FACTORY).is_err());
-            assert_eq!(rt.state.document, before);
+            assert_eq!(rt.state.document(), &before);
             assert_eq!(rt.state.revision, revision);
         }
     }
@@ -461,7 +461,7 @@ fn a_target_already_naming_its_grade_needs_no_temperature_witness() {
         assert!(matches!(f.status, SolveStatus::Solved { .. }));
         assert_eq!(f.report.temperature_witnesses, None);
         assert_eq!(
-            rt.state.document.projects[0].factories[0].mechanics.len(),
+            rt.state.document().projects[0].factories[0].mechanics.len(),
             1
         );
     }
@@ -475,7 +475,7 @@ fn applying_a_candidate_vertex_retains_its_temperature_support() {
         AnalysisScope::Universe(UNIVERSE),
     ] {
         let mut rt = setup(vertex_solvers().next().unwrap(), false, true, |_| {});
-        let before = rt.state.document.clone();
+        let before = rt.state.document().clone();
         let query = frontier(Indicator::Machines, vec![]);
         let snapshot = rt.analysis_snapshot(PROJECT, scope).unwrap();
         let report = snapshot.analyze(true, &query, |_, _| {}).unwrap();
@@ -513,7 +513,7 @@ fn an_axis_can_measure_a_real_remote_source_before_any_budget_has_been_saved() {
             }),
         });
     });
-    let before = rt.state.document.clone();
+    let before = rt.state.document().clone();
     let query = frontier(resource_metric(true), vec![]);
     let snapshot = rt
         .analysis_snapshot(PROJECT, AnalysisScope::Universe(UNIVERSE))
@@ -551,11 +551,11 @@ fn measuring_a_supply_never_unlocks_a_planet_or_creates_a_nonexistent_source() {
             };
             project.universes[0].budgets = vec![budget(metric)];
         });
-        let before = rt.state.document.clone();
+        let before = rt.state.document().clone();
         let revision = rt.state.revision;
         let e = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap_err();
         assert!(e.to_string().contains("外部供给列"), "{e}");
-        assert_eq!(rt.state.document, before);
+        assert_eq!(rt.state.document(), &before);
         assert_eq!(rt.state.revision, revision);
     }
 }
@@ -574,11 +574,11 @@ fn a_temperature_witness_must_be_eligible_at_the_same_location() {
                     u.budgets = vec![budget(resource_metric(false))];
                 }
             });
-            let before = rt.state.document.clone();
+            let before = rt.state.document().clone();
             let revision = rt.state.revision;
             assert!(rt.auto_plan_universe(PROJECT, UNIVERSE).is_err());
             assert_eq!(rt.state.revision, revision);
-            assert_eq!(rt.state.document, before);
+            assert_eq!(rt.state.document(), &before);
         }
     }
 }
@@ -648,7 +648,7 @@ fn dense_backend_replays_without_cutting_small_positive_amounts() {
             panic!("{f:?}")
         };
         close(objective, 1.);
-        let entries = &rt.state.document.projects[0].factories[0].mechanics;
+        let entries = &rt.state.document().projects[0].factories[0].mechanics;
         assert!(entries.iter().any(|e| e.mechanic == recipe("witness")));
         assert_eq!(
             entries.len(),
@@ -663,7 +663,7 @@ fn dense_backend_replays_without_cutting_small_positive_amounts() {
             panic!("{u:?}")
         };
         close(objective, 1.);
-        let entries = &rt.state.document.projects[0].universes[0].mechanics;
+        let entries = &rt.state.document().projects[0].universes[0].mechanics;
         assert!(entries.iter().any(|e|matches!(&e.mechanic,LocatedMechanic::Local(local) if local.location==Location::planet("nauvis") && local.mechanic==recipe("witness"))));
         assert_eq!(
             entries.len(),

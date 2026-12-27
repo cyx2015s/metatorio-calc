@@ -175,9 +175,9 @@ async fn success(asset: &str, args: Value) {
     let state = finish(&mcp, &ids).await;
     assert_solved(&mcp, &ids, &state);
     let runtime = mcp.host.state().runtime.lock().unwrap();
-    assert_eq!(runtime.state.document.projects.len(), 1);
-    assert_eq!(runtime.state.document.projects[0].factories.len(), 1);
-    let project = &runtime.state.document.projects[0];
+    assert_eq!(runtime.state.document().projects.len(), 1);
+    assert_eq!(runtime.state.document().projects[0].factories.len(), 1);
+    let project = &runtime.state.document().projects[0];
     let factory = &project.factories[0];
     if let Some(name) = args["project_name"].as_str() {
         assert_eq!(project.name, name);
@@ -322,7 +322,7 @@ async fn simultaneous_same_request_id_creates_only_one_project() {
             .lock()
             .unwrap()
             .state
-            .document
+            .document()
             .projects
             .len(),
         1
@@ -348,8 +348,8 @@ async fn concurrent_distinct_requests_do_not_overwrite_each_other() {
     assert_solved(&mcp, &a, &a_state);
     assert_solved(&mcp, &b, &b_state);
     let runtime = mcp.host.state().runtime.lock().unwrap();
-    assert_eq!(runtime.state.document.projects.len(), 2);
-    for project in &runtime.state.document.projects {
+    assert_eq!(runtime.state.document().projects.len(), 2);
+    for project in &runtime.state.document().projects {
         assert_eq!(project.factories.len(), 1);
         assert_eq!(project.factories[0].targets.len(), 1);
     }
@@ -387,7 +387,7 @@ async fn concurrent_same_request_id_applies_dispatch_once() {
         .lock()
         .unwrap()
         .state
-        .document
+        .document()
         .projects
         .len();
     assert_eq!(projects, 1, "并发同 request_id 只应建一个项目");
@@ -416,7 +416,7 @@ async fn dispatch_new_project_returns_its_empty_factory_and_replays_ids() {
     assert_eq!(a["created"], b["created"]);
     assert_eq!(b["idempotent_replay"], true);
     let runtime = mcp.host.state().runtime.lock().unwrap();
-    let projects = &runtime.state.document.projects;
+    let projects = &runtime.state.document().projects;
     assert_eq!(projects.len(), 1);
     assert_eq!(
         projects[0].id.0,
@@ -528,7 +528,7 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
     assert_eq!(read(), doc);
     let replay = payload(mcp.dispatch(args(500.01)).await.unwrap());
     assert_eq!(replay["idempotent_replay"], true);
-    assert_eq!(state.runtime.lock().unwrap().state.document, doc);
+    assert_eq!(state.runtime.lock().unwrap().state.document(), &doc);
     crate::app::dispatch(&mcp.host, AppMessage::History(HistoryAction::Redo))
         .await
         .unwrap();
@@ -604,7 +604,7 @@ async fn scripted_area_crosses_real_mcp_preview_commit_and_desktop_undo() {
     );
     assert_eq!(point["inspections"].as_array().unwrap().len(), 1);
     assert!(!path.exists());
-    assert_eq!(state.runtime.lock().unwrap().state.document, doc);
+    assert_eq!(state.runtime.lock().unwrap().state.document(), &doc);
     let choice = || {
         Parameters(FrontierSelection {
             run_id: "layout".into(),
@@ -696,7 +696,7 @@ async fn nonfinite_target_rates_are_rejected_before_mutation() {
                 .lock()
                 .unwrap()
                 .state
-                .document
+                .document()
                 .projects
                 .is_empty()
         );
@@ -720,7 +720,7 @@ async fn missing_active_context_rejects_without_creating_documents() {
             .lock()
             .unwrap()
             .state
-            .document
+            .document()
             .projects
             .is_empty()
     );
@@ -870,7 +870,7 @@ async fn request_id_replay_before_and_after_completion() {
     assert_eq!(start(&mcp, args).await, expected);
     let runtime = mcp.host.state().runtime.lock().unwrap();
     assert_eq!(runtime.state.revision, revision);
-    assert_eq!(runtime.state.document.projects.len(), 1);
+    assert_eq!(runtime.state.document().projects.len(), 1);
 }
 
 #[tokio::test]
@@ -924,7 +924,7 @@ async fn invalid_configuration_is_atomic_and_retryable() {
                 .lock()
                 .unwrap()
                 .state
-                .document
+                .document()
                 .projects
                 .is_empty(),
             "invalid call left a partial project: {args}"

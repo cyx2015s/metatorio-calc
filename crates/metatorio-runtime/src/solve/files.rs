@@ -219,10 +219,10 @@ impl Runtime {
     }
 
     pub fn document_for_save(&self, project: ProjectId) -> Result<AppDocument, RuntimeError> {
-        supported_version(self.state.document.schema_version)?;
+        supported_version(self.state.document().schema_version)?;
         let mut document = AppDocument {
             schema_version: DOCUMENT_SCHEMA_VERSION,
-            projects: vec![self.state.project(project)?.clone()],
+            projects: vec![self.state.export_project(project)?],
         };
         document.update_schema_version();
         Ok(document)
@@ -436,7 +436,7 @@ mod tests {
                     rt.import_project_file(parsed).unwrap();
                     eprintln!(
                         "legacy: {} factories",
-                        rt.state.document.projects[0].factories.len()
+                        rt.state.document().projects[0].factories.len()
                     );
                 } else {
                     measure(raw, 3, &path.to_string_lossy());

@@ -207,11 +207,11 @@ async fn open(host: &Arc<dyn Host>, path: String, bind: bool) -> Result<ProjectF
                 "读取旧版工程「{path}」期间游戏数据已切换，请重新打开。"
             ));
         }
-        let first = runtime.state.document.projects.len();
+        let first = runtime.state.document().projects.len();
         runtime
             .import_project_file(value)
             .map_err(|error| format!("导入工程「{path}」失败：{error}"))?;
-        let projects = runtime.state.document.projects[first..]
+        let projects = runtime.state.document().projects[first..]
             .iter()
             .map(|project| project.id)
             .collect::<Vec<_>>();

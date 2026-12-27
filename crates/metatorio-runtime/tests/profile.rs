@@ -226,10 +226,10 @@ fn enabled_conflicts_fail_before_planning_and_are_repairable_in_sync() {
                 .unwrap();
             rt.dispatch(AppMessage::History(HistoryAction::Undo))
                 .unwrap();
-            assert_eq!(rt.state.document, disabled.document);
+            assert_eq!(rt.state.document(), disabled.document());
             rt.dispatch(AppMessage::History(HistoryAction::Undo))
                 .unwrap();
-            assert_eq!(rt.state.document, before.document);
+            assert_eq!(rt.state.document(), before.document());
         }
     }
 }
@@ -288,7 +288,7 @@ fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
         recipe: "basic".into(),
     }))
     .unwrap();
-    let settings = &rt.state.document.projects[0].settings;
+    let settings = &rt.state.document().projects[0].settings;
     assert!(settings.recipe_productivity.is_empty() && settings.milestones.is_empty());
 }
 
@@ -328,7 +328,7 @@ fn a_hard_cap_cannot_disappear_or_migrate_to_the_replacement() {
         plan: None,
     })));
     // Imported project bypasses editor validation, but execution must still fail.
-    let mut doc = rt.state.document.clone();
+    let mut doc = rt.state.document().clone();
     doc.projects[0].factories[0].budgets = ordinary;
     doc.projects[0].universes[0].budgets = located;
     rt.state =
@@ -346,13 +346,13 @@ fn a_hard_cap_cannot_disappear_or_migrate_to_the_replacement() {
         let snapshot = rt.analysis_snapshot(P, scope).unwrap();
         rejected(snapshot.analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {}));
     }
-    assert_eq!(rt.state.document, doc);
+    assert_eq!(rt.state.document(), &doc);
 }
 
 #[test]
 fn preserve_mode_keeps_disabled_retired_rows_verbatim_and_uses_only_the_new_route() {
     let mut rt = runtime("basic", "fixed", false, true);
-    let previous = rt.state.document.clone();
+    let previous = rt.state.document().clone();
     let all = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     assert!(
         all.iter()
@@ -373,7 +373,7 @@ fn preserve_mode_keeps_disabled_retired_rows_verbatim_and_uses_only_the_new_rout
         rt.auto_plan_universe(P, U).unwrap().status,
         UniverseSolveStatus::Solved { .. }
     ));
-    let project = &rt.state.document.projects[0];
+    let project = &rt.state.document().projects[0];
     let ordinary = &project.factories[0].mechanics;
     let located = &project.universes[0].mechanics;
     assert_eq!(ordinary[0], previous.projects[0].factories[0].mechanics[0]);

@@ -22,7 +22,7 @@ fn setup() -> (Runtime, ProjectId, FactoryId) {
             name: "test".into(),
         }))
         .unwrap();
-    let project = runtime.state.document.projects[0].id;
+    let project = runtime.state.document().projects[0].id;
     runtime
         .dispatch(AppMessage::Project {
             project,

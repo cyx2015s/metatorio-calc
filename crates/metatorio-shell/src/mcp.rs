@@ -428,7 +428,7 @@ impl MetatorioMcp {
             })?;
             let revision = runtime.state.revision;
             let snapshot = match (project, factory) {
-                (None, _) => DocSnapshot::Document(runtime.state.document.clone()),
+                (None, _) => DocSnapshot::Document(runtime.state.document_snapshot()),
                 (Some(p), None) => DocSnapshot::Project(
                     runtime
                         .state
@@ -1392,9 +1392,9 @@ fn verify_expansion_read(
     verify_solve_read(guard, current.revision, Some(current.context_generation))
 }
 
-/// `get_planning_state` 的读取层级（锁内只克隆，序列化在锁外）。
+/// `get_planning_state` 的读取层级。文档索引共享快照，分页和序列化都在锁外。
 enum DocSnapshot {
-    Document(metatorio_runtime::AppDocument),
+    Document(Arc<metatorio_runtime::AppDocument>),
     Project(metatorio_runtime::ProjectDocument),
     Factory {
         project: u64,
@@ -3166,7 +3166,8 @@ mod tests {
         .resolve();
 
         // 文档层：项目索引（没有工厂/机制明细）。
-        let (value, report) = planning_state_value(&DocSnapshot::Document(document), page);
+        let (value, report) =
+            planning_state_value(&DocSnapshot::Document(Arc::new(document)), page);
         assert_eq!(value["level"], "document");
         assert_eq!(value["projects"].as_array().unwrap().len(), 1);
         assert!(

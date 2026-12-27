@@ -2,13 +2,17 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     document::AppDocument,
     id::{FactoryId, ProjectId, UniverseId},
-    message::AppMessage,
+    message::{AppMessage, PlanningAction, ProjectAction, UniverseAction},
     solve::Runtime,
 };
 use serde_json::{Value, json};
 
 fn setup(factory: Value, universe: Value) -> Runtime {
-    let doc:AppDocument=serde_json::from_value(json!({"projects":[{"id":1,"settings":{"all_accessible":true,"solver":"microlp"},"planning":{"preserve_existing_mechanics":true},"factories":[factory],"universes":[universe]}]})).unwrap();
+    setup_with(factory, universe, true)
+}
+
+fn setup_with(factory: Value, universe: Value, preserve: bool) -> Runtime {
+    let doc:AppDocument=serde_json::from_value(json!({"projects":[{"id":1,"settings":{"all_accessible":true,"solver":"microlp"},"planning":{"preserve_existing_mechanics":preserve},"factories":[factory],"universes":[universe]}]})).unwrap();
     let mut r = Runtime::from_document(doc);
     r.install_context("audit".into(),PrototypeStore::load(&json!({
   "item":{"ore":{"stack_size":100},"plate":{"stack_size":100}},
@@ -59,40 +63,28 @@ fn expression_conversion_parity() {
 #[test]
 fn equivalent_replacement_plan_preserves_original_ids_without_history_noise() {
     let item = json!({"Item":{"id":"plate","quality":"normal"}});
-    let mut runtime = setup(
+    let mut runtime = setup_with(
         json!({"id":2}),
         json!({"id":3,"strict_source":true,"mechanics":[{"id":20,"mechanic":{"type":"local","location":location(),"mechanic":local()}}],"targets":[{"id":21,"flow":{"location":location(),"flow":item},"amount":1}],"external_inputs":[{"id":22,"flow":{"location":location(),"flow":{"Item":{"id":"ore","quality":"normal"}}},"penalty":0},{"id":23,"flow":{"location":location(),"flow":"Electricity"},"penalty":0}]}),
+        false,
     );
-    runtime.state.document.projects[0]
-        .planning
-        .preserve_existing_mechanics = false;
-    let before = runtime.state.document.clone();
+    let before = runtime.state.document().clone();
     runtime
         .auto_plan_universe(ProjectId(1), UniverseId(3))
         .unwrap();
-    assert_eq!(runtime.state.document, before);
+    assert_eq!(runtime.state.document(), &before);
     assert_eq!(runtime.state.revision, 0);
     assert!(!runtime.state.history_status().can_undo);
 }
 #[test]
 fn edit_side_effects_parity() {
-    let mut r = setup(
-        json!({"id":2,"mechanics":[{"id":10,"mechanic":local()}]}),
-        json!({"id":3,"mechanics":[{"id":20,"mechanic":{"type":"local","location":location(),"mechanic":local()}}]}),
-    );
     // Blank machine in both documents, then set it through the normal command.
-    if let metatorio_core::Mechanic::Recipe(m) =
-        &mut r.state.document.projects[0].factories[0].mechanics[0].mechanic
-    {
-        m.machine.id.clear();
-    }
-    if let metatorio_core::LocatedMechanic::Local(m) =
-        &mut r.state.document.projects[0].universes[0].mechanics[0].mechanic
-    {
-        if let metatorio_core::Mechanic::Recipe(m) = &mut m.mechanic {
-            m.machine.id.clear();
-        }
-    }
+    let mut blank = local();
+    blank["machine"]["id"] = json!("");
+    let mut r = setup(
+        json!({"id":2,"mechanics":[{"id":10,"mechanic":blank}]}),
+        json!({"id":3,"mechanics":[{"id":20,"mechanic":{"type":"local","location":location(),"mechanic":blank}}]}),
+    );
     let action =
         json!({"recipe":{"set-machine":{"machine":{"id":"assembler","quality":"normal"}}}});
     let a=r.dispatch(serde_json::from_value::<AppMessage>(json!({"scope":"factory","action":{"project":1,"factory":2,"action":{"mechanic":{"mechanic":10,"action":action}}}})).unwrap()).unwrap();
@@ -110,7 +102,7 @@ fn auto_plan_commit_parity() {
     let rev = r.state.revision;
     let before = r.state.history_status();
     let result = r.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
-    let u = &r.state.document.projects[0].universes[0];
+    let u = &r.state.document().projects[0].universes[0];
     println!(
         "AUTO revision {} -> {}; dirty={:?}; undo {} -> {}; strict={}; original_disabled_preserved={}; report_candidates={}; status={:?}",
         rev,
@@ -129,17 +121,20 @@ fn auto_plan_commit_parity() {
     assert!(r.state.history_status().can_undo);
     assert!(u.strict_source);
     assert!(u.mechanics.iter().any(|e| e.id.0 == 20 && !e.enabled));
-    let after = r.state.document.clone();
+    let after = r.state.document().clone();
     let rev = r.state.revision;
     r.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
     assert_eq!(r.state.revision, rev);
-    assert_eq!(r.state.document, after);
+    assert_eq!(r.state.document(), &after);
     let undone = r
         .dispatch(serde_json::from_value(json!({"scope":"history","action":"undo"})).unwrap())
         .unwrap();
     assert_eq!(undone.history.focus.unwrap().universe, Some(UniverseId(3)));
-    assert_eq!(r.state.document.projects[0].universes[0].mechanics.len(), 1);
-    assert!(!r.state.document.projects[0].universes[0].strict_source);
+    assert_eq!(
+        r.state.document().projects[0].universes[0].mechanics.len(),
+        1
+    );
+    assert!(!r.state.document().projects[0].universes[0].strict_source);
 }
 #[test]
 fn invalid_location_parity() {
@@ -164,10 +159,21 @@ fn rare_transfer_candidate_parity() {
     let universe = json!({"id":3,"strict_source":true,"mechanics":[{"id":20,"mechanic":{"type":"rocket-export","location":location(),"item":{"id":"plate","quality":"rare"}}}],"targets":[{"id":30,"flow":{"location":{"kind":"space"},"flow":plate},"amount":1}],"external_inputs":[{"id":31,"flow":{"location":location(),"flow":plate},"penalty":0},{"id":32,"flow":{"location":location(),"flow":"RocketWeightCapacity"},"penalty":0}]});
     let mut r = setup(json!({"id":2}), universe);
     let before = r.solve_universe(ProjectId(1), UniverseId(3)).unwrap();
-    r.state.document.projects[0]
-        .planning
-        .preserve_existing_mechanics = false;
-    r.state.document.projects[0].universes[0].mechanics.clear();
+    r.dispatch(AppMessage::Project {
+        project: ProjectId(1),
+        action: ProjectAction::Planning(PlanningAction::SetPreserveExistingMechanics {
+            preserve: false,
+        }),
+    })
+    .unwrap();
+    r.dispatch(AppMessage::Universe {
+        project: ProjectId(1),
+        universe: UniverseId(3),
+        action: UniverseAction::RemoveMechanic {
+            mechanic: metatorio_runtime::MechanicId(20),
+        },
+    })
+    .unwrap();
     let after = r.auto_plan_universe(ProjectId(1), UniverseId(3));
     println!(
         "RARE_TRANSFER manual={:?} automatic={:?}",
@@ -219,7 +225,7 @@ fn universe_cleanup_is_one_undoable_commit_and_keeps_tiny_support() {
         json!({"id":2}),
         json!({"id":3,"mechanics":[{"id":20,"mechanic":{"type":"local","location":location(),"mechanic":local()}},{"id":21,"mechanic":{"type":"local","location":location(),"mechanic":local()}}]}),
     );
-    let before = runtime.state.document.clone();
+    let before = runtime.state.document().clone();
     let revision = runtime.state.revision;
     runtime
         .state
@@ -234,7 +240,7 @@ fn universe_cleanup_is_one_undoable_commit_and_keeps_tiny_support() {
         .unwrap();
     assert_eq!(runtime.state.revision, revision + 1);
     assert_eq!(
-        runtime.state.document.projects[0].universes[0]
+        runtime.state.document().projects[0].universes[0]
             .mechanics
             .len(),
         1
@@ -242,7 +248,7 @@ fn universe_cleanup_is_one_undoable_commit_and_keeps_tiny_support() {
     runtime
         .dispatch(serde_json::from_value(json!({"scope":"history","action":"undo"})).unwrap())
         .unwrap();
-    assert_eq!(runtime.state.document, before);
+    assert_eq!(runtime.state.document(), &before);
 }
 
 #[test]
@@ -271,7 +277,7 @@ fn headless_cleanup_executes_the_universe_command() {
         json!({"id":2}),
         json!({"id":3,"strict_source":true,"mechanics":[{"id":20,"mechanic":{"type":"local","location":location(),"mechanic":local()}},{"id":21,"mechanic":{"type":"local","location":location(),"mechanic":local()}}],"targets":[{"id":22,"flow":{"location":location(),"flow":{"Item":{"id":"plate","quality":"normal"}}},"amount":1}],"external_inputs":[{"id":23,"flow":{"location":location(),"flow":{"Item":{"id":"ore","quality":"normal"}}},"penalty":0},{"id":24,"flow":{"location":location(),"flow":"Electricity"},"penalty":0}]}),
     );
-    let before = runtime.state.document.clone();
+    let before = runtime.state.document().clone();
     let effect = runtime
         .run_command(&metatorio_runtime::RuntimeCommand::CleanupUniverse {
             project: ProjectId(1),
@@ -284,7 +290,7 @@ fn headless_cleanup_executes_the_universe_command() {
         metatorio_runtime::solve::CommandEffect::Mutated
     ));
     assert_eq!(
-        runtime.state.document.projects[0].universes[0]
+        runtime.state.document().projects[0].universes[0]
             .mechanics
             .len(),
         1
@@ -292,7 +298,7 @@ fn headless_cleanup_executes_the_universe_command() {
     runtime
         .dispatch(serde_json::from_value(json!({"scope":"history","action":"undo"})).unwrap())
         .unwrap();
-    assert_eq!(runtime.state.document, before);
+    assert_eq!(runtime.state.document(), &before);
 }
 
 #[test]
@@ -302,7 +308,14 @@ fn unsupported_backend_is_not_relabelled_as_infeasible() {
         json!({"id":2}),
         json!({"id":3,"targets":[{"id":20,"flow":{"location":location(),"flow":{"Item":{"id":"plate","quality":"normal"}}},"amount":1}]}),
     );
-    runtime.state.document.projects[0].settings.solver = metatorio_solver::LpSolver::Clarabel;
+    runtime
+        .dispatch(AppMessage::Project {
+            project: ProjectId(1),
+            action: ProjectAction::SetSolver {
+                solver: metatorio_solver::LpSolver::Clarabel,
+            },
+        })
+        .unwrap();
     let error = runtime
         .auto_plan_universe(ProjectId(1), UniverseId(3))
         .unwrap_err();

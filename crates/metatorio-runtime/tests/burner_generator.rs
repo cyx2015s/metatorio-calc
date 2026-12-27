@@ -26,6 +26,10 @@ fn data() -> Value {
 }
 
 fn runtime(data: &Value, target: f64) -> Runtime {
+    with_target(data, DualVar::Electricity, target)
+}
+
+fn with_target(data: &Value, flow: DualVar, target: f64) -> Runtime {
     let here = Location::planet("nauvis");
     let source = DualVar::Item(IdWithQuality::from("charged"));
     let mut rt = Runtime::from_document(serde_json::from_value(json!({"projects":[{
@@ -33,10 +37,10 @@ fn runtime(data: &Value, target: f64) -> Runtime {
         "planning":{"preserve_existing_mechanics":false},
         "factories":[{"id":F,"settings":{"planet":"nauvis"},"strict_source":true,
             "external_inputs":[{"id":4,"flow":source,"penalty":800.}],
-            "targets":[{"id":5,"flow":DualVar::Electricity,"amount":target}]}],
+            "targets":[{"id":5,"flow":flow,"amount":target}]}],
         "universes":[{"id":U,"strict_source":true,
             "external_inputs":[{"id":6,"flow":LocatedDualVar::new(here.clone(),source),"penalty":800.}],
-            "targets":[{"id":7,"flow":LocatedDualVar::new(here,DualVar::Electricity),"amount":target}]}]
+            "targets":[{"id":7,"flow":LocatedDualVar::new(here,flow),"amount":target}]}]
     }]})).unwrap());
     rt.install_context("power".into(), PrototypeStore::load(data).unwrap());
     rt
@@ -72,7 +76,7 @@ fn both_scopes_dispatch_by_prototype_and_pay_for_the_fuel() {
             panic!("{f:?}")
         };
         check_cost(cost, expected_cost);
-        let p = &rt.state.document.projects[0];
+        let p = &rt.state.document().projects[0];
         let rows = &p.factories[0].mechanics;
         assert_eq!(rows.len(), 2);
         for row in rows {
@@ -121,12 +125,7 @@ fn both_scopes_dispatch_by_prototype_and_pay_for_the_fuel() {
 }
 
 fn spent_target(data: &Value) -> Runtime {
-    let mut rt = runtime(data, 1.);
-    let p = &mut rt.state.document.projects[0];
-    let spent = DualVar::Item("spent".into());
-    p.factories[0].targets[0].flow = spent.clone();
-    p.universes[0].targets[0].flow.flow = spent;
-    rt
+    with_target(data, DualVar::Item("spent".into()), 1.)
 }
 
 #[test]
@@ -155,13 +154,18 @@ fn spent_fuel_requires_a_sink_on_both_sides_of_the_compatibility_link() {
     check_cost(cost, expected);
     // With a real generator still present, an exact 111 MW target cannot
     // coexist with the full 1/s of spent fuel.
-    let p = &mut rt.state.document.projects[0];
-    let f = &mut p.factories[0];
-    let mut power = f.targets[0].clone();
-    power.flow = DualVar::Electricity;
-    power.id = TargetId(100);
-    power.amount = 111_000_000.;
-    f.targets.push(power);
+    rt.dispatch(AppMessage::Factory {
+        project: P,
+        factory: F,
+        action: FactoryAction::Target(TargetAction::Add {
+            target: FlowTarget {
+                id: TargetId(100),
+                flow: DualVar::Electricity,
+                amount: 111_000_000.,
+            },
+        }),
+    })
+    .unwrap();
     assert!(matches!(
         rt.solve_factory(P, F).unwrap().status,
         SolveStatus::NotSolved { .. }

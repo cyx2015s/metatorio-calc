@@ -129,7 +129,7 @@ fn reject(rt: &mut Runtime, msg: AppMessage) {
         "accepted invalid edit {msg:?}"
     );
     assert_eq!(rt.input_version(), version);
-    assert_eq!(rt.state.document, before.document);
+    assert_eq!(rt.state.document(), before.document());
     assert_eq!(rt.state.history_status(), before.history_status());
     assert_eq!(rt.state.dirty_projects, before.dirty_projects);
 }
@@ -143,14 +143,14 @@ fn both_scopes_match_individual_edits_with_one_history_step() {
         let setup = || {
             let mut r = runtime();
             if !raised {
-                let mut doc = r.state.document.clone();
+                let mut doc = r.state.document().clone();
                 doc.projects[0].settings.quality_limit = Some("rare".into());
                 r.state = RuntimeState::new(doc);
             }
             r
         };
         let mut rt = setup();
-        let before = rt.state.document.clone();
+        let before = rt.state.document().clone();
         let target = config();
         let mut reference = setup();
         let mut issue = |action| reference.dispatch(edit(row, action)).unwrap();
@@ -215,27 +215,27 @@ fn both_scopes_match_individual_edits_with_one_history_step() {
             raised || row == 5
         );
         assert_eq!(
-            rt.state.document.projects[0]
+            rt.state.document().projects[0]
                 .settings
                 .quality_limit
                 .as_deref(),
             Some("rare")
         );
-        assert_eq!(rt.state.document, reference.state.document);
-        let after = rt.state.document.clone();
+        assert_eq!(rt.state.document(), reference.state.document());
+        let after = rt.state.document().clone();
         let repeat = rt.dispatch(msg).unwrap();
         assert!(!repeat.changed && repeat.commands.is_empty());
         assert_eq!(repeat.revision, first.revision);
         rt.dispatch(AppMessage::History(HistoryAction::Undo))
             .unwrap();
-        assert_eq!(rt.state.document, before);
+        assert_eq!(rt.state.document(), &before);
         assert!(!rt.state.history_status().can_undo);
         let mut invalid = config();
         invalid.beacons[1].share = f64::INFINITY;
         reject(&mut rt, replace(row, invalid));
         rt.dispatch(AppMessage::History(HistoryAction::Redo))
             .unwrap();
-        assert_eq!(rt.state.document, after);
+        assert_eq!(rt.state.document(), &after);
     }
 }
 
@@ -338,7 +338,7 @@ fn single_tower_edits_observe_capacity_and_allow_repair_of_legacy_overloads() {
     // data with an overfilled row and repair it gradually, without clearing it.
     let mut rt = runtime();
     rt.dispatch(replace(3, config())).unwrap();
-    let mut offline = Runtime::from_document(rt.state.document.clone());
+    let mut offline = Runtime::from_document(rt.state.document().clone());
     offline.dispatch(edit(3, units(1))).unwrap();
     offline.dispatch(edit(3, quantity(0, 6))).unwrap();
     rt.state = offline.state;
@@ -399,7 +399,7 @@ fn legacy_plan_commands_observe_the_resolvers_actual_input_shape() {
     reject(&mut rt, set(SingleColumnDense, towers.clone()));
     towers.beacons.truncate(1);
     reject(&mut rt, set(SingleColumnDense, towers.clone()));
-    let mut offline = Runtime::from_document(rt.state.document.clone());
+    let mut offline = Runtime::from_document(rt.state.document().clone());
     offline
         .dispatch(set(SingleColumnDense, towers.clone()))
         .unwrap();
@@ -427,7 +427,7 @@ fn legacy_plan_commands_observe_the_resolvers_actual_input_shape() {
     towers.beacons[1].share = 2.;
     rt.dispatch(plan(1, towers.clone())).unwrap();
     let store = rt.context_arc(ProjectId(1)).unwrap();
-    let saved = &rt.state.document.projects[0].planning.enumerate_beacons[1];
+    let saved = &rt.state.document().projects[0].planning.enumerate_beacons[1];
     let resolved =
         beacon_strategy::resolve_auto_beacon_plan(&store, saved, "assembler", None).unwrap();
     assert_eq!(resolved, towers.beacons);
@@ -456,7 +456,7 @@ fn new_input_is_complete_but_legacy_documents_still_have_defaults() {
 fn no_data_allows_only_identical_or_empty_replacements() {
     let mut rt = runtime();
     rt.dispatch(replace(3, config())).unwrap();
-    let mut offline = Runtime::from_document(rt.state.document);
+    let mut offline = Runtime::from_document(rt.state.document().clone());
     let equal = offline.dispatch(replace(3, config())).unwrap();
     assert!(!equal.changed);
     reject(&mut offline, replace(5, config()));
@@ -502,15 +502,15 @@ fn switching_to_automatic_layout_must_not_discard_custom_towers_or_extra_modules
     rt.dispatch(plan(0, towers.clone())).unwrap();
     // Four modules fit across two towers but not in one automatic template.
     reject(&mut rt, switch(DualColumnSandwich));
-    let mut offline = Runtime::from_document(rt.state.document.clone());
+    let mut offline = Runtime::from_document(rt.state.document().clone());
     offline.dispatch(switch(SingleColumnDense)).unwrap();
     towers.beacons[0].modules.truncate(1);
     rt.dispatch(plan(0, towers)).unwrap();
-    let before = rt.state.document.clone();
+    let before = rt.state.document().clone();
     rt.dispatch(switch(SingleColumnDense)).unwrap();
     rt.dispatch(switch(DualColumnSandwich)).unwrap();
     rt.dispatch(switch(Custom)).unwrap();
-    assert_eq!(rt.state.document, before);
+    assert_eq!(rt.state.document(), &before);
 }
 
 #[test]
@@ -563,7 +563,7 @@ fn vanilla_gear_assembler_consumes_the_committed_module_and_beacon_effects() {
         selected[kind][name] = source[kind][name].clone();
     }
     drop(source);
-    let mut document = runtime().state.document;
+    let mut document = runtime().state.document().clone();
     let Mechanic::Recipe(row) = &mut document.projects[0].factories[0].mechanics[0].mechanic else {
         unreachable!()
     };
@@ -586,7 +586,7 @@ fn vanilla_gear_assembler_consumes_the_committed_module_and_beacon_effects() {
     let store = rt.context_arc(ProjectId(1)).unwrap();
     let game = GameState::default();
     let ctx = Context::new(&store, &game);
-    let Mechanic::Recipe(row) = &rt.state.document.projects[0].factories[0].mechanics[0].mechanic
+    let Mechanic::Recipe(row) = &rt.state.document().projects[0].factories[0].mechanics[0].mechanic
     else {
         unreachable!()
     };

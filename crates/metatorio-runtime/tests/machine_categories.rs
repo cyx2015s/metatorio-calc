@@ -19,10 +19,10 @@ fn recipe(machine: &str, name: &str) -> Value {
     json!({"type":"recipe","machine":IdWithQuality::from(machine),"recipe":IdWithQuality::from(name)})
 }
 
-fn document(row: Value, enabled: bool) -> Runtime {
+fn document(row: Value, enabled: bool) -> AppDocument {
     let target = json!({"Item":IdWithQuality::from("part")});
     let space = json!({"kind":"space"});
-    Runtime::from_document(serde_json::from_value(json!({"projects":[{
+    serde_json::from_value(json!({"projects":[{
         "id":P,"context_id":"game","settings":{"all_accessible":true},
         "planning":{"alternative_count":8,"machine_preferences":[IdWithQuality::from("preset")]},
         "factories":[{"id":F,"strict_source":true,
@@ -31,11 +31,11 @@ fn document(row: Value, enabled: bool) -> Runtime {
         "universes":[{"id":U,"strict_source":true,
             "targets":[{"id":7,"flow":{"location":space,"flow":target},"amount":1}],
             "mechanics":[{"id":5,"enabled":enabled,"mechanic":{"type":"local","location":space,"mechanic":row}}]}]
-    }]})).unwrap())
+    }]})).unwrap()
 }
 
 fn runtime(row: Value, enabled: bool) -> Runtime {
-    let mut rt = document(row, enabled);
+    let mut rt = Runtime::from_document(document(row, enabled));
     let out = json!([{"type":"item","name":"part","amount":1}]);
     let store = PrototypeStore::load(&json!({
         "item":{"part":{}},
@@ -84,6 +84,16 @@ fn check_error(rt: &mut Runtime, problem: &str) {
     assert!(!expanded(rt));
 }
 
+fn preserve_existing(rt: &mut Runtime) {
+    rt.dispatch(AppMessage::Project {
+        project: P,
+        action: ProjectAction::Planning(PlanningAction::SetPreserveExistingMechanics {
+            preserve: true,
+        }),
+    })
+    .unwrap();
+}
+
 #[test]
 fn no_phantom_output_and_no_preserved_plan_commit_for_invalid_active_rows() {
     for (row, problem) in [
@@ -97,9 +107,7 @@ fn no_phantom_output_and_no_preserved_plan_commit_for_invalid_active_rows() {
     ] {
         let mut rt = runtime(row, true);
         check_error(&mut rt, problem);
-        rt.state.document.projects[0]
-            .planning
-            .preserve_existing_mechanics = true;
+        preserve_existing(&mut rt);
         let before = rt.state.clone();
         assert!(
             rt.auto_plan(P, F)

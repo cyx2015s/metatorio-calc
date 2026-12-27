@@ -279,7 +279,7 @@ fn old_factory_quality_differences_migrate_once_and_never_shadow_a_v3_setting() 
     let mut raw = Runtime::new();
     raw.state
         .import_projects(&serde_json::from_value(explicit).unwrap());
-    let p = &raw.state.document.projects[0];
+    let p = &raw.state.document().projects[0];
     assert_eq!(p.settings.major_quality, "legendary");
     assert_eq!(
         p.factories[0].overrides.resolve(p).settings.major_quality,
@@ -289,5 +289,5 @@ fn old_factory_quality_differences_migrate_once_and_never_shadow_a_v3_setting() 
         p.factories[1].overrides.resolve(p).settings.major_quality,
         "epic"
     );
-    assert_eq!(raw.state.document.schema_version, 3);
+    assert_eq!(raw.state.document().schema_version, 3);
 }

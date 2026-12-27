@@ -116,7 +116,7 @@ fn render_saved_factory() {
     let dump = std::env::var_os("METATORIO_NATIVE_DUMP").expect("data-raw-dump.json path");
     let start = Instant::now();
     runtime.load_document_file(project).unwrap();
-    let p = &runtime.state.document.projects[0];
+    let p = &runtime.state.document().projects[0];
     let scope = Scope::first(p).expect("non-empty project");
     let id = p.context_id.clone().expect("pinned context");
     let store = load_store_from_dump(Path::new(&dump)).unwrap();

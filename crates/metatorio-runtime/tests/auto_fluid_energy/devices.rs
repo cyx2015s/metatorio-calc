@@ -89,12 +89,12 @@ fn a_delayed_efficiency_module_raises_production_under_a_hard_fuel_limit() {
     d["recipe"]["make"]["allow_consumption"] = json!(true);
     d["module"]["save"] =
         json!({"category":"a","tier":1,"stack_size":10,"effect":{"consumption":-0.5}});
-    let mut rt = make_runtime(&d, fluid("oil", 15), &[(product(), 1.)]);
-    rt.state.document.projects[0].planning.enumerate_modules =
-        vec![IdWithQuality::new("save", "normal")];
+    let mut p = energy_project(fluid("oil", 15), &[(product(), 1.)]);
+    p.planning.enumerate_modules = vec![IdWithQuality::new("save", "normal")];
+    let mut rt = install(&d, p);
     // A 300 W recipe on a 60 W inlet runs at 20%, twice the seed's throughput.
     check_both(&mut rt, oil(), 5.);
-    let Mechanic::Recipe(r) = &rt.state.document.projects[0].factories[0].mechanics[0].mechanic
+    let Mechanic::Recipe(r) = &rt.state.document().projects[0].factories[0].mechanics[0].mechanic
     else {
         panic!()
     };
@@ -135,7 +135,7 @@ fn mines_boilers_and_reactors_pay_for_the_same_physical_fuel() {
         panic!()
     };
     close(cost, 10.);
-    let factory = &rt.state.document.projects[0].factories[0];
+    let factory = &rt.state.document().projects[0].factories[0];
     check_spent_balance(
         factory.mechanics.iter().map(|m| {
             (
@@ -158,7 +158,7 @@ fn mines_boilers_and_reactors_pay_for_the_same_physical_fuel() {
         panic!()
     };
     close(cost, 10.);
-    let universe = &rt.state.document.projects[0].universes[0];
+    let universe = &rt.state.document().projects[0].universes[0];
     check_spent_balance(
         universe.mechanics.iter().map(|m| {
             let LocatedMechanic::Local(l) = &m.mechanic else {
@@ -178,9 +178,18 @@ fn mines_boilers_and_reactors_pay_for_the_same_physical_fuel() {
     );
 
     // A strict sink cannot discard heat either. Spent fluid needs an outlet.
-    let p = &mut rt.state.document.projects[0];
-    p.factories[0].strict_sink = true;
-    p.universes[0].strict_sink = true;
+    rt.dispatch(AppMessage::Factory {
+        project: P,
+        factory: F,
+        action: FactoryAction::SetStrictSink { strict: true },
+    })
+    .unwrap();
+    rt.dispatch(AppMessage::Universe {
+        project: P,
+        universe: U,
+        action: UniverseAction::SetStrictSink { strict: true },
+    })
+    .unwrap();
     assert!(rt.auto_plan(P, F).is_err());
     assert!(rt.auto_plan_universe(P, U).is_err());
 

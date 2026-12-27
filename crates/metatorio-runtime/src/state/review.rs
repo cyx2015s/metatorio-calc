@@ -146,11 +146,12 @@ impl RuntimeState {
         target: AnalysisScope,
         mechanics: &[MechanicId],
     ) -> Result<DispatchResult, RuntimeError> {
+        let mut edit = self.transaction();
         let ids: HashSet<_> = mechanics.iter().copied().collect();
         if ids.is_empty() || ids.len() != mechanics.len() {
             return Err(RuntimeError::InvalidOperation("请选择不重复的设备冲突行"));
         }
-        let issues = inspect(&self.document, store, project, target, Some(&ids))?;
+        let issues = inspect(&edit.document, store, project, target, Some(&ids))?;
         if issues.len() != ids.len() {
             return Err(RuntimeError::InvalidOperation(
                 "选择包含缺失、已禁用或没有设备冲突的行，未作变更，请重新检查",
@@ -160,7 +161,7 @@ impl RuntimeState {
         let mut outcome = Outcome::meta(project);
         match target {
             AnalysisScope::Factory(id) => {
-                for e in &mut self.factory_mut(project, id)?.mechanics {
+                for e in &mut edit.factory_mut(project, id)?.mechanics {
                     if ids.contains(&e.id) {
                         e.enabled = false;
                     }
@@ -168,7 +169,7 @@ impl RuntimeState {
                 outcome.factory = Some(id);
             }
             AnalysisScope::Universe(id) => {
-                for e in &mut self.universe_mut(project, id)?.mechanics {
+                for e in &mut edit.universe_mut(project, id)?.mechanics {
                     if ids.contains(&e.id) {
                         e.enabled = false;
                     }
@@ -178,6 +179,6 @@ impl RuntimeState {
         }
         // Quality floors include disabled cards. No setting, reference or
         // quantity changes, including implicit legacy floors.
-        self.commit(outcome, "禁用不兼容设备")
+        edit.commit(outcome, "禁用不兼容设备")
     }
 }

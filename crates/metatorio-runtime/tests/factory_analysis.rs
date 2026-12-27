@@ -49,10 +49,16 @@ fn frontier(x: Indicator, budgets: Vec<Budget>) -> AnalysisQuery {
 fn close(a: f64, b: f64) {
     assert!((a - b).abs() < 1e-6, "{a} != {b}");
 }
+fn fixture_items() -> serde_json::Value {
+    json!({"ore":{},"copper":{},"gear":{},"exotic":{}})
+}
 fn fixture() -> Runtime {
-    fixture_with_items(json!({"ore":{},"copper":{},"gear":{},"exotic":{}}))
+    fixture_with_items(fixture_items())
 }
 fn fixture_with_items(items: serde_json::Value) -> Runtime {
+    fixture_with_budgets(items, vec![])
+}
+fn fixture_with_budgets(items: serde_json::Value, budgets: Vec<Budget>) -> Runtime {
     // Both routes use both inputs so their purchase prices are pinned even when lean is idle.
     let store=PrototypeStore::load(&json!({
         "item":items,
@@ -89,6 +95,7 @@ fn fixture_with_items(items: serde_json::Value) -> Runtime {
         .collect::<Vec<_>>();
     let located = |flow| LocatedDualVar::new(Location::planet("nauvis"), flow);
     let universe = UniverseDocument {
+        budgets: budgets.clone(),
         id: UNIVERSE,
         strict_source: true,
         targets: vec![LocatedTarget {
@@ -118,6 +125,7 @@ fn fixture_with_items(items: serde_json::Value) -> Runtime {
         ..Default::default()
     };
     let factory = FactoryDocument {
+        budgets,
         id: FACTORY,
         strict_source: true,
         mechanics,
@@ -261,7 +269,7 @@ fn reduced_cost_uses_the_current_budget_and_includes_soft_penalties() {
 #[test]
 fn frontier_caps_are_persistent_undoable_and_bound_to_the_input_snapshot() {
     let mut rt = fixture();
-    let before = rt.state.document.clone();
+    let before = rt.state.document().clone();
     let s = snapshot(&rt);
     let query = frontier(supply(None), vec![cap(1.8)]);
     let report = s.analyze(false, &query, |_, _| {}).unwrap();
@@ -272,10 +280,10 @@ fn frontier_caps_are_persistent_undoable_and_bound_to_the_input_snapshot() {
     close(f.points[0].x, 1.);
     close(f.points[1].x, 1.8);
     close(f.points[1].exchange.unwrap(), 9.);
-    assert_eq!(before, rt.state.document);
+    assert_eq!(&before, rt.state.document());
     assert!(s.apply(&mut rt, false, &query, &report, 2).is_err());
     assert!(s.apply(&mut rt, false, &query, &report, 0).unwrap().changed);
-    let applied = rt.state.document.clone();
+    let applied = rt.state.document().clone();
     close(cost(&mut rt), f.points[0].y);
     assert_eq!(applied.projects[0].factories[0].budgets, vec![cap(1.)]);
     assert!(s.apply(&mut rt, false, &query, &report, 1).is_err());
@@ -284,10 +292,10 @@ fn frontier_caps_are_persistent_undoable_and_bound_to_the_input_snapshot() {
     assert_eq!(restored, applied);
     rt.dispatch(AppMessage::History(HistoryAction::Undo))
         .unwrap();
-    assert_eq!(rt.state.document, before);
+    assert_eq!(rt.state.document(), &before);
     rt.dispatch(AppMessage::History(HistoryAction::Redo))
         .unwrap();
-    assert_eq!(rt.state.document, applied);
+    assert_eq!(rt.state.document(), &applied);
     close(cost(&mut rt), f.points[0].y);
 }
 
@@ -297,7 +305,7 @@ fn auto_candidates_are_not_written_until_confirmation() {
     rt.state
         .replace_factory_mechanics(PROJECT, FACTORY, vec![])
         .unwrap();
-    let before = rt.state.document.clone();
+    let before = rt.state.document().clone();
     let s = snapshot(&rt);
     let query = frontier(supply(None), vec![]);
     let report = s.analyze(true, &query, |_, _| {}).unwrap();
@@ -305,7 +313,7 @@ fn auto_candidates_are_not_written_until_confirmation() {
         panic!()
     };
     assert_eq!(f.points.len(), 2);
-    assert_eq!(rt.state.document, before);
+    assert_eq!(rt.state.document(), &before);
     s.apply(&mut rt, true, &query, &report, 0).unwrap();
     assert_eq!(
         rt.state.factory(PROJECT, FACTORY).unwrap().mechanics.len(),
@@ -314,7 +322,7 @@ fn auto_candidates_are_not_written_until_confirmation() {
     close(cost(&mut rt), f.points[0].cost);
     rt.dispatch(AppMessage::History(HistoryAction::Undo))
         .unwrap();
-    assert_eq!(rt.state.document, before);
+    assert_eq!(rt.state.document(), &before);
 }
 
 #[test]
@@ -336,7 +344,7 @@ fn located_resource_prices_and_caps_do_not_leak_across_locations() {
         panic!()
     };
     assert_eq!(f.points.len(), 2);
-    let original = rt.state.document.clone();
+    let original = rt.state.document().clone();
     s.apply(&mut rt, false, &q, &report, 0).unwrap();
     let new = rt.analysis_snapshot(PROJECT, scope).unwrap();
     let p = new
@@ -352,19 +360,19 @@ fn located_resource_prices_and_caps_do_not_leak_across_locations() {
             .all(|r| r.location == Some(Location::planet("nauvis")))
     );
     assert_eq!(
-        rt.state.document.projects[0].factories,
+        rt.state.document().projects[0].factories,
         original.projects[0].factories
     );
     rt.dispatch(AppMessage::History(HistoryAction::Undo))
         .unwrap();
-    assert_eq!(rt.state.document, original);
+    assert_eq!(rt.state.document(), &original);
 }
 
 #[test]
 fn invalid_or_infeasible_previews_leave_document_untouched() {
     let rt = fixture();
     let s = snapshot(&rt);
-    let before = rt.state.document.clone();
+    let before = rt.state.document().clone();
     for request in [
         frontier(Indicator::Cost, vec![]),
         frontier(supply(None), vec![cap(0.9)]),
@@ -400,13 +408,13 @@ fn invalid_or_infeasible_previews_leave_document_untouched() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("预算 2") && error.contains("预算 1"));
-    assert_eq!(before, rt.state.document);
+    assert_eq!(&before, rt.state.document());
 }
 
 #[test]
 fn invalid_budget_edits_are_rejected_before_history_or_document_changes() {
     let mut rt = fixture();
-    let before = rt.state.document.clone();
+    let before = rt.state.document().clone();
     let revision = rt.state.revision;
     for budgets in [
         vec![
@@ -459,7 +467,7 @@ fn invalid_budget_edits_are_rejected_before_history_or_document_changes() {
             .is_err()
         );
     }
-    assert_eq!(before, rt.state.document);
+    assert_eq!(&before, rt.state.document());
     assert_eq!(rt.state.revision, revision);
 }
 
@@ -480,7 +488,7 @@ fn new_recipe_columns_use_the_current_dual_and_never_assume_unknown_inputs_are_f
             ..cap(0.5)
         }],
     );
-    let before = rt.state.document.clone();
+    let before = rt.state.document().clone();
     let s = snapshot(&rt);
     let current = prices(&rt);
     let report = s
@@ -524,19 +532,19 @@ fn new_recipe_columns_use_the_current_dual_and_never_assume_unknown_inputs_are_f
             .iter()
             .any(|r| r.recipe.id == "cheap" && r.status == RecipeStatus::Used)
     );
-    assert_eq!(before, rt.state.document);
+    assert_eq!(&before, rt.state.document());
 }
 
 #[test]
 fn quotes_never_borrow_a_price_from_another_location() {
     let mut rt = fixture();
-    let current = rt.state.document.projects[0].universes[0].mechanics[1]
+    let current = rt.state.document().projects[0].universes[0].mechanics[1]
         .mechanic
         .clone();
     rt.state
         .apply_universe_auto_plan(PROJECT, UNIVERSE, vec![current])
         .unwrap();
-    let before = rt.state.document.clone();
+    let before = rt.state.document().clone();
     let s = rt
         .analysis_snapshot(PROJECT, AnalysisScope::Universe(UNIVERSE))
         .unwrap();
@@ -560,5 +568,5 @@ fn quotes_never_borrow_a_price_from_another_location() {
         .unwrap();
     assert_eq!(space.status, RecipeStatus::MissingPrice);
     assert!(space.reduced_cost.is_none());
-    assert_eq!(rt.state.document, before);
+    assert_eq!(rt.state.document(), &before);
 }

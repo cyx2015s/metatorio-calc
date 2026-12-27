@@ -423,7 +423,7 @@ impl Runtime {
         if removed {
             let pinned = |id: &str| {
                 self.state
-                    .document
+                    .document()
                     .projects
                     .iter()
                     .any(|p| p.context_id.as_deref() == Some(id))
@@ -506,7 +506,7 @@ impl Runtime {
         if sync.solve_generations.is_some() {
             sync.session = self.session.0.clone();
         }
-        for project in &self.state.document.projects {
+        for project in &self.state.document().projects {
             if let Ok((_, _, generation)) = self.installed(project) {
                 sync.context_generations.push((project.id, generation));
             } else {
@@ -757,15 +757,15 @@ impl Runtime {
         snapshot.revision <= self.state.revision
             && self
                 .state
-                .generations()
-                .planning(snapshot.project, scope)
+                .planning_version(snapshot.project, scope)
                 .is_some_and(|generation| generation <= snapshot.revision)
             && self.context_generation(snapshot.project) == Some(snapshot.context_generation)
             && self
                 .context_arc(snapshot.project)
                 .is_ok_and(|s| Arc::ptr_eq(&s, &snapshot.store))
             && self.state.project(snapshot.project).is_ok_and(|p| {
-                p.resolved_inputs(Some(scope), &snapshot.store)
+                self.state
+                    .resolved_inputs(p.id, Some(scope), &snapshot.store)
                     .is_ok_and(|r| {
                         r.settings == snapshot.project_doc.settings
                             && r.planning == snapshot.project_doc.planning
@@ -786,10 +786,9 @@ impl Runtime {
         project: ProjectId,
         target: crate::analysis::AnalysisScope,
     ) -> Result<crate::ResolvedSettings, RuntimeError> {
-        let doc = self.state.project(project)?;
         match self.context_store(project) {
-            Ok(store) => doc.resolved_inputs(Some(target), store),
-            Err(_) => doc.resolved_settings(target),
+            Ok(store) => self.state.resolved_inputs(project, Some(target), store),
+            Err(_) => self.state.resolved_settings(project, Some(target)),
         }
     }
 
@@ -801,11 +800,11 @@ impl Runtime {
         project: ProjectId,
         target: Option<crate::analysis::AnalysisScope>,
     ) -> Result<Option<String>, RuntimeError> {
-        let doc = self.state.project(project)?;
+        self.state.project(project)?;
         let Ok(store) = self.context_store(project) else {
             return Ok(None);
         };
-        let resolved = doc.resolved_inputs(target, store)?;
+        let resolved = self.state.resolved_inputs(project, target, store)?;
         Ok(Self::resolved_quality_limit(&resolved, store).map(str::to_owned))
     }
 
@@ -837,7 +836,9 @@ impl Runtime {
         target: Option<crate::analysis::AnalysisScope>,
     ) -> Result<ProjectSnapshot, RuntimeError> {
         let doc = self.state.project(project)?;
-        let selected = doc.resolved_inputs(target, self.context_store(project)?)?;
+        let selected = self
+            .state
+            .resolved_inputs(project, target, self.context_store(project)?)?;
         self.snapshot_with_project(doc.settings_only(selected))
     }
 
@@ -847,12 +848,7 @@ impl Runtime {
         target: crate::analysis::AnalysisScope,
     ) -> Result<ProjectSnapshot, RuntimeError> {
         let mut snapshot = self.settings_snapshot(project, Some(target))?;
-        if self
-            .state
-            .project_is_published(self.state.project(project)?)
-        {
-            snapshot.solve_generation = self.state.generations().solve(project, target);
-        }
+        snapshot.solve_generation = self.state.solve_version(project, target);
         Ok(snapshot)
     }
 
@@ -3487,7 +3483,7 @@ mod tests {
                 },
             ))
             .unwrap();
-        runtime.state.document.projects.last().unwrap().id
+        runtime.state.document().projects.last().unwrap().id
     }
 
     fn dispatch_project(runtime: &mut Runtime, project: ProjectId, action: ProjectAction) {
@@ -3652,9 +3648,9 @@ mod tests {
             ]
         );
         // 文档 roundtrip（serde 持久化）：Milestone 的 Accessible 外部标签格式。
-        let encoded = serde_json::to_string(&runtime.state.document).unwrap();
+        let encoded = serde_json::to_string(&runtime.state.document()).unwrap();
         let decoded: crate::document::AppDocument = serde_json::from_str(&encoded).unwrap();
-        assert_eq!(decoded, runtime.state.document);
+        assert_eq!(&decoded, runtime.state.document());
     }
 
     /// 默认里程碑 = 科技瓶物品（实验室 LabComponent.inputs），unlocked=true；
@@ -4158,7 +4154,7 @@ mod tests {
                 },
             ))
             .unwrap();
-        let project_id = runtime.state.document.projects[0].id;
+        let project_id = runtime.state.document().projects[0].id;
         runtime
             .dispatch(AppMessage::Project {
                 project: project_id,
@@ -5004,7 +5000,7 @@ mod tests {
                 },
             ))
             .unwrap();
-        let project_id = runtime.state.document.projects[0].id;
+        let project_id = runtime.state.document().projects[0].id;
 
         // Unpinned project resolves to the active context.
         assert!(runtime.context_store(project_id).is_ok());

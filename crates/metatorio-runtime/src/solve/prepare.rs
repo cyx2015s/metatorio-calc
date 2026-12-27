@@ -66,9 +66,10 @@ impl PreparedProject {
         }
         let project = draft
             .state
-            .document
+            .document()
             .projects
-            .pop()
+            .first()
+            .cloned()
             .expect("the draft owns one project");
         if !matches!(project.factories.as_slice(),[f] if f.id==factory)
             || !project.universes.is_empty()

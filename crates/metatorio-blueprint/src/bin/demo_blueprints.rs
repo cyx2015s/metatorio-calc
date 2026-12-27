@@ -338,7 +338,7 @@ fn main() {
             .auto_plan(ProjectId(1), FactoryId(2))
             .expect("auto_plan failed");
 
-        let project = &rt.state.document.projects[0];
+        let project = &rt.state.document().projects[0];
         let factory = &project.factories[0];
         let mut game = metatorio_runtime::solve::make_game_state(&store, project);
         metatorio_runtime::solve::apply_environment_to_game_state(

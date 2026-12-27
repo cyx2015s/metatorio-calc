@@ -84,14 +84,14 @@ impl Project {
             runtime
                 .import_project_file(file)
                 .map_err(|e| e.to_string())?;
-            locate(&runtime.state.document)?
+            locate(runtime.state.document())?
         } else {
             let doc = file.into_document().map_err(|e| e.to_string())?;
             let index = locate(&doc)?;
             runtime.state.import_projects(&doc);
             index
         };
-        let p = &runtime.state.document.projects[i];
+        let p = &runtime.state.document().projects[i];
         if let Some(expected) = &p.context_id
             && expected != &context_id
         {

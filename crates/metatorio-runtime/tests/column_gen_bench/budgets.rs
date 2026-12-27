@@ -93,7 +93,7 @@ fn side_requirement_finds_a_delayed_column_in_each_phase_with_either_sign() {
                 };
                 assert!((cost - 3.).abs() < 1e-7, "{cost}");
                 assert!((solution.report.budgets[0].value / weight - 1.).abs() < 1e-8);
-                let entries = &rt.state.document.projects[0].factories[0].mechanics;
+                let entries = &rt.state.document().projects[0].factories[0].mechanics;
                 assert_eq!(entries.len(), 2);
                 assert!(entries.iter().any(|e| {
                     let refs = e.mechanic.references();
@@ -117,10 +117,10 @@ fn impossible_budget_leaves_no_partial_plan_or_history() {
     let (store, doc) = side_project(1., Some(0.75));
     let mut rt = Runtime::from_document(doc);
     rt.install_context("bench".into(), store);
-    let before = rt.state.document.clone();
+    let before = rt.state.document().clone();
     let revision = rt.state.revision;
     assert!(rt.auto_plan(ProjectId(1), FactoryId(2)).is_err());
-    assert_eq!(rt.state.document, before);
+    assert_eq!(rt.state.document(), &before);
     assert_eq!(rt.state.revision, revision);
 }
 
@@ -131,7 +131,7 @@ fn replacement_reenables_the_only_budget_feasible_configuration_in_one_edit() {
     let mut initial = Runtime::from_document(doc);
     initial.install_context("bench".into(), store.clone());
     initial.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-    let mut before = initial.state.document;
+    let mut before = initial.state.document().clone();
     let project = &mut before.projects[0];
     assert!(!project.planning.preserve_existing_mechanics);
     let entries = &mut project.factories[0].mechanics;
@@ -151,16 +151,16 @@ fn replacement_reenables_the_only_budget_feasible_configuration_in_one_edit() {
         assert_eq!(reply.report.budgets.len(), 2);
         assert_eq!(rt.state.revision, revision + 1);
         assert_eq!(
-            rt.state.document.projects[0].factories[0].mechanics,
+            rt.state.document().projects[0].factories[0].mechanics,
             planned
         );
-        let after = rt.state.document.clone();
+        let after = rt.state.document().clone();
         rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
         assert_eq!(rt.state.revision, revision + 1);
         rt.state.undo().unwrap();
-        assert_eq!(rt.state.document, before);
+        assert_eq!(rt.state.document(), &before);
         rt.state.redo().unwrap();
-        assert_eq!(rt.state.document, after);
+        assert_eq!(rt.state.document(), &after);
     };
     with_full_enumeration(run);
     run();

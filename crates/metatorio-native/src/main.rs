@@ -197,7 +197,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             } else if let Some((runtime, handle)) = project_host {
                 let first = runtime
                     .state
-                    .document
+                    .document()
                     .projects
                     .iter()
                     .find_map(Scope::first);

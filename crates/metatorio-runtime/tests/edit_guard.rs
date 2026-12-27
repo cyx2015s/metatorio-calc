@@ -88,7 +88,7 @@ fn independent_drafts_commit_and_aba_is_rejected_in_either_scope() {
         },
     ))
     .unwrap();
-    let initial = r.state.document.clone();
+    let initial = r.state.document().clone();
     for id in [3, 4, 7] {
         let action = temperature(id, 135);
         assert!(r.dispatch_checked(&guard, action.clone()).unwrap().changed);
@@ -98,7 +98,7 @@ fn independent_drafts_commit_and_aba_is_rejected_in_either_scope() {
     for _ in 0..3 {
         r.state.undo().unwrap();
     }
-    assert_eq!(r.state.document, initial);
+    assert_eq!(r.state.document(), &initial);
     assert_eq!(stamps(&r), (7, 0, 5));
     for id in [3, 4, 7] {
         stale(&mut r, &guard, temperature(id, 160));
@@ -261,18 +261,40 @@ fn numerical_generations_ignore_display_edits_and_follow_actual_changes() {
 }
 
 #[test]
-fn untracked_mutation_cannot_mint_a_valid_edit_or_numerical_version() {
+fn disconnected_drafts_cannot_authorize_edits_even_when_bytes_match_again() {
     let mut r = fixture();
     let opened = r.edit_guard(P).unwrap();
-    let original = r.state.document.projects[0].name.clone();
-    r.state.document.projects[0].name = "off protocol".into();
+    let original = r.state.document_snapshot();
+    let mut detached = original.as_ref().clone();
+    detached.projects[0].name = "off protocol".into();
+    let mut fork = Runtime::from_document(detached);
+    let foreign = fork.edit_guard(P).unwrap();
+    assert_eq!(foreign.revision, opened.revision);
+    assert_eq!(foreign.context_generation, opened.context_generation);
+    assert_ne!(foreign.session, opened.session);
+    stale(&mut fork, &opened, enabled(4, false));
+    stale(&mut r, &foreign, enabled(4, false));
+
+    // A document-only reader lacks a runtime session even at the same revision.
+    let detached = fork.state.sync_document(None);
+    assert!(detached.session.is_empty());
+    let anonymous = EditGuard {
+        session: detached.session,
+        ..opened.clone()
+    };
+    stale(&mut r, &anonymous, enabled(4, false));
+
+    // The original guard is still valid. A real edit and undo must invalidate
+    // both native and GUI drafts for that row even after the bytes return.
+    assert!(
+        r.dispatch_checked(&opened, enabled(4, false))
+            .unwrap()
+            .changed
+    );
+    stale(&mut r, &opened, enabled(4, true));
+    let native = r.edit_guard(P).unwrap();
     let reply = r.sync_document(None);
-    assert!(reply.solve_generations.is_none());
-    let untracked = r.edit_guard(P).unwrap();
-    stale(&mut r, &opened, enabled(4, false));
-    // A native reader and a GUI reader can still inspect the raw document.
-    // Neither draft can become valid when someone restores the bytes.
-    r.state.document.projects[0].name = original;
+    assert!(reply.solve_generations.is_some());
     let gui = EditGuard {
         session: reply.session,
         revision: reply.revision,
@@ -283,7 +305,11 @@ fn untracked_mutation_cannot_mint_a_valid_edit_or_numerical_version() {
             .unwrap(),
         project: P,
     };
-    stale(&mut r, &untracked, enabled(4, false));
+    assert_eq!(gui, native);
+    r.state.undo().unwrap();
+    assert_eq!(r.state.document(), original.as_ref());
+    stale(&mut r, &opened, enabled(4, false));
+    stale(&mut r, &native, enabled(4, false));
     stale(&mut r, &gui, enabled(4, false));
     let published = r.edit_guard(P).unwrap();
     assert!(
@@ -302,14 +328,14 @@ fn planning_snapshots_reject_same_scope_aba_without_blocking_other_work() {
     );
     let ordinary = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
     let universe = r.universe_snapshot_inputs(P, UniverseId(6)).unwrap();
-    let original = r.state.document.clone();
+    let original = r.state.document().clone();
     for strict in [true, false] {
         r.dispatch(factory(FactoryAction::SetStrictSource { strict }))
             .unwrap();
         assert!(!r.document_matches(&ordinary));
         assert!(r.universe_document_matches(&universe));
     }
-    assert_eq!(r.state.document, original);
+    assert_eq!(r.state.document(), &original);
     let newer = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
     for strict in [true, false] {
         r.dispatch(AppMessage::Universe {
@@ -321,7 +347,7 @@ fn planning_snapshots_reject_same_scope_aba_without_blocking_other_work() {
         assert!(!r.universe_document_matches(&universe));
         assert!(r.document_matches(&newer));
     }
-    assert_eq!(r.state.document, original);
+    assert_eq!(r.state.document(), &original);
     assert!(!r.document_matches(&ordinary));
     assert!(r.universe_document_matches(&r.universe_snapshot_inputs(P, UniverseId(6)).unwrap()));
 }
@@ -396,7 +422,7 @@ mod inputs;
 fn replanning_matches_duplicate_rows_individually_and_keeps_the_surviving_editor() {
     let mut r = fixture();
     let scope = FactoryId(2);
-    let old = r.state.document.projects[0].factories[0].mechanics[0]
+    let old = r.state.document().projects[0].factories[0].mechanics[0]
         .mechanic
         .clone();
     let original = vec![old.clone(), old.clone()];
@@ -404,26 +430,26 @@ fn replanning_matches_duplicate_rows_individually_and_keeps_the_surviving_editor
     let changed =
         serde_json::from_value(json!({"type":"boiler","output_temperature":500})).unwrap();
     let guard = r.edit_guard(P).unwrap();
-    let before = r.state.document.clone();
+    let before = r.state.document().clone();
     let patch = r
         .state
         .apply_auto_plan(P, scope, vec![changed, old])
         .unwrap();
-    let after = r.state.document.clone();
+    let after = r.state.document().clone();
     let entries = &after.projects[0].factories[0].mechanics;
     assert_eq!(entries[1].id, MechanicId(3));
     assert_ne!(entries[0].id, MechanicId(4));
     assert_eq!(patch.created.mechanics, [entries[0].id]);
     r.check_edit(&guard, &temperature(3, 160)).unwrap();
     r.state.undo().unwrap();
-    assert_eq!(r.state.document, before);
+    assert_eq!(r.state.document(), &before);
     r.check_edit(&guard, &temperature(3, 160)).unwrap();
     assert_eq!(
         r.check_edit(&guard, &temperature(4, 160)).unwrap_err().code,
         "stale-edit"
     );
     r.state.redo().unwrap();
-    assert_eq!(r.state.document, after);
+    assert_eq!(r.state.document(), &after);
     r.dispatch_checked(&guard, temperature(3, 160)).unwrap();
 }
 

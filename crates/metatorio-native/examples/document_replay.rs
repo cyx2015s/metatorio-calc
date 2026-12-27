@@ -18,7 +18,7 @@ fn main() {
         metatorio_shell::app::load_store_from_dump(&dump).unwrap(),
     );
     let start = runtime.sync_document(Some(runtime.state.revision));
-    let mut data = json!({"document":runtime.state.document,"revision":start.revision,
+    let mut data = json!({"document":runtime.state.document(),"revision":start.revision,
                           "history":start.history,"session":start.session,"offline_generations":start.offline_generations,
                           "solve_generations":start.solve_generations,
                           "context_generations":start.context_generations});

@@ -110,7 +110,7 @@ fn requests(receipt: &DispatchResult) -> Vec<Scope> {
 #[test]
 fn every_field_can_be_detached_and_reattached_without_invalidating_unchanged_lps() {
     let mut r = setup();
-    let start = r.state.document.clone();
+    let start = r.state.document().clone();
     let p = r.state.project(P).unwrap();
     let keys = SettingKey::ALL;
     let count = |v: serde_json::Value| v.as_object().unwrap().len();
@@ -123,7 +123,7 @@ fn every_field_can_be_detached_and_reattached_without_invalidating_unchanged_lps
         let first = r.dispatch(message.clone()).unwrap();
         assert!(first.changed);
         assert_eq!(requests(&first), []);
-        assert_eq!(r.state.document.schema_version, 3);
+        assert_eq!(r.state.document().schema_version, 3);
         let layer = r.state.project(P).unwrap().overrides(scope).unwrap();
         assert_eq!(layer.iter().count(), keys.len());
         let wire = serde_json::to_value(layer).unwrap();
@@ -150,10 +150,10 @@ fn every_field_can_be_detached_and_reattached_without_invalidating_unchanged_lps
         assert!(!r.dispatch(message).unwrap().changed);
         let undo = r.state.undo().unwrap();
         assert_eq!(requests(&undo), []);
-        assert_eq!(r.state.document, start);
+        assert_eq!(r.state.document(), &start);
         r.state.redo().unwrap();
         r.dispatch(inherit(scope, keys)).unwrap();
-        assert_eq!(r.state.document, start);
+        assert_eq!(r.state.document(), &start);
         assert_eq!(stamps(&r), [0, 0, 0]);
     }
 }
@@ -310,7 +310,7 @@ fn interleaved_catalog_queries_match_a_cold_start_even_for_the_same_project_id()
             let cold =
                 solve::make_game_state_with_accessibility(&snap.store, &snap.project_doc, &access);
             let mut copy = setup();
-            copy.state = RuntimeState::new(r.state.document.clone());
+            copy.state = RuntimeState::new(r.state.document().clone());
             let isolated = effective(&copy, target).resolve_accessibility();
             assert_eq!(isolated.accessible(), access.accessible());
             assert!(r.cache_accessibility_if_current(&snap, access.clone()));
@@ -425,7 +425,7 @@ fn local_preservation_and_candidate_settings_are_used_by_both_publication_paths(
         r.dispatch(edit(s, preserve(true))).unwrap();
         assert!(!snapshot.current(&r));
         assert_eq!(stamps(&r), [0, 0, 0]);
-        let before = r.state.document.clone();
+        let before = r.state.document().clone();
         let unchanged = match s {
             Scope::Factory(f) => r.publish_plan(&r.solve_snapshot_inputs(P, f).unwrap(), vec![]),
             Scope::Universe(u) => {
@@ -434,7 +434,7 @@ fn local_preservation_and_candidate_settings_are_used_by_both_publication_paths(
         }
         .unwrap();
         assert!(!unchanged.changed);
-        assert_eq!(r.state.document, before);
+        assert_eq!(r.state.document(), &before);
         r.dispatch(edit(s, preserve(false))).unwrap();
         let replaced = match s {
             Scope::Factory(f) => r.publish_plan(&r.solve_snapshot_inputs(P, f).unwrap(), vec![]),

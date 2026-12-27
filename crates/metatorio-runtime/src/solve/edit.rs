@@ -39,16 +39,11 @@ pub struct EditGuard {
 }
 
 impl Runtime {
-    /// Raw, uncommitted documents remain readable. An empty session keeps
-    /// their drafts invalid even if the caller restores the original bytes.
+    /// All guards refer to committed versions in this runtime.
     pub fn edit_guard(&self, project: ProjectId) -> Result<EditGuard, crate::RuntimeError> {
         let document = self.state.project(project)?;
         Ok(EditGuard {
-            session: if self.state.project_is_published(document) {
-                self.session.0.clone()
-            } else {
-                String::new()
-            },
+            session: self.session.0.clone(),
             project,
             revision: self.state.revision,
             context_generation: self.edit_generation(document),

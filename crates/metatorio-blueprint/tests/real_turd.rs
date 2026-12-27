@@ -224,7 +224,7 @@ fn force_choices_survive_physical_layout_and_the_blueprint_codec() {
     let mut files = Vec::new();
     let mut manifest = Vec::new();
 
-    for (factory, line) in runtime.state.document.projects[0]
+    for (factory, line) in runtime.state.document().projects[0]
         .factories
         .iter()
         .zip(lines)

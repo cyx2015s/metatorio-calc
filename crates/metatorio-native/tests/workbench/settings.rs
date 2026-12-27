@@ -55,7 +55,7 @@ fn saved_limits_and_computed_limits_follow_the_selected_owner_without_writing() 
             {"field": "major_quality", "value": "rare"}
         ]}]
     }));
-    let before = runtime.state.document.clone();
+    let before = runtime.state.document_snapshot();
     let [factory, universe] = scopes();
     let mut ui = opened(&runtime, universe);
     ui.click("品质上限");
@@ -91,7 +91,7 @@ fn saved_limits_and_computed_limits_follow_the_selected_owner_without_writing() 
     let frame = ui.events(vec![]);
     assert!(text(&frame, "已开启无视可达性，当前可使用全部品质。").is_some());
     assert!(text(&frame, missing).is_none());
-    assert_eq!(runtime.state.document, before);
+    assert_eq!(runtime.state.document(), before.as_ref());
 }
 
 #[test]
@@ -134,7 +134,7 @@ fn quality_receipts_explain_both_partial_lowering_and_an_unchanged_limit() {
 fn both_scopes_can_copy_every_field_and_rejoin_without_touching_their_sibling() {
     for scope in scopes() {
         let mut runtime = Runtime::from_document(scenario::demo());
-        let initial = runtime.state.document.clone();
+        let initial = runtime.state.document_snapshot();
         let mut ui = opened(&runtime, scope);
         let output = ui.events(vec![]);
         for label in [
@@ -178,7 +178,7 @@ fn both_scopes_can_copy_every_field_and_rejoin_without_touching_their_sibling() 
         assert!(ui.action.is_none());
         ui.click("确认恢复");
         submit(&mut ui, &mut runtime);
-        assert_eq!(runtime.state.document, initial);
+        assert_eq!(runtime.state.document(), initial.as_ref());
         runtime.state.undo().unwrap();
         assert_eq!(
             runtime
@@ -192,7 +192,7 @@ fn both_scopes_can_copy_every_field_and_rejoin_without_touching_their_sibling() 
             SettingKey::ALL.len()
         );
         runtime.state.undo().unwrap();
-        assert_eq!(runtime.state.document, initial);
+        assert_eq!(runtime.state.document(), initial.as_ref());
     }
 }
 

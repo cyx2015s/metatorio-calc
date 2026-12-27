@@ -207,7 +207,7 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
             rt.dispatch(AppMessage::History(HistoryAction::Undo))
                 .unwrap();
         }
-        assert_eq!(rt.state.document, before.document);
+        assert_eq!(rt.state.document(), before.document());
     }
 }
 
@@ -217,7 +217,7 @@ fn old_references_can_be_removed_without_unlocking_or_aliasing_them() {
     rule["disabled_recipes"] = json!(["locked"]);
     rule["reserved_modules"] = json!(["script-module"]);
     let mut rt = runtime(rule, recipe("assemble", "upgraded"));
-    let mut doc = rt.state.document.clone();
+    let mut doc = rt.state.document().clone();
     let owner = &mut doc.projects[0];
     owner.planning.machine_preferences.push("press".into());
     owner
@@ -297,7 +297,7 @@ fn hard_caps_in_old_documents_do_not_become_free_on_other_machines() {
             max: Some(0.),
             penalty: None,
         };
-        let mut doc = rt.state.document.clone();
+        let mut doc = rt.state.document().clone();
         doc.projects[0].factories[0].budgets = vec![cap(None)];
         doc.projects[0].universes[0].budgets = vec![cap(Some(Location::Space))];
         rt.state = RuntimeState::new(doc);
@@ -311,7 +311,7 @@ fn hard_caps_in_old_documents_do_not_become_free_on_other_machines() {
 #[test]
 fn protected_flows_are_caught_before_aggregation_and_in_orbital_cargo() {
     let mut rt = runtime(reserved(), recipe("assemble", "upgraded"));
-    let mut doc = rt.state.document.clone();
+    let mut doc = rt.state.document().clone();
     let flow = DualVar::Item("script-module".into());
     let project = &mut doc.projects[0];
     project.planning.preserve_existing_mechanics = false;

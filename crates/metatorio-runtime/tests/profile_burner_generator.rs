@@ -13,6 +13,11 @@ const F: FactoryId = FactoryId(2);
 const U: UniverseId = UniverseId(3);
 
 fn runtime(machine: &str, fluid: &str, temperature: Option<i32>) -> Runtime {
+    let row = json!({"type":"generator","generator":IdWithQuality::from(machine),"fluid":fluid,"temperature":temperature});
+    runtime_with_rows(&row, &row)
+}
+
+fn runtime_with_rows(factory_row: &serde_json::Value, universe_row: &serde_json::Value) -> Runtime {
     let burner = json!({
         "burner":{"type":"burner","fuel_categories":["chemical"],"fuel_inventory_size":1,"effectivity":1.},
         "energy_source":{"type":"electric","usage_priority":"secondary-output"},
@@ -35,13 +40,12 @@ fn runtime(machine: &str, fluid: &str, temperature: Option<i32>) -> Runtime {
             "machine_replacements":[{"from":"old-generator","to":"new-generator"}]}]
     });
     let store = prepare(&raw, &rules.to_string()).unwrap().store;
-    let row = json!({"type":"generator","generator":IdWithQuality::from(machine),"fluid":fluid,"temperature":temperature});
     let mut rt = Runtime::from_document(serde_json::from_value(json!({"projects":[{
         "id":P,"context_id":"force","settings":{"all_accessible":true},
         "factories":[{"id":F,"targets":[{"id":6,"flow":DualVar::Electricity,"amount":1}],
-            "mechanics":[{"id":4,"enabled":true,"mechanic":row}]}],
+            "mechanics":[{"id":4,"enabled":true,"mechanic":factory_row}]}],
         "universes":[{"id":U,"targets":[{"id":7,"flow":{"location":Location::Space,"flow":DualVar::Electricity},"amount":1}],
-            "mechanics":[{"id":5,"enabled":true,"mechanic":{"type":"local","location":Location::Space,"mechanic":row}}]}]
+            "mechanics":[{"id":5,"enabled":true,"mechanic":{"type":"local","location":Location::Space,"mechanic":universe_row}}]}]
     }]})).unwrap());
     rt.install_context("force".into(), store);
     rt
@@ -77,12 +81,12 @@ fn select(id: &str) -> MechanicAction {
 #[test]
 fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
     use GeneratorMechanicAction::{SetFluid, SetTemperature};
-    let clean = runtime("new-generator", "", None).state.document;
+    let clean = runtime("new-generator", "", None).state.document().clone();
     for scope in [Factory(F), Universe(U)] {
         // Reselecting the same burner also repairs a stale historical row.
         for original in ["steam-generator", "new-generator"] {
             let mut rt = runtime(original, "steam", Some(165));
-            let before = rt.state.document.clone();
+            let before = rt.state.document().clone();
             let mut expected = before.clone();
             let project = &mut expected.projects[0];
             match scope {
@@ -94,7 +98,7 @@ fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
             // The online entry point passes the pinned prototype store to
             // the state reducer. An unbound document cannot infer the kind.
             assert!(rt.dispatch(request.clone()).unwrap().changed);
-            assert_eq!(rt.state.document, expected);
+            assert_eq!(rt.state.document(), &expected);
             assert_eq!(rt.state.revision, revision + 1);
             let switched = rt.state.clone();
             assert!(!rt.dispatch(request).unwrap().changed);
@@ -115,11 +119,11 @@ fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
             }
             rt.dispatch(AppMessage::History(HistoryAction::Undo))
                 .unwrap();
-            assert_eq!(rt.state.document, before);
+            assert_eq!(rt.state.document(), &before);
             assert!(!rt.state.history_status().can_undo);
             rt.dispatch(AppMessage::History(HistoryAction::Redo))
                 .unwrap();
-            assert_eq!(rt.state.document, expected);
+            assert_eq!(rt.state.document(), &expected);
             assert!(!rt.state.history_status().can_redo);
             // A genuine fluid machine must restore both editing capabilities.
             for action in [
@@ -132,7 +136,7 @@ fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
                 assert!(rt.dispatch(edit(scope, action)).unwrap().changed);
             }
             if original == "steam-generator" {
-                assert_eq!(rt.state.document, before);
+                assert_eq!(rt.state.document(), &before);
             }
         }
     }
@@ -141,19 +145,22 @@ fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
 #[test]
 fn offline_state_cannot_infer_that_a_new_machine_name_removes_the_inlet() {
     let mut state = runtime("steam-generator", "steam", Some(165)).state;
-    let before = state.document.clone();
+    let before = state.document().clone();
     state
         .dispatch(edit(Factory(F), select("new-generator")))
         .unwrap();
-    let expected = runtime("new-generator", "steam", Some(165)).state.document;
+    let expected = runtime("new-generator", "steam", Some(165))
+        .state
+        .document()
+        .clone();
     assert_eq!(
-        state.document.projects[0].factories,
+        state.document().projects[0].factories,
         expected.projects[0].factories
     );
     state
         .dispatch(AppMessage::History(HistoryAction::Undo))
         .unwrap();
-    assert_eq!(state.document, before);
+    assert_eq!(state.document(), &before);
 }
 
 #[test]
@@ -171,8 +178,8 @@ fn a_whole_row_and_a_saved_row_cannot_downgrade_a_missing_quality_to_normal() {
     };
     assert!(rt.dispatch(edit).unwrap_err().to_string().contains("rare"));
     assert_eq!(rt.state, before);
-    rt.state.document.projects[0].factories[0].mechanics[0].mechanic =
-        serde_json::from_value(row).unwrap();
+    let normal = json!({"type":"generator","generator":IdWithQuality::from("new-generator")});
+    let mut rt = runtime_with_rows(&row, &normal);
     let review = rt
         .machine_review_snapshot(P, Factory(F))
         .unwrap()

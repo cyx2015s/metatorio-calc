@@ -5,7 +5,11 @@ use metatorio_runtime::*;
 use serde_json::{Value, json};
 
 fn runtime(mechanic: Value) -> Runtime {
-    let document = serde_json::from_value(json!({
+    Runtime::from_document(initial_document(mechanic))
+}
+
+fn initial_document(mechanic: Value) -> AppDocument {
+    serde_json::from_value(json!({
         "projects": [{"id": 1, "context_id": "game",
             "factories": [{"id": 2, "mechanics": [{"id": 3, "mechanic": mechanic}]}],
             "universes": [{"id": 4, "mechanics": [
@@ -13,8 +17,7 @@ fn runtime(mechanic: Value) -> Runtime {
                 {"id": 6, "mechanic": {"type": "orbital-drop", "location": {"kind":"planet","name":"nauvis"}}}
             ]}]
         }]
-    })).unwrap();
-    Runtime::from_document(document)
+    })).unwrap()
 }
 
 fn message(id: u64, action: MechanicAction) -> AppMessage {
@@ -41,7 +44,7 @@ fn edit(id: u64, edit: TemperatureEdit) -> AppMessage {
 fn reject(runtime: &mut Runtime, message: AppMessage) {
     let before = runtime.state.clone();
     assert!(runtime.dispatch(message).is_err());
-    assert_eq!(runtime.state.document, before.document);
+    assert_eq!(runtime.state.document(), before.document());
     assert_eq!(runtime.state.revision, before.revision);
     assert_eq!(runtime.state.history_status(), before.history_status());
     assert_eq!(runtime.state.dirty_projects, before.dirty_projects);
@@ -118,7 +121,7 @@ fn original_protocol_and_capability_edits_have_identical_effects_in_both_scopes(
         for id in [3, 5] {
             let mut legacy = runtime(m.clone());
             let mut current = runtime(m.clone());
-            let before = current.state.document.clone();
+            let before = current.state.document().clone();
             let expected = legacy.dispatch(message(id, old.clone())).unwrap();
             let request = edit(id, change);
             let wire = serde_json::to_string(&request).unwrap();
@@ -127,8 +130,8 @@ fn original_protocol_and_capability_edits_have_identical_effects_in_both_scopes(
                 .unwrap();
             assert!(result.changed, "{kind} {operation}");
             assert_eq!(expected, result);
-            assert_eq!(legacy.state.document, current.state.document);
-            let after = current.state.document.clone();
+            assert_eq!(legacy.state.document(), current.state.document());
+            let after = current.state.document().clone();
             let repeated = current.dispatch(request).unwrap();
             assert!(!repeated.changed);
             assert!(repeated.commands.is_empty());
@@ -136,11 +139,11 @@ fn original_protocol_and_capability_edits_have_identical_effects_in_both_scopes(
             current
                 .dispatch(AppMessage::History(HistoryAction::Undo))
                 .unwrap();
-            assert_eq!(current.state.document, before);
+            assert_eq!(current.state.document(), &before);
             current
                 .dispatch(AppMessage::History(HistoryAction::Redo))
                 .unwrap();
-            assert_eq!(current.state.document, after);
+            assert_eq!(current.state.document(), &after);
             let reset = match change {
                 Input(_) => Input(None),
                 Output(_) => Output(None),
@@ -148,7 +151,7 @@ fn original_protocol_and_capability_edits_have_identical_effects_in_both_scopes(
                 Heat(_) => Heat(None),
             };
             current.dispatch(edit(id, reset)).unwrap();
-            assert_eq!(current.state.document, before);
+            assert_eq!(current.state.document(), &before);
         }
     }
 }
@@ -232,7 +235,7 @@ fn prototype_gates_follow_the_project_after_refresh_and_preserve_history() {
                 .changed
         );
     }
-    let first = rt.state.document.clone();
+    let first = rt.state.document().clone();
     rt.install_context("game".into(), electric());
     for id in [3, 5] {
         reject(&mut rt, edit(id, TemperatureEdit::Heat(Some(5001.))));
@@ -244,11 +247,11 @@ fn prototype_gates_follow_the_project_after_refresh_and_preserve_history() {
     }
     rt.state.undo().unwrap();
     rt.state.undo().unwrap();
-    assert_eq!(rt.state.document, first);
+    assert_eq!(rt.state.document(), &first);
     let saved: AppDocument = serde_json::from_slice(&serde_json::to_vec(&first).unwrap()).unwrap();
     assert_eq!(saved, first);
     rt.state.import_projects(&saved);
-    let copy = &rt.state.document.projects[1];
+    let copy = &rt.state.document().projects[1];
     assert_ne!(copy.factories[0].mechanics[0].id, MechanicId(3));
     assert_ne!(copy.universes[0].mechanics[0].id, MechanicId(5));
     assert_eq!(
@@ -316,7 +319,7 @@ fn fluid_fuel_requires_a_matching_thermal_source_on_each_machine() {
             "type":kind, (field):{"id":"device","quality":"normal"},
             "fuel":{"kind":"fluid","fluid":"steam"}
         }));
-        let before = rt.state.document.clone();
+        let before = rt.state.document().clone();
         for (source, allowed) in [
             (json!({"type":"fluid"}), true),
             (json!({"type":"fluid","fluid_box":{"filter":"steam"}}), true),
@@ -339,7 +342,7 @@ fn fluid_fuel_requires_a_matching_thermal_source_on_each_machine() {
                             .unwrap()
                             .changed
                     );
-                    assert_eq!(rt.state.document, before);
+                    assert_eq!(rt.state.document(), &before);
                 } else {
                     reject(&mut rt, set);
                     if kind != "reactor" {
@@ -366,23 +369,27 @@ fn reactor_store(burns: bool) -> PrototypeStore {
     })).unwrap()
 }
 
-fn thermal_reactor() -> Runtime {
-    let mut rt = runtime(json!({
+fn thermal_reactor_document() -> AppDocument {
+    initial_document(json!({
         "type":"reactor","reactor":{"id":"r","quality":"normal"},
         "neighbours":0,"fuel":{"kind":"fluid","fluid":"steam"}
-    }));
+    }))
+}
+
+fn thermal_reactor(document: AppDocument) -> Runtime {
+    let mut rt = Runtime::from_document(document);
     rt.install_context("game".into(), reactor_store(false));
     rt
 }
 
 #[test]
 fn a_fluid_powered_reactor_uses_the_same_fuel_edit_in_actual_expansion() {
-    let mut rt = thermal_reactor();
+    let mut rt = thermal_reactor(thermal_reactor_document());
     let game = GameState::default();
     for (t, rate) in [(115, 10.), (215, 5.)] {
         rt.dispatch(edit(3, TemperatureEdit::Fuel(Some(t))))
             .unwrap();
-        let m = &rt.state.document.projects[0].factories[0].mechanics[0].mechanic;
+        let m = &rt.state.document().projects[0].factories[0].mechanics[0].mechanic;
         assert!(matches!(m, Mechanic::Reactor(_)));
         let ctx = Context::new(rt.context_store(ProjectId(1)).unwrap(), &game);
         let result = expand([(0, m)], &ctx);
@@ -409,18 +416,8 @@ fn direct_thermal_fuel_requires_just_the_declared_fluid() {
         (false, false, true, false),
         (false, true, true, true),
     ] {
-        let mut rt = thermal_reactor();
-        if explicit {
-            rt.dispatch(edit(3, TemperatureEdit::Fuel(Some(115))))
-                .unwrap();
-        } else {
-            rt.dispatch(message(
-                3,
-                MechanicAction::Reactor(ReactorMechanicAction::SetFuel { fuel: None }),
-            ))
-            .unwrap();
-        }
-        let p = &mut rt.state.document.projects[0];
+        let mut doc = thermal_reactor_document();
+        let p = &mut doc.projects[0];
         p.settings.all_accessible = true;
         let factory = &mut p.factories[0];
         factory.strict_source = true;
@@ -449,6 +446,17 @@ fn direct_thermal_fuel_requires_just_the_declared_fluid() {
                     temperature: Some(115),
                 }),
             });
+        }
+        let mut rt = thermal_reactor(doc);
+        if explicit {
+            rt.dispatch(edit(3, TemperatureEdit::Fuel(Some(115))))
+                .unwrap();
+        } else {
+            rt.dispatch(message(
+                3,
+                MechanicAction::Reactor(ReactorMechanicAction::SetFuel { fuel: None }),
+            ))
+            .unwrap();
         }
         let result = rt.solve_factory(ProjectId(1), FactoryId(2)).unwrap();
         match &result.status {

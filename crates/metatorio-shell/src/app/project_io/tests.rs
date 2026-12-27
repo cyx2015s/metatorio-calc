@@ -104,7 +104,7 @@ fn dirty(state: &AppState, project: ProjectId) -> bool {
 fn disk_name(path: &Path) -> String {
     let mut runtime = Runtime::new();
     runtime.load_document_file(path).unwrap();
-    runtime.state.document.projects[0].name.clone()
+    runtime.state.document().projects[0].name.clone()
 }
 
 fn save_as(path: &Path) -> SaveTo {
@@ -296,7 +296,7 @@ async fn two_projects_cannot_take_the_same_destination_or_a_collection() {
         canonical_destination(&before).unwrap()
     );
     let collection = file.dir.path().join("collection.metatorio");
-    let document = file.state.runtime.lock().unwrap().state.document.clone();
+    let document = file.state.runtime.lock().unwrap().state.document_snapshot();
     metatorio_runtime::write_document_file(&document, &collection).unwrap();
     let imported = open_project_file(&host, collection.to_string_lossy().into_owned())
         .await
@@ -317,7 +317,7 @@ async fn two_projects_cannot_take_the_same_destination_or_a_collection() {
     );
     let mut runtime = Runtime::new();
     runtime.load_document_file(&collection).unwrap();
-    assert_eq!(runtime.state.document, document);
+    assert_eq!(runtime.state.document(), document.as_ref());
 }
 
 #[tokio::test]
@@ -329,7 +329,7 @@ async fn save_as_preserves_unbound_collections_and_keeps_the_previous_autosave_p
         .unwrap();
     create(&file.state, "second");
     let target = file.dir.path().join("collection.json");
-    let document = file.state.runtime.lock().unwrap().state.document.clone();
+    let document = file.state.runtime.lock().unwrap().state.document_snapshot();
     metatorio_runtime::write_document_file(&document, &target).unwrap();
     let before = std::fs::read(&target).unwrap();
 
@@ -436,7 +436,7 @@ async fn bound_file_replaced_with_a_collection_while_saving_is_not_lost() {
         .projects[0];
     rename(&file.state, p, "my edit");
     let (release, save) = paused(&host, p, SaveTo::Automatic).await;
-    let collection = file.state.runtime.lock().unwrap().state.document.clone();
+    let collection = file.state.runtime.lock().unwrap().state.document_snapshot();
     assert_eq!(collection.projects.len(), 2);
     metatorio_runtime::write_document_file(&collection, &path).unwrap();
     let outside = std::fs::read(&path).unwrap();
@@ -545,7 +545,7 @@ fn bound_file_versions_match_the_parser_input_across_reader_boundaries() {
 async fn a_single_project_can_be_explicitly_replaced_and_autosaved() {
     let (host, file, project) = fixture();
     let target = file.dir.path().join("existing.metatorio");
-    let document = file.state.runtime.lock().unwrap().state.document.clone();
+    let document = file.state.runtime.lock().unwrap().state.document_snapshot();
     metatorio_runtime::write_document_file(&document, &target).unwrap();
     rename(&file.state, project, "replaced");
     persist_project(&host, project, save_as(&target))
@@ -626,7 +626,7 @@ async fn close_only_after_successful_current_save_but_discard_still_works() {
             .lock()
             .unwrap()
             .state
-            .document
+            .document()
             .projects
             .is_empty()
     );
@@ -645,7 +645,7 @@ async fn undo_restoring_a_discarded_project_cannot_overwrite_an_imported_file() 
             file.dir.path().join("B.metatorio")
         };
         persist_project(&host, p, save_as(&first)).await.unwrap();
-        let mut unrelated = file.state.runtime.lock().unwrap().state.document.clone();
+        let mut unrelated = file.state.runtime.lock().unwrap().state.document().clone();
         unrelated.projects[0].name = "different project, same file-local ID".into();
         dispatch(
             &host,
@@ -761,7 +761,7 @@ async fn migrated_quotes_are_opened_once_as_a_protected_copy_and_resave_cleanly(
     assert_eq!(std::fs::read(&source).unwrap(), original);
     let mut fresh = Runtime::new();
     fresh.load_document_file(&output).unwrap();
-    let saved = &fresh.state.document.projects[0];
+    let saved = &fresh.state.document().projects[0];
     assert!(fresh.state.import_notices(saved.id).is_empty());
     let rows = &saved.factories[0].external_inputs;
     assert_eq!(rows.len(), 1);
@@ -922,7 +922,7 @@ async fn legacy_template_conflicts_are_scoped_to_the_import_and_protect_the_orig
     assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
     let mut fresh = Runtime::new();
     fresh.load_document_file(&copy).unwrap();
-    let p = &fresh.state.document.projects[0];
+    let p = &fresh.state.document().projects[0];
     assert!(fresh.state.import_notices(p.id).is_empty());
     assert_eq!(
         p.factories[0]

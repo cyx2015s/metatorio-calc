@@ -43,17 +43,14 @@ fn rejected<T>(result: Result<T, RuntimeError>, name: &str) {
 
 #[test]
 fn check_axes_and_caps_before_any_enumeration_or_commit() {
-    let mut rt = fixture();
     let metric = Indicator::Machine(id("assembler-typo"));
     let invalid = Budget {
         metric: metric.clone(),
         ..cap(0.)
     };
     // A document may have been loaded with different game data.
-    let p = &mut rt.state.document.projects[0];
-    p.factories[0].budgets = vec![invalid.clone()];
-    p.universes[0].budgets = vec![invalid.clone()];
-    let before = rt.state.document.clone();
+    let mut rt = fixture_with_budgets(fixture_items(), vec![invalid.clone()]);
+    let before = rt.state.document().clone();
     let name = "assembler-typo";
     for scope in [
         AnalysisScope::Factory(FACTORY),
@@ -78,7 +75,7 @@ fn check_axes_and_caps_before_any_enumeration_or_commit() {
     rejected(rt.solve_universe(PROJECT, UNIVERSE), name);
     rejected(rt.auto_plan(PROJECT, FACTORY), name);
     rejected(rt.auto_plan_universe(PROJECT, UNIVERSE), name);
-    assert_eq!(rt.state.document, before);
+    assert_eq!(rt.state.document(), &before);
 }
 
 fn emissions(name: &str) -> Indicator {

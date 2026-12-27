@@ -200,7 +200,7 @@ fn repeated_inputs_invalidate_only_the_affected_scope_even_after_an_unseen_undo(
     for case in [Case::Coefficient(3), Case::Sum(1e16)] {
         let mut r = runtime(case);
         let [factory, universe] = moves(case);
-        let before = r.state.document.clone();
+        let before = r.state.document().clone();
         for (action, scope, versions) in [
             (factory, 0, [1, 0]),
             (universe, 1, [1, 2]),
@@ -214,7 +214,7 @@ fn repeated_inputs_invalidate_only_the_affected_scope_even_after_an_unseen_undo(
             assert_eq!(commands(&result), [scope == 0, scope == 1], "{case:?}");
             assert_eq!(generations(&r), versions, "{case:?}");
             if result.revision == 4 {
-                assert_eq!(r.state.document, before);
+                assert_eq!(r.state.document(), &before);
             }
         }
     }

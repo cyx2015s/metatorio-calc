@@ -2,7 +2,7 @@ use metatorio_core::*;
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     auto_plan::{EnumerateOptions, enumerate_all},
-    message::AppMessage,
+    message::{AppMessage, ProjectAction},
     solve::{Runtime, SolveStatus, make_game_state},
 };
 use serde_json::{Value, json};
@@ -55,52 +55,70 @@ fn setup() -> Runtime {
         &mut rt,
         json!({"scope":"application","action":{"new-project":{"name":"fusion"}}}),
     );
-    rt.state.document.projects[0].settings.all_accessible = true;
+    let project = rt.state.document().projects[0].id;
+    rt.dispatch(AppMessage::Project {
+        project,
+        action: ProjectAction::SetAllAccessible { enabled: true },
+    })
+    .unwrap();
     if metatorio_solver::LpSolver::Soplex.is_available() {
-        rt.state.document.projects[0].settings.solver = metatorio_solver::LpSolver::Soplex;
+        rt.dispatch(AppMessage::Project {
+            project,
+            action: ProjectAction::SetSolver {
+                solver: metatorio_solver::LpSolver::Soplex,
+            },
+        })
+        .unwrap();
     }
     rt
 }
 #[test]
 fn hidden_neighbour_estimates_validate_persist_undo_and_invalidate_snapshots() {
     let mut rt = setup();
-    let p = rt.state.document.projects[0].id;
-    let f = rt.state.document.projects[0].factories[0].id;
+    let p = rt.state.document().projects[0].id;
+    let f = rt.state.document().projects[0].factories[0].id;
     let snapshot = rt.solve_snapshot_inputs(p, f).unwrap();
     send(
         &mut rt,
         json!({"scope":"project","action":{"project":p,"action":{"set-reactor-neighbours":{"estimates":{"r":5,"n":1}}}}}),
     );
     assert!(!rt.document_matches(&snapshot));
-    let settings = &rt.state.document.projects[0].settings;
+    let settings = &rt.state.document().projects[0].settings;
     assert_eq!(settings.reactor_neighbours["r"], 5);
-    let wire = serde_json::to_string(&rt.state.document).unwrap();
+    let wire = serde_json::to_string(rt.state.document()).unwrap();
     let restored: metatorio_runtime::document::AppDocument = serde_json::from_str(&wire).unwrap();
     assert_eq!(restored.projects[0].settings.reactor_neighbours["n"], 1);
     send(&mut rt, json!({"scope":"history","action":"undo"}));
     assert!(
-        rt.state.document.projects[0]
+        rt.state.document().projects[0]
             .settings
             .reactor_neighbours
             .is_empty()
     );
     send(&mut rt, json!({"scope":"history","action":"redo"}));
     assert_eq!(
-        rt.state.document.projects[0].settings.reactor_neighbours["r"],
+        rt.state.document().projects[0].settings.reactor_neighbours["r"],
         5
     );
     let bad=serde_json::from_value(json!({"scope":"project","action":{"project":p,"action":{"set-reactor-neighbours":{"estimates":{"g":7}}}}})).unwrap();
     assert!(rt.dispatch(bad).is_err());
     assert_eq!(
-        rt.state.document.projects[0].settings.reactor_neighbours["r"],
+        rt.state.document().projects[0].settings.reactor_neighbours["r"],
         5
     );
 }
 #[test]
 fn enumeration_uses_overridden_temperatures_and_major_quality() {
     let mut rt = setup();
-    let p = &mut rt.state.document.projects[0];
-    p.settings.reactor_neighbours.insert("r".into(), 5);
+    let project = rt.state.document().projects[0].id;
+    rt.dispatch(AppMessage::Project {
+        project,
+        action: ProjectAction::SetReactorNeighbours {
+            estimates: [("r".into(), 5)].into(),
+        },
+    })
+    .unwrap();
+    let p = rt.state.project(project).unwrap();
     let store = PrototypeStore::load(&dump()).unwrap();
     let game = make_game_state(&store, p);
     let ctx = Context::new(&store, &game);
@@ -128,8 +146,8 @@ fn enumeration_uses_overridden_temperatures_and_major_quality() {
 #[test]
 fn automatic_planning_and_writeback_can_supply_net_fusion_electricity() {
     let mut rt = setup();
-    let p = rt.state.document.projects[0].id;
-    let f = rt.state.document.projects[0].factories[0].id;
+    let p = rt.state.document().projects[0].id;
+    let f = rt.state.document().projects[0].factories[0].id;
     let mut action = |a| {
         send(
             &mut rt,
@@ -149,7 +167,7 @@ fn automatic_planning_and_writeback_can_supply_net_fusion_electricity() {
         matches!(solved.status, SolveStatus::Solved { .. }),
         "{solved:?}"
     );
-    let mechanics = &rt.state.document.projects[0].factories[0].mechanics;
+    let mechanics = &rt.state.document().projects[0].factories[0].mechanics;
     assert!(
         mechanics
             .iter()
@@ -168,15 +186,15 @@ fn automatic_planning_and_writeback_can_supply_net_fusion_electricity() {
 #[test]
 fn both_new_mechanisms_are_editable_in_factories_and_universe_locations() {
     let mut rt = setup();
-    let p = rt.state.document.projects[0].id;
-    let f = rt.state.document.projects[0].factories[0].id;
+    let p = rt.state.document().projects[0].id;
+    let f = rt.state.document().projects[0].factories[0].id;
     for kind in ["fusion-reactor", "fusion-generator"] {
         send(
             &mut rt,
             json!({"scope":"factory","action":{"project":p,"factory":f,"action":{"mechanic-list":{"add":{"kind":kind}}}}}),
         );
     }
-    let ids = rt.state.document.projects[0].factories[0]
+    let ids = rt.state.document().projects[0].factories[0]
         .mechanics
         .iter()
         .map(|e| e.id)
@@ -193,12 +211,12 @@ fn both_new_mechanisms_are_editable_in_factories_and_universe_locations() {
         &mut rt,
         json!({"scope":"project","action":{"project":p,"action":{"add-universe":{"name":"fusion universe"}}}}),
     );
-    let u = rt.state.document.projects[0].universes[0].id;
+    let u = rt.state.document().projects[0].universes[0].id;
     send(
         &mut rt,
         json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"add-local-mechanic":{"location":{"kind":"space"},"kind":"fusion-reactor"}}}}),
     );
-    let id = rt.state.document.projects[0].universes[0].mechanics[0].id;
+    let id = rt.state.document().projects[0].universes[0].mechanics[0].id;
     send(
         &mut rt,
         json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"mechanic":{"mechanic":id,"action":{"fusion-reactor":{"set-reactor":{"reactor":{"id":"r","quality":"normal"}}}}}}}}),
@@ -208,7 +226,7 @@ fn both_new_mechanisms_are_editable_in_factories_and_universe_locations() {
 #[test]
 fn universe_auto_plan_uses_fusion_and_inherits_project_estimates() {
     let mut rt = setup();
-    let p = rt.state.document.projects[0].id;
+    let p = rt.state.document().projects[0].id;
     send(
         &mut rt,
         json!({"scope":"project","action":{"project":p,"action":{"set-reactor-neighbours":{"estimates":{"r":5}}}}}),
@@ -217,7 +235,7 @@ fn universe_auto_plan_uses_fusion_and_inherits_project_estimates() {
         &mut rt,
         json!({"scope":"project","action":{"project":p,"action":{"add-universe":{"name":"space fusion"}}}}),
     );
-    let u = rt.state.document.projects[0].universes[0].id;
+    let u = rt.state.document().projects[0].universes[0].id;
     let mut action = |a| {
         send(
             &mut rt,
@@ -244,7 +262,7 @@ fn universe_auto_plan_uses_fusion_and_inherits_project_estimates() {
         ),
         "{solved:?}"
     );
-    let mechanics = &rt.state.document.projects[0].universes[0].mechanics;
+    let mechanics = &rt.state.document().projects[0].universes[0].mechanics;
     assert!(mechanics.iter().any(|e|matches!(&e.mechanic,LocatedMechanic::Local(m) if matches!(m.mechanic,Mechanic::FusionReactor(_)))));
     assert!(mechanics.iter().any(|e|matches!(&e.mechanic,LocatedMechanic::Local(m) if matches!(m.mechanic,Mechanic::FusionGenerator(_)))));
 }

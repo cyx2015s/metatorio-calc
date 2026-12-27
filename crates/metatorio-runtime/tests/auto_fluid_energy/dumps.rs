@@ -51,8 +51,7 @@ fn vanilla_165_degree_steam_supplies_30_kj_without_equipment() {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
     let dump: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let mut rt = make_runtime(
-        &dump,
+    let mut p = energy_project(
         fluid("steam", 165),
         &[(
             DualVar::FluidHeat {
@@ -67,7 +66,6 @@ fn vanilla_165_degree_steam_supplies_30_kj_without_equipment() {
         max: Some(0.),
         penalty: None,
     };
-    let p = &mut rt.state.document.projects[0];
     p.settings.solver = LpSolver::Highs;
     // Without a steam limit the model can also cool 165 to 100 and
     // consume 30/13 units per second, wasting the remaining heat.
@@ -82,6 +80,7 @@ fn vanilla_165_degree_steam_supplies_30_kj_without_equipment() {
     };
     p.factories[0].budgets = vec![budget.clone(), supply(None)];
     p.universes[0].budgets = vec![budget, supply(Some(Location::planet("nauvis")))];
+    let mut rt = install(&dump, p);
     let f = rt.auto_plan(P, F);
     let u = rt.auto_plan_universe(P, U);
     assert!(
@@ -90,7 +89,7 @@ fn vanilla_165_degree_steam_supplies_30_kj_without_equipment() {
         f.as_ref().err(),
         u.as_ref().err()
     );
-    let p = &rt.state.document.projects[0];
+    let p = &rt.state.document().projects[0];
     let convert = |m: &Mechanic| matches!(m,Mechanic::FluidHeat(h) if h.fluid=="steam"&&h.temperature==Some(165));
     assert!(
         p.factories[0]

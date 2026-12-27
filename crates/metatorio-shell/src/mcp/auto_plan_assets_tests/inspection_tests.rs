@@ -73,7 +73,7 @@ async fn desktop_and_mcp_agree_on_actual_deliveries_and_leave_the_project_untouc
     );
     let cached = app::inspect_frontier(state, "mcp-summary", 0).unwrap();
     assert_eq!(serde_json::to_value(cached).unwrap(), *point);
-    assert_eq!(state.runtime.lock().unwrap().state.document, before);
+    assert_eq!(state.runtime.lock().unwrap().state.document(), &before);
 }
 
 #[tokio::test]
@@ -124,7 +124,7 @@ async fn broken_external_loader_cannot_disable_factorio_inspectors() {
             frontier.points[0].inspections[0].id,
             "se:script-delivery-breakdown"
         );
-        assert_eq!(state.runtime.lock().unwrap().state.document, before);
+        assert_eq!(state.runtime.lock().unwrap().state.document(), &before);
     }
 }
 
@@ -191,7 +191,7 @@ async fn a_slow_inspector_holds_no_host_lock_and_cannot_publish_stale_or_cancell
             .await
             .unwrap();
         assert!(app::inspect_frontier(state, "slow", 0).is_ok());
-        assert_eq!(state.runtime.lock().unwrap().state.document, before);
+        assert_eq!(state.runtime.lock().unwrap().state.document(), &before);
     }
 }
 
@@ -220,7 +220,7 @@ async fn installed_se_script_deliveries_match_budgets_and_paginated_mcp() {
         rt.install_context(id.clone(), PrototypeStore::load(&dump).unwrap());
         rt.load_document_file(out.join("script-inputs.metatorio"))
             .unwrap();
-        rt.state.document.clone()
+        rt.state.document_snapshot()
     };
     let project = &original.projects[0];
     assert_eq!(project.context_id.as_ref(), Some(&id));
@@ -297,8 +297,8 @@ async fn installed_se_script_deliveries_match_budgets_and_paginated_mcp() {
         serde_json::to_value(&point.inspections).unwrap()
     );
     assert_eq!(
-        mcp.host.state().runtime.lock().unwrap().state.document,
-        original
+        mcp.host.state().runtime.lock().unwrap().state.document(),
+        original.as_ref()
     );
     let mut published = desktop.clone();
     Extensions::inspectors([se_exposure()])
@@ -371,8 +371,8 @@ async fn a_script_can_inspect_only_the_actual_purchases_even_with_a_broken_loade
     assert_eq!(script["facts"][3]["value"], 100.);
     assert!(script["notes"][0].as_str().unwrap().contains("本厂"));
     assert_eq!(
-        mcp.host.state().runtime.lock().unwrap().state.document,
-        before
+        mcp.host.state().runtime.lock().unwrap().state.document(),
+        &before
     );
 
     // A different snapshot has the same purchase across two sites plus
@@ -498,6 +498,6 @@ async fn broken_or_duplicate_statistics_never_replace_the_solution_or_the_produc
                 .any(|i| i.id == "se:supply-exposure"),
             id == "stats"
         );
-        assert_eq!(state.runtime.lock().unwrap().state.document, before);
+        assert_eq!(state.runtime.lock().unwrap().state.document(), &before);
     }
 }

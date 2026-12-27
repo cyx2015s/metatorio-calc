@@ -140,7 +140,7 @@ impl Session {
     ) -> Result<Self, String> {
         let view = View::capture(&runtime);
         let mut editor = Editor::default();
-        for project in &runtime.state.document.projects {
+        for project in &view.document.projects {
             for notice in runtime.state.import_notices(project.id) {
                 editor.report(notice.clone());
             }

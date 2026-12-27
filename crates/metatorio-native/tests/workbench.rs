@@ -211,7 +211,7 @@ fn draft_follows_its_id_through_sibling_edits_and_sorting_but_not_aba() {
         "keep the original displayed values as the edit base"
     );
     assert!(r.dispatch_checked(&base, message.clone()).unwrap().changed);
-    let row = &r.state.document.projects[0].factories[0].mechanics[3];
+    let row = &r.state.document().projects[0].factories[0].mechanics[3];
     assert_eq!(row.id, MechanicId(10));
     assert!(matches!(&row.mechanic, Mechanic::Boiler(m) if m.temperature == Some(23)));
     r.state.undo().unwrap();
@@ -259,7 +259,8 @@ fn temperature_drafts_are_local_and_never_overwrite_a_concurrent_edit() {
         )
     );
     r.dispatch(action).unwrap();
-    let Mechanic::Boiler(boiler) = &r.state.document.projects[0].factories[0].mechanics[0].mechanic
+    let Mechanic::Boiler(boiler) =
+        &r.state.document().projects[0].factories[0].mechanics[0].mechanic
     else {
         panic!()
     };

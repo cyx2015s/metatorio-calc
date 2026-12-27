@@ -47,6 +47,10 @@ fn data() -> Value {
 }
 
 fn make_runtime(data: &Value, source: DualVar, targets: &[(DualVar, f64)]) -> Runtime {
+    install(data, energy_project(source, targets))
+}
+
+fn energy_project(source: DualVar, targets: &[(DualVar, f64)]) -> ProjectDocument {
     let mut f = FactoryDocument {
         id: F,
         strict_source: true,
@@ -90,6 +94,10 @@ fn make_runtime(data: &Value, source: DualVar, targets: &[(DualVar, f64)]) -> Ru
     };
     project.settings.all_accessible = true;
     project.planning.preserve_existing_mechanics = false;
+    project
+}
+
+fn install(data: &Value, project: ProjectDocument) -> Runtime {
     let mut runtime = Runtime::from_document(AppDocument {
         projects: vec![project],
         ..Default::default()
@@ -113,7 +121,7 @@ fn check_both(rt: &mut Runtime, expected: Fuel, cost: f64) {
         panic!("{u:?}")
     };
     close(actual, cost);
-    let p = &rt.state.document.projects[0];
+    let p = &rt.state.document().projects[0];
     let [factory] = p.factories[0].mechanics.as_slice() else {
         panic!("{:?}", p.factories[0].mechanics)
     };
@@ -138,17 +146,37 @@ fn check_both(rt: &mut Runtime, expected: Fuel, cost: f64) {
 }
 
 fn another_source(rt: &mut Runtime, key: DualVar) {
-    let p = &mut rt.state.document.projects[0];
-    p.factories[0].external_inputs.push(ExternalInput {
-        id: ExternalInputId(31),
-        flow: key.clone(),
-        penalty: 0.,
-    });
-    p.universes[0].external_inputs.push(LocatedExternalInput {
-        id: ExternalInputId(41),
-        flow: LocatedDualVar::new(Location::planet("nauvis"), key),
-        penalty: 0.,
-    });
+    rt.dispatch(AppMessage::Factory {
+        project: P,
+        factory: F,
+        action: FactoryAction::ExternalInput(ExternalInputAction::Add {
+            input: ExternalInput {
+                id: ExternalInputId(31),
+                flow: key.clone(),
+                penalty: 0.,
+            },
+        }),
+    })
+    .unwrap();
+    rt.dispatch(AppMessage::Universe {
+        project: P,
+        universe: U,
+        action: UniverseAction::AddExternalInput {
+            flow: LocatedDualVar::new(Location::planet("nauvis"), key),
+            penalty: 0.,
+        },
+    })
+    .unwrap();
+}
+
+fn preserve_existing(rt: &mut Runtime) {
+    rt.dispatch(AppMessage::Project {
+        project: P,
+        action: ProjectAction::Planning(PlanningAction::SetPreserveExistingMechanics {
+            preserve: true,
+        }),
+    })
+    .unwrap();
 }
 
 #[path = "auto_fluid_energy/abstract_inputs.rs"]

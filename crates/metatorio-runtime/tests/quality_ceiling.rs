@@ -74,7 +74,7 @@ fn prefer() -> AppMessage {
 fn changed_ingredient_grade_is_seen_before_planning_and_after_replay() {
     for preference in [major(), prefer()] {
         let mut r = setup();
-        let before = r.state.document.clone();
+        let before = r.state.document().clone();
         r.dispatch(preference).unwrap();
         assert_eq!(
             r.state
@@ -86,9 +86,9 @@ fn changed_ingredient_grade_is_seen_before_planning_and_after_replay() {
             Some("rare")
         );
         r.state.undo().unwrap();
-        assert_eq!(r.state.document, before);
+        assert_eq!(r.state.document(), &before);
         r.state.redo().unwrap();
-        let snapshot = r.state.document.clone();
+        let snapshot = r.state.document().clone();
         let rejected = r.auto_plan(P, F);
         assert!(
             !matches!(
@@ -100,7 +100,7 @@ fn changed_ingredient_grade_is_seen_before_planning_and_after_replay() {
             ),
             "{rejected:?}"
         );
-        assert_eq!(r.state.document, snapshot);
+        assert_eq!(r.state.document(), &snapshot);
         r.dispatch(AppMessage::Factory {
             project: P,
             factory: F,
@@ -137,7 +137,7 @@ fn imported_explicit_qualities_are_used_by_full_and_lean_snapshots_without_editi
         "other-factory",
         "located",
     ] {
-        let mut doc = setup().state.document;
+        let mut doc = setup().state.document().clone();
         let p = &mut doc.projects[0];
         let rare = q("gain", "rare");
         match path {
@@ -169,7 +169,7 @@ fn imported_explicit_qualities_are_used_by_full_and_lean_snapshots_without_editi
             );
             assert_eq!(g.max_quality, 1, "{path}");
         }
-        assert_eq!(r.state.document, doc);
+        assert_eq!(r.state.document(), &doc);
         assert_eq!(r.state.revision, 0);
     }
 }
@@ -213,7 +213,7 @@ fn prepared_project_never_publishes_against_a_replaced_store() {
     assert_eq!(r.state, before);
     let live = make(&r);
     r.dispatch(major()).unwrap();
-    let earlier = r.state.document.clone();
+    let earlier = r.state.document().clone();
     let receipt = live.publish(&mut r).unwrap();
     assert_eq!(receipt.revision, revision + 2);
     let id = receipt.created.projects[0];
@@ -222,7 +222,7 @@ fn prepared_project_never_publishes_against_a_replaced_store() {
     assert_eq!(p.settings.quality_limit.as_deref(), Some("rare"));
     assert_eq!(receipt.created.targets, [p.factories[0].targets[0].id]);
     r.state.undo().unwrap();
-    assert_eq!(r.state.document, earlier);
+    assert_eq!(r.state.document(), &earlier);
 }
 
 /// An old file can declare a low ceiling while another line requires a
@@ -233,7 +233,7 @@ fn cleanup_and_planning_carry_the_effective_floor_as_one_history_step() {
     use metatorio_runtime::analysis::AnalysisScope;
     for universe in [false, true] {
         for cleanup in [true, false] {
-            let mut doc = setup().state.document;
+            let mut doc = setup().state.document().clone();
             let p = &mut doc.projects[0];
             let old = json!({"type":"recipe","machine":q("assembler","rare"),"recipe":q("part","normal")});
             let scope = if universe {
@@ -294,11 +294,11 @@ fn cleanup_and_planning_carry_the_effective_floor_as_one_history_step() {
             });
             assert_eq!(p.factories[0], doc.projects[0].factories[0]);
             assert_eq!(p.settings.quality_limit.as_deref(), Some("rare"));
-            let after = r.state.document.clone();
+            let after = r.state.document().clone();
             r.state.undo().unwrap();
-            assert_eq!(r.state.document, doc);
+            assert_eq!(r.state.document(), &doc);
             r.state.redo().unwrap();
-            assert_eq!(r.state.document, after);
+            assert_eq!(r.state.document(), &after);
         }
     }
 }
@@ -380,7 +380,7 @@ fn deleting_the_only_implicit_floor_invalidates_inheriting_peers_and_pending_pla
     for universe in [false, true] {
         for online in [false, true] {
             let mut r = implicit_runtime(universe, false);
-            let original = r.state.document.clone();
+            let original = r.state.document().clone();
             if online {
                 r.install_context("game".into(), game());
             }
@@ -408,7 +408,7 @@ fn deleting_the_only_implicit_floor_invalidates_inheriting_peers_and_pending_pla
                 .dispatch(AppMessage::History(HistoryAction::Undo))
                 .unwrap();
             assert_peers(&r, &undo, Some("rare"), true);
-            assert_eq!(r.state.document, original);
+            assert_eq!(r.state.document(), &original);
             let redo = r
                 .dispatch(AppMessage::History(HistoryAction::Redo))
                 .unwrap();
@@ -437,7 +437,7 @@ fn deleting_the_only_implicit_floor_invalidates_inheriting_peers_and_pending_pla
 
 #[test]
 fn remaining_requirement_keeps_shared_solutions_and_pending_plans_live() {
-    let mut doc = implicit_runtime(true, false).state.document;
+    let mut doc = implicit_runtime(true, false).state.document().clone();
     let project = &mut doc.projects[0];
     project.context_id = None;
     project.factories[0].targets.push(
@@ -471,7 +471,7 @@ fn offline_row_history_tracks_only_its_effective_quality_owner() {
     for universe in [false, true] {
         for local in [false, true] {
             let mut r = implicit_runtime(universe, local);
-            let original = r.state.document.clone();
+            let original = r.state.document().clone();
             let action = MechanicAction::Recipe(RecipeMechanicAction::SetMachine {
                 machine: q("assembler", "normal"),
             });
@@ -501,7 +501,7 @@ fn offline_row_history_tracks_only_its_effective_quality_owner() {
                 (true, DocumentUpdate::UniverseRow { .. })
                     | (false, DocumentUpdate::FactoryRow { .. })
             ));
-            assert_eq!(r.state.document, original);
+            assert_eq!(r.state.document(), &original);
             assert_peers(&r, &undo, (!local).then_some("rare"), !local);
             let localize = AppMessage::Settings {
                 project: P,

@@ -31,7 +31,7 @@ fn frontend_json_new_project_selects_the_project() {
     let result = runtime.dispatch(message).unwrap();
     assert!(result.changed);
     assert_eq!(result.revision, 1);
-    let project = runtime.state.document.projects[0].id;
+    let project = runtime.state.document().projects[0].id;
     assert_eq!(runtime.state.project(project).unwrap().name, "Demo project");
 }
 
@@ -274,7 +274,7 @@ fn frontend_json_persistence_actions_become_commands() {
         &mut runtime,
         json!({ "scope": "application", "action": { "new-project": { "name": "save me" } } }),
     );
-    let project = runtime.state.document.projects[0].id;
+    let project = runtime.state.document().projects[0].id;
 
     let opened = dispatch(
         &mut runtime,
@@ -353,7 +353,7 @@ fn frontend_json_use_best_modules_shape() {
         &mut runtime,
         json!({ "scope": "application", "action": { "new-project": { "name": "best modules" } } }),
     );
-    let project = runtime.state.document.projects[0].id;
+    let project = runtime.state.document().projects[0].id;
 
     let result = dispatch(
         &mut runtime,
@@ -403,7 +403,7 @@ fn frontend_json_supports_all_dual_var_flow_kinds() {
             "action": { "new-project": { "name": "flows" } }
         }),
     );
-    let project = runtime.state.document.projects[0].id;
+    let project = runtime.state.document().projects[0].id;
     dispatch(
         &mut runtime,
         json!({
@@ -493,7 +493,7 @@ fn frontend_json_add_beacon_plan_is_atomic_and_matches_legacy_defaults() {
         &mut runtime,
         json!({"scope":"application","action":{"new-project":{"name":"beacon plans"}}}),
     );
-    let project = runtime.state.document.projects[0].id;
+    let project = runtime.state.document().projects[0].id;
     let before = runtime.state.clone();
     let message = |beacon: serde_json::Value| {
         serde_json::from_value::<AppMessage>(json!({
@@ -516,7 +516,7 @@ fn frontend_json_add_beacon_plan_is_atomic_and_matches_legacy_defaults() {
     let added = runtime.dispatch(message(beacon.clone())).unwrap();
     assert!(added.changed);
     assert_eq!(added.revision, before.revision + 1);
-    let populated = runtime.state.document.clone();
+    let populated = runtime.state.document().clone();
     let mut legacy = before.clone();
     for planning in [
         json!("add-enumerated-beacon"),
@@ -534,16 +534,18 @@ fn frontend_json_add_beacon_plan_is_atomic_and_matches_legacy_defaults() {
             .unwrap();
     }
     assert_eq!(
-        populated, legacy.document,
+        &populated,
+        legacy.document(),
         "retain existing count/share/quality defaults"
     );
     runtime.state.undo().unwrap();
     assert_eq!(
-        runtime.state.document, before.document,
+        runtime.state.document(),
+        before.document(),
         "one undo removes the complete plan"
     );
     runtime.state.redo().unwrap();
-    assert_eq!(runtime.state.document, populated);
+    assert_eq!(runtime.state.document(), &populated);
     runtime
         .dispatch(message(json!({"id":"beacon","quality":"legendary"})))
         .unwrap();

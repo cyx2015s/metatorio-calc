@@ -3,7 +3,7 @@ use metatorio_core::{
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    MechanicId, ProjectId, Runtime, UniverseId,
+    AppMessage, MechanicId, ProjectId, Runtime, UniverseAction, UniverseId,
     document::AppDocument,
     universe::{UniverseSolveStatus, expand_located_mechanic},
 };
@@ -29,8 +29,12 @@ fn store() -> PrototypeStore {
     PrototypeStore::load(&json!({"item":{"ore":{"stack_size":50,"weight":2000}},"planet":{"a":{},"b":{}},"quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}}})).unwrap()
 }
 fn runtime() -> Runtime {
+    with_universe(|_| {})
+}
+fn with_universe(configure: impl FnOnce(&mut metatorio_runtime::UniverseDocument)) -> Runtime {
     let mut doc:AppDocument=serde_json::from_value(json!({"projects":[{"id":1,"settings":{"all_accessible":true,"quality_limit":"rare"},"planning":{"preserve_existing_mechanics":false},"universes":[{"id":3,"strict_source":true,"targets":[{"id":4,"flow":{"location":{"kind":"planet","name":"b"},"flow":{"Item":{"id":"ore","quality":"rare"}}},"amount":100}],"external_inputs":[{"id":5,"flow":{"location":{"kind":"planet","name":"a"},"flow":{"Item":{"id":"ore","quality":"rare"}}},"penalty":0},{"id":6,"flow":{"location":{"kind":"planet","name":"a"},"flow":"RocketWeightCapacity"},"penalty":0}]}]}]})).unwrap();
     doc.projects[0].settings.solver = solver();
+    configure(&mut doc.projects[0].universes[0]);
     let mut r = Runtime::from_document(doc);
     r.install_context("cargo".into(), store());
     r.set_active_context(Some("cargo".into()));
@@ -85,28 +89,35 @@ fn opposite_directions_preserve_quality_and_charge_weight_or_stacks() {
 }
 #[test]
 fn no_hidden_delivery_and_disabled_drop_cannot_satisfy_target() {
-    let mut r = runtime();
-    r.state.document.projects[0].universes[0].mechanics =
-        vec![metatorio_runtime::document::UniverseMechanicEntry {
-            id: MechanicId(10),
-            enabled: true,
-            mechanic: LocatedMechanic::RocketExport(cargo()),
-        }];
+    let mut r = with_universe(|u| {
+        u.mechanics
+            .push(metatorio_runtime::document::UniverseMechanicEntry {
+                id: MechanicId(10),
+                enabled: true,
+                mechanic: LocatedMechanic::RocketExport(cargo()),
+            });
+    });
     assert!(matches!(
         r.solve_universe(ProjectId(1), UniverseId(3))
             .unwrap()
             .status,
         UniverseSolveStatus::NotSolved { .. }
     ));
-    let mut destination = cargo();
-    destination.location = Location::planet("b");
-    r.state.document.projects[0].universes[0].mechanics.push(
-        metatorio_runtime::document::UniverseMechanicEntry {
-            id: MechanicId(11),
-            enabled: true,
-            mechanic: LocatedMechanic::OrbitalDrop(destination),
-        },
-    );
+    let action = |action| AppMessage::Universe {
+        project: ProjectId(1),
+        universe: UniverseId(3),
+        action,
+    };
+    let added = r
+        .dispatch(action(UniverseAction::AddOrbitalDrop {
+            location: Location::planet("b"),
+            item: cargo().item,
+        }))
+        .unwrap();
+    let [drop_id] = added.created.mechanics.as_slice() else {
+        panic!("{added:?}")
+    };
+    assert_ne!(*drop_id, MechanicId(10));
     let result = r.solve_universe(ProjectId(1), UniverseId(3)).unwrap();
     let UniverseSolveStatus::Solved {
         cost, mechanics, ..
@@ -127,13 +138,17 @@ fn no_hidden_delivery_and_disabled_drop_cannot_satisfy_target() {
     assert_eq!(
         mechanics
             .iter()
-            .find(|m| m.mechanic == MechanicId(11))
+            .find(|m| m.mechanic == *drop_id)
             .unwrap()
             .cost,
         1.28
     );
     assert!(mechanics.iter().all(|m| (m.amount - 100.0).abs() < 1e-8));
-    r.state.document.projects[0].universes[0].mechanics[1].enabled = false;
+    r.dispatch(action(UniverseAction::SetMechanicEnabled {
+        mechanic: *drop_id,
+        enabled: false,
+    }))
+    .unwrap();
     assert!(matches!(
         r.solve_universe(ProjectId(1), UniverseId(3))
             .unwrap()
@@ -149,7 +164,7 @@ fn joint_planning_writes_both_directions_with_actual_delivery_cost() {
         panic!("{result:?}")
     };
     assert!((cost - 52_428_928.0).abs() < 1e-8);
-    let entries = &r.state.document.projects[0].universes[0].mechanics;
+    let entries = &r.state.document().projects[0].universes[0].mechanics;
     assert_eq!(entries.len(), 2);
     assert!(entries.iter().any(|e|matches!(&e.mechanic,LocatedMechanic::RocketExport(c) if c.location==Location::planet("a")&&c.item.quality=="rare")));
     assert!(entries.iter().any(|e|matches!(&e.mechanic,LocatedMechanic::OrbitalDrop(c) if c.location==Location::planet("b")&&c.item.quality=="rare")));
@@ -158,7 +173,7 @@ fn joint_planning_writes_both_directions_with_actual_delivery_cost() {
 #[test]
 fn transport_commands_are_editable_clonable_and_undoable() {
     let mut r = runtime();
-    let before = r.state.document.clone();
+    let before = r.state.document().clone();
     let reply=r.dispatch(serde_json::from_value(json!({"scope":"universe","action":{"project":1,"universe":3,"action":{"add-orbital-drop":{"location":{"kind":"planet","name":"b"},"item":{"id":"ore","quality":"normal"}}}}})).unwrap()).unwrap();
     let id = reply.created.mechanics[0];
     for action in [
@@ -173,12 +188,15 @@ fn transport_commands_are_editable_clonable_and_undoable() {
         )
         .unwrap();
     }
-    assert_eq!(r.state.document.projects[0].universes[0].mechanics.len(), 2);
+    assert_eq!(
+        r.state.document().projects[0].universes[0].mechanics.len(),
+        2
+    );
     for _ in 0..3 {
         r.dispatch(serde_json::from_value(json!({"scope":"history","action":"undo"})).unwrap())
             .unwrap();
     }
-    assert_eq!(r.state.document, before);
+    assert_eq!(r.state.document(), &before);
     assert!(serde_json::from_value::<LocatedMechanic>(json!({"type":"transfer"})).is_err());
 }
 
@@ -230,30 +248,30 @@ fn project_price_overrides_roundtrip_and_reach_joint_planning() {
         metatorio_runtime::RuntimeCommand::RecomputeUniverse { .. }
     )));
     assert_eq!(
-        r.state.document.projects[0]
+        r.state.document().projects[0]
             .settings
             .orbital_transport_costs
             .orbital_drop_spoil_penalty,
         262_144.0
     );
     let document: AppDocument =
-        serde_json::from_value(serde_json::to_value(&r.state.document).unwrap()).unwrap();
-    assert_eq!(document, r.state.document);
+        serde_json::from_value(serde_json::to_value(r.state.document()).unwrap()).unwrap();
+    assert_eq!(&document, r.state.document());
     let result = r.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
     let UniverseSolveStatus::Solved { cost, .. } = result.status else {
         panic!("{result:?}")
     };
     assert!((cost - 800.0).abs() < 1e-8);
-    let document = r.state.document.clone();
+    let document = r.state.document().clone();
     assert!(r.dispatch(serde_json::from_value(json!({"scope":"project","action":{"project":1,"action":{"set-orbital-transport-costs":{"costs":{"orbital_drop_spoil_penalty":-1}}}}})).unwrap()).is_err());
-    assert_eq!(r.state.document, document);
+    assert_eq!(r.state.document(), &document);
     // Undo planning, then the price edit; coefficients use the normal history path.
     for _ in 0..2 {
         r.dispatch(serde_json::from_value(json!({"scope":"history","action":"undo"})).unwrap())
             .unwrap();
     }
     assert_eq!(
-        r.state.document.projects[0]
+        r.state.document().projects[0]
             .settings
             .orbital_transport_costs,
         default
@@ -288,17 +306,17 @@ fn project_price_overrides_roundtrip_and_reach_joint_planning() {
 
 #[test]
 fn positive_export_price_avoids_surplus_without_strict_space_balance() {
-    let mut r = runtime();
-    let universe = &mut r.state.document.projects[0].universes[0];
-    universe.targets[0].flow.location = Location::planet("a");
-    universe.strict_sink = false;
-    universe
-        .mechanics
-        .push(metatorio_runtime::document::UniverseMechanicEntry {
-            id: MechanicId(10),
-            enabled: true,
-            mechanic: LocatedMechanic::RocketExport(cargo()),
-        });
+    let r = with_universe(|universe| {
+        universe.targets[0].flow.location = Location::planet("a");
+        universe.strict_sink = false;
+        universe
+            .mechanics
+            .push(metatorio_runtime::document::UniverseMechanicEntry {
+                id: MechanicId(10),
+                enabled: true,
+                mechanic: LocatedMechanic::RocketExport(cargo()),
+            });
+    });
     let result = r.solve_universe(ProjectId(1), UniverseId(3)).unwrap();
     let UniverseSolveStatus::Solved {
         cost, mechanics, ..
@@ -308,7 +326,7 @@ fn positive_export_price_avoids_surplus_without_strict_space_balance() {
     };
     assert_eq!(cost, 0.0);
     assert!(mechanics.iter().all(|m| m.amount == 0.0));
-    assert!(!r.state.document.projects[0].universes[0].strict_sink);
+    assert!(!r.state.document().projects[0].universes[0].strict_sink);
 }
 
 #[test]
@@ -372,7 +390,7 @@ fn spoil_penalty_reaches_joint_planning_and_written_mechanic_cost() {
     let expected_drop = 1.28 + 262_144.0 / 7200.0;
     let expected = 100.0 * (2.0 * 262_144.0 + expected_drop);
     assert!((cost - expected).abs() <= 4.0 * f64::EPSILON * expected);
-    let entries = &r.state.document.projects[0].universes[0].mechanics;
+    let entries = &r.state.document().projects[0].universes[0].mechanics;
     let drop = entries
         .iter()
         .find(|e| matches!(e.mechanic, LocatedMechanic::OrbitalDrop(_)))

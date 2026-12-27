@@ -341,18 +341,15 @@ fn real_aquilo_consumes_heating_but_its_orbit_and_nauvis_do_not() {
 #[test]
 fn runtime_solver_balances_heating_against_net_reactor_output() {
     use metatorio_runtime::{
-        FactoryDocument, FactoryId, FactorySettings, FlowTarget, MechanicEntry, MechanicId,
-        ProjectDocument, ProjectId, ProjectSettings, Runtime, SolveStatus,
+        AppDocument, FactoryDocument, FactoryId, FactorySettings, FlowTarget, MechanicEntry,
+        MechanicId, ProjectDocument, ProjectId, ProjectSettings, Runtime, SolveStatus,
     };
     for (planet, surface, required_heat, reactor_heat) in [
         ("cold", None, 170_000., 9_300_000.),
         ("warm", None, 50_000., 10_000_000.),
         ("cold", Some("space-platform"), 50_000., 10_000_000.),
     ] {
-        let mut runtime = Runtime::new();
-        runtime.install_context("test".into(), fixture());
-        runtime.set_active_context(Some("test".into()));
-        runtime.state.document.projects.push(ProjectDocument {
+        let project = ProjectDocument {
             id: ProjectId(1),
             settings: ProjectSettings {
                 all_accessible: true,
@@ -386,7 +383,13 @@ fn runtime_solver_balances_heating_against_net_reactor_output() {
                 ..Default::default()
             }],
             ..Default::default()
+        };
+        let mut runtime = Runtime::from_document(AppDocument {
+            projects: vec![project],
+            ..Default::default()
         });
+        runtime.install_context("test".into(), fixture());
+        runtime.set_active_context(Some("test".into()));
         let result = runtime.solve_factory(ProjectId(1), FactoryId(1)).unwrap();
         let SolveStatus::Solved { cost, .. } = result.status else {
             panic!("{result:?}")

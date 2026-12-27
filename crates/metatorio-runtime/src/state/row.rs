@@ -7,9 +7,9 @@ use std::mem::swap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Position {
-    project: usize,
-    scope: usize,
-    index: usize,
+    pub(super) project: usize,
+    pub(super) scope: usize,
+    pub(super) index: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]

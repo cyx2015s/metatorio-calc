@@ -1,7 +1,7 @@
 //! Stable document addresses. LP variables and virtual mechanisms use their
 //! own ID schemes and never pass through this file or edit boundary.
 
-use super::{AppDocument, FactoryDocument, ProjectDocument, RuntimeState};
+use super::{AppDocument, Edit, FactoryDocument, ProjectDocument, RuntimeState};
 use crate::document::UniverseDocument;
 use std::collections::{BTreeSet, HashSet};
 use std::iter::once;
@@ -46,27 +46,144 @@ fn reserve(next: &mut u64, sparse: &mut BTreeSet<u64>, ids: impl Iterator<Item =
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct IdSpace {
+    pub(super) next: u64,
+    sparse: std::sync::Arc<BTreeSet<u64>>,
+}
+impl Default for IdSpace {
+    fn default() -> Self {
+        Self {
+            next: 1,
+            sparse: Default::default(),
+        }
+    }
+}
+impl IdSpace {
+    fn allocate<T: From<u64>>(&mut self) -> T {
+        if self.next >= SPARSE {
+            while std::sync::Arc::make_mut(&mut self.sparse).remove(&self.next) {
+                self.next += 1;
+            }
+            assert!(self.next <= JS_MAX, "document address space exhausted");
+        }
+        let id = self.next;
+        self.next += 1;
+        T::from(id)
+    }
+}
+
 impl RuntimeState {
+    /// Reserve an address for a pending import. Reservations outlive undo
+    /// and are deliberately independent of transient World handles.
+    pub fn allocate_id<T: From<u64>>(&mut self) -> T {
+        self.ids.allocate()
+    }
+
     // IDs issued before a snapshot was recorded (including a pending copy)
     // must not be reused on undo, redo or a subsequent import.
     pub(super) fn refresh_next_id(&mut self) {
         reserve(
-            &mut self.next_id,
-            &mut self.sparse_ids,
-            self.document.projects.iter().flat_map(project_ids),
+            &mut self.ids.next,
+            std::sync::Arc::make_mut(&mut self.ids.sparse),
+            self.history.current().projects.iter().flat_map(project_ids),
         );
     }
 
-    pub fn allocate_id<T: From<u64>>(&mut self) -> T {
-        if self.next_id >= SPARSE {
-            while self.sparse_ids.remove(&self.next_id) {
-                self.next_id += 1;
-            }
-            assert!(self.next_id <= JS_MAX, "document address space exhausted");
+    /// The egui file format contains exactly one project. Record any
+    /// lossy template choices against its assigned, session-local ID.
+    pub(crate) fn import_legacy(
+        &mut self,
+        document: &AppDocument,
+        notices: Vec<crate::Diagnostic>,
+    ) {
+        debug_assert_eq!(document.projects.len(), 1);
+        let index = self.document().projects.len();
+        self.import_projects(document);
+        if !notices.is_empty() {
+            let id = self.document().projects[index].id;
+            self.import_notices.entry(id).or_default().extend(notices);
         }
-        let id = self.next_id;
-        self.next_id += 1;
-        T::from(id)
+    }
+
+    /// Append projects. Preserve valid, unoccupied addresses. Copying an
+    /// already-open project gives its entire subtree new identities.
+    pub fn import_projects(&mut self, imported: &AppDocument) {
+        let mut edit = self.transaction();
+        if imported.projects.is_empty() {
+            return;
+        }
+        let mut available = edit.claimable_ids(imported.projects.iter().flat_map(project_ids));
+        let mut live: HashSet<_> = edit.document.projects.iter().map(|p| p.id).collect();
+        // File bindings and legacy unguarded commands can outlive even
+        // a discarded history branch. Never reissue its project address.
+        for mut project in imported.projects.iter().cloned() {
+            let copy = live.contains(&project.id);
+            if copy || edit.world.issued(project.id) || !available.remove(&project.id.0) {
+                project.id = edit.allocate_id();
+            }
+            live.insert(project.id);
+            for id in project
+                .factories
+                .iter_mut()
+                .flat_map(|f| scope_ids!(&mut f))
+                .chain(
+                    project
+                        .universes
+                        .iter_mut()
+                        .flat_map(|u| scope_ids!(&mut u)),
+                )
+            {
+                if copy || !available.remove(id) {
+                    *id = edit.allocate_id();
+                }
+            }
+            project.migrate_major_quality();
+            let notices = crate::supply::normalize(&mut project);
+            if !notices.is_empty() {
+                edit.state.import_notices.insert(project.id, notices);
+            }
+            edit.document.projects.push(project);
+        }
+        edit.record("导入项目");
+    }
+
+    /// Publish a validated draft. Every temporary ID is replaced, even
+    /// when a particular number happens to be free in this session.
+    pub(crate) fn publish_project(
+        &mut self,
+        mut project: ProjectDocument,
+    ) -> Result<super::DispatchResult, super::RuntimeError> {
+        let mut edit = self.transaction();
+        project.id = edit.allocate_id();
+        let mut outcome = super::Outcome::meta(project.id);
+        let ids = &mut outcome.created;
+        ids.project(project.id);
+        for f in &mut project.factories {
+            for id in scope_ids!(&mut f) {
+                *id = edit.allocate_id();
+            }
+            ids.factory(f.id);
+            ids.mechanics.extend(f.mechanics.iter().map(|m| m.id));
+            ids.targets.extend(f.targets.iter().map(|t| t.id));
+            ids.target_expressions
+                .extend(f.target_expressions.iter().map(|e| e.id));
+            ids.target_terms.extend(
+                f.target_expressions
+                    .iter()
+                    .flat_map(|e| &e.terms)
+                    .map(|t| t.id),
+            );
+            ids.external_inputs
+                .extend(f.external_inputs.iter().map(|i| i.id));
+        }
+        edit.document.projects.push(project);
+        edit.commit(outcome, "新建规划项目")
+    }
+}
+impl Edit<'_> {
+    pub(super) fn allocate_id<T: From<u64>>(&mut self) -> T {
+        self.ids.allocate()
     }
 
     // Every valid incoming address is reserved before generating a single
@@ -76,8 +193,8 @@ impl RuntimeState {
         let mut available: HashSet<_> = incoming.filter(|id| (1..=JS_MAX).contains(id)).collect();
         if !available.is_empty() {
             reserve(
-                &mut self.next_id,
-                &mut self.sparse_ids,
+                &mut self.ids.next,
+                std::sync::Arc::make_mut(&mut self.ids.sparse),
                 available.iter().copied(),
             );
             for id in self.document.projects.iter().flat_map(project_ids) {
@@ -98,97 +215,6 @@ impl RuntimeState {
                 *id = self.allocate_id();
             }
         }
-    }
-
-    /// The egui file format contains exactly one project. Record any
-    /// lossy template choices against its assigned, session-local ID.
-    pub(crate) fn import_legacy(
-        &mut self,
-        document: &AppDocument,
-        notices: Vec<crate::Diagnostic>,
-    ) {
-        debug_assert_eq!(document.projects.len(), 1);
-        let index = self.document.projects.len();
-        self.import_projects(document);
-        if !notices.is_empty() {
-            self.import_notices
-                .entry(self.document.projects[index].id)
-                .or_default()
-                .extend(notices);
-        }
-    }
-
-    /// Append projects. Preserve valid, unoccupied addresses. Copying an
-    /// already-open project gives its entire subtree new identities.
-    pub fn import_projects(&mut self, imported: &AppDocument) {
-        if imported.projects.is_empty() {
-            return;
-        }
-        let mut available = self.claimable_ids(imported.projects.iter().flat_map(project_ids));
-        let mut live: HashSet<_> = self.document.projects.iter().map(|p| p.id).collect();
-        // File bindings and legacy unguarded commands can outlive even
-        // a discarded history branch. Never reissue its project address.
-        for mut project in imported.projects.iter().cloned() {
-            let copy = live.contains(&project.id);
-            if copy || self.generations.issued(project.id) || !available.remove(&project.id.0) {
-                project.id = self.allocate_id();
-            }
-            live.insert(project.id);
-            for id in project
-                .factories
-                .iter_mut()
-                .flat_map(|f| scope_ids!(&mut f))
-                .chain(
-                    project
-                        .universes
-                        .iter_mut()
-                        .flat_map(|u| scope_ids!(&mut u)),
-                )
-            {
-                if copy || !available.remove(id) {
-                    *id = self.allocate_id();
-                }
-            }
-            project.migrate_major_quality();
-            let notices = crate::supply::normalize(&mut project);
-            if !notices.is_empty() {
-                self.import_notices.insert(project.id, notices);
-            }
-            self.document.projects.push(project);
-        }
-        self.record("导入项目");
-    }
-
-    /// Publish a validated draft. Every temporary ID is replaced, even
-    /// when a particular number happens to be free in this session.
-    pub(crate) fn publish_project(
-        &mut self,
-        mut project: ProjectDocument,
-    ) -> Result<super::DispatchResult, super::RuntimeError> {
-        project.id = self.allocate_id();
-        let mut outcome = super::Outcome::meta(project.id);
-        let ids = &mut outcome.created;
-        ids.project(project.id);
-        for f in &mut project.factories {
-            for id in scope_ids!(&mut f) {
-                *id = self.allocate_id();
-            }
-            ids.factory(f.id);
-            ids.mechanics.extend(f.mechanics.iter().map(|m| m.id));
-            ids.targets.extend(f.targets.iter().map(|t| t.id));
-            ids.target_expressions
-                .extend(f.target_expressions.iter().map(|e| e.id));
-            ids.target_terms.extend(
-                f.target_expressions
-                    .iter()
-                    .flat_map(|e| &e.terms)
-                    .map(|t| t.id),
-            );
-            ids.external_inputs
-                .extend(f.external_inputs.iter().map(|i| i.id));
-        }
-        self.document.projects.push(project);
-        self.commit(outcome, "新建规划项目")
     }
 
     pub(super) fn clone_factory(&mut self, mut factory: FactoryDocument) -> FactoryDocument {

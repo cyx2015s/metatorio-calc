@@ -64,7 +64,7 @@ async fn duplicate_import_is_idempotent_and_rebinding_is_explicit_and_undoable()
             name: "refinery".into(),
         }))
         .unwrap();
-        r.state.document.projects[0].id
+        r.state.document().projects[0].id
     };
     let (a, b) = tokio::join!(
         install_profile(&host, id.clone(), rules(&id)),
@@ -77,7 +77,7 @@ async fn duplicate_import_is_idempotent_and_rebinding_is_explicit_and_undoable()
     assert_eq!(a.profile.as_ref().unwrap().base_context, id);
     assert_eq!(list_contexts(state).contexts.len(), 2);
     let pinned = || {
-        state.runtime.lock().unwrap().state.document.projects[0]
+        state.runtime.lock().unwrap().state.document().projects[0]
             .context_id
             .clone()
             .unwrap()
@@ -315,13 +315,13 @@ async fn guarded_offline_rebind_loads_the_destination_once_and_refuses_stale_or_
     assert_eq!(current, now());
     let mut runtime = state.runtime.lock().unwrap();
     assert_eq!(
-        runtime.state.document.projects[0].context_id.as_ref(),
+        runtime.state.document().projects[0].context_id.as_ref(),
         Some(&variant.id)
     );
     runtime.remove_context(&id);
     assert!(commit_edit(&mut runtime, Some(&current), bind(&id)).is_err());
     assert_eq!(
-        runtime.state.document.projects[0].context_id.as_ref(),
+        runtime.state.document().projects[0].context_id.as_ref(),
         Some(&variant.id)
     );
 }

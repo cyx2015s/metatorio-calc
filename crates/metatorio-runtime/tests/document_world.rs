@@ -1,0 +1,314 @@
+//! Exercise the actual session, not a separately populated test world.
+use metatorio_runtime::{
+    analysis::AnalysisScope,
+    settings::{Setting, fields::QualityLimit},
+    state::{Changed, ChildOf, Enabled},
+    *,
+};
+use serde_json::json;
+
+const P: ProjectId = ProjectId(1);
+const F: FactoryId = FactoryId(2);
+const U: UniverseId = UniverseId(3);
+const M: MechanicId = MechanicId(4);
+const HERE: AnalysisScope = AnalysisScope::Factory(F);
+const THERE: AnalysisScope = AnalysisScope::Universe(U);
+
+fn session() -> RuntimeState {
+    let generator = json!({"type":"generator","temperature":165});
+    RuntimeState::new(serde_json::from_value(json!({
+        "projects":[{"id":1,"settings":{"quality_limit":"rare"},
+         "factories":[{"id":2,
+            "mechanics":[{"id":4,"mechanic":generator},{"id":5,"mechanic":{"type":"solar"}}],
+            "targets":[{"id":4,"amount":1.0}],
+            "target_expressions":[{"id":7,"constant":4,"terms":[{"id":8,"coefficient":2}]}]}],
+         "universes":[{"id":3,"mechanics":[
+             {"id":4,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":generator}},
+             {"id":6,"mechanic":{"type":"orbital-drop","location":{"kind":"planet","name":"nauvis"}}}]}]
+        }]
+    })).unwrap())
+}
+fn list(action: MechanicListAction) -> AppMessage {
+    AppMessage::Factory {
+        project: P,
+        factory: F,
+        action: FactoryAction::MechanicList(action),
+    }
+}
+fn toggle(enabled: bool) -> AppMessage {
+    list(MechanicListAction::SetEnabled {
+        mechanic: M,
+        enabled,
+    })
+}
+fn local(action: SettingAction) -> AppMessage {
+    AppMessage::Settings {
+        project: P,
+        target: HERE,
+        action,
+    }
+}
+
+#[test]
+fn handles_follow_stable_keys_but_do_not_resurrect() {
+    let mut state = session();
+    let scope = state.scope_entity(P, HERE).unwrap();
+    let row = state.child_entity(scope, M).unwrap();
+    let other_table = state.child_entity(scope, TargetId(M.0)).unwrap();
+    let expression = state.child_entity(scope, TargetExpressionId(7)).unwrap();
+    let term = state.child_entity(expression, TargetTermId(8)).unwrap();
+    assert_ne!(row, other_table);
+    assert_eq!(state.world().get::<ChildOf>(row), Some(&ChildOf(scope)));
+    assert_eq!(
+        state.world().get::<ChildOf>(term),
+        Some(&ChildOf(expression))
+    );
+    let pinned = state.document_snapshot();
+    state
+        .dispatch(list(MechanicListAction::Reorder {
+            mechanic: M,
+            position: 1,
+        }))
+        .unwrap();
+    assert_eq!(state.child_entity(scope, M), Some(row));
+    assert!(state.world().get::<Changed>(row).is_none());
+    state.dispatch(toggle(false)).unwrap();
+    assert_eq!(state.world().get::<Enabled>(row), Some(&Enabled(false)));
+    assert_eq!(
+        state.world().get::<Changed>(row),
+        Some(&Changed(state.revision))
+    );
+    assert!(pinned.projects[0].factories[0].mechanics[0].enabled);
+    assert_eq!(state.factory(P, F).unwrap().mechanics[1].id, M);
+    let serialized = serde_json::to_string(state.document()).unwrap();
+    state
+        .dispatch(list(MechanicListAction::Remove { mechanic: M }))
+        .unwrap();
+    assert!(!state.world().contains(row));
+    assert!(state.world().contains(other_table));
+    state.undo().unwrap();
+    let restored = state.child_entity(scope, M).unwrap();
+    assert_ne!(restored, row);
+    assert!(state.production(row).is_none());
+    assert_eq!(serialized, serde_json::to_string(state.document()).unwrap());
+    state.redo().unwrap();
+    assert!(!state.world().contains(restored));
+    state.undo().unwrap();
+
+    state.close_project(P).unwrap();
+    for old in [scope, expression, term, row, restored, other_table] {
+        assert!(!state.world().contains(old));
+    }
+    state.undo().unwrap();
+    assert_ne!(state.scope_entity(P, HERE), Some(scope));
+    assert_eq!(serialized, serde_json::to_string(state.document()).unwrap());
+}
+
+#[test]
+fn local_and_located_roles_are_queryable_and_history_tracks_the_real_components() {
+    let mut s = session();
+    let here = s.scope_entity(P, HERE).unwrap();
+    let there = s.scope_entity(P, THERE).unwrap();
+    let a = s.child_entity(here, M).unwrap();
+    let b = s.child_entity(there, M).unwrap();
+    let drop = s.child_entity(there, MechanicId(6)).unwrap();
+    assert_ne!(a, b);
+    assert!(s.production(drop).is_none());
+    let input = |s: &RuntimeState, e| s.production(e).unwrap().input.copied().unwrap();
+    let action = MechanicAction::SetTemperature(TemperatureEdit::Input(Some(500)));
+    s.dispatch(AppMessage::Universe {
+        project: P,
+        universe: U,
+        action: UniverseAction::Mechanic {
+            mechanic: M,
+            action,
+        },
+    })
+    .unwrap();
+    assert_eq!(input(&s, a), Some(165));
+    assert_eq!(input(&s, b), Some(500));
+    let frame = s.generations();
+    assert_eq!(frame.solve(P, HERE), Some(0));
+    assert_eq!(frame.mechanic(P, THERE, M), Some(1));
+    s.undo().unwrap();
+    assert_eq!(input(&s, b), Some(165));
+    assert_eq!(s.generations().mechanic(P, THERE, M), Some(2));
+    assert_eq!(frame.mechanic(P, THERE, M), Some(1));
+    s.redo().unwrap();
+    assert_eq!(input(&s, b), Some(500));
+    assert_eq!(s.child_entity(there, M), Some(b));
+    let independent = s.clone();
+    assert_eq!(s, independent);
+    assert!(independent.production(b).is_none());
+    assert!(!independent.world().contains(there));
+}
+
+#[test]
+fn owner_switches_and_copies_rebind_even_with_equal_payloads() {
+    let mut s = session();
+    let p = s.project_entity(P).unwrap();
+    let a = s.scope_entity(P, HERE).unwrap();
+    let b = s.scope_entity(P, THERE).unwrap();
+    type Limit = Setting<QualityLimit>;
+    assert!(matches!(s.world().get::<Limit>(a),Some(Setting::Inherit(parent)) if *parent==p));
+    let key = SettingKey::of::<QualityLimit>();
+    s.dispatch(local(SettingAction::Localize { fields: vec![key] }))
+        .unwrap();
+    assert!(matches!(s.world().get::<Limit>(a),Some(Setting::Own(Some(q))) if q=="rare"));
+    assert_eq!(s.generations().solve(P, HERE), Some(0));
+    s.dispatch(AppMessage::Project {
+        project: P,
+        action: ProjectAction::SetQualityLimit {
+            quality: Some("epic".into()),
+        },
+    })
+    .unwrap();
+    assert_eq!(
+        Limit::resolve(s.world(), a).unwrap().as_deref(),
+        Some("rare")
+    );
+    assert_eq!(
+        Limit::resolve(s.world(), b).unwrap().as_deref(),
+        Some("epic")
+    );
+    assert_eq!(s.generations().solve(P, HERE), Some(0));
+    assert_eq!(s.generations().solve(P, THERE), Some(2));
+    let file = serde_json::to_value(s.document()).unwrap();
+    let saved: AppDocument = serde_json::from_value(file.clone()).unwrap();
+    let reopened = RuntimeState::new(saved);
+    assert_eq!(serde_json::to_value(reopened.document()).unwrap(), file);
+    let new_project = reopened.project_entity(P).unwrap();
+    assert_ne!(p, new_project);
+    let new_child = reopened.scope_entity(P, THERE).unwrap();
+    assert!(
+        matches!(reopened.world().get::<Limit>(new_child),Some(Setting::Inherit(owner)) if *owner==new_project)
+    );
+    s.dispatch(local(SettingAction::Inherit { fields: vec![key] }))
+        .unwrap();
+    assert_eq!(
+        Limit::resolve(s.world(), a).unwrap().as_deref(),
+        Some("epic")
+    );
+    s.undo().unwrap();
+    assert_eq!(
+        Limit::resolve(s.world(), a).unwrap().as_deref(),
+        Some("rare")
+    );
+    s.redo().unwrap();
+    assert_eq!(
+        Limit::resolve(s.world(), a).unwrap().as_deref(),
+        Some("epic")
+    );
+}
+
+#[test]
+fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
+    // Public Rust constructors can contain duplicate sibling keys. The
+    // ordinary key lookup selects the first one. A bulk diff has a position.
+    let mut doc = session().document().clone();
+    let f = &mut doc.projects[0].factories[0];
+    f.strict_source = true;
+    f.mechanics[1].id = M;
+    f.mechanics[1].enabled = false;
+    let plan: Vec<_> = f.mechanics.iter().map(|e| e.mechanic.clone()).collect();
+    let mut state = RuntimeState::new(doc.clone());
+    let first = state
+        .child_entity(state.scope_entity(P, HERE).unwrap(), M)
+        .unwrap();
+    state.apply_auto_plan(P, F, plan.clone()).unwrap();
+    let rows = &state.factory(P, F).unwrap().mechanics;
+    assert_eq!(rows[1].mechanic, plan[1]);
+    assert!(rows.iter().all(|r| r.enabled));
+    assert!(state.world().get::<Changed>(first).is_none());
+    state.undo().unwrap();
+    assert_eq!(state.document(), &doc);
+    state.redo().unwrap();
+    assert_eq!(state.factory(P, F).unwrap().mechanics[1].mechanic, plan[1]);
+    assert_eq!(state.world().get::<Enabled>(first), Some(&Enabled(true)));
+}
+
+#[test]
+fn first_row_edit_normalizes_an_overspecified_schema_once() {
+    let mut doc = session().document().clone();
+    doc.schema_version = 3;
+    let mut state = RuntimeState::new(doc.clone());
+    state.dispatch(toggle(false)).unwrap();
+    assert_eq!(state.document().schema_version, 2);
+    state.undo().unwrap();
+    assert_eq!(state.document(), &doc);
+    state.redo().unwrap();
+    assert_eq!(state.document().schema_version, 2);
+}
+
+#[test]
+fn mixed_history_branches_keep_the_world_and_read_model_identical() {
+    let mut s = session();
+    let mut random = 0xa580_bbe7_9b2e_0133_u64;
+    for step in 0..1500 {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        let rows = &s.factory(P, F).unwrap().mechanics;
+        let row = &rows[(random >> 20) as usize % rows.len()];
+        let fields = vec![SettingKey::of::<QualityLimit>()];
+        let msg = match random % 14 {
+            0..=1 => AppMessage::History(HistoryAction::Undo),
+            2 => AppMessage::History(HistoryAction::Redo),
+            3 if rows.len() > 1 => list(MechanicListAction::Remove { mechanic: row.id }),
+            4 if rows.len() < 32 => list(MechanicListAction::Clone { mechanic: row.id }),
+            5 => list(MechanicListAction::Reorder {
+                mechanic: row.id,
+                position: (random >> 40) as usize % rows.len(),
+            }),
+            6 => local(SettingAction::Localize { fields }),
+            7 => local(SettingAction::Inherit { fields }),
+            8 => AppMessage::Project {
+                project: P,
+                action: ProjectAction::SetQualityLimit {
+                    quality: Some(if random & 128 == 0 { "epic" } else { "rare" }.into()),
+                },
+            },
+            9 => AppMessage::Universe {
+                project: P,
+                universe: U,
+                action: UniverseAction::SetMechanicEnabled {
+                    mechanic: M,
+                    enabled: random & 1024 != 0,
+                },
+            },
+            10 => AppMessage::Universe {
+                project: P,
+                universe: U,
+                action: UniverseAction::Mechanic {
+                    mechanic: M,
+                    action: MechanicAction::SetTemperature(TemperatureEdit::Input(Some(
+                        200 + (random >> 16) as i32 % 35,
+                    ))),
+                },
+            },
+            _ => list(MechanicListAction::SetEnabled {
+                mechanic: row.id,
+                enabled: !row.enabled,
+            }),
+        };
+        let pinned = (random & 16 != 0).then(|| s.document_snapshot());
+        s.dispatch(msg).unwrap();
+        assert_eq!(
+            &s.export_project(P).unwrap(),
+            s.project(P).unwrap(),
+            "step {step}"
+        );
+        for target in [HERE, THERE] {
+            let resolved = s.resolved_settings(P, Some(target)).unwrap();
+            assert_eq!(
+                resolved,
+                s.project(P).unwrap().resolved_settings(target).unwrap()
+            );
+            assert_eq!(
+                s.setting::<QualityLimit>(P, Some(target)).unwrap(),
+                &resolved.settings.quality_limit
+            );
+        }
+        drop(pinned);
+    }
+}

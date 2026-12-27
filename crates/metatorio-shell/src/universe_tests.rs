@@ -35,8 +35,7 @@ impl Host for TestHost {
             .push((event.into(), payload, unlocked));
     }
 }
-fn host() -> Arc<TestHost> {
-    let host = Arc::new(TestHost::default());
+fn scenario() -> AppDocument {
     // Exercise the original microlp scenario whenever that backend is built.
     // These tests also run in a HiGHS-only host, with the same model and checks.
     use metatorio_solver::LpSolver;
@@ -45,7 +44,10 @@ fn host() -> Arc<TestHost> {
     } else {
         LpSolver::default()
     };
-    let doc:AppDocument=serde_json::from_value(json!({"projects":[{"id":1,"settings":{"solver":solver,"all_accessible":true},"factories":[{"id":2}],"universes":[{"id":3,"targets":[{"id":10,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":{"Item":{"id":"plate","quality":"normal"}}},"amount":1}],"external_inputs":[{"id":11,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":{"Item":{"id":"ore","quality":"normal"}}},"penalty":0},{"id":12,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":"Electricity"},"penalty":0}]}]}]})).unwrap();
+    serde_json::from_value(json!({"projects":[{"id":1,"settings":{"solver":solver,"all_accessible":true},"factories":[{"id":2}],"universes":[{"id":3,"targets":[{"id":10,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":{"Item":{"id":"plate","quality":"normal"}}},"amount":1}],"external_inputs":[{"id":11,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":{"Item":{"id":"ore","quality":"normal"}}},"penalty":0},{"id":12,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":"Electricity"},"penalty":0}]}]}]})).unwrap()
+}
+fn host(doc: AppDocument) -> Arc<TestHost> {
+    let host = Arc::new(TestHost::default());
     let mut runtime = Runtime::from_document(doc);
     runtime.install_context("test".into(),metatorio_data::store::PrototypeStore::load(&json!({
  "item":{"ore":{"stack_size":100},"plate":{"stack_size":100}},"module":{"speed":{"stack_size":50,"category":"speed","tier":1,"effect":{"speed":0.2}}},
@@ -57,15 +59,13 @@ fn host() -> Arc<TestHost> {
     *host.state.runtime.lock().unwrap() = runtime;
     host
 }
-fn add_configured(host: &TestHost) {
+fn add_configured(doc: &mut AppDocument) {
     let entry=serde_json::from_value(json!({"id":20,"enabled":true,"mechanic":{"type":"local","location":{"kind":"planet","name":"nauvis"},"mechanic":{"type":"recipe","recipe":{"id":"smelt","quality":"normal"},"machine":{"id":"big","quality":"normal"},"module_config":{"modules":[{"id":"speed","quality":"normal"},{"id":"speed","quality":"normal"}]}}}})).unwrap();
-    host.state.runtime.lock().unwrap().state.document.projects[0].universes[0]
-        .mechanics
-        .push(entry);
+    doc.projects[0].universes[0].mechanics.push(entry);
 }
 #[tokio::test]
 async fn universe_planning_runs_unlocked_persists_and_emits_scoped_progress() {
-    let concrete = host();
+    let concrete = host(scenario());
     let app: Arc<dyn Host> = concrete.clone();
     let path = std::env::temp_dir().join(format!(
         "metatorio-universe-parity-{}-{}.metatorio",
@@ -142,8 +142,9 @@ async fn universe_dispatch_repairs_compatibility_and_clamps_before_recompute() {
             1,
         ),
     ] {
-        let concrete = host();
-        add_configured(&concrete);
+        let mut doc = scenario();
+        add_configured(&mut doc);
+        let concrete = host(doc);
         let app: Arc<dyn Host> = concrete.clone();
         let message=serde_json::from_value(json!({"scope":"universe","action":{"project":1,"universe":3,"action":{"mechanic":{"mechanic":20,"action":action}}}})).unwrap();
         let response = app::dispatch(&app, message).await.unwrap();
@@ -153,7 +154,7 @@ async fn universe_dispatch_repairs_compatibility_and_clamps_before_recompute() {
         ));
         let runtime = concrete.state.runtime.lock().unwrap();
         let metatorio_core::LocatedMechanic::Local(local) =
-            &runtime.state.document.projects[0].universes[0].mechanics[0].mechanic
+            &runtime.state.document().projects[0].universes[0].mechanics[0].mechanic
         else {
             panic!()
         };
@@ -166,7 +167,7 @@ async fn universe_dispatch_repairs_compatibility_and_clamps_before_recompute() {
 }
 #[tokio::test]
 async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_lock() {
-    let concrete = host();
+    let concrete = host(scenario());
     let jobs = SolveJobs::<f64, String, UniverseSnapshot>::default();
     let calls = Arc::new(AtomicUsize::new(0));
     for _ in 0..2 {
@@ -185,9 +186,8 @@ async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_l
 #[test]
 fn quality_limit_covers_ordinary_expressions_and_universe_sources() {
     for universe in [false, true] {
-        let concrete = host();
-        let mut runtime = concrete.state.runtime.lock().unwrap();
-        let project = &mut runtime.state.document.projects[0];
+        let mut doc = scenario();
+        let project = &mut doc.projects[0];
         project.settings.all_accessible = false;
         project.settings.quality_limit = Some("normal".into());
         if universe {
@@ -195,6 +195,8 @@ fn quality_limit_covers_ordinary_expressions_and_universe_sources() {
         } else {
             project.factories[0].target_expressions.push(serde_json::from_value(json!({"id":98,"constant":1,"terms":[{"id":99,"flow":{"Item":{"id":"plate","quality":"rare"}},"coefficient":1}]})).unwrap());
         }
+        let concrete = host(doc);
+        let mut runtime = concrete.state.runtime.lock().unwrap();
         // The quality check runs in the edit itself, without host commands.
         runtime
             .dispatch(metatorio_runtime::AppMessage::Project {
@@ -203,7 +205,7 @@ fn quality_limit_covers_ordinary_expressions_and_universe_sources() {
             })
             .unwrap();
         assert_eq!(
-            runtime.state.document.projects[0]
+            runtime.state.document().projects[0]
                 .settings
                 .quality_limit
                 .as_deref(),

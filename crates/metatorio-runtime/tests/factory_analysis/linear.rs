@@ -106,7 +106,7 @@ fn signed_coefficient_prices_a_column_missing_from_the_current_factory() {
     b.max = None;
     b.penalty = Some(3.);
     save(&mut rt, vec![b]);
-    let before = rt.state.document.clone();
+    let before = rt.state.document().clone();
     let s = snapshot(&rt);
     let report = s
         .analyze(false, &AnalysisQuery::RecipeQuotes, |_, _| {})
@@ -125,13 +125,13 @@ fn signed_coefficient_prices_a_column_missing_from_the_current_factory() {
         panic!()
     };
     close(full.cost, p.cost - 3.);
-    assert_eq!(before, rt.state.document);
+    assert_eq!(&before, rt.state.document());
 }
 
 #[test]
 fn frontier_apply_reload_undo_redo_and_store_replacement() {
     let mut rt = fixture();
-    let before = rt.state.document.clone();
+    let before = rt.state.document().clone();
     let s = snapshot(&rt);
     let q = frontier(Indicator::Linear(Box::new(definition())), vec![]);
     let report = s.analyze(false, &q, |_, _| {}).unwrap();
@@ -145,7 +145,7 @@ fn frontier_apply_reload_undo_redo_and_store_replacement() {
     s.apply(&mut rt, false, &q, &report, 0).unwrap();
     assert!(!s.current(&rt));
     assert!(s.apply(&mut rt, false, &q, &report, 1).is_err());
-    let applied = rt.state.document.clone();
+    let applied = rt.state.document().clone();
     let json = serde_json::to_string(&applied).unwrap();
     let restored: AppDocument = serde_json::from_str(&json).unwrap();
     assert_eq!(applied, restored);
@@ -155,10 +155,10 @@ fn frontier_apply_reload_undo_redo_and_store_replacement() {
     );
     rt.dispatch(AppMessage::History(HistoryAction::Undo))
         .unwrap();
-    assert_eq!(rt.state.document, before);
+    assert_eq!(rt.state.document(), &before);
     rt.dispatch(AppMessage::History(HistoryAction::Redo))
         .unwrap();
-    assert_eq!(rt.state.document, restored);
+    assert_eq!(rt.state.document(), &restored);
     close(cost(&mut rt), f.points[0].cost);
     let old = snapshot(&rt);
     rt.install_context("ctx".into(), PrototypeStore::load(&json!({})).unwrap());
@@ -170,7 +170,7 @@ fn frontier_apply_reload_undo_redo_and_store_replacement() {
             .is_err()
     );
     assert!(rt.auto_plan(PROJECT, FACTORY).is_err());
-    assert_eq!(rt.state.document, applied);
+    assert_eq!(rt.state.document(), &applied);
 }
 
 #[test]
@@ -178,7 +178,7 @@ fn frontier_rejects_edits_that_predate_its_snapshot_in_both_scopes() {
     for located in [false, true] {
         let mut rt = fixture();
         let mut metric = definition();
-        let before = rt.state.document.clone();
+        let before = rt.state.document().clone();
         let scope = if located {
             for t in &mut metric.terms {
                 t.location = Some(Location::planet("nauvis"));
@@ -198,7 +198,7 @@ fn frontier_rejects_edits_that_predate_its_snapshot_in_both_scopes() {
             save(&mut rt, vec![bound(metric.clone(), 7.5)]);
             AnalysisScope::Factory(FACTORY)
         };
-        let edited = rt.state.document.clone();
+        let edited = rt.state.document().clone();
         let revision = rt.state.revision;
         // The axis is valid, but the draft predates the 7.5 hard limit.
         let q = frontier(Indicator::Linear(Box::new(metric)), vec![]);
@@ -209,17 +209,17 @@ fn frontier_rejects_edits_that_predate_its_snapshot_in_both_scopes() {
             .apply_with_expected_budgets(&mut rt, false, &q, &report, 1, Some(vec![]))
             .unwrap_err();
         assert_eq!(Diagnostic::from(error).code, "stale-budgets");
-        assert_eq!(rt.state.document, edited);
+        assert_eq!(rt.state.document(), &edited);
         assert_eq!(rt.state.revision, revision);
         // Explicit replacement remains available to callers without a draft.
         s.apply(&mut rt, false, &q, &report, 1).unwrap();
-        assert_ne!(rt.state.document, edited);
+        assert_ne!(rt.state.document(), &edited);
         rt.dispatch(AppMessage::History(HistoryAction::Undo))
             .unwrap();
-        assert_eq!(rt.state.document, edited);
+        assert_eq!(rt.state.document(), &edited);
         rt.dispatch(AppMessage::History(HistoryAction::Undo))
             .unwrap();
-        assert_eq!(rt.state.document, before);
+        assert_eq!(rt.state.document(), &before);
     }
 }
 
@@ -332,7 +332,7 @@ fn unknown_fields_versions_and_conflicting_definitions_cannot_change_history() {
         assert!(serde_json::from_value::<Indicator>(json!({"linear":v})).is_err());
     }
     let revision = rt.state.revision;
-    let before = rt.state.document.clone();
+    let before = rt.state.document().clone();
     for change in 0..9 {
         let mut invalid = d.clone();
         match change {
@@ -386,13 +386,13 @@ fn unknown_fields_versions_and_conflicting_definitions_cannot_change_history() {
         })
         .is_err()
     );
-    assert_eq!(rt.state.document, before);
+    assert_eq!(rt.state.document(), &before);
     assert_eq!(rt.state.revision, revision);
 }
 
 #[test]
 fn offline_import_and_conflicting_editor_commits_are_atomic() {
-    let doc = fixture().state.document;
+    let doc = fixture().state.document().clone();
     let mut rt = Runtime::from_document(doc.clone());
     let b = bound(definition(), 7.5);
     let mut incoming = serde_json::to_value(&doc).unwrap();
@@ -409,14 +409,14 @@ fn offline_import_and_conflicting_editor_commits_are_atomic() {
         assert!(serde_json::from_value::<UniverseAction>(wire).is_err());
         let revision = rt.state.revision;
         assert!(rt.import_document_value(invalid).is_err());
-        assert_eq!(rt.state.document, doc);
+        assert_eq!(rt.state.document(), &doc);
         assert_eq!(rt.state.revision, revision);
     }
     let mut unsupported = incoming.clone();
     unsupported["projects"][0]["factories"][0]["budgets"][0]["metric"]["linear"]["version"] =
         json!(2);
     assert!(rt.import_document_value(unsupported).is_err());
-    assert_eq!(rt.state.document, doc);
+    assert_eq!(rt.state.document(), &doc);
     assert!(
         rt.dispatch(AppMessage::Universe {
             project: PROJECT,
@@ -429,7 +429,7 @@ fn offline_import_and_conflicting_editor_commits_are_atomic() {
         })
         .is_err()
     );
-    assert_eq!(rt.state.document, doc);
+    assert_eq!(rt.state.document(), &doc);
     let commit = |expected, budgets| AppMessage::Factory {
         project: PROJECT,
         factory: FACTORY,
@@ -440,20 +440,23 @@ fn offline_import_and_conflicting_editor_commits_are_atomic() {
         },
     };
     rt.dispatch(commit(Some(vec![]), vec![b.clone()])).unwrap();
-    let current = rt.state.document.clone();
+    let current = rt.state.document().clone();
     let revision = rt.state.revision;
     let error = rt
         .dispatch(commit(Some(vec![]), vec![cap(2.)]))
         .unwrap_err();
     assert_eq!(Diagnostic::from(error).code, "stale-budgets");
-    assert_eq!(rt.state.document, current);
+    assert_eq!(rt.state.document(), &current);
     assert_eq!(rt.state.revision, revision);
     rt.dispatch(commit(Some(vec![b.clone()]), vec![])).unwrap();
     rt.dispatch(AppMessage::History(HistoryAction::Undo))
         .unwrap();
-    assert_eq!(rt.state.document, current);
+    assert_eq!(rt.state.document(), &current);
     rt.import_document_value(incoming).unwrap();
-    assert_eq!(rt.state.document.projects[1].factories[0].budgets, vec![b]);
+    assert_eq!(
+        rt.state.document().projects[1].factories[0].budgets,
+        vec![b]
+    );
 }
 
 #[test]
@@ -476,7 +479,7 @@ fn exact_temperature_keys_and_rule_weights_survive_json_replay() {
 #[test]
 fn unknown_filters_and_unrepresentable_coefficients_do_not_become_free() {
     let mut rt = fixture();
-    let before = rt.state.document.clone();
+    let before = rt.state.document().clone();
     for flow in [
         DualVar::FluidHeat {
             filter: "typo".into(),
@@ -526,7 +529,7 @@ fn unknown_filters_and_unrepresentable_coefficients_do_not_become_free() {
         .analyze(false, &frontier(bound(d, 0.).metric, vec![]), |_, _| {})
         .unwrap_err();
     assert!(error.to_string().contains("溢出"), "{error}");
-    assert_eq!(rt.state.document, before);
+    assert_eq!(rt.state.document(), &before);
 }
 
 #[test]

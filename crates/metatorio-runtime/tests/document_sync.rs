@@ -61,7 +61,7 @@ fn context_stamps_are_scoped_captured_before_solve_and_never_saved() {
     );
     let store = || metatorio_data::store::PrototypeStore::load(&json!({})).unwrap();
     let base = runtime.state.revision;
-    let saved = serde_json::to_value(&runtime.state.document).unwrap();
+    let saved = serde_json::to_value(runtime.state.document()).unwrap();
     let stamps = |runtime: &Runtime| {
         let sync = runtime.sync_document(Some(base));
         assert_eq!(sync.revision, base);
@@ -107,7 +107,7 @@ fn context_stamps_are_scoped_captured_before_solve_and_never_saved() {
     runtime.remove_context("a");
     assert_eq!(stamps(&runtime).len(), 1);
     assert_eq!(
-        serde_json::to_value(&runtime.state.document).unwrap(),
+        serde_json::to_value(runtime.state.document()).unwrap(),
         saved
     );
 }
@@ -118,7 +118,7 @@ fn verify(state: &RuntimeState, old: &RuntimeState, kind: &str) {
     assert_eq!(sync.history, state.history_status());
     let update = serde_json::to_value(&sync.update).unwrap();
     assert_eq!(update["kind"], kind);
-    let mut actual = serde_json::to_value(&old.document).unwrap();
+    let mut actual = serde_json::to_value(old.document()).unwrap();
     if kind != "full" {
         assert_eq!(update["base"], old.revision);
     }
@@ -150,7 +150,7 @@ fn verify(state: &RuntimeState, old: &RuntimeState, kind: &str) {
     let cold = state.sync_document(None);
     let wire: Value = serde_json::to_value(cold).unwrap();
     assert_eq!(actual, wire["update"]["document"]);
-    assert_eq!(actual, serde_json::to_value(&state.document).unwrap());
+    assert_eq!(actual, serde_json::to_value(state.document()).unwrap());
 }
 
 #[test]
@@ -220,7 +220,7 @@ fn filling_empty_module_slots_is_one_edit_and_can_be_replayed() {
             .any(|c| matches!(c, RuntimeCommand::Recompute { .. }))
     );
     assert_eq!(
-        s.document.projects[0].factories[0].mechanics[1]
+        s.document().projects[0].factories[0].mechanics[1]
             .mechanic
             .references()
             .modules
@@ -233,10 +233,10 @@ fn filling_empty_module_slots_is_one_edit_and_can_be_replayed() {
     assert!(!s.dispatch(slot(0)).unwrap().changed);
     verify(&s, &edited, "current");
     s.undo().unwrap();
-    assert_eq!(s.document, original.document);
+    assert_eq!(s.document(), original.document());
     verify(&s, &edited, "factory-row");
     s.redo().unwrap();
-    assert_eq!(s.document, edited.document);
+    assert_eq!(s.document(), edited.document());
 }
 
 #[test]
@@ -267,7 +267,7 @@ fn structural_changes_and_simultaneous_edits_cannot_be_lost() {
         verify(&s, &start, "full");
     }
     let mut s = start.clone();
-    s.import_projects(&start.document);
+    s.import_projects(start.document());
     assert_eq!(s.revision, start.revision + 1);
     verify(&s, &start, "full");
     let imported = s.clone();
@@ -292,8 +292,11 @@ fn immutable_views_share_the_commit_and_survive_history_eviction() {
     assert!(Arc::ptr_eq(&first, &s.document_snapshot()));
     s.redo().unwrap();
     assert!(Arc::ptr_eq(&second, &s.document_snapshot()));
-    s.document.projects[0].name = "outside transaction".into();
-    assert_eq!(*s.document_snapshot(), s.document);
+    let mut detached = s.document_snapshot();
+    Arc::make_mut(&mut detached).projects[0].name = "outside transaction".into();
+    assert_ne!(detached.as_ref(), s.document());
+    assert!(Arc::ptr_eq(&second, &s.document_snapshot()));
+    assert_eq!(s.document_snapshot().as_ref(), s.document());
     for i in 0..140 {
         s.dispatch(rename(&format!("updated {i}"))).unwrap();
     }
@@ -303,19 +306,35 @@ fn immutable_views_share_the_commit_and_survive_history_eviction() {
 }
 
 #[test]
-fn a_non_transactional_write_cannot_create_a_patch_base() {
+fn a_detached_write_cannot_change_a_patch_base() {
     let mut s = state(1);
-    s.document.projects[0].factories[0].mechanics[0].enabled = false;
-    for base in [None, Some(s.revision), Some(u64::MAX)] {
+    let base = s.clone();
+    let DocumentUpdate::Full {
+        mut document,
+        tracked: true,
+    } = s.sync_document(None).update
+    else {
+        panic!("expected a committed document")
+    };
+    document.projects[0].factories[0].mechanics[0].enabled = false;
+    assert_ne!(s.document(), &document);
+    assert_eq!(s, base);
+    verify(&s, &base, "current");
+    for revision in [None, Some(u64::MAX)] {
         let DocumentUpdate::Full {
-            tracked: false,
-            document,
-        } = s.sync_document(base).update
+            tracked: true,
+            document: published,
+        } = s.sync_document(revision).update
         else {
-            panic!("untracked changes must be explicit")
+            panic!("an unknown revision cannot be a patch base")
         };
-        assert_eq!(s.document, document);
+        assert_eq!(&published, base.document());
     }
+    s.dispatch(enabled(10, false)).unwrap();
+    assert_eq!(s.document(), &document);
+    verify(&s, &base, "factory-row");
+    s.undo().unwrap();
+    assert_eq!(s.document(), base.document());
 }
 
 #[test]
@@ -358,7 +377,7 @@ fn reversible_rows_match_full_checkpoints_across_eviction_and_branches() {
     use std::sync::Arc;
     for pin_interval in [0, 1, 17] {
         let mut s = state(6);
-        let mut history = vec![(s.document.clone(), None)];
+        let mut history = vec![(s.document().clone(), None)];
         let mut cursor: usize = 0;
         let mut pin = None;
         let mut seed: u32 = 37;
@@ -366,7 +385,7 @@ fn reversible_rows_match_full_checkpoints_across_eviction_and_branches() {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             let old = s.revision;
             if pin_interval > 0 && step % pin_interval == 0 {
-                pin = Some((s.document_snapshot(), s.document.clone()));
+                pin = Some((s.document_snapshot(), s.document().clone()));
             }
             // Cross the eviction boundary at both ends of a row-only run,
             // then mix structural and row changes, discarding redo branches.
@@ -388,7 +407,7 @@ fn reversible_rows_match_full_checkpoints_across_eviction_and_branches() {
                     cursor = (cursor + 1).min(history.len() - 1);
                 }
                 _ => {
-                    let p = &s.document.projects[0];
+                    let p = &s.document().projects[0];
                     let rows = &p.factories[0].mechanics;
                     let row = &rows[(seed as usize >> 8) % rows.len()];
                     let mechanic = row.id;
@@ -413,7 +432,7 @@ fn reversible_rows_match_full_checkpoints_across_eviction_and_branches() {
                     let result = s.dispatch(message).unwrap();
                     assert_ne!(s.revision, old);
                     history.truncate(cursor + 1);
-                    history.push((s.document.clone(), result.history.undo_label));
+                    history.push((s.document().clone(), result.history.undo_label));
                     if history.len() > 128 {
                         history.remove(0);
                         history[0].1 = None; // its predecessor is no longer available
@@ -429,8 +448,8 @@ fn reversible_rows_match_full_checkpoints_across_eviction_and_branches() {
                 status.redo_label,
                 history.get(cursor + 1).and_then(|x| x.1.clone())
             );
-            assert_eq!(s.document, history[cursor].0, "step {step}");
-            assert_eq!(*s.document_snapshot(), s.document);
+            assert_eq!(s.document(), &history[cursor].0, "step {step}");
+            assert_eq!(s.document_snapshot().as_ref(), s.document());
             assert!(matches!(
                 s.sync_document(Some(s.revision)).update,
                 DocumentUpdate::Current { .. }
@@ -456,11 +475,13 @@ fn consecutive_changes_to_one_row_can_collapse_but_not_cross_checkpoints() {
     }
     verify(&s, &latest, "factory-row");
     s.redo().unwrap();
-    let unmodified = s.document.clone();
+    let unmodified = s.document().clone();
     s.redo().unwrap();
-    s.document.projects.clear();
+    let mut detached = s.document_snapshot();
+    std::sync::Arc::make_mut(&mut detached).projects.clear();
+    assert!(!s.document().projects.is_empty());
     s.undo().unwrap();
-    assert_eq!(s.document, unmodified);
+    assert_eq!(s.document(), &unmodified);
     s.dispatch(rename("checkpoint")).unwrap();
     s.dispatch(enabled(10, true)).unwrap();
     verify(&s, &latest, "full");

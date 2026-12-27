@@ -21,9 +21,19 @@ fn config(modules: usize, beacons: Vec<BeaconConfig>) -> ModuleConfig {
     }
 }
 
-fn installed(mut row: Value, modules: ModuleConfig) -> Runtime {
+fn installed(row: Value, modules: ModuleConfig) -> Runtime {
+    with_planning(row, modules, |_| {})
+}
+
+fn with_planning(
+    mut row: Value,
+    modules: ModuleConfig,
+    configure: impl FnOnce(&mut PlanningPreferences),
+) -> Runtime {
     row["module_config"] = json!(modules);
-    let mut rt = document(row, true);
+    let mut doc = document(row, true);
+    configure(&mut doc.projects[0].planning);
+    let mut rt = Runtime::from_document(doc);
     let out = json!([{"type":"item","name":"part","amount":1}]);
     let store = PrototypeStore::load(&json!({
         "item":{"part":{}},
@@ -70,7 +80,7 @@ fn set(action: RecipeMechanicAction) -> AppMessage {
 #[test]
 fn switching_machines_retains_the_module_for_repair_and_undo_without_phantom_speed() {
     let mut rt = installed(recipe("free", "plain"), config(1, vec![]));
-    let before = rt.state.document.clone();
+    let before = rt.state.document().clone();
     assert!(expanded(&rt));
     rt.dispatch(set(RecipeMechanicAction::SetMachine {
         machine: IdWithQuality::from("restricted"),
@@ -89,7 +99,7 @@ fn switching_machines_retains_the_module_for_repair_and_undo_without_phantom_spe
             .contains("gain")
     );
     rt.state.undo().unwrap();
-    assert_eq!(rt.state.document, before);
+    assert_eq!(rt.state.document(), &before);
     assert!(expanded(&rt));
     rt.state.redo().unwrap();
     let replace = |n| {
@@ -112,9 +122,7 @@ fn invalid_saved_machine_modules_are_diagnosed_in_both_workspaces_and_preserve_m
     ] {
         let mut rt = installed(row, config(1, vec![]));
         check_error(&mut rt, "gain");
-        rt.state.document.projects[0]
-            .planning
-            .preserve_existing_mechanics = true;
+        preserve_existing(&mut rt);
         let before = rt.state.clone();
         assert!(rt.auto_plan(P, F).unwrap_err().to_string().contains("gain"));
         assert!(
@@ -171,7 +179,24 @@ fn capacities_are_quality_aware_and_towers_cannot_borrow_slots_from_neighbours()
 
 #[test]
 fn incompatible_preferences_keep_bare_machines_and_valid_alternatives() {
-    let mut rt = installed(recipe("free", "plain"), config(0, vec![]));
+    // The saved preferences include an invalid automatic tower that the editor rejects.
+    let mut rt = with_planning(recipe("free", "plain"), config(0, vec![]), |planning| {
+        planning.enumerate_modules = vec![module()];
+        planning.enumerate_beacons = ["reserved", "tower"]
+            .map(|id| AutoBeaconPlan {
+                strategy: BeaconLayoutStrategy::Custom,
+                module_config: config(0, vec![beacon(id, 1)]),
+            })
+            .to_vec();
+        for (modules, count) in [(2, 8), (1, 0)] {
+            let mut tower = beacon("tower", modules);
+            tower.count = count;
+            planning.enumerate_beacons.push(AutoBeaconPlan {
+                strategy: BeaconLayoutStrategy::SingleColumnDense,
+                module_config: config(0, vec![tower]),
+            });
+        }
+    });
     {
         use metatorio_runtime::prototype::{ModuleTarget, allowed_modules};
         let store = rt.context_arc(P).unwrap();
@@ -185,22 +210,6 @@ fn incompatible_preferences_keep_bare_machines_and_valid_alternatives() {
             allowed_modules(&store, ModuleTarget::Beacon, "tower", None),
             ["gain"]
         );
-    }
-    let planning = &mut rt.state.document.projects[0].planning;
-    planning.enumerate_modules = vec![module()];
-    planning.enumerate_beacons = ["reserved", "tower"]
-        .map(|id| AutoBeaconPlan {
-            strategy: BeaconLayoutStrategy::Custom,
-            module_config: config(0, vec![beacon(id, 1)]),
-        })
-        .to_vec();
-    for (modules, count) in [(2, 8), (1, 0)] {
-        let mut tower = beacon("tower", modules);
-        tower.count = count;
-        planning.enumerate_beacons.push(AutoBeaconPlan {
-            strategy: BeaconLayoutStrategy::SingleColumnDense,
-            module_config: config(0, vec![tower]),
-        });
     }
     let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     let (mut bare, mut legal, mut tower) = (false, false, false);

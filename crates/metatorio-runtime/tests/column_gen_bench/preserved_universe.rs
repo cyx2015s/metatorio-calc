@@ -105,7 +105,7 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                     .iter()
                     .any(|f| f.flow == initial.targets[0].flow && (f.amount - 5.).abs() < 1e-8)
             );
-            let saved = &rt.state.document.projects[0].universes[0].mechanics;
+            let saved = &rt.state.document().projects[0].universes[0].mechanics;
             assert!(saved.starts_with(&initial.mechanics));
             assert_eq!(saved.len(), 4);
             assert_eq!(mechanics.len(), 2);
@@ -124,17 +124,17 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                 );
             }
 
-            let after = rt.state.document.clone();
+            let after = rt.state.document().clone();
             let revision = before + u64::from(!complete);
             assert_eq!(rt.state.revision, revision);
             rt.auto_plan_universe(ProjectId(1), UniverseId(2)).unwrap();
             assert_eq!(rt.state.revision, revision);
-            assert_eq!(rt.state.document, after);
+            assert_eq!(rt.state.document(), &after);
             if !complete {
                 rt.state.undo().unwrap();
-                assert_eq!(rt.state.document, doc);
+                assert_eq!(rt.state.document(), &doc);
                 rt.state.redo().unwrap();
-                assert_eq!(rt.state.document, after);
+                assert_eq!(rt.state.document(), &after);
             }
             result.report.candidates_total
         };

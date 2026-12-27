@@ -102,13 +102,17 @@ impl PartialEq for History {
     }
 }
 
+pub(super) enum Change {
+    Full(Arc<AppDocument>),
+    Row(Row),
+}
 impl History {
     const CAPACITY: usize = 128;
 
-    pub(super) fn new(doc: &AppDocument) -> Self {
+    pub(super) fn new(doc: AppDocument) -> Self {
         Self {
             snapshots: vec![Snapshot {
-                contents: Contents::Full(Arc::new(doc.clone())),
+                contents: Contents::Full(Arc::new(doc)),
                 label: "初始状态",
                 revision: 0,
             }],
@@ -168,32 +172,31 @@ impl History {
             .then(|| row.read(self.current()))
     }
 
-    pub(super) fn record(
-        &mut self,
-        doc: &AppDocument,
-        label: &'static str,
-        revision: u64,
-        row: Option<Row>,
-    ) {
-        if row.is_none() && self.current() == doc {
+    pub(super) fn record(&mut self, change: Change, label: &'static str, revision: u64) {
+        if let Change::Full(doc) = &change
+            && self.current() == doc.as_ref()
+        {
             self.snapshots[self.cursor].revision = revision;
             return;
         }
         self.snapshots.truncate(self.cursor + 1);
-        let contents = if let Some(row) = row {
-            let mut replacement = Box::new(Replacement {
-                row,
-                view: Weak::new(),
-            });
-            let slot = &mut self.snapshots[self.cursor].contents;
-            let Contents::Full(current) = slot else {
-                unreachable!()
-            };
-            replacement.exchange(current, &mut self.previous);
-            std::mem::replace(slot, Contents::Row(replacement))
-        } else {
-            self.previous = None;
-            Contents::Full(Arc::new(doc.clone()))
+        let contents = match change {
+            Change::Row(row) => {
+                let mut replacement = Box::new(Replacement {
+                    row,
+                    view: Weak::new(),
+                });
+                let slot = &mut self.snapshots[self.cursor].contents;
+                let Contents::Full(current) = slot else {
+                    unreachable!()
+                };
+                replacement.exchange(current, &mut self.previous);
+                std::mem::replace(slot, Contents::Row(replacement))
+            }
+            Change::Full(doc) => {
+                self.previous = None;
+                Contents::Full(doc)
+            }
         };
         self.snapshots.push(Snapshot {
             contents,

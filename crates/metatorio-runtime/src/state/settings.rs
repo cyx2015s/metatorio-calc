@@ -15,12 +15,14 @@ impl RuntimeState {
         value: SettingValue,
         store: &PrototypeStore,
     ) -> Result<DispatchResult, RuntimeError> {
-        let mut next = self.project(project)?.overrides(target)?.clone();
+        let mut edit = self.transaction();
+        let mut next = edit.project(project)?.overrides(target)?.clone();
         next.set(value);
-        let change = self.set_local_settings(project, target, next)?;
-        self.commit_edit(change, "工厂设置", Some(store))
+        let change = edit.set_local_settings(project, target, next)?;
+        edit.commit_edit(change, "工厂设置", Some(store))
     }
-
+}
+impl Edit<'_> {
     pub(super) fn apply_local_settings(
         &mut self,
         project: ProjectId,

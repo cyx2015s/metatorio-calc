@@ -1,0 +1,377 @@
+//! A/B of public, offline document editing. See examples/document_bench.rs.
+//! cargo run --release -p metatorio-runtime --example document_bench -- 10000 64
+//! The only output is JSON. Compare "signature" exactly, "ns" per operation.
+use metatorio_core::{
+    GeneratorMechanic, IdWithQuality, LocalLocatedMechanic, LocatedMechanic, Location, Mechanic,
+    ModuleConfig, RecipeMechanic,
+};
+use metatorio_runtime::{analysis::AnalysisScope as Scope, *};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::{hint::black_box, time::Instant};
+
+const P: ProjectId = ProjectId(1);
+const F: FactoryId = FactoryId(2);
+const U: UniverseId = UniverseId(3);
+const Q: ProjectId = ProjectId(4);
+const G: FactoryId = FactoryId(5);
+const LOCAL: MechanicId = MechanicId(6);
+const OTHER: MechanicId = MechanicId(7);
+
+fn fixture(rows: usize) -> AppDocument {
+    let mut doc: AppDocument = serde_json::from_value(json!({"projects":[
+        {"id":P,"factories":[{"id":F}],"universes":[{"id":U}]},
+        {"id":Q,"factories":[{"id":G}]}
+    ]}))
+    .unwrap();
+    let item = |id: &str| IdWithQuality::new(id, "normal");
+    let generator = Mechanic::Generator(GeneratorMechanic {
+        generator: item("steam-turbine"),
+        fluid: "steam".into(),
+        temperature: Some(165),
+    });
+    doc.projects[0].factories[0].mechanics = (0..rows)
+        .map(|i| MechanicEntry {
+            id: MechanicId(100 + i as u64),
+            enabled: true,
+            mechanic: if i % 8 == 0 || i + 1 == rows {
+                generator.clone()
+            } else {
+                Mechanic::Recipe(RecipeMechanic {
+                    recipe: item(["iron-gear-wheel", "copper-cable", "electronic-circuit"][i % 3]),
+                    machine: item("assembling-machine-3"),
+                    module_config: ModuleConfig {
+                        modules: vec![item("speed-module-3"); i % 5],
+                        beacons: vec![],
+                    },
+                    fuel: None,
+                })
+            },
+        })
+        .collect();
+    doc.projects[0].universes[0]
+        .mechanics
+        .push(UniverseMechanicEntry {
+            id: LOCAL,
+            enabled: true,
+            mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
+                location: Location::Planet("nauvis".into()),
+                mechanic: generator.clone(),
+            }),
+        });
+    doc.projects[1].factories[0].mechanics.push(MechanicEntry {
+        id: OTHER,
+        enabled: true,
+        mechanic: generator,
+    });
+    doc
+}
+
+fn temperature(row: MechanicId, input: i32) -> AppMessage {
+    let action = MechanicAction::SetTemperature(TemperatureEdit::Input(Some(input)));
+    if row == LOCAL {
+        return AppMessage::Universe {
+            project: P,
+            universe: U,
+            action: UniverseAction::Mechanic {
+                mechanic: row,
+                action,
+            },
+        };
+    }
+    let (project, factory) = if row == OTHER { (Q, G) } else { (P, F) };
+    AppMessage::Factory {
+        project,
+        factory,
+        action: FactoryAction::Mechanic {
+            mechanic: row,
+            action,
+        },
+    }
+}
+
+fn list(edit: MechanicListAction) -> AppMessage {
+    AppMessage::Factory {
+        project: P,
+        factory: F,
+        action: FactoryAction::MechanicList(edit),
+    }
+}
+
+fn planning(count: usize) -> ProjectAction {
+    ProjectAction::Planning(PlanningAction::SetAlternativeCount { count })
+}
+
+fn settings(target: Scope, action: SettingAction) -> AppMessage {
+    AppMessage::Settings {
+        project: P,
+        target,
+        action,
+    }
+}
+
+// A portable checksum, outside the hot path. A differing checksum is a diff,
+// not a claim of semantic equivalence between arbitrarily reordered JSON.
+fn checksum(value: &impl Serialize) -> String {
+    let bytes = serde_json::to_vec(value).unwrap();
+    let hash = bytes.iter().fold(0xcbf29ce484222325u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+    });
+    format!("{}:{hash:016x}", bytes.len())
+}
+
+fn stamps(state: &RuntimeState, row: MechanicId) -> Value {
+    let g = state.generations();
+    let scopes = [
+        (P, Scope::Factory(F), row),
+        (P, Scope::Universe(U), LOCAL),
+        (Q, Scope::Factory(G), OTHER),
+    ];
+    json!(scopes.map(|(p, s, id)| [g.solve(p, s), g.planning(p, s), g.mechanic(p, s, id)]))
+}
+
+// Small cold trace. Record every transition, including error and no-op, to
+// separate correctness from the cost of serializing ten thousand rows.
+fn trace() -> Value {
+    use MechanicListAction as L;
+    let row = MechanicId(107);
+    let mut state = RuntimeState::new(fixture(8));
+    let mut rev = 0;
+    let mut log = Vec::new();
+    let mut step = |name, msg| {
+        let r = state.dispatch(msg);
+        let sync = state.sync_document(Some(rev));
+        let before = rev;
+        rev = sync.revision;
+        let new_id = r
+            .as_ref()
+            .ok()
+            .and_then(|r| r.created.mechanics.first().copied());
+        let outcome = match r {
+            Ok(receipt) => {
+                assert_eq!(receipt.revision, rev);
+                assert_eq!(rev, before + u64::from(receipt.changed));
+                json!(receipt)
+            }
+            Err(error) => {
+                assert_eq!(rev, before);
+                json!({"error":error.to_string()})
+            }
+        };
+        let doc = state.document_snapshot();
+        let wire = serde_json::to_vec(&*doc).unwrap();
+        assert_eq!(serde_json::from_slice::<AppDocument>(&wire).unwrap(), *doc);
+        log.push(
+            json!({"name":name, "doc":checksum(&*doc), "outcome":outcome,
+            "sync":checksum(&sync),"stamps":stamps(&state,row)}),
+        );
+        new_id
+    };
+    let undo = || AppMessage::History(HistoryAction::Undo);
+    let redo = || AppMessage::History(HistoryAction::Redo);
+    step("temperature", temperature(row, 180));
+    step("noop", temperature(row, 180));
+    step("error-type", temperature(MechanicId(101), 180));
+    step("other-project", temperature(OTHER, 211));
+    step("universe", temperature(LOCAL, 187));
+    step(
+        "location",
+        AppMessage::Universe {
+            project: P,
+            universe: U,
+            action: UniverseAction::SetMechanicLocation {
+                mechanic: LOCAL,
+                location: Location::Planet("vulcanus".into()),
+            },
+        },
+    );
+    let fields = || vec![SettingKey::AlternativeCount];
+    step(
+        "detach",
+        settings(
+            Scope::Factory(F),
+            SettingAction::Localize { fields: fields() },
+        ),
+    );
+    step(
+        "default",
+        AppMessage::Project {
+            project: P,
+            action: planning(7),
+        },
+    );
+    step(
+        "local",
+        settings(
+            Scope::Universe(U),
+            SettingAction::Set(Box::new(planning(8))),
+        ),
+    );
+    step(
+        "inherit",
+        settings(
+            Scope::Factory(F),
+            SettingAction::Inherit { fields: fields() },
+        ),
+    );
+    step("undo-inherit", undo());
+    step("redo-inherit", redo());
+    let copy = step("clone", list(L::Clone { mechanic: row })).unwrap();
+    step(
+        "reorder",
+        list(L::Reorder {
+            mechanic: row,
+            position: 0,
+        }),
+    );
+    step("remove", list(L::Remove { mechanic: row }));
+    step("error-deleted", temperature(row, 199));
+    step("undo-remove", undo());
+    step("redo-remove", redo());
+    step("branch-base", undo());
+    step("branch", temperature(copy, 210));
+    step("no-redo", redo());
+    assert!(!state.history_status().can_redo);
+    json!(log)
+}
+
+// Retain receipts only. A reader is present exclusively in the named stages.
+fn run(rows: usize, edits: usize) -> Value {
+    use MechanicListAction as L;
+    let row = MechanicId(99 + rows as u64);
+    let mut ns = json!({});
+    let mut sig = json!({"trace":trace(), "rows":rows, "edits":edits});
+    let doc = fixture(rows);
+    let start = Instant::now();
+    let mut state = RuntimeState::new(doc);
+    ns["new"] = json!(start.elapsed().as_nanos());
+    sig["initial"] = json!(checksum(&*state.document_snapshot()));
+    let mut rev = 0;
+    let mut batch =
+        |label: &str,
+         count: usize,
+         state: &mut RuntimeState,
+         op: &mut dyn FnMut(&mut RuntimeState, usize) -> DispatchResult| {
+            let mut receipts = Vec::with_capacity(count);
+            let start = Instant::now();
+            for i in 0..count {
+                receipts.push(op(state, i));
+            }
+            ns[label] = json!(start.elapsed().as_nanos() / count as u128);
+            for receipt in &receipts {
+                rev += 1;
+                assert!(receipt.changed, "{label} at revision {rev}");
+                assert_eq!(receipt.revision, rev);
+            }
+            sig[label] = json!({"receipts":checksum(&receipts),"stamps":stamps(state,row)});
+        };
+    batch("temperature", edits, &mut state, &mut |s, i| {
+        s.dispatch(temperature(row, 180 + (i % 20) as i32)).unwrap()
+    });
+    batch("enable", edits, &mut state, &mut |s, i| {
+        s.dispatch(list(L::SetEnabled {
+            mechanic: row,
+            enabled: i % 2 == 1,
+        }))
+        .unwrap()
+    });
+
+    let count = edits.min(12);
+    batch("undo", count, &mut state, &mut |s, _| s.undo().unwrap());
+    batch("redo", count, &mut state, &mut |s, _| s.redo().unwrap());
+
+    let frozen = state.document_snapshot();
+    let frozen_gen = state.generations();
+    let old_stamp = frozen_gen.mechanic(P, Scope::Factory(F), row);
+    let old_doc = checksum(&*frozen);
+    batch("pinned", edits, &mut state, &mut |s, i| {
+        s.dispatch(temperature(row, 220 + (i % 20) as i32)).unwrap()
+    });
+    assert_eq!(old_doc, checksum(&*frozen));
+    assert_eq!(old_stamp, frozen_gen.mechanic(P, Scope::Factory(F), row));
+    assert_ne!(
+        old_stamp,
+        state.generations().mechanic(P, Scope::Factory(F), row)
+    );
+    drop((frozen, frozen_gen));
+
+    batch("frame", count, &mut state, &mut |s, i| {
+        let frame = (s.document_snapshot(), s.generations());
+        let r = s.dispatch(temperature(row, 250 + i as i32)).unwrap();
+        drop(black_box(frame));
+        r
+    });
+    batch("sync", count, &mut state, &mut |s, i| {
+        let r = s.dispatch(temperature(row, 270 + i as i32)).unwrap();
+        let sync = s.sync_document(Some(r.revision - 1));
+        assert!(matches!(sync.update,DocumentUpdate::FactoryRow{ref entry,..} if entry.id==row));
+        drop(black_box(sync));
+        r
+    });
+    batch("structure", 6, &mut state, &mut |s, i| {
+        match i {
+            0 => s.dispatch(list(L::Clone { mechanic: row })),
+            1 => s.dispatch(list(L::Reorder {
+                mechanic: row,
+                position: 0,
+            })),
+            2 => s.dispatch(list(L::Remove { mechanic: row })),
+            3 | 5 => s.undo(),
+            _ => s.redo(),
+        }
+        .unwrap()
+    });
+    batch("cross", 6, &mut state, &mut |s, i| {
+        let target = Scope::Factory(F);
+        s.dispatch(match i {
+            0 => temperature(LOCAL, 219),
+            1 => temperature(OTHER, 213),
+            2 => settings(
+                target,
+                SettingAction::Localize {
+                    fields: vec![SettingKey::AlternativeCount],
+                },
+            ),
+            3 => AppMessage::Project {
+                project: P,
+                action: planning(6),
+            },
+            4 => settings(
+                Scope::Universe(U),
+                SettingAction::Set(Box::new(planning(9))),
+            ),
+            _ => settings(
+                target,
+                SettingAction::Inherit {
+                    fields: vec![SettingKey::AlternativeCount],
+                },
+            ),
+        })
+        .unwrap()
+    });
+
+    let start = Instant::now();
+    let final_doc = state.document_snapshot();
+    ns["first_read"] = json!(start.elapsed().as_nanos());
+    let start = Instant::now();
+    for _ in 0..edits {
+        drop(black_box((state.document_snapshot(), state.generations())));
+    }
+    ns["repeat_read"] = json!(start.elapsed().as_nanos() / edits as u128);
+    sig["pinned_doc"] = json!(old_doc);
+    sig["final"] = json!({"doc":checksum(&*final_doc), "sync":checksum(&state.sync_document(None)),
+        "history":state.history_status(), "revision":rev});
+    assert_eq!(final_doc.projects[0].factories[0].mechanics[0].id, row);
+    json!({"signature":sig, "ns":ns})
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let rows = args
+        .next()
+        .map(|arg| arg.parse().unwrap())
+        .unwrap_or(10_000);
+    let edits = args.next().map(|arg| arg.parse().unwrap()).unwrap_or(64);
+    assert!(rows >= 8 && (2..=512).contains(&edits) && args.next().is_none());
+    println!("{}", run(rows, edits));
+}

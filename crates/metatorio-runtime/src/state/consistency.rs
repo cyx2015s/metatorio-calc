@@ -8,7 +8,7 @@ use metatorio_data::{
     CraftingMachineComponent, MiningDrillComponent, RecipeComponent, ResourceEntityComponent,
 };
 
-impl RuntimeState {
+impl Edit<'_> {
     /// The same controls edit an ordinary row and a local row in a universe.
     /// Keep the original command trace for clients displaying the checks.
     pub(super) fn edit_mechanic(
@@ -21,29 +21,14 @@ impl RuntimeState {
     ) -> Result<Outcome, RuntimeError> {
         let (compat, clamp) = mechanic_repair_needs(&action);
         let preferences = if compat && store.is_some() {
-            self.project(project)?
-                .resolved_settings(scope)?
-                .planning
-                .machine_preferences
+            self.setting::<crate::settings::fields::MachinePreferences>(project, Some(scope))?
+                .clone()
         } else {
             Vec::new()
         };
-        let row = match scope {
-            AnalysisScope::Factory(factory) => {
-                &mut self
-                    .factory_mut(project, factory)?
-                    .mechanics
-                    .iter_mut()
-                    .find(|m| m.id == mechanic)
-                    .ok_or(RuntimeError::MechanicNotFound {
-                        project,
-                        factory,
-                        mechanic,
-                    })?
-                    .mechanic
-            }
-            AnalysisScope::Universe(universe) => {
-                let entry = self.universe_mechanic_mut(project, universe, mechanic)?;
+        let row = match self.stage_row(project, scope, mechanic)? {
+            row::Row::Factory(_, entry) => &mut entry.mechanic,
+            row::Row::Universe(_, entry) => {
                 let LocatedMechanic::Local(local) = &mut entry.mechanic else {
                     return Err(RuntimeError::InvalidValue(
                         "轨道货运不支持普通机制编辑".into(),
@@ -252,6 +237,32 @@ pub(super) struct ImplicitQuality {
     pub universes: std::collections::BTreeMap<crate::UniverseId, usize>,
 }
 
+impl RuntimeState {
+    /// Resolve the live owner links before applying implicit bounds from
+    /// the same committed generation of the project.
+    pub fn resolved_inputs(
+        &self,
+        project: ProjectId,
+        scope: Option<AnalysisScope>,
+        store: &PrototypeStore,
+    ) -> Result<crate::ResolvedSettings, RuntimeError> {
+        let selected = self.resolved_settings(project, scope)?;
+        let owns_limit = scope.is_some_and(|s| {
+            self.scope_entity(project, s).is_some_and(|id| {
+                matches!(
+                    self.world()
+                        .get::<crate::settings::Setting<crate::settings::fields::QualityLimit>>(id),
+                    Some(crate::settings::Setting::Own(_))
+                )
+            })
+        });
+        Ok(self
+            .project(project)?
+            .increases(store)
+            .apply(store, scope, owns_limit, selected))
+    }
+}
+
 impl ProjectDocument {
     pub(super) fn implicit_quality(&self, store: &PrototypeStore) -> ImplicitQuality {
         let Increases { shared, local } = self.increases(store);
@@ -282,6 +293,11 @@ impl ProjectDocument {
             }
         }
         out
+    }
+
+    pub(super) fn has_implicit_quality(&self, store: &PrototypeStore) -> bool {
+        let current = self.increases(store);
+        current.shared > 0 || !current.local.is_empty()
     }
 
     fn increases(&self, store: &PrototypeStore) -> Increases {
@@ -476,22 +492,39 @@ impl ProjectDocument {
         overrides: &crate::LocalSettings,
         required: Increases,
     ) -> crate::ResolvedSettings {
-        let mut result = overrides.resolve(self);
-        let above = if overrides.contains(crate::SettingKey::QualityLimit) {
-            required
-                .local
+        required.apply(
+            store,
+            scope,
+            overrides.contains(crate::SettingKey::QualityLimit),
+            overrides.resolve(self),
+        )
+    }
+}
+
+impl Increases {
+    fn apply(
+        &self,
+        store: &PrototypeStore,
+        scope: Option<AnalysisScope>,
+        own: bool,
+        mut result: crate::ResolvedSettings,
+    ) -> crate::ResolvedSettings {
+        let above = if own {
+            self.local
                 .iter()
                 .find_map(|&(s, l)| (Some(s) == scope).then_some(l))
                 .unwrap_or(0)
         } else {
-            required.shared
+            self.shared
         };
         if above > 0 {
             result.settings.quality_limit = Some(store.quality_order()[above].clone());
         }
         result
     }
+}
 
+impl ProjectDocument {
     // Old documents can have an implicit floor, even when opened offline.
     // Persist it in the same transaction as the edit that removed the last
     // high-quality row. Explicit changes of owner or limit take precedence.
