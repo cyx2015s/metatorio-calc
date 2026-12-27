@@ -30,6 +30,7 @@ trait Column: Any + Send + Sync {
     fn rekey(&mut self, from: Entity, to: Entity);
     fn has_links(&self) -> bool;
     fn relink(&mut self, map: &EntityMap);
+    fn copy_row(&mut self, from: Entity, to: Entity, links: &EntityMap);
     fn erase(&mut self, entity: Entity);
 }
 
@@ -66,6 +67,16 @@ impl<T: Clone + Send + Sync + 'static> Column for SparseSet<T> {
     fn relink(&mut self, map: &EntityMap) {
         SparseSet::relink(self, map);
     }
+    fn copy_row(&mut self, from: Entity, to: Entity, links: &EntityMap) {
+        let value = self.get(from).expect("member column");
+        let copy = self
+            .remap
+            .and_then(|f| f(value, links))
+            .unwrap_or_else(|| value.clone());
+        let previous = self.insert(to, copy, || {});
+        debug_assert!(previous.is_none());
+    }
+
     fn erase(&mut self, entity: Entity) {
         // Detach the value and fix the moved slot before running user Drop.
         drop(self.remove(entity));
@@ -128,6 +139,41 @@ impl World {
             }
         }
         (next, map)
+    }
+
+    /// Duplicate a set of entities and all their components as one operation.
+    /// Registered links within the set are redirected to the new group.
+    /// Links to entities outside the set and references in the originals
+    /// stay unchanged. Domain keys are ordinary values, copied verbatim.
+    ///
+    /// Returns None on a repeated, stale or foreign handle. A component
+    /// clone or mapper which unwinds leaves the original world unchanged.
+    pub fn duplicate_group(&mut self, entities: &[Entity]) -> Option<EntityMap> {
+        if entities.is_empty() {
+            return Some(EntityMap::default());
+        }
+        let mut draft = self.clone();
+        let mut pairs = Vec::with_capacity(entities.len());
+        for &from in entities {
+            if !self.contains(from) {
+                return None;
+            }
+            pairs.push((from, draft.spawn()));
+        }
+        pairs.sort_unstable_by_key(|(e, _)| e.index());
+        if pairs.windows(2).any(|p| p[0].0 == p[1].0) {
+            return None;
+        }
+        let links = EntityMap(pairs);
+        let columns = Arc::make_mut(&mut draft.columns);
+        for (from, to) in links.iter() {
+            for id in self.members.columns(from) {
+                writable(&mut columns[id]).copy_row(from, to, &links);
+                draft.members.insert(to, id);
+            }
+        }
+        *self = draft;
+        Some(links)
     }
 
     /// Allocate an empty entity owned by this world.

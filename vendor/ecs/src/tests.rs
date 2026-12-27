@@ -399,6 +399,61 @@ impl EntityLinks for Link {
 }
 
 #[test]
+fn duplicate_a_group_preserves_external_links_and_closes_cycles_locally() {
+    for mut w in [World::default(), World::packed()] {
+        let outside = w.spawn();
+        let a = w.spawn();
+        let b = w.spawn();
+        let c = w.spawn();
+        let empty = w.spawn();
+        w.insert_linked(outside, Link(a));
+        w.insert_linked(a, Link(b));
+        w.insert_linked(b, Link(a));
+        w.insert_linked(c, Link(outside));
+        w.insert(a, String::from("immutable"));
+        let view = w.clone();
+        let foreign = World::default().spawn();
+        let stale = w.spawn();
+        assert!(w.despawn(stale));
+        for invalid in [b, stale, foreign] {
+            assert!(w.duplicate_group(&[a, b, invalid]).is_none());
+        }
+        assert_eq!(w.iter::<Link>().count(), 4);
+        let map = w.duplicate_group(&[empty, c, a, b]).unwrap();
+        let (x, y, z) = (
+            map.get(a).unwrap(),
+            map.get(b).unwrap(),
+            map.get(c).unwrap(),
+        );
+        assert!(w.contains(map.get(empty).unwrap()));
+        assert_eq!(w.get::<Link>(x), Some(&Link(y)));
+        assert_eq!(w.get::<Link>(y), Some(&Link(x)));
+        assert_eq!(w.get::<Link>(z), Some(&Link(outside)));
+        assert_eq!(w.get::<Link>(outside), Some(&Link(a)));
+        assert_eq!(w.get::<Link>(b), Some(&Link(a)));
+        assert!(!view.contains(x));
+        w.get_mut::<String>(x).unwrap().clear();
+        assert_eq!(w.get::<String>(a).unwrap(), "immutable");
+        assert!(w.despawn(x));
+        assert_eq!(w.iter::<Link>().count(), 6);
+        assert_eq!(w.iter::<String>().count(), 1);
+    }
+}
+
+#[test]
+fn a_failing_copy_mapper_cannot_expose_half_a_group() {
+    let mut w = World::default();
+    let a = w.spawn();
+    let b = w.spawn();
+    w.insert(a, 11u32);
+    w.insert_mapped(b, 12u32, |_, _| panic!("cancel duplication"));
+    assert!(catch_unwind(AssertUnwindSafe(|| w.duplicate_group(&[a, b]))).is_err());
+    assert_eq!(w.iter::<u32>().count(), 2);
+    assert!(w.contains(a) && w.contains(b));
+    assert_eq!(w.spawn().index(), 2);
+}
+
+#[test]
 fn restore_avoids_aba_and_remaps_only_live_links_from_this_snapshot() {
     for mut start in [World::default(), World::packed()] {
         let parent = start.spawn();
