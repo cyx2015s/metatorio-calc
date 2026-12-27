@@ -2769,11 +2769,15 @@ pub(crate) async fn factory_snapshot(
     factory: FactoryId,
 ) -> Result<metatorio_runtime::SolveSnapshot, String> {
     ensure_context_for_project_offlock(state, project).await?;
-    with_runtime(state, |runtime| {
+    let task = with_runtime(state, |runtime| {
         runtime
-            .solve_snapshot_inputs(project, factory)
+            .factory_task(project, factory)
             .map_err(|error| error.to_string())
-    })
+    })?;
+    tokio::task::spawn_blocking(move || task.resolve().map(|s| s.into_inner()))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -2923,18 +2927,19 @@ async fn read_project_accessibility<R: Send + 'static>(
     + 'static,
 ) -> Result<R, String> {
     ensure_context_for_project_offlock(host.state(), project).await?;
-    let snapshot = with_runtime(host.state(), |runtime| {
+    let task = with_runtime(host.state(), |runtime| {
         runtime
-            .settings_snapshot(project, target)
+            .settings_task(project, target)
             .map_err(|error| error.to_string())
     })?;
     let (snapshot, accessibility, result) = tokio::task::spawn_blocking(move || {
+        let snapshot = task.resolve().map_err(|e| e.to_string())?;
         let accessibility = snapshot.resolve_accessibility();
         let result = compute(&snapshot, &accessibility);
-        (snapshot, accessibility, result)
+        Ok::<_, String>((snapshot, accessibility, result))
     })
     .await
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| error.to_string())??;
     cache_snapshot_accessibility(host.as_ref(), &snapshot, accessibility);
     Ok(result)
 }
@@ -2968,7 +2973,7 @@ async fn solve_factory_tracked(
                 with_runtime(state, |runtime| {
                     *origin = SolveOrigin::capture(runtime, project);
                     runtime
-                        .solve_snapshot_inputs(project, factory)
+                        .factory_task(project, factory)
                         .map_err(|e| e.to_string())
                 })
             },
@@ -3032,7 +3037,7 @@ async fn guarded_universe_plan(
                     )?;
                 }
                 runtime
-                    .universe_snapshot_inputs(project, universe)
+                    .universe_task(project, universe)
                     .map_err(metatorio_runtime::Diagnostic::from)
             },
             move |snapshot| {
@@ -3050,8 +3055,8 @@ async fn guarded_universe_plan(
         )
         .await?;
     let written = with_runtime(state, |runtime| {
-        runtime
-            .publish_universe_plan(&snapshot, mechanics)
+        snapshot
+            .publish(runtime, mechanics)
             .map_err(|e| e.to_string())
     })?;
     let publication = SolveOrigin {
@@ -3095,13 +3100,12 @@ pub async fn universe_preview_offlock(
     universe: metatorio_runtime::UniverseId,
 ) -> Result<metatorio_runtime::universe::UniversePreview, String> {
     ensure_context_for_project_offlock(host.state(), project).await?;
-    let host = host.clone();
+    let task = with_runtime(host.state(), |r| {
+        r.universe_task(project, universe)
+            .map_err(|e| e.to_string())
+    })?;
     tokio::task::spawn_blocking(move || {
-        let runtime = host.state().runtime.lock().map_err(|e| e.to_string())?;
-        let snapshot = runtime
-            .universe_snapshot_inputs(project, universe)
-            .map_err(|e| e.to_string())?;
-        drop(runtime);
+        let snapshot = task.resolve().map_err(|e| e.to_string())?;
         Ok(metatorio_runtime::universe::preview_universe(
             &snapshot.store,
             &snapshot.project_doc,
@@ -3139,7 +3143,7 @@ async fn solve_universe_tracked(
             || {
                 with_runtime(state, |r| {
                     *origin = SolveOrigin::capture(r, project);
-                    r.universe_snapshot_inputs(project, universe)
+                    r.universe_task(project, universe)
                         .map_err(|e| e.to_string())
                 })
             },
@@ -3374,10 +3378,14 @@ async fn cleanup_offlock(
                 };
                 r.check_edit(guard, &message).map_err(|e| e.message)?;
             }
-            r.analysis_snapshot(project, scope)
-                .map_err(|e| e.to_string())
+            r.analysis_task(project, scope).map_err(|e| e.to_string())
         })?;
-        let task = move || snapshot.prepare_cleanup(action).map_err(|e| e.to_string());
+        let task = move || {
+            snapshot
+                .resolve()
+                .and_then(|view| view.prepare_cleanup(action))
+                .map_err(|e| e.to_string())
+        };
         let plan = match scope {
             AnalysisScope::Factory(id) => state.solve_jobs.run_once((project, id), task).await?,
             AnalysisScope::Universe(id) => {
@@ -3657,7 +3665,7 @@ async fn execute_guarded_command(
                             )?;
                         }
                         runtime
-                            .solve_snapshot_inputs(project, factory)
+                            .factory_task(project, factory)
                             .map_err(metatorio_runtime::Diagnostic::from)
                     },
                     move |snapshot| {
@@ -3694,8 +3702,8 @@ async fn execute_guarded_command(
             //    机制与标记都没变时它返回 `changed = false`，此时直接重解回传
             //    （大概率命中缓存），省掉 revision bump / 落盘。
             let written = with_runtime(state, |runtime| {
-                runtime
-                    .publish_plan(&snapshot, mechanics)
+                snapshot
+                    .publish(runtime, mechanics)
                     .map_err(|error| error.to_string())
             });
             let written = match written {
@@ -3794,11 +3802,10 @@ pub(crate) async fn ensure_context_for_project_offlock(
     let context_id = with_runtime(state, |runtime| {
         Ok(runtime
             .state
-            .project(project)
+            .project_context(project)
             .map_err(|error| error.to_string())?
-            .context_id
-            .clone()
-            .or_else(|| runtime.active_context().map(str::to_string)))
+            .or_else(|| runtime.active_context())
+            .map(str::to_owned))
     })?;
     if let Some(id) = context_id {
         ensure_context_loaded_offlock(state, &id).await?;
@@ -4544,14 +4551,17 @@ pub async fn milestones_ordered(
 ) -> Result<Vec<metatorio_runtime::Milestone>, String> {
     let state = host.state();
     ensure_context_for_project_offlock(state, project).await?;
-    let snapshot = with_runtime(state, |runtime| {
+    let task = with_runtime(state, |runtime| {
         runtime
-            .settings_snapshot(project, target)
+            .settings_task(project, target)
             .map_err(|e| e.to_string())
     })?;
-    tokio::task::spawn_blocking(move || metatorio_runtime::ordered_milestones(&snapshot))
-        .await
-        .map_err(|error| error.to_string())
+    tokio::task::spawn_blocking(move || {
+        let snapshot = task.resolve().map_err(|e| e.to_string())?;
+        Ok(metatorio_runtime::ordered_milestones(&snapshot))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 pub async fn productivity(

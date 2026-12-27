@@ -171,7 +171,7 @@ pub async fn analyze(
     let loaders = state.activity_request(&input.loader)?;
     let running = Running::begin(state, &run_id)?;
     ensure_context_for_project_offlock(state, project).await?;
-    let snapshot = with_runtime(state, |runtime| {
+    let task = with_runtime(state, |runtime| {
         if let Some(guard) = expected {
             runtime
                 .check_edit(
@@ -185,20 +185,21 @@ pub async fn analyze(
                 .map_err(|e| e.to_string())?;
         }
         runtime
-            .solve_snapshot_inputs(project, factory)
+            .factory_task(project, factory)
             .map_err(|e| e.to_string())
     })?;
     let token = running.token.clone();
     let (snapshot, result) = tokio::task::spawn_blocking(move || {
+        let snapshot = task.resolve().map_err(|e| e.to_string())?;
         let output = token.scope(|| run(&snapshot, &loaders, input));
-        (snapshot, output)
+        Ok::<_, String>((snapshot, output))
     })
     .await
-    .map_err(|e| format!("联合试算线程异常，{e}"))?;
+    .map_err(|e| format!("联合试算线程异常，{e}"))??;
     if running.token.is_cancelled() {
         return Err("联合试算已取消".into());
     }
-    if !with_runtime(state, |runtime| Ok(runtime.document_matches(&snapshot)))? {
+    if !with_runtime(state, |runtime| Ok(snapshot.current(runtime)))? {
         return Err("工厂、项目或游戏数据已变化，已丢弃过期试算".into());
     }
     result

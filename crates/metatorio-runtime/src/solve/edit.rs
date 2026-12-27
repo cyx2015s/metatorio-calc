@@ -57,12 +57,12 @@ impl Runtime {
 
     /// All guards refer to committed versions in this runtime.
     pub fn edit_guard(&self, project: ProjectId) -> Result<EditGuard, crate::RuntimeError> {
-        let document = self.state.project(project)?;
+        let binding = self.state.project_context(project)?;
         Ok(EditGuard {
             session: self.wire_session(),
             project,
             revision: self.state.revision,
-            context_generation: self.edit_generation(document),
+            context_generation: self.edit_generation(binding),
         })
     }
 
@@ -70,8 +70,8 @@ impl Runtime {
         if self.wire_session() != expected.session
             || self
                 .state
-                .project(expected.project)
-                .map(|document| self.edit_generation(document))
+                .project_context(expected.project)
+                .map(|binding| self.edit_generation(binding))
                 .ok()
                 != Some(expected.context_generation)
         {

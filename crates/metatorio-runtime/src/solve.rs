@@ -5,6 +5,8 @@ use std::{collections::HashMap, sync::Arc};
 mod access;
 mod cleanup;
 mod edit;
+mod task;
+pub use task::{FixedSnapshot, SnapshotTask};
 mod files;
 mod prepare;
 pub use prepare::PreparedProject;
@@ -219,8 +221,11 @@ pub struct RecipeProductivityView {
     pub source: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct InstalledContext {
+    // One initializer for workers sharing this installation. Replacing the
+    // store cannot redirect an in-flight build to the new installation.
+    graph: Arc<std::sync::OnceLock<Arc<metatorio_core::GraphData>>>,
     store: Arc<PrototypeStore>,
     generation: u64,
 }
@@ -243,13 +248,10 @@ pub struct Runtime {
     // for their own store. Unbound drafts follow the default generation.
     removed_generations: HashMap<String, u64>,
     /// Shared only between equal effective research inputs and the same store.
-    accessibilities: Mutex<access::Cache>,
+    accessibilities: Arc<Mutex<access::Cache>>,
     /// 可达性失效代次。新的数据源或可达性设置提交后，锁外算出的可达性
     /// 只有代次未变才允许回填，否则会写进过期值。
     accessibility_epoch: AtomicU64,
-    /// 上下文 → 可达性依赖图（一次构建缓存，供 milestone_order /
-    /// compute_accessibility 复用，避免每交互重建全图）。
-    graph_cache: Mutex<HashMap<String, Arc<metatorio_core::GraphData>>>,
     edit_sessions: Arc<EditSessions>,
 }
 
@@ -417,12 +419,17 @@ impl Runtime {
 
     fn install_shared(&mut self, context_id: String, store: Arc<PrototypeStore>) {
         // 换了 store，之前的依赖图与可达性结果作废。
-        self.graph_cache.lock().unwrap().remove(&context_id);
         self.invalidate_accessibility();
         let generation = self.input_version().accessibility_epoch;
         self.removed_generations.remove(&context_id);
-        self.contexts
-            .insert(context_id, InstalledContext { store, generation });
+        self.contexts.insert(
+            context_id,
+            InstalledContext {
+                store,
+                generation,
+                graph: Default::default(),
+            },
+        );
     }
 
     /// 从内存移除指定上下文的仓库（不影响磁盘缓存）。
@@ -432,20 +439,18 @@ impl Runtime {
         if !removed && !active {
             return;
         }
-        self.graph_cache.lock().unwrap().remove(context_id);
         self.invalidate_accessibility();
         let generation = self.input_version().accessibility_epoch;
         if removed {
-            let pinned = |id: &str| {
-                self.state
-                    .document()
-                    .projects
-                    .iter()
-                    .any(|p| p.context_id.as_deref() == Some(id))
-            };
             // Only open projects may have outstanding valid edit guards.
-            self.removed_generations.retain(|id, _| pinned(id));
-            if pinned(context_id) {
+            let pinned: std::collections::HashSet<_> = self
+                .state
+                .project_bindings()
+                .filter_map(|(_, context)| context)
+                .collect();
+            self.removed_generations
+                .retain(|id, _| pinned.contains(id.as_str()));
+            if pinned.contains(context_id) {
                 self.removed_generations
                     .insert(context_id.to_owned(), generation);
             }
@@ -494,13 +499,13 @@ impl Runtime {
     // the default must also notice A -> B -> A even if A was never unloaded.
     fn installed(
         &self,
-        project: &ProjectDocument,
+        binding: Option<&str>,
     ) -> Result<(&str, &InstalledContext, u64), RuntimeError> {
-        let (id, active) = match &project.context_id {
+        let (id, active) = match binding {
             Some(id) => (id, 0),
             None => (
                 self.active_context
-                    .as_ref()
+                    .as_deref()
                     .ok_or(RuntimeError::DataNotLoaded)?,
                 self.active_generation,
             ),
@@ -508,7 +513,7 @@ impl Runtime {
         let (key, installed) = self
             .contexts
             .get_key_value(id)
-            .ok_or_else(|| RuntimeError::ContextNotFound(id.clone()))?;
+            .ok_or_else(|| RuntimeError::ContextNotFound(id.to_owned()))?;
         Ok((key.as_str(), installed, active.max(installed.generation)))
     }
 
@@ -518,19 +523,19 @@ impl Runtime {
         let mut sync = self.state.sync_document(base);
         // The GUI constructs EditGuard from this same publication.
         sync.session = self.wire_session();
-        for project in &self.state.document().projects {
-            if let Ok((_, _, generation)) = self.installed(project) {
-                sync.context_generations.push((project.id, generation));
+        for (project, binding) in self.state.project_bindings() {
+            if let Ok((_, _, generation)) = self.installed(binding) {
+                sync.context_generations.push((project, generation));
             } else {
                 sync.offline_generations
-                    .push((project.id, self.offline_generation(project)));
+                    .push((project, self.offline_generation(binding)));
             }
         }
         sync
     }
 
-    fn offline_generation(&self, project: &ProjectDocument) -> u64 {
-        match project.context_id.as_deref() {
+    fn offline_generation(&self, binding: Option<&str>) -> u64 {
+        match binding {
             None => self.active_generation,
             Some(id) => self
                 .removed_generations
@@ -540,48 +545,28 @@ impl Runtime {
         }
     }
 
-    fn edit_generation(&self, project: &ProjectDocument) -> u64 {
-        self.installed(project)
+    fn edit_generation(&self, binding: Option<&str>) -> u64 {
+        self.installed(binding)
             .map(|(_, _, generation)| generation)
-            .unwrap_or_else(|_| self.offline_generation(project))
+            .unwrap_or_else(|_| self.offline_generation(binding))
     }
 
     pub fn context_generation(&self, project: ProjectId) -> Option<u64> {
-        self.installed(self.state.project(project).ok()?)
+        self.installed(self.state.project_context(project).ok()?)
             .ok()
             .map(|(_, _, generation)| generation)
     }
 
     /// 解析项目对应的原型仓库：优先使用项目固定上下文，其次回落到激活上下文。
     pub fn context_store(&self, project_id: ProjectId) -> Result<&PrototypeStore, RuntimeError> {
-        let (_, installed, _) = self.installed(self.state.project(project_id)?)?;
+        let (_, installed, _) = self.installed(self.state.project_context(project_id)?)?;
         Ok(&installed.store)
     }
 
     /// 解析项目对应的原型仓库 `Arc`（便于构造无锁快照）。
     pub fn context_arc(&self, project_id: ProjectId) -> Result<Arc<PrototypeStore>, RuntimeError> {
-        let (_, installed, _) = self.installed(self.state.project(project_id)?)?;
+        let (_, installed, _) = self.installed(self.state.project_context(project_id)?)?;
         Ok(installed.store.clone())
-    }
-
-    /// 按上下文缓存的可达性依赖图：每个上下文构建一次并供 `milestone_order` /
-    /// `compute_accessibility` 复用，避免每次交互重扫整个原型仓库。
-    fn graph_for_context(
-        &self,
-        context_id: &str,
-    ) -> Result<Arc<metatorio_core::GraphData>, RuntimeError> {
-        if let Some(graph) = self.graph_cache.lock().unwrap().get(context_id) {
-            return Ok(graph.clone());
-        }
-        let store = self
-            .context_store_by_id(context_id)
-            .ok_or_else(|| RuntimeError::ContextNotFound(context_id.to_string()))?;
-        let graph = Arc::new(metatorio_core::build_graph(store));
-        self.graph_cache
-            .lock()
-            .unwrap()
-            .insert(context_id.to_string(), graph.clone());
-        Ok(graph)
     }
 
     /// 计算并缓存项目的可达性结果（选择器过滤 / 自动规划过滤共用）。
@@ -602,12 +587,12 @@ impl Runtime {
 
     /// 面向前端的产能视图：自动推算 + 用户覆盖，按来源区分。
     ///
-    /// 重计算可锁外执行：见 [`Runtime::project_snapshot`] + [`productivity_view`]。
+    /// 重计算可锁外执行：见 [`Runtime::project_settings_snapshot`] + [`productivity_view`]。
     pub fn project_productivity(
         &mut self,
         project_id: ProjectId,
     ) -> Result<ProductivityView, RuntimeError> {
-        let snapshot = self.project_snapshot(project_id)?;
+        let snapshot = self.project_settings_snapshot(project_id)?;
         let accessibility = snapshot.resolve_accessibility();
         self.cache_accessibility_if_current(&snapshot, accessibility.clone());
         Ok(productivity_view(&snapshot, &accessibility))
@@ -616,12 +601,12 @@ impl Runtime {
     /// 里程碑节点按依赖关系**拓扑排序**（依赖在前），供 UI 按序展示。
     /// `unlocked` 状态随节点保留；依赖环内的节点按原序附加。
     ///
-    /// 重计算可锁外执行：见 [`Runtime::project_snapshot`] + [`ordered_milestones`]。
+    /// 重计算可锁外执行：见 [`Runtime::project_settings_snapshot`] + [`ordered_milestones`]。
     pub fn ordered_project_milestones(
         &mut self,
         project_id: ProjectId,
     ) -> Result<Vec<crate::document::Milestone>, RuntimeError> {
-        let snapshot = self.project_snapshot(project_id)?;
+        let snapshot = self.project_settings_snapshot(project_id)?;
         Ok(ordered_milestones(&snapshot))
     }
 
@@ -703,26 +688,16 @@ impl Runtime {
             .replace_enumerated_modules_checked(project_id, modules, Some(&store))
     }
 
-    /// 取一次求解快照（锁内微秒级）。
-    ///
-    /// 只做「读」：Arc 拷贝 store/依赖图、克隆项目/工厂文档、读可达性缓存。
-    /// 拿到的 [`SolveSnapshot`] 可以脱离 `&mut Runtime` 与 runtime 锁，在任意
-    /// 线程上跑 [`solve_snapshot`]——这是把长求解移出锁的关键。
-    ///
-    /// 冷缓存时快照里 `accessibility` 为 `None`，由 [`ProjectSnapshot::resolve_accessibility`](crate::solve::ProjectSnapshot::resolve_accessibility)
-    /// 在锁外现算（py 上下文约 2.5s），算完可用 [`Runtime::cache_accessibility_if_current`]。
+    /// 同步构造完整输入。持有宿主锁时用 [Runtime::factory_task]，解锁后再解析。
     pub fn solve_snapshot_inputs(
         &self,
         project_id: ProjectId,
         factory_id: FactoryId,
     ) -> Result<SolveSnapshot, RuntimeError> {
-        let factory_doc = self.state.factory(project_id, factory_id)?.clone();
-        let scope = crate::analysis::AnalysisScope::Factory(factory_id);
-        Ok(SolveSnapshot {
-            inputs: self.calculation_snapshot(project_id, scope)?,
-            factory: factory_id,
-            factory_doc,
-        })
+        Ok(self
+            .factory_task(project_id, factory_id)?
+            .resolve()?
+            .into_inner())
     }
 
     /// 求解一个宇宙工厂（项目级设置 + 地点环境 + 全部 located mechanics）。
@@ -744,11 +719,10 @@ impl Runtime {
         project: ProjectId,
         universe: crate::UniverseId,
     ) -> Result<UniverseSnapshot, RuntimeError> {
-        let scope = crate::analysis::AnalysisScope::Universe(universe);
-        Ok(UniverseSnapshot {
-            inputs: self.calculation_snapshot(project, scope)?,
-            universe_doc: self.state.universe(project, universe)?.clone(),
-        })
+        Ok(self
+            .universe_task(project, universe)?
+            .resolve()?
+            .into_inner())
     }
     pub fn universe_document_matches(&self, snapshot: &UniverseSnapshot) -> bool {
         self.project_inputs_match(
@@ -776,25 +750,25 @@ impl Runtime {
             && self
                 .context_arc(snapshot.project)
                 .is_ok_and(|s| Arc::ptr_eq(&s, &snapshot.store))
-            && self.state.project(snapshot.project).is_ok_and(|p| {
-                self.state
-                    .resolved_inputs(p.id, Some(scope), &snapshot.store)
-                    .is_ok_and(|r| {
-                        // The same field metadata drives the generation
-                        // and this value check. Display units can change
-                        // while a planner uses rates per second.
-                        !crate::settings::builtin_settings()
-                            .changes(&p.settings_only(r), None, &snapshot.project_doc, None)
-                            .iter()
-                            .any(|change| change.impact.planning())
-                    })
-            })
+            && self
+                .state
+                .read_snapshot()
+                .calculation_project(snapshot.project, Some(scope), &snapshot.store)
+                .is_ok_and(|current| {
+                    // Display units can change while a planner uses rates per second.
+                    !crate::settings::builtin_settings()
+                        .changes(&current, None, &snapshot.project_doc, None)
+                        .iter()
+                        .any(|change| change.impact.planning())
+                })
     }
 
     /// 完整项目快照，保留工厂与宇宙工厂，供规划、求解等锁外计算使用。
     pub fn project_snapshot(&self, project_id: ProjectId) -> Result<ProjectSnapshot, RuntimeError> {
-        let project_doc = self.state.project(project_id)?.clone();
-        self.snapshot_with_project(project_doc)
+        let project_doc = self.state.export_project(project_id)?;
+        Ok(self
+            .source(project_doc.context_id.as_deref())?
+            .assemble(project_doc))
     }
 
     /// The same selection as a solve, without building a graph or
@@ -818,7 +792,7 @@ impl Runtime {
         project: ProjectId,
         target: Option<crate::analysis::AnalysisScope>,
     ) -> Result<Option<String>, RuntimeError> {
-        self.state.project(project)?;
+        self.state.project_context(project)?;
         let Ok(store) = self.context_store(project) else {
             return Ok(None);
         };
@@ -853,50 +827,7 @@ impl Runtime {
         project: ProjectId,
         target: Option<crate::analysis::AnalysisScope>,
     ) -> Result<ProjectSnapshot, RuntimeError> {
-        let doc = self.state.project(project)?;
-        let selected = self
-            .state
-            .resolved_inputs(project, target, self.context_store(project)?)?;
-        self.snapshot_with_project(doc.settings_only(selected))
-    }
-
-    fn calculation_snapshot(
-        &self,
-        project: ProjectId,
-        target: crate::analysis::AnalysisScope,
-    ) -> Result<ProjectSnapshot, RuntimeError> {
-        let mut snapshot = self.settings_snapshot(project, Some(target))?;
-        snapshot.solve_generation = self.state.solve_version(project, target);
-        Ok(snapshot)
-    }
-
-    fn snapshot_with_project(
-        &self,
-        project_doc: ProjectDocument,
-    ) -> Result<ProjectSnapshot, RuntimeError> {
-        let project_id = project_doc.id;
-        let (context_id, installed, context_generation) = self.installed(&project_doc)?;
-        let accessibility_options = project_accessibility_options(&project_doc);
-        let accessibility = self
-            .accessibilities
-            .lock()
-            .unwrap()
-            .find(&installed.store, &accessibility_options);
-        Ok(ProjectSnapshot {
-            session: self.session_key(),
-            solve_generation: None,
-            edit_sessions: self.edit_sessions.clone(),
-            project: project_id,
-            revision: self.state.revision,
-            accessibility_epoch: self.accessibility_epoch.load(Ordering::SeqCst),
-            context_generation,
-            store: installed.store.clone(),
-            resolved_context_id: context_id.to_owned(),
-            graph: self.graph_for_context(context_id)?,
-            accessibility_options,
-            accessibility,
-            project_doc,
-        })
+        Ok(self.settings_task(project, target)?.resolve()?.into_inner())
     }
 
     /// 锁外算出的结果能否安全写回文档。
@@ -926,7 +857,16 @@ impl Runtime {
         snapshot: &SolveSnapshot,
         mechanics: Vec<metatorio_core::Mechanic>,
     ) -> Result<crate::DispatchResult, RuntimeError> {
-        if !self.document_matches(snapshot) {
+        self.write_plan(snapshot, mechanics, self.document_matches(snapshot))
+    }
+
+    fn write_plan(
+        &mut self,
+        snapshot: &SolveSnapshot,
+        mechanics: Vec<metatorio_core::Mechanic>,
+        current: bool,
+    ) -> Result<crate::DispatchResult, RuntimeError> {
+        if !current {
             return Err(RuntimeError::InvalidOperation(
                 "该工厂或项目设置在自动规划期间被修改，已放弃本次回写，请重试",
             ));
@@ -944,7 +884,20 @@ impl Runtime {
         snapshot: &UniverseSnapshot,
         mechanics: Vec<metatorio_core::LocatedMechanic>,
     ) -> Result<crate::DispatchResult, RuntimeError> {
-        if !self.universe_document_matches(snapshot) {
+        self.write_universe_plan(
+            snapshot,
+            mechanics,
+            self.universe_document_matches(snapshot),
+        )
+    }
+
+    fn write_universe_plan(
+        &mut self,
+        snapshot: &UniverseSnapshot,
+        mechanics: Vec<metatorio_core::LocatedMechanic>,
+        current: bool,
+    ) -> Result<crate::DispatchResult, RuntimeError> {
+        if !current {
             return Err(RuntimeError::InvalidOperation(
                 "该宇宙工厂或项目设置在规划期间被修改，已放弃回写，请重试",
             ));

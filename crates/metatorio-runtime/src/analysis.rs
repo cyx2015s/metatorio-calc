@@ -220,14 +220,7 @@ impl Runtime {
         project: ProjectId,
         scope: AnalysisScope,
     ) -> Result<AnalysisSnapshot, RuntimeError> {
-        Ok(match scope {
-            AnalysisScope::Factory(id) => {
-                AnalysisSnapshot::Factory(self.solve_snapshot_inputs(project, id)?)
-            }
-            AnalysisScope::Universe(id) => {
-                AnalysisSnapshot::Universe(self.universe_snapshot_inputs(project, id)?)
-            }
-        })
+        Ok(self.analysis_task(project, scope)?.resolve()?.into_inner())
     }
 }
 

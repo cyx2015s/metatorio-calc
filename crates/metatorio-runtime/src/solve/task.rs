@@ -1,0 +1,293 @@
+//! Pin the document generation and installed catalog in one short read.
+//! Worker threads materialize the selected scope, its effective settings and
+//! the graph. A rejected or already cached request never does any of that.
+use super::*;
+use crate::{
+    UniverseId,
+    analysis::{AnalysisScope, AnalysisSnapshot},
+    state::read::ReadSnapshot,
+};
+
+/// Inputs independent of a particular document projection. Lazy graph and
+/// access cache handles remain usable even if the host replaces this catalog.
+pub(super) struct Source {
+    version: InputVersion,
+    context_id: String,
+    context_generation: u64,
+    installed: InstalledContext,
+    edit_sessions: Arc<EditSessions>,
+    accessibilities: Arc<Mutex<access::Cache>>,
+}
+
+impl Source {
+    pub(super) fn assemble(self, project_doc: ProjectDocument) -> ProjectSnapshot {
+        let accessibility_options = project_accessibility_options(&project_doc);
+        let accessibility = self
+            .accessibilities
+            .lock()
+            .unwrap()
+            .find(&self.installed.store, &accessibility_options);
+        let graph = self
+            .installed
+            .graph
+            .get_or_init(|| Arc::new(metatorio_core::build_graph(&self.installed.store)))
+            .clone();
+        ProjectSnapshot {
+            session: self.version.session,
+            solve_generation: None,
+            edit_sessions: self.edit_sessions,
+            project: project_doc.id,
+            revision: self.version.revision,
+            accessibility_epoch: self.version.accessibility_epoch,
+            context_generation: self.context_generation,
+            store: self.installed.store,
+            resolved_context_id: self.context_id,
+            graph,
+            accessibility_options,
+            accessibility,
+            project_doc,
+        }
+    }
+}
+
+type Projection<T> = dyn FnOnce(&ReadSnapshot, ProjectSnapshot) -> Result<T, RuntimeError> + Send;
+
+/// Move-only work. The World is retained only until materialization, never
+/// for the duration of an LP solve or in the solver's result cache.
+pub struct SnapshotTask<T> {
+    source: Source,
+    view: ReadSnapshot,
+    project: ProjectId,
+    target: Option<AnalysisScope>,
+    generation: Option<u64>,
+    build: Box<Projection<T>>,
+}
+
+impl<T> SnapshotTask<T> {
+    pub fn view(&self) -> &ReadSnapshot {
+        &self.view
+    }
+
+    pub fn version(&self) -> InputVersion {
+        self.source.version
+    }
+
+    /// For comparisons within the same project and scope, with the same
+    /// installed store. Settings-only requests have no numerical key.
+    pub fn numerical_key(&self) -> Option<(WorkspaceId, u64, u64)> {
+        Some((
+            self.version().session,
+            self.generation?,
+            self.source.context_generation,
+        ))
+    }
+
+    pub fn store(&self) -> &Arc<PrototypeStore> {
+        &self.source.installed.store
+    }
+
+    /// Call outside the runtime mutex, preferably on a blocking worker.
+    pub fn resolve(self) -> Result<FixedSnapshot<T>, RuntimeError> {
+        let version = self.version();
+        let doc = self.view.calculation_project(
+            self.project,
+            self.target,
+            &self.source.installed.store,
+        )?;
+        let mut inputs = self.source.assemble(doc);
+        inputs.solve_generation = self.generation;
+        Ok(FixedSnapshot {
+            version,
+            value: (self.build)(&self.view, inputs)?,
+        })
+    }
+}
+
+/// Only untouched worker inputs may use the fast publication check. Once
+/// extracted, mutable public DTOs keep the original full comparison contract.
+pub struct FixedSnapshot<T> {
+    version: InputVersion,
+    value: T,
+}
+
+impl<T> std::ops::Deref for FixedSnapshot<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T> FixedSnapshot<T> {
+    pub fn into_inner(self) -> T {
+        self.value
+    }
+}
+
+impl FixedSnapshot<SolveSnapshot> {
+    pub fn current(&self, runtime: &Runtime) -> bool {
+        self.version == runtime.input_version() || runtime.document_matches(self)
+    }
+
+    pub fn publish(
+        &self,
+        runtime: &mut Runtime,
+        mechanics: Vec<Mechanic>,
+    ) -> Result<DispatchResult, RuntimeError> {
+        runtime.write_plan(self, mechanics, self.current(runtime))
+    }
+}
+
+impl FixedSnapshot<UniverseSnapshot> {
+    pub fn publish(
+        &self,
+        runtime: &mut Runtime,
+        mechanics: Vec<metatorio_core::LocatedMechanic>,
+    ) -> Result<DispatchResult, RuntimeError> {
+        let current =
+            self.version == runtime.input_version() || runtime.universe_document_matches(self);
+        runtime.write_universe_plan(self, mechanics, current)
+    }
+}
+
+impl FixedSnapshot<AnalysisSnapshot> {
+    pub fn current(&self, runtime: &Runtime) -> bool {
+        self.version == runtime.input_version() || self.value.current(runtime)
+    }
+
+    pub fn inspections_current(&self, runtime: &Runtime) -> bool {
+        self.version == runtime.input_version() || self.value.inspections_current(runtime)
+    }
+
+    pub fn prepare_cleanup(
+        self,
+        action: crate::message::CleanupAction,
+    ) -> Result<PreparedCleanup, RuntimeError> {
+        let mut plan = self.value.prepare_cleanup(action)?;
+        plan.version = Some(self.version);
+        Ok(plan)
+    }
+}
+
+impl Runtime {
+    pub(super) fn source(&self, binding: Option<&str>) -> Result<Source, RuntimeError> {
+        let (id, installed, context_generation) = self.installed(binding)?;
+        Ok(Source {
+            version: self.input_version(),
+            context_id: id.to_owned(),
+            context_generation,
+            installed: installed.clone(),
+            edit_sessions: self.edit_sessions.clone(),
+            accessibilities: self.accessibilities.clone(),
+        })
+    }
+
+    fn capture<T>(
+        &self,
+        project: ProjectId,
+        target: Option<AnalysisScope>,
+        build: impl FnOnce(&ReadSnapshot, ProjectSnapshot) -> Result<T, RuntimeError> + Send + 'static,
+    ) -> Result<SnapshotTask<T>, RuntimeError> {
+        let binding = self.state.project_context(project)?;
+        let generation = target
+            .map(|scope| {
+                self.state.solve_version(project, scope).ok_or(match scope {
+                    AnalysisScope::Factory(factory) => {
+                        RuntimeError::FactoryNotFound { project, factory }
+                    }
+                    AnalysisScope::Universe(universe) => {
+                        RuntimeError::UniverseNotFound { project, universe }
+                    }
+                })
+            })
+            .transpose()?;
+        let source = self.source(binding)?;
+        Ok(SnapshotTask {
+            source,
+            view: self.state.read_snapshot(),
+            project,
+            target,
+            generation,
+            build: Box::new(build),
+        })
+    }
+
+    pub fn factory_task(
+        &self,
+        project: ProjectId,
+        factory: FactoryId,
+    ) -> Result<SnapshotTask<SolveSnapshot>, RuntimeError> {
+        self.capture(
+            project,
+            Some(AnalysisScope::Factory(factory)),
+            move |view, inputs| view.factory(inputs, factory),
+        )
+    }
+
+    pub fn universe_task(
+        &self,
+        project: ProjectId,
+        universe: UniverseId,
+    ) -> Result<SnapshotTask<UniverseSnapshot>, RuntimeError> {
+        self.capture(
+            project,
+            Some(AnalysisScope::Universe(universe)),
+            move |view, inputs| view.universe(inputs, universe),
+        )
+    }
+
+    pub fn analysis_task(
+        &self,
+        project: ProjectId,
+        target: AnalysisScope,
+    ) -> Result<SnapshotTask<AnalysisSnapshot>, RuntimeError> {
+        self.capture(project, Some(target), move |view, inputs| {
+            Ok(match target {
+                AnalysisScope::Factory(factory) => {
+                    AnalysisSnapshot::Factory(view.factory(inputs, factory)?)
+                }
+                AnalysisScope::Universe(universe) => {
+                    AnalysisSnapshot::Universe(view.universe(inputs, universe)?)
+                }
+            })
+        })
+    }
+
+    pub fn settings_task(
+        &self,
+        project: ProjectId,
+        target: Option<AnalysisScope>,
+    ) -> Result<SnapshotTask<ProjectSnapshot>, RuntimeError> {
+        let mut task = self.capture(project, target, |_, inputs| Ok(inputs))?;
+        task.generation = None;
+        Ok(task)
+    }
+}
+
+impl ReadSnapshot {
+    fn factory(
+        &self,
+        inputs: ProjectSnapshot,
+        factory: FactoryId,
+    ) -> Result<SolveSnapshot, RuntimeError> {
+        let factory_doc = self.factory_document(inputs.project, factory)?;
+        Ok(SolveSnapshot {
+            inputs,
+            factory,
+            factory_doc,
+        })
+    }
+    fn universe(
+        &self,
+        inputs: ProjectSnapshot,
+        universe: UniverseId,
+    ) -> Result<UniverseSnapshot, RuntimeError> {
+        let universe_doc = self.universe_document(inputs.project, universe)?;
+        Ok(UniverseSnapshot {
+            inputs,
+            universe_doc,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

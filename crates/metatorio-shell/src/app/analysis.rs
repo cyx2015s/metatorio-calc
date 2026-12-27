@@ -21,7 +21,7 @@ pub(crate) use quotes::{PriceMode, Read as QuoteRead, read_quotes};
 
 struct Preview {
     request: AnalysisRequest,
-    snapshot: AnalysisSnapshot,
+    snapshot: metatorio_runtime::solve::FixedSnapshot<AnalysisSnapshot>,
     report: AnalysisReport,
 }
 
@@ -309,14 +309,15 @@ pub async fn analyze_factory(
     let running = Running::begin(state, &run_id)?;
     let inspections = state.inspections.clone();
     ensure_context_for_project_offlock(state, request.project).await?;
-    let snapshot = with_runtime(state, |r| {
-        r.analysis_snapshot(request.project, request.scope)
+    let task = with_runtime(state, |r| {
+        r.analysis_task(request.project, request.scope)
             .map_err(|e| e.to_string())
     })?;
     let worker = host.clone();
     let token = running.token.clone();
     let job = run_id.clone();
     let (snapshot, request, report) = tokio::task::spawn_blocking(move || {
+        let snapshot = task.resolve().map_err(|e| e.to_string())?;
         let result = token.scope(|| {
             evaluate(
                 &snapshot,
@@ -335,10 +336,10 @@ pub async fn analyze_factory(
                 },
             )
         });
-        (snapshot, request, result)
+        Ok::<_, String>((snapshot, request, result))
     })
     .await
-    .map_err(|e| format!("分析线程异常：{e}"))?;
+    .map_err(|e| format!("分析线程异常：{e}"))??;
     if running.token.is_cancelled() {
         return Err("分析已取消".into());
     }

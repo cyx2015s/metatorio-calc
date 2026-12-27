@@ -14,6 +14,7 @@ use crate::{
 use std::collections::{HashMap, HashSet};
 
 pub struct PreparedCleanup {
+    pub(super) version: Option<super::InputVersion>,
     snapshot: AnalysisSnapshot,
     action: CleanupAction,
     usage: HashMap<MechanicId, f64>,
@@ -152,6 +153,7 @@ impl AnalysisSnapshot {
         };
         check_solve_cancelled()?;
         Ok(PreparedCleanup {
+            version: None,
             snapshot: self,
             action,
             usage,
@@ -167,7 +169,7 @@ impl PreparedCleanup {
         runtime: &mut Runtime,
     ) -> Result<(DispatchResult, Option<usize>), RuntimeError> {
         check_solve_cancelled()?;
-        if !self.snapshot.current(runtime) {
+        if self.version != Some(runtime.input_version()) && !self.snapshot.current(runtime) {
             return Err(RuntimeError::InvalidOperation(
                 "清理期间工厂、项目或游戏数据已变化，已放弃清理",
             ));

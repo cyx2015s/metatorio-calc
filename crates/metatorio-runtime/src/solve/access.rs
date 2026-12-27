@@ -61,7 +61,8 @@ impl Runtime {
         snapshot: &ProjectSnapshot,
         accessibility: Accessibility,
     ) -> bool {
-        if self.state.revision != snapshot.revision
+        if self.session_key() != snapshot.session
+            || self.state.revision != snapshot.revision
             || self.accessibility_epoch.load(Ordering::SeqCst) != snapshot.accessibility_epoch
             || self.context_generation(snapshot.project) != Some(snapshot.context_generation)
             || !self

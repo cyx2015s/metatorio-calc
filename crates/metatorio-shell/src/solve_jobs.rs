@@ -15,11 +15,14 @@
 //! - 失败结果不缓存（避免一次瞬时失败被后续请求反复命中）。
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{FactoryId, ProjectId, SolveSnapshot, solve::WorkspaceId};
+use metatorio_runtime::{
+    FactoryId, ProjectId, SolveSnapshot,
+    solve::{FixedSnapshot, InputVersion, SnapshotTask, WorkspaceId},
+};
 use metatorio_solver::control::CancellationToken;
 use tokio::sync::Mutex;
 
@@ -69,18 +72,20 @@ struct Slot<R> {
 enum Basis {
     Document(Option<WorkspaceId>, u64, u64),
     Inputs(WorkspaceId, u64, u64),
-    Untracked(WorkspaceId, u64, u64),
+    Untracked(InputVersion),
 }
 
 struct Cached<R> {
     basis: Basis,
-    store: Arc<PrototypeStore>,
+    // Remember the allocation identity without keeping an unloaded
+    // game alive for as long as this factory key exists.
+    store: Weak<PrototypeStore>,
     result: R,
 }
 
 impl<R> Cached<R> {
     fn matches(&self, basis: Basis, store: &Arc<PrototypeStore>) -> bool {
-        self.basis == basis && Arc::ptr_eq(&self.store, store)
+        self.basis == basis && self.store.as_ptr() == Arc::as_ptr(store)
     }
 }
 
@@ -219,11 +224,15 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: JobSnapshot
     pub(crate) async fn plan<T: Send + 'static>(
         &self,
         key: SolveKey,
-        take: impl FnOnce() -> Result<S, E> + Send,
+        take: impl FnOnce() -> Result<SnapshotTask<S>, E> + Send,
         compute: impl FnOnce(&S) -> Result<T, E> + Send + 'static,
-    ) -> Result<(S, T), E> {
-        let snapshot = take()?;
+    ) -> Result<(FixedSnapshot<S>, T), E>
+    where
+        E: From<metatorio_runtime::RuntimeError>,
+    {
+        let task = take()?;
         self.run_once(key, move || {
+            let snapshot = task.resolve()?;
             let value = compute(&snapshot)?;
             Ok((snapshot, value))
         })
@@ -237,9 +246,18 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: JobSnapshot
         F: FnMut() -> Result<S, E> + Send,
         G: Fn(&S) -> Result<R, E> + Send + Sync + 'static,
     {
-        self.read(key, take, compute, |s| {
-            Basis::Document(s.workspace(), s.revision(), s.epoch())
-        })
+        self.read(
+            key,
+            take,
+            move |s| compute(&s),
+            |s| {
+                (
+                    Basis::Document(s.workspace(), s.revision(), s.epoch()),
+                    s.revision(),
+                    s.store(),
+                )
+            },
+        )
         .await
         .map(|v| v.0)
     }
@@ -253,55 +271,66 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: JobSnapshot
         compute: G,
     ) -> Result<(R, u64), E>
     where
-        F: FnMut() -> Result<S, E> + Send,
+        F: FnMut() -> Result<SnapshotTask<S>, E> + Send,
         G: Fn(&S) -> Result<R, E> + Send + Sync + 'static,
-        S: std::ops::Deref<Target = metatorio_runtime::ProjectSnapshot>,
     {
-        self.read(key, take, compute, |s| match s.solve_generation {
-            Some(rev) => Basis::Inputs(s.workspace_id(), rev, s.context_generation),
-            None => Basis::Untracked(s.workspace_id(), s.revision(), s.epoch()),
-        })
+        self.read(
+            key,
+            take,
+            move |task| {
+                let snapshot = task.resolve().map_err(|e| E::from(e.to_string()))?;
+                compute(&snapshot)
+            },
+            |task| {
+                let version = task.version();
+                let basis = match task.numerical_key() {
+                    Some((owner, generation, context)) => Basis::Inputs(owner, generation, context),
+                    None => Basis::Untracked(version),
+                };
+                (basis, version.revision, task.store())
+            },
+        )
         .await
     }
 
-    async fn read<F, G>(
+    // Inspect a request's provenance before deciding whether it needs a
+    // worker. In particular, a cache hit or successful revalidation must
+    // never build a factory projection or access the prototype graph.
+    async fn read<T: Send + 'static>(
         &self,
         key: SolveKey,
-        mut take: F,
-        compute: G,
-        basis: fn(&S) -> Basis,
-    ) -> Result<(R, u64), E>
-    where
-        F: FnMut() -> Result<S, E> + Send,
-        G: Fn(&S) -> Result<R, E> + Send + Sync + 'static,
-    {
+        mut take: impl FnMut() -> Result<T, E> + Send,
+        compute: impl Fn(T) -> Result<R, E> + Send + Sync + 'static,
+        identify: fn(&T) -> (Basis, u64, &Arc<PrototypeStore>),
+    ) -> Result<(R, u64), E> {
         let mut slot = self.reserve(key).await?;
         let compute = Arc::new(compute);
         let mut snapshot = take()?;
         for _ in 0..MAX_ROUNDS {
-            let token = basis(&snapshot);
-            let store = snapshot.store().clone();
+            let (token, revision, store) = identify(&snapshot);
             if let Some(cached) = &slot.last
-                && cached.matches(token, &store)
+                && cached.matches(token, store)
             {
-                return Ok((cached.result.clone(), snapshot.revision()));
+                return Ok((cached.result.clone(), revision));
             }
+            let store = store.clone();
             let task = compute.clone();
-            let (returned, result) = self.run_locked(slot, move || task(&snapshot)).await?;
+            let (returned, result) = self.run_locked(slot, move || task(snapshot)).await?;
             slot = returned;
             let result = result?;
             // Re-read while still holding the per-factory slot. A different
             // UI revision may still have the same input generation.
             snapshot = take()?;
-            if token == basis(&snapshot) && Arc::ptr_eq(&store, snapshot.store()) {
+            let (current, revision, current_store) = identify(&snapshot);
+            if token == current && Arc::ptr_eq(&store, current_store) {
                 if !matches!(token, Basis::Untracked(..)) {
                     slot.last = Some(Cached {
                         basis: token,
-                        store,
+                        store: Arc::downgrade(&store),
                         result: result.clone(),
                     });
                 }
-                return Ok((result, snapshot.revision()));
+                return Ok((result, revision));
             }
         }
         Err(E::from(
@@ -363,6 +392,109 @@ mod tests {
                 .solve_snapshot_inputs(project, factory)
                 .map_err(|error| error.to_string())
         }
+    }
+
+    fn task_fn(
+        runtime: &Arc<StdMutex<Runtime>>,
+        project: ProjectId,
+        factory: FactoryId,
+    ) -> impl Fn() -> Result<SnapshotTask<SolveSnapshot>, String> + Send + Sync + 'static {
+        let runtime = runtime.clone();
+        move || {
+            runtime
+                .lock()
+                .unwrap()
+                .factory_task(project, factory)
+                .map_err(|e| e.to_string())
+        }
+    }
+
+    #[tokio::test]
+    async fn cached_numbers_do_not_keep_a_removed_catalog_alive() {
+        let (runtime, project, factory) = demo_runtime();
+        let runtime = Arc::new(runtime);
+        let jobs = SolveJobs::<u64>::default();
+        let take = task_fn(&runtime, project, factory);
+        let catalog = Arc::downgrade(take().unwrap().store());
+        let (result, _) = jobs
+            .run_numeric((project, factory), &take, |_| Ok(17))
+            .await
+            .unwrap();
+        assert_eq!(result, 17);
+        let in_flight = take().unwrap();
+        runtime.lock().unwrap().remove_context("demo");
+        assert!(catalog.upgrade().is_some());
+        drop(in_flight);
+        assert!(
+            catalog.upgrade().is_none(),
+            "an obsolete cache key pinned the store"
+        );
+    }
+
+    #[tokio::test]
+    async fn only_the_worker_materializes_settings_even_on_a_cache_hit_or_recheck() {
+        use metatorio_runtime::settings::{
+            Definition, InspectionRegistry, SettingField, SettingImpact,
+        };
+        use std::thread::{ThreadId, current};
+
+        // A plugin observes when its effective value is copied into the
+        // solver's settings. No timing, sleeps or assumptions on worker count.
+        static READS: StdMutex<Vec<ThreadId>> = StdMutex::new(Vec::new());
+        #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+        struct Probe(u64);
+        impl Clone for Probe {
+            fn clone(&self) -> Self {
+                READS.lock().unwrap().push(current().id());
+                Self(self.0)
+            }
+        }
+        impl SettingField for Probe {
+            type Value = Probe;
+            const DEFINITION: Definition<Probe> =
+                Definition::new("test.reader@1", "读者", SettingImpact::Display, || {
+                    Probe(7)
+                });
+        }
+
+        let mut registry = InspectionRegistry::default();
+        registry.register::<Probe>().unwrap();
+        let doc = serde_json::from_value(serde_json::json!({
+            "projects":[{"id":1,"context_id":"demo","factories":[{"id":2}]}]
+        }))
+        .unwrap();
+        let mut runtime = Runtime::with_document_and_inspectors(doc, registry).unwrap();
+        runtime.install_context(
+            "demo".into(),
+            PrototypeStore::load(&serde_json::json!({})).unwrap(),
+        );
+        let runtime = Arc::new(StdMutex::new(runtime));
+        let jobs = SolveJobs::<u64>::default();
+        let key = (ProjectId(1), FactoryId(2));
+        let take = task_fn(&runtime, key.0, key.1);
+        let worker = runtime.clone();
+        READS.lock().unwrap().clear();
+        let result = jobs
+            .run_numeric(key, &take, move |s| {
+                assert!(worker.try_lock().is_ok());
+                Ok(s.project_doc.inspection_settings.get::<Probe>().unwrap().0)
+            })
+            .await
+            .unwrap();
+        assert_eq!(result, (7, 0));
+        let reads = std::mem::take(&mut *READS.lock().unwrap());
+        assert!(!reads.is_empty());
+        assert!(
+            !reads.contains(&current().id()),
+            "materialized on the caller: {reads:?}"
+        );
+        assert_eq!(
+            jobs.run_numeric(key, &take, |_| panic!("cache miss"))
+                .await
+                .unwrap(),
+            result
+        );
+        assert!(READS.lock().unwrap().is_empty());
     }
 
     /// 一个假的「求解」：只计数并返回固定结果，避免测试真的跑 LP。
@@ -429,6 +561,7 @@ mod tests {
             replace(&runtime, setting);
             assert_eq!(jobs.run(key, &take, strict).await.unwrap(), setting);
         }
+        let take = task_fn(&runtime, project, factory);
         for setting in [false, true] {
             replace(&runtime, setting);
             let result = jobs.run_numeric(key, &take, strict).await.unwrap();
@@ -518,7 +651,7 @@ mod tests {
             let transient = runtime.clone();
             jobs.run_numeric(
                 (project, factory),
-                snapshot_fn(&runtime, project, factory),
+                task_fn(&runtime, project, factory),
                 move |_| {
                     let i = calls.fetch_add(1, Ordering::SeqCst);
                     if i == 0 {
@@ -568,11 +701,17 @@ mod tests {
         let (runtime, project, factory) = demo_runtime();
         let runtime = Arc::new(runtime);
         let transient = runtime.clone();
-        let jobs = SolveJobs::<()>::for_auto_plan();
+        let jobs = SolveJobs::<(), metatorio_runtime::Diagnostic>::for_auto_plan();
         let (snapshot, ()) = jobs
             .plan(
                 (project, factory),
-                snapshot_fn(&runtime, project, factory),
+                || {
+                    runtime
+                        .lock()
+                        .unwrap()
+                        .factory_task(project, factory)
+                        .map_err(Into::into)
+                },
                 move |_| {
                     let mut r = transient.lock().unwrap();
                     r.dispatch(AppMessage::Factory {
@@ -594,6 +733,7 @@ mod tests {
             &snapshot.factory_doc
         );
         let before = r.state.clone();
+        assert!(snapshot.publish(&mut r, Vec::new()).is_err());
         assert!(r.publish_plan(&snapshot, Vec::new()).is_err());
         assert_eq!(before, r.state);
     }

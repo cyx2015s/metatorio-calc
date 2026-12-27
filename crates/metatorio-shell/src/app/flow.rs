@@ -6,6 +6,8 @@ use metatorio_core::{Accessibility, Context, DualVar, Location};
 use metatorio_runtime::{
     FactoryId, MechanicEntry, MechanicId, ProjectId, ProjectSnapshot, SolveSnapshot,
     document::FactorySettings,
+    solve::SnapshotTask,
+    state::read::{ReadScope, ReadSnapshot},
 };
 use metatorio_runtime::{InputVersion, analysis::AnalysisScope, validate};
 use std::sync::Arc;
@@ -33,11 +35,17 @@ pub async fn mechanic_flow_batch(
     if rows.len() > MECHANIC_FLOW_BATCH_LIMIT {
         return Err(format!("单次机制流预览最多 {MECHANIC_FLOW_BATCH_LIMIT} 行"));
     }
-    let results = read_flows(host.state(), project, factory, Some(revision), |entries| {
-        rows.into_iter()
-            .map(|(index, id)| entries.get(index).filter(|entry| entry.id == id).cloned())
-            .collect()
-    })
+    let results = read_flows(
+        host.state(),
+        project,
+        factory,
+        Some(revision),
+        move |scope| {
+            rows.into_iter()
+                .map(|(index, id)| scope.factory_entry(index).filter(|entry| entry.id == id))
+                .collect()
+        },
+    )
     .await?;
     Ok(results.into_iter().map(Result::ok).collect())
 }
@@ -49,8 +57,12 @@ pub(crate) async fn mechanic_flow_for(
     factory: FactoryId,
     mechanic: MechanicId,
 ) -> Result<Vec<(DualVar, f64)>, String> {
-    read_flows(state, project, factory, None, |entries| {
-        vec![entries.iter().find(|row| row.id == mechanic).cloned()]
+    read_flows(state, project, factory, None, move |scope| {
+        vec![
+            scope
+                .index(mechanic)
+                .and_then(|index| scope.factory_entry(index)),
+        ]
     })
     .await?
     .pop()
@@ -62,32 +74,37 @@ async fn read_flows(
     project: ProjectId,
     factory: FactoryId,
     revision: Option<u64>,
-    select: impl FnOnce(&[MechanicEntry]) -> Vec<Option<MechanicEntry>>,
+    select: impl FnOnce(ReadScope<'_>) -> Vec<Option<MechanicEntry>> + Send + 'static,
 ) -> Result<Vec<RowPreview>, String> {
     ensure_context_for_project_offlock(state, project).await?;
     // Check the version and capture both settings and selected rows in
     // one read. In particular, never clone a whole factory per page.
-    let (inputs, settings, entries) = with_runtime(state, |runtime| {
+    let target = AnalysisScope::Factory(factory);
+    let task = with_runtime(state, |runtime| {
         if revision.is_some_and(|base| runtime.state.revision != base) {
             return Err("机制流预览的工程版本已过期".into());
         }
-        let doc = runtime
-            .state
-            .factory(project, factory)
-            .map_err(|e| e.to_string())?;
-        let inputs = runtime
-            .settings_snapshot(project, Some(AnalysisScope::Factory(factory)))
-            .map_err(|e| e.to_string())?;
-        Ok((inputs, doc.settings.clone(), select(&doc.mechanics)))
+        runtime
+            .settings_task(project, Some(target))
+            .map_err(|e| e.to_string())
     })?;
-    preview(state, inputs, move |inputs, accessibility| {
-        expand_rows(
-            inputs,
-            &settings,
-            accessibility,
-            entries.iter().map(Option::as_ref),
-        )
-    })
+    preview(
+        state,
+        task,
+        move |view| {
+            let scope = view.scope(project, target).ok_or("工厂不存在")?;
+            let settings = scope.factory_settings().ok_or("工厂不存在")?.clone();
+            Ok((settings, select(scope)))
+        },
+        move |(settings, entries), inputs, accessibility| {
+            expand_rows(
+                inputs,
+                &settings,
+                accessibility,
+                entries.iter().map(Option::as_ref),
+            )
+        },
+    )
     .await
 }
 
@@ -111,77 +128,85 @@ pub async fn mechanic_columns(
         Located(metatorio_core::LocatedMechanic),
     }
     let state = host.state();
-    let (inputs, selected) = with_runtime(state, |r| {
-        let stale = "机制或游戏数据已更改，请重新选择";
+    let stale = "机制或游戏数据已更改，请重新选择";
+    let task = with_runtime(state, |r| {
         if r.input_version() != version {
             return Err(stale.into());
         }
-        let inputs = r
-            .settings_snapshot(project, Some(scope))
-            .map_err(|e| e.to_string())?;
-        let selected = match scope {
-            AnalysisScope::Factory(fid) => {
-                let f = r.state.factory(project, fid).map_err(|e| e.to_string())?;
-                let entry = f.mechanics.get(index).filter(|e| e.id == id).ok_or(stale)?;
-                Selected::Local(f.settings.clone(), entry.clone())
-            }
-            AnalysisScope::Universe(uid) => {
-                let u = r.state.universe(project, uid).map_err(|e| e.to_string())?;
-                let entry = u.mechanics.get(index).filter(|e| e.id == id).ok_or(stale)?;
-                Selected::Located(entry.mechanic.clone())
-            }
-        };
-        Ok((inputs, selected))
+        r.settings_task(project, Some(scope))
+            .map_err(|e| e.to_string())
     })?;
-    preview(state, inputs, move |inputs, accessibility| match selected {
-        Selected::Local(settings, entry) => {
-            let game = game_state(inputs, &settings, accessibility);
-            let ctx = Context::new(&inputs.store, &game);
-            Ok(variables(&ctx, &entry)?
-                .map(|flow| flow.into_iter().map(|(k, v)| (None, k, v)).collect())
-                .collect())
-        }
-        Selected::Located(mechanic) => {
-            if let metatorio_core::LocatedMechanic::Local(local) = &mechanic {
-                validate::configured_machine(&inputs.store, id, &local.mechanic)
-                    .map_err(|e| e.to_string())?;
+    preview(
+        state,
+        task,
+        move |view| {
+            let rows = view.scope(project, scope).ok_or(stale)?;
+            if rows.row_id(index) != Some(id) {
+                return Err(stale.into());
             }
-            let game = metatorio_runtime::solve::make_game_state_with_accessibility(
-                &inputs.store,
-                &inputs.project_doc,
-                accessibility,
-            );
-            let variants = metatorio_runtime::universe::expand_located_mechanic_with_costs(
-                &inputs.store,
-                &game,
-                &mechanic,
-                &inputs.project_doc.settings.orbital_transport_costs,
-            )?;
-            Ok(variants
-                .into_iter()
-                .map(|(flow, _)| {
-                    flow.into_iter()
-                        .map(|(k, v)| (Some(k.location), k.flow, v))
-                        .collect()
-                })
-                .collect())
-        }
-    })
+            Ok(match scope {
+                AnalysisScope::Factory(_) => Selected::Local(
+                    rows.factory_settings().ok_or(stale)?.clone(),
+                    rows.factory_entry(index).ok_or(stale)?,
+                ),
+                AnalysisScope::Universe(_) => {
+                    Selected::Located(rows.universe_entry(index).ok_or(stale)?.mechanic)
+                }
+            })
+        },
+        move |selected, inputs, accessibility| match selected {
+            Selected::Local(settings, entry) => {
+                let game = game_state(inputs, &settings, accessibility);
+                let ctx = Context::new(&inputs.store, &game);
+                Ok(variables(&ctx, &entry)?
+                    .map(|flow| flow.into_iter().map(|(k, v)| (None, k, v)).collect())
+                    .collect())
+            }
+            Selected::Located(mechanic) => {
+                if let metatorio_core::LocatedMechanic::Local(local) = &mechanic {
+                    validate::configured_machine(&inputs.store, id, &local.mechanic)
+                        .map_err(|e| e.to_string())?;
+                }
+                let game = metatorio_runtime::solve::make_game_state_with_accessibility(
+                    &inputs.store,
+                    &inputs.project_doc,
+                    accessibility,
+                );
+                let variants = metatorio_runtime::universe::expand_located_mechanic_with_costs(
+                    &inputs.store,
+                    &game,
+                    &mechanic,
+                    &inputs.project_doc.settings.orbital_transport_costs,
+                )?;
+                Ok(variants
+                    .into_iter()
+                    .map(|(flow, _)| {
+                        flow.into_iter()
+                            .map(|(k, v)| (Some(k.location), k.flow, v))
+                            .collect()
+                    })
+                    .collect())
+            }
+        },
+    )
     .await?
 }
 
-async fn preview<T: Send + 'static>(
+async fn preview<S, T: Send + 'static>(
     state: &AppState,
-    inputs: ProjectSnapshot,
-    expand: impl FnOnce(&ProjectSnapshot, &Accessibility) -> T + Send + 'static,
+    task: SnapshotTask<ProjectSnapshot>,
+    select: impl FnOnce(&ReadSnapshot) -> Result<S, String> + Send + 'static,
+    expand: impl FnOnce(S, &ProjectSnapshot, &Accessibility) -> T + Send + 'static,
 ) -> Result<T, String> {
     let (inputs, accessibility, flows) = tokio::task::spawn_blocking(move || {
+        let selected = select(task.view())?;
+        let inputs = task.resolve().map_err(|e| e.to_string())?;
         let accessibility = inputs.resolve_accessibility();
-        let flows = expand(&inputs, &accessibility);
-        (inputs, accessibility, flows)
+        let flows = expand(selected, &inputs, &accessibility);
+        Ok::<_, String>((inputs, accessibility, flows))
     })
     .await
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| error.to_string())??;
     if !inputs.has_cached_accessibility() {
         with_runtime(state, |runtime| {
             runtime.cache_accessibility_if_current(&inputs, accessibility);

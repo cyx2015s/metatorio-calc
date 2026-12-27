@@ -2,6 +2,7 @@
 //! edit/solve stamps always refer to the same generation. File IDs are
 //! stable across publications, entity handles are private to this view.
 use super::*;
+mod solve;
 use metatorio_core::{DualVar, OrbitalCargoMechanic, mechanic::MechanicComponents};
 
 #[derive(Clone)]

@@ -1,0 +1,236 @@
+use super::*;
+use crate::message::FactoryAction;
+use serde_json::json;
+
+const P: ProjectId = ProjectId(1);
+const F: FactoryId = FactoryId(2);
+const U: UniverseId = UniverseId(3);
+
+fn catalog() -> PrototypeStore {
+    PrototypeStore::load(&json!({
+        "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":1}},
+        "item":{"ore":{}}
+    }))
+    .unwrap()
+}
+
+fn runtime() -> Runtime {
+    let ore = json!({"Item":IdWithQuality::new("ore","rare")});
+    let doc = serde_json::from_value(json!({
+        "projects":[{"id":1,"context_id":"game","settings":{"all_accessible":false},
+            "factories":[
+                {"id":2,"strict_source":true},
+                {"id":4,"targets":[{"id":5,"flow":ore,"amount":1.0}]}
+            ],
+            "universes":[{"id":3,"strict_sink":true,
+                "overrides":[{"field":"quality_limit","value":"normal"}]}]
+        }]
+    }))
+    .unwrap();
+    let mut r = Runtime::from_document(doc).unwrap();
+    r.install_context("game".into(), catalog());
+    r
+}
+
+#[test]
+fn captured_scopes_keep_their_own_settings_and_lazy_graph_across_reinstall() {
+    let mut r = runtime();
+    let first = r.factory_task(P, F).unwrap();
+    let second = r.universe_task(P, U).unwrap();
+    let settings = r.settings_task(P, None).unwrap();
+    let graph = first.source.installed.graph.clone();
+    assert!(graph.get().is_none());
+
+    // Independent compatibility oracle: use the public file projection
+    // and its pre-existing quality calculation, without taking a task.
+    let original = r.state.export_project(P).unwrap();
+    let store = r.context_arc(P).unwrap();
+    let effective =
+        |scope| original.settings_only(original.resolved_inputs(Some(scope), &store).unwrap());
+    r.dispatch(AppMessage::Factory {
+        project: P,
+        factory: F,
+        action: FactoryAction::SetStrictSource { strict: false },
+    })
+    .unwrap();
+    r.install_context("game".into(), catalog());
+
+    let first = first.resolve().unwrap();
+    let second = second.resolve().unwrap();
+    let settings = settings.resolve().unwrap();
+    assert_eq!(first.factory_doc, original.factories[0]);
+    assert_eq!(first.project_doc, effective(AnalysisScope::Factory(F)));
+    assert_eq!(first.solve_generation, Some(0));
+    assert_eq!(second.universe_doc, original.universes[0]);
+    assert_eq!(second.project_doc, effective(AnalysisScope::Universe(U)));
+    assert_eq!(
+        first.project_doc.settings.quality_limit.as_deref(),
+        Some("rare")
+    );
+    assert_eq!(
+        second.project_doc.settings.quality_limit.as_deref(),
+        Some("normal")
+    );
+    assert_eq!(settings.project_doc.settings, first.project_doc.settings);
+    assert!(first.project_doc.factories.is_empty() && second.project_doc.universes.is_empty());
+    assert!(Arc::ptr_eq(&first.store, &store));
+    assert!(Arc::ptr_eq(&first.graph, graph.get().unwrap()));
+    assert!(Arc::ptr_eq(&second.graph, graph.get().unwrap()));
+    assert!(r.contexts["game"].graph.get().is_none());
+    assert!(first.publish(&mut r, vec![]).is_err());
+    assert!(second.publish(&mut r, vec![]).is_err());
+    let new = r.factory_task(P, F).unwrap().resolve().unwrap();
+    assert!(!new.factory_doc.strict_source);
+    assert!(!Arc::ptr_eq(&new.graph, graph.get().unwrap()));
+}
+
+#[test]
+fn delayed_work_keeps_its_world_and_never_seeds_a_replaced_workspace() {
+    let mut r = runtime();
+    let task = r.analysis_task(P, AnalysisScope::Factory(F)).unwrap();
+    let before = r.solve_snapshot_inputs(P, F).unwrap();
+    let mut next = r.state.document().clone();
+    next.projects[0].factories[0].strict_source = false;
+    r.state = RuntimeState::new(next).unwrap();
+    let job = task.resolve().unwrap();
+    assert!(!job.current(&r));
+    let AnalysisSnapshot::Factory(old) = &*job else {
+        panic!()
+    };
+    assert!(old.factory_doc.strict_source);
+    assert_eq!(r.state.revision, before.revision);
+    assert!(!r.cache_accessibility_if_current(old, old.resolve_accessibility()));
+    assert!(
+        !r.factory_task(P, F)
+            .unwrap()
+            .resolve()
+            .unwrap()
+            .has_cached_accessibility()
+    );
+}
+
+#[test]
+fn pinned_plans_tolerate_sibling_edits_but_keep_the_full_source_check() {
+    let mut r = runtime();
+    // Persist the legacy shared limit first. The first numerical edit of
+    // that old document legitimately writes the shared setting.
+    r.dispatch(AppMessage::Project {
+        project: P,
+        action: ProjectAction::SetQualityLimit {
+            quality: Some("rare".into()),
+        },
+    })
+    .unwrap();
+    let factory = r.factory_task(P, F).unwrap().resolve().unwrap();
+    let change = |factory, action| AppMessage::Factory {
+        project: P,
+        factory,
+        action,
+    };
+    r.dispatch(change(
+        FactoryId(4),
+        FactoryAction::SetStrictSource { strict: true },
+    ))
+    .unwrap();
+    assert!(factory.current(&r));
+    r.dispatch(change(
+        F,
+        FactoryAction::SetName {
+            name: "edited".into(),
+        },
+    ))
+    .unwrap();
+    assert_eq!(
+        r.state.solve_version(P, AnalysisScope::Factory(F)),
+        factory.solve_generation
+    );
+    assert!(!factory.current(&r));
+    assert!(factory.publish(&mut r, vec![]).is_err());
+}
+
+#[test]
+fn extracted_dtos_cannot_use_the_sealed_publication_shortcut() {
+    let mut r = runtime();
+    let mut ordinary = r
+        .factory_task(P, F)
+        .unwrap()
+        .resolve()
+        .unwrap()
+        .into_inner();
+    ordinary.factory_doc.strict_source = false;
+    assert!(!r.document_matches(&ordinary));
+    assert!(r.publish_plan(&ordinary, vec![]).is_err());
+    let mut universe = r.universe_snapshot_inputs(P, U).unwrap();
+    universe.inputs.project_doc.settings.quality_limit = Some("rare".into());
+    assert!(!r.universe_document_matches(&universe));
+    assert!(r.publish_universe_plan(&universe, vec![]).is_err());
+    assert_eq!(r.state.revision, 0);
+}
+
+#[test]
+fn a_delayed_worker_prices_the_captured_ordinary_and_located_rows() {
+    let space = json!({"location":{"kind":"space"},"flow":"Electricity"});
+    let doc = serde_json::from_value(json!({"projects":[{
+        "id":1,"factories":[{"id":2,"strict_source":true,
+            "targets":[{"id":6,"flow":"Electricity","amount":3.0}],
+            "external_inputs":[{"id":7,"flow":"Electricity","penalty":5.0}]}],
+        "universes":[{"id":3,"strict_source":true,
+            "targets":[{"id":8,"flow":space,"amount":4.0}],
+            "external_inputs":[{"id":9,"flow":space,"penalty":7.0}]}]
+    }]}))
+    .unwrap();
+    let mut r = Runtime::from_document(doc).unwrap();
+    r.install_context("game".into(), catalog());
+    r.set_active_context(Some("game".into()));
+    let f = r.factory_task(P, F).unwrap();
+    let u = r.universe_task(P, U).unwrap();
+    r.remove_context("game");
+    let f = f.resolve().unwrap();
+    let u = u.resolve().unwrap();
+    let SolveStatus::Solved { cost, .. } = solve_snapshot(&f).unwrap().status else {
+        panic!()
+    };
+    assert!((cost - 15.).abs() < 1e-6, "{cost}");
+    let crate::universe::UniverseSolveStatus::Solved { cost, .. } =
+        u.solve_with(&u.resolve_accessibility()).unwrap().status
+    else {
+        panic!()
+    };
+    assert!((cost - 28.).abs() < 1e-6, "{cost}");
+    assert!(f.publish(&mut r, vec![]).is_err());
+    assert!(u.publish(&mut r, vec![]).is_err());
+}
+
+#[test]
+fn current_sync_and_removal_read_live_bindings_in_project_order() {
+    let other = ProjectId(9);
+    let mut r = Runtime::from_document(
+        serde_json::from_value(json!({
+            "projects":[{"id":9},{"id":1,"context_id":"pinned"}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    r.install_context("pinned".into(), catalog());
+    r.install_context("active".into(), catalog());
+    r.set_active_context(Some("active".into()));
+    let guard = |r: &Runtime, id| (id, r.edit_guard(id).unwrap().context_generation);
+    let active = guard(&r, other);
+    let pinned = guard(&r, P);
+    assert_eq!(
+        r.sync_document(Some(0)).context_generations,
+        [active, pinned]
+    );
+
+    r.remove_context("pinned");
+    let published = r.sync_document(Some(0));
+    assert_eq!(published.context_generations, [active]);
+    let offline = guard(&r, P);
+    assert_ne!(offline, pinned);
+    assert_eq!(published.offline_generations, [offline]);
+    r.remove_context("active");
+    let published = r.sync_document(Some(0));
+    assert!(published.context_generations.is_empty());
+    assert_eq!(published.offline_generations, [guard(&r, other), offline]);
+    assert_eq!(published.revision, 0);
+}
