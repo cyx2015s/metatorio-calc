@@ -91,14 +91,7 @@ impl Edit<'_> {
             return Ok(false);
         }
         if enabled && let Some(store) = store {
-            match self.read_row(key)? {
-                row::Row::Factory(_, v) => {
-                    crate::validate::check_profile_row(store, key.2, &v.mechanic)?
-                }
-                row::Row::Universe(_, v) => {
-                    crate::validate::check_located_profile_row(store, key.2, &v.mechanic)?
-                }
-            }
+            self.check_enabled(key, store)?;
         }
         let w = &mut self.world.w;
         w.insert(e, Enabled(enabled));
@@ -106,6 +99,45 @@ impl Edit<'_> {
         self.rows_changed(key.1, scope, true);
         self.row = Some((key.0, key.1, index));
         Ok(true)
+    }
+
+    fn check_enabled(&self, key: row::Key, store: &PrototypeStore) -> Result<(), RuntimeError> {
+        match self.read_row(key)? {
+            row::Row::Factory(_, v) => {
+                crate::validate::check_profile_row(store, key.2, &v.mechanic)
+            }
+            row::Row::Universe(_, v) => {
+                crate::validate::check_located_profile_row(store, key.2, &v.mechanic)
+            }
+        }
+    }
+
+    pub(in crate::state) fn duplicate_mechanic(
+        &mut self,
+        key: row::Key,
+        store: Option<&PrototypeStore>,
+    ) -> Result<MechanicId, RuntimeError> {
+        let (owner, index, source) = self.row_owner(key)?;
+        if part::<Enabled>(self.ecs(), source).0
+            && let Some(store) = store
+        {
+            self.check_enabled(key, store)?;
+        }
+        // Ordinary clones follow the source. Located clones append.
+        let at = matches!(key.1, AnalysisScope::Factory(_)).then_some(index + 1);
+        let next: MechanicId = self.allocate_id();
+        let w = &mut self.world.w;
+        let id = w
+            .duplicate_group(&[source])
+            .expect("live row")
+            .get(source)
+            .unwrap();
+        w.insert(id, next);
+        w.insert(id, Changed(self.rev));
+        link::<MechanicId>(w, owner, id, at);
+        quality::add_row(w, owner, id);
+        self.rows_changed(key.1, owner, true);
+        Ok(next)
     }
 
     pub(in crate::state) fn insert_mechanic<T: Node<Id = MechanicId>>(
@@ -117,23 +149,23 @@ impl Edit<'_> {
     ) -> Result<Entity, RuntimeError> {
         let owner = self.world.owner(p, Some(s))?;
         let id = append(&mut self.world.w, owner, entry, self.rev, at);
-        quality::rebuild(&mut self.world.w, owner, true, false);
+        quality::add_row(&mut self.world.w, owner, id);
         self.rows_changed(s, owner, true);
         Ok(id)
     }
 
     pub(in crate::state) fn remove_mechanic(&mut self, key: row::Key) -> Result<(), RuntimeError> {
-        let (owner, i, _) = self.row_owner(key).map_err(|error| match key.1 {
+        let (owner, i, id) = self.row_owner(key).map_err(|error| match key.1 {
             AnalysisScope::Factory(_) => RuntimeError::InvalidOperation("找不到物品"),
             AnalysisScope::Universe(_) => error,
         })?;
+        quality::remove_row(&mut self.world.w, owner, id);
         match key.1 {
             AnalysisScope::Factory(_) => erase::<MechanicEntry>(&mut self.world.w, owner, i),
             AnalysisScope::Universe(_) => {
                 erase::<UniverseMechanicEntry>(&mut self.world.w, owner, i)
             }
         }
-        quality::rebuild(&mut self.world.w, owner, true, false);
         self.rows_changed(key.1, owner, true);
         Ok(())
     }

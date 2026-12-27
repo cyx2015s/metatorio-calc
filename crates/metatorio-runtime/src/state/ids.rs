@@ -2,10 +2,8 @@
 //! own ID schemes and never pass through this file or edit boundary.
 
 use super::{
-    AppDocument, Edit, FactoryDocument, ProjectDocument, RuntimeError, RuntimeState,
-    validate_project_settings,
+    AppDocument, Edit, ProjectDocument, RuntimeError, RuntimeState, validate_project_settings,
 };
-use crate::document::UniverseDocument;
 use std::collections::{BTreeSet, HashSet};
 use std::iter::once;
 
@@ -17,7 +15,7 @@ const JS_MAX: u64 = (1 << 53) - 1;
 const SPARSE: u64 = 1 << 52;
 
 // Ordinary and located scopes have the same document-address structure.
-// Use one field inventory for the read pass, remapping and deep copies.
+// The file boundary reserves keys in the same order as scope duplication.
 macro_rules! scope_ids {
     ($scope:ident) => { scope_ids!($scope, iter,) };
     (&mut $scope:ident) => { scope_ids!($scope, iter_mut, &mut) };
@@ -100,7 +98,7 @@ impl IdSpace {
         );
     }
 
-    fn allocate<T: From<u64>>(&mut self) -> T {
+    pub(super) fn allocate<T: From<u64>>(&mut self) -> T {
         if self.next >= SPARSE {
             while std::sync::Arc::make_mut(&mut self.sparse).remove(&self.next) {
                 self.next += 1;
@@ -257,22 +255,6 @@ impl Edit<'_> {
             }
         }
     }
-
-    pub(super) fn clone_factory(&mut self, mut factory: FactoryDocument) -> FactoryDocument {
-        for id in scope_ids!(&mut factory) {
-            *id = self.allocate_id();
-        }
-        factory.name.push_str(" copy");
-        factory
-    }
-
-    pub(super) fn clone_universe(&mut self, mut universe: UniverseDocument) -> UniverseDocument {
-        for id in scope_ids!(&mut universe) {
-            *id = self.allocate_id();
-        }
-        universe.name.push_str(" copy");
-        universe
-    }
 }
 
 #[cfg(test)]
@@ -288,7 +270,7 @@ mod tests {
             type Value = bool;
             const DEFINITION: Definition<bool> = fields::AllAccessible::DEFINITION;
         }
-        let mut factory = FactoryDocument::default();
+        let mut factory = crate::FactoryDocument::default();
         factory
             .overrides
             .set(crate::SettingValue::new::<Other>(true));

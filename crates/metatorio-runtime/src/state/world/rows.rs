@@ -190,11 +190,106 @@ impl<
         quality::rebuild(w, id, true, true);
     }
 
+    /// Reissue file IDs in legacy allocation order after duplicating a
+    /// subtree. The World has already rebound all entity references and
+    /// copied every extension column. Only file IDs and caches remain.
+    fn rekey(w: &mut World, id: Entity, ids: &mut ids::IdSpace, rev: u64)
+    where
+        P: crate::supply::Entry + Send + Sync + 'static,
+    {
+        rekey_table::<TargetId>(w, id, ids, rev, |w, e, key, _| {
+            w.get_mut::<FlowTarget<F>>(e).unwrap().id = key;
+        });
+        rekey_table::<TargetExpressionId>(w, id, ids, rev, |w, e, _, ids| {
+            rekey_table::<TargetTermId>(w, e, ids, rev, |w, t, key, _| {
+                w.get_mut::<TargetTerm<F>>(t).unwrap().id = key;
+            });
+        });
+        rekey_table::<ExternalInputId>(w, id, ids, rev, |w, e, key, _| {
+            *w.get_mut::<P>(e).unwrap().id_mut() = key;
+        });
+        rekey_table::<MechanicId>(w, id, ids, rev, |_, _, _, _| {});
+        w.insert(id, FrozenRows::<M>::default());
+    }
+
     fn collect(w: &World, id: Entity, out: &mut Vec<Entity>) {
         collect::<M>(w, id, out);
         collect::<P>(w, id, out);
         collect::<FlowTarget<F>>(w, id, out);
         collect::<TargetExpression<F>>(w, id, out);
+    }
+}
+
+fn rekey_table<K: Key + From<u64>>(
+    w: &mut World,
+    parent: Entity,
+    ids: &mut ids::IdSpace,
+    rev: u64,
+    rewrite: impl Fn(&mut World, Entity, K, &mut ids::IdSpace),
+) {
+    let rows = order::<K>(w, parent).to_vec();
+    for &id in &rows {
+        let key: K = ids.allocate();
+        w.insert(id, key);
+        w.insert(id, Changed(rev));
+        rewrite(w, id, key, ids);
+    }
+    set_order::<K>(w, parent, rows);
+}
+
+impl Edit<'_> {
+    fn duplicate_scope<T: Node>(
+        &mut self,
+        p: ProjectId,
+        s: AnalysisScope,
+    ) -> Result<(T::Id, Entity), RuntimeError>
+    where
+        T::Id: From<u64>,
+    {
+        let source = self.world.owner(p, Some(s))?;
+        let w = &mut self.world.w;
+        let mut group = vec![source];
+        T::children(w, source, &mut group);
+        let copies = w.duplicate_group(&group).expect("live scope tree");
+        let id = copies.get(source).unwrap();
+        let project = part::<ChildOf>(w, id).0;
+        let key: T::Id = self.ids.allocate();
+        w.insert(id, key);
+        w.get_mut::<Title>(id).unwrap().0.push_str(" copy");
+        invalidate(w, id, self.rev);
+        link::<T::Id>(w, project, id, None);
+        self.touch(project);
+        Ok((key, id))
+    }
+
+    pub(in crate::state) fn clone_factory(
+        &mut self,
+        p: ProjectId,
+        f: FactoryId,
+    ) -> Result<FactoryId, RuntimeError> {
+        let (key, id) = self.duplicate_scope::<FactoryDocument>(p, AnalysisScope::Factory(f))?;
+        Contents::<MechanicEntry, ExternalInput, DualVar>::rekey(
+            &mut self.world.w,
+            id,
+            &mut self.ids,
+            self.rev,
+        );
+        Ok(key)
+    }
+
+    pub(in crate::state) fn clone_universe(
+        &mut self,
+        p: ProjectId,
+        u: UniverseId,
+    ) -> Result<UniverseId, RuntimeError> {
+        let (key, id) = self.duplicate_scope::<UniverseDocument>(p, AnalysisScope::Universe(u))?;
+        Contents::<UniverseMechanicEntry, LocatedExternalInput, LocatedDualVar>::rekey(
+            &mut self.world.w,
+            id,
+            &mut self.ids,
+            self.rev,
+        );
+        Ok(key)
     }
 }
 

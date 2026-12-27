@@ -833,10 +833,7 @@ impl Edit<'_> {
                 Ok(outcome)
             }
             ProjectAction::CloneFactory { factory } => {
-                let source = self.state.factory(project_id, factory)?.clone();
-                let clone = self.clone_factory(source);
-                let clone_id = clone.id;
-                self.add_scope(project_id, &clone)?;
+                let clone_id = self.clone_factory(project_id, factory)?;
                 let mut outcome = Outcome::solve_factory(project_id, clone_id);
                 outcome.created.factory(clone_id);
                 Ok(outcome)
@@ -866,10 +863,7 @@ impl Edit<'_> {
                 Ok(outcome)
             }
             ProjectAction::CloneUniverse { universe } => {
-                let source = self.state.universe(project_id, universe)?.clone();
-                let clone = self.clone_universe(source);
-                let clone_id = clone.id;
-                self.add_scope(project_id, &clone)?;
+                let clone_id = self.clone_universe(project_id, universe)?;
                 let mut outcome = Outcome::meta(project_id);
                 outcome.created.universe(clone_id);
                 Ok(outcome)
@@ -982,19 +976,7 @@ impl Edit<'_> {
                 tables.reorder_input(input, position)
             }
             UniverseAction::CloneMechanic { mechanic } => {
-                let row::Row::Universe(_, mut entry) =
-                    self.read_row((project_id, scope, mechanic))?
-                else {
-                    unreachable!()
-                };
-                if entry.enabled
-                    && let Some(store) = store
-                {
-                    crate::validate::check_located_profile_row(store, mechanic, &entry.mechanic)?;
-                }
-                let id = self.allocate_id();
-                entry.id = id;
-                self.insert_mechanic(project_id, scope, &entry, None)?;
+                let id = self.duplicate_mechanic((project_id, scope, mechanic), store)?;
                 let mut outcome = Outcome::meta(project_id);
                 outcome.created.mechanic(id);
                 Ok(outcome)
@@ -1403,19 +1385,7 @@ impl Edit<'_> {
                 Ok(Outcome::solve_factory(project_id, factory_id))
             }
             MechanicListAction::Clone { mechanic } => {
-                let row::Row::Factory(index, mut clone) =
-                    self.read_row((project_id, scope, mechanic))?
-                else {
-                    unreachable!()
-                };
-                if clone.enabled
-                    && let Some(store) = store
-                {
-                    crate::validate::check_profile_row(store, mechanic, &clone.mechanic)?;
-                }
-                clone.id = self.allocate_id();
-                let clone_id = clone.id;
-                self.insert_mechanic(project_id, scope, &clone, Some(index + 1))?;
+                let clone_id = self.duplicate_mechanic((project_id, scope, mechanic), store)?;
                 let mut outcome = Outcome::solve_factory(project_id, factory_id);
                 outcome.created.mechanic(clone_id);
                 Ok(outcome)

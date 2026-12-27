@@ -109,8 +109,7 @@ pub(super) fn collect<T: Node>(w: &World, owner: Entity, out: &mut Vec<Entity>) 
     }
 }
 
-/// Build a fresh subtree only at the file boundary, when duplicating a
-/// subtree, or when appending a new value to an ordered table.
+/// Build a fresh subtree at the file boundary or to append new values.
 fn spawn<T: Node>(w: &mut World, parent: Entity, value: &T, rev: u64) -> Entity {
     let id = w.spawn();
     w.insert(id, value.key());
@@ -158,10 +157,14 @@ pub(super) fn append<T: Node>(
     at: Option<usize>,
 ) -> Entity {
     let e = spawn(w, parent, value, rev);
-    let mut next = order::<T::Id>(w, parent).to_vec();
-    next.insert(at.unwrap_or(next.len()), e);
-    set_order::<T::Id>(w, parent, next);
+    link::<T::Id>(w, parent, e, at);
     e
+}
+
+pub(super) fn link<K: Key>(w: &mut World, parent: Entity, e: Entity, at: Option<usize>) {
+    let mut next = order::<K>(w, parent).to_vec();
+    next.insert(at.unwrap_or(next.len()), e);
+    set_order::<K>(w, parent, next);
 }
 
 pub(super) fn move_child<K: Key>(w: &mut World, parent: Entity, at: usize, pos: usize) -> bool {

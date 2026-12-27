@@ -100,7 +100,14 @@ pub(super) fn rebuild(w: &mut World, scope: Entity, rows_changed: bool, flows_ch
     }
 }
 
-/// For replacement of one existing entity, including undo and redo.
+pub(super) fn add_row(w: &mut World, scope: Entity, id: Entity) {
+    adjust(w, scope, Counts::default(), Counts::rows(w, [id]));
+}
+pub(super) fn remove_row(w: &mut World, scope: Entity, id: Entity) {
+    adjust(w, scope, Counts::rows(w, [id]), Counts::default());
+}
+
+/// For replacement of one existing entity.
 /// Inspect the actual installed components on both sides of the write.
 /// Never lose a second mention of the same quality when removing the first.
 pub(super) fn replace_row<T>(
@@ -112,6 +119,10 @@ pub(super) fn replace_row<T>(
     let before = Counts::rows(w, [id]);
     let result = write(w);
     let after = Counts::rows(w, [id]);
+    adjust(w, scope, before, after);
+    result
+}
+fn adjust(w: &mut World, scope: Entity, before: Counts, after: Counts) {
     // Temperature edits, toggles and moves between surfaces usually keep
     // exactly the same references. Do not detach the scope's CoW page.
     if before != after {
@@ -128,7 +139,6 @@ pub(super) fn replace_row<T>(
             }
         }
     }
-    result
 }
 
 struct LiveLayer<'a>(&'a World, Entity);

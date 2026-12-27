@@ -224,8 +224,8 @@ impl Edit<'_> {
         replace_rows(w, scope, &before, &values, self.rev);
         if !T::same_inputs(&before, &values) {
             invalidation(w, scope).solve = self.rev;
+            quality::rebuild(w, scope, false, true);
         }
-        quality::rebuild(w, scope, false, true);
         self.touch(scope);
         Ok(())
     }

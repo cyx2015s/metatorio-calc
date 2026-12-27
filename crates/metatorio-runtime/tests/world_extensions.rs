@@ -216,3 +216,123 @@ fn an_extension_does_not_upgrade_or_downgrade_file_metadata() {
     assert_eq!(s.document(), &d);
     verify(&s);
 }
+
+#[test]
+fn duplicating_subtrees_rekeys_files_and_remaps_only_internal_pins() {
+    let mut s = RuntimeState::new(serde_json::from_value(json!({
+        "projects":[{"id":1,"factories":[{"id":2,"name":"Solar",
+           "mechanics":[{"id":3,"mechanic":{"type":"solar"}}],
+           "targets":[{"id":4,"amount":3.0}],
+           "target_expressions":[{"id":5,"constant":1,"terms":[{"id":6,"coefficient":2}]}],
+           "external_inputs":[{"id":7,"penalty":3}]
+        }],"universes":[{"id":8,"mechanics":[
+            {"id":9,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":{"type":"solar"}}}
+        ]}]}]
+    })).unwrap()).unwrap();
+    let (p, f, m) = entities(&s);
+    let term = s
+        .child_entity(
+            s.child_entity(f, TargetExpressionId(5)).unwrap(),
+            TargetTermId(6),
+        )
+        .unwrap();
+    let u = s
+        .scope_entity(P, AnalysisScope::Universe(UniverseId(8)))
+        .unwrap();
+    let located = s.child_entity(u, MechanicId(9)).unwrap();
+    annotate(&mut s);
+    s.edit_components(&s.read_snapshot(), "关联行", |edit| {
+        edit.set(m, Pin(term))?;
+        edit.set(term, Pin(p))?;
+        edit.set(located, Pin(u))?;
+        edit.set(u, Pin(located))?;
+        Ok(())
+    })
+    .unwrap();
+    // Force a populated projection cache before cloning the scope.
+    let pinned = s.document_snapshot();
+    let receipt = s
+        .dispatch(AppMessage::Project {
+            project: P,
+            action: ProjectAction::CloneFactory { factory: F },
+        })
+        .unwrap();
+    let cloned = receipt.created.factories[0];
+    let inspect = |s: &RuntimeState| {
+        let view = s.factory(P, cloned).unwrap();
+        assert_eq!(view.name, "Solar copy");
+        let expression = &view.target_expressions[0];
+        assert_eq!(
+            [
+                cloned.0,
+                view.targets[0].id.0,
+                expression.id.0,
+                expression.terms[0].id.0,
+                view.external_inputs[0].id.0,
+                view.mechanics[0].id.0
+            ],
+            [10, 11, 12, 13, 14, 15]
+        );
+        let scope = s.scope_entity(P, AnalysisScope::Factory(cloned)).unwrap();
+        let new_row = s.child_entity(scope, view.mechanics[0].id).unwrap();
+        let new_term = s
+            .child_entity(
+                s.child_entity(scope, expression.id).unwrap(),
+                expression.terms[0].id,
+            )
+            .unwrap();
+        assert_eq!(s.world().get::<Pin>(scope), Some(&Pin(new_row)));
+        assert_eq!(s.world().get::<Pin>(new_row), Some(&Pin(new_term)));
+        assert_eq!(s.world().get::<Pin>(new_term), Some(&Pin(p)));
+        assert_eq!(
+            s.world().get::<Caption>(new_row),
+            s.world().get::<Caption>(m)
+        );
+        assert_eq!(s.world().get::<Pin>(m), Some(&Pin(term)));
+        verify(s);
+        new_row
+    };
+    let first = inspect(&s);
+    s.undo().unwrap();
+    assert_eq!(s.document(), pinned.as_ref());
+    s.redo().unwrap();
+    assert_ne!(first, inspect(&s));
+    let receipt = s
+        .dispatch(change(MechanicListAction::Clone { mechanic: M }))
+        .unwrap();
+    let single = s.child_entity(f, receipt.created.mechanics[0]).unwrap();
+    assert_eq!(s.world().get::<Pin>(single), Some(&Pin(term)));
+    assert_eq!(
+        s.world().get::<Caption>(single),
+        s.world().get::<Caption>(m)
+    );
+
+    let cloned = s
+        .dispatch(AppMessage::Project {
+            project: P,
+            action: ProjectAction::CloneUniverse {
+                universe: UniverseId(8),
+            },
+        })
+        .unwrap()
+        .created
+        .universes[0];
+    let scope = s.scope_entity(P, AnalysisScope::Universe(cloned)).unwrap();
+    let row = s.universe(P, cloned).unwrap().mechanics[0].id;
+    let new_row = s.child_entity(scope, row).unwrap();
+    assert_eq!(s.world().get::<Pin>(scope), Some(&Pin(new_row)));
+    assert_eq!(s.world().get::<Pin>(new_row), Some(&Pin(scope)));
+    let second = s
+        .dispatch(AppMessage::Universe {
+            project: P,
+            universe: cloned,
+            action: UniverseAction::CloneMechanic { mechanic: row },
+        })
+        .unwrap()
+        .created
+        .mechanics[0];
+    assert_eq!(
+        s.world().get::<Pin>(s.child_entity(scope, second).unwrap()),
+        Some(&Pin(scope))
+    );
+}
