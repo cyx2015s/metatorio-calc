@@ -112,7 +112,7 @@ impl Registration {
         if r.dir.as_os_str().is_empty() {
             return Err("上下文缓存目录尚未初始化".into());
         }
-        let instance = r.instance(&id);
+        let instance = r.instance(&id).registration.clone();
         Ok(Self {
             id,
             instance,
@@ -232,6 +232,7 @@ impl Registration {
             ));
         }
         drop(cached);
+        let _retired;
         let mut r = state.contexts.lock().map_err(|_| "contexts 锁损坏")?;
         self.check(&r)?;
         let existing = read_manifest(&dir.join("context.json"))
@@ -242,6 +243,8 @@ impl Registration {
             let locale = dir.join("locale.json");
             if source.is_file() && !locale.exists() {
                 fs::rename(&source, &locale).map_err(|e| e.to_string())?;
+                r.instance(&self.id).locale = Arc::default();
+                _retired = r.discard_catalog(&self.id);
             }
             let icons = dir.join("icons");
             let ready = files.path().join("icons");

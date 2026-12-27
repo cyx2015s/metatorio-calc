@@ -1018,7 +1018,7 @@ impl MetatorioMcp {
                 McpError::invalid_params(format!("list_prototypes 执行失败: {error}"), None)
             })?;
         let total = index.entries.len();
-        let matched = filter_index_entries(index.entries, kind.as_deref(), needle.as_deref());
+        let matched = filter_index_entries(&index.entries, kind.as_deref(), needle.as_deref());
         let matched_total = matched.len();
         // 分页在这里做（并在 page 元信息里如实上报），调用方不需要替我们兜底。
         let (entries, _) = page.slice(&matched);
@@ -1092,13 +1092,14 @@ impl MetatorioMcp {
                 McpError::invalid_params(format!("localized_names 执行失败: {error}"), None)
             })?;
         // kind 过滤只做一次（整个查询共用同一份索引子集）。
-        let entries = filter_index_entries(index.entries, params.kind.as_deref(), None);
+        let entries = filter_index_entries(&index.entries, params.kind.as_deref(), None);
         let limit = params.limit_per_query.unwrap_or(8).clamp(1, 50);
+        let resolve = name_resolver(entries.iter().copied(), limit);
         let results: Vec<serde_json::Value> = params
             .queries
             .iter()
             .map(|query| {
-                let resolved = resolve_index_entry(&entries, query, limit);
+                let resolved = resolve(query);
                 serde_json::json!({
                     "query": query,
                     // 精确 + 模糊命中的总数（模糊部分在截断前计数；typo 单独统计）。

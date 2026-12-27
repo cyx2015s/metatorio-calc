@@ -369,17 +369,36 @@ async fn adding_a_missing_locale_and_reimporting_after_delete_both_refresh_label
     let id = context_id_of(RAW);
     let add = |locale: Option<&[u8]>| {
         import(state, "test".to_owned(), RAW, locale, &IconSource::None).unwrap();
-        locale_map_of(state, &id).remove("recipe/old")
+        let name = prototype_detail(state, id.clone(), "recipe".into(), "old".into())
+            .unwrap()
+            .unwrap()
+            .localized_name;
+        (!name.is_empty()).then_some(name)
     };
     assert_eq!(add(None), None);
     assert_eq!(
         add(Some(br#"{"recipe/old":"from A"}"#)).as_deref(),
         Some("from A")
     );
+    let store = context_store_arc(state, &id).await.unwrap();
+    let in_flight = catalog::Slot::for_store(state, &id, &store).unwrap();
+    let retired = Arc::downgrade(&catalog_index_for(state, &id).await.unwrap());
     delete_registered_context(&host, id.clone()).await.unwrap();
+    assert!(state.contexts.lock().unwrap().catalog.is_none());
     assert_eq!(
         add(Some(br#"{"recipe/old":"from B"}"#)).as_deref(),
         Some("from B")
+    );
+    assert!(in_flight.locale(state).is_err());
+    assert!(catalog_for_store(state, &id, store).await.is_err());
+    drop(in_flight);
+    assert!(retired.upgrade().is_none());
+    let current = catalog_index_for(state, &id).await.unwrap();
+    assert!(
+        current
+            .entries
+            .iter()
+            .any(|e| e.name == "old" && e.localized_name == "from B")
     );
 }
 

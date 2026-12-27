@@ -80,9 +80,6 @@ pub struct AppState {
     pub(crate) project_paths: Mutex<HashMap<ProjectId, String>>,
     /// 打开、保存和另存为共用同一个队列，保护跨路径的工程归属切换。
     project_io: Arc<tokio::sync::Mutex<project_io::Files>>,
-    /// 上下文 id → 本地化名映射（来自游戏 `--dump-prototype-locale` 的
-    /// `prototype-locale.json`，键为 `"{type}/{name}"`）。
-    pub(crate) locales: Mutex<HashMap<String, HashMap<String, String>>>,
     /// MCP `dispatch` 的幂等缓存：request_id → 上次返回的载荷。
     pub(crate) dispatch_cache: Mutex<DispatchCache>,
     /// 异步自动规划的状态（MCP 的 `auto_plan` 工具用）：按 (project, factory)
@@ -456,7 +453,6 @@ impl AppState {
             contexts: Mutex::new(ContextRegistry::default()),
             project_paths: Mutex::new(HashMap::new()),
             project_io: Arc::default(),
-            locales: Mutex::new(HashMap::new()),
             dispatch_cache: Mutex::new(DispatchCache::default()),
             auto_plans: Mutex::new(HashMap::new()),
         }
@@ -574,7 +570,15 @@ fn queued_auto_plan(
 pub(crate) struct ContextRegistry {
     dir: PathBuf,
     meta: HashMap<String, ContextMeta>,
-    instances: HashMap<String, Arc<()>>,
+    instances: HashMap<String, ContextInstance>,
+    catalog: Option<Arc<catalog::Slot>>,
+}
+
+// Supplying a missing language file invalidates readers, not in-flight imports.
+#[derive(Default)]
+struct ContextInstance {
+    registration: Arc<()>,
+    locale: Arc<()>,
 }
 
 /// 导出时启用的一个 mod（名字 + 版本）。
@@ -671,7 +675,7 @@ pub struct IndexEntry {
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct CatalogIndex {
     pub context_id: String,
     /// 可用品质（normal 起，按 order）。
@@ -836,21 +840,21 @@ pub struct PrototypeDetail {
 // ── Registry helpers ──────────────────────────────────────────────
 
 impl ContextRegistry {
-    fn instance(&mut self, id: &str) -> Arc<()> {
+    fn instance(&mut self, id: &str) -> &mut ContextInstance {
         // Failed imports leave at most one unused token behind. Active jobs
         // keep the token alive even before the first publication.
-        if let Some(instance) = self.instances.get(id) {
-            return instance.clone();
+        if !self.instances.contains_key(id) {
+            self.instances.retain(|key, instance| {
+                self.meta.contains_key(key) || Arc::strong_count(&instance.registration) > 1
+            });
         }
-        self.instances
-            .retain(|key, token| self.meta.contains_key(key) || Arc::strong_count(token) > 1);
-        self.instances.entry(id.to_owned()).or_default().clone()
+        self.instances.entry(id.to_owned()).or_default()
     }
 
     fn current(&self, id: &str, token: &Arc<()>) -> bool {
         self.instances
             .get(id)
-            .is_some_and(|now| Arc::ptr_eq(now, token))
+            .is_some_and(|now| Arc::ptr_eq(&now.registration, token))
     }
 
     fn store_dir(&self, id: &str) -> PathBuf {
@@ -934,7 +938,7 @@ impl ContextRegistry {
     }
 
     /// 锁内只移动目录。失败时保留原索引和运行时，不在持锁期间递归删除。
-    fn remove(&mut self, id: &str) -> Result<(), String> {
+    fn remove(&mut self, id: &str) -> Result<Option<Arc<catalog::Slot>>, String> {
         if !self.meta.contains_key(id) {
             return Err(format!("上下文 {id} 不存在"));
         }
@@ -950,7 +954,7 @@ impl ContextRegistry {
         }
         self.meta.remove(id);
         self.instances.remove(id);
-        Ok(())
+        Ok(self.discard_catalog(id))
     }
 }
 
@@ -1007,20 +1011,19 @@ pub(crate) fn parse_locale_category(raw: &[u8], category: &str) -> HashMap<Strin
 }
 
 /// 解析合并格式的 locale.json（本应用缓存：顶层即 `"{category}/{name}" → label`）。
-pub(crate) fn parse_flat_locale_map(raw: &[u8]) -> HashMap<String, String> {
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(raw) else {
-        return HashMap::new();
+fn parse_flat_locale_map(raw: &[u8]) -> Option<HashMap<String, String>> {
+    let serde_json::Value::Object(object) = serde_json::from_slice(raw).ok()? else {
+        return None;
     };
-    let Some(object) = value.as_object() else {
-        return HashMap::new();
-    };
-    let mut map = HashMap::new();
-    for (key, label) in object {
-        if let Some(label) = label.as_str() {
-            map.entry(key.clone()).or_insert_with(|| label.to_string());
-        }
-    }
-    map
+    Some(
+        object
+            .into_iter()
+            .filter_map(|(key, label)| match label {
+                serde_json::Value::String(text) => Some((key, text)),
+                _ => None,
+            })
+            .collect(),
+    )
 }
 
 /// 扫描目录合并翻译：逐类读取 `*-locale.json`（游戏导出格式），也接受
@@ -1039,7 +1042,7 @@ pub(crate) fn collect_locale_map(dir: &Path) -> HashMap<String, String> {
             continue;
         };
         if file_name == "locale.json" {
-            let merged = parse_flat_locale_map(&raw);
+            let merged = parse_flat_locale_map(&raw).unwrap_or_default();
             for (key, label) in merged {
                 map.entry(key).or_insert(label);
             }
@@ -1049,37 +1052,6 @@ pub(crate) fn collect_locale_map(dir: &Path) -> HashMap<String, String> {
                 map.entry(key).or_insert(label);
             }
         }
-    }
-    map
-}
-
-/// 读上下文缓存的 locale.json（合并格式）并缓存到 AppState（缺失/解析失败 = 空映射）。
-pub(crate) fn locale_map_of(state: &AppState, id: &str) -> HashMap<String, String> {
-    {
-        let locales = state.locales.lock().ok();
-        if let Some(map) = locales.and_then(|locales| locales.get(id).cloned()) {
-            return map;
-        }
-    }
-    let Some((path, instance)) = state.contexts.lock().ok().and_then(|mut r| {
-        r.meta
-            .contains_key(id)
-            .then(|| (r.locale_path(id), r.instance(id)))
-    }) else {
-        return HashMap::new();
-    };
-    let map = std::fs::read(path)
-        .ok()
-        .map(|raw| parse_flat_locale_map(&raw))
-        .unwrap_or_default();
-    // A missing file can be supplied by a later import of the same dump.
-    // Do not let an old asynchronous read repopulate a removed entry.
-    if !map.is_empty()
-        && let Ok(r) = state.contexts.lock()
-        && r.current(id, &instance)
-        && let Ok(mut locales) = state.locales.lock()
-    {
-        locales.insert(id.to_string(), map.clone());
     }
     map
 }
@@ -1777,6 +1749,8 @@ pub(crate) async fn delete_registered_context(
     let host = host.clone();
     tokio::task::spawn_blocking(move || {
         let state = host.state();
+        // Drop any cached catalog outside both the registry and runtime locks.
+        let _retired;
         // Same lock order as dispatch. A project cannot bind in the gap
         // between checking references and removing the in-memory store.
         let mut runtime = state
@@ -1788,10 +1762,7 @@ pub(crate) async fn delete_registered_context(
         }
         {
             let mut registry = state.contexts.lock().map_err(|_| "contexts 锁损坏")?;
-            registry.remove(&id)?;
-            if let Ok(mut locales) = state.locales.lock() {
-                locales.remove(&id);
-            }
+            _retired = registry.remove(&id)?;
         }
         runtime.remove_context(&id);
         emit_contexts_changed(&host, state, Some(&runtime));
@@ -1835,9 +1806,11 @@ pub(crate) fn is_separator(ch: char) -> bool {
         )
 }
 
-fn catalog_label_map(entries: &[IndexEntry]) -> HashMap<(&str, &str), &str> {
+fn catalog_label_map<'a>(
+    entries: impl IntoIterator<Item = &'a IndexEntry>,
+) -> HashMap<(&'a str, &'a str), &'a str> {
     entries
-        .iter()
+        .into_iter()
         .map(|entry| {
             (
                 (entry.kind.as_str(), entry.name.as_str()),
@@ -1958,11 +1931,28 @@ pub(crate) fn resolve_index_entry(
     query: &str,
     limit: usize,
 ) -> ResolvedQuery {
+    name_resolver(entries.iter(), limit)(query)
+}
+
+/// Build the rich-text lookup once per filtered batch, independent of the query count.
+pub(crate) fn name_resolver<'a>(
+    entries: impl Iterator<Item = &'a IndexEntry> + Clone + 'a,
+    limit: usize,
+) -> impl Fn(&str) -> ResolvedQuery + 'a {
+    let labels = catalog_label_map(entries.clone());
+    move |query| resolve_name(entries.clone(), &labels, query, limit)
+}
+
+fn resolve_name<'a>(
+    entries: impl Iterator<Item = &'a IndexEntry> + Clone,
+    labels: &HashMap<(&str, &str), &str>,
+    query: &str,
+    limit: usize,
+) -> ResolvedQuery {
     let needle = normalize_for_match(query);
     if needle.is_empty() {
         return ResolvedQuery::default();
     }
-    let labels = catalog_label_map(entries);
     let needle_chars: Vec<char> = needle.chars().collect();
     let resolved =
         |entry: &IndexEntry, matched_by: &'static str, distance: Option<usize>| ResolvedName {
@@ -1977,9 +1967,9 @@ pub(crate) fn resolve_index_entry(
     let mut exact = Vec::new();
     // (排序键, 本地化名长度, 名字)——后两者只为让结果稳定、可读。
     let mut partial: Vec<(u8, usize, ResolvedName)> = Vec::new();
-    for entry in entries {
+    for entry in entries.clone() {
         let name = normalize_for_match(&entry.name);
-        let localized = normalized_catalog_label(&entry.localized_name, &labels);
+        let localized = normalized_catalog_label(&entry.localized_name, labels);
         if name == needle {
             exact.push(resolved(entry, "name-exact", None));
             continue;
@@ -2039,7 +2029,7 @@ pub(crate) fn resolve_index_entry(
         if max_distance > 0 {
             for entry in entries {
                 let name = normalize_for_match(&entry.name);
-                let localized = normalized_catalog_label(&entry.localized_name, &labels);
+                let localized = normalized_catalog_label(&entry.localized_name, labels);
                 let mut best: Option<usize> = None;
                 for candidate in [&name, &localized] {
                     // **按字符**比较长度，不能拿 `str::len()`（UTF-8 字节数）去比
@@ -2112,11 +2102,11 @@ pub(crate) fn resolve_index_entry(
 /// `name`/`localized_name` 做子串比较——**同样走 [`normalize_for_match`]**，
 /// 因此 `processing unit` 也能筛出 `processing-unit`。归一化在这里做，调用方
 /// 直接传原始输入。供 MCP 的 `list_prototypes` 工具与测试共用。
-pub(crate) fn filter_index_entries(
-    entries: Vec<IndexEntry>,
+pub(crate) fn filter_index_entries<'a>(
+    entries: &'a [IndexEntry],
     kind: Option<&str>,
     needle: Option<&str>,
-) -> Vec<IndexEntry> {
+) -> Vec<&'a IndexEntry> {
     if needle.is_some_and(|value| !value.trim().is_empty() && normalize_for_match(value).is_empty())
     {
         return Vec::new();
@@ -2129,11 +2119,11 @@ pub(crate) fn filter_index_entries(
         .filter(|needle| !needle.is_empty());
     if needle.is_none() {
         return entries
-            .into_iter()
+            .iter()
             .filter(|entry| kind.as_deref().is_none_or(|kind| entry.kind == kind))
             .collect();
     }
-    let labels = catalog_label_map(&entries);
+    let labels = catalog_label_map(entries);
     entries
         .iter()
         .filter(|entry| kind.as_deref().is_none_or(|kind| entry.kind == kind))
@@ -2145,7 +2135,6 @@ pub(crate) fn filter_index_entries(
             }
             None => true,
         })
-        .cloned()
         .collect()
 }
 
@@ -2166,42 +2155,6 @@ pub(crate) fn resolve_context_id(
                 .to_string()
         })
     })
-}
-
-/// 全量目录索引（含 order fallback 排序）：GUI 的 `catalog_index` 命令与 MCP 的
-/// `list_prototypes` 工具共用，避免两条路径的条目形状漂移。
-pub(crate) async fn catalog_index_for(
-    state: &AppState,
-    context_id: &str,
-) -> Result<CatalogIndex, String> {
-    if context_id.is_empty() {
-        return Ok(CatalogIndex {
-            context_id: String::new(),
-            qualities: Vec::new(),
-            names: Default::default(),
-            entries: Vec::new(),
-        });
-    }
-    let store = context_store_arc(state, context_id).await?;
-    catalog_for_store(state, context_id, store).await
-}
-
-pub(crate) async fn catalog_for_store(
-    state: &AppState,
-    context_id: &str,
-    store: Arc<PrototypeStore>,
-) -> Result<CatalogIndex, String> {
-    let locale = locale_map_of(state, context_id);
-    // 索引构建遍历全部原型：放到阻塞线程池，且不持 runtime 锁。
-    let context_id = context_id.to_string();
-    tokio::task::spawn_blocking(move || CatalogIndex {
-        context_id: context_id.clone(),
-        qualities: store.quality_order().to_vec(),
-        names: auxiliary_names(&locale),
-        entries: catalog_index_from_store(&store, &locale),
-    })
-    .await
-    .map_err(|error| error.to_string())
 }
 
 /// 非目录条目的显示名称。严格保留 section，不能套用 entity/item 跨组回退。
@@ -2698,6 +2651,8 @@ pub struct ProjectFileOpen {
 }
 
 mod cache;
+mod catalog;
+pub(crate) use catalog::{catalog_for_store, catalog_index_for};
 mod profiles;
 pub use profiles::{ProfileSummary, install_profile, profile_rules};
 
@@ -3901,8 +3856,7 @@ pub async fn catalog_index(
     host: &Arc<dyn Host>,
     context_id: String,
 ) -> Result<CatalogIndex, String> {
-    let state = host.state();
-    catalog_index_for(state, &context_id).await
+    catalog::desktop(host.state(), &context_id).await
 }
 
 pub async fn implicit_sources(
@@ -4011,8 +3965,7 @@ pub fn prototype_detail(
     }
     let pinned = with_loaded_context(state, &context_id, |runtime| {
         runtime
-            .context_store_by_id(&context_id)
-            .cloned()
+            .context_arc_by_id(&context_id)
             .ok_or_else(|| "上下文未载入".into())
     })?;
     let store = &pinned;
@@ -4030,10 +3983,11 @@ pub fn prototype_detail(
     let Some(record) = record else {
         return Ok(None);
     };
-    let locale = locale_map_of(state, &context_id);
+    let catalog = catalog::Slot::for_store(state, &context_id, &pinned)?;
+    let locale = catalog.locale(state)?;
     let mut detail = PrototypeDetail {
         name: record.name.clone(),
-        localized_name: localized_name(&locale, &kind, &record.name),
+        localized_name: localized_name(locale, &kind, &record.name),
         kind: kind.clone(),
         ..Default::default()
     };
@@ -6492,7 +6446,7 @@ mod tests {
             entry("fluid", "water", "水"),
         ];
 
-        let names = |filtered: &[IndexEntry]| {
+        let names = |filtered: &[&IndexEntry]| {
             filtered
                 .iter()
                 .map(|entry| (entry.kind.clone(), entry.name.clone()))
@@ -6500,26 +6454,23 @@ mod tests {
         };
 
         // 无过滤 → 全部
-        assert_eq!(filter_index_entries(entries.clone(), None, None).len(), 4);
+        assert_eq!(filter_index_entries(&entries, None, None).len(), 4);
         // kind 精确：recipe 不会连带 item
         assert_eq!(
-            names(&filter_index_entries(entries.clone(), Some("recipe"), None)),
+            names(&filter_index_entries(&entries, Some("recipe"), None)),
             vec![("recipe".to_string(), "iron-gear-wheel".to_string())]
         );
         // 名字子串：大小写不敏感
-        assert_eq!(
-            filter_index_entries(entries.clone(), None, Some("IRON-")).len(),
-            3
-        );
+        assert_eq!(filter_index_entries(&entries, None, Some("IRON-")).len(), 3);
         // 本地化名也参与匹配
         assert_eq!(
-            names(&filter_index_entries(entries.clone(), None, Some("水"))),
+            names(&filter_index_entries(&entries, None, Some("水"))),
             vec![("fluid".to_string(), "water".to_string())]
         );
         // 两个条件叠加
         assert_eq!(
             names(&filter_index_entries(
-                entries.clone(),
+                &entries,
                 Some("item"),
                 Some("iron-plate")
             )),
@@ -6574,28 +6525,29 @@ mod tests {
             "surface_conditions": [{"property": "pressure", "min": 10}, {"property": "custom", "max": 50}]
         }}});
         let state = AppState::default();
-        state
-            .runtime
-            .lock()
-            .unwrap()
-            .install_context("test".into(), PrototypeStore::load(&dump).unwrap());
-        state.locales.lock().unwrap().insert(
+        let dir = tempfile::tempdir().unwrap();
+        state.contexts.lock().unwrap().dir = dir.path().join("contexts");
+        let locale = serde_json::json!({
+            "surface-property/pressure": "[color=red]气压[/color]",
+            "item/custom": "同名物品",
+        });
+        let (context, _) = register_context_files(
+            &state,
             "test".into(),
-            HashMap::from([
-                (
-                    "surface-property/pressure".into(),
-                    "[color=red]气压[/color]".into(),
-                ),
-                ("item/custom".into(), "同名物品".into()),
-            ]),
-        );
-        let detail = prototype_detail(&state, "test".into(), "recipe".into(), "test".into())
+            None,
+            Vec::new(),
+            &serde_json::to_vec(&dump).unwrap(),
+            Some(&serde_json::to_vec(&locale).unwrap()),
+            &IconSource::None,
+        )
+        .unwrap();
+        let detail = prototype_detail(&state, context.id.clone(), "recipe".into(), "test".into())
             .unwrap()
             .unwrap();
         assert_eq!(detail.surface_conditions, ["气压: ≥ 10", "custom: ≤ 50"]);
         let runtime = state.runtime.lock().unwrap();
         let record = runtime
-            .context_store_by_id("test")
+            .context_store_by_id(&context.id)
             .unwrap()
             .get(PrototypeGroup::Recipe, "test")
             .unwrap();
@@ -6625,7 +6577,7 @@ mod tests {
         }
         for query in ["量子点", "ＱＵＡＮＴＵＭ＿ＤＯＴ", "铁板催化剂"] {
             assert_eq!(
-                filter_index_entries(entries.clone(), Some("item"), Some(query)).len(),
+                filter_index_entries(&entries, Some("item"), Some(query)).len(),
                 1,
                 "{query}"
             );
@@ -6638,7 +6590,7 @@ mod tests {
         assert_eq!(typo.typo_suggestion.unwrap().name, "quantum-dot-catalyst");
         for query in ["FF4040", "FFA020", "[color=red][/color]"] {
             assert!(
-                filter_index_entries(entries.clone(), None, Some(query)).is_empty(),
+                filter_index_entries(&entries, None, Some(query)).is_empty(),
                 "{query}"
             );
         }
@@ -6914,22 +6866,22 @@ mod tests {
             index_entry("item", "processing-unit", "处理器"),
             index_entry("item", "iron-plate", "铁板"),
         ];
-        let names = |filtered: Vec<IndexEntry>| {
+        let names = |filtered: Vec<&IndexEntry>| {
             filtered
                 .into_iter()
-                .map(|entry| entry.name)
+                .map(|entry| entry.name.clone())
                 .collect::<Vec<_>>()
         };
         assert_eq!(
             names(filter_index_entries(
-                entries.clone(),
+                &entries,
                 None,
                 Some("processing unit")
             )),
             vec!["processing-unit".to_string()]
         );
         assert_eq!(
-            names(filter_index_entries(entries, None, Some("IRON_PLATE"))),
+            names(filter_index_entries(&entries, None, Some("IRON_PLATE"))),
             vec!["iron-plate".to_string()]
         );
     }
