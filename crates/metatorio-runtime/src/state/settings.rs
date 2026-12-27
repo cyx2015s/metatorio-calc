@@ -32,7 +32,10 @@ impl RuntimeState {
                 "工程已绑定其他分析插件，不能替换运行中的设置",
             ));
         }
-        self.history.bind_inspectors(registry)?;
+        if self.history.bind_inspectors(registry)? {
+            let revision = self.next_revision();
+            self.history.republish(revision);
+        }
         self.world
             .attach_inspectors(self.history.current(), Arc::new(registry.clone()));
         Ok(())

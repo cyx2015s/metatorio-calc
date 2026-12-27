@@ -9,7 +9,7 @@ use std::sync::{Arc, Weak};
 struct Snapshot {
     contents: Contents,
     label: &'static str,
-    revision: u64,
+    revision: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -114,7 +114,7 @@ impl History {
             snapshots: vec![Snapshot {
                 contents: Contents::Full(Arc::new(doc)),
                 label: "初始状态",
-                revision: 0,
+                revision: Some(0),
             }],
             cursor: 0,
             previous: None,
@@ -134,8 +134,9 @@ impl History {
     pub(super) fn bind_inspectors(
         &mut self,
         registry: &crate::settings::InspectionRegistry,
-    ) -> Result<(), crate::RuntimeError> {
+    ) -> Result<bool, crate::RuntimeError> {
         let mut staged = Vec::new();
+        let mut normalized = false;
         for (index, snapshot) in self.snapshots.iter().enumerate() {
             let Contents::Full(doc) = &snapshot.contents else {
                 continue;
@@ -147,6 +148,7 @@ impl History {
             for project in &mut next.projects {
                 registry.bind_project(project)?;
             }
+            normalized |= doc.as_ref() != &next;
             staged.push((index, Arc::new(next)));
         }
         for (index, doc) in staged {
@@ -158,7 +160,16 @@ impl History {
                 r.view = Weak::new();
             }
         }
-        Ok(())
+        Ok(normalized)
+    }
+
+    // A reader pinned before binding cannot apply a row delta across
+    // normalized inspector JSON, even when the cursor is currently elsewhere.
+    pub(super) fn republish(&mut self, revision: u64) {
+        for snapshot in &mut self.snapshots {
+            snapshot.revision = None;
+        }
+        self.snapshots[self.cursor].revision = Some(revision);
     }
 
     pub(super) fn current(&self) -> &AppDocument {
@@ -185,7 +196,10 @@ impl History {
     /// Rows spanning several commits can be combined only when *all*
     /// intermediate steps address this same site. Otherwise request Full.
     pub(super) fn updated_row(&self, base: u64) -> Option<Row> {
-        let at = self.snapshots.iter().position(|s| s.revision == base)?;
+        let at = self
+            .snapshots
+            .iter()
+            .position(|s| s.revision == Some(base))?;
         let row = match &self.snapshots[at].contents {
             Contents::Full(doc) => return Row::between(doc, self.current()),
             Contents::Row(r) => &r.row,
@@ -209,7 +223,7 @@ impl History {
         if let Change::Full(doc) = &change
             && self.current() == doc.as_ref()
         {
-            self.snapshots[self.cursor].revision = revision;
+            self.snapshots[self.cursor].revision = Some(revision);
             return;
         }
         self.snapshots.truncate(self.cursor + 1);
@@ -234,7 +248,7 @@ impl History {
         self.snapshots.push(Snapshot {
             contents,
             label,
-            revision,
+            revision: Some(revision),
         });
         if self.snapshots.len() > Self::CAPACITY {
             self.snapshots.remove(0);
@@ -277,6 +291,6 @@ impl History {
             self.previous = None;
         }
         self.cursor = to;
-        dest.revision = revision;
+        dest.revision = Some(revision);
     }
 }

@@ -192,6 +192,58 @@ fn an_inspector_cannot_install_a_hidden_constraint_or_round_an_integer() {
 }
 
 #[test]
+fn binding_a_prepared_runtime_invalidates_old_guards_and_normalized_row_bases() {
+    let mut initial = doc();
+    initial.projects[0].inspection_settings = serde_json::from_value(json!({KEY:" 19 "})).unwrap();
+    initial.projects[0].factories[0]
+        .mechanics
+        .push(MechanicEntry::new(MechanicId(4), MechanicKind::Generator).unwrap());
+    let mut r = Runtime::from_document(initial).unwrap();
+    let toggle = |enabled| AppMessage::Factory {
+        project: P,
+        factory: FactoryId(2),
+        action: FactoryAction::MechanicList(MechanicListAction::SetEnabled {
+            mechanic: MechanicId(4),
+            enabled,
+        }),
+    };
+    let pinned = r.state.document_snapshot();
+    let first = r.state.revision;
+    r.state.dispatch(toggle(false)).unwrap();
+    let guard = r.edit_guard(P).unwrap();
+    let before = r.state.revision;
+    r.state.attach_inspectors(&registered()).unwrap();
+    assert!(r.check_edit(&guard, &toggle(true)).is_err());
+    for base in [first, before] {
+        let DocumentUpdate::Full { document, .. } = r.sync_document(Some(base)).update else {
+            panic!("an old reader needs the normalized document");
+        };
+        assert_eq!(
+            document.projects[0].inspection_settings.raw(KEY),
+            Some("19")
+        );
+    }
+    assert_eq!(
+        pinned.projects[0].inspection_settings.raw(KEY),
+        Some(" 19 ")
+    );
+    let current = r.edit_guard(P).unwrap();
+    r.state.attach_inspectors(&registered()).unwrap();
+    assert_eq!(r.edit_guard(P).unwrap(), current);
+    r.state.undo().unwrap();
+    assert!(matches!(
+        r.sync_document(Some(current.revision)).update,
+        DocumentUpdate::FactoryRow { .. }
+    ));
+    assert_eq!(r.state.setting::<Top>(P, Some(U)).unwrap(), &19);
+    r.state.redo().unwrap();
+    assert_eq!(
+        r.state.export_project(P).unwrap(),
+        r.state.document().projects[0]
+    );
+}
+
+#[test]
 fn embedded_history_rebinds_opaque_values_once_and_rejects_invalid_redo() {
     let mut original = doc();
     original.schema_version = 4;

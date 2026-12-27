@@ -99,9 +99,14 @@ pub(super) struct DocumentWorld {
 }
 
 impl DocumentWorld {
-    pub(super) fn with_inspectors(doc: &AppDocument, registry: Arc<InspectionRegistry>) -> Self {
+    fn next_instance() -> u64 {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .expect("document instance exhausted")
+    }
+
+    pub(super) fn with_inspectors(doc: &AppDocument, registry: Arc<InspectionRegistry>) -> Self {
         let mut w = World::default();
         let root = w.spawn();
         w.insert(root, registry);
@@ -110,9 +115,7 @@ impl DocumentWorld {
         Self {
             w,
             root,
-            instance: NEXT
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-                .expect("document instance exhausted"),
+            instance: Self::next_instance(),
             issued: doc.projects.iter().map(|p| p.id).collect(),
             frames: OnceLock::new(),
         }
@@ -125,6 +128,9 @@ impl DocumentWorld {
         doc: &AppDocument,
         registry: Arc<InspectionRegistry>,
     ) {
+        // A new host can activate previously opaque inputs. Reject guards
+        // and pending work from the old host, but keep live entity handles.
+        self.instance = Self::next_instance();
         self.w.insert(self.root, registry.clone());
         let projects: Vec<_> = nodes::<ProjectId>(&self.w, self.root).collect();
         for (owner, project) in projects.into_iter().zip(&doc.projects) {
