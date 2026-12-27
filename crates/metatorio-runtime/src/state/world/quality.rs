@@ -5,7 +5,21 @@ use super::*;
 use crate::document::LocatedExternalInput;
 use crate::settings::{Setting, SettingField};
 use consistency::quality::{Layer, Scan};
-use metatorio_core::{DualVar, LocatedDualVar};
+use metatorio_core::{DualVar, LocatedDualVar, mechanic::MechanicRefs};
+
+fn row_refs<'a>(w: &'a World) -> impl Fn(Entity) -> MechanicRefs<'a> {
+    let local = mechanism::reader(w);
+    let cargo = rows::cargo_reader(w);
+    move |entity| match cargo(entity) {
+        Some(item) => MechanicRefs {
+            item: Some(item),
+            ..Default::default()
+        },
+        None => local(entity)
+            .expect("mechanic without local or cargo components")
+            .references(),
+    }
+}
 
 #[derive(Clone, Default, PartialEq)]
 struct Counts(BTreeMap<Box<str>, usize>);
@@ -28,18 +42,13 @@ impl Counts {
     }
 
     fn rows(w: &World, entities: impl IntoIterator<Item = Entity>) -> Self {
-        let local = mechanism::reader(w);
-        let cargo = rows::cargo_reader(w);
+        Self::count(entities.into_iter().map(row_refs(w)))
+    }
+
+    fn count<'a>(rows: impl Iterator<Item = MechanicRefs<'a>>) -> Self {
         let mut counts = Self::default();
-        for entity in entities {
-            if let Some(item) = cargo(entity) {
-                counts.add(&item.quality);
-            } else {
-                let data = local(entity).expect("mechanic without local or cargo components");
-                for id in data.references().quality_ids() {
-                    counts.add(&id.quality);
-                }
-            }
+        for id in rows.flat_map(MechanicRefs::quality_ids) {
+            counts.add(&id.quality);
         }
         counts
     }
@@ -135,21 +144,23 @@ pub(super) fn remove_row(w: &mut World, scope: Entity, id: Entity) {
     adjust(w, scope, Counts::rows(w, [id]), Counts::default());
 }
 
-/// For replacement of one existing entity.
-/// Inspect the actual installed components on both sides of the write.
-/// Never lose a second mention of the same quality when removing the first.
-pub(super) fn replace_row<T>(
-    w: &mut World,
-    scope: Entity,
-    id: Entity,
-    write: impl FnOnce(&mut World) -> T,
-) -> T {
-    let before = Counts::rows(w, [id]);
-    let result = write(w);
-    let after = Counts::rows(w, [id]);
-    adjust(w, scope, before, after);
-    result
+/// A setting unrelated to modules (including a compatible machine
+/// change) must not traverse the full module and beacon configuration.
+/// Shared slots in the two World frames are necessarily unchanged.
+pub(super) fn change_row(previous: &World, w: &mut World, scope: Entity, id: Entity) {
+    let mut old = row_refs(previous)(id);
+    let mut new = row_refs(w)(id);
+    if old
+        .modules
+        .zip(new.modules)
+        .is_some_and(|(a, b)| std::ptr::eq(a, b))
+    {
+        old.modules = None;
+        new.modules = None;
+    }
+    adjust(w, scope, Counts::count(once(old)), Counts::count(once(new)));
 }
+
 fn adjust(w: &mut World, scope: Entity, before: Counts, after: Counts) {
     // Temperature edits, toggles and moves between surfaces usually keep
     // exactly the same references. Do not detach the scope's CoW page.

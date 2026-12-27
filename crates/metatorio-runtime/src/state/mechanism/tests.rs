@@ -72,7 +72,7 @@ fn typed_columns_are_authoritative_and_can_be_queried_without_an_enum() {
     world
         .get_mut::<InstalledModules>(craft)
         .unwrap()
-        .0
+        .edit()
         .modules
         .clear();
     world.get_mut::<FuelSlot>(craft).unwrap().0 = None;

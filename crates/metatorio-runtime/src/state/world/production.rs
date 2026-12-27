@@ -1,6 +1,8 @@
 //! Direct edits to single production rows, their order and plan results.
 use super::*;
 use crate::document::{FrozenRows, UniverseMechanicEntry};
+use metatorio_core::{IdWithQuality, mechanic::MechanicComponents};
+use rows::Place;
 
 fn missing((project, scope, mechanic): row::Key) -> RuntimeError {
     match scope {
@@ -24,12 +26,6 @@ impl Edit<'_> {
         Ok((owner, index, id))
     }
 
-    pub(in crate::state) fn read_row(&self, key: row::Key) -> Result<row::Row, RuntimeError> {
-        self.world
-            .row(key.0, key.1, key.2)
-            .ok_or_else(|| missing(key))
-    }
-
     pub(super) fn rows_changed(&mut self, target: AnalysisScope, owner: Entity, values: bool) {
         let w = &mut self.world.w;
         let rebound = mark_retargeted::<MechanicId>(self.state.world(), w, owner, self.rev);
@@ -47,36 +43,101 @@ impl Edit<'_> {
         self.touch(owner);
     }
 
-    pub(in crate::state) fn write_row(
-        &mut self,
-        key: row::Key,
-        value: &row::Row,
-    ) -> Result<(), RuntimeError> {
-        let (owner, index, id) = self.row_owner(key)?;
-        let rev = self.rev;
-        quality::replace_row(&mut self.world.w, owner, id, |w| match value {
-            row::Row::Factory(_, v) => v.put(w, id, owner, rev),
-            row::Row::Universe(_, v) => v.put(w, id, owner, rev),
-        });
-        self.world.w.insert(id, Changed(rev));
+    /// Stamp the row and its scope once, after all dependent edits succeed.
+    fn row_changed(&mut self, key: row::Key, owner: Entity, index: usize, id: Entity) {
+        self.world.w.insert(id, Changed(self.rev));
         self.rows_changed(key.1, owner, true);
         self.row = Some((key.0, key.1, index));
-        Ok(())
     }
 
-    pub(in crate::state) fn edit_located(
+    // A single command edits a private branch of the committed row. Borrow
+    // the old roles from that frame, even when replacing a whole local kind.
+    pub(in crate::state) fn edit_local(
         &mut self,
         key: row::Key,
-        apply: impl FnOnce(&mut UniverseMechanicEntry) -> Result<bool, RuntimeError>,
+        edit: impl FnOnce(
+            &mut World,
+            Entity,
+            &RuntimeState,
+            MechanicComponents<'_>,
+        ) -> Result<bool, RuntimeError>,
     ) -> Result<bool, RuntimeError> {
-        let mut row = self.read_row(key)?;
-        let row::Row::Universe(_, entry) = &mut row else {
-            unreachable!()
-        };
-        if !apply(entry)? {
+        let (owner, index, id) = self.row_owner(key)?;
+        let previous = self
+            .state
+            .production(id)
+            .ok_or_else(|| RuntimeError::InvalidValue("轨道货运不支持普通机制编辑".into()))?;
+        if !edit(&mut self.world.w, id, self.state, previous)? {
             return Ok(false);
         }
-        self.write_row(key, &row)?;
+        quality::change_row(self.state.world(), &mut self.world.w, owner, id);
+        self.row_changed(key, owner, index, id);
+        Ok(true)
+    }
+
+    pub(in crate::state) fn set_local(
+        &mut self,
+        key: row::Key,
+        parsed: Mechanic,
+        store: Option<&PrototypeStore>,
+    ) -> Result<bool, RuntimeError> {
+        self.edit_local(key, |w, id, _, previous| {
+            if let Some(store) = store {
+                if part::<Enabled>(w, id).0 {
+                    crate::validate::configured_machine(store, key.2, &parsed)?;
+                } else {
+                    crate::validate::check_profile_row(store, key.2, &parsed)?;
+                }
+            }
+            if previous == parsed.components() {
+                return Ok(false);
+            }
+            mechanism::write(w, id, &parsed);
+            Ok(true)
+        })
+    }
+
+    pub(in crate::state) fn set_location(
+        &mut self,
+        key: row::Key,
+        location: Location,
+    ) -> Result<bool, RuntimeError> {
+        let (owner, index, id) = self.row_owner(key)?;
+        let slot = match self.world.w.get_mut::<Place>(id).expect("located row") {
+            Place::Local(at) => at,
+            Place::Export(cargo) | Place::Drop(cargo) => {
+                if matches!(location, Location::Space) {
+                    return Err(RuntimeError::InvalidValue(
+                        "轨道货运的地点必须是星球".into(),
+                    ));
+                }
+                &mut cargo.location
+            }
+        };
+        if !replace(slot, location) {
+            return Ok(false);
+        }
+        self.row_changed(key, owner, index, id);
+        Ok(true)
+    }
+
+    pub(in crate::state) fn set_transport_item(
+        &mut self,
+        key: row::Key,
+        item: IdWithQuality,
+    ) -> Result<bool, RuntimeError> {
+        let (owner, index, id) = self.row_owner(key)?;
+        let w = &mut self.world.w;
+        let (Place::Export(cargo) | Place::Drop(cargo)) =
+            w.get_mut::<Place>(id).expect("located row")
+        else {
+            return Err(RuntimeError::InvalidValue("机制不是轨道货运".into()));
+        };
+        if !replace(&mut cargo.item, item) {
+            return Ok(false);
+        }
+        quality::change_row(self.state.world(), w, owner, id);
+        self.row_changed(key, owner, index, id);
         Ok(true)
     }
 
@@ -91,25 +152,14 @@ impl Edit<'_> {
             return Ok(false);
         }
         if enabled && let Some(store) = store {
-            self.check_enabled(key, store)?;
+            crate::validate::check_profile_content(
+                store,
+                read::ReadScope::at(&self.world, scope).row(index),
+            )?;
         }
-        let w = &mut self.world.w;
-        w.insert(e, Enabled(enabled));
-        w.insert(e, Changed(self.rev));
-        self.rows_changed(key.1, scope, true);
-        self.row = Some((key.0, key.1, index));
+        self.world.w.insert(e, Enabled(enabled));
+        self.row_changed(key, scope, index, e);
         Ok(true)
-    }
-
-    fn check_enabled(&self, key: row::Key, store: &PrototypeStore) -> Result<(), RuntimeError> {
-        match self.read_row(key)? {
-            row::Row::Factory(_, v) => {
-                crate::validate::check_profile_row(store, key.2, &v.mechanic)
-            }
-            row::Row::Universe(_, v) => {
-                crate::validate::check_located_profile_row(store, key.2, &v.mechanic)
-            }
-        }
     }
 
     pub(in crate::state) fn duplicate_mechanic(
@@ -121,7 +171,10 @@ impl Edit<'_> {
         if part::<Enabled>(self.ecs(), source).0
             && let Some(store) = store
         {
-            self.check_enabled(key, store)?;
+            crate::validate::check_profile_content(
+                store,
+                read::ReadScope::at(&self.world, owner).row(index),
+            )?;
         }
         // Ordinary clones follow the source. Located clones append.
         let at = matches!(key.1, AnalysisScope::Factory(_)).then_some(index + 1);

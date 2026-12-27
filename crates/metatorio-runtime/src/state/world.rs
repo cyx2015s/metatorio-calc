@@ -194,12 +194,6 @@ impl DocumentWorld {
         scope_id(&self.w, self.project(p)?, s)
     }
 
-    pub(super) fn row(&self, p: ProjectId, s: AnalysisScope, key: MechanicId) -> Option<row::Row> {
-        let w = &self.w;
-        let table = self.scope(p, s)?;
-        let (index, _) = lookup(w, table, key)?;
-        self.row_at((p, s, index))
-    }
     pub(super) fn row_at(&self, (p, s, index): row::Address) -> Option<row::Row> {
         let w = &self.w;
         let id = *order::<MechanicId>(w, self.scope(p, s)?).get(index)?;

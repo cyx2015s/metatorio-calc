@@ -8,6 +8,10 @@ use crate::{FactoryId, MechanicId, ProjectId, UniverseId, analysis::AnalysisScop
 use metatorio_core::mechanic::{MechanicComponents, MechanicKind};
 use metatorio_core::{Fuel, IdWithQuality, Mechanic, ModuleConfig};
 use metatorio_ecs::{Entity, World};
+use std::sync::{Arc, LazyLock};
+
+mod edit;
+pub(super) use edit::{apply, repair};
 
 /// Borrow one sparse column together with each row's stable address.
 /// Includes disabled rows. Iteration order is not document order.
@@ -36,19 +40,44 @@ pub fn rows<T: Send + Sync + 'static>(
     })
 }
 
+/// Share a module loadout across snapshots and duplicates. A World column
+/// detaches in pages, but a single tower edit should only copy one loadout.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InstalledModules(Arc<ModuleConfig>);
+
+impl InstalledModules {
+    pub fn value(&self) -> &ModuleConfig {
+        &self.0
+    }
+
+    fn new(value: ModuleConfig) -> Self {
+        static EMPTY: LazyLock<Arc<ModuleConfig>> = LazyLock::new(Default::default);
+        if value.modules.is_empty() && value.beacons.is_empty() {
+            Self(Arc::clone(&EMPTY))
+        } else {
+            Self(Arc::new(value))
+        }
+    }
+
+    fn edit(&mut self) -> &mut ModuleConfig {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
 // Different meanings of IdWithQuality (or String, Option<i32>, ...) must
 // never address the same column. Associate each role with its concrete
 // column once. This layer does not know which kinds use that column.
 macro_rules! columns {
-    ($( $field:ident: $column:ident($ty:ty) ),+ $(,)?) => {
-        $(
+    ($( $field:ident: $column:ident $(($ty:ty))? ),+ $(,)?) => {
+        $( $(
             #[doc = concat!("Stored ", stringify!($field), " of a local production mechanism.")]
-            #[derive(Clone, Debug)]
+            #[derive(Clone, Debug, PartialEq)]
             pub struct $column($ty);
             impl $column {
+                fn new(value: $ty) -> Self { Self(value) }
                 pub fn value(&self) -> &$ty { &self.0 }
             }
-        )+
+        )? )+
 
         /// Borrow installed roles without cloning the row or its module
         /// vectors. A stale handle or a cargo row has no local components.
@@ -65,7 +94,7 @@ macro_rules! columns {
             $( let $field = world.reader::<$column>(); )+
             move |entity| Some(MechanicComponents {
                 kind: *kind(entity)?,
-                $( $field: $field(entity).map(|v| &v.0), )+
+                $( $field: $field(entity).map($column::value), )+
             })
         }
 
@@ -76,8 +105,8 @@ macro_rules! columns {
             let switching = previous.is_some_and(|old| old != data.kind);
             $(
                 if let Some(v) = data.$field {
-                    if previous.is_none() || world.get::<$column>(entity).is_none_or(|old| old.0 != *v) {
-                        world.insert(entity, $column(v.clone()));
+                    if previous.is_none() || world.get::<$column>(entity).is_none_or(|old| old.value() != v) {
+                        world.insert(entity, $column::new(v.clone()));
                     }
                 } else if switching {
                     world.remove::<$column>(entity);
@@ -98,7 +127,7 @@ macro_rules! columns {
 columns! {
     machine: Machine(IdWithQuality),
     recipe: Recipe(IdWithQuality),
-    modules: InstalledModules(ModuleConfig),
+    modules: InstalledModules,
     fuel: FuelSlot(Option<Fuel>),
     item: Item(IdWithQuality),
     accumulator: Accumulator(IdWithQuality),

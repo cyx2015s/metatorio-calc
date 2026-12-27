@@ -3,7 +3,7 @@
 use super::*;
 use crate::prototype::effective_module_slots;
 use crate::settings::{SettingField as _, fields};
-use metatorio_core::{DualVar, IdWithQuality};
+use metatorio_core::{DualVar, IdWithQuality, mechanic::MechanicComponents};
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord};
 use metatorio_data::{
     CraftingMachineComponent, MiningDrillComponent, RecipeComponent, ResourceEntityComponent,
@@ -21,48 +21,35 @@ impl Edit<'_> {
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
         let (compat, clamp) = mechanic_repair_needs(&action);
-        let preferences = if compat && store.is_some() {
-            self.setting::<crate::settings::fields::MachinePreferences>(project, Some(scope))?
-                .clone()
-        } else {
-            Vec::new()
-        };
         let key = (project, scope, mechanic);
-        let mut pending = self.read_row(key)?;
-        let row = match &mut pending {
-            row::Row::Factory(_, entry) => &mut entry.mechanic,
-            row::Row::Universe(_, entry) => {
-                let LocatedMechanic::Local(local) = &mut entry.mechanic else {
-                    return Err(RuntimeError::InvalidValue(
-                        "轨道货运不支持普通机制编辑".into(),
-                    ));
-                };
-                &mut local.mechanic
+        let changed = self.edit_local(key, |w, id, state, before| {
+            if !mechanism::apply(w, id, mechanic, before, action, store)? {
+                return Ok(false);
             }
-        };
-        // A new machine may fall back to the one already in use.
-        // Only this operation can turn the original change into a no-op.
-        let before = (compat && clamp && store.is_some()).then(|| row.clone());
-        if !apply_mechanic_action(mechanic, row, action, store)? {
+            let Some(store) = store.filter(|_| compat || clamp) else {
+                return Ok(true);
+            };
+            let current = mechanism::query(w, id).expect("edited local roles");
+            let selected = if compat {
+                let prefs = state.setting::<fields::MachinePreferences>(project, Some(scope))?;
+                select_machine(current, store, prefs)
+            } else {
+                None
+            };
+            if !clamp && selected.is_none() {
+                return Ok(true);
+            }
+            let machine = selected.as_ref().or(current.machine).expect("machine role");
+            let max = effective_module_slots(store, &machine.id, &machine.quality);
+            // Only a machine edit can fall back to the original machine
+            // and leave the row unchanged. A real slot clamp still counts.
+            let restored = clamp && before.machine == Some(machine);
+            let trimmed = mechanism::repair(w, id, selected, max);
+            Ok(!restored || trimmed)
+        })?;
+        if !changed {
             return Ok(Outcome::none());
         }
-
-        if let Some(store) = store
-            && (compat || clamp)
-        {
-            let replaced = compat && select_machine(row, store, &preferences);
-            if replaced || clamp {
-                let fields = row.components_mut();
-                if let (Some(machine), Some(config)) = (fields.machine, fields.modules) {
-                    truncate(config, machine, store);
-                }
-            }
-        }
-
-        if before.as_ref() == Some(row) {
-            return Ok(Outcome::none());
-        }
-        self.write_row(key, &pending)?;
         let mut outcome = Outcome::meta(project);
         match scope {
             AnalysisScope::Factory(factory) => {
@@ -101,26 +88,21 @@ impl Edit<'_> {
     }
 }
 
-fn truncate(config: &mut ModuleConfig, machine: &IdWithQuality, store: &PrototypeStore) {
-    let max = effective_module_slots(store, &machine.id, &machine.quality);
-    config.modules.truncate(max);
-}
-
 // A compatible machine always wins. Otherwise prefer the first compatible
 // user preference, then the fastest machine, breaking ties by prototype ID.
 fn choose(
-    current: &mut IdWithQuality,
+    current: &IdWithQuality,
     store: &PrototypeStore,
     prefs: &[IdWithQuality],
     score: impl Fn(PrototypeRecord<'_>) -> Option<f64>,
-) -> bool {
+) -> Option<IdWithQuality> {
     if !current.id.is_empty()
         && store
             .get(PrototypeGroup::Entity, &current.id)
             .and_then(&score)
             .is_some()
     {
-        return false;
+        return None;
     }
     let preferred = prefs.iter().find_map(|p| {
         let record = store.get(PrototypeGroup::Entity, &p.id)?;
@@ -137,40 +119,43 @@ fn choose(
             })
             .map(|(r, _)| r)
     });
-    let Some(record) = candidate else {
-        return false;
+    let quality = if current.quality.is_empty() {
+        "normal"
+    } else {
+        &current.quality
     };
-    current.id.clone_from(&record.name);
-    if current.quality.is_empty() {
-        current.quality = "normal".into();
-    }
-    true
+    Some(IdWithQuality::new(&candidate?.name, quality))
 }
 
-fn select_machine(row: &mut Mechanic, store: &PrototypeStore, prefs: &[IdWithQuality]) -> bool {
-    match row {
-        Mechanic::Recipe(m) => {
+fn select_machine(
+    row: MechanicComponents<'_>,
+    store: &PrototypeStore,
+    prefs: &[IdWithQuality],
+) -> Option<IdWithQuality> {
+    let current = row.machine?;
+    match (row.recipe, row.resource) {
+        (Some(selected), _) => {
             let recipe = store
-                .get(PrototypeGroup::Recipe, &m.recipe.id)
+                .get(PrototypeGroup::Recipe, &selected.id)
                 .and_then(|r| r.component::<RecipeComponent>());
-            choose(&mut m.machine, store, prefs, |record| {
+            choose(current, store, prefs, |record| {
                 let machine = match recipe {
-                    Some(recipe) => record.candidate_for_recipe(&m.recipe.id, recipe)?,
+                    Some(recipe) => record.candidate_for_recipe(&selected.id, recipe)?,
                     None => record.component::<CraftingMachineComponent>()?,
                 };
                 Some(machine.crafting_speed)
             })
         }
-        Mechanic::Mining(m) => {
+        (_, Some(selected)) => {
             let resource = store
-                .get(PrototypeGroup::Entity, &m.resource)
+                .get(PrototypeGroup::Entity, selected)
                 .and_then(|r| r.component::<ResourceEntityComponent>());
-            choose(&mut m.machine, store, prefs, |record| {
+            choose(current, store, prefs, |record| {
                 let drill = record.component::<MiningDrillComponent>()?;
                 (drill.supports_resource(resource?) == Some(true)).then_some(0.)
             })
         }
-        _ => false,
+        _ => None,
     }
 }
 

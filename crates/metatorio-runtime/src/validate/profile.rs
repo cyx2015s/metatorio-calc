@@ -134,6 +134,19 @@ pub(crate) fn check_located_profile_row(
     }
 }
 
+pub(crate) fn check_profile_content(
+    store: &PrototypeStore,
+    row: crate::state::read::ReadRow<'_>,
+) -> Result<(), RuntimeError> {
+    use crate::state::read::ReadContent;
+    let issue = match row.content {
+        ReadContent::Local(local) => row_issue(store, local.references()),
+        ReadContent::RocketExport(m) | ReadContent::OrbitalDrop(m) => {
+            retired(store, PrototypeGroup::Item, &m.item.id)
+        }
+    };
+    row_result(row.id, issue)
+}
 // Check original terms before they can cancel or become a free source.
 // Only known restrictions matter: an unrelated missing mod remains editable.
 fn check_flows<'a>(
@@ -163,20 +176,13 @@ pub(crate) fn scope_profile(
     scope: crate::state::read::ReadScope<'_>,
     preserve: bool,
 ) -> Result<(), RuntimeError> {
-    use crate::state::read::ReadContent;
     let targets = (0..scope.target_count()).map(|i| scope.target(i).1);
     let prices = (0..scope.external_input_count()).map(|i| scope.external_input(i).1);
     let terms = (0..scope.expression_count()).flat_map(|i| scope.terms(i).map(|(_, flow, _)| flow));
     check_flows(store, targets.chain(prices).chain(terms))?;
     if preserve {
         for row in scope.rows().filter(|r| r.enabled) {
-            let issue = match row.content {
-                ReadContent::Local(local) => row_issue(store, local.references()),
-                ReadContent::RocketExport(m) | ReadContent::OrbitalDrop(m) => {
-                    retired(store, PrototypeGroup::Item, &m.item.id)
-                }
-            };
-            row_result(row.id, issue)?;
+            check_profile_content(store, row)?;
         }
     }
     Ok(())

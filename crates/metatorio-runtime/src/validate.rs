@@ -29,7 +29,8 @@ mod category;
 mod module_edit;
 mod profile;
 pub(crate) use profile::{
-    check_located_profile_row, factory_profile, scope_profile, universe_profile,
+    check_located_profile_row, check_profile_content, factory_profile, scope_profile,
+    universe_profile,
 };
 pub use profile::{check_profile_factory, check_profile_row};
 
@@ -318,7 +319,7 @@ pub fn configured_machine(
         }
         _ => {}
     }
-    burner_choice(store, id, row, fuel)
+    burner_choice(store, id, row.components(), fuel)
 }
 
 /// Check the prospective fuel before a typed edit mutates the card. An empty
@@ -326,10 +327,9 @@ pub fn configured_machine(
 pub(crate) fn burner_choice(
     store: &PrototypeStore,
     id: MechanicId,
-    row: &Mechanic,
+    fields: metatorio_core::mechanic::MechanicComponents<'_>,
     fuel: &Fuel,
 ) -> Result<(), RuntimeError> {
-    let fields = row.components();
     let (Some(machine), Some(burner)) = (fields.machine, fields.burner(store)) else {
         return Ok(());
     };
