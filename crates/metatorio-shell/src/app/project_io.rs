@@ -119,11 +119,37 @@ enum Destination {
     Selected,
 }
 
+impl Source {
+    fn writable_project(&self) -> Option<ProjectId> {
+        match self.projects.as_slice() {
+            [project] if self.binding == Binding::Current => Some(*project),
+            _ => None,
+        }
+    }
+}
+
+/// Same lock order and binding test as saving. Closed projects may retain
+/// their source for undo but have no place in the active desktop snapshot.
+pub(super) fn project_paths(
+    state: &AppState,
+    runtime: &Runtime,
+) -> Result<Vec<(ProjectId, String)>, String> {
+    Ok(state
+        .files_for(runtime)?
+        .sources
+        .iter()
+        .filter_map(|(path, source)| {
+            let project = source.writable_project()?;
+            runtime.state().project_entity(project)?;
+            Some((project, path.clone()))
+        })
+        .collect())
+}
+
 impl Files {
     fn destination(&self, project: ProjectId) -> Option<(String, DiskVersion)> {
         self.sources.iter().find_map(|(path, source)| {
-            (source.binding == Binding::Current && source.projects == [project])
-                .then(|| (path.clone(), source.version))
+            (source.writable_project() == Some(project)).then(|| (path.clone(), source.version))
         })
     }
 
@@ -434,11 +460,16 @@ async fn persist_with(
                 // Even a previously clean project needs attention when
                 // its saved copy has been replaced by an outside writer.
                 if bound.is_some() {
-                    with_runtime(state, |runtime| {
+                    let changed = with_runtime(state, |runtime| {
                         same_workspace(runtime)?;
+                        let was_dirty = runtime.state().dirty_projects.contains(&project);
                         runtime.mark_unsaved(project);
-                        Ok(())
+                        Ok(!was_dirty && runtime.state().dirty_projects.contains(&project))
                     })?;
+                    drop(gate);
+                    if changed {
+                        emit(&host, "document-changed", None::<u64>);
+                    }
                 }
                 return Err(format!("保存工程「{path}」失败：{error}"));
             }
@@ -456,14 +487,18 @@ async fn persist_with(
             Some(view) => (view.revision(), view.export_project(project).map_err(|e| e.to_string())? == snapshot.projects[0]),
             None => (saved_at, true),
         };
+        let mut metadata_changed = false;
         let closed = with_runtime(state, |runtime| {
             same_workspace(runtime)?;
             let revision = runtime.state().project_revision(project).map_err(|e| e.to_string())?;
-            let unchanged = same_content && revision <= checked_at && check(runtime).is_ok();
+            let remains_dirty = !same_content || revision > checked_at || check(runtime).is_err();
             // A successful Save As switches future writes even if an edit is queued.
             let saved_path = project_path_text(&actual).map_err(|e| e.to_string())?;
             state.files_for(runtime)?.bind(saved_path, &[project], false, version);
-            if !unchanged {
+            let was_dirty = runtime.state().dirty_projects.contains(&project);
+            // Save As can change just the destination, even for a clean file.
+            metadata_changed = bound.is_none() || was_dirty != remains_dirty;
+            if remains_dirty {
                 runtime.mark_unsaved(project);
                 if close {
                     return Err("保存期间项目已修改，已保留项目，请重新保存后关闭。".to_owned());
@@ -481,15 +516,19 @@ async fn persist_with(
                 source.binding = Binding::Closed;
             }
             Ok(Some(result))
-        })?;
+        });
         // A cancelled IPC waiter cannot cancel an in-flight file replacement.
         // Keep the matching close notification with its writer. Release every
         // lock before notifying and never sample a later edit's revision.
         drop(gate);
-        if let Some(receipt) = &closed && receipt.changed {
+        if let Ok(Some(receipt)) = &closed && receipt.changed {
             emit(&host, "document-changed", receipt.revision);
+        } else if metadata_changed {
+            // A save alone never advances the document cursor. Ask all
+            // windows to read the latest status, including after an MCP save.
+            emit(&host, "document-changed", None::<u64>);
         }
-        Ok(closed)
+        closed
     })
     .await
     .map_err(|e| e.to_string())?

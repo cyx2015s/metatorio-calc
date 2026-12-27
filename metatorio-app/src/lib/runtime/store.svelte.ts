@@ -56,7 +56,6 @@ import {
   takeProjectOpenRequests,
   pickProjectSavePath,
   prototypeDetail,
-  projectSavePath,
   milestonesOrdered,
   productivity,
   implicitSources,
@@ -120,6 +119,26 @@ function planKey(project: ProjectId | null, factory: FactoryId | null, universe?
   return `${universe != null ? "universe:" : ""}${project}:${universe ?? factory}`;
 }
 
+// A file binding authorizes an in-place save. Validate the entire list
+// against the same World publication before changing the cursor or paths.
+function projectFiles(document: AppDocument, reply: Awaited<ReturnType<typeof syncDocument>>) {
+  if (!Array.isArray(reply.dirty_projects) || !Array.isArray(reply.project_paths)) return;
+  const live = new Set(document.projects.map(p => p.id));
+  const dirty = new Set<ProjectId>();
+  for (const id of reply.dirty_projects) {
+    if (!live.has(id) || dirty.has(id)) return;
+    dirty.add(id);
+  }
+  const paths = new Map<ProjectId, string>();
+  for (const pair of reply.project_paths) {
+    if (!Array.isArray(pair) || pair.length !== 2) return;
+    const [id, path] = pair;
+    if (!live.has(id) || paths.has(id) || typeof path !== "string" || !path) return;
+    paths.set(id, path);
+  }
+  return {dirty, paths};
+}
+
 class RuntimeStore {
   // Published documents are immutable. Only the root is reactive. Never
   // wrap all entries in proxies or mutate a previously accepted snapshot.
@@ -168,8 +187,9 @@ class RuntimeStore {
   universeSolveDiagnostic=$state<RuntimeDiagnostic|null>(null);
   private universeSolveCache = new Map<string, UniverseSolveResult>();
   private universeSolveGeneration = 0;
-  /** 项目 id → 保存路径（记忆路径，未保存过无条目）。 */
-  projectPaths = $state<Map<ProjectId, string>>(new Map());
+  // Published by the host with the document, even on a same-revision save.
+  private projectPaths = $state.raw<Map<ProjectId, string>>(new Map());
+  private dirtyProjects = $state.raw<ReadonlySet<ProjectId>>(new Set());
   solve = $state<SolveResult | null>(null);
   solveError = $state<string | null>(null);
   solveDiagnostic = $state<RuntimeDiagnostic | null>(null);
@@ -185,7 +205,6 @@ class RuntimeStore {
   private milestonesGeneration = 0;
   private productivityGeneration = 0;
   private accessibilityGeneration = $state(0);
-  private pathsGeneration = 0;
   revision = $state(0);
   busy = $state(false);
   openingProjectPath = $state<string | null>(null);
@@ -381,6 +400,8 @@ class RuntimeStore {
     });
     // 外部（MCP dispatch）改动文档后，拉取最新快照，实现「外部 agent + 用户」
     // 在同一个界面上实时并存协同。
+    // A null notification requests a fresh read of file bindings and dirty
+    // status. A successful save need not change any document field.
     const subscribed = onDocumentChanged((revision) => {
       if (typeof revision === 'number') {
         this.revision = Math.max(this.revision, revision);
@@ -481,8 +502,10 @@ class RuntimeStore {
       const newSession = !!this.session && this.session !== reply.session;
       const shared = newSession ? mergeDocument(null, null, reply) : mergeDocument(this.document, base, reply);
       if (!shared) return;
+      const files = projectFiles(shared, reply);
+      if (!files) return;
       const versions = solveVersions(shared, reply, beforeFactory, beforeUniverse);
-      if (versions) return {shared, newSession, ...versions};
+      if (versions) return {shared, newSession, files, ...versions};
     };
     let publication = merge();
     if (!publication) {
@@ -505,6 +528,8 @@ class RuntimeStore {
     }
     this.publishedRevision = reply.revision;
     this.session = reply.session;
+    this.projectPaths = publication.files.paths;
+    this.dirtyProjects = publication.files.dirty;
     this.inspectionCatalog = reply.inspection_catalog ?? [];
     this.implicitFactoryQuality = reply.implicit_factory_quality?.length
       ? new Map(reply.implicit_factory_quality.map(([p, f, level]) => [`${p}:${f}`, level]))
@@ -585,8 +610,6 @@ class RuntimeStore {
       && beforeImplicit !== factoryImplicitSignature(this.document, this.selectedProjectId, this.selectedFactoryId)) {
       this.refreshImplicitSources().catch(() => {});
     }
-    this.refreshProjectPaths().catch(() => {});
-
   }
 
   /** Capture at open/focus time. Never synthesize from the latest dispatch
@@ -786,7 +809,6 @@ class RuntimeStore {
       this.localPlans.clear();
       this.autoPlanProgressByFactory = {};
       this.latestAutoPlanRuns.clear();
-      this.projectPaths = new Map();
       this.refreshContexts().catch(() => {});
       // Also retire an offline editor with no installed game on either side.
       if (this.selectedProjectId != null) projects.add(this.selectedProjectId);
@@ -1002,7 +1024,6 @@ class RuntimeStore {
         const opened = await openProjectFile(path);
         this.rememberImportWarnings(opened.path, opened.notices);
         await this.refresh();
-        await this.refreshProjectPaths();
         const project = opened.projects.at(-1);
         if (project == null) throw new Error(`工程「${path}」没有可打开的项目`);
         await this.selectProject(project);
@@ -1036,40 +1057,31 @@ class RuntimeStore {
   }
 
   async saveCurrentProject(): Promise<boolean> {
-    this.busy = true;
     const project = this.requireProject();
-    try {
-      // 没有记忆路径时先走「另存为」（后端 SaveProject 命令对无路径会报错，
-      // 不再像过去那样靠 Tauri 命令返回 null 来区分）。
-      if (this.projectSavePath(project) == null) return await this.saveProjectAs();
-      await this.send({ scope: "application", action: { "save-project": { project } } });
-      await this.refreshProjectPaths();
-      return true;
-    } catch (error) {
-      this.setOperationError(error);
-      throw error;
-    } finally {
-      this.busy = false;
-    }
+    if (this.projectSavePath(project) == null) return this.saveProjectAs();
+    await this.send({ scope: "application", action: { "save-project": { project } } }, this.captureEdit(project));
+    return true;
   }
 
   async saveProjectAs(): Promise<boolean> {
-    this.busy = true;
     const project = this.requireProject();
+    // External clients can edit or replace the workspace while the native
+    // file picker is open. Keep the identity the user chose to save.
+    const expected = this.captureEdit(project);
+    this.busy = true;
     try {
       const path = await pickProjectSavePath();
       if (!path) return false;
       await this.send({
         scope: "application",
         action: { "save-project-as": { project, path } },
-      });
-      await this.refreshProjectPaths();
+      }, expected);
       return true;
     } catch (error) {
       this.setOperationError(error);
       throw error;
     } finally {
-      this.busy = false;
+      this.busy = this.pendingSends > 0;
     }
   }
 
@@ -1300,22 +1312,13 @@ class RuntimeStore {
     }, expected);
   }
 
-  /** 项目保存位置（记忆路径；null = 尚未保存过）。 */
+  /** 只有已绑定且允许自动写回的项目才有保存位置。 */
   projectSavePath(project: ProjectId): string | null {
     return this.projectPaths.get(project) ?? null;
   }
 
-  /** 刷新全部项目的保存路径缓存（保存/导入后调用）。 */
-  async refreshProjectPaths(): Promise<void> {
-    const generation = ++this.pathsGeneration;
-    const projects = this.document?.projects ?? [];
-    const entries = await Promise.all(
-      projects.map(async (project) => [project.id, await projectSavePath(project.id)] as const),
-    );
-    if (generation !== this.pathsGeneration) return;
-    this.projectPaths = new Map(
-      entries.filter((entry): entry is readonly [ProjectId, string] => entry[1] != null),
-    );
+  projectUnsaved(project: ProjectId): boolean {
+    return this.dirtyProjects.has(project);
   }
 
   async addFactory(name: string, expected?: EditGuard): Promise<void> {

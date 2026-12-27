@@ -13,7 +13,6 @@
     DualVar,
     Location,
     MechanicKind,
-    ProjectDocument,
   } from "$lib/runtime/types";
   import HoverIcon from "$lib/ui/HoverIcon.svelte";
   import LocationIcon from "$lib/ui/LocationIcon.svelte";
@@ -424,96 +423,25 @@
     return used ? "自动规划已写入 " + used + " 条机制，复算未通过。请检查目标和外部输入。" : null;
   });
 
-  // ── 项目未保存 revision 追踪 ────────────────────────────────────
-  type SavedProjectTracker = {
-    savedRevision: number;
-    editRevision: number;
-    savedRef: ProjectDocument;
-    lastRef: ProjectDocument;
-  };
-  let projectTrackers = $state<Map<number, SavedProjectTracker>>(new Map());
+  const projectUnsaved = $derived(!!project && runtime.projectUnsaved(project.id));
 
-  $effect(() => {
-    const projects = runtime.document?.projects ?? [];
-    const rev = runtime.revision;
-    const next = new Map<number, SavedProjectTracker>();
-    let changed = projects.length !== projectTrackers.size;
-    for (const p of projects) {
-      const existing = projectTrackers.get(p.id);
-      if (!existing) {
-        changed = true;
-        next.set(p.id, {
-          savedRevision: rev,
-          editRevision: rev,
-          savedRef: p,
-          lastRef: p,
-        });
-      } else if (existing.lastRef !== p) {
-        changed = true;
-        next.set(p.id, {
-          savedRevision: existing.savedRevision,
-          editRevision: rev,
-          savedRef: existing.savedRef,
-          lastRef: p,
-        });
+  async function saveProjectAction(saveAs: boolean) {
+    if (!project || runtime.busy) return;
+    const id = project.id;
+    try {
+      const ok = await (saveAs ? runtime.saveProjectAs() : runtime.saveCurrentProject());
+      if (!ok) return;
+      if (runtime.projectUnsaved(id)) {
+        showNotice("已写入保存时的版本，仍有未保存的更改。", "warn");
       } else {
-        next.set(p.id, existing);
-      }
-    }
-    if (changed) projectTrackers = next;
-  });
-
-  function markProjectSaved(projectId: number) {
-    const current = runtime.document?.projects.find((item) => item.id === projectId);
-    if (!current) return;
-    const next = new Map(projectTrackers);
-    const rev = runtime.revision;
-    next.set(projectId, {
-      savedRevision: rev,
-      editRevision: rev,
-      savedRef: current,
-      lastRef: current,
-    });
-    projectTrackers = next;
-  }
-
-  let projectUnsaved = $derived.by(() => {
-    if (!project) return false;
-    const tracker = projectTrackers.get(project.id);
-    if (!tracker) return false;
-    return (
-      tracker.editRevision !== tracker.savedRevision ||
-      tracker.lastRef !== tracker.savedRef
-    );
-  });
-
-  async function saveCurrentProjectAction() {
-    if (!project || runtime.busy) return;
-    const targetId = project.id;
-    try {
-      const ok = await runtime.saveCurrentProject();
-      if (ok) {
-        markProjectSaved(targetId);
-        showNotice("项目已保存");
+        showNotice(saveAs ? "项目已另存为" : "项目已保存");
       }
     } catch {
       /* lastError 已由 runtime 展示 */
     }
   }
-
-  async function saveProjectAsAction() {
-    if (!project || runtime.busy) return;
-    const targetId = project.id;
-    try {
-      const ok = await runtime.saveProjectAs();
-      if (ok) {
-        markProjectSaved(targetId);
-        showNotice("项目已另存为");
-      }
-    } catch {
-      /* lastError 已由 runtime 展示 */
-    }
-  }
+  const saveCurrentProjectAction = () => saveProjectAction(false);
+  const saveProjectAsAction = () => saveProjectAction(true);
 
   // ── 栏宽拖拽与折展 ────────────────────────────────────────────
   function toggleLeftRail() {

@@ -3728,12 +3728,14 @@ async fn finish_dispatch(
         outcome.notices = diagnostics;
     } else if matches!(
         outcome.commands.as_slice(),
-        [RuntimeCommand::AutoPlan { .. }]
+        [RuntimeCommand::AutoPlan { .. }
+            | RuntimeCommand::SaveProject { .. }
+            | RuntimeCommand::Persist { path: Some(_), .. }]
     ) && solve.is_none()
         && universe_solve.is_none()
     {
-        // Return a planning rejection to the requesting editor. A persistence
-        // failure must never suppress a successful solve of committed rows.
+        // An explicit save must report rejection to the editor. An autosave
+        // failure must never suppress the receipt of an already committed edit.
         return Err(diagnostics
             .into_iter()
             .last()
@@ -3745,28 +3747,36 @@ async fn finish_dispatch(
     Ok(outcome)
 }
 
-async fn read_document<T, F>(
-    host: &Arc<dyn Host>,
-    pin: impl FnOnce(&Runtime) -> F + Send + 'static,
-) -> Result<T, String>
-where
-    F: FnOnce() -> T,
-    T: Send + 'static,
-{
-    let host = host.clone();
-    tokio::task::spawn_blocking(move || {
-        let task = with_runtime(host.state(), |r| Ok(pin(r)))?;
-        Ok(task())
-    })
-    .await
-    .map_err(|error| error.to_string())?
+/// Desktop snapshot. Keep host-local destinations out of the document and
+/// the portable runtime. Paths change independently of document revision.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkspaceSync {
+    #[serde(flatten)]
+    pub snapshot: metatorio_runtime::DocumentSync,
+    pub project_paths: Vec<(ProjectId, String)>,
 }
 
 pub async fn sync_document(
     host: &Arc<dyn Host>,
     base: Option<u64>,
-) -> Result<metatorio_runtime::DocumentSync, String> {
-    read_document(host, move |runtime| runtime.sync_task(base)).await
+) -> Result<WorkspaceSync, String> {
+    let host = host.clone();
+    tokio::task::spawn_blocking(move || {
+        let state = host.state();
+        let (task, project_paths) = with_runtime(state, |runtime| {
+            Ok((
+                runtime.sync_task(base),
+                project_io::project_paths(state, runtime)?,
+            ))
+        })?;
+        Ok(WorkspaceSync {
+            snapshot: task(),
+            project_paths,
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// A read for the settings panel. Never mix a fresh derived limit with
@@ -3935,7 +3945,7 @@ mod tests {
             .unwrap()
             .edit_guard(project)
             .unwrap();
-        let before = sync_document(&host, None).await.unwrap();
+        let before = sync_document(&host, None).await.unwrap().snapshot;
         let at = |sync: &metatorio_runtime::DocumentSync| {
             Some(DispatchGuard::History(DocumentCursor {
                 session: sync.session.clone(),
@@ -3958,7 +3968,7 @@ mod tests {
 
         // A second client pushes an edit in a different project.
         let second = dispatch(&host, add("B")).await.unwrap();
-        let mut both = sync_document(&host, None).await.unwrap();
+        let mut both = sync_document(&host, None).await.unwrap().snapshot;
         assert_eq!(both.revision, first.revision + 1);
         assert_eq!(both.revision, second.revision);
         let original = both.session.clone();
@@ -3977,10 +3987,10 @@ mod tests {
             desktop(at(sync), AppMessage::History(action))
         };
         assert!(step(&both, Undo).await.unwrap().changed);
-        let one = sync_document(&host, None).await.unwrap();
+        let one = sync_document(&host, None).await.unwrap().snapshot;
         assert!(one.history.can_redo);
         assert!(step(&one, Undo).await.unwrap().changed);
-        let empty = sync_document(&host, None).await.unwrap();
+        let empty = sync_document(&host, None).await.unwrap().snapshot;
         assert!(empty.history.can_redo);
         assert_eq!(
             host.state()

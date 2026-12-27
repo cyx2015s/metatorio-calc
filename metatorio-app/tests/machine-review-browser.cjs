@@ -26,14 +26,31 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
     const guard = () => ({ session: 'review', project: p.id, revision: probe.revision, context_generation: probe.game });
     const diagnostic = message => ({ code: 'incompatible-machine', message, no_provider: [], no_consumer: [], flows: [] });
     const ipc = window.__TAURI_INTERNALS__, base = ipc.invoke;
+    // Solver stamps advance per scope, independently of the global
+    // publication. In particular, renaming a sibling does not invalidate
+    // the checked rows or the draft's original guard.
+    const stamps = new Map();
+    function versions() {
+      const current = window.__scopeVersions(doc);
+      for (const [kind, entries] of Object.entries(current)) {
+        for (const entry of entries) {
+          const [, id] = entry;
+          const key = kind + '/' + id;
+          const rows = JSON.stringify(p[kind].find(scope => scope.id === id).mechanics);
+          if (stamps.get(key)?.rows !== rows) stamps.set(key, {rows, since: probe.revision});
+          entry[2] = stamps.get(key).since;
+        }
+      }
+      return current;
+    }
     let previous;
     const history = () => ({ can_undo: !!previous, can_redo: false, undo_label: previous && '禁用冲突设备' });
     ipc.invoke = async (cmd, args) => {
       if (cmd === 'project_save_path') return probe.path;
       if (cmd === 'sync_document') return {
         session: 'review', revision: probe.revision, history: history(), context_generations: [[1, probe.game]],
-        offline_generations: [],
-        solve_generations: window.__scopeVersions(doc, probe.revision),
+        dirty_projects: [], project_paths: probe.path ? [[p.id, probe.path]] : [], offline_generations: [],
+        solve_generations: versions(),
         update: { kind: 'full', document: structuredClone(doc) },
       };
       if (cmd === 'solve_universe') return {

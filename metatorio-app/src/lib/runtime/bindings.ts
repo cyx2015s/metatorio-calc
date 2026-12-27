@@ -43,7 +43,7 @@ export const commands = {
 	generateFactoryBlueprint: (project: ProjectId, factory: FactoryId, options: BlueprintGenerateOptions_Deserialize | null) => __TAURI_INVOKE<BlueprintExportResult_Serialize>("generate_factory_blueprint", { project, factory, options }),
 	analyzeFactoryClusters: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<FactoryClusterReport>("analyze_factory_clusters", { project, factory }),
 	universeSources: (request: PreviewRequest_Deserialize) => __TAURI_INVOKE<LocatedDualVar_Serialize[]>("universe_sources", { request }),
-	syncDocument: (base: number | null) => __TAURI_INVOKE<DocumentSync_Serialize>("sync_document", { base }),
+	syncDocument: (base: number | null) => __TAURI_INVOKE<WorkspaceSync_Serialize>("sync_document", { base }),
 	accessibility: (project: ProjectId, target: AnalysisScope | null) => __TAURI_INVOKE<Accessible[]>("accessibility", { project, target }),
 	machineReview: (project: ProjectId, target: AnalysisScope) => __TAURI_INVOKE<MachineReview_Serialize>("machine_review", { project, target }),
 	effectiveQualityLimit: (expected: EditGuard, target: AnalysisScope | null) => __TAURI_INVOKE<string | null>("effective_quality_limit", { expected, target }),
@@ -1633,6 +1633,11 @@ export type DocumentSync_Deserialize = {
 	revision: number,
 	history: HistoryStatus_Deserialize,
 	/**
+	 *  Projects still awaiting a confirmed save. Writes can finish without
+	 *  advancing revision, so Current and every incremental reply include it.
+	 */
+	dirty_projects: ProjectId[],
+	/**
 	 *  Project IDs paired with their effective in-memory game version.
 	 *  No entry for unavailable games or a standalone document-only reader.
 	 */
@@ -1663,6 +1668,11 @@ export type DocumentSync_Serialize = {
 	inspection_catalog?: InspectionControl[],
 	revision: number,
 	history: HistoryStatus_Serialize,
+	/**
+	 *  Projects still awaiting a confirmed save. Writes can finish without
+	 *  advancing revision, so Current and every incremental reply include it.
+	 */
+	dirty_projects: ProjectId[],
 	/**
 	 *  Project IDs paired with their effective in-memory game version.
 	 *  No entry for unavailable games or a standalone document-only reader.
@@ -5553,6 +5563,28 @@ export type VirtualScienceMechanic_Serialize = {
 };
 
 export type WeightSource = "explicit" | "cursor" | "recipe" | "default";
+
+/**
+ *  Desktop snapshot. Keep host-local destinations out of the document and
+ *  the portable runtime. Paths change independently of document revision.
+ */
+export type WorkspaceSync = WorkspaceSync_Serialize | WorkspaceSync_Deserialize;
+
+/**
+ *  Desktop snapshot. Keep host-local destinations out of the document and
+ *  the portable runtime. Paths change independently of document revision.
+ */
+export type WorkspaceSync_Deserialize = {
+	project_paths: ([ProjectId, string])[],
+} & DocumentSync_Deserialize;
+
+/**
+ *  Desktop snapshot. Keep host-local destinations out of the document and
+ *  the portable runtime. Paths change independently of document revision.
+ */
+export type WorkspaceSync_Serialize = {
+	project_paths: ([ProjectId, string])[],
+} & DocumentSync_Serialize;
 
 /* Tauri Specta runtime */
 type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;

@@ -27,11 +27,13 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5366) }, async (browser, 
     api.invoke = async (command, args) => {
       if (command === 'sync_document') return {
         session: 'browser', revision, history, context_generations: [[1, 6]],
-        offline_generations: [],
+        dirty_projects: [], project_paths: [], offline_generations: [],
         solve_generations: window.__scopeVersions(doc),
         update: { kind: 'full', document: structuredClone(doc) },
       };
-      const action = args?.message?.action?.action?.planning;
+      const setting = args?.message?.action?.action;
+      const direct = setting?.['set-value'];
+      const action = setting?.planning ?? (direct?.field === 'ignore_surface_conditions' ? direct : null);
       if (command !== 'dispatch' || !action) return invoke(command, args);
       const guard = args.expected;
       if (guard?.project !== 1 || guard.revision !== revision || guard.context_generation !== 6) {
@@ -39,6 +41,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5366) }, async (browser, 
         throw Error('规划偏好已更新');
       }
       if (window.probe.reject) {
+        window.probe.rejected = structuredClone(action);
         const message = window.probe.reject;
         window.probe.reject = null;
         throw Error(message);
@@ -127,6 +130,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5366) }, async (browser, 
   await ignore.click();
   await idle();
   assert.equal(await ignore.isChecked(), false);
+  assert.deepEqual(await page.evaluate(() => window.probe.rejected), {field: 'ignore_surface_conditions', value: true});
 
   // An edit behind the picker changes what the same numeric row addresses.
   await swap.click();

@@ -233,7 +233,7 @@ function installServer({fixture, games}) {
           patch?.kind === 'scalar' ? scalarFactoryStamp : revision]],
         universes: (project.universes ?? []).map(u => [project.id, u.id, universeVersions.get(u.id) ?? 0]),
       };
-      const value = {session, revision, history, offline_generations:fixture?.offline_generations
+      const value = {session, revision, history, dirty_projects: [], project_paths: [], offline_generations:fixture?.offline_generations
           ?? (games && !versions.length ? [[project.id,44],[8,89]] : []),
         context_generations: versions, solve_generations, update,
         implicit_factory_quality: implicit() ? [[project.id, factory.id, 1]] : undefined};

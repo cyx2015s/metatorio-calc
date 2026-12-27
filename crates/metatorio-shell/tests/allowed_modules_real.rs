@@ -186,7 +186,7 @@ async fn allowed_modules_filters_by_machine_and_recipe() {
     ] {
         dispatch(&host, edit(action)).await.unwrap();
     }
-    let sync = sync_document(&host, None).await.unwrap();
+    let sync = sync_document(&host, None).await.unwrap().snapshot;
     let version = sync
         .context_generations
         .into_iter()

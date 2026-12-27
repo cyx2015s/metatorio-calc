@@ -9,6 +9,7 @@ struct FileHost {
     dir: tempfile::TempDir,
     errors: Mutex<Vec<serde_json::Value>>,
     revisions: Mutex<Vec<u64>>,
+    metadata: Mutex<Vec<bool>>,
     changed: tokio::sync::Notify,
 }
 
@@ -21,6 +22,16 @@ impl Host for FileHost {
     }
     fn emit(&self, event: &str, value: serde_json::Value) {
         if event == "document-changed" {
+            if value.is_null() {
+                // The lock observations are asserted in the uncontended case.
+                // An already queued writer may own the gate on other tests.
+                self.metadata.lock().unwrap().push(
+                    self.state.runtime.try_lock().is_ok()
+                        && self.state.project_files.try_lock().is_ok()
+                        && self.state.project_io.try_lock().is_ok(),
+                );
+                return;
+            }
             self.revisions.lock().unwrap().push(value.as_u64().unwrap());
             self.changed.notify_one();
             // A host can query the document or open another file from here.
@@ -63,6 +74,7 @@ fn fixture() -> (Arc<dyn Host>, Arc<FileHost>, ProjectId) {
         dir: tempfile::tempdir().unwrap(),
         errors: Mutex::default(),
         revisions: Mutex::default(),
+        metadata: Mutex::default(),
         changed: tokio::sync::Notify::new(),
     });
     let project = create(&file.state, "original");
@@ -179,7 +191,8 @@ async fn importing_a_copy_has_a_new_revision_and_no_automatic_destination() {
     assert_ne!(original, detached);
     let snapshot = crate::app::sync_document(&host, Some(before))
         .await
-        .unwrap();
+        .unwrap()
+        .snapshot;
     assert_eq!(snapshot.revision, before + 1);
     assert!(matches!(
         snapshot.update,
@@ -389,6 +402,57 @@ async fn returning_to_the_pinned_value_during_save_can_mark_it_clean() {
     assert!(!dirty(&file.state, p));
 }
 
+async fn file_status(host: &Arc<dyn Host>, base: u64) -> serde_json::Value {
+    let sync = crate::app::sync_document(host, Some(base)).await.unwrap();
+    let value = serde_json::to_value(sync).unwrap();
+    assert_eq!(value["revision"], base);
+    assert_eq!(value["update"]["kind"], "current");
+    value
+}
+
+#[tokio::test]
+async fn project_file_status_can_change_without_a_document_edit() {
+    use serde_json::json;
+    let (host, file, p) = fixture();
+    let first = file.dir.path().join("first.metatorio");
+    let second = file.dir.path().join("second.metatorio");
+    let base = file.state.runtime.lock().unwrap().state().revision;
+    let error = crate::app::dispatch_desktop(
+        &host,
+        None,
+        AppMessage::Application(ApplicationAction::SaveProject { project: p }),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.message.contains("尚无保存路径"));
+    let initial = file_status(&host, base).await;
+    assert_eq!(initial["dirty_projects"], json!([p]));
+    assert_eq!(initial["project_paths"], json!([]));
+
+    // A second Save As of an already clean file changes the binding alone.
+    for dest in [&first, &second] {
+        persist_project(&host, p, save_as(dest)).await.unwrap();
+        let current = file_status(&host, base).await;
+        assert_eq!(current["dirty_projects"], json!([]));
+        assert_eq!(
+            current["project_paths"],
+            json!([[p, canonical_destination(dest).unwrap()]])
+        );
+    }
+    let saved = fs::read(&second).unwrap();
+    fs::write(&second, b"outside writer").unwrap();
+    assert!(persist_project(&host, p, SaveTo::Current).await.is_err());
+    assert_eq!(fs::read(&second).unwrap(), b"outside writer");
+    assert_eq!(file_status(&host, base).await["dirty_projects"], json!([p]));
+
+    fs::write(&second, saved).unwrap();
+    persist_project(&host, p, SaveTo::Current).await.unwrap();
+    assert_eq!(file_status(&host, base).await["dirty_projects"], json!([]));
+    // Repaint hints carry no revision. The host can immediately re-read.
+    assert_eq!(*file.metadata.lock().unwrap(), [true; 4]);
+    assert!(file.revisions.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn late_save_does_not_mark_new_edits_clean_and_ignores_other_projects() {
     let (host, file, p) = fixture();
@@ -398,6 +462,9 @@ async fn late_save_does_not_mark_new_edits_clean_and_ignores_other_projects() {
     release.send(()).unwrap();
     task.await.unwrap().unwrap();
     assert!(dirty(&file.state, p));
+    let base = file.state.runtime.lock().unwrap().state().revision;
+    let pinned = file_status(&host, base).await;
+    assert_eq!(pinned["dirty_projects"], serde_json::json!([p]));
     assert_eq!(disk_name(&path), "original");
     assert_eq!(
         project_save_path(&file.state, p).unwrap(),
@@ -943,6 +1010,10 @@ async fn undo_after_saving_and_closing_allows_explicit_save_to_the_same_file() {
     dispatch(&host, AppMessage::History(HistoryAction::Undo))
         .await
         .unwrap();
+    let base = file.state.runtime.lock().unwrap().state().revision;
+    let restored = file_status(&host, base).await;
+    assert_eq!(restored["dirty_projects"], serde_json::json!([p]));
+    assert_eq!(restored["project_paths"], serde_json::json!([]));
     rename(&file.state, p, "restored");
     persist_project(&host, p, save_as(&path)).await.unwrap();
     assert_eq!(disk_name(&path), "restored");
@@ -976,6 +1047,18 @@ async fn migrated_quotes_are_opened_once_as_a_protected_copy_and_resave_cleanly(
     let again = open().await.unwrap();
     assert!(again.reused);
     assert_eq!(again.projects, [p]);
+    let error = crate::app::dispatch_desktop(
+        &host,
+        None,
+        AppMessage::Application(ApplicationAction::SaveProjectAs {
+            project: p,
+            path: source.to_string_lossy().into_owned(),
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.message.contains("另存"));
+    assert!(dirty(&file.state, p));
     assert_eq!(again.notices, opened.notices);
     assert!(
         persist_project(&host, p, save_as(&source))

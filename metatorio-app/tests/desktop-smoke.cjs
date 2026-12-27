@@ -122,7 +122,7 @@ async function editScopes(page) {
   await click(button(page, '项目默认'));
   assert.equal(await scale.inputValue(), 'seconds');
   await scale.selectOption('minutes', { force: true });
-  // Neither the local unit nor the already-dirty marker changes here.
+  // The project edit does not change this factory's local unit.
   // Wait for the project receipt before choosing the next edit target.
   await attached(page.locator('button[aria-label="撤销"][title*="项目设置"]'));
   await click(button(page, '当前工厂'));
@@ -139,10 +139,23 @@ async function editScopes(page) {
   await hasUnit(page, '/m');
   await attached(fields(page, 4));
   const dirty = page.locator('.project-trigger .unsaved-dot');
-  await attached(dirty);
   await click(page.locator('.project-trigger'));
   const save = page.getByRole('button', { name: /^保存项目/ });
+  await attached(save.and(page.locator(':not(:disabled)')));
   assert.ok((await save.getAttribute('title'))?.includes(project));
+  await dirty.waitFor({ state: 'detached' });
+  const automatic = fs.readFileSync(project);
+  assert.equal(JSON.parse(automatic).projects[0].settings.time_scale, 'minutes');
+
+  // Only touch this run's private copy. A clean project whose backing file
+  // changed needs attention again, even at the same document revision.
+  const outside = Buffer.concat([automatic, Buffer.from(' ')]);
+  fs.writeFileSync(project, outside);
+  await click(save);
+  await attached(dirty);
+  assert.deepEqual(fs.readFileSync(project), outside);
+  fs.writeFileSync(project, automatic);
+  await click(page.locator('.project-trigger'));
   await click(save);
   await dirty.waitFor({ state: 'detached' });
   const [saved] = JSON.parse(fs.readFileSync(project, 'utf8')).projects;

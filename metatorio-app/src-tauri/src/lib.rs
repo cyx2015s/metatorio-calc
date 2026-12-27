@@ -423,7 +423,7 @@ async fn generate_factory_blueprint(
 async fn sync_document(
     host: HostState<'_>,
     base: Option<u64>,
-) -> Result<metatorio_runtime::DocumentSync, String> {
+) -> Result<metatorio_shell::app::WorkspaceSync, String> {
     metatorio_shell::app::sync_document(&host_of(&host), base).await
 }
 

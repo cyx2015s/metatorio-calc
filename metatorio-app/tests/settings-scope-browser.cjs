@@ -46,7 +46,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
       if (cmd === 'sync_document') return {
         session: probe.session ?? 'scope', revision: probe.revision, history: { ...history },
         inspection_catalog: probe.controls, context_generations: document.projects.map(p => [p.id, probe.game]),
-        offline_generations: [],
+        dirty_projects: [], project_paths: [], offline_generations: [],
         solve_generations: versions(),
         update: { kind: 'full', document: structuredClone(document) },
       };

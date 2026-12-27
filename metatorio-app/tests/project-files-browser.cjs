@@ -20,7 +20,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5205) }, async (browser, 
         if (command === 'plugin:event|listen' && args.event === 'project-open-requested') listener = args.handler;
         if (command === 'take_project_open_requests') return pending.splice(0);
         if (command === 'pick_project_file') return window.__pickedFile ?? null;
-        if (command === 'project_save_path') return [...opened].find(([, ids]) => ids.includes(args.project))?.[0] ?? null;
+        if (command === 'sync_document') return {
+          ...await raw(command, args), project_paths: [...opened].map(([path, [project]]) => [project, path]),
+        };
         if (command === 'open_project_file') {
           const file = args.path;
           window.__fileCalls.push(file);
@@ -105,5 +107,174 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5205) }, async (browser, 
     await warnings.getByRole('button', {name: '关闭导入警告'}).click();
     await warnings.waitFor({state: 'detached'});
     assert.deepEqual(errors, []);
+    await page.close();
+    await fileStatus(browser, url);
     console.log('Project file browser passed: startup inbox, OS requests, loading, same-file focus, partial failures, missing context recovery, stale catalogs and dialog reuse.');
 }).catch(error => {console.error(error); process.exitCode = 1;});
+
+async function fileStatus(browser, url) {
+  const page = await browser.newPage({viewport: {width: 1600, height: 1000}});
+  const errors = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  await seed(page, 2);
+  await page.addInitScript(() => {
+    const doc = window.__layoutDocument;
+    doc.projects.push({...structuredClone(doc.projects[0]), id: 7, name: '未另存的新项目'});
+    const ipc = window.__TAURI_INTERNALS__, callbacks = new Map();
+    const {invoke, transformCallback} = ipc;
+    ipc.transformCallback = callback => {
+      const id = transformCallback(callback);
+      callbacks.set(id, callback);
+      return id;
+    };
+    const s = window.__status = {revision: 1, dirty: [7], paths: [[1, 'old.metatorio']], pathReads: 0};
+    ipc.invoke = async (command, args) => {
+      if (command === 'plugin:event|listen' && args.event === 'document-changed')
+        s.wake = payload => callbacks.get(args.handler)({payload});
+      if (command === 'project_save_path') s.pathReads++;
+      if (command === 'sync_document') {
+        const sync = await invoke(command, args);
+        const reply = {...sync, revision: s.revision, dirty_projects: s.dirty, project_paths: s.paths};
+        if (args.base === s.revision) reply.update = {kind: 'current', base: args.base};
+        if (s.hold) await new Promise(resolve => {s.release = resolve;});
+        return reply;
+      }
+      if (command === 'pick_project_save_path') {
+        if (s.holdPicker) await new Promise(resolve => {s.picked = resolve;});
+        return s.cancel ? null : 'new.metatorio';
+      }
+      if (command === 'dispatch' && args.message.action?.['save-project']) {
+        s.currentGuard = args.expected;
+        return {revision: s.revision, changed: false, commands: [], created: {}, history: {can_undo: true, can_redo: false}};
+      }
+      if (command === 'dispatch' && args.message.action?.['save-project-as']) {
+        const {project, path} = args.message.action['save-project-as'];
+        if (s.holdPicker) {
+          s.saveAsGuard = args.expected;
+          throw {code: 'stale-edit', message: '保存对话框打开后项目已变更'};
+        }
+        const saved = s.revision;
+        await new Promise(resolve => {s.finish = resolve;});
+        s.paths = [...s.paths, [project, path]];
+        return {revision: saved, changed: false, commands: [], created: {}, history: {can_undo: true, can_redo: false}};
+      }
+      return invoke(command, args);
+    };
+  });
+  await page.goto(url);
+  await page.locator('.mech-card').first().waitFor();
+  const read = () => page.evaluate(async () => {
+    const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
+    return [runtime.projectSavePath(1), runtime.projectSavePath(7), !!document.querySelector('.project-trigger .unsaved-dot')];
+  });
+  assert.deepEqual(await read(), ['old.metatorio', null, false]);
+  await page.evaluate(async () => {
+    const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
+    await runtime.selectProject(7);
+  });
+  assert.deepEqual(await read(), ['old.metatorio', null, true]);
+  await page.locator('.project-trigger').click();
+  await page.getByRole('button', {name: /^另存为/}).click();
+  await waitFor(() => page.evaluate(() => !!window.__status.finish));
+  // A different client edits the same project during the disk write.
+  await page.evaluate(() => {
+    window.__layoutDocument.projects[1].name = '后来的编辑';
+    const s = window.__status;
+    s.wake(++s.revision);
+  });
+  await page.locator('.project-trigger').filter({hasText: '后来的编辑'}).waitFor();
+  await page.evaluate(() => window.__status.finish());
+  await page.getByText(/仍有未保存的更改/).waitFor();
+  assert.deepEqual(await read(), ['old.metatorio', 'new.metatorio', true]);
+
+  // A save and a conflict can wake the same revision. A delayed clean
+  // publication must never overwrite the later dirty state or its path.
+  await page.evaluate(() => {
+    const s = window.__status;
+    s.dirty = [];
+    s.paths = [[1, 'old.metatorio'], [7, 'obsolete.metatorio']];
+    s.hold = true;
+    s.wake(null);
+  });
+  const held = () => waitFor(() => page.evaluate(() => !!window.__status.release));
+  await held();
+  await page.evaluate(() => {
+    const s = window.__status;
+    s.dirty = [7];
+    s.paths = [[1, 'old.metatorio'], [7, 'external.metatorio']];
+    s.wake(null);
+    s.release();
+    s.release = null;
+  });
+  await held();
+  assert.deepEqual(await read(), ['old.metatorio', 'new.metatorio', true]);
+  await page.evaluate(() => window.__status.release());
+  await waitFor(async () => (await read())[1] === 'external.metatorio');
+  assert.deepEqual(await read(), ['old.metatorio', 'external.metatorio', true]);
+  await page.evaluate(() => {
+    const s = window.__status;
+    s.hold = false;
+    s.dirty = [];
+    s.wake(null);
+  });
+  await waitFor(async () => !(await read())[2]);
+  const cancelled = await page.evaluate(async () => {
+    const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
+    const before = runtime.lastError;
+    window.__status.cancel = true;
+    return [await runtime.saveProjectAs(), runtime.busy, before === runtime.lastError];
+  });
+  assert.deepEqual(cancelled, [false, false, true]);
+  assert.deepEqual(await read(), ['old.metatorio', 'external.metatorio', false]);
+  // The guard follows the user into the picker. A later edit or a
+  // replacement workspace may reuse both the ID and revision.
+  const expected = await page.evaluate(async () => {
+    const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
+    const s = window.__status;
+    const opened = runtime.captureEdit(7);
+    await runtime.saveCurrentProject();
+    s.cancel = false;
+    s.holdPicker = true;
+    s.saving = runtime.saveProjectAs().then(() => 'accepted', () => 'refused');
+    return opened;
+  });
+  await waitFor(() => page.evaluate(() => !!window.__status.picked));
+  await page.evaluate(async () => {
+    const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
+    const s = window.__status;
+    s.revision++;
+    window.__layoutDocument.projects[1].name = '在文件对话框期间编辑';
+    await runtime.refresh();
+    s.picked();
+  });
+  assert.equal(await page.evaluate(() => window.__status.saving), 'refused');
+  assert.deepEqual(await page.evaluate(() => window.__status.currentGuard), expected);
+  assert.deepEqual(await page.evaluate(() => window.__status.saveAsGuard), expected);
+  assert.deepEqual(await read(), ['old.metatorio', 'external.metatorio', false]);
+  // A malformed fallback must not partly advance the guard, clean state,
+  // or default destination, even if its document body is otherwise valid.
+  const rejected = await page.evaluate(async () => {
+    const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
+    const s = window.__status;
+    const opened = runtime.captureEdit(7);
+    const results = [];
+    for (const [dirty, paths] of [
+      [[7], [[7, 'a'], [7, 'b']]],
+      [[7], [[77, 'wrong-project']]],
+      [[7], [[7]]],
+      [[7, 7], [[7, 'a']]],
+      [[77], []],
+    ]) {
+      s.dirty = dirty;
+      s.paths = paths;
+      s.revision++;
+      const accepted = await runtime.refresh().then(() => true, () => false);
+      results.push([accepted, opened.revision === runtime.captureEdit(7).revision, runtime.projectSavePath(7), runtime.projectUnsaved(7)]);
+    }
+    return results;
+  });
+  assert.deepEqual(rejected, Array(5).fill([false, true, 'external.metatorio', false]));
+  assert.equal(await page.evaluate(() => window.__status.pathReads), 0);
+  assert.deepEqual(errors, []);
+  await page.close();
+}

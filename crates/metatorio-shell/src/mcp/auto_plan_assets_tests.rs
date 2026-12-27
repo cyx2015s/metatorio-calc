@@ -520,7 +520,10 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
     let edited = read();
     let projected = serde_json::to_value(&edited.projects[0].factories[0].mechanics[0]).unwrap();
     assert_eq!(projected["mechanic"]["heat_temperature"], 500.01);
-    let delta = crate::app::sync_document(&mcp.host, Some(0)).await.unwrap();
+    let delta = crate::app::sync_document(&mcp.host, Some(0))
+        .await
+        .unwrap()
+        .snapshot;
     // An in-process editor was drafting another temperature at revision 0
     // while the MCP client committed. It must not overwrite the newer value.
     let stale = crate::app::dispatch_at(
@@ -556,7 +559,8 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
     );
     let restored = crate::app::sync_document(&mcp.host, Some(delta.revision))
         .await
-        .unwrap();
+        .unwrap()
+        .snapshot;
     assert_eq!(restored.revision, undo.revision);
     assert!(restored.history.can_redo);
     assert_eq!(

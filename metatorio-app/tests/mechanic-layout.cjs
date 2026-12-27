@@ -83,7 +83,7 @@ async function seed(page, count, withHeat = false) {
     if(command==='sync_document') {
      // One publication owns both the history cursor and the displayed rows.
      const document=structuredClone(doc);
-     return {session:'browser',revision:0,history,offline_generations:[],context_generations:[],
+     return {session:'browser',revision:0,history,dirty_projects: [], project_paths: [], offline_generations:[],context_generations:[],
        solve_generations:window.__scopeVersions(document),update:{kind:'full',document}};
     }
     if(command==='list_contexts') return {active:'test',contexts:[ctx]};
