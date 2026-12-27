@@ -99,32 +99,33 @@ fn model_project(target: DualVar, source: Option<(DualVar, f64)>) -> AppDocument
 }
 
 fn check_writeback(doc: AppDocument, store: PrototypeStore, expected: f64) {
-    let _guard = column_generation_session();
-    let run = || {
-        let mut rt = Runtime::from_document(doc.clone()).unwrap();
-        rt.install_context("bench".into(), store.clone());
-        let local = rt
-            .auto_plan(ProjectId(1), FactoryId(2))
-            .map(|s| match s.status {
-                SolveStatus::Solved { cost, .. } => cost,
-                other => panic!("factory writeback: {other:?}"),
-            });
-        let located = rt
-            .auto_plan_universe(ProjectId(1), UniverseId(3))
-            .map(|s| match s.status {
-                UniverseSolveStatus::Solved { cost, .. } => cost,
-                other => panic!("universe writeback: {other:?}"),
-            });
-        [local, located]
-    };
-    let full = with_full_enumeration(run);
-    let cg = run();
-    assert!(
-        full.iter().chain(&cg).all(|cost| cost
-            .as_ref()
-            .is_ok_and(|cost| (cost - expected).abs() < 1e-7)),
-        "expected {expected} in factory and universe, full {full:?}, CG {cg:?}"
-    );
+    column_generation_session(|| {
+        let run = || {
+            let mut rt = Runtime::from_document(doc.clone()).unwrap();
+            rt.install_context("bench".into(), store.clone());
+            let local = rt
+                .auto_plan(ProjectId(1), FactoryId(2))
+                .map(|s| match s.status {
+                    SolveStatus::Solved { cost, .. } => cost,
+                    other => panic!("factory writeback: {other:?}"),
+                });
+            let located =
+                rt.auto_plan_universe(ProjectId(1), UniverseId(3))
+                    .map(|s| match s.status {
+                        UniverseSolveStatus::Solved { cost, .. } => cost,
+                        other => panic!("universe writeback: {other:?}"),
+                    });
+            [local, located]
+        };
+        let full = with_full_enumeration(run);
+        let cg = run();
+        assert!(
+            full.iter().chain(&cg).all(|cost| cost
+                .as_ref()
+                .is_ok_and(|cost| (cost - expected).abs() < 1e-7)),
+            "expected {expected} in factory and universe, full {full:?}, CG {cg:?}"
+        );
+    });
 }
 
 #[test]
@@ -452,21 +453,22 @@ fn six_module_catalogue_can_require_a_seven_slot_mix() {
 #[test]
 #[ignore = "prices 1,947,792 loadouts per scan without constructing a full model"]
 fn millions_of_loadouts_use_the_best_mixed_machine_in_both_scopes() {
-    let _guard = column_generation_session();
-    let (doc, store) = six_modules(30);
-    let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("bench".into(), store);
-    let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-    let located = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
-    assert!(matches!(local.status, SolveStatus::Solved {cost,..} if (cost-1./60.).abs()<1e-8));
-    assert!(
-        matches!(located.status, UniverseSolveStatus::Solved {cost,..} if (cost-1./60.).abs()<1e-8)
-    );
-    for report in [local.report, located.report] {
-        assert_eq!(report.candidates_used, 1);
-        assert!(report.candidates_considered < 100);
-        assert!(report.planning_notices.is_empty());
-    }
+    column_generation_session(|| {
+        let (doc, store) = six_modules(30);
+        let mut rt = Runtime::from_document(doc).unwrap();
+        rt.install_context("bench".into(), store);
+        let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+        let located = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
+        assert!(matches!(local.status, SolveStatus::Solved {cost,..} if (cost-1./60.).abs()<1e-8));
+        assert!(
+            matches!(located.status, UniverseSolveStatus::Solved {cost,..} if (cost-1./60.).abs()<1e-8)
+        );
+        for report in [local.report, located.report] {
+            assert_eq!(report.candidates_used, 1);
+            assert!(report.candidates_considered < 100);
+            assert!(report.planning_notices.is_empty());
+        }
+    });
 }
 
 #[test]
@@ -488,97 +490,103 @@ fn leaving_four_of_thirty_two_slots_empty_is_strictly_better() {
 fn large_module_catalogue_is_complete_in_both_scopes_and_queries() {
     use metatorio_runtime::analysis::{AnalysisQuery, AnalysisScope};
 
-    let _guard = column_generation_session();
-    let (doc, store) = six_modules(7);
-    let run = || {
-        let mut rt = Runtime::from_document(doc.clone()).unwrap();
-        rt.install_context("bench".into(), store.clone());
-        let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-        let located = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
-        assert!(matches!(local.status, SolveStatus::Solved {cost,..} if (cost-1./14.).abs()<1e-8));
-        assert!(
-            matches!(located.status, UniverseSolveStatus::Solved {cost,..} if (cost-1./14.).abs()<1e-8)
-        );
-        assert!(local.report.planning_notices.is_empty());
-        assert!(located.report.planning_notices.is_empty());
-        for scope in [
-            AnalysisScope::Factory(FactoryId(2)),
-            AnalysisScope::Universe(UniverseId(3)),
-        ] {
-            let snap = rt.analysis_snapshot(ProjectId(1), scope).unwrap();
-            let current = snap
-                .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
-                .unwrap();
-            assert!(current.planning_notices.is_empty());
-            let metatorio_runtime::analysis::AnalysisResult::RecipeLoss(baseline) = current.result
-            else {
-                panic!("expected recipe prices")
-            };
-            assert_eq!(baseline.recipes.len(), 1);
-            for (candidates, query) in [
-                (true, AnalysisQuery::RecipeLoss),
-                (false, AnalysisQuery::RecipeQuotes),
+    column_generation_session(|| {
+        let (doc, store) = six_modules(7);
+        let run = || {
+            let mut rt = Runtime::from_document(doc.clone()).unwrap();
+            rt.install_context("bench".into(), store.clone());
+            let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+            let located = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
+            assert!(
+                matches!(local.status, SolveStatus::Solved {cost,..} if (cost-1./14.).abs()<1e-8)
+            );
+            assert!(
+                matches!(located.status, UniverseSolveStatus::Solved {cost,..} if (cost-1./14.).abs()<1e-8)
+            );
+            assert!(local.report.planning_notices.is_empty());
+            assert!(located.report.planning_notices.is_empty());
+            for scope in [
+                AnalysisScope::Factory(FactoryId(2)),
+                AnalysisScope::Universe(UniverseId(3)),
             ] {
-                let report = snap.analyze(candidates, &query, |_, _| {}).unwrap();
-                assert!(report.planning_notices.is_empty());
-                let metatorio_runtime::analysis::AnalysisResult::RecipeLoss(prices) = report.result
+                let snap = rt.analysis_snapshot(ProjectId(1), scope).unwrap();
+                let current = snap
+                    .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
+                    .unwrap();
+                assert!(current.planning_notices.is_empty());
+                let metatorio_runtime::analysis::AnalysisResult::RecipeLoss(baseline) =
+                    current.result
                 else {
                     panic!("expected recipe prices")
                 };
-                // Six allowed modules in seven slots have C(13,6)
-                // distinct physical assignments for one normal recipe.
-                // Additional quotes exclude the installed configuration.
-                let mut seen = std::collections::HashSet::new();
-                let installed = baseline.recipes.iter().filter(|_| prices.quotes);
-                for row in prices.recipes.iter().chain(installed) {
-                    if row.recipe.quality != "normal"
-                        || row
-                            .location
-                            .as_ref()
-                            .is_some_and(|l| *l != Location::planet("nauvis"))
-                    {
-                        continue;
+                assert_eq!(baseline.recipes.len(), 1);
+                for (candidates, query) in [
+                    (true, AnalysisQuery::RecipeLoss),
+                    (false, AnalysisQuery::RecipeQuotes),
+                ] {
+                    let report = snap.analyze(candidates, &query, |_, _| {}).unwrap();
+                    assert!(report.planning_notices.is_empty());
+                    let metatorio_runtime::analysis::AnalysisResult::RecipeLoss(prices) =
+                        report.result
+                    else {
+                        panic!("expected recipe prices")
+                    };
+                    // Six allowed modules in seven slots have C(13,6)
+                    // distinct physical assignments for one normal recipe.
+                    // Additional quotes exclude the installed configuration.
+                    let mut seen = std::collections::HashSet::new();
+                    let installed = baseline.recipes.iter().filter(|_| prices.quotes);
+                    for row in prices.recipes.iter().chain(installed) {
+                        if row.recipe.quality != "normal"
+                            || row
+                                .location
+                                .as_ref()
+                                .is_some_and(|l| *l != Location::planet("nauvis"))
+                        {
+                            continue;
+                        }
+                        let mut load = row
+                            .modules
+                            .modules
+                            .iter()
+                            .map(|i| &i.id)
+                            .collect::<Vec<_>>();
+                        load.sort_unstable();
+                        assert!(seen.insert(load), "duplicate physical choice");
                     }
-                    let mut load = row
-                        .modules
-                        .modules
-                        .iter()
-                        .map(|i| &i.id)
-                        .collect::<Vec<_>>();
-                    load.sort_unstable();
-                    assert!(seen.insert(load), "duplicate physical choice");
+                    assert_eq!(seen.len(), 1716);
+                    assert_eq!(prices.quotes, !candidates);
+                    assert!((prices.cost - 1. / 14.).abs() < 1e-8);
                 }
-                assert_eq!(seen.len(), 1716);
-                assert_eq!(prices.quotes, !candidates);
-                assert!((prices.cost - 1. / 14.).abs() < 1e-8);
             }
-        }
-    };
-    with_full_enumeration(run);
-    run();
+        };
+        with_full_enumeration(run);
+        run();
+    });
 }
 
 #[test]
 fn infeasibility_does_not_claim_a_spurious_slot_limit() {
-    let _guard = column_generation_session();
-    let (mut doc, store) = six_modules(7);
-    doc.projects[0].factories[0].targets[0].flow = item("rare");
-    doc.projects[0].universes[0].targets[0].flow.flow = item("rare");
-    let run = || {
-        let mut rt = Runtime::from_document(doc.clone()).unwrap();
-        rt.install_context("bench".into(), store.clone());
-        let revision = rt.state.revision;
-        for err in [
-            rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap_err(),
-            rt.auto_plan_universe(ProjectId(1), UniverseId(3))
-                .unwrap_err(),
-        ] {
-            assert!(!err.to_string().contains("插件组合未穷举"), "{err}");
-            assert_eq!(rt.state.revision, revision);
-        }
-    };
-    with_full_enumeration(run);
-    run();
+    column_generation_session(|| {
+        let (mut doc, store) = six_modules(7);
+        doc.projects[0].factories[0].targets[0].flow = item("rare");
+        doc.projects[0].universes[0].targets[0].flow.flow = item("rare");
+        let run = || {
+            let mut rt = Runtime::from_document(doc.clone()).unwrap();
+            rt.install_context("bench".into(), store.clone());
+            let revision = rt.state.revision;
+            for err in [
+                rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap_err(),
+                rt.auto_plan_universe(ProjectId(1), UniverseId(3))
+                    .unwrap_err(),
+            ] {
+                assert!(!err.to_string().contains("插件组合未穷举"), "{err}");
+                assert_eq!(rt.state.revision, revision);
+            }
+        };
+        with_full_enumeration(run);
+        run();
+    });
 }
 
 fn check_transport(
@@ -590,79 +598,80 @@ fn check_transport(
     expected: f64,
 ) {
     use metatorio_runtime::document::{LocatedTargetExpression, TargetTerm};
-    let _guard = column_generation_session();
-    let store = if with_local_recipe {
-        sample_store(
-            json!({"type":"void"}),
-            json!({}),
-            json!([{"type":"item","name":"sample","amount":1}]),
-        )
-    } else {
-        PrototypeStore::load(&json!({
-            "quality":{"normal":{"level":0}}, "planet":{"nauvis":{}},
-            "item":{"sample":{"stack_size":50,"weight":1000}}
-        }))
-        .unwrap()
-    };
-    let mut doc = make_nauvis_project("sample", "normal", "normal", 1.0, vec![]);
-    let project = &mut doc.projects[0];
-    project.planning.enumerate_modules.clear();
-    project
-        .settings
-        .orbital_transport_costs
-        .orbital_drop_per_stack = 50.0;
-    project
-        .settings
-        .orbital_transport_costs
-        .rocket_export_per_kg = 3.0;
-    let mut universe = UniverseDocument {
-        id: UniverseId(3),
-        strict_source: true,
-        external_inputs: source
-            .into_iter()
-            .map(|(flow, penalty)| LocatedExternalInput {
-                id: ExternalInputId(3),
-                flow,
-                penalty,
-            })
-            .collect(),
-        ..Default::default()
-    };
-    if expression {
-        universe.target_expressions.push(LocatedTargetExpression {
-            constant: -2.0 * amount,
-            terms: vec![TargetTerm {
-                flow: target,
-                coefficient: -2.0,
-                ..Default::default()
-            }],
+    column_generation_session(|| {
+        let store = if with_local_recipe {
+            sample_store(
+                json!({"type":"void"}),
+                json!({}),
+                json!([{"type":"item","name":"sample","amount":1}]),
+            )
+        } else {
+            PrototypeStore::load(&json!({
+                "quality":{"normal":{"level":0}}, "planet":{"nauvis":{}},
+                "item":{"sample":{"stack_size":50,"weight":1000}}
+            }))
+            .unwrap()
+        };
+        let mut doc = make_nauvis_project("sample", "normal", "normal", 1.0, vec![]);
+        let project = &mut doc.projects[0];
+        project.planning.enumerate_modules.clear();
+        project
+            .settings
+            .orbital_transport_costs
+            .orbital_drop_per_stack = 50.0;
+        project
+            .settings
+            .orbital_transport_costs
+            .rocket_export_per_kg = 3.0;
+        let mut universe = UniverseDocument {
+            id: UniverseId(3),
+            strict_source: true,
+            external_inputs: source
+                .into_iter()
+                .map(|(flow, penalty)| LocatedExternalInput {
+                    id: ExternalInputId(3),
+                    flow,
+                    penalty,
+                })
+                .collect(),
             ..Default::default()
-        });
-    } else {
-        universe.targets.push(LocatedTarget {
-            id: TargetId(3),
-            flow: target,
-            amount,
-        });
-    }
-    project.universes = vec![universe];
-    let run = || {
-        let mut rt = Runtime::from_document(doc.clone()).unwrap();
-        rt.install_context("bench".into(), store.clone());
-        rt.auto_plan_universe(ProjectId(1), UniverseId(3))
-            .map(|s| match s.status {
-                UniverseSolveStatus::Solved { cost, .. } => cost,
-                other => panic!("universe writeback: {other:?}"),
-            })
-    };
-    let full = with_full_enumeration(run);
-    let cg = run();
-    assert!(
-        [&full, &cg].iter().all(|cost| cost
-            .as_ref()
-            .is_ok_and(|cost| (cost - expected).abs() < 1e-7)),
-        "expected {expected}, full {full:?}, CG {cg:?}"
-    );
+        };
+        if expression {
+            universe.target_expressions.push(LocatedTargetExpression {
+                constant: -2.0 * amount,
+                terms: vec![TargetTerm {
+                    flow: target,
+                    coefficient: -2.0,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+        } else {
+            universe.targets.push(LocatedTarget {
+                id: TargetId(3),
+                flow: target,
+                amount,
+            });
+        }
+        project.universes = vec![universe];
+        let run = || {
+            let mut rt = Runtime::from_document(doc.clone()).unwrap();
+            rt.install_context("bench".into(), store.clone());
+            rt.auto_plan_universe(ProjectId(1), UniverseId(3))
+                .map(|s| match s.status {
+                    UniverseSolveStatus::Solved { cost, .. } => cost,
+                    other => panic!("universe writeback: {other:?}"),
+                })
+        };
+        let full = with_full_enumeration(run);
+        let cg = run();
+        assert!(
+            [&full, &cg].iter().all(|cost| cost
+                .as_ref()
+                .is_ok_and(|cost| (cost - expected).abs() < 1e-7)),
+            "expected {expected}, full {full:?}, CG {cg:?}"
+        );
+    });
 }
 
 #[test]
@@ -724,63 +733,64 @@ fn preserving_disabled_mechanic_excludes_it_from_pricing() {
     use metatorio_runtime::document::MechanicEntry;
     use metatorio_runtime::id::MechanicId;
 
-    let _guard = column_generation_session();
-    let mut data = sample_data(json!({"type":"void"}), json!({"speed":1}), json!([]));
-    data["module"]["equivalent"] = data["module"]["upgrade"].clone();
-    let store = PrototypeStore::load(&data).unwrap();
-    let mut doc = make_nauvis_project("sample", "normal", "normal", 1., vec![]);
-    let project = &mut doc.projects[0];
-    project.planning.preserve_existing_mechanics = true;
-    project.planning.enumerate_modules = vec![IdWithQuality::new("upgrade", "normal")];
-    let config = ModuleConfig {
-        modules: project.planning.enumerate_modules.clone(),
-        ..Default::default()
-    };
-    project.factories[0].external_inputs.clear();
-    project.factories[0].mechanics = vec![MechanicEntry {
-        id: MechanicId(8),
-        enabled: false,
-        mechanic: Mechanic::Recipe(RecipeMechanic {
-            recipe: IdWithQuality::new("recipe", "normal"),
-            machine: IdWithQuality::new("machine", "normal"),
-            module_config: config,
-            fuel: None,
-        }),
-    }]
-    .into();
-    for expected in [1., 0.5] {
-        let run = || {
-            let mut rt = Runtime::from_document(doc.clone()).unwrap();
-            rt.install_context("bench".into(), store.clone());
-            let result = rt.auto_plan(ProjectId(1), FactoryId(2));
-            let saved = rt.document_for_save(ProjectId(1)).unwrap();
-            let entries = &saved.projects[0].factories[0].mechanics;
-            let original = &doc.projects[0].factories[0].mechanics[0];
-            assert!(entries.contains(original), "disabled entry was modified");
-            assert!(
-                entries
-                    .iter()
-                    .all(|e| !e.enabled || e.mechanic != original.mechanic),
-                "disabled configuration was regenerated"
-            );
-            result.map(|s| match s.status {
-                SolveStatus::Solved { cost, .. } => cost,
-                other => panic!("factory writeback: {other:?}"),
-            })
+    column_generation_session(|| {
+        let mut data = sample_data(json!({"type":"void"}), json!({"speed":1}), json!([]));
+        data["module"]["equivalent"] = data["module"]["upgrade"].clone();
+        let store = PrototypeStore::load(&data).unwrap();
+        let mut doc = make_nauvis_project("sample", "normal", "normal", 1., vec![]);
+        let project = &mut doc.projects[0];
+        project.planning.preserve_existing_mechanics = true;
+        project.planning.enumerate_modules = vec![IdWithQuality::new("upgrade", "normal")];
+        let config = ModuleConfig {
+            modules: project.planning.enumerate_modules.clone(),
+            ..Default::default()
         };
-        let full = with_full_enumeration(run);
-        let cg = run();
-        assert!(
-            [&full, &cg].iter().all(|cost| cost
-                .as_ref()
-                .is_ok_and(|cost| (cost - expected).abs() < 1e-7)),
-            "expected {expected}, full {full:?}, CG {cg:?}"
-        );
-        // 'upgrade' occurs first in the one-slot enumeration. An equally
-        // effective, allowed alternative must survive effect deduplication.
-        doc.projects[0]
-            .planning
-            .enumerate_modules
-            .insert(0, IdWithQuality::new("equivalent", "normal"));
-    }
+        project.factories[0].external_inputs.clear();
+        project.factories[0].mechanics = vec![MechanicEntry {
+            id: MechanicId(8),
+            enabled: false,
+            mechanic: Mechanic::Recipe(RecipeMechanic {
+                recipe: IdWithQuality::new("recipe", "normal"),
+                machine: IdWithQuality::new("machine", "normal"),
+                module_config: config,
+                fuel: None,
+            }),
+        }]
+        .into();
+        for expected in [1., 0.5] {
+            let run = || {
+                let mut rt = Runtime::from_document(doc.clone()).unwrap();
+                rt.install_context("bench".into(), store.clone());
+                let result = rt.auto_plan(ProjectId(1), FactoryId(2));
+                let saved = rt.document_for_save(ProjectId(1)).unwrap();
+                let entries = &saved.projects[0].factories[0].mechanics;
+                let original = &doc.projects[0].factories[0].mechanics[0];
+                assert!(entries.contains(original), "disabled entry was modified");
+                assert!(
+                    entries
+                        .iter()
+                        .all(|e| !e.enabled || e.mechanic != original.mechanic),
+                    "disabled configuration was regenerated"
+                );
+                result.map(|s| match s.status {
+                    SolveStatus::Solved { cost, .. } => cost,
+                    other => panic!("factory writeback: {other:?}"),
+                })
+            };
+            let full = with_full_enumeration(run);
+            let cg = run();
+            assert!(
+                [&full, &cg].iter().all(|cost| cost
+                    .as_ref()
+                    .is_ok_and(|cost| (cost - expected).abs() < 1e-7)),
+                "expected {expected}, full {full:?}, CG {cg:?}"
+            );
+            // 'upgrade' occurs first in the one-slot enumeration. An equally
+            // effective, allowed alternative must survive effect deduplication.
+            doc.projects[0]
+                .planning
+                .enumerate_modules
+                .insert(0, IdWithQuality::new("equivalent", "normal"));
+        }
+    });
 }

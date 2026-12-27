@@ -151,69 +151,71 @@ fn moss_store() -> PrototypeStore {
 
 #[test]
 fn moss_shortlist_and_full_fills_survive_the_machine_budget() {
-    let _guard = column_generation_session();
-    let store = moss_store();
-    check(store.clone(), "grow", false);
-    check(store, "grow", true);
+    column_generation_session(|| {
+        let store = moss_store();
+        check(store.clone(), "grow", false);
+        check(store, "grow", true);
+    });
 }
 
 #[test]
 fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
     use metatorio_runtime::analysis::{AnalysisQuery, AnalysisScope};
-    let _guard = column_generation_session();
-    let store = moss_store();
-    let mut doc = project(&store, "grow", false);
-    let f = &mut doc.projects[0].factories[0];
-    f.targets[0].amount = 0.32;
-    // mk01 uses 0.10333 MW for 0.32 moss/s. Even the best fill of any
-    // higher tier uses at least 1.0333 MW for that same output.
-    f.budgets[0].metric = Indicator::Power;
-    f.budgets[0].max = Some(0.11);
-    let run = || {
-        let mut rt = Runtime::from_document(doc.clone()).unwrap();
-        rt.install_context("bench".into(), store.clone());
-        let revision = rt.state.revision;
-        let error = rt
-            .auto_plan(ProjectId(1), FactoryId(2))
-            .unwrap_err()
-            .to_string();
-        assert_eq!(rt.state.revision, revision);
-        let snap = rt
-            .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
-            .unwrap();
-        let analysis_error = snap
-            .analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {})
-            .unwrap_err()
-            .to_string();
-        assert!(!error.contains("插件组合未穷举"), "{error}");
-        assert!(
-            !analysis_error.contains("插件组合未穷举"),
-            "{analysis_error}"
-        );
-        for hint in ["机型候选已截断", "3/4", FARMS[0], "机器偏好"] {
-            assert!(error.contains(hint), "missing {hint}: {error}");
+    column_generation_session(|| {
+        let store = moss_store();
+        let mut doc = project(&store, "grow", false);
+        let f = &mut doc.projects[0].factories[0];
+        f.targets[0].amount = 0.32;
+        // mk01 uses 0.10333 MW for 0.32 moss/s. Even the best fill of any
+        // higher tier uses at least 1.0333 MW for that same output.
+        f.budgets[0].metric = Indicator::Power;
+        f.budgets[0].max = Some(0.11);
+        let run = || {
+            let mut rt = Runtime::from_document(doc.clone()).unwrap();
+            rt.install_context("bench".into(), store.clone());
+            let revision = rt.state.revision;
+            let error = rt
+                .auto_plan(ProjectId(1), FactoryId(2))
+                .unwrap_err()
+                .to_string();
+            assert_eq!(rt.state.revision, revision);
+            let snap = rt
+                .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
+                .unwrap();
+            let analysis_error = snap
+                .analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {})
+                .unwrap_err()
+                .to_string();
+            assert!(!error.contains("插件组合未穷举"), "{error}");
             assert!(
-                analysis_error.contains(hint),
-                "missing {hint}: {analysis_error}"
+                !analysis_error.contains("插件组合未穷举"),
+                "{analysis_error}"
             );
-        }
+            for hint in ["机型候选已截断", "3/4", FARMS[0], "机器偏好"] {
+                assert!(error.contains(hint), "missing {hint}: {error}");
+                assert!(
+                    analysis_error.contains(hint),
+                    "missing {hint}: {analysis_error}"
+                );
+            }
 
-        let mut pinned = doc.clone();
-        let prefs = &mut pinned.projects[0].planning;
-        prefs.alternative_count = 1;
-        prefs.machine_preferences.push(FARMS[0].into());
-        let mut rt = Runtime::from_document(pinned).unwrap();
-        rt.install_context("bench".into(), store.clone());
-        let reply = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-        assert!(
-            matches!(reply.status, SolveStatus::Solved { cost, .. } if (cost - 36.).abs() < 1e-8)
-        );
-        assert_eq!(reply.report.planning_notices.len(), 1);
-        let notes = reply.report.planning_notices.join("\n");
-        assert!(notes.contains("1/4") && notes.contains(BEST), "{notes}");
-    };
-    with_full_enumeration(run);
-    run();
+            let mut pinned = doc.clone();
+            let prefs = &mut pinned.projects[0].planning;
+            prefs.alternative_count = 1;
+            prefs.machine_preferences.push(FARMS[0].into());
+            let mut rt = Runtime::from_document(pinned).unwrap();
+            rt.install_context("bench".into(), store.clone());
+            let reply = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+            assert!(
+                matches!(reply.status, SolveStatus::Solved { cost, .. } if (cost - 36.).abs() < 1e-8)
+            );
+            assert_eq!(reply.report.planning_notices.len(), 1);
+            let notes = reply.report.planning_notices.join("\n");
+            assert!(notes.contains("1/4") && notes.contains(BEST), "{notes}");
+        };
+        with_full_enumeration(run);
+        run();
+    });
 }
 
 #[test]
@@ -223,104 +225,109 @@ fn shortlist_notes_cover_both_scopes_and_quotes_only_when_truncated() {
     use metatorio_runtime::analysis::{AnalysisQuery, AnalysisScope};
     use metatorio_runtime::document::{LocatedTarget, UniverseDocument};
 
-    let _guard = column_generation_session();
-    let machine = |category: &str, speed| {
-        json!({
-            "crafting_categories":[category],"crafting_speed":speed,
-            "energy_usage":"0W","energy_source":{"type":"void"}
-        })
-    };
-    let recipe = |category: &str| {
-        json!({
-            "category":category, "enabled":true, "energy_required":1,
-            "ingredients":[],"results":[{"type":"item","name":"sample","amount":1}]
-        })
-    };
-    let store = PrototypeStore::load(&json!({
-        "planet":{"nauvis":{}}, "item":{"sample":{"stack_size":50,"weight":1000}},
-        "assembling-machine":{
-            "fast-a":machine("a",2), "slow-a":machine("a",1),
-            "fast-b":machine("b",2), "slow-b":machine("b",1)
-        },
-        "recipe":{"first":recipe("a"),"same-machines":recipe("a"),"another":recipe("b")}
-    }))
-    .unwrap();
-    let mut doc = make_nauvis_project("sample", "normal", "normal", 1., vec![]);
-    let p = &mut doc.projects[0];
-    p.planning.enumerate_modules.clear();
-    p.factories[0].external_inputs.clear();
-    p.universes = vec![UniverseDocument {
-        id: UniverseId(3),
-        strict_source: true,
-        targets: vec![LocatedTarget {
-            id: TargetId(2),
-            flow: LocatedDualVar::new(Location::planet("nauvis"), DualVar::Item("sample".into())),
-            amount: 1.,
-        }],
-        ..Default::default()
-    }];
-    for count in [1, 2] {
-        doc.projects[0].planning.alternative_count = count;
-        let run = || {
-            let mut rt = Runtime::from_document(doc.clone()).unwrap();
-            rt.install_context("bench".into(), store.clone());
-            let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-            let located = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
-            let notes = &local.report.planning_notices;
-            assert_eq!(notes, &located.report.planning_notices);
-            assert_eq!(notes.len(), usize::from(count == 1));
-            if count == 1 {
-                for machine in ["slow-a", "slow-b"] {
-                    assert_eq!(notes[0].matches(machine).count(), 1, "{notes:?}");
-                }
-                assert!(notes[0].contains("1/2"));
-            }
-            for scope in [
-                AnalysisScope::Factory(FactoryId(2)),
-                AnalysisScope::Universe(UniverseId(3)),
-            ] {
-                let snap = rt.analysis_snapshot(ProjectId(1), scope).unwrap();
-                let current = snap
-                    .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
-                    .unwrap();
-                assert!(current.planning_notices.is_empty());
-                assert!(
-                    serde_json::to_value(&current)
-                        .unwrap()
-                        .get("planning_notices")
-                        .is_none()
-                );
-                for (candidates, query) in [
-                    (true, AnalysisQuery::RecipeLoss),
-                    (false, AnalysisQuery::RecipeQuotes),
-                ] {
-                    let report = snap.analyze(candidates, &query, |_, _| {}).unwrap();
-                    assert_eq!(&report.planning_notices, notes);
-                }
-            }
+    column_generation_session(|| {
+        let machine = |category: &str, speed| {
+            json!({
+                "crafting_categories":[category],"crafting_speed":speed,
+                "energy_usage":"0W","energy_source":{"type":"void"}
+            })
         };
-        with_full_enumeration(run);
-        run();
-    }
+        let recipe = |category: &str| {
+            json!({
+                "category":category, "enabled":true, "energy_required":1,
+                "ingredients":[],"results":[{"type":"item","name":"sample","amount":1}]
+            })
+        };
+        let store = PrototypeStore::load(&json!({
+            "planet":{"nauvis":{}}, "item":{"sample":{"stack_size":50,"weight":1000}},
+            "assembling-machine":{
+                "fast-a":machine("a",2), "slow-a":machine("a",1),
+                "fast-b":machine("b",2), "slow-b":machine("b",1)
+            },
+            "recipe":{"first":recipe("a"),"same-machines":recipe("a"),"another":recipe("b")}
+        }))
+        .unwrap();
+        let mut doc = make_nauvis_project("sample", "normal", "normal", 1., vec![]);
+        let p = &mut doc.projects[0];
+        p.planning.enumerate_modules.clear();
+        p.factories[0].external_inputs.clear();
+        p.universes = vec![UniverseDocument {
+            id: UniverseId(3),
+            strict_source: true,
+            targets: vec![LocatedTarget {
+                id: TargetId(2),
+                flow: LocatedDualVar::new(
+                    Location::planet("nauvis"),
+                    DualVar::Item("sample".into()),
+                ),
+                amount: 1.,
+            }],
+            ..Default::default()
+        }];
+        for count in [1, 2] {
+            doc.projects[0].planning.alternative_count = count;
+            let run = || {
+                let mut rt = Runtime::from_document(doc.clone()).unwrap();
+                rt.install_context("bench".into(), store.clone());
+                let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+                let located = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
+                let notes = &local.report.planning_notices;
+                assert_eq!(notes, &located.report.planning_notices);
+                assert_eq!(notes.len(), usize::from(count == 1));
+                if count == 1 {
+                    for machine in ["slow-a", "slow-b"] {
+                        assert_eq!(notes[0].matches(machine).count(), 1, "{notes:?}");
+                    }
+                    assert!(notes[0].contains("1/2"));
+                }
+                for scope in [
+                    AnalysisScope::Factory(FactoryId(2)),
+                    AnalysisScope::Universe(UniverseId(3)),
+                ] {
+                    let snap = rt.analysis_snapshot(ProjectId(1), scope).unwrap();
+                    let current = snap
+                        .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
+                        .unwrap();
+                    assert!(current.planning_notices.is_empty());
+                    assert!(
+                        serde_json::to_value(&current)
+                            .unwrap()
+                            .get("planning_notices")
+                            .is_none()
+                    );
+                    for (candidates, query) in [
+                        (true, AnalysisQuery::RecipeLoss),
+                        (false, AnalysisQuery::RecipeQuotes),
+                    ] {
+                        let report = snap.analyze(candidates, &query, |_, _| {}).unwrap();
+                        assert_eq!(&report.planning_notices, notes);
+                    }
+                }
+            };
+            with_full_enumeration(run);
+            run();
+        }
+    });
 }
 
 #[test]
 #[ignore = "requires the derived METATORIO_TURD_DUMPS from the real Py force captures"]
 fn selected_py_moss_farms_keep_their_full_rate() {
-    let _guard = column_generation_session();
-    let dir = std::path::PathBuf::from(std::env::var_os("METATORIO_TURD_DUMPS").unwrap());
-    for (case, recipe, second_module) in [
-        ("path2", "Moss-1", true),
-        ("path3", "Moss-1-without-sludge-for-real", false),
-    ] {
-        let bytes = std::fs::read(dir.join(format!("{case}.json"))).unwrap();
-        let store = PrototypeStore::load(&serde_json::from_slice(&bytes).unwrap()).unwrap();
-        assert_eq!(
-            store.scripted_beacon_effect(BEST).map(|e| e.pollution),
-            if case == "path2" { Some(2.5) } else { None }
-        );
-        check(store, recipe, second_module);
-    }
+    column_generation_session(|| {
+        let dir = std::path::PathBuf::from(std::env::var_os("METATORIO_TURD_DUMPS").unwrap());
+        for (case, recipe, second_module) in [
+            ("path2", "Moss-1", true),
+            ("path3", "Moss-1-without-sludge-for-real", false),
+        ] {
+            let bytes = std::fs::read(dir.join(format!("{case}.json"))).unwrap();
+            let store = PrototypeStore::load(&serde_json::from_slice(&bytes).unwrap()).unwrap();
+            assert_eq!(
+                store.scripted_beacon_effect(BEST).map(|e| e.pollution),
+                if case == "path2" { Some(2.5) } else { None }
+            );
+            check(store, recipe, second_module);
+        }
+    });
 }
 
 /// Real four-tier enclosure. Keep only this line via the same milestone
@@ -329,110 +336,111 @@ fn selected_py_moss_farms_keep_their_full_rate() {
 #[ignore = "requires METATORIO_TURD_DUMPS including the current path2.json"]
 fn two_hundred_physical_slots_allow_a_mix_after_disabling_the_fastest_fill() {
     use metatorio_runtime::{document::MechanicEntry, id::MechanicId};
-    let _guard = column_generation_session();
-    let store = kmauts_store();
-    for disabled in [false, true] {
-        // The -100% receiver offsets base speed. Each of 200 mk04 gives
-        // +100%, mk03 gives +75%. One kmauts per 150s recipe, 0.068 speed.
-        let speed = if disabled { 199.75 } else { 200. };
-        let mut d = kmauts_demand(&store, speed * 0.068 / 150.);
-        if disabled {
-            let p = &mut d.projects[0];
-            p.planning.preserve_existing_mechanics = true;
-            p.factories[0].mechanics.push(MechanicEntry {
-                id: MechanicId(99),
-                enabled: false,
-                mechanic: Mechanic::Recipe(metatorio_core::RecipeMechanic {
-                    recipe: "kmauts-1".into(),
-                    machine: HOST.into(),
-                    fuel: None,
-                    module_config: ModuleConfig {
-                        modules: vec![IdWithQuality::from("kmauts-mk04"); 200],
-                        beacons: vec![],
-                    },
-                }),
-            });
-        }
-        let mut runtime = Runtime::from_document(d).unwrap();
-        runtime.install_context("bench".into(), store.clone());
-        let start = Instant::now();
-        let solution = runtime.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-        eprintln!("kmauts-1 disabled={disabled} elapsed={:?}", start.elapsed());
-        let SolveStatus::Solved {
-            cost, mechanics, ..
-        } = solution.status
-        else {
-            panic!("{:?}", solution.status)
-        };
-        assert!(
-            (cost - 100.).abs() < 1e-8,
-            "expected one 10x10 enclosure, got {cost}"
-        );
-        let factory = bench_factory(&runtime);
-        assert_eq!(
-            factory.rows().filter(|r| !r.enabled).count(),
-            usize::from(disabled)
-        );
-        let recipe = factory
-            .rows()
-            .find(|r| {
-                let m = r.local().unwrap();
-                r.enabled && m.kind == MechanicKind::Recipe && m.machine.unwrap().id == HOST
-            })
-            .unwrap();
-        assert!(
-            (mechanics
-                .iter()
-                .find(|m| m.mechanic == recipe.id)
-                .unwrap()
-                .amount
-                - 1.)
-                .abs()
-                < 1e-9
-        );
-        let config = recipe.local().unwrap().modules.unwrap();
-        let fastest = vec![IdWithQuality::from("kmauts-mk04"); 200];
-        let mut expected = fastest.clone();
-        if disabled {
-            expected[0] = "kmauts-mk03".into();
-        }
-        assert_eq!(config.modules, expected);
-
-        // The LP may merge identical effects. A physical quote must still
-        // distinguish all C(204,4) configurations except the claimed ones.
-        use metatorio_runtime::analysis::{AnalysisResult, AnalysisScope};
-        let now = Instant::now();
-        let book = runtime
-            .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
-            .unwrap()
-            .recipe_quotes(|_, _| {})
-            .unwrap();
-        let total = 70_058_751 - 1 - usize::from(disabled);
-        for offset in [0, 199, 398, total - 1] {
-            let page = book.page(offset, 3, Some("kmauts-1")).unwrap();
-            let AnalysisResult::RecipeLoss(prices) = page.result else {
-                panic!()
+    column_generation_session(|| {
+        let store = kmauts_store();
+        for disabled in [false, true] {
+            // The -100% receiver offsets base speed. Each of 200 mk04 gives
+            // +100%, mk03 gives +75%. One kmauts per 150s recipe, 0.068 speed.
+            let speed = if disabled { 199.75 } else { 200. };
+            let mut d = kmauts_demand(&store, speed * 0.068 / 150.);
+            if disabled {
+                let p = &mut d.projects[0];
+                p.planning.preserve_existing_mechanics = true;
+                p.factories[0].mechanics.push(MechanicEntry {
+                    id: MechanicId(99),
+                    enabled: false,
+                    mechanic: Mechanic::Recipe(metatorio_core::RecipeMechanic {
+                        recipe: "kmauts-1".into(),
+                        machine: HOST.into(),
+                        fuel: None,
+                        module_config: ModuleConfig {
+                            modules: vec![IdWithQuality::from("kmauts-mk04"); 200],
+                            beacons: vec![],
+                        },
+                    }),
+                });
+            }
+            let mut runtime = Runtime::from_document(d).unwrap();
+            runtime.install_context("bench".into(), store.clone());
+            let start = Instant::now();
+            let solution = runtime.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+            eprintln!("kmauts-1 disabled={disabled} elapsed={:?}", start.elapsed());
+            let SolveStatus::Solved {
+                cost, mechanics, ..
+            } = solution.status
+            else {
+                panic!("{:?}", solution.status)
             };
-            assert_eq!(prices.quote_window.unwrap().total, total);
-            assert_eq!(prices.recipes.len(), (total - offset).min(3));
-            for quote in prices.recipes {
-                assert_eq!(quote.machine.id, HOST);
-                assert_eq!(quote.recipe.id, "kmauts-1");
-                assert_ne!(quote.modules.modules, expected);
-                assert_ne!(quote.modules.modules, fastest);
-                if offset == total - 1 {
-                    assert_eq!(
-                        quote.modules.modules,
-                        vec![IdWithQuality::from("kmauts"); 200]
-                    );
+            assert!(
+                (cost - 100.).abs() < 1e-8,
+                "expected one 10x10 enclosure, got {cost}"
+            );
+            let factory = bench_factory(&runtime);
+            assert_eq!(
+                factory.rows().filter(|r| !r.enabled).count(),
+                usize::from(disabled)
+            );
+            let recipe = factory
+                .rows()
+                .find(|r| {
+                    let m = r.local().unwrap();
+                    r.enabled && m.kind == MechanicKind::Recipe && m.machine.unwrap().id == HOST
+                })
+                .unwrap();
+            assert!(
+                (mechanics
+                    .iter()
+                    .find(|m| m.mechanic == recipe.id)
+                    .unwrap()
+                    .amount
+                    - 1.)
+                    .abs()
+                    < 1e-9
+            );
+            let config = recipe.local().unwrap().modules.unwrap();
+            let fastest = vec![IdWithQuality::from("kmauts-mk04"); 200];
+            let mut expected = fastest.clone();
+            if disabled {
+                expected[0] = "kmauts-mk03".into();
+            }
+            assert_eq!(config.modules, expected);
+
+            // The LP may merge identical effects. A physical quote must still
+            // distinguish all C(204,4) configurations except the claimed ones.
+            use metatorio_runtime::analysis::{AnalysisResult, AnalysisScope};
+            let now = Instant::now();
+            let book = runtime
+                .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
+                .unwrap()
+                .recipe_quotes(|_, _| {})
+                .unwrap();
+            let total = 70_058_751 - 1 - usize::from(disabled);
+            for offset in [0, 199, 398, total - 1] {
+                let page = book.page(offset, 3, Some("kmauts-1")).unwrap();
+                let AnalysisResult::RecipeLoss(prices) = page.result else {
+                    panic!()
+                };
+                assert_eq!(prices.quote_window.unwrap().total, total);
+                assert_eq!(prices.recipes.len(), (total - offset).min(3));
+                for quote in prices.recipes {
+                    assert_eq!(quote.machine.id, HOST);
+                    assert_eq!(quote.recipe.id, "kmauts-1");
+                    assert_ne!(quote.modules.modules, expected);
+                    assert_ne!(quote.modules.modules, fastest);
+                    if offset == total - 1 {
+                        assert_eq!(
+                            quote.modules.modules,
+                            vec![IdWithQuality::from("kmauts"); 200]
+                        );
+                    }
                 }
             }
+            eprintln!(
+                "kmauts-1 disabled={disabled} indexed {total} additional fills and priced four windows in {:?}",
+                now.elapsed()
+            );
         }
-        eprintln!(
-            "kmauts-1 disabled={disabled} indexed {total} additional fills and priced four windows in {:?}",
-            now.elapsed()
-        );
-    }
+    });
 }
 
 const HOST: &str = "kmauts-enclosure-mk04";
@@ -488,38 +496,39 @@ fn kmauts_demand(store: &PrototypeStore, rate: f64) -> AppDocument {
 fn kmauts_enumerated_budget_and_frontier() {
     use super::enumerated::{frontier, with_cap_and_universe};
     use metatorio_runtime::{UniverseId, analysis::AnalysisScope};
-    let _guard = column_generation_session();
-    let store = kmauts_store();
-    let mut doc = kmauts_demand(&store, 200. * 0.068 / 150.);
-    with_cap_and_universe(&mut doc, 110.);
-    let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("bench".into(), store);
-    let now = Instant::now();
-    let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-    let SolveStatus::Solved { cost, .. } = local.status else {
-        panic!()
-    };
-    assert!((cost - 100.).abs() < 1e-7);
-    eprintln!(
-        "Kmauts ordinary LP: {} candidates, cost {cost}, {:?}",
-        local.report.candidates_total,
-        now.elapsed()
-    );
-    let now = Instant::now();
-    frontier(&rt, AnalysisScope::Factory(FactoryId(2)), 100., 200);
-    eprintln!("Kmauts frontier: {:?}", now.elapsed());
-    let now = Instant::now();
-    let located = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
-    let metatorio_runtime::universe::UniverseSolveStatus::Solved { cost, .. } = located.status
-    else {
-        panic!()
-    };
-    assert!((cost - 100.).abs() < 1e-7);
-    eprintln!(
-        "Kmauts universe LP: {} candidates, cost {cost}, {:?}",
-        located.report.candidates_total,
-        now.elapsed()
-    );
+    column_generation_session(|| {
+        let store = kmauts_store();
+        let mut doc = kmauts_demand(&store, 200. * 0.068 / 150.);
+        with_cap_and_universe(&mut doc, 110.);
+        let mut rt = Runtime::from_document(doc).unwrap();
+        rt.install_context("bench".into(), store);
+        let now = Instant::now();
+        let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+        let SolveStatus::Solved { cost, .. } = local.status else {
+            panic!()
+        };
+        assert!((cost - 100.).abs() < 1e-7);
+        eprintln!(
+            "Kmauts ordinary LP: {} candidates, cost {cost}, {:?}",
+            local.report.candidates_total,
+            now.elapsed()
+        );
+        let now = Instant::now();
+        frontier(&rt, AnalysisScope::Factory(FactoryId(2)), 100., 200);
+        eprintln!("Kmauts frontier: {:?}", now.elapsed());
+        let now = Instant::now();
+        let located = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
+        let metatorio_runtime::universe::UniverseSolveStatus::Solved { cost, .. } = located.status
+        else {
+            panic!()
+        };
+        assert!((cost - 100.).abs() < 1e-7);
+        eprintln!(
+            "Kmauts universe LP: {} candidates, cost {cost}, {:?}",
+            located.report.candidates_total,
+            now.elapsed()
+        );
+    });
 }
 
 #[test]
@@ -530,57 +539,58 @@ fn kmauts_candidate_prices_can_page_seventy_million_fills() {
         UniverseId,
         analysis::{AnalysisResult, AnalysisScope, RecipeStatus},
     };
-    let _guard = column_generation_session();
-    let store = kmauts_store();
-    let mut doc = kmauts_demand(&store, 200. * 0.068 / 150.);
-    with_cap_and_universe(&mut doc, 110.);
-    let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("bench".into(), store);
-    for scope in [
-        AnalysisScope::Factory(FactoryId(2)),
-        AnalysisScope::Universe(UniverseId(3)),
-    ] {
-        let now = Instant::now();
-        let book = rt
-            .analysis_snapshot(ProjectId(1), scope)
-            .unwrap()
-            .candidate_recipe_prices(|_, _| {})
-            .unwrap();
-        let solved = now.elapsed();
-        const TOTAL: usize = 70_058_751;
-        let report = book.page(200, 1, Some("kmauts-1")).unwrap();
-        let AnalysisResult::RecipeLoss(p) = report.result else {
-            panic!()
-        };
-        assert!(!p.quotes);
-        assert!(report.strict_source);
-        assert!((p.cost - 100.).abs() < 1e-7);
-        assert!(report.variables < 100_000);
-        let count = p.quote_window.unwrap().total;
-        assert!(count >= TOTAL);
-        if matches!(scope, AnalysisScope::Factory(_)) {
-            assert_eq!(count, TOTAL)
+    column_generation_session(|| {
+        let store = kmauts_store();
+        let mut doc = kmauts_demand(&store, 200. * 0.068 / 150.);
+        with_cap_and_universe(&mut doc, 110.);
+        let mut rt = Runtime::from_document(doc).unwrap();
+        rt.install_context("bench".into(), store);
+        for scope in [
+            AnalysisScope::Factory(FactoryId(2)),
+            AnalysisScope::Universe(UniverseId(3)),
+        ] {
+            let now = Instant::now();
+            let book = rt
+                .analysis_snapshot(ProjectId(1), scope)
+                .unwrap()
+                .candidate_recipe_prices(|_, _| {})
+                .unwrap();
+            let solved = now.elapsed();
+            const TOTAL: usize = 70_058_751;
+            let report = book.page(200, 1, Some("kmauts-1")).unwrap();
+            let AnalysisResult::RecipeLoss(p) = report.result else {
+                panic!()
+            };
+            assert!(!p.quotes);
+            assert!(report.strict_source);
+            assert!((p.cost - 100.).abs() < 1e-7);
+            assert!(report.variables < 100_000);
+            let count = p.quote_window.unwrap().total;
+            assert!(count >= TOTAL);
+            if matches!(scope, AnalysisScope::Factory(_)) {
+                assert_eq!(count, TOTAL)
+            }
+            let row = &p.recipes[0];
+            assert_eq!(row.modules.modules.len(), 200);
+            assert!(row.modules.modules.iter().all(|m| m.id == "kmauts-mk04"));
+            assert_eq!(row.status, RecipeStatus::Used);
+            assert!((row.amount - 1.).abs() < 1e-7);
+            let AnalysisResult::RecipeLoss(p) =
+                book.page(TOTAL - 1, 1, Some("kmauts-1")).unwrap().result
+            else {
+                panic!()
+            };
+            let row = &p.recipes[0];
+            assert_eq!(row.modules.modules.len(), 200);
+            assert!(row.modules.modules.iter().all(|m| m.id == "kmauts"));
+            assert_eq!(row.amount, 0.);
+            assert!(row.reduced_cost.is_some());
+            eprintln!(
+                "Kmauts price book {scope:?}, LP {} x {}, physical {count}, solve {solved:?}, two pages {:?}",
+                report.variables,
+                report.constraints,
+                now.elapsed() - solved
+            );
         }
-        let row = &p.recipes[0];
-        assert_eq!(row.modules.modules.len(), 200);
-        assert!(row.modules.modules.iter().all(|m| m.id == "kmauts-mk04"));
-        assert_eq!(row.status, RecipeStatus::Used);
-        assert!((row.amount - 1.).abs() < 1e-7);
-        let AnalysisResult::RecipeLoss(p) =
-            book.page(TOTAL - 1, 1, Some("kmauts-1")).unwrap().result
-        else {
-            panic!()
-        };
-        let row = &p.recipes[0];
-        assert_eq!(row.modules.modules.len(), 200);
-        assert!(row.modules.modules.iter().all(|m| m.id == "kmauts"));
-        assert_eq!(row.amount, 0.);
-        assert!(row.reduced_cost.is_some());
-        eprintln!(
-            "Kmauts price book {scope:?}, LP {} x {}, physical {count}, solve {solved:?}, two pages {:?}",
-            report.variables,
-            report.constraints,
-            now.elapsed() - solved
-        );
-    }
+    });
 }

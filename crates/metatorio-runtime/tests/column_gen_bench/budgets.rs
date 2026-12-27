@@ -80,35 +80,36 @@ fn side_project(weight: f64, cap: Option<f64>) -> (PrototypeStore, AppDocument) 
 
 #[test]
 fn side_requirement_finds_a_delayed_column_in_each_phase_with_either_sign() {
-    let _guard = column_generation_session();
-    for weight in [1., -1., 1e-13, -1e9] {
-        for cap in [Some(1.5), None] {
-            let (store, doc) = side_project(weight, cap);
-            let run = || {
-                let mut rt = Runtime::from_document(doc.clone()).unwrap();
-                rt.install_context("bench".into(), store.clone());
-                let solution = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-                let SolveStatus::Solved { cost, .. } = solution.status else {
-                    panic!()
+    column_generation_session(|| {
+        for weight in [1., -1., 1e-13, -1e9] {
+            for cap in [Some(1.5), None] {
+                let (store, doc) = side_project(weight, cap);
+                let run = || {
+                    let mut rt = Runtime::from_document(doc.clone()).unwrap();
+                    rt.install_context("bench".into(), store.clone());
+                    let solution = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+                    let SolveStatus::Solved { cost, .. } = solution.status else {
+                        panic!()
+                    };
+                    assert!((cost - 3.).abs() < 1e-7, "{cost}");
+                    assert!((solution.report.budgets[0].value / weight - 1.).abs() < 1e-8);
+                    let factory = bench_factory(&rt);
+                    assert_eq!(factory.len(), 2);
+                    assert!(factory.rows().any(|e| {
+                        let refs = e.local().unwrap();
+                        refs.machine == Some(&id("side"))
+                            && refs.modules.unwrap().modules == [id("slow")]
+                    }));
+                    solution.report.candidates_total
                 };
-                assert!((cost - 3.).abs() < 1e-7, "{cost}");
-                assert!((solution.report.budgets[0].value / weight - 1.).abs() < 1e-8);
-                let factory = bench_factory(&rt);
-                assert_eq!(factory.len(), 2);
-                assert!(factory.rows().any(|e| {
-                    let refs = e.local().unwrap();
-                    refs.machine == Some(&id("side"))
-                        && refs.modules.unwrap().modules == [id("slow")]
-                }));
-                solution.report.candidates_total
-            };
-            let full = with_full_enumeration(run);
-            let delayed = run();
-            // 3 real columns. The restricted master count includes the ore
-            // supply, so a fallback to the full path cannot pass unnoticed.
-            assert_eq!((full, delayed), (3, 4), "weight {weight}, cap {cap:?}");
+                let full = with_full_enumeration(run);
+                let delayed = run();
+                // 3 real columns. The restricted master count includes the ore
+                // supply, so a fallback to the full path cannot pass unnoticed.
+                assert_eq!((full, delayed), (3, 4), "weight {weight}, cap {cap:?}");
+            }
         }
-    }
+    });
 }
 
 #[test]
@@ -168,58 +169,62 @@ fn default_planner_prices_a_delayed_fill_but_keeps_soft_bounds_in_the_full_lp() 
 
 #[test]
 fn impossible_budget_leaves_no_partial_plan_or_history() {
-    let _guard = column_generation_session();
-    let (store, doc) = side_project(1., Some(0.75));
-    let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("bench".into(), store);
-    let before = rt.state.read_snapshot().export_document();
-    let revision = rt.state.revision;
-    assert!(rt.auto_plan(ProjectId(1), FactoryId(2)).is_err());
-    assert_eq!(rt.state.read_snapshot().export_document(), before);
-    assert_eq!(rt.state.revision, revision);
+    column_generation_session(|| {
+        let (store, doc) = side_project(1., Some(0.75));
+        let mut rt = Runtime::from_document(doc).unwrap();
+        rt.install_context("bench".into(), store);
+        let before = rt.state.read_snapshot().export_document();
+        let revision = rt.state.revision;
+        assert!(rt.auto_plan(ProjectId(1), FactoryId(2)).is_err());
+        assert_eq!(rt.state.read_snapshot().export_document(), before);
+        assert_eq!(rt.state.revision, revision);
+    });
 }
 
 #[test]
 fn replacement_reenables_the_only_budget_feasible_configuration_in_one_edit() {
-    let _guard = column_generation_session();
-    let (store, doc) = side_project(1., Some(1.5));
-    let mut initial = Runtime::from_document(doc).unwrap();
-    initial.install_context("bench".into(), store.clone());
-    initial.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-    let mut before = initial.state.read_snapshot().export_document();
-    let project = &mut before.projects[0];
-    assert!(!project.planning.preserve_existing_mechanics);
-    let entries = &mut project.factories[0].mechanics;
-    entries.reverse();
-    let planned = entries.clone();
-    entries
-        .iter_mut()
-        .find(|e| e.mechanic.references().machine == Some(&id("side")))
-        .unwrap()
-        .enabled = false;
-    let run = || {
-        let mut rt = Runtime::from_document(before.clone()).unwrap();
-        rt.install_context("bench".into(), store.clone());
-        let revision = rt.state.revision;
-        let reply = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-        assert!(matches!(reply.status, SolveStatus::Solved {cost, ..} if (cost - 3.).abs() < 1e-7));
-        assert_eq!(reply.report.budgets.len(), 2);
-        assert_eq!(rt.state.revision, revision + 1);
-        let factory = bench_factory(&rt);
-        assert_eq!(factory.len(), planned.len());
-        for (i, row) in planned.iter().enumerate() {
-            assert_eq!(factory.factory_entry(i).as_ref(), Some(row));
-        }
-        let after = rt.state.read_snapshot().export_document();
-        rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-        assert_eq!(rt.state.revision, revision + 1);
-        rt.state.undo().unwrap();
-        assert_eq!(rt.state.read_snapshot().export_document(), before);
-        rt.state.redo().unwrap();
-        assert_eq!(rt.state.read_snapshot().export_document(), after);
-    };
-    with_full_enumeration(run);
-    run();
+    column_generation_session(|| {
+        let (store, doc) = side_project(1., Some(1.5));
+        let mut initial = Runtime::from_document(doc).unwrap();
+        initial.install_context("bench".into(), store.clone());
+        initial.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+        let mut before = initial.state.read_snapshot().export_document();
+        let project = &mut before.projects[0];
+        assert!(!project.planning.preserve_existing_mechanics);
+        let entries = &mut project.factories[0].mechanics;
+        entries.reverse();
+        let planned = entries.clone();
+        entries
+            .iter_mut()
+            .find(|e| e.mechanic.references().machine == Some(&id("side")))
+            .unwrap()
+            .enabled = false;
+        let run = || {
+            let mut rt = Runtime::from_document(before.clone()).unwrap();
+            rt.install_context("bench".into(), store.clone());
+            let revision = rt.state.revision;
+            let reply = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+            assert!(
+                matches!(reply.status, SolveStatus::Solved {cost, ..} if (cost - 3.).abs() < 1e-7)
+            );
+            assert_eq!(reply.report.budgets.len(), 2);
+            assert_eq!(rt.state.revision, revision + 1);
+            let factory = bench_factory(&rt);
+            assert_eq!(factory.len(), planned.len());
+            for (i, row) in planned.iter().enumerate() {
+                assert_eq!(factory.factory_entry(i).as_ref(), Some(row));
+            }
+            let after = rt.state.read_snapshot().export_document();
+            rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+            assert_eq!(rt.state.revision, revision + 1);
+            rt.state.undo().unwrap();
+            assert_eq!(rt.state.read_snapshot().export_document(), before);
+            rt.state.redo().unwrap();
+            assert_eq!(rt.state.read_snapshot().export_document(), after);
+        };
+        with_full_enumeration(run);
+        run();
+    });
 }
 
 #[test]
@@ -252,58 +257,59 @@ fn low_level_universe_pricing_cannot_drop_independent_rows() {
 #[test]
 #[ignore = "release comparison against a full budgeted Space Age LP"]
 fn processing_units_with_a_binding_linear_budget() {
-    let _guard = column_generation_session();
-    let store = load_real_store();
-    let solve = |cap: f64| {
-        let mut doc = make_nauvis_project("processing-unit", "rare", "rare", 1., vec![]);
-        doc.projects[0].factories[0].budgets = vec![Budget {
-            metric: Indicator::Linear(Box::new(LinearIndicator {
-                version: 1,
-                id: "test:operating".into(),
-                label: "运行额度".into(),
-                unit: "点".into(),
-                assumptions: vec![],
-                terms: vec![
-                    LinearTerm {
-                        measure: Measure::Supply(DualVar::Electricity),
-                        location: None,
-                        factor: 1.,
-                    },
-                    LinearTerm {
-                        measure: Measure::Recipe(IdWithQuality::new("processing-unit", "rare")),
-                        location: None,
-                        factor: 1.,
-                    },
-                ],
-            })),
-            min: None,
-            max: Some(cap),
-            penalty: None,
-        }];
-        let mut rt = Runtime::from_document(doc).unwrap();
-        rt.install_context("bench".into(), store.clone());
-        let start = Instant::now();
-        let solution = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-        let SolveStatus::Solved { cost, .. } = solution.status else {
-            panic!()
+    column_generation_session(|| {
+        let store = load_real_store();
+        let solve = |cap: f64| {
+            let mut doc = make_nauvis_project("processing-unit", "rare", "rare", 1., vec![]);
+            doc.projects[0].factories[0].budgets = vec![Budget {
+                metric: Indicator::Linear(Box::new(LinearIndicator {
+                    version: 1,
+                    id: "test:operating".into(),
+                    label: "运行额度".into(),
+                    unit: "点".into(),
+                    assumptions: vec![],
+                    terms: vec![
+                        LinearTerm {
+                            measure: Measure::Supply(DualVar::Electricity),
+                            location: None,
+                            factor: 1.,
+                        },
+                        LinearTerm {
+                            measure: Measure::Recipe(IdWithQuality::new("processing-unit", "rare")),
+                            location: None,
+                            factor: 1.,
+                        },
+                    ],
+                })),
+                min: None,
+                max: Some(cap),
+                penalty: None,
+            }];
+            let mut rt = Runtime::from_document(doc).unwrap();
+            rt.install_context("bench".into(), store.clone());
+            let start = Instant::now();
+            let solution = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+            let SolveStatus::Solved { cost, .. } = solution.status else {
+                panic!()
+            };
+            let columns = solution.report.candidates_total;
+            let usage = &solution.report.budgets[0];
+            eprintln!(
+                "cap {cap} columns {columns} cost {cost} budget {usage:?} {:?}",
+                start.elapsed()
+            );
+            assert!(usage.value <= cap + 1e-7);
+            (cost, usage.value, columns)
         };
-        let columns = solution.report.candidates_total;
-        let usage = &solution.report.budgets[0];
-        eprintln!(
-            "cap {cap} columns {columns} cost {cost} budget {usage:?} {:?}",
-            start.elapsed()
-        );
-        assert!(usage.value <= cap + 1e-7);
-        (cost, usage.value, columns)
-    };
-    let (baseline, unconstrained, _) = solve(1e8);
-    let cap = 0.9 * unconstrained;
-    let (full, expected, all) = with_full_enumeration(|| solve(cap));
-    let (generated, actual, master) = solve(cap);
-    assert!(full > baseline + 1e-5 && (expected - cap).abs() < 1e-7);
-    assert!((full - generated).abs() < 1e-7 * full);
-    assert!((actual - cap).abs() < 1e-7);
-    assert!(master < all / 2, "fell back to a full solve");
+        let (baseline, unconstrained, _) = solve(1e8);
+        let cap = 0.9 * unconstrained;
+        let (full, expected, all) = with_full_enumeration(|| solve(cap));
+        let (generated, actual, master) = solve(cap);
+        assert!(full > baseline + 1e-5 && (expected - cap).abs() < 1e-7);
+        assert!((full - generated).abs() < 1e-7 * full);
+        assert!((actual - cap).abs() < 1e-7);
+        assert!(master < all / 2, "fell back to a full solve");
+    });
 }
 
 fn epic_circuit() -> AppDocument {
@@ -337,23 +343,24 @@ const EPIC_CIRCUIT_COST: f64 = 105.61508352847973;
 #[test]
 #[ignore = "release full enumeration of a beaconed circuit"]
 fn epic_circuit_reference_matches_full_enumeration() {
-    let _guard = column_generation_session();
-    let store = load_real_store();
-    let solve = || {
-        let mut rt = Runtime::from_document(epic_circuit()).unwrap();
-        rt.install_context("bench".into(), store.clone());
-        let reply = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-        let SolveStatus::Solved { cost, .. } = reply.status else {
-            panic!()
+    column_generation_session(|| {
+        let store = load_real_store();
+        let solve = || {
+            let mut rt = Runtime::from_document(epic_circuit()).unwrap();
+            rt.install_context("bench".into(), store.clone());
+            let reply = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+            let SolveStatus::Solved { cost, .. } = reply.status else {
+                panic!()
+            };
+            (cost, reply.report.candidates_total)
         };
-        (cost, reply.report.candidates_total)
-    };
-    let (full, candidates) = with_full_enumeration(solve);
-    let (priced, columns) = solve();
-    eprintln!("epic circuit: {full} ({candidates}) vs {priced} ({columns})");
-    assert!(candidates > 2 * columns);
-    assert!((full - priced).abs() < 1e-7);
-    assert!((full - EPIC_CIRCUIT_COST).abs() < 1e-7, "full cost {full}");
+        let (full, candidates) = with_full_enumeration(solve);
+        let (priced, columns) = solve();
+        eprintln!("epic circuit: {full} ({candidates}) vs {priced} ({columns})");
+        assert!(candidates > 2 * columns);
+        assert!((full - priced).abs() < 1e-7);
+        assert!((full - EPIC_CIRCUIT_COST).abs() < 1e-7, "full cost {full}");
+    });
 }
 
 /// A disjoint free demand and a shared but loose machine cap both used to
@@ -361,68 +368,69 @@ fn epic_circuit_reference_matches_full_enumeration() {
 /// full enumeration. Check the committed document, including its inputs.
 #[test]
 fn an_epic_circuit_keeps_its_unit_cost_across_disparate_bounds() {
-    let _guard = column_generation_session();
-    let store = load_real_store();
-    let base = epic_circuit();
-    let mut reference = None;
-    for (amount, shared) in [(1., false), (1e-9, false), (1e-9, true), (1e-12, true)] {
-        let mut doc = base.clone();
-        let f = &mut doc.projects[0].factories[0];
-        f.targets[0].amount = amount;
-        let product = f.targets[0].flow.clone();
-        if shared {
-            f.budgets.push(Budget {
-                metric: Indicator::Machines,
-                min: None,
-                max: Some(1e12),
-                penalty: None,
-            });
-        } else if amount < 1. {
-            let flow = DualVar::Custom {
-                name: "independent".into(),
-            };
-            f.targets.push(FlowTarget {
-                id: TargetId(999),
-                flow: flow.clone(),
-                amount: 1e12,
-            });
-            f.external_inputs.push(ExternalInput {
-                id: ExternalInputId(998),
-                flow,
-                penalty: 0.,
-            });
-        }
-        let mut rt = Runtime::from_document(doc).unwrap();
-        rt.install_context("bench".into(), store.clone());
-        let reply = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-        let SolveStatus::Solved {
-            cost,
-            mechanics,
-            flows,
-        } = reply.status
-        else {
-            panic!(
-                "unverified trace demand {amount} shared={shared}: {:?}",
-                reply.status
-            );
-        };
-        let delivered = flows.iter().find(|f| f.flow == product).unwrap().amount;
-        assert!((delivered / amount - 1.).abs() < 1e-8);
-        assert!(mechanics.iter().all(|m| m.amount >= 0.));
-        for f in flows {
-            if !matches!(f.flow, DualVar::Entity(_) | DualVar::Pollution { .. }) {
-                assert!(f.amount >= -1e-7 * amount, "{amount} {f:?}");
+    column_generation_session(|| {
+        let store = load_real_store();
+        let base = epic_circuit();
+        let mut reference = None;
+        for (amount, shared) in [(1., false), (1e-9, false), (1e-9, true), (1e-12, true)] {
+            let mut doc = base.clone();
+            let f = &mut doc.projects[0].factories[0];
+            f.targets[0].amount = amount;
+            let product = f.targets[0].flow.clone();
+            if shared {
+                f.budgets.push(Budget {
+                    metric: Indicator::Machines,
+                    min: None,
+                    max: Some(1e12),
+                    penalty: None,
+                });
+            } else if amount < 1. {
+                let flow = DualVar::Custom {
+                    name: "independent".into(),
+                };
+                f.targets.push(FlowTarget {
+                    id: TargetId(999),
+                    flow: flow.clone(),
+                    amount: 1e12,
+                });
+                f.external_inputs.push(ExternalInput {
+                    id: ExternalInputId(998),
+                    flow,
+                    penalty: 0.,
+                });
             }
+            let mut rt = Runtime::from_document(doc).unwrap();
+            rt.install_context("bench".into(), store.clone());
+            let reply = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+            let SolveStatus::Solved {
+                cost,
+                mechanics,
+                flows,
+            } = reply.status
+            else {
+                panic!(
+                    "unverified trace demand {amount} shared={shared}: {:?}",
+                    reply.status
+                );
+            };
+            let delivered = flows.iter().find(|f| f.flow == product).unwrap().amount;
+            assert!((delivered / amount - 1.).abs() < 1e-8);
+            assert!(mechanics.iter().all(|m| m.amount >= 0.));
+            for f in flows {
+                if !matches!(f.flow, DualVar::Entity(_) | DualVar::Pollution { .. }) {
+                    assert!(f.amount >= -1e-7 * amount, "{amount} {f:?}");
+                }
+            }
+            let unit = cost / amount;
+            let expected = *reference.get_or_insert(unit);
+            assert!(
+                (expected - EPIC_CIRCUIT_COST).abs() < 1e-7,
+                "reference {expected}"
+            );
+            assert!(
+                (unit - expected).abs() < 1e-7,
+                "unit cost {unit} at {amount}"
+            );
         }
-        let unit = cost / amount;
-        let expected = *reference.get_or_insert(unit);
-        assert!(
-            (expected - EPIC_CIRCUIT_COST).abs() < 1e-7,
-            "reference {expected}"
-        );
-        assert!(
-            (unit - expected).abs() < 1e-7,
-            "unit cost {unit} at {amount}"
-        );
-    }
+    });
 }

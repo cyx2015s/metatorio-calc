@@ -45,15 +45,12 @@ fn bench_factory(rt: &Runtime) -> ReadScope<'_> {
 // Avoid competing for memory and CPU during large comparisons. The
 // per-thread reference mode itself does not require synchronization.
 static BENCH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-const FULL_ENUM: &str = "METATORIO_FULL_ENUM_AUTOPLAN";
 
-fn column_generation_session() -> std::sync::MutexGuard<'static, ()> {
-    let guard = BENCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    assert!(
-        std::env::var_os(FULL_ENUM).is_none(),
-        "unset {FULL_ENUM} before benchmarking column generation"
-    );
-    guard
+fn column_generation_session(run: impl FnOnce()) {
+    let _guard = BENCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Set both halves of a comparison explicitly. A process-wide
+    // reference run must neither disable pricing nor select both paths.
+    metatorio_runtime::auto_plan::with_default_planner(run);
 }
 
 fn load_real_store() -> PrototypeStore {
@@ -252,55 +249,56 @@ fn run_one(label: &str, store: &PrototypeStore, doc: &AppDocument) {
 
 #[test]
 fn benchmark_quality_tiers_real_dump() {
-    let _guard = column_generation_session();
-    let store = load_real_store();
+    column_generation_session(|| {
+        let store = load_real_store();
 
-    let beacon_speed_8 = AutoBeaconPlan {
-        strategy: Default::default(),
-        module_config: ModuleConfig {
-            modules: Vec::new(),
-            beacons: vec![BeaconConfig {
-                beacon: IdWithQuality::new("beacon", "legendary"),
-                count: 8,
-                share: 2.0,
-                modules: vec![(IdWithQuality::new("speed-module-3", "legendary"), 2)],
-            }],
-        },
-    };
+        let beacon_speed_8 = AutoBeaconPlan {
+            strategy: Default::default(),
+            module_config: ModuleConfig {
+                modules: Vec::new(),
+                beacons: vec![BeaconConfig {
+                    beacon: IdWithQuality::new("beacon", "legendary"),
+                    count: 8,
+                    share: 2.0,
+                    modules: vec![(IdWithQuality::new("speed-module-3", "legendary"), 2)],
+                }],
+            },
+        };
 
-    println!(
-        "\n=== Real Factorio Space Age Dump Benchmark (Full Enumeration vs Column Generation) ==="
-    );
+        println!(
+            "\n=== Real Factorio Space Age Dump Benchmark (Full Enumeration vs Column Generation) ==="
+        );
 
-    // 1. 同一目标（processing-unit 1.0/s）在不同品质需求下的对比
-    for quality in ["normal", "uncommon", "rare", "epic", "legendary"] {
-        let doc = make_nauvis_project("processing-unit", quality, quality, 1.0, Vec::new());
-        run_one(&format!("proc-unit ({quality})"), &store, &doc);
-    }
+        // 1. 同一目标（processing-unit 1.0/s）在不同品质需求下的对比
+        for quality in ["normal", "uncommon", "rare", "epic", "legendary"] {
+            let doc = make_nauvis_project("processing-unit", quality, quality, 1.0, Vec::new());
+            run_one(&format!("proc-unit ({quality})"), &store, &doc);
+        }
 
-    let mut penalized = make_nauvis_project("processing-unit", "rare", "rare", 1.0, Vec::new());
-    penalized.projects[0]
-        .settings
-        .orbital_transport_costs
-        .item_flow_penalty_per_sec = 0.005;
-    run_one("proc-unit (rare, penalty)", &store, &penalized);
+        let mut penalized = make_nauvis_project("processing-unit", "rare", "rare", 1.0, Vec::new());
+        penalized.projects[0]
+            .settings
+            .orbital_transport_costs
+            .item_flow_penalty_per_sec = 0.005;
+        run_one("proc-unit (rare, penalty)", &store, &penalized);
 
-    // 2. 传说品质 + 插件塔方案（组合数翻倍）
-    let doc_beacon = make_nauvis_project(
-        "processing-unit",
-        "legendary",
-        "legendary",
-        1.0,
-        vec![beacon_speed_8],
-    );
-    run_one("proc-unit (legendary+beacon)", &store, &doc_beacon);
+        // 2. 传说品质 + 插件塔方案（组合数翻倍）
+        let doc_beacon = make_nauvis_project(
+            "processing-unit",
+            "legendary",
+            "legendary",
+            1.0,
+            vec![beacon_speed_8],
+        );
+        run_one("proc-unit (legendary+beacon)", &store, &doc_beacon);
 
-    // 3. 仓库自带的传说虫卵回归工程（使用 HiGHS 后端）
-    let mut biter_doc: AppDocument =
-        serde_json::from_str(include_str!("data/legendary-biter-egg.json"))
-            .expect("解析 legendary-biter-egg.json 失败");
-    biter_doc.projects[0].settings.solver = LpSolver::Highs;
-    run_one("legendary-biter-egg fixture", &store, &biter_doc);
+        // 3. 仓库自带的传说虫卵回归工程（使用 HiGHS 后端）
+        let mut biter_doc: AppDocument =
+            serde_json::from_str(include_str!("data/legendary-biter-egg.json"))
+                .expect("解析 legendary-biter-egg.json 失败");
+        biter_doc.projects[0].settings.solver = LpSolver::Highs;
+        run_one("legendary-biter-egg fixture", &store, &biter_doc);
+    });
 }
 
 fn make_universe_project(
@@ -430,82 +428,85 @@ fn measure_universe(label: &str, store: &PrototypeStore, doc: &AppDocument) -> (
 #[test]
 fn benchmark_universe_em_science_real_dump() {
     use metatorio_core::Location;
-    let _guard = column_generation_session();
-    let store = load_real_store();
-    println!("\n=== Real Space Age UNIVERSE Factory Benchmark: EM Science (6 Locations) ===");
-    for quality in ["normal", "rare", "legendary"] {
-        let doc = make_universe_project(
-            "electromagnetic-science-pack",
-            Location::planet("nauvis"),
-            quality,
-            quality,
-            1.0,
-            Vec::new(),
-        );
-        let label = format!("em-science@nauvis ({quality})");
-        let (cg, cg_ms) = measure_universe(&format!("{label} CG"), &store, &doc);
-        let (full, full_ms) =
-            with_full_enumeration(|| measure_universe(&format!("{label} Full"), &store, &doc));
-        let diff = (cg - full).abs() / full.abs().max(1.0);
-        eprintln!(
-            "[{label}] speedup={:.2}x rel_diff={diff:.2e}",
-            full_ms / cg_ms
-        );
-        assert!(
-            diff < 1e-4,
-            "[{label}] full={full}, cg={cg}, rel_diff={diff}"
-        );
-    }
+    column_generation_session(|| {
+        let store = load_real_store();
+        println!("\n=== Real Space Age UNIVERSE Factory Benchmark: EM Science (6 Locations) ===");
+        for quality in ["normal", "rare", "legendary"] {
+            let doc = make_universe_project(
+                "electromagnetic-science-pack",
+                Location::planet("nauvis"),
+                quality,
+                quality,
+                1.0,
+                Vec::new(),
+            );
+            let label = format!("em-science@nauvis ({quality})");
+            let (cg, cg_ms) = measure_universe(&format!("{label} CG"), &store, &doc);
+            let (full, full_ms) =
+                with_full_enumeration(|| measure_universe(&format!("{label} Full"), &store, &doc));
+            let diff = (cg - full).abs() / full.abs().max(1.0);
+            eprintln!(
+                "[{label}] speedup={:.2}x rel_diff={diff:.2e}",
+                full_ms / cg_ms
+            );
+            assert!(
+                diff < 1e-4,
+                "[{label}] full={full}, cg={cg}, rel_diff={diff}"
+            );
+        }
+    });
 }
 
 #[test]
 #[ignore = "release timings for six-location column generation"]
 fn universe_column_generation_timings() {
     use metatorio_core::Location;
-    let _guard = column_generation_session();
-    let store = load_real_store();
-    for quality in ["normal", "rare", "legendary"] {
-        let doc = make_universe_project(
-            "quantum-processor",
-            Location::planet("nauvis"),
-            quality,
-            quality,
-            0.5,
-            Vec::new(),
-        );
-        measure_universe(&format!("quantum-proc@nauvis ({quality}) CG"), &store, &doc);
-    }
+    column_generation_session(|| {
+        let store = load_real_store();
+        for quality in ["normal", "rare", "legendary"] {
+            let doc = make_universe_project(
+                "quantum-processor",
+                Location::planet("nauvis"),
+                quality,
+                quality,
+                0.5,
+                Vec::new(),
+            );
+            measure_universe(&format!("quantum-proc@nauvis ({quality}) CG"), &store, &doc);
+        }
+    });
 }
 
 #[test]
 #[ignore = "release pricing timings with real Space Age data"]
 fn pricing_timings() {
-    let _guard = column_generation_session();
-    let store = load_real_store();
-    for penalty in [0.0, 0.005] {
-        let mut doc = make_nauvis_project("processing-unit", "rare", "rare", 1.0, Vec::new());
-        doc.projects[0]
-            .settings
-            .orbital_transport_costs
-            .item_flow_penalty_per_sec = penalty;
-        let project = &doc.projects[0];
-        for _ in 0..5 {
-            let mut rt = Runtime::from_document(doc.clone()).unwrap();
-            rt.install_context(
-                project.context_id.clone().unwrap_or_else(|| "bench".into()),
-                store.clone(),
-            );
-            let start = Instant::now();
-            let result = rt.auto_plan(project.id, project.factories[0].id).unwrap();
-            let SolveStatus::Solved { cost, .. } = result.status else {
-                panic!("planning failed")
-            };
-            eprintln!(
-                "penalty={penalty} elapsed={:?} cost={cost}",
-                start.elapsed()
-            );
+    column_generation_session(|| {
+        let store = load_real_store();
+        for penalty in [0.0, 0.005] {
+            let mut doc = make_nauvis_project("processing-unit", "rare", "rare", 1.0, Vec::new());
+            doc.projects[0]
+                .settings
+                .orbital_transport_costs
+                .item_flow_penalty_per_sec = penalty;
+            let project = &doc.projects[0];
+            for _ in 0..5 {
+                let mut rt = Runtime::from_document(doc.clone()).unwrap();
+                rt.install_context(
+                    project.context_id.clone().unwrap_or_else(|| "bench".into()),
+                    store.clone(),
+                );
+                let start = Instant::now();
+                let result = rt.auto_plan(project.id, project.factories[0].id).unwrap();
+                let SolveStatus::Solved { cost, .. } = result.status else {
+                    panic!("planning failed")
+                };
+                eprintln!(
+                    "penalty={penalty} elapsed={:?} cost={cost}",
+                    start.elapsed()
+                );
+            }
         }
-    }
+    });
 }
 
 /// Run on an external project without checking its data into the repository.
@@ -513,90 +514,91 @@ fn pricing_timings() {
 #[test]
 #[ignore = "requires an external universe and its game dump"]
 fn stress_universe_file() {
-    let _guard = column_generation_session();
-    let read = |name| std::fs::read(std::env::var_os(name).expect(name)).unwrap();
-    let mut doc: AppDocument = serde_json::from_slice(&read("METATORIO_STRESS_DOC")).unwrap();
-    let [project] = doc.projects.as_mut_slice() else {
-        panic!("expected one project")
-    };
-    let [universe] = project.universes.as_slice() else {
-        panic!("expected one universe")
-    };
-    let id = project.id;
-    let uid = universe.id;
-    let mut expected = std::collections::HashMap::new();
-    for target in &universe.targets {
-        if matches!(target.flow.flow, DualVar::VirtualScience(_))
-            && !universe
-                .external_inputs
-                .iter()
-                .any(|source| source.flow == target.flow)
-        {
-            *expected.entry(target.flow.clone()).or_insert(0.0) += target.amount;
+    column_generation_session(|| {
+        let read = |name| std::fs::read(std::env::var_os(name).expect(name)).unwrap();
+        let mut doc: AppDocument = serde_json::from_slice(&read("METATORIO_STRESS_DOC")).unwrap();
+        let [project] = doc.projects.as_mut_slice() else {
+            panic!("expected one project")
+        };
+        let [universe] = project.universes.as_slice() else {
+            panic!("expected one universe")
+        };
+        let id = project.id;
+        let uid = universe.id;
+        let mut expected = std::collections::HashMap::new();
+        for target in &universe.targets {
+            if matches!(target.flow.flow, DualVar::VirtualScience(_))
+                && !universe
+                    .external_inputs
+                    .iter()
+                    .any(|source| source.flow == target.flow)
+            {
+                *expected.entry(target.flow.clone()).or_insert(0.0) += target.amount;
+            }
         }
-    }
-    let context = project.context_id.clone().expect("missing context");
-    eprintln!(
-        "targets={} expressions={} inputs={} backend={:?} -> HiGHS",
-        universe.targets.len(),
-        universe.target_expressions.len(),
-        universe.external_inputs.len(),
-        project.settings.solver
-    );
-    project.settings.solver = LpSolver::Highs;
-    let mut rt = Runtime::from_document(doc).unwrap();
-    let dump = read("METATORIO_STRESS_DUMP");
-    rt.install_context(
-        context,
-        PrototypeStore::load(&serde_json::from_slice(&dump).unwrap()).unwrap(),
-    );
-    let target = metatorio_runtime::analysis::AnalysisScope::Universe(uid);
-    let effective = *rt
-        .state
-        .read_scope(id, target)
-        .unwrap()
-        .setting::<metatorio_runtime::settings::fields::Solver>()
-        .unwrap();
-    if effective != LpSolver::Highs {
-        // This benchmark explicitly selects HiGHS on its private copy,
-        // including a pre-existing universe-local backend.
-        rt.dispatch(metatorio_runtime::AppMessage::Settings {
-            project: id,
-            target,
-            action: metatorio_runtime::SettingAction::Set(Box::new(
-                metatorio_runtime::ProjectAction::SetSolver {
-                    solver: LpSolver::Highs,
-                },
-            )),
-        })
-        .unwrap();
-    }
-    let start = Instant::now();
-    let result = rt.auto_plan_universe(id, uid).unwrap();
-    assert_eq!(result.report.solver, LpSolver::Highs);
-    let elapsed = start.elapsed();
-    let metatorio_runtime::universe::UniverseSolveStatus::Solved { cost, flows, .. } =
-        result.status
-    else {
-        panic!("writeback failed: {:?}", result.status)
-    };
-    assert!(cost.is_finite());
-    eprintln!(
-        "elapsed={elapsed:?} cost={cost} columns={} used={}",
-        result.report.candidates_total, result.report.candidates_used
-    );
-    for (target, amount) in expected {
-        let actual = flows
-            .iter()
-            .find(|f| f.flow == target)
-            .map_or(0.0, |f| f.amount);
-        eprintln!("{target:?} expected={amount} actual={actual}");
-        assert!((actual - amount).abs() <= 1e-7 * amount.abs().max(1.0));
-    }
-    // Only export a validated plan, and never replace an existing file.
-    if let Some(path) = std::env::var_os("METATORIO_STRESS_OUTPUT") {
-        let doc = rt.document_for_save(id).unwrap();
-        let file = std::fs::File::create_new(path).unwrap();
-        serde_json::to_writer_pretty(file, &doc).unwrap();
-    }
+        let context = project.context_id.clone().expect("missing context");
+        eprintln!(
+            "targets={} expressions={} inputs={} backend={:?} -> HiGHS",
+            universe.targets.len(),
+            universe.target_expressions.len(),
+            universe.external_inputs.len(),
+            project.settings.solver
+        );
+        project.settings.solver = LpSolver::Highs;
+        let mut rt = Runtime::from_document(doc).unwrap();
+        let dump = read("METATORIO_STRESS_DUMP");
+        rt.install_context(
+            context,
+            PrototypeStore::load(&serde_json::from_slice(&dump).unwrap()).unwrap(),
+        );
+        let target = metatorio_runtime::analysis::AnalysisScope::Universe(uid);
+        let effective = *rt
+            .state
+            .read_scope(id, target)
+            .unwrap()
+            .setting::<metatorio_runtime::settings::fields::Solver>()
+            .unwrap();
+        if effective != LpSolver::Highs {
+            // This benchmark explicitly selects HiGHS on its private copy,
+            // including a pre-existing universe-local backend.
+            rt.dispatch(metatorio_runtime::AppMessage::Settings {
+                project: id,
+                target,
+                action: metatorio_runtime::SettingAction::Set(Box::new(
+                    metatorio_runtime::ProjectAction::SetSolver {
+                        solver: LpSolver::Highs,
+                    },
+                )),
+            })
+            .unwrap();
+        }
+        let start = Instant::now();
+        let result = rt.auto_plan_universe(id, uid).unwrap();
+        assert_eq!(result.report.solver, LpSolver::Highs);
+        let elapsed = start.elapsed();
+        let metatorio_runtime::universe::UniverseSolveStatus::Solved { cost, flows, .. } =
+            result.status
+        else {
+            panic!("writeback failed: {:?}", result.status)
+        };
+        assert!(cost.is_finite());
+        eprintln!(
+            "elapsed={elapsed:?} cost={cost} columns={} used={}",
+            result.report.candidates_total, result.report.candidates_used
+        );
+        for (target, amount) in expected {
+            let actual = flows
+                .iter()
+                .find(|f| f.flow == target)
+                .map_or(0.0, |f| f.amount);
+            eprintln!("{target:?} expected={amount} actual={actual}");
+            assert!((actual - amount).abs() <= 1e-7 * amount.abs().max(1.0));
+        }
+        // Only export a validated plan, and never replace an existing file.
+        if let Some(path) = std::env::var_os("METATORIO_STRESS_OUTPUT") {
+            let doc = rt.document_for_save(id).unwrap();
+            let file = std::fs::File::create_new(path).unwrap();
+            serde_json::to_writer_pretty(file, &doc).unwrap();
+        }
+    });
 }
