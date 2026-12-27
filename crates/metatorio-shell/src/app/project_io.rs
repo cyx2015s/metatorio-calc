@@ -2,13 +2,13 @@
 //! snapshot, write it and switch the binding in that order, under one FIFO gate.
 //! A Save As changes two path associations. The gate also covers opening a file
 //! that did not exist yet when the request arrived. Ordinary edits, solves and
-//! queries never take the gate. Lock order: project_io, runtime, project_paths.
+//! queries never take the gate. Acquire project_io, runtime and project_files in that order.
 
 use super::{
     AppState, Host, ProjectFileOpen, ProjectId, Runtime, RuntimeCommand, emit,
     ensure_context_loaded_offlock, with_runtime,
 };
-use metatorio_runtime::AppDocument;
+use metatorio_runtime::{AppDocument, solve::WorkspaceId};
 use std::{
     collections::HashMap,
     fs::{self, File},
@@ -30,13 +30,46 @@ pub fn project_path_text(path: &Path) -> std::io::Result<&str> {
 }
 
 #[derive(Default)]
-pub(super) struct Files(HashMap<String, Source>);
+pub(super) struct Files {
+    workspace: Option<WorkspaceId>,
+    sources: HashMap<String, Source>,
+}
 
 struct Source {
     projects: Vec<ProjectId>,
-    // A collection with one member left after Save As is still a collection.
-    protected: bool,
+    binding: Binding,
     version: DiskVersion,
+}
+
+#[derive(PartialEq, Eq)]
+enum Binding {
+    // A single project can save back to this file.
+    Current,
+    // Collections stay protected even when only one member remains.
+    // Migrated projects must not overwrite the original.
+    Protected,
+    // Undo can reopen a saved and closed project. Retain its origin
+    // for duplicate-open detection but require an explicit Save As.
+    Closed,
+}
+
+impl AppState {
+    fn files_for(&self, runtime: &Runtime) -> Result<std::sync::MutexGuard<'_, Files>, String> {
+        let mut files = self.project_files.lock().map_err(|e| e.to_string())?;
+        let workspace = Some(runtime.workspace_id());
+        if files.workspace != workspace {
+            files.sources.clear();
+            files.workspace = workspace;
+        }
+        Ok(files)
+    }
+}
+
+/// Only paths from this workspace can be used for automatic saves.
+pub fn project_save_path(state: &AppState, project: ProjectId) -> Option<String> {
+    let runtime = state.runtime.lock().ok()?;
+    let files = state.files_for(&runtime).ok()?;
+    files.destination(project).map(|(path, _)| path)
 }
 
 /// Detect accidental edits, including equal-length files with restored
@@ -87,8 +120,15 @@ enum Destination {
 }
 
 impl Files {
+    fn destination(&self, project: ProjectId) -> Option<(String, DiskVersion)> {
+        self.sources.iter().find_map(|(path, source)| {
+            (source.binding == Binding::Current && source.projects == [project])
+                .then(|| (path.clone(), source.version))
+        })
+    }
+
     fn live(&self, path: &str, runtime: &Runtime) -> Vec<ProjectId> {
-        self.0
+        self.sources
             .get(path)
             .into_iter()
             .flat_map(|source| &source.projects)
@@ -97,42 +137,33 @@ impl Files {
             .collect()
     }
 
-    /// Update both directions while the runtime is locked. A previously
+    /// Rebinding either end removes the old association. A previously
     /// closed project must not reclaim this destination on undo.
-    fn bind(
-        &mut self,
-        state: &AppState,
-        path: &str,
-        projects: &[ProjectId],
-        migrated: bool,
-        version: DiskVersion,
-    ) -> Result<(), String> {
-        let mut paths = state.project_paths.lock().map_err(|e| e.to_string())?;
-        paths.retain(|id, old| !projects.contains(id) && old != path);
-        self.0.retain(|_, source| {
+    fn bind(&mut self, path: &str, projects: &[ProjectId], migrated: bool, version: DiskVersion) {
+        self.sources.retain(|_, source| {
             source.projects.retain(|id| !projects.contains(id));
             !source.projects.is_empty()
         });
-        if let [project] = projects
-            && !migrated
-        {
-            paths.insert(*project, path.to_owned());
-        }
-        self.0.insert(
+        let binding = if projects.len() == 1 && !migrated {
+            Binding::Current
+        } else {
+            Binding::Protected
+        };
+        self.sources.insert(
             path.to_owned(),
             Source {
                 projects: projects.to_vec(),
-                protected: projects.len() > 1 || migrated,
+                binding,
                 version,
             },
         );
-        Ok(())
     }
 
     fn conflicts(&self, path: &str, project: ProjectId, runtime: &Runtime) -> bool {
-        self.0.get(path).is_some_and(|source| {
+        self.sources.get(path).is_some_and(|source| {
             source.projects.iter().any(|&id| {
-                (source.protected || id != project) && runtime.state().project_entity(id).is_some()
+                (source.binding == Binding::Protected || id != project)
+                    && runtime.state().project_entity(id).is_some()
             })
         })
     }
@@ -157,7 +188,14 @@ pub async fn import_project_copy(
 
 async fn open(host: &Arc<dyn Host>, path: String, bind: bool) -> Result<ProjectFileOpen, String> {
     let state = host.state();
-    let mut files = state.project_io.lock().await;
+    let workspace = with_runtime(state, |r| Ok(r.workspace_id()))?;
+    let current = |r: &Runtime| {
+        if r.workspace_id() != workspace {
+            return Err("打开期间工作区已更换，请在当前工作区重新打开工程。".to_owned());
+        }
+        Ok(())
+    };
+    let gate = state.project_io.lock().await;
     let requested = path.clone();
     let canonical = tokio::task::spawn_blocking(move || dunce::canonicalize(&requested))
         .await
@@ -166,12 +204,22 @@ async fn open(host: &Arc<dyn Host>, path: String, bind: bool) -> Result<ProjectF
     let path = project_path_text(&canonical)
         .map_err(|e| e.to_string())?
         .to_owned();
-    let existing = with_runtime(state, |runtime| Ok(files.live(&path, runtime)))?;
-    if bind && !existing.is_empty() {
+    let previous = with_runtime(state, |runtime| {
+        current(runtime)?;
+        if !bind {
+            return Ok(None);
+        }
+        let existing = state.files_for(runtime)?.live(&path, runtime);
+        Ok((!existing.is_empty()).then(|| {
+            let notices = import_notices(runtime, &existing);
+            (existing, notices)
+        }))
+    })?;
+    if let Some((projects, notices)) = previous {
         return Ok(ProjectFileOpen {
-            notices: with_runtime(state, |r| Ok(import_notices(r, &existing)))?,
+            notices,
             path,
-            projects: existing,
+            projects,
             reused: true,
         });
     }
@@ -186,7 +234,10 @@ async fn open(host: &Arc<dyn Host>, path: String, bind: bool) -> Result<ProjectF
     .map_err(|error| error.to_string())?
     .map_err(|error| format!("读取工程「{path}」失败：{error}"))?;
     let legacy_context = if value.is_legacy() {
-        let active = with_runtime(state, |runtime| Ok(runtime.active_context().map(str::to_string)))?
+        let active = with_runtime(state, |runtime| {
+            current(runtime)?;
+            Ok(runtime.active_context().map(str::to_string))
+        })?
             .ok_or_else(|| format!("旧版工程「{path}」需要游戏数据才能迁移品质和配方。请先加载对应游戏数据，再重新打开。"))?;
         ensure_context_loaded_offlock(state, &active).await?;
         Some(active)
@@ -195,7 +246,8 @@ async fn open(host: &Arc<dyn Host>, path: String, bind: bool) -> Result<ProjectF
     };
     let (projects, reused, revision, notices) = with_runtime(state, |runtime| {
         // An undo during parsing can restore a project with this origin.
-        let existing = files.live(&path, runtime);
+        current(runtime)?;
+        let existing = state.files_for(runtime)?.live(&path, runtime);
         if bind && !existing.is_empty() {
             let notices = import_notices(runtime, &existing);
             return Ok((existing, true, runtime.state().revision, notices));
@@ -219,11 +271,13 @@ async fn open(host: &Arc<dyn Host>, path: String, bind: bool) -> Result<ProjectF
             .collect::<Vec<_>>();
         let notices = import_notices(runtime, &projects);
         if let Some(version) = version {
-            files.bind(state, &path, &projects, !notices.is_empty(), version)?;
+            state
+                .files_for(runtime)?
+                .bind(&path, &projects, !notices.is_empty(), version);
         }
         Ok((projects, false, runtime.state().revision, notices))
     })?;
-    drop(files);
+    drop(gate);
     if !reused {
         emit(host, "document-changed", revision);
     }
@@ -247,6 +301,25 @@ pub(super) enum SaveTo {
     Current,
     As(String),
     BeforeClose,
+}
+
+/// Exercise the real binding and the missing-file recreation path. Tests
+/// can check that no disk write happened before an edit was accepted.
+#[cfg(test)]
+pub(crate) async fn prepare_test_destination(
+    host: &Arc<dyn Host>,
+    project: ProjectId,
+    path: &Path,
+) {
+    assert!(!path.try_exists().unwrap());
+    persist_project(
+        host,
+        project,
+        SaveTo::As(project_path_text(path).unwrap().into()),
+    )
+    .await
+    .unwrap();
+    fs::remove_file(path).unwrap();
 }
 
 #[cfg(test)]
@@ -288,17 +361,19 @@ async fn persist_with(
     let workspace = with_runtime(host.state(), |runtime| Ok(runtime.workspace_id()))?;
     let guard = host.state().project_io.clone().lock_owned().await;
     let close = matches!(destination, SaveTo::BeforeClose);
-    let save_as = matches!(destination, SaveTo::As(_));
-    let path = match destination {
-        SaveTo::As(path) => path,
-        _ => match host
-            .state()
-            .project_paths
-            .lock()
-            .map_err(|e| e.to_string())?
-            .get(&project)
-        {
-            Some(path) => path.clone(),
+    let same_workspace = move |runtime: &Runtime| {
+        if runtime.workspace_id() != workspace {
+            return Err("保存期间工作区已更换，无法把旧任务关联到当前工程。".to_owned());
+        }
+        Ok(())
+    };
+    let (path, bound) = match destination {
+        SaveTo::As(path) => (path, None),
+        _ => match with_runtime(host.state(), |runtime| {
+            same_workspace(runtime)?;
+            Ok(host.state().files_for(runtime)?.destination(project))
+        })? {
+            Some((path, version)) => (path, Some(version)),
             None if matches!(destination, SaveTo::Automatic) => return Ok(vec![]),
             None => {
                 return Err(format!(
@@ -310,7 +385,7 @@ async fn persist_with(
     };
     let host = host.clone();
     tokio::task::spawn_blocking(move || {
-        let mut files = guard;
+        let _gate = guard;
         let state = host.state();
         let target = Path::new(&path);
         let origin =
@@ -325,43 +400,28 @@ async fn persist_with(
             }
             Ok::<_, String>(())
         };
-        let same_workspace = |runtime: &Runtime| {
-            if runtime.workspace_id() != workspace {
-                return Err("保存期间工作区已更换，无法把旧任务关联到当前工程。".to_owned());
-            }
-            Ok(())
-        };
-
         let view = with_runtime(state, |runtime| {
             same_workspace(runtime)?;
             check(runtime)?;
-            let paths = state.project_paths.lock().map_err(|e| e.to_string())?;
-            if files.conflicts(&origin, project, runtime)
-                || paths.iter().any(|(id, other)| {
-                    *id != project && *other == origin && runtime.state().project_entity(*id).is_some()
-                })
-            {
+            if state.files_for(runtime)?.conflicts(&origin, project, runtime) {
                 return Err(format!(
                     "「{path}」已由其他项目或工程合集打开，或包含迁移前的原始数据，请另存到不同文件。"
                 ));
             }
-            drop(paths);
             Ok(runtime.state().read_snapshot())
         })?;
         let saved_at = view.revision();
         let snapshot = view.document_for_save(project).map_err(|e| e.to_string())?;
         drop(view);
         // Outside runtime/path locks. The file queue still owns this path.
-        let expected = if save_as {
+        let expected = if let Some(version) = bound {
+            Destination::Bound(version)
+        } else {
             if target.try_exists().map_err(|e| format!("无法检查另存目标「{path}」：{e}"))? {
                 Destination::Selected
             } else {
                 Destination::New
             }
-        } else {
-            files.0.get(&path)
-                .filter(|s| s.projects.contains(&project))
-                .map_or(Destination::New, |s| Destination::Bound(s.version))
         };
         let staged = stage(&snapshot, target).map_err(|e| format!("写入工程「{path}」失败：{e}"))?;
         // A new session can have exactly the same IDs, revision and file
@@ -373,12 +433,10 @@ async fn persist_with(
             Err(error) => {
                 // Even a previously clean project needs attention when
                 // its saved copy has been replaced by an outside writer.
-                if !save_as {
+                if bound.is_some() {
                     with_runtime(state, |runtime| {
                         same_workspace(runtime)?;
-                        if runtime.state().project_entity(project).is_some() {
-                            runtime.mark_unsaved(project);
-                        }
+                        runtime.mark_unsaved(project);
                         Ok(())
                     })?;
                 }
@@ -403,13 +461,8 @@ async fn persist_with(
             let revision = runtime.state().project_revision(project).map_err(|e| e.to_string())?;
             let unchanged = same_content && revision <= checked_at && check(runtime).is_ok();
             // A successful Save As switches future writes even if an edit is queued.
-            files.bind(
-                state,
-                project_path_text(&actual).map_err(|e| e.to_string())?,
-                &[project],
-                false,
-                version,
-            )?;
+            let saved_path = project_path_text(&actual).map_err(|e| e.to_string())?;
+            state.files_for(runtime)?.bind(saved_path, &[project], false, version);
             if !unchanged {
                 runtime.mark_unsaved(project);
                 if close {
@@ -424,11 +477,9 @@ async fn persist_with(
             let result = runtime
                 .close_project(project)
                 .map_err(|e| e.to_string())?;
-            state
-                .project_paths
-                .lock()
-                .map_err(|e| e.to_string())?
-                .remove(&project);
+            if let Some(source) = state.files_for(runtime)?.sources.get_mut(saved_path) {
+                source.binding = Binding::Closed;
+            }
             Ok(result.commands)
         })
     })

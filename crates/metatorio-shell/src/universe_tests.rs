@@ -60,20 +60,9 @@ fn add_configured(doc: &mut AppDocument) {
 async fn universe_planning_runs_unlocked_persists_and_emits_scoped_progress() {
     let concrete = host(scenario());
     let app: Arc<dyn Host> = concrete.clone();
-    let path = std::env::temp_dir().join(format!(
-        "metatorio-universe-parity-{}-{}.metatorio",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    concrete
-        .state
-        .project_paths
-        .lock()
-        .unwrap()
-        .insert(ProjectId(1), path.to_string_lossy().into());
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("parity.metatorio");
+    app::prepare_test_destination(&app, ProjectId(1), &path).await;
     let result =
         app::auto_plan_universe_offlock(&app, &concrete.state, ProjectId(1), UniverseId(3))
             .await
@@ -120,7 +109,6 @@ async fn universe_planning_runs_unlocked_persists_and_emits_scoped_progress() {
             .history_status()
             .can_undo
     );
-    std::fs::remove_file(path).unwrap();
 }
 #[tokio::test]
 async fn universe_dispatch_repairs_compatibility_and_clamps_before_recompute() {

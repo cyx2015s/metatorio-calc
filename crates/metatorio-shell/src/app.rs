@@ -77,9 +77,10 @@ pub struct AppState {
     /// 上下文载入的按键串行锁（同一上下文只读盘解析一次）。
     pub(crate) context_loads: solve_jobs::KeyLocks,
     pub(crate) contexts: Mutex<ContextRegistry>,
-    pub(crate) project_paths: Mutex<HashMap<ProjectId, String>>,
+    // Bindings and disk versions belong to one mounted workspace.
+    project_files: Mutex<project_io::Files>,
     /// 打开、保存和另存为共用同一个队列，保护跨路径的工程归属切换。
-    project_io: Arc<tokio::sync::Mutex<project_io::Files>>,
+    project_io: Arc<tokio::sync::Mutex<()>>,
     /// MCP `dispatch` 的幂等缓存：request_id → 上次返回的载荷。
     pub(crate) dispatch_cache: Mutex<DispatchCache>,
     /// 异步自动规划的状态（MCP 的 `auto_plan` 工具用）：按 (project, factory)
@@ -450,7 +451,7 @@ impl AppState {
             autoplan_jobs: solve_jobs::SolveJobs::for_auto_plan(),
             context_loads: solve_jobs::KeyLocks::default(),
             contexts: Mutex::new(ContextRegistry::default()),
-            project_paths: Mutex::new(HashMap::new()),
+            project_files: Mutex::default(),
             project_io: Arc::default(),
             dispatch_cache: Mutex::new(DispatchCache::default()),
             auto_plans: Mutex::new(HashMap::new()),
@@ -2755,7 +2756,11 @@ mod project_io;
 use project_io::SaveTo;
 #[cfg(test)]
 use project_io::persist_project;
-pub use project_io::{import_project_copy, open_project_file, project_path_text};
+#[cfg(test)]
+pub(crate) use project_io::prepare_test_destination;
+pub use project_io::{
+    import_project_copy, open_project_file, project_path_text, project_save_path,
+};
 
 /// 在锁外解析项目输入并计算可达性；仅当计算成功且版本与失效代次仍最新时回填缓存。
 fn with_snapshot_accessibility<R, E>(
@@ -4563,10 +4568,6 @@ pub async fn productivity(
     read_project_accessibility(host, project, target, metatorio_runtime::productivity_view).await
 }
 
-pub fn project_save_path(state: &AppState, project: ProjectId) -> Option<String> {
-    state.project_paths.lock().ok()?.get(&project).cloned()
-}
-
 /// 启动时恢复上下文注册表并激活最近使用的上下文（Tauri setup 与 headless 共用）。
 pub fn restore_contexts(host: &Arc<dyn Host>) {
     let state = host.state();
@@ -5708,11 +5709,8 @@ mod tests {
                 .projects[0]
         };
         let destination = file.dir.join("saved.metatorio");
-        file.state
-            .project_paths
-            .lock()
-            .unwrap()
-            .insert(project, destination.to_string_lossy().into());
+        let app: Arc<dyn Host> = file.clone();
+        prepare_test_destination(&app, project, &destination).await;
         let observed = Arc::new(ObservedHost {
             file: file.clone(),
             destination: destination.clone(),

@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::{dispatch, execute_command, project_save_path};
+use crate::app::{dispatch, execute_command};
 use metatorio_runtime::message::{AppMessage, ApplicationAction, CloseDecision, ProjectAction};
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Mutex, task::Poll};
 use tokio::sync::oneshot;
@@ -23,7 +23,7 @@ impl Host for FileHost {
             // A host can query the document or open another file from here.
             assert!(self.state.project_io.try_lock().is_ok());
             assert!(self.state.runtime.try_lock().is_ok());
-            assert!(self.state.project_paths.try_lock().is_ok());
+            assert!(self.state.project_files.try_lock().is_ok());
         }
         if event == "command-error" {
             self.errors.lock().unwrap().push(value);
@@ -139,7 +139,7 @@ async fn paused(
         let observer = app.clone();
         persist_with(&app, project, destination, None, move |doc, path| {
             assert!(observer.state().runtime.try_lock().is_ok());
-            assert!(observer.state().project_paths.try_lock().is_ok());
+            assert!(observer.state().project_files.try_lock().is_ok());
             started.send(()).unwrap();
             wait.blocking_recv().map_err(|e| e.to_string())?;
             metatorio_runtime::stage_document_file(doc, path).map_err(|e| e.to_string())
@@ -222,6 +222,27 @@ async fn detached_copy_cannot_inherit_a_destination_from_an_abandoned_branch() {
 }
 
 #[tokio::test]
+async fn queued_open_and_copy_cannot_import_into_a_replacement_workspace() {
+    for bind in [true, false] {
+        let (host, file, _) = fixture();
+        let path = file.dir.path().join("queued.metatorio");
+        metatorio_runtime::write_document_file(&collection_document(&file.state), &path).unwrap();
+        let gate = file.state.project_io.clone().lock_owned().await;
+        let mut opening = Box::pin(open(&host, project_path_text(&path).unwrap().into(), bind));
+        queue(opening.as_mut()).await;
+        let replacement = {
+            let mut runtime = file.state.runtime.lock().unwrap();
+            let next = runtime.state().clone();
+            runtime.replace_workspace(next).unwrap();
+            runtime.state().read_snapshot()
+        };
+        drop(gate);
+        assert!(opening.await.is_err());
+        assert!(replacement.is_current(file.state.runtime.lock().unwrap().state()));
+    }
+}
+
+#[tokio::test]
 async fn queued_save_as_cannot_cross_workspace_boundaries() {
     let (host, file, p) = fixture();
     let path = file.dir.path().join("queued.metatorio");
@@ -257,6 +278,85 @@ async fn save_as_cannot_bind_an_identical_replacement_workspace() {
     assert!(dirty(&file.state, p));
     assert!(project_save_path(&file.state, p).is_none());
     assert!(!path.exists());
+}
+
+// Start all file operations *after* the mount. The ID and revision match,
+// but neither direction of the old file binding belongs to this project.
+async fn mount_over_saved_project() -> (Arc<dyn Host>, Arc<FileHost>, ProjectId, PathBuf) {
+    let (host, file, p) = fixture();
+    let path = file.dir.path().join("original.metatorio");
+    persist_project(&host, p, save_as(&path)).await.unwrap();
+    assert_eq!(disk_name(&path), "original");
+    assert_eq!(
+        project_save_path(&file.state, p),
+        Some(canonical_destination(&path).unwrap())
+    );
+
+    let mut next = metatorio_runtime::RuntimeState::default();
+    let result = next
+        .dispatch(AppMessage::Application(ApplicationAction::NewProject {
+            name: "replacement".into(),
+        }))
+        .unwrap();
+    assert_eq!(result.created.projects, [p]);
+    {
+        let mut runtime = file.state.runtime.lock().unwrap();
+        assert_eq!(runtime.state().revision, next.revision);
+        runtime.replace_workspace(next).unwrap();
+    }
+    (host, file, p, path)
+}
+
+#[tokio::test]
+async fn mounted_project_has_no_remembered_path_for_save_or_close() {
+    let (host, file, p, path) = mount_over_saved_project().await;
+    assert_eq!(project_save_path(&file.state, p), None);
+    for to in [SaveTo::Current, SaveTo::BeforeClose] {
+        assert!(persist_project(&host, p, to).await.is_err());
+    }
+    assert!(dirty(&file.state, p));
+    assert_eq!(disk_name(&path), "original");
+}
+
+#[tokio::test]
+async fn mounted_project_autosaves_only_after_its_own_save_as() {
+    let (host, file, p, path) = mount_over_saved_project().await;
+    let original = fs::read(&path).unwrap();
+    persist_project(&host, p, SaveTo::Automatic).await.unwrap();
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert!(dirty(&file.state, p));
+
+    let own = file.dir.path().join("replacement.metatorio");
+    persist_project(&host, p, save_as(&own)).await.unwrap();
+    assert_eq!(disk_name(&own), "replacement");
+    rename(&file.state, p, "edited");
+    persist_project(&host, p, SaveTo::Automatic).await.unwrap();
+    assert_eq!(disk_name(&own), "edited");
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert!(!dirty(&file.state, p));
+}
+
+#[tokio::test]
+async fn mounted_project_does_not_shadow_the_original_on_open() {
+    let (host, file, p, path) = mount_over_saved_project().await;
+    let opened = open_project_file(&host, path.to_string_lossy().into_owned())
+        .await
+        .unwrap();
+    assert!(!opened.reused);
+    assert_eq!(opened.projects.len(), 1);
+    let imported = opened.projects[0];
+    assert_ne!(imported, p);
+    let view = file.state.runtime.lock().unwrap().state().read_snapshot();
+    assert_eq!(view.project(p).unwrap().name(), "replacement");
+    assert_eq!(view.project(imported).unwrap().name(), "original");
+    assert_eq!(project_save_path(&file.state, p), None);
+    assert_eq!(
+        project_save_path(&file.state, imported),
+        Some(opened.path.clone())
+    );
+    let again = open_project_file(&host, opened.path).await.unwrap();
+    assert!(again.reused);
+    assert_eq!(again.projects, [imported]);
 }
 
 #[tokio::test]

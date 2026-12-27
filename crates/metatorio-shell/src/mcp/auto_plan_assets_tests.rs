@@ -497,11 +497,7 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("exchanger.metatorio");
-    state
-        .project_paths
-        .lock()
-        .unwrap()
-        .insert(ProjectId(1), path.to_string_lossy().into());
+    crate::app::prepare_test_destination(&mcp.host, ProjectId(1), &path).await;
     let read = || serde_json::from_slice::<AppDocument>(&std::fs::read(&path).unwrap()).unwrap();
     let args = |value| {
         Parameters(
@@ -610,11 +606,7 @@ async fn scripted_area_crosses_real_mcp_preview_commit_and_desktop_undo() {
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("furnaces.metatorio");
-    state
-        .project_paths
-        .lock()
-        .unwrap()
-        .insert(ProjectId(1), path.to_string_lossy().into());
+    crate::app::prepare_test_destination(&mcp.host, ProjectId(1), &path).await;
     let analyze = |id, budgets: Value| {
         Parameters(serde_json::from_value(json!({
         "run_id":id,"point":0,"request":{"project":1,"scope":{"factory":2},"candidates":false,
