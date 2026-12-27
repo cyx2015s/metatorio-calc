@@ -254,7 +254,7 @@ impl MetatorioMcp {
         再加 `mechanic`（该工厂 `mechanics` 列表里的 id）→ **聚焦到这一个机制**：\
         `config` 是它的零件（类型 / 机器 / 配方 / 插件 / 插件塔 / 燃料），`inputs`/\
         `outputs` 是它在**系数 = 1 时每秒**的消耗与产出（已含机器速度、插件与插件塔\
-        效果，与求解同一份展开）。需要知道某个机制到底在消耗/产出什么时用它，\
+        效果）。匿名物品燃料按基础排放率展示，求解后的污染量还需加上实际燃料修正。了解机制的消耗和产出时用它，\
         **不要从机制名去猜**。  \
         每个重复集合都按 `limit`（默认 50、上限 1000）+ `offset` 分页，返回始终带\
         `page.totals`（截断前总数）与 `page.truncated`（哪些集合被截断），绝不静默\
@@ -360,6 +360,7 @@ impl MetatorioMcp {
                 value["universe"] = serde_json::json!(universe);
                 value["mechanic"] = serde_json::json!(entry);
                 value["expansion"] = serde_json::json!(preview);
+                value["rate_note"] = serde_json::json!(PREVIEW_RATES);
             } else {
                 value["effective"] =
                     effective_page(&read.effective(project, target)?, &mut report, page);
@@ -1934,6 +1935,8 @@ struct PlanningStateParams {
     page: PageParams,
 }
 
+const PREVIEW_RATES: &str = "单位负荷每秒的名义流量，含机器速度、插件与插件塔。计算实际流量时，先乘以求解行的 amount，再按污染物名称加上该行各 fuel_draws 的 emission_delta。";
+
 /// 「机制层」载荷：一个机制的**配置** + 它在**系数 = 1** 时的每秒产/耗。
 ///
 /// 为什么要这一层：文档里的机制只有 `machine` / `recipe` / `module_config` 这些零件，
@@ -1984,13 +1987,7 @@ async fn mechanic_level_value(
     object.insert("mechanic".to_string(), serde_json::json!(mechanic));
     object.insert("enabled".to_string(), serde_json::json!(entry.enabled));
     object.insert("config".to_string(), config);
-    object.insert(
-        "rate_note".to_string(),
-        serde_json::json!(
-            "系数（求解里的 amount）= 1 时每秒的量：inputs 是消耗、outputs 是产出，\
-             已含机器速度、插件与插件塔效果（与求解同一份展开）"
-        ),
-    );
+    object.insert("rate_note".to_string(), serde_json::json!(PREVIEW_RATES));
     object.insert(
         "inputs".to_string(),
         serde_json::json!(encode(inputs.clone())),

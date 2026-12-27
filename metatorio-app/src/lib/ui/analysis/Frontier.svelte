@@ -19,6 +19,9 @@
   let onlyChanges = $state(true);
   let filter = $state("");
   const points = $derived(result.points);
+  // Only draw a segment with a reported exchange rate. A pair of
+  // individually feasible points can require opposite fuel directions.
+  const connected = $derived(points.every((p, i) => !i || p.exchange != null));
   const point = $derived(points[selected]);
   const other = $derived(points[compare]);
   const ax = $derived(chartAxis(points.map(p => p.x!)));
@@ -55,8 +58,9 @@
   }
 </script>
 
-<div class="status" class:warn={result.pending > 0}>
+<div class="status" class:warn={result.pending > 0 || !connected}>
   <strong>{result.pending ? `近似前沿 · 剩余求解次数不足，${result.pending} 个区间未验证`
+    : !connected ? `找到 ${points.length} 个可行点，不保证点间可行`
     : points.length === 1 ? "两个指标在容差内同优" : `已验证 ${points.length} 个折点`}</strong>
   <span>求解 {result.solves} / {result.budget} 次 · 容差 {result.tolerance}</span>
 </div>
@@ -71,7 +75,9 @@
         <div class="grid-x" style:left={ax.position(tick)+"%"}><span>{fmt(tick)}</span></div>
       {/each}
       <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-        <polyline points={path} class:approx={!!result.pending} vector-effect="non-scaling-stroke" />
+        {#if connected}
+          <polyline points={path} class:approx={!!result.pending} vector-effect="non-scaling-stroke" />
+        {/if}
       </svg>
       {#each points as p, i}
         {@const pos = positions[i]}

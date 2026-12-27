@@ -56,6 +56,7 @@
     type RenameTargetState,
   } from "$lib/ui/WorkspaceDialogs.svelte";
   import { locationKey, locationLabel, transportLabel, universeView } from "$lib/mechanics/located";
+  import { mechanicLoads } from "$lib/mechanics/rates";
   import { createMechanicActions } from "$lib/mechanics/actions";
   import {
     DEFAULT_MECHANIC_VIEW,
@@ -377,19 +378,11 @@
   let activeClusterZone = $state<ActiveClusterZone | null>(null);
 
   let solve = $derived(universe ? null : runtime.solve);
-  let solveMap = $derived(
-    new Map(
-      universe && runtime.universeSolve?.status.status === "solved"
-        ? runtime.universeSolve.status.mechanics.map(
-            (m) => [m.mechanic, { amount: m.amount ?? NaN, cost: m.cost ?? NaN }] as const,
-          )
-        : solve && "solved" in solve.status
-          ? solve.status.solved.mechanics.map(
-              (m) => [m.mechanic, { amount: m.amount ?? NaN, cost: m.cost ?? NaN }] as const,
-            )
-          : [],
-    ),
-  );
+  let solveMap = $derived(mechanicLoads(
+    universe && runtime.universeSolve?.status.status === "solved"
+      ? runtime.universeSolve.status.mechanics
+      : solve && "solved" in solve.status ? solve.status.solved.mechanics : [],
+  ));
   let solved = $derived(
     universe
       ? runtime.universeSolve?.status.status === "solved"

@@ -1,6 +1,8 @@
 import { untrack } from 'svelte';
 import type { Location, MechanicEntry } from '../runtime/types';
 import { FLOW_PAGE_SIZE, matchesMechanic, type ExpandedFlow, type FlowFilter } from '../mechanic-filter';
+import { displayIndex } from './rates';
+import type { MechanicSolutionMap } from './workspace';
 import { normalizeSearch } from '../rich-text';
 import { locationKey, locationLabel, transportLabel } from './located';
 import { mechanicKindLabels, mechanicPrimary } from './presentation';
@@ -12,6 +14,7 @@ export interface MechanicWorkspaceSource {
   expanded: boolean;
   /** A view may request a full index even when the filter panel is closed. */
   needsAllFlows?: boolean;
+  readonly solutions?: MechanicSolutionMap;
   environmentKey: string;
   scopeKey?: string;
   localize?: (kind: string, name: string) => string;
@@ -72,7 +75,12 @@ export class MechanicWorkspaceState {
   private filters = $state<{input: FlowFilter | null; output: FlowFilter | null}>({input: null, output: null});
   textQuery = $state('');
   locationFilter = $state<Location | null>(null);
-  index = $state.raw(emptyIndex);
+  private previews = $state.raw(emptyIndex);
+  readonly index = $derived.by(() => {
+    if (!this.previews.size) return this.previews;
+    const { entries, solutions } = this.source();
+    return displayIndex(this.previews, entries, solutions);
+  });
   failures = $state.raw<number[]>([]);
   completed = $state(0);
   retry = $state(0);
@@ -96,7 +104,7 @@ export class MechanicWorkspaceState {
     const scope = scopeKey ?? `${project ?? 0}:${factory ?? 0}`;
     if (scope === this.previousScope) return;
     this.previousScope = scope;
-    untrack(() => { this.clearFilters(); this.index = emptyIndex; this.failures = []; this.completed = 0; });
+    untrack(() => { this.clearFilters(); this.previews = emptyIndex; this.failures = []; this.completed = 0; });
   }
 
   /** Called by a host effect; its cleanup prevents stale batches from publishing. */
@@ -108,7 +116,7 @@ export class MechanicWorkspaceState {
     // A reactive entry per row made every page rebuild the entire graph
     // and re-evaluate every filter. Publish progress per page, but expose
     // only a completed index from this particular immutable document.
-    this.index = emptyIndex;
+    this.previews = emptyIndex;
     this.failures = [];
     this.completed = 0;
     if (!entries.length) return;
@@ -128,7 +136,7 @@ export class MechanicWorkspaceState {
         });
         this.completed = offset + batch.length;
       }
-      this.index = index;
+      this.previews = index;
       this.failures = failures;
     })();
     return () => { alive = false; };

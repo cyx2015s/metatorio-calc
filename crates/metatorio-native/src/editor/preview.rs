@@ -53,6 +53,11 @@ impl Preview {
         if columns.len() > 1 {
             ui.weak("不同生产列可分别分配负荷。");
         }
+        if columns.iter().flatten().any(|(_, flow, value)| {
+            matches!(flow, metatorio_core::DualVar::ItemFuel { .. }) && *value < 0.
+        }) {
+            ui.weak("物品燃料按基础排放率预览。求解后的流量平衡包含实际燃料倍率。");
+        }
         for (i, column) in columns.iter().enumerate() {
             if columns.len() > 1 {
                 ui.strong(format!("生产列 {}", i + 1));

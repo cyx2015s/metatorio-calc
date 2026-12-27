@@ -5,6 +5,8 @@
   import { mechanicPrototype } from "$lib/display-labels";
   import { mechanicKindLabels as kindLabel } from "$lib/mechanics/presentation";
   import type { MechanicEntry } from "$lib/runtime/types";
+  import { displayRates, type MechanicLoad } from "$lib/mechanics/rates";
+  import type { ExpandedFlow } from "$lib/mechanic-filter";
   import type { MechanicActions } from "$lib/mechanics/actions";
   import type { FlowTraceHandler } from "$lib/mechanics/workspace";
   import FlowChip from "./FlowChip.svelte";
@@ -13,7 +15,7 @@
   import MechanicEditor from "./MechanicEditor.svelte";
 
   let {entry, solution = null, project, factory, actions, onInteractionChange, onTraceFlow, onRevealInNetwork}: {
-    entry: MechanicEntry; solution?: {amount: number; cost: number} | null;
+    entry: MechanicEntry; solution?: MechanicLoad | null;
     project: number; factory: number; actions: MechanicActions;
     onInteractionChange?: (active: boolean) => void;
     onTraceFlow?: FlowTraceHandler;
@@ -27,25 +29,25 @@
   // 机制展开流（系数 1 时每秒产/耗；正值产出、负值消耗）。
   // 有求解结果时按实际用量缩放显示；无求解结果时显示系数 1 的原始流。
   // 依赖 entry.mechanic 整体：配方/机器/插件配置变化时重新加载。
-  type KeyedFlow = import("$lib/mechanic-filter").ExpandedFlow & { key: string };
   let loadingFlows = $state(true);
-  let mechanicFlows = $state<KeyedFlow[]>([]);
+  let preview = $state.raw<ExpandedFlow[] | null>(null);
+  const mechanicFlows = $derived(preview ? displayRates(preview, entry, solution).map(item => ({
+    ...item,
+    key: JSON.stringify([item.location, dualVarKey(item.flow)]),
+  })) : []);
   const environmentKey = $derived(runtime.mechanicEnvironmentKey(actions.commands.scope, entry));
   $effect(() => {
     const row = entry;
     void environmentKey; void runtime.flowRevision;
     loadingFlows = true;
-    mechanicFlows = [];
+    preview = null;
     let alive = true;
     untrack(() => actions.loadFlow(row))
       .then((flows) => {
         if (!alive) return;
-        mechanicFlows = flows.map(item => ({
-          ...item,
-          key: JSON.stringify([item.location, dualVarKey(item.flow)]),
-        }));
+        preview = flows;
         loadingFlows = false;
-      }).catch(() => { if (alive) { mechanicFlows = []; loadingFlows = false; } });
+      }).catch(() => { if (alive) loadingFlows = false; });
     return () => {
       alive = false;
     };

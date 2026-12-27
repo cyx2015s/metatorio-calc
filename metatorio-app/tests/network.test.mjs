@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { displayIndex, displayRates, mechanicLoads } from '../src/lib/mechanics/rates.ts';
 import { buildNetwork, networkFlowKey, networkCompatible, networkRate, networkIconQualities } from '../src/lib/mechanics/network.ts';
 
 const item = (id, quality = 'normal') => ({Item: {id, quality}});
@@ -141,4 +142,63 @@ test('1000 mechanisms remain sparse and retain their original identities', () =>
     [e.id, [{flow: item(`ore-${e.id}`), amount: 1}]])), mergeRecipes: true}));
   assert.equal(distinct.nodes.length, 2000);
   assert.equal(distinct.edges.length, 1000);
+});
+
+const pollution = (name = 'pollution') => ({Pollution: {name}});
+const burn = (source, ...emission_delta) => ({source, watts: 15000, emission_delta});
+
+test('receipts are totals, applied once before grouping and time conversion, with no preview mutation', () => {
+  const entries = [entry(1), entry(2)];
+  const raw = Object.freeze([Object.freeze({flow: pollution(), amount: 0.2}), {flow: item('soil'), amount: -20}]);
+  const previews = new Map([[1, raw], [2, raw]]);
+  // Two machines draw 15 kW each from distinct 3.5x fuels. The other
+  // variant is half loaded and draws only neutral fuel.
+  const solutions = mechanicLoads([
+    {mechanic: 1, amount: 2, cost: 9, fuel_draws: [burn(11, ['pollution', 0.1]), burn(12, ['pollution', 0.1])]},
+    {mechanic: 2, amount: 0.5, cost: 9, fuel_draws: []},
+  ]);
+  const index = displayIndex(previews, entries, solutions);
+  assert.equal(networkRate(pollution(), displayRates(raw, entries[0], solutions.get(1))[0].amount * 2, 'minutes'), '36/min');
+  assert.strictEqual(index.get(2), raw);
+  assert.strictEqual(previews.get(1), raw);
+  const graph = buildNetwork(base({entries, index, solutions, solved: true, mergeRecipes: true, timeScale: 'minutes'}));
+  const edge = graph.edges.find(e => e.flow.Pollution);
+  assert.equal(edge.label, '42/min');
+  assert.deepEqual(edge.contributions.map(c => networkRate(edge.flow, c.amount, 'seconds')), ['0.6/s', '0.1/s']);
+  assert.equal(graph.edges.find(e => e.flow.Item).label, '3000/min');
+
+  for (const none of [undefined, null, {amount: 0, fuel_draws: [burn(1, ['pollution', 1])]},
+      {amount: 2}, {amount: 2, fuel_draws: []}, {amount: 2, fuel_draws: [{source: 1, watts: 1}]}]) {
+    assert.strictEqual(displayRates(raw, entries[0], none), raw);
+  }
+  assert.strictEqual(displayIndex(previews, entries), previews);
+  assert.strictEqual(displayRates(raw, {...entries[0], enabled: false}, solutions.get(1)), raw);
+  assert.equal(raw[0].amount, 0.2);
+});
+
+test('fuel adjustments follow the consuming site, allow a missing nominal species, cancellation and a sign change', () => {
+  const a = {kind: 'planet', name: 'nauvis'}, b = {kind: 'planet', name: 'gleba'};
+  const entries = [{...entry(1), location: a}, {...entry(2), location: b}];
+  const previews = new Map([
+    [1, [{location: a, flow: pollution(), amount: 0.2}, {location: a, flow: pollution('dust'), amount: 0.1}]],
+    [2, [{location: b, flow: pollution(), amount: 0.2}]],
+  ]);
+  const solutions = mechanicLoads([
+    {mechanic: 1, location: a, amount: 3, fuel_draws: [
+      burn(11, ['pollution', -0.6], ['spores', 0.12], ['dust', -0.6], ['fumes', -0.04]),
+      burn(12, ['spores', 0.03], ['fumes', 0.04]),
+    ]},
+    {mechanic: 2, location: b, amount: 1, fuel_draws: [burn(13, ['pollution', 0.5])]},
+  ]);
+  const index = displayIndex(previews, entries, solutions);
+  assert.deepEqual(index.get(1).map(r => [r.location, r.flow.Pollution.name, Math.sign(r.amount)]), [[a,'dust',-1], [a,'spores',1]]);
+  const model = opts => buildNetwork(base({entries, index, solutions, solved: true, mergeRecipes: true, ...opts}));
+  const graph = model({});
+  const rates = graph.edges.map(e => [e.flow.Pollution.name, e.label, graph.nodes.find(n => n.id === e.source).kind]);
+  assert.deepEqual(rates, [['dust', '0.3/s', 'flow'], ['spores', '0.15/s', 'mechanic'], ['pollution', '0.7/s', 'mechanic']]);
+  assert.equal(model({showUtilities: false}).edges.length, 0);
+  assert.deepEqual(model({locationFilter: b}).edges.map(e => e.label), ['0.7/s']);
+  assert.equal(model({locationFilter: a}).edges.length, 2);
+  const unit = buildNetwork(base({entries, index: previews, locationFilter: a, solved: false}));
+  assert.deepEqual(unit.edges.map(e => e.label), ['单位 0.2/s', '单位 0.1/s']);
 });
