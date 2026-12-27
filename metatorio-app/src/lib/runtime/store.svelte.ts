@@ -549,10 +549,7 @@ class RuntimeStore {
     if (!this.document) {
       // An event may have triggered the very first sync during init().
       this.document = shared;
-      const first = shared.projects[0];
-      this.selectedProjectId = first?.id ?? null;
-      this.selectedFactoryId = first?.factories[0]?.id ?? null;
-      this.selectedMechanic = null;
+      this.pruneSelection();
       return;
     }
     if (shared === this.document && beforeFactory === afterFactory && beforeUniverse === afterUniverse) return;
@@ -577,15 +574,10 @@ class RuntimeStore {
       if (beforeUniverse.get(key) !== afterUniverse.get(key)) this.universeSolveCache.delete(key);
     }
     const selectedKey = `${this.selectedProjectId}:${this.selectedUniverseId}`;
-    const universeChanged = beforeUniverse.get(selectedKey)!==afterUniverse.get(selectedKey);
-    if (universeChanged) {
-      this.universeSolveGeneration++;
-      this.universeSolve = null; this.universeSolving = false;
-      this.universeSolveError = null; this.universeSolveDiagnostic = null;
+    const projectChanged = this.pruneSelection();
+    if (projectChanged || beforeUniverse.get(selectedKey) !== afterUniverse.get(selectedKey)) {
+      this.clearUniverseSolve();
     }
-
-    // 保留有效选择；删除、导入或外部编辑后自动补全缺失选择。
-    this.pruneSelection();
     const afterReads = this.settingsReadKeys();
     if (beforeReads.domain !== afterReads.domain || beforeReads.editor !== afterReads.editor) {
       this.accessibilityGeneration++;
@@ -599,11 +591,11 @@ class RuntimeStore {
       this.productivityInfo = null;
       this.refreshProductivity().catch(() => {});
     }
-    if (previousProject !== this.selectedProjectId || previousFactory !== this.selectedFactoryId) {
+    if (projectChanged || previousFactory !== this.selectedFactoryId) {
       this.restoreSolveForSelection();
       this.refreshImplicitSources().catch(() => {});
     }
-    if (previousProject !== this.selectedProjectId || previousContext !== this.catalogContextId) {
+    if (projectChanged || previousContext !== this.catalogContextId) {
       this.syncEffectiveContext().catch(() => {});
     }
     if (beforeImplicit !== undefined
@@ -1373,15 +1365,8 @@ class RuntimeStore {
       if (this.selectedProject?.factories.some(f => f.id === id)) await this.selectFactory(id);
       return;
     }
-    const created = result.created.universes[0];
-    if (!this.selectedProject?.universes.some(u => u.id === created)) return;
-    if ("clone-universe" in action) return this.selectUniverse(created);
-    // A new empty universe has nothing to solve yet.
-    this.previousFactoryId = this.selectedFactoryId;
-    this.selectedUniverseId = created;
-    this.selectedFactoryId = this.selectedMechanic = null;
-    this.universeSolve = null;
-    this.selectionChanged();
+    // Only a populated clone needs an immediate solve.
+    this.openUniverse(result.created.universes[0], "clone-universe" in action);
   }
 
   async removeUniverse(universe: UniverseId, expected?: EditGuard): Promise<void> {
@@ -1390,33 +1375,23 @@ class RuntimeStore {
       scope: "project",
       action: { project, action: { "remove-universe": { universe } } },
     }, expected);
-    if (project === this.selectedProjectId && this.selectedUniverseId === universe) await this.selectUniverse(null);
   }
 
   async selectUniverse(universe: UniverseId | null): Promise<void> {
+    if (universe != null) this.openUniverse(universe, true);
+    else if (this.selectedUniverseId != null) await this.selectFactory(this.previousFactoryId);
+  }
+
+  private openUniverse(universe: UniverseId, solveIfMissing: boolean): void {
+    if (!this.selectedProject?.universes.some(u => u.id === universe)) return;
     const previous = this.selectedUniverseId;
-    this.universeSolving = false;
-    if (universe != null && this.selectedUniverseId == null) {
-      this.previousFactoryId = this.selectedFactoryId;
-    }
+    if (previous == null) this.previousFactoryId = this.selectedFactoryId;
+    this.clearUniverseSolve();
     this.selectedUniverseId = universe;
-    this.selectedMechanic = null;
-    this.universeSolveError = null;
-    this.universeSolveDiagnostic = null;
-    if (universe != null) {
-      this.selectedFactoryId = null;
-      if (previous !== universe) this.selectionChanged();
-      const key = `${this.selectedProjectId}:${universe}`;
-      this.universeSolve = this.universeSolveCache.get(key) ?? null;
-      if (!this.universeSolve) void this.solveSelectedUniverse();
-    } else {
-      this.selectedFactoryId = this.previousFactoryId;
-      this.previousFactoryId = null;
-      this.universeSolve = null;
-      this.selectionChanged();
-      void this.refreshImplicitSources();
-      await this.restoreSolveForSelection();
-    }
+    this.selectedFactoryId = this.selectedMechanic = null;
+    if (previous !== universe) this.selectionChanged();
+    this.universeSolve = this.universeSolveCache.get(`${this.selectedProjectId}:${universe}`) ?? null;
+    if (solveIfMissing && !this.universeSolve) void this.solveSelectedUniverse();
   }
 
   private requireUniverse(): { project: ProjectId; universe: UniverseId } {
@@ -1487,9 +1462,6 @@ class RuntimeStore {
       scope: "project",
       action: { project, action: { "remove-factory": { factory } } },
     }, expected);
-    if (project === this.selectedProjectId && this.previousFactoryId === factory) {
-      this.previousFactoryId = this.selectedProject?.factories[0]?.id ?? null;
-    }
   }
 
   /** 重命名项目。 */
@@ -1504,23 +1476,19 @@ class RuntimeStore {
   }
 
   async selectProject(project: ProjectId | null): Promise<void> {
-    // 前端持有选择态：只更新本地 `$state`，不再向后端同步（后端无 UI 状态）。
-    const projects = this.document?.projects ?? [];
-    const next = projects.find((entry) => entry.id === project) ?? projects[0];
-    const changed = this.selectedProjectId !== (next?.id ?? null);
-    if (!changed) return;
-    this.selectedProjectId = next?.id ?? null;
-    if (changed) this.selectedFactoryId = null;
-    this.pruneSelection();
-    this.selectedMechanic = null;
+    if (!this.pruneSelection(project)) return;
+    this.clearUniverseSolve();
     this.selectionChanged(true);
     this.restoreSolveForSelection();
-    if (changed) {
-      // 选择态由前端驱动：换选项目后重拉其里程碑/产能/隐式输入。
-      this.refreshImplicitSources().catch(() => {});
-      // 切换项目可能绑定不同上下文：同步目录/上下文列表（清「未载入」）。
-      this.syncEffectiveContext().catch(() => {});
-    }
+    this.refreshImplicitSources().catch(() => {});
+    this.syncEffectiveContext().catch(() => {});
+  }
+
+  private clearUniverseSolve(): void {
+    this.universeSolveGeneration++;
+    this.universeSolving = false;
+    this.universeSolve = null;
+    this.universeSolveError = this.universeSolveDiagnostic = null;
   }
 
   async selectFactory(factory: FactoryId | null): Promise<void> {
@@ -1528,6 +1496,8 @@ class RuntimeStore {
     const next = factories.find((entry) => entry.id === factory) ?? factories[0];
     const changed = this.selectedFactoryId !== (next?.id ?? null);
     if (!changed && this.selectedUniverseId == null) return;
+    if (this.selectedUniverseId != null) this.clearUniverseSolve();
+    this.previousFactoryId = null;
     this.selectedFactoryId = next?.id ?? null;
     this.selectedUniverseId = null;
     this.selectedMechanic = null;
@@ -1999,26 +1969,36 @@ class RuntimeStore {
     return project ? project.context_id ?? this.activeContext?.id ?? "" : "";
   }
 
-  /** 保留有效选择；有项目/工厂时始终补全选择，只有列表为空时才为 null。 */
-  private pruneSelection(): void {
+  /** 补全有效选择，返回所属项目是否改变。工厂 ID 只在同一项目内有意义。 */
+  private pruneSelection(requested = this.selectedProjectId): boolean {
     const projects = this.document?.projects ?? [];
-    const project = projects.find((entry) => entry.id === this.selectedProjectId) ?? projects[0];
+    const project = projects.find((entry) => entry.id === requested) ?? projects[0];
     const projectId = project?.id ?? null;
+    const changed = projectId !== this.selectedProjectId;
+    if (changed) {
+      this.previousFactoryId = this.selectedFactoryId = null;
+      this.selectedUniverseId = null;
+    }
     const factories = project?.factories ?? [];
     const universes = project?.universes ?? [];
     const universeSelected = universes.some((entry) => entry.id === this.selectedUniverseId);
+    const lostUniverse = !universeSelected && this.selectedUniverseId != null;
+    const requestedFactory = lostUniverse ? this.previousFactoryId : this.selectedFactoryId;
     const factory = universeSelected
       ? null
-      : factories.find((entry) => entry.id === this.selectedFactoryId) ?? factories[0];
+      : factories.find((entry) => entry.id === requestedFactory) ?? factories[0];
     const factoryId = factory?.id ?? null;
-    if (projectId !== this.selectedProjectId || factoryId !== this.selectedFactoryId) {
+    if (changed || lostUniverse || factoryId !== this.selectedFactoryId) {
       this.selectedMechanic = null;
     }
     this.selectedProjectId = projectId;
     this.selectedFactoryId = factoryId;
     if (!universeSelected) {
-      this.selectedUniverseId = null;
+      this.previousFactoryId = this.selectedUniverseId = null;
+    } else if (!factories.some(f => f.id === this.previousFactoryId)) {
+      this.previousFactoryId = null;
     }
+    return changed;
   }
 
   private requireProject(): ProjectId {

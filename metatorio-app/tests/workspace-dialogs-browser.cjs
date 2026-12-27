@@ -23,7 +23,20 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
     doc.projects.push(b);
     window.edits = [];
     let revision = 1, history = { can_undo: true, can_redo: false };
-    let noteBase;
+    let noteBase, session = 'browser';
+    window.mountPeers = () => {
+      // A direct World mount may reuse scope IDs across projects. File import
+      // normally rekeys them, so attach the snapshot directly.
+      noteBase = undefined;
+      session = 'mounted';
+      revision = 0;
+      for (const project of [a, b]) {
+        project.universes = [{ id: 17, name: '宇宙', mechanics: [], targets: [], external_inputs: [],
+          target_expressions: [], strict_source: true, strict_sink: true }];
+        project.factories.push({ ...structuredClone(project.factories[0]), id: 18, name: '同号工厂' });
+      }
+    };
+    window.showPeer = open => { doc.projects = open ? [a, b] : [b]; revision++; };
     window.addSessionNote = () => {
       noteBase = revision++;
       history = { can_undo: true, can_redo: false, undo_label: '临时标注' };
@@ -34,11 +47,15 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
     };
     api.invoke = async (command, args) => {
       if (command === 'sync_document')
-        return { revision, history, session: 'browser', context_generations: [], dirty_projects: [], project_paths: [], offline_generations: [],
+        return { revision, history, session, context_generations: [], dirty_projects: [], project_paths: [], offline_generations: [],
           solve_generations: window.__scopeVersions(doc, noteBase ?? revision),
           update: noteBase != null && args.base === revision - 1
             ? { kind: 'revision-only', base: args.base }
             : { kind: 'full', document: structuredClone(doc) } };
+      if (command === 'solve_universe') return {
+        project: args.project, universe: args.universe, revision, report: {},
+        status: { status: 'solved', cost: args.project, mechanics: [], flows: [] },
+      };
       if (command !== 'dispatch') return invoke(command, args);
       const { message, expected } = args, created = {};
       if (message.action?.action?.solve)
@@ -157,11 +174,51 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
     return seen;
   });
   assert.deepEqual(steps, [[2, true, 3, 4], [3, true, 3, 4]]);
+  await checkMountedPeers(page);
   assert.deepEqual(errors, []);
   await page.close();
   await environmentControls(browser, url);
   console.log('Workspace dialogs passed.');
 }).catch(error => { console.error(error); process.exitCode = 1; });
+
+async function checkMountedPeers(page) {
+  await page.evaluate(async () => {
+    window.mountPeers();
+    await window.workspace.refresh();
+    await window.workspace.selectProject(1);
+  });
+  const active = () => page.evaluate(() => {
+    const r = window.workspace;
+    return [r.selectedProjectId, r.selectedFactoryId, r.selectedUniverseId, r.universeSolve?.project ?? null];
+  });
+  const solve = async () => {
+    await page.evaluate(() => window.workspace.selectUniverse(17));
+    await page.waitForFunction(() => !window.workspace.universeSolving);
+  };
+  const select = id => page.evaluate(id => window.workspace.selectProject(id), id);
+  await solve();
+  assert.deepEqual(await active(), [1, null, 17, 1]);
+  await select(1);
+  assert.deepEqual(await active(), [1, null, 17, 1], 'active project click preserves the selected universe');
+  await select(3);
+  assert.deepEqual(await active(), [3, 4, null, null], 'project switch cannot inherit a sibling result');
+  await solve();
+  assert.deepEqual(await active(), [3, null, 17, 3]);
+  await select(1);
+  await solve();
+  assert.deepEqual(await active(), [1, null, 17, 1], 'restore the matching project cache');
+  const showPeer = open => page.evaluate(async open => {
+    window.showPeer(open);
+    await window.workspace.refresh();
+  }, open);
+  await showPeer(false);
+  assert.deepEqual(await active(), [3, 4, null, null], 'external close also selects the first local factory');
+  await showPeer(true);
+  await select(1);
+  await page.evaluate(() => window.workspace.selectFactory(18));
+  await showPeer(false);
+  assert.deepEqual(await active(), [3, 4, null, null], 'ordinary factory IDs are project-local too');
+}
 
 // The selector outlives the click that opened it. A native checkbox, in
 // contrast, has no draft but flips the DOM before the host can reject it.
@@ -192,6 +249,7 @@ async function environmentControls(browser, url) {
       };
       if (command === 'solve_universe') {
         probe.solves.push(args.universe);
+        if (probe.solveFails) throw { code: 'no-solution', message: '旧工厂不可解' };
         return {
           project: 1, universe: args.universe, revision: probe.revision, report: { context_generation: probe.game },
           status: { solved: { cost: 0, mechanics: [], flows: [] } },
@@ -389,4 +447,22 @@ async function delayedCreations(page) {
     return [factory, empty, r.selectedUniverseId, p.solves.includes(empty), p.solves.includes(r.selectedUniverseId)];
   });
   assert.deepEqual(fresh, [25, 26, 27, false, true], 'only the populated clone requests an immediate solve');
+  // A → U → U' must not forget A. The old scope's error must not be
+  // shown for the newly created empty scope, even though it has no result.
+  await page.evaluate(async () => {
+    const p = window.probe;
+    p.solveFails = true;
+    await p.runtime.solveSelectedUniverse();
+  });
+  assert.equal(await page.evaluate(() => window.probe.runtime.universeSolveError), '旧工厂不可解');
+  const empty = await page.evaluate(async () => {
+    const p = window.probe, r = p.runtime;
+    p.solveFails = false;
+    await r.addUniverse('新的空宇宙');
+    return [r.selectedUniverseId, r.universeSolve, r.universeSolveError, r.universeSolveDiagnostic,
+      r.universeSolving, p.solves.includes(r.selectedUniverseId)];
+  });
+  assert.deepEqual(empty, [28, null, null, null, false, false]);
+  await page.evaluate(() => window.probe.runtime.selectUniverse(null));
+  assert.deepEqual(await selection(), [25, null], 'return to the last ordinary factory, even across multiple universes');
 }
