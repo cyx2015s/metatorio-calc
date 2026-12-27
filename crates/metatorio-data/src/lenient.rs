@@ -95,7 +95,12 @@ pub fn de_productivity_cap<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Er
     if value == "inf" {
         return Ok(f64::INFINITY);
     }
-    f64::deserialize(value).map_err(Error::custom)
+    // Factorio requires a nonnegative cap. A negative upper bound would
+    // also make the shared [0, cap] clamp panic during machine ranking.
+    value
+        .as_f64()
+        .filter(|cap| cap.is_finite() && *cap >= 0.)
+        .ok_or_else(|| Error::custom("maximum_productivity 必须是非负数或 \"inf\""))
 }
 
 // ── Vec（空 map → 空 Vec）────────────────────────────────────────
