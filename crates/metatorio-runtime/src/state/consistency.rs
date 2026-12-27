@@ -141,11 +141,22 @@ fn choose(
     {
         return None;
     }
-    let preferred = prefs.iter().find_map(|p| {
-        let record = store.get(PrototypeGroup::Entity, &p.id)?;
-        score(record).map(|_| record)
+    let compatible = prefs.iter().find(|p| {
+        store
+            .get(PrototypeGroup::Entity, &p.id)
+            .and_then(&score)
+            .is_some()
     });
-    let candidate = preferred.or_else(|| {
+    // An empty slot has no user-selected grade to protect. A saved preference
+    // can outlive its catalog, so only use a grade this catalog still exposes.
+    if let Some(p) = compatible
+        && current.id.is_empty()
+        && (current.quality.is_empty() || current.quality == "normal")
+        && store.quality_order().contains(&p.quality)
+    {
+        return Some(p.clone());
+    }
+    let candidate = compatible.map(|p| p.id.clone()).or_else(|| {
         store
             .group(PrototypeGroup::Entity)
             .filter_map(|r| Some((r, score(r)?)))
@@ -154,14 +165,14 @@ fn choose(
                     .unwrap_or(std::cmp::Ordering::Equal)
                     .then_with(|| a.0.name.cmp(&b.0.name))
             })
-            .map(|(r, _)| r)
+            .map(|(r, _)| r.name.to_string())
     });
     let quality = if current.quality.is_empty() {
         "normal"
     } else {
         &current.quality
     };
-    Some(IdWithQuality::new(&candidate?.name, quality))
+    Some(IdWithQuality::new(candidate?, quality))
 }
 
 fn select_machine(

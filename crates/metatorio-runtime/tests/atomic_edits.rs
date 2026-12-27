@@ -15,11 +15,15 @@ const F: FactoryId = FactoryId(2);
 const U: UniverseId = UniverseId(3);
 
 fn runtime() -> Runtime {
+    with_preference("normal")
+}
+
+fn with_preference(quality: &str) -> Runtime {
     let row = json!({"type":"recipe","recipe":{"id":"gear","quality":"normal"},
         "machine":{"id":"basic","quality":"normal"},
         "module_config":{"modules":[{"id":"speed","quality":"normal"},{"id":"speed","quality":"normal"}]}});
     let doc=serde_json::from_value(json!({"projects":[{"id":1,"context_id":"game",
-        "planning":{"machine_preferences":[{"id":"preferred","quality":"normal"}]},
+        "planning":{"machine_preferences":[{"id":"preferred","quality":quality}]},
         "settings":{"all_accessible":false,"quality_limit":"normal"},
         "factories":[{"id":2,"mechanics":[{"id":4,"mechanic":row}]}],
         "universes":[{"id":3,"mechanics":[{"id":5,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":row}}]}]
@@ -176,6 +180,20 @@ fn preferred_machine_clamp_and_project_quality_are_one_undoable_request() {
         r.dispatch(AppMessage::History(HistoryAction::Redo))
             .unwrap();
         assert_published(&r.state, &after);
+    }
+}
+
+#[test]
+fn replacing_a_selected_incompatible_machine_preserves_its_grade() {
+    for u in [false, true] {
+        let mut rt = with_preference("rare");
+        rt.dispatch(edit(u, MechanicAction::SetRecipe("chip".into())))
+            .unwrap();
+        let selected = row(rt.state.read_scope(P, scope(u)).unwrap());
+        assert_eq!(
+            selected.machine,
+            Some(&IdWithQuality::new("preferred", "normal"))
+        );
     }
 }
 

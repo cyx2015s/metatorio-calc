@@ -115,6 +115,41 @@ fn inserts_a_configured_row_in_one_publication_and_one_history_step() {
 }
 
 #[test]
+fn initial_machine_preserves_effective_preference_quality_on_a_blank_row() {
+    // The default is first@normal. A local preference selects fast@rare
+    // on this owner only. The newly allocated row has no user-held quality.
+    for (owner, location) in [(F, None), (U, Some(Location::Space))] {
+        let mut rt = runtime();
+        for action in [
+            PlanningAction::RemoveMachinePreference {
+                machine: "first".into(),
+            },
+            PlanningAction::AddMachinePreference {
+                machine: IdWithQuality::new("fast", "rare"),
+            },
+        ] {
+            rt.dispatch(AppMessage::Settings {
+                project: P,
+                target: owner,
+                action: SettingAction::Set(Box::new(ProjectAction::Planning(action))),
+            })
+            .unwrap();
+        }
+        rt.dispatch(create(
+            owner,
+            location,
+            MechanicAction::SetRecipe("stamp".into()),
+        ))
+        .unwrap();
+        let scope = rt.state.read_scope(P, owner).unwrap();
+        assert_eq!(
+            scope.row(0).local().unwrap().machine,
+            Some(&IdWithQuality::new("fast", "rare"))
+        );
+    }
+}
+
+#[test]
 fn failed_selection_neither_publishes_a_blank_nor_consumes_its_key() {
     for (scope, location, bad) in [
         (F, None, Some(Location::Space)),
