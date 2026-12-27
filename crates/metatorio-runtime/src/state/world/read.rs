@@ -151,6 +151,11 @@ impl<'a> ReadScope<'a> {
     pub fn name(self) -> &'a str {
         &part::<Title>(self.w, self.id).0
     }
+    /// Scope-wide dependencies of a row edit. Individual rows also carry
+    /// their own change stamp, available from `mechanic_version`.
+    pub fn inputs_version(self) -> u64 {
+        self.versions.inputs
+    }
     pub fn planning_version(self) -> u64 {
         self.versions.planning
     }

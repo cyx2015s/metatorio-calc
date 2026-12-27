@@ -70,16 +70,23 @@ fn verify(s: &RuntimeState) {
 #[test]
 fn metadata_is_undoable_without_dirtying_files_or_invalidating_solve() {
     let mut s = session();
-    let original = s.document_snapshot();
     let stale = s.read_snapshot();
-    let generations = s.generations();
+    let versions = |view: &state::read::ReadSnapshot| {
+        let scope = view.scope(P, AnalysisScope::Factory(F)).unwrap();
+        (
+            scope.solve_version(),
+            scope.planning_version(),
+            scope.inputs_version(),
+            scope.mechanic_version(M),
+        )
+    };
     let (_, _, m) = entities(&s);
     let r = annotate(&mut s);
     assert!(r.changed && r.commands.is_empty());
     assert_eq!(r.history.undo_label.as_deref(), Some("添加标注"));
-    assert_eq!(s.generations(), generations);
+    assert_eq!(versions(&s.read_snapshot()), versions(&stale));
     assert!(s.dirty_projects.is_empty());
-    assert_eq!(s.document(), original.as_ref());
+    assert_eq!(s.read_snapshot().export_document(), stale.export_document());
     assert!(stale.world().get::<Caption>(m).is_none());
     assert!(
         s.edit_components(&stale, "拒绝旧版本", |_| unreachable!())
@@ -130,7 +137,7 @@ fn a_failed_batch_drops_real_writes_and_preserves_redo_and_pinned_frames() {
     let before = s.read_snapshot();
     let history = s.history_status();
     let dirty = s.dirty_projects.clone();
-    let exported = s.document_snapshot();
+    let exported = before.export_document();
     assert!(history.can_redo);
     for cancel in [false, true] {
         let result = s.edit_components(&before, "丢弃修改", |edit| {
@@ -146,7 +153,11 @@ fn a_failed_batch_drops_real_writes_and_preserves_redo_and_pinned_frames() {
         assert!(before.is_current(&s));
         assert_eq!(s.history_status(), history);
         assert_eq!(s.dirty_projects, dirty);
-        assert!(std::sync::Arc::ptr_eq(&s.document_snapshot(), &exported));
+        assert_eq!(s.read_snapshot().export_document(), exported);
+        assert!(std::ptr::eq(
+            before.world().get::<Caption>(m).unwrap(),
+            s.world().get::<Caption>(m).unwrap(),
+        ));
         verify(&s);
     }
     assert!(s.redo().unwrap().changed);
@@ -206,14 +217,14 @@ fn restoring_a_deleted_subtree_rebinds_extension_links_in_every_snapshot() {
 
 #[test]
 fn an_extension_does_not_upgrade_or_downgrade_file_metadata() {
-    let mut d = session().document().clone();
+    let mut d = session().read_snapshot().export_document();
     d.schema_version = 3;
     let mut s = RuntimeState::new(d.clone()).unwrap();
     annotate(&mut s);
-    assert_eq!(s.document(), &d);
+    assert_eq!(s.read_snapshot().export_document(), d);
     s.undo().unwrap();
     s.redo().unwrap();
-    assert_eq!(s.document(), &d);
+    assert_eq!(s.read_snapshot().export_document(), d);
     verify(&s);
 }
 
@@ -249,8 +260,8 @@ fn duplicating_subtrees_rekeys_files_and_remaps_only_internal_pins() {
         Ok(())
     })
     .unwrap();
-    // Force a populated projection cache before cloning the scope.
-    let pinned = s.document_snapshot();
+    // Keep the frozen solver table alive while cloning the scope.
+    let pinned = s.read_snapshot().export_document();
     let receipt = s
         .dispatch(AppMessage::Project {
             project: P,
@@ -259,27 +270,25 @@ fn duplicating_subtrees_rekeys_files_and_remaps_only_internal_pins() {
         .unwrap();
     let cloned = receipt.created.factories[0];
     let inspect = |s: &RuntimeState| {
-        let view = s.factory(P, cloned).unwrap();
-        assert_eq!(view.name, "Solar copy");
-        let expression = &view.target_expressions[0];
+        let view = s.read_scope(P, AnalysisScope::Factory(cloned)).unwrap();
+        assert_eq!(view.name(), "Solar copy");
+        let expression = view.expression_id(0).unwrap();
+        let term_id = view.term_id(0, 0).unwrap();
         assert_eq!(
             [
                 cloned.0,
-                view.targets[0].id.0,
-                expression.id.0,
-                expression.terms[0].id.0,
-                view.external_inputs[0].id.0,
-                view.mechanics[0].id.0
+                view.target_id(0).unwrap().0,
+                expression.0,
+                term_id.0,
+                view.external_input_id(0).unwrap().0,
+                view.row_id(0).unwrap().0
             ],
             [10, 11, 12, 13, 14, 15]
         );
         let scope = s.scope_entity(P, AnalysisScope::Factory(cloned)).unwrap();
-        let new_row = s.child_entity(scope, view.mechanics[0].id).unwrap();
+        let new_row = s.child_entity(scope, view.row_id(0).unwrap()).unwrap();
         let new_term = s
-            .child_entity(
-                s.child_entity(scope, expression.id).unwrap(),
-                expression.terms[0].id,
-            )
+            .child_entity(s.child_entity(scope, expression).unwrap(), term_id)
             .unwrap();
         assert_eq!(s.world().get::<Pin>(scope), Some(&Pin(new_row)));
         assert_eq!(s.world().get::<Pin>(new_row), Some(&Pin(new_term)));
@@ -294,7 +303,7 @@ fn duplicating_subtrees_rekeys_files_and_remaps_only_internal_pins() {
     };
     let first = inspect(&s);
     s.undo().unwrap();
-    assert_eq!(s.document(), pinned.as_ref());
+    assert_eq!(s.read_snapshot().export_document(), pinned);
     s.redo().unwrap();
     assert_ne!(first, inspect(&s));
     let receipt = s
@@ -318,7 +327,11 @@ fn duplicating_subtrees_rekeys_files_and_remaps_only_internal_pins() {
         .created
         .universes[0];
     let scope = s.scope_entity(P, AnalysisScope::Universe(cloned)).unwrap();
-    let row = s.universe(P, cloned).unwrap().mechanics[0].id;
+    let row = s
+        .read_scope(P, AnalysisScope::Universe(cloned))
+        .unwrap()
+        .row_id(0)
+        .unwrap();
     let new_row = s.child_entity(scope, row).unwrap();
     assert_eq!(s.world().get::<Pin>(scope), Some(&Pin(new_row)));
     assert_eq!(s.world().get::<Pin>(new_row), Some(&Pin(scope)));

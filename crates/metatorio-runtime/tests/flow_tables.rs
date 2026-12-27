@@ -522,8 +522,8 @@ fn each_rebound_leaf_invalidates_drafts_even_if_the_numbers_match() {
                 assert_eq!(
                     runtime
                         .state
-                        .generations()
-                        .solve(P, analysis::AnalysisScope::Universe(U)),
+                        .read_scope(P, analysis::AnalysisScope::Universe(U))
+                        .map(|scope| scope.solve_version()),
                     Some(result.revision)
                 );
                 assert!(
