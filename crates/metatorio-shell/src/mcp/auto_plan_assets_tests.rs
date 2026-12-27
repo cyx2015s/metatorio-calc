@@ -79,6 +79,83 @@ fn payload(result: CallToolResult) -> Value {
     result.structured_content.expect("MCP structured content")
 }
 
+#[test]
+fn desktop_and_mcp_infer_only_in_range_integer_temperatures() {
+    let index = CatalogIndex {
+        context_id: "fixture".into(),
+        qualities: vec!["normal".into()],
+        names: Default::default(),
+        entries: vec![IndexEntry {
+            kind: "fluid".into(),
+            name: "steam".into(),
+            localized_name: "蒸汽".into(),
+            ..Default::default()
+        }],
+    };
+    let flow = |temperature| DualVar::Fluid {
+        name: "steam".into(),
+        temperature,
+    };
+    for (low, high, expected) in [
+        (15.25, Some(99.75), Some([16, 99])),
+        (-8.75, Some(-1.25), Some([-8, -2])),
+        (15.75, Some(16.25), Some([16, 16])),
+        (20.0, None, Some([20, 20])),
+        (35.25, Some(35.75), None),
+        (40.5, None, None),
+    ] {
+        let mut fluid = json!({"default_temperature": low});
+        if let Some(high) = high {
+            fluid["max_temperature"] = json!(high);
+        }
+        let store = PrototypeStore::load(&json!({"fluid": {"steam": fluid}})).unwrap();
+        let state = AppState::default();
+        state
+            .runtime
+            .lock()
+            .unwrap()
+            .install_context(index.context_id.clone(), store.clone());
+        let detail = prototype_detail(
+            &state,
+            index.context_id.clone(),
+            "fluid".into(),
+            "steam".into(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(detail.default_temperature, Some(low));
+        assert_eq!(detail.maximum_temperature, Some(high.unwrap_or(low)));
+        let wire = serde_json::to_value(detail).unwrap();
+        assert_eq!(wire["fluid_temperature_range"], json!(expected));
+
+        let resolve = |temperature| {
+            resolve_auto_plan_targets(
+                &index,
+                Some(&store),
+                &[AutoPlanTarget {
+                    item: "蒸汽".into(),
+                    quality: None,
+                    temperature,
+                    amount: 1.0,
+                }],
+            )
+        };
+        match expected {
+            Some(range) => assert_eq!(resolve(None).unwrap(), [(flow(range), 1.0)]),
+            None => {
+                let error = resolve(None).unwrap_err();
+                assert!(
+                    error.contains("steam") && error.contains("整数温度"),
+                    "{error}"
+                );
+            }
+        }
+        // Explicit flow identities are not narrowed to a prototype-derived default.
+        let explicit = [-50, 120];
+        assert_eq!(resolve(Some(explicit)).unwrap(), [(flow(explicit), 1.0)]);
+    }
+}
+
 #[cfg(feature = "highs")]
 async fn start(mcp: &MetatorioMcp, args: Value) -> Value {
     payload(

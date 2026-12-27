@@ -354,7 +354,7 @@
                 )}
                 {#if kind === "boiler" && (detail === null || detail?.boiler_mode === "heat-fluid-inside")}
                   {@render fluidTemperature("输出温度", entry.mechanic.output_temperature,
-                    "连续加热的输出温度（留空使用流体最高温度）",
+                    "连续加热的输出温度（留空使用设备和流体共同允许的最高温度）",
                     output => ({output}), "最高")}
                 {/if}
               {:else if kind === "tile-extract"}

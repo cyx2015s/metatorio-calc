@@ -560,9 +560,9 @@ impl MetatorioMcp {
         反推整条链，手工拼装既费力又容易漏配严格供给。  \
         必填 `targets` = [{ item, quality?, temperature?, amount }]：`item` 可给原型 id\
         （`iron-plate` / `steam`）或本地化名（`铁板` / `蒸汽`），分隔符不敏感。**物品和\
-        流体都接受**：流体目标用 `temperature: [下限, 上限]` 指定温度（省略则取原型的\
-        [默认温度, 最高温度]）——`[500,500]` = 只要 500°C 的蒸汽，`[15,500]` = 任意温度\
-        都行。拼错、或给了不存在的类型会被拒绝并附候选（拿不准先用 `localized_names`\
+        流体都接受**：流体目标用 `temperature: [下限, 上限]` 指定整数温度。\
+        省略时取原型默认温度至最高温度内的全部整数，无可用整数时报错。\
+        `[500,500]` 只要 500°C 的蒸汽。拼错、或给了不存在的类型会被拒绝并附候选（拿不准先用 `localized_names`\
         查）；物品给 `temperature`、流体给 `quality` 会**显式报错**，不静默忽略。  \
         **所有手写名字都在建任何东西之前按当前上下文校验**（`item`、`modules.exclude`、\
         `beacons[].beacon`、`beacons[].modules[].module`、`external_inputs[].flow`）：\
@@ -595,7 +595,7 @@ impl MetatorioMcp {
                 Admission::Start(request) => request,
             };
         // 1) 目标名 → 流：用当前/指定的上下文目录索引解析（只接受精确命中的**物品或
-        //    流体**原型）。流体目标的温度区间默认取原型的 [default, max]，所以这里
+        //    流体**原型）。流体目标默认取原型 [default, max] 内的整数，所以这里
         //    还要拿到原型库。
         let state = host.state();
         let context_id = resolve_context_id(state, params.context_id.as_deref())
@@ -1317,11 +1317,8 @@ metatorio_json::json_record! {
         /// 品质（`normal` / `uncommon` / …）；省略 = `normal`。仅物品有意义。
         #[serde(default)]
         quality: Option<String>,
-        /// 流体温度区间 `[下限, 上限]`；省略 = 原型的 `[default_temperature, max_temperature]`。
-        ///
-        /// 温度是流体流的**身份的一部分**（`DualVar::Fluid { name, temperature }`），
-        /// 所以流体目标必须能表达它：`[500, 500]` = 只要 500°C 的蒸汽，`[15, 500]` =
-        /// 任意温度都行。只对流体有意义。
+        /// 流体目标的整数温度区间 `[下限, 上限]`。省略时取原型默认温度至最高温度内
+        /// 的全部整数，无可用整数时报错。显式区间属于流的身份，`[500, 500]` 只接受 500°C。
         #[serde(default)]
         temperature: Option<[i32; 2]>,
         /// 目标速率（每秒；项目 time-scale 只影响显示）。
@@ -1561,9 +1558,7 @@ fn auto_plan_body_messages(
 /// 之前它只收物品，调用方只能退回 `dispatch` 手工拼 `TargetAction::add`——实测
 /// 每次都先浪费两次 `auto_plan` 调用（"蒸汽是流体、不是物品"）。
 ///
-/// 流体必须能表达温度：给了 `temperature` 就用它，没给则取原型的
-/// `[default_temperature, max_temperature]`（`store` 为 `None` 时直接报错要求显式给，
-/// 而不是塞一个猜的默认值）。物品/流体各自不该有的字段**显式报错**，不静默忽略。
+/// 保留显式温度区间。省略时与桌面选择器共用整数温度范围，无法推断时在建项目前报错。
 fn resolve_auto_plan_targets(
     index: &CatalogIndex,
     store: Option<&PrototypeStore>,
@@ -1584,12 +1579,21 @@ fn resolve_auto_plan_targets(
             }
             let temperature = match target.temperature {
                 Some(range) => range,
-                None => fluid_temperature_range(store, &name).ok_or_else(|| {
-                    format!(
-                        "目标「{}」是流体，必须给 temperature: [下限, 上限]",
-                        target.item
-                    )
-                })?,
+                None => {
+                    let fluid = store
+                        .and_then(|s| s.get(PrototypeGroup::Fluid, &name))
+                        .and_then(|record| record.component::<FluidComponent>())
+                        .ok_or_else(|| {
+                            format!(
+                                "无法读取流体「{name}」的原型，必须给 temperature: [下限, 上限]"
+                            )
+                        })?;
+                    fluid_temperature_range(fluid).ok_or_else(|| {
+                        format!(
+                            "流体「{name}」的原型温度范围内没有可用的整数温度，无法推断 temperature"
+                        )
+                    })?
+                }
             };
             if temperature[0] > temperature[1] {
                 return Err(format!(
@@ -1611,18 +1615,6 @@ fn resolve_auto_plan_targets(
         resolved.push((flow, target.amount));
     }
     Ok(resolved)
-}
-
-/// 流体原型的 `[default_temperature, max_temperature]`——即界面「新建流体目标」用的
-/// 那个默认区间（"任意能产出的蒸汽"）。
-fn fluid_temperature_range(store: Option<&PrototypeStore>, name: &str) -> Option<[i32; 2]> {
-    let fluid = store?
-        .get(PrototypeGroup::Fluid, name)?
-        .component::<FluidComponent>()?;
-    Some([
-        fluid.default_temperature as i32,
-        fluid.max_temperature() as i32,
-    ])
 }
 
 /// 「近似候选」提示：把精确/模糊/错拼命中压成短标签，附在报错里。

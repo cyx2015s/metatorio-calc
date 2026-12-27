@@ -1281,11 +1281,11 @@ export type BoilerMechanic_Deserialize = {
 	/**  输入流体温度；None 使用流体默认温度。 */
 	temperature?: number | null,
 	/**
-	 *  `HeatFluidInside` 模式的**输出**温度；None 使用流体最高温度。
+	 *  `HeatFluidInside` 模式的输出温度。None 升至流体与设备共同允许的最高温度。
 	 *
 	 *  该模式连续加热同一流体（原型不换流体、也没有 `target_temperature`），
-	 *  所以输出温度可以任选：升得越高，同样的功率能推动的流量越小。
-	 *  `OutputToSeparatePipe` 模式忽略它（输出温度由原型 `target_temperature` 决定）。
+	 *  在工作温区内升得越高，同样的功率能推动的流量越小。
+	 *  `OutputToSeparatePipe` 模式忽略它，由原型目标温度和实际出口流体决定。
 	 */
 	output_temperature?: number | null,
 	/**
@@ -1304,11 +1304,11 @@ export type BoilerMechanic_Serialize = {
 	/**  输入流体温度；None 使用流体默认温度。 */
 	temperature: number | null,
 	/**
-	 *  `HeatFluidInside` 模式的**输出**温度；None 使用流体最高温度。
+	 *  `HeatFluidInside` 模式的输出温度。None 升至流体与设备共同允许的最高温度。
 	 *
 	 *  该模式连续加热同一流体（原型不换流体、也没有 `target_temperature`），
-	 *  所以输出温度可以任选：升得越高，同样的功率能推动的流量越小。
-	 *  `OutputToSeparatePipe` 模式忽略它（输出温度由原型 `target_temperature` 决定）。
+	 *  在工作温区内升得越高，同样的功率能推动的流量越小。
+	 *  `OutputToSeparatePipe` 模式忽略它，由原型目标温度和实际出口流体决定。
 	 */
 	output_temperature: number | null,
 	/**
@@ -4344,6 +4344,8 @@ export type PrototypeDetail_Deserialize = {
 	fusion_fuel_power_j?: number | null,
 	beacon_module_slots?: number | null,
 	default_temperature?: number | null,
+	/**  新建流时可用的完整整数温度区间。缺少此项时不能推断默认流。 */
+	fluid_temperature_range?: [number, number] | null,
 	quality_level?: number | null,
 	quality_next?: string | null,
 	quality_next_probability?: number | null,
@@ -4444,6 +4446,8 @@ export type PrototypeDetail_Serialize = {
 	fusion_fuel_power_j: number | null,
 	beacon_module_slots: number | null,
 	default_temperature: number | null,
+	/**  新建流时可用的完整整数温度区间。缺少此项时不能推断默认流。 */
+	fluid_temperature_range?: [number, number],
 	quality_level: number | null,
 	quality_next: string | null,
 	quality_next_probability: number | null,

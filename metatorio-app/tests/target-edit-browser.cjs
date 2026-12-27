@@ -51,6 +51,19 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       };
       if (cmd === 'solve_universe') return { project: 1, universe: 9, revision: probe.rev,
         report: { context_generation: 5 }, status: { status: 'solved', cost: 0, mechanics: [], flows: [] } };
+      if (cmd === 'prototype_detail' && args.kind === 'fluid') {
+        // A missing prototype must not affect editing an existing explicit range.
+        if (args.name === 'water') return null;
+        if (args.name === 'land') {
+          await new Promise(resolve => { probe.finishLookup = resolve; });
+          return null;
+        }
+        const detail = await base(cmd, args);
+        if (args.name === 'lava') return { ...detail, default_temperature: 35.25, maximum_temperature: 35.75 };
+        if (args.name === 'steam') return { ...detail, default_temperature: 15.25, maximum_temperature: 99.75,
+          fluid_temperature_range: [16, 99] };
+        return detail;
+      }
       if (cmd !== 'dispatch') return base(cmd, args);
       const edit = args.message.action.action;
       if (args.message.scope === 'edit' && edit.solve) {
@@ -301,6 +314,32 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
     await rejected(() => selectItem('铁矿石', true), {
       'set-term-flow':{expression:5, term:7, flow:located(item)},
     });
+
+    // A failed default must keep the picker open, with no draft written.
+    await commitExpression(async () => {
+      await card.getByRole('button', {name:'+ 添加项', exact:true}).click();
+      const picker = page.getByRole('dialog', { name:'添加目标表达式项' });
+      const filter = picker.getByLabel('搜索原型');
+      const alert = picker.getByRole('alert');
+      await picker.getByTitle('选择流体类流').click();
+      if (normal) {
+        await filter.fill('land');
+        await filter.press('Enter');
+        await page.waitForFunction(() => !!window.probe.finishLookup);
+        await filter.fill('water');
+        await page.evaluate(() => window.probe.finishLookup());
+        assert.equal(await alert.count(), 0, 'late detail for the previous search must be ignored');
+      } else await filter.fill('water');
+      await filter.press('Enter');
+      await alert.filter({hasText:/无法读取.*water/}).waitFor();
+      await filter.fill('lava');
+      await picker.getByRole('button', {name:'岩浆', exact:true}).click();
+      await alert.filter({hasText:/lava.*整数温度/}).waitFor();
+      assert.deepEqual(await page.evaluate(() => window.probe.writes), []);
+      await filter.fill('steam');
+      await filter.press('Enter');
+    }, {'add-term':{expression:5, flow:located({Fluid:{name:'steam',temperature:[16,99]}}), coefficient:1}});
+    assert.equal(await card.locator('.expr-term').count(), 3);
   }
   assert.deepEqual(errors, []);
   console.log('Target edits passed: local units, stale drafts, flow, location, expressions, refocus, Tab across targets/prices and planning.');

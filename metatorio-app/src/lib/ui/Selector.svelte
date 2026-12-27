@@ -337,6 +337,7 @@
 
   function resetView() {
     selectionVersion++;
+    selectionError = "";
     activeGroup = null;
     query = "";
     selected = null;
@@ -370,20 +371,28 @@
 
   // 流体的温度范围需要异步读取。关闭、换页或重复点击时丢弃过期的结果。
   let selectionVersion = 0;
+  let selectionError = $state("");
   onDestroy(() => { selectionVersion++; });
 
   async function confirm() {
     if (!selected || !selectedEntry || unavailableQuality) return;
     if (flowMode && onSelectFlow) {
       const version = ++selectionVersion;
+      const source = runtime.prototypeKey;
       const name = selected;
-      const flow = await buildCatalogFlow(name);
-      if (!flow || version !== selectionVersion || name !== selected) return;
+      selectionError = "";
+      const result = await buildCatalogFlow(name);
+      if (!result || version !== selectionVersion || name !== selected || source !== runtime.prototypeKey) return;
+      if ("error" in result) {
+        selected = null;
+        selectionError = result.error;
+        return;
+      }
       if (quickAdd) {
         const previous = recentFlows.get(recentKey) ?? [];
         recentFlows.set(recentKey, [name, ...previous.filter((item) => item !== name)].slice(0, 5));
       }
-      onSelectFlow(flow);
+      onSelectFlow(result.flow);
       onClose();
       return;
     }
@@ -401,25 +410,21 @@
     confirm();
   }
 
-  async function buildCatalogFlow(name: string): Promise<DualVar | null> {
+  async function buildCatalogFlow(name: string): Promise<{ flow: DualVar } | { error: string } | null> {
     switch (flowTab) {
       case "virtual-science":
-        return { VirtualScience: name };
+        return { flow: { VirtualScience: name } };
       case "item":
-        return { Item: { id: name, quality } };
+        return { flow: { Item: { id: name, quality } } };
       case "fluid": {
         const detail = await runtime.getDetail("fluid", name);
-        // 默认取该流体的**完整可行温度区间** [default_temperature, max_temperature]：
-        // 下游任何落在区间内的产出都能满足它（靠转换图的 [T,T] ⊆ [T1,T2] 子类型规则），
-        // 所以新建流体流不必先猜一个温度点——猜错会让目标变成"没人能产出的那个温度"。
-        const low =
-          detail?.default_temperature != null ? Math.round(detail.default_temperature) : 0;
-        const high =
-          detail?.maximum_temperature != null ? Math.round(detail.maximum_temperature) : low;
-        return { Fluid: { name, temperature: [low, Math.max(low, high)] } };
+        if (!detail) return { error: `无法读取流体「${name}」的原型，请检查游戏数据后重试。` };
+        const temperature = detail.fluid_temperature_range;
+        if (!temperature) return { error: `流体「${name}」的原型温度范围内没有可用的整数温度。` };
+        return { flow: { Fluid: { name, temperature } } };
       }
       case "entity":
-        return { Entity: { id: name, quality } };
+        return { flow: { Entity: { id: name, quality } } };
       default:
         return null;
     }
@@ -704,9 +709,14 @@
         title="按内部 id 或中文名搜索原型"
         aria-label="搜索原型"
         spellcheck="false"
-        oninput={() => (highlightedIndex = -1)}
+        oninput={() => {
+          highlightedIndex = -1;
+          selectionVersion++;
+          selectionError = "";
+        }}
         onkeydown={onSearchKeydown}
       />
+      {#if selectionError}<div role="alert" class="selection-error">{selectionError}</div>{/if}
 
       {#if hasQuality}
         <div class="quality-row">
@@ -887,6 +897,7 @@
   .tile-use { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); }
 
   .filter-hint { font-size: 11px; color: var(--muted); padding-bottom: 8px; }
+  .selection-error { color: var(--danger); padding-top: 6px; }
 
   .backdrop {
     position: fixed;

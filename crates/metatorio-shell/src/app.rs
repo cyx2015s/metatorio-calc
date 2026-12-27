@@ -541,6 +541,9 @@ pub struct PrototypeDetail {
     pub beacon_module_slots: Option<u16>,
     // fluid
     pub default_temperature: Option<f64>,
+    /// 新建流时可用的完整整数温度区间。缺少此项时不能推断默认流。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fluid_temperature_range: Option<[i32; 2]>,
     // quality（kind = "quality"）
     pub quality_level: Option<u32>,
     pub quality_next: Option<String>,
@@ -3255,6 +3258,14 @@ pub async fn suggest(
     suggest_for(state, &context_id, flow).await
 }
 
+/// 仅推断新流的默认范围。已指定的区间仍是流身份的一部分。
+pub(crate) fn fluid_temperature_range(fluid: &FluidComponent) -> Option<[i32; 2]> {
+    metatorio_core::energy::integer_temperature_range([
+        fluid.default_temperature,
+        fluid.max_temperature(),
+    ])
+}
+
 pub fn prototype_detail(
     state: &AppState,
     context_id: String,
@@ -3522,11 +3533,8 @@ pub fn prototype_detail(
 
     if let Some(fluid) = record.component::<FluidComponent>() {
         detail.default_temperature = Some(fluid.default_temperature);
-        // 流体的最高温度。前端新建流体流时用它做默认区间上界
-        // （[default_temperature, max_temperature]），HoverCard 的"最高温度"也一并生效。
-        // `max_temperature()` 在没声明时回落到默认温度 → 区间退化成单点，符合"没有更高
-        // 温度可取"的实际语义。
         detail.maximum_temperature = Some(fluid.max_temperature());
+        detail.fluid_temperature_range = fluid_temperature_range(fluid);
     }
     if let Some(quality) = record.component::<QualityComponent>() {
         detail.quality_level = Some(quality.level);
