@@ -53,7 +53,7 @@ export function parseTargetExpression(raw: string, allowWatt = false): number | 
     if (!numMatch) return null;
 
     const baseValue = Number(numMatch[0]);
-    if (!Number.isFinite(baseValue)) return null;
+    if (!Number.isFinite(baseValue) || (baseValue === 0 && /[1-9]/.test(numMatch[1]))) return null;
     pos += numMatch[0].length;
 
     while (pos < text.length && /\s/.test(text[pos])) pos += 1;
@@ -72,7 +72,7 @@ export function parseTargetExpression(raw: string, allowWatt = false): number | 
     if (pos < text.length && /[a-zA-Z_]/.test(text[pos])) return null;
 
     const scaled = baseValue * multiplier;
-    if (!Number.isFinite(scaled)) return null;
+    if (!Number.isFinite(scaled) || (scaled === 0 && baseValue !== 0)) return null;
     tokens.push({ type: "num", value: scaled });
   }
 
@@ -106,13 +106,9 @@ export function parseTargetExpression(raw: string, allowWatt = false): number | 
         cursor += 1;
         const right = parseUnary();
         if (right === null) return null;
-        if (tok.op === "/") {
-          if (right === 0) return null;
-          left = left / right;
-        } else {
-          left = left * right;
-        }
-        if (!Number.isFinite(left)) return null;
+        const next: number = tok.op === "/" ? left / right : left * right;
+        if (!Number.isFinite(next) || (next === 0 && left !== 0 && right !== 0)) return null;
+        left = next;
       } else {
         break;
       }
@@ -170,5 +166,6 @@ export function parseTargetRate(raw: string, scale: TimeScale, energy: boolean):
   const value = parseTargetExpression(suffix ? raw.slice(0, suffix.index) : raw);
   if (value === null) return null;
   const unit = suffix?.[1].toLowerCase();
-  return value / rateFactor(!unit ? scale : unit === "s" ? "seconds" : unit === "h" ? "hours" : "minutes");
+  const rate = value / rateFactor(!unit ? scale : unit === "s" ? "seconds" : unit === "h" ? "hours" : "minutes");
+  return rate === 0 && value !== 0 ? null : rate;
 }

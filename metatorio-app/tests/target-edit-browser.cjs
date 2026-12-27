@@ -170,6 +170,14 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
     await amount.fill('240');
     await amount.press('Escape');
     assert.equal(await amount.inputValue(), '120');
+    for (const tiny of ['1e-400', '1e-200 * 1e-200', '5e-324/min']) {
+      await amount.fill(tiny);
+      await amount.press('Enter');
+      await settled();
+      assert.equal(await amount.inputValue(), '120');
+      assert.equal(await amount.getAttribute('aria-invalid'), 'true');
+      assert.deepEqual(await page.evaluate(() => window.probe.writes.splice(0)), []);
+    }
     await amount.fill('3/s');
     await amount.press('Enter');
     await settled();
