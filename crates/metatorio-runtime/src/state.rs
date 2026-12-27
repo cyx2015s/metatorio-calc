@@ -181,6 +181,11 @@ impl RuntimeState {
             };
         }
 
+        // Runtime has already checked mounted edits against their catalog.
+        // An offline edit still needs a structurally usable flow key.
+        if store.is_none() {
+            crate::validate::offline_tables(&message)?;
+        }
         let mut edit = self.transaction();
         let label = message_label(&message);
         let outcome = match message {

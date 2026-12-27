@@ -6,7 +6,7 @@
 //!
 //! 这里在 [`crate::solve::Runtime::dispatch`] 进入 reducer 之前，用项目当前
 //! 上下文校验消息里引用的原型名（配方 / 机器 / 资源 / 物品 / 流体 / 科技 /
-//! 星球 / 品质）。**拿不到 store 时跳过**（项目还没绑定游戏数据，不应阻塞）。
+//! 星球 / 品质）。未绑定游戏时只检查流表新写入的键，允许先填写 Mod 名称。
 //!
 //! **删除类动作只校验「原型是否存在」，不校验「是否真的在列表里」**：后者是 GUI
 //! 重复操作时的正常幂等（`retain` 找不到就报「无变化」，不算错误），但一个**不存在
@@ -194,16 +194,14 @@ fn validate_universe(
     action: &crate::message::UniverseAction,
 ) -> Result<(), RuntimeError> {
     use crate::message::UniverseAction;
-    let located = |flow: &metatorio_core::LocatedDualVar| {
-        validate_location(store, &flow.location)?;
-        require_flow(store, &flow.flow)
-    };
     match action {
         UniverseAction::AddMechanic { location, mechanic } => {
             validate_location(store, location)?;
             validate_initial(store, mechanic)
         }
-        UniverseAction::Table(action) => check_table(action, located),
+        UniverseAction::Table(action) => {
+            check_table(action, |flow| located_flow(Some(store), flow))
+        }
         UniverseAction::SetMechanicLocation { location, .. } => validate_location(store, location),
         UniverseAction::AddRocketExport { location, item }
         | UniverseAction::AddOrbitalDrop { location, item } => {
@@ -525,24 +523,83 @@ fn validate_factory(store: &PrototypeStore, action: &FactoryAction) -> Result<()
     }
 }
 
-/// 流（`DualVar`）里引用的原型名必须存在于当前上下文：物品 / 实体（资源、机器）/
-/// 流体。其余变体是**虚拟流**（电、热、污染、燃料流与筛选用流），没有对应原型。
-///
-/// 即使在未经过 JSON 的直接调用中，也要拒绝未指定的流。
+/// Only inspect the keys carried by this edit. Old placeholders can still
+/// be removed, replaced, or restored by undo. No catalog is needed to
+/// distinguish those placeholders from a not-yet-installed mod name.
+pub(crate) fn offline_tables(message: &AppMessage) -> Result<(), RuntimeError> {
+    match message {
+        AppMessage::Factory {
+            action: FactoryAction::Table(action),
+            ..
+        } => check_table(action, |flow| check_flow(None, flow)),
+        AppMessage::Universe {
+            action: crate::UniverseAction::Table(action),
+            ..
+        } => check_table(action, |flow| located_flow(None, flow)),
+        _ => Ok(()),
+    }
+}
+
+fn located_flow(
+    store: Option<&PrototypeStore>,
+    flow: &metatorio_core::LocatedDualVar,
+) -> Result<(), RuntimeError> {
+    if matches!(&flow.location, metatorio_core::Location::Planet(name) if name.is_empty()) {
+        return Err(RuntimeError::InvalidValue("星球名称不能为空".into()));
+    }
+    if let Some(store) = store {
+        validate_location(store, &flow.location)?;
+    }
+    check_flow(store, &flow.flow)
+}
+
 pub(crate) fn require_flow(store: &PrototypeStore, flow: &DualVar) -> Result<(), RuntimeError> {
-    let result = match flow {
-        DualVar::VirtualScience(name) => require_science_pack(store, name),
-        DualVar::Item(item) => require_id(store, PrototypeGroup::Item, "物品", item),
-        DualVar::Entity(entity) => require_id(store, PrototypeGroup::Entity, "实体", entity),
-        DualVar::Fluid { name, .. } => require(store, PrototypeGroup::Fluid, "流体", name),
-        DualVar::HeatAt { temperature } if !temperature.0.is_finite() || temperature.0 <= 15. => {
+    check_flow(Some(store), flow)
+}
+
+fn check_flow(store: Option<&PrototypeStore>, flow: &DualVar) -> Result<(), RuntimeError> {
+    // FluidHeat/FluidFuel allow an empty filter. HeatSupply also has
+    // established expression and external price semantics.
+    let result = match (flow, store) {
+        (DualVar::Unknown, _) => Err(RuntimeError::InvalidValue(
+            "流未指定：目标 / 外部输入必须给出具体的物品、流体或实体".into(),
+        )),
+        (DualVar::HeatAt { temperature }, _)
+            if !temperature.0.is_finite() || temperature.0 <= 15. =>
+        {
             Err(RuntimeError::InvalidValue(
                 "供热温度必须高于 15 ℃；未指定温度请使用普通热量".into(),
             ))
         }
-        DualVar::Unknown => Err(RuntimeError::InvalidValue(
-            "流未指定：目标 / 外部输入必须给出具体的物品、流体或实体".to_string(),
-        )),
+        (
+            DualVar::Fluid {
+                temperature: [lo, hi],
+                ..
+            },
+            _,
+        ) if lo > hi => Err(RuntimeError::InvalidValue("流体温度下限高于上限".into())),
+        (DualVar::Item(id) | DualVar::Entity(id), _)
+            if id.id.is_empty() || id.quality.is_empty() =>
+        {
+            Err(RuntimeError::InvalidValue(
+                "物品或实体的名称和品质不能为空".into(),
+            ))
+        }
+        (
+            DualVar::VirtualScience(name)
+            | DualVar::Fluid { name, .. }
+            | DualVar::Pollution { name }
+            | DualVar::Custom { name },
+            _,
+        ) if name.is_empty() => Err(RuntimeError::InvalidValue("流名称不能为空".into())),
+        (DualVar::VirtualScience(name), Some(store)) => require_science_pack(store, name),
+        (DualVar::Item(item), Some(store)) => require_id(store, PrototypeGroup::Item, "物品", item),
+        (DualVar::Entity(entity), Some(store)) => {
+            require_id(store, PrototypeGroup::Entity, "实体", entity)
+        }
+        (DualVar::Fluid { name, .. }, Some(store)) => {
+            require(store, PrototypeGroup::Fluid, "流体", name)
+        }
         _ => Ok(()),
     };
     result.map_err(|error| {

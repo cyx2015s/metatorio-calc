@@ -1,0 +1,260 @@
+//! A missing catalog postpones name lookup, not identity checks.
+use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location, dual_var::HeatTemperature};
+use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::{analysis::AnalysisScope as Scope, *};
+use serde_json::json;
+
+const P: ProjectId = ProjectId(1);
+const F: FactoryId = FactoryId(2);
+const U: UniverseId = UniverseId(3);
+
+fn document() -> serde_json::Value {
+    json!({"projects":[{"id":P, "context_id":"game",
+        "settings":{"quality_limit":"normal","all_accessible":false},
+        "factories":[{"id":F}], "universes":[{"id":U}]
+    }]})
+}
+
+fn factory(action: TableAction) -> AppMessage {
+    AppMessage::Factory {
+        project: P,
+        factory: F,
+        action: FactoryAction::Table(action),
+    }
+}
+fn universe(action: TableAction<LocatedDualVar>) -> AppMessage {
+    AppMessage::Universe {
+        project: P,
+        universe: U,
+        action: UniverseAction::Table(action),
+    }
+}
+fn space(flow: DualVar) -> LocatedDualVar {
+    LocatedDualVar::new(Location::Space, flow)
+}
+fn game() -> PrototypeStore {
+    PrototypeStore::load(&json!({
+        "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":1}},
+        "item":{"mod:part":{}}, "fluid":{"water":{}}
+    }))
+    .unwrap()
+}
+
+#[test]
+fn placeholder_in_old_rows_does_not_authorize_new_writes_or_prevent_repairs() {
+    fn check<T: Clone + serde::Serialize>(
+        scope: Scope,
+        locate: impl Fn(DualVar) -> T,
+        edit: impl Fn(TableAction<T>) -> AppMessage,
+    ) {
+        use TableAction::{ExternalInput, Target, TargetExpression};
+        let unknown = locate(DualVar::Unknown);
+        let mut doc = document();
+        let key = match scope {
+            Scope::Factory(_) => "factories",
+            Scope::Universe(_) => "universes",
+        };
+        let owner = &mut doc["projects"][0][key][0];
+        owner["targets"] = json!([{"id":4,"flow":unknown,"amount":1}]);
+        owner["target_expressions"] = json!([{"id":5,"terms":[{"id":6,"flow":unknown}]}]);
+        owner["external_inputs"] = json!([{"id":7,"flow":unknown,"penalty":1}]);
+        let mut state = RuntimeState::new(serde_json::from_value(doc).unwrap()).unwrap();
+
+        let target = |flow| {
+            Target(TargetAction::SetFlow {
+                target: TargetId(4),
+                flow,
+            })
+        };
+        let expression = TargetExpressionId(5);
+        let term = |flow| {
+            TargetExpression(TargetExpressionAction::SetTermFlow {
+                expression,
+                term: TargetTermId(6),
+                flow,
+            })
+        };
+        let input = |flow| {
+            ExternalInput(ExternalInputAction::SetFlow {
+                input: ExternalInputId(7),
+                flow,
+            })
+        };
+        let valid = locate(DualVar::Custom {
+            name: "mod:uninstalled".into(),
+        });
+        state.dispatch(edit(target(valid.clone()))).unwrap();
+        state.undo().unwrap();
+        let before = state.read_snapshot();
+        let history = state.history_status();
+        assert!(history.can_redo);
+
+        // Even a no-op on the same ID or a hit on an existing quote must
+        // check the supplied key. These edits must leave redo available.
+        for action in [
+            Target(TargetAction::add(unknown.clone(), 1.)),
+            target(unknown.clone()),
+            TargetExpression(TargetExpressionAction::Add {
+                id: None,
+                constant: 1.,
+                terms: vec![ExpressionTerm {
+                    id: None,
+                    flow: unknown.clone(),
+                    coefficient: 0.,
+                }],
+            }),
+            TargetExpression(TargetExpressionAction::AddTerm {
+                expression,
+                id: None,
+                flow: unknown.clone(),
+                coefficient: 0.,
+            }),
+            term(unknown.clone()),
+            ExternalInput(ExternalInputAction::add(unknown.clone(), 1.)),
+            input(unknown.clone()),
+            ExternalInput(ExternalInputAction::SetPrices {
+                prices: vec![
+                    ExternalPrice {
+                        flow: valid.clone(),
+                        penalty: 2.,
+                    },
+                    ExternalPrice {
+                        flow: unknown,
+                        penalty: 3.,
+                    },
+                ],
+            }),
+        ] {
+            let diagnostic = Diagnostic::from(state.dispatch(edit(action)).unwrap_err());
+            assert_eq!(diagnostic.code, "invalid-flow");
+            assert_eq!(diagnostic.flows, [DualVar::Unknown]);
+        }
+        assert!(before.is_current(&state));
+        assert_eq!(state.history_status(), history);
+        assert!(state.redo().unwrap().changed);
+        assert!(!state.dispatch(edit(target(valid.clone()))).unwrap().changed);
+        assert!(state.dispatch(edit(term(valid.clone()))).unwrap().changed);
+        assert!(state.dispatch(edit(input(valid))).unwrap().changed);
+        assert_eq!(
+            state.read_scope(P, scope).unwrap().external_input_count(),
+            1
+        );
+        let receipt = state
+            .dispatch(edit(Target(TargetAction::add(
+                locate(DualVar::FluidFuel {
+                    filter: String::new(),
+                }),
+                0.,
+            ))))
+            .unwrap();
+        assert_eq!(receipt.created.targets, [TargetId(8)]);
+    }
+    check(Scope::Factory(F), |flow| flow, factory);
+    check(Scope::Universe(U), space, universe);
+}
+
+fn goals<T>(first: T, last: T) -> TableAction<T> {
+    TableAction::Target(TargetAction::AddMany {
+        targets: vec![
+            NewTarget {
+                flow: first,
+                amount: -1.,
+            },
+            NewTarget {
+                flow: last,
+                amount: 3.,
+            },
+        ],
+    })
+}
+
+#[test]
+fn batch_rejects_invalid_final_key_with_or_without_a_catalog() {
+    let water = |temperature| DualVar::Fluid {
+        name: "water".into(),
+        temperature,
+    };
+    let heat = |value| DualVar::HeatAt {
+        temperature: HeatTemperature(value),
+    };
+    let first = DualVar::Item(IdWithQuality::new("mod:part", "rare"));
+    let mut runtime = Runtime::from_document(serde_json::from_value(document()).unwrap()).unwrap();
+    for mounted in [false, true] {
+        if mounted {
+            runtime.install_context("game".into(), game());
+        }
+        let before = runtime.state().read_snapshot();
+        for bad in [
+            DualVar::Unknown,
+            heat(f64::NAN),
+            heat(f64::INFINITY),
+            heat(15.),
+            water([165, 15]),
+            DualVar::Entity(IdWithQuality::new("", "normal")),
+            DualVar::Item(IdWithQuality::new("mod:part", "")),
+            DualVar::VirtualScience(String::new()),
+        ] {
+            for message in [
+                factory(goals(first.clone(), bad.clone())),
+                universe(goals(space(first.clone()), space(bad.clone()))),
+            ] {
+                let error = Diagnostic::from(runtime.dispatch(message).unwrap_err());
+                assert_eq!(error.code, "invalid-flow");
+                assert_eq!(error.flows.as_slice(), std::slice::from_ref(&bad));
+            }
+        }
+        let missing = LocatedDualVar::new(Location::planet(""), DualVar::Heat);
+        assert!(
+            runtime
+                .dispatch(universe(goals(space(first.clone()), missing)))
+                .is_err()
+        );
+        assert!(before.is_current(runtime.state()));
+        assert!(!runtime.state().history_status().can_undo);
+    }
+    let receipt = runtime
+        .dispatch(factory(goals(water([-80, -40]), water([-40, -40]))))
+        .unwrap();
+    assert_eq!(receipt.created.targets, [TargetId(4), TargetId(5)]);
+    assert_eq!(
+        runtime.effective_quality_limit(P, None).unwrap().as_deref(),
+        Some("normal")
+    );
+}
+
+#[cfg(feature = "highs")]
+#[test]
+fn offline_repeated_signed_targets_solve_at_their_actual_grade_after_mount() {
+    let mut runtime = Runtime::from_document(serde_json::from_value(document()).unwrap()).unwrap();
+    let part = DualVar::Item(IdWithQuality::new("mod:part", "rare"));
+    for message in [
+        factory(goals(part.clone(), part.clone())),
+        universe(goals(space(part.clone()), space(part.clone()))),
+        factory(TableAction::ExternalInput(ExternalInputAction::add(
+            part.clone(),
+            4.,
+        ))),
+        universe(TableAction::ExternalInput(ExternalInputAction::add(
+            space(part),
+            4.,
+        ))),
+    ] {
+        assert!(runtime.dispatch(message).unwrap().changed);
+    }
+    let before = runtime.state().read_snapshot();
+    runtime.install_context("game".into(), game());
+    assert_eq!(
+        runtime.effective_quality_limit(P, None).unwrap().as_deref(),
+        Some("rare")
+    );
+    let SolveStatus::Solved { cost, .. } = runtime.solve_factory(P, F).unwrap().status else {
+        panic!()
+    };
+    let UniverseSolveStatus::Solved { cost: located, .. } =
+        runtime.solve_universe(P, U).unwrap().status
+    else {
+        panic!()
+    };
+    assert_eq!((cost, located), (8., 8.));
+    assert!(before.is_current(runtime.state()));
+}
