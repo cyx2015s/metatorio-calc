@@ -17,6 +17,9 @@ mod linear;
 mod references;
 #[path = "factory_analysis/support.rs"]
 mod support;
+#[cfg(feature = "highs")]
+#[path = "factory_analysis/quote_rows.rs"]
+mod quote_rows;
 
 const PROJECT: ProjectId = ProjectId(1);
 const FACTORY: FactoryId = FactoryId(2);
