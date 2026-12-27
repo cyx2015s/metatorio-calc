@@ -25,6 +25,7 @@ export const commands = {
 	implicitSources: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<DualVar_Serialize[]>("implicit_sources", { project, factory }),
 	mechanicPreviewBatch: (request: PreviewRequest_Deserialize, rows: ([number, MechanicId])[]) => __TAURI_INVOKE<(MechanicPreview_Serialize | null)[]>("mechanic_preview_batch", { request, rows }),
 	mechanicOptions: (request: PreviewRequest_Deserialize, mechanic: MechanicId, field: MechanicPicker) => __TAURI_INVOKE<MechanicOptions | null>("mechanic_options", { request, mechanic, field }),
+	previewLocalEdit: (message: AppMessage_Deserialize, expected: EditGuard) => __TAURI_INVOKE<LocalEditPreview_Serialize>("preview_local_edit", { message, expected }),
 	dispatch: (message: AppMessage_Deserialize, expected: DispatchGuard | null) => __TAURI_INVOKE<DispatchResult_Serialize>("dispatch", { message, expected }),
 	parseLinearIndicator: (json: string) => __TAURI_INVOKE<LinearIndicator_Serialize>("parse_linear_indicator", { json }),
 	activityLoaders: () => __TAURI_INVOKE<LoaderDescriptor_Serialize[]>("activity_loaders"),
@@ -2910,6 +2911,46 @@ export type LoaderDescriptor_Serialize = {
 export type LoaderExample = {
 	label: string,
 	document: string,
+};
+
+/**
+ *  Consequences of a single edit to a local row, including dependent repairs.
+ *  Describes the configuration, not overall production feasibility.
+ */
+export type LocalEditPreview = LocalEditPreview_Serialize | LocalEditPreview_Deserialize;
+
+/**
+ *  Consequences of a single edit to a local row, including dependent repairs.
+ *  Describes the configuration, not overall production feasibility.
+ */
+export type LocalEditPreview_Deserialize = {
+	/**  The resulting machine, only if the machine or its quality changed. */
+	machine?: IdWithQuality | null,
+	/**  Number of modules removed from the machine's own slots. */
+	removed_modules: number,
+	cleared_fields: string[],
+	/**
+	 *  The configuration check stops at the first conflict. Drafts may keep
+	 *  the conflicting fields until the user chooses their replacements.
+	 */
+	issues: string[],
+};
+
+/**
+ *  Consequences of a single edit to a local row, including dependent repairs.
+ *  Describes the configuration, not overall production feasibility.
+ */
+export type LocalEditPreview_Serialize = {
+	/**  The resulting machine, only if the machine or its quality changed. */
+	machine: IdWithQuality | null,
+	/**  Number of modules removed from the machine's own slots. */
+	removed_modules: number,
+	cleared_fields: string[],
+	/**
+	 *  The configuration check stops at the first conflict. Drafts may keep
+	 *  the conflicting fields until the user chooses their replacements.
+	 */
+	issues: string[],
 };
 
 /**  放置于某一宇宙位置的普通机制。 */

@@ -61,6 +61,7 @@ pub(super) fn builder() -> Builder<tauri::Wry> {
                 implicit_sources,
                 mechanic_preview_batch,
                 mechanic_options,
+                preview_local_edit,
                 dispatch,
                 parse_linear_indicator,
                 activity_loaders,

@@ -4,8 +4,9 @@ use super::{AppState, ensure_context_for_project_offlock, with_runtime};
 use crate::host::Host;
 use metatorio_core::{Accessibility, Context, DualVar, Location};
 use metatorio_runtime::{
-    FactoryId, MechanicEntry, MechanicId, ProjectId, ProjectSnapshot, UniverseMechanicEntry,
-    document::FactorySettings, solve::SnapshotTask, state::read::ReadScope, universe,
+    AppMessage, Diagnostic, EditGuard, FactoryId, MechanicEntry, MechanicId, ProjectId,
+    ProjectSnapshot, ScopeAction, UniverseMechanicEntry, document::FactorySettings,
+    solve::SnapshotTask, state::read::ReadScope, universe,
 };
 use metatorio_runtime::{InputVersion, analysis::AnalysisScope, validate};
 use std::sync::Arc;
@@ -181,6 +182,47 @@ pub async fn universe_sources(
         |sites, inputs, accessibility| sites.sources(&inputs.store, accessibility),
     )
     .await
+}
+
+/// Trial exactly the requested field edit. Check the editor's original
+/// precondition and capture both inputs in one read. Never upgrade a stale
+/// guard to the latest revision, even when the trial would be harmless.
+pub async fn preview_local_edit(
+    host: &Arc<dyn Host>,
+    message: AppMessage,
+    expected: EditGuard,
+) -> Result<metatorio_runtime::state::read::LocalEditPreview, Diagnostic> {
+    let state = host.state();
+    ensure_context_for_project_offlock(state, expected.project)
+        .await
+        .map_err(|reason| Diagnostic::new("context-unavailable", reason))?;
+    let (task, mechanic, action) = {
+        let rt = state
+            .runtime
+            .lock()
+            .map_err(|_| "runtime 锁已损坏（poisoned）")?;
+        rt.check_edit(&expected, &message)?;
+        let AppMessage::Edit {
+            project,
+            target,
+            action: ScopeAction::Mechanic { mechanic, action },
+        } = message
+        else {
+            return Err(Diagnostic::new(
+                "invalid-command",
+                "请选择一个本地生产字段进行试算",
+            ));
+        };
+        (rt.settings_task(project, Some(target))?, mechanic, action)
+    };
+    tokio::task::spawn_blocking(move || {
+        let scope = task.scope().ok_or(STALE_VIEW)?;
+        scope
+            .preview_local_edit(task.store(), mechanic, action)
+            .map_err(Diagnostic::from)
+    })
+    .await
+    .map_err(|e| Diagnostic::new("preview-failed", e.to_string()))?
 }
 
 /// The client supplies an address, never a second description of the

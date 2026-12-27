@@ -83,7 +83,15 @@ use writes::{Admission, Write};
 
 // ── 工具面 ─────────────────────────────────────────────────────────
 
-// ── 工具面 ─────────────────────────────────────────────────────────
+/// 只读试算。项目编号取自这行的编辑凭据。
+#[derive(Debug, serde::Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct LocalEditParams {
+    expected: metatorio_runtime::EditGuard,
+    target: AnalysisScope,
+    mechanic: metatorio_runtime::MechanicId,
+    action: metatorio_runtime::MechanicAction,
+}
 
 /// `dispatch`（逃生通道）的参数：一份原始 `AppMessage` JSON。
 #[derive(Debug, serde::Deserialize, JsonSchema)]
@@ -212,6 +220,29 @@ pub struct MetatorioMcp {
 
 #[tool_router(router = base_tool_router)]
 impl MetatorioMcp {
+    #[tool(
+        description = "只读试算一次本地生产行字段修改，普通和宇宙工厂通用。传 get_planning_state 的 edit_guard 作为 expected。返回换用的机器、移除的机内插件数量、清空的字段和保留配置的首个冲突。不会修改工程或运行 LP。核对后用原凭据和同一字段动作调用 dispatch（scope=edit）。"
+    )]
+    async fn preview_local_edit(
+        &self,
+        Parameters(p): Parameters<LocalEditParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let message = AppMessage::edit(
+            p.expected.project,
+            p.target,
+            metatorio_runtime::ScopeAction::Mechanic {
+                mechanic: p.mechanic,
+                action: p.action,
+            },
+        );
+        let preview = crate::app::preview_local_edit(&self.host, message, p.expected)
+            .await
+            .map_err(|error| {
+                McpError::invalid_params(error.to_string(), serde_json::to_value(error).ok())
+            })?;
+        Ok(CallToolResult::structured(serde_json::json!(preview)))
+    }
+
     /// 把一条 `AppMessage` 原样转发给规划 runtime（项目 / 工厂 / 机制 / 求解），
     /// 与 GUI 的 dispatch 走同一条路径，返回新的 revision 与求解状态。这是**万能
     /// 逃生通道**：任何规划动作都能用它完成。

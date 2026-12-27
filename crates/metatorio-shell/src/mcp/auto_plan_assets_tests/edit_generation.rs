@@ -8,6 +8,138 @@ fn params<T: serde::de::DeserializeOwned>(json: Value) -> Parameters<T> {
 }
 
 #[tokio::test]
+async fn local_edit_preview_uses_the_published_row_and_never_commits_it() {
+    use metatorio_runtime::{MechanicAction as Field, MechanicId, UniverseId};
+    let _permit = GATE.acquire().await.unwrap();
+    let mcp = handler(BASE);
+    let state = mcp.host.state();
+    let row = |module: &str, n| {
+        json!({"type":"recipe",
+            "recipe":IdWithQuality::from("iron-gear-wheel"),
+            "machine":IdWithQuality::from("assembling-machine-3"),
+            "module_config":{"modules":vec![IdWithQuality::from(module);n]}
+        })
+    };
+    let project = ProjectId(1);
+    let f = AnalysisScope::Factory(FactoryId(2));
+    let u = AnalysisScope::Universe(UniverseId(2));
+    let id = MechanicId(3);
+    let machine = Field::SetMachine("assembling-machine-2".into());
+    let recipe = Field::SetRecipe("transport-belt".into());
+    let (view, guard) = {
+        let mut rt = state.runtime.lock().unwrap();
+        // Direct mount intentionally exercises matching numeric IDs. A
+        // file import would reassign those collisions before the trial.
+        let doc=serde_json::from_value(json!({"projects":[{
+            "id":project,"context_id":"asset",
+            "factories":[{"id":2,"mechanics":[{"id":id,"enabled":true,"mechanic":row("speed-module-3",4)}]}],
+            "universes":[{"id":2,"mechanics":[{"id":id,"enabled":true,"mechanic":{
+            "type":"local","location":{"kind":"planet","name":"nauvis"},"mechanic":row("productivity-module",1)}}]}]
+        }]})).unwrap();
+        rt.replace_workspace(metatorio_runtime::RuntimeState::new(doc).unwrap())
+            .unwrap();
+        assert_eq!(rt.state().read_scope(project, u).unwrap().row(0).id, id);
+        (rt.state().read_snapshot(), rt.edit_guard(project).unwrap())
+    };
+    let message = |target: AnalysisScope, action: Field| {
+        AppMessage::edit(
+            project,
+            target,
+            ScopeAction::Mechanic {
+                mechanic: id,
+                action,
+            },
+        )
+    };
+    let trial = |target: AnalysisScope, action: &Field| {
+        mcp.preview_local_edit(params(
+            json!({"target":target,"mechanic":id,"action":action,"expected":guard}),
+        ))
+    };
+    let first = payload(trial(f, &machine).await.unwrap());
+    assert_eq!(first["removed_modules"], 2);
+    assert_eq!(first["issues"], json!([]));
+    let desktop =
+        crate::app::preview_local_edit(&mcp.host, message(f, machine.clone()), guard.clone())
+            .await
+            .unwrap();
+    assert_eq!(first, json!(desktop));
+    assert_eq!(desktop.machine, Some("assembling-machine-2".into()));
+    let second = payload(trial(u, &recipe).await.unwrap());
+    assert_eq!(second["removed_modules"], 0);
+    let issue = second["issues"][0].as_str().unwrap();
+    assert!(
+        issue.contains("transport-belt") && issue.contains("插件"),
+        "{issue}"
+    );
+    assert!(
+        trial(f, &Field::SetMachine("solar-panel".into()))
+            .await
+            .is_err()
+    );
+    assert!(
+        crate::app::preview_local_edit(
+            &mcp.host,
+            AppMessage::edit(
+                project,
+                u,
+                ScopeAction::SetName {
+                    name: "invalid".into()
+                }
+            ),
+            guard.clone()
+        )
+        .await
+        .is_err()
+    );
+    {
+        let mut rt = state.runtime.lock().unwrap();
+        assert!(view.is_current(rt.state()));
+        rt.dispatch_checked(&guard, message(f, machine.clone()))
+            .unwrap();
+        let new = rt
+            .state()
+            .read_scope(project, f)
+            .unwrap()
+            .row(0)
+            .local()
+            .unwrap();
+        assert_eq!(new.machine, desktop.machine.as_ref());
+        assert_eq!(new.modules.unwrap().modules.len(), 2);
+    }
+    let stale = trial(f, &machine).await.unwrap_err();
+    assert_eq!(stale.data.unwrap()["code"], "stale-edit");
+    // A different site with the same numeric identifiers was untouched.
+    assert_eq!(payload(trial(u, &recipe).await.unwrap()), second);
+    {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.dispatch_checked(&guard, message(u, recipe.clone()))
+            .unwrap();
+        let actual = rt
+            .machine_review_snapshot(project, u)
+            .unwrap()
+            .inspect()
+            .unwrap();
+        assert_eq!(actual.issues[0].diagnostic.message, issue);
+        rt.undo().unwrap();
+    }
+    assert_eq!(
+        trial(u, &recipe).await.unwrap_err().data.unwrap()["code"],
+        "stale-edit"
+    );
+    let prior = {
+        let mut rt = state.runtime.lock().unwrap();
+        let fresh = rt.edit_guard(project).unwrap();
+        rt.install_context("asset".into(), store(BASE).clone());
+        fresh
+    };
+    let error = crate::app::preview_local_edit(&mcp.host, message(f, machine), prior)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "stale-edit");
+}
+
+#[tokio::test]
 async fn mcp_history_cursor_pins_the_shared_stack_even_without_an_open_project() {
     let state = AppState::with_extensions(crate::extensions::Extensions::bundled().unwrap());
     // Restoring the focused factory schedules its ordinary solve as a follow-up.

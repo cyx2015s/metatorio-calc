@@ -78,6 +78,7 @@ export const loadGameContext = (executablePath: string, modDir?: string | null) 
 export const prototypeDetail = (kind: string, name: string, contextId: string) => commands.prototypeDetail(contextId, kind, name);
 export const suggest = (flow: DualVar, contextId: string) => commands.suggest(contextId, flow);
 export const mechanicOptions = commands.mechanicOptions;
+export const previewLocalEdit = commands.previewLocalEdit;
 
 export async function writeNetworkPngTile(exportId: number, x: number, y: number, png: Blob): Promise<void> {
   const imageBase64 = await new Promise<string>((resolve, reject) => {

@@ -50,6 +50,24 @@ test('generated commands preserve wire names, argument casing and UI adapters', 
   assert.deepEqual(JSON.parse(JSON.stringify(calls[4][1])), {message});
 });
 
+test('a local edit trial sends the exact guarded command and propagates stale rejection', async () => {
+  const calls = [];
+  const expected = {session:'browser', project:1, revision:12, context_generation:9};
+  const message = {scope:'edit', action:{project:1, target:{universe:2}, action:{
+    mechanic:{mechanic:7, action:{'set-resource':'petroleum'}},
+  }}};
+  const effect = {machine:{id:'pumpjack', quality:'rare'}, removed_modules:2,
+    cleared_fields:[], issues:['当前配方不允许使用剩余插件']};
+  const stale = {code:'stale-edit', message:'配置已改变'};
+  mockIPC((command, args) => {
+    calls.push([command, args]);
+    return calls.length === 1 ? effect : Promise.reject(stale);
+  });
+  assert.deepEqual(await client.previewLocalEdit(message, expected), effect);
+  await assert.rejects(client.previewLocalEdit(message, expected), e => e === stale);
+  assert.deepEqual(calls, Array(2).fill(['preview_local_edit', {message, expected}]));
+});
+
 test('string and structured command errors still reject without result wrapping', async () => {
   for (const error of ['failure', { code: 'invalid-command', message: 'invalid' }]) {
     mockIPC(() => Promise.reject(error));
