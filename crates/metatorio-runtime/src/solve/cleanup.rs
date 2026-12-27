@@ -103,11 +103,10 @@ impl AnalysisSnapshot {
             Self::Universe(snapshot) => {
                 let access = snapshot.resolve_accessibility();
                 let doc = &snapshot.universe_doc;
+                let inputs = snapshot.universe_inputs(&access);
                 let result = solve_universe_inner(
-                    &snapshot.store,
-                    &snapshot.project_doc,
+                    &inputs,
                     doc,
-                    &access,
                     Some(&snapshot.edit_sessions.universe),
                     removing.then_some((&crate::auto_plan::Enumeration::Physical, &mut hints)),
                     |_| {},
@@ -132,14 +131,9 @@ impl AnalysisSnapshot {
                     |ids| {
                         let mut probe = doc.clone();
                         probe.mechanics.retain(|e| ids.contains(&e.id));
-                        match solve_universe_probe(
-                            &snapshot.store,
-                            &snapshot.project_doc,
-                            &probe,
-                            &access,
-                        )
-                        .map_err(RuntimeError::InvalidValue)?
-                        .status
+                        match solve_universe_probe(&inputs, &probe)
+                            .map_err(RuntimeError::InvalidValue)?
+                            .status
                         {
                             UniverseSolveStatus::Solved { cost, .. } => Ok(cost),
                             UniverseSolveStatus::NotSolved { description, .. } => {

@@ -1007,10 +1007,8 @@ impl UniverseSnapshot {
         accessibility: &Accessibility,
     ) -> Result<crate::universe::UniverseSolveResult, String> {
         let mut result = crate::universe::solve_universe_inner(
-            &self.store,
-            &self.project_doc,
+            &self.universe_inputs(accessibility),
             &self.universe_doc,
-            accessibility,
             Some(&self.edit_sessions.universe),
             None,
             |_| {},
@@ -1054,12 +1052,10 @@ fn attach_planning_diagnostics(diagnostics: &mut SolveDiagnostics, report: AutoP
     diagnostics.writeback_cutoff = report.cutoff;
 }
 pub(crate) fn universe_candidates(
-    store: &PrototypeStore,
-    project_doc: &ProjectDocument,
-    universe_doc: &crate::UniverseDocument,
-    accessibility: &Accessibility,
+    inputs: &crate::universe::UniverseInputs<'_>,
     enumeration: &mut Enumeration,
 ) -> Result<(crate::UniverseDocument, Vec<String>), RuntimeError> {
+    let (store, project_doc, universe_doc, accessibility) = inputs.parts();
     let recipes_only = enumeration.recipes_only();
     use crate::document::{UniverseDocument, UniverseMechanicEntry};
     use metatorio_core::{LocatedMechanic, Location, OrbitalCargoMechanic};
@@ -1072,55 +1068,21 @@ pub(crate) fn universe_candidates(
     )?;
     // 枚举完整候选集：每个已解锁行星的本地机制、太空机制以及各星球各品质物品的双向货运，
     // 再组装为统一的宇宙 LP 一次联合求解。
-    let mut locations: Vec<Location> = store
-        .group(PrototypeGroup::Planet)
-        .filter(|record| accessibility.is_accessible(&Accessible::Planet(record.name.clone())))
-        .map(|record| Location::planet(record.name.clone()))
-        .collect();
-    locations.push(Location::Space);
+    let mut sites = inputs.sites();
     let mut entries: Vec<UniverseMechanicEntry> = Vec::new();
     let mut machine_search = crate::auto_plan::MachineSearch::default();
     let mut next_mechanic = 1u64;
-    for location in &locations {
+    for location in &sites.locations() {
         check_solve_cancelled()?;
-        let (planet, surface) = crate::universe::environment_for(location);
-        let mut game = make_game_state_with_accessibility(store, project_doc, accessibility);
-        apply_environment_to_game_state(store, &mut game, planet, surface);
+        let (game, options, local) = sites.at(location);
         let context = Context::new(store, &game);
-        let major_quality = game
-            .qualities
-            .iter()
-            .position(|quality| quality == &project_doc.settings.major_quality)
-            .unwrap_or(0);
-        let options = crate::auto_plan::EnumerateOptions {
-            heat_temperatures: universe_doc
-                .external_inputs
-                .iter()
-                .filter(|v| &v.flow.location == location)
-                .filter_map(|v| crate::auto_plan::heat_temperature(&v.flow.flow))
-                .collect(),
-            ignore_surface_conditions: project_doc.planning.ignore_surface_conditions,
-            alternative_count: project_doc.planning.alternative_count,
-            machine_preferences: project_doc.planning.machine_preferences.clone(),
-            enumerate_modules: project_doc.planning.enumerate_modules.clone(),
-            enumerate_beacons: project_doc.planning.enumerate_beacons.clone(),
-            quality_limit: game.max_quality,
-            major_quality,
-            planet: planet.map(str::to_string),
-            surface: surface.map(str::to_string),
-            accessibility: Some(accessibility.clone()),
-        };
         let candidates = crate::auto_plan::enumerate_with_inputs(
             store,
             &context,
-            &options,
+            options,
             Some(accessibility),
             enumeration,
-            crate::auto_plan::fluids::LocalInputs::universe(
-                universe_doc,
-                location,
-                project_doc.planning.preserve_existing_mechanics,
-            ),
+            local,
             Some(location),
         );
         machine_search.merge(candidates.machine_search);
@@ -1140,7 +1102,7 @@ pub(crate) fn universe_candidates(
         // Pricing local recipe columns does not require any new cargo columns.
         if !recipes_only && let Location::Planet(_) = location {
             for record in store.group(PrototypeGroup::Item) {
-                for quality in game.qualities.iter().take(game.max_quality + 1) {
+                for quality in inputs.qualities() {
                     let item = IdWithQuality::new(&record.name, quality);
                     let weight = store
                         .item_weight(&record.name)
@@ -1317,6 +1279,7 @@ fn plan_universe(
             }
         }
     }
+    let inputs = snapshot.universe_inputs(accessibility);
     #[cfg(feature = "highs")]
     if project_doc.settings.solver == metatorio_solver::LpSolver::Highs
         && universe_doc.budgets.is_empty()
@@ -1326,21 +1289,15 @@ fn plan_universe(
             stage: AutoPlanStage::Building,
             ..AutoPlanProgress::preparing()
         });
-        match crate::column_gen::solve_universe_autoplan_column_gen(
-            store,
-            project_doc,
-            universe_doc,
-            accessibility,
-            |variables, constraints| {
-                progress(AutoPlanProgress::sized(
-                    AutoPlanStage::Solving,
-                    metatorio_solver::ProblemSize {
-                        variables,
-                        constraints,
-                    },
-                ));
-            },
-        ) {
+        match crate::column_gen::plan_universe_selected(&inputs, |variables, constraints| {
+            progress(AutoPlanProgress::sized(
+                AutoPlanStage::Solving,
+                metatorio_solver::ProblemSize {
+                    variables,
+                    constraints,
+                },
+            ));
+        }) {
             Ok((used, _cost, stats)) => {
                 if std::env::var_os("METATORIO_CG_TRACE").is_some() {
                     eprintln!("[UNIV-CG] cost={_cost} {stats:?}");
@@ -1370,13 +1327,7 @@ fn plan_universe(
         }
     }
     let mut enumeration = Enumeration::for_solve();
-    let (mut temp, planning_notices) = universe_candidates(
-        store,
-        project_doc,
-        universe_doc,
-        accessibility,
-        &mut enumeration,
-    )?;
+    let (mut temp, planning_notices) = universe_candidates(&inputs, &mut enumeration)?;
     let candidates_total = temp.mechanics.len();
     progress(AutoPlanProgress {
         stage: AutoPlanStage::Building,
@@ -1385,10 +1336,8 @@ fn plan_universe(
     check_solve_cancelled()?;
     let mut witnesses = Vec::new();
     let planned = crate::universe::solve_universe_inner(
-        store,
-        project_doc,
+        &inputs,
         &temp,
-        accessibility,
         None,
         Some((&enumeration, &mut witnesses)),
         |size| progress(AutoPlanProgress::sized(AutoPlanStage::Solving, size)),
@@ -1440,10 +1389,7 @@ fn plan_universe(
         .collect();
     let candidates_used = used.len();
     let temperature_witnesses = support::universe(
-        store,
-        project_doc,
-        universe_doc,
-        accessibility,
+        &inputs,
         &mut used,
         witnesses
             .iter()
@@ -1697,22 +1643,35 @@ pub(crate) fn factory_options(
     factory_doc: &FactoryDocument,
     accessibility: &Accessibility,
 ) -> crate::auto_plan::EnumerateOptions {
-    let quality_level = |name: &str| game.qualities.iter().position(|c| c == name).unwrap_or(0);
+    let mut options = planning_options(game, project_doc, accessibility);
+    options.planet = factory_doc.settings.planet.clone();
+    options.surface = factory_doc.settings.surface.clone();
+    options.heat_temperatures = factory_doc
+        .external_inputs
+        .iter()
+        .filter_map(|v| crate::auto_plan::heat_temperature(&v.flow))
+        .collect();
+    options
+}
+
+/// Shared by standalone factories and every location within a universe.
+/// Only the site and its external heat sources vary across locations.
+pub(crate) fn planning_options(
+    game: &GameState,
+    project_doc: &ProjectDocument,
+    accessibility: &Accessibility,
+) -> crate::auto_plan::EnumerateOptions {
     crate::auto_plan::EnumerateOptions {
-        heat_temperatures: factory_doc
-            .external_inputs
-            .iter()
-            .filter_map(|v| crate::auto_plan::heat_temperature(&v.flow))
-            .collect(),
+        heat_temperatures: Vec::new(),
         ignore_surface_conditions: project_doc.planning.ignore_surface_conditions,
         alternative_count: project_doc.planning.alternative_count,
         machine_preferences: project_doc.planning.machine_preferences.clone(),
         enumerate_modules: project_doc.planning.enumerate_modules.clone(),
         enumerate_beacons: project_doc.planning.enumerate_beacons.clone(),
         quality_limit: game.max_quality,
-        major_quality: quality_level(&project_doc.settings.major_quality),
-        planet: factory_doc.settings.planet.clone(),
-        surface: factory_doc.settings.surface.clone(),
+        major_quality: game.quality_level(&project_doc.settings.major_quality),
+        planet: None,
+        surface: None,
         accessibility: Some(accessibility.clone()),
     }
 }

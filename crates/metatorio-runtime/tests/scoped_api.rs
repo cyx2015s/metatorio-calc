@@ -16,7 +16,11 @@ const F: FactoryId = FactoryId(2);
 const U: UniverseId = UniverseId(3);
 
 fn setup() -> Runtime {
-    let store = PrototypeStore::load(&json!({
+    setup_with(|_, _| {})
+}
+
+fn setup_with(edit: impl FnOnce(&mut serde_json::Value, &mut serde_json::Value)) -> Runtime {
+    let mut dump = json!({
         "quality": {
             "normal": {"level":0, "next":"rare", "next_probability":1.0},
             "rare": {"level":2}
@@ -31,15 +35,14 @@ fn setup() -> Runtime {
         "recipe":{"part":{"category":"test","enabled":true,"energy_required":1,
             "allow_productivity":true,"maximum_productivity":3,"allow_quality":true,
             "ingredients":[],"results":[{"type":"item","name":"part","amount":1}]}}
-    }))
-    .unwrap();
+    });
     let row = json!({"type":"recipe","recipe":IdWithQuality::from("part"),
         "machine":IdWithQuality::from("machine")});
     let part = json!({"Item":IdWithQuality::from("part")});
     let space = json!({"kind":"space"});
     let bonus =
         json!({"field":"recipe_productivity","value":[{"recipe":"part","productivity":1.0}]});
-    let raw = json!({"schema_version":3,"projects":[{"id":P,"context_id":"game",
+    let mut raw = json!({"schema_version":3,"projects":[{"id":P,"context_id":"game",
         "factories":[{"id":F,"strict_source":true,"overrides":[bonus],
             "mechanics":[{"id":20,"enabled":true,"mechanic":row}],
             "targets":[{"id":21,"amount":1.0,"flow":part}]}],
@@ -47,6 +50,8 @@ fn setup() -> Runtime {
             "mechanics":[{"id":30,"enabled":true,"mechanic":{"type":"local","location":space,"mechanic":row}}],
             "targets":[{"id":31,"amount":1.0,"flow":{"location":space,"flow":part}}]}]
     }]});
+    edit(&mut dump, &mut raw);
+    let store = PrototypeStore::load(&dump).unwrap();
     let doc = ProjectImport::parse(&raw.to_string())
         .unwrap()
         .into_document()
@@ -178,4 +183,152 @@ fn public_column_generation_resolves_reachability_only_when_inputs_change() {
     assert!(plan(&all, &u).is_err());
     u.overrides = p.universes[0].overrides.clone();
     assert!(plan(&all, &u).is_err());
+}
+
+#[cfg(feature = "highs")]
+#[test]
+fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
+    use metatorio_runtime::{
+        auto_plan::{with_default_planner, with_full_enumeration},
+        column_gen::solve_universe_autoplan_column_gen,
+        solve::plan_universe_with_progress,
+    };
+
+    let mut runtime = setup_with(|dump, raw| {
+        raw["projects"][0]["settings"] = json!({"all_accessible": true});
+        dump["recipe"]["alternate"] = json!({
+            "category":"test", "enabled":true, "energy_required":0.4, "ingredients":[],
+            "results":[{"type":"item","name":"part","amount":1}]
+        });
+    });
+    let project = runtime.state.export_project(P).unwrap();
+    let mut snap = runtime.universe_snapshot_inputs(P, U).unwrap();
+    let access = snap.resolve_accessibility();
+    assert_eq!(
+        snap.project_doc.settings.solver,
+        metatorio_runtime::LpSolver::Highs
+    );
+    let recipe = |selected: &[LocatedMechanic]| {
+        let [LocatedMechanic::Local(local)] = selected else {
+            panic!("expected one machine: {selected:?}");
+        };
+        let Mechanic::Recipe(row) = &local.mechanic else {
+            panic!("expected a recipe: {local:?}");
+        };
+        row.recipe.id.clone()
+    };
+
+    // The original 1 second cycle produces two units (+100%). An alternate
+    // machine at 0.4 seconds per unit beats its cost of 0.5 per unit.
+    assert_eq!(load(runtime.solve_universe(P, U).unwrap()), 0.5);
+    let check = |snapshot: &metatorio_runtime::solve::UniverseSnapshot| {
+        let plan = || {
+            plan_universe_with_progress(snapshot, &access, |_| {})
+                .unwrap()
+                .0
+        };
+        let priced = with_default_planner(plan);
+        let physical = with_full_enumeration(plan);
+        assert_eq!(recipe(&physical), "alternate");
+        assert_eq!(priced, physical);
+    };
+    check(&snap);
+
+    // Editing the raw table inside a detached snapshot does not change
+    // its captured settings. It invalidates publication to the live World.
+    snap.universe_doc.overrides = serde_json::from_value(json!([
+        {"field":"recipe_productivity","value":[{"recipe":"part","productivity":3.0}]}
+    ]))
+    .unwrap();
+    assert!(!runtime.universe_document_matches(&snap));
+    check(&snap);
+    assert_eq!(load(snap.solve_with(&access).unwrap()), 0.5);
+    let part = DualVar::Item(IdWithQuality::from("part"));
+    let preview = snap.preview();
+    assert_eq!(
+        preview.mechanics[0]
+            .flows
+            .iter()
+            .find(|f| f.flow.flow == part)
+            .unwrap()
+            .amount,
+        2.
+    );
+
+    // The same table *as a draft* against the original project is now
+    // cheaper than the alternative: four units per second cost 0.25 each.
+    let (draft, cost, _) = solve_universe_autoplan_column_gen(
+        &snap.store,
+        &project,
+        &snap.universe_doc,
+        &access,
+        |_, _| {},
+    )
+    .unwrap();
+    assert_eq!(recipe(&draft), "part");
+    assert_eq!(cost, 0.25);
+    assert_eq!(
+        output(&snap.store, &project, &snap.universe_doc, "normal"),
+        4.
+    );
+    assert_eq!(
+        load(solve_universe(&snap.store, &project, &snap.universe_doc, &access).unwrap()),
+        0.25
+    );
+
+    let committed = with_default_planner(|| runtime.auto_plan_universe(P, U)).unwrap();
+    assert!((load(committed) - 0.4).abs() < 1e-8);
+}
+
+#[test]
+fn universe_preview_reuses_only_the_matching_planets_solar_environment() {
+    use metatorio_core::{LocalLocatedMechanic, Location, SolarMechanic};
+    let runtime = setup_with(|dump, raw| {
+        dump["planet"] = json!({
+            "home":{"surface_properties":{"solar-power":100,"day-night-cycle":25200}},
+            "dim":{"surface_properties":{"solar-power":20,"day-night-cycle":10800}}
+        });
+        dump["solar-panel"] = json!({"panel":{"production":"60kW"}});
+        dump["accumulator"] = json!({
+            "storage":{"energy_source":{"type":"electric","buffer_capacity":"5MJ"}}
+        });
+        let sites = [
+            Location::planet("home"),
+            Location::Space,
+            Location::planet("dim"),
+            Location::planet("home"),
+        ];
+        let rows = sites
+            .into_iter()
+            .enumerate()
+            .map(|(index, location)| {
+                let mechanic = LocatedMechanic::Local(LocalLocatedMechanic {
+                    location,
+                    mechanic: Mechanic::Solar(SolarMechanic {
+                        solar_panel: IdWithQuality::from("panel"),
+                        accumulator: IdWithQuality::from("storage"),
+                    }),
+                });
+                json!({"id": 100 + index, "enabled":true, "mechanic":mechanic})
+            })
+            .collect();
+        raw["projects"][0]["universes"][0]["mechanics"] = serde_json::Value::Array(rows);
+    });
+    let snap = runtime.universe_snapshot_inputs(P, U).unwrap();
+    let preview = snap.preview();
+    assert_eq!(preview.mechanics.len(), 4);
+    for (row, expected) in preview
+        .mechanics
+        .iter()
+        .zip([42_000., 60_000., 8_400., 42_000.])
+    {
+        let power = row
+            .flows
+            .iter()
+            .find(|f| f.flow.flow == DualVar::Electricity)
+            .unwrap();
+        assert!((power.amount - expected).abs() < 1e-8, "{row:?}");
+        let balance = row.solar_balance.as_ref().unwrap();
+        assert_eq!(balance.average_power, power.amount);
+    }
 }

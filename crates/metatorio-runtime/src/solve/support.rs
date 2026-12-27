@@ -4,10 +4,9 @@
 
 use super::{ExpandedVarId, RuntimeError, check_solve_cancelled};
 use crate::analysis::{Budget, metrics::Key};
-use crate::document::{ProjectDocument, UniverseDocument, UniverseMechanicEntry};
+use crate::document::{UniverseDocument, UniverseMechanicEntry};
 use crate::id::MechanicId;
-use metatorio_core::{Accessibility, DualVar, LocatedMechanic, Mechanic};
-use metatorio_data::store::PrototypeStore;
+use metatorio_core::{DualVar, LocatedMechanic, Mechanic};
 use metatorio_solver::{AIndexMap, Flow, ItemIdent, SolverData, SolverSolution};
 
 /// Each edge points to an observed fluid key and one real candidate
@@ -240,15 +239,13 @@ pub(crate) fn factory<'a>(
 }
 
 pub(crate) fn universe<'a>(
-    store: &PrototypeStore,
-    project: &ProjectDocument,
-    doc: &'a UniverseDocument,
-    accessibility: &Accessibility,
+    inputs: &crate::universe::UniverseInputs<'a>,
     used: &mut Vec<LocatedMechanic>,
     witnesses: impl Iterator<Item = &'a LocatedMechanic>,
     expected: Expected,
 ) -> Result<usize, RuntimeError> {
     use crate::universe::UniverseSolveStatus;
+    let (_, project, doc, _) = inputs.parts();
     let retained = doc
         .mechanics
         .iter()
@@ -279,9 +276,8 @@ pub(crate) fn universe<'a>(
                     .collect(),
                 ..Default::default()
             };
-            let solved =
-                crate::universe::solve_universe_probe(store, project, &probe, accessibility)
-                    .map_err(RuntimeError::InvalidValue)?;
+            let solved = crate::universe::solve_universe_probe(inputs, &probe)
+                .map_err(RuntimeError::InvalidValue)?;
             match solved.status {
                 UniverseSolveStatus::Solved { cost, .. } => check_cost(cost, expected.cost),
                 UniverseSolveStatus::NotSolved { description, .. } => {

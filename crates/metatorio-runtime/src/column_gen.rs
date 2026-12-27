@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use metatorio_core::{Accessibility, Context, DualVar, Mechanic};
-use metatorio_data::store::{PrototypeGroup, PrototypeStore};
+use metatorio_data::store::PrototypeStore;
 use metatorio_solver::column_gen::{HighsColumnGenMaster, MasterSolveState};
 use metatorio_solver::{AIndexMap, LpSolver, SolverData};
 
@@ -975,16 +975,14 @@ fn defer_universe_back_edges(
 // larger master balanced only within its feasibility tolerance. Re-optimize
 // over nearly zero reduced-cost alternatives, then verify the compact result.
 fn verify_strict_support(
-    store: &PrototypeStore,
-    project: &crate::document::ProjectDocument,
-    universe: &crate::document::UniverseDocument,
-    accessibility: &Accessibility,
+    inputs: &crate::universe::UniverseInputs<'_>,
     active: &[crate::document::UniverseMechanicEntry],
     mut selected: HashSet<MechanicId>,
     alternatives: impl Iterator<Item = MechanicId>,
     accept_cost: impl Fn(f64) -> bool,
 ) -> Result<Vec<metatorio_core::LocatedMechanic>, (String, Vec<metatorio_core::LocatedDualVar>)> {
     use crate::universe::UniverseSolveStatus;
+    let (_, _, universe, _) = inputs.parts();
     let mut probe = crate::document::UniverseDocument {
         id: universe.id,
         targets: universe.targets.clone(),
@@ -1000,8 +998,8 @@ fn verify_strict_support(
             .filter(|e| ids.contains(&e.id))
             .cloned()
             .collect();
-        let result = crate::universe::solve_universe_probe(store, project, &probe, accessibility)
-            .map_err(|e| (e, Vec::new()))?;
+        let result =
+            crate::universe::solve_universe_probe(inputs, &probe).map_err(|e| (e, Vec::new()))?;
         match result.status {
             UniverseSolveStatus::Solved {
                 cost, mechanics, ..
@@ -1060,42 +1058,41 @@ pub fn solve_universe_autoplan_column_gen(
     project_doc: &crate::document::ProjectDocument,
     universe_doc: &crate::document::UniverseDocument,
     accessibility: &Accessibility,
+    on_solving: impl FnMut(usize, usize),
+) -> ColumnPlan<metatorio_core::LocatedMechanic, metatorio_core::LocatedDualVar> {
+    crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
+    crate::universe::scoped_inputs(store, project_doc, universe_doc, accessibility, |inputs| {
+        plan_universe_selected(inputs, on_solving)
+    })
+}
+
+pub(crate) fn plan_universe_selected(
+    inputs: &crate::universe::UniverseInputs<'_>,
     mut on_solving: impl FnMut(usize, usize),
 ) -> ColumnPlan<metatorio_core::LocatedMechanic, metatorio_core::LocatedDualVar> {
     use crate::document::{UniverseDocument, UniverseMechanicEntry};
     use crate::universe::UniverseVarId;
-    use metatorio_core::{
-        Accessible, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location,
-    };
+    use metatorio_core::{LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location};
 
+    let (store, project_doc, universe_doc, accessibility) = inputs.parts();
     if !universe_doc.budgets.is_empty() {
         return Err(("宇宙预算需要完整候选模型".into(), Vec::new()));
     }
     crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
-    let (project_doc, accessibility) =
-        &crate::universe::scoped_inputs(store, project_doc, universe_doc, accessibility);
     let t_enum = Instant::now();
-    let planet_locations: Vec<Location> = store
-        .group(PrototypeGroup::Planet)
-        .filter(|record| accessibility.is_accessible(&Accessible::Planet(record.name.clone())))
-        .map(|record| Location::planet(record.name.clone()))
-        .collect();
-    let mut locations = planet_locations.clone();
-    locations.push(Location::Space);
-
-    let base_game =
-        crate::solve::make_game_state_with_accessibility(store, project_doc, accessibility);
-    let allowed_qualities: Vec<String> = base_game
-        .qualities
+    let mut sites = inputs.sites();
+    let locations = sites.locations();
+    let planet_locations = locations
         .iter()
-        .take(base_game.max_quality + 1)
+        .filter(|l| matches!(l, Location::Planet(_)))
         .cloned()
         .collect();
+    let base_game = inputs.base();
 
     let mut transport_pool = TransportPricingPool::new(
         store,
         planet_locations,
-        &allowed_qualities,
+        inputs.qualities(),
         project_doc.settings.orbital_transport_costs.clone(),
     );
 
@@ -1111,32 +1108,7 @@ pub fn solve_universe_autoplan_column_gen(
 
     for location in &locations {
         crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
-        let (planet, surface) = crate::universe::environment_for(location);
-        let mut game = base_game.clone();
-        crate::solve::apply_environment_to_game_state(store, &mut game, planet, surface);
-        let major_quality = game
-            .qualities
-            .iter()
-            .position(|q| q == &project_doc.settings.major_quality)
-            .unwrap_or(0);
-        let options = EnumerateOptions {
-            heat_temperatures: universe_doc
-                .external_inputs
-                .iter()
-                .filter(|v| &v.flow.location == location)
-                .filter_map(|v| crate::auto_plan::heat_temperature(&v.flow.flow))
-                .collect(),
-            ignore_surface_conditions: project_doc.planning.ignore_surface_conditions,
-            alternative_count: project_doc.planning.alternative_count,
-            machine_preferences: project_doc.planning.machine_preferences.clone(),
-            enumerate_modules: project_doc.planning.enumerate_modules.clone(),
-            enumerate_beacons: project_doc.planning.enumerate_beacons.clone(),
-            quality_limit: game.max_quality,
-            major_quality,
-            planet: planet.map(str::to_string),
-            surface: surface.map(str::to_string),
-            accessibility: Some(accessibility.clone()),
-        };
+        let (game, options, local) = sites.at(location);
 
         // 宇宙工厂使用精简种子（仅无插件塔空槽），所有插件/插件塔组合与星际货运均延迟定价；
         // 随后基于纯图论前向深度分层将回边与纯耗散空槽列也退回定价组，保持前向骨架行集稳定。
@@ -1150,12 +1122,7 @@ pub fn solve_universe_autoplan_column_gen(
             machine_search: loc_search,
         } = {
             let ctx = Context::new(store, &game);
-            let inputs = crate::auto_plan::fluids::LocalInputs::universe(
-                universe_doc,
-                location,
-                project_doc.planning.preserve_existing_mechanics,
-            );
-            pricing::enumerate_cached(store, &ctx, &options, accessibility, inputs, &mut cache)
+            pricing::enumerate_cached(store, &ctx, options, accessibility, local, &mut cache)
         };
         crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
         if let Some(reason) = unavailable {
@@ -1221,8 +1188,7 @@ pub fn solve_universe_autoplan_column_gen(
     };
 
     let (mut seed_problem, mut var_to_mechanic, mut next_var_id) =
-        crate::universe::build_universe_problem(store, project_doc, &temp, accessibility)
-            .map_err(|e| (e, Vec::new()))?;
+        crate::universe::build_universe_problem(inputs, &temp).map_err(|e| (e, Vec::new()))?;
     let cooling = crate::solve::support::TemperatureSupport::collect(&seed_problem, |id| {
         var_to_mechanic.contains_key(id)
     })
@@ -1381,7 +1347,7 @@ pub fn solve_universe_autoplan_column_gen(
             for located in transports {
                 let variants = crate::universe::expand_located_mechanic_with_costs(
                     store,
-                    &base_game,
+                    base_game,
                     &located,
                     &project_doc.settings.orbital_transport_costs,
                 )
@@ -1577,10 +1543,7 @@ pub fn solve_universe_autoplan_column_gen(
                             .map(|e| e.mechanic.clone())
                             .collect::<Vec<_>>();
                         let verified = crate::solve::support::universe(
-                            store,
-                            project_doc,
-                            universe_doc,
-                            accessibility,
+                            inputs,
                             &mut used,
                             witnesses
                                 .iter()
@@ -1613,10 +1576,7 @@ pub fn solve_universe_autoplan_column_gen(
                             .iter()
                             .filter_map(|id| var_to_mechanic.get(id).copied());
                         match verify_strict_support(
-                            store,
-                            project_doc,
-                            universe_doc,
-                            accessibility,
+                            inputs,
                             &active_entries,
                             selected,
                             alternatives,
@@ -1750,15 +1710,20 @@ mod tests {
             mechanic: drop.clone(),
         }];
         let check = |alternative: Option<MechanicId>| {
-            verify_strict_support(
+            crate::universe::scoped_inputs(
                 &store,
                 &ProjectDocument::default(),
                 &universe,
                 &Default::default(),
-                &active,
-                HashSet::new(),
-                alternative.into_iter(),
-                |cost| cost <= 100.0,
+                |inputs| {
+                    verify_strict_support(
+                        inputs,
+                        &active,
+                        HashSet::new(),
+                        alternative.into_iter(),
+                        |cost| cost <= 100.0,
+                    )
+                },
             )
         };
         assert!(check(None).is_err());

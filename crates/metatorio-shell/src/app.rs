@@ -3163,12 +3163,7 @@ pub async fn universe_preview_offlock(
     })?;
     tokio::task::spawn_blocking(move || {
         let snapshot = task.resolve().map_err(|e| e.to_string())?;
-        Ok(metatorio_runtime::universe::preview_universe(
-            &snapshot.store,
-            &snapshot.project_doc,
-            &snapshot.universe_doc,
-            &snapshot.resolve_accessibility(),
-        ))
+        Ok(snapshot.preview())
     })
     .await
     .map_err(|e| e.to_string())?

@@ -118,13 +118,8 @@ impl AnalysisSnapshot {
             }
             Self::Universe(s) => {
                 let access = s.resolve_accessibility();
-                let (_, notices) = solve::universe_candidates(
-                    &s.store,
-                    &s.project_doc,
-                    &s.universe_doc,
-                    &access,
-                    &mut enumeration,
-                )?;
+                let (_, notices) =
+                    solve::universe_candidates(&s.universe_inputs(&access), &mut enumeration)?;
                 report.planning_notices = notices;
                 report.planning_notices.extend(s.beacon_notices());
                 access
@@ -241,6 +236,7 @@ impl RecipeQuotes {
                 )?
             }
             AnalysisSnapshot::Universe(s) => {
+                let inputs = s.universe_inputs(&self.access);
                 let mut doc = s.universe_doc.clone();
                 doc.mechanics.clear();
                 doc.strict_source = true;
@@ -258,13 +254,9 @@ impl RecipeQuotes {
                     },
                     |rows| {
                         doc.mechanics = rows.into();
-                        let (problem, ids, _) = crate::universe::build_universe_problem(
-                            &s.store,
-                            &s.project_doc,
-                            &doc,
-                            &self.access,
-                        )
-                        .map_err(RuntimeError::InvalidValue)?;
+                        let (problem, ids, _) =
+                            crate::universe::build_universe_problem(&inputs, &doc)
+                                .map_err(RuntimeError::InvalidValue)?;
                         pricing::append_quotes(
                             prices,
                             &[],

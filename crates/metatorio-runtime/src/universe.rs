@@ -5,6 +5,8 @@
 //! 物品并送往指定行星；项目级估算价格分别按千克与按堆叠计入发运和空投成本。
 
 pub(crate) mod cargo;
+mod inputs;
+pub(crate) use inputs::UniverseInputs;
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -246,26 +248,58 @@ pub fn expand_located_mechanic_with_costs(
     mechanic: &LocatedMechanic,
     costs: &crate::document::OrbitalTransportCosts,
 ) -> Result<Vec<(SolverFlow<LocatedDualVar>, f64)>, String> {
+    let game = entry_game(store, base, mechanic);
+    expand_prepared(store, &game, mechanic, costs)
+}
+
+/// A standalone call prepares one environment. Batch callers reuse it across rows.
+fn entry_game<'a>(
+    store: &PrototypeStore,
+    base: &'a metatorio_core::GameState,
+    mechanic: &LocatedMechanic,
+) -> std::borrow::Cow<'a, metatorio_core::GameState> {
+    match mechanic {
+        LocatedMechanic::Local(local) => {
+            std::borrow::Cow::Owned(inputs::game_at(store, base, &local.location))
+        }
+        _ => std::borrow::Cow::Borrowed(base),
+    }
+}
+
+fn expand_local(
+    store: &PrototypeStore,
+    game: &metatorio_core::GameState,
+    location: &Location,
+    mechanic: &Mechanic,
+    costs: &crate::document::OrbitalTransportCosts,
+) -> Vec<(SolverFlow<LocatedDualVar>, f64)> {
+    let context = Context::new(store, game);
+    metatorio_core::expand::expand([(0usize, mechanic)], &context)
+        .variables
+        .into_iter()
+        .map(|v| {
+            let pen = crate::solve::recipe_item_flow_penalty(mechanic, &v.flow, costs);
+            (locate_flow(location, v.flow), v.cost + pen)
+        })
+        .collect()
+}
+
+fn expand_prepared(
+    store: &PrototypeStore,
+    game: &metatorio_core::GameState,
+    mechanic: &LocatedMechanic,
+    costs: &crate::document::OrbitalTransportCosts,
+) -> Result<Vec<(SolverFlow<LocatedDualVar>, f64)>, String> {
     costs.validate()?;
     crate::validate::check_located_profile_row(store, None, mechanic).map_err(|e| e.to_string())?;
     match mechanic {
-        LocatedMechanic::Local(local) => {
-            let (planet, surface) = environment_for(&local.location);
-            let mut game = base.clone();
-            apply_environment_to_game_state(store, &mut game, planet, surface);
-            let context = Context::new(store, &game);
-            Ok(
-                metatorio_core::expand::expand([(0usize, &local.mechanic)], &context)
-                    .variables
-                    .into_iter()
-                    .map(|v| {
-                        let pen =
-                            crate::solve::recipe_item_flow_penalty(&local.mechanic, &v.flow, costs);
-                        (locate_flow(&local.location, v.flow), v.cost + pen)
-                    })
-                    .collect(),
-            )
-        }
+        LocatedMechanic::Local(local) => Ok(expand_local(
+            store,
+            game,
+            &local.location,
+            &local.mechanic,
+            costs,
+        )),
         LocatedMechanic::RocketExport(cargo) | LocatedMechanic::OrbitalDrop(cargo) => {
             let route = if matches!(mechanic, LocatedMechanic::RocketExport(_)) {
                 cargo::Route::Export
@@ -300,7 +334,7 @@ pub struct UniversePreview {
 }
 fn located_solar_balance(
     store: &PrototypeStore,
-    base: &metatorio_core::GameState,
+    game: &metatorio_core::GameState,
     mechanic: &LocatedMechanic,
 ) -> Option<metatorio_core::SolarBalance> {
     let LocatedMechanic::Local(local) = mechanic else {
@@ -309,10 +343,7 @@ fn located_solar_balance(
     let Mechanic::Solar(solar) = &local.mechanic else {
         return None;
     };
-    let (planet, surface) = environment_for(&local.location);
-    let mut game = base.clone();
-    apply_environment_to_game_state(store, &mut game, planet, surface);
-    metatorio_core::solar_balance(&Context::new(store, &game), solar)
+    metatorio_core::solar_balance(&Context::new(store, game), solar)
 }
 
 /// Standalone APIs accept both raw projects and settings-only snapshots.
@@ -320,24 +351,28 @@ fn located_solar_balance(
 /// with the same ID as a different version still present in the project.
 /// Keep caller-provided reachability unless the local settings change its
 /// inputs. Runtime snapshots already carry the matching choices and graph.
-pub(crate) fn scoped_inputs(
+pub(crate) fn scoped_inputs<R>(
     store: &PrototypeStore,
     project: &ProjectDocument,
     universe: &UniverseDocument,
     accessibility: &metatorio_core::Accessibility,
-) -> (ProjectDocument, metatorio_core::Accessibility) {
+    run: impl FnOnce(&UniverseInputs<'_>) -> R,
+) -> R {
     use crate::solve::project_accessibility_options;
     let selected = project.for_universe_draft(store, universe);
-    if !universe.overrides.is_empty() {
-        let local = project_accessibility_options(&selected);
-        if local != project_accessibility_options(project) {
-            return (
-                selected,
-                metatorio_core::compute_accessibility(store, &local),
-            );
-        }
-    }
-    (selected, accessibility.clone())
+    let local = if universe.overrides.is_empty() {
+        None
+    } else {
+        let options = project_accessibility_options(&selected);
+        (options != project_accessibility_options(project))
+            .then(|| metatorio_core::compute_accessibility(store, &options))
+    };
+    run(&UniverseInputs::selected(
+        store,
+        &selected,
+        universe,
+        local.as_ref().unwrap_or(accessibility),
+    ))
 }
 
 /// Expand one saved row with the effective game and costs of its scope.
@@ -348,11 +383,21 @@ pub fn expand_universe_entry(
     entry: &crate::UniverseMechanicEntry,
     costs: &crate::document::OrbitalTransportCosts,
 ) -> Result<Vec<(SolverFlow<LocatedDualVar>, f64)>, String> {
+    let game = entry_game(store, base, &entry.mechanic);
+    expand_entry_at(store, &game, entry, costs)
+}
+
+fn expand_entry_at(
+    store: &PrototypeStore,
+    game: &metatorio_core::GameState,
+    entry: &crate::UniverseMechanicEntry,
+    costs: &crate::document::OrbitalTransportCosts,
+) -> Result<Vec<(SolverFlow<LocatedDualVar>, f64)>, String> {
     if let LocatedMechanic::Local(local) = &entry.mechanic {
         crate::validate::configured_machine(store, entry.id, &local.mechanic)
             .map_err(|e| e.to_string())?;
     }
-    expand_located_mechanic_with_costs(store, base, &entry.mechanic, costs)
+    expand_prepared(store, game, &entry.mechanic, costs)
 }
 
 /// The same per-row coefficients and diagnostics as [`preview_universe`].
@@ -363,7 +408,17 @@ pub fn preview_universe_entry(
     entry: &crate::UniverseMechanicEntry,
     costs: &crate::document::OrbitalTransportCosts,
 ) -> UniversePreviewEntry {
-    match expand_universe_entry(store, base, entry, costs) {
+    let game = entry_game(store, base, &entry.mechanic);
+    preview_entry_at(store, &game, entry, costs)
+}
+
+fn preview_entry_at(
+    store: &PrototypeStore,
+    game: &metatorio_core::GameState,
+    entry: &crate::UniverseMechanicEntry,
+    costs: &crate::document::OrbitalTransportCosts,
+) -> UniversePreviewEntry {
+    match expand_entry_at(store, game, entry, costs) {
         Ok(variants) => {
             let mut total = SolverFlow::default();
             for (flow, _) in variants {
@@ -374,7 +429,7 @@ pub fn preview_universe_entry(
             UniversePreviewEntry {
                 id: entry.id,
                 error: None,
-                solar_balance: located_solar_balance(store, base, &entry.mechanic),
+                solar_balance: located_solar_balance(store, game, &entry.mechanic),
                 flows: total
                     .into_iter()
                     .map(|(flow, amount)| LocatedFlow {
@@ -402,15 +457,23 @@ pub fn preview_universe(
     universe: &UniverseDocument,
     accessibility: &metatorio_core::Accessibility,
 ) -> UniversePreview {
-    let (project, accessibility) = &scoped_inputs(store, project, universe, accessibility);
-    let base = make_game_state_with_accessibility(store, project, accessibility);
+    scoped_inputs(store, project, universe, accessibility, preview_selected)
+}
+
+fn preview_selected(inputs: &UniverseInputs<'_>) -> UniversePreview {
+    let (store, project, universe, accessibility) = inputs.parts();
+    let mut games = HashMap::new();
     let mechanics = universe
         .mechanics
         .iter()
         .map(|entry| {
-            preview_universe_entry(
+            let game = match &entry.mechanic {
+                LocatedMechanic::Local(local) => inputs.cached(&mut games, &local.location),
+                _ => inputs.base(),
+            };
+            preview_entry_at(
                 store,
-                &base,
+                game,
                 entry,
                 &project.settings.orbital_transport_costs,
             )
@@ -442,16 +505,12 @@ type UniverseProblem = (
 
 /// 构建宇宙工厂的 LP 求解数据与变量来源映射（供普通求解与列生成共用）。
 pub(crate) fn build_universe_problem(
-    store: &PrototypeStore,
-    project: &ProjectDocument,
+    inputs: &UniverseInputs<'_>,
     universe: &UniverseDocument,
-    accessibility: &metatorio_core::Accessibility,
 ) -> Result<UniverseProblem, String> {
     build_universe_problem_with_metrics(
-        store,
-        project,
+        inputs,
         universe,
-        accessibility,
         universe.budgets.iter().map(|b| &b.metric),
         &crate::auto_plan::Enumeration::Physical,
     )
@@ -459,41 +518,22 @@ pub(crate) fn build_universe_problem(
 
 /// Analysis can temporarily replace saved budgets and introduce new axes.
 pub(crate) fn build_universe_problem_with_metrics<'a>(
-    store: &PrototypeStore,
-    project: &ProjectDocument,
+    inputs: &UniverseInputs<'_>,
     universe: &UniverseDocument,
-    accessibility: &metatorio_core::Accessibility,
     metrics: impl IntoIterator<Item = &'a crate::analysis::Indicator>,
     enumeration: &crate::auto_plan::Enumeration,
 ) -> Result<UniverseProblem, String> {
+    let (store, project, source, accessibility) = inputs.parts();
+    debug_assert_eq!(source.id, universe.id);
     let locations = used_locations(store, universe, accessibility, metrics);
-    build_in_locations(
-        store,
-        project,
-        universe,
-        accessibility,
-        locations,
-        enumeration,
-    )
-}
-
-fn build_in_locations(
-    store: &PrototypeStore,
-    project: &ProjectDocument,
-    universe: &UniverseDocument,
-    accessibility: &metatorio_core::Accessibility,
-    locations: BTreeSet<Location>,
-    enumeration: &crate::auto_plan::Enumeration,
-) -> Result<UniverseProblem, String> {
     crate::validate::universe_profile(store, universe, false, &[]).map_err(|e| e.to_string())?;
-    let base = make_game_state_with_accessibility(store, project, accessibility);
     let mut flows: metatorio_core::AIndexMap<UniverseVarId, (SolverFlow<LocatedDualVar>, f64)> =
         metatorio_core::AIndexMap::default();
     let mut var_to_mechanic: HashMap<UniverseVarId, MechanicId> = HashMap::new();
     let mut next_id = 0u64;
 
     // 按地点缓存 GameState，避免为每条本地机制重复克隆与计算环境参数。
-    let mut env_games: HashMap<Location, metatorio_core::GameState> = HashMap::new();
+    let mut env_games = HashMap::new();
     project.settings.orbital_transport_costs.validate()?;
 
     for entry in &universe.mechanics {
@@ -508,29 +548,18 @@ fn build_in_locations(
                 let actual = enumeration.physical(entry.id, &local.mechanic);
                 crate::validate::configured_machine(store, entry.id, &actual)
                     .map_err(|e| e.to_string())?;
-                let game = env_games.entry(local.location.clone()).or_insert_with(|| {
-                    let (planet, surface) = environment_for(&local.location);
-                    let mut g = base.clone();
-                    apply_environment_to_game_state(store, &mut g, planet, surface);
-                    g
-                });
-                let context = Context::new(store, game);
-                metatorio_core::expand::expand([(0usize, actual.as_ref())], &context)
-                    .variables
-                    .into_iter()
-                    .map(|v| {
-                        let pen = crate::solve::recipe_item_flow_penalty(
-                            &actual,
-                            &v.flow,
-                            &project.settings.orbital_transport_costs,
-                        );
-                        (locate_flow(&local.location, v.flow), v.cost + pen)
-                    })
-                    .collect::<Vec<_>>()
+                let game = inputs.cached(&mut env_games, &local.location);
+                expand_local(
+                    store,
+                    game,
+                    &local.location,
+                    &actual,
+                    &project.settings.orbital_transport_costs,
+                )
             }
-            _ => expand_located_mechanic_with_costs(
+            _ => expand_prepared(
                 store,
-                &base,
+                inputs.base(),
                 &entry.mechanic,
                 &project.settings.orbital_transport_costs,
             )?,
@@ -607,46 +636,34 @@ pub fn solve_universe_with_progress(
     accessibility: &metatorio_core::Accessibility,
     progress: impl FnMut(metatorio_solver::ProblemSize),
 ) -> Result<UniverseSolveResult, String> {
-    let (project, accessibility) = &scoped_inputs(store, project, universe, accessibility);
-    solve_universe_inner(
-        store,
-        project,
-        universe,
-        accessibility,
-        None,
-        None,
-        progress,
-    )
+    scoped_inputs(store, project, universe, accessibility, |inputs| {
+        solve_universe_inner(inputs, universe, None, None, progress)
+    })
 }
 
 /// A probe must keep the original snapshot's effective settings. Adding or
 /// dropping columns must not re-resolve an implicit quality limit.
 pub(crate) fn solve_universe_probe(
-    store: &PrototypeStore,
-    project: &ProjectDocument,
+    inputs: &UniverseInputs<'_>,
     universe: &UniverseDocument,
-    accessibility: &metatorio_core::Accessibility,
 ) -> Result<UniverseSolveResult, String> {
-    solve_universe_inner(store, project, universe, accessibility, None, None, |_| {})
+    solve_universe_inner(inputs, universe, None, None, |_| {})
 }
 
 pub(crate) fn solve_universe_inner(
-    store: &PrototypeStore,
-    project: &ProjectDocument,
+    inputs: &UniverseInputs<'_>,
     universe: &UniverseDocument,
-    accessibility: &metatorio_core::Accessibility,
     session: Option<&metatorio_solver::EditSession>,
     support: Option<(&crate::auto_plan::Enumeration, &mut Vec<MechanicId>)>,
     progress: impl FnMut(metatorio_solver::ProblemSize),
 ) -> Result<UniverseSolveResult, String> {
+    let (store, project, _, _) = inputs.parts();
     crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
     crate::validate::indicators(store, universe.budgets.iter().map(|b| &b.metric), true)
         .map_err(|e| e.to_string())?;
     let (problem, mapping, _) = build_universe_problem_with_metrics(
-        store,
-        project,
+        inputs,
         universe,
-        accessibility,
         universe.budgets.iter().map(|b| &b.metric),
         support
             .as_ref()
@@ -913,10 +930,8 @@ mod tests {
                 edited.targets[0].amount = amount;
                 edited.target_expressions[0].constant = 2.0 * amount;
                 let warm = solve_universe_inner(
-                    &store,
-                    &project,
+                    &UniverseInputs::selected(&store, &project, &edited, &Default::default()),
                     &edited,
-                    &Default::default(),
                     Some(&session),
                     None,
                     |_| {},

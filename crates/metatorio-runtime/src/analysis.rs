@@ -395,14 +395,10 @@ impl AnalysisSnapshot {
                 Ok(report)
             }
             Self::Universe(snapshot) => {
+                let inputs = snapshot.universe_inputs(&access);
                 let expanded = if candidates || quote {
-                    let (document, notices) = crate::solve::universe_candidates(
-                        &snapshot.store,
-                        &snapshot.project_doc,
-                        &snapshot.universe_doc,
-                        &access,
-                        enumeration,
-                    )?;
+                    let (document, notices) =
+                        crate::solve::universe_candidates(&inputs, enumeration)?;
                     search.planning_notices = notices;
                     search.planning_notices.extend(if candidates {
                         snapshot.planning_notices(&access, &[])
@@ -425,10 +421,8 @@ impl AnalysisSnapshot {
                         _ => (None, &doc.budgets),
                     };
                     crate::universe::build_universe_problem_with_metrics(
-                        &snapshot.store,
-                        &snapshot.project_doc,
+                        &inputs,
                         doc,
-                        &access,
                         axes.into_iter()
                             .flatten()
                             .chain(limits.iter().map(|b| &b.metric)),
