@@ -594,6 +594,13 @@ class RuntimeStore {
     try {
       result = await operation();
       checkWorkspace();
+      if (result.notices?.length) {
+        for (const command of result.commands) {
+          if (typeof command === "object" && command["load-project"]) {
+            this.rememberImportWarnings(command["load-project"].path, result.notices);
+          }
+        }
+      }
       this.revision = Math.max(this.revision,result.revision);
       await this.refresh();
       checkWorkspace();
@@ -935,6 +942,13 @@ class RuntimeStore {
     return this.nativeOpenTask;
   }
 
+  /** 刷新失败或后续打开其他工程时保留尚未确认的迁移提示。 */
+  private rememberImportWarnings(path: string, notices?: readonly RuntimeDiagnostic[]): void {
+    if (!notices?.length) return;
+    const previous = this.fileOpenWarnings.get(path) ?? [];
+    this.fileOpenWarnings.set(path, [...new Set([...previous, ...notices.map(d => d.message)])]);
+  }
+
   /** 对话框、启动参数以及系统拖放/打开事件共用同一条串行队列。 */
   openProjectPath(path: string): Promise<boolean> {
     const task = this.fileOpenQueue.then(async () => {
@@ -944,11 +958,7 @@ class RuntimeStore {
       this.lastError = null; this.lastDiagnostic = null;
       try {
         const opened = await openProjectFile(path);
-        // 对话框与系统批量打开共用此入口。后续打开或刷新失败都不能抹掉尚未确认的导入警告。
-        if (opened.notices?.length) {
-          const previous = this.fileOpenWarnings.get(opened.path) ?? [];
-          this.fileOpenWarnings.set(opened.path, [...new Set([...previous, ...opened.notices.map(d => d.message)])]);
-        }
+        this.rememberImportWarnings(opened.path, opened.notices);
         await this.refresh();
         await this.refreshProjectPaths();
         const project = opened.projects.at(-1);

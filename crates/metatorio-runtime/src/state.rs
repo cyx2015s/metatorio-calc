@@ -365,6 +365,7 @@ impl RuntimeState {
             }
         }
         Ok(DispatchResult {
+            notices: Vec::new(),
             existing_external_input: outcome.existing_external_input,
             universe_solve: None,
             revision: self.revision,
@@ -971,6 +972,9 @@ impl Edit<'_> {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DispatchResult {
+    /// 宿主成功执行命令时产生的提示，如载入旧项目后必须另存。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<crate::Diagnostic>,
     /// Add encountered this resource in the current scope. Its price was not changed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_external_input: Option<ExistingExternalInput>,

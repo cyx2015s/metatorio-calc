@@ -4469,7 +4469,9 @@ async fn finish_dispatch(
     let state = host.state();
     let (_solve, universe_solve, _commands, errors, diagnostics) =
         run_dispatch_commands(host, &outcome, expected).await;
-    if !errors.is_empty() {
+    if errors.is_empty() {
+        outcome.notices = diagnostics;
+    } else {
         emit(host, "command-error", diagnostics);
     }
     outcome.universe_solve = universe_solve;

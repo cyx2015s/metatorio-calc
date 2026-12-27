@@ -1549,6 +1549,8 @@ export type DispatchGuard = EditGuard | DocumentCursor;
 export type DispatchResult = DispatchResult_Serialize | DispatchResult_Deserialize;
 
 export type DispatchResult_Deserialize = {
+	/**  宿主成功执行命令时产生的提示，如载入旧项目后必须另存。 */
+	notices?: Diagnostic_Deserialize[],
 	/**  Add encountered this resource in the current scope. Its price was not changed. */
 	existing_external_input?: ExistingExternalInput | null,
 	universe_solve?: UniverseSolveResult_Deserialize | null,
@@ -1566,6 +1568,8 @@ export type DispatchResult_Deserialize = {
 };
 
 export type DispatchResult_Serialize = {
+	/**  宿主成功执行命令时产生的提示，如载入旧项目后必须另存。 */
+	notices?: Diagnostic_Serialize[],
 	/**  Add encountered this resource in the current scope. Its price was not changed. */
 	existing_external_input?: ExistingExternalInput,
 	universe_solve?: UniverseSolveResult_Serialize,

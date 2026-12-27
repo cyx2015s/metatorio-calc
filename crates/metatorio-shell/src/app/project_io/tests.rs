@@ -975,7 +975,28 @@ async fn duplicate_expression_alone_protects_the_source_until_save_as() {
     metatorio_runtime::write_document_file(&old, &source).unwrap();
     let original = std::fs::read(&source).unwrap();
     let open = || open_project_file(&host, source.to_string_lossy().into_owned());
+    let generic = crate::app::dispatch_desktop(
+        &host,
+        None,
+        AppMessage::Application(ApplicationAction::OpenProject {
+            path: source.to_string_lossy().into_owned(),
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        file.errors.lock().unwrap().is_empty(),
+        "migration is a successful open"
+    );
+    assert!(
+        generic
+            .notices
+            .iter()
+            .any(|d| d.code == "merged-expression-flow")
+    );
     let opened = open().await.unwrap();
+    assert!(opened.reused);
+    assert_eq!(generic.notices, opened.notices);
     let p = opened.projects[0];
     assert!(
         opened
