@@ -455,7 +455,7 @@
           <span>{report.strict_source ? "严格供给" : "允许缺供"} · {report.strict_sink ? "严格消耗" : "允许剩余"}</span>
           <span>版本 {report.revision}</span>
         </div>
-        <ModuleSearchNotice limit={report.module_search_limit} />
+        <ModuleSearchNotice limit={report.module_search_limit} notices={report.planning_notices} />
         {#if report.result.frontier}
           <Frontier result={report.result.frontier} {x} {y} {budgets} {name} {candidates} {saving} {reading} preserve={project.planning.preserve_existing_mechanics} apply={save} />
         {:else if report.result["recipe-loss"]}

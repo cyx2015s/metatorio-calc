@@ -358,6 +358,7 @@ export type AnalysisReport = AnalysisReport_Serialize | AnalysisReport_Deseriali
 export type AnalysisReport_Deserialize = {
 	revision: number,
 	module_search_limit?: ModuleSearchLimit | null,
+	planning_notices: string[],
 	solver: LpSolver,
 	strict_source: boolean,
 	strict_sink: boolean,
@@ -369,6 +370,7 @@ export type AnalysisReport_Deserialize = {
 export type AnalysisReport_Serialize = {
 	revision: number,
 	module_search_limit?: ModuleSearchLimit,
+	planning_notices?: string[],
 	solver: LpSolver,
 	strict_source: boolean,
 	strict_sink: boolean,

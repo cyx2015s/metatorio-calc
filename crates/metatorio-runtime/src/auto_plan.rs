@@ -148,18 +148,91 @@ pub struct ModuleSearchLimit {
     pub combinations: usize,
 }
 
-pub(crate) fn with_limit_note(message: String, limit: &Option<ModuleSearchLimit>) -> String {
-    let Some(limit) = limit else { return message };
-    format!(
-        "{message}。插件组合未穷举，可能漏解。例如 {} / {} 有 {} 个槽、{} 种兼容插件，搜索了 {} 种组合，可缩减规划偏好中的插件列表重试。",
-        limit.machine, limit.operation, limit.slots, limit.compatible_modules, limit.combinations
-    )
+#[derive(Clone, Copy)]
+struct OmittedMachine<'a> {
+    first: &'a str,
+    selected: usize,
+    available: usize,
+}
+
+/// 只留少量不同机型的实例。一次机型筛选可能覆盖数千种配方和多个地点。
+#[derive(Default, Debug, Clone)]
+pub struct MachineSearch {
+    examples: Vec<(String, String)>,
+}
+
+impl MachineSearch {
+    const MAX_EXAMPLES: usize = 3;
+
+    fn record(&mut self, operation: &str, omitted: Option<OmittedMachine<'_>>) {
+        let Some(OmittedMachine {
+            first,
+            selected,
+            available,
+        }) = omitted
+        else {
+            return;
+        };
+        if self.examples.len() < Self::MAX_EXAMPLES && !self.contains(first) {
+            self.examples.push((
+                first.to_owned(),
+                format!("{operation} 选取 {selected}/{available}，未选 {first}"),
+            ));
+        }
+    }
+
+    fn contains(&self, first: &str) -> bool {
+        self.examples.iter().any(|(name, _)| name == first)
+    }
+
+    pub(crate) fn merge(&mut self, other: Self) {
+        for example in other.examples {
+            if self.examples.len() < Self::MAX_EXAMPLES && !self.contains(&example.0) {
+                self.examples.push(example);
+            }
+        }
+    }
+
+    /// 可与插件组合未穷举的提示同时存在。备选数量只限制自动补选，保留显式偏好。
+    pub fn notices(&self) -> Vec<String> {
+        if self.examples.is_empty() {
+            return Vec::new();
+        }
+        let examples = self
+            .examples
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<Vec<_>>()
+            .join("；");
+        vec![format!(
+            "机型候选已截断，可能遗漏可行或更优方案。例如 {examples}。可在规划偏好中调整替代数量（1 至 3），或将需要的制造机、采矿机或泵加入机器偏好。"
+        )]
+    }
+}
+
+pub(crate) fn with_limit_note(
+    mut message: String,
+    limit: &Option<ModuleSearchLimit>,
+    notices: &[String],
+) -> String {
+    if let Some(limit) = limit {
+        message.push_str(&format!(
+            "。插件组合未穷举，可能漏解。例如 {} / {} 有 {} 个槽、{} 种兼容插件，搜索了 {} 种组合，可缩减规划偏好中的插件列表重试。",
+            limit.machine, limit.operation, limit.slots, limit.compatible_modules, limit.combinations
+        ));
+    }
+    for notice in notices {
+        message.push('\n');
+        message.push_str(notice);
+    }
+    message
 }
 
 #[derive(Default)]
 pub struct CandidateSet {
     pub mechanics: Vec<Mechanic>,
     pub module_search_limit: Option<ModuleSearchLimit>,
+    pub machine_search: MachineSearch,
     pub skipped_locked_recipes: usize,
 }
 
@@ -216,11 +289,12 @@ pub(crate) fn enumerate_with_inputs(
                 if !recipes_only {
                     local.observe(ctx, &family);
                 }
-                family.record_limit(&mut set.module_search_limit);
+                family.record_limits(&mut set.module_search_limit, &mut set.machine_search);
                 family.enumerate(ctx, &mut set.mechanics);
             }
         },
     );
+    set.machine_search.merge(environment.fixed_search);
     set.mechanics.extend(fixed);
     if !recipes_only {
         local.add_converters(ctx, &mut set.mechanics);
@@ -242,8 +316,8 @@ pub(crate) fn prepare_candidates<'a>(
     let mut fixed = Vec::new();
     if !recipes_only {
         enumerate_simple(store, ctx, options, &environment, &mut fixed);
-        enumerate_energy(store, ctx, options, &environment, &mut fixed);
-        enumerate_tiles(store, ctx, options, &environment, &mut fixed);
+        environment.fixed_search = enumerate_energy(store, ctx, options, &environment, &mut fixed);
+        enumerate_tiles(store, ctx, options, &mut environment, &mut fixed);
     }
     fluids::bind(
         ctx,
@@ -274,7 +348,7 @@ pub(crate) fn enumerate_tiles(
     store: &PrototypeStore,
     ctx: &Context,
     options: &EnumerateOptions,
-    environment: &SurfaceEnvironment,
+    environment: &mut SurfaceEnvironment,
     out: &mut Vec<Mechanic>,
 ) {
     let major_quality = quality_name(ctx, options.major_quality);
@@ -306,7 +380,7 @@ pub(crate) fn enumerate_tiles(
         if tile.fluid.is_none() {
             continue;
         }
-        let machines = pick_machines(
+        let (machines, omitted) = pick_machines(
             store.group(PrototypeGroup::Entity),
             &options.machine_preferences,
             options.alternative_count,
@@ -322,6 +396,7 @@ pub(crate) fn enumerate_tiles(
                     .unwrap_or(0.0)
             },
         );
+        environment.fixed_search.record(&record.name, omitted);
         for machine in machines {
             out.push(Mechanic::TileExtract(metatorio_core::TileExtractMechanic {
                 tile: record.name.clone(),
@@ -343,6 +418,7 @@ pub(crate) fn enumerate_tiles(
 /// 同一次枚举共享地形闭包，避免为每个机器/配方重复计算铺地可达性。
 pub(crate) struct SurfaceEnvironment {
     fuels: fluids::FuelCatalog,
+    pub(crate) fixed_search: MachineSearch,
     pub(crate) properties: Option<std::collections::BTreeMap<String, f64>>,
     tiles: Option<Vec<TileComponent>>,
     available_tiles: Option<std::collections::HashSet<String>>,
@@ -383,6 +459,7 @@ impl SurfaceEnvironment {
             });
         Self {
             fuels: Default::default(),
+            fixed_search: Default::default(),
             properties: if ignore {
                 None
             } else {
@@ -521,14 +598,14 @@ pub use metatorio_core::modules::module_allowed;
 /// 的品质**），其次分数（复刻原版 measure_crafter：速度/碰撞箱面积 ×
 /// (1+基础效果速度) × (1+基础效果产能×2) × 电动机器×8 × (1+插件槽)）。
 /// 自动枚举出的机器品质 = 主品质；与用户偏好重复时优先用户的品质。
-pub(crate) fn pick_machines<'a, F, S>(
+fn pick_machines<'a, F, S>(
     records: impl Iterator<Item = &'a PrototypeRecord>,
     prefs: &[IdWithQuality],
     alternative_count: usize,
     major_quality: &str,
     matches: F,
     score: S,
-) -> Vec<IdWithQuality>
+) -> (Vec<IdWithQuality>, Option<OmittedMachine<'a>>)
 where
     F: Fn(&PrototypeRecord) -> bool,
     S: Fn(&PrototypeRecord) -> f64,
@@ -538,6 +615,7 @@ where
         .map(|record| (record, score(record)))
         .collect();
     let mut out: Vec<IdWithQuality> = Vec::new();
+    let available = candidates.len();
     let contains_name = |out: &[IdWithQuality], name: &str| out.iter().any(|m| m.id == name);
     // 用户偏好优先（带品质）；同一台机器只保留一次
     for pref in prefs {
@@ -558,7 +636,12 @@ where
     });
     for (record, _) in candidates {
         if out.len() >= alternative_count.clamp(1, 3) {
-            break;
+            let omitted = OmittedMachine {
+                first: &record.name,
+                selected: out.len(),
+                available,
+            };
+            return (out, Some(omitted));
         }
         if !contains_name(&out, &record.name) {
             out.push(IdWithQuality::new(
@@ -567,7 +650,7 @@ where
             ));
         }
     }
-    out
+    (out, None)
 }
 
 /// 机器打分（复刻原版 recipe.rs::measure_crafter）：
@@ -583,15 +666,17 @@ pub(crate) fn crafter_score(
         .and_then(|e| e.collision_box.as_ref())
         .map_or(25.0, |bb| (bb.1.0 - bb.0.0).abs() * (bb.1.1 - bb.0.1).abs());
     let mut score = machine.crafting_speed / area;
-    // An always-present script tower can change which machine survives
-    // the alternative limit. Apply the same per-recipe restrictions as in
-    // expansion. Preserve the existing ranking of unaffected machines.
+    // Apply receiver limits even without a script tower. A raw speed of -1
+    // otherwise gives all Py moss farms a zero score before the shortlist.
     let receiver = machine.effect_receiver.as_ref();
-    let baseline = scripted
-        .filter(|_| receiver.is_none_or(|r| r.uses_beacon_effects))
-        .map(|effect| metatorio_core::expand::recipe_effects(machine, recipe, 0., effect))
-        .or_else(|| receiver.and_then(|r| r.base_effect));
-    if let Some(base) = baseline {
+    let scripted = scripted.filter(|_| receiver.is_none_or(|r| r.uses_beacon_effects));
+    if receiver.is_some() || scripted.is_some() {
+        let base = metatorio_core::expand::recipe_effects(
+            machine,
+            recipe,
+            0.,
+            scripted.unwrap_or_default(),
+        );
         score *= 1.0 + base.speed;
         score *= 1.0 + (base.productivity * 2.0);
     }
@@ -612,9 +697,8 @@ pub(crate) fn miner_score(
         .and_then(|e| e.collision_box.as_ref())
         .map_or(25.0, |bb| (bb.1.0 - bb.0.0).abs() * (bb.1.1 - bb.0.1).abs());
     let mut score = miner.mining_speed / area;
-    if let Some(effect_receiver) = &miner.effect_receiver
-        && let Some(base) = &effect_receiver.base_effect
-    {
+    if miner.effect_receiver.is_some() {
+        let base = metatorio_core::expand::mining_effects(miner, 0., Default::default());
         score *= 1.0 + base.speed;
         score *= 1.0 + (base.productivity * 2.0);
     }
@@ -760,7 +844,7 @@ pub(crate) fn enumerate_energy(
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
     out: &mut Vec<Mechanic>,
-) {
+) -> MachineSearch {
     let energy_start = out.len();
     let mut heat_temperatures = options.heat_temperatures.clone();
     let fluid_temperatures = store.fluid_temperatures_with_reactors(&ctx.game.reactor_neighbours);
@@ -769,7 +853,7 @@ pub(crate) fn enumerate_energy(
     // 能量设备同样受表面条件约束（如只能建在特定星球的发电机/锅炉）。
     for record in store.group(PrototypeGroup::Entity) {
         if metatorio_solver::control::check_cancelled().is_err() {
-            return;
+            return MachineSearch::default();
         }
         // 能量机器（发电机/锅炉/反应堆）可达性过滤：当前项目科技未解锁的机器不枚举。
         if let Some(accessibility) = &options.accessibility
@@ -1051,13 +1135,27 @@ pub(crate) fn enumerate_energy(
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| a.0.cmp(&b.0))
         });
-        list.truncate(count.max(1));
         list.iter()
+            .take(count.max(1))
             .map(|(name, _)| name.clone())
             .collect::<Vec<_>>()
     };
     let panel_names = pick_top(&mut panels, options.alternative_count.max(1));
     let accumulator_names = pick_top(&mut accumulators, options.alternative_count.max(1));
+    let mut search = MachineSearch::default();
+    let mut note = |label: &str, list: &[(String, f64)], selected: usize| {
+        if let Some((first, _)) = list.get(selected) {
+            search.record(
+                label,
+                Some(OmittedMachine {
+                    first,
+                    selected,
+                    available: list.len(),
+                }),
+            );
+        }
+    };
+    note("太阳能板", &panels, panel_names.len());
     for panel in &panel_names {
         let component = store
             .entity(panel)
@@ -1067,6 +1165,7 @@ pub(crate) fn enumerate_energy(
             && ctx.game.day_night_cycle != 0.0
             && component.performance_at_day != component.performance_at_night;
         let storage = if needs_storage {
+            note("蓄电器", &accumulators, accumulator_names.len());
             accumulator_names.clone()
         } else {
             vec![String::new()]
@@ -1080,6 +1179,7 @@ pub(crate) fn enumerate_energy(
             }
         }
     }
+    search
 }
 
 /// 判定一个候选机制在当前项目可达性下是否可用。
@@ -1695,7 +1795,8 @@ mod tests {
             };
             let raw = enumerate_all(&store, &ctx, &planning);
             assert_eq!(recipe_machines(&raw, "enabled").len(), 6);
-            assert_eq!(recipe_machines(&raw, "blocked").len(), 325);
+            // The 325 historical partial fills plus both pure full fills.
+            assert_eq!(recipe_machines(&raw, "blocked").len(), 325 + 2);
             let (reference, _) = filter_accessible_candidates(&store, &accessibility, raw);
             let actual =
                 enumerate_with_coverage(&store, &ctx, &planning, Some(&accessibility), false);

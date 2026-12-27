@@ -7,6 +7,8 @@
 
 #[path = "column_gen_bench/budgets.rs"]
 mod budgets;
+#[path = "column_gen_bench/moss.rs"]
+mod moss;
 #[path = "column_gen_bench/partial_slots.rs"]
 mod partial_slots;
 #[path = "column_gen_bench/preserved_universe.rs"]

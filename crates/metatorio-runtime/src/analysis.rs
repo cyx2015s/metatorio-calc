@@ -83,6 +83,8 @@ pub struct AnalysisReport {
     pub revision: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub module_search_limit: Option<crate::auto_plan::ModuleSearchLimit>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub planning_notices: Vec<String>,
     pub solver: metatorio_solver::LpSolver,
     pub strict_source: bool,
     pub strict_sink: bool,
@@ -191,6 +193,31 @@ fn analysis_error(e: ResolutionError) -> RuntimeError {
     })
 }
 
+#[derive(Default)]
+struct AnalysisSearch {
+    candidates: bool,
+    module_search_limit: Option<crate::auto_plan::ModuleSearchLimit>,
+    planning_notices: Vec<String>,
+}
+
+impl AnalysisSearch {
+    fn error(&self, error: ResolutionError) -> RuntimeError {
+        // Quotes use the current factory's duals. Infeasibility of that
+        // base problem cannot be caused by the additional candidate set.
+        let candidate_failure = self.candidates && matches!(error, ResolutionError::Infeasible);
+        match analysis_error(error) {
+            RuntimeError::InvalidValue(message) if candidate_failure => {
+                RuntimeError::InvalidValue(crate::auto_plan::with_limit_note(
+                    message,
+                    &self.module_search_limit,
+                    &self.planning_notices,
+                ))
+            }
+            other => other,
+        }
+    }
+}
+
 impl Runtime {
     pub fn analysis_snapshot(
         &self,
@@ -248,7 +275,10 @@ impl AnalysisSnapshot {
         } else {
             crate::validate::indicators(store, saved.iter().map(|b| &b.metric), located)?;
         }
-        let mut module_search_limit = None;
+        let mut search = AnalysisSearch {
+            candidates,
+            ..Default::default()
+        };
         let result = match self {
             Self::Factory(snapshot) => {
                 let access = snapshot.resolve_accessibility();
@@ -274,7 +304,8 @@ impl AnalysisSnapshot {
                         quote,
                         |_, _| {},
                     )?;
-                    module_search_limit = all.module_search_limit;
+                    search.module_search_limit = all.module_search_limit;
+                    search.planning_notices = all.machine_search.notices();
                     factory.mechanics = all
                         .mechanics
                         .into_iter()
@@ -301,9 +332,9 @@ impl AnalysisSnapshot {
                 };
                 let mut report = analyze(
                     snapshot.revision,
-                    Model::new(build(base)?).map_err(analysis_error)?,
+                    Model::new(build(base)?).map_err(|e| search.error(e))?,
                     Columns::factory(base),
-                    candidates,
+                    search,
                     &base.budgets,
                     query,
                     &mut progress,
@@ -322,14 +353,15 @@ impl AnalysisSnapshot {
             Self::Universe(snapshot) => {
                 let access = snapshot.resolve_accessibility();
                 let expanded = if candidates || quote {
-                    let (document, limit) = crate::solve::universe_candidates(
+                    let (document, limit, notices) = crate::solve::universe_candidates(
                         &snapshot.store,
                         &snapshot.project_doc,
                         &snapshot.universe_doc,
                         &access,
                         quote,
                     )?;
-                    module_search_limit = limit;
+                    search.module_search_limit = limit;
+                    search.planning_notices = notices;
                     Some(document)
                 } else {
                     None
@@ -359,9 +391,9 @@ impl AnalysisSnapshot {
                 let (problem, ids, _) = build(doc)?;
                 let mut report = analyze(
                     snapshot.revision,
-                    Model::new(problem).map_err(analysis_error)?,
+                    Model::new(problem).map_err(|e| search.error(e))?,
                     Columns::universe(doc, &ids),
-                    candidates,
+                    search,
                     &doc.budgets,
                     query,
                     &mut progress,
@@ -381,10 +413,7 @@ impl AnalysisSnapshot {
             }
         };
         check_solve_cancelled()?;
-        result.map(|mut report| {
-            report.module_search_limit = module_search_limit;
-            report
-        })
+        result
     }
 }
 
@@ -392,7 +421,7 @@ fn analyze<K: Key, R: ItemIdent>(
     revision: u64,
     mut model: Model<K, R>,
     columns: Columns<R>,
-    candidates: bool,
+    search: AnalysisSearch,
     current: &[Budget],
     query: &AnalysisQuery,
     mut progress: impl FnMut(usize, usize),
@@ -408,7 +437,7 @@ fn analyze<K: Key, R: ItemIdent>(
                     1
                 },
             );
-            let s = model.sensitivity().map_err(analysis_error)?;
+            let s = model.sensitivity().map_err(|e| search.error(e))?;
             AnalysisResult::RecipeLoss(pricing::price(&model, &columns, s, current, &metrics))
         }
         AnalysisQuery::Frontier {
@@ -442,8 +471,9 @@ fn analyze<K: Key, R: ItemIdent>(
                     },
                     progress,
                 )
-                .map_err(analysis_error)?;
-            let cooling = candidates
+                .map_err(|e| search.error(e))?;
+            let cooling = search
+                .candidates
                 .then(|| {
                     crate::solve::support::TemperatureSupport::collect(model.data(), |id| {
                         columns.0.contains_key(id)
@@ -496,7 +526,8 @@ fn analyze<K: Key, R: ItemIdent>(
     let size = model.size();
     Ok(AnalysisReport {
         revision,
-        module_search_limit: None,
+        module_search_limit: search.module_search_limit,
+        planning_notices: search.planning_notices,
         solver: model.data().solver,
         strict_source: model.data().strict_source,
         strict_sink: model.data().strict_sink,

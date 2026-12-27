@@ -1139,6 +1139,7 @@ pub(crate) fn universe_candidates(
     (
         crate::UniverseDocument,
         Option<crate::auto_plan::ModuleSearchLimit>,
+        Vec<String>,
     ),
     RuntimeError,
 > {
@@ -1161,6 +1162,7 @@ pub(crate) fn universe_candidates(
     locations.push(Location::Space);
     let mut entries: Vec<UniverseMechanicEntry> = Vec::new();
     let mut module_search_limit = None;
+    let mut machine_search = crate::auto_plan::MachineSearch::default();
     let mut next_mechanic = 1u64;
     for location in &locations {
         check_solve_cancelled()?;
@@ -1204,6 +1206,7 @@ pub(crate) fn universe_candidates(
             ),
         );
         module_search_limit = module_search_limit.or(candidates.module_search_limit);
+        machine_search.merge(candidates.machine_search);
         for mechanic in candidates.mechanics {
             let id = MechanicId(next_mechanic);
             next_mechanic += 1;
@@ -1276,7 +1279,7 @@ pub(crate) fn universe_candidates(
         strict_sink: universe_doc.strict_sink,
         budgets: universe_doc.budgets.clone(),
     };
-    Ok((temp, module_search_limit))
+    Ok((temp, module_search_limit, machine_search.notices()))
 }
 
 fn with_planning_notices<T>(
@@ -1296,7 +1299,7 @@ fn with_planning_notices<T>(
         messages
     };
     match &mut result {
-        Ok((selected, report)) => report.planning_notices = notices(Some(selected)),
+        Ok((selected, report)) => report.planning_notices.extend(notices(Some(selected))),
         Err(err) => {
             let message = match err {
                 RuntimeError::Diagnostic(diagnostic) => &mut diagnostic.message,
@@ -1399,6 +1402,7 @@ fn plan_universe(
                 let report = AutoPlanReport {
                     temperature_witnesses: stats.temperature_witnesses,
                     module_search_limit: stats.module_search_limit,
+                    planning_notices: stats.planning_notices,
                     candidates_total: stats.final_cols,
                     candidates_considered: stats.seed_candidates + stats.added_columns,
                     candidates_used,
@@ -1419,7 +1423,7 @@ fn plan_universe(
             }
         }
     }
-    let (temp, module_search_limit) =
+    let (temp, module_search_limit, planning_notices) =
         universe_candidates(store, project_doc, universe_doc, accessibility, false)?;
     let candidates_total = temp.mechanics.len();
     progress(AutoPlanProgress {
@@ -1453,6 +1457,7 @@ fn plan_universe(
                 crate::auto_plan::with_limit_note(
                     format!("宇宙自动规划未求解：{description}"),
                     &module_search_limit,
+                    &planning_notices,
                 ),
             );
             diagnostic.located_no_provider = no_provider;
@@ -1490,6 +1495,7 @@ fn plan_universe(
     let report = AutoPlanReport {
         temperature_witnesses,
         module_search_limit,
+        planning_notices,
         candidates_total,
         candidates_considered: candidates_total,
         candidates_used,
@@ -1949,7 +1955,7 @@ fn plan_factory(
                 return Ok((
                     used,
                     AutoPlanReport {
-                        planning_notices: Vec::new(),
+                        planning_notices: stats.planning_notices,
                         temperature_witnesses: stats.temperature_witnesses,
                         module_search_limit: stats.module_search_limit,
                         cutoff: 1e-9,
@@ -1989,8 +1995,10 @@ fn plan_factory(
     let crate::auto_plan::CandidateSet {
         mechanics: candidates,
         module_search_limit,
+        machine_search,
         ..
     } = enumerate_factory_candidates(snapshot, &context, accessibility, &options, false, phase)?;
+    let planning_notices = machine_search.notices();
 
     // 展开全部候选为一个 LP。
     progress(AutoPlanProgress {
@@ -2041,6 +2049,7 @@ fn plan_factory(
             crate::auto_plan::with_limit_note(
                 format!("自动规划未求解：{description}{environment_note}"),
                 &module_search_limit,
+                &planning_notices,
             ),
         );
         diagnostic.no_provider = no_provider;
@@ -2074,7 +2083,7 @@ fn plan_factory(
     Ok((
         used,
         AutoPlanReport {
-            planning_notices: Vec::new(),
+            planning_notices,
             temperature_witnesses,
             module_search_limit,
             cutoff: filtered.cutoff,

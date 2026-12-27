@@ -297,6 +297,7 @@ pub(super) struct SeedSet {
     pub raw_full_candidates: usize,
     pub total_unique_candidates: usize,
     pub module_search_limit: Option<crate::auto_plan::ModuleSearchLimit>,
+    pub machine_search: crate::auto_plan::MachineSearch,
 }
 
 /// 枚举列生成所需的「初始种子机制」、「延迟定价分组」与「配方种子 -> 定价组映射」。
@@ -319,6 +320,7 @@ pub(super) fn enumerate_seed_and_groups(
     let mut raw_full_candidates = 0usize;
     let mut total_unique_candidates = 0usize;
     let mut module_search_limit = None;
+    let mut machine_search = crate::auto_plan::MachineSearch::default();
 
     if !local.disabled().is_empty() {
         seeds.retain(|mechanic| !local.disabled().contains(&mechanic));
@@ -335,7 +337,7 @@ pub(super) fn enumerate_seed_and_groups(
         |family| {
             local.observe(ctx, &family);
             let disabled = local.disabled();
-            family.record_limit(&mut module_search_limit);
+            family.record_limits(&mut module_search_limit, &mut machine_search);
             let module_effects: Vec<_> = family
                 .allowed_modules
                 .iter()
@@ -480,6 +482,7 @@ pub(super) fn enumerate_seed_and_groups(
     );
 
     let before = seeds.len();
+    machine_search.merge(environment.fixed_search);
     local.add_converters(ctx, &mut seeds);
     raw_full_candidates += seeds.len() - before;
     total_unique_candidates += seeds.len() - before;
@@ -490,6 +493,7 @@ pub(super) fn enumerate_seed_and_groups(
         raw_full_candidates,
         total_unique_candidates,
         module_search_limit,
+        machine_search,
     }
 }
 

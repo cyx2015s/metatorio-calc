@@ -1,0 +1,332 @@
+//! Py moss farms have a raw -100% speed effect, a -99.99% receiver floor
+//! and 15/30/45/60 slots. With mk04 modules a full mk04 makes
+//! 8 × (1/15) × (1 - 1 + 60 × 4) / 100 = 1.28 moss/s. The next best
+//! machine makes 0.96/s, and a 24-module fill only makes 0.512/s.
+
+use super::*;
+use metatorio_core::{Accessible, Mechanic};
+use metatorio_data::store::PrototypeGroup;
+use metatorio_runtime::Milestone;
+use metatorio_runtime::analysis::{Budget, Indicator};
+use serde_json::json;
+
+const FARMS: [&str; 4] = [
+    "moss-farm-mk01",
+    "moss-farm-mk02",
+    "moss-farm-mk03",
+    "moss-farm-mk04",
+];
+const BEST: &str = FARMS[3];
+
+fn project(store: &PrototypeStore, recipe: &str, second_module: bool) -> AppDocument {
+    let mut doc = make_nauvis_project("moss", "normal", "normal", 1.28, vec![]);
+    let p = &mut doc.projects[0];
+    p.planning.alternative_count = 3;
+    p.planning.enumerate_modules = vec!["moss-mk04".into()];
+    if second_module {
+        // Isolate the slot search from ranking by explicitly preferring mk04.
+        p.planning.machine_preferences.push(BEST.into());
+        p.planning.enumerate_modules.push("moss".into());
+    }
+    // Isolate this line by milestones, leaving the actual prototypes intact.
+    p.settings.ignore_productivity = true;
+    p.settings.all_accessible = false;
+    for r in store.group(PrototypeGroup::Entity) {
+        p.settings.milestones.push(Milestone {
+            node: Accessible::Entity(r.name.clone()),
+            unlocked: FARMS.contains(&r.name.as_str()),
+        });
+    }
+    for r in store.group(PrototypeGroup::Recipe) {
+        p.settings.milestones.push(Milestone {
+            node: Accessible::Recipe(r.name.clone()),
+            unlocked: r.name == recipe,
+        });
+    }
+    let f = &mut p.factories[0];
+    let mut sources = vec![
+        DualVar::Electricity,
+        DualVar::Fluid {
+            name: "carbon-dioxide".into(),
+            temperature: [15; 2],
+        },
+    ];
+    if recipe == "Moss-1" {
+        sources.push(DualVar::Fluid {
+            name: "muddy-sludge".into(),
+            temperature: [10; 2],
+        });
+    }
+    f.external_inputs = sources
+        .into_iter()
+        .enumerate()
+        .map(|(i, flow)| ExternalInput {
+            id: ExternalInputId(i as u64 + 10),
+            flow,
+            penalty: 0.,
+        })
+        .collect();
+    f.budgets.push(Budget {
+        metric: Indicator::Machines,
+        max: Some(1.),
+        min: None,
+        penalty: None,
+    });
+    doc
+}
+
+fn check(store: PrototypeStore, recipe: &str, second_module: bool) {
+    let doc = project(&store, recipe, second_module);
+    let mut runtime = Runtime::from_document(doc);
+    runtime.install_context("bench".into(), store);
+    let initial = runtime.state.clone();
+    let mut run = || {
+        runtime.state = initial.clone();
+        let reply = runtime.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+        let SolveStatus::Solved {
+            cost, mechanics, ..
+        } = reply.status
+        else {
+            panic!("{recipe}: {:?}", reply.status);
+        };
+        assert!((cost - 36.).abs() < 1e-8, "{recipe}: {cost}");
+        let rows = &runtime.state.document.projects[0].factories[0].mechanics;
+        let row = rows.iter().find(|row| matches!(&row.mechanic,
+            Mechanic::Recipe(r) if row.enabled && r.recipe.id == recipe && r.machine.id == BEST
+                && r.module_config.modules == vec![IdWithQuality::from("moss-mk04"); 60]
+                && r.module_config.beacons.is_empty()
+        )).expect("one fully populated mk04");
+        let units = mechanics
+            .iter()
+            .find(|x| x.mechanic == row.id)
+            .unwrap()
+            .amount;
+        assert!((units - 1.).abs() < 1e-9, "{recipe}: {units}");
+
+        // Full endpoints don't make a capped search exhaustive.
+        let notes = reply.report.planning_notices.join("\n");
+        assert!(notes.contains("3/4") && notes.contains(FARMS[0]), "{notes}");
+        let limit = reply
+            .report
+            .module_search_limit
+            .expect("partial fills were omitted");
+        assert_eq!(limit.operation, recipe);
+        assert_eq!(limit.machine, BEST);
+        assert_eq!(limit.slots, 60);
+        assert_eq!(
+            (limit.compatible_modules, limit.combinations),
+            if second_module {
+                (2, 325 + 2)
+            } else {
+                (1, 25 + 1)
+            }
+        );
+    };
+    with_full_enumeration(&mut run);
+    run();
+}
+
+fn moss_store() -> PrototypeStore {
+    let farm = |slots, power: &str| {
+        json!({
+            "crafting_speed":1. / 15., "crafting_categories":["moss"], "module_slots":slots,
+            "energy_usage":power,"energy_source":{"type":"electric"},
+            "collision_box":[[-2.9,-2.9],[2.9,2.9]],
+            "effect_receiver":{"base_effect":{"speed":-1},"speed_limits":{"low":-0.9999}},
+            "allowed_effects":["speed","pollution"], "allowed_module_categories":["moss"],
+            "fluid_boxes":[{"production_type":"input"}]
+        })
+    };
+    PrototypeStore::load(&json!({
+        "planet":{"nauvis":{}},
+        "quality":{"normal":{"level":0}},
+        "fluid":{"carbon-dioxide":{"default_temperature":15}},
+        "module":{
+            "moss":{"tier":1,"category":"moss","effect":{"speed":1,"pollution":1}},
+            "moss-mk04":{"tier":4,"category":"moss","effect":{"speed":4,"pollution":1}}
+        },
+        "assembling-machine":{
+            (FARMS[0]):farm(15,"100kW"), (FARMS[1]):farm(30,"2MW"),
+            (FARMS[2]):farm(45,"3MW"), (BEST):farm(60,"4MW")
+        },
+        "recipe":{"grow":{"enabled":true,"category":"moss","energy_required":100,
+            "ingredients":[{"type":"fluid","name":"carbon-dioxide","amount":100}],
+            "results":[{"type":"item","name":"moss","amount":8}]}}
+    }))
+    .unwrap()
+}
+
+#[test]
+fn moss_shortlist_and_full_fills_survive_the_machine_budget() {
+    let _guard = column_generation_session();
+    let store = moss_store();
+    check(store.clone(), "grow", false);
+    check(store, "grow", true);
+}
+
+#[test]
+fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
+    use metatorio_runtime::analysis::{AnalysisQuery, AnalysisScope};
+    let _guard = column_generation_session();
+    let store = moss_store();
+    let mut doc = project(&store, "grow", false);
+    let f = &mut doc.projects[0].factories[0];
+    f.targets[0].amount = 0.32;
+    // mk01 uses 0.10333 MW for 0.32 moss/s. Even the best fill of any
+    // higher tier uses at least 1.0333 MW for that same output.
+    f.budgets[0].metric = Indicator::Power;
+    f.budgets[0].max = Some(0.11);
+    let run = || {
+        let mut rt = Runtime::from_document(doc.clone());
+        rt.install_context("bench".into(), store.clone());
+        let revision = rt.state.revision;
+        let error = rt
+            .auto_plan(ProjectId(1), FactoryId(2))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(rt.state.revision, revision);
+        let snap = rt
+            .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
+            .unwrap();
+        let analysis_error = snap
+            .analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {})
+            .unwrap_err()
+            .to_string();
+        for hint in [
+            "插件组合未穷举",
+            "机型候选已截断",
+            "3/4",
+            FARMS[0],
+            "机器偏好",
+        ] {
+            assert!(error.contains(hint), "missing {hint}: {error}");
+            assert!(
+                analysis_error.contains(hint),
+                "missing {hint}: {analysis_error}"
+            );
+        }
+
+        let mut pinned = doc.clone();
+        let prefs = &mut pinned.projects[0].planning;
+        prefs.alternative_count = 1;
+        prefs.machine_preferences.push(FARMS[0].into());
+        let mut rt = Runtime::from_document(pinned);
+        rt.install_context("bench".into(), store.clone());
+        let reply = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+        assert!(
+            matches!(reply.status, SolveStatus::Solved { cost, .. } if (cost - 36.).abs() < 1e-8)
+        );
+        assert!(reply.report.module_search_limit.is_none());
+        let notes = reply.report.planning_notices.join("\n");
+        assert!(notes.contains("1/4") && notes.contains(BEST), "{notes}");
+    };
+    with_full_enumeration(run);
+    run();
+}
+
+#[test]
+fn shortlist_notes_cover_both_scopes_and_quotes_only_when_truncated() {
+    use metatorio_core::{LocatedDualVar, Location};
+    use metatorio_runtime::UniverseId;
+    use metatorio_runtime::analysis::{AnalysisQuery, AnalysisScope};
+    use metatorio_runtime::document::{LocatedTarget, UniverseDocument};
+
+    let _guard = column_generation_session();
+    let machine = |category: &str, speed| {
+        json!({
+            "crafting_categories":[category],"crafting_speed":speed,
+            "energy_usage":"0W","energy_source":{"type":"void"}
+        })
+    };
+    let recipe = |category: &str| {
+        json!({
+            "category":category, "enabled":true, "energy_required":1,
+            "ingredients":[],"results":[{"type":"item","name":"sample","amount":1}]
+        })
+    };
+    let store = PrototypeStore::load(&json!({
+        "planet":{"nauvis":{}}, "item":{"sample":{"stack_size":50,"weight":1000}},
+        "assembling-machine":{
+            "fast-a":machine("a",2), "slow-a":machine("a",1),
+            "fast-b":machine("b",2), "slow-b":machine("b",1)
+        },
+        "recipe":{"first":recipe("a"),"same-machines":recipe("a"),"another":recipe("b")}
+    }))
+    .unwrap();
+    let mut doc = make_nauvis_project("sample", "normal", "normal", 1., vec![]);
+    let p = &mut doc.projects[0];
+    p.planning.enumerate_modules.clear();
+    p.factories[0].external_inputs.clear();
+    p.universes = vec![UniverseDocument {
+        id: UniverseId(3),
+        strict_source: true,
+        targets: vec![LocatedTarget {
+            id: TargetId(2),
+            flow: LocatedDualVar::new(Location::planet("nauvis"), DualVar::Item("sample".into())),
+            amount: 1.,
+        }],
+        ..Default::default()
+    }];
+    for count in [1, 2] {
+        doc.projects[0].planning.alternative_count = count;
+        let run = || {
+            let mut rt = Runtime::from_document(doc.clone());
+            rt.install_context("bench".into(), store.clone());
+            let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+            let located = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
+            let notes = &local.report.planning_notices;
+            assert_eq!(notes, &located.report.planning_notices);
+            assert_eq!(notes.len(), usize::from(count == 1));
+            if count == 1 {
+                for machine in ["slow-a", "slow-b"] {
+                    assert_eq!(notes[0].matches(machine).count(), 1, "{notes:?}");
+                }
+                assert!(notes[0].contains("1/2"));
+            }
+            for scope in [
+                AnalysisScope::Factory(FactoryId(2)),
+                AnalysisScope::Universe(UniverseId(3)),
+            ] {
+                let snap = rt.analysis_snapshot(ProjectId(1), scope).unwrap();
+                let current = snap
+                    .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
+                    .unwrap();
+                assert!(current.planning_notices.is_empty());
+                assert!(
+                    serde_json::to_value(&current)
+                        .unwrap()
+                        .get("planning_notices")
+                        .is_none()
+                );
+                for (candidates, query) in [
+                    (true, AnalysisQuery::RecipeLoss),
+                    (false, AnalysisQuery::RecipeQuotes),
+                ] {
+                    let report = snap.analyze(candidates, &query, |_, _| {}).unwrap();
+                    assert_eq!(&report.planning_notices, notes);
+                }
+            }
+        };
+        with_full_enumeration(run);
+        run();
+    }
+}
+
+#[test]
+#[ignore = "requires the derived METATORIO_TURD_DUMPS from the real Py force captures"]
+fn selected_py_moss_farms_keep_their_full_rate() {
+    let _guard = column_generation_session();
+    let dir = std::path::PathBuf::from(std::env::var_os("METATORIO_TURD_DUMPS").unwrap());
+    for (case, recipe, second_module) in [
+        ("path2", "Moss-1", true),
+        ("path3", "Moss-1-without-sludge-for-real", false),
+    ] {
+        let bytes = std::fs::read(dir.join(format!("{case}.json"))).unwrap();
+        let store = PrototypeStore::load(&serde_json::from_slice(&bytes).unwrap()).unwrap();
+        assert_eq!(
+            store.scripted_beacon_effect(BEST).map(|e| e.pollution),
+            if case == "path2" { Some(2.5) } else { None }
+        );
+        check(store, recipe, second_module);
+    }
+}

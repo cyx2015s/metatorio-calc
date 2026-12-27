@@ -57,6 +57,7 @@ fn report() -> AnalysisReport {
     AnalysisReport {
         revision: 17,
         module_search_limit: None,
+        planning_notices: Vec::new(),
         solver: Default::default(),
         strict_source: true,
         strict_sink: false,
