@@ -47,10 +47,14 @@ fn tables() -> Runtime {
                     "external_inputs":[{"id":21,"flow":power,"penalty":5.}]}]}]
     }))
     .unwrap();
+    with_probe(doc, catalog())
+}
+
+fn with_probe(doc: crate::AppDocument, game: PrototypeStore) -> Runtime {
     let mut inspections = InspectionRegistry::default();
     inspections.register::<Probe>().unwrap();
     let mut rt = Runtime::with_document_and_inspectors(doc, inspections).unwrap();
-    rt.install_context("game".into(), catalog());
+    rt.install_context("game".into(), game);
     rt
 }
 
@@ -294,28 +298,64 @@ fn report_checks_are_pinned_and_plugin_comparisons_run_outside_the_mutex() {
 }
 
 #[cfg(feature = "highs")]
+fn press_catalog() -> PrototypeStore {
+    PrototypeStore::load(&json!({
+        "item":{"ore":{"stack_size":50,"weight":2000},"gear":{"stack_size":100,"weight":1000}},
+        "planet":{"nauvis":{}},
+        "assembling-machine":{"assembler":{
+            "crafting_speed":1,"crafting_categories":["crafting"],
+            "energy_usage":"0J","energy_source":{"type":"void"}}},
+        "recipe":{"press":{"enabled":true,"energy_required":1,
+            "ingredients":[{"type":"item","name":"ore","amount":1}],
+            "results":[{"type":"item","name":"gear","amount":1}]}}
+    }))
+    .unwrap()
+}
+
+#[cfg(feature = "highs")]
+#[test]
+fn synchronous_planning_reads_settings_for_planning_and_replay_only() {
+    let ore = json!({"Item": IdWithQuality::new("ore", "normal")});
+    let gear = json!({"Item": IdWithQuality::new("gear", "normal")});
+    let site = json!({"kind":"planet","name":"nauvis"});
+    for target in TARGETS {
+        let doc = serde_json::from_value(json!({
+            "projects":[{"id":1,"context_id":"game","settings":{"all_accessible":true},
+                "factories":[{"id":2,"targets":[{"id":10,"flow":gear,"amount":1.}],
+                    "external_inputs":[{"id":11,"flow":ore,"penalty":5.}]}],
+                "universes":[{"id":3,
+                    "targets":[{"id":20,"flow":{"location":site,"flow":gear},"amount":1.}],
+                    "external_inputs":[{"id":21,"flow":{"location":site,"flow":ore},"penalty":5.}]}]
+            }]
+        }))
+        .unwrap();
+        let mut rt = with_probe(doc, press_catalog());
+        COPIES.set(0);
+        rt.analysis_task(P, target).unwrap().resolve().unwrap();
+        let per_read = COPIES.get();
+        assert!(per_read > 0);
+
+        let revision = rt.state.revision;
+        COPIES.set(0);
+        let report = match target {
+            AnalysisScope::Factory(id) => rt.auto_plan(P, id).unwrap().report,
+            AnalysisScope::Universe(id) => rt.auto_plan_universe(P, id).unwrap().report,
+        };
+        assert_eq!(COPIES.get(), 2 * per_read, "{target:?}");
+        assert_eq!(rt.state.revision, revision + 1);
+        assert_eq!(report.solver, metatorio_solver::LpSolver::Highs);
+        assert_eq!(report.candidates_used, 1);
+    }
+}
+
+#[cfg(feature = "highs")]
 #[test]
 fn both_price_books_hold_the_worker_origin_across_sibling_edits() {
     use crate::analysis::AnalysisResult;
 
-    // The fixed model can be priced with just a supply and a target. The
-    // candidate LP additionally needs a real machine/recipe pair to enumerate.
-    let game = || {
-        PrototypeStore::load(&json!({
-            "item":{"ore":{"stack_size":50,"weight":2000},"gear":{"stack_size":100,"weight":1000}},
-            "planet":{"nauvis":{}},
-            "assembling-machine":{"assembler":{
-                "crafting_speed":1,"crafting_categories":["crafting"],
-                "energy_usage":"0J","energy_source":{"type":"void"}}},
-            "recipe":{"press":{"enabled":true,"energy_required":1,
-                "ingredients":[{"type":"item","name":"ore","amount":1}],
-                "results":[{"type":"item","name":"gear","amount":1}]}}
-        }))
-        .unwrap()
-    };
     for target in TARGETS {
         let mut rt = tables();
-        rt.install_context("game".into(), game());
+        rt.install_context("game".into(), press_catalog());
         rt.dispatch(AppMessage::Project {
             project: P,
             action: ProjectAction::SetAllAccessible { enabled: true },
@@ -341,7 +381,7 @@ fn both_price_books_hold_the_worker_origin_across_sibling_edits() {
             assert_eq!(page.recipes.len(), 1, "{target:?}");
             assert_eq!(page.recipes[0].recipe.id, "press");
         }
-        rt.install_context("game".into(), game());
+        rt.install_context("game".into(), press_catalog());
         for book in &books {
             assert!(!book.current(&rt));
             assert!(!book.page_check(&rt)());

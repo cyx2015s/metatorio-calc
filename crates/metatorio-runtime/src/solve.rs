@@ -860,7 +860,7 @@ impl Runtime {
     /// 自动规划（同步便捷入口）：计算候选 → 回写文档 → 重解。
     ///
     /// 计算部分（可能数十秒）见 [`plan_auto_plan`]；需要锁外执行时请自行
-    /// 「取快照 → 锁外 [`plan_auto_plan`] → 锁内 [`Runtime::publish_plan`]」。
+    /// 先取 [`Runtime::factory_task`]，锁外解析并规划，锁内用原 [`FixedSnapshot`] 发布。
     ///
     /// 规划**总是**按严格供给求解，回写时会把工厂的 `strict_source` 置为 true
     /// （见 [`RuntimeState::apply_auto_plan`]）。
@@ -869,11 +869,11 @@ impl Runtime {
         project_id: ProjectId,
         factory_id: FactoryId,
     ) -> Result<SolveResult, RuntimeError> {
-        let snapshot = self.solve_snapshot_inputs(project_id, factory_id)?;
+        let snapshot = self.factory_task(project_id, factory_id)?.resolve()?;
         let accessibility = snapshot.resolve_accessibility();
         self.cache_accessibility_if_current(&snapshot, accessibility.clone());
         let (mechanics, auto_report) = plan_auto_plan(&snapshot, &accessibility)?;
-        self.publish_plan(&snapshot, mechanics)?;
+        snapshot.publish(self, mechanics)?;
         let mut result = self.solve_factory(project_id, factory_id)?;
         attach_auto_plan_report(&mut result, auto_report);
         Ok(result)
@@ -885,11 +885,11 @@ impl Runtime {
         project_id: ProjectId,
         universe_id: crate::id::UniverseId,
     ) -> Result<crate::universe::UniverseSolveResult, RuntimeError> {
-        let snapshot = self.universe_snapshot_inputs(project_id, universe_id)?;
+        let snapshot = self.universe_task(project_id, universe_id)?.resolve()?;
         let accessibility = snapshot.resolve_accessibility();
         self.cache_accessibility_if_current(&snapshot, accessibility.clone());
         let (mechanics, report) = plan_universe_with_progress(&snapshot, &accessibility, |_| {})?;
-        self.publish_universe_plan(&snapshot, mechanics)?;
+        snapshot.publish(self, mechanics)?;
         let mut result = self.solve_universe(project_id, universe_id)?;
         attach_universe_plan_report(&mut result, report);
         Ok(result)
