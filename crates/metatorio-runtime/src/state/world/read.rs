@@ -2,8 +2,10 @@
 //! edit/solve stamps always refer to the same generation. File IDs are
 //! stable across publications, entity handles are private to this view.
 use super::*;
+mod project;
 mod solve;
 use metatorio_core::{DualVar, OrbitalCargoMechanic, mechanic::MechanicComponents};
+pub use project::ReadProject;
 
 #[derive(Clone)]
 pub struct ReadSnapshot(DocumentWorld, u64);
@@ -49,11 +51,8 @@ impl ReadSnapshot {
     }
 
     pub fn projects(&self) -> impl ExactSizeIterator<Item = (ProjectId, &str)> {
-        let w = &self.0.w;
-        nodes::<ProjectId>(w, self.0.root)
-            .map(move |id| (*part(w, id), part::<Title>(w, id).0.as_str()))
+        self.project_rows().map(|p| (p.id(), p.name()))
     }
-
     pub fn inspection_controls(&self) -> &[crate::settings::InspectionControl] {
         self.0.inspectors().controls()
     }
@@ -76,15 +75,7 @@ impl ReadSnapshot {
     }
 
     pub fn scope(&self, project: ProjectId, target: AnalysisScope) -> Option<ReadScope<'_>> {
-        let w = &self.0.w;
-        let parent = self.0.project(project)?;
-        let id = scope_id(w, parent, target)?;
-        Some(ReadScope {
-            w,
-            id,
-            rows: order::<MechanicId>(w, id),
-            versions: self.0.dependencies(parent, id),
-        })
+        self.project(project)?.scope(target)
     }
 
     /// Capture a settings form once when it is opened. Keep a saved null
@@ -107,11 +98,7 @@ impl ReadSnapshot {
         Ok(ReadSettings {
             effective,
             saved_quality_limit: Setting::<QualityLimit>::resolve(w, selected)?.clone(),
-            local_fields: builtin_settings()
-                .overrides(w, scope)?
-                .iter()
-                .map(|entry| entry.key())
-                .collect(),
+            local_fields: builtin_settings().owned_keys(w, scope).collect(),
             project_inspections: InspectionSettings::read(w, owner),
             local_inspections: InspectionSettings::read(w, scope),
         })
@@ -128,8 +115,8 @@ pub struct ReadSettings {
 
 #[derive(Clone, Copy)]
 pub struct ReadScope<'a> {
-    w: &'a World,
-    id: Entity,
+    pub(super) w: &'a World,
+    pub(super) id: Entity,
     rows: &'a [Entity],
     versions: Dependencies,
 }

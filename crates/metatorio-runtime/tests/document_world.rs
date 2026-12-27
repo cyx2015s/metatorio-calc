@@ -302,6 +302,81 @@ fn owner_switches_and_copies_rebind_even_with_equal_payloads() {
 }
 
 #[test]
+fn ordered_world_windows_match_slicing_the_boundary_value() {
+    let mut s = session();
+    s.dispatch(toggle(false)).unwrap();
+    s.dispatch(local(SettingAction::Set(Box::new(
+        ProjectAction::SetIgnoreProductivity { ignore: true },
+    ))))
+    .unwrap();
+    let view = s.read_snapshot();
+    let expected = view.export_project(P).unwrap();
+    let project = view.project_rows().next().unwrap();
+    assert_eq!(project.id(), P);
+    assert_eq!(project.entity(), s.project_entity(P).unwrap());
+    assert_eq!(project.factories().len(), 1);
+    assert_eq!(project.universes().len(), 1);
+    let f = project.factories().next().unwrap().1;
+    assert_eq!(f.row_entity(0), s.child_entity(f.entity(), M));
+    assert_eq!(f.target_id(0), Some(TargetId(4)));
+    assert_eq!(f.expression_id(0), Some(TargetExpressionId(7)));
+    assert_eq!(f.term_id(0, 0), Some(TargetTermId(8)));
+    assert_eq!(f.term_id(0, usize::MAX), None);
+    assert_eq!(
+        f.local_fields().collect::<Vec<_>>(),
+        expected.factories[0]
+            .overrides
+            .iter()
+            .map(|x| x.key())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        project.setting::<QualityLimit>().unwrap().as_deref(),
+        Some("rare")
+    );
+    assert_eq!(
+        f.setting::<QualityLimit>().unwrap(),
+        project.setting::<QualityLimit>().unwrap()
+    );
+    s.dispatch(toggle(true)).unwrap();
+    for (scope, document) in [
+        (f, json!(expected.factories[0])),
+        (
+            project.universes().next().unwrap().1,
+            json!(expected.universes[0]),
+        ),
+    ] {
+        for range in [
+            0..0,
+            0..1,
+            1..2,
+            0..usize::MAX,
+            1..usize::MAX,
+            usize::MAX..usize::MAX,
+        ] {
+            let mut reference = document.clone();
+            for k in [
+                "targets",
+                "target_expressions",
+                "external_inputs",
+                "mechanics",
+            ] {
+                let rows = reference[k].as_array_mut().unwrap();
+                rows.drain(..range.start.min(rows.len()));
+                rows.truncate(range.len());
+            }
+            assert_eq!(
+                json!(scope.document_page(range.clone())),
+                reference,
+                "{range:?}"
+            );
+        }
+    }
+    assert!(!f.row(0).enabled);
+    assert!(s.read_scope(P, HERE).unwrap().row(0).enabled);
+}
+
+#[test]
 fn duplicated_scope_ids_in_a_dto_keep_all_owners_and_guard_the_first() {
     let mut d = session().document().clone();
     let p = &mut d.projects[0];

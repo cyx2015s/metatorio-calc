@@ -218,6 +218,19 @@ impl SettingRegistry {
         Ok(out)
     }
 
+    /// The committed owner is already validated. A field list should never
+    /// have to clone every owned value just to discover its key.
+    pub(crate) fn owned_keys<'a>(
+        &'a self,
+        w: &'a World,
+        entity: Entity,
+    ) -> impl Iterator<Item = SettingKey> + 'a {
+        self.keys
+            .iter()
+            .filter(move |key| key.0.owns(w, entity))
+            .map(|key| key.1)
+    }
+
     pub(crate) fn has_overrides(&self, w: &World) -> bool {
         w.iter::<Owner>().any(|(id, role)| {
             matches!(role, Owner::Scope(_)) && self.keys.iter().any(|k| k.0.owns(w, id))
