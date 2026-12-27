@@ -87,6 +87,8 @@ python -B crates/metatorio-activity-io/check_standalone.py
 3. **生成有限连续模型。** [Builder](../crates/metatorio-solver/src/activities.rs) 先用 `row` 声明所有行及 `Equal`、`AtLeast` 或 `AtMost` 右端。再用 `activity` 声明非负变量、单位成本和这项活动在各行的贡献。消耗取负、产出取正，资源平衡和设备容量用不同的行。进口、废弃和转换有成本或限量时照常建列。只有显式允许的进口列能外供。每个系数的单位都应是“该行单位 / 该活动单位”。
 4. **在 `finish()` 后借用程序。** [Program](../crates/metatorio-solver/src/activities.rs) 保留类型化行和活动键，合并一列内的同一行，用紧凑索引保存系数。遍历 `activities()` 与 `terms()` 看净贡献，使用 `quote` 将对偶向量变为报价，`solve` 做全量求解，`solve_generated` 使用 HiGHS 延迟加入列。缺少后端会报错。
 5. **接入预览和导出。** 在游戏侧的编译结果上实现 [NativeProgram](../crates/metatorio-activity-io/src/presentation.rs)。`row` 和 `activity` 给出对外唯一 ID 及单位。原生键无须实现 JSON 序列化。`export` 接受同一程序的 `Plan`，可以返回清单或具体不可导出原因。导出失败不能伪装成求解失败。仅需要标准 JSON 的适配可使用 `Loader::new`，原生模型用 `Loader::native` 并在回调内交给 `evaluation.native(&compiled)`。单次请求只需编译一次。
+
+   保持标签和单位稳定。预览与归档只读每个标签一次，并从同一份值计算版本。直接求解为节省内存可以重复询问标签。不要在两次调用间从会变化的库表读取 ID 或单位。用 `NativeExport::json` 前自行验证派生数值有限。普通 `serde_json` 编码可能将非有限值写成 `null`。
 6. **标记加载器规则。** 构造加载器后调用 `with_revision(&["my-format/1", table_version])`，列出会影响解读、编辑、导出和约束的实现版本。未声明时工程包仍能取回数据，无法判定原生实现兼容。其他 Rust 分析可直接使用 `Loaders::compile` 获取已经校验的 `Compiled`。普通求解、预览与这条路径共享相同的授权、版本和检查逻辑。
 7. **声明编辑字段。** 用相同 ID 注册 [Editor](../crates/metatorio-activity-io/src/editor.rs)。`Fields::number` 和 `Fields::choice` 同时定义显示和输入规则。`Editor::new` 将返回值序列化为 JSON。若原生输入是自定义文本或已经编码的字符串，使用 `Editor::with_writer` 并提供输出 UTF-8 原文的函数。只有提交新值时才调用写入函数。返回的文本还要由加载器重新编译，并通过字段读回校验。一次处理整批修改，在新副本上复核所有引用和约束。遇到未知字段、重复赋值、不合法的组合应整体失败。需要演示文件时附加 `Loader::with_example`。注册示例不执行脚本。应用只有在宿主显式通过 `Loaders::with_startup_example` 选定时才会自动打开扩展示例。当前原生发行版选择内置黄铜。其他脚本示例由用户主动载入。
 
@@ -121,7 +123,7 @@ pub fn install(app: &mut App) {
 - **由目录确定的属性**在 `dyn CatalogPass` 的安装步骤中推导。用 `CatalogBuilder::attach` 给记录加组件，`attach_resource` 保存整个目录共享的结果。后续步骤可按类型稀疏查询。示例见[多步骤注册和预加载检查](../crates/metatorio-shell/tests/catalog_extensions.rs)。已经装载的目录不能默认视为经过了新插件的处理。若扩展能核对已有的标志，可用 `accepts_preloaded` 明确说明。
 - **本次工程会话中的标注或链接**用 [`SessionComponent`](../crates/metatorio-runtime/tests/world_extensions.rs)。文档实体和原型实体各在不同的 World 中，需分别定位。跨工程另存时这些标注会丢失。需要永久保存时，请另选有文件编码的接口。
 - **可保存的只读分析参数**在检查器中声明并向 `InspectionRegistry` 注册。可选择是否给出预设值。项目默认值、两种工厂分开继承、重新挂载以及缺失插件时保留 JSON 的行为见[设置作用域](settings-scopes.md)和[注册示例](../crates/metatorio-runtime/tests/inspection_settings.rs)。这些参数不参与优化约束。
-- **配方的授权来源**可直接从 `PrototypeRecord::recipe_unlocks()` 获取。返回当前目录中仍存在的科技和固定配方设备，调用者可继续读取它们的组件。Lua 可用[受限查询](factorio-profile-extensions.md#只读查询原始配方)获得相应的基础事实。
+- **配方的授权来源**可直接从 `PrototypeRecord::recipe_unlocks()` 获取。返回当前目录中仍存在的科技和固定配方设备，调用者可继续读取它们的组件。`Accessible::recipe_grants(record)` 把这些来源按同一顺序映射为带类型的节点，可达性与自动规划都使用它。Lua 可用[受限查询](factorio-profile-extensions.md#只读查询原始配方)获得相应的基础事实。
 
 ## 写一个只读分析工具
 

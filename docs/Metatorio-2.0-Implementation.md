@@ -53,7 +53,7 @@ flowchart TB
 | 原先遇到的问题 | 后果 | 本轮落点 |
 | --- | --- | --- |
 | 不同宿主在一笔编辑之后补选设备、裁切插件、再提升品质 | 可能读到下一版文档，撤销会拆开一笔用户操作 | [事务内一致性](../crates/metatorio-runtime/src/state/consistency.rs) |
-| 同一个项目的每条路径自行取设置、猜缓存是否有效 | 科技查询、候选、悬停、蓝图和复算可能看到不同世界 | [设置声明](../crates/metatorio-runtime/src/settings.rs)、[计算快照](../crates/metatorio-runtime/src/solve.rs)和[生命周期](../crates/metatorio-runtime/src/state/generations.rs) |
+| 同一个项目的每条路径自行取设置、猜缓存是否有效 | 科技查询、候选、悬停、蓝图和复算可能看到不同世界 | [设置声明](../crates/metatorio-runtime/src/settings.rs)、[计算快照](../crates/metatorio-runtime/src/solve.rs)和[生命周期](../crates/metatorio-runtime/src/state/world/guard.rs) |
 | 多条外供按顺序写入映射，目标却可以合法相加 | 拖动一个价格会改变最优解。把所有重排都重算仍然无法解释意图 | [供给身份与写入](../crates/metatorio-runtime/src/supply.rs)及[回归](../crates/metatorio-runtime/tests/external_prices.rs) |
 | 一个新能力要跨机制枚举、消息、宿主和多个 UI 再分派 | 多处重复的温度编辑与漏改 | 原生机制公开可操作的槽位，旧命令也由同一能力校验 |
 | 表面上只是新增一项分析指标，实际上可能成为定价的约束行 | 只改普通 LP 会使列生成选出错误列或漏解 | 对已有模型编译线性指标，新游戏使用独立的有限活动程序，拒绝未知语义 |
@@ -107,7 +107,7 @@ flowchart TB
 
 ### 3.2 让一次意图只产生一次提交
 
-[代际索引](../crates/metatorio-runtime/src/state/generations.rs)观察事务前后的真实差异，包括关联修复、导入、撤销和重做。编辑开始时获得 `EditGuard`。用户可以回到相同数值，旧编辑凭据不会复活。项目 ID 在会话中保留使用记录，关闭、另开、撤销和新分支不能意外占用原地址。失效的项目不保留整份内容。
+[World 变更记录](../crates/metatorio-runtime/src/state/world/guard.rs)观察事务前后的真实差异，包括关联修复、导入、撤销和重做。编辑开始时获得 `EditGuard`。用户可以回到相同数值，旧编辑凭据不会复活。项目 ID 在会话中保留使用记录，关闭、另开、撤销和新分支不能意外占用原地址。失效的项目不保留整份内容。
 
 | 跟踪对象 | 必须失效的例子 | 可继续使用的例子 |
 | --- | --- | --- |
@@ -128,7 +128,7 @@ flowchart TB
 
 - 重复添加返回已有 ID 和价格，不覆盖、不分配新 ID、不加历史。显式改价或批量设价才改变成本。将已有行改到另一条已定价的资源会报冲突。
 - 旧工程重复价格保留首次 ID 和排列位置，使用旧计算实际采用的末次单价。导入告知用户并保护原路径，需另存。不经过导入的非法快照直接报错。
-- 价格行重排不改变求解输入，不触发重算。多个目标仍可叠加，同一表达式的多个项也可能抵消。不能把价格去重应用到目标行。
+- 外供重排只调整显示。直接目标可以多条相加。同一条表达式中每种资源只能出现一次，旧档使用最后生效的系数，保留首项身份、报告冲突并保护原路径。不同表达式可以分别限制同一资源。
 
 这一项修复来自可构造反例。95 个路径样本按内容去重为 81 份，抽查的 1,591 条外供中没有发现真实重复。同一批中有大量重复目标。不能据此推断所有用户的历史文件都没有价格冲突。
 
@@ -136,13 +136,13 @@ flowchart TB
 
 [历史](../crates/metatorio-runtime/src/state/history.rs)目前直接保存 World 帧，单行编辑与结构修改共享未改的页。早期在文档上做可逆行替换的版本已经删除。针对历史淘汰、持有旧视图、撤销后分叉和跨作用域的行为测试已迁到 World。测量时要分别看首次重新分配实体和之后的连续撤销。
 
-文件队列在同一个 AppState 内串行确定保存路径和当前快照，序列化与磁盘写入不占用 Runtime 锁。写完只清除与快照一致的项目脏标记。「保存并关闭」遇到无路径、失败或中途修改时保留项目。曾复现关闭 A、打开使用相同文件内 ID 的 B、撤销两次，A 自动保存覆盖 B 的错误。现在会话保留已发出的项目地址。队列没有跨进程文件锁，独立应用同时改同一路径仍需外部协调。
+文件队列在同一个 AppState 内串行确定保存路径和当前快照，排队前固定工作区和项目代次。序列化、临时写入和内容检查移出 Runtime 锁，最终替换和更新绑定仍受锁保护。写完只清除与快照一致的项目脏标记。「保存并关闭」遇到无路径、失败或中途修改时保留项目。曾复现关闭 A、打开使用相同文件内 ID 的 B、撤销两次，A 自动保存覆盖 B 的错误。现在会话保留已发出的项目地址。队列没有跨进程文件锁，独立应用同时改同一路径仍需外部协调。
 
 ### 3.5 规划回写时怎样认出同一行
 
 [匹配代码](../crates/metatorio-runtime/src/auto_plan/existing.rs)只给手工行或选中行建索引。候选先按地点、机制种类、配方、机器等缩小范围，最后用完整配置逐字段比较。相同机器的燃料、温度、塔共享比例不能混同。这样可以扫描几十万条全枚举候选，免去逐条生成 Debug 字符串，宇宙规划也无需给每条带位置的机制生成 JSON 字符串。原来以文本表示作为相等判据还会区分正负浮点零。
 
-[写回代码](../crates/metatorio-runtime/src/state/plan.rs)处理自动规划和分析折点。相同多重集保留显示顺序。部分替换按原有顺序逐一匹配相同的启用行，只给新配置分配 ID。保留模式下只追加尚无启用记录的配置。旧实现普通工厂只要列表有一点变化就重新分配整张表的 ID。两个相同锅炉只换一个的反例里，幸存行从 #3 变成了 #11。现在 #3 的编辑仍然有效，#4 被删再撤销后旧草稿失效。回滚恢复 ID 和内容，代际继续前进。
+[写回代码](../crates/metatorio-runtime/src/state/world/plan.rs)处理自动规划和分析折点。相同多重集保留显示顺序。部分替换按原有顺序逐一匹配相同的启用行，只给新配置分配 ID。保留模式下只追加尚无启用记录的配置。旧实现普通工厂只要列表有一点变化就重新分配整张表的 ID。两个相同锅炉只换一个的反例里，幸存行从 #3 变成了 #11。现在 #3 的编辑仍然有效，#4 被删再撤销后旧草稿失效。回滚恢复 ID 和内容，代际继续前进。
 
 这里刻意保留了一项历史差异。开启「保留已有机制」后，普通工厂会排除与停用行完全相同的自动候选，显式启用的同配置仍参与。宇宙工厂保留停用草稿，允许为同配置另建一条启用行，已启用的副本会复用。原来的普通工厂排除测试和 [宇宙回写测试](../crates/metatorio-runtime/tests/universe_parity.rs)分别约束了这两种行为。五组双向货运和启用副本对照见[航线测试](../crates/metatorio-runtime/tests/column_gen_bench/preserved_universe.rs)。若统一禁用语义，建议引入明确的「禁止规划选取」意图，迁移前先给老工程预览差异。
 
@@ -275,7 +275,7 @@ flowchart TB
 
 交叉审查发现早期 Rust 回调拿到了可修改的 `Evaluation`。它能误设近似授权或去掉预览版本要求。现在公开给回调的是[不可重配的请求](../crates/metatorio-activity-io/src/presentation.rs)，返回值绑定到这次调用的生命周期。两条编译失败测试覆盖授权改写和跨次缓存。原生 Rust 插件仍有进程权限，这个接口约束的是正常使用时的误操作。
 
-另一个反例来自只装部分插件的宿主。若按显示顺序优先打开可编辑示例，首次进入面板可能执行脚本。当前由宿主显式选定启动示例，默认发行配置选黄铜。保留 ID `catalog` 要求内置解码器，不能用同名自定义回调占位。错误清单使该组原生加载器不可用，发现和点名调用都会报错。内置目录复算与联合试算仍可进行，普通工厂、内置检查器也保持可用。重新加载清单需重启。查看[装配测试](../crates/metatorio-activity-io/src/loaders/tests.rs)、[原生恢复测试](../crates/metatorio-native/src/process/tests/bundle.rs)、[浏览器重放](../metatorio-app/tests/activity-project-browser.cjs)和[MCP 联合复算](../crates/metatorio-shell/src/mcp/activities/tests/exchange.rs)。
+另一个反例来自只装部分插件的宿主。若按显示顺序优先打开可编辑示例，首次进入面板可能执行脚本。当前由宿主显式选定启动示例，原生试算台默认选择内置黄铜，Web 的默认加载器为 `catalog`。保留 ID `catalog` 要求内置解码器，不能用同名自定义回调占位。错误清单使该组原生加载器不可用，发现和点名调用都会报错。内置目录复算与联合试算仍可进行，普通工厂、内置检查器也保持可用。重新加载清单需重启。查看[装配测试](../crates/metatorio-activity-io/src/loaders/tests.rs)、[原生恢复测试](../crates/metatorio-native/src/process/tests/bundle.rs)、[浏览器重放](../metatorio-app/tests/activity-project-browser.cjs)和[MCP 联合复算](../crates/metatorio-shell/src/mcp/activities/tests/exchange.rs)。
 
 ### 4.6 Factorio 的规则副本与游戏内接口
 
@@ -289,11 +289,11 @@ Py 的[互操作代码](https://github.com/pyanodon/pyalienlife/blob/f8a059b9f64
 
 [数据发布](../crates/metatorio-shell/src/app/cache.rs)也需跟着变。原型解析、图标处理及文件准备在运行时锁外完成。同一个上下文的旧加载不能覆盖后来安装或删除，多个导出有各自的临时目录。外部路径不递归复制父目录，只接收预期的游戏资产。替换图标前先完成准备，交换失败尝试恢复并保留恢复位置。不会把空目录、清单或任意 JSON 误认成可用的 Factorio 游戏。完整 dump 的派生副本增加存储和装载量，尚未做跨副本结构共享。
 
-进一步实现了可安装的[伴随 Mod](../example/extensions/factorio-bridge/README.md)。游戏内提供者按自己的 Mod 名注册 `collect_v1`，交付当前势力的已决选择。玩家用 `/metatorio-profile` 点名期望的提供者。漏装、多装、意见冲突、近似且不支持的影响会显式暴露，避免导出一个看起来完整的空结果。最终还要由 Rust 核对所选 dump、规则和写入冲突。
+游戏内有两种[伴随 Mod 接口](../example/extensions/factorio-bridge/README.md)。已决规则由 `metatorio-profile:<mod>` 的 `snapshot_v1` 提供。可改选的采集用 `metatorio-capture:<mod>` 的 `capture_v1`，可附加 `translations_v1`。桥 `metatorio-export` 分别提供 `collect_v1` 与 `collect_capture_v1`，对应玩家命令 `/metatorio-profile` 与 `/metatorio-capture`。漏装、多装、意见冲突或不支持的影响应明确报告。最终由 Rust 核对所选 dump、规则和写入冲突。
 
 [真实游戏回放](../tests/factorio/profiles.py)在独立目录启动 Factorio 2.1.28，加载两个分开的规则提供者。在同一张新地图的第 2 tick，`player` 和 `workshop` 的基础上下文均为 `1463d1a01e1f3c23`，导出副本为 `3cafb6ef48a79163` 与 `2b6dec520e3c2118`。两边每秒 6 齿轮都需要 4 台机器，Rust 解分别需要每秒 9 和 18 铁板。提供者换序不改变结果，游戏侧拒绝十组错误调用，另两组冲突或含未知规则的文件被 Rust 拒绝。
 
-这里通过游戏内远程接口自动化，未模拟玩家敲命令。原始上下文和存档标签由调用者提供，提供者也必须可信。没有连到实际 Py 存档。设备替换、隐藏塔、事件状态、动态表面和跨 Mod 兼容不能用两个加成字段概括。采集方应在无法完整表示选择时阻止导出，后续逐类添加可对照的能力。
+前期的双势力实验走游戏远程接口，未模拟玩家敲命令。原始上下文和存档标签由调用者提供，提供者须可信。随后已用真实 Py 模组组合和隔离势力核验[采集、改选、替换、隐藏塔和蓝图](Metatorio-2.0-Py-TURD.md)。保留脚本事件、动态表面及跨 Mod 的边界说明，未使用玩家存档。
 
 ### 4.7 外部机制能否和已有机器争夺生产份额
 
@@ -333,7 +333,7 @@ Factorio 里有的候选可以由一个配方组加一整张效果模板表达�
 - [候选家族](../crates/metatorio-runtime/src/auto_plan/families.rs)共用设备、各类品质、插件、塔及部分空槽的选择规则。效果模板共享，不同地点和品质分别记录已入模列。
 - [定价器](../crates/metatorio-runtime/src/column_gen/pricing.rs)对能分离的固定配方保留标量快速计算。显式燃料、同键回流、热缓冲和采矿等需要直接展开。动态支持集合取所有可能组合的并集，通过代表列补齐所需温度转换。展开列缓存有容量上限。
 - [运输](../crates/metatorio-runtime/src/column_gen/transport.rs)与[实际运载](../crates/metatorio-runtime/src/universe/cargo.rs)共用系数。某个星球运力价格为负时，还须考虑未被显式提到的可运物品与品质。稀疏报价要检查产出、投入和运力的有利方向。
-- [预算投影](../crates/metatorio-runtime/src/column_gen/limits.rs)先判断普通工厂是否有已证明的定价路径。机器总量、指定机器、外供、外购成本及机器、配方、外供的线性组合可进入硬约束定价。按候选组存额外行系数，避免每种组合分配一份。行贡献在两阶段同时存在。不能假定无预算时的可达裁剪仍然有效。有不支持的量、软约束或宇宙侧额外预算时退回完整建模。低层接口直接报不支持，不能悄悄丢一行。
+- [预算投影](../crates/metatorio-runtime/src/column_gen/limits.rs)先判断普通和宇宙工厂是否有已证明的定价路径。机器总量、指定机器、外供、外购成本及机器、配方、外供的线性组合可进入硬约束定价。按候选组存额外行系数，避免每种组合分配一份。行贡献在两阶段同时存在。不能假定无预算时的可达裁剪仍然有效。宇宙工厂按地点计算。涉及尚未支持的量或软约束时退回完整建模。低层接口直接报不支持，不能悄悄丢一行。
 
 “全量”指用户所选范围内的合法装填。`40e76e3d` 和 `c9e6f02e` 已撤销旧的 16、24 和 1024 个组合阈值。装填按物理顺序流式生成，列生成与报价可合并经过等价校验的代表，保留禁用项和分页位置。高槽数仍可能引发组合爆炸，尤其是明确要求全部实体或出现大量不同效果时。用户配置的机器候选数、塔预设、品质和可达性仍决定搜索范围。见 [Py 验证](Metatorio-2.0-Py-TURD.md)。
 
@@ -418,7 +418,9 @@ Factorio 里有的候选可以由一个配方组加一整张效果模板表达�
 
 另有两类数值边界。`x = 10⁹` 且 `x − y = 10⁻⁹` 在该量级用两个 `f64` 无法表示，复核不能通过。在较早一轮生成的四份 SE 宇宙档中，分别保存了 83、84、116、163 条机制。把当时的浮点前沿坐标写成硬预算后，改用 SoPlex 精确重解都不可行。独立检查行组合，按 `Ax ≤ b, x ≥ 0` 表示，等式乘子自由，其余乘子非负，得到 `yA ≥ 0` 且 `yb < 0`。按电力归一化的矛盾分别约为 5.02×10⁻¹⁵、1.54×10⁻¹⁴、4.15×10⁻¹⁴、1.99×10⁻¹⁵ MW。这些是特定行组合给出的矛盾量，不能解读为最小松弛量。结论限于当时的活动集和系数，不外推到全候选或 §5.6 后一次生成的四份档（83、82、82、80 条机制）。按默认浮点容差回放成功与这个结论可以同时成立。没有替用户加松弛量。以后若要生成有余量的规划预算，余量应由用户选择并写入预算，另列它对成本的影响。
 
-### 5.8 单后端测试也揭示了回归
+### 5.8 前期单后端对照记录
+
+以下记录是切换测试门槛前的基线结果，保留用于解释当时的失败。现在自动规划测试统一要求 `highs`，纯 microlp 构建不会再跑同一组规划样本。
 
 在从补丁取出的副本上，分别只启用 HiGHS 和 microlp，测试活动目录、Lua、黄铜、命令行和宿主。额外覆盖真实游戏数据的整条 MCP 自动规划链。这组比只测计算层的样本更难。测试目标包括蓝色电路、火箭、太空时代多地物流与重度模组。
 
@@ -503,7 +505,7 @@ Windows、Core Ultra 7 155H、Intel Arc、Vulkan，release，1280 × 800 离屏�
 
 1. 从 [Extensions](../crates/metatorio-shell/src/extensions.rs) 进入 [ecs-app](../vendor/ecs-app/) 和 [加载器](../crates/metatorio-activity-io/src/loaders.rs)。先看冲突、依赖、可选能力和失败隔离，随后沿[独立游戏的例子](../crates/metatorio-foundry/)看一个插件要实现什么。
 2. 从 [Program](../crates/metatorio-solver/src/activities.rs)、[调用与验证](../crates/metatorio-activity-io/src/presentation.rs)、[版本](../crates/metatorio-activity-io/src/revision.rs)、[保存恢复](../crates/metatorio-activity-io/src/project.rs)看同一份编译数据如何被消费。再看 [Lua](../crates/metatorio-lua/) 如何避免在定价热路径执行脚本。
-3. 分开检查设置继承、代际、撤销、导入与冲突处理。相关源码入口是 [settings](../crates/metatorio-runtime/src/settings.rs)、[generations](../crates/metatorio-runtime/src/state/generations.rs) 和 [project_io](../crates/metatorio-shell/src/app/project_io/)。把旧工程另存再打开，确认未误接管原始路径。
+3. 分开检查设置继承、代际、撤销、导入与冲突处理。相关源码入口是 [settings](../crates/metatorio-runtime/src/settings.rs)、[World guard](../crates/metatorio-runtime/src/state/world/guard.rs) 和 [project_io](../crates/metatorio-shell/src/app/project_io/)。把旧工程另存再打开，确认未误接管原始路径。
 4. 单独审查 [Factorio 的候选和快速报价](../crates/metatorio-runtime/src/column_gen/)、[能源](../crates/metatorio-core/src/energy.rs)、[蓝图](../crates/metatorio-blueprint/src/dense/operating_point.rs)和[列生成回归](../crates/metatorio-runtime/tests/column_gen_bench/)。这组有意修正可能改变旧解，应与编辑重排不改变成本的约束分别验证。
 5. 比较 [Rust 编辑器](../crates/metatorio-native/src/)、[Web 状态](../metatorio-app/src/lib/runtime/store.svelte.ts)及 [MCP](../crates/metatorio-shell/src/mcp/) 对同一组命令的使用。宿主不应复制物理规则。绑定以 Rust 导出及 `pnpm bindings:check` 为准。
 
@@ -550,7 +552,7 @@ python -B example/extensions/etching-lab/verify.py --cli $cli
 
 浏览器独立回放使用 Playwright Chromium，需要本机可用的浏览器和 Node 模块。桌面烟测使用实际 WebView2。涉及本地原型和旧存档的试验另需提供数据。详见[原生渲染](native-editor.md)、[游戏内验证](../example/extensions/factorio-bridge/README.md)、[导出回放](../metatorio-app/tests/saved-universe-export-browser.cjs)和[列生成回归入口](../crates/metatorio-runtime/tests/column_gen_bench.rs)。独立测试与整仓测试会重叠，不可相加为不重复的测试数。
 
-另有两组单后端构建可以复查 5.8 节所述的边界。第二条保留已知的失败，不作为正常启动应用的前置步骤。两个输出目录分开时不要共用游戏测量和本地回归的输出路径。
+以下命令复核现有单后端配置。第一条包含自动规划样本，第二条仅覆盖该构建能运行的其余用例。两份总数因启用的功能不同不能直接比较。早期失败样本见 5.8 节。
 
 ```powershell
 $packages = '-p','metatorio-activity-io','-p','metatorio-lua','-p','metatorio-foundry','-p','metatorio-headless','-p','metatorio-shell'
@@ -572,7 +574,7 @@ cargo test --locked --release --no-default-features --features microlp -p metato
 | --- | --- |
 | 默认 Rust 工作区 | 源码稳定后运行 `cargo test --workspace --locked --offline --no-fail-fast`，121 组结果共 **1,692 项通过、0 项失败、48 项忽略**，进程退出码为 0。前一轮运行期间补过回归，两轮总数一致。只计最后一轮 |
 | 精简后端构建 | 关闭默认特性，只启用 microlp。release 下的运行时、求解器、活动目录、Lua 和黄铜五个包共通过 560 项，忽略 19 项。这个组合没有启用 HiGHS 列生成 |
-| 干净副本 | 从基线与补丁恢复源码，用独立目标目录测试活动目录、Lua、黄铜、命令行和宿主。仅 HiGHS 通过 348 项、忽略 15 项。**仅 microlp 通过 289 项、失败 57 项、忽略 13 项**，失败分布和基线差异见 5.8 节 |
+| 前期干净副本 | 从基线与补丁恢复源码，用独立目标目录测试活动目录、Lua、黄铜、命令行和宿主。仅 HiGHS 通过 348 项、忽略 15 项。**仅 microlp 通过 289 项、失败 57 项、忽略 13 项**，失败分布和基线差异见 5.8 节 |
 | 加载器隔离 | 从开发指南提取独立清单，临时运行织带程序。不带 Factorio、洗矿样例和任何前端代码。独立黄铜问题共 256 个，见 4.3 节。新增的蚀刻液扩展通过 82 次命令行请求 |
 | 列生成和实机回归 | release 下 `column_gen_bench` 常规 26 项通过、5 项忽略，另选跑其中的史诗电路全枚举、预算处理器和六地点计时。独立选跑黄铜管道、外部 Lua 洗矿、插入器交接、SE 燃料和蒸汽共 5 项。另有 9 项检查器测试，包括 SE 多页 MCP 实际数据 |
 | 游戏内交叉验证 | Factorio 2.1.28。两种势力规则和 10 例导出拒绝。两组 55、135 条供电记录。基础、品质、太空时代三个配置的重量逐个比对 252、256、342 项。游戏安装与原始导出不随代码分发 |
@@ -595,7 +597,7 @@ cargo test --locked --release --no-default-features --features microlp -p metato
 
 | 试过的办法 | 暴露的问题 | 这轮采用的处理 |
 | --- | --- | --- |
-| 用另一个 World 镜像可编辑文档 | 重新建立投影要付出复制和身份映射成本，运行期句柄也需要属主 | 文档维持权威。装配时采用 ecs-app，行编辑带代际，计算按需投影 |
+| 用另一个 World 镜像可编辑文档 | 重建会丢失只存在于 World 的组件并引入双写 | 将文档和历史都放入 World，装配使用 ecs-app，计算按需冻结 |
 | 重排后重算外供成本 | 存在两个相互矛盾的当前价格，重排本身变成了定价操作 | 写入时强制唯一，旧档按历史生效价迁移并提示，重排只影响显示 |
 | 把预览当作编译交换格式 | 为联合求解重复映射整张稀疏表。若改用稀疏解还会漏掉未选的替代路线 | 直接传递完整编译程序。预览、解和导出具有不同权限 |
 | 只比全量和快速路径 | 两条路径都可能把待机功率或可达性算错 | 保留独立展开、手算、外部有理数对照和游戏测量 |
@@ -605,7 +607,7 @@ cargo test --locked --release --no-default-features --features microlp -p metato
 
 ### 8.2 对原报告未决项的答复
 
-- **P0-1 至 P0-3。** 目前持久化身份、运行期代际、编译后的矩阵行号不可混用。允许组合的范围由游戏决定。在带工具、燃料和地点限制的原生机制上，还需要统一拒绝路径和作者可读的诊断。若今后同一对象上出现许多独立作者维护、可任意增减的常驻组件，再比较稀疏存储和 World。在做决定之前先做一次跨工程复制、撤销、未知引用恢复的往返测试。
+- **P0-1 至 P0-3。** 持久化身份、运行期代际、编译后的矩阵行号不可混用。原型和文档已使用独立 World。复制与撤销能够重映射会话链接，未知组件的持久化、跨项目引用和版本迁移仍需独立协议。先要求两个不同的作者实现同一组跨工程恢复测试。
 - **P0-4 至 P0-6。** 有限连续活动可以完整复用。Factorio 的隐式组合需要保留专用枚举和报价，对已知指标共同计算成本与约束贡献。不能推断任意一个普通回调可以安全参加剪枝。涉及动态状态、脚本与近似排名，须先界定合法候选、整列影响、版本以及不支持时的行为。当前版本能防止一批旧回执写回，无法检查提供者刻意隐瞒依赖或谎报精确。
 - **P0-7。** `.mactivity` 支持取回原文和冻结复算。没有实现对任意未知组件的跨工程安全复制、重命名和引用修复。Factorio 的规则副本也需要保留对应数据上下文。归档和模型指纹均不能代替来源认证。
 - **P1-1 至 P1-3。** 设备分数、催化剂周转、初装、切换时间、批次和共享工具需要分开建模。当前连续解不能证明系统能从空库存启动。占地指标、物流实际面积与建造成本不可互换。互斥覆盖要求显式解决冲突，对于新种类的叠加效果仍需提供者定义顺序、单位和合并规则。
@@ -614,7 +616,7 @@ cargo test --locked --release --no-default-features --features microlp -p metato
 
 ### 8.3 下一阶段，按价值排序
 
-1. **找一个真实 Mod 作者交付一条完整规则。** 优先拿 Py 的一个 TURD 或 SE 的一条受限设备规则做版本化样本。用伴随 Mod 导出两个不同势力、两个互斥选择和一个无法表达的效果。要求作者能在不改核心的情况下解释支持范围，分别核对手选、自动候选、报价、预览、保存重开和导出。现有示例只验证了协议，未完成整包 Py、SE、K2SE 或 Minecraft 的适配。
+1. **让独立的 Mod 作者检验现有接口。** Py TURD 已完成一轮真实接入。下一步可从 SE 选一条涉及地点和受限设备的规则，与另一份规则组合，核对手选、自动候选、报价、预览、保存重开和导出。重点记录哪些语义仍需改动宿主，以及外部作者能否自行解释拒绝或近似的原因。尚无完整 SE、K2SE 或 Minecraft 适配。
 2. **再决定脚本能否贡献隐式候选。** 以一族可验证的有限设备变体开始，明确每个约束行、依赖、单位和失败条件。小模型必须可枚举，逐列比较展开和两阶段定价。缺少可信报价时使用能承载的完整模型，超出可承载范围就返回原因。实测证明跨请求重复编译是瓶颈后，再考虑按原文与规则版本共享有容量上限的只读快照。
 3. **下一块原生迁移选高频的机制配置与规划结果回填。** 让同一个真实项目在两端走完编辑、弹窗冲突、撤销、重做、切换数据、后台结果拒收与另存。记录重复维护量、首个可操作帧、输入法和无障碍表现。同时保留 Web 的完整蓝图、网络和复杂视图。达到同等功能覆盖后再裁剪 IPC 和旧界面。
 4. **冻结协议前做独立兼容评审。** 选择一个只拿到开发指南和公开样例的真实外部开发者，验证依赖可取得、错误可解释、扩展失效后数据可找回、原型与规则版本可重现。单独处理可分发示例资源、安装器和升级回滚。本轮没有签名、发布或向远程仓库推送。
