@@ -21,12 +21,13 @@ use metatorio_data::types::Effect;
 use metatorio_solver::{AIndexMap, AIndexSet, control};
 
 mod loadouts;
-use crate::auto_plan::families::{Activity, Load, Operation, Slots, visit_families};
+use crate::auto_plan::families::effects::exclusions;
+use crate::auto_plan::families::{Activity, Load, Operation, Slots, Unranked, visit_families};
 use crate::auto_plan::{
     EnumerateOptions, fluids::LocalInputs, prepare_candidates, quality_name, recipe_unlocked,
 };
 pub(super) use loadouts::EffectCache;
-use loadouts::{Replay, exclusions};
+use loadouts::Replay;
 
 #[derive(Debug, Clone)]
 struct ComboCandidate {
@@ -98,6 +99,7 @@ pub(super) struct PricingGroup {
     // Effective effects and slot counts are identical across recipe qualities.
     // Only the membership of the restricted master varies.
     combos: Arc<[ComboCandidate]>,
+    unranked: Option<Arc<[Unranked]>>,
     added: Vec<bool>,
     expanded: Vec<PricingSlot>,
     kernel: PricingKernel,
@@ -116,8 +118,12 @@ impl PricingGroup {
         let modules = match load {
             Some(load) => load.materialize(&self.allowed_modules),
             None => {
-                let ordinal = self.combos.get(idx).map_or(idx, |c| c.ordinal);
-                self.slots.materialize(ordinal, &self.allowed_modules)
+                if let Some(rows) = &self.unranked {
+                    rows[idx].materialize(&self.allowed_modules)
+                } else {
+                    let ordinal = self.combos.get(idx).map_or(idx, |c| c.ordinal);
+                    self.slots.materialize(ordinal, &self.allowed_modules)
+                }
             }
         };
         let module_config = ModuleConfig {
@@ -324,6 +330,7 @@ fn compile_recipe(
 
 pub(super) struct SeedSet {
     pub seeds: Vec<Mechanic>,
+    pub unavailable: Option<String>,
     pub groups: Vec<PricingGroup>,
     pub recipe_seed_links: Vec<(usize, usize)>,
     pub raw_full_candidates: usize,
@@ -361,14 +368,16 @@ pub(super) fn enumerate_cached(
     inputs: LocalInputs<'_>,
     cache: &mut EffectCache,
 ) -> SeedSet {
+    let mut probe = crate::auto_plan::Enumeration::for_solve();
     let (environment, mut seeds, mut local) =
-        prepare_candidates(store, ctx, options, Some(accessibility), false, inputs);
+        prepare_candidates(store, ctx, options, Some(accessibility), &mut probe, inputs);
     let mut groups = Vec::new();
     let mut recipe_seed_links = Vec::new();
     let mut conversion_keys = HashSet::new();
     let mut raw_full_candidates = 0usize;
     let mut total_unique_candidates = 0usize;
     let mut machine_search = crate::auto_plan::MachineSearch::default();
+    let mut unavailable = probe.into_failure();
 
     if !local.disabled().is_empty() {
         seeds.retain(|mechanic| !local.disabled().contains(&mechanic));
@@ -383,7 +392,11 @@ pub(super) fn enumerate_cached(
         &environment,
         |name| recipe_unlocked(store, accessibility, name),
         |family| {
-            local.observe(ctx, &family);
+            if unavailable.is_some() {
+                return;
+            }
+            let first_seed = seeds.len();
+            let first_group = groups.len();
             let disabled = local.disabled();
             family.record_machines(&mut machine_search);
             let module_effects: Vec<_> = family
@@ -438,15 +451,26 @@ pub(super) fn enumerate_cached(
                     let q = i / family.fuels.len();
                     let fuel = &family.fuels[i % family.fuels.len()];
                     let activity = family.activity(ctx, q);
-                    let loadouts::Table { combos, replay } = common.clone().unwrap_or_else(|| {
+                    let table = common.clone().unwrap_or_else(|| {
                         compile(exclusions(
-                            disabled,
+                            disabled.iter().copied(),
                             &activity,
                             &family.machine,
                             beacons,
                             fuel.as_deref(),
                         ))
                     });
+                    let loadouts::Table {
+                        combos,
+                        replay,
+                        unranked,
+                    } = match table {
+                        Ok(table) => table,
+                        Err(reason) => {
+                            unavailable = Some(reason);
+                            return;
+                        }
+                    };
                     if combos.is_empty() {
                         continue;
                     }
@@ -477,6 +501,7 @@ pub(super) fn enumerate_cached(
                         expanded: Vec::new(),
                         added: vec![false; combos.len()],
                         slots: family.slots,
+                        unranked,
                         replay,
                         combos,
                     };
@@ -495,6 +520,31 @@ pub(super) fn enumerate_cached(
                     }
                 }
             }
+            // Only fully equivalent loadouts can share a thermal witness.
+            // In particular, an unrankable family must not replay physical
+            // loads to prove that an always-zero catalyst has no output.
+            local.observe(ctx, &family, |check| {
+                let cited = &groups[first_group..];
+                if cited.iter().any(|g| g.replay.is_some()) {
+                    family.visit_candidates(ctx, check);
+                    return;
+                }
+                for row in &seeds[first_seed..] {
+                    if !check(row.clone()) {
+                        return;
+                    }
+                }
+                for group in cited {
+                    for (i, &added) in group.added.iter().enumerate() {
+                        if i % 256 == 0 && control::check_cancelled().is_err() {
+                            return;
+                        }
+                        if !added && !check(group.materialize(i)) {
+                            return;
+                        }
+                    }
+                }
+            });
         },
     );
 
@@ -505,6 +555,7 @@ pub(super) fn enumerate_cached(
     total_unique_candidates = total_unique_candidates.saturating_add(seeds.len() - before);
     SeedSet {
         seeds,
+        unavailable,
         groups,
         recipe_seed_links,
         raw_full_candidates,

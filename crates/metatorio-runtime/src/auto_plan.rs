@@ -235,8 +235,9 @@ pub fn enumerate_with_coverage(
         ctx,
         options,
         accessibility,
-        recipes_only,
+        &mut Enumeration::physical_rows(recipes_only),
         Default::default(),
+        None,
     )
 }
 
@@ -245,11 +246,13 @@ pub(crate) fn enumerate_with_inputs(
     ctx: &Context,
     options: &EnumerateOptions,
     accessibility: Option<&Accessibility>,
-    recipes_only: bool,
+    enumeration: &mut Enumeration,
     inputs: fluids::LocalInputs<'_>,
+    location: Option<&metatorio_core::Location>,
 ) -> CandidateSet {
+    let recipes_only = enumeration.recipes_only();
     let (environment, fixed, mut local) =
-        prepare_candidates(store, ctx, options, accessibility, recipes_only, inputs);
+        prepare_candidates(store, ctx, options, accessibility, enumeration, inputs);
     let mut set = CandidateSet::default();
     families::visit_families(
         store,
@@ -263,11 +266,13 @@ pub(crate) fn enumerate_with_inputs(
         },
         |family| {
             if !recipes_only || matches!(family.operation, families::Operation::Recipe { .. }) {
-                if !recipes_only {
-                    local.observe(ctx, &family);
-                }
                 family.record_machines(&mut set.machine_search);
-                family.enumerate(ctx, &mut set.mechanics);
+                if !enumeration.defer(ctx, &family, &mut local, location) {
+                    if !recipes_only {
+                        local.observe(ctx, &family, |check| family.visit_candidates(ctx, check));
+                    }
+                    family.enumerate(ctx, &mut set.mechanics);
+                }
             }
         },
     );
@@ -286,12 +291,12 @@ pub(crate) fn prepare_candidates<'a>(
     ctx: &Context,
     options: &EnumerateOptions,
     accessibility: Option<&Accessibility>,
-    recipes_only: bool,
+    enumeration: &mut Enumeration,
     mut inputs: fluids::LocalInputs<'a>,
 ) -> (SurfaceEnvironment, Vec<Mechanic>, fluids::LocalInputs<'a>) {
     let mut environment = SurfaceEnvironment::new(store, options);
     let mut fixed = Vec::new();
-    if !recipes_only {
+    if !enumeration.recipes_only() {
         enumerate_simple(store, ctx, options, &environment, &mut fixed);
         environment.fixed_search = enumerate_energy(store, ctx, options, &environment, &mut fixed);
         enumerate_tiles(store, ctx, options, &mut environment, &mut fixed);
@@ -303,6 +308,7 @@ pub(crate) fn prepare_candidates<'a>(
         &mut environment,
         &mut fixed,
         &mut inputs,
+        enumeration,
     );
     (environment, fixed, inputs)
 }
@@ -736,6 +742,8 @@ pub(crate) fn beacon_variants(
 pub(crate) mod existing;
 pub(crate) mod families;
 pub(crate) mod fluids;
+mod for_solve;
+pub(crate) use for_solve::Enumeration;
 
 // ── 简单机制（无机器/插件） ───────────────────────────────────────
 

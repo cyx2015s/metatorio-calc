@@ -27,12 +27,10 @@ pub(crate) struct LocalInputs<'a> {
 }
 
 impl<'a> LocalInputs<'a> {
-    #[cfg(feature = "highs")]
     pub(crate) fn retained(&self) -> &[&'a Mechanic] {
         &self.retained
     }
 
-    #[cfg(feature = "highs")]
     pub(crate) fn disabled(&self) -> &[&'a Mechanic] {
         &self.disabled
     }
@@ -283,6 +281,7 @@ pub(super) fn bind(
     environment: &mut SurfaceEnvironment,
     fixed: &mut Vec<Mechanic>,
     inputs: &mut LocalInputs<'_>,
+    enumeration: &mut Enumeration,
 ) {
     let store = ctx.prototype;
     let mut thermal = Vec::new();
@@ -324,7 +323,7 @@ pub(super) fn bind(
             options,
             environment,
             |name| access.is_none_or(|a| recipe_unlocked(store, a, name)),
-            |family| inputs.observe(ctx, &family),
+            |family| enumeration.probe_grades(ctx, &family, inputs),
         );
         grew = false;
         for &(id, s) in &thermal {

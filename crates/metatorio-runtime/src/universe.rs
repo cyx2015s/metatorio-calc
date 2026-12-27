@@ -435,6 +435,7 @@ pub(crate) fn build_universe_problem(
         universe,
         accessibility,
         universe.budgets.iter().map(|b| &b.metric),
+        &crate::auto_plan::Enumeration::Physical,
     )
 }
 
@@ -445,9 +446,17 @@ pub(crate) fn build_universe_problem_with_metrics<'a>(
     universe: &UniverseDocument,
     accessibility: &metatorio_core::Accessibility,
     metrics: impl IntoIterator<Item = &'a crate::analysis::Indicator>,
+    enumeration: &crate::auto_plan::Enumeration,
 ) -> Result<UniverseProblem, String> {
     let locations = used_locations(store, universe, accessibility, metrics);
-    build_in_locations(store, project, universe, accessibility, locations)
+    build_in_locations(
+        store,
+        project,
+        universe,
+        accessibility,
+        locations,
+        enumeration,
+    )
 }
 
 fn build_in_locations(
@@ -456,6 +465,7 @@ fn build_in_locations(
     universe: &UniverseDocument,
     accessibility: &metatorio_core::Accessibility,
     locations: BTreeSet<Location>,
+    enumeration: &crate::auto_plan::Enumeration,
 ) -> Result<UniverseProblem, String> {
     crate::validate::universe_profile(store, universe, false, &[]).map_err(|e| e.to_string())?;
     let base = make_game_state_with_accessibility(store, project, accessibility);
@@ -474,7 +484,11 @@ fn build_in_locations(
         }
         let expanded = match &entry.mechanic {
             LocatedMechanic::Local(local) => {
-                crate::validate::configured_machine(store, entry.id, &local.mechanic)
+                if entry.id.0 % 256 == 0 {
+                    crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
+                }
+                let actual = enumeration.physical(entry.id, &local.mechanic);
+                crate::validate::configured_machine(store, entry.id, &actual)
                     .map_err(|e| e.to_string())?;
                 let game = env_games.entry(local.location.clone()).or_insert_with(|| {
                     let (planet, surface) = environment_for(&local.location);
@@ -483,12 +497,12 @@ fn build_in_locations(
                     g
                 });
                 let context = Context::new(store, game);
-                metatorio_core::expand::expand([(0usize, &local.mechanic)], &context)
+                metatorio_core::expand::expand([(0usize, actual.as_ref())], &context)
                     .variables
                     .into_iter()
                     .map(|v| {
                         let pen = crate::solve::recipe_item_flow_penalty(
-                            &local.mechanic,
+                            &actual,
                             &v.flow,
                             &project.settings.orbital_transport_costs,
                         );
@@ -604,13 +618,23 @@ pub(crate) fn solve_universe_inner(
     universe: &UniverseDocument,
     accessibility: &metatorio_core::Accessibility,
     session: Option<&metatorio_solver::EditSession>,
-    witnesses: Option<&mut Vec<MechanicId>>,
+    support: Option<(&crate::auto_plan::Enumeration, &mut Vec<MechanicId>)>,
     progress: impl FnMut(metatorio_solver::ProblemSize),
 ) -> Result<UniverseSolveResult, String> {
     crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
     crate::validate::indicators(store, universe.budgets.iter().map(|b| &b.metric), true)
         .map_err(|e| e.to_string())?;
-    let (problem, mapping, _) = build_universe_problem(store, project, universe, accessibility)?;
+    let (problem, mapping, _) = build_universe_problem_with_metrics(
+        store,
+        project,
+        universe,
+        accessibility,
+        universe.budgets.iter().map(|b| &b.metric),
+        support
+            .as_ref()
+            .map_or(&crate::auto_plan::Enumeration::Physical, |(rows, _)| *rows),
+    )?;
+    let witnesses = support.map(|(_, ids)| ids);
     let cooling = witnesses
         .as_ref()
         .map(|_| {

@@ -435,6 +435,7 @@ pub(crate) fn solve_factory_columns(
     let retained = inputs.retained().to_vec();
     let t_enum = Instant::now();
     let pricing::SeedSet {
+        unavailable,
         seeds: mut active_mechanics,
         mut groups,
         recipe_seed_links,
@@ -442,6 +443,9 @@ pub(crate) fn solve_factory_columns(
         total_unique_candidates,
         machine_search,
     } = enumerate_seed_and_groups(store, ctx, options, accessibility, inputs);
+    if let Some(reason) = unavailable {
+        return Err((reason, Vec::new()));
+    }
     crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
     let missing =
         crate::auto_plan::existing::additions(retained.iter().copied(), &active_mechanics);
@@ -1137,6 +1141,7 @@ pub fn solve_universe_autoplan_column_gen(
         // 宇宙工厂使用精简种子（仅无插件塔空槽），所有插件/插件塔组合与星际货运均延迟定价；
         // 随后基于纯图论前向深度分层将回边与纯耗散空槽列也退回定价组，保持前向骨架行集稳定。
         let pricing::SeedSet {
+            unavailable,
             seeds,
             groups,
             recipe_seed_links,
@@ -1153,6 +1158,9 @@ pub fn solve_universe_autoplan_column_gen(
             pricing::enumerate_cached(store, &ctx, &options, accessibility, inputs, &mut cache)
         };
         crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
+        if let Some(reason) = unavailable {
+            return Err((reason, Vec::new()));
+        }
         raw_full_candidates = raw_full_candidates.saturating_add(loc_raw);
         total_unique_candidates = total_unique_candidates.saturating_add(loc_unique);
         machine_search.merge(loc_search);

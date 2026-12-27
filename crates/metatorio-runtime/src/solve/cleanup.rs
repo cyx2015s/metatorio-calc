@@ -108,7 +108,7 @@ impl AnalysisSnapshot {
                     doc,
                     &access,
                     Some(&snapshot.edit_sessions.universe),
-                    removing.then_some(&mut hints),
+                    removing.then_some((&crate::auto_plan::Enumeration::Physical, &mut hints)),
                     |_| {},
                 )
                 .map_err(RuntimeError::InvalidValue)?;

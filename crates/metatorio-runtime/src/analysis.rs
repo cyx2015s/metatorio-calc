@@ -291,6 +291,11 @@ impl AnalysisSnapshot {
         } else {
             crate::validate::indicators(store, saved.iter().map(|b| &b.metric), located)?;
         }
+        let mut enumeration = if candidates && matches!(query, AnalysisQuery::Frontier { .. }) {
+            crate::auto_plan::Enumeration::for_solve()
+        } else {
+            crate::auto_plan::Enumeration::physical_rows(quote)
+        };
         let mut search = AnalysisSearch {
             candidates,
             ..Default::default()
@@ -317,7 +322,7 @@ impl AnalysisSnapshot {
                         &context,
                         &access,
                         &options,
-                        quote,
+                        &mut enumeration,
                         |_, _| {},
                     )?;
                     search.planning_notices = all.machine_search.notices();
@@ -342,8 +347,15 @@ impl AnalysisSnapshot {
                     &snapshot.factory_doc
                 };
                 let build = |doc| {
-                    crate::solve::build_factory_problem(store, project, doc, &game, targets.clone())
-                        .map(|(problem, _)| problem)
+                    crate::solve::build_enumerated_factory_problem(
+                        store,
+                        project,
+                        doc,
+                        &game,
+                        targets.clone(),
+                        &enumeration,
+                    )
+                    .map(|(problem, _)| problem)
                 };
                 let mut report = analyze(
                     snapshot.revision,
@@ -373,7 +385,7 @@ impl AnalysisSnapshot {
                         &snapshot.project_doc,
                         &snapshot.universe_doc,
                         &access,
-                        quote,
+                        &mut enumeration,
                     )?;
                     search.planning_notices = notices;
                     Some(document)
@@ -399,6 +411,7 @@ impl AnalysisSnapshot {
                         axes.into_iter()
                             .flatten()
                             .chain(limits.iter().map(|b| &b.metric)),
+                        &enumeration,
                     )
                     .map_err(RuntimeError::InvalidValue)
                 };
@@ -427,7 +440,18 @@ impl AnalysisSnapshot {
             }
         };
         check_solve_cancelled()?;
-        result
+        let mut report = result?;
+        if enumeration.compact()
+            && let AnalysisResult::Frontier(frontier) = &mut report.result
+        {
+            for usage in frontier.points.iter_mut().flat_map(|p| &mut p.mechanics) {
+                match &mut usage.column {
+                    PlanColumn::Factory(row) => enumeration.restore(usage.id, row),
+                    PlanColumn::Universe(row) => enumeration.restore_located(usage.id, row),
+                }
+            }
+        }
+        Ok(report)
     }
 }
 

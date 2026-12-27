@@ -25,6 +25,22 @@ pub(crate) enum Walk {
     Stop,
 }
 
+/// When C(k+s,k) does not fit a machine word, the exact quotient can
+/// still fit. Store the run list of each distinct representative instead
+/// of assigning a physical rank which could overflow.
+#[derive(Debug)]
+pub(crate) struct Unranked(Box<[(usize, usize)]>);
+
+impl Unranked {
+    pub fn materialize(&self, allowed: &[IdWithQuality]) -> Vec<IdWithQuality> {
+        self.0
+            .iter()
+            .flat_map(|&(i, n)| std::iter::repeat_n(&allowed[i], n))
+            .cloned()
+            .collect()
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Load<'a> {
     runs: &'a [Run],
@@ -44,22 +60,22 @@ impl Load<'_> {
         modules
     }
 
-    #[cfg(feature = "highs")]
     pub fn matches(self, allowed: &[IdWithQuality], modules: &[IdWithQuality]) -> bool {
         modules.len() == self.filled && self.modules(allowed).eq(modules)
     }
 
-    #[cfg(feature = "highs")]
+    pub fn unranked(self) -> Unranked {
+        Unranked(self.runs.iter().map(|r| (r.index, r.copies)).collect())
+    }
+
     pub fn prefix(self) -> Option<(usize, usize)> {
         self.runs.last().map(|run| (self.filled, run.index))
     }
 
-    #[cfg(feature = "highs")]
     pub fn may_contain(self, allowed: &[IdWithQuality], disabled: &[IdWithQuality]) -> bool {
         disabled.len() >= self.filled && self.matches(allowed, &disabled[..self.filled])
     }
 
-    #[cfg(any(feature = "highs", test))]
     pub fn effect(self) -> Effect {
         self.runs.last().map(|r| r.through).unwrap_or_default()
     }
@@ -85,12 +101,13 @@ impl Slots {
     }
 
     /// Pruned traversal for callers able to prove equivalence of an entire
-    /// subtree. Ordinals always refer to the *unpruned* physical order.
+    /// subtree. Ordinals refer to the *unpruned* physical order. For
+    /// unrankable families use Load::unranked(), never a saturated rank.
     pub fn walk(self, effects: &[Effect], mut visit: impl FnMut(usize, Load<'_>) -> Walk) {
         debug_assert!(effects.is_empty() || effects.len() == self.kinds);
         let mut runs: Vec<Run> = Vec::new();
         let mut free = self.capacity;
-        let mut ordinal = 0;
+        let mut ordinal = 0usize;
         loop {
             let load = Load {
                 runs: &runs,
@@ -107,7 +124,8 @@ impl Slots {
                 // A nonempty prefix may only be extended with its last
                 // module kind or a later kind, in catalogue order.
                 if free > 0 {
-                    ordinal += Self::new(self.kinds - last.index, free).count() - 1;
+                    ordinal = ordinal
+                        .saturating_add(Self::new(self.kinds - last.index, free).count() - 1);
                 }
                 if last.index == 0 {
                     return;
@@ -131,13 +149,13 @@ impl Slots {
                 });
             }
             free -= 1;
-            ordinal += 1;
+            ordinal = ordinal.saturating_add(1);
         }
     }
 
     /// Number of physical multisets C(m+s,m), saturated for reporting.
-    /// Never bound the iterator by this value. Prefix skipping requires
-    /// the full count to fit in an ordinal.
+    /// Never bound the iterator by this value. Saturated counts force
+    /// representatives to retain runs instead of using ordinal lookup.
     pub fn count(self) -> usize {
         let small = self.capacity.min(self.kinds);
         let big = self.capacity.max(self.kinds) as u128;
@@ -154,11 +172,28 @@ impl Slots {
         n as usize
     }
 
+    /// Inverse of materialize for a catalogue of distinct module IDs.
+    /// Never sort the user's array: physical identity includes the order.
+    pub fn rank(self, allowed: &[IdWithQuality], modules: &[IdWithQuality]) -> Option<usize> {
+        debug_assert_eq!(allowed.len(), self.kinds);
+        if modules.len() > self.capacity {
+            return None;
+        }
+        let mut ordinal = 0usize;
+        let mut first = 0usize;
+        for (depth, module) in modules.iter().enumerate() {
+            first += allowed[first..].iter().position(|id| id == module)?;
+            // All fills using only later kinds precede this prefix.
+            let suffix = Self::new(self.kinds - first - 1, self.capacity - depth);
+            ordinal = ordinal.checked_add(suffix.count())?;
+        }
+        (ordinal < usize::MAX).then_some(ordinal)
+    }
+
     /// Recover a winner without retaining counts for every column. There
     /// are C(k+s,k) loadouts using only the final k module kinds. Find
     /// the shortest such suffix containing our ordinal, peel off its first
     /// module and repeat on the remaining sockets.
-    #[cfg(any(feature = "highs", test))]
     pub fn materialize(self, mut ordinal: usize, allowed: &[IdWithQuality]) -> Vec<IdWithQuality> {
         debug_assert_eq!(allowed.len(), self.kinds);
         let mut modules = Vec::new();
@@ -174,6 +209,12 @@ impl Slots {
                 } else {
                     hi = mid;
                 }
+            }
+            if lo == 0 {
+                // All remaining copies are the last kind. Avoid a rank
+                // calculation for each position of a tall single-kind fill.
+                modules.extend(std::iter::repeat_n(&allowed[self.kinds - 1], ordinal).cloned());
+                break;
             }
             ordinal -= Self::new(lo, left).count();
             kinds = hi;
@@ -224,6 +265,7 @@ mod tests {
                 pool.visit(&effects, |ordinal, load| {
                     let values = load.materialize(&allowed);
                     assert_eq!(pool.materialize(ordinal, &allowed), values);
+                    assert_eq!(pool.rank(&allowed, &values), Some(ordinal));
                     let mut counts = vec![0; modules];
                     let mut exact = Effect::default();
                     for m in &values {

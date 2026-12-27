@@ -2,13 +2,13 @@
 //! Full enumeration materializes each visit. Delayed pricing can hold just
 //! a physical loadout ordinal and reconstruct winning modules on demand.
 
+pub(crate) mod effects;
 mod slots;
 
 use super::*;
 use metatorio_core::{BeaconConfig, Fuel, MiningMechanic, RecipeMechanic};
 pub(crate) use slots::Slots;
-#[cfg(feature = "highs")]
-pub(crate) use slots::{Load, Walk};
+pub(crate) use slots::{Load, Unranked, Walk};
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
@@ -84,7 +84,7 @@ impl Family<'_> {
     }
 
     /// Stop early once all the requested thermal outputs are witnessed.
-    pub(super) fn visit_candidates(&self, ctx: &Context, mut next: impl FnMut(Mechanic) -> bool) {
+    pub(crate) fn visit_candidates(&self, ctx: &Context, mut next: impl FnMut(Mechanic) -> bool) {
         // Keep enumeration order stable: modules, quality, beacons.
         self.slots.visit(&[], |i, choice| {
             if i % 256 == 0 && metatorio_solver::control::check_cancelled().is_err() {

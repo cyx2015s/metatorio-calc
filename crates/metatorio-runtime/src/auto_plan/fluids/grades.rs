@@ -15,7 +15,12 @@ impl LocalInputs<'_> {
     /// Only an enabled column with positive net production can introduce
     /// a local grade. A catalyst may break even on the seed and first appear
     /// with productivity. Stop as soon as each declared outlet is witnessed.
-    pub(crate) fn observe(&mut self, ctx: &Context<'_>, family: &families::Family<'_>) {
+    pub(crate) fn observe(
+        &mut self,
+        ctx: &Context<'_>,
+        family: &families::Family<'_>,
+        visit: impl FnOnce(&mut dyn FnMut(Mechanic) -> bool),
+    ) {
         use metatorio_data::types::Product;
         let (products, energy): (&[Product], _) = match family.operation {
             families::Operation::Recipe { recipe, machine } => {
@@ -71,7 +76,7 @@ impl LocalInputs<'_> {
         if missing.is_empty() {
             return;
         }
-        family.visit_candidates(ctx, |candidate| {
+        visit(&mut |candidate| {
             if !self.disabled.contains(&&candidate) {
                 outputs(ctx, &mut self.grades, &candidate);
                 missing.retain(|(name, t)| !self.grades.get(name).is_some_and(|v| v.contains(t)));

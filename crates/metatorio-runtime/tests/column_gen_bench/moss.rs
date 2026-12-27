@@ -323,51 +323,12 @@ fn selected_py_moss_farms_keep_their_full_rate() {
 fn two_hundred_physical_slots_allow_a_mix_after_disabling_the_fastest_fill() {
     use metatorio_runtime::{document::MechanicEntry, id::MechanicId};
     let _guard = column_generation_session();
-    let dir = std::path::PathBuf::from(std::env::var_os("METATORIO_TURD_DUMPS").unwrap());
-    let bytes = std::fs::read(dir.join("path2.json")).unwrap();
-    let store = PrototypeStore::load(&serde_json::from_slice(&bytes).unwrap()).unwrap();
-    const HOST: &str = "kmauts-enclosure-mk04";
-    let doc = |rate: f64| {
-        let mut d = make_nauvis_project("kmauts", "normal", "normal", rate, vec![]);
-        let p = &mut d.projects[0];
-        p.settings.ignore_productivity = true;
-        p.settings.all_accessible = false;
-        p.planning.enumerate_modules = ["kmauts", "kmauts-mk02", "kmauts-mk03", "kmauts-mk04"]
-            .map(IdWithQuality::from)
-            .into();
-        for r in store.group(PrototypeGroup::Entity) {
-            p.settings.milestones.push(Milestone {
-                node: Accessible::Entity(r.name.clone()),
-                unlocked: r.name == HOST,
-            });
-        }
-        for r in store.group(PrototypeGroup::Recipe) {
-            p.settings.milestones.push(Milestone {
-                node: Accessible::Recipe(r.name.clone()),
-                unlocked: r.name == "kmauts-1",
-            });
-        }
-        p.factories[0].external_inputs = [
-            DualVar::Electricity,
-            DualVar::Item("kmauts-cub".into()),
-            DualVar::Item("caged-ulric".into()),
-            DualVar::Item("water-barrel".into()),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(i, flow)| ExternalInput {
-            id: ExternalInputId(i as u64 + 10),
-            flow,
-            penalty: 0.,
-        })
-        .collect();
-        d
-    };
+    let store = kmauts_store();
     for disabled in [false, true] {
         // The -100% receiver offsets base speed. Each of 200 mk04 gives
         // +100%, mk03 gives +75%. One kmauts per 150s recipe, 0.068 speed.
         let speed = if disabled { 199.75 } else { 200. };
-        let mut d = doc(speed * 0.068 / 150.);
+        let mut d = kmauts_demand(&store, speed * 0.068 / 150.);
         if disabled {
             let p = &mut d.projects[0];
             p.planning.preserve_existing_mechanics = true;
@@ -428,4 +389,91 @@ fn two_hundred_physical_slots_allow_a_mix_after_disabling_the_fastest_fill() {
         }
         assert_eq!(m.module_config.modules, expected);
     }
+}
+
+const HOST: &str = "kmauts-enclosure-mk04";
+
+fn kmauts_store() -> PrototypeStore {
+    let dir = std::path::PathBuf::from(std::env::var_os("METATORIO_TURD_DUMPS").unwrap());
+    let bytes = std::fs::read(dir.join("path2.json")).unwrap();
+    PrototypeStore::load(&serde_json::from_slice(&bytes).unwrap()).unwrap()
+}
+
+fn kmauts_demand(store: &PrototypeStore, rate: f64) -> AppDocument {
+    let mut d = make_nauvis_project("kmauts", "normal", "normal", rate, vec![]);
+    let p = &mut d.projects[0];
+    p.settings.ignore_productivity = true;
+    p.settings.all_accessible = false;
+    p.planning.enumerate_modules = ["kmauts", "kmauts-mk02", "kmauts-mk03", "kmauts-mk04"]
+        .map(IdWithQuality::from)
+        .into();
+    for r in store.group(PrototypeGroup::Entity) {
+        p.settings.milestones.push(Milestone {
+            node: Accessible::Entity(r.name.clone()),
+            unlocked: r.name == HOST,
+        });
+    }
+    for r in store.group(PrototypeGroup::Recipe) {
+        p.settings.milestones.push(Milestone {
+            node: Accessible::Recipe(r.name.clone()),
+            unlocked: r.name == "kmauts-1",
+        });
+    }
+    p.factories[0].external_inputs = [
+        DualVar::Electricity,
+        DualVar::Item("kmauts-cub".into()),
+        DualVar::Item("caged-ulric".into()),
+        DualVar::Item("water-barrel".into()),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, flow)| ExternalInput {
+        id: ExternalInputId(i as u64 + 10),
+        flow,
+        penalty: 0.,
+    })
+    .collect();
+    d
+}
+
+/// The projected dump is unchanged. Milestones isolate the relevant recipe
+/// and machine. Asking for a cost row forces the non-CG path. Do not use the
+/// 70 million physical rows as a baseline here, see the small alias test.
+#[test]
+#[ignore = "requires METATORIO_TURD_DUMPS including the current path2.json"]
+fn kmauts_enumerated_budget_and_frontier() {
+    use super::enumerated::{frontier, with_cap_and_universe};
+    use metatorio_runtime::{UniverseId, analysis::AnalysisScope};
+    let _guard = column_generation_session();
+    let store = kmauts_store();
+    let mut doc = kmauts_demand(&store, 200. * 0.068 / 150.);
+    with_cap_and_universe(&mut doc, 110.);
+    let mut rt = Runtime::from_document(doc).unwrap();
+    rt.install_context("bench".into(), store);
+    let now = Instant::now();
+    let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+    let SolveStatus::Solved { cost, .. } = local.status else {
+        panic!()
+    };
+    assert!((cost - 100.).abs() < 1e-7);
+    eprintln!(
+        "Kmauts ordinary LP: {} candidates, cost {cost}, {:?}",
+        local.report.candidates_total,
+        now.elapsed()
+    );
+    let now = Instant::now();
+    frontier(&rt, AnalysisScope::Factory(FactoryId(2)), 100., 200);
+    eprintln!("Kmauts frontier: {:?}", now.elapsed());
+    let now = Instant::now();
+    let located = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
+    let metatorio_runtime::universe::UniverseSolveStatus::Solved { cost, .. } = located.status
+    else {
+        panic!()
+    };
+    assert!((cost - 100.).abs() < 1e-7);
+    eprintln!(
+        "Kmauts universe LP: {} candidates, cost {cost}, {:?}",
+        located.report.candidates_total,
+        now.elapsed()
+    );
 }

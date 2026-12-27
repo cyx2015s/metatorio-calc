@@ -25,6 +25,7 @@ use metatorio_data::{FluidComponent, LabComponent, PrototypeBaseComponent};
 use metatorio_solver::{AIndexMap, ItemIdent, SolverData, SolverSolution};
 use serde::{Deserialize, Serialize};
 
+use crate::auto_plan::Enumeration;
 use crate::document::{
     AppDocument, FactoryDocument, InfiniteTechLevel, ProjectDocument, ProjectSettings,
 };
@@ -1151,8 +1152,9 @@ pub(crate) fn universe_candidates(
     project_doc: &ProjectDocument,
     universe_doc: &crate::UniverseDocument,
     accessibility: &Accessibility,
-    recipes_only: bool,
+    enumeration: &mut Enumeration,
 ) -> Result<(crate::UniverseDocument, Vec<String>), RuntimeError> {
+    let recipes_only = enumeration.recipes_only();
     use crate::document::{UniverseDocument, UniverseMechanicEntry};
     use metatorio_core::{LocatedMechanic, Location, OrbitalCargoMechanic};
     let universe_id = universe_doc.id;
@@ -1207,12 +1209,13 @@ pub(crate) fn universe_candidates(
             &context,
             &options,
             Some(accessibility),
-            recipes_only,
+            enumeration,
             crate::auto_plan::fluids::LocalInputs::universe(
                 universe_doc,
                 location,
                 project_doc.planning.preserve_existing_mechanics,
             ),
+            Some(location),
         );
         machine_search.merge(candidates.machine_search);
         for mechanic in candidates.mechanics {
@@ -1269,6 +1272,17 @@ pub(crate) fn universe_candidates(
             });
         }
     }
+    enumeration.append(next_mechanic, |id, location, mechanic| {
+        entries.push(UniverseMechanicEntry {
+            id,
+            enabled: true,
+            mechanic: LocatedMechanic::Local(metatorio_core::LocalLocatedMechanic {
+                location: location.expect("universe family has a location").clone(),
+                mechanic,
+            }),
+        });
+    })?;
+    check_solve_cancelled()?;
     if !recipes_only && entries.is_empty() {
         return Err(RuntimeError::InvalidValue(
             "没有可枚举的宇宙工厂机制候选".to_string(),
@@ -1431,8 +1445,14 @@ fn plan_universe(
             }
         }
     }
-    let (temp, planning_notices) =
-        universe_candidates(store, project_doc, universe_doc, accessibility, false)?;
+    let mut enumeration = Enumeration::for_solve();
+    let (mut temp, planning_notices) = universe_candidates(
+        store,
+        project_doc,
+        universe_doc,
+        accessibility,
+        &mut enumeration,
+    )?;
     let candidates_total = temp.mechanics.len();
     progress(AutoPlanProgress {
         stage: AutoPlanStage::Building,
@@ -1446,7 +1466,7 @@ fn plan_universe(
         &temp,
         accessibility,
         None,
-        Some(&mut witnesses),
+        Some((&enumeration, &mut witnesses)),
         |size| progress(AutoPlanProgress::sized(AutoPlanStage::Solving, size)),
     )
     .map_err(RuntimeError::InvalidValue)?;
@@ -1473,6 +1493,16 @@ fn plan_universe(
         }
     };
     let has_negative_load = mechanics.iter().any(|m| m.amount < 0.);
+    if enumeration.compact() {
+        for id in mechanics
+            .iter()
+            .filter(|m| m.amount != 0.)
+            .map(|m| m.mechanic)
+            .chain(witnesses.iter().copied())
+        {
+            enumeration.restore_located(id, &mut temp.mechanics[id.0 as usize - 1].mechanic);
+        }
+    }
     let mut used: Vec<LocatedMechanic> = mechanics
         .into_iter()
         .filter(|m| m.amount != 0.0)
@@ -1768,7 +1798,7 @@ pub(crate) fn enumerate_factory_candidates(
     context: &metatorio_core::Context<'_>,
     accessibility: &Accessibility,
     options: &crate::auto_plan::EnumerateOptions,
-    recipes_only: bool,
+    enumeration: &mut Enumeration,
     phase: impl Fn(&str, usize),
 ) -> Result<crate::auto_plan::CandidateSet, RuntimeError> {
     let store = &snapshot.store;
@@ -1785,19 +1815,24 @@ pub(crate) fn enumerate_factory_candidates(
         context,
         options,
         Some(accessibility),
-        recipes_only,
+        enumeration,
         crate::auto_plan::fluids::LocalInputs::factory(
             factory_doc,
             project_doc.planning.preserve_existing_mechanics,
         ),
+        None,
     );
     check_solve_cancelled()?;
     phase("enumerated", candidates.mechanics.len());
     if project_doc.planning.preserve_existing_mechanics && !factory_doc.mechanics.is_empty() {
         include_existing_candidates(&mut candidates.mechanics, factory_doc);
     }
+    enumeration.append(candidates.mechanics.len() as u64, |_, _, mechanic| {
+        candidates.mechanics.push(mechanic)
+    })?;
+    check_solve_cancelled()?;
     phase("with-existing", candidates.mechanics.len());
-    if !recipes_only && candidates.mechanics.is_empty() {
+    if !enumeration.recipes_only() && candidates.mechanics.is_empty() {
         let dropped = candidates.skipped_locked_recipes;
         return Err(RuntimeError::InvalidValue(if dropped == 0 {
             "没有可枚举的机制候选".to_string()
@@ -1832,7 +1867,14 @@ pub fn factory_candidates_with_coverage(
     );
     let options = factory_options(&game, &snapshot.project_doc, &snapshot.factory_doc, &access);
     let context = metatorio_core::Context::new(&snapshot.store, &game);
-    enumerate_factory_candidates(snapshot, &context, &access, &options, false, |_, _| {})
+    enumerate_factory_candidates(
+        snapshot,
+        &context,
+        &access,
+        &options,
+        &mut Enumeration::Physical,
+        |_, _| {},
+    )
 }
 
 pub fn plan_auto_plan_with_progress(
@@ -1910,18 +1952,29 @@ fn plan_factory(
     let (implicit, mut all_sources) = factory_source_parts(store, factory_doc)?;
     all_sources.extend(implicit);
 
-    let problem_for = |mechanics: &[Mechanic]| {
+    let build = |mechanics: &[Mechanic], expansion| {
         let mut problem = build_autoplan_problem(
             store,
-            &context,
             factory_doc,
             &project_doc.settings.orbital_transport_costs,
             &target,
             &all_sources,
             mechanics,
+            expansion,
         );
         problem.solver = project_doc.settings.solver;
         problem
+    };
+    fn indexed(rows: &[Mechanic]) -> impl Iterator<Item = (MechanicId, &Mechanic)> + Clone {
+        rows.iter()
+            .enumerate()
+            .map(|(i, row)| (MechanicId(i as u64), row))
+    }
+    let problem_for = |mechanics: &[Mechanic]| {
+        build(
+            mechanics,
+            metatorio_core::expand::expand(indexed(mechanics), &context),
+        )
     };
     #[cfg(feature = "highs")]
     if project_doc.settings.solver == metatorio_solver::LpSolver::Highs
@@ -2002,11 +2055,19 @@ fn plan_factory(
         }
     }
 
+    let mut enumeration = Enumeration::for_solve();
     let crate::auto_plan::CandidateSet {
-        mechanics: candidates,
+        mechanics: mut candidates,
         machine_search,
         ..
-    } = enumerate_factory_candidates(snapshot, &context, accessibility, &options, false, phase)?;
+    } = enumerate_factory_candidates(
+        snapshot,
+        &context,
+        accessibility,
+        &options,
+        &mut enumeration,
+        phase,
+    )?;
     let planning_notices = machine_search.notices();
 
     // 展开全部候选为一个 LP。
@@ -2014,7 +2075,8 @@ fn plan_factory(
         stage: AutoPlanStage::Building,
         ..AutoPlanProgress::preparing()
     });
-    let problem = problem_for(&candidates);
+    let expansion = enumeration.expand(indexed(&candidates), &context, false)?;
+    let problem = build(&candidates, expansion);
     let cooling = support::TemperatureSupport::collect(&problem, |id| id.mechanic().is_some())?;
     phase("expanded", problem.flows.len());
     check_solve_cancelled()?;
@@ -2064,6 +2126,17 @@ fn plan_factory(
         diagnostic.no_consumer = no_consumer;
         return Err(RuntimeError::Diagnostic(Box::new(diagnostic)));
     };
+    if enumeration.compact() {
+        for id in prim
+            .iter()
+            .filter(|(_, value)| **value != 0.)
+            .map(|(id, _)| id)
+            .chain(cooling.active(&prim))
+            .filter_map(|id| id.mechanic())
+        {
+            enumeration.restore(id, &mut candidates[id.0 as usize]);
+        }
+    }
     let witnesses = cooling
         .active(&prim)
         .filter_map(|id| id.mechanic().map(|id| &candidates[id.0 as usize]))
@@ -2229,29 +2302,22 @@ pub fn recipe_item_flow_penalty(
 
 fn build_autoplan_problem(
     store: &PrototypeStore,
-    context: &Context,
     factory_doc: &FactoryDocument,
     costs: &crate::document::OrbitalTransportCosts,
     target: &Flow,
     all_sources: &Flow,
     mechanics: &[Mechanic],
+    expansion: metatorio_core::Expansion<MechanicId>,
 ) -> SolverData<DualVar, ExpandedVarId> {
-    let expansion = metatorio_core::expand::expand(
-        mechanics
-            .iter()
-            .enumerate()
-            .map(|(index, mechanic)| (index as u64, mechanic)),
-        context,
-    );
     let mut flows = expansion
         .variables
         .into_iter()
         .map(|variable| {
             let penalty = mechanics
-                .get(variable.config as usize)
+                .get(variable.config.0 as usize)
                 .map_or(0.0, |m| recipe_item_flow_penalty(m, &variable.flow, costs));
             (
-                ExpandedVarId::Mechanic(MechanicId(variable.config)),
+                ExpandedVarId::Mechanic(variable.config),
                 (variable.flow, variable.cost + penalty),
             )
         })
@@ -2439,24 +2505,42 @@ pub(crate) fn build_factory_problem(
     game: &GameState,
     target: Flow,
 ) -> Result<FactoryProblem, RuntimeError> {
+    build_enumerated_factory_problem(
+        prototype,
+        project,
+        factory,
+        game,
+        target,
+        &Enumeration::Physical,
+    )
+}
+
+pub(crate) fn build_enumerated_factory_problem(
+    prototype: &PrototypeStore,
+    project: &ProjectDocument,
+    factory: &FactoryDocument,
+    game: &GameState,
+    target: Flow,
+    enumeration: &Enumeration,
+) -> Result<FactoryProblem, RuntimeError> {
     crate::validate::factory_profile(prototype, factory, false, &[])?;
     let all_sources = factory_source_prices(prototype, factory)?;
     let context = Context::new(prototype, game);
     let mut mech_by_id = HashMap::with_capacity(factory.mechanics.len());
     for entry in &factory.mechanics {
         if entry.enabled {
-            crate::validate::configured_machine(prototype, entry.id, &entry.mechanic)?;
             mech_by_id.insert(entry.id, &entry.mechanic);
         }
     }
-    let expansion = metatorio_core::expand::expand(
+    let expansion = enumeration.expand(
         factory
             .mechanics
             .iter()
             .filter(|entry| entry.enabled)
             .map(|entry| (entry.id, &entry.mechanic)),
         &context,
-    );
+        true,
+    )?;
 
     // 每台实例成本由展开阶段写入每个变量（ExpandedVariable.cost），
     // 太阳能会随表面倍率叠加蓄电器面积——作为 LP 目标系数。
