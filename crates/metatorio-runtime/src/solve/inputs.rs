@@ -26,6 +26,44 @@ fn enabled_by_id<'a, M: 'a>(
 }
 
 impl FactoryDocument {
+    /// Both the ordered World readers and detached snapshots must prove
+    /// the same matrix and price vector. The caller separately proves the
+    /// identity of the immutable mechanism rows and installed catalog.
+    pub(crate) fn target_values<'a, Terms: Iterator<Item = &'a TargetTerm>>(
+        &self,
+        settings: &crate::FactorySettings,
+        strict: (bool, bool),
+        budgets: &[crate::analysis::Budget],
+        prices: impl ExactSizeIterator<Item = &'a crate::ExternalInput>,
+        targets: impl ExactSizeIterator<Item = &'a FlowTarget>,
+        expressions: impl ExactSizeIterator<Item = (f64, Terms)>,
+    ) -> Option<Vec<f64>> {
+        if !budgets.is_empty()
+            || (self.strict_source, self.strict_sink) != strict
+            || settings != &self.settings
+            || targets.len() != self.targets.len()
+            || expressions.len() != self.target_expressions.len()
+            || prices.len() != self.external_inputs.len()
+            || !prices.eq(&self.external_inputs)
+        {
+            return None;
+        }
+        let mut values = Vec::with_capacity(targets.len() + expressions.len());
+        for (row, original) in targets.zip(&self.targets) {
+            if row.flow != original.flow {
+                return None;
+            }
+            values.push(row.amount);
+        }
+        for ((constant, terms), original) in expressions.zip(&self.target_expressions) {
+            if !terms.eq(&original.terms) {
+                return None;
+            }
+            values.push(constant);
+        }
+        Some(values)
+    }
+
     pub(crate) fn enabled_by_id(&self) -> Result<HashMap<MechanicId, &Mechanic>, RuntimeError> {
         enabled_by_id(
             self.mechanics

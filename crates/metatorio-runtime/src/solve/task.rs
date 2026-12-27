@@ -249,6 +249,22 @@ impl Runtime {
         })
     }
 
+    /// Request a numeric answer only. Planning, layout, and analysis use
+    /// `factory_task` when they also need the editable factory contents.
+    pub fn factory_calculation(
+        &self,
+        project: ProjectId,
+        factory: FactoryId,
+    ) -> Result<SnapshotTask<FactoryCalculation>, RuntimeError> {
+        let target = AnalysisScope::Factory(factory);
+        self.capture(project, Some(target), move |view, inputs| {
+            let scope = view
+                .scope(project, target)
+                .ok_or(RuntimeError::FactoryNotFound { project, factory })?;
+            Ok(FactoryCalculation::read(scope, inputs, factory))
+        })
+    }
+
     pub fn factory_task(
         &self,
         project: ProjectId,

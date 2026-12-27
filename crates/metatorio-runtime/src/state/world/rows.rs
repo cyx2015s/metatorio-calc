@@ -345,6 +345,10 @@ struct TableRead<'a> {
 }
 
 impl<'a> read::ReadScope<'a> {
+    pub(crate) fn numerical_factory(self) -> FactoryDocument {
+        TableRead::full(self.w, self.id).numerical_factory()
+    }
+
     /// Only a serialization capability is returned. A partial table is
     /// not a valid solver input, import or undo checkpoint.
     pub fn document_page(self, range: std::ops::Range<usize>) -> impl serde::Serialize + 'a {
@@ -398,10 +402,22 @@ impl<'a> TableRead<'a> {
     }
     fn factory(&self) -> FactoryDocument {
         let (w, id) = (self.world, self.owner);
+        FactoryDocument {
+            name: part::<Title>(w, id).0.clone(),
+            overrides: builtin_settings()
+                .overrides(w, id)
+                .expect("factory settings"),
+            inspection_settings: InspectionSettings::read(w, id),
+            ..self.numerical_factory()
+        }
+    }
+
+    fn numerical_factory(&self) -> FactoryDocument {
+        let (w, id) = (self.world, self.owner);
         let c = part::<Constraints>(w, id);
         FactoryDocument {
             id: *part(w, id),
-            name: part::<Title>(w, id).0.clone(),
+            name: String::new(),
             settings: part::<crate::document::FactorySettings>(w, id).clone(),
             mechanics: self.mechanics(),
             external_inputs: self.rows(),
@@ -410,12 +426,11 @@ impl<'a> TableRead<'a> {
             strict_source: c.strict_source,
             strict_sink: c.strict_sink,
             budgets: c.budgets.clone(),
-            overrides: builtin_settings()
-                .overrides(w, id)
-                .expect("factory settings"),
-            inspection_settings: InspectionSettings::read(w, id),
+            overrides: Default::default(),
+            inspection_settings: Default::default(),
         }
     }
+
     fn universe(&self) -> UniverseDocument {
         let (w, id) = (self.world, self.owner);
         let c = part::<Constraints>(w, id);

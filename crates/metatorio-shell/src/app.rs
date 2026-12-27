@@ -56,7 +56,11 @@ pub struct AppState {
     analyses: Mutex<analysis::AnalysisJobs>,
     pub(crate) runtime: Mutex<Runtime>,
     /// 求解调度器：长求解在锁外跑，按 (project, factory) 单飞 + latest-wins。
-    pub(crate) solve_jobs: solve_jobs::SolveJobs<metatorio_runtime::SolveResult>,
+    pub(crate) solve_jobs: solve_jobs::SolveJobs<
+        metatorio_runtime::SolveResult,
+        String,
+        metatorio_runtime::solve::FactoryCalculation,
+    >,
     /// 自动规划调度器：产出 `(快照, 候选机制, 候选过滤记录)`，回写前用快照
     /// 校验版本；过滤记录随求解结果返回（见 `SolveDiagnostics`）。
     pub(crate) autoplan_jobs: solve_jobs::SolveJobs<(), metatorio_runtime::Diagnostic>,
@@ -2884,13 +2888,14 @@ async fn solve_factory_tracked(
                         metatorio_runtime::analysis::AnalysisScope::Factory(factory),
                     ));
                     runtime
-                        .factory_task(project, factory)
+                        .factory_calculation(project, factory)
                         .map_err(|e| e.to_string())
                 })
             },
             move |snapshot| {
                 with_snapshot_accessibility(compute_host.as_ref(), snapshot, |accessibility| {
-                    metatorio_runtime::solve_snapshot_with(snapshot, accessibility)
+                    snapshot
+                        .solve_with(accessibility)
                         .map_err(|error| error.to_string())
                 })
             },

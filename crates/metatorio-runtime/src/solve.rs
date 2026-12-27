@@ -3,6 +3,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::{collections::HashMap, sync::Arc};
 
 mod access;
+mod calculation;
+pub use calculation::FactoryCalculation;
+use calculation::solve_document;
 mod cleanup;
 mod modules;
 pub use modules::{BestModulesTask, PreparedBestModules};
@@ -852,10 +855,13 @@ impl Runtime {
         project_id: ProjectId,
         factory_id: FactoryId,
     ) -> Result<SolveResult, RuntimeError> {
-        let snapshot = self.solve_snapshot_inputs(project_id, factory_id)?;
-        let accessibility = snapshot.resolve_accessibility();
-        self.cache_accessibility_if_current(&snapshot, accessibility.clone());
-        solve_snapshot_with(&snapshot, &accessibility)
+        let input = self
+            .factory_calculation(project_id, factory_id)?
+            .resolve()?
+            .into_inner();
+        let accessibility = input.resolve_accessibility();
+        self.cache_accessibility_if_current(&input, accessibility.clone());
+        input.solve_with(&accessibility)
     }
     /// 自动规划（同步便捷入口）：计算候选 → 回写文档 → 重解。
     ///
@@ -1612,17 +1618,14 @@ impl SolveSnapshot {
     }
 
     fn solve_in(&self, game: std::borrow::Cow<'_, GameState>) -> Result<SolveResult, RuntimeError> {
-        let mut result = solve_document(
+        let result = solve_document(
             self,
             game,
             Some(&self.edit_sessions.factory),
             Some(&self.edit_sessions.prepared),
             None,
         )?;
-        result.revision = self.revision;
-        result.report.accessibility_epoch = self.accessibility_epoch;
-        result.report.context_generation = Some(self.context_generation);
-        Ok(result)
+        Ok(self.inputs.stamp(result))
     }
 }
 
@@ -2342,44 +2345,13 @@ struct FactoryTemplate {
     store: std::sync::Weak<PrototypeStore>,
     game: GameState,
     factory: FactoryDocument,
+    /// For repeated direct demands, preserve the solver's first-seen
+    /// order and the exact order of floating-point additions.
+    merged: Option<(usize, Vec<usize>)>,
     costs: crate::document::OrbitalTransportCosts,
     solver: metatorio_solver::LpSolver,
     lp: metatorio_solver::PreparedTargets<DualVar, ExpandedVarId>,
     variable_costs: HashMap<ExpandedVarId, f64>,
-}
-
-impl FactoryTemplate {
-    fn matches(
-        &self,
-        store: &Arc<PrototypeStore>,
-        game: &GameState,
-        f: &FactoryDocument,
-        settings: &ProjectSettings,
-    ) -> bool {
-        let old = &self.factory;
-        self.store.as_ptr() == Arc::as_ptr(store)
-            && self.solver == settings.solver
-            && self.costs == settings.orbital_transport_costs
-            && &self.game == game
-            && old.settings == f.settings
-            && old.strict_source == f.strict_source
-            && old.strict_sink == f.strict_sink
-            && old.budgets == f.budgets
-            && old.external_inputs == f.external_inputs
-            && old.targets.len() == f.targets.len()
-            && old
-                .targets
-                .iter()
-                .zip(&f.targets)
-                .all(|(a, b)| a.flow == b.flow)
-            && old.target_expressions.len() == f.target_expressions.len()
-            && old
-                .target_expressions
-                .iter()
-                .zip(&f.target_expressions)
-                .all(|(a, b)| a.terms == b.terms)
-            && (old.mechanics.same_storage(&f.mechanics) || old.mechanics == f.mechanics)
-    }
 }
 
 /// Natural sources are free even under strict supply. Explicit prices take
@@ -2493,8 +2465,9 @@ pub(crate) fn build_enumerated_factory_problem(
     Ok((problem, variable_costs))
 }
 
-fn solve_document(
-    snapshot: &SolveSnapshot,
+fn solve_cold(
+    snapshot: &ProjectSnapshot,
+    (factory_id, factory): (FactoryId, &FactoryDocument),
     game: std::borrow::Cow<'_, GameState>,
     session: Option<&metatorio_solver::EditSession>,
     templates: Option<&Mutex<Option<Arc<FactoryTemplate>>>>,
@@ -2503,7 +2476,6 @@ fn solve_document(
     check_solve_cancelled()?;
     let prototype = &snapshot.store;
     let project = &snapshot.project_doc;
-    let factory = &snapshot.factory_doc;
     // Planning checks the eligible prototypes as a set, including candidates
     // that could not be enumerated. A failed replay only checks active rows.
     let replay = witnesses.is_none();
@@ -2512,7 +2484,7 @@ fn solve_document(
             solution,
             costs,
             snapshot.project,
-            snapshot.factory,
+            factory_id,
             project.settings.solver,
         );
         if replay && let SolveStatus::NotSolved { description, .. } = &mut result.status {
@@ -2530,21 +2502,19 @@ fn solve_document(
     };
     crate::validate::indicators(prototype, factory.budgets.iter().map(|b| &b.metric), false)?;
     let target = inputs::targets(&factory.targets);
-    if let (Some(session), Some(slot), None) = (session, templates, &witnesses)
-        && let Some(cached) = slot.lock().ok().and_then(|guard| guard.clone())
-        && cached.matches(prototype, &game, factory, &project.settings)
-    {
-        let amounts: Vec<_> = target
-            .values()
-            .copied()
-            .chain(factory.target_expressions.iter().map(|e| e.constant))
-            .collect();
-        if let Some(solution) = cached.lp.resolve(&amounts, session) {
-            check_solve_cancelled()?;
-            return Ok(finish(solution, &cached.variable_costs));
-        }
-        check_solve_cancelled()?;
-    }
+    let merged = (templates.is_some()
+        && factory.budgets.is_empty()
+        && target.len() != factory.targets.len())
+    .then(|| {
+        (
+            target.len(),
+            factory
+                .targets
+                .iter()
+                .map(|row| target.get_index_of(&row.flow).expect("collected target"))
+                .collect(),
+        )
+    });
     let (problem, variable_costs) =
         build_factory_problem(prototype, project, factory, &game, target)?;
     let cooling = witnesses
@@ -2573,7 +2543,21 @@ fn solve_document(
         let next = Arc::new(FactoryTemplate {
             store: Arc::downgrade(prototype),
             game: game.into_owned(),
-            factory: factory.clone(),
+            factory: FactoryDocument {
+                id: factory.id,
+                name: String::new(),
+                settings: factory.settings.clone(),
+                targets: factory.targets.clone(),
+                target_expressions: factory.target_expressions.clone(),
+                external_inputs: factory.external_inputs.clone(),
+                mechanics: factory.mechanics.clone(),
+                strict_source: factory.strict_source,
+                strict_sink: factory.strict_sink,
+                budgets: Vec::new(),
+                overrides: Default::default(),
+                inspection_settings: Default::default(),
+            },
+            merged,
             costs: project.settings.orbital_transport_costs,
             solver: project.settings.solver,
             lp,

@@ -110,6 +110,11 @@ impl<T> Default for FrozenRows<T> {
     }
 }
 impl<T> FrozenRows<T> {
+    pub(crate) fn shares(&self, rows: &MechanicRows<T>) -> bool {
+        let slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        slot.as_ptr() == Arc::as_ptr(&rows.0)
+    }
+
     pub(crate) fn get(&self, build: impl FnOnce() -> Vec<T>) -> MechanicRows<T> {
         let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(rows) = slot.upgrade() {

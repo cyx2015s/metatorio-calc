@@ -120,6 +120,36 @@ impl ReadSnapshot {
 }
 
 impl<'a> ReadScope<'a> {
+    /// Project only the new right-hand side of a proven numeric layout.
+    /// The weak pointer is the identity of the complete frozen array,
+    /// independent of file IDs and of unrelated changes to other scopes.
+    pub(crate) fn target_values(self, base: &FactoryDocument) -> Option<Vec<f64>> {
+        use super::super::rows::Constant;
+        use crate::document::FrozenRows;
+        if !self
+            .w
+            .get::<FrozenRows<MechanicEntry>>(self.id)?
+            .shares(&base.mechanics)
+        {
+            return None;
+        }
+        let price = self.w.reader::<ExternalInput>();
+        let target = self.w.reader::<FlowTarget>();
+        let term = self.w.reader::<TargetTerm>();
+        base.target_values(
+            self.factory_settings()?,
+            (self.strict_source(), self.strict_sink()),
+            self.budgets(),
+            nodes::<ExternalInputId>(self.w, self.id).map(|e| price(e).expect("committed price")),
+            nodes::<TargetId>(self.w, self.id).map(|e| target(e).expect("committed target")),
+            nodes::<TargetExpressionId>(self.w, self.id).map(|e| {
+                let terms =
+                    nodes::<TargetTermId>(self.w, e).map(|t| term(t).expect("committed term"));
+                (part::<Constant>(self.w, e).0, terms)
+            }),
+        )
+    }
+
     /// Extract a single committed row when an API needs the owned domain
     /// type rather than the borrowed component roles in ReadScope::row.
     pub fn factory_entry(self, index: usize) -> Option<MechanicEntry> {
