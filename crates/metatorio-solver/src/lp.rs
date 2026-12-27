@@ -211,6 +211,7 @@ mod good_lp_backend {
     ) -> Result<(Vec<f64>, highs::Solution), ResolutionError> {
         let mut scale = BoundScale::for_lp(defs, rows);
         let mut invalid = None;
+        let mut skip_presolve = manual_scaling;
         let mut blocks: Option<Vec<f64>> = None;
         loop {
             crate::control::check_cancelled().map_err(ResolutionError::Str)?;
@@ -222,17 +223,19 @@ mod good_lp_backend {
             if manual_scaling {
                 // Final analysis retry after row and column conditioning.
                 model.set_option("simplex_scale_strategy", 0_i32);
+            }
+            if skip_presolve {
                 model.set_option("presolve", "off");
             }
             // An initial optimum with an invalid witness followed by a
             // contradictory status is a numerical failure. Do not certify
-            // infeasibility just because a change of units exposed it.
+            // infeasibility from the retry.
             let point = match highs_optimum(model) {
                 Err(conflict @ (ResolutionError::Infeasible | ResolutionError::Unbounded))
                     if invalid.is_some() =>
                 {
                     return Err(ResolutionError::Str(format!(
-                        "HiGHS 的原始最优解与换算后状态 {conflict} 冲突，{}",
+                        "HiGHS 的原始最优解与重试状态 {conflict} 冲突，{}",
                         invalid.unwrap()
                     )));
                 }
@@ -249,15 +252,22 @@ mod good_lp_backend {
             if !activity
                 && let Err(error) = witness::certify(defs, rows, &mut values, units, objective)
             {
-                if invalid.is_none() {
-                    let refined = scale.refine();
-                    blocks = scale.independent_units(defs, rows)?;
-                    if refined || blocks.is_some() {
-                        invalid = Some(error);
-                        continue;
-                    }
+                if invalid.is_some() {
+                    return Err(error);
                 }
-                return Err(error);
+                let refined = scale.refine();
+                blocks = scale.independent_units(defs, rows)?;
+                if !refined && blocks.is_none() {
+                    if skip_presolve {
+                        return Err(error);
+                    }
+                    // A large demand may leave no useful change of units.
+                    // Postsolve can lose a small upstream balance. Retry the
+                    // original matrix once, retaining native simplex scaling.
+                    skip_presolve = true;
+                }
+                invalid = Some(error);
+                continue;
             }
             return Ok((values, point));
         }
@@ -816,6 +826,39 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[cfg(feature = "highs")]
+    #[test]
+    fn large_product_target_retains_a_small_upstream_balance() {
+        // Plastic consumes gas. The power plant needs acid made with
+        // sulfur, so all five production rates are coupled. On HiGHS
+        // 1.15 the presolved optimum missed the acid row by 7.1e-7.
+        let mut vars = ProblemVariables::new();
+        let [gas, plastic, sulfur, acid, power] =
+            std::array::from_fn(|_| vars.add(variable().min(0.)));
+        let rows = vec![
+            (0.31 * gas + 0.02 * plastic + 0.02 * sulfur + 0.02 * acid - power).leq(0.),
+            (-72. * gas + 20. * plastic + 30. * sulfur).leq(0.),
+            (-2. * sulfur + 5. * acid).leq(0.),
+            (-50. * acid + 0.375 * power).leq(0.),
+            (2. * plastic).eq(1e9),
+        ];
+        let solution = solve_lp_with_solver(
+            gas + plastic + sulfur + acid + power,
+            rows,
+            vars,
+            LpSolver::Highs,
+        )
+        .unwrap();
+
+        // Every unit costs one, so every balance is tight at the minimum.
+        // Eliminate acid = 3e/400, sulfur = 3e/160, gas = 5p/18 + e/128.
+        let p = 5e8;
+        let e = (0.31 * 5. / 18. + 0.02) * p / (1. - 0.31 / 128. - 0.02 * (3. / 160. + 3. / 400.));
+        let expected = p + 5. * p / 18. + e * (1. + 1. / 128. + 3. / 160. + 3. / 400.);
+        assert!((solution.cost - expected).abs() < 1e-12 * expected);
+        assert!((50. * solution.value(acid) - 0.375 * solution.value(power)).abs() < 1e-7);
     }
 
     #[test]
