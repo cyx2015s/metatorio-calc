@@ -695,7 +695,15 @@ async fn repeated_planning_keeps_equivalent_document_revision() {
             .read_snapshot()
     };
     let before = capture();
-    spawn_auto_plan(mcp.host.clone(), project, factory, None);
+    let guard = mcp
+        .host
+        .state()
+        .runtime
+        .lock()
+        .unwrap()
+        .edit_guard(project)
+        .unwrap();
+    spawn_auto_plan(mcp.host.clone(), factory, guard);
     assert_solved(&mcp, &ids, &finish(&mcp, &ids).await);
     let after = capture();
     assert_eq!(

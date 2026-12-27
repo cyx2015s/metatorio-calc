@@ -509,8 +509,11 @@ impl MetatorioMcp {
         // 那次规划自己写入，不用猜、也不会与当前文档的 recompute 混淆。
         if let (Some(p), Some(f)) = (project, factory) {
             let status = host.state().auto_plan_status(p, f);
-            if let Some(status) = status {
-                let auto_plan = match status {
+            if let Some(status) = status
+                && (guard.as_ref().is_some_and(|g| g.session == status.session)
+                    || matches!(status.state, AutoPlanState::Done(_)))
+            {
+                let mut auto_plan = match &status.state {
                     AutoPlanState::Running(_) => serde_json::json!({ "status": "running" }),
                     AutoPlanState::Failed(error) => {
                         let mut diagnostic = serde_json::to_value(&error).unwrap_or_default();
@@ -526,13 +529,10 @@ impl MetatorioMcp {
                         }
                         serde_json::json!({ "status": "failed", "error": error.message, "diagnostic": diagnostic })
                     }
-                    AutoPlanState::Done {
-                        revision,
-                        workspace,
-                        result,
-                    } => {
+                    AutoPlanState::Done(result) => {
+                        let revision = result.revision;
                         let current = guard.as_ref().is_some_and(|g| {
-                            workspace == read.workspace
+                            status.session == g.session
                                 && revision <= g.revision
                                 && result.report.context_generation == Some(g.context_generation)
                                 && planning_generation.is_some_and(|last| last <= revision)
@@ -556,6 +556,12 @@ impl MetatorioMcp {
                         })
                     }
                 };
+                if !matches!(status.state, AutoPlanState::Running(_)) {
+                    auto_plan["changed"] = serde_json::json!(status.changed);
+                    if !status.diagnostics.is_empty() {
+                        auto_plan["diagnostics"] = serde_json::json!(status.diagnostics);
+                    }
+                }
                 if let Some(object) = value.as_object_mut() {
                     object.insert("auto_plan".to_string(), auto_plan);
                 }
@@ -612,7 +618,7 @@ impl MetatorioMcp {
         `context_id`、`request_id`（幂等重试）。  \
         返回新建的 `project`/`factory` id、`{\"auto_plan\": {\"status\": \"running\"}}`\
         与 `poll` 提示；稍后用 `get_planning_state` 带该 project + factory 读\
-        `auto_plan.status`（`running`/`done`/`failed`），done 时结果也在里面。  \
+        `auto_plan.status`（`running`/`done`/`failed`），done 时还要检查 diagnostics 中的保存错误。  \
         所有流量都是「每秒」。"
     )]
     async fn auto_plan(
@@ -705,7 +711,7 @@ impl MetatorioMcp {
         let created_targets = published.created.targets;
         let created_inputs = published.created.external_inputs;
         let status = "running";
-        spawn_auto_plan(host.clone(), project, factory, Some(guard));
+        spawn_auto_plan(host.clone(), factory, guard);
         host.emit("document-changed", serde_json::json!(published.revision));
         let modules_best = params.modules.as_ref().is_some_and(|modules| modules.best);
         let modules_excluded = params

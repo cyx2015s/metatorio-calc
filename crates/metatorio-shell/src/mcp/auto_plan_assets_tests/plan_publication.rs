@@ -69,8 +69,8 @@ async fn run_with_edit(edit: AppMessage, direct: bool) -> (Value, metatorio_runt
                     return Ok(receipt.revision);
                 }
             }
-            if let Some(AutoPlanState::Failed(error)) =
-                queued.state().auto_plans.lock().unwrap().get(&(P, F))
+            if let Some(poll) = queued.state().auto_plan_status(P, F)
+                && let AutoPlanState::Failed(error) = &poll.state
             {
                 panic!("planning failed before writeback: {error:?}");
             }
@@ -98,7 +98,7 @@ async fn run_with_edit(edit: AppMessage, direct: bool) -> (Value, metatorio_runt
             assert_eq!(replay["diagnostics"], first["diagnostics"]);
             return first;
         }
-        spawn_auto_plan(mcp.host.clone(), P, F, Some(guard));
+        spawn_auto_plan(mcp.host.clone(), F, guard);
         loop {
             let mut state = poll(&mcp, &json!({"project":P,"factory":F}), 100, 0).await;
             if state["auto_plan"]["status"] != "running" {

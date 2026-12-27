@@ -164,3 +164,60 @@ async fn failed_plan_without_a_commit_can_retry_with_the_same_key() {
     assert_eq!(success["revision"], repaired + 1);
     assert_line(&success, FACTORY);
 }
+
+#[tokio::test]
+async fn background_poll_keeps_its_committed_solution_and_reports_a_save_conflict() {
+    let mcp = fixture(true);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("busy.metatorio");
+    crate::app::prepare_test_destination(&mcp.host, P, &path).await;
+    let outside = br#"{"schema_version":2,"projects":[{"id":1,"name":"another editor"}]}"#;
+    std::fs::write(&path, outside).unwrap();
+    let guard = mcp
+        .host
+        .state()
+        .runtime
+        .lock()
+        .unwrap()
+        .edit_guard(P)
+        .unwrap();
+    let revision = guard.revision;
+    spawn_auto_plan(mcp.host.clone(), F, guard);
+    let ids = json!({"project":P, "factory":F});
+    let state = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let state = poll(&mcp, &ids, 100, 0).await;
+            if state["auto_plan"]["status"] != "running" {
+                break state;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), outside);
+    let status = &state["auto_plan"];
+    assert_eq!(status["status"], "done", "{status}");
+    assert_eq!(status["current"], true);
+    assert_eq!(status["changed"], true);
+    assert_eq!(status["revision"], revision + 1);
+    let solved = &status["result"];
+    assert_eq!(solved["revision"], revision + 1);
+    assert!(solved["report"]["candidates_used"].as_u64().unwrap() > 0);
+    assert!((solved["status"]["solved"]["cost"].as_f64().unwrap() - 3.).abs() < 1e-8);
+    assert!(status["diagnostics"].as_array().unwrap().iter().any(|d| {
+        d["message"]
+            .as_str()
+            .is_some_and(|s| s.contains("busy.metatorio") && s.contains("另存"))
+    }));
+    assert!(
+        mcp.host
+            .state()
+            .runtime
+            .lock()
+            .unwrap()
+            .state()
+            .dirty_projects
+            .contains(&P)
+    );
+}

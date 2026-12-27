@@ -91,27 +91,13 @@ pub struct AppState {
     pub(crate) dispatch_cache: DispatchCache,
     /// 异步自动规划的状态（MCP 的 `auto_plan` 工具用）：按 (project, factory)
     /// 记录「运行中 / 完成（含求解结果）/ 失败」，供 agent 稍后查询。
-    pub(crate) auto_plans: Mutex<HashMap<(ProjectId, FactoryId), AutoPlanState>>,
+    auto_plans: Mutex<HashMap<(ProjectId, FactoryId), Arc<background::PlanPoll>>>,
 }
 
-/// 一次**异步**自动规划的状态（`auto_plan` 工具立即返回后由 agent 轮询）。
-///
-/// 为什么不让 `get_planning_state(recompute=true)` 直接当轮询入口：那条路会**重新**
-/// 求解**当前**文档——规划还没回写时它算的是旧文档，agent 会拿到与计划无关的结果。
-/// 所以这里把「这次规划自己的结果」存下来，由 `get_planning_state` 一并返回。
-#[derive(Debug, Clone)]
-pub enum AutoPlanState {
-    /// 已受理，枚举/求解/回写进行中。
-    Running(std::sync::Weak<()>),
-    /// 完成：`revision` 是回写后的文档版本，`result` 是回写后的重解结果。
-    Done {
-        workspace: WorkspaceId,
-        revision: u64,
-        result: Box<metatorio_runtime::SolveResult>,
-    },
-    /// 失败（无解 / 版本冲突 / 上下文缺失等）：原样带上错误信息。
-    Failed(metatorio_runtime::Diagnostic),
-}
+mod background;
+#[cfg(all(test, feature = "highs"))]
+use background::queued_auto_plan;
+pub(crate) use background::{AutoPlanState, spawn_auto_plan};
 
 const STALE_PLAN: &str = "stale-plan";
 
@@ -245,97 +231,6 @@ impl AppState {
             state.autoplan_jobs = solve_jobs::SolveJobs::default().with_timeout(timeout);
         }
         state
-    }
-}
-
-impl AppState {
-    pub(crate) fn auto_plan_status(
-        &self,
-        project: ProjectId,
-        factory: FactoryId,
-    ) -> Option<AutoPlanState> {
-        let plans = self.auto_plans.lock().ok()?;
-        // Inspect liveness under the publication lock. A successfully finished
-        // task replaces its slot before releasing the ticket.
-        Some(match plans.get(&(project, factory))? {
-            AutoPlanState::Running(ticket) if ticket.strong_count() == 0 => AutoPlanState::Failed(
-                metatorio_runtime::Diagnostic::new("cancelled", "自动规划任务已中止"),
-            ),
-            state => state.clone(),
-        })
-    }
-}
-
-/// 触发一次**异步**自动规划：立刻返回，把状态写进 `AppState::auto_plans` 供轮询。
-///
-/// `execute_command` 的 `AutoPlan` 分支本身是「锁外枚举 → 版本校验 → 回写 → 重解」
-/// （py 上下文实测 70s+），所以这里只负责把它丢到后台任务，并把**这次规划自己的**
-/// 结果回报出去——不要让 agent 用 `recompute` 去猜（那会去算规划尚未回写的旧文档）。
-pub(crate) fn spawn_auto_plan(
-    host: Arc<dyn Host>,
-    project: ProjectId,
-    factory: FactoryId,
-    expected: Option<metatorio_runtime::EditGuard>,
-) {
-    tokio::spawn(queued_auto_plan(host, project, factory, expected));
-}
-
-// Reserve the poll slot before scheduling. A later request may reuse the
-// same document IDs; only the future owning this ticket may finish it.
-fn queued_auto_plan(
-    host: Arc<dyn Host>,
-    project: ProjectId,
-    factory: FactoryId,
-    expected: Option<metatorio_runtime::EditGuard>,
-) -> impl Future<Output = ()> + Send + 'static {
-    let ticket = Arc::new(());
-    if let Ok(mut plans) = host.state().auto_plans.lock() {
-        plans.insert(
-            (project, factory),
-            AutoPlanState::Running(Arc::downgrade(&ticket)),
-        );
-    }
-    async move {
-        let command = RuntimeCommand::AutoPlan {
-            project,
-            target: factory.into(),
-        };
-        let outcome =
-            execute_guarded_command(&host, host.state(), &command, expected.as_ref()).await;
-        let next = if !outcome.errors.is_empty() {
-            AutoPlanState::Failed(
-                outcome
-                    .diagnostics
-                    .into_iter()
-                    .next()
-                    .unwrap_or_else(|| outcome.errors.join("；").into()),
-            )
-        } else if let Some(stale) = outcome
-            .diagnostics
-            .into_iter()
-            .find(|d| d.code == STALE_PLAN)
-        {
-            // The ordinary solve was delivered to its own subscribers. It
-            // cannot stand in for the result the async requester is polling.
-            AutoPlanState::Failed(stale)
-        } else {
-            match outcome.effect {
-                Some((metatorio_runtime::CommandEffect::Solve(result), origin)) => {
-                    AutoPlanState::Done {
-                        workspace: origin.workspace,
-                        revision: result.revision,
-                        result: Box::new(result),
-                    }
-                }
-                _ => AutoPlanState::Failed("自动规划没有产出求解结果".into()),
-            }
-        };
-        if let Ok(mut plans) = host.state().auto_plans.lock()
-            && let Some(slot) = plans.get_mut(&(project, factory))
-            && matches!(&*slot, AutoPlanState::Running(owner) if owner.ptr_eq(&Arc::downgrade(&ticket)))
-        {
-            *slot = next;
-        }
     }
 }
 
@@ -6440,7 +6335,7 @@ mod tests {
         let (p, f) = (ProjectId(1), FactoryId(2));
         let queue = || {
             let guard = host.state.runtime.lock().unwrap().edit_guard(p).unwrap();
-            queued_auto_plan(host.clone(), p, f, Some(guard))
+            queued_auto_plan(host.clone(), f, guard)
         };
         let old = queue();
         {
@@ -6459,12 +6354,12 @@ mod tests {
             "a delayed job attributed progress or failure to the replacement"
         );
         assert!(matches!(
-            host.state.auto_plan_status(p, f),
-            Some(AutoPlanState::Running(_))
+            &host.state.auto_plan_status(p, f).unwrap().state,
+            AutoPlanState::Running(_)
         ));
         drop(current);
         assert!(
-            matches!(host.state.auto_plan_status(p,f), Some(AutoPlanState::Failed(error)) if error.code == "cancelled")
+            matches!(&host.state.auto_plan_status(p,f).unwrap().state, AutoPlanState::Failed(error) if error.code == "cancelled")
         );
     }
 
@@ -6508,18 +6403,19 @@ mod tests {
             (project, factory)
         };
         let host: Arc<dyn Host> = concrete.clone();
-        spawn_auto_plan(host, project, factory, None);
+        let guard = host
+            .state()
+            .runtime
+            .lock()
+            .unwrap()
+            .edit_guard(project)
+            .unwrap();
+        spawn_auto_plan(host, factory, guard);
         let diagnostic = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
-                if let Some(AutoPlanState::Failed(diagnostic)) = concrete
-                    .state
-                    .auto_plans
-                    .lock()
-                    .unwrap()
-                    .get(&(project, factory))
-                    .cloned()
-                {
-                    break diagnostic;
+                let poll = concrete.state.auto_plan_status(project, factory).unwrap();
+                if let AutoPlanState::Failed(diagnostic) = &poll.state {
+                    break diagnostic.clone();
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
