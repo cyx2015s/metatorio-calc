@@ -137,12 +137,6 @@ impl CandidateSites<'_> {
         let (planet, surface) = environment_for(location);
         self.options.planet = planet.map(str::to_owned);
         self.options.surface = surface.map(str::to_owned);
-        self.options.set_heat_inputs(
-            universe.external_inputs.iter().map(|v| &v.flow),
-            &universe.targets,
-            &universe.target_expressions,
-            |v| (&v.location == location).then_some(&v.flow),
-        );
         let local = LocalInputs::universe(
             universe,
             location,

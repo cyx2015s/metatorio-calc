@@ -21,7 +21,8 @@ type Grades = BTreeMap<String, BTreeSet<i32>>;
 #[derive(Default)]
 pub(crate) struct LocalInputs<'a> {
     grades: Grades,
-    abstract_supply: Vec<&'a DualVar>,
+    pub(super) heat_temperatures: Vec<f64>,
+    abstract_balance: Vec<&'a DualVar>,
     retained: Vec<&'a Mechanic>,
     disabled: Vec<&'a Mechanic>,
 }
@@ -36,17 +37,18 @@ impl<'a> LocalInputs<'a> {
     }
 
     pub(crate) fn new(
-        sources: impl Iterator<Item = &'a DualVar>,
+        balances: impl Iterator<Item = &'a DualVar>,
         retained: impl Iterator<Item = &'a Mechanic>,
     ) -> Self {
         let mut result = Self {
             retained: retained.collect(),
             ..Default::default()
         };
-        for key in sources {
+        for key in balances {
             match key {
+                DualVar::HeatAt { temperature } => result.heat_temperatures.push(temperature.0),
                 DualVar::FluidHeat { .. } | DualVar::FluidFuel { .. } => {
-                    result.abstract_supply.push(key)
+                    result.abstract_balance.push(key)
                 }
                 _ => include_grade(&mut result.grades, key),
             }
@@ -61,7 +63,7 @@ impl<'a> LocalInputs<'a> {
             &[]
         };
         let mut inputs = Self::new(
-            f.external_inputs.iter().map(|e| &e.flow),
+            f.balance_keys(),
             entries.iter().filter(|m| m.enabled).map(|m| &m.mechanic),
         );
         inputs.disabled = entries
@@ -85,10 +87,9 @@ impl<'a> LocalInputs<'a> {
         // Universe plans historically keep disabled rows as drafts.
         // Locations don't inherit factory-level candidate exclusions.
         Self::new(
-            u.external_inputs
-                .iter()
-                .filter(|e| &e.flow.location == here)
-                .map(|e| &e.flow.flow),
+            u.balance_keys()
+                .filter(|e| &e.location == here)
+                .map(|e| &e.flow),
             entries.iter().filter_map(|m| match &m.mechanic {
                 LocatedMechanic::Local(local) if m.enabled && &local.location == here => {
                     Some(&local.mechanic)
@@ -98,7 +99,7 @@ impl<'a> LocalInputs<'a> {
         )
     }
 
-    /// A local external supply can be hotter or colder than any catalog
+    /// A local supply or signed target can be hotter or colder than any catalog
     /// outlet. Add only its exact grade, within the same physical bounds.
     /// Do not change the shared temperature table or split boiler steps.
     pub(super) fn generator_points(
@@ -123,8 +124,8 @@ impl<'a> LocalInputs<'a> {
         points
     }
 
-    fn has_abstract_supply(&self, source: &FluidEnergySource) -> bool {
-        self.abstract_supply.iter().any(|key| {
+    fn has_abstract_balance(&self, source: &FluidEnergySource) -> bool {
+        self.abstract_balance.iter().any(|key| {
             let filter = match key {
                 DualVar::FluidFuel { filter } if source.burns_fluid() => filter,
                 DualVar::FluidHeat { filter } if !source.burns_fluid() => filter,
@@ -175,7 +176,7 @@ fn source(record: PrototypeRecord<'_>) -> Option<&FluidEnergySource> {
     }
 }
 
-// An abstract external source shares its LP row with physical conversions.
+// An abstract balance shares its LP row with physical conversions.
 // Allow that row only if exchanging any two accepted fluids loses no machine
 // constraint, output or emissions coefficient. A filter may imply fixed usage
 // even without a declared per-tick rate.
@@ -227,7 +228,7 @@ impl FuelCatalog {
         s: &FluidEnergySource,
     ) {
         let mut choices = Vec::new();
-        if inputs.has_abstract_supply(s) && lossless(store, s) {
+        if inputs.has_abstract_balance(s) && lossless(store, s) {
             choices.push(None);
         }
         for r in store.group(PrototypeGroup::Fluid) {

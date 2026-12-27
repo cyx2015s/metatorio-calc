@@ -191,3 +191,38 @@ fn a_rating_temperature_is_not_an_input_limit_and_a_missing_rate_is_reported() {
         );
     }
 }
+
+#[test]
+fn signed_abstract_balances_are_available_only_to_exchangeable_inlets() {
+    use metatorio_runtime::auto_plan::{with_default_planner, with_full_enumeration};
+    let project = signed_project(abstract_oil(), 600., (product(), 1.));
+    let mut free = data();
+    free["assembling-machine"]["plant"]["energy_source"] = json!({
+        "type":"fluid","fluid_box":{"filter":"oil"},"burns_fluid":true,"scale_fluid_usage":true
+    });
+    let run = || {
+        let mut rt = install(&free, project.clone());
+        expect_unit_cost(
+            rt.auto_plan(P, F).unwrap().status,
+            rt.auto_plan_universe(P, U).unwrap().status,
+        );
+        expect_unit_cost(
+            rt.solve_factory(P, F).unwrap().status,
+            rt.solve_universe(P, U).unwrap().status,
+        );
+        for scope in [factory_scope(&rt), universe_scope(&rt)] {
+            assert_eq!(scope.len(), 1);
+            assert_eq!(scope.row(0).local().unwrap().references().fuel, None);
+        }
+        let mut restricted = install(&data(), project.clone());
+        for e in [
+            restricted.auto_plan(P, F).unwrap_err(),
+            restricted.auto_plan_universe(P, U).unwrap_err(),
+        ] {
+            let msg = e.to_string();
+            assert!(msg.contains("plant") && msg.contains("目标"), "{msg}");
+        }
+    };
+    with_default_planner(run);
+    with_full_enumeration(run);
+}

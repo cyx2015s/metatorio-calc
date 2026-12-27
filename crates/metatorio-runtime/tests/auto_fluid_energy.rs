@@ -102,6 +102,41 @@ fn energy_project(source: DualVar, targets: &[(DualVar, f64)]) -> ProjectDocumen
     project
 }
 
+// Negative balance at the factory, the equivalent -2x = 2r expression
+// at the universe site. Neither plant has a purchasable external resource.
+fn signed_project(key: DualVar, rate: f64, demand: (DualVar, f64)) -> ProjectDocument {
+    let mut p = energy_project(key.clone(), &[demand]);
+    p.settings.solver = LpSolver::Highs;
+    p.factories[0].external_inputs.clear();
+    p.universes[0].external_inputs.clear();
+    p.factories[0].targets.push(FlowTarget {
+        id: TargetId(14),
+        flow: key.clone(),
+        amount: -rate,
+    });
+    p.universes[0].target_expressions.push(TargetExpression {
+        id: TargetExpressionId(23),
+        constant: 2. * rate,
+        terms: vec![TargetTerm {
+            id: TargetTermId(24),
+            flow: LocatedDualVar::new(Location::planet("nauvis"), key),
+            coefficient: -2.,
+        }],
+    });
+    p
+}
+
+fn expect_unit_cost(f: SolveStatus, u: UniverseSolveStatus) {
+    let SolveStatus::Solved { cost, .. } = f else {
+        panic!("{f:?}")
+    };
+    close(cost, 1.);
+    let UniverseSolveStatus::Solved { cost, .. } = u else {
+        panic!("{u:?}")
+    };
+    close(cost, 1.);
+}
+
 fn install(data: &Value, project: ProjectDocument) -> Runtime {
     let mut runtime = Runtime::from_document(AppDocument {
         projects: vec![project],

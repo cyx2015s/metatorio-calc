@@ -1246,9 +1246,8 @@ impl UniverseSnapshot {
             self.selected.planning.ignore_surface_conditions,
             None,
             self.universe_doc
-                .external_inputs
-                .iter()
-                .map(|e| (Some(&e.flow.location), &e.flow.flow)),
+                .balance_keys()
+                .map(|e| (Some(&e.location), &e.flow)),
             selected.iter().filter_map(|m| match m {
                 metatorio_core::LocatedMechanic::Local(local) => Some(&local.mechanic),
                 _ => None,
@@ -1709,12 +1708,6 @@ pub(crate) fn factory_options(
     let mut options = planning_options(game, effective, accessibility);
     options.planet = factory_doc.settings.planet.clone();
     options.surface = factory_doc.settings.surface.clone();
-    options.set_heat_inputs(
-        factory_doc.external_inputs.iter().map(|v| &v.flow),
-        &factory_doc.targets,
-        &factory_doc.target_expressions,
-        Some,
-    );
     options
 }
 
@@ -1836,10 +1829,7 @@ impl SolveSnapshot {
             access,
             self.selected.planning.ignore_surface_conditions,
             Some(&self.factory_doc),
-            self.factory_doc
-                .external_inputs
-                .iter()
-                .map(|e| (None, &e.flow)),
+            self.factory_doc.balance_keys().map(|e| (None, e)),
             selected.iter(),
         );
         notes.extend(self.module_notices(access));

@@ -161,40 +161,11 @@ pub struct EnumerateOptions {
     pub surface: Option<String>,
     /// 仅放宽候选枚举。保留所在星球、轨道和实际供需边界。
     pub ignore_surface_conditions: bool,
-    /// Local heat grades offered by external inputs or target balances.
+    /// Extra grades for standalone callers. A document supplies its own local balances.
     pub heat_temperatures: Vec<f64>,
     /// 项目可达性（机器候选按此过滤：不可达机器不枚举）。
     /// `None` = 不做机器可达性过滤（测试/无项目可达性时）。
     pub accessibility: Option<metatorio_core::Accessibility>,
-}
-
-impl EnumerateOptions {
-    // A signed target can supply the partial load of an exchanger at
-    // exactly this grade. As in add_conversion_flows, only the LP decides
-    // whether these balances actually allow any net heat consumption.
-    pub(crate) fn set_heat_inputs<'a, F: 'a>(
-        &mut self,
-        sources: impl Iterator<Item = &'a F>,
-        targets: &'a [crate::FlowTarget<F>],
-        expressions: &'a [crate::TargetExpression<F>],
-        local: impl Fn(&'a F) -> Option<&'a metatorio_core::DualVar>,
-    ) {
-        self.heat_temperatures.clear();
-        self.heat_temperatures.extend(
-            sources
-                .chain(targets.iter().map(|t| &t.flow))
-                .chain(
-                    expressions
-                        .iter()
-                        .flat_map(|e| e.terms.iter().map(|t| &t.flow)),
-                )
-                .filter_map(local)
-                .filter_map(|flow| match flow {
-                    metatorio_core::DualVar::HeatAt { temperature } => Some(temperature.0),
-                    _ => None,
-                }),
-        );
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -957,6 +928,7 @@ pub(crate) fn enumerate_energy(
 ) -> MachineSearch {
     let energy_start = out.len();
     let mut heat_temperatures = options.heat_temperatures.clone();
+    heat_temperatures.extend_from_slice(&inputs.heat_temperatures);
     let fluid_temperatures = store.fluid_temperatures_with_reactors(&ctx.game.reactor_neighbours);
     let major_quality = quality_name(ctx, options.major_quality);
     let quality_range = options.quality_limit + 1;

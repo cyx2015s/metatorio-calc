@@ -7,12 +7,13 @@ pub(crate) fn planning_notices<'a>(
     access: &Accessibility,
     ignore_surface: bool,
     factory: Option<&crate::FactoryDocument>,
-    supplies: impl Iterator<Item = (Option<&'a Location>, &'a DualVar)>,
+    balances: impl Iterator<Item = (Option<&'a Location>, &'a DualVar)>,
     selected: impl Iterator<Item = &'a Mechanic>,
 ) -> Vec<String> {
     let mut notes = Vec::new();
     inlet_limits::candidate_limits(store, access, ignore_surface, factory, &mut notes);
-    for (location, supply) in supplies {
+    let mut checked = std::collections::HashSet::new();
+    for (location, supply) in balances {
         if metatorio_solver::control::check_cancelled().is_err() {
             return notes;
         }
@@ -21,6 +22,9 @@ pub(crate) fn planning_notices<'a>(
             DualVar::FluidFuel { filter } => ("流体燃料", filter),
             _ => continue,
         };
+        if !checked.insert((location, supply)) {
+            continue;
+        }
         let (planet, surface) = if let Some(here) = location {
             if here
                 .planet_name()
@@ -36,14 +40,14 @@ pub(crate) fn planning_notices<'a>(
         };
         let environment = SurfaceEnvironment::at(store, planet, surface, ignore_surface);
         let inputs = LocalInputs {
-            abstract_supply: vec![supply],
+            abstract_balance: vec![supply],
             ..Default::default()
         };
         let affected: Vec<_> = store
             .group(PrototypeGroup::Entity)
             .filter_map(|r| {
                 let s = source(r)?;
-                (inputs.has_abstract_supply(s)
+                (inputs.has_abstract_balance(s)
                     && !lossless(store, s)
                     && access.is_accessible(&Accessible::Entity(r.name.clone()))
                     && buildable_on_surface(store, r, &environment))
@@ -58,7 +62,7 @@ pub(crate) fn planning_notices<'a>(
                 filter.as_str()
             };
             let message = format!(
-                "{prefix}抽象外供{kind}（{name}）无法表达流量、温区、排放或废液差异。{} 的自动候选需要具体流体，请提供相应流体及温度。",
+                "{prefix}抽象外供或目标中的{kind}（{name}）无法表达流量、温区、排放或废液差异。{} 的自动候选需要具体流体，请提供相应流体及温度。",
                 affected.join("、")
             );
             if !notes.contains(&message) {

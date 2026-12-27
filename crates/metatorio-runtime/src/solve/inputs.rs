@@ -2,7 +2,7 @@
 use crate::{
     FactoryDocument, FlowTarget, MechanicId, RuntimeError, TargetExpression, UniverseDocument,
 };
-use metatorio_core::{LocatedMechanic, Mechanic};
+use metatorio_core::{DualVar, LocatedDualVar, LocatedMechanic, Mechanic};
 use metatorio_solver::{Flow, ItemIdent, TargetSpec};
 use std::collections::HashMap;
 
@@ -24,13 +24,44 @@ fn enabled_by_id<'a, M: 'a>(
     Ok(index)
 }
 
+/// All balances visible to candidate discovery. A signed target can be
+/// a source, and even a zero term can name a usable conversion grade.
+/// Which of those rows actually supplies anything is decided by the LP.
+fn balances<'a, F: 'a>(
+    sources: impl Iterator<Item = &'a F>,
+    targets: &'a [FlowTarget<F>],
+    expressions: &'a [TargetExpression<F>],
+) -> impl Iterator<Item = &'a F> {
+    sources.chain(targets.iter().map(|t| &t.flow)).chain(
+        expressions
+            .iter()
+            .flat_map(|e| e.terms.iter().map(|t| &t.flow)),
+    )
+}
+
 impl FactoryDocument {
+    pub(crate) fn balance_keys(&self) -> impl Iterator<Item = &DualVar> {
+        balances(
+            self.external_inputs.iter().map(|e| &e.flow),
+            &self.targets,
+            &self.target_expressions,
+        )
+    }
+
     pub(crate) fn enabled_by_id(&self) -> Result<HashMap<MechanicId, &Mechanic>, RuntimeError> {
         factory_by_id(&self.mechanics)
     }
 }
 
 impl UniverseDocument {
+    pub(crate) fn balance_keys(&self) -> impl Iterator<Item = &LocatedDualVar> {
+        balances(
+            self.external_inputs.iter().map(|e| &e.flow),
+            &self.targets,
+            &self.target_expressions,
+        )
+    }
+
     pub(crate) fn enabled_by_id(
         &self,
     ) -> Result<HashMap<MechanicId, &LocatedMechanic>, RuntimeError> {

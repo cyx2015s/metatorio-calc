@@ -412,10 +412,12 @@ pub fn solve_autoplan_column_gen(
     on_solving: impl FnMut(usize, usize),
 ) -> ColumnPlan<Mechanic, DualVar> {
     // The low-level builder, unlike a Runtime snapshot, is the only source
-    // of local external fluid grades.
+    // of external and target balance keys, including expression terms.
     let base = build_seed_problem(extra_seed_mechanics);
     let inputs = crate::auto_plan::fluids::LocalInputs::new(
-        base.sources.keys(),
+        base.sources
+            .keys()
+            .chain(base.target.iter().flat_map(|t| t.coefficients.keys())),
         extra_seed_mechanics.iter(),
     );
     let price_emissions = base.target.iter().any(|t| {
