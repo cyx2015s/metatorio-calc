@@ -368,20 +368,42 @@ fn saved_location() -> metatorio_core::Location {
     LocatedDualVar::default().location
 }
 
-trait SavedFlow: Sized {
-    fn read<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error>;
+// Scope the fallback to the universe's file fields. The transparent wrapper
+// keeps serde_ignored on the original field paths, including inside terms.
+#[derive(Default, Deserialize)]
+#[serde(transparent)]
+struct SavedFlow(#[serde(deserialize_with = "SavedCoordinate::deserialize")] LocatedDualVar);
+
+fn saved_targets<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<LocatedTarget>, D::Error> {
+    Ok(Vec::<FlowTarget<SavedFlow>>::deserialize(d)?
+        .into_iter()
+        .map(|row| FlowTarget {
+            id: row.id,
+            flow: row.flow.0,
+            amount: row.amount,
+        })
+        .collect())
 }
 
-impl SavedFlow for DualVar {
-    fn read<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Self::deserialize(d)
-    }
-}
-
-impl SavedFlow for LocatedDualVar {
-    fn read<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        SavedCoordinate::deserialize(d)
-    }
+fn saved_expressions<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<LocatedTargetExpression>, D::Error> {
+    Ok(Vec::<TargetExpression<SavedFlow>>::deserialize(d)?
+        .into_iter()
+        .map(|row| TargetExpression {
+            id: row.id,
+            constant: row.constant,
+            terms: row
+                .terms
+                .into_iter()
+                .map(|term| TargetTerm {
+                    id: term.id,
+                    flow: term.flow.0,
+                    coefficient: term.coefficient,
+                })
+                .collect(),
+        })
+        .collect())
 }
 
 /// 宇宙工厂目标：在流身份中保留所属空间位置。
@@ -410,7 +432,11 @@ pub struct UniverseDocument {
     pub name: String,
     #[cfg_attr(feature = "specta", specta(type = Vec<UniverseMechanicEntry>))]
     pub mechanics: MechanicRows<UniverseMechanicEntry>,
+    #[serde(deserialize_with = "saved_targets")]
+    #[cfg_attr(feature = "specta", specta(type = Vec<LocatedTarget>))]
     pub targets: Vec<LocatedTarget>,
+    #[serde(deserialize_with = "saved_expressions")]
+    #[cfg_attr(feature = "specta", specta(type = Vec<LocatedTargetExpression>))]
     pub target_expressions: Vec<LocatedTargetExpression>,
     pub external_inputs: Vec<LocatedExternalInput>,
     pub strict_source: bool,
@@ -464,11 +490,8 @@ pub struct FactorySettings {
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[schemars(bound = "F: JsonSchema + Serialize + Default")]
-#[serde(bound(deserialize = "F: SavedFlow + Default"))]
 pub struct FlowTarget<F = DualVar> {
     pub id: TargetId,
-    #[serde(deserialize_with = "SavedFlow::read")]
-    #[cfg_attr(feature = "specta", specta(type = F))]
     pub flow: F,
     pub amount: f64,
 }
@@ -477,7 +500,7 @@ pub struct FlowTarget<F = DualVar> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[schemars(bound = "F: JsonSchema + Serialize + Default")]
-#[serde(bound(deserialize = "F: SavedFlow + Default"))]
+#[serde(bound(deserialize = "F: Deserialize<'de> + Default"))]
 pub struct TargetExpression<F = DualVar> {
     pub id: TargetExpressionId,
     pub constant: f64,
@@ -498,11 +521,8 @@ impl<F> Default for TargetExpression<F> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[schemars(bound = "F: JsonSchema + Serialize + Default")]
-#[serde(bound(deserialize = "F: SavedFlow + Default"))]
 pub struct TargetTerm<F = DualVar> {
     pub id: TargetTermId,
-    #[serde(deserialize_with = "SavedFlow::read")]
-    #[cfg_attr(feature = "specta", specta(type = F))]
     pub flow: F,
     pub coefficient: f64,
 }

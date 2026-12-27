@@ -248,6 +248,26 @@ fn raw_reader_handles_the_serde_nesting_limit_and_disjoint_key_scopes() {
 }
 
 #[test]
+fn generic_flow_records_deserialize_external_types_without_a_runtime_trait() {
+    use metatorio_runtime::{FlowTarget, TargetExpression, TargetTerm};
+
+    #[derive(Default, serde::Deserialize)]
+    struct Ore<'a>(&'a str);
+
+    let row =
+        serde_json::from_str::<FlowTarget<Ore<'_>>>(r#"{"flow":"copper","amount":2}"#).unwrap();
+    assert_eq!((row.flow.0, row.amount), ("copper", 2.));
+    let expr = serde_json::from_str::<TargetExpression<Ore<'_>>>(
+        r#"{"constant":0,"terms":[{"flow":"iron","coefficient":0},{"flow":"coal"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(expr.constant, 0.);
+    let terms: &[TargetTerm<Ore<'_>>] = &expr.terms;
+    assert_eq!((terms[0].flow.0, terms[0].coefficient), ("iron", 0.));
+    assert_eq!((terms[1].flow.0, terms[1].coefficient), ("coal", 1.));
+}
+
+#[test]
 fn unknown_constraints_are_rejected_before_import_from_either_source() {
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
@@ -270,6 +290,12 @@ fn unknown_constraints_are_rejected_before_import_from_either_source() {
         (
             json!({"universes":[{"targets":[{"flow":{"location":{"kind":"space","station":"north"}}}]}]}),
             "flow.location.station",
+        ),
+        (
+            json!({"universes":[{"target_expressions":[{"terms":[
+                {"flow":{"flow":"Heat","station":"north"}}
+            ]}]}]}),
+            "target_expressions.0.terms.0.flow.station",
         ),
         (
             json!({"factories":[{"mechanics":[{"mechanic":{
