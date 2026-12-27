@@ -519,13 +519,21 @@ cargo fmt --all -- --check
 cargo test --workspace --locked --no-fail-fast
 cargo run --locked -p metatorio-activity-io --example weaving
 python -B crates/metatorio-activity-io/check_standalone.py
-cargo test --release --locked -p metatorio-runtime --no-default-features --features microlp --test heat_grades --test heating_environment --test auto_fluid_energy --test factory_analysis
+cargo test --release --locked -p metatorio-runtime --no-default-features --features highs --test heat_grades --test heating_environment --test auto_fluid_energy --test factory_analysis
+cargo test --release --locked -p metatorio-runtime --no-default-features --features microlp --test heat_grades --test heating_environment --test factory_analysis
 cargo test --locked --release -p metatorio-native --features desktop
 cargo test --locked --release --no-default-features --features microlp -p metatorio-activity-io -p metatorio-foundry -p metatorio-lua
 cargo test --locked --release -p metatorio-solver --no-default-features --features highs --test activity_scale -- --ignored --nocapture
 pnpm --dir metatorio-app bindings:check
 pnpm --dir metatorio-app check
 pnpm --dir metatorio-app test:desktop
+```
+
+当前自动规划回归需要 `highs`。仅启用 `microlp` 时仍可检查固定产线和通用分析，但 `auto_fluid_energy` 整组不会编入。要区分列生成与完整模型，可在未设置 `METATORIO_FULL_ENUM_AUTOPLAN` 的终端运行以下两项。第一项比较普通工厂的预算模型，第二项比较宇宙工厂的跨星球运输。含预算的宇宙和带软预算的普通工厂仍需完整模型。
+
+```powershell
+cargo test --locked -p metatorio-runtime --no-default-features --features highs --test column_gen_bench budgets::
+cargo test --locked -p metatorio-runtime --no-default-features --features highs --test column_gen_bench preserved_universe::
 ```
 
 要检验第二个游戏和一份纯脚本扩展，不需要启动主窗口或连接 MCP。下面四种计算路径使用同一套黄铜订单。`generated` 是 HiGHS 列生成。
