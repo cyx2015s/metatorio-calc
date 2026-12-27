@@ -10,7 +10,9 @@ cargo build --locked --release -p metatorio-native --features desktop
 & .\target\release\metatorio-native.exe
 ```
 
-默认从仓库实验数据打开「冶炼与电路」和「Nauvis → Fulgora」。关窗后可换下面一种启动方式。使用自己的工程时请传入该工程使用的原型数据，示例路径按实际情况替换。`--context-id` 可选，使用内容 ID 时会检查是否匹配。旧工程有自定义别名，只有明确知道来源相同时才应手填别名。
+从仓库根目录启动，或运行仓库 `target/debug`、`target/release` 中的程序，默认用 `assets/data-raw-dump.json` 打开「冶炼与电路」和「Nauvis → Fulgora」。仓外启动且未指定原型时，选择本机的 Factorio 原型 JSON，取消即退出。选定后可在空工作区点「导入工程副本」。如果已传入 `--project` 或 `--rows`，则直接打开指定工程或基准场景。
+
+关窗后可换下面一种启动方式。使用自己的工程时请传入该工程使用的原型数据，示例路径按实际情况替换。`--context-id` 可选，使用内容 ID 时会检查是否匹配。旧工程有自定义别名，只有明确知道来源相同时才应手填别名。
 
 ```powershell
 & .\target\release\metatorio-native.exe --rows 10000

@@ -7,7 +7,7 @@
 ## 从游戏读取一次
 
 1. 把 `mods` 内的两个 ZIP 原样放进测试环境的 Mod 目录，启用 `metatorio-export` 和 `metatorio-py-turd`。开发时可直接使用仓库里这两个带版本号的同名目录，勿同时装两份。不要把仓库里的测试 Mod 放入游戏。
-2. 退出已打开的 Metatorio。在 Windows 包中双击 `start-py-turd.cmd`，或按下方设置本次进程的扩展清单。打开「游戏数据」，加载**同一份** Factorio 可执行文件、Mod 组合和启动设置。也可以导入本机从同一环境导出的 `data-raw-dump.json`。展开**原始数据**下的「生成游戏采集命令」，填写存档标签，勾选游戏内所有采集扩展后复制。也可以记下该行的 16 位上下文 ID 手工输入。
+2. 先退出所有 Metatorio 桌面实例。只使用 Py 采集扩展时，在 Windows 包中双击 `start-py-turd.cmd`。还启用了别的采集扩展时，按下文「同时使用多个采集扩展」启动。打开「游戏数据」，加载**同一份** Factorio 可执行文件、Mod 组合和启动设置。也可以导入本机从同一环境导出的 `data-raw-dump.json`。展开**原始数据**下的「生成游戏采集命令」，填写存档标签，勾选游戏内所有采集扩展后复制。也可以记下该行的 16 位上下文 ID 手工输入。
 3. 在游戏里打开存档副本，等配置迁移完成。切换到要采集的势力。用控制台执行下面这行，将尖括号及其中内容一起替换。存档标签由你命名，不能包含空格。若有多个采集提供者，在末尾把所有提供者的 Mod 名各列一次。
 
    ```text
@@ -40,6 +40,18 @@ $capture = 'D:\lab\capture-1-1234.json'
 ```
 
 输出文件须为新文件。不带输出参数的采集预览返回字段、提示、阻止原因和可保存的规则。上例的 `gs` 需要相关科技已研究，或明确追加 `--set metatorio-py-turd/@scope=research`。可用 `--compiler .\profile.json` 代替环境变量。只要规则 JSON 时使用 `--rules-only`。输出的规则可传回 `--capture` 改选，或用 `--rules` 与原型一起离线生成副本。Windows 包也可执行 `.\metatorio-native.exe --dump $base --capture $capture` 试用 Rust 原生规则编辑器，另存后在主应用导入新原型文件。
+
+## 同时使用多个采集扩展
+
+`start-py-turd.cmd` 只向新进程传入 Py 清单，已运行的桌面实例不会重读环境变量。先退出所有 Metatorio 桌面实例，在解压目录打开 PowerShell。下面以另装的 `metatorio-permit` 为例，它没有随本包分发。把第二条路径替换为你信任的扩展清单，并确保测试存档中也启用了对应的伴随 Mod。
+
+```powershell
+$profiles = Resolve-Path -LiteralPath '.\profile.json', 'D:\mods\recipe-permit\profile.json' -ErrorAction Stop
+$env:METATORIO_LUA_PROFILES = $profiles.Path -join [IO.Path]::PathSeparator
+.\metatorio-app.exe
+```
+
+生成游戏命令时勾选两个提供者，命令末尾应同时列出 `metatorio-py-turd` 和 `metatorio-permit`。命令行和原生程序也可从这个终端启动。沿用上节命令时跳过只设置 Py 清单的那一行。若使用 `--compiler`，每份清单都需指定一次。
 
 ## 从源码打包
 

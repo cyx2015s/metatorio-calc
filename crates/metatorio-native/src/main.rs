@@ -19,7 +19,7 @@ struct Options {
     /// Open a detached copy instead of the example
     #[arg(long)]
     project: Option<PathBuf>,
-    /// Factorio data-raw-dump.json (defaults to the repository fixture)
+    /// Factorio data-raw-dump.json (repository fixture or file picker if omitted)
     #[arg(long)]
     dump: Option<PathBuf>,
     /// Review a force capture or replayable rules against the original --dump
@@ -132,18 +132,40 @@ fn choose_profile_path() -> Result<Option<PathBuf>, String> {
     }))
 }
 
-fn load_project(options: Options) -> Result<Runtime, Box<dyn Error>> {
+// Only use a local checkout. A packaged binary must never consult its builder's paths.
+fn repository_dump(cwd: Option<&Path>, exe: Option<&Path>) -> Option<PathBuf> {
+    let fixture = |root: &Path| {
+        let path = root.join("assets/data-raw-dump.json");
+        (root.join("crates/metatorio-native/Cargo.toml").is_file() && path.is_file())
+            .then_some(path)
+    };
+    cwd.and_then(fixture).or_else(|| {
+        let profile = exe?.parent()?;
+        let target = profile.parent()?;
+        if !matches!(profile.file_name()?.to_str()?, "debug" | "release")
+            || target.file_name()? != "target"
+        {
+            return None;
+        }
+        fixture(target.parent()?)
+    })
+}
+
+fn load_project(
+    options: Options,
+    sample: impl FnOnce() -> Option<PathBuf>,
+    pick: impl FnOnce() -> Option<PathBuf>,
+) -> Result<Option<Runtime>, Box<dyn Error>> {
     if options.rows.is_some_and(|n| n < 3) {
         return Err("--rows 至少为 3".into());
     }
-    let mut runtime = if options.project.is_some() {
-        Runtime::new()
-    } else {
-        Runtime::from_document(options.rows.map_or_else(scenario::demo, scenario::document))?
+    let dump = options.dump.or_else(sample);
+    // A manually chosen catalog may not support the demo recipes. Allow the
+    // user to import their own project in the existing empty editor instead.
+    let demo = options.project.is_none() && (dump.is_some() || options.rows.is_some());
+    let Some(dump) = dump.or_else(pick) else {
+        return Ok(None);
     };
-    let dump = options.dump.unwrap_or_else(|| {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json")
-    });
     if options
         .context_id
         .as_ref()
@@ -153,12 +175,17 @@ fn load_project(options: Options) -> Result<Runtime, Box<dyn Error>> {
     }
     let (id, store) = load_context_dump(&dump, options.context_id.as_deref())
         .map_err(|e| format!("{} · {e}", dump.display()))?;
+    let mut runtime = if demo {
+        Runtime::from_document(options.rows.map_or_else(scenario::demo, scenario::document))?
+    } else {
+        Runtime::new()
+    };
     runtime.install_context(id.clone(), store);
     runtime.set_active_context(Some(id));
     if let Some(path) = options.project {
         runtime.load_document_file(path)?;
     }
-    Ok(runtime)
+    Ok(Some(runtime))
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -167,7 +194,25 @@ fn main() -> Result<(), Box<dyn Error>> {
     let projects = if options.processes || profile.is_some() {
         None
     } else {
-        Some(load_project(options)?)
+        let Some(runtime) = load_project(
+            options,
+            || {
+                repository_dump(
+                    std::env::current_dir().ok().as_deref(),
+                    std::env::current_exe().ok().as_deref(),
+                )
+            },
+            || {
+                rfd::FileDialog::new()
+                    .set_title("选择 Factorio 原型数据 data-raw-dump.json · 取消退出")
+                    .add_filter("JSON", &["json"])
+                    .pick_file()
+            },
+        )?
+        else {
+            return Ok(());
+        };
+        Some(runtime)
     };
     let workers = projects
         .as_ref()
@@ -210,4 +255,77 @@ fn main() -> Result<(), Box<dyn Error>> {
         }),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_packaged_executable_does_not_search_its_build_tree() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path();
+        let dump = repo.join("assets/data-raw-dump.json");
+        std::fs::create_dir(repo.join("assets")).unwrap();
+        std::fs::write(&dump, "{}").unwrap();
+        let packaged = repo.join("target/py-turd/metatorio-native.exe");
+        assert_eq!(repository_dump(Some(repo), Some(&packaged)), None);
+        std::fs::create_dir_all(repo.join("crates/metatorio-native")).unwrap();
+        std::fs::write(repo.join("crates/metatorio-native/Cargo.toml"), "").unwrap();
+        assert_eq!(repository_dump(Some(repo), None).as_ref(), Some(&dump));
+        for profile in ["debug", "release"] {
+            let exe = repo
+                .join("target")
+                .join(profile)
+                .join("metatorio-native.exe");
+            assert_eq!(repository_dump(None, Some(&exe)).as_ref(), Some(&dump));
+        }
+        assert_eq!(repository_dump(packaged.parent(), Some(&packaged)), None);
+    }
+
+    #[test]
+    fn selecting_dump_opens_empty_editor_or_requested_project_without_demo_rows() {
+        let temp = tempfile::tempdir().unwrap();
+        let raw = include_bytes!("../../../example/extensions/line-exchange/dump.json");
+        let dump = temp.path().join("dump.json");
+        let project = temp.path().join("factory.metatorio");
+        std::fs::write(&dump, raw).unwrap();
+        std::fs::write(
+            &project,
+            include_bytes!("../../../example/extensions/line-exchange/factory.metatorio"),
+        )
+        .unwrap();
+
+        let options = || Options::parse_from(["native"]);
+        let pick = || Some(dump.clone());
+        let never = || -> Option<PathBuf> { panic!("unexpected fallback") };
+        assert!(load_project(options(), || None, || None).unwrap().is_none());
+        let empty = load_project(options(), || None, pick).unwrap().unwrap();
+        let id = metatorio_shell::profiles::context_id(raw);
+        assert_eq!(empty.active_context(), Some(id.as_str()));
+        assert_eq!(empty.state().project_rows().len(), 0);
+
+        let imported = load_project(
+            Options {
+                project: Some(project),
+                ..options()
+            },
+            || None,
+            pick,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(imported.state().project_rows().len(), 1);
+        assert_eq!(
+            imported.state().project_rows().next().unwrap().name(),
+            "铁板联合生产"
+        );
+        let example = load_project(options(), pick, never).unwrap().unwrap();
+        assert_eq!(example.state().project_rows().len(), 1);
+        let invalid = Options {
+            dump: Some(temp.path().join("missing.json")),
+            ..options()
+        };
+        assert!(load_project(invalid, never, never).is_err());
+    }
 }

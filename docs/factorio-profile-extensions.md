@@ -26,7 +26,7 @@ remote.add_interface("metatorio-capture:" .. script.mod_name, {
 
 ## 2. 在计算器里安装可信的代码
 
-[清单](../example/extensions/recipe-permit/profile.json)与 Lua 文件放在同一个目录。使用版本 1、种类 `factorio-profile`。计算器在启动时读取本地清单，采集文件不能自行安装脚本。Windows 可用以下命令，多个绝对路径用平台路径分隔符连接。
+[清单](../example/extensions/recipe-permit/profile.json)与 Lua 文件放在同一个目录。使用版本 1、种类 `factorio-profile`。计算器在启动时读取本地清单，采集文件不能自行安装脚本。先退出所有 Metatorio 桌面实例，已运行的实例不会重读新进程的环境变量。在 Windows 仓库根目录运行以下命令。
 
 ```powershell
 $dir = Resolve-Path example/extensions/recipe-permit
@@ -34,7 +34,15 @@ $env:METATORIO_LUA_PROFILES = (Join-Path $dir 'profile.json')
 .\target\release\metatorio-app.exe
 ```
 
-首个实例需要以该配置启动。修改脚本后退出再开。命令行可以为单次操作重复指定 `--compiler 路径`，它会代替环境变量中的清单集合。原生编辑器使用 `metatorio-native --dump 原型文件 --capture 采集文件`。
+如果还要同时启用 Py，在游戏中保留一份导出桥并启用两份伴随 Mod。退出桌面实例后，用平台路径分隔符连接两份可信清单的绝对路径，直接启动程序。分发包里的 `start-py-turd.cmd` 只传入 Py 清单。
+
+```powershell
+$profiles = Resolve-Path -LiteralPath '.\example\extensions\recipe-permit\profile.json', '.\example\extensions\py-turd\profile.json' -ErrorAction Stop
+$env:METATORIO_LUA_PROFILES = $profiles.Path -join [IO.Path]::PathSeparator
+.\target\release\metatorio-app.exe
+```
+
+此时游戏命令末尾应同时列出 `metatorio-permit` 和 `metatorio-py-turd`。修改脚本后退出再开。命令行可以为单次操作重复指定 `--compiler 路径`，它会代替环境变量中的清单集合。原生编辑器使用 `metatorio-native --dump 原型文件 --capture 采集文件`。
 
 ### 返回表单与编译函数
 
