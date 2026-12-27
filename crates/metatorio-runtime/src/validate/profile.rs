@@ -64,9 +64,11 @@ pub(super) fn retired_config(store: &PrototypeStore, config: &ModuleConfig) -> O
         })
 }
 
-fn row_issue(store: &PrototypeStore, row: &Mechanic) -> Option<String> {
+fn row_issue(
+    store: &PrototypeStore,
+    refs: metatorio_core::mechanic::MechanicRefs<'_>,
+) -> Option<String> {
     store.profile_id()?;
-    let refs = row.references();
     if let (Some(recipe), Some(machine)) = (refs.recipe, refs.machine)
         && !recipe.id.is_empty()
         && let Some(issue) = retired(store, PrototypeGroup::Recipe, &recipe.id)
@@ -116,7 +118,7 @@ pub fn check_profile_row(
     id: impl Into<Option<MechanicId>>,
     row: &Mechanic,
 ) -> Result<(), RuntimeError> {
-    row_result(id, row_issue(store, row))
+    row_result(id, row_issue(store, row.references()))
 }
 
 pub(crate) fn check_located_profile_row(
@@ -149,6 +151,32 @@ fn check_flows<'a>(
             let mut diagnostic = crate::Diagnostic::new("invalid-flow", issue);
             diagnostic.flows.push(flow.clone());
             return Err(RuntimeError::Diagnostic(Box::new(diagnostic)));
+        }
+    }
+    Ok(())
+}
+
+/// Validate the original World before a plan can discard rows or
+/// replace their IDs. Scope restrictions also apply to cancelling terms.
+pub(crate) fn scope_profile(
+    store: &PrototypeStore,
+    scope: crate::state::read::ReadScope<'_>,
+    preserve: bool,
+) -> Result<(), RuntimeError> {
+    use crate::state::read::ReadContent;
+    let targets = (0..scope.target_count()).map(|i| scope.target(i).1);
+    let prices = (0..scope.external_input_count()).map(|i| scope.external_input(i).1);
+    let terms = (0..scope.expression_count()).flat_map(|i| scope.terms(i).map(|(_, flow, _)| flow));
+    check_flows(store, targets.chain(prices).chain(terms))?;
+    if preserve {
+        for row in scope.rows().filter(|r| r.enabled) {
+            let issue = match row.content {
+                ReadContent::Local(local) => row_issue(store, local.references()),
+                ReadContent::RocketExport(m) | ReadContent::OrbitalDrop(m) => {
+                    retired(store, PrototypeGroup::Item, &m.item.id)
+                }
+            };
+            row_result(row.id, issue)?;
         }
     }
     Ok(())

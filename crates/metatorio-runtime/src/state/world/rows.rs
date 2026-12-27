@@ -30,11 +30,9 @@ impl Node for MechanicEntry {
     fn key(&self) -> Self::Id {
         self.id
     }
-    fn put(&self, w: &mut World, id: Entity, _: Entity, old: Option<&Self>, _: u64) {
+    fn put(&self, w: &mut World, id: Entity, _: Entity, _: u64) {
         w.insert(id, Enabled(self.enabled));
-        if old.is_none_or(|v| v.mechanic != self.mechanic) {
-            mechanism::write(w, id, &self.mechanic);
-        }
+        mechanism::write(w, id, &self.mechanic);
     }
     fn read(w: &World, id: Entity) -> Self {
         Self {
@@ -49,11 +47,8 @@ impl Node for UniverseMechanicEntry {
     fn key(&self) -> Self::Id {
         self.id
     }
-    fn put(&self, w: &mut World, id: Entity, _: Entity, old: Option<&Self>, _: u64) {
+    fn put(&self, w: &mut World, id: Entity, _: Entity, _: u64) {
         w.insert(id, Enabled(self.enabled));
-        if old.is_some_and(|v| v.mechanic == self.mechanic) {
-            return;
-        }
         let place = match &self.mechanic {
             LocatedMechanic::Local(local) => {
                 mechanism::write(w, id, &local.mechanic);
@@ -96,7 +91,7 @@ impl<T: Leaf> Node for T {
     fn key(&self) -> Self::Id {
         Leaf::key(self)
     }
-    fn put(&self, w: &mut World, id: Entity, _: Entity, _: Option<&Self>, _: u64) {
+    fn put(&self, w: &mut World, id: Entity, _: Entity, _: u64) {
         w.insert(id, self.clone());
     }
     fn read(w: &World, id: Entity) -> Self {
@@ -150,7 +145,7 @@ impl<F: Clone + PartialEq + Send + Sync + 'static> Node for TargetExpression<F> 
     fn key(&self) -> Self::Id {
         self.id
     }
-    fn put(&self, w: &mut World, id: Entity, _: Entity, _: Option<&Self>, rev: u64) {
+    fn put(&self, w: &mut World, id: Entity, _: Entity, rev: u64) {
         w.insert(id, Constant(self.constant));
         install(w, id, &self.terms, rev);
     }
@@ -451,7 +446,7 @@ impl Node for FactoryDocument {
     fn key(&self) -> Self::Id {
         self.id
     }
-    fn put(&self, w: &mut World, id: Entity, parent: Entity, _: Option<&Self>, rev: u64) {
+    fn put(&self, w: &mut World, id: Entity, parent: Entity, rev: u64) {
         let constraints = Constraints {
             strict_source: self.strict_source,
             strict_sink: self.strict_sink,
@@ -475,7 +470,7 @@ impl Node for UniverseDocument {
     fn key(&self) -> Self::Id {
         self.id
     }
-    fn put(&self, w: &mut World, id: Entity, parent: Entity, _: Option<&Self>, rev: u64) {
+    fn put(&self, w: &mut World, id: Entity, parent: Entity, rev: u64) {
         let constraints = Constraints {
             strict_source: self.strict_source,
             strict_sink: self.strict_sink,
@@ -502,7 +497,7 @@ impl Node for ProjectDocument {
     fn key(&self) -> Self::Id {
         self.id
     }
-    fn put(&self, w: &mut World, id: Entity, _: Entity, _: Option<&Self>, rev: u64) {
+    fn put(&self, w: &mut World, id: Entity, _: Entity, rev: u64) {
         w.insert(id, Title(self.name.clone()));
         w.insert(id, CatalogId(self.context_id.clone()));
         invalidate(w, id, rev);

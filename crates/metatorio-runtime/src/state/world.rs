@@ -8,6 +8,7 @@ use metatorio_ecs::{Entity, EntityLinks, EntityMap, World};
 use std::{collections::BTreeMap, sync::OnceLock};
 
 pub(super) mod flows;
+mod plan;
 mod production;
 pub mod read;
 mod restore;

@@ -2,8 +2,8 @@
 //! Index only the (small) requested or saved set. A bucket is a lookup
 //! hint, never a definition of equality. In particular fuel, beacon share,
 //! temperatures and every future field must still compare equal.
+use metatorio_core::mechanic::{MechanicComponents, MechanicKind};
 use std::collections::HashMap;
-use std::mem::{Discriminant, discriminant};
 
 use metatorio_core::{IdWithQuality, LocatedMechanic, Location, Mechanic};
 
@@ -11,7 +11,7 @@ use metatorio_core::{IdWithQuality, LocatedMechanic, Location, Mechanic};
 pub(crate) enum Bucket<'a> {
     Local {
         location: Option<&'a Location>,
-        kind: Discriminant<Mechanic>,
+        kind: MechanicKind,
         machine: Option<&'a IdWithQuality>,
         recipe: Option<&'a IdWithQuality>,
         item: Option<&'a IdWithQuality>,
@@ -21,11 +21,14 @@ pub(crate) enum Bucket<'a> {
     Drop(&'a Location, &'a IdWithQuality),
 }
 
-fn local<'a>(mechanic: &'a Mechanic, location: Option<&'a Location>) -> Bucket<'a> {
+pub(crate) fn local<'a>(
+    mechanic: MechanicComponents<'a>,
+    location: Option<&'a Location>,
+) -> Bucket<'a> {
     let refs = mechanic.references();
     Bucket::Local {
         location,
-        kind: discriminant(mechanic),
+        kind: mechanic.kind,
         machine: refs.machine,
         recipe: refs.recipe,
         item: refs.item,
@@ -39,14 +42,14 @@ pub(crate) trait Configuration: PartialEq {
 
 impl Configuration for Mechanic {
     fn bucket(&self) -> Bucket<'_> {
-        local(self, None)
+        local(self.components(), None)
     }
 }
 
 impl Configuration for LocatedMechanic {
     fn bucket(&self) -> Bucket<'_> {
         match self {
-            Self::Local(m) => local(&m.mechanic, Some(&m.location)),
+            Self::Local(m) => local(m.mechanic.components(), Some(&m.location)),
             Self::RocketExport(m) => Bucket::Export(&m.location, &m.item),
             Self::OrbitalDrop(m) => Bucket::Drop(&m.location, &m.item),
         }
@@ -78,10 +81,16 @@ impl<'a, M: Configuration> Index<'a, M> {
     }
 
     pub(crate) fn find(&self, m: &M) -> Option<usize> {
+        self.find_by(m.bucket(), |item| item == m)
+    }
+
+    /// A borrowed component row can use the same index as a complete
+    /// configuration. A bucket hit must still pass exact value equality.
+    pub(crate) fn find_by(&self, key: Bucket<'_>, equal: impl Fn(&M) -> bool) -> Option<usize> {
         self.buckets
-            .get(&m.bucket())?
+            .get(&key)?
             .iter()
-            .find_map(|(item, id)| (*item == m).then_some(*id))
+            .find_map(|(item, id)| equal(item).then_some(*id))
     }
 }
 
@@ -91,17 +100,31 @@ pub(crate) fn additions<'a, 'b, M: Configuration + 'a + 'b>(
     requested: impl IntoIterator<Item = &'a M>,
     existing: impl IntoIterator<Item = &'b M>,
 ) -> Vec<&'a M> {
+    missing(
+        requested.into_iter().map(|m| (m, m)),
+        existing,
+        |index, m| index.find(m),
+    )
+}
+
+/// Share the append policy between the frozen candidate list and live
+/// component rows. Return a reference or a position chosen by the caller.
+pub(crate) fn missing<'a, M: Configuration + 'a, T, R>(
+    requested: impl IntoIterator<Item = (&'a M, T)>,
+    existing: impl IntoIterator<Item = R>,
+    lookup: impl Fn(&Index<'_, M>, R) -> Option<usize>,
+) -> Vec<T> {
     let mut index = Index::new();
     let mut missing = Vec::new();
-    for m in requested {
+    for (m, value) in requested {
         if index.insert(m) == missing.len() {
-            missing.push(Some(m));
+            missing.push(Some(value));
         }
     }
     let mut left = missing.len();
     if left != 0 {
         for m in existing {
-            if let Some(i) = index.find(m)
+            if let Some(i) = lookup(&index, m)
                 && missing[i].take().is_some()
             {
                 left -= 1;
@@ -114,27 +137,42 @@ pub(crate) fn additions<'a, 'b, M: Configuration + 'a + 'b>(
     missing.into_iter().flatten().collect()
 }
 
-/// Reserve one original row per occurrence, in display order. Two identical
-/// configurations may be intentionally separate editable entries.
+/// One FIFO per distinct request without allocating a vector per occurrence.
+/// The same policy matches frozen records and directly borrowed World rows.
+pub(crate) fn reservations<M: Configuration, R>(
+    planned: &[M],
+    lookup: impl Fn(&Index<'_, M>, R) -> Option<usize>,
+) -> impl FnMut(R) -> Option<usize> {
+    let mut index = Index::new();
+    let mut heads: Vec<Option<usize>> = Vec::new();
+    let mut next = vec![None; planned.len()];
+    for (i, item) in planned.iter().enumerate().rev() {
+        let slot = index.insert(item);
+        if slot == heads.len() {
+            heads.push(None);
+        }
+        next[i] = heads[slot].replace(i);
+    }
+    move |row| {
+        let slot = lookup(&index, row)?;
+        let request = heads[slot]?;
+        heads[slot] = next[request];
+        Some(request)
+    }
+}
+
 pub(crate) fn assignments<'a, M: Configuration + 'a>(
-    original: impl DoubleEndedIterator<Item = Option<&'a M>> + ExactSizeIterator,
+    original: impl Iterator<Item = Option<&'a M>>,
     planned: &[M],
 ) -> Vec<Option<usize>> {
-    let mut index = Index::new();
-    let mut rows: Vec<Vec<usize>> = Vec::new();
-    for (i, entry) in original.enumerate().rev() {
-        if let Some(entry) = entry {
-            let slot = index.insert(entry);
-            if slot == rows.len() {
-                rows.push(Vec::new());
-            }
-            rows[slot].push(i);
+    let mut take = reservations(planned, |index, m| index.find(m));
+    let mut selected = vec![None; planned.len()];
+    for (i, entry) in original.enumerate() {
+        if let Some(request) = entry.and_then(&mut take) {
+            selected[request] = Some(i);
         }
     }
-    planned
-        .iter()
-        .map(|m| index.find(m).and_then(|slot| rows[slot].pop()))
-        .collect()
+    selected
 }
 
 /// A disabled universe entry remains a draft in append mode. Only enabled

@@ -399,3 +399,7 @@ fn a_replayed_component_uses_the_authored_snapshot_even_after_two_independent_cl
         assert_eq!(pinned.world().get::<Origin>(p2), Some(&from_first));
     }
 }
+
+#[cfg(feature = "highs")]
+#[path = "world_extensions/plans.rs"]
+mod plans;

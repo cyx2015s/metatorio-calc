@@ -32,7 +32,7 @@ macro_rules! define_mechanics {
         }
 
         #[cfg_attr(feature = "specta", derive(specta::Type))]
-        #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+        #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
         #[serde(rename_all = "kebab-case")]
         pub enum MechanicKind {
             $( $(#[$attr])* $kind, )+

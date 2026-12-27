@@ -26,7 +26,6 @@ use world::flows;
 mod history;
 mod ids;
 pub mod mechanism;
-mod plan;
 mod review;
 mod row;
 pub use review::{MachineIssue, MachineReview, MachineReviewSnapshot};
@@ -652,33 +651,6 @@ impl Edit<'_> {
             self.state
         };
         state.finish(outcome)
-    }
-
-    fn replace_rows(
-        &mut self,
-        project: ProjectId,
-        factory: FactoryId,
-        mechanics: Vec<Mechanic>,
-    ) -> Result<Outcome, RuntimeError> {
-        self.world
-            .owner(project, Some(AnalysisScope::Factory(factory)))?;
-        let entries: Vec<MechanicEntry> = mechanics
-            .into_iter()
-            .map(|mechanic| {
-                let id = self.allocate_id();
-                MechanicEntry {
-                    id,
-                    enabled: true,
-                    mechanic,
-                }
-            })
-            .collect();
-        let created: Vec<MechanicId> = entries.iter().map(|entry| entry.id).collect();
-        let old = self.state.factory(project, factory)?.mechanics.clone();
-        self.install_plan_rows(project, AnalysisScope::Factory(factory), &old, &entries)?;
-        let mut outcome = Outcome::solve_factory(project, factory);
-        outcome.created.mechanics.extend(created);
-        Ok(outcome)
     }
 
     // The legacy standalone state API has no catalog. Runtime writebacks

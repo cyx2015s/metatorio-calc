@@ -1,0 +1,268 @@
+//! Match optimizer and frontier requests against the working World.
+//! Selection is by physical configuration. File IDs are never used to
+//! resolve a selected row a second time (older files may reuse an ID).
+use super::*;
+use crate::auto_plan::existing::{self, Bucket, Configuration, Index};
+use crate::document::UniverseMechanicEntry;
+use read::{ReadContent, ReadRow, ReadScope};
+
+#[derive(Default)]
+pub(in crate::state) struct Applied {
+    pub changed: bool,
+    pub created: Vec<MechanicId>,
+}
+
+impl<'a> ReadRow<'a> {
+    fn bucket(self) -> Bucket<'a> {
+        match self.content {
+            ReadContent::Local(local) => existing::local(local, self.location),
+            ReadContent::RocketExport(m) => Bucket::Export(&m.location, &m.item),
+            ReadContent::OrbitalDrop(m) => Bucket::Drop(&m.location, &m.item),
+        }
+    }
+}
+
+enum Selection {
+    Keep,
+    Enable(Vec<usize>),
+    Append(Vec<usize>),
+    Replace(Vec<Option<usize>>),
+}
+
+// Index only requests. The original table may be much larger than the
+// selected set, and a single row may carry a very large physical loadout.
+fn select<M: Configuration>(
+    scope: ReadScope<'_>,
+    plan: &[M],
+    preserve: bool,
+    matches: impl Fn(&M, ReadRow<'_>) -> bool,
+) -> Selection {
+    let lookup =
+        |index: &Index<'_, M>, row: ReadRow<'_>| index.find_by(row.bucket(), |m| matches(m, row));
+    if preserve {
+        let missing = existing::missing(
+            plan.iter().enumerate().map(|(i, m)| (m, i)),
+            scope.rows().filter(|r| r.enabled),
+            lookup,
+        );
+        return if missing.is_empty() {
+            Selection::Keep
+        } else {
+            Selection::Append(missing)
+        };
+    }
+    let mut reserve = existing::reservations(plan, lookup);
+    let mut selected = vec![None; plan.len()];
+    let mut disabled = Vec::new();
+    let mut exact = scope.len() == plan.len();
+    for (i, row) in scope.rows().enumerate() {
+        if !row.enabled {
+            if exact {
+                disabled.push(i);
+            }
+        } else if let Some(request) = reserve(row) {
+            selected[request] = Some(i);
+        } else {
+            exact = false;
+        }
+    }
+    if exact {
+        if disabled.is_empty() {
+            return Selection::Keep;
+        }
+        // An exact ordinary replacement can re-enable drafts in place.
+        // Located drafts and partial matches keep their old semantics.
+        if scope.factory_settings().is_some()
+            && disabled.iter().all(|&i| reserve(scope.row(i)).is_some())
+        {
+            return Selection::Enable(disabled);
+        }
+    }
+    Selection::Replace(selected)
+}
+
+impl Edit<'_> {
+    pub(in crate::state) fn install_factory_plan(
+        &mut self,
+        project: ProjectId,
+        factory: FactoryId,
+        plan: Vec<Mechanic>,
+        store: Option<&PrototypeStore>,
+    ) -> Result<Applied, RuntimeError> {
+        let target = AnalysisScope::Factory(factory);
+        let selection = self.selection(
+            project,
+            target,
+            store,
+            &plan,
+            |store, m| crate::validate::check_profile_row(store, None, m),
+            |m, r| r.local() == Some(m.components()),
+        )?;
+        self.publish_rows(project, target, plan, selection, |id, mechanic| {
+            MechanicEntry {
+                id,
+                mechanic,
+                enabled: true,
+            }
+        })
+    }
+
+    pub(in crate::state) fn install_universe_plan(
+        &mut self,
+        project: ProjectId,
+        universe: UniverseId,
+        plan: Vec<LocatedMechanic>,
+        store: Option<&PrototypeStore>,
+    ) -> Result<Applied, RuntimeError> {
+        let target = AnalysisScope::Universe(universe);
+        let selection = self.selection(
+            project,
+            target,
+            store,
+            &plan,
+            |store, m| crate::validate::check_located_profile_row(store, None, m),
+            |m, r| match (m, r.content) {
+                (LocatedMechanic::Local(m), ReadContent::Local(row)) => {
+                    r.location == Some(&m.location) && row == m.mechanic.components()
+                }
+                (LocatedMechanic::RocketExport(m), ReadContent::RocketExport(row))
+                | (LocatedMechanic::OrbitalDrop(m), ReadContent::OrbitalDrop(row)) => row == m,
+                _ => false,
+            },
+        )?;
+        self.publish_rows(project, target, plan, selection, |id, mechanic| {
+            UniverseMechanicEntry {
+                id,
+                mechanic,
+                enabled: true,
+            }
+        })
+    }
+
+    fn selection<M: Configuration>(
+        &self,
+        project: ProjectId,
+        target: AnalysisScope,
+        store: Option<&PrototypeStore>,
+        plan: &[M],
+        validate: impl Fn(&PrototypeStore, &M) -> Result<(), RuntimeError>,
+        matches: impl Fn(&M, ReadRow<'_>) -> bool,
+    ) -> Result<Selection, RuntimeError> {
+        let owner = self.world.owner(project, Some(target))?;
+        let rows = ReadScope::at(&self.world, owner);
+        let preserve = *rows.setting::<crate::settings::fields::PreserveExistingMechanics>()?;
+        if let Some(store) = store.filter(|s| s.restrictions().is_some()) {
+            crate::validate::scope_profile(store, rows, preserve)?;
+            for m in plan {
+                validate(store, m)?;
+            }
+        }
+        Ok(select(rows, plan, preserve, matches))
+    }
+
+    fn publish_rows<M, E: Node<Id = MechanicId>>(
+        &mut self,
+        project: ProjectId,
+        target: AnalysisScope,
+        plan: Vec<M>,
+        selection: Selection,
+        make: impl Fn(MechanicId, M) -> E,
+    ) -> Result<Applied, RuntimeError> {
+        let owner = self.world.owner(project, Some(target))?;
+        let mut result = Applied::default();
+        match selection {
+            Selection::Keep => {}
+            Selection::Enable(indices) => {
+                if let [i] = indices.as_slice() {
+                    self.row = Some((project, target, *i));
+                }
+                let w = &mut self.world.w;
+                for i in indices {
+                    let e = order::<MechanicId>(w, owner)[i];
+                    w.insert(e, Enabled(true));
+                    w.insert(e, Changed(self.rev));
+                }
+                result.changed = true;
+            }
+            Selection::Append(indices) => {
+                let mut order = order::<MechanicId>(self.ecs(), owner).to_vec();
+                let mut wanted = indices.into_iter().peekable();
+                for (i, m) in plan.into_iter().enumerate() {
+                    if wanted.next_if_eq(&i).is_some() {
+                        let id = self.allocate_id();
+                        result.created.push(id);
+                        let e = spawn(&mut self.world.w, owner, &make(id, m), self.rev);
+                        order.push(e);
+                        quality::add_row(&mut self.world.w, owner, e);
+                    }
+                }
+                set_order::<MechanicId>(&mut self.world.w, owner, order);
+                result.changed = true;
+            }
+            Selection::Replace(selected) => {
+                result.created = self.replace_selected(owner, plan, selected, make);
+                result.changed = true;
+            }
+        }
+        if result.changed {
+            self.rows_changed(target, owner, true);
+        }
+        if !part::<rows::Constraints>(self.ecs(), owner).strict_source {
+            result.changed |=
+                self.change_constraints(project, target, |c| replace(&mut c.strict_source, true))?;
+        }
+        Ok(result)
+    }
+
+    fn replace_selected<M, E: Node<Id = MechanicId>>(
+        &mut self,
+        owner: Entity,
+        plan: Vec<M>,
+        selected: Vec<Option<usize>>,
+        make: impl Fn(MechanicId, M) -> E,
+    ) -> Vec<MechanicId> {
+        let mut old: Vec<_> = nodes::<MechanicId>(self.ecs(), owner).map(Some).collect();
+        assert_eq!(selected.len(), plan.len());
+        let mut created = Vec::new();
+        let mut order = Vec::with_capacity(plan.len());
+        for (m, index) in plan.into_iter().zip(selected) {
+            let entity = if let Some(i) = index {
+                old[i].take().expect("one request per selected entity")
+            } else {
+                let id = self.allocate_id();
+                created.push(id);
+                spawn(&mut self.world.w, owner, &make(id, m), self.rev)
+            };
+            order.push(entity);
+        }
+        let w = &mut self.world.w;
+        for e in old.into_iter().flatten() {
+            assert!(w.despawn(e));
+        }
+        set_order::<MechanicId>(w, owner, order);
+        quality::rebuild(w, owner, true, false);
+        created
+    }
+
+    pub(in crate::state) fn replace_rows(
+        &mut self,
+        project: ProjectId,
+        factory: FactoryId,
+        mechanics: Vec<Mechanic>,
+    ) -> Result<Outcome, RuntimeError> {
+        let target = AnalysisScope::Factory(factory);
+        let owner = self.world.owner(project, Some(target))?;
+        let mut outcome = Outcome::solve_factory(project, factory);
+        if !mechanics.is_empty() || !order::<MechanicId>(self.ecs(), owner).is_empty() {
+            let selected = vec![None; mechanics.len()];
+            outcome.created.mechanics =
+                self.replace_selected(owner, mechanics, selected, |id, mechanic| MechanicEntry {
+                    id,
+                    mechanic,
+                    enabled: true,
+                });
+            self.rows_changed(target, owner, true);
+        }
+        Ok(outcome)
+    }
+}

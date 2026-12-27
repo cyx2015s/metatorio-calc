@@ -88,17 +88,21 @@ impl<'a> ReadProject<'a> {
         Some(self.at(scope_id(&self.document.w, self.id, target)?))
     }
     fn at(self, id: Entity) -> ReadScope<'a> {
-        let w = &self.document.w;
-        ReadScope {
-            w,
-            id,
-            rows: order::<MechanicId>(w, id),
-            versions: self.document.dependencies(self.id, id),
-        }
+        ReadScope::at(self.document, id)
     }
 }
 
 impl<'a> ReadScope<'a> {
+    pub(in crate::state::world) fn at(document: &'a DocumentWorld, id: Entity) -> Self {
+        let w = &document.w;
+        let project = part::<ChildOf>(w, id).0;
+        Self {
+            w,
+            id,
+            rows: order::<MechanicId>(w, id),
+            versions: document.dependencies(project, id),
+        }
+    }
     pub fn entity(self) -> Entity {
         self.id
     }
@@ -142,6 +146,27 @@ impl<'a> ReadScope<'a> {
             *order::<TargetExpressionId>(self.w, self.id).get(index)?,
         ))
     }
+    /// Original terms in file order, before coefficients are combined.
+    /// Panics for indices outside `0..self.expression_count()`.
+    pub fn terms(
+        self,
+        expression: usize,
+    ) -> impl ExactSizeIterator<Item = (Option<&'a Location>, &'a DualVar, f64)> + 'a {
+        let parent = order::<TargetExpressionId>(self.w, self.id)[expression];
+        let terms = self.w.reader::<TargetTerm>();
+        let located = self
+            .w
+            .reader::<TargetTerm<metatorio_core::LocatedDualVar>>();
+        nodes::<TargetTermId>(self.w, parent).map(move |id| {
+            if let Some(t) = terms(id) {
+                (None, &t.flow, t.coefficient)
+            } else {
+                let t = located(id).expect("committed expression term");
+                (Some(&t.flow.location), &t.flow.flow, t.coefficient)
+            }
+        })
+    }
+
     pub fn term_id(self, expression: usize, term: usize) -> Option<TargetTermId> {
         let e = *order::<TargetExpressionId>(self.w, self.id).get(expression)?;
         Some(*part(self.w, *order::<TargetTermId>(self.w, e).get(term)?))

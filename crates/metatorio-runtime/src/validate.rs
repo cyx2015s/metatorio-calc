@@ -28,7 +28,9 @@ use crate::state::RuntimeError;
 mod category;
 mod module_edit;
 mod profile;
-pub(crate) use profile::{check_located_profile_row, factory_profile, universe_profile};
+pub(crate) use profile::{
+    check_located_profile_row, factory_profile, scope_profile, universe_profile,
+};
 pub use profile::{check_profile_factory, check_profile_row};
 
 /// 校验一条消息里引用的原型名。只校验**本次要写入的字段**——文档里已有的

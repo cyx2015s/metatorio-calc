@@ -30,7 +30,7 @@ impl Edit<'_> {
             .ok_or_else(|| missing(key))
     }
 
-    fn rows_changed(&mut self, target: AnalysisScope, owner: Entity, values: bool) {
+    pub(super) fn rows_changed(&mut self, target: AnalysisScope, owner: Entity, values: bool) {
         let w = &mut self.world.w;
         let rebound = mark_retargeted::<MechanicId>(self.state.world(), w, owner, self.rev);
         if values || rebound {
@@ -55,8 +55,8 @@ impl Edit<'_> {
         let (owner, index, id) = self.row_owner(key)?;
         let rev = self.rev;
         quality::replace_row(&mut self.world.w, owner, id, |w| match value {
-            row::Row::Factory(_, v) => v.put(w, id, owner, None, rev),
-            row::Row::Universe(_, v) => v.put(w, id, owner, None, rev),
+            row::Row::Factory(_, v) => v.put(w, id, owner, rev),
+            row::Row::Universe(_, v) => v.put(w, id, owner, rev),
         });
         self.world.w.insert(id, Changed(rev));
         self.rows_changed(key.1, owner, true);
@@ -184,43 +184,6 @@ impl Edit<'_> {
             self.rows_changed(key.1, owner, false);
         }
         Ok(changed)
-    }
-
-    pub(in crate::state) fn install_plan_rows<T: Node<Id = MechanicId>>(
-        &mut self,
-        p: ProjectId,
-        target: AnalysisScope,
-        old: &[T],
-        next: &[T],
-    ) -> Result<(), RuntimeError> {
-        if old == next {
-            return Ok(());
-        }
-        let owner = self.world.owner(p, Some(target))?;
-        let same = if old.len() == next.len() {
-            let mut edits = old
-                .iter()
-                .zip(next)
-                .enumerate()
-                .filter(|(_, (a, b))| a != b);
-            if let Some((index, (a, b))) = edits.next()
-                && a.key() == b.key()
-                && edits.next().is_none()
-            {
-                self.row = Some((p, target, index));
-                false
-            } else {
-                ordered(old, Node::key) == ordered(next, Node::key)
-            }
-        } else {
-            false
-        };
-        replace_rows(&mut self.world.w, owner, old, next, self.rev);
-        if !same {
-            quality::rebuild(&mut self.world.w, owner, true, false);
-        }
-        self.rows_changed(target, owner, !same);
-        Ok(())
     }
 
     pub(in crate::state) fn filter_rows(

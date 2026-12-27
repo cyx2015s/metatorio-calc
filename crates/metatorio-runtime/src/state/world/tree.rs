@@ -93,10 +93,10 @@ pub(super) fn part<T: Send + Sync + 'static>(world: &World, id: Entity) -> &T {
 
 /// Each document node owns its immediate child tables. Leaves can store a
 /// single typed value. Composite nodes read/write their individual columns.
-pub(in crate::state) trait Node: Sized + PartialEq {
+pub(in crate::state) trait Node: Sized {
     type Id: Key;
     fn key(&self) -> Self::Id;
-    fn put(&self, w: &mut World, id: Entity, parent: Entity, previous: Option<&Self>, rev: u64);
+    fn put(&self, w: &mut World, id: Entity, parent: Entity, rev: u64);
     fn read(w: &World, id: Entity) -> Self;
     fn children(_: &World, _: Entity, _: &mut Vec<Entity>) {}
 }
@@ -119,7 +119,7 @@ pub(super) fn spawn<T: Node>(w: &mut World, parent: Entity, value: &T, rev: u64)
     let id = w.spawn();
     w.insert(id, value.key());
     w.insert_linked(id, ChildOf(parent));
-    value.put(w, id, parent, None, rev);
+    value.put(w, id, parent, rev);
     if rev != 0 {
         w.insert(id, Changed(rev));
     }
@@ -194,62 +194,4 @@ pub(super) fn erase<T: Node>(w: &mut World, parent: Entity, index: usize) {
     let mut next = order::<T::Id>(w, parent).to_vec();
     destroy::<T>(w, next.remove(index));
     set_order::<T::Id>(w, parent, next);
-}
-
-/// Bulk row edits preserve the entities of surviving file IDs, including
-/// user components that no file DTO can represent. There is no parent
-/// document to compare or replace. Handle duplicate legacy IDs in order.
-pub(super) fn replace_rows<T: Node<Id = MechanicId>>(
-    w: &mut World,
-    parent: Entity,
-    old: &[T],
-    next: &[T],
-    rev: u64,
-) {
-    if old == next {
-        return;
-    }
-    let previous = order::<T::Id>(w, parent).to_vec();
-    debug_assert_eq!(previous.len(), old.len());
-    if old.len() == next.len() && old.iter().zip(next).all(|(a, b)| a.key() == b.key()) {
-        for ((before, value), id) in old.iter().zip(next).zip(previous) {
-            update(w, parent, id, before, value, rev);
-        }
-        return;
-    }
-    let mut slots = HashMap::with_capacity(old.len());
-    let mut chain = vec![None; old.len()];
-    for (i, item) in old.iter().enumerate().rev() {
-        chain[i] = slots.insert(item.key(), i);
-    }
-    let mut order = Vec::with_capacity(next.len());
-    let mut remove = vec![true; old.len()];
-    for value in next {
-        let key = value.key();
-        let id = match slots.remove(&key) {
-            Some(i) => {
-                remove[i] = false;
-                if let Some(other) = chain[i] {
-                    slots.insert(key, other);
-                }
-                update(w, parent, previous[i], &old[i], value, rev);
-                previous[i]
-            }
-            None => spawn(w, parent, value, rev),
-        };
-        order.push(id);
-    }
-    for (id, remove) in previous.into_iter().zip(remove) {
-        if remove {
-            destroy::<T>(w, id);
-        }
-    }
-    set_order::<T::Id>(w, parent, order);
-}
-
-fn update<T: Node>(w: &mut World, parent: Entity, id: Entity, previous: &T, value: &T, rev: u64) {
-    if previous != value {
-        value.put(w, id, parent, Some(previous), rev);
-        w.insert(id, Changed(rev));
-    }
 }
