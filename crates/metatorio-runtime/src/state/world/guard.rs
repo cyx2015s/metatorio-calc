@@ -68,7 +68,6 @@ fn universe(w: &World, scope: Entity, action: &UniverseAction) -> Option<Entity>
         | U::SetMechanicLocation { mechanic, .. }
         | U::SetMechanicEnabled { mechanic, .. }
         | U::SetLocalMechanic { mechanic, .. }
-        | U::SetTransportItem { mechanic, .. }
         | U::RemoveMechanic { mechanic }
         | U::CloneMechanic { mechanic } => lookup(w, scope, *mechanic)?.1,
         U::SetExternalInputPenalty { input, .. }

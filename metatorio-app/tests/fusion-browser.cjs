@@ -25,9 +25,11 @@ withBrowser({ port: 5222 }, async (browser, url) => {
     }
     if(command==='mechanic_flow')return args.mechanic===1?[['Electricity',-1e7],[{Fluid:{name:'plasma',temperature:[6e6,6e6]}},4]]:[['Electricity',5e7],[{Fluid:{name:'plasma',temperature:[4e6,4e6]}},-0.5]];
     if(command==='dispatch'&&args.message.action?.action?.mechanic){
-     const value=args.message.action.action.mechanic,entry=factory.mechanics.find(e=>e.id===value.mechanic),a=value.action[entry.mechanic.type]??{};window.__fusionEdits.push(value);
-     if(value.action['set-temperature'])entry.mechanic.temperature=value.action['set-temperature'].input;
-     for(const [operation,field] of [['set-neighbours','neighbours'],['set-temperature','temperature'],['set-reactor','reactor'],['set-generator','generator'],['set-fuel','fuel']])if(a[operation])entry.mechanic[field]=a[operation][field];
+     const value=args.message.action.action.mechanic,entry=factory.mechanics.find(e=>e.id===value.mechanic),a=value.action;window.__fusionEdits.push(value);
+     if(a['set-temperature'])entry.mechanic.temperature=a['set-temperature'].input;
+     if('set-neighbours' in a)entry.mechanic.neighbours=a['set-neighbours'];
+     if('set-fuel' in a)entry.mechanic.fuel=a['set-fuel'];
+     if(a['set-machine'])entry.mechanic[entry.mechanic.type==='fusion-reactor'?'reactor':'generator']=a['set-machine'];
      return {revision:window.__fusionEdits.length,changed:true,created:[],commands:[],history:{can_undo:true,can_redo:false}};
     }
     return raw(command,args);
@@ -46,6 +48,7 @@ withBrowser({ port: 5222 }, async (browser, url) => {
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].factories[0].mechanics[0].mechanic.neighbours===4));
   await neighbours.fill('');await neighbours.press('Tab');
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].factories[0].mechanics[0].mechanic.neighbours===null));
+  assert.deepEqual(await page.evaluate(()=>window.__fusionEdits.at(-1)),{mechanic:1,action:{'set-neighbours':null}});
   await page.getByRole('button',{name:'燃料：自动',exact:true}).click();
   const fuelDialog=page.getByRole('dialog',{name:'选择燃料',exact:true});await fuelDialog.getByRole('button',{name:'聚变燃料棒',exact:true}).dblclick();
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].factories[0].mechanics[0].mechanic.fuel?.item.id==='cell'));

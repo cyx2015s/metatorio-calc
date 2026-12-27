@@ -231,9 +231,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
         if (command === 'dispatch') {
           const edit = args.message.action?.action?.mechanic;
           const entry = window.__layoutDocument.projects[0].factories[0].mechanics.find(entry => entry.id === edit?.mechanic);
-          const action = edit?.action?.recipe;
-          if (action?.['set-recipe']) entry.mechanic.recipe = action['set-recipe'].recipe;
-          if (action?.['set-machine']) entry.mechanic.machine = action['set-machine'].machine;
+          const action = edit?.action;
+          if (action?.['set-recipe']) entry.mechanic.recipe = action['set-recipe'];
+          if (action?.['set-machine']) entry.mechanic.machine = action['set-machine'];
         }
         if (command !== 'mechanic_flow') return value;
         if (args.mechanic === 95 && !failed) { failed = true; throw Error('retryable expansion failure'); }

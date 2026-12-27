@@ -223,12 +223,10 @@ pub fn cycle(rows: usize, round: usize) -> [(&'static str, AppMessage); 5] {
             "modules",
             factory(FactoryAction::Mechanic {
                 mechanic: MechanicId(11),
-                action: MechanicAction::Recipe(RecipeMechanicAction::Module(
-                    ModuleAction::SetModuleSlot {
-                        slot: 0,
-                        module: even.then(|| item("speed-module")),
-                    },
-                )),
+                action: MechanicAction::Module(ModuleAction::SetModuleSlot {
+                    slot: 0,
+                    module: even.then(|| item("speed-module")),
+                }),
             }),
         ),
         ("undo", AppMessage::History(HistoryAction::Undo)),

@@ -252,9 +252,9 @@ fn orbital_items_and_locations_are_independent_world_components() {
         w.get::<Item>(export).unwrap(),
         moved.world().get::<Item>(export).unwrap()
     ));
-    let change = command(UniverseAction::SetTransportItem {
+    let change = command(UniverseAction::Mechanic {
         mechanic: MechanicId(5),
-        item: item("normal"),
+        action: MechanicAction::SetItem(item("normal")),
     });
     assert!(state.dispatch(change.clone()).unwrap().changed);
     assert!(!state.dispatch(change).unwrap().changed);
@@ -307,9 +307,9 @@ fn offline_deltas_preserve_duplicate_references_across_bulk_edits_and_history() 
     let edit = |mechanic| AppMessage::Universe {
         project: P,
         universe: U,
-        action: UniverseAction::SetTransportItem {
+        action: UniverseAction::Mechanic {
             mechanic: MechanicId(mechanic),
-            item: item("normal"),
+            action: MechanicAction::SetItem(item("normal")),
         },
     };
     let target = AppMessage::Factory {

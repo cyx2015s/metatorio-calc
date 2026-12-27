@@ -124,10 +124,9 @@ async function seed(page, count, withHeat = false) {
      const action=args.message.action?.action;
      if(action?.['mechanic-list']?.['set-enabled']) {const a=action['mechanic-list']['set-enabled']; mechanics.find(m=>m.id===a.mechanic).enabled=a.enabled;}
      if(action?.['mechanic-list']?.reorder) {const a=action['mechanic-list'].reorder; const i=mechanics.findIndex(m=>m.id===a.mechanic); mechanics.splice(a.position,0,...mechanics.splice(i,1));}
-     if(action?.mechanic){ const entry=mechanics.find(m=>m.id===action.mechanic.mechanic); const a=action.mechanic.action[entry.mechanic.type]; if(a?.['set-temperature']) entry.mechanic.temperature=a['set-temperature'].temperature;
-       if(a?.['set-heat-temperature']) entry.mechanic.heat_temperature=a['set-heat-temperature'].temperature;
-       if(a?.['set-fuel']) entry.mechanic.fuel=a['set-fuel'].fuel;
-       const t=action.mechanic.action['set-temperature'];
+     if(action?.mechanic){ const entry=mechanics.find(m=>m.id===action.mechanic.mechanic); const a=action.mechanic.action;
+       if('set-fuel' in a) entry.mechanic.fuel=a['set-fuel'];
+       const t=a['set-temperature'];
        if(t && 'input' in t) entry.mechanic.temperature=t.input;
        if(t && 'output' in t) entry.mechanic.output_temperature=t.output;
        if(t && 'heat' in t) entry.mechanic.heat_temperature=t.heat;

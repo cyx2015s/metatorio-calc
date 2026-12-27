@@ -6,7 +6,7 @@ use std::{
 };
 
 use metatorio_core::{
-    BeaconConfig, Fuel, LocalLocatedMechanic, LocatedMechanic, Location, Mechanic, ModuleConfig,
+    BeaconConfig, LocalLocatedMechanic, LocatedMechanic, Location, Mechanic, ModuleConfig,
 };
 use metatorio_data::store::PrototypeStore;
 
@@ -46,14 +46,10 @@ use crate::id::{
     ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
 };
 use crate::message::{
-    AppMessage, ApplicationAction, BoilerMechanicAction, CleanupAction, CloseDecision,
-    DeleteDecision, ExternalInputAction, FactoryAction, FactoryContextAction, FactoryTemplate,
-    FlowAction, FluidFuelMechanicAction, FluidHeatMechanicAction, GeneratorMechanicAction,
-    HistoryAction, ItemFuelMechanicAction, ItemLaunchMechanicAction, MechanicAction,
-    MechanicListAction, MiningMechanicAction, ModuleAction, PlanningAction, PlantMechanicAction,
-    ProjectAction, ReactorMechanicAction, RecipeMechanicAction, RuntimeCommand,
-    SolarMechanicAction, SolveAction, SpoilMechanicAction, TargetAction, TargetExpressionAction,
-    TemperatureEdit, TileDisposeMechanicAction, TileExtractMechanicAction,
+    AppMessage, ApplicationAction, CleanupAction, CloseDecision, DeleteDecision,
+    ExternalInputAction, FactoryAction, FactoryContextAction, FactoryTemplate, FlowAction,
+    HistoryAction, MechanicAction, MechanicListAction, ModuleAction, PlanningAction, ProjectAction,
+    RuntimeCommand, SolveAction, TargetAction, TargetExpressionAction, TemperatureEdit,
 };
 
 /// 独立于任何 GUI 框架的可变应用状态。
@@ -887,11 +883,6 @@ impl Edit<'_> {
                 outcome.created.mechanic(id);
                 Ok(outcome)
             }
-            UniverseAction::SetTransportItem { mechanic, item } => {
-                let changed = self.set_transport_item((project_id, scope, mechanic), item)?;
-                Ok(Outcome::solve_if(changed, project_id, scope))
-            }
-
             UniverseAction::AddLocalMechanic { location, kind } => {
                 let mechanic_id = self.allocate_id();
                 let mechanic = kind
@@ -1659,23 +1650,6 @@ fn apply_factory_context(
     })
 }
 
-/// 普通工厂与宇宙工厂编辑需保持一致的兼容性修复与插件槽位钳制判定。
-fn mechanic_repair_needs(action: &MechanicAction) -> (bool, bool) {
-    (
-        matches!(
-            action,
-            MechanicAction::Recipe(
-                RecipeMechanicAction::SetRecipe { .. } | RecipeMechanicAction::SetMachine { .. }
-            ) | MechanicAction::Mining(MiningMechanicAction::SetResource { .. })
-        ),
-        matches!(
-            action,
-            MechanicAction::Recipe(RecipeMechanicAction::SetMachine { .. })
-                | MechanicAction::Mining(MiningMechanicAction::SetMachine { .. })
-        ),
-    )
-}
-
 /// Validate the proposed row without exposing an intermediate tower to
 /// history, or rejecting an unrelated stale row in an imported configuration.
 fn edit_tower(
@@ -2325,9 +2299,9 @@ mod tests {
                 mechanic,
                 location: Location::Space,
             },
-            UniverseAction::SetTransportItem {
+            UniverseAction::Mechanic {
                 mechanic,
-                item: Default::default(),
+                action: MechanicAction::SetItem(Default::default()),
             },
             UniverseAction::SetLocalMechanic {
                 mechanic,
@@ -2336,9 +2310,7 @@ mod tests {
             },
             UniverseAction::Mechanic {
                 mechanic,
-                action: MechanicAction::Recipe(RecipeMechanicAction::SetRecipe {
-                    recipe: Default::default(),
-                }),
+                action: MechanicAction::SetRecipe(Default::default()),
             },
         ];
         for action in actions {
@@ -3018,9 +2990,7 @@ mod tests {
             factory,
             action: FactoryAction::Mechanic {
                 mechanic,
-                action: MechanicAction::Recipe(RecipeMechanicAction::SetRecipe {
-                    recipe: IdWithQuality::new("iron-plate", "normal"),
-                }),
+                action: MechanicAction::SetRecipe(IdWithQuality::new("iron-plate", "normal")),
             },
         });
         assert!(matches!(error, Err(RuntimeError::InvalidOperation(_))));
@@ -3076,12 +3046,10 @@ mod tests {
                 factory,
                 action: FactoryAction::Mechanic {
                     mechanic,
-                    action: MechanicAction::Recipe(RecipeMechanicAction::Module(
-                        ModuleAction::SetModuleSlot {
-                            slot: 0,
-                            module: Some(IdWithQuality::new("speed-module-1", "normal")),
-                        },
-                    )),
+                    action: MechanicAction::Module(ModuleAction::SetModuleSlot {
+                        slot: 0,
+                        module: Some(IdWithQuality::new("speed-module-1", "normal")),
+                    }),
                 },
             })
             .unwrap();
@@ -3094,9 +3062,7 @@ mod tests {
             factory,
             action: FactoryAction::Mechanic {
                 mechanic,
-                action: MechanicAction::Recipe(RecipeMechanicAction::Module(
-                    ModuleAction::RemoveBeacon { beacon: 1 },
-                )),
+                action: MechanicAction::Module(ModuleAction::RemoveBeacon { beacon: 1 }),
             },
         });
         assert!(matches!(error, Err(RuntimeError::InvalidValue(_))));
@@ -3120,7 +3086,7 @@ mod tests {
             factory,
             action: FactoryAction::Mechanic {
                 mechanic,
-                action: MechanicAction::Recipe(RecipeMechanicAction::Module(action)),
+                action: MechanicAction::Module(action),
             },
         };
 
@@ -3204,9 +3170,7 @@ mod tests {
         act(
             &mut state,
             mechanic,
-            MechanicAction::FluidFuel(FluidFuelMechanicAction::SetFluid {
-                fluid: "rocket-fuel".to_string(),
-            }),
+            MechanicAction::SetFluid("rocket-fuel".to_string()),
         )
         .unwrap();
         let ReadContent::Local(fuel) = factory_rows(&state, project, factory).row(0).content else {
@@ -3220,20 +3184,18 @@ mod tests {
         let error = act(
             &mut state,
             mechanic,
-            MechanicAction::FluidHeat(FluidHeatMechanicAction::SetFluid {
-                fluid: String::new(),
-            }),
+            MechanicAction::SetFluid(String::new()),
         );
         assert!(matches!(error, Err(RuntimeError::InvalidValue(_))));
 
-        // 种类不匹配拒绝：对 fluid-heat 机制发 fluid-fuel 动作
-        let error = act(
+        // The same fluid role works on both rows. An absent item role must fail.
+        act(
             &mut state,
             mechanic,
-            MechanicAction::FluidFuel(FluidFuelMechanicAction::SetFluid {
-                fluid: "rocket-fuel".to_string(),
-            }),
-        );
+            MechanicAction::SetFluid("steam".into()),
+        )
+        .unwrap();
+        let error = act(&mut state, mechanic, MechanicAction::SetItem("coal".into()));
         assert!(matches!(error, Err(RuntimeError::InvalidOperation(_))));
     }
 
@@ -3259,16 +3221,12 @@ mod tests {
         };
         act(
             &mut state,
-            MechanicAction::Solar(SolarMechanicAction::SetSolarPanel {
-                solar_panel: IdWithQuality::new("solar-panel", "normal"),
-            }),
+            MechanicAction::SetMachine(IdWithQuality::new("solar-panel", "normal")),
         )
         .unwrap();
         act(
             &mut state,
-            MechanicAction::Solar(SolarMechanicAction::SetAccumulator {
-                accumulator: IdWithQuality::new("accumulator", "normal"),
-            }),
+            MechanicAction::SetAccumulator(IdWithQuality::new("accumulator", "normal")),
         )
         .unwrap();
         let ReadContent::Local(solar) = factory_rows(&state, project, factory).row(0).content
@@ -3279,13 +3237,10 @@ mod tests {
         assert_eq!(solar.machine.unwrap().id, "solar-panel");
         assert_eq!(solar.accumulator.unwrap().id, "accumulator");
 
-        // 种类不匹配拒绝：对 solar 机制发 reactor 动作
-        let error = act(
-            &mut state,
-            MechanicAction::Reactor(ReactorMechanicAction::SetReactor {
-                reactor: IdWithQuality::new("nuclear-reactor", "normal"),
-            }),
-        );
+        // Even offline, a reactor-only role must not be added to a solar row.
+        let before = state.read_snapshot();
+        let error = act(&mut state, MechanicAction::SetNeighbours(Some(3)));
+        assert!(before.is_current(&state));
         assert!(matches!(error, Err(RuntimeError::InvalidOperation(_))));
     }
 

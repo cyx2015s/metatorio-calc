@@ -105,71 +105,65 @@ fn serialized_input_field_is_present_exactly_for_editable_inputs_even_when_null(
 }
 
 #[test]
-fn original_protocol_and_capability_edits_have_identical_effects_in_both_scopes() {
+fn temperature_roles_match_independent_file_values_in_both_scopes() {
     use TemperatureEdit::*;
-    for (kind, operation, value, change) in [
-        ("fluid-heat", "set-temperature", json!(70), Input(Some(70))),
-        ("generator", "set-temperature", json!(500), Input(Some(500))),
+    for (kind, field, value, change) in [
+        ("fluid-heat", "input", json!(70), Input(Some(70))),
+        ("generator", "input", json!(500), Input(Some(500))),
         (
             "fusion-generator",
-            "set-temperature",
+            "input",
             json!(4000000),
             Input(Some(4000000)),
         ),
-        ("boiler", "set-temperature", json!(0), Input(Some(0))),
-        (
-            "boiler",
-            "set-output-temperature",
-            json!(165),
-            Output(Some(165)),
-        ),
-        (
-            "boiler",
-            "set-heat-temperature",
-            json!(5000.01),
-            Heat(Some(5000.01)),
-        ),
-        (
-            "boiler",
-            "set-fuel-temperature",
-            json!(165),
-            Fuel(Some(165)),
-        ),
-        (
-            "recipe",
-            "set-fuel-temperature",
-            json!(165),
-            Fuel(Some(165)),
-        ),
-        (
-            "mining",
-            "set-fuel-temperature",
-            json!(165),
-            Fuel(Some(165)),
-        ),
+        ("boiler", "input", json!(0), Input(Some(0))),
+        ("boiler", "output", json!(165), Output(Some(165))),
+        ("boiler", "heat", json!(5000.01), Heat(Some(5000.01))),
+        ("boiler", "fuel", json!(165), Fuel(Some(165))),
+        ("recipe", "fuel", json!(165), Fuel(Some(165))),
+        ("mining", "fuel", json!(165), Fuel(Some(165))),
     ] {
         let m = json!({"type": kind, "fuel":{"kind":"fluid","fluid":"steam"}});
-        let old = serde_json::from_value::<MechanicAction>(json!({
-            (kind): {(operation): {"temperature":value}}
-        }))
-        .unwrap();
+        let mut expected = m.clone();
+        match field {
+            "input" => expected["temperature"] = value.clone(),
+            "output" => expected["output_temperature"] = value.clone(),
+            "heat" => expected["heat_temperature"] = value.clone(),
+            "fuel" => expected["fuel"]["temperature"] = value.clone(),
+            _ => unreachable!(),
+        }
+        let expected: Mechanic = serde_json::from_value(expected).unwrap();
+        assert_eq!(
+            serde_json::to_value(MechanicAction::SetTemperature(change)).unwrap(),
+            json!({"set-temperature":{(field):value}})
+        );
         for id in [3, 5] {
-            let mut legacy = runtime(m.clone());
             let mut current = runtime(m.clone());
             let before = current.state.read_snapshot();
-            let expected = legacy.dispatch(message(id, old.clone())).unwrap();
             let request = edit(id, change);
             let wire = serde_json::to_string(&request).unwrap();
             let result = current
                 .dispatch(serde_json::from_str(&wire).unwrap())
                 .unwrap();
-            assert!(result.changed, "{kind} {operation}");
-            assert_eq!(expected, result);
+            assert!(result.changed, "{kind} {field}");
             let after = current.state.read_snapshot();
-            // The wire protocols must export exactly the same project.
+            let target = if id == 3 { FACTORY } else { UNIVERSE };
+            let mut file = before.export_document();
+            let project = &mut file.projects[0];
+            if id == 3 {
+                project.factories[0].mechanics[0].mechanic = expected.clone();
+            } else {
+                let metatorio_core::LocatedMechanic::Local(row) =
+                    &mut project.universes[0].mechanics[0].mechanic
+                else {
+                    unreachable!()
+                };
+                row.mechanic = expected.clone();
+            }
+            assert_eq!(file, after.export_document());
             assert_eq!(
-                legacy.state.read_snapshot().export_document(),
-                after.export_document()
+                local(after.scope(P, target).unwrap()),
+                expected.components()
             );
             for scope in [FACTORY, UNIVERSE] {
                 let saved = before.scope(P, scope).unwrap();
@@ -225,32 +219,24 @@ fn unsupported_fields_invalid_numbers_and_wrong_legacy_tags_are_atomic() {
     for bad in [15., 14., f64::NAN, f64::INFINITY] {
         reject(&mut rt, edit(3, TemperatureEdit::Heat(Some(bad))));
         // RuntimeState can also be used offline, without preflight validation.
-        reject(
-            &mut rt,
-            message(
-                5,
-                MechanicAction::Boiler(BoilerMechanicAction::SetHeatTemperature {
-                    temperature: Some(bad),
-                }),
-            ),
+        let before = rt.state.read_snapshot();
+        assert!(
+            rt.state
+                .dispatch(edit(5, TemperatureEdit::Heat(Some(bad))))
+                .is_err()
         );
+        assert!(before.is_current(&rt.state));
     }
     reject(&mut rt, edit(5, TemperatureEdit::Fuel(Some(300))));
     reject(&mut rt, edit(6, TemperatureEdit::Input(None)));
     reject(&mut rt, edit(999, TemperatureEdit::Input(Some(10))));
-    reject(
-        &mut rt,
-        message(
-            3,
-            MechanicAction::Generator(GeneratorMechanicAction::SetTemperature {
-                temperature: Some(123),
-            }),
-        ),
-    );
-    let legacy = MechanicAction::Boiler(BoilerMechanicAction::SetFuelTemperature {
-        temperature: Some(200),
-    });
-    assert!(!rt.dispatch(message(3, legacy)).unwrap().changed);
+    for old in [
+        json!({"generator":{"set-temperature":{"temperature":123}}}),
+        json!({"boiler":{"set-fuel-temperature":{"temperature":200}}}),
+    ] {
+        assert!(serde_json::from_value::<MechanicAction>(old).is_err());
+    }
+    reject(&mut rt, edit(3, TemperatureEdit::Fuel(Some(200))));
     let mut rt = runtime(json!({"type":"fluid-fuel","fluid":"oil"}));
     reject(&mut rt, edit(3, TemperatureEdit::Input(Some(165))));
     let mut rt = runtime(json!({"type":"fusion-reactor","fuel":{"kind":"fluid","fluid":"steam"}}));
@@ -317,8 +303,7 @@ fn prototype_gates_follow_the_project_after_refresh_and_preserve_history() {
 }
 
 #[test]
-fn legacy_boiler_controls_obey_the_current_device_in_both_scopes() {
-    use BoilerMechanicAction::{SetHeatTemperature, SetOutputTemperature};
+fn boiler_controls_obey_the_current_device_in_both_scopes() {
     let mut rt = runtime(json!({"type":"boiler","boiler":{"id":"test","quality":"normal"}}));
     rt.install_context(
         "game".into(),
@@ -329,27 +314,14 @@ fn legacy_boiler_controls_obey_the_current_device_in_both_scopes() {
         .unwrap(),
     );
     for id in [3, 5] {
-        let legacy = |action| message(id, MechanicAction::Boiler(action));
-        reject(
-            &mut rt,
-            legacy(SetOutputTemperature {
-                temperature: Some(500),
-            }),
-        );
+        reject(&mut rt, edit(id, TemperatureEdit::Output(Some(500))));
         for invalid in [100., 4999.75] {
-            reject(
-                &mut rt,
-                legacy(SetHeatTemperature {
-                    temperature: Some(invalid),
-                }),
-            );
+            reject(&mut rt, edit(id, TemperatureEdit::Heat(Some(invalid))));
         }
         assert!(
-            rt.dispatch(legacy(SetHeatTemperature {
-                temperature: Some(4999.76)
-            }))
-            .unwrap()
-            .changed
+            rt.dispatch(edit(id, TemperatureEdit::Heat(Some(4999.76))))
+                .unwrap()
+                .changed
         );
         assert!(
             !rt.dispatch(edit(id, TemperatureEdit::Heat(Some(4999.76))))
@@ -397,13 +369,7 @@ fn fluid_fuel_requires_a_matching_thermal_source_on_each_machine() {
                     assert_rows(&rt.state, &before);
                 } else {
                     reject(&mut rt, set);
-                    if kind != "reactor" {
-                        let old = serde_json::from_value(json!({
-                            (kind): {"set-fuel-temperature": {"temperature":115}}
-                        }))
-                        .unwrap();
-                        reject(&mut rt, message(id, old));
-                    }
+                    reject(&mut rt, edit(id, TemperatureEdit::Fuel(None)));
                 }
             }
         }
@@ -505,11 +471,8 @@ fn direct_thermal_fuel_requires_just_the_declared_fluid() {
             rt.dispatch(edit(3, TemperatureEdit::Fuel(Some(115))))
                 .unwrap();
         } else {
-            rt.dispatch(message(
-                3,
-                MechanicAction::Reactor(ReactorMechanicAction::SetFuel { fuel: None }),
-            ))
-            .unwrap();
+            rt.dispatch(message(3, MechanicAction::SetFuel(None)))
+                .unwrap();
         }
         let result = rt.solve_factory(ProjectId(1), FactoryId(2)).unwrap();
         match &result.status {

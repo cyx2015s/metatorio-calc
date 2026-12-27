@@ -8,11 +8,11 @@ pub(in crate::state) fn apply(
     world: &mut World,
     entity: Entity,
     id: MechanicId,
-    before: MechanicComponents<'_>,
+    before: Option<MechanicComponents<'_>>,
     action: MechanicAction,
     store: Option<&PrototypeStore>,
 ) -> Result<bool, RuntimeError> {
-    Local {
+    Production {
         world,
         entity,
         id,
@@ -46,15 +46,20 @@ pub(in crate::state) fn repair(
     true
 }
 
-struct Local<'a> {
+struct Production<'a> {
     world: &'a mut World,
     entity: Entity,
     id: MechanicId,
-    before: MechanicComponents<'a>,
+    before: Option<MechanicComponents<'a>>,
     store: Option<&'a PrototypeStore>,
 }
 
-impl Local<'_> {
+impl Production<'_> {
+    fn local(&self) -> Result<MechanicComponents<'_>, RuntimeError> {
+        self.before
+            .ok_or(RuntimeError::InvalidOperation("轨道货运不支持普通机制编辑"))
+    }
+
     fn set<T: Clone + Send + Sync + PartialEq + 'static>(
         &mut self,
         value: T,
@@ -71,25 +76,18 @@ impl Local<'_> {
     }
 
     fn set_fuel(&mut self, fuel: Option<Fuel>) -> Result<bool, RuntimeError> {
+        let before = self.local()?;
         if let (Some(store), Some(value)) = (self.store, fuel.as_ref()) {
-            crate::validate::burner_choice(store, self.id, self.before, value)?;
+            crate::validate::burner_choice(store, self.id, before, value)?;
         }
-        if self.before.fuel.is_none() {
+        if before.fuel.is_none() {
             return Err(RuntimeError::InvalidOperation("该机制没有燃料选项"));
         }
         self.set(FuelSlot(fuel))
     }
 
-    fn legacy_fuel(&mut self, t: Option<i32>) -> Result<bool, RuntimeError> {
-        // Older clients sent this for solid and automatic fuel too.
-        if !matches!(self.before.references().fuel, Some(Fuel::Fluid { .. })) {
-            return Ok(false);
-        }
-        self.temperature(TemperatureEdit::Fuel(t))
-    }
-
     fn temperature(&mut self, edit: TemperatureEdit) -> Result<bool, RuntimeError> {
-        let fields = self.before.temperature_fields(self.store);
+        let fields = self.local()?.temperature_fields(self.store);
         match edit {
             TemperatureEdit::Input(t) => {
                 fields
@@ -131,10 +129,11 @@ impl Local<'_> {
     }
 
     fn modules(&mut self, action: ModuleAction) -> Result<bool, RuntimeError> {
-        let (Some(machine), Some(config)) = (self.before.machine, self.before.modules) else {
+        let before = self.local()?;
+        let (Some(machine), Some(config)) = (before.machine, before.modules) else {
             return Err(RuntimeError::InvalidOperation("该机制没有插件配置"));
         };
-        let site = match self.before.recipe {
+        let site = match before.recipe {
             Some(recipe) => ModuleSite::Recipe(machine, recipe),
             None => ModuleSite::Mining(machine),
         };
@@ -147,178 +146,65 @@ impl Local<'_> {
         Ok(true)
     }
 
-    fn apply(mut self, action: MechanicAction) -> Result<bool, RuntimeError> {
+    fn burns_items(&self, machine: &IdWithQuality) -> bool {
+        self.store
+            .and_then(|s| s.entity(&machine.id))
+            .is_some_and(|r| {
+                r.component::<metatorio_data::BurnerGeneratorComponent>()
+                    .is_some()
+            })
+    }
+
+    fn machine(&mut self, machine: IdWithQuality) -> Result<bool, RuntimeError> {
         use metatorio_core::mechanic::MechanicKind as Kind;
-        match (action, self.before.kind) {
-            (MechanicAction::SetTemperature(edit), _) => self.temperature(edit),
-            (MechanicAction::Recipe(action), Kind::Recipe) => match action {
-                RecipeMechanicAction::SetRecipe { recipe } => self.set(Recipe(recipe)),
-                RecipeMechanicAction::SetMachine { machine } => self.set(Machine(machine)),
-                RecipeMechanicAction::SetFuel { fuel } => self.set_fuel(fuel),
-                RecipeMechanicAction::SetFuelTemperature { temperature } => {
-                    self.legacy_fuel(temperature)
+        let mut changed = false;
+        if let Some(row) = self.before {
+            match row.kind {
+                // Reselecting a burner also fixes an obsolete inlet in a saved row.
+                Kind::Generator if self.burns_items(&machine) => {
+                    changed |= self.set(Fluid(String::new()))?;
+                    changed |= self.set(InputTemperature(None))?;
                 }
-                RecipeMechanicAction::Module(action) => self.modules(action),
-            },
-            (MechanicAction::Mining(action), Kind::Mining) => match action {
-                MiningMechanicAction::SetResource { resource } => self.set(Resource(resource)),
-                MiningMechanicAction::SetMachine { machine } => self.set(Machine(machine)),
-                MiningMechanicAction::SetFuel { fuel } => self.set_fuel(fuel),
-                MiningMechanicAction::SetFuelTemperature { temperature } => {
-                    self.legacy_fuel(temperature)
+                Kind::Boiler if row.machine.is_some_and(|m| m.id != machine.id) => {
+                    changed |= self.set(HeatTemperature(None))?;
                 }
-                MiningMechanicAction::Module(action) => self.modules(action),
-            },
-            (MechanicAction::Spoil(SpoilMechanicAction::SetItem { item }), Kind::Spoil)
-            | (MechanicAction::Plant(PlantMechanicAction::SetSeed { seed: item }), Kind::Plant)
-            | (
-                MechanicAction::VirtualScience(ItemFuelMechanicAction::SetItem { item }),
-                Kind::VirtualScience,
-            )
-            | (
-                MechanicAction::ItemFuel(ItemFuelMechanicAction::SetItem { item }),
-                Kind::ItemFuel,
-            )
-            | (
-                MechanicAction::TileDispose(TileDisposeMechanicAction::SetItem { item }),
-                Kind::TileDispose,
-            )
-            | (
-                MechanicAction::ItemLaunch(ItemLaunchMechanicAction::SetItem { item }),
-                Kind::ItemLaunch,
-            ) => self.set(Item(item)),
-            (
-                MechanicAction::ItemLaunch(ItemLaunchMechanicAction::SetWeightMode { weight_mode }),
-                Kind::ItemLaunch,
-            ) => self.set(WeightMode(weight_mode)),
-            (MechanicAction::Generator(action), Kind::Generator) => {
-                let burns_items = |id: &str| {
-                    self.store.and_then(|s| s.entity(id)).is_some_and(|r| {
-                        r.component::<metatorio_data::BurnerGeneratorComponent>()
-                            .is_some()
-                    })
-                };
-                match action {
-                    GeneratorMechanicAction::SetGenerator { generator } => {
-                        let burner = burns_items(&generator.id);
-                        let mut changed = self.set(Machine(generator))?;
-                        if burner {
-                            changed |= self.set(Fluid(String::new()))?;
-                            changed |= self.set(InputTemperature(None))?;
-                        }
-                        Ok(changed)
-                    }
-                    GeneratorMechanicAction::SetFluid { .. }
-                        if burns_items(&self.before.machine.unwrap().id) =>
-                    {
-                        Err(RuntimeError::InvalidOperation(
-                            "固体燃料发电机没有流体入口，不能编辑流体或温度",
-                        ))
-                    }
-                    GeneratorMechanicAction::SetFluid { fluid } => self.set(Fluid(fluid)),
-                    GeneratorMechanicAction::SetTemperature { temperature } => {
-                        self.temperature(TemperatureEdit::Input(temperature))
-                    }
-                }
+                _ => {}
             }
-            (MechanicAction::Boiler(action), Kind::Boiler) => match action {
-                BoilerMechanicAction::SetBoiler { boiler } => {
-                    if self.before.machine.unwrap().id != boiler.id {
-                        self.set(HeatTemperature(None))?;
-                    }
-                    self.set(Machine(boiler))
-                }
-                BoilerMechanicAction::SetFluid { fluid } => self.set(Fluid(fluid)),
-                BoilerMechanicAction::SetTemperature { temperature } => {
-                    self.temperature(TemperatureEdit::Input(temperature))
-                }
-                BoilerMechanicAction::SetOutputTemperature { temperature } => {
-                    self.temperature(TemperatureEdit::Output(temperature))
-                }
-                BoilerMechanicAction::SetHeatTemperature { temperature } => {
-                    self.temperature(TemperatureEdit::Heat(temperature))
-                }
-                BoilerMechanicAction::SetFuel { fuel } => self.set_fuel(fuel),
-                BoilerMechanicAction::SetFuelTemperature { temperature } => {
-                    self.legacy_fuel(temperature)
-                }
-            },
-            (MechanicAction::FusionGenerator(action), Kind::FusionGenerator) => {
-                use crate::message::FusionGeneratorMechanicAction;
-                match action {
-                    FusionGeneratorMechanicAction::SetGenerator { generator } => {
-                        self.set(Machine(generator))
-                    }
-                    FusionGeneratorMechanicAction::SetTemperature { temperature } => {
-                        self.temperature(TemperatureEdit::Input(temperature))
-                    }
-                }
+        }
+        Ok(self.set(Machine(machine))? || changed)
+    }
+
+    fn fluid(&mut self, fluid: String) -> Result<bool, RuntimeError> {
+        use metatorio_core::mechanic::MechanicKind as Kind;
+        let row = self.local()?;
+        match row.kind {
+            Kind::Generator if row.machine.is_some_and(|m| self.burns_items(m)) => Err(
+                RuntimeError::InvalidOperation("固体燃料发电机没有流体入口，不能编辑流体或温度"),
+            ),
+            Kind::FluidFuel | Kind::FluidHeat if fluid.is_empty() => {
+                Err(RuntimeError::InvalidValue("流体未选择".to_string()))
             }
-            (MechanicAction::Reactor(action), Kind::Reactor)
-            | (MechanicAction::FusionReactor(action), Kind::FusionReactor) => match action {
-                ReactorMechanicAction::SetReactor { reactor } => self.set(Machine(reactor)),
-                ReactorMechanicAction::SetFuel { fuel } => self.set_fuel(fuel),
-                ReactorMechanicAction::SetNeighbours { neighbours } => {
-                    self.set(Neighbours(neighbours))
-                }
-            },
-            (MechanicAction::Solar(action), Kind::Solar) => match action {
-                SolarMechanicAction::SetSolarPanel { solar_panel } => {
-                    self.set(Machine(solar_panel))
-                }
-                SolarMechanicAction::SetAccumulator { accumulator } => {
-                    self.set(Accumulator(accumulator))
-                }
-            },
-            (
-                MechanicAction::FluidFuel(FluidFuelMechanicAction::SetFluid { fluid }),
-                Kind::FluidFuel,
-            )
-            | (
-                MechanicAction::FluidHeat(FluidHeatMechanicAction::SetFluid { fluid }),
-                Kind::FluidHeat,
-            ) => {
-                if fluid.is_empty() {
-                    return Err(RuntimeError::InvalidValue("流体未选择".to_string()));
-                }
-                self.set(Fluid(fluid))
-            }
-            (
-                MechanicAction::FluidHeat(FluidHeatMechanicAction::SetTemperature { temperature }),
-                Kind::FluidHeat,
-            ) => self.temperature(TemperatureEdit::Input(temperature)),
-            (
-                MechanicAction::TileExtract(TileExtractMechanicAction::SetTile { tile }),
-                Kind::TileExtract,
-            )
-            | (
-                MechanicAction::TileDispose(TileDisposeMechanicAction::SetTile { tile }),
-                Kind::TileDispose,
-            ) => self.set(Tile(tile)),
-            (
-                MechanicAction::TileExtract(TileExtractMechanicAction::SetMachine { machine }),
-                Kind::TileExtract,
-            ) => self.set(Machine(machine)),
-            (action, _) => Err(RuntimeError::InvalidOperation(match action {
-                MechanicAction::SetTemperature(_) => "该机制不支持指定的温度字段",
-                MechanicAction::Recipe(_) => "该机制不是 recipe 类型",
-                MechanicAction::VirtualScience(_) => "机制类型不匹配",
-                MechanicAction::Mining(_) => "该机制不是 mining 类型",
-                MechanicAction::Spoil(_) => "该机制不是 spoil 类型",
-                MechanicAction::Plant(_) => "该机制不是 plant 类型",
-                MechanicAction::ItemFuel(_) => "该机制不是 item-fuel 类型",
-                MechanicAction::ItemLaunch(_) => "该机制不是 item-launch 类型",
-                MechanicAction::Generator(_) => "该机制不是 generator 类型",
-                MechanicAction::Boiler(_) => "该机制不是 boiler 类型",
-                MechanicAction::FusionReactor(_) => "该机制不是 fusion-reactor 类型",
-                MechanicAction::FusionGenerator(_) => "该机制不是 fusion-generator 类型",
-                MechanicAction::Reactor(_) => "该机制不是 reactor 类型",
-                MechanicAction::Solar(_) => "该机制不是 solar 类型",
-                MechanicAction::FluidFuel(_) => "该机制不是 fluid-fuel 类型",
-                MechanicAction::FluidHeat(_) => "该机制不是 fluid-heat 类型",
-                MechanicAction::TileExtract(_) => "该机制不是 tile-extract 类型",
-                MechanicAction::TileDispose(_) => "该机制不是 tile-dispose 类型",
-            })),
+            _ => self.set(Fluid(fluid)),
+        }
+    }
+
+    fn apply(mut self, action: MechanicAction) -> Result<bool, RuntimeError> {
+        if let (Some(store), Some(row)) = (self.store, self.before) {
+            crate::validate::validate_mechanic_site(store, row.kind, &action)?;
+        }
+        match action {
+            MechanicAction::SetTemperature(edit) => self.temperature(edit),
+            MechanicAction::SetMachine(machine) => self.machine(machine),
+            MechanicAction::SetRecipe(recipe) => self.set(Recipe(recipe)),
+            MechanicAction::SetResource(resource) => self.set(Resource(resource)),
+            MechanicAction::SetFuel(fuel) => self.set_fuel(fuel),
+            MechanicAction::Module(action) => self.modules(action),
+            MechanicAction::SetItem(item) => self.set(Item(item)),
+            MechanicAction::SetFluid(fluid) => self.fluid(fluid),
+            MechanicAction::SetTile(tile) => self.set(Tile(tile)),
+            MechanicAction::SetAccumulator(value) => self.set(Accumulator(value)),
+            MechanicAction::SetNeighbours(value) => self.set(Neighbours(value)),
+            MechanicAction::SetWeightMode(value) => self.set(WeightMode(value)),
         }
     }
 }

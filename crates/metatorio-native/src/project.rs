@@ -194,7 +194,7 @@ fn cargo_direction(content: Content<'_>) -> &'static str {
 impl<'a> RowText<'a> for Row<'a> {
     fn title(self) -> &'a str {
         let m = match self.content {
-            Content::RocketExport(c) | Content::OrbitalDrop(c) => return &c.item.id,
+            Content::RocketExport(c) | Content::OrbitalDrop(c) => return &c.id,
             Content::Local(m) => m,
         };
         let name = match m.kind {
@@ -214,8 +214,8 @@ impl<'a> RowText<'a> for Row<'a> {
         match self.content {
             Content::RocketExport(c) | Content::OrbitalDrop(c) => {
                 parts.push(cargo_direction(self.content).to_owned());
-                if c.item.quality != "normal" {
-                    parts.push(c.item.quality.clone());
+                if c.quality != "normal" {
+                    parts.push(c.quality.clone());
                 }
             }
             Content::Local(m) => {
@@ -266,7 +266,7 @@ impl<'a> RowText<'a> for Row<'a> {
         }
         match self.content {
             Content::RocketExport(c) | Content::OrbitalDrop(c) => {
-                contains(cargo_direction(self.content)) || contains(&c.item.quality)
+                contains(cargo_direction(self.content)) || contains(&c.quality)
             }
             Content::Local(m) => m
                 .references()

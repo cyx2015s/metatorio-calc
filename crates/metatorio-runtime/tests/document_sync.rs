@@ -259,12 +259,10 @@ fn filling_empty_module_slots_is_one_edit_and_can_be_replayed() {
         factory: FactoryId(2),
         action: FactoryAction::Mechanic {
             mechanic: MechanicId(11),
-            action: MechanicAction::Recipe(RecipeMechanicAction::Module(
-                ModuleAction::SetModuleSlot {
-                    slot,
-                    module: Some(IdWithQuality::new("speed-module", "normal")),
-                },
-            )),
+            action: MechanicAction::Module(ModuleAction::SetModuleSlot {
+                slot,
+                module: Some(IdWithQuality::new("speed-module", "normal")),
+            }),
         },
     };
     for invalid in [usize::MAX, 2 * usize::from(u16::MAX)] {

@@ -20,8 +20,8 @@ use crate::document::{AutoBeaconPlan, ExternalInput, FlowTarget, TargetExpressio
 use crate::id::MechanicId;
 use crate::message::{
     AppMessage, ExternalInputAction, FactoryAction, FactoryContextAction, FlowAction,
-    MechanicAction, MiningMechanicAction, ModuleAction, PlanningAction, ProjectAction,
-    RecipeMechanicAction, TargetAction, TargetExpressionAction, TemperatureEdit,
+    MechanicAction, ModuleAction, PlanningAction, ProjectAction, TargetAction,
+    TargetExpressionAction, TemperatureEdit,
 };
 use crate::state::RuntimeError;
 
@@ -184,9 +184,6 @@ fn validate_universe(
         UniverseAction::AddRocketExport { location, item }
         | UniverseAction::AddOrbitalDrop { location, item } => {
             validate_location(store, location)?;
-            require_id(store, PrototypeGroup::Item, "物品", item)
-        }
-        UniverseAction::SetTransportItem { item, .. } => {
             require_id(store, PrototypeGroup::Item, "物品", item)
         }
         UniverseAction::Mechanic { action, .. } => validate_mechanic(store, action),
@@ -582,154 +579,78 @@ pub(crate) fn validate_heat_temperature(
     Ok(())
 }
 
+/// Name and scalar validation is also available to callers without a row.
+/// The transaction checks the target roles against the same catalog below.
 fn validate_mechanic(store: &PrototypeStore, action: &MechanicAction) -> Result<(), RuntimeError> {
+    use MechanicAction::*;
     match action {
-        MechanicAction::SetTemperature(TemperatureEdit::Heat(t)) => {
-            validate_heat_temperature(*t, 15.)
+        SetTemperature(TemperatureEdit::Heat(t)) => validate_heat_temperature(*t, 15.),
+        SetMachine(machine) => require_id(store, PrototypeGroup::Entity, "机器", machine),
+        SetRecipe(recipe) => require_id(store, PrototypeGroup::Recipe, "配方", recipe),
+        SetResource(resource) => require(store, PrototypeGroup::Entity, "资源", resource),
+        SetFuel(fuel) => require_fuel(store, fuel),
+        Module(action) => validate_module(store, action),
+        SetItem(item) => require_id(store, PrototypeGroup::Item, "物品", item),
+        SetFluid(fluid) => require(store, PrototypeGroup::Fluid, "流体", fluid),
+        SetTile(tile) => require_tile(store, tile),
+        SetAccumulator(value) => require_id(store, PrototypeGroup::Entity, "蓄电器", value),
+        SetTemperature(_) | SetWeightMode(_) | SetNeighbours(_) => Ok(()),
+    }
+}
+
+pub(crate) fn validate_mechanic_site(
+    store: &PrototypeStore,
+    kind: metatorio_core::mechanic::MechanicKind,
+    action: &MechanicAction,
+) -> Result<(), RuntimeError> {
+    use MechanicAction::*;
+    use metatorio_core::mechanic::MechanicKind as Kind;
+    match (kind, action) {
+        (Kind::Recipe, SetMachine(m)) => {
+            if let Some(issue) = profile::retired_fixed_recipe(store, &m.id) {
+                return Err(RuntimeError::InvalidValue(issue));
+            }
+            Ok(())
         }
-        MechanicAction::SetTemperature(_) => Ok(()),
-        MechanicAction::Recipe(action) => match action {
-            RecipeMechanicAction::SetRecipe { recipe } => {
-                require_id(store, PrototypeGroup::Recipe, "配方", recipe)
-            }
-            RecipeMechanicAction::SetMachine { machine } => {
-                require_id(store, PrototypeGroup::Entity, "机器", machine)?;
-                if let Some(issue) = profile::retired_fixed_recipe(store, &machine.id) {
-                    return Err(RuntimeError::InvalidValue(issue));
-                }
+        (Kind::Generator, SetMachine(m)) => category::generator(store, &m.id).map(|_| ()),
+        (Kind::Mining, SetMachine(m)) => {
+            require_component::<metatorio_data::MiningDrillComponent>(store, m, "采矿机")
+        }
+        (Kind::TileExtract, SetMachine(m)) => {
+            require_component::<metatorio_data::OffshorePumpComponent>(store, m, "海上泵")
+        }
+        (Kind::Boiler, SetMachine(m)) => {
+            require_component::<metatorio_data::BoilerComponent>(store, m, "锅炉")
+        }
+        (Kind::Reactor, SetMachine(m)) => {
+            require_component::<metatorio_data::ReactorComponent>(store, m, "反应堆")
+        }
+        (Kind::FusionGenerator, SetMachine(m)) => {
+            require_component::<metatorio_data::FusionGeneratorComponent>(store, m, "聚变发电机")
+        }
+        (Kind::FusionReactor, SetMachine(m)) => {
+            require_component::<metatorio_data::FusionReactorComponent>(store, m, "聚变反应堆")
+        }
+        (Kind::Solar, SetMachine(m)) => {
+            require_component::<metatorio_data::SolarPanelComponent>(store, m, "太阳能板")
+        }
+        (Kind::Solar, SetAccumulator(m)) => {
+            require_component::<metatorio_data::AccumulatorComponent>(store, m, "蓄电器")
+        }
+        (Kind::VirtualScience, SetItem(item)) => require_science_pack(store, &item.id),
+        (Kind::TileExtract, SetTile(tile)) => {
+            if metatorio_core::planet::tile_capabilities(store, tile)
+                .is_some_and(|tile| tile.fluid.is_some())
+            {
                 Ok(())
+            } else {
+                Err(RuntimeError::InvalidValue(format!(
+                    "地格 {tile} 不能抽取流体（原型没有有效 fluid）"
+                )))
             }
-            RecipeMechanicAction::SetFuel { fuel } => require_fuel(store, fuel),
-            RecipeMechanicAction::SetFuelTemperature { .. } => Ok(()),
-            RecipeMechanicAction::Module(action) => validate_module(store, action),
-        },
-        MechanicAction::Mining(action) => match action {
-            MiningMechanicAction::SetResource { resource } => {
-                require(store, PrototypeGroup::Entity, "资源", resource)
-            }
-            MiningMechanicAction::SetMachine { machine } => {
-                require_id(store, PrototypeGroup::Entity, "采矿机", machine)
-            }
-            MiningMechanicAction::SetFuel { fuel } => require_fuel(store, fuel),
-            MiningMechanicAction::SetFuelTemperature { .. } => Ok(()),
-            MiningMechanicAction::Module(action) => validate_module(store, action),
-        },
-        MechanicAction::Spoil(action) => match action {
-            crate::message::SpoilMechanicAction::SetItem { item } => {
-                require_id(store, PrototypeGroup::Item, "物品", item)
-            }
-        },
-        MechanicAction::TileExtract(action) => match action {
-            crate::message::TileExtractMechanicAction::SetTile { tile } => {
-                require_tile(store, tile)?;
-                if metatorio_core::planet::tile_capabilities(store, tile)
-                    .is_some_and(|tile| tile.fluid.is_some())
-                {
-                    Ok(())
-                } else {
-                    Err(RuntimeError::InvalidValue(format!(
-                        "地格 {tile} 不能抽取流体（原型没有有效 fluid）"
-                    )))
-                }
-            }
-            crate::message::TileExtractMechanicAction::SetMachine { machine } => {
-                require_id(store, PrototypeGroup::Entity, "抽取机械", machine)
-            }
-        },
-        MechanicAction::TileDispose(action) => match action {
-            crate::message::TileDisposeMechanicAction::SetTile { tile } => {
-                require_disposal_tile(store, tile)
-            }
-            crate::message::TileDisposeMechanicAction::SetItem { item } => {
-                require_id(store, PrototypeGroup::Item, "物品", item)
-            }
-        },
-        MechanicAction::Plant(action) => match action {
-            crate::message::PlantMechanicAction::SetSeed { seed } => {
-                require_id(store, PrototypeGroup::Item, "种子", seed)
-            }
-        },
-        MechanicAction::ItemFuel(action) => match action {
-            crate::message::ItemFuelMechanicAction::SetItem { item } => {
-                require_id(store, PrototypeGroup::Item, "物品", item)
-            }
-        },
-        MechanicAction::VirtualScience(action) => match action {
-            crate::message::ItemFuelMechanicAction::SetItem { item } => {
-                require_science_pack(store, &item.id)?;
-                require_quality(store, &item.quality)
-            }
-        },
-        MechanicAction::ItemLaunch(action) => match action {
-            crate::message::ItemLaunchMechanicAction::SetItem { item } => {
-                require_id(store, PrototypeGroup::Item, "物品", item)
-            }
-            crate::message::ItemLaunchMechanicAction::SetWeightMode { .. } => Ok(()),
-        },
-        MechanicAction::Generator(action) => match action {
-            crate::message::GeneratorMechanicAction::SetGenerator { generator } => {
-                require_id(store, PrototypeGroup::Entity, "发电机", generator)?;
-                category::generator(store, &generator.id).map(|_| ())
-            }
-            crate::message::GeneratorMechanicAction::SetFluid { fluid } => {
-                require(store, PrototypeGroup::Fluid, "流体", fluid)
-            }
-            crate::message::GeneratorMechanicAction::SetTemperature { .. } => Ok(()),
-        },
-        MechanicAction::Boiler(action) => match action {
-            crate::message::BoilerMechanicAction::SetBoiler { boiler } => {
-                require_id(store, PrototypeGroup::Entity, "锅炉", boiler)
-            }
-            crate::message::BoilerMechanicAction::SetFluid { fluid } => {
-                require(store, PrototypeGroup::Fluid, "流体", fluid)
-            }
-            crate::message::BoilerMechanicAction::SetTemperature { .. } => Ok(()),
-            crate::message::BoilerMechanicAction::SetOutputTemperature { .. } => Ok(()),
-            crate::message::BoilerMechanicAction::SetHeatTemperature { temperature } => {
-                validate_heat_temperature(*temperature, 15.)
-            }
-            crate::message::BoilerMechanicAction::SetFuel { fuel } => require_fuel(store, fuel),
-            crate::message::BoilerMechanicAction::SetFuelTemperature { .. } => Ok(()),
-        },
-        MechanicAction::Reactor(action) => match action {
-            crate::message::ReactorMechanicAction::SetReactor { reactor } => {
-                require_id(store, PrototypeGroup::Entity, "反应堆", reactor)
-            }
-            crate::message::ReactorMechanicAction::SetFuel { fuel } => require_fuel(store, fuel),
-            crate::message::ReactorMechanicAction::SetNeighbours { .. } => Ok(()),
-        },
-        MechanicAction::FusionReactor(action) => match action {
-            crate::message::ReactorMechanicAction::SetReactor { reactor } => {
-                require_component(store, reactor, "FusionReactorComponent")
-            }
-            crate::message::ReactorMechanicAction::SetFuel { fuel } => require_fuel(store, fuel),
-            crate::message::ReactorMechanicAction::SetNeighbours { .. } => Ok(()),
-        },
-        MechanicAction::FusionGenerator(action) => match action {
-            crate::message::FusionGeneratorMechanicAction::SetGenerator { generator } => {
-                require_component(store, generator, "FusionGeneratorComponent")
-            }
-            crate::message::FusionGeneratorMechanicAction::SetTemperature { .. } => Ok(()),
-        },
-        MechanicAction::Solar(action) => match action {
-            crate::message::SolarMechanicAction::SetSolarPanel { solar_panel } => {
-                require_id(store, PrototypeGroup::Entity, "太阳能板", solar_panel)
-            }
-            crate::message::SolarMechanicAction::SetAccumulator { accumulator } => {
-                require_id(store, PrototypeGroup::Entity, "蓄电器", accumulator)
-            }
-        },
-        MechanicAction::FluidFuel(action) => match action {
-            crate::message::FluidFuelMechanicAction::SetFluid { fluid } => {
-                require(store, PrototypeGroup::Fluid, "流体", fluid)
-            }
-        },
-        MechanicAction::FluidHeat(action) => match action {
-            crate::message::FluidHeatMechanicAction::SetFluid { fluid } => {
-                require(store, PrototypeGroup::Fluid, "流体", fluid)
-            }
-            crate::message::FluidHeatMechanicAction::SetTemperature { .. } => Ok(()),
-        },
+        }
+        (Kind::TileDispose, SetTile(tile)) => require_disposal_tile(store, tile),
+        _ => Ok(()),
     }
 }
 
@@ -1081,71 +1002,62 @@ mod tests {
     #[test]
     fn unknown_recipe_and_machine_are_rejected() {
         let store = store();
-        let bad_recipe = mechanic_action(MechanicAction::Recipe(RecipeMechanicAction::SetRecipe {
-            recipe: IdWithQuality::new("not-a-real-recipe", "normal"),
-        }));
+        let bad_recipe = mechanic_action(MechanicAction::SetRecipe(IdWithQuality::new(
+            "not-a-real-recipe",
+            "normal",
+        )));
         assert!(validate_message(&store, &bad_recipe).is_err());
 
-        let bad_machine =
-            mechanic_action(MechanicAction::Recipe(RecipeMechanicAction::SetMachine {
-                machine: IdWithQuality::new("not-a-real-machine", "normal"),
-            }));
+        let bad_machine = mechanic_action(MechanicAction::SetMachine(IdWithQuality::new(
+            "not-a-real-machine",
+            "normal",
+        )));
         assert!(validate_message(&store, &bad_machine).is_err());
     }
 
     #[test]
     fn known_names_and_qualities_pass() {
         let store = store();
-        let ok = mechanic_action(MechanicAction::Recipe(RecipeMechanicAction::SetRecipe {
-            recipe: IdWithQuality::new("gear", "normal"),
-        }));
+        let ok = mechanic_action(MechanicAction::SetRecipe(IdWithQuality::new(
+            "gear", "normal",
+        )));
         assert!(validate_message(&store, &ok).is_ok());
 
-        let bad_quality =
-            mechanic_action(MechanicAction::Recipe(RecipeMechanicAction::SetRecipe {
-                recipe: IdWithQuality::new("gear", "legendary"),
-            }));
+        let bad_quality = mechanic_action(MechanicAction::SetRecipe(IdWithQuality::new(
+            "gear",
+            "legendary",
+        )));
         assert!(validate_message(&store, &bad_quality).is_err());
 
-        let fuel = mechanic_action(MechanicAction::Recipe(RecipeMechanicAction::SetFuel {
-            fuel: Some(Fuel::Item {
-                item: IdWithQuality::new("coal", "normal"),
-            }),
-        }));
+        let fuel = mechanic_action(MechanicAction::SetFuel(Some(Fuel::Item {
+            item: IdWithQuality::new("coal", "normal"),
+        })));
         assert!(validate_message(&store, &fuel).is_ok());
 
-        let bad_fuel = mechanic_action(MechanicAction::Recipe(RecipeMechanicAction::SetFuel {
-            fuel: Some(Fuel::Fluid {
-                fluid: "not-a-real-fluid".to_string(),
-                temperature: None,
-            }),
-        }));
+        let bad_fuel = mechanic_action(MechanicAction::SetFuel(Some(Fuel::Fluid {
+            fluid: "not-a-real-fluid".to_string(),
+            temperature: None,
+        })));
         assert!(validate_message(&store, &bad_fuel).is_err());
     }
 
     #[test]
     fn unknown_module_and_beacon_are_rejected() {
         let store = store();
-        let bad_module = mechanic_action(MechanicAction::Recipe(RecipeMechanicAction::Module(
-            ModuleAction::SetModuleSlot {
-                slot: 0,
-                module: Some(IdWithQuality::new("not-a-real-module", "normal")),
-            },
-        )));
+        let bad_module = mechanic_action(MechanicAction::Module(ModuleAction::SetModuleSlot {
+            slot: 0,
+            module: Some(IdWithQuality::new("not-a-real-module", "normal")),
+        }));
         assert!(validate_message(&store, &bad_module).is_err());
 
-        let bad_beacon = mechanic_action(MechanicAction::Recipe(RecipeMechanicAction::Module(
-            ModuleAction::AddBeacon {
-                beacon: IdWithQuality::new("not-a-real-beacon", "normal"),
-            },
-        )));
+        let bad_beacon = mechanic_action(MechanicAction::Module(ModuleAction::AddBeacon {
+            beacon: IdWithQuality::new("not-a-real-beacon", "normal"),
+        }));
         assert!(validate_message(&store, &bad_beacon).is_err());
 
-        let ok = mechanic_action(MechanicAction::Recipe(RecipeMechanicAction::Module(
-            ModuleAction::AddBeacon {
-                beacon: IdWithQuality::new("beacon", "normal"),
-            },
-        )));
+        let ok = mechanic_action(MechanicAction::Module(ModuleAction::AddBeacon {
+            beacon: IdWithQuality::new("beacon", "normal"),
+        }));
         assert!(validate_message(&store, &ok).is_ok());
     }
 
@@ -1405,11 +1317,47 @@ mod tests {
     }
 
     #[test]
-    fn tile_mechanic_selection_rejects_physically_invalid_capabilities() {
+    fn a_generic_machine_edit_checks_the_actual_device_role() {
         let store = PrototypeStore::load(&serde_json::json!({
+            "solar-panel":{"panel":{"production":"60kW"}},
+            "accumulator":{"cell":{}},
+            "reactor":{"nuclear-reactor":{}},
+            "boiler":{"steam-boiler":{}},
+            "offshore-pump":{"intake":{}},
+            "mining-drill":{"drill":{}},
+        }))
+        .unwrap();
+        use crate::MechanicKind as Kind;
+        for (kind, name) in [
+            (Kind::Solar, "panel"),
+            (Kind::Reactor, "nuclear-reactor"),
+            (Kind::Boiler, "steam-boiler"),
+            (Kind::TileExtract, "intake"),
+            (Kind::Mining, "drill"),
+        ] {
+            let select = |name| MechanicAction::SetMachine(IdWithQuality::new(name, "normal"));
+            validate_mechanic_site(&store, kind, &select(name)).unwrap();
+            let other = if kind == Kind::Reactor {
+                "panel"
+            } else {
+                "nuclear-reactor"
+            };
+            assert!(
+                validate_mechanic_site(&store, kind, &select(other)).is_err(),
+                "{kind:?} accepted {other}"
+            );
+        }
+        let cell = |name| MechanicAction::SetAccumulator(IdWithQuality::new(name, "normal"));
+        validate_mechanic_site(&store, Kind::Solar, &cell("cell")).unwrap();
+        assert!(validate_mechanic_site(&store, Kind::Solar, &cell("nuclear-reactor")).is_err());
+    }
+
+    #[test]
+    fn tile_mechanic_selection_rejects_physically_invalid_capabilities() {
+        let data = serde_json::json!({
             "tile":{"water":{"fluid":"water"},"land":{},"lava":{"destroys_dropped_items":true},"bad":{"fluid":"missing"}},
             "fluid":{"water":{}}
-        })).unwrap();
+        });
         for (tile, extract, dispose) in [
             ("water", true, false),
             ("land", false, false),
@@ -1417,41 +1365,58 @@ mod tests {
             ("bad", false, false),
             ("missing", false, false),
         ] {
-            let message = |action| AppMessage::Factory {
-                project: crate::id::ProjectId(1),
-                factory: crate::id::FactoryId(1),
-                action: FactoryAction::Mechanic {
-                    mechanic: crate::id::MechanicId(1),
-                    action,
-                },
-            };
-            let extract_message = message(MechanicAction::TileExtract(
-                crate::message::TileExtractMechanicAction::SetTile { tile: tile.into() },
-            ));
-            let dispose_message = message(MechanicAction::TileDispose(
-                crate::message::TileDisposeMechanicAction::SetTile { tile: tile.into() },
-            ));
-            assert_eq!(
-                validate_message(&store, &extract_message).is_ok(),
-                extract,
-                "extract {tile}"
-            );
-            assert_eq!(
-                validate_message(&store, &dispose_message).is_ok(),
-                dispose,
-                "dispose {tile}"
-            );
+            let mut runtime = crate::Runtime::from_document(
+                serde_json::from_value(serde_json::json!({
+                    "projects":[{"id":1,"context_id":"game","factories":[{"id":2,"mechanics":[
+                        {"id":3,"mechanic":{"type":"tile-extract"}},
+                        {"id":4,"mechanic":{"type":"tile-dispose"}}
+                    ]}]}]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            runtime.install_context("game".into(), PrototypeStore::load(&data).unwrap());
+            for (id, allowed) in [(3, extract), (4, dispose)] {
+                let before = runtime.state.read_snapshot();
+                let result = runtime.dispatch(AppMessage::Factory {
+                    project: crate::ProjectId(1),
+                    factory: crate::FactoryId(2),
+                    action: FactoryAction::Mechanic {
+                        mechanic: crate::MechanicId(id),
+                        action: MechanicAction::SetTile(tile.into()),
+                    },
+                });
+                assert_eq!(result.is_ok(), allowed, "{tile} at row {id}: {result:?}");
+                if allowed {
+                    let rows = runtime
+                        .state
+                        .read_scope(
+                            crate::ProjectId(1),
+                            crate::analysis::AnalysisScope::Factory(crate::FactoryId(2)),
+                        )
+                        .unwrap();
+                    assert_eq!(
+                        rows.row((id - 3) as usize).local().unwrap().tile.unwrap(),
+                        tile
+                    );
+                } else {
+                    assert!(before.is_current(&runtime.state));
+                }
+            }
         }
     }
 }
 
-fn require_component(
+fn require_component<T: Send + Sync + 'static>(
     store: &PrototypeStore,
     id: &IdWithQuality,
     component: &str,
 ) -> Result<(), RuntimeError> {
-    require_id(store, PrototypeGroup::Entity, "聚变设备", id)?;
-    if store.entity(&id.id).is_some_and(|r| r.has(component)) {
+    if store
+        .entity(&id.id)
+        .and_then(|r| r.component::<T>())
+        .is_some()
+    {
         Ok(())
     } else {
         Err(RuntimeError::InvalidValue(format!(

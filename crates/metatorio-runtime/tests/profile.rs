@@ -91,8 +91,7 @@ fn universe(action: UniverseAction) -> AppMessage {
         action,
     }
 }
-fn edit(scope: AnalysisScope, edit: RecipeMechanicAction) -> AppMessage {
-    let action = MechanicAction::Recipe(edit);
+fn edit(scope: AnalysisScope, action: MechanicAction) -> AppMessage {
     match scope {
         Factory(_) => factory(FactoryAction::Mechanic {
             mechanic: F_ROW,
@@ -208,13 +207,9 @@ fn enabled_conflicts_fail_before_planning_and_are_repairable_in_sync() {
             rt.dispatch(edit(
                 scope,
                 if recipe == "basic" {
-                    RecipeMechanicAction::SetRecipe {
-                        recipe: "advanced".into(),
-                    }
+                    MechanicAction::SetRecipe("advanced".into())
                 } else {
-                    RecipeMechanicAction::SetMachine {
-                        machine: "oil-refinery".into(),
-                    }
+                    MechanicAction::SetMachine("oil-refinery".into())
                 },
             ))
             .unwrap();
@@ -250,18 +245,8 @@ fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
     let mut rt = runtime("advanced", "oil-refinery", false, false);
     let before = rt.state.clone();
     for scope in [Factory(F), Universe(U)] {
-        rejected(rt.dispatch(edit(
-            scope,
-            RecipeMechanicAction::SetRecipe {
-                recipe: "basic".into(),
-            },
-        )));
-        rejected(rt.dispatch(edit(
-            scope,
-            RecipeMechanicAction::SetMachine {
-                machine: "fixed".into(),
-            },
-        )));
+        rejected(rt.dispatch(edit(scope, MechanicAction::SetRecipe("basic".into()))));
+        rejected(rt.dispatch(edit(scope, MechanicAction::SetMachine("fixed".into()))));
     }
     let obsolete = runtime("basic", "oil-refinery", true, false);
     let saved = obsolete.state.read_project(P).unwrap();

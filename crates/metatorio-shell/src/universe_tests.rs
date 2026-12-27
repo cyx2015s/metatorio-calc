@@ -126,12 +126,12 @@ async fn universe_planning_runs_unlocked_persists_and_emits_scoped_progress() {
 async fn universe_dispatch_repairs_compatibility_and_clamps_before_recompute() {
     for (action, expected_machine, slots) in [
         (
-            json!({"recipe":{"set-machine":{"machine":{"id":"small","quality":"normal"}}}}),
+            json!({"set-machine":{"id":"small","quality":"normal"}}),
             "small",
             0,
         ),
         (
-            json!({"recipe":{"set-recipe":{"recipe":{"id":"advanced","quality":"normal"}}}}),
+            json!({"set-recipe":{"id":"advanced","quality":"normal"}}),
             "advanced",
             1,
         ),

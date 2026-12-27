@@ -172,9 +172,9 @@ fn changing_place_and_replacing_a_disabled_local_keep_the_same_entity() {
     ));
     assert!(
         state
-            .dispatch(universe(UniverseAction::SetTransportItem {
+            .dispatch(universe(UniverseAction::Mechanic {
                 mechanic: ROW,
-                item: IdWithQuality::new("part", "normal")
+                action: MechanicAction::SetItem(IdWithQuality::new("part", "normal"))
             }))
             .is_err()
     );
@@ -221,12 +221,10 @@ fn only_the_modified_loadout_is_detached_from_a_pinned_page() {
         factory: FACTORY,
         action: FactoryAction::Mechanic {
             mechanic: ROW,
-            action: MechanicAction::Recipe(RecipeMechanicAction::Module(
-                ModuleAction::SetModuleSlot {
-                    slot: 0,
-                    module: Some(IdWithQuality::new("other", "normal")),
-                },
-            )),
+            action: MechanicAction::Module(ModuleAction::SetModuleSlot {
+                slot: 0,
+                module: Some(IdWithQuality::new("other", "normal")),
+            }),
         },
     };
     assert!(state.dispatch(action.clone()).unwrap().changed);

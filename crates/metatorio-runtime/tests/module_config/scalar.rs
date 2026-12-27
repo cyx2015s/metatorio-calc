@@ -10,13 +10,13 @@ fn slot(index: usize, name: Option<&str>) -> ModuleAction {
     }
 }
 
-fn set_recipe(action: RecipeMechanicAction) -> AppMessage {
+fn set_recipe(action: MechanicAction) -> AppMessage {
     AppMessage::Factory {
         project: ProjectId(1),
         factory: FactoryId(2),
         action: FactoryAction::Mechanic {
             mechanic: MechanicId(3),
-            action: MechanicAction::Recipe(action),
+            action,
         },
     }
 }
@@ -52,10 +52,8 @@ fn machine_capacity_uses_the_actual_quality_before_filling_a_gap() {
         assert_saved_state(&r, &expected.state.read_snapshot());
     }
     let mut r = runtime();
-    r.dispatch(set_recipe(RecipeMechanicAction::SetMachine {
-        machine: normal("assembler"),
-    }))
-    .unwrap();
+    r.dispatch(set_recipe(MechanicAction::SetMachine(normal("assembler"))))
+        .unwrap();
     r.dispatch(edit(3, slot(0, Some("speed")))).unwrap();
     reject(&mut r, edit(3, slot(1, Some("speed"))));
 }
@@ -79,15 +77,11 @@ fn reject_non_modules_incompatible_categories_effects_and_recipients() {
         );
     }
     let mut r = runtime();
-    r.dispatch(set_recipe(RecipeMechanicAction::SetRecipe {
-        recipe: normal("locked"),
-    }))
-    .unwrap();
+    r.dispatch(set_recipe(MechanicAction::SetRecipe(normal("locked"))))
+        .unwrap();
     reject(&mut r, edit(3, slot(0, Some("speed"))));
-    r.dispatch(set_recipe(RecipeMechanicAction::SetMachine {
-        machine: normal("sealed"),
-    }))
-    .unwrap();
+    r.dispatch(set_recipe(MechanicAction::SetMachine(normal("sealed"))))
+        .unwrap();
     reject(&mut r, edit(3, slot(0, Some("speed"))));
     reject(
         &mut r,

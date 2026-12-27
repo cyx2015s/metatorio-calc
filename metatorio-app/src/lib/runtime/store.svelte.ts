@@ -1642,8 +1642,7 @@ class RuntimeStore {
     const commands=this.mechanicCommands(scope);
     if(candidate.kind==='recipe')await commands.setRecipe(id,candidate.name);
     else if(candidate.kind==='resource')await commands.setResource(id,candidate.name);
-    else if(candidate.kind==='generator'||candidate.kind==='fusion-generator')await commands.setGenerator(id,candidate.name);
-    else if(candidate.kind==='fusion-reactor')await commands.setReactor(id,candidate.name);
+    else if(candidate.kind==='generator'||candidate.kind==='fusion-generator'||candidate.kind==='fusion-reactor')await commands.setMachine(id,candidate.name);
     else await commands.setItem(id,candidate.name);
   }
 

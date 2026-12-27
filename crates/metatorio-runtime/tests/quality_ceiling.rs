@@ -500,9 +500,7 @@ fn offline_row_history_tracks_only_its_effective_quality_owner() {
         for local in [false, true] {
             let mut r = implicit_runtime(universe, local);
             let original = r.state.read_snapshot();
-            let action = MechanicAction::Recipe(RecipeMechanicAction::SetMachine {
-                machine: q("assembler", "normal"),
-            });
+            let action = MechanicAction::SetMachine(q("assembler", "normal"));
             let mechanic = MechanicId(6);
             let edit = if universe {
                 AppMessage::Universe {
@@ -712,9 +710,7 @@ fn offline_rows_history_and_bulk_changes_invalidate_project_quality() {
         universe: UniverseId(5),
         action: UniverseAction::Mechanic {
             mechanic: MechanicId(6),
-            action: MechanicAction::Recipe(RecipeMechanicAction::SetMachine {
-                machine: q("assembler", quality),
-            }),
+            action: MechanicAction::SetMachine(q("assembler", quality)),
         },
     };
     for mode in ["offline", "undo", "settings"] {

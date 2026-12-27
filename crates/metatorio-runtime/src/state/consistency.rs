@@ -19,12 +19,21 @@ impl Edit<'_> {
         action: MechanicAction,
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
-        let (compat, clamp) = mechanic_repair_needs(&action);
         let key = (project, scope, mechanic);
-        let changed = self.edit_local(key, |w, id, state, before| {
+        let changed = self.edit_production(key, |w, id, state, before| {
+            let machine_edit = matches!(action, MechanicAction::SetMachine(_));
+            let selection = matches!(
+                action,
+                MechanicAction::SetRecipe(_) | MechanicAction::SetResource(_)
+            );
             if !mechanism::apply(w, id, mechanic, before, action, store)? {
                 return Ok(false);
             }
+            let Some(before) = before else {
+                return Ok(true);
+            };
+            let compat = selection || (machine_edit && before.recipe.is_some());
+            let clamp = machine_edit && before.modules.is_some();
             let Some(store) = store.filter(|_| compat || clamp) else {
                 return Ok(true);
             };

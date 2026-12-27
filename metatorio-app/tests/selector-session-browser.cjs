@@ -116,7 +116,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
     assert.deepEqual(shared.purposes, ['extract', 'dispose']);
     assert.equal(shared.requests, 2, 'a stale asynchronous picker must not open');
     assert.ok(shared.messages.every(message => message.action.project === 1 && message.action.factory === 2));
-    assert.deepEqual(shared.messages.map(message => Object.keys(message.action.action.mechanic.action)[0]), ['tile-extract', 'tile-dispose']);
+    assert.deepEqual(shared.messages.map(message => message.action.action.mechanic), [
+      {mechanic: 15, action: {'set-tile': 'water'}},
+      {mechanic: 16, action: {'set-tile': 'lava'}},
+    ]);
     await page.keyboard.press('Escape');
     // External input editing uses the same flow tabs and captures the opening scope.
     await page.evaluate(async () => {
@@ -206,10 +209,10 @@ async function checkMechanicEdits(browser, url) {
       if (expected && expected.revision !== game.revision) throw {code: 'stale-edit', message: '文档已更新'};
       const row = game.rows.find(r => r.id === edit.mechanic).mechanic;
       if (edit.action['set-temperature']) row.temperature = edit.action['set-temperature'].input;
-      if (edit.action.reactor) row.neighbours = edit.action.reactor['set-neighbours'].neighbours;
-      if (edit.action.recipe?.['set-machine']) row.machine = edit.action.recipe['set-machine'].machine;
-      if (edit.action.recipe?.['set-recipe']) row.recipe = edit.action.recipe['set-recipe'].recipe;
-      if (edit.action.recipe?.['set-fuel']) row.fuel = edit.action.recipe['set-fuel'].fuel;
+      if ('set-neighbours' in edit.action) row.neighbours = edit.action['set-neighbours'];
+      if ('set-machine' in edit.action) row.machine = edit.action['set-machine'];
+      if ('set-recipe' in edit.action) row.recipe = edit.action['set-recipe'];
+      if ('set-fuel' in edit.action) row.fuel = edit.action['set-fuel'];
       return {revision: ++game.revision, changed: true, history: {}, commands: [], created: []};
     };
   });
@@ -257,7 +260,7 @@ async function checkMechanicEdits(browser, url) {
   await committed(3);
   const changes = (await writes()).slice(1);
   assert.deepEqual(changes.map(c => c.expected), [guard(2), guard(3)]);
-  assert.deepEqual(changes.map(c => c.edit.action.reactor['set-neighbours'].neighbours), [0, null]);
+  assert.deepEqual(changes.map(c => c.edit.action), [{'set-neighbours': 0}, {'set-neighbours': null}]);
   await page.keyboard.press('Escape');
 
   await card(1).locator('.machine-button').click();
@@ -327,10 +330,10 @@ async function checkMechanicEdits(browser, url) {
   await committed(5);
   const choice = (await writes())[4];
   assert.deepEqual(choice.expected, guard(5));
-  assert.deepEqual(choice.edit.action.recipe['set-fuel'].fuel, {kind: 'item', item: {id: 'coal', quality: 'rare'}});
+  assert.deepEqual(choice.edit.action, {'set-fuel': {kind: 'item', item: {id: 'coal', quality: 'rare'}}});
   await page.getByRole('button', {name: '恢复自动', exact: true}).click();
   await committed(6);
-  assert.equal((await writes())[5].edit.action.recipe['set-fuel'].fuel, null);
+  assert.deepEqual((await writes())[5].edit.action, {'set-fuel': null});
   await page.keyboard.press('Escape');
 
   // The first dispatch receipt can arrive after the next writer's change

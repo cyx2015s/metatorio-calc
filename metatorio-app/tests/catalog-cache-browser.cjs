@@ -159,7 +159,7 @@ async function checkModuleContext(page) {
   await page.waitForFunction(() => window.__equipment.writes === 1 && !window.__equipment.runtime.busy);
   assert.equal(await page.evaluate(() => window.__layoutCalls.findLast(call =>
     call.command === 'dispatch' && call.args.message.action?.action?.mechanic)
-    .args.message.action.action.mechanic.action.recipe.module['set-beacon-module-count'].count), 0);
+    .args.message.action.action.mechanic.action.module['set-beacon-module-count'].count), 0);
   assert.equal(await page.evaluate(async () => {
     window.__layoutDocument.projects[0].context_id = 'not-installed';
     await window.__equipment.runtime.refresh();

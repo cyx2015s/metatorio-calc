@@ -9,8 +9,7 @@ use metatorio_core::{
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    AppMessage, EditGuard, MechanicAction, MechanicId, MiningMechanicAction, ModuleAction,
-    RecipeMechanicAction, TemperatureEdit,
+    AppMessage, EditGuard, MechanicAction, MechanicId, ModuleAction, TemperatureEdit,
     prototype::{ModuleTarget, allowed_modules, effective_module_slots},
 };
 
@@ -73,7 +72,6 @@ impl Temperature {
 }
 
 struct Slots {
-    crafting: bool,
     installed: Vec<IdWithQuality>,
     capacity: usize,
     index: usize,
@@ -104,7 +102,6 @@ impl Slots {
             refs.recipe.map(|r| r.id.as_str()),
         );
         Some(Self {
-            crafting: matches!(target, ModuleTarget::Crafting),
             capacity,
             index: 0,
             choices,
@@ -187,11 +184,7 @@ impl Slots {
                 slot: self.index,
                 module: self.chosen.clone(),
             };
-            return Some(if self.crafting {
-                MechanicAction::Recipe(RecipeMechanicAction::Module(edit))
-            } else {
-                MechanicAction::Mining(MiningMechanicAction::Module(edit))
-            });
+            return Some(MechanicAction::Module(edit));
         }
         None
     }

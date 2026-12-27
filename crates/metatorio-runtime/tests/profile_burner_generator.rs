@@ -74,14 +74,11 @@ fn edit(scope: AnalysisScope, action: MechanicAction) -> AppMessage {
 }
 
 fn select(id: &str) -> MechanicAction {
-    MechanicAction::Generator(GeneratorMechanicAction::SetGenerator {
-        generator: id.into(),
-    })
+    MechanicAction::SetMachine(id.into())
 }
 
 #[test]
 fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
-    use GeneratorMechanicAction::{SetFluid, SetTemperature};
     let clean = runtime("new-generator", "", None)
         .state
         .read_snapshot()
@@ -115,12 +112,8 @@ fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
             assert!(!rt.dispatch(request).unwrap().changed);
             assert_eq!(rt.state, switched);
             for bad in [
-                MechanicAction::Generator(SetFluid {
-                    fluid: "steam".into(),
-                }),
-                MechanicAction::Generator(SetTemperature {
-                    temperature: Some(500),
-                }),
+                MechanicAction::SetFluid("steam".into()),
+                MechanicAction::SetTemperature(TemperatureEdit::Input(None)),
                 MechanicAction::SetTemperature(TemperatureEdit::Input(Some(500))),
                 select("old-generator"),
                 select("assembler"),
@@ -139,9 +132,7 @@ fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
             // A genuine fluid machine must restore both editing capabilities.
             for action in [
                 select("steam-generator"),
-                MechanicAction::Generator(SetFluid {
-                    fluid: "steam".into(),
-                }),
+                MechanicAction::SetFluid("steam".into()),
                 MechanicAction::SetTemperature(TemperatureEdit::Input(Some(165))),
             ] {
                 assert!(rt.dispatch(edit(scope, action)).unwrap().changed);

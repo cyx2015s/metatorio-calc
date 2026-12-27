@@ -66,13 +66,13 @@ fn with_planning(
     rt
 }
 
-fn set(action: RecipeMechanicAction) -> AppMessage {
+fn set(action: MechanicAction) -> AppMessage {
     AppMessage::Factory {
         project: P,
         factory: F,
         action: FactoryAction::Mechanic {
             mechanic: MechanicId(4),
-            action: MechanicAction::Recipe(action),
+            action,
         },
     }
 }
@@ -82,9 +82,9 @@ fn switching_machines_retains_the_module_for_repair_and_undo_without_phantom_spe
     let mut rt = installed(recipe("free", "plain"), config(1, vec![]));
     let before = rt.state.read_snapshot();
     assert!(expanded(&rt));
-    rt.dispatch(set(RecipeMechanicAction::SetMachine {
-        machine: IdWithQuality::from("restricted"),
-    }))
+    rt.dispatch(set(MechanicAction::SetMachine(IdWithQuality::from(
+        "restricted",
+    ))))
     .unwrap();
     let after = first_row(&rt);
     assert_eq!(after.machine.unwrap().id, "restricted");
@@ -104,7 +104,7 @@ fn switching_machines_retains_the_module_for_repair_and_undo_without_phantom_spe
     assert!(expanded(&rt));
     rt.state.redo().unwrap();
     let replace = |n| {
-        set(RecipeMechanicAction::Module(ModuleAction::ReplaceConfig {
+        set(MechanicAction::Module(ModuleAction::ReplaceConfig {
             config: config(n, vec![]).into(),
         }))
     };
@@ -306,10 +306,8 @@ fn a_known_item_is_not_always_a_module_or_a_known_machine_a_beacon() {
         );
         // The archived rows are still editable. An invalid physical choice
         // becomes harmless when the user removes or disables it.
-        r.dispatch(set(RecipeMechanicAction::Module(
-            ModuleAction::ClearModules,
-        )))
-        .unwrap();
+        r.dispatch(set(MechanicAction::Module(ModuleAction::ClearModules)))
+            .unwrap();
         assert!(expanded(&r));
         r.state.undo().unwrap();
         assert_eq!(

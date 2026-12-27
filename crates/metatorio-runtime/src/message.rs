@@ -463,10 +463,6 @@ pub enum UniverseAction {
     CloneMechanic {
         mechanic: MechanicId,
     },
-    SetTransportItem {
-        mechanic: MechanicId,
-        item: IdWithQuality,
-    },
     /// 添加一个本地机制；实际机制由 `kind.default_mechanic()` 生成。
     AddLocalMechanic {
         location: Location,
@@ -508,7 +504,7 @@ pub enum UniverseAction {
         mechanic: MechanicId,
         mechanic_json: String,
     },
-    /// 修改 Local 承载的原机制；Transfer 不支持这个入口。
+    /// 编辑生产或运输行上的字段。
     Mechanic {
         mechanic: MechanicId,
         action: MechanicAction,
@@ -576,7 +572,9 @@ pub enum FactoryContextAction {
         #[cfg_attr(feature = "specta", specta(type = Option<String>))]
         surface: Option<String>,
     },
-    SetDebug { enabled: bool },
+    SetDebug {
+        enabled: bool,
+    },
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -588,10 +586,21 @@ pub enum TargetAction {
         #[cfg_attr(feature = "specta", specta(type = FlowTarget))]
         target: FlowTarget,
     },
-    Remove { target: TargetId },
-    SetFlow { target: TargetId, flow: DualVar },
-    SetAmount { target: TargetId, amount: f64 },
-    Reorder { target: TargetId, position: usize },
+    Remove {
+        target: TargetId,
+    },
+    SetFlow {
+        target: TargetId,
+        flow: DualVar,
+    },
+    SetAmount {
+        target: TargetId,
+        amount: f64,
+    },
+    Reorder {
+        target: TargetId,
+        position: usize,
+    },
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -725,170 +734,24 @@ pub enum TemperatureEdit {
     Heat(Option<f64>),
 }
 
-/// 对一个机制的操作。跨机制的编辑由目标能力分派；旧的按种类分派的
-/// 消息仍要求种类匹配，防止过期或错误的操作写入其他类型的机制。
+/// 修改行上已有的字段。由当前 World 校验字段是否存在及原型限制。
+/// 普通生产、带地点的生产和轨道货运共用这组操作。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum MechanicAction {
     SetTemperature(TemperatureEdit),
-    VirtualScience(ItemFuelMechanicAction),
-    Recipe(RecipeMechanicAction),
-    Mining(MiningMechanicAction),
-    Spoil(SpoilMechanicAction),
-    Plant(PlantMechanicAction),
-    ItemFuel(ItemFuelMechanicAction),
-    ItemLaunch(ItemLaunchMechanicAction),
-    Generator(GeneratorMechanicAction),
-    Boiler(BoilerMechanicAction),
-    Reactor(ReactorMechanicAction),
-    FusionReactor(ReactorMechanicAction),
-    FusionGenerator(FusionGeneratorMechanicAction),
-    Solar(SolarMechanicAction),
-    FluidFuel(FluidFuelMechanicAction),
-    FluidHeat(FluidHeatMechanicAction),
-    TileExtract(TileExtractMechanicAction),
-    TileDispose(TileDisposeMechanicAction),
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum RecipeMechanicAction {
-    SetRecipe { recipe: IdWithQuality },
-    SetMachine { machine: IdWithQuality },
-    SetFuel { fuel: Option<Fuel> },
-    SetFuelTemperature { temperature: Option<i32> },
+    SetMachine(IdWithQuality),
+    SetRecipe(IdWithQuality),
+    SetResource(String),
+    SetFuel(Option<Fuel>),
     Module(ModuleAction),
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum MiningMechanicAction {
-    SetResource { resource: String },
-    SetMachine { machine: IdWithQuality },
-    SetFuel { fuel: Option<Fuel> },
-    SetFuelTemperature { temperature: Option<i32> },
-    Module(ModuleAction),
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum SpoilMechanicAction {
-    SetItem { item: IdWithQuality },
-}
-
-/// 地格抽取：换地格（决定产出哪种流体）或换机械（决定速率）。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum TileExtractMechanicAction {
-    SetTile { tile: String },
-    SetMachine { machine: IdWithQuality },
-}
-
-/// 地格销毁：换地格（必须带 `destroys_dropped_items`）或换被销毁的物品。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum TileDisposeMechanicAction {
-    SetTile { tile: String },
-    SetItem { item: IdWithQuality },
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum PlantMechanicAction {
-    SetSeed { seed: IdWithQuality },
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum ItemFuelMechanicAction {
-    SetItem { item: IdWithQuality },
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum ItemLaunchMechanicAction {
-    SetItem { item: IdWithQuality },
-    SetWeightMode { weight_mode: bool },
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum GeneratorMechanicAction {
-    SetGenerator { generator: IdWithQuality },
-    SetFluid { fluid: String },
-    SetTemperature { temperature: Option<i32> },
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum BoilerMechanicAction {
-    SetBoiler {
-        boiler: IdWithQuality,
-    },
-    SetFluid {
-        fluid: String,
-    },
-    SetTemperature {
-        temperature: Option<i32>,
-    },
-    /// `HeatFluidInside` 模式的输出温度（见 `BoilerMechanic::output_temperature`）。
-    SetOutputTemperature {
-        temperature: Option<i32>,
-    },
-    /// Heat-buffer temperature at the boiler. Clear to request full load.
-    SetHeatTemperature {
-        temperature: Option<f64>,
-    },
-    SetFuel {
-        fuel: Option<Fuel>,
-    },
-    SetFuelTemperature {
-        temperature: Option<i32>,
-    },
-    // SetMode（工作模式）已移除：锅炉 mode 只读，运行/展开时从原型读取。
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum ReactorMechanicAction {
-    SetReactor { reactor: IdWithQuality },
-    SetFuel { fuel: Option<Fuel> },
-    SetNeighbours { neighbours: Option<u8> },
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum SolarMechanicAction {
-    SetSolarPanel { solar_panel: IdWithQuality },
-    SetAccumulator { accumulator: IdWithQuality },
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum FluidFuelMechanicAction {
-    SetFluid { fluid: String },
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum FluidHeatMechanicAction {
-    SetFluid { fluid: String },
-    SetTemperature { temperature: Option<i32> },
+    SetItem(IdWithQuality),
+    SetFluid(String),
+    SetTile(String),
+    SetAccumulator(IdWithQuality),
+    SetNeighbours(Option<u8>),
+    SetWeightMode(bool),
 }
 
 /// 整组替换必须明确给出两列及每座塔的所有字段。存档里的默认值仅适用于迁移，
@@ -1231,19 +1094,16 @@ mod tests {
             factory: FactoryId(2),
             action: FactoryAction::Mechanic {
                 mechanic: MechanicId(3),
-                action: MechanicAction::Recipe(RecipeMechanicAction::Module(
-                    ModuleAction::SetModuleSlot {
-                        slot: 1,
-                        module: Some(IdWithQuality::new("speed-module-3", "rare")),
-                    },
-                )),
+                action: MechanicAction::Module(ModuleAction::SetModuleSlot {
+                    slot: 1,
+                    module: Some(IdWithQuality::new("speed-module-3", "rare")),
+                }),
             },
         };
         let encoded = serde_json::to_value(&message).unwrap();
         assert_eq!(encoded["scope"], "factory");
         assert_eq!(
-            encoded["action"]["action"]["mechanic"]["action"]["recipe"]["module"]["set-module-slot"]
-                ["slot"],
+            encoded["action"]["action"]["mechanic"]["action"]["module"]["set-module-slot"]["slot"],
             1
         );
         let decoded: AppMessage = serde_json::from_value(encoded).unwrap();
@@ -1269,12 +1129,4 @@ mod tests {
         ];
         assert_eq!(actions.len(), 4);
     }
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum FusionGeneratorMechanicAction {
-    SetGenerator { generator: IdWithQuality },
-    SetTemperature { temperature: Option<i32> },
 }

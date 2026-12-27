@@ -101,7 +101,7 @@ fn edit(row: u64, action: ModuleAction) -> AppMessage {
             factory: FactoryId(2),
             action: FactoryAction::Mechanic {
                 mechanic,
-                action: MechanicAction::Recipe(RecipeMechanicAction::Module(action)),
+                action: MechanicAction::Module(action),
             },
         }
     } else {
@@ -110,7 +110,7 @@ fn edit(row: u64, action: ModuleAction) -> AppMessage {
             universe: UniverseId(4),
             action: UniverseAction::Mechanic {
                 mechanic,
-                action: MechanicAction::Mining(MiningMechanicAction::Module(action)),
+                action: MechanicAction::Module(action),
             },
         }
     }
@@ -559,22 +559,16 @@ fn recipe_permissions_and_receivers_belong_to_the_current_target() {
         factory: FactoryId(2),
         action: FactoryAction::Mechanic {
             mechanic: MechanicId(3),
-            action: MechanicAction::Recipe(action),
+            action,
         },
     };
-    rt.dispatch(set(RecipeMechanicAction::SetRecipe {
-        recipe: normal("locked"),
-    }))
-    .unwrap();
+    rt.dispatch(set(MechanicAction::SetRecipe(normal("locked"))))
+        .unwrap();
     reject(&mut rt, replace(3, config()));
-    rt.dispatch(set(RecipeMechanicAction::SetRecipe {
-        recipe: normal("part"),
-    }))
-    .unwrap();
-    rt.dispatch(set(RecipeMechanicAction::SetMachine {
-        machine: normal("sealed"),
-    }))
-    .unwrap();
+    rt.dispatch(set(MechanicAction::SetRecipe(normal("part"))))
+        .unwrap();
+    rt.dispatch(set(MechanicAction::SetMachine(normal("sealed"))))
+        .unwrap();
     let mut modules = config();
     modules.beacons.clear();
     reject(&mut rt, replace(3, modules));

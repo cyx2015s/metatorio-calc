@@ -1115,9 +1115,7 @@ fn explicitly_selected_second_grade_is_available_to_a_hard_machine_budget() {
             factory,
             action: FactoryAction::Mechanic {
                 mechanic: MechanicId(4),
-                action: MechanicAction::Recipe(RecipeMechanicAction::SetRecipe {
-                    recipe: "make".into(),
-                }),
+                action: MechanicAction::SetRecipe("make".into()),
             },
         })
         .unwrap();

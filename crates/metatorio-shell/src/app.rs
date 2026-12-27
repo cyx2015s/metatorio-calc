@@ -4760,7 +4760,7 @@ pub fn restore_contexts(host: &Arc<dyn Host>) {
 mod tests {
     use metatorio_runtime::message::{
         ApplicationAction, FactoryAction, FactoryTemplate, MechanicAction, MechanicListAction,
-        ProjectAction, RecipeMechanicAction,
+        ProjectAction,
     };
     use metatorio_runtime::{SolveStatus, analysis::AnalysisScope};
 
@@ -5873,11 +5873,10 @@ mod tests {
                 (project, factory, universe, mechanic)
             };
             for edit in [
-                serde_json::json!({"set-recipe":{"recipe":{"id":"reduce-iron-chloride","quality":"normal"}}}),
-                serde_json::json!({"set-machine":{"machine":{"id":"stone-furnace","quality":"normal"}}}),
+                serde_json::json!({"set-recipe":{"id":"reduce-iron-chloride","quality":"normal"}}),
+                serde_json::json!({"set-machine":{"id":"stone-furnace","quality":"normal"}}),
             ] {
-                let action =
-                    serde_json::json!({"mechanic":{"mechanic":mechanic,"action":{"recipe":edit}}});
+                let action = serde_json::json!({"mechanic":{"mechanic":mechanic,"action":edit}});
                 let message = if universe_mode {
                     serde_json::json!({"scope":"universe","action":{"project":project,"universe":universe,"action":action}})
                 } else {
@@ -6001,12 +6000,8 @@ mod tests {
             .row_id(0)
             .unwrap();
         for action in [
-            MechanicAction::Recipe(RecipeMechanicAction::SetRecipe {
-                recipe: IdWithQuality::new("iron-gear-wheel", "normal"),
-            }),
-            MechanicAction::Recipe(RecipeMechanicAction::SetMachine {
-                machine: IdWithQuality::new("assembling-machine-1", "normal"),
-            }),
+            MechanicAction::SetRecipe(IdWithQuality::new("iron-gear-wheel", "normal")),
+            MechanicAction::SetMachine(IdWithQuality::new("assembling-machine-1", "normal")),
         ] {
             runtime
                 .dispatch(AppMessage::Factory {

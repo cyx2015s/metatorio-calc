@@ -45,7 +45,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
       const { message, expected } = args;
       const mechanic = message.scope === 'universe' ? local.mechanic.mechanic
         : project.factories[0].mechanics.find(entry => entry.id === mutation.mechanic).mechanic;
-      const action = mutation.action[mechanic.type].module;
+      const action = mutation.action.module;
       game.attempts.push(structuredClone({ expected, message, action }));
       if (game.pauseCommit) await game.pauseCommit;
       if (expected?.session !== 'browser' || expected.project !== 1 || expected.revision !== game.revision
@@ -191,7 +191,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   assert.equal(writes.length, before + 3);
   assert.deepEqual(writes.at(-1).message, { scope: 'universe', action: {
     project: 1, universe: 7, action: { mechanic: { mechanic: 101, action: {
-      mining: { module: { 'replace-config': { config: filled } } },
+      module: { 'replace-config': { config: filled } },
     } } },
   } }, 'original clipboard survives target truncation and later edits');
   assert.deepEqual(errors, []);

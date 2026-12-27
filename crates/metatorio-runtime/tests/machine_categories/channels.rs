@@ -156,7 +156,7 @@ fn edit(drill: bool, action: ModuleAction) -> AppMessage {
             universe: U,
             action: UniverseAction::Mechanic {
                 mechanic: MechanicId(5),
-                action: MechanicAction::Mining(MiningMechanicAction::Module(action)),
+                action: MechanicAction::Module(action),
             },
         }
     } else {
@@ -165,7 +165,7 @@ fn edit(drill: bool, action: ModuleAction) -> AppMessage {
             factory: F,
             action: FactoryAction::Mechanic {
                 mechanic: MechanicId(4),
-                action: MechanicAction::Recipe(RecipeMechanicAction::Module(action)),
+                action: MechanicAction::Module(action),
             },
         }
     }

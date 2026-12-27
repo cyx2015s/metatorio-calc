@@ -11,14 +11,20 @@ withBrowser({ port: 5214 }, async (browser, url) => {
    const doc=window.__layoutDocument,p=doc.projects[0],planet=name=>({kind:'planet',name}),q=id=>({id,quality:'normal'}),flow={Item:q('iron-plate')};
    const local=(id,location)=>({id,enabled:true,mechanic:{type:'local',location,mechanic:structuredClone(p.factories[0].mechanics[0].mechanic)}});
    p.universes=[{id:7,name:'宇宙工厂',external_inputs:[],strict_source:true,strict_sink:false,mechanics:[local(101,planet('nauvis')),local(102,planet('fulgora')),{id:103,enabled:true,mechanic:{type:'rocket-export',location:planet('nauvis'),item:q('iron-plate')}}],targets:[{id:201,flow:{location:planet('nauvis'),flow:{Fluid:{name:'water',temperature:[15,100]}}},amount:1},{id:202,flow:{location:{kind:'space'},flow},amount:2}],target_expressions:[{id:301,constant:1,terms:[{id:401,flow:{location:planet('fulgora'),flow},coefficient:1},{id:402,flow:{location:{kind:'space'},flow},coefficient:2}]}]}];
-   const u=p.universes[0],raw=window.__TAURI_INTERNALS__.invoke;let next=500;
+   const u=p.universes[0],raw=window.__TAURI_INTERNALS__.invoke;let next=500,revision=0,inputs=0;
    window.__universeWrites=[];window.__universeSolves=0;window.__locationIcons=[];window.__pngExports=[];
    window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
+    if(command==='sync_document') {
+     const snapshot=await raw(command,args);
+     snapshot.revision=revision;
+     snapshot.solve_generations.universes=[[p.id,u.id,inputs]];
+     return snapshot;
+    }
     if(command==='cancel_analysis') return;
     if(command==='analyze_factory'){
      window.__requestedScope=args.request.scope;
      const pricedResource={location:planet('nauvis'),flow};
-     return {revision:1,solver:'highs',strict_source:true,strict_sink:false,variables:5,constraints:4,
+     return {revision,solver:'highs',strict_source:true,strict_sink:false,variables:5,constraints:4,
       result:{frontier:{budget:48,tolerance:1e-6,solves:4,pending:0,
        points:[{x:4,y:1,cost:4,exchange:null,mechanics:[{id:103,column:{universe:u.mechanics.find(m=>m.id===103).mechanic},amount:1}],
         supplies:[{resource:pricedResource,amount:1,cost:2}],binding:[pricedResource],limits:[]}]}}};
@@ -33,7 +39,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
     if(command==='suggest')return [{kind:'recipe',name:'iron-plate',role:'producer'}];
     if(command==='solve_universe' ||command==='auto_plan_universe') {
      window.__universeSolves++;
-     if(command==='auto_plan_universe'&&!u.mechanics.some(e=>e.id===104))u.mechanics.push(local(104,planet('nauvis')));
+     if(command==='auto_plan_universe'&&!u.mechanics.some(e=>e.id===104)){u.mechanics.push(local(104,planet('nauvis')));inputs=++revision;}
      await new Promise(r=>setTimeout(r,40));
      return {project:1,universe:7,status:{status:'solved',cost:12.345,mechanics:u.mechanics.map(e=>({mechanic:e.id,location:e.mechanic.location,amount:0.5,cost:4,rate:0.5})),flows:u.targets.map(t=>({flow:t.flow,amount:t.amount,rate:t.amount}))}};
     }
@@ -46,7 +52,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      const findInput=flow=>u.external_inputs.find(i=>JSON.stringify(i.flow)===JSON.stringify(flow));
      if(a['add-external-input']){
       const old=findInput(a['add-external-input'].flow);
-      if(old)return {revision:1,changed:false,created:{external_inputs:[]},
+      if(old)return {revision,changed:false,created:{external_inputs:[]},
        existing_external_input:{id:old.id,penalty:old.penalty},commands:[],history:{can_undo:true,can_redo:false}};
       u.external_inputs.push({id:next++,...a['add-external-input']});
      }
@@ -66,9 +72,13 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      if(a['set-mechanic-location']){const v=a['set-mechanic-location'];find(v.mechanic).mechanic.location=v.location;}
      if(a['clone-mechanic']){const e=structuredClone(find(a['clone-mechanic'].mechanic));e.id=next++;u.mechanics.push(e);}
      if(a['remove-mechanic'])u.mechanics=u.mechanics.filter(e=>e.id!==a['remove-mechanic'].mechanic);
-     if(a.mechanic){const e=find(a.mechanic.mechanic),edit=a.mechanic.action.recipe;if(edit?.['set-recipe'])e.mechanic.mechanic.recipe=edit['set-recipe'].recipe;if(edit?.['set-machine'])e.mechanic.mechanic.machine=edit['set-machine'].machine;}
-     if(a.mechanic?.action.recipe?.module?.['remove-beacon-module']){const {beacon,module}=a.mechanic.action.recipe.module['remove-beacon-module'];find(a.mechanic.mechanic).mechanic.mechanic.module_config.beacons[beacon].modules.splice(module,1);}
-     if(a['set-transport-item']){const v=a['set-transport-item'];find(v.mechanic).mechanic.item=v.item;}
+     if(a.mechanic){
+      const located=find(a.mechanic.mechanic).mechanic, row=located.type==='local'?located.mechanic:located, edit=a.mechanic.action;
+      if(edit['set-recipe'])row.recipe=edit['set-recipe'];
+      if(edit['set-machine'])row.machine=edit['set-machine'];
+      if(edit['set-item'])row.item=edit['set-item'];
+      if(edit.module?.['remove-beacon-module']){const {beacon,module}=edit.module['remove-beacon-module'];row.module_config.beacons[beacon].modules.splice(module,1);}
+     }
      if(a['set-target-flow']){const v=a['set-target-flow'];u.targets.find(t=>t.id===v.target).flow=v.flow;}
      if(a['set-target-amount']){const v=a['set-target-amount'];u.targets.find(t=>t.id===v.target).amount=v.amount;}
      if(a['reorder-target']){const v=a['reorder-target'],i=u.targets.findIndex(t=>t.id===v.target);u.targets.splice(v.position,0,...u.targets.splice(i,1));}
@@ -76,7 +86,10 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      if(a['set-target-expression-term-flow']){const v=a['set-target-expression-term-flow'];u.target_expressions.find(e=>e.id===v.expression).terms.find(t=>t.id===v.term).flow=v.flow;}
      if(a['reorder-target-expression-term']){const v=a['reorder-target-expression-term'],e=u.target_expressions.find(e=>e.id===v.expression),i=e.terms.findIndex(t=>t.id===v.term);e.terms.splice(v.position,0,...e.terms.splice(i,1));}
      if(a['add-target'])u.targets.push({id:next++,flow:a['add-target'].flow,amount:a['add-target'].amount});
-     return {revision:1,changed:true,created:{mechanics:created,external_inputs:[]},universe_solve:Object.keys(a).some(k=>k.startsWith('reorder-'))?undefined:await window.__TAURI_INTERNALS__.invoke('solve_universe'),commands:[],history:{can_undo:true,can_redo:false}};
+     const orderOnly=Object.keys(a).some(k=>k.startsWith('reorder-'));
+     ++revision;
+     if(!orderOnly)inputs=revision;
+     return {revision,changed:true,created:{mechanics:created,external_inputs:[]},universe_solve:orderOnly?undefined:await window.__TAURI_INTERNALS__.invoke('solve_universe'),commands:[],history:{can_undo:true,can_redo:false}};
     }
     const value=await raw(command,args);
     if(command==='catalog_index') for(const name of ['nauvis','fulgora'])value.entries.push({kind:'planet',name,localized_name:name,categories:[],group:'environment',subgroup:'planet',order:name});
@@ -162,13 +175,28 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   assert.deepEqual(await readInputs(),allInputs);
   await defaults.click();
   await page.getByRole('dialog',{name:'外部输入默认地点'}).getByRole('button',{name:'nauvis',exact:true}).click();
+  const rocket=page.locator('[data-mechanic-id="103"]');
+  // Existing cargo edits use the same item action as local mechanisms. The
+  // transport row keeps its location and does not acquire an item-launch mode.
+  for(const [id,label] of [['iron-ore','铁矿石'],['iron-plate','铁板']]){
+    await rocket.getByRole('button',{name:/^更换火箭发运：/}).click();
+    const picker=page.getByRole('dialog',{name:'选择发射物品',exact:true});
+    await picker.getByLabel('搜索原型').fill(id);
+    await picker.getByRole('button',{name:label,exact:true}).dblclick();
+    await picker.waitFor({state:'detached'});
+    await rocket.getByRole('button',{name:`更换火箭发运：${label}`,exact:true}).waitFor();
+    const edit=await page.evaluate(()=>window.__universeWrites.at(-1));
+    assert.deepEqual(edit,{scope:'universe',action:{project:1,universe:7,action:{
+      mechanic:{mechanic:103,action:{'set-item':{id,quality:'normal'}}},
+    }}});
+  }
   const card=page.locator('[data-mechanic-id="101"]');
   const ordinaryBeforeModuleEdit=await page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].factories));
   await card.locator('button.config-preview').click();
   await page.getByTitle('移除塔内插件',{exact:true}).click();
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].mechanics[0].mechanic.mechanic.module_config.beacons[0].modules.length===0));
-  const moduleWrite=await page.evaluate(()=>window.__universeWrites.find(w=>w.action.action.mechanic?.action.recipe?.module?.['remove-beacon-module']));
-  assert.deepEqual(moduleWrite,{scope:'universe',action:{project:1,universe:7,action:{mechanic:{mechanic:101,action:{recipe:{module:{'remove-beacon-module':{beacon:0,module:0}}}}}}}});
+  const moduleWrite=await page.evaluate(()=>window.__universeWrites.find(w=>w.action.action.mechanic?.action.module?.['remove-beacon-module']));
+  assert.deepEqual(moduleWrite,{scope:'universe',action:{project:1,universe:7,action:{mechanic:{mechanic:101,action:{module:{'remove-beacon-module':{beacon:0,module:0}}}}}}});
   assert.equal(await page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].factories)),ordinaryBeforeModuleEdit);
   await page.keyboard.press('Escape');
   const solvesBefore=await page.evaluate(()=>window.__universeSolves);

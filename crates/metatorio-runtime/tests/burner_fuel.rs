@@ -48,7 +48,7 @@ fn fixture(enabled: bool, complete: bool) -> Runtime {
 }
 
 fn select(fuel: Option<Fuel>, located: bool) -> AppMessage {
-    let action = MechanicAction::Recipe(RecipeMechanicAction::SetFuel { fuel });
+    let action = MechanicAction::SetFuel(fuel);
     if located {
         AppMessage::Universe {
             project: P,

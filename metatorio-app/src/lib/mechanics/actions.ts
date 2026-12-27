@@ -183,15 +183,12 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
           break;
         }
         case "tile": {
-          // 地格：抽取与销毁的判据不同，标题与动作跟着变。
+          // 地格抽取与销毁的筛选条件不同。
           const isDispose = entry?.mechanic.type === "tile-dispose";
           openSelector(
             "tile",
             isDispose ? "选择可销毁物品的地格" : "选择地格（决定产出哪种流体）",
-            (name) =>
-              isDispose
-                ? commands.setTileDisposeTile(mechanic, name)
-                : commands.setTileExtractTile(mechanic, name),
+            (name) => commands.setTile(mechanic, name),
             [{ kind: "tile", label: "地格" }],
             undefined,
             undefined,
@@ -239,23 +236,13 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
         case "fluid": {
           // 按机制类型过滤：流体燃料/流体热有专用标签；发电机/锅炉按流体箱过滤
           const mechKind = entry?.mechanic.type;
-          if (mechKind === "fluid-fuel") {
+          if (mechKind === "fluid-fuel" || mechKind === "fluid-heat") {
             openSelector(
               "fluid",
-              "选择热值流体（燃料）",
-              (name) => commands.setFluidFuel(mechanic, name),
+              mechKind === "fluid-fuel" ? "选择热值流体（燃料）" : "选择提热流体",
+              (name) => commands.setFluid(mechanic, name),
               [],
-              ["fluid-fuel"],
-            );
-            break;
-          }
-          if (mechKind === "fluid-heat") {
-            openSelector(
-              "fluid",
-              "选择提热流体",
-              (name) => commands.setFluidHeat(mechanic, name),
-              [],
-              ["fluid-heat"],
+              [mechKind],
             );
             break;
           }
@@ -313,54 +300,31 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
         }
         case "generator":
         case "fusion-generator":
-          openSelector(
-            kind,
-            kind === "fusion-generator" ? "选择聚变发电机" : "选择发电机",
-            (name, quality) => commands.setGenerator(mechanic, name, quality),
-            [],
-            [],
-            undefined,
-            entry?.mechanic.generator?.id,
-            entry?.mechanic.generator?.quality,
-          );
-          break;
         case "boiler":
-          openSelector(
-            "boiler",
-            "选择锅炉",
-            (name, quality) => commands.setBoiler(mechanic, name, quality),
-            [],
-            [],
-            undefined,
-            entry?.mechanic.boiler?.id,
-            entry?.mechanic.boiler?.quality,
-          );
-          break;
         case "reactor":
         case "fusion-reactor":
+        case "solar-panel": {
+          const [title, field] = ({
+            generator: ["选择发电机", "generator"],
+            "fusion-generator": ["选择聚变发电机", "generator"],
+            boiler: ["选择锅炉", "boiler"],
+            reactor: ["选择反应堆", "reactor"],
+            "fusion-reactor": ["选择聚变反应堆", "reactor"],
+            "solar-panel": ["选择太阳能板", "solar_panel"],
+          } as const)[kind];
+          const initial = entry?.mechanic[field];
           openSelector(
             kind,
-            kind === "fusion-reactor" ? "选择聚变反应堆" : "选择反应堆",
-            (name, quality) => commands.setReactor(mechanic, name, quality),
+            title,
+            (name, quality) => commands.setMachine(mechanic, name, quality),
             [],
             [],
             undefined,
-            entry?.mechanic.reactor?.id,
-            entry?.mechanic.reactor?.quality,
+            initial?.id,
+            initial?.quality,
           );
           break;
-        case "solar-panel":
-          openSelector(
-            "solar-panel",
-            "选择太阳能板",
-            (name, quality) => commands.setSolarPanel(mechanic, name, quality),
-            [],
-            [],
-            undefined,
-            entry?.mechanic.solar_panel?.id,
-            entry?.mechanic.solar_panel?.quality,
-          );
-          break;
+        }
         case "accumulator":
           openSelector(
             "accumulator",

@@ -44,8 +44,7 @@ fn runtime() -> Runtime {
     r
 }
 
-fn edit(universe: bool, a: RecipeMechanicAction) -> AppMessage {
-    let action = MechanicAction::Recipe(a);
+fn edit(universe: bool, action: MechanicAction) -> AppMessage {
     if universe {
         AppMessage::Universe {
             project: P,
@@ -115,9 +114,7 @@ fn preferred_machine_clamp_and_project_quality_are_one_undoable_request() {
         let guard = r.edit_guard(P).unwrap();
         let msg = edit(
             u,
-            RecipeMechanicAction::SetRecipe {
-                recipe: IdWithQuality::new("chip", "rare"),
-            },
+            MechanicAction::SetRecipe(IdWithQuality::new("chip", "rare")),
         );
         let receipt = r.dispatch_checked(&guard, msg.clone()).unwrap();
         let after = r.state.read_snapshot();
@@ -190,9 +187,7 @@ fn shrinking_a_machine_drops_excess_modules_in_the_same_snapshot() {
         let receipt = r
             .dispatch(edit(
                 u,
-                RecipeMechanicAction::SetMachine {
-                    machine: IdWithQuality::new("small", "normal"),
-                },
+                MechanicAction::SetMachine(IdWithQuality::new("small", "normal")),
             ))
             .unwrap();
         assert_eq!(receipt.revision, 1);
@@ -266,9 +261,7 @@ fn falling_back_to_the_original_machine_or_limit_does_not_erase_redo() {
     let mut r = runtime();
     let change = edit(
         false,
-        RecipeMechanicAction::SetRecipe {
-            recipe: IdWithQuality::new("chip", "rare"),
-        },
+        MechanicAction::SetRecipe(IdWithQuality::new("chip", "rare")),
     );
     r.dispatch(change.clone()).unwrap();
     r.state.undo().unwrap();
@@ -276,9 +269,7 @@ fn falling_back_to_the_original_machine_or_limit_does_not_erase_redo() {
     let receipt = r
         .dispatch(edit(
             false,
-            RecipeMechanicAction::SetMachine {
-                machine: IdWithQuality::new("fast", "normal"),
-            },
+            MechanicAction::SetMachine(IdWithQuality::new("fast", "normal")),
         ))
         .unwrap();
     assert!(!receipt.changed);

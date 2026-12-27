@@ -105,8 +105,7 @@ fn edit_side_effects_parity() {
         json!({"id":2,"mechanics":[{"id":10,"mechanic":blank}]}),
         json!({"id":3,"mechanics":[{"id":20,"mechanic":{"type":"local","location":location(),"mechanic":blank}}]}),
     );
-    let action =
-        json!({"recipe":{"set-machine":{"machine":{"id":"assembler","quality":"normal"}}}});
+    let action = json!({"set-machine":{"id":"assembler","quality":"normal"}});
     let a=r.dispatch(serde_json::from_value::<AppMessage>(json!({"scope":"factory","action":{"project":1,"factory":2,"action":{"mechanic":{"mechanic":10,"action":action}}}})).unwrap()).unwrap();
     let b=r.dispatch(serde_json::from_value::<AppMessage>(json!({"scope":"universe","action":{"project":1,"universe":3,"action":{"mechanic":{"mechanic":20,"action":action}}}})).unwrap()).unwrap();
     let project = ProjectId(1);

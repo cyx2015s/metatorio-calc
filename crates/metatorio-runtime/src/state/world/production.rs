@@ -1,8 +1,8 @@
 //! Direct edits to single production rows, their order and plan results.
 use super::*;
 use crate::document::{FrozenRows, UniverseMechanicEntry};
-use mechanism::{Item, Transport};
-use metatorio_core::{IdWithQuality, mechanic::MechanicComponents};
+use mechanism::Transport;
+use metatorio_core::mechanic::MechanicComponents;
 
 fn missing((project, scope, mechanic): row::Key) -> RuntimeError {
     match scope {
@@ -52,21 +52,18 @@ impl Edit<'_> {
 
     // A single command edits a private branch of the committed row. Borrow
     // the old roles from that frame, even when replacing a whole local kind.
-    pub(in crate::state) fn edit_local(
+    pub(in crate::state) fn edit_production(
         &mut self,
         key: row::Key,
         edit: impl FnOnce(
             &mut World,
             Entity,
             &RuntimeState,
-            MechanicComponents<'_>,
+            Option<MechanicComponents<'_>>,
         ) -> Result<bool, RuntimeError>,
     ) -> Result<bool, RuntimeError> {
         let (owner, index, id) = self.row_owner(key)?;
-        let previous = self
-            .state
-            .production(id)
-            .ok_or_else(|| RuntimeError::InvalidValue("轨道货运不支持普通机制编辑".into()))?;
+        let previous = self.state.production(id);
         if !edit(&mut self.world.w, id, self.state, previous)? {
             return Ok(false);
         }
@@ -81,7 +78,9 @@ impl Edit<'_> {
         parsed: Mechanic,
         store: Option<&PrototypeStore>,
     ) -> Result<bool, RuntimeError> {
-        self.edit_local(key, |w, id, _, previous| {
+        self.edit_production(key, |w, id, _, previous| {
+            let previous = previous
+                .ok_or_else(|| RuntimeError::InvalidValue("轨道货运不支持普通机制编辑".into()))?;
             if let Some(store) = store {
                 if part::<Enabled>(w, id).0 {
                     crate::validate::configured_machine(store, key.2, &parsed)?;
@@ -112,25 +111,6 @@ impl Edit<'_> {
             return Ok(false);
         }
         self.world.w.insert(id, location);
-        self.row_changed(key, owner, index, id);
-        Ok(true)
-    }
-
-    pub(in crate::state) fn set_transport_item(
-        &mut self,
-        key: row::Key,
-        item: IdWithQuality,
-    ) -> Result<bool, RuntimeError> {
-        let (owner, index, id) = self.row_owner(key)?;
-        let w = &mut self.world.w;
-        if w.get::<Transport>(id).is_none() {
-            return Err(RuntimeError::InvalidValue("机制不是轨道货运".into()));
-        }
-        if part::<Item>(w, id).value() == &item {
-            return Ok(false);
-        }
-        w.insert(id, Item::new(item));
-        quality::change_row(self.state.world(), w, owner, id);
         self.row_changed(key, owner, index, id);
         Ok(true)
     }

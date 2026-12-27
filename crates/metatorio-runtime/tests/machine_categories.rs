@@ -144,9 +144,7 @@ fn editor_preserves_the_unmatched_row_and_replaces_only_with_a_compatible_machin
         factory: F,
         action: FactoryAction::Mechanic {
             mechanic: MechanicId(4),
-            action: MechanicAction::Recipe(RecipeMechanicAction::SetRecipe {
-                recipe: IdWithQuality::from(name),
-            }),
+            action: MechanicAction::SetRecipe(IdWithQuality::from(name)),
         },
     };
     let has = |rt: &Runtime, machine: &str, name: &str| {
