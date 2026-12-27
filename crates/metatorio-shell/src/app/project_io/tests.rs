@@ -860,6 +860,144 @@ async fn bound_file_cross_editor_conflict_keeps_clean_project_open_for_explicit_
 }
 
 #[tokio::test]
+async fn save_as_cannot_take_the_path_of_a_project_restored_while_staging() {
+    let (host, file, a) = fixture();
+    let first = file.dir.path().join("a.metatorio");
+    let second = file.dir.path().join("b.metatorio");
+    persist_project(&host, a, save_as(&first)).await.unwrap();
+    rename(&file.state, a, "unsaved");
+    let b = create(&file.state, "other");
+    persist_project(&host, b, save_as(&second)).await.unwrap();
+    let before = fs::read(&second).unwrap();
+    let binding = project_save_path(&file.state, b).unwrap();
+    {
+        let mut runtime = file.state.runtime.lock().unwrap();
+        runtime
+            .dispatch(AppMessage::Application(ApplicationAction::CloseProject {
+                project: b,
+                decision: CloseDecision::Discard,
+            }))
+            .unwrap();
+        assert!(runtime.state().project_entity(b).is_none());
+    }
+
+    // A may initially choose the closed project's file. Undo publishes B
+    // immediately, before B's own persistence command can enter the queue.
+    let (release, task) = paused(&host, a, save_as(&second)).await;
+    file.state.runtime.lock().unwrap().undo().unwrap();
+    assert_eq!(project_save_path(&file.state, b).as_ref(), Some(&binding));
+    release.send(()).unwrap();
+    assert!(task.await.unwrap().is_err());
+    assert_eq!(fs::read(&second).unwrap(), before);
+    assert_eq!(project_save_path(&file.state, b), Some(binding));
+    assert!(dirty(&file.state, a));
+    persist_project(&host, a, SaveTo::Automatic).await.unwrap();
+    assert_eq!(disk_name(&first), "unsaved");
+    assert_eq!(fs::read(&second).unwrap(), before);
+}
+
+#[tokio::test]
+async fn queued_save_as_belongs_to_the_original_project_generation() {
+    let (host, file, p) = fixture();
+    let path = file.dir.path().join("queued.metatorio");
+    let gate = file.state.project_io.clone().lock_owned().await;
+    let mut save = Box::pin(persist_project(&host, p, save_as(&path)));
+    queue(save.as_mut()).await;
+    {
+        let mut runtime = file.state.runtime.lock().unwrap();
+        let writer = runtime.state().project_entity(p).unwrap();
+        runtime
+            .dispatch(AppMessage::Application(ApplicationAction::CloseProject {
+                project: p,
+                decision: CloseDecision::Discard,
+            }))
+            .unwrap();
+        runtime.undo().unwrap();
+        assert_ne!(runtime.state().project_entity(p).unwrap(), writer);
+    }
+    drop(gate);
+    assert!(save.await.unwrap_err().contains("已关闭"));
+    assert!(!path.exists());
+    assert_eq!(project_save_path(&file.state, p), None);
+    persist_project(&host, p, save_as(&path)).await.unwrap();
+    assert_eq!(disk_name(&path), "original");
+}
+
+#[tokio::test]
+async fn discarded_writer_cannot_publish_even_if_undo_restores_the_same_project_id() {
+    for restore in [false, true] {
+        let (host, file, p) = fixture();
+        let path = file.dir.path().join("bound.metatorio");
+        persist_project(&host, p, save_as(&path)).await.unwrap();
+        let before = fs::read(&path).unwrap();
+        rename(&file.state, p, "not yet saved");
+        let (release, task) = paused(&host, p, SaveTo::Automatic).await;
+        {
+            let mut runtime = file.state.runtime.lock().unwrap();
+            let writer = runtime.state().project_entity(p).unwrap();
+            runtime
+                .dispatch(AppMessage::Application(ApplicationAction::CloseProject {
+                    project: p,
+                    decision: CloseDecision::Discard,
+                }))
+                .unwrap();
+            assert!(runtime.state().project_entity(p).is_none());
+            drop(runtime);
+            assert!(project_save_path(&file.state, p).is_none());
+            if restore {
+                let mut runtime = file.state.runtime.lock().unwrap();
+                runtime.undo().unwrap();
+                assert_ne!(runtime.state().project_entity(p).unwrap(), writer);
+            }
+        }
+        release.send(()).unwrap();
+        assert!(task.await.unwrap().is_err());
+        // Reporting a missing project after the rename would be too late.
+        assert_eq!(fs::read(&path).unwrap(), before, "restore={restore}");
+        if restore {
+            assert!(dirty(&file.state, p));
+            persist_project(&host, p, SaveTo::Automatic).await.unwrap();
+            assert_eq!(disk_name(&path), "not yet saved");
+        }
+    }
+}
+
+#[tokio::test]
+async fn save_as_cannot_replace_a_newer_version_of_the_selected_single_project() {
+    let (host, file, p) = fixture();
+    let original = file.dir.path().join("original.metatorio");
+    persist_project(&host, p, save_as(&original)).await.unwrap();
+    rename(&file.state, p, "my edit");
+    let path = file.dir.path().join("existing.metatorio");
+    let selected = r#"{"projects":[{"id":18,"name":"selected"}]}"#;
+    let outside = selected.replace("selected", "external");
+    assert_eq!(outside.len(), selected.len());
+    fs::write(&path, selected).unwrap();
+    let modified = path.metadata().unwrap().modified().unwrap();
+    let (release, task) = paused(&host, p, save_as(&path)).await;
+    fs::write(&path, &outside).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    release.send(()).unwrap();
+    assert!(task.await.unwrap().is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), outside);
+    assert!(dirty(&file.state, p));
+    assert_eq!(
+        project_save_path(&file.state, p).unwrap(),
+        canonical_destination(&original).unwrap()
+    );
+
+    // Explicitly choosing the latest file still permits replacing it.
+    persist_project(&host, p, save_as(&path)).await.unwrap();
+    assert_eq!(disk_name(&path), "my edit");
+    assert_eq!(disk_name(&original), "original");
+}
+
+#[tokio::test]
 async fn bound_file_new_save_as_path_is_not_claimed_if_another_writer_got_there_first() {
     let (host, file, p) = fixture();
     let path = file.dir.path().join("not-there-yet.metatorio");

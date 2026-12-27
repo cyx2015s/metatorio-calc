@@ -71,6 +71,7 @@ impl AppState {
 /// Only paths from this workspace can be used for automatic saves.
 pub fn project_save_path(state: &AppState, project: ProjectId) -> Option<String> {
     let runtime = state.runtime.lock().ok()?;
+    runtime.state().project_entity(project)?;
     let files = state.files_for(&runtime).ok()?;
     files.destination(project).map(|(path, _)| path)
 }
@@ -119,7 +120,20 @@ enum Destination {
     Bound(DiskVersion),
     // Only an explicit Save As to a file that already existed when the
     // save began may replace an unrelated single project.
-    Selected,
+    Selected(DiskVersion),
+}
+
+impl Destination {
+    // Freeze the bytes *before* exporting the World, including for explicit
+    // Save As. Selecting an existing file does not authorize replacing a
+    // newer version which arrived while this save was being staged.
+    fn selected(target: &Path) -> io::Result<Self> {
+        match File::open(target) {
+            Ok(mut file) => DiskVersion::read(&mut file).map(Self::Selected),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::New),
+            Err(e) => Err(e),
+        }
+    }
 }
 
 impl Source {
@@ -395,20 +409,28 @@ async fn persist_with(
 ) -> Result<Option<DispatchResult>, String> {
     // Capture the workspace before waiting. Ordinary edits while queued must
     // still be included when the writer reaches the head of the queue.
-    let workspace = with_runtime(host.state(), |runtime| Ok(runtime.workspace_id()))?;
+    let (workspace, writer) = with_runtime(host.state(), |runtime| {
+        Ok((
+            runtime.workspace_id(),
+            runtime.state().project_entity(project),
+        ))
+    })?;
     let guard = host.state().project_io.clone().lock_owned().await;
     let close = matches!(destination, SaveTo::BeforeClose);
     let automatic = matches!(destination, SaveTo::Automatic) && expected.is_none();
-    let same_workspace = move |runtime: &Runtime| {
+    let same_writer = move |runtime: &Runtime| {
         if runtime.workspace_id() != workspace {
             return Err("保存期间工作区已更换，无法把旧任务关联到当前工程。".to_owned());
+        }
+        if writer.is_none() || runtime.state().project_entity(project) != writer {
+            return Err("保存期间项目已关闭或重新打开，已取消原保存任务。".to_owned());
         }
         Ok(())
     };
     let (path, bound) = match destination {
         SaveTo::As(path) => (path, None),
         _ => match with_runtime(host.state(), |runtime| {
-            same_workspace(runtime)?;
+            same_writer(runtime)?;
             Ok(host.state().files_for(runtime)?.destination(project))
         })? {
             Some((path, version)) => (path, Some(version)),
@@ -438,15 +460,19 @@ async fn persist_with(
             }
             Ok::<_, String>(())
         };
-        let (view, covered) = with_runtime(state, |runtime| {
-            same_workspace(runtime)?;
-            check(runtime)?;
+        let writable = |runtime: &Runtime| {
+            same_writer(runtime)?;
             let files = state.files_for(runtime)?;
             if files.conflicts(&origin, project, runtime) {
                 return Err(format!(
                     "「{path}」已由其他项目或工程合集打开，或包含迁移前的原始数据，请另存到不同文件。"
                 ));
             }
+            Ok(files)
+        };
+        let (view, covered) = with_runtime(state, |runtime| {
+            check(runtime)?;
+            let files = writable(runtime)?;
             let covered = automatic
                 && !runtime.state().dirty_projects.contains(&project)
                 && files.sources.get(&path).and_then(|s| s.saved_revision).is_some_and(|version| {
@@ -464,53 +490,22 @@ async fn persist_with(
                 Ok(true)
             )
         {
-            with_runtime(state, |runtime| same_workspace(runtime))?;
+            with_runtime(state, |runtime| writable(runtime).map(drop))?;
             return Ok(None);
         }
+        let destination = match bound {
+            Some(version) => Destination::Bound(version),
+            None => Destination::selected(target).map_err(|e| format!("无法检查另存目标「{path}」：{e}"))?,
+        };
         let saved_at = view.revision();
         let snapshot = view.document_for_save(project).map_err(|e| e.to_string())?;
         drop(view);
-        // Outside runtime/path locks. The file queue still owns this path.
-        let expected = if let Some(version) = bound {
-            Destination::Bound(version)
-        } else {
-            if target.try_exists().map_err(|e| format!("无法检查另存目标「{path}」：{e}"))? {
-                Destination::Selected
-            } else {
-                Destination::New
-            }
-        };
-        let staged = stage(&snapshot, target).map_err(|e| format!("写入工程「{path}」失败：{e}"))?;
-        // A new session can have exactly the same IDs, revision and file
-        // bytes. Refuse a detached writer before the final rename and
-        // recheck before touching the host's file bindings or dirty state.
-        with_runtime(state, |runtime| same_workspace(runtime))?;
-        let version = match publish(staged, target, &origin, expected) {
-            Ok(version) => version,
-            Err(error) => {
-                // Even a previously clean project needs attention when
-                // its saved copy has been replaced by an outside writer.
-                if bound.is_some() {
-                    let changed = with_runtime(state, |runtime| {
-                        same_workspace(runtime)?;
-                        let was_dirty = runtime.state().dirty_projects.contains(&project);
-                        runtime.mark_unsaved(project);
-                        Ok(!was_dirty && runtime.state().dirty_projects.contains(&project))
-                    })?;
-                    drop(gate);
-                    if changed {
-                        emit(&host, "document-changed", None::<u64>);
-                    }
-                }
-                return Err(format!("保存工程「{path}」失败：{error}"));
-            }
-        };
-        let actual = dunce::canonicalize(target).map_err(|e| e.to_string())?;
+        let mut staged = stage(&snapshot, target).map_err(|e| format!("写入工程「{path}」失败：{e}"))?;
         // A concurrent edit in another project doesn't need a comparison.
         // A changed project may have been undone back to the saved value.
         // Materialize that exceptional comparison outside the runtime lock.
         let candidate = with_runtime(state, |runtime| {
-            same_workspace(runtime)?;
+            same_writer(runtime)?;
             let revision = runtime.state().project_revision(project).map_err(|e| e.to_string())?;
             Ok((revision > saved_at).then(|| runtime.state().read_snapshot()))
         })?;
@@ -518,14 +513,40 @@ async fn persist_with(
             Some(view) => (view.revision(), view.export_project(project).map_err(|e| e.to_string())? == snapshot.projects[0]),
             None => (saved_at, true),
         };
+        // Hash the staged handle and verify the on-disk bytes outside all
+        // runtime/path locks. File ownership can still change through Undo
+        // or Close(Discard) without waiting for the project I/O queue.
+        let verified = DiskVersion::read(staged.as_file_mut()).and_then(|version| {
+            let replace = existing_destination(target, &origin, destination)?;
+            Ok((version, replace))
+        });
         let mut metadata_changed = false;
         let closed = with_runtime(state, |runtime| {
-            same_workspace(runtime)?;
+            // Keep the final ownership check, rename and binding change in
+            // one critical section. No serialization, hashing or flush here.
+            let mut files = writable(runtime)?;
             let revision = runtime.state().project_revision(project).map_err(|e| e.to_string())?;
             let remains_dirty = !same_content || revision > checked_at || check(runtime).is_err();
+            let (version, actual) = verified.and_then(|(version, replace)| {
+                if replace {
+                    staged.persist(target).map_err(|e| e.error)?;
+                } else {
+                    staged.persist_noclobber(target).map_err(|e| e.error)?;
+                }
+                Ok((version, dunce::canonicalize(target)?))
+            }).map_err(|error| {
+                // A formerly clean bound file can be missing or have
+                // changed outside the editor. Keep it visibly unsaved.
+                if bound.is_some() {
+                    let was_dirty = runtime.state().dirty_projects.contains(&project);
+                    runtime.mark_unsaved(project);
+                    metadata_changed = !was_dirty && runtime.state().dirty_projects.contains(&project);
+                }
+                format!("保存工程「{path}」失败：{error}")
+            })?;
             // A successful Save As switches future writes even if an edit is queued.
             let saved_path = project_path_text(&actual).map_err(|e| e.to_string())?;
-            state.files_for(runtime)?.bind(
+            files.bind(
                 saved_path,
                 &[project],
                 false,
@@ -549,7 +570,7 @@ async fn persist_with(
             let result = runtime
                 .close_project(project)
                 .map_err(|e| e.to_string())?;
-            if let Some(source) = state.files_for(runtime)?.sources.get_mut(saved_path) {
+            if let Some(source) = files.sources.get_mut(saved_path) {
                 source.binding = Binding::Closed;
             }
             Ok(Some(result))
@@ -575,24 +596,7 @@ async fn persist_with(
 /// file can be recreated, but a new arrival may not be overwritten. Existing
 /// files use an optimistic check: portable filesystems offer no atomic
 /// compare-by-content-and-rename against an uncooperative external writer.
-fn publish(
-    mut staged: tempfile::NamedTempFile,
-    target: &Path,
-    origin: &str,
-    expected: Destination,
-) -> io::Result<DiskVersion> {
-    // Read our own handle, not the path after rename: a subsequent
-    // replacement must never become our expected version.
-    let written = DiskVersion::read(staged.as_file_mut())?;
-    if existing_destination(target, origin, expected)? {
-        staged.persist(target).map_err(|e| e.error)?;
-    } else {
-        staged.persist_noclobber(target).map_err(|e| e.error)?;
-    }
-    Ok(written)
-}
-
-// Ok(true) means verified present. Ok(false) still requires noclobber.
+/// Ok(true) means verified present. Ok(false) still requires noclobber.
 fn existing_destination(target: &Path, origin: &str, expected: Destination) -> io::Result<bool> {
     let conflict =
         || io::Error::other("原文件已被外部修改或替换，未覆盖磁盘内容。请另存到不同文件。");
@@ -610,22 +614,17 @@ fn existing_destination(target: &Path, origin: &str, expected: Destination) -> i
         }
         Err(e) => return Err(e),
     };
-    match expected {
+    let version = match expected {
         Destination::New => return Err(conflict()),
-        Destination::Selected => {
-            if is_collection(target)? {
-                return Err(io::Error::other(
-                    "目标是多项目工程合集，另存单个项目会丢失其他项目。请另选文件。",
-                ));
-            }
+        Destination::Selected(_) if is_collection(target)? => {
+            return Err(io::Error::other(
+                "目标是多项目工程合集，另存单个项目会丢失其他项目。请另选文件。",
+            ));
         }
-        Destination::Bound(version) => {
-            if before.len() != version.len
-                || DiskVersion::read(&mut File::open(target)?)? != version
-            {
-                return Err(conflict());
-            }
-        }
+        Destination::Bound(version) | Destination::Selected(version) => version,
+    };
+    if before.len() != version.len || DiskVersion::read(&mut File::open(target)?)? != version {
+        return Err(conflict());
     }
     let after = fs::metadata(target)?;
     if before.len() != after.len()
