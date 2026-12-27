@@ -7,6 +7,7 @@ use crate::{ExternalPrice, LocatedExternalInput, UniverseId};
 use metatorio_core::DualVar;
 use metatorio_solver::ItemIdent;
 use rows::Constant;
+use std::collections::HashSet;
 
 type Applied = Result<Outcome, RuntimeError>;
 
@@ -244,8 +245,8 @@ where
             return Ok(Outcome::none());
         }
         let rebound = mark_retargeted::<K>(before, w, parent, self.edit.rev);
-        // Preserve LP summation/last-write semantics in document order. A
-        // move only affects the moved resource in the immediate sibling list.
+        // Only direct targets can contribute several times to one key.
+        // Preserve their floating point summation order.
         if rebound || inputs(before) != inputs(w) {
             invalidation(w, self.owner).solve = self.edit.rev;
         }
@@ -341,8 +342,14 @@ where
             return Err(RuntimeError::DuplicateId("目标表达式"));
         }
         validate_finite("目标表达式常数", expression.constant)?;
+        // The LP has a single coefficient per exact flow, including its
+        // location. Do not use the alias rules specific to external prices.
+        let mut flows = HashSet::with_capacity(expression.terms.len());
         for term in &expression.terms {
             validate_finite("目标项系数", term.coefficient)?;
+            if !flows.insert(&term.flow) {
+                return Err(RuntimeError::DuplicateExpressionFlow);
+            }
         }
         self.edit.assign_edit_ids(
             once(&mut expression.id.0)
@@ -395,6 +402,24 @@ where
         self.reorder::<TargetExpressionId, _>(self.owner, index, position, |_| ())
     }
 
+    fn check_term_flow(
+        &self,
+        parent: Entity,
+        current: Option<Entity>,
+        flow: &I::Flow,
+    ) -> Result<(), RuntimeError> {
+        let w = self.edit.ecs();
+        let read = w.reader::<TargetTerm<I::Flow>>();
+        // Only exclude the physical row being edited. Siblings in a legacy
+        // document can have the same file ID but refer to different flows.
+        if nodes::<TargetTermId>(w, parent)
+            .any(|id| Some(id) != current && &read(id).expect("missing term").flow == flow)
+        {
+            return Err(RuntimeError::DuplicateExpressionFlow);
+        }
+        Ok(())
+    }
+
     fn add_term(
         &mut self,
         expression: TargetExpressionId,
@@ -405,6 +430,7 @@ where
             return Err(RuntimeError::DuplicateId("目标项"));
         }
         validate_finite("目标项系数", term.coefficient)?;
+        self.check_term_flow(parent, None, &term.flow)?;
         self.edit.assign_edit_ids(once(&mut term.id.0));
         let w = &mut self.edit.world.w;
         quality::change_flow(w, self.owner, None, Some((self.base)(&term.flow)));
@@ -427,6 +453,7 @@ where
     ) -> Applied {
         let parent = self.expression_id(expression)?;
         let (_, id) = self.term(parent, term, RuntimeError::TargetTermNotFound(term))?;
+        self.check_term_flow(parent, Some(id), &flow)?;
         self.change::<TargetTerm<I::Flow>>(id, |r| replace(&mut r.flow, flow), |r| Some(&r.flow))
     }
 
@@ -462,13 +489,8 @@ where
         position: usize,
     ) -> Applied {
         let parent = self.expression_id(expression)?;
-        let (index, id) = self.term(parent, term, MISSING)?;
-        self.reorder::<TargetTermId, _>(parent, index, position, |w| {
-            let flow = &part::<TargetTerm<I::Flow>>(w, id).flow;
-            crate::solve::inputs::coefficients(
-                leaves::<TargetTerm<I::Flow>>(w, parent).filter(|r| &r.flow == flow),
-            )
-        })
+        let (index, _) = self.term(parent, term, MISSING)?;
+        self.reorder::<TargetTermId, _>(parent, index, position, |_| ())
     }
 
     fn inputs(&self) -> impl Iterator<Item = (Entity, &I)> {

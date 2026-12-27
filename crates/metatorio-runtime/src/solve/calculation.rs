@@ -225,8 +225,7 @@ mod tests {
                 {"id":5,"flow":"Electricity","amount":0.0}
             ],
             "target_expressions":[{"id":6,"constant":4.0,"terms":[
-                {"id":7,"flow":ore,"coefficient":1.0},
-                {"id":8,"flow":ore,"coefficient":2.0}
+                {"id":7,"flow":ore,"coefficient":2.0}
             ]}],
             "external_inputs":[{"id":9,"flow":"Electricity","penalty":5.0},{"id":10,"flow":ore,"penalty":7.0}]
         }]}]})).unwrap();
@@ -329,10 +328,10 @@ mod tests {
             .unwrap();
         edit(
             &mut rt,
-            FactoryAction::TargetExpression(TargetExpressionAction::ReorderTerm {
+            FactoryAction::TargetExpression(TargetExpressionAction::SetTermCoefficient {
                 expression: TargetExpressionId(6),
                 term: crate::TargetTermId(7),
-                position: 1,
+                coefficient: 1.,
             }),
         );
         assert!(matches!(job(&rt).table, Input::Full(_)));

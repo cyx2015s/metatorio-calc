@@ -960,6 +960,56 @@ async fn migrated_quotes_are_opened_once_as_a_protected_copy_and_resave_cleanly(
 }
 
 #[tokio::test]
+async fn duplicate_expression_alone_protects_the_source_until_save_as() {
+    let (host, file, _) = fixture();
+    let source = file.dir.path().join("legacy-expression.metatorio");
+    let output = file.dir.path().join("deduplicated.metatorio");
+    let old = serde_json::from_value(
+        serde_json::json!({"projects":[{"id":21,"name":"legacy","factories":[{
+        "id":22,"name":"test","target_expressions":[{"id":23,"constant":6.,"terms":[
+            {"id":24,"flow":"Electricity","coefficient":1.},
+            {"id":25,"flow":"Electricity","coefficient":3.}
+        ]}]}]}]}),
+    )
+    .unwrap();
+    metatorio_runtime::write_document_file(&old, &source).unwrap();
+    let original = std::fs::read(&source).unwrap();
+    let open = || open_project_file(&host, source.to_string_lossy().into_owned());
+    let opened = open().await.unwrap();
+    let p = opened.projects[0];
+    assert!(
+        opened
+            .notices
+            .iter()
+            .any(|d| d.code == "merged-expression-flow" && d.message.contains("系数 3"))
+    );
+    assert_eq!(project_save_path(&file.state, p), None);
+    rename(&file.state, p, "renamed");
+    persist_project(&host, p, SaveTo::Automatic).await.unwrap();
+    assert!(dirty(&file.state, p));
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    let again = open().await.unwrap();
+    assert!(again.reused);
+    assert_eq!(again.notices, opened.notices);
+    assert!(
+        persist_project(&host, p, save_as(&source))
+            .await
+            .unwrap_err()
+            .contains("另存")
+    );
+    persist_project(&host, p, save_as(&output)).await.unwrap();
+    assert_eq!(disk_name(&output), "renamed");
+    let mut fresh = Runtime::new();
+    fresh.load_document_file(&output).unwrap();
+    let doc = fresh.state().read_snapshot().export_document();
+    assert!(fresh.state().import_notices(doc.projects[0].id).is_empty());
+    let terms = &doc.projects[0].factories[0].target_expressions[0].terms;
+    assert_eq!(terms.len(), 1);
+    assert_eq!(terms[0].coefficient, 3.);
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+}
+
+#[tokio::test]
 async fn queued_guarded_close_cannot_save_intervening_edits_or_close_the_project() {
     let (host, file, p) = fixture();
     let target = file.dir.path().join("close.metatorio");

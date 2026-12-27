@@ -30,14 +30,21 @@ pub(crate) fn exports(
         // widening). Old/manual SolveStatus fixtures may have no balances.
         let balances: HashMap<_, _> = solved.iter().map(|b| (&b.flow, b.amount)).collect();
         for expression in &factory.target_expressions {
-            // solve.rs collects each equation into a map, retaining the last
-            // coefficient of a repeated flow. Keep evaluation order stable.
+            // Raw documents can reach this entry without World import.
+            // Preserve the evaluation order but never discard a coefficient.
             let mut seen = std::collections::HashSet::new();
             let mut lhs = 0.0;
             let mut scale = expression.constant.abs().max(1.0);
             for term in expression.terms.iter().rev() {
                 let flow = &term.flow;
-                if !seen.insert(flow) || term.coefficient == 0.0 {
+                if !seen.insert(flow) {
+                    return Err(ExtractError::TargetBalance(format!(
+                        "目标表达式 #{} 无法导出。{}",
+                        expression.id.0,
+                        metatorio_runtime::RuntimeError::DuplicateExpressionFlow
+                    )));
+                }
+                if term.coefficient == 0.0 {
                     continue;
                 }
                 let value = *values.entry(flow).or_insert_with(|| {

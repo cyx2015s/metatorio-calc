@@ -55,6 +55,9 @@ impl From<crate::RuntimeError> for Diagnostic {
     fn from(error: crate::RuntimeError) -> Self {
         match error {
             crate::RuntimeError::Diagnostic(diagnostic) => *diagnostic,
+            crate::RuntimeError::DuplicateExpressionFlow => {
+                Self::new("duplicate-expression-flow", error.to_string())
+            }
             other => Self::from(other.to_string()),
         }
     }

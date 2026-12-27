@@ -575,32 +575,23 @@ pub(crate) fn build_universe_problem<'a>(
     let explicit =
         crate::supply::explicit_prices(&universe.external_inputs).map_err(|e| e.to_string())?;
     sources.extend(explicit);
-    let target = crate::solve::inputs::targets(&universe.targets);
-    let mut expression_flows: SolverFlow<LocatedDualVar> = SolverFlow::default();
-    for expression in &universe.target_expressions {
-        for term in &expression.terms {
-            expression_flows.insert(term.flow.clone(), 1.0);
-        }
-    }
-    let conversion_target =
-        crate::solve::conversion_targets(&target, expression_flows.keys().cloned());
+    let targets = crate::solve::inputs::Targets::compile(
+        crate::solve::inputs::targets(&universe.targets),
+        &universe.target_expressions,
+    )
+    .map_err(|e| e.to_string())?;
 
     add_located_conversion_flows(
         &mut flows,
         &locations,
-        &conversion_target,
+        &targets.conversions,
         &sources,
         store,
         &mut next_id,
     );
 
-    let mut problem = SolverData::new_simple(target, flows);
-    problem.target.extend(
-        universe
-            .target_expressions
-            .iter()
-            .map(crate::solve::inputs::expression),
-    );
+    let mut problem = SolverData::new_simple(targets.direct, flows);
+    problem.target.extend(targets.expressions);
     problem.sources = sources;
     problem.strict_source = universe.strict_source;
     problem.strict_sink = universe.strict_sink;

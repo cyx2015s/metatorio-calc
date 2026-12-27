@@ -25,6 +25,7 @@ pub use components::{ComponentEdit, Entity, EntityMap, SessionComponent};
 use world::flows;
 mod history;
 mod ids;
+mod import;
 pub mod mechanism;
 mod review;
 mod row;
@@ -134,7 +135,7 @@ impl RuntimeState {
         let ids = ids::IdSpace::for_document(&mut document);
         let mut import_notices = HashMap::new();
         for project in &mut document.projects {
-            let notices = crate::supply::normalize(project);
+            let notices = import::normalize_flows(project);
             if !notices.is_empty() {
                 import_notices.insert(project.id, notices);
             }
@@ -1146,6 +1147,7 @@ pub enum RuntimeError {
     TargetTermNotFound(TargetTermId),
     ExternalInputNotFound(ExternalInputId),
     DuplicateId(&'static str),
+    DuplicateExpressionFlow,
     UnsupportedMechanic,
     InvalidOperation(&'static str),
     InvalidValue(String),
@@ -1194,6 +1196,9 @@ impl fmt::Display for RuntimeError {
             Self::TargetTermNotFound(id) => write!(f, "找不到目标项 {}", id.0),
             Self::ExternalInputNotFound(id) => write!(f, "找不到外部输入 {}", id.0),
             Self::DuplicateId(kind) => write!(f, "重复的{kind} id"),
+            Self::DuplicateExpressionFlow => {
+                f.write_str("同一目标表达式内不能重复使用同一种资源，请修改已有项的系数。")
+            }
             Self::UnsupportedMechanic => f.write_str("不支持的机制种类"),
             Self::InvalidOperation(message) => f.write_str(message),
             Self::InvalidValue(message) => f.write_str(message),

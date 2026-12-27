@@ -229,6 +229,26 @@ fn signed_targets_do_not_hide_required_inputs_or_duplicate_an_output() {
 }
 
 #[test]
+fn an_unmigrated_duplicate_coefficient_cannot_be_exported_even_if_the_last_term_balances() {
+    let (store, ports) = data();
+    let (mut doc, status) = solved(&[("iron-gear-wheel", "assembling-machine-3", 1.0)]);
+    doc.target_expressions = vec![expression(
+        &[("iron-gear-wheel", 17.), ("iron-gear-wheel", 2.)],
+        5.,
+    )];
+    let err = build_factory_blueprint(
+        &doc,
+        &status,
+        store,
+        ports,
+        &GameState::default(),
+        &LayoutOptions::default(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("重复"), "{err}");
+}
+
+#[test]
 fn contradictory_expression_is_never_exported_as_surplus() {
     let (store, ports) = data();
     let (mut doc, status) = solved(&[("iron-gear-wheel", "assembling-machine-3", 1.0)]);

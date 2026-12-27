@@ -259,7 +259,7 @@ fn scalar_state() -> RuntimeState {
             "targets":[{"id":7,"flow":flow("Heat")},{"id":8,"flow":flow("Electricity")},{"id":8,"flow":flow("Heat"),"amount":7}],
             "external_inputs":[{"id":5,"flow":flow("Heat"),"penalty":1},{"id":6,"flow":flow("Electricity"),"penalty":3}],
             "target_expressions":[{"id":11},{"id":12,"terms":[
-                {"id":13,"flow":flow("Heat")},{"id":14,"flow":flow("Electricity")},{"id":14,"flow":flow("Heat")}
+                {"id":13,"flow":flow("Heat")},{"id":14,"flow":flow("Electricity")},{"id":14,"flow":flow("HeatSupply")}
             ]},{"id":12,"constant":12}]
         })
     };

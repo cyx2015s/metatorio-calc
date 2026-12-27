@@ -44,15 +44,20 @@ const UNIVERSE: analysis::AnalysisScope = analysis::AnalysisScope::Universe(U);
 #[test]
 fn expression_import_reserves_explicit_ids_in_order_and_undoes_as_a_unit() {
     let mut state = RuntimeState::new(base()).unwrap();
-    let term = |id| ExpressionTerm {
+    let term = |id, flow| ExpressionTerm {
         id: Some(TargetTermId(id)),
-        flow: DualVar::Heat,
+        flow,
         coefficient: -2.0,
     };
     let add = expression(TargetExpressionAction::Add {
         id: Some(TargetExpressionId(7)),
         constant: 0.0,
-        terms: vec![term(0), term(8), term(8), term(F.0)],
+        terms: vec![
+            term(0, DualVar::Heat),
+            term(8, DualVar::Electricity),
+            term(8, DualVar::HeatSupply),
+            term(F.0, DualVar::heat_at(165.)),
+        ],
     });
     assert_eq!(state.read_scope(P, FACTORY).unwrap().expression_count(), 0);
     let receipt = state.dispatch(add.clone()).unwrap();
@@ -99,6 +104,102 @@ fn expression_import_reserves_explicit_ids_in_order_and_undoes_as_a_unit() {
     assert_eq!(
         state.read_snapshot().export_document(),
         after.export_document()
+    );
+}
+
+#[test]
+fn expression_flows_are_unique_per_equation_even_offline() {
+    fn check<T: Clone>(
+        scope: analysis::AnalysisScope,
+        message: impl Fn(TargetExpressionAction<T>) -> AppMessage,
+        flows: &[T],
+    ) {
+        use TargetExpressionAction::*;
+        let mut state = RuntimeState::new(base()).unwrap();
+        let add = |flows: &[T]| {
+            message(Add {
+                id: None,
+                constant: 1.,
+                terms: flows
+                    .iter()
+                    .cloned()
+                    .map(|flow| ExpressionTerm {
+                        id: None,
+                        flow,
+                        coefficient: 1.,
+                    })
+                    .collect(),
+            })
+        };
+        let reject = |state: &mut RuntimeState, edit| {
+            let before = state.clone();
+            assert_eq!(
+                state.dispatch(edit).unwrap_err(),
+                RuntimeError::DuplicateExpressionFlow
+            );
+            assert_eq!(*state, before);
+        };
+        let mut duplicates = flows.to_vec();
+        duplicates.push(flows[0].clone());
+        reject(&mut state, add(&duplicates));
+        let created = state.dispatch(add(flows)).unwrap().created;
+        let expression = created.target_expressions[0];
+        let term = created.target_terms[0];
+        let view = state.read_scope(P, scope).unwrap();
+        assert_eq!(view.term_count(0), Some(flows.len()));
+
+        // The same resource may occur in a different equation. A rejected
+        // insertion or an idempotent selection must preserve that redo.
+        state.dispatch(add(&flows[..1])).unwrap();
+        state.undo().unwrap();
+        let before = state.read_snapshot();
+        let change = |flow| {
+            message(SetTermFlow {
+                expression,
+                term,
+                flow,
+            })
+        };
+        assert!(!state.dispatch(change(flows[0].clone())).unwrap().changed);
+        reject(&mut state, change(flows[1].clone()));
+        reject(
+            &mut state,
+            message(AddTerm {
+                expression,
+                id: None,
+                flow: flows[0].clone(),
+                coefficient: 0.,
+            }),
+        );
+        assert!(before.is_current(&state));
+        assert!(state.redo().unwrap().changed);
+        assert_eq!(state.read_scope(P, scope).unwrap().expression_count(), 2);
+    }
+    let water = |temperature| DualVar::Fluid {
+        name: "water".into(),
+        temperature,
+    };
+    let flows = [
+        water([15, 100]),
+        water([15, 165]),
+        water([100, 165]),
+        DualVar::Item(metatorio_core::IdWithQuality::new("gear", "normal")),
+        DualVar::Item(metatorio_core::IdWithQuality::new("gear", "rare")),
+        DualVar::Heat,
+        DualVar::HeatSupply,
+        DualVar::heat_at(165.),
+        DualVar::heat_at(165.5),
+    ];
+    check(FACTORY, expression, &flows);
+    let mut remote: Vec<_> = flows.iter().cloned().map(space).collect();
+    remote.push(LocatedDualVar::new(
+        Location::planet("nauvis"),
+        flows[0].clone(),
+    ));
+    check(
+        UNIVERSE,
+        |action| located(UniverseAction::TargetExpression(action)),
+        &remote,
     );
 }
 
@@ -499,6 +600,24 @@ fn each_rebound_leaf_invalidates_drafts_even_if_the_numbers_match() {
         terms,
     });
     use UniverseAction as A;
+    // Both terms share a file ID. Changing the first to the second's flow
+    // must still see the other entity and leave the original row untouched.
+    let mut state = RuntimeState::new(doc.clone()).unwrap();
+    let before = state.read_snapshot();
+    assert_eq!(
+        state
+            .dispatch(located(A::TargetExpression(
+                TargetExpressionAction::SetTermFlow {
+                    expression,
+                    term,
+                    flow: space(DualVar::Electricity),
+                }
+            )))
+            .unwrap_err(),
+        RuntimeError::DuplicateExpressionFlow
+    );
+    assert!(before.is_current(&state));
+
     for (reorder, remove, draft) in [
         (
             A::Target(TargetAction::Reorder {

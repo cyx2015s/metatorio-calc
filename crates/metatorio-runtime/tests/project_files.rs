@@ -527,13 +527,13 @@ fn import_resolves_sibling_and_nested_collisions_before_recording_history() {
     let input = r#"{"projects":[
       {"id":10,"factories":[
         {"id":11,"targets":[{"id":12},{"id":12}],"external_inputs":[{"id":13,"flow":"Heat"},{"id":13,"flow":"Electricity"}],
-         "target_expressions":[{"id":14,"terms":[{"id":15},{"id":15}]}],
+         "target_expressions":[{"id":14,"terms":[{"id":15},{"id":15,"flow":"Heat"}]}],
          "mechanics":[{"id":16},{"id":16}]},
         {"id":11,"name":"second"},{"name":"no id"}],
        "universes":[
         {"id":17,"targets":[{"id":12},{"id":18}],
          "external_inputs":[{"id":13,"flow":{"location":{"kind":"space"},"flow":"Electricity"},"penalty":1}],
-         "target_expressions":[{"id":14,"terms":[{"id":15},{"id":15}]}],
+         "target_expressions":[{"id":14,"terms":[{"id":15},{"id":15,"flow":{"location":{"kind":"space"},"flow":"Heat"}}]}],
          "mechanics":[{"id":16},{"id":16}]},
         {"id":17}]},
       {"id":19,"factories":[{"id":20}]}]}"#;
@@ -765,16 +765,22 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
         factory: FactoryId(2),
         action,
     };
-    let term = |id| ExpressionTerm {
+    let term = |(i, id)| ExpressionTerm {
         id: Some(TargetTermId(id)),
-        flow: Default::default(),
+        flow: metatorio_core::DualVar::Custom {
+            name: format!("initial-{i}"),
+        },
         coefficient: 1.0,
     };
     let add = edit(FactoryAction::TargetExpression(
         TargetExpressionAction::Add {
             id: Some(TargetExpressionId(3)),
             constant: 1.,
-            terms: [0, 4, 4, u64::MAX, JS_MAX].into_iter().map(term).collect(),
+            terms: [0, 4, 4, u64::MAX, JS_MAX]
+                .into_iter()
+                .enumerate()
+                .map(term)
+                .collect(),
         },
     ));
     let created = state.dispatch(add).unwrap().created;
@@ -787,7 +793,9 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
             TargetExpressionAction::AddTerm {
                 expression: TargetExpressionId(3),
                 id: Some(TargetTermId(id)),
-                flow: Default::default(),
+                flow: metatorio_core::DualVar::Custom {
+                    name: format!("new-{id}"),
+                },
                 coefficient: 1.,
             },
         ))

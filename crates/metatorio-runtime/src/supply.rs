@@ -1,13 +1,10 @@
 //! Identity of a priced *external* resource. Conversion edges, overlapping
 //! temperature intervals and transport routes never make prices aliases.
 //! Only the historical ungraded Heat input maps to the HeatSupply LP row.
-use crate::{
-    ExternalInput, ExternalInputId, ExternalPrice, LocatedExternalInput, ProjectDocument,
-    RuntimeError,
-};
+use crate::{ExternalInput, ExternalInputId, ExternalPrice, LocatedExternalInput, RuntimeError};
 use metatorio_core::{DualVar, LocatedDualVar};
 use metatorio_solver::AIndexMap;
-use std::{borrow::Cow, collections::HashMap, hash::Hash};
+use std::{borrow::Cow, hash::Hash};
 
 pub trait SupplyFlow: Clone + Eq + Hash {
     fn supply_key(&self) -> Cow<'_, Self>;
@@ -187,73 +184,4 @@ pub(crate) fn price_edits<'a, T: Entry + 'a, K>(
         }
     }
     Ok(edits)
-}
-
-/// Compatibility *only at import*. Historical IndexMap::insert used the
-/// first position and last value. Preserve both, protect the source from
-/// autosave, and tell the reader exactly which effective price survived.
-fn coalesce<T: Entry>(rows: &mut Vec<T>, label: &str, notices: &mut Vec<String>) -> usize {
-    if rows.len() < 2 {
-        return 0;
-    }
-    // Limit detailed notices, not the number of prices that are migrated.
-    const DETAILS_PER_PROJECT: usize = 32;
-    let mut first = HashMap::new();
-    let mut prices = Vec::with_capacity(rows.len());
-    let mut repeated = Vec::new();
-    let mut count = 0;
-    for (i, row) in rows.iter().enumerate() {
-        let index = *first.entry(row.flow().supply_key()).or_insert(i);
-        prices.push((i == index).then(|| row.price()));
-        if index != i {
-            prices[index] = Some(row.price());
-            count += 1;
-            if notices.len() + repeated.len() < DETAILS_PER_PROJECT {
-                repeated.push((index, i));
-            }
-        }
-    }
-    if count == 0 {
-        return 0;
-    }
-    for (first, other) in repeated {
-        let kept = rows[first].id().0;
-        let dropped = rows[other].id().0;
-        let effective = prices[first].unwrap();
-        notices.push(format!(
-            "{label} 的外供 #{kept} 与 #{dropped} 重复（{}、{}），已合并到 #{kept}，保留旧工程实际生效的价格 {effective}。",
-            rows[first].price(), rows[other].price()
-        ));
-    }
-    let mut prices = prices.into_iter();
-    rows.retain_mut(|row| match prices.next().unwrap() {
-        Some(price) => {
-            row.set_price(price);
-            true
-        }
-        None => false,
-    });
-    count
-}
-
-pub(crate) fn normalize(project: &mut ProjectDocument) -> Vec<crate::Diagnostic> {
-    let mut notices = Vec::new();
-    let mut count = 0;
-    for f in &mut project.factories {
-        count += coalesce(&mut f.external_inputs, &f.name, &mut notices);
-    }
-    for u in &mut project.universes {
-        count += coalesce(&mut u.external_inputs, &u.name, &mut notices);
-    }
-    if count > 0 {
-        notices.push(format!(
-            "项目「{}」已合并 {count} 条重复外供，列出其中 {} 条。原文件保留，请将结果另存。",
-            project.name,
-            notices.len()
-        ));
-    }
-    notices
-        .into_iter()
-        .map(|message| crate::Diagnostic::new("merged-external-price", message))
-        .collect()
 }

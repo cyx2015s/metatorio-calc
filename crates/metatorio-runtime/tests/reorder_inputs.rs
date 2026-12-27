@@ -1,4 +1,4 @@
-//! A visual move may change a repeated key's effective value. Exercise
+//! A visual move can affect the sum of direct targets only. Exercise
 //! dispatch, cache versions and fresh LP solves as independent observations.
 use metatorio_runtime::*;
 use serde_json::{Value, json};
@@ -9,7 +9,8 @@ const U: UniverseId = UniverseId(3);
 
 #[derive(Clone, Copy, Debug)]
 enum Case {
-    Coefficient(i32),
+    TermOrder,
+    Coefficient,
     Sum(f64),
     Prices,
 }
@@ -30,10 +31,18 @@ fn scope(case: Case, located: bool) -> Value {
         "external_inputs":[{"id":id+4,"flow":key,"penalty":1}]
     });
     match case {
-        Case::Coefficient(factor) => {
+        Case::TermOrder | Case::Coefficient => {
+            // 3 gear + 1 spare = 6. The cheaper gear costs 2 in total,
+            // independent of order. Only editing its coefficient to 1
+            // should raise the optimum to 6.
+            let spare = flow(json!({"Custom":{"name":"spare"}}));
+            scope["external_inputs"] = json!([
+                {"id":id+4,"flow":key,"penalty":1},
+                {"id":id+8,"flow":spare,"penalty":9}
+            ]);
             scope["target_expressions"] = json!([{"id":id+5,"constant":6,"terms":[
-                {"id":id+6,"flow":key,"coefficient":1},
-                {"id":id+7,"flow":key,"coefficient":factor}
+                {"id":id+6,"flow":key,"coefficient":3},
+                {"id":id+7,"flow":spare,"coefficient":1}
             ]}]);
         }
         Case::Sum(a) => {
@@ -68,9 +77,9 @@ fn runtime(case: Case) -> Runtime {
     r
 }
 
-fn moves(case: Case) -> [AppMessage; 2] {
+fn edits(case: Case) -> [AppMessage; 2] {
     let (a, b) = match case {
-        Case::Coefficient(_) => (
+        Case::TermOrder => (
             FactoryAction::TargetExpression(TargetExpressionAction::ReorderTerm {
                 expression: TargetExpressionId(5),
                 term: TargetTermId(7),
@@ -80,6 +89,18 @@ fn moves(case: Case) -> [AppMessage; 2] {
                 expression: TargetExpressionId(15),
                 term: TargetTermId(17),
                 position: 0,
+            }),
+        ),
+        Case::Coefficient => (
+            FactoryAction::TargetExpression(TargetExpressionAction::SetTermCoefficient {
+                expression: TargetExpressionId(5),
+                term: TargetTermId(6),
+                coefficient: 1.,
+            }),
+            UniverseAction::TargetExpression(TargetExpressionAction::SetTermCoefficient {
+                expression: TargetExpressionId(15),
+                term: TargetTermId(16),
+                coefficient: 1.,
             }),
         ),
         Case::Sum(_) => (
@@ -139,9 +160,9 @@ fn commands(result: &DispatchResult) -> [bool; 2] {
 
 #[test]
 fn unchanged_effective_values_only_move_in_the_document() {
-    for case in [Case::Coefficient(1), Case::Sum(10.0), Case::Prices] {
+    for case in [Case::TermOrder, Case::Sum(10.0), Case::Prices] {
         let mut r = runtime(case);
-        let [factory, universe] = moves(case);
+        let [factory, universe] = edits(case);
         for action in [
             factory,
             universe,
@@ -196,10 +217,24 @@ fn undo_and_redo_project_inputs_recompute_even_when_scope_documents_match() {
 }
 
 #[test]
-fn repeated_inputs_invalidate_only_the_affected_scope_even_after_an_unseen_undo() {
-    for case in [Case::Coefficient(3), Case::Sum(1e16)] {
+fn a_coefficient_draft_follows_its_term_across_a_visual_move() {
+    let mut r = runtime(Case::TermOrder);
+    let guard = r.edit_guard(P).unwrap();
+    for (reorder, edit) in edits(Case::TermOrder)
+        .into_iter()
+        .zip(edits(Case::Coefficient))
+    {
+        assert!(r.dispatch(reorder).unwrap().changed);
+        assert!(r.dispatch_checked(&guard, edit.clone()).unwrap().changed);
+        assert_eq!(r.check_edit(&guard, &edit).unwrap_err().code, "stale-edit");
+    }
+}
+
+#[test]
+fn changed_inputs_invalidate_only_the_affected_scope_even_after_an_unseen_undo() {
+    for case in [Case::Coefficient, Case::Sum(1e16)] {
         let mut r = runtime(case);
-        let [factory, universe] = moves(case);
+        let [factory, universe] = edits(case);
         let before = r.state().read_snapshot();
         for (action, scope, versions) in [
             (factory, 0, [1, 0]),
@@ -237,11 +272,12 @@ fn actual_replays_see_the_new_equation_or_demand() {
         [f, u]
     }
     for (case, old, new) in [
-        (Case::Coefficient(3), 2.0, 6.0),
+        (Case::TermOrder, 2.0, 2.0),
+        (Case::Coefficient, 2.0, 6.0),
         (Case::Sum(1e16), 3.0, 2.0),
     ] {
         let mut r = runtime(case);
-        let [factory, universe] = moves(case);
+        let [factory, universe] = edits(case);
         assert_eq!(costs(&mut r), [old, old]);
         r.dispatch(factory).unwrap();
         assert_eq!(costs(&mut r), [new, old]);

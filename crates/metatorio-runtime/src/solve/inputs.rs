@@ -97,19 +97,41 @@ pub(crate) fn targets<'a, F: ItemIdent>(
     target
 }
 
-/// Expression terms have historically been a map, unlike direct targets.
-/// Preserve the exact coefficients until a versioned migration changes it.
-pub(crate) fn expression<F: ItemIdent>(row: &TargetExpression<F>) -> TargetSpec<F> {
-    TargetSpec {
-        constant: row.constant,
-        coefficients: coefficients(&row.terms),
-    }
+/// Inputs shared by direct solve, analysis and column generation. Build each
+/// equation once, before any pricing iteration. Detached Rust snapshots are
+/// editable, so a duplicate must also be rejected at this boundary.
+pub(crate) struct Targets<F: ItemIdent> {
+    pub direct: Flow<F>,
+    pub conversions: Flow<F>,
+    pub expressions: Vec<TargetSpec<F>>,
 }
 
-pub(crate) fn coefficients<'a, F: ItemIdent>(
-    rows: impl IntoIterator<Item = &'a TargetTerm<F>>,
-) -> Flow<F> {
-    rows.into_iter()
-        .map(|term| (term.flow.clone(), term.coefficient))
-        .collect()
+impl<F: ItemIdent> Targets<F> {
+    pub fn compile(direct: Flow<F>, rows: &[TargetExpression<F>]) -> Result<Self, RuntimeError> {
+        let mut conversions = direct.clone();
+        let mut expressions = Vec::with_capacity(rows.len());
+        for row in rows {
+            let mut coefficients = Flow::default();
+            coefficients.reserve(row.terms.len());
+            for term in &row.terms {
+                if coefficients
+                    .insert(term.flow.clone(), term.coefficient)
+                    .is_some()
+                {
+                    return Err(RuntimeError::DuplicateExpressionFlow);
+                }
+                // A zero coefficient can still introduce a temperature grade.
+                conversions.entry(term.flow.clone()).or_insert(1.);
+            }
+            expressions.push(TargetSpec {
+                constant: row.constant,
+                coefficients,
+            });
+        }
+        Ok(Self {
+            direct,
+            conversions,
+            expressions,
+        })
+    }
 }

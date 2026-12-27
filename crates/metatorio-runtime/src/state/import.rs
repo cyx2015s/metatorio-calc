@@ -1,0 +1,118 @@
+//! Historical maps kept the first position and last value. Reproduce that
+//! rule exactly once, before entities are allocated. Every repair protects
+//! the source file from automatic saves. Ordinary targets are additive.
+use crate::{
+    Diagnostic, ProjectDocument, TargetExpression,
+    supply::{Entry, SupplyFlow},
+};
+use std::{borrow::Cow, collections::HashMap, hash::Hash};
+
+#[derive(Default)]
+struct Merges {
+    total: usize,
+    details: Vec<String>,
+}
+
+impl Merges {
+    /// Group by full resource identity, never by a possibly repeated file ID.
+    /// Allocate the replacement values only when a conflict actually occurs.
+    fn collapse<T, F: Clone + Eq + Hash>(
+        &mut self,
+        rows: &mut Vec<T>,
+        key: impl Fn(&T) -> Cow<'_, F>,
+        value: impl Fn(&T) -> f64,
+        set: impl Fn(&mut T, f64),
+        describe: impl Fn(&T, &T, f64) -> String,
+    ) {
+        if rows.len() < 2 {
+            return;
+        }
+        const DETAILS_PER_RULE: usize = 32;
+        let mut first = HashMap::with_capacity(rows.len());
+        let mut values = None;
+        let mut duplicates = Vec::new();
+        for (i, row) in rows.iter().enumerate() {
+            let retained = *first.entry(key(row)).or_insert(i);
+            if retained == i {
+                continue;
+            }
+            self.total += 1;
+            let next = values
+                .get_or_insert_with(|| rows.iter().map(|r| Some(value(r))).collect::<Vec<_>>());
+            next[retained] = Some(value(row));
+            next[i] = None;
+            if self.details.len() + duplicates.len() < DETAILS_PER_RULE {
+                duplicates.push((retained, i));
+            }
+        }
+        let Some(values) = values else { return };
+        for (retained, i) in duplicates {
+            self.details.push(describe(
+                &rows[retained],
+                &rows[i],
+                values[retained].unwrap(),
+            ));
+        }
+        let mut iter = values.into_iter();
+        rows.retain_mut(|row| match iter.next().unwrap() {
+            Some(v) => {
+                set(row, v);
+                true
+            }
+            None => false,
+        });
+    }
+
+    fn prices<T: Entry>(&mut self, rows: &mut Vec<T>, label: &str) {
+        self.collapse(rows, |r|r.flow().supply_key(), Entry::price, |r,v| { r.set_price(v); }, |first,other,effective| {
+            let kept=first.id().0;
+            let dropped=other.id().0;
+            format!("{label} 的外供 #{kept} 与 #{dropped} 重复（{}、{}），已合并到 #{kept}，保留旧工程实际生效的价格 {effective}。", first.price(), other.price())
+        });
+    }
+
+    fn expressions<F: Clone + Eq + Hash>(&mut self, rows: &mut [TargetExpression<F>], label: &str) {
+        for expression in rows {
+            let id = expression.id.0;
+            self.collapse(&mut expression.terms, |r|Cow::Borrowed(&r.flow), |r|r.coefficient, |r,v| r.coefficient=v, |first,other,effective| {
+                let kept=first.id.0;
+                let dropped=other.id.0;
+                format!("{label} 的目标表达式 #{id} 中，项 #{kept} 与 #{dropped} 的资源重复（系数 {}、{}），已合并到 #{kept}，保留旧工程实际生效的系数 {effective}。", first.coefficient,other.coefficient)
+            });
+        }
+    }
+
+    fn report(
+        mut self,
+        project: &str,
+        code: &'static str,
+        kind: &str,
+    ) -> impl Iterator<Item = Diagnostic> {
+        if self.total > 0 {
+            self.details.push(format!(
+                "项目「{project}」已合并 {} 条重复{kind}，列出其中 {} 条。原文件保留，请将结果另存。",
+                self.total,self.details.len()
+            ));
+        }
+        self.details
+            .into_iter()
+            .map(move |message| Diagnostic::new(code, message))
+    }
+}
+
+pub(super) fn normalize_flows(project: &mut ProjectDocument) -> Vec<Diagnostic> {
+    let mut prices = Merges::default();
+    let mut terms = Merges::default();
+    for f in &mut project.factories {
+        prices.prices(&mut f.external_inputs, &f.name);
+        terms.expressions(&mut f.target_expressions, &f.name);
+    }
+    for u in &mut project.universes {
+        prices.prices(&mut u.external_inputs, &u.name);
+        terms.expressions(&mut u.target_expressions, &u.name);
+    }
+    prices
+        .report(&project.name, "merged-external-price", "外供")
+        .chain(terms.report(&project.name, "merged-expression-flow", "目标表达式项"))
+        .collect()
+}

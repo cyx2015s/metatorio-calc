@@ -206,7 +206,7 @@ impl RuntimeState {
                 }
             }
             project.migrate_major_quality();
-            let notices = crate::supply::normalize(&mut project);
+            let notices = super::import::normalize_flows(&mut project);
             if !notices.is_empty() {
                 edit.notices.push((project.id, notices));
             }

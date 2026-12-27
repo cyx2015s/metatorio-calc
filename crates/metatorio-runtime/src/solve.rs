@@ -1873,7 +1873,10 @@ fn plan_factory(
     let context = metatorio_core::Context::new(store, &game);
     let options = factory_options(&game, effective, factory_doc, accessibility);
     phase("environment-ready", 0);
-    let target = inputs::targets(&factory_doc.targets);
+    let targets = inputs::Targets::compile(
+        inputs::targets(&factory_doc.targets),
+        &factory_doc.target_expressions,
+    )?;
     // Preserve the historical LP column order for auto-planning.
     let (implicit, mut all_sources) = factory_source_parts(store, factory_doc)?;
     all_sources.extend(implicit);
@@ -1883,7 +1886,7 @@ fn plan_factory(
             store,
             factory_doc,
             &effective.settings.orbital_transport_costs,
-            &target,
+            &targets,
             &all_sources,
             mechanics,
             expansion,
@@ -2202,16 +2205,6 @@ fn existing_recipe_surface_note(store: &PrototypeStore, factory: &FactoryDocumen
     )
 }
 
-pub(crate) fn conversion_targets<K: Clone + Eq + std::hash::Hash>(
-    target: &AIndexMap<K, f64>,
-    terms: impl Iterator<Item = K>,
-) -> AIndexMap<K, f64> {
-    let mut keys = target.clone();
-    for key in terms {
-        keys.entry(key).or_insert(1.0);
-    }
-    keys
-}
 /// 计算配方机制的单机物品总流速惩罚（输入+输出 `DualVar::Item` 绝对速率之和 × 配置系数）。
 pub fn recipe_item_flow_penalty(
     mechanic: &Mechanic,
@@ -2232,7 +2225,7 @@ fn build_autoplan_problem(
     store: &PrototypeStore,
     factory_doc: &FactoryDocument,
     costs: &crate::document::OrbitalTransportCosts,
-    target: &Flow,
+    targets: &inputs::Targets<DualVar>,
     all_sources: &Flow,
     mechanics: &[Mechanic],
     expansion: metatorio_core::Expansion<MechanicId>,
@@ -2250,25 +2243,13 @@ fn build_autoplan_problem(
             )
         })
         .collect();
-    let conversion_target = conversion_targets(
-        target,
-        factory_doc
-            .target_expressions
-            .iter()
-            .flat_map(|e| e.terms.iter().map(|t| t.flow.clone())),
-    );
-    add_conversion_flows(&mut flows, store, &conversion_target, all_sources);
-    let mut problem = SolverData::new_simple(target.clone(), flows);
+    add_conversion_flows(&mut flows, store, &targets.conversions, all_sources);
+    let mut problem = SolverData::new_simple(targets.direct.clone(), flows);
     problem.sources = all_sources.clone();
     // 自动规划默认严格供给。
     problem.strict_source = true;
     problem.strict_sink = factory_doc.strict_sink;
-    problem.target.extend(
-        factory_doc
-            .target_expressions
-            .iter()
-            .map(inputs::expression),
-    );
+    problem.target.extend_from_slice(&targets.expressions);
     classify_balances(&mut problem, |i| i);
     problem
 }
@@ -2450,22 +2431,14 @@ pub(crate) fn build_enumerated_factory_problem(
 
     // 零成本转换流（子类型关系，复刻原版 planner.rs:264-316 并扩展）：
     // 温度区间放宽、燃料子类型提升、filter 归并、定点温度互转（FluidHeat 平衡）。
-    let conversion_target = conversion_targets(
-        &target,
-        factory
-            .target_expressions
-            .iter()
-            .flat_map(|e| e.terms.iter().map(|t| t.flow.clone())),
-    );
-    add_conversion_flows(&mut flows, prototype, &conversion_target, &all_sources);
-    let mut problem = SolverData::new_simple(target, flows);
+    let targets = inputs::Targets::compile(target, &factory.target_expressions)?;
+    add_conversion_flows(&mut flows, prototype, &targets.conversions, &all_sources);
+    let mut problem = SolverData::new_simple(targets.direct, flows);
     problem.sources = all_sources;
     problem.strict_source = factory.strict_source;
     problem.strict_sink = factory.strict_sink;
     problem.solver = project.settings.solver;
-    problem
-        .target
-        .extend(factory.target_expressions.iter().map(inputs::expression));
+    problem.target.extend(targets.expressions);
     classify_balances(&mut problem, |i| i);
 
     Ok((problem, variable_costs))

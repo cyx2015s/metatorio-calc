@@ -396,7 +396,7 @@ fn scoped_flow_edits_match_the_full_quality_scan_through_history() {
     };
     let term = |n| ExpressionTerm {
         id: Some(TargetTermId(n)),
-        flow: rare(),
+        flow: DualVar::Item(IdWithQuality::new(format!("part-{n}"), "rare")),
         coefficient: 0.,
     };
     let steps = [
