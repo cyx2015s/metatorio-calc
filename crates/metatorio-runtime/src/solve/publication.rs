@@ -123,6 +123,86 @@ impl AnalysisSnapshot {
     }
 }
 
+/// The rows, planner diagnostics and exact input version travel as one value.
+/// Only a frozen task can construct it. A host can neither switch its owner
+/// nor pair a report with the rows of a different calculation.
+pub struct PreparedAutoPlan {
+    source: FixedSnapshot<AnalysisSnapshot>,
+    rows: crate::state::ProductionPlan,
+    report: AutoPlanReport,
+    accessibility: Accessibility,
+}
+
+/// Keep the original snapshot alive until the caller has released the write
+/// lock. The host uses its identity to check the subsequent numerical solve.
+pub struct CommittedAutoPlan {
+    source: FixedSnapshot<AnalysisSnapshot>,
+    pub written: DispatchResult,
+    pub report: AutoPlanReport,
+}
+
+impl FixedSnapshot<AnalysisSnapshot> {
+    /// Compute outside the runtime lock. Planning and the post-write solve
+    /// use the same physical enumerators as the synchronous entry points.
+    pub fn prepare_auto_plan(
+        self,
+        progress: impl FnMut(AutoPlanProgress),
+    ) -> Result<PreparedAutoPlan, RuntimeError> {
+        use crate::state::ProductionPlan;
+        let (input, _) = self.source().inputs();
+        let accessibility = input.resolve_accessibility();
+        let (rows, report) = match &*self {
+            AnalysisSnapshot::Factory(f) => {
+                let (rows, report) = plan_auto_plan_with_progress(f, &accessibility, progress)?;
+                (ProductionPlan::Factory(f.factory, rows), report)
+            }
+            AnalysisSnapshot::Universe(u) => {
+                let (rows, report) = plan_universe_with_progress(u, &accessibility, progress)?;
+                (ProductionPlan::Universe(u.universe_doc.id, rows), report)
+            }
+        };
+        Ok(PreparedAutoPlan {
+            source: self,
+            rows,
+            report,
+            accessibility,
+        })
+    }
+}
+
+impl PreparedAutoPlan {
+    /// Single use. Verify before warming caches or opening the World edit.
+    pub fn publish(self, runtime: &mut Runtime) -> Result<CommittedAutoPlan, RuntimeError> {
+        let Self {
+            source,
+            rows,
+            report,
+            accessibility,
+        } = self;
+        let (input, _) = source.source().inputs();
+        if !source.current(runtime) {
+            return Err(RuntimeError::InvalidOperation(
+                "规划期间工厂、项目设置或游戏数据已变化，已放弃本次回写，请重试",
+            ));
+        }
+        runtime.cache_accessibility_if_current(input, accessibility);
+        let written = runtime
+            .state
+            .commit_plan(input.project, rows, &input.store, None)?;
+        Ok(CommittedAutoPlan {
+            source,
+            written,
+            report,
+        })
+    }
+}
+
+impl CommittedAutoPlan {
+    pub fn inputs(&self) -> (&ProjectSnapshot, AnalysisScope) {
+        self.source.source().inputs()
+    }
+}
+
 impl FixedSnapshot<AnalysisSnapshot> {
     pub(crate) fn prepare_frontier<'a>(
         &'a self,

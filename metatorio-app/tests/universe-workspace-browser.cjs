@@ -38,11 +38,17 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      return Array.from(atob(canvas.toDataURL().split(',')[1]),c=>c.charCodeAt(0));
     }
     if(command==='suggest')return [{kind:'recipe',name:'iron-plate',role:'producer',initial:{'set-recipe':{id:'iron-plate',quality:'normal'}}}];
-    if(command==='solve_universe' ||command==='auto_plan_universe') {
+    const plan=command==='dispatch' && args.message.scope==='edit' && args.message.action.action.solve==='auto-plan';
+    if(command==='solve_universe' || plan) {
      window.__universeSolves++;
-     if(command==='auto_plan_universe'&&!u.mechanics.some(e=>e.id===104)){u.mechanics.push(local(104,planet('nauvis')));inputs=++revision;}
+     if(plan) {
+      window.__planArgs=JSON.parse(JSON.stringify(args));
+      if(!u.mechanics.some(e=>e.id===104)){u.mechanics.push(local(104,planet('nauvis')));inputs=++revision;}
+     }
      await new Promise(r=>setTimeout(r,40));
-     return {project:1,universe:7,status:{status:'solved',cost:12.345,mechanics:u.mechanics.map(e=>({mechanic:e.id,location:e.mechanic.location,amount:0.5,cost:4,rate:0.5})),flows:u.targets.map(t=>({flow:t.flow,amount:t.amount,rate:t.amount}))}};
+     const result={project:1,universe:7,revision,status:{status:'solved',cost:12.345,mechanics:u.mechanics.map(e=>({mechanic:e.id,location:e.mechanic.location,amount:0.5,cost:4,rate:0.5})),flows:u.targets.map(t=>({flow:t.flow,amount:t.amount,rate:t.amount}))}};
+     return plan ? {revision, changed:false, created:{}, commands:[], universe_solve:result,
+       history:{can_undo:true,can_redo:false}} : result;
     }
     if(command==='universe_preview')return {mechanics:u.mechanics.map(e=>({id:e.id,error:null,flows:e.mechanic.type==='rocket-export'?[{flow:{location:e.mechanic.location,flow},amount:-1,rate:-1},{flow:{location:{kind:'space'},flow},amount:1,rate:1}]:e.mechanic.type==='orbital-drop'?[{flow:{location:{kind:'space'},flow},amount:-1,rate:-1},{flow:{location:e.mechanic.location,flow},amount:1,rate:1}]:[{flow:{location:e.mechanic.location,flow},amount:e.id===102?-1:1,rate:1}]})),sources:[{location:planet('nauvis'),flow},{location:planet('fulgora'),flow},{location:{kind:'space'},flow}]};
     if(command==='dispatch'&&(args.message.scope==='universe'
@@ -263,8 +269,13 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await page.locator('.expr-term').first().focus();await page.keyboard.press('Space');await page.keyboard.press('ArrowDown');await page.keyboard.press('Space');
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].target_expressions[0].terms[0].id===402));
   await page.getByRole('tab',{name:/项目/}).click();await page.getByLabel('时间刻度').waitFor();await page.getByRole('tab',{name:/工厂/}).click();
+  const planRevision=await page.evaluate(()=>window.__universeRevision());
   await page.getByRole('button',{name:'自动规划',exact:true}).click();
   await waitFor(async()=>(await page.locator('.mech-card').count())===5);
+  assert.deepEqual(await page.evaluate(()=>window.__planArgs), {
+   message:{scope:'edit',action:{project:1,target:{universe:7},action:{solve:'auto-plan'}}},
+   expected:{session:'browser',project:1,revision:planRevision,context_generation:0},
+  });
   await waitFor(async()=>(await page.locator('.cost-value').textContent())==='12.345');
   if(process.env.UNIVERSE_LIST_SCREENSHOT)await page.screenshot({path:process.env.UNIVERSE_LIST_SCREENSHOT});
   await page.getByRole('button',{name:'网络',exact:true}).click();

@@ -56,7 +56,7 @@ test('string and structured command errors still reject without result wrapping'
 test('typed event subscriptions retain payloads and support unlisten', async () => {
   mockIPC(() => {}, { shouldMockEvents: true });
   const cases = [
-    ['auto-plan-progress', client.onAutoPlanProgress, { project: 1, factory: 2, universe: null, run_id: 3, running: true, stage: 'solving', variables: 10, constraints: 4 }],
+    ['auto-plan-progress', client.onAutoPlanProgress, { project: 1, target: {factory: 2}, run_id: 3, running: true, stage: 'solving', variables: 10, constraints: 4 }],
     ['solve-error', client.onSolveError, { project: 1, factory: 2, revision: 3, code: 'solver', message: 'failure' }],
     ['solve-error', client.onSolveError, 'legacy string failure'],
     ['command-error', client.onCommandError, ['failure', { code: 'invalid', message: 'failure' }]],

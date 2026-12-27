@@ -44,7 +44,6 @@ export const commands = {
 	getBlueprintLogisticsCatalog: (project: ProjectId, factory: FactoryId, manual: boolean | null) => __TAURI_INVOKE<BlueprintLogisticsCatalog_Serialize>("get_blueprint_logistics_catalog", { project, factory, manual }),
 	generateFactoryBlueprint: (project: ProjectId, factory: FactoryId, options: BlueprintGenerateOptions_Deserialize | null) => __TAURI_INVOKE<BlueprintExportResult_Serialize>("generate_factory_blueprint", { project, factory, options }),
 	analyzeFactoryClusters: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<FactoryClusterReport>("analyze_factory_clusters", { project, factory }),
-	autoPlanUniverse: (project: ProjectId, universe: UniverseId) => __TAURI_INVOKE<UniverseSolveResult_Serialize>("auto_plan_universe", { project, universe }),
 	universePreview: (project: ProjectId, universe: UniverseId) => __TAURI_INVOKE<UniversePreview_Serialize>("universe_preview", { project, universe }),
 	syncDocument: (base: number | null) => __TAURI_INVOKE<DocumentSync_Serialize>("sync_document", { base }),
 	accessibility: (project: ProjectId, target: AnalysisScope | null) => __TAURI_INVOKE<Accessible[]>("accessibility", { project, target }),
@@ -631,16 +630,14 @@ export type AutoPlanProgressEvent = AutoPlanProgressEvent_Serialize | AutoPlanPr
 
 export type AutoPlanProgressEvent_Deserialize = {
 	project: ProjectId,
-	factory: FactoryId,
-	universe?: UniverseId | null,
+	target: AnalysisScope,
 	run_id: number,
 	running: boolean,
 } & AutoPlanProgress_Deserialize;
 
 export type AutoPlanProgressEvent_Serialize = {
 	project: ProjectId,
-	factory: FactoryId,
-	universe: UniverseId | null,
+	target: AnalysisScope,
 	run_id: number,
 	running: boolean,
 } & AutoPlanProgress_Serialize;
@@ -4477,26 +4474,20 @@ export type RoboportSpec = {
 export type RuntimeCommand = RuntimeCommand_Serialize | RuntimeCommand_Deserialize;
 
 /**  提交后仍需宿主执行的操作。品质和设备修复已在本次编辑中完成。 */
-export type RuntimeCommand_Deserialize = ({ "recompute-universe": {
+export type RuntimeCommand_Deserialize = ({ recompute: {
 	project: ProjectId,
-	universe: UniverseId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "auto-plan-universe": {
+	target: AnalysisScope,
+} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never } | ({ "auto-plan": {
 	project: ProjectId,
-	universe: UniverseId,
-} }) & { "auto-plan"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "cleanup-universe": {
+	target: AnalysisScope,
+} }) & { "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ cleanup: {
 	project: ProjectId,
-	universe: UniverseId,
+	target: AnalysisScope,
 	action: CleanupAction,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ recompute: {
-	project: ProjectId,
-	factory: FactoryId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never } | ({ "auto-plan": {
-	project: ProjectId,
-	factory: FactoryId,
-} }) & { "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ persist: {
+} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; persist?: never; recompute?: never } | ({ persist: {
 	project: ProjectId,
 	path?: string | null,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; recompute?: never } |
+} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; recompute?: never } |
 /**
  *  显式保存到「已记忆的路径」：与自动落盘的 [`Self::Persist`] 不同，这里
  *  没有记忆路径时由 app 层**报错**（而不是静默 no-op），否则 agent 会把
@@ -4504,56 +4495,46 @@ export type RuntimeCommand_Deserialize = ({ "recompute-universe": {
  */
 ({ "save-project": {
 	project: ProjectId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "load-project": {
+} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "load-project": {
 	path: string,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "recompute-universe"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "load-game-context": {
+} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "load-game-context": {
 	executable_path: string,
 	mod_path?: string | null,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | "load-cached-context" |
+} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | "load-cached-context" |
 /**
  *  切换当前激活的上下文（`None` = 不激活；项目需自带 `context_id`）。
  *  上下文注册表在 app 层，reducer 只发命令。
  */
 ({ "set-active-context": {
 	context?: string | null,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "save-project"?: never; cleanup?: never; persist?: never; recompute?: never } |
+} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; cleanup?: never; persist?: never; recompute?: never } |
 /**  重命名已注册的上下文（只改显示名；`id` 是内容哈希，不可变）。 */
 ({ "rename-context": {
 	id: string,
 	name: string,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
+} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
 /**  删除已注册的上下文；被项目引用时由 app 层拒绝。 */
 ({ "delete-context": {
 	id: string,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "close-project": {
+} }) & { "auto-plan"?: never; "close-project"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "close-project": {
 	project: ProjectId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ cleanup: {
-	project: ProjectId,
-	factory: FactoryId,
-	action: CleanupAction,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; persist?: never; recompute?: never };
+} }) & { "auto-plan"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never };
 
 /**  提交后仍需宿主执行的操作。品质和设备修复已在本次编辑中完成。 */
-export type RuntimeCommand_Serialize = ({ "recompute-universe": {
+export type RuntimeCommand_Serialize = ({ recompute: {
 	project: ProjectId,
-	universe: UniverseId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "auto-plan-universe": {
+	target: AnalysisScope,
+} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never } | ({ "auto-plan": {
 	project: ProjectId,
-	universe: UniverseId,
-} }) & { "auto-plan"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "cleanup-universe": {
+	target: AnalysisScope,
+} }) & { "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ cleanup: {
 	project: ProjectId,
-	universe: UniverseId,
+	target: AnalysisScope,
 	action: CleanupAction,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ recompute: {
-	project: ProjectId,
-	factory: FactoryId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never } | ({ "auto-plan": {
-	project: ProjectId,
-	factory: FactoryId,
-} }) & { "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ persist: {
+} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; persist?: never; recompute?: never } | ({ persist: {
 	project: ProjectId,
 	path: string | null,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; recompute?: never } |
+} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; recompute?: never } |
 /**
  *  显式保存到「已记忆的路径」：与自动落盘的 [`Self::Persist`] 不同，这里
  *  没有记忆路径时由 app 层**报错**（而不是静默 no-op），否则 agent 会把
@@ -4561,34 +4542,30 @@ export type RuntimeCommand_Serialize = ({ "recompute-universe": {
  */
 ({ "save-project": {
 	project: ProjectId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "load-project": {
+} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "load-project": {
 	path: string,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "recompute-universe"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "load-game-context": {
+} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "load-game-context": {
 	executable_path: string,
 	mod_path: string | null,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | "load-cached-context" |
+} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | "load-cached-context" |
 /**
  *  切换当前激活的上下文（`None` = 不激活；项目需自带 `context_id`）。
  *  上下文注册表在 app 层，reducer 只发命令。
  */
 ({ "set-active-context": {
 	context: string | null,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "save-project"?: never; cleanup?: never; persist?: never; recompute?: never } |
+} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; cleanup?: never; persist?: never; recompute?: never } |
 /**  重命名已注册的上下文（只改显示名；`id` 是内容哈希，不可变）。 */
 ({ "rename-context": {
 	id: string,
 	name: string,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
+} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
 /**  删除已注册的上下文；被项目引用时由 app 层拒绝。 */
 ({ "delete-context": {
 	id: string,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "close-project": {
+} }) & { "auto-plan"?: never; "close-project"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "close-project": {
 	project: ProjectId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ cleanup: {
-	project: ProjectId,
-	factory: FactoryId,
-	action: CleanupAction,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; persist?: never; recompute?: never };
+} }) & { "auto-plan"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never };
 
 /**  直接寻址同一作用域内的组件。位置专属的动作由各自入口处理。 */
 export type ScopeAction = ScopeAction_Serialize | ScopeAction_Deserialize;

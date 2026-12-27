@@ -238,24 +238,21 @@ fn both_scopes_match_individual_edits_with_one_history_step() {
             first
                 .commands
                 .iter()
-                .filter(|c| matches!(
-                    c,
-                    RuntimeCommand::Recompute { .. } | RuntimeCommand::RecomputeUniverse { .. }
-                ))
+                .filter(|c| matches!(c, RuntimeCommand::Recompute { .. }))
                 .count(),
             if raised { 2 } else { 1 }
         );
         assert_eq!(
             first.commands.contains(&RuntimeCommand::Recompute {
                 project: ProjectId(1),
-                factory: FactoryId(2),
+                target: FactoryId(2).into(),
             }),
             raised || row == 3
         );
         assert_eq!(
-            first.commands.contains(&RuntimeCommand::RecomputeUniverse {
+            first.commands.contains(&RuntimeCommand::Recompute {
                 project: ProjectId(1),
-                universe: UniverseId(4),
+                target: UniverseId(4).into(),
             }),
             raised || row == 5
         );

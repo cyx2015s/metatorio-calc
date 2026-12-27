@@ -6,8 +6,7 @@ use serde::Serialize;
 #[derive(Debug, Clone, Serialize)]
 pub struct AutoPlanProgressEvent {
     pub project: ProjectId,
-    pub factory: FactoryId,
-    pub universe: Option<UniverseId>,
+    pub target: metatorio_runtime::analysis::AnalysisScope,
     pub run_id: u64,
     pub running: bool,
     #[serde(flatten)]

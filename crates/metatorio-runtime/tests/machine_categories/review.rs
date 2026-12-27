@@ -111,7 +111,7 @@ fn exact_machine_check_is_read_only_and_disabling_is_one_guarded_transaction() {
                     c,
                     RuntimeCommand::Recompute {
                         project: P,
-                        factory: F
+                        target: metatorio_runtime::analysis::AnalysisScope::Factory(F)
                     }
                 )));
             }
@@ -121,9 +121,9 @@ fn exact_machine_check_is_read_only_and_disabling_is_one_guarded_transaction() {
                 }
                 assert!(receipt.commands.iter().any(|c| matches!(
                     c,
-                    RuntimeCommand::RecomputeUniverse {
+                    RuntimeCommand::Recompute {
                         project: P,
-                        universe: U
+                        target: metatorio_runtime::analysis::AnalysisScope::Universe(U)
                     }
                 )));
             }

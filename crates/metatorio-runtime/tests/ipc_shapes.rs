@@ -84,10 +84,10 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
     );
     let factory = r.created.factories[0];
     assert_ne!(factory, default_factory);
-    assert!(
-        r.commands
-            .contains(&RuntimeCommand::Recompute { project, factory })
-    );
+    assert!(r.commands.contains(&RuntimeCommand::Recompute {
+        project,
+        target: factory.into()
+    }));
 
     // 3. Add recipe mechanic.
     let added = dispatch(
@@ -176,10 +176,10 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
             }
         }),
     );
-    assert!(
-        r.commands
-            .contains(&RuntimeCommand::Recompute { project, factory })
-    );
+    assert!(r.commands.contains(&RuntimeCommand::Recompute {
+        project,
+        target: factory.into()
+    }));
 
     let solve = runtime.solve_factory(project, factory).unwrap();
     let SolveStatus::Solved {

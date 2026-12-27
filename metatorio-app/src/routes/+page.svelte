@@ -287,16 +287,6 @@
   let planning = $derived(project?.planning ?? null);
   const universe = $derived(runtime.selectedUniverse);
   let factory = $derived(universe ? universeView(universe) : runtime.selectedFactory);
-  let universeBusy = $state(false);
-  async function autoPlanUniverse() {
-    if (universeBusy) return;
-    universeBusy = true;
-    try {
-      await runtime.autoPlanSelectedUniverse();
-    } finally {
-      universeBusy = false;
-    }
-  }
   /** 当前项目绑定的游戏上下文（未绑定时回退到全局激活上下文）。 */
   let projectContext = $derived(
     project?.context_id
@@ -317,7 +307,7 @@
   const isUniverse = $derived(!!universe);
   const hasGoals = $derived(targets.length + targetExpressions.length > 0);
   const solveError = $derived(universe ? runtime.universeSolveError : runtime.solveError);
-  const autoPlanning = $derived(universeBusy || runtime.autoPlanning);
+  const autoPlanning = $derived(runtime.autoPlanning);
   const canPlan = $derived(!!factory && !!projectContext && hasGoals && !autoPlanning);
   let targetsOpen = $state(true);
   let inputsOpen = $state(true);
@@ -355,13 +345,14 @@
   async function runPlan() {
     const inputs = planningInputs;
     if (!inputs || !canPlan) return;
+    const owner = runtime.settingsOwner, game = runtime.prototypeKey;
     const saved = await inputs.flush();
-    if (!saved || inputs !== planningInputs || !canPlan) return;
+    if (!saved || inputs !== planningInputs || owner !== runtime.settingsOwner ||
+        game !== runtime.prototypeKey || !canPlan) return;
     if (guiding) setGuide(false);
     pane = "line";
     resetResultsScroll = true;
-    if (universe) await autoPlanUniverse();
-    else await runtime.autoPlan().catch(() => {});
+    await runtime.autoPlan(inputs.scope).catch(() => {});
   }
 
   // 机制列表：配方合并开关（同配方×机器合并成一张卡，品质变体并列）；
@@ -406,7 +397,7 @@
   );
 
   // 窄屏导航和结果栏共用状态，避免求解中继续显示上一次的成功标记。
-  const solveBusy = $derived(universe ? universeBusy || runtime.universeSolving : runtime.isSolvingCurrent);
+  const solveBusy = $derived(universe ? autoPlanning || runtime.universeSolving : runtime.isSolvingCurrent);
   const solvePhase = $derived.by((): SolvePhase => {
     if (autoPlanning) return "planning";
     if (solveError) return "failed";
@@ -1690,7 +1681,7 @@
                       <input
                         type="checkbox"
                         checked={planning[field] ?? false}
-                        disabled={universeBusy || runtime.autoPlanning || !factory}
+                        disabled={runtime.autoPlanning || !factory}
                         onchange={event => commitToggle(event.currentTarget, () => planning?.[field] ?? false,
                           value => runtime.setShortcut(toggleSetting(field, value)))}
                       />

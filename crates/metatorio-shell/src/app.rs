@@ -28,6 +28,7 @@ use metatorio_data::{
     ResourceEntityComponent, TechnologyComponent,
 };
 use metatorio_runtime::{
+    analysis::AnalysisScope,
     id::{FactoryId, MechanicId, ProjectId},
     message::{AppMessage, RuntimeCommand, ScopeAction, SolveAction},
     prototype::{
@@ -63,16 +64,17 @@ pub struct AppState {
     >,
     /// 自动规划调度器：产出 `(快照, 候选机制, 候选过滤记录)`，回写前用快照
     /// 校验版本；过滤记录随求解结果返回（见 `SolveDiagnostics`）。
-    pub(crate) autoplan_jobs: solve_jobs::SolveJobs<(), metatorio_runtime::Diagnostic>,
+    pub(crate) autoplan_jobs: solve_jobs::SolveJobs<
+        (),
+        metatorio_runtime::Diagnostic,
+        metatorio_runtime::analysis::AnalysisSnapshot,
+        AnalysisScope,
+    >,
     pub(crate) universe_jobs: solve_jobs::SolveJobs<
         metatorio_runtime::universe::UniverseSolveResult,
         String,
         metatorio_runtime::solve::UniverseSnapshot,
-    >,
-    pub(crate) universe_plan_jobs: solve_jobs::SolveJobs<
-        (),
-        metatorio_runtime::Diagnostic,
-        metatorio_runtime::solve::UniverseSnapshot,
+        metatorio_runtime::UniverseId,
     >,
     /// 上下文载入的按键串行锁（同一上下文只读盘解析一次）。
     pub(crate) context_loads: solve_jobs::KeyLocks,
@@ -255,14 +257,11 @@ pub(crate) struct RequestClaim {
 }
 
 impl RequestClaim {
-    /// 处理完成。`is_error` 为真时只释放占位（失败必须允许同 id 重试）。
+    /// Already-published writes must be replayable even when a later
+    /// command failed. Dropping an unfinished claim releases it for retry.
     pub(crate) fn finish(&mut self, payload: serde_json::Value, is_error: bool) {
         if let Ok(mut cache) = self.host.state().dispatch_cache.lock() {
-            if is_error {
-                cache.release(&self.request_id);
-            } else {
-                cache.complete(&self.request_id, payload, false);
-            }
+            cache.complete(&self.request_id, payload, is_error);
         }
         self.settled = true;
     }
@@ -447,7 +446,6 @@ impl AppState {
             runtime: Mutex::new(runtime),
             solve_jobs: solve_jobs::SolveJobs::default(),
             universe_jobs: solve_jobs::SolveJobs::default(),
-            universe_plan_jobs: solve_jobs::SolveJobs::for_auto_plan(),
             autoplan_jobs: solve_jobs::SolveJobs::for_auto_plan(),
             context_loads: solve_jobs::KeyLocks::default(),
             contexts: Mutex::new(ContextRegistry::default()),
@@ -463,7 +461,6 @@ impl AppState {
         if let Some(ms) = options.solve_timeout_ms {
             let timeout = std::time::Duration::from_millis(ms);
             state.universe_jobs = solve_jobs::SolveJobs::default().with_timeout(timeout);
-            state.universe_plan_jobs = solve_jobs::SolveJobs::default().with_timeout(timeout);
             state.solve_jobs = solve_jobs::SolveJobs::default().with_timeout(timeout);
             state.autoplan_jobs = solve_jobs::SolveJobs::default().with_timeout(timeout);
         }
@@ -519,11 +516,12 @@ fn queued_auto_plan(
         );
     }
     async move {
-        let command = RuntimeCommand::AutoPlan { project, factory };
+        let command = RuntimeCommand::AutoPlan {
+            project,
+            target: factory.into(),
+        };
         let outcome =
             execute_guarded_command(&host, host.state(), &command, expected.as_ref()).await;
-        let revision =
-            with_runtime(host.state(), |runtime| Ok(runtime.state().revision)).unwrap_or(0);
         let next = if !outcome.errors.is_empty() {
             AutoPlanState::Failed(
                 outcome
@@ -558,7 +556,6 @@ fn queued_auto_plan(
         {
             *slot = next;
         }
-        host.emit("document-changed", serde_json::json!(revision));
     }
 }
 
@@ -2752,6 +2749,7 @@ pub async fn analyze_factory_clusters(
     .map_err(|e| format!("聚类分析线程异常: {e}"))?
 }
 
+mod production;
 mod project_io;
 use project_io::SaveTo;
 #[cfg(test)]
@@ -2865,118 +2863,6 @@ async fn solve_factory_tracked(
     Ok((solution, read))
 }
 
-pub async fn auto_plan_universe_offlock(
-    host: &Arc<dyn Host>,
-    state: &AppState,
-    project: ProjectId,
-    universe: metatorio_runtime::UniverseId,
-) -> Result<metatorio_runtime::universe::UniverseSolveResult, metatorio_runtime::Diagnostic> {
-    guarded_universe_plan(host, state, project, universe, None)
-        .await
-        .map(|(result, _, _)| result)
-}
-
-async fn guarded_universe_plan(
-    host: &Arc<dyn Host>,
-    state: &AppState,
-    project: ProjectId,
-    universe: metatorio_runtime::UniverseId,
-    expected: Option<&metatorio_runtime::EditGuard>,
-) -> Result<
-    (
-        metatorio_runtime::universe::UniverseSolveResult,
-        SolveOrigin,
-        Option<metatorio_runtime::Diagnostic>,
-    ),
-    metatorio_runtime::Diagnostic,
-> {
-    ensure_context_for_project_offlock(state, project).await?;
-    let progress = crate::auto_plan_progress::PlanningProgress::start_universe(
-        host.clone(),
-        project,
-        universe,
-    );
-    let observe = progress.observer();
-    let take = host.clone();
-    let cache = host.clone();
-    let (snapshot, (mechanics, report)) = state
-        .universe_plan_jobs
-        .plan(
-            (project, FactoryId(universe.0)),
-            move || {
-                let runtime = take
-                    .state()
-                    .runtime
-                    .lock()
-                    .map_err(|_| "runtime 锁已损坏（poisoned）".to_string())?;
-                if let Some(guard) = expected {
-                    runtime.check_edit(
-                        guard,
-                        &AppMessage::edit(
-                            project,
-                            universe,
-                            ScopeAction::Solve(SolveAction::AutoPlan),
-                        ),
-                    )?;
-                }
-                runtime
-                    .universe_task(project, universe)
-                    .map_err(metatorio_runtime::Diagnostic::from)
-            },
-            move |snapshot| {
-                with_snapshot_accessibility(cache.as_ref(), snapshot, |accessibility| {
-                    let (mechanics, report) =
-                        metatorio_runtime::solve::plan_universe_with_progress(
-                            snapshot,
-                            accessibility,
-                            &observe,
-                        )
-                        .map_err(metatorio_runtime::Diagnostic::from)?;
-                    Ok((mechanics, report))
-                })
-            },
-        )
-        .await?;
-    let written = with_runtime(state, |runtime| {
-        snapshot
-            .publish(runtime, mechanics)
-            .map_err(|e| e.to_string())
-    })?;
-    let publication = SolveOrigin::written(&snapshot, written.revision);
-    drop(snapshot);
-    for command in &written.commands {
-        if !matches!(command, RuntimeCommand::RecomputeUniverse { project: p, universe: u }
-            if *p == project && *u == universe)
-        {
-            let outcome = Box::pin(execute_command(host, state, command)).await;
-            if !outcome.errors.is_empty() {
-                return Err(outcome
-                    .diagnostics
-                    .into_iter()
-                    .next()
-                    .unwrap_or_else(|| outcome.errors.join("\n").into()));
-            }
-        }
-    }
-    let (mut result, origin) =
-        solve_universe_tracked(host, state, project, universe, &mut None).await?;
-    let stale = if publication.covers_plan(origin) {
-        metatorio_runtime::solve::attach_universe_plan_report(&mut result, report);
-        None
-    } else {
-        let diagnostic = stale_plan();
-        result
-            .report
-            .planning_notices
-            .push(diagnostic.message.clone());
-        Some(diagnostic)
-    };
-    host.publish_solution(Solution::Universe(&result));
-    let revision = with_runtime(state, |r| Ok(r.state().revision))?;
-    emit(host, "document-changed", revision);
-    Ok((result, origin, stale))
-}
-
 pub async fn universe_preview_offlock(
     host: &Arc<dyn Host>,
     project: ProjectId,
@@ -3035,7 +2921,7 @@ pub(crate) async fn solve_universe_tracked(
     let (mut solution, revision) = state
         .universe_jobs
         .run_numeric(
-            (project, FactoryId(universe.0)),
+            (project, universe),
             || {
                 with_runtime(state, |r| {
                     *origin = Some(SolveOrigin::read(
@@ -3068,12 +2954,24 @@ pub(crate) async fn solve_universe_tracked(
 pub(crate) struct CommandOutcome {
     /// 求解类命令的结构化产出。
     effect: Option<(metatorio_runtime::CommandEffect, SolveOrigin)>,
+    /// A nested plan or cleanup may commit before its persistence and re-solve.
+    changed: bool,
     /// 失败信息（按发生顺序累积；GUI 事件不受影响）。
     errors: Vec<String>,
     diagnostics: Vec<metatorio_runtime::Diagnostic>,
 }
 
 impl CommandOutcome {
+    fn published(host: &Arc<dyn Host>, receipt: &DispatchResult) -> Self {
+        if receipt.changed {
+            emit(host, "document-changed", receipt.revision);
+        }
+        Self {
+            changed: receipt.changed,
+            ..Self::default()
+        }
+    }
+
     fn done(effect: metatorio_runtime::CommandEffect, origin: SolveOrigin) -> Self {
         Self {
             effect: Some((effect, origin)),
@@ -3085,6 +2983,7 @@ impl CommandOutcome {
         let diagnostic = error.into();
         Self {
             effect: None,
+            changed: false,
             errors: vec![diagnostic.message.clone()],
             diagnostics: vec![diagnostic],
         }
@@ -3131,6 +3030,7 @@ impl CommandOutcome {
 
     /// 合并嵌套命令的结果：保留第一个求解产出，错误全部累积。
     fn absorb(&mut self, other: CommandOutcome) {
+        self.changed |= other.changed;
         if self.effect.is_none() {
             self.effect = other.effect;
         }
@@ -3139,51 +3039,53 @@ impl CommandOutcome {
     }
 }
 
-type CommandResults = (
-    Option<metatorio_runtime::SolveResult>,
-    Option<metatorio_runtime::universe::UniverseSolveResult>,
-    Vec<serde_json::Value>,
-    Vec<String>,
-    Vec<metatorio_runtime::Diagnostic>,
-);
-
-/// Run effects from the same reducer for desktop, native, and MCP. A normal
-/// edit invalidates its own guard. A pending explicit save or close has not
-/// changed anything yet, so validate it again inside the file queue.
-pub(crate) async fn run_dispatch_commands(
-    host: &Arc<dyn Host>,
-    outcome: &DispatchResult,
-    expected: Option<&metatorio_runtime::EditGuard>,
-) -> CommandResults {
-    let pending = expected.filter(|_| !outcome.changed);
-    run_commands(&outcome.commands, move |command| {
-        let command = command.clone();
-        async move { execute_guarded_command(host, host.state(), &command, pending).await }
-    })
-    .await
+#[derive(Default)]
+pub(crate) struct CommandResults {
+    pub(crate) solve: Option<metatorio_runtime::SolveResult>,
+    pub(crate) universe_solve: Option<metatorio_runtime::universe::UniverseSolveResult>,
+    pub(crate) errors: Vec<String>,
+    pub(crate) diagnostics: Vec<metatorio_runtime::Diagnostic>,
+    changed: bool,
 }
 
-/// 逐条执行命令并汇总结果：第一个求解产出、命令的 JSON 序列化、全部错误。
-///
-/// 抽出来是为了让「命令执行 → 工具回执」的汇总逻辑可单测（不需要 Tauri
-/// AppHandle：执行器由调用方以闭包注入）。
-pub(crate) async fn run_commands<F, Fut>(
-    commands: &[RuntimeCommand],
-    mut execute: F,
-) -> CommandResults
+/// Both desktop and MCP dispatch observe the same publication, errors and
+/// history. A command may publish a plan or a cleanup after the reducer.
+/// An unrelated concurrent write must not be counted as this request's edit.
+pub(crate) async fn run_dispatch_commands(
+    host: &Arc<dyn Host>,
+    outcome: &mut DispatchResult,
+    expected: Option<&metatorio_runtime::EditGuard>,
+) -> Result<CommandResults, metatorio_runtime::Diagnostic> {
+    if outcome.changed {
+        emit(host, "document-changed", outcome.revision);
+    }
+    // A normal edit invalidates its own guard. An explicit save or plan
+    // must validate its guard again before accessing any project inputs.
+    let pending = expected.filter(|_| !outcome.changed);
+    let commands = run_commands(&outcome.commands, |command| {
+        execute_guarded_command(host, host.state(), command, pending)
+    })
+    .await;
+    outcome.changed |= commands.changed;
+    with_runtime(host.state(), |runtime| {
+        // Keep the focus returned by same-revision undo/redo. A later
+        // publication needs the history and revision from the same read.
+        if outcome.revision != runtime.state().revision {
+            outcome.revision = runtime.state().revision;
+            outcome.history = runtime.state().history_status();
+        }
+        Ok(())
+    })?;
+    Ok(commands)
+}
+
+async fn run_commands<'a, F, Fut>(commands: &'a [RuntimeCommand], mut execute: F) -> CommandResults
 where
-    F: FnMut(&RuntimeCommand) -> Fut,
+    F: FnMut(&'a RuntimeCommand) -> Fut,
     Fut: std::future::Future<Output = CommandOutcome>,
 {
-    let mut solve = None;
-    let mut universe_solve = None;
-    let mut serialized = Vec::new();
-    let mut errors = Vec::new();
-    let mut diagnostics = Vec::new();
+    let mut results = CommandResults::default();
     for (index, command) in commands.iter().enumerate() {
-        if let Ok(value) = serde_json::to_value(command) {
-            serialized.push(value);
-        }
         // CloseDecision::Save emits this pair. Let CloseProject do the write
         // and conditional close in one operation, preserving both commands in
         // the receipt. A failed save must never fall through to a discard.
@@ -3198,21 +3100,18 @@ where
         let outcome = execute(command).await;
         match outcome.effect {
             Some((metatorio_runtime::CommandEffect::Solve(result), _)) => {
-                if solve.is_none() {
-                    solve = Some(result);
-                }
+                results.solve.get_or_insert(result);
             }
             Some((metatorio_runtime::CommandEffect::UniverseSolve(result), _)) => {
-                if universe_solve.is_none() {
-                    universe_solve = Some(result);
-                }
+                results.universe_solve.get_or_insert(result);
             }
             _ => {}
         }
-        errors.extend(outcome.errors);
-        diagnostics.extend(outcome.diagnostics);
+        results.changed |= outcome.changed;
+        results.errors.extend(outcome.errors);
+        results.diagnostics.extend(outcome.diagnostics);
     }
-    (solve, universe_solve, serialized, errors, diagnostics)
+    results
 }
 
 /// Use the command's initial scope before a store is available. On every
@@ -3293,29 +3192,6 @@ fn stale_plan() -> metatorio_runtime::Diagnostic {
     )
 }
 
-fn emit_factory_solve_error(
-    host: &Arc<dyn Host>,
-    project: ProjectId,
-    factory: FactoryId,
-    origin: Option<SolveOrigin>,
-    error: impl Into<metatorio_runtime::Diagnostic>,
-) {
-    emit(
-        host,
-        "solve-error",
-        crate::events::FactorySolveError {
-            project,
-            factory,
-            revision: origin.map_or(0, |o| o.revision),
-            context_generation: origin.and_then(|o| o.context_generation),
-            diagnostic: error.into(),
-        },
-    );
-}
-
-/// Prepare destructive cleanup off-lock, using the same timeout, cancellation
-/// token and per-factory serialization as an ordinary solve. A stale plan is
-/// rejected under the runtime lock and is never retried on newer input.
 async fn cleanup_offlock(
     host: &Arc<dyn Host>,
     state: &AppState,
@@ -3345,10 +3221,7 @@ async fn cleanup_offlock(
         let plan = match scope {
             AnalysisScope::Factory(id) => state.solve_jobs.run_once((project, id), task).await?,
             AnalysisScope::Universe(id) => {
-                state
-                    .universe_jobs
-                    .run_once((project, FactoryId(id.0)), task)
-                    .await?
+                state.universe_jobs.run_once((project, id), task).await?
             }
         };
         with_runtime(state, |r| plan.apply(r).map_err(|e| e.to_string()))
@@ -3357,13 +3230,11 @@ async fn cleanup_offlock(
     let (written, witnesses) = match prepared {
         Ok(value) => value,
         Err(e) => {
-            if let AnalysisScope::Factory(id) = scope {
-                emit_factory_solve_error(host, project, id, origin, e.clone());
-            }
+            production::solve_error(host, project, scope, origin, e.clone().into());
             return CommandOutcome::failed(e);
         }
     };
-    let mut outcome = CommandOutcome::default();
+    let mut outcome = CommandOutcome::published(host, &written);
     for command in &written.commands {
         outcome.absorb(Box::pin(execute_command(host, state, command)).await);
     }
@@ -3398,78 +3269,17 @@ async fn execute_guarded_command(
     expected: Option<&metatorio_runtime::EditGuard>,
 ) -> CommandOutcome {
     match command {
-        RuntimeCommand::RecomputeUniverse { project, universe } => {
-            let mut origin = SolveOrigin::initial(state, *project);
-            match solve_universe_tracked(host, state, *project, *universe, &mut origin).await {
-                Ok((result, read)) => {
-                    host.publish_solution(Solution::Universe(&result));
-                    CommandOutcome::done(
-                        metatorio_runtime::CommandEffect::UniverseSolve(result),
-                        read,
-                    )
-                }
-                Err(error) => {
-                    emit(
-                        host,
-                        "universe-solve-error",
-                        crate::events::UniverseSolveError {
-                            project: *project,
-                            universe: *universe,
-                            revision: origin.map_or(0, |o| o.revision),
-                            context_generation: origin.and_then(|o| o.context_generation),
-                            message: error.clone(),
-                        },
-                    );
-                    CommandOutcome::failed(error)
-                }
-            }
+        RuntimeCommand::Recompute { project, target } => {
+            production::recompute(host, state, *project, *target, None).await
         }
-        RuntimeCommand::AutoPlanUniverse { project, universe } => {
-            match Box::pin(guarded_universe_plan(
-                host, state, *project, *universe, expected,
-            ))
-            .await
-            {
-                Ok((result, origin, stale)) => {
-                    let mut outcome = CommandOutcome::done(
-                        metatorio_runtime::CommandEffect::UniverseSolve(result),
-                        origin,
-                    );
-                    outcome.diagnostics.extend(stale);
-                    outcome
-                }
-                Err(e) => CommandOutcome::failed(e),
-            }
+        RuntimeCommand::AutoPlan { project, target } => {
+            production::plan(host, state, *project, *target, expected).await
         }
-        RuntimeCommand::CleanupUniverse {
+        RuntimeCommand::Cleanup {
             project,
-            universe,
+            target,
             action,
-        } => {
-            cleanup_offlock(
-                host,
-                state,
-                *project,
-                metatorio_runtime::analysis::AnalysisScope::Universe(*universe),
-                *action,
-                expected,
-            )
-            .await
-        }
-        RuntimeCommand::Recompute { project, factory } => {
-            let (project, factory) = (*project, *factory);
-            let mut origin = SolveOrigin::initial(state, project);
-            match solve_factory_tracked(host, state, project, factory, &mut origin).await {
-                Ok((result, read)) => {
-                    host.publish_solution(Solution::Factory(&result));
-                    CommandOutcome::done(metatorio_runtime::CommandEffect::Solve(result), read)
-                }
-                Err(error) => {
-                    emit_factory_solve_error(host, project, factory, origin, error.clone());
-                    CommandOutcome::failed(error)
-                }
-            }
-        }
+        } => cleanup_offlock(host, state, *project, *target, *action, expected).await,
         RuntimeCommand::Persist { project, .. }
         | RuntimeCommand::SaveProject { project }
         | RuntimeCommand::CloseProject { project } => {
@@ -3484,6 +3294,13 @@ async fn execute_guarded_command(
             match project_io::persist_checked(host, *project, destination, expected).await {
                 Ok(commands) => {
                     let mut outcome = CommandOutcome::default();
+                    if matches!(command, RuntimeCommand::CloseProject { .. }) {
+                        outcome.changed = true;
+                        let revision = with_runtime(state, |r| Ok(r.state().revision));
+                        if let Ok(revision) = revision {
+                            emit(host, "document-changed", revision);
+                        }
+                    }
                     for command in &commands {
                         outcome.absorb(Box::pin(execute_command(host, state, command)).await);
                     }
@@ -3557,140 +3374,9 @@ async fn execute_guarded_command(
                 }
             }
         }
-        RuntimeCommand::Cleanup {
-            project,
-            factory,
-            action,
-        } => {
-            cleanup_offlock(
-                host,
-                state,
-                *project,
-                metatorio_runtime::analysis::AnalysisScope::Factory(*factory),
-                *action,
-                expected,
-            )
-            .await
-        }
-        RuntimeCommand::AutoPlan { project, factory } => {
-            // 自动规划：枚举候选 → LP → 回写被选中的机制 → 重解。
-            let (project, factory) = (*project, *factory);
-            let mut origin = SolveOrigin::initial(state, project);
-            let progress =
-                crate::auto_plan_progress::PlanningProgress::start(host.clone(), project, factory);
-            let observe_progress = progress.observer();
-            if let Err(error) = ensure_context_for_project_offlock(state, project).await {
-                emit_factory_solve_error(host, project, factory, origin, error.clone());
-                return CommandOutcome::failed(error);
-            }
-            // 1) 锁外枚举 + 求解（真实 dump 上可能数十秒，绝不持锁）。
-            let compute_host = host.clone();
-            let planned = state
-                .autoplan_jobs
-                .plan(
-                    (project, factory),
-                    || {
-                        let runtime = state
-                            .runtime
-                            .lock()
-                            .map_err(|_| "runtime 锁已损坏（poisoned）".to_string())?;
-                        origin = Some(SolveOrigin::capture(&runtime, project));
-                        if let Some(guard) = expected {
-                            runtime.check_edit(
-                                guard,
-                                &AppMessage::edit(
-                                    project,
-                                    factory,
-                                    ScopeAction::Solve(SolveAction::AutoPlan),
-                                ),
-                            )?;
-                        }
-                        runtime
-                            .factory_task(project, factory)
-                            .map_err(metatorio_runtime::Diagnostic::from)
-                    },
-                    move |snapshot| {
-                        with_snapshot_accessibility(
-                            compute_host.as_ref(),
-                            snapshot,
-                            |accessibility| {
-                                let (mechanics, auto_report) =
-                                    metatorio_runtime::solve::plan_auto_plan_with_progress(
-                                        snapshot,
-                                        accessibility,
-                                        &observe_progress,
-                                    )
-                                    .map_err(metatorio_runtime::Diagnostic::from)?;
-                                Ok((mechanics, auto_report))
-                            },
-                        )
-                    },
-                )
-                .await;
-            let (snapshot, (mechanics, auto_report)) = match planned {
-                Ok(planned) => planned,
-                Err(error) => {
-                    emit_factory_solve_error(host, project, factory, origin, error.clone());
-                    return CommandOutcome::failed(error);
-                }
-            };
-            // 2) 锁内回写：目标工厂/项目设置必须与快照一致，否则会覆盖用户在
-            //    规划期间的编辑（其它工厂的改动不影响——见 document_matches）。
-            //
-            //    `apply_auto_plan` 除了替换机制，还会把工厂标记为**严格供给**：
-            //    规划本身就是按严格供给算的，文档不跟着落到同一模式的话，之后
-            //    任何一次普通重解都会给出另一套结果（人和 agent 反复踩这个坑）。
-            //    机制与标记都没变时它返回 `changed = false`，此时直接重解回传
-            //    （大概率命中缓存），省掉 revision bump / 落盘。
-            let written = with_runtime(state, |runtime| {
-                snapshot
-                    .publish(runtime, mechanics)
-                    .map_err(|error| error.to_string())
-            });
-            let written = match written {
-                Ok(written) => written,
-                Err(error) => {
-                    emit_factory_solve_error(host, project, factory, origin, error.clone());
-                    return CommandOutcome::failed(error);
-                }
-            };
-            // A shared quality change may also recompute other factories.
-            // Publish those effects to their owners. Only the target solve
-            // can be the reply to this plan, regardless of command order.
-            let publication = SolveOrigin::written(&snapshot, written.revision);
-            drop(snapshot);
-            let mut outcome = CommandOutcome::default();
-            for command in &written.commands {
-                if matches!(command, RuntimeCommand::Recompute { project: p, factory: f }
-                    if *p == project && *f == factory)
-                {
-                    continue;
-                }
-                outcome.absorb(Box::pin(execute_command(host, state, command)).await);
-            }
-            outcome.effect = None;
-            match solve_factory_tracked(host, state, project, factory, &mut origin).await {
-                Ok((mut result, read)) => {
-                    if publication.covers_plan(read) {
-                        attach_auto_plan_report(&mut result, auto_report);
-                    } else {
-                        // Report a committed operation with superseded inputs.
-                        // Treating it as an uncommitted failure would allow a
-                        // direct MCP dispatch to replay the write on retry.
-                        outcome.diagnostics.push(stale_plan());
-                    }
-                    host.publish_solution(Solution::Factory(&result));
-                    outcome.effect = Some((metatorio_runtime::CommandEffect::Solve(result), read));
-                }
-                Err(error) => {
-                    emit_factory_solve_error(host, project, factory, origin, error.clone());
-                    outcome.absorb(CommandOutcome::failed(error));
-                }
-            }
-            outcome
-        }
         RuntimeCommand::LoadProject { path } => match open_project_file(host, path.clone()).await {
             Ok(opened) => CommandOutcome {
+                changed: !opened.reused,
                 diagnostics: opened.notices,
                 ..CommandOutcome::default()
             },
@@ -4404,9 +4090,7 @@ async fn dispatch_guarded(
         (commit_edit(&mut runtime, edit, message)?, edit)
     };
     let outcome = outcome.finish(host.state()).await?;
-    finish_dispatch(host, outcome, edit)
-        .await
-        .map_err(Into::into)
+    finish_dispatch(host, outcome, edit).await
 }
 
 /// Compare a draft's document and game inputs and commit under the same lock.
@@ -4432,43 +4116,39 @@ pub async fn dispatch_at(
         commit_edit(&mut runtime, None, message)?
     };
     let outcome = outcome.finish(host.state()).await?;
-    finish_dispatch(host, outcome, None)
-        .await
-        .map_err(metatorio_runtime::Diagnostic::from)
+    finish_dispatch(host, outcome, None).await
 }
 
 async fn finish_dispatch(
     host: &Arc<dyn Host>,
     mut outcome: DispatchResult,
     expected: Option<&metatorio_runtime::EditGuard>,
-) -> Result<DispatchResult, String> {
-    // 在持久化或求解阻塞本次 IPC 前先行广播文档变更事件；
-    // 最终返回值仍会包含命令失败信息及兼容修复/回写后的状态。
-    if outcome.changed {
-        emit(host, "document-changed", outcome.revision);
-    }
-    // 与 MCP 的 `dispatch` 工具共用同一套汇总（`run_commands`）：求解产出、
-    // 命令序列化、失败收集。求解/上下文类命令自己会 emit（`solve-error` /
-    // `context-error`），其余（落盘、关闭项目…）只有回执——丢弃回执就等于
-    // **失败在界面上完全不可见**（例如自动保存写盘失败，用户以为已保存）。
-    let state = host.state();
-    let (_solve, universe_solve, _commands, errors, diagnostics) =
-        run_dispatch_commands(host, &outcome, expected).await;
+) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
+    let CommandResults {
+        solve,
+        universe_solve,
+        errors,
+        diagnostics,
+        ..
+    } = run_dispatch_commands(host, &mut outcome, expected).await?;
     if errors.is_empty() {
         outcome.notices = diagnostics;
+    } else if matches!(
+        outcome.commands.as_slice(),
+        [RuntimeCommand::AutoPlan { .. }]
+    ) && solve.is_none()
+        && universe_solve.is_none()
+    {
+        // Return a planning rejection to the requesting editor. A persistence
+        // failure must never suppress a successful solve of committed rows.
+        return Err(diagnostics
+            .into_iter()
+            .last()
+            .unwrap_or_else(|| errors.join("\n").into()));
     } else {
         emit(host, "command-error", diagnostics);
     }
     outcome.universe_solve = universe_solve;
-    with_runtime(state, |r| {
-        // A same-revision read would erase the undo/redo focus carried by
-        // the original receipt. A later write makes that focus obsolete.
-        if outcome.revision != r.state().revision {
-            outcome.revision = r.state().revision;
-            outcome.history = r.state().history_status();
-        }
-        Ok(())
-    })?;
     Ok(outcome)
 }
 
@@ -6895,49 +6575,51 @@ mod tests {
             },
             RuntimeCommand::Recompute {
                 project: ProjectId(1),
-                factory: FactoryId(2),
+                target: FactoryId(2).into(),
             },
         ];
-        let (solve, _universe_solve, serialized, errors, diagnostics) =
-            run_commands(&commands, |command| {
-                let failed = matches!(command, RuntimeCommand::SaveProject { .. });
-                async move {
-                    if failed {
-                        let mut diagnostic = metatorio_runtime::Diagnostic::new("test", "boom");
-                        diagnostic.flows.push(DualVar::Heat);
-                        CommandOutcome::failed(diagnostic)
-                    } else {
-                        CommandOutcome::done(
-                            metatorio_runtime::CommandEffect::Solve(
-                                metatorio_runtime::SolveResult {
-                                    revision: 0,
-                                    project: ProjectId(1),
-                                    factory: FactoryId(2),
-                                    report: Default::default(),
-                                    status: SolveStatus::NotSolved {
-                                        no_provider: Vec::new(),
-                                        no_consumer: Vec::new(),
-                                        description: "test".to_string(),
-                                    },
-                                },
-                            ),
-                            SolveOrigin::capture(&Runtime::new(), ProjectId(1)),
-                        )
-                    }
+        let CommandResults {
+            solve,
+            errors,
+            diagnostics,
+            ..
+        } = run_commands(&commands, |command| {
+            let failed = matches!(command, RuntimeCommand::SaveProject { .. });
+            async move {
+                if failed {
+                    let mut diagnostic = metatorio_runtime::Diagnostic::new("test", "boom");
+                    diagnostic.flows.push(DualVar::Heat);
+                    CommandOutcome::failed(diagnostic)
+                } else {
+                    CommandOutcome::done(
+                        metatorio_runtime::CommandEffect::Solve(metatorio_runtime::SolveResult {
+                            revision: 0,
+                            project: ProjectId(1),
+                            factory: FactoryId(2),
+                            report: Default::default(),
+                            status: SolveStatus::NotSolved {
+                                no_provider: Vec::new(),
+                                no_consumer: Vec::new(),
+                                description: "test".to_string(),
+                            },
+                        }),
+                        SolveOrigin::capture(&Runtime::new(), ProjectId(1)),
+                    )
                 }
-            })
-            .await;
+            }
+        })
+        .await;
 
         assert!(solve.is_some(), "应保留求解产出");
         assert_eq!(errors, vec!["boom".to_string()], "错误必须被收集");
         assert_eq!(diagnostics[0].message, "boom");
         assert_eq!(diagnostics[0].flows, vec![DualVar::Heat]);
         assert_eq!(
-            serialized,
-            vec![
+            serde_json::to_value(&commands).unwrap(),
+            serde_json::json!([
                 serde_json::json!({"save-project":{"project":1}}),
-                serde_json::json!({"recompute":{"project":1,"factory":2}}),
-            ],
+                serde_json::json!({"recompute":{"project":1,"target":{"factory":2}}}),
+            ]),
             "失败与成功命令均按原顺序保留"
         );
     }

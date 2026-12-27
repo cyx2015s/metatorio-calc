@@ -235,6 +235,21 @@ function installServer({fixture, games}) {
         const price = action.table?.['external-input']?.['set-penalty'];
         const cargo = action['add-rocket-export'] ?? action['add-orbital-drop'];
         const receipt = {revision, history, changed:false, commands:[], created:{mechanics:[]}};
+        if (action.solve === 'auto-plan') {
+          if (message.scope !== 'edit' || args.expected?.revision !== revision ||
+              args.expected.session !== session || args.expected.context_generation !== versions[0][1])
+            throw Error('plan omitted its edit guard');
+          if (rejectSolve) {
+            rejectSolve = false;
+            await reply(command, null);
+            throw {code:'auto-plan-not-solved', message:'找不到跨星球供给', no_provider:[], no_consumer:[], flows:[],
+              located_no_provider:[u.external_inputs[0].flow]};
+          }
+          receipt.universe_solve = {revision, project:1, universe:u.id,
+            report:{context_generation:versions[0]?.[1]},
+            status:{status:'solved', cost:91, mechanics:[], flows:[]}};
+          return reply(command, receipt);
+        }
         if (price) {
           const index = u.external_inputs.findIndex(row => row.id === price.input);
           if (index < 0) throw Error('removed input');
@@ -662,6 +677,79 @@ async function scalarEdits(browser, url) {
   await close();
 }
 
+async function universePlanning(browser, url) {
+  const {page, close} = await open(browser, url, 8, null, true);
+  const results = await page.evaluate(async () => {
+    const {runtime:r} = window.__syncProbe, s = window.__server;
+    const owner = {project:1, factory:7, kind:'universe'};
+    const start = async reject => {
+      if (reject) s.rejectNextSolve();
+      const gate = s.delay('dispatch');
+      const task = r.autoPlan(owner).then(() => true, () => false);
+      await Promise.race([gate.started, task.then(() => { throw Error('missing guarded plan'); })]);
+      return () => { gate.release(); return task; };
+    };
+    await r.selectUniverse(7);
+    await r.solveSelectedUniverse();
+    const failure = await start(true);
+    await failure();
+    const cause = [r.universeSolveError, r.universeSolveDiagnostic?.located_no_provider?.length,
+      r.lastError, r.autoPlanning];
+
+    const save = await start(false);
+    await s.emit('command-error', ['自动保存失败']);
+    await save();
+    const persisted = [r.universeSolve?.status.cost, r.lastError, r.universeSolveError];
+
+    // Same stamp, but a newer read has already published another result.
+    const late = await start(false);
+    await r.solveSelectedUniverse();
+    await late();
+    const newer = r.universeSolve?.status.cost;
+
+    const previous = await start(true);
+    await r.selectUniverse(9);
+    await r.solveSelectedUniverse();
+    const other = r.autoPlanning;
+    await r.selectUniverse(7);
+    await previous();
+    const switched = [other, r.autoPlanning, r.universeSolveError, r.lastError];
+
+    // The write reached the World, but verification failed. No document
+    // notification is needed to refresh. Only the stamped error is current.
+    const verify = await start(true);
+    await window.__TAURI_INTERNALS__.invoke('dispatch', {message:{scope:'edit',
+      action:{project:1,target:{universe:7},action:{'set-strict-source':{strict:false}}}}});
+    await verify();
+    const refreshed = [r.selectedUniverse.strict_source, r.universeSolve === null, r.universeSolveError];
+    await s.emit('universe-solve-error', {project:1, universe:7, revision:s.revision,
+      context_generation:1, message:'重算失败'});
+    await r.refresh();
+    const stamped = r.universeSolveError;
+
+    const old = await start(false);
+    s.restart(false, false);
+    await r.refresh();
+    const current = await start(false);
+    await old();
+    const pending = [r.autoPlanning, r.busy, r.universeSolve === null, r.universeSolveError];
+    await current();
+    const settled = [r.autoPlanning, r.busy, r.universeSolve?.status.cost];
+    const obsolete = await start(true);
+    s.install(2);
+    await r.refresh();
+    await obsolete();
+    const reloaded = [r.universeSolve === null, r.universeSolveError, r.autoPlanning];
+    return {cause, persisted, newer, switched, refreshed, stamped, pending, settled, reloaded};
+  });
+  assert.deepEqual(results, {
+    cause:['找不到跨星球供给', 1, null, false], persisted:[91, '自动保存失败', null], newer:37,
+    switched:[false, false, null, null], refreshed:[false, true, null], stamped:'重算失败',
+    pending:[true, true, true, null], settled:[false, false, 91], reloaded:[true, null, false],
+  });
+  await close();
+}
+
 async function universeEdits(browser, url) {
   const {page, close} = await open(browser, url, 8, null, true);
   const state = await page.evaluate(async () => {
@@ -1006,6 +1094,7 @@ withSite(async (browser, url) => {
   await regressions(browser,url);
   await gameRaces(browser,url);
   await universeEdits(browser,url);
+  await universePlanning(browser,url);
   await scalarEdits(browser,url);
   await sharedQuality(browser,url);
   await previewRaces(browser,url);

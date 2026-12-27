@@ -63,7 +63,6 @@ import {
   solveUniverse,
   getBlueprintLogisticsCatalog,
   generateFactoryBlueprint,
-  autoPlanUniverse,
 } from "./client";
 import type {
   Accessible,
@@ -97,6 +96,7 @@ import type {
   ProjectDocument,
   ProjectAction,
   PrototypeDetail,
+  SolveAction,
   SolveResult,
   RuntimeDiagnostic,
   DualVar,
@@ -111,6 +111,10 @@ function projectReadKeys(project: ProjectDocument | null, target: AnalysisScope 
 }
 
 export type EditGuard = import("./bindings").EditGuard;
+
+function planKey(project: ProjectId | null, factory: FactoryId | null, universe?: UniverseId | null) {
+  return `${universe != null ? "universe:" : ""}${project}:${universe ?? factory}`;
+}
 
 class RuntimeStore {
   // Published documents are immutable. Only the root is reactive. Never
@@ -188,18 +192,22 @@ class RuntimeStore {
   /** 正在求解/自动规划的 (project, factory)；null = 空闲。按工厂区分，避免
    *  切换工厂时误判"当前在算"而锁死按钮。 */
   solving = $state<{ project: ProjectId; factory: FactoryId } | null>(null);
-  /** 自动规划是否正在进行。它与全局 `busy`（任何交互都会短暂置位）解耦，
-   *  只在真正执行自动规划时置为 true，避免后台自动重算把「自动规划」按钮误禁用。 */
-  private autoPlanningLocally = $state(false);
+  /** 本地请求从提交跟踪到回执，事件也能显示由 MCP 发起的规划。
+   *  普通工厂和宇宙工厂可能同号，后台重算不占用规划按钮。 */
+  private readonly localPlans = new SvelteMap<string, symbol>();
   private autoPlanProgressByFactory = $state<Record<string, AutoPlanProgress>>({});
   private latestAutoPlanRuns = new Map<string, { id: number; finished: boolean }>();
 
+  private get selectedPlanKey() {
+    return planKey(this.selectedProjectId, this.selectedFactoryId, this.selectedUniverseId);
+  }
+
   get autoPlanProgress(): AutoPlanProgress | null {
-    return this.autoPlanProgressByFactory[`${this.selectedUniverseId!=null?"universe:":""}${this.selectedProjectId}:${this.selectedUniverseId??this.selectedFactoryId}`] ?? null;
+    return this.autoPlanProgressByFactory[this.selectedPlanKey] ?? null;
   }
 
   get autoPlanning(): boolean {
-    return this.autoPlanningLocally || this.autoPlanProgress !== null;
+    return this.localPlans.has(this.selectedPlanKey) || this.autoPlanProgress !== null;
   }
   lastError = $state<string | null>(null);
   lastDiagnostic = $state<RuntimeDiagnostic | null>(null);
@@ -311,7 +319,7 @@ class RuntimeStore {
   async init(): Promise<void> {
     await onProjectOpenRequested(() => { if (this.ready) void this.consumeProjectOpenRequests(); });
     await onAutoPlanProgress((progress) => {
-      const key = `${progress.universe!=null?"universe:":""}${progress.project}:${progress.universe??progress.factory}`;
+      const key = planKey(progress.project, progress.target.factory ?? null, progress.target.universe);
       const latest = this.latestAutoPlanRuns.get(key);
       if (latest && (progress.run_id < latest.id ||
           (progress.run_id === latest.id && latest.finished))) return;
@@ -330,6 +338,7 @@ class RuntimeStore {
       if ((error.context_generation ?? undefined) !== this.contextGenerations.get(error.project)) return;
       if (this.selectedProjectId !== error.project || this.selectedUniverseId !== error.universe) return;
       if (!this.currentUniverseRevision(error)) return;
+      this.universeOperationVersion++;
       this.universeSolveDiagnostic = diagnosticFrom(error.message);
       this.universeSolveError = this.universeSolveDiagnostic.message;
       this.universeSolving = false;
@@ -572,18 +581,20 @@ class RuntimeStore {
    * 「刚刚创建了什么」的调用方使用（如 openProject 选出新导入的项目）。
    */
   async send(message: AppMessage, expected?: EditGuard): Promise<DispatchResult> {
-    // Only ordinary factory solve errors are handled by requestFactorySolve.
-    const reportError = message.scope !== "edit" || !("factory" in message.action.target)
-      || !("solve" in message.action.action);
-    return this.commitDispatch(() => dispatch(message, expected ?? null), reportError);
+    const solve = message.scope === "edit" && "solve" in message.action.action;
+    return this.commitDispatch(() => dispatch(message, expected ?? null), solve ? "solve" : "banner");
   }
 
   async applyFrontier(runId: string, index: number, expected: Budget_Deserialize[]): Promise<DispatchResult> {
-    return this.commitDispatch(() => applyFrontier(runId, index, expected), false);
+    return this.commitDispatch(() => applyFrontier(runId, index, expected), "modal");
   }
 
-  private async commitDispatch(operation: () => Promise<DispatchResult>, reportError: boolean): Promise<DispatchResult> {
-    this.universeOperationVersion++;
+  private async commitDispatch(
+    operation: () => Promise<DispatchResult>, feedback: "banner" | "solve" | "modal",
+  ): Promise<DispatchResult> {
+    // A plan can change its own numerical inputs. A newer solve, selection
+    // change or published result still wins over a late planning receipt.
+    const universeOperation = this.universeOperationVersion;
     this.pendingSends++;
     this.busy = true;
     this.lastError = null;
@@ -606,12 +617,14 @@ class RuntimeStore {
       this.revision = Math.max(this.revision,result.revision);
       await this.refresh();
       checkWorkspace();
-      if (result.universe_solve) this.publishUniverseSolve(result.universe_solve, result.revision);
+      if (result.universe_solve && (feedback !== "solve" || universeOperation === this.universeOperationVersion)) {
+        this.publishUniverseSolve(result.universe_solve, result.revision);
+      }
     } catch (error) {
       if (workspace !== this.workspace) throw error;
       // recompute / autoPlan 已按工厂展示失败原因，避免切换工厂后全局错误条仍显示上一次求解失败。
-      if (reportError) this.setOperationError(error);
-      if (diagnosticFrom(error).code === "stale-edit") await this.refresh().catch(() => {});
+      if (feedback === "banner") this.setOperationError(error);
+      if (feedback !== "solve" && diagnosticFrom(error).code === "stale-edit") await this.refresh().catch(() => {});
       throw error;
     } finally {
       this.busy = --this.pendingSends > 0;
@@ -637,7 +650,7 @@ class RuntimeStore {
     if (action === "undo" && !this.history.can_undo) return;
     if (action === "redo" && !this.history.can_redo) return;
     const cursor = {session: this.session, revision: this.publishedRevision};
-    const result = await this.commitDispatch(() => dispatch({scope: "history", action}, cursor), true);
+    const result = await this.commitDispatch(() => dispatch({scope: "history", action}, cursor), "banner");
     // A single history step advances by one. If another write won the race
     // while effects ran, the host may already report the newer stack head.
     if (result.changed && cursor.session === this.session && result.revision === cursor.revision + 1
@@ -743,7 +756,7 @@ class RuntimeStore {
       this.selectedMechanic = null;
       this.solveCache.clear();
       this.universeSolveCache.clear();
-      this.autoPlanningLocally = false;
+      this.localPlans.clear();
       this.autoPlanProgressByFactory = {};
       this.latestAutoPlanRuns.clear();
       this.projectPaths = new Map();
@@ -1320,35 +1333,10 @@ class RuntimeStore {
     const {project, universe} = result;
     this.universeSolveCache.set(`${project}:${universe}`, result);
     if (this.selectedProjectId === project && this.selectedUniverseId === universe) {
+      this.universeOperationVersion++;
       this.universeSolve = result;
       this.universeSolveError = this.universeSolveDiagnostic = null;
       this.universeSolving = false;
-    }
-  }
-
-  async autoPlanSelectedUniverse(): Promise<void> {
-    const { project, universe } = this.requireUniverse();
-    const generation = ++this.universeSolveGeneration;
-    this.universeSolving = false; // The previous request can no longer clear its own spinner.
-    const operation = ++this.universeOperationVersion;
-    this.universeSolveError = null;
-    this.busy = true;
-    let planned: UniverseSolveResult | null = null;
-    try {
-      const result = await autoPlanUniverse(project, universe);
-      if (generation !== this.universeSolveGeneration) return;
-      if (this.selectedProjectId !== project || this.selectedUniverseId !== universe) return;
-      planned = result;
-    } catch (error) {
-      if (generation !== this.universeSolveGeneration || this.selectedProjectId!==project || this.selectedUniverseId!==universe) return;
-      this.universeSolveDiagnostic=diagnosticFrom(error);this.universeSolveError=this.universeSolveDiagnostic.message;
-    } finally {
-      this.busy = false;
-      const current = operation === this.universeOperationVersion;
-      await this.refresh();
-      if (current && operation === this.universeOperationVersion && planned && this.selectedProjectId === project && this.selectedUniverseId === universe) {
-        this.publishUniverseSolve(planned);
-      }
     }
   }
 
@@ -1484,6 +1472,7 @@ class RuntimeStore {
   }
 
   private selectionChanged(projectChanged = false) {
+    this.universeOperationVersion++;
     this.accessibility = null;
     this.accessibilityGeneration++;
     if (projectChanged || this.editLocally) this.reloadEditorReads();
@@ -1858,37 +1847,54 @@ class RuntimeStore {
   }
 
   recompute(): Promise<void> {
-    return this.requestFactorySolve("recompute");
+    return this.requestSolve(this.requireFactory(), "recompute");
   }
 
-  async autoPlan(): Promise<void> {
-    const workspace = this.workspace;
-    this.autoPlanningLocally = true;
+  async autoPlan(owner: MechanicScope): Promise<void> {
+    const key = planKey(owner.project, owner.factory, owner.kind === "universe" ? owner.factory : null);
+    if (this.localPlans.has(key)) return;
+    const ticket = Symbol();
+    this.localPlans.set(key, ticket);
     try {
-      await this.requestFactorySolve("auto-plan");
+      await this.requestSolve(owner, "auto-plan");
     } finally {
-      if (this.workspace === workspace) this.autoPlanningLocally = false;
+      // Reopening an identically numbered scope must not clear its new run.
+      if (this.localPlans.get(key) === ticket) this.localPlans.delete(key);
     }
   }
 
-  private async requestFactorySolve(solve: "recompute" | "auto-plan"): Promise<void> {
-    const { project, factory } = this.requireFactory();
-    const version = this.contextGenerations.get(project);
-    const scope = this.analysisVersion({ project, factory });
-    this.solving = { project, factory };
-    const request = this.solving;
+  private async requestSolve(owner: MechanicScope, solve: SolveAction): Promise<void> {
+    const { project, factory, kind } = owner;
+    const game = this.contextGenerations.get(project);
+    const version = this.analysisVersion(owner);
+    const universe = kind === "universe";
+    if (universe) {
+      this.universeOperationVersion++;
+      this.universeSolveGeneration++;
+      this.universeSolving = false;
+      this.universeSolveError = this.universeSolveDiagnostic = null;
+    } else {
+      this.solving = { project, factory };
+    }
+    const request = universe ? this.universeOperationVersion : this.solving;
     try {
-      await this.send(scopeMessage({ project, factory }, { solve }));
+      const expected = solve === "auto-plan" ? this.captureEdit(project) : undefined;
+      await this.send(scopeMessage(owner, { solve }), expected);
     } catch (error) {
-      // A rejection of the IPC call may arrive after a newer successful
-      // event. It has no backend snapshot. Compare the exact input version
-      // captured above, even for a full update without a revision cursor.
+      // An unstamped rejection belongs only to the exact inputs we sent.
+      // Planning can commit before verification fails. Refresh regardless,
+      // then let the stamped event describe any failure on the new inputs.
       await this.refresh().catch(() => {});
-      if (request === this.solving) {
+      const current = this.selectedProjectId === project && game === this.contextGenerations.get(project)
+        && version != null && version === this.analysisVersion(owner);
+      if (universe) {
+        if (request === this.universeOperationVersion && current && this.selectedUniverseId === factory) {
+          this.universeSolveDiagnostic = diagnosticFrom(error);
+          this.universeSolveError = this.universeSolveDiagnostic.message;
+        }
+      } else if (request === this.solving) {
         this.solving = null;
-        if (this.selectedProjectId === project && this.selectedFactoryId === factory
-            && this.selectedUniverseId == null && version === this.contextGenerations.get(project)
-            && scope != null && scope === this.analysisVersion({ project, factory })) {
+        if (current && this.selectedFactoryId === factory && this.selectedUniverseId == null) {
           this.solveDiagnostic = diagnosticFrom(error);
           this.solveError = this.solveDiagnostic.message;
         }

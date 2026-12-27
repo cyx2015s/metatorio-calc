@@ -203,12 +203,9 @@ impl PreparedCleanup {
         // A protected witness may be the only idle column. Report it without
         // creating a spurious history entry or modifying the document.
         if count.is_some() && !written.changed {
-            written.commands.push(match target {
-                AnalysisScope::Factory(factory) => RuntimeCommand::Recompute { project, factory },
-                AnalysisScope::Universe(universe) => {
-                    RuntimeCommand::RecomputeUniverse { project, universe }
-                }
-            });
+            written
+                .commands
+                .push(RuntimeCommand::Recompute { project, target });
         }
         Ok((written, count))
     }

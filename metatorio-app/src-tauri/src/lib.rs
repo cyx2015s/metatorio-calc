@@ -415,18 +415,6 @@ async fn universe_preview(
 
 #[tauri::command]
 #[specta::specta]
-async fn auto_plan_universe(
-    host: HostState<'_>,
-    project: ProjectId,
-    universe: UniverseId,
-) -> Result<metatorio_runtime::UniverseSolveResult, metatorio_runtime::Diagnostic> {
-    let host = host_of(&host);
-    let state = host.state();
-    metatorio_shell::app::auto_plan_universe_offlock(&host, state, project, universe).await
-}
-
-#[tauri::command]
-#[specta::specta]
 async fn get_blueprint_logistics_catalog(
     host: HostState<'_>,
     project: ProjectId,

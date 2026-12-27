@@ -67,10 +67,12 @@ fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transf
     assert_eq!(values(&r), [12; 3]);
     let receipt = r.dispatch(message(Some(F), Action::Localize)).unwrap();
     assert!(receipt.changed);
-    assert!(!receipt.commands.iter().any(|c| matches!(
-        c,
-        RuntimeCommand::Recompute { .. } | RuntimeCommand::RecomputeUniverse { .. }
-    )));
+    assert!(
+        !receipt
+            .commands
+            .iter()
+            .any(|c| matches!(c, RuntimeCommand::Recompute { .. }))
+    );
     let captured = r.edit_guard(P).unwrap();
     r.dispatch(set(None, BIG)).unwrap();
     assert_eq!(values(&r), [BIG, 12, BIG]);

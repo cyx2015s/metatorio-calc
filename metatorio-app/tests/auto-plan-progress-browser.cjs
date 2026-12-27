@@ -17,6 +17,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
       };
       window.__TAURI_INTERNALS__.invoke = async (command, args) => {
         if (command === 'dispatch' && args.message?.action?.action?.solve === 'auto-plan') {
+          window.__planArgs = JSON.parse(JSON.stringify(args));
           await new Promise((resolve, reject) => {
             window.__completePlan = resolve;
             window.__failPlan = () => reject({code: 'auto-plan-not-solved', message: '规划失败测试', no_provider: [], no_consumer: [], flows: []});
@@ -33,10 +34,14 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
     const status = page.locator('.auto-plan-progress');
     const button = page.getByRole('button', {name: '自动规划', exact: true});
     const emit = payload => page.evaluate(payload => window.__emitPlanProgress(payload), payload);
-    const progress = (run_id, extra = {}) => ({project: 1, factory: 2, run_id, running: true, stage: 'solving', variables: 1_000_000, constraints: 10_000, ...extra});
+    const progress = (run_id, extra = {}) => ({project: 1, target: {factory: 2}, run_id, running: true, stage: 'solving', variables: 1_000_000, constraints: 10_000, ...extra});
 
     await button.click();
     await waitFor(async () => (await status.textContent()).includes('待构建'));
+    assert.deepEqual(await page.evaluate(() => window.__planArgs), {
+      message: {scope: 'edit', action: {project: 1, target: {factory: 2}, action: {solve: 'auto-plan'}}},
+      expected: {session: 'browser', project: 1, revision: 0, context_generation: 0},
+    });
     await emit(progress(11, {stage: 'enumerating', variables: null, constraints: null}));
     await waitFor(async () => (await status.textContent()).includes('枚举候选'));
     await emit(progress(11));
@@ -44,7 +49,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
     assert.ok((await status.textContent()).includes('10,000 条约束'));
     await page.waitForTimeout(250);
     assert.ok((await status.textContent()).includes('1,000,000'));
-    await emit(progress(12, {factory: 3, variables: 300, constraints: 20}));
+    await emit(progress(12, {target: {universe: 2}, variables: 41}));
+    assert.ok((await status.textContent()).includes('1,000,000'), 'the same universe ID is a different owner');
+    await emit(progress(12, {target: {universe: 2}, running: false}));
+    await emit(progress(12, {target: {factory: 3}, variables: 300, constraints: 20}));
     assert.ok((await status.textContent()).includes('1,000,000'), 'another factory cannot overwrite current counts');
     if (process.env.AUTO_PLAN_PROGRESS_SCREENSHOT) await page.screenshot({path: process.env.AUTO_PLAN_PROGRESS_SCREENSHOT});
     await page.evaluate(async () => {

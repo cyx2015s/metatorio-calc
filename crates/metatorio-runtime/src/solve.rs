@@ -19,6 +19,7 @@ mod publication;
 mod workspace;
 pub use prepare::PreparedProject;
 use publication::PlanSource;
+pub use publication::{CommittedAutoPlan, PreparedAutoPlan};
 pub(crate) mod inputs;
 pub use edit::EditGuard;
 pub(crate) mod support;
@@ -864,42 +865,40 @@ impl Runtime {
         self.cache_accessibility_if_current(&input, accessibility.clone());
         input.solve_with(&accessibility)
     }
-    /// 自动规划（同步便捷入口）：计算候选 → 回写文档 → 重解。
-    ///
-    /// 计算部分（可能数十秒）见 [`plan_auto_plan`]；需要锁外执行时请自行
-    /// 先取 [`Runtime::factory_task`]，锁外解析并规划，锁内用原 [`FixedSnapshot`] 发布。
-    ///
-    /// 规划**总是**按严格供给求解，回写时会把工厂的 `strict_source` 置为 true
-    /// （见 [`RuntimeState::apply_auto_plan`]）。
+    /// 同步规划、一次性提交所选机制与严格供给，再解已提交的模型。
+    /// 异步宿主先取 [Runtime::analysis_task]，锁外完成 [FixedSnapshot::prepare_auto_plan]。
     pub fn auto_plan(
         &mut self,
-        project_id: ProjectId,
-        factory_id: FactoryId,
+        project: ProjectId,
+        factory: FactoryId,
     ) -> Result<SolveResult, RuntimeError> {
-        let snapshot = self.factory_task(project_id, factory_id)?.resolve()?;
-        let accessibility = snapshot.resolve_accessibility();
-        self.cache_accessibility_if_current(&snapshot, accessibility.clone());
-        let (mechanics, auto_report) = plan_auto_plan(&snapshot, &accessibility)?;
-        snapshot.publish(self, mechanics)?;
-        let mut result = self.solve_factory(project_id, factory_id)?;
-        attach_auto_plan_report(&mut result, auto_report);
+        let report = self.plan_scope(project, factory.into())?;
+        let mut result = self.solve_factory(project, factory)?;
+        attach_auto_plan_report(&mut result, report);
         Ok(result)
     }
 
-    /// 联合规划多星球宇宙工厂：先提交支撑集回写，再重解验证写回后的宇宙文档。
     pub fn auto_plan_universe(
         &mut self,
-        project_id: ProjectId,
-        universe_id: crate::id::UniverseId,
+        project: ProjectId,
+        universe: crate::UniverseId,
     ) -> Result<crate::universe::UniverseSolveResult, RuntimeError> {
-        let snapshot = self.universe_task(project_id, universe_id)?.resolve()?;
-        let accessibility = snapshot.resolve_accessibility();
-        self.cache_accessibility_if_current(&snapshot, accessibility.clone());
-        let (mechanics, report) = plan_universe_with_progress(&snapshot, &accessibility, |_| {})?;
-        snapshot.publish(self, mechanics)?;
-        let mut result = self.solve_universe(project_id, universe_id)?;
+        let report = self.plan_scope(project, universe.into())?;
+        let mut result = self.solve_universe(project, universe)?;
         attach_universe_plan_report(&mut result, report);
         Ok(result)
+    }
+
+    fn plan_scope(
+        &mut self,
+        project: ProjectId,
+        target: crate::analysis::AnalysisScope,
+    ) -> Result<AutoPlanReport, RuntimeError> {
+        let prepared = self
+            .analysis_task(project, target)?
+            .resolve()?
+            .prepare_auto_plan(|_| {})?;
+        Ok(prepared.publish(self)?.report)
     }
 
     /// 统一执行一个 `RuntimeCommand`，返回结构化产出。
@@ -910,54 +909,56 @@ impl Runtime {
     /// 此处返回 [`CommandEffect::Nothing`]。
     pub fn run_command(&mut self, command: &RuntimeCommand) -> Result<CommandEffect, RuntimeError> {
         match command {
-            RuntimeCommand::RecomputeUniverse { project, universe } => Ok(
-                CommandEffect::UniverseSolve(self.solve_universe(*project, *universe)?),
-            ),
-            RuntimeCommand::AutoPlanUniverse { project, universe } => Ok(
-                CommandEffect::UniverseSolve(self.auto_plan_universe(*project, *universe)?),
-            ),
-            RuntimeCommand::Recompute { project, factory } => Ok(CommandEffect::Solve(
-                self.solve_factory(*project, *factory)?,
-            )),
-            RuntimeCommand::AutoPlan { project, factory } => {
-                Ok(CommandEffect::Solve(self.auto_plan(*project, *factory)?))
+            RuntimeCommand::Recompute { project, target } => {
+                self.solve_scope(*project, *target, None)
             }
+            RuntimeCommand::AutoPlan { project, target } => match *target {
+                crate::analysis::AnalysisScope::Factory(f) => {
+                    Ok(CommandEffect::Solve(self.auto_plan(*project, f)?))
+                }
+                crate::analysis::AnalysisScope::Universe(u) => Ok(CommandEffect::UniverseSolve(
+                    self.auto_plan_universe(*project, u)?,
+                )),
+            },
             RuntimeCommand::Cleanup {
                 project,
-                factory,
+                target,
                 action,
             } => {
-                let snapshot = self.analysis_snapshot(
-                    *project,
-                    crate::analysis::AnalysisScope::Factory(*factory),
-                )?;
+                let snapshot = self.analysis_snapshot(*project, *target)?;
                 let (_, witnesses) = snapshot.prepare_cleanup(*action)?.apply(self)?;
                 if witnesses.is_none() {
                     return Ok(CommandEffect::Mutated);
                 }
-                let mut solved = self.solve_factory(*project, *factory)?;
-                solved.report.temperature_witnesses = witnesses;
-                Ok(CommandEffect::Solve(solved))
-            }
-            RuntimeCommand::CleanupUniverse {
-                project,
-                universe,
-                action,
-            } => {
-                let snapshot = self.analysis_snapshot(
-                    *project,
-                    crate::analysis::AnalysisScope::Universe(*universe),
-                )?;
-                let (_, witnesses) = snapshot.prepare_cleanup(*action)?.apply(self)?;
-                if witnesses.is_none() {
-                    return Ok(CommandEffect::Mutated);
-                }
-                let mut solved = self.solve_universe(*project, *universe)?;
-                solved.report.temperature_witnesses = witnesses;
-                Ok(CommandEffect::UniverseSolve(solved))
+                self.solve_scope(*project, *target, witnesses)
             }
             _ => Ok(CommandEffect::Nothing),
         }
+    }
+
+    fn solve_scope(
+        &mut self,
+        project: ProjectId,
+        target: crate::analysis::AnalysisScope,
+        witnesses: Option<usize>,
+    ) -> Result<CommandEffect, RuntimeError> {
+        use crate::analysis::AnalysisScope;
+        Ok(match target {
+            AnalysisScope::Factory(f) => {
+                let mut result = self.solve_factory(project, f)?;
+                if witnesses.is_some() {
+                    result.report.temperature_witnesses = witnesses;
+                }
+                CommandEffect::Solve(result)
+            }
+            AnalysisScope::Universe(u) => {
+                let mut result = self.solve_universe(project, u)?;
+                if witnesses.is_some() {
+                    result.report.temperature_witnesses = witnesses;
+                }
+                CommandEffect::UniverseSolve(result)
+            }
+        })
     }
 }
 
@@ -3857,9 +3858,10 @@ mod tests {
             result.commands
         );
         assert!(
-            result
-                .commands
-                .contains(&RuntimeCommand::Recompute { project, factory }),
+            result.commands.contains(&RuntimeCommand::Recompute {
+                project,
+                target: factory.into()
+            }),
             "可达性变化必须重解全部工厂：{:?}",
             result.commands
         );
@@ -4003,9 +4005,10 @@ mod tests {
             result.commands
         );
         assert!(
-            result
-                .commands
-                .contains(&RuntimeCommand::Recompute { project, factory }),
+            result.commands.contains(&RuntimeCommand::Recompute {
+                project,
+                target: factory.into()
+            }),
             "枚举列表变化必须重解：{:?}",
             result.commands
         );
@@ -4264,7 +4267,7 @@ mod tests {
             .unwrap();
         assert!(update.commands.contains(&RuntimeCommand::Recompute {
             project: project_id,
-            factory: factory_id,
+            target: factory_id.into(),
         }));
     }
 

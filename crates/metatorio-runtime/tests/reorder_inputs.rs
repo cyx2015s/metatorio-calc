@@ -155,14 +155,12 @@ fn commands(result: &DispatchResult) -> [bool; 2] {
     [
         result.commands.contains(&RuntimeCommand::Recompute {
             project: P,
-            factory: F,
+            target: F.into(),
         }),
-        result
-            .commands
-            .contains(&RuntimeCommand::RecomputeUniverse {
-                project: P,
-                universe: U,
-            }),
+        result.commands.contains(&RuntimeCommand::Recompute {
+            project: P,
+            target: U.into(),
+        }),
     ]
 }
 

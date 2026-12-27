@@ -168,7 +168,10 @@ async fn recompute_cannot_lend_a_guard_from_a_replacement_world() {
         fn state(&self) -> &AppState {
             let key = (ProjectId(1), FactoryId(2));
             if (self.state.solve_jobs.has_validated_result(key)
-                || self.state.universe_jobs.has_validated_result(key))
+                || self
+                    .state
+                    .universe_jobs
+                    .has_validated_result((key.0, metatorio_runtime::UniverseId(2))))
                 && !self.replaced.swap(true, Ordering::SeqCst)
             {
                 let mut r = self.state.runtime.lock().unwrap();

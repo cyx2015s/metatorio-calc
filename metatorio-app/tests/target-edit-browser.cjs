@@ -55,7 +55,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       if (cmd !== 'dispatch') return base(cmd, args);
       const edit = args.message.action.action;
       if (args.message.scope === 'edit' && edit.solve) {
-        if (edit.solve === 'auto-plan') probe.plans.push(f.target_expressions[0].constant);
+        if (edit.solve === 'auto-plan') probe.plans.push({
+          constant: f.target_expressions[0].constant, revision: probe.rev, expected: args.expected,
+        });
         return result(false);
       }
       const action = edit.table;
@@ -222,7 +224,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       assert.deepEqual(await page.evaluate(() => window.probe.plans), []);
       await release();
       await page.waitForFunction(() => window.probe.plans.length === 1);
-      assert.deepEqual(await page.evaluate(() => window.probe.plans), [42]);
+      const revision = await page.evaluate(() => window.probe.rev);
+      assert.deepEqual(await page.evaluate(() => window.probe.plans), [{
+        constant: 42, revision, expected: {session:'targets', project:1, revision, context_generation:5},
+      }]);
       assert.equal(await page.evaluate(() => window.probe.writes.splice(0).length), 1);
     }
 

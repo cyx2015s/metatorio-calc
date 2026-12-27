@@ -120,14 +120,20 @@ fn edit_side_effects_parity() {
         a.commands,
         [
             persist.clone(),
-            RuntimeCommand::Recompute { project, factory }
+            RuntimeCommand::Recompute {
+                project,
+                target: factory.into()
+            }
         ]
     );
     assert_eq!(
         b.commands,
         [
             persist,
-            RuntimeCommand::RecomputeUniverse { project, universe }
+            RuntimeCommand::Recompute {
+                project,
+                target: universe.into()
+            }
         ]
     );
     let ordinary = r
@@ -297,14 +303,10 @@ fn universe_cleanup_is_one_undoable_commit_with_the_solved_machine() {
     let (result, witnesses) = plan.apply(&mut runtime).unwrap();
     assert!(result.changed);
     assert_eq!(witnesses, None);
-    assert!(
-        result
-            .commands
-            .contains(&RuntimeCommand::RecomputeUniverse {
-                project: ProjectId(1),
-                universe: UniverseId(3),
-            })
-    );
+    assert!(result.commands.contains(&RuntimeCommand::Recompute {
+        project: ProjectId(1),
+        target: UniverseId(3).into(),
+    }));
     assert_eq!(runtime.state().revision, revision + 1);
     let rows = universe_rows(&runtime);
     assert_eq!(rows.len(), 1);
@@ -347,9 +349,9 @@ fn headless_cleanup_executes_the_universe_command() {
     );
     let before = runtime.state().read_snapshot();
     let effect = runtime
-        .run_command(&metatorio_runtime::RuntimeCommand::CleanupUniverse {
+        .run_command(&metatorio_runtime::RuntimeCommand::Cleanup {
             project: ProjectId(1),
-            universe: UniverseId(3),
+            target: UniverseId(3).into(),
             action: metatorio_runtime::message::CleanupAction::RemoveUnused,
         })
         .unwrap();

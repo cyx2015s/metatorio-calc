@@ -44,7 +44,6 @@ export const generateFactoryBlueprint = (
 ) => commands.generateFactoryBlueprint(project, factory, options);
 
 export const solveUniverse = commands.solveUniverse;
-export const autoPlanUniverse = commands.autoPlanUniverse;
 export const beginNetworkPng = commands.beginNetworkPng;
 export const finishNetworkPng = commands.finishNetworkPng;
 export const abortNetworkPng = commands.abortNetworkPng;

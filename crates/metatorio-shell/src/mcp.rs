@@ -1273,11 +1273,16 @@ async fn dispatch_message(
     .await
     .map_err(|error| McpError::internal_error(format!("dispatch join 失败: {error}"), None))?
     .map_err(edit_error)?;
-    let outcome = pending.finish(host.state()).await.map_err(edit_error)?;
-
-    // 2) 副作用：求解在锁外跑（不阻塞 GUI 与其它 MCP 调用）。
-    let (solve, universe_solve, commands, errors, diagnostics) =
-        run_dispatch_commands(host, &outcome, expected.as_ref()).await;
+    let mut outcome = pending.finish(host.state()).await.map_err(edit_error)?;
+    let crate::app::CommandResults {
+        solve,
+        universe_solve,
+        errors,
+        diagnostics,
+        ..
+    } = run_dispatch_commands(host, &mut outcome, expected.as_ref())
+        .await
+        .map_err(edit_error)?;
     let solve = solve.and_then(|result| serde_json::to_value(&result).ok());
     // 求解结果可能很长（机制/流各几百条）：同样按 page 截断并如实上报。
     let mut report = PageReport::default();
@@ -1290,28 +1295,13 @@ async fn dispatch_message(
         }
         solve
     });
-    // 协同：文档变了就通知 GUI 重新拉取。
-    // 命令执行本身也可能改文档（如自动规划回写机制），因此用当前 revision
-    // 判定，而不只看 reducer 的 `changed`。
-    let revision = {
-        let state = host.state();
-        state
-            .runtime
-            .lock()
-            .map(|runtime| runtime.state().revision)
-            .unwrap_or(outcome.revision)
-    };
-    if outcome.changed || revision != outcome.revision {
-        host.emit("document-changed", serde_json::json!(revision));
-    }
-
     let payload = serde_json::json!({
-        "revision": revision,
-        "changed": outcome.changed || revision != outcome.revision,
+        "revision": outcome.revision,
+        "changed": outcome.changed,
         "created": &outcome.created,
         "existing_external_input": outcome.existing_external_input,
         "history": &outcome.history,
-        "scheduled_commands": commands,
+        "scheduled_commands": &outcome.commands,
         "solve": solve,
         "universe_solve":universe_solve,
         "errors": errors, "diagnostics": diagnostics,
@@ -1320,9 +1310,11 @@ async fn dispatch_message(
     // 有失败时把结果标记为错误：agent 必须能区分「命令跑了但失败了」
     // 与「命令跑了且成功但恰好没有求解产出」。
     let is_error = !errors.is_empty();
-    // 只记录**成功**的幂等结果：失败（尤其求解超时）必须允许用同一个 id
-    // 重试，否则重试会一直回放失败（finish 内部按 is_error 决定写结果还是释放占位）。
-    if let Some(claim) = claim.as_mut() {
+    // Retry a rejected request, but replay any committed edit. A failed
+    // autosave must not execute a second edit after an undo or a lost reply.
+    if (!is_error || outcome.changed)
+        && let Some(claim) = claim.as_mut()
+    {
         claim.finish(payload.clone(), is_error);
     }
     let mut result = CallToolResult::structured(payload);

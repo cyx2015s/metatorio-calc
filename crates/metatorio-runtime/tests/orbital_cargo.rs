@@ -261,7 +261,10 @@ fn project_price_overrides_roundtrip_and_reach_joint_planning() {
     assert!(reply.changed);
     assert!(reply.commands.iter().any(|c| matches!(
         c,
-        metatorio_runtime::RuntimeCommand::RecomputeUniverse { .. }
+        metatorio_runtime::RuntimeCommand::Recompute {
+            target: metatorio_runtime::analysis::AnalysisScope::Universe(_),
+            ..
+        }
     )));
     assert_eq!(
         r.state()

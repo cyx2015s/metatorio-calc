@@ -175,7 +175,7 @@ fn the_shared_quality_dependency_is_published_or_replaced_with_the_catalog() {
     let independent = |r: &Runtime| r.universe_task(P, U).unwrap().numerical_key().unwrap();
     let peer = crate::RuntimeCommand::Recompute {
         project: P,
-        factory: F,
+        target: F.into(),
     };
     for online in [true, false] {
         let mut rt = runtime();

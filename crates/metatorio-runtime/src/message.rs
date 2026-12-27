@@ -869,26 +869,18 @@ pub enum SolveAction {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum RuntimeCommand {
-    RecomputeUniverse {
-        project: ProjectId,
-        universe: UniverseId,
-    },
-    AutoPlanUniverse {
-        project: ProjectId,
-        universe: UniverseId,
-    },
-    CleanupUniverse {
-        project: ProjectId,
-        universe: UniverseId,
-        action: CleanupAction,
-    },
     Recompute {
         project: ProjectId,
-        factory: FactoryId,
+        target: AnalysisScope,
     },
     AutoPlan {
         project: ProjectId,
-        factory: FactoryId,
+        target: AnalysisScope,
+    },
+    Cleanup {
+        project: ProjectId,
+        target: AnalysisScope,
+        action: CleanupAction,
     },
     Persist {
         project: ProjectId,
@@ -924,11 +916,6 @@ pub enum RuntimeCommand {
     },
     CloseProject {
         project: ProjectId,
-    },
-    Cleanup {
-        project: ProjectId,
-        factory: FactoryId,
-        action: CleanupAction,
     },
 }
 

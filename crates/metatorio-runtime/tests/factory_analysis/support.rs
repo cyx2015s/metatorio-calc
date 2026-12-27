@@ -158,7 +158,7 @@ fn cleanup_also_prevents_losing_a_borrowed_input_in_relaxed_supply_mode() {
         let outcome = rt
             .run_command(&RuntimeCommand::Cleanup {
                 project: PROJECT,
-                factory: FACTORY,
+                target: FACTORY.into(),
                 action: CleanupAction::RemoveUnused,
             })
             .unwrap();
@@ -226,12 +226,12 @@ fn cleanup_preserves_required_temperature_ids_but_removes_other_idle_mechanisms(
     });
     let f = RuntimeCommand::Cleanup {
         project: PROJECT,
-        factory: FACTORY,
+        target: FACTORY.into(),
         action,
     };
-    let u = RuntimeCommand::CleanupUniverse {
+    let u = RuntimeCommand::Cleanup {
         project: PROJECT,
-        universe: UNIVERSE,
+        target: UNIVERSE.into(),
         action,
     };
     let before = rt.state().read_snapshot();

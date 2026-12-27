@@ -145,24 +145,17 @@ fn preferred_machine_clamp_and_project_quality_are_one_undoable_request() {
         // The quality ceiling also affects the other scope.
         assert!(receipt.commands.contains(&RuntimeCommand::Recompute {
             project: P,
-            factory: F
+            target: F.into()
         }));
-        assert!(
-            receipt
-                .commands
-                .contains(&RuntimeCommand::RecomputeUniverse {
-                    project: P,
-                    universe: U
-                })
-        );
+        assert!(receipt.commands.contains(&RuntimeCommand::Recompute {
+            project: P,
+            target: U.into()
+        }));
         assert_eq!(
             receipt
                 .commands
                 .iter()
-                .filter(|c| matches!(
-                    c,
-                    RuntimeCommand::Recompute { .. } | RuntimeCommand::RecomputeUniverse { .. }
-                ))
+                .filter(|c| matches!(c, RuntimeCommand::Recompute { .. }))
                 .count(),
             2
         );
@@ -262,14 +255,10 @@ fn a_supply_edit_that_raises_quality_publishes_both_changes_at_once() {
         Some("rare")
     );
     assert_published(r.state(), &published);
-    assert!(
-        result
-            .commands
-            .contains(&RuntimeCommand::RecomputeUniverse {
-                project: P,
-                universe: U
-            })
-    );
+    assert!(result.commands.contains(&RuntimeCommand::Recompute {
+        project: P,
+        target: U.into()
+    }));
     r.undo().unwrap();
     assert_published(r.state(), &before);
 }

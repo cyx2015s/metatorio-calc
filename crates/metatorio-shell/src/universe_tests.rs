@@ -56,6 +56,9 @@ fn add_configured(doc: &mut AppDocument) {
     doc.projects[0].universes[0].mechanics.push(entry);
 }
 #[cfg(feature = "highs")]
+mod plan_persist;
+
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn universe_planning_runs_unlocked_persists_and_emits_scoped_progress() {
     let concrete = host(scenario());
@@ -63,10 +66,19 @@ async fn universe_planning_runs_unlocked_persists_and_emits_scoped_progress() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("parity.metatorio");
     app::prepare_test_destination(&app, ProjectId(1), &path).await;
-    let result =
-        app::auto_plan_universe_offlock(&app, &concrete.state, ProjectId(1), UniverseId(3))
-            .await
-            .unwrap();
+    let result = app::dispatch_edit(
+        &app,
+        None,
+        metatorio_runtime::AppMessage::edit(
+            ProjectId(1),
+            UniverseId(3),
+            metatorio_runtime::ScopeAction::Solve(metatorio_runtime::SolveAction::AutoPlan),
+        ),
+    )
+    .await
+    .unwrap()
+    .universe_solve
+    .unwrap();
     assert!(matches!(
         result.status,
         metatorio_runtime::universe::UniverseSolveStatus::Solved { .. }
@@ -83,7 +95,7 @@ async fn universe_planning_runs_unlocked_persists_and_emits_scoped_progress() {
             .any(|(name, p, unlocked)| name == "auto-plan-progress"
                 && p["stage"] == "enumerating"
                 && *unlocked
-                && p["universe"] == 3)
+                && p["target"] == json!({"universe":3}))
     );
     assert!(
         events
@@ -168,12 +180,12 @@ async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_l
 
     let project = ProjectId(1);
     let universe = UniverseId(3);
-    let key = (project, FactoryId(universe.0));
+    let key = (project, universe);
     // Keep coverage of revision-based jobs and also drive the scheduling
     // path used by a live universe solve.
     for numerical in [false, true] {
         let concrete = host(scenario());
-        let jobs = SolveJobs::<f64, String, UniverseSnapshot>::default();
+        let jobs = SolveJobs::<f64, String, UniverseSnapshot, UniverseId>::default();
         let calls = Arc::new(AtomicUsize::new(0));
         for _ in 0..2 {
             let take = || {

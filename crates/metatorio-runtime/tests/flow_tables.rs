@@ -216,7 +216,7 @@ fn add_shortcuts_and_located_terms_preserve_created_ids_recompute_and_noop() {
         c,
         RuntimeCommand::Recompute {
             project: P,
-            factory: F
+            target: metatorio_runtime::analysis::AnalysisScope::Factory(F)
         }
     )));
     let duplicate = ordinary(FactoryAction::Table(TableAction::Target(
@@ -253,9 +253,9 @@ fn add_shortcuts_and_located_terms_preserve_created_ids_recompute_and_noop() {
         .unwrap();
     assert!(receipt.commands.iter().any(|c| matches!(
         c,
-        RuntimeCommand::RecomputeUniverse {
+        RuntimeCommand::Recompute {
             project: P,
-            universe: U
+            target: metatorio_runtime::analysis::AnalysisScope::Universe(U)
         }
     )));
     let term = receipt.created.target_terms[0];

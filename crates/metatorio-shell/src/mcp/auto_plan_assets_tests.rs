@@ -16,6 +16,8 @@ mod edit_generation;
 mod import_location_tests;
 mod inspection_tests;
 #[cfg(feature = "highs")]
+mod plan_persist;
+#[cfg(feature = "highs")]
 mod plan_publication;
 #[cfg(feature = "highs")]
 mod project_regressions;

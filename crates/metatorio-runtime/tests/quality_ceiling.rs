@@ -390,15 +390,9 @@ fn assert_peers(r: &Runtime, result: &DispatchResult, expected: Option<&str>, ad
         }
         .unwrap();
         assert_eq!(cache_key.1, version);
-        let command = match scope {
-            Scope::Factory(factory) => RuntimeCommand::Recompute {
-                project: P,
-                factory,
-            },
-            Scope::Universe(universe) => RuntimeCommand::RecomputeUniverse {
-                project: P,
-                universe,
-            },
+        let command = RuntimeCommand::Recompute {
+            project: P,
+            target: scope,
         };
         assert_eq!(
             result.commands.iter().filter(|c| **c == command).count(),
@@ -545,10 +539,14 @@ fn offline_row_history_tracks_only_its_effective_quality_owner() {
             assert_peers(&r, &redo, None, !local);
             for receipt in [&undo, &redo] {
                 let first = receipt.commands.iter().find_map(|command| match command {
-                    RuntimeCommand::Recompute { factory, .. } if !universe => Some(factory.0),
-                    RuntimeCommand::RecomputeUniverse { universe: id, .. } if universe => {
-                        Some(id.0)
-                    }
+                    RuntimeCommand::Recompute {
+                        target: Scope::Factory(factory),
+                        ..
+                    } if !universe => Some(factory.0),
+                    RuntimeCommand::Recompute {
+                        target: Scope::Universe(id),
+                        ..
+                    } if universe => Some(id.0),
                     _ => None,
                 });
                 assert_eq!(first, Some(5));
@@ -582,10 +580,12 @@ fn display_edits_do_not_persist_an_implicit_floor_in_another_scope() {
             let receipt = r.dispatch_checked(&guard, edit.clone()).unwrap();
             assert!(receipt.changed);
             assert!(r.check_edit(&guard, &edit).is_err());
-            assert!(!receipt.commands.iter().any(|command| matches!(
-                command,
-                RuntimeCommand::Recompute { .. } | RuntimeCommand::RecomputeUniverse { .. }
-            )));
+            assert!(
+                !receipt
+                    .commands
+                    .iter()
+                    .any(|command| matches!(command, RuntimeCommand::Recompute { .. }))
+            );
             let saved = r.state().export_project(P).unwrap();
             assert_eq!(saved.settings, original.settings);
             assert_eq!(saved.universes, original.universes);

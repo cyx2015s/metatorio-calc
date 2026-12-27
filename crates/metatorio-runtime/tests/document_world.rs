@@ -527,7 +527,7 @@ fn reordering_a_mechanic_only_notifies_the_solver_when_the_file_key_rebinds() {
                     }),
                     RuntimeCommand::Recompute {
                         project: P,
-                        factory,
+                        target: factory.into(),
                     },
                 ),
                 AnalysisScope::Universe(universe) => (
@@ -539,9 +539,9 @@ fn reordering_a_mechanic_only_notifies_the_solver_when_the_file_key_rebinds() {
                             position: 1,
                         }),
                     ),
-                    RuntimeCommand::RecomputeUniverse {
+                    RuntimeCommand::Recompute {
                         project: P,
-                        universe,
+                        target: universe.into(),
                     },
                 ),
             };

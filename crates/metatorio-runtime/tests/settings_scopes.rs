@@ -104,8 +104,7 @@ fn requests(receipt: &DispatchResult) -> Vec<Scope> {
         .commands
         .iter()
         .filter_map(|c| match c {
-            RuntimeCommand::Recompute { factory, .. } => Some(Scope::Factory(*factory)),
-            RuntimeCommand::RecomputeUniverse { universe, .. } => Some(Scope::Universe(*universe)),
+            RuntimeCommand::Recompute { target, .. } => Some(*target),
             _ => None,
         })
         .collect()

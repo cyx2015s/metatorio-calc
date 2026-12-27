@@ -64,7 +64,11 @@ impl PreparedProject {
             for command in &receipt.commands {
                 if !matches!(
                     command,
-                    RuntimeCommand::Persist { path: None, .. } | RuntimeCommand::Recompute { .. }
+                    RuntimeCommand::Persist { path: None, .. }
+                        | RuntimeCommand::Recompute {
+                            target: AnalysisScope::Factory(_),
+                            ..
+                        }
                 ) {
                     return Err(RuntimeError::InvalidValue(format!(
                         "新项目草稿不能执行外部命令 {command:?}"

@@ -760,7 +760,7 @@ fn a_detached_frontier_cannot_replace_columns_or_redirect_the_commit() {
     assert!(result.changed);
     assert!(result.commands.contains(&RuntimeCommand::Recompute {
         project: PROJECT,
-        factory: FACTORY
+        target: FACTORY.into()
     }));
     let next = rt.state().read_snapshot();
     assert!(!ordinary(&next).is_empty());

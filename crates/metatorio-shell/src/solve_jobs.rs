@@ -55,7 +55,9 @@ where
     }
 }
 /// 求解的调度键：一个工厂的求解彼此无关，因此按工厂并行。
-pub type SolveKey = (ProjectId, FactoryId);
+/// Numerical queues have a specific ID type. The combined planning queue
+/// carries the tagged scope, including when both tables contain ID 1.
+pub type SolveKey<K = FactoryId> = (ProjectId, K);
 
 /// 求解期间文档最多重算几轮（防止持续编辑导致的活锁）。
 const MAX_ROUNDS: usize = 3;
@@ -121,10 +123,10 @@ impl KeyLocks {
 ///
 /// `R` 是这次「求解」的产出：重算产 [`metatorio_runtime::SolveResult`]，自动规划产
 /// `(快照, 候选机制)`（快照用于回写前的版本校验）。
-pub struct SolveJobs<R, E = String, S = SolveSnapshot> {
+pub struct SolveJobs<R, E = String, S = SolveSnapshot, K = FactoryId> {
     // A queued request and a running worker both own their queue. Losing
     // a place in the result cache must never split a live key in two.
-    slots: Mutex<HashMap<SolveKey, Weak<Queue<R>>>>,
+    slots: Mutex<HashMap<SolveKey<K>, Weak<Queue<R>>>>,
     recent: std::sync::Mutex<VecDeque<Arc<Queue<R>>>>,
     /// 单次求解及键锁等待的上限：超时请求协作取消，旧任务退出前同键
     /// 重试不得开始。普通重算默认 120s，异步 auto_plan 默认
@@ -133,7 +135,7 @@ pub struct SolveJobs<R, E = String, S = SolveSnapshot> {
     error: std::marker::PhantomData<fn() -> (E, S)>,
 }
 
-impl<R, E, S> Default for SolveJobs<R, E, S> {
+impl<R, E, S, K> Default for SolveJobs<R, E, S, K> {
     fn default() -> Self {
         Self {
             slots: Mutex::default(),
@@ -153,8 +155,12 @@ fn solve_timeout_from_env(default: Duration) -> Duration {
         .unwrap_or(default)
 }
 
-impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: JobSnapshot>
-    SolveJobs<R, E, S>
+impl<
+    R: Clone + Send + 'static,
+    E: From<String> + Send + 'static,
+    S: Send + 'static,
+    K: std::hash::Hash + Eq + Send + 'static,
+> SolveJobs<R, E, S, K>
 {
     /// MCP `auto_plan` 会立刻返回 running 状态；后台作业的排队/执行等待上限
     /// 高于普通同步重算。显式配置的超时时间仍然优先。
@@ -175,7 +181,7 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: JobSnapshot
     // Test hosts can observe the exact post-validation handoff without sleeps
     // or relying on the number of times a worker calls Host::state.
     #[cfg(test)]
-    pub(crate) fn has_validated_result(&self, key: SolveKey) -> bool {
+    pub(crate) fn has_validated_result(&self, key: SolveKey<K>) -> bool {
         self.slots
             .try_lock()
             .ok()
@@ -184,7 +190,7 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: JobSnapshot
     }
 
     /// 取某个工厂的键锁（不同键可并行）。
-    async fn slot(&self, key: SolveKey) -> Arc<Queue<R>> {
+    async fn slot(&self, key: SolveKey<K>) -> Arc<Queue<R>> {
         let mut slots = self.slots.lock().await;
         slots.retain(|_, queue| queue.strong_count() != 0);
         if let Some(queue) = slots.get(&key).and_then(Weak::upgrade) {
@@ -214,7 +220,7 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: JobSnapshot
         drop(evicted);
     }
 
-    async fn reserve(&self, key: SolveKey) -> Result<OwnedMutexGuard<Slot<R>>, E> {
+    async fn reserve(&self, key: SolveKey<K>) -> Result<OwnedMutexGuard<Slot<R>>, E> {
         let slot = self.slot(key).await;
         tokio::time::timeout(self.timeout, slot.lock_owned())
             .await
@@ -252,7 +258,7 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: JobSnapshot
     /// destructive edit on newer input or put the edit in the result cache.
     pub(crate) async fn run_once<T: Send + 'static>(
         &self,
-        key: SolveKey,
+        key: SolveKey<K>,
         task: impl FnOnce() -> Result<T, E> + Send + 'static,
     ) -> Result<T, E> {
         let slot = self.reserve(key).await?;
@@ -266,26 +272,22 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: JobSnapshot
     /// entire prior project as part of a numerical solution.
     pub(crate) async fn plan<T: Send + 'static>(
         &self,
-        key: SolveKey,
+        key: SolveKey<K>,
         take: impl FnOnce() -> Result<SnapshotTask<S>, E> + Send,
-        compute: impl FnOnce(&S) -> Result<T, E> + Send + 'static,
-    ) -> Result<(FixedSnapshot<S>, T), E>
+        compute: impl FnOnce(FixedSnapshot<S>) -> Result<T, E> + Send + 'static,
+    ) -> Result<T, E>
     where
         E: From<metatorio_runtime::RuntimeError>,
     {
         let task = take()?;
-        self.run_once(key, move || {
-            let snapshot = task.resolve()?;
-            let value = compute(&snapshot)?;
-            Ok((snapshot, value))
-        })
-        .await
+        self.run_once(key, move || compute(task.resolve()?)).await
     }
 
     /// Whole-document clients retain revision semantics. Only callers
     /// that depend solely on the numerical model use run_numeric.
-    pub async fn run<F, G>(&self, key: SolveKey, take: F, compute: G) -> Result<R, E>
+    pub async fn run<F, G>(&self, key: SolveKey<K>, take: F, compute: G) -> Result<R, E>
     where
+        S: JobSnapshot,
         F: FnMut() -> Result<S, E> + Send,
         G: Fn(&S) -> Result<R, E> + Send + Sync + 'static,
     {
@@ -309,7 +311,7 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: JobSnapshot
     /// numerical result was validated. Its game origin never changes.
     pub(crate) async fn run_numeric<F, G>(
         &self,
-        key: SolveKey,
+        key: SolveKey<K>,
         take: F,
         compute: G,
     ) -> Result<(R, u64), E>
@@ -341,7 +343,7 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: JobSnapshot
     // never build a factory projection or access the prototype graph.
     async fn read<T: Send + 'static>(
         &self,
-        key: SolveKey,
+        key: SolveKey<K>,
         mut take: impl FnMut() -> Result<T, E> + Send,
         compute: impl Fn(T) -> Result<R, E> + Send + Sync + 'static,
         identify: fn(&T) -> (Basis, u64, &Arc<PrototypeStore>),
@@ -909,7 +911,7 @@ mod tests {
         let runtime = Arc::new(runtime);
         let transient = runtime.clone();
         let jobs = SolveJobs::<(), metatorio_runtime::Diagnostic>::for_auto_plan();
-        let (snapshot, ()) = jobs
+        let snapshot = jobs
             .plan(
                 (project, factory),
                 || {
@@ -919,7 +921,7 @@ mod tests {
                         .factory_task(project, factory)
                         .map_err(Into::into)
                 },
-                move |_| {
+                move |snapshot| {
                     let mut r = transient.lock().unwrap();
                     r.dispatch(AppMessage::edit(
                         project,
@@ -928,7 +930,7 @@ mod tests {
                     ))
                     .unwrap();
                     r.undo().unwrap();
-                    Ok(())
+                    Ok(snapshot)
                 },
             )
             .await

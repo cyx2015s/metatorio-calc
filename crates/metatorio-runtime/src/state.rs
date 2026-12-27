@@ -294,7 +294,9 @@ impl RuntimeState {
                 .chain(next.scope_ids(p).filter(|&s| Some(s) != primary))
             {
                 if next.solve(p, target) == Some(rev) {
-                    outcome.commands.push(recompute(p, target));
+                    outcome
+                        .commands
+                        .push(RuntimeCommand::Recompute { project: p, target });
                 }
             }
         }
@@ -357,14 +359,20 @@ impl RuntimeState {
                 // change may affect peers, but its own edited scope must
                 // receive the planning or cleanup report.
                 if let Some(scope) = outcome.primary {
-                    outcome.commands.push(recompute(project, scope));
+                    outcome.commands.push(RuntimeCommand::Recompute {
+                        project,
+                        target: scope,
+                    });
                 }
                 if outcome.recompute_all {
                     for scope in self.world.scope_ids(project) {
                         if Some(scope) != outcome.primary
                             && self.calculation_inputs_changed(project, scope)
                         {
-                            outcome.commands.push(recompute(project, scope));
+                            outcome.commands.push(RuntimeCommand::Recompute {
+                                project,
+                                target: scope,
+                            });
                         }
                     }
                 }
@@ -731,32 +739,22 @@ impl Edit<'_> {
             }
             ScopeAction::Cleanup(action) => {
                 self.world.owner(project_id, Some(scope))?;
-                Ok(Outcome::command(match scope {
-                    AnalysisScope::Factory(factory) => RuntimeCommand::Cleanup {
-                        project: project_id,
-                        factory,
-                        action,
-                    },
-                    AnalysisScope::Universe(universe) => RuntimeCommand::CleanupUniverse {
-                        project: project_id,
-                        universe,
-                        action,
-                    },
+                Ok(Outcome::command(RuntimeCommand::Cleanup {
+                    project: project_id,
+                    target: scope,
+                    action,
                 }))
             }
             ScopeAction::Solve(action) => {
                 self.world.owner(project_id, Some(scope))?;
                 Ok(Outcome::command(match action {
-                    SolveAction::Recompute => recompute(project_id, scope),
-                    SolveAction::AutoPlan => match scope {
-                        AnalysisScope::Factory(factory) => RuntimeCommand::AutoPlan {
-                            project: project_id,
-                            factory,
-                        },
-                        AnalysisScope::Universe(universe) => RuntimeCommand::AutoPlanUniverse {
-                            project: project_id,
-                            universe,
-                        },
+                    SolveAction::Recompute => RuntimeCommand::Recompute {
+                        project: project_id,
+                        target: scope,
+                    },
+                    SolveAction::AutoPlan => RuntimeCommand::AutoPlan {
+                        project: project_id,
+                        target: scope,
                     },
                 }))
             }
@@ -1176,15 +1174,6 @@ impl std::error::Error for RuntimeError {}
 pub struct ExistingExternalInput {
     pub id: ExternalInputId,
     pub penalty: f64,
-}
-
-fn recompute(project: ProjectId, scope: AnalysisScope) -> RuntimeCommand {
-    match scope {
-        AnalysisScope::Factory(factory) => RuntimeCommand::Recompute { project, factory },
-        AnalysisScope::Universe(universe) => {
-            RuntimeCommand::RecomputeUniverse { project, universe }
-        }
-    }
 }
 
 #[derive(Debug, Default)]
@@ -2156,9 +2145,10 @@ mod tests {
             })
             .unwrap();
         assert!(
-            outcome
-                .commands
-                .contains(&RuntimeCommand::Recompute { project, factory }),
+            outcome.commands.contains(&RuntimeCommand::Recompute {
+                project,
+                target: factory.into()
+            }),
             "改目标量必须重解：{:?}",
             outcome.commands
         );
@@ -2202,11 +2192,10 @@ mod tests {
             project,
             path: None,
         }));
-        assert!(
-            outcome
-                .commands
-                .contains(&RuntimeCommand::Recompute { project, factory })
-        );
+        assert!(outcome.commands.contains(&RuntimeCommand::Recompute {
+            project,
+            target: factory.into()
+        }));
         let mechanics = factory_rows(&state, project, factory);
         assert_eq!(mechanics.len(), 2);
         assert_ne!(
@@ -2326,11 +2315,10 @@ mod tests {
             project,
             path: None,
         }));
-        assert!(
-            outcome
-                .commands
-                .contains(&RuntimeCommand::Recompute { project, factory })
-        );
+        assert!(outcome.commands.contains(&RuntimeCommand::Recompute {
+            project,
+            target: factory.into()
+        }));
 
         // 2) 机制等价 + 已严格供给：无变化、无副作用命令。
         let without = factory_rows(&state, project, factory).len();
@@ -2405,11 +2393,10 @@ mod tests {
             project,
             path: None,
         }));
-        assert!(
-            outcome
-                .commands
-                .contains(&RuntimeCommand::Recompute { project, factory })
-        );
+        assert!(outcome.commands.contains(&RuntimeCommand::Recompute {
+            project,
+            target: factory.into()
+        }));
 
         let outcome = state
             .apply_cleanup_retaining(
@@ -2539,11 +2526,10 @@ mod tests {
             project,
             path: None,
         }));
-        assert!(
-            result
-                .commands
-                .contains(&RuntimeCommand::Recompute { project, factory })
-        );
+        assert!(result.commands.contains(&RuntimeCommand::Recompute {
+            project,
+            target: factory.into()
+        }));
         assert_eq!(factory_rows(&state, project, factory).len(), 1);
     }
 
@@ -2571,7 +2557,10 @@ mod tests {
                     project,
                     path: None
                 },
-                RuntimeCommand::Recompute { project, factory },
+                RuntimeCommand::Recompute {
+                    project,
+                    target: factory.into()
+                },
             ]
         );
     }
@@ -2953,12 +2942,9 @@ mod tests {
         assert!(
             undone.commands.iter().any(|c| matches!(
                 c,
-                RuntimeCommand::RecomputeUniverse {
-                    project: p,
-                    universe: u
-                } if *p == project && *u == universe
+                RuntimeCommand::Recompute {project:p,target:t} if *p==project && *t==universe.into()
             )),
-            "撤销宇宙工厂编辑应触发 RecomputeUniverse: {:?}",
+            "撤销宇宙工厂编辑应触发 重解， {:?}",
             undone.commands
         );
 
@@ -2966,12 +2952,9 @@ mod tests {
         assert!(
             redone.commands.iter().any(|c| matches!(
                 c,
-                RuntimeCommand::RecomputeUniverse {
-                    project: p,
-                    universe: u
-                } if *p == project && *u == universe
+                RuntimeCommand::Recompute {project:p,target:t} if *p==project && *t==universe.into()
             )),
-            "重做宇宙工厂编辑应触发 RecomputeUniverse: {:?}",
+            "重做宇宙工厂编辑应触发 重解， {:?}",
             redone.commands
         );
     }

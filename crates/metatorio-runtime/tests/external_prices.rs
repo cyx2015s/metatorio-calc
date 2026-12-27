@@ -150,14 +150,10 @@ fn explicit_quotes_are_atomic_and_each_scope_undoes_in_one_step() {
             },
         ))))
         .unwrap();
-    assert!(
-        receipt
-            .commands
-            .contains(&RuntimeCommand::RecomputeUniverse {
-                project: P,
-                universe: U
-            })
-    );
+    assert!(receipt.commands.contains(&RuntimeCommand::Recompute {
+        project: P,
+        target: U.into()
+    }));
     assert_eq!(receipt.created.external_inputs.len(), 2);
     let after = s.read_snapshot();
     let rows = after.scope(P, UNIVERSE).unwrap();
