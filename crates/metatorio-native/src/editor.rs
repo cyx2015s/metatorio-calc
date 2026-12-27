@@ -8,6 +8,7 @@ use egui::{Align, Button, Color32, Context, Key, Layout, RichText, ScrollArea, T
 use metatorio_runtime::{analysis::AnalysisScope, solve::WorkspaceId, *};
 use std::ops::Range;
 
+mod catalog;
 mod fields;
 mod list;
 pub(crate) mod preview;
