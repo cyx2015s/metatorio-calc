@@ -893,7 +893,6 @@ fn expand_generator(mechanic: &GeneratorMechanic, ctx: &Context) -> Option<Flow>
             return None;
         }
         return crate::energy::burner_generator_flow(
-            ctx.prototype,
             generator,
             default_quality_multiplier(ctx, &mechanic.generator.quality),
         );

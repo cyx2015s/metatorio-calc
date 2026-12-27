@@ -1,5 +1,5 @@
 //! Surface physical limits on energy candidates, including inlet temperatures
-//! outside the integer grid and item-dependent emissions on solid fuels.
+//! outside the integer grid and invalid solid-fuel generators.
 use super::*;
 use metatorio_data::FusionGeneratorComponent;
 
@@ -11,7 +11,7 @@ fn inspect(
 ) {
     if let Some(generator) = record.component::<BurnerGeneratorComponent>() {
         if selected.is_none()
-            && let Err(reason) = metatorio_core::energy::validate_burner_generator(store, generator)
+            && let Err(reason) = metatorio_core::energy::validate_burner_generator(generator)
         {
             report(format!(
                 "燃烧发电机 {} 未参与自动规划，{reason}。",

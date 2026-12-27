@@ -111,7 +111,7 @@ pub(super) fn check(
                         "使用固体燃料，不能指定流体或温度，请重选发电机以清空残留值",
                     ));
                 }
-                metatorio_core::energy::validate_burner_generator(store, burner).map_err(error)?;
+                metatorio_core::energy::validate_burner_generator(burner).map_err(error)?;
             }
         }
         _ => {}

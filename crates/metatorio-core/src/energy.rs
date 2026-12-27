@@ -164,20 +164,14 @@ fn burner_demand(source: &BurnerEnergySource) -> DualVar {
     }
 }
 
-/// 检查固体燃料发电机能否由现有按类别供能的模型准确表达。
-/// 燃料转换已经按物品结算燃尽产物，但物品身份不会随焦耳传给用能端。
-/// 即使某类物品倍率全部相同，用户也可以直接外供该类别的抽象能源。
-pub fn validate_burner_generator(
-    store: &PrototypeStore,
-    generator: &BurnerGeneratorComponent,
-) -> Result<(), &'static str> {
-    burner_generator_watts(store, generator).map(|_| ())
+/// Check the generator itself, independent of the fuels installed in the
+/// catalog. Expansion emits nominal pollution; a metered item conversion
+/// adjusts only the share of fuel actually assigned to this burner.
+pub fn validate_burner_generator(generator: &BurnerGeneratorComponent) -> Result<(), &'static str> {
+    burner_generator_watts(generator).map(|_| ())
 }
 
-fn burner_generator_watts(
-    store: &PrototypeStore,
-    generator: &BurnerGeneratorComponent,
-) -> Result<f64, &'static str> {
+fn burner_generator_watts(generator: &BurnerGeneratorComponent) -> Result<f64, &'static str> {
     let source = &generator.burner;
     let rated = generator.max_power_output.amount * 60.;
     if !rated.is_finite() || rated <= 0. {
@@ -200,26 +194,16 @@ fn burner_generator_watts(
     {
         return Err("没有有效的燃料槽或燃料类别");
     }
-    if source.emissions_per_minute.values().any(|&v| v != 0.)
-        && store.group(PrototypeGroup::Item).any(|r| {
-            r.component::<ItemComponent>().is_some_and(|item| {
-                item.fuel_emissions_multiplier != 1. && burner_item(store, source, &r.name).is_ok()
-            })
-        })
-    {
-        return Err("兼容燃料带有非 1 的排放倍率，按类别供能无法确定实际排放");
-    }
     Ok(watts)
 }
 
 /// Factorio 2.1.28 中品质同时缩放输出、燃烧室消耗和排放。
 /// 电口限流在品质之前生效，燃烧室排放随实际负载变化，电侧排放不生效。
 pub(crate) fn burner_generator_flow(
-    store: &PrototypeStore,
     generator: &BurnerGeneratorComponent,
     quality: f64,
 ) -> Option<Flow> {
-    let base = burner_generator_watts(store, generator).ok()?;
+    let base = burner_generator_watts(generator).ok()?;
     let source = &generator.burner;
     let watts = base * quality;
     let demand = watts / source.effectivity;

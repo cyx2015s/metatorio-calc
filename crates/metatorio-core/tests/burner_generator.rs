@@ -1,8 +1,9 @@
 //! Full-load generator flows. Fuel is bought by energy, but only the item
 //! conversion knows the name and quality of its spent product.
 use metatorio_core::{
-    Context, DualVar, GameState, GeneratorMechanic, IdWithQuality, Mechanic,
-    energy::validate_burner_generator, expand::expand,
+    Context, DualVar, GameState, GeneratorMechanic, IdWithQuality, ItemFuelMechanic, Mechanic,
+    energy::{burner_item, validate_burner_generator},
+    expand::expand,
 };
 use metatorio_data::{BurnerGeneratorComponent, store::PrototypeStore};
 use serde_json::{Value, json};
@@ -116,28 +117,67 @@ fn conflicting_fluid_state_and_invalid_burners_never_generate_free_power() {
         *d["burner-generator"]["unit"].pointer_mut(path).unwrap() = value;
         let store = PrototypeStore::load(&d).unwrap();
         let ctx = Context::new(&store, &game);
-        assert!(validate_burner_generator(&store, component(&store)).is_err());
+        assert!(validate_burner_generator(component(&store)).is_err());
         let row = Mechanic::Generator(generator("normal"));
         assert!(expand([(0, &row)], &ctx).variables.is_empty());
     }
 }
 
 #[test]
-fn only_matching_fuels_on_polluting_burners_require_an_emissions_choice() {
-    let mut d = data();
-    // Initially the dirty cell is incompatible because it leaves a residue.
-    let store = PrototypeStore::load(&d).unwrap();
-    validate_burner_generator(&store, component(&store)).unwrap();
-    d["burner-generator"]["unit"]["burner"]["burnt_inventory_size"] = json!(1);
-    let store = PrototypeStore::load(&d).unwrap();
-    let err = validate_burner_generator(&store, component(&store)).unwrap_err();
-    assert!(err.contains("排放倍率"));
-    // No anonymous energy source is guaranteed to use the cell, even if
-    // it is the only concrete fuel left.
-    d["item"].as_object_mut().unwrap().remove("coal");
-    let store = PrototypeStore::load(&d).unwrap();
-    assert!(validate_burner_generator(&store, component(&store)).is_err());
-    d["burner-generator"]["unit"]["burner"]["emissions_per_minute"]["pollution"] = json!(0);
-    let store = PrototypeStore::load(&d).unwrap();
-    validate_burner_generator(&store, component(&store)).unwrap();
+fn catalog_multipliers_preserve_generator_load_and_the_actual_spent_item() {
+    for (ash_slot, coal, emitted) in [
+        (false, true, 60.),
+        (true, true, 60.),
+        (true, false, 60.),
+        (true, false, 0.),
+    ] {
+        let mut d = data();
+        if !coal {
+            d["item"].as_object_mut().unwrap().remove("coal");
+        }
+        let burner = &mut d["burner-generator"]["unit"]["burner"];
+        burner["burnt_inventory_size"] = json!(u32::from(ash_slot));
+        burner["emissions_per_minute"]["pollution"] = json!(emitted);
+        let store = PrototypeStore::load(&d).unwrap();
+        let source = &component(&store).burner;
+        assert_eq!(burner_item(&store, source, "dirty-cell").is_ok(), ash_slot);
+        assert!(burner_item(&store, source, "other").is_err());
+
+        let game = GameState {
+            qualities: store.quality_order().to_vec(),
+            max_quality: 1,
+            ..Default::default()
+        };
+        let rare = |id| DualVar::Item(IdWithQuality::new(id, "rare"));
+        let cell = Mechanic::ItemFuel(ItemFuelMechanic {
+            item: IdWithQuality::new("dirty-cell", "rare"),
+        });
+        let unit = Mechanic::Generator(generator("rare"));
+        let expansion = expand([(0, &unit), (1, &cell)], &Context::new(&store, &game));
+        assert_eq!(expansion.variables.len(), 2);
+        let load = &expansion.variables[0].flow;
+        let supply = &expansion.variables[1].flow;
+        // No fuel has been assigned yet. Even the sole available item cannot
+        // alter nominal emissions: an abstract import is still possible.
+        assert!((load[&DualVar::Electricity] - 192_000.).abs() < 1e-8);
+        let demand = DualVar::ItemFuel {
+            category: vec!["chemical".into()],
+            has_burnt_result: ash_slot,
+        };
+        assert!((load[&demand] + 96_000.).abs() < 1e-8);
+        let air = DualVar::Pollution {
+            name: "pollution".into(),
+        };
+        assert!((load.get(&air).copied().unwrap_or_default() - emitted * 1.6 / 60.).abs() < 1e-12);
+        assert!(!supply.contains_key(&air));
+        assert_eq!(supply[&rare("dirty-cell")], -1.);
+        assert_eq!(supply[&rare("spent")], 1.);
+        assert_eq!(
+            supply[&DualVar::ItemFuelSupply {
+                category: vec!["chemical".into()],
+                has_burnt_result: true,
+            }],
+            1_200_000.
+        );
+    }
 }

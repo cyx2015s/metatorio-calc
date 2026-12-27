@@ -7,6 +7,9 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{analysis::AnalysisScope, *};
 use serde_json::{Value, json};
 
+#[path = "burner_generator/metered.rs"]
+mod metered;
+
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
 const U: UniverseId = UniverseId(3);
@@ -32,18 +35,31 @@ fn runtime(data: &Value, target: f64) -> Runtime {
 }
 
 fn with_target(data: &Value, flow: DualVar, target: f64) -> Runtime {
+    install(
+        data,
+        project(flow, target, DualVar::Item("charged".into()), 800.),
+    )
+}
+
+fn project(flow: DualVar, target: f64, source: DualVar, price: f64) -> ProjectDocument {
     let here = Location::planet("nauvis");
-    let source = DualVar::Item(IdWithQuality::from("charged"));
-    let mut rt = Runtime::from_document(serde_json::from_value(json!({"projects":[{
-        "id":P,"context_id":"power","settings":{"all_accessible":true},
+    serde_json::from_value(json!({
+        "id":P,"context_id":"power","settings":{"all_accessible":true,"solver":LpSolver::Highs},
         "planning":{"preserve_existing_mechanics":false},
         "factories":[{"id":F,"settings":{"planet":"nauvis"},"strict_source":true,
-            "external_inputs":[{"id":4,"flow":source,"penalty":800.}],
+            "external_inputs":[{"id":4,"flow":source,"penalty":price}],
             "targets":[{"id":5,"flow":flow,"amount":target}]}],
         "universes":[{"id":U,"strict_source":true,
-            "external_inputs":[{"id":6,"flow":LocatedDualVar::new(here.clone(),source),"penalty":800.}],
+            "external_inputs":[{"id":6,"flow":LocatedDualVar::new(here.clone(),source),"penalty":price}],
             "targets":[{"id":7,"flow":LocatedDualVar::new(here,flow),"amount":target}]}]
-    }]})).unwrap())
+    })).unwrap()
+}
+
+fn install(data: &Value, project: ProjectDocument) -> Runtime {
+    let mut rt = Runtime::from_document(AppDocument {
+        projects: vec![project],
+        ..Default::default()
+    })
     .unwrap();
     rt.install_context("power".into(), PrototypeStore::load(data).unwrap());
     rt
@@ -198,10 +214,9 @@ fn fuel_category_and_spent_slot_are_both_required() {
 }
 
 #[test]
-fn fuel_specific_pollution_is_explained_even_if_an_alternative_succeeds() {
+fn invalid_generator_is_explained_even_if_an_alternative_succeeds() {
     let mut d = data();
-    d["item"]["charged"]["fuel_emissions_multiplier"] = json!(2);
-    d["burner-generator"]["wheel"]["burner"]["emissions_per_minute"]["pollution"] = json!(1);
+    d["burner-generator"]["wheel"]["max_power_output"] = json!("0W");
     let mut rt = runtime(&d, 111_000_000.);
     for error in [
         rt.auto_plan(P, F).unwrap_err(),
@@ -209,7 +224,7 @@ fn fuel_specific_pollution_is_explained_even_if_an_alternative_succeeds() {
     ] {
         let message = error.to_string();
         assert!(
-            message.contains("wheel") && message.contains("排放倍率"),
+            message.contains("wheel") && message.contains("额定发电功率"),
             "{message}"
         );
     }
@@ -223,7 +238,7 @@ fn fuel_specific_pollution_is_explained_even_if_an_alternative_succeeds() {
             report
                 .planning_notices
                 .iter()
-                .any(|note| note.contains("wheel") && note.contains("排放倍率"))
+                .any(|note| note.contains("wheel") && note.contains("额定发电功率"))
         );
     }
 }

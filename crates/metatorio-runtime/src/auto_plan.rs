@@ -1023,7 +1023,7 @@ pub(crate) fn enumerate_energy(
             }
         }
         if let Some(generator) = record.component::<BurnerGeneratorComponent>()
-            && metatorio_core::energy::validate_burner_generator(store, generator).is_ok()
+            && metatorio_core::energy::validate_burner_generator(generator).is_ok()
         {
             // 物品、品质和燃尽产物由 ItemFuel 候选结算。发电机仅购买兼容的焦耳。
             out.push(Mechanic::Generator(metatorio_core::GeneratorMechanic {
