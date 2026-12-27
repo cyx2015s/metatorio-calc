@@ -343,16 +343,18 @@ fn a_hard_cap_cannot_disappear_or_migrate_to_the_replacement() {
     let mut rt = runtime("advanced", "oil-refinery", true, false);
     let ordinary = vec![cap(None)];
     let located = vec![cap(Some(Location::Space))];
-    rejected(rt.dispatch(factory(FactoryAction::SetBudgets {
-        budgets: ordinary.clone(),
-        expected: None,
-        plan: None,
-    })));
-    rejected(rt.dispatch(universe(UniverseAction::SetBudgets {
-        budgets: located.clone(),
-        expected: None,
-        plan: None,
-    })));
+    rejected(rt.dispatch(factory(FactoryAction::SetBudgets(
+        metatorio_runtime::BudgetEdit {
+            budgets: ordinary.clone(),
+            expected: None,
+        },
+    ))));
+    rejected(rt.dispatch(universe(UniverseAction::SetBudgets(
+        metatorio_runtime::BudgetEdit {
+            budgets: located.clone(),
+            expected: None,
+        },
+    ))));
     // Imported project bypasses editor validation, but execution must still fail.
     let mut doc = rt.state().read_snapshot().export_document();
     doc.projects[0].factories[0].budgets = ordinary;

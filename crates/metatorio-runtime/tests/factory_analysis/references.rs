@@ -143,11 +143,10 @@ fn a_known_unused_quality_is_zero_but_a_typo_never_is() {
             rt.dispatch(AppMessage::Factory {
                 project: PROJECT,
                 factory: FACTORY,
-                action: FactoryAction::SetBudgets {
+                action: FactoryAction::SetBudgets(metatorio_runtime::BudgetEdit {
                     expected: None,
                     budgets: vec![invalid],
-                    plan: None,
-                },
+                }),
             }),
             name,
         );

@@ -101,7 +101,9 @@ fn sealed_frontier_apply_preserves_earlier_budgets_and_avoids_reprojection() {
         let rt = Mutex::new(tables());
         let task = rt.lock().unwrap().analysis_task(P, target).unwrap();
         let snapshot = task.resolve().unwrap();
-        let report = snapshot.analyze(false, &query, |_, _| {}).unwrap();
+        let run = snapshot
+            .analyze_run(false, query.clone(), |_, _| {})
+            .unwrap();
         let mut live = rt.lock().unwrap();
         let previous = vec![Budget {
             metric: Indicator::Machines,
@@ -111,17 +113,14 @@ fn sealed_frontier_apply_preserves_earlier_budgets_and_avoids_reprojection() {
         }];
         let original = live.input_version();
         COPIES.set(0);
-        let error = snapshot
-            .apply_with_expected_budgets(&mut live, false, &query, &report, 0, Some(previous))
-            .unwrap_err();
+        let commit = run.prepare_point(0, Some(previous)).unwrap();
+        let error = commit(&mut live).unwrap_err();
         assert_eq!(crate::Diagnostic::from(error).code, "stale-budgets");
         assert_eq!(live.input_version(), original);
         assert_eq!(COPIES.get(), 0, "unchanged {target:?}");
         rename_sibling(&mut live);
         COPIES.set(0);
-        let written = snapshot
-            .apply(&mut live, false, &query, &report, 0)
-            .unwrap();
+        let written = run.apply(&mut live, 0).unwrap();
         assert!(written.changed);
         assert_eq!(COPIES.get(), 0, "after sibling edit {target:?}");
         assert_eq!(
@@ -138,14 +137,10 @@ fn sealed_frontier_apply_preserves_earlier_budgets_and_avoids_reprojection() {
                 .is_empty()
         );
         assert!(
-            !snapshot.current(&live),
+            !run.report_check(&live)(),
             "same inputs after undo are still a new lifetime"
         );
-        assert!(
-            snapshot
-                .apply(&mut live, false, &query, &report, 0)
-                .is_err()
-        );
+        assert!(run.apply(&mut live, 0).is_err());
     }
 }
 

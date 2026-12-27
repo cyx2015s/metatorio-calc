@@ -994,19 +994,17 @@ fn solve_stamps_cover_both_scope_types_without_touching_unaffected_siblings() {
     );
     let budgets = || serde_json::from_value(json!([{"metric":"machines","max":2}])).unwrap();
     edit(
-        here(FactoryAction::SetBudgets {
+        here(FactoryAction::SetBudgets(metatorio_runtime::BudgetEdit {
             budgets: budgets(),
             expected: None,
-            plan: None,
-        }),
+        })),
         local,
     );
     edit(
-        there(UniverseAction::SetBudgets {
+        there(UniverseAction::SetBudgets(metatorio_runtime::BudgetEdit {
             budgets: budgets(),
             expected: None,
-            plan: None,
-        }),
+        })),
         remote,
     );
     edit(

@@ -7,9 +7,48 @@ use crate::document::UniverseMechanicEntry;
 use read::{ReadContent, ReadRow, ReadScope};
 
 #[derive(Default)]
-pub(in crate::state) struct Applied {
-    pub changed: bool,
-    pub created: Vec<MechanicId>,
+struct Applied {
+    changed: bool,
+    created: Vec<MechanicId>,
+}
+
+impl RuntimeState {
+    /// 自动规划按严格供给求解。行选择、严格供给和前沿折点的预算
+    /// 共享同一个工作副本，任何一项失败都不能留下历史或输出命令。
+    pub(crate) fn commit_plan(
+        &mut self,
+        project: ProjectId,
+        plan: ProductionPlan,
+        store: &PrototypeStore,
+        limits: Option<crate::BudgetEdit>,
+    ) -> Result<DispatchResult, RuntimeError> {
+        let mut edit = self.transaction();
+        let (scope, rows, mut label) = match plan {
+            ProductionPlan::Factory(id, plan) => (
+                AnalysisScope::Factory(id),
+                edit.install_factory_plan(project, id, plan, store)?,
+                "自动规划",
+            ),
+            ProductionPlan::Universe(id, plan) => (
+                AnalysisScope::Universe(id),
+                edit.install_universe_plan(project, id, plan, store)?,
+                "宇宙自动规划",
+            ),
+        };
+        let mut changed = rows.changed;
+        if let Some(limits) = limits {
+            crate::validate::validate_budgets(
+                store,
+                &limits.budgets,
+                matches!(scope, AnalysisScope::Universe(_)),
+            )?;
+            changed |= edit.set_budgets(project, scope, limits)?;
+            label = "应用工厂预算与前沿方案";
+        }
+        let mut outcome = Outcome::solve_if(changed, project, scope);
+        outcome.created.mechanics = rows.created;
+        edit.commit_edit(outcome, label, Some(store))
+    }
 }
 
 impl<'a> ReadRow<'a> {
@@ -97,12 +136,12 @@ fn select<M: Configuration>(
 }
 
 impl Edit<'_> {
-    pub(in crate::state) fn install_factory_plan(
+    fn install_factory_plan(
         &mut self,
         project: ProjectId,
         factory: FactoryId,
         plan: Vec<Mechanic>,
-        store: Option<&PrototypeStore>,
+        store: &PrototypeStore,
     ) -> Result<Applied, RuntimeError> {
         let target = AnalysisScope::Factory(factory);
         let selection = self.selection(
@@ -122,12 +161,12 @@ impl Edit<'_> {
         })
     }
 
-    pub(in crate::state) fn install_universe_plan(
+    fn install_universe_plan(
         &mut self,
         project: ProjectId,
         universe: UniverseId,
         plan: Vec<LocatedMechanic>,
-        store: Option<&PrototypeStore>,
+        store: &PrototypeStore,
     ) -> Result<Applied, RuntimeError> {
         let target = AnalysisScope::Universe(universe);
         let selection = self.selection(
@@ -151,7 +190,7 @@ impl Edit<'_> {
         &self,
         project: ProjectId,
         target: AnalysisScope,
-        store: Option<&PrototypeStore>,
+        store: &PrototypeStore,
         plan: &[M],
         validate: impl Fn(&PrototypeStore, &M) -> Result<(), RuntimeError>,
         matches: impl Fn(&M, ReadRow<'_>) -> bool,
@@ -159,7 +198,7 @@ impl Edit<'_> {
         let owner = self.world.owner(project, Some(target))?;
         let rows = ReadScope::at(&self.world, owner);
         let preserve = *rows.setting::<crate::settings::fields::PreserveExistingMechanics>()?;
-        if let Some(store) = store.filter(|s| s.restrictions().is_some()) {
+        if store.restrictions().is_some() {
             crate::validate::scope_profile(store, rows, preserve)?;
             for m in plan {
                 validate(store, m)?;
@@ -250,28 +289,5 @@ impl Edit<'_> {
         set_order::<MechanicId>(w, owner, order);
         quality::rebuild(w, owner, true, false);
         created
-    }
-
-    pub(in crate::state) fn replace_rows(
-        &mut self,
-        project: ProjectId,
-        factory: FactoryId,
-        mechanics: Vec<Mechanic>,
-    ) -> Result<Outcome, RuntimeError> {
-        let target = AnalysisScope::Factory(factory);
-        let owner = self.world.owner(project, Some(target))?;
-        if mechanics.is_empty() && order::<MechanicId>(self.ecs(), owner).is_empty() {
-            return Ok(Outcome::none());
-        }
-        let mut outcome = Outcome::solve(project, target);
-        let selected = vec![None; mechanics.len()];
-        outcome.created.mechanics =
-            self.replace_selected(owner, mechanics, selected, |id, mechanic| MechanicEntry {
-                id,
-                mechanic,
-                enabled: true,
-            });
-        self.rows_changed(target, owner, true);
-        Ok(outcome)
     }
 }

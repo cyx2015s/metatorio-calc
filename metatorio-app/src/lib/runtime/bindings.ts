@@ -1309,6 +1309,23 @@ export type BoilerMechanic_Serialize = {
 
 export type Budget = Budget_Serialize | Budget_Deserialize;
 
+/**  同时提交预算与可选的草稿基线。前沿方案由运行时保管，只接受折点编号。 */
+export type BudgetEdit = BudgetEdit_Serialize | BudgetEdit_Deserialize;
+
+/**  同时提交预算与可选的草稿基线。前沿方案由运行时保管，只接受折点编号。 */
+export type BudgetEdit_Deserialize = {
+	budgets: Budget_Deserialize[],
+	/**  草稿开始时的预算。提供时在同一事务内检查，避免覆盖其它客户端的编辑。 */
+	expected?: Budget_Deserialize[] | null,
+};
+
+/**  同时提交预算与可选的草稿基线。前沿方案由运行时保管，只接受折点编号。 */
+export type BudgetEdit_Serialize = {
+	budgets: Budget_Serialize[],
+	/**  草稿开始时的预算。提供时在同一事务内检查，避免覆盖其它客户端的编辑。 */
+	expected?: Budget_Serialize[],
+};
+
 export type BudgetPrice = BudgetPrice_Serialize | BudgetPrice_Deserialize;
 
 export type BudgetPrice_Deserialize = {
@@ -2003,13 +2020,7 @@ export type ExternalPrice<F> = {
 export type FactoryAction = FactoryAction_Serialize | FactoryAction_Deserialize;
 
 /**  对某个工厂文档的改动。 */
-export type FactoryAction_Deserialize =
-/**  一次提交一组预算。只有运行时校验过的前沿快照可以携带候选机制。 */
-({ "set-budgets": {
-	budgets: Budget_Deserialize[],
-	/**  草稿开始时的预算。提供时在同一事务内检查，避免覆盖其它客户端的编辑。 */
-	expected?: Budget_Deserialize[] | null,
-} }) & { "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-name": {
+export type FactoryAction_Deserialize = ({ "set-budgets": BudgetEdit_Deserialize }) & { "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-name": {
 	name: string,
 } }) & { "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-strict-source": {
 	strict: boolean,
@@ -2021,13 +2032,7 @@ export type FactoryAction_Deserialize =
 } }) & { "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; solve?: never; target?: never } | ({ cleanup: CleanupAction }) & { "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ solve: SolveAction }) & { "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; target?: never };
 
 /**  对某个工厂文档的改动。 */
-export type FactoryAction_Serialize =
-/**  一次提交一组预算。只有运行时校验过的前沿快照可以携带候选机制。 */
-({ "set-budgets": {
-	budgets: Budget_Serialize[],
-	/**  草稿开始时的预算。提供时在同一事务内检查，避免覆盖其它客户端的编辑。 */
-	expected?: Budget_Serialize[],
-} }) & { "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-name": {
+export type FactoryAction_Serialize = ({ "set-budgets": BudgetEdit_Serialize }) & { "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-name": {
 	name: string,
 } }) & { "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-strict-source": {
 	strict: boolean,
@@ -5219,13 +5224,7 @@ export type TimeScale = "seconds" | "minutes" | "hours";
 export type UniverseAction = UniverseAction_Serialize | UniverseAction_Deserialize;
 
 /**  宇宙工厂的动作。 */
-export type UniverseAction_Deserialize =
-/**  一次提交一组预算。只有运行时校验过的前沿快照可以携带候选机制。 */
-({ "set-budgets": {
-	budgets: Budget_Deserialize[],
-	/**  草稿开始时的预算。提供时在同一事务内检查，避免覆盖其它客户端的编辑。 */
-	expected?: Budget_Deserialize[] | null,
-} }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; solve?: never; target?: never } | ({ solve: SolveAction }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; target?: never } | ({ cleanup: CleanupAction }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; mechanic?: never; solve?: never; target?: never } | ({ "external-input": ExternalInputAction_Deserialize<LocatedDualVar_Deserialize> }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; solve?: never; target?: never } | ({ target: TargetAction_Deserialize<LocatedDualVar_Deserialize> }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "target-expression": TargetExpressionAction_Deserialize<LocatedDualVar_Deserialize> }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never; target?: never } |
+export type UniverseAction_Deserialize = ({ "set-budgets": BudgetEdit_Deserialize }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; solve?: never; target?: never } | ({ solve: SolveAction }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; target?: never } | ({ cleanup: CleanupAction }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; mechanic?: never; solve?: never; target?: never } | ({ "external-input": ExternalInputAction_Deserialize<LocatedDualVar_Deserialize> }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; solve?: never; target?: never } | ({ target: TargetAction_Deserialize<LocatedDualVar_Deserialize> }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "target-expression": TargetExpressionAction_Deserialize<LocatedDualVar_Deserialize> }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never; target?: never } |
 /**  与普通工厂共用相同的行身份、排序与编辑历史。 */
 ({ "mechanic-list": MechanicListAction_Deserialize }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "external-input"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; solve?: never; target?: never } |
 /**  添加一个星球 -> 太空的火箭发运。 */
@@ -5252,13 +5251,7 @@ export type UniverseAction_Deserialize =
 } }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; solve?: never; target?: never };
 
 /**  宇宙工厂的动作。 */
-export type UniverseAction_Serialize =
-/**  一次提交一组预算。只有运行时校验过的前沿快照可以携带候选机制。 */
-({ "set-budgets": {
-	budgets: Budget_Serialize[],
-	/**  草稿开始时的预算。提供时在同一事务内检查，避免覆盖其它客户端的编辑。 */
-	expected?: Budget_Serialize[],
-} }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; solve?: never; target?: never } | ({ solve: SolveAction }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; target?: never } | ({ cleanup: CleanupAction }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; mechanic?: never; solve?: never; target?: never } | ({ "external-input": ExternalInputAction_Serialize<LocatedDualVar_Serialize> }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; solve?: never; target?: never } | ({ target: TargetAction_Serialize<LocatedDualVar_Serialize> }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "target-expression": TargetExpressionAction_Serialize<LocatedDualVar_Serialize> }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never; target?: never } |
+export type UniverseAction_Serialize = ({ "set-budgets": BudgetEdit_Serialize }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; solve?: never; target?: never } | ({ solve: SolveAction }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; target?: never } | ({ cleanup: CleanupAction }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; mechanic?: never; solve?: never; target?: never } | ({ "external-input": ExternalInputAction_Serialize<LocatedDualVar_Serialize> }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; solve?: never; target?: never } | ({ target: TargetAction_Serialize<LocatedDualVar_Serialize> }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "target-expression": TargetExpressionAction_Serialize<LocatedDualVar_Serialize> }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "external-input"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never; target?: never } |
 /**  与普通工厂共用相同的行身份、排序与编辑历史。 */
 ({ "mechanic-list": MechanicListAction_Serialize }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "external-input"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; solve?: never; target?: never } |
 /**  添加一个星球 -> 太空的火箭发运。 */

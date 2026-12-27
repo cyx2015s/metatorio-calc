@@ -5,7 +5,7 @@ use super::{
 };
 use metatorio_runtime::DispatchResult;
 use metatorio_runtime::analysis::{
-    AnalysisReport, AnalysisRequest, AnalysisResult, AnalysisSnapshot, Budget,
+    AnalysisReport, AnalysisRequest, AnalysisResult, AnalysisRun, AnalysisSnapshot, Budget,
 };
 use metatorio_solver::control::CancellationToken;
 use std::{
@@ -19,16 +19,10 @@ mod quotes;
 pub use quotes::recipe_quote_window;
 pub(crate) use quotes::{PriceMode, Read as QuoteRead, read_quotes};
 
-struct Preview {
-    request: AnalysisRequest,
-    snapshot: metatorio_runtime::solve::FixedSnapshot<AnalysisSnapshot>,
-    report: AnalysisReport,
-}
-
 #[derive(Default)]
 pub(super) struct AnalysisJobs {
     active: HashMap<String, CancellationToken>,
-    previews: VecDeque<(String, Arc<Preview>)>,
+    previews: VecDeque<(String, Arc<AnalysisRun>)>,
     quotes: VecDeque<(String, Arc<quotes::Book>)>,
 }
 
@@ -275,18 +269,18 @@ async fn run_activity_task<T: Send + 'static>(
 }
 
 fn evaluate(
-    snapshot: &AnalysisSnapshot,
-    request: &AnalysisRequest,
+    snapshot: metatorio_runtime::solve::FixedSnapshot<AnalysisSnapshot>,
+    request: AnalysisRequest,
     inspectors: Result<&metatorio_insights::Inspectors, &str>,
     progress: impl FnMut(usize, usize),
-) -> Result<AnalysisReport, String> {
-    let mut report = snapshot
-        .analyze(request.candidates, &request.query, progress)
+) -> Result<AnalysisRun, String> {
+    let mut run = snapshot
+        .analyze_run(request.candidates, request.query, progress)
         .map_err(|e| e.to_string())?;
-    if matches!(report.result, AnalysisResult::Frontier(_)) {
-        inspectors?.inspect_snapshot(snapshot, request.candidates, &mut report)?;
+    if matches!(run.report().result, AnalysisResult::Frontier(_)) {
+        inspectors?.inspect_run(&mut run)?;
     }
-    Ok(report)
+    Ok(run)
 }
 
 pub async fn analyze_factory(
@@ -316,12 +310,12 @@ pub async fn analyze_factory(
     let worker = host.clone();
     let token = running.token.clone();
     let job = run_id.clone();
-    let (snapshot, request, report) = tokio::task::spawn_blocking(move || {
+    let result = tokio::task::spawn_blocking(move || {
         let snapshot = task.resolve().map_err(|e| e.to_string())?;
         let result = token.scope(|| {
             evaluate(
-                &snapshot,
-                &request,
+                snapshot,
+                request,
                 inspections.as_deref().map_err(String::as_str),
                 |step, budget| {
                     emit(
@@ -336,25 +330,23 @@ pub async fn analyze_factory(
                 },
             )
         });
-        Ok::<_, String>((snapshot, request, result))
+        Ok::<_, String>(result)
     })
     .await
     .map_err(|e| format!("分析线程异常：{e}"))??;
     if running.token.is_cancelled() {
         return Err("分析已取消".into());
     }
-    let report = report?;
-    let frontier = matches!(report.result, AnalysisResult::Frontier(_));
-    let current = with_runtime(state, |r| Ok(snapshot.report_check(r, frontier)))?;
+    let run = result?;
+    let current = with_runtime(state, |r| Ok(run.report_check(r)))?;
     if !current() {
         return Err("工厂、项目或游戏数据已变化，已丢弃过期结果".into());
     }
-    if frontier {
-        let preview = Preview {
-            snapshot,
-            request,
-            report: report.clone(),
-        };
+    if !matches!(run.report().result, AnalysisResult::Frontier(_)) {
+        return Ok(run.into_report());
+    }
+    let report = run.report().clone();
+    {
         let mut jobs = state.analyses.lock().map_err(|_| "分析任务锁已损坏")?;
         if running.token.is_cancelled() {
             return Err("分析已取消".into());
@@ -362,7 +354,7 @@ pub async fn analyze_factory(
         if jobs.previews.len() >= 4 {
             jobs.previews.pop_front();
         }
-        jobs.previews.push_back((run_id.clone(), Arc::new(preview)));
+        jobs.previews.push_back((run_id.clone(), Arc::new(run)));
     }
     Ok(report)
 }
@@ -393,11 +385,11 @@ pub(crate) fn inspect_frontier(
             .map(|(_, preview)| Arc::clone(preview))
             .ok_or("预览已过期，请重新计算")?
     };
-    let current = with_runtime(state, |r| Ok(preview.snapshot.report_check(r, true)))?;
+    let current = with_runtime(state, |r| Ok(preview.report_check(r)))?;
     if !current() {
         return Err("工厂、项目或游戏数据已变化，请重新计算".into());
     }
-    let AnalysisResult::Frontier(frontier) = &preview.report.result else {
+    let AnalysisResult::Frontier(frontier) = &preview.report().result else {
         return Err("此结果没有前沿折点".into());
     };
     frontier
@@ -421,7 +413,7 @@ pub async fn apply_frontier(
             .iter()
             .position(|(id, _)| id == run_id)
             .ok_or("预览已过期，请重新计算")?;
-        let AnalysisResult::Frontier(frontier) = &jobs.previews[position].1.report.result else {
+        let AnalysisResult::Frontier(frontier) = &jobs.previews[position].1.report().result else {
             return Err("只有前沿方案可以应用".into());
         };
         if index >= frontier.points.len() {
@@ -429,20 +421,11 @@ pub async fn apply_frontier(
         }
         jobs.previews.remove(position).unwrap().1
     };
+    let commit = preview
+        .prepare_point(index, expected)
+        .map_err(|e| e.to_string())?;
     // Checking the snapshot and committing its transaction share one runtime lock.
-    let outcome = with_runtime(state, |runtime| {
-        preview
-            .snapshot
-            .apply_with_expected_budgets(
-                runtime,
-                preview.request.candidates,
-                &preview.request.query,
-                &preview.report,
-                index,
-                expected,
-            )
-            .map_err(|e| e.to_string())
-    })?;
+    let outcome = with_runtime(state, |runtime| commit(runtime).map_err(|e| e.to_string()))?;
     finish_dispatch(host, outcome, None).await
 }
 

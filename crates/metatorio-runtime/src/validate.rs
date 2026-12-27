@@ -68,7 +68,7 @@ fn validate_location(
     }
 }
 
-fn validate_budgets(
+pub(crate) fn validate_budgets(
     store: &PrototypeStore,
     budgets: &[crate::analysis::Budget],
     located: bool,
@@ -180,7 +180,7 @@ fn validate_universe(
         require_flow(store, &flow.flow)
     };
     match action {
-        UniverseAction::SetBudgets { budgets, .. } => validate_budgets(store, budgets, true),
+        UniverseAction::SetBudgets(edit) => validate_budgets(store, &edit.budgets, true),
         UniverseAction::MechanicList(action) => validate_list(store, action, true),
         UniverseAction::SetMechanicLocation { location, .. } => validate_location(store, location),
         UniverseAction::AddRocketExport { location, item }
@@ -497,7 +497,7 @@ pub(crate) fn validate_beacon_plan(
 
 fn validate_factory(store: &PrototypeStore, action: &FactoryAction) -> Result<(), RuntimeError> {
     match action {
-        FactoryAction::SetBudgets { budgets, .. } => validate_budgets(store, budgets, false),
+        FactoryAction::SetBudgets(edit) => validate_budgets(store, &edit.budgets, false),
         FactoryAction::Context(context) => match context {
             FactoryContextAction::SetPlanet { planet } => match planet {
                 Some(planet) => require(store, PrototypeGroup::Planet, "星球", planet),

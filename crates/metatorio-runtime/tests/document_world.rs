@@ -474,28 +474,42 @@ fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
     f.mechanics[1].id = M;
     f.mechanics[1].enabled = false;
     let plan: Vec<_> = f.mechanics.iter().map(|e| e.mechanic.clone()).collect();
-    let mut state = RuntimeState::new(doc.clone()).unwrap();
-    let first = state
-        .child_entity(state.scope_entity(P, HERE).unwrap(), M)
+    let mut rt = Runtime::from_document(doc.clone()).unwrap();
+    rt.install_context(
+        "game".into(),
+        metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
+    );
+    rt.set_active_context(Some("game".into()));
+    let first = rt
+        .state()
+        .child_entity(rt.state().scope_entity(P, HERE).unwrap(), M)
         .unwrap();
-    let base = state.revision;
-    state.apply_auto_plan(P, F, plan.clone()).unwrap();
+    let base = rt.state().revision;
+    rt.factory_task(P, F)
+        .unwrap()
+        .resolve()
+        .unwrap()
+        .publish(&mut rt, plan.clone())
+        .unwrap();
     assert!(matches!(
-        state.sync_document(Some(base)).update,
+        rt.state().sync_document(Some(base)).update,
         state::DocumentUpdate::FactoryRow { index: 1, entry, .. } if entry.enabled && entry.mechanic == plan[1]
     ));
-    let rows = state.read_scope(P, HERE).unwrap();
+    let rows = rt.state().read_scope(P, HERE).unwrap();
     assert_eq!(rows.row(1).local(), Some(plan[1].components()));
     assert!(rows.rows().all(|r| r.enabled));
-    assert!(state.world().get::<Changed>(first).is_none());
-    state.undo().unwrap();
-    assert_eq!(state.read_snapshot().export_document(), doc);
-    state.redo().unwrap();
+    assert!(rt.state().world().get::<Changed>(first).is_none());
+    rt.undo().unwrap();
+    assert_eq!(rt.state().read_snapshot().export_document(), doc);
+    rt.redo().unwrap();
     assert_eq!(
-        state.read_scope(P, HERE).unwrap().row(1).local(),
+        rt.state().read_scope(P, HERE).unwrap().row(1).local(),
         Some(plan[1].components())
     );
-    assert_eq!(state.world().get::<Enabled>(first), Some(&Enabled(true)));
+    assert_eq!(
+        rt.state().world().get::<Enabled>(first),
+        Some(&Enabled(true))
+    );
 }
 
 #[test]

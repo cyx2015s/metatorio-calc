@@ -134,9 +134,9 @@ fn signed_coefficient_prices_a_column_missing_from_the_current_factory() {
 fn frontier_apply_reload_undo_redo_and_store_replacement() {
     let mut rt = fixture();
     let before = rt.state().read_snapshot();
-    let s = snapshot(&rt);
     let q = frontier(Indicator::Linear(Box::new(definition())), vec![]);
-    let report = s.analyze(false, &q, |_, _| {}).unwrap();
+    let run = start(&rt, AnalysisScope::Factory(FACTORY), false, q);
+    let report = run.report();
     let AnalysisResult::Frontier(f) = &report.result else {
         panic!()
     };
@@ -144,9 +144,9 @@ fn frontier_apply_reload_undo_redo_and_store_replacement() {
     close(f.points[0].x, 5.);
     close(f.points[1].x, 10.);
     close(f.points[1].exchange.unwrap(), 1.8);
-    s.apply(&mut rt, false, &q, &report, 0).unwrap();
-    assert!(!s.current(&rt));
-    assert!(s.apply(&mut rt, false, &q, &report, 1).is_err());
+    run.apply(&mut rt, 0).unwrap();
+    assert!(!run.report_check(&rt)());
+    assert!(run.apply(&mut rt, 1).is_err());
     let applied = rt.state().read_snapshot().export_document();
     let json = serde_json::to_string(&applied).unwrap();
     let restored: AppDocument = serde_json::from_str(&json).unwrap();
@@ -188,11 +188,10 @@ fn frontier_rejects_edits_that_predate_its_snapshot_in_both_scopes() {
             rt.dispatch(AppMessage::Universe {
                 project: PROJECT,
                 universe: UNIVERSE,
-                action: UniverseAction::SetBudgets {
+                action: UniverseAction::SetBudgets(metatorio_runtime::BudgetEdit {
                     expected: None,
                     budgets: vec![bound(metric.clone(), 7.5)],
-                    plan: None,
-                },
+                }),
             })
             .unwrap();
             AnalysisScope::Universe(UNIVERSE)
@@ -204,17 +203,15 @@ fn frontier_rejects_edits_that_predate_its_snapshot_in_both_scopes() {
         let revision = rt.state().revision;
         // The axis is valid, but the draft predates the 7.5 hard limit.
         let q = frontier(Indicator::Linear(Box::new(metric)), vec![]);
-        let s = rt.analysis_snapshot(PROJECT, scope).unwrap();
-        let report = s.analyze(false, &q, |_, _| {}).unwrap();
-        assert!(s.current(&rt));
-        let error = s
-            .apply_with_expected_budgets(&mut rt, false, &q, &report, 1, Some(vec![]))
-            .unwrap_err();
+        let run = start(&rt, scope, false, q);
+        assert!(run.report_check(&rt)());
+        let commit = run.prepare_point(1, Some(vec![])).unwrap();
+        let error = commit(&mut rt).unwrap_err();
         assert_eq!(Diagnostic::from(error).code, "stale-budgets");
         assert_untouched(&rt, &edited);
         assert_eq!(rt.state().revision, revision);
         // Explicit replacement remains available to callers without a draft.
-        s.apply(&mut rt, false, &q, &report, 1).unwrap();
+        run.apply(&mut rt, 1).unwrap();
         assert_ne!(
             rt.state().read_snapshot().export_document(),
             edited.export_document()
@@ -239,11 +236,10 @@ fn located_terms_are_validated_and_used_in_universe_planning() {
     let set = |d| AppMessage::Universe {
         project: PROJECT,
         universe: UNIVERSE,
-        action: UniverseAction::SetBudgets {
+        action: UniverseAction::SetBudgets(metatorio_runtime::BudgetEdit {
             expected: None,
             budgets: vec![bound(d, 7.5)],
-            plan: None,
-        },
+        }),
     };
     assert!(rt.dispatch(set(d.clone())).is_err());
     for t in &mut d.terms {
@@ -357,11 +353,10 @@ fn unknown_fields_versions_and_conflicting_definitions_cannot_change_history() {
             rt.dispatch(AppMessage::Factory {
                 project: PROJECT,
                 factory: FACTORY,
-                action: FactoryAction::SetBudgets {
+                action: FactoryAction::SetBudgets(metatorio_runtime::BudgetEdit {
                     expected: None,
                     budgets: vec![budget],
-                    plan: None
-                }
+                })
             })
             .is_err(),
             "case {change}"
@@ -384,11 +379,10 @@ fn unknown_fields_versions_and_conflicting_definitions_cannot_change_history() {
         rt.dispatch(AppMessage::Factory {
             project: PROJECT,
             factory: FACTORY,
-            action: FactoryAction::SetBudgets {
+            action: FactoryAction::SetBudgets(metatorio_runtime::BudgetEdit {
                 expected: None,
                 budgets: vec![original, b],
-                plan: None
-            }
+            })
         })
         .is_err()
     );
@@ -427,11 +421,10 @@ fn offline_import_and_conflicting_editor_commits_are_atomic() {
         rt.dispatch(AppMessage::Universe {
             project: PROJECT,
             universe: UNIVERSE,
-            action: UniverseAction::SetBudgets {
+            action: UniverseAction::SetBudgets(metatorio_runtime::BudgetEdit {
                 expected: None,
                 budgets: vec![b.clone()],
-                plan: None
-            }
+            })
         })
         .is_err()
     );
@@ -439,11 +432,7 @@ fn offline_import_and_conflicting_editor_commits_are_atomic() {
     let commit = |expected, budgets| AppMessage::Factory {
         project: PROJECT,
         factory: FACTORY,
-        action: FactoryAction::SetBudgets {
-            expected,
-            budgets,
-            plan: None,
-        },
+        action: FactoryAction::SetBudgets(metatorio_runtime::BudgetEdit { expected, budgets }),
     };
     rt.dispatch(commit(Some(vec![]), vec![b.clone()])).unwrap();
     let current = rt.state().read_snapshot();
@@ -516,11 +505,10 @@ fn unknown_filters_and_unrepresentable_coefficients_do_not_become_free() {
             rt.dispatch(AppMessage::Factory {
                 project: PROJECT,
                 factory: FACTORY,
-                action: FactoryAction::SetBudgets {
+                action: FactoryAction::SetBudgets(metatorio_runtime::BudgetEdit {
                     expected: None,
                     budgets: vec![bound(d, 0.)],
-                    plan: None
-                }
+                })
             })
             .is_err()
         );

@@ -4,7 +4,8 @@
 use ecs_app::{Slot, Slots, order::Node};
 pub use metatorio_runtime::analysis::InspectionFact;
 use metatorio_runtime::analysis::{
-    AnalysisReport, AnalysisResult, AnalysisScope, PlanInspection, PlanUsage, SupplyUsage,
+    AnalysisReport, AnalysisResult, AnalysisRun, AnalysisScope, PlanInspection, PlanUsage,
+    SupplyUsage,
 };
 
 use metatorio_runtime::{
@@ -146,96 +147,85 @@ impl Inspectors {
         report: &mut AnalysisReport,
         settings: &LocalSettings,
     ) -> Result<(), String> {
-        self.inspect_point_set(scope, candidates, report, settings, None)
-    }
-
-    /// Live hosts always supply the snapshot used to produce the result.
-    /// Derive the scope, effective settings and prototypes from that one source.
-    pub fn inspect_snapshot(
-        &self,
-        snapshot: &metatorio_runtime::analysis::AnalysisSnapshot,
-        candidates: bool,
-        report: &mut AnalysisReport,
-    ) -> Result<(), String> {
-        use metatorio_runtime::analysis::AnalysisSnapshot;
-        let (scope, revision, store) = match snapshot {
-            AnalysisSnapshot::Factory(f) => {
-                (AnalysisScope::Factory(f.factory), f.revision, &f.store)
-            }
-            AnalysisSnapshot::Universe(u) => (
-                AnalysisScope::Universe(u.universe_doc.id),
-                u.revision,
-                &u.store,
-            ),
-        };
-        if revision != report.revision {
-            return Err("分析结果与工程快照版本不一致".into());
-        }
-        self.inspect_point_set(
-            scope,
-            candidates,
-            report,
-            snapshot.inspection_settings(),
-            Some(store),
-        )
-    }
-
-    fn inspect_point_set(
-        &self,
-        scope: AnalysisScope,
-        candidates: bool,
-        report: &mut AnalysisReport,
-        settings: &LocalSettings,
-        catalog: Option<&PrototypeCatalog>,
-    ) -> Result<(), String> {
         let AnalysisResult::Frontier(frontier) = &mut report.result else {
             return Ok(());
         };
         for point in &mut frontier.points {
-            let view = PointViewV1 {
+            point.inspections = self.inspect_point(PointViewV1 {
                 scope,
                 candidates,
                 revision: report.revision,
                 cost: point.cost,
                 mechanics: &point.mechanics,
                 supplies: &point.supplies,
-                catalog,
+                catalog: None,
                 settings,
-            };
-            let mut results = Vec::new();
-            for NamedInspector { id, inspector } in &self.providers {
-                metatorio_solver::control::check_cancelled()?;
-                let output = inspector.inspect(&view).and_then(|output| {
-                    if let Some(f) = &output
-                        && (f.title.trim().is_empty()
-                            || f.facts.iter().any(|m| {
-                                m.label.trim().is_empty()
-                                    || m.unit.trim().is_empty()
-                                    || !m.value.is_finite()
-                            }))
-                    {
-                        return Err("分析插件返回了无效的数值、单位或标签".into());
-                    }
-                    Ok(output)
-                });
-                let finding = match output {
-                    Ok(None) => continue,
-                    Ok(Some(data)) => data,
-                    Err(message) => Findings {
-                        title: format!("{id} 分析失败"),
-                        facts: Vec::new(),
-                        notes: vec![message],
-                    },
-                };
-                results.push(PlanInspection {
-                    id: id.clone(),
-                    title: finding.title,
-                    facts: finding.facts,
-                    notes: finding.notes,
-                });
-            }
-            point.inspections = results;
+            })?;
         }
         metatorio_solver::control::check_cancelled()
+    }
+
+    /// Live annotations can read only the actual source and values of each point.
+    pub fn inspect_run(&self, run: &mut AnalysisRun) -> Result<(), String> {
+        use metatorio_runtime::analysis::AnalysisSnapshot;
+        run.inspect_points(|snapshot, candidates, point| {
+            let (scope, revision, store) = match snapshot {
+                AnalysisSnapshot::Factory(f) => {
+                    (AnalysisScope::Factory(f.factory), f.revision, &f.store)
+                }
+                AnalysisSnapshot::Universe(u) => (
+                    AnalysisScope::Universe(u.universe_doc.id),
+                    u.revision,
+                    &u.store,
+                ),
+            };
+            self.inspect_point(PointViewV1 {
+                scope,
+                candidates,
+                revision,
+                cost: point.cost,
+                mechanics: &point.mechanics,
+                supplies: &point.supplies,
+                catalog: Some(store),
+                settings: snapshot.inspection_settings(),
+            })
+        })?;
+        metatorio_solver::control::check_cancelled()
+    }
+
+    fn inspect_point(&self, view: PointViewV1<'_>) -> Result<Vec<PlanInspection>, String> {
+        let mut results = Vec::new();
+        for NamedInspector { id, inspector } in &self.providers {
+            metatorio_solver::control::check_cancelled()?;
+            let output = inspector.inspect(&view).and_then(|output| {
+                if let Some(f) = &output
+                    && (f.title.trim().is_empty()
+                        || f.facts.iter().any(|m| {
+                            m.label.trim().is_empty()
+                                || m.unit.trim().is_empty()
+                                || !m.value.is_finite()
+                        }))
+                {
+                    return Err("分析插件返回了无效的数值、单位或标签".into());
+                }
+                Ok(output)
+            });
+            let finding = match output {
+                Ok(None) => continue,
+                Ok(Some(data)) => data,
+                Err(message) => Findings {
+                    title: format!("{id} 分析失败"),
+                    facts: Vec::new(),
+                    notes: vec![message],
+                },
+            };
+            results.push(PlanInspection {
+                id: id.clone(),
+                title: finding.title,
+                facts: finding.facts,
+                notes: finding.notes,
+            });
+        }
+        Ok(results)
     }
 }

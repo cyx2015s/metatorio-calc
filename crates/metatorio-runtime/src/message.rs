@@ -349,28 +349,34 @@ pub enum FactoryTemplate {
     DefaultMechanics,
 }
 
+/// 同时提交预算与可选的草稿基线。前沿方案由运行时保管，只接受折点编号。
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BudgetEdit {
+    #[serde(deserialize_with = "crate::analysis::metrics::requested_budgets")]
+    #[cfg_attr(feature = "specta", specta(type = Vec<crate::analysis::Budget>))]
+    pub budgets: Vec<crate::analysis::Budget>,
+    /// 草稿开始时的预算。提供时在同一事务内检查，避免覆盖其它客户端的编辑。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::analysis::metrics::expected_budgets"
+    )]
+    #[cfg_attr(feature = "specta", specta(type = Option<Vec<crate::analysis::Budget>>))]
+    pub expected: Option<Vec<crate::analysis::Budget>>,
+}
+
 /// 对某个工厂文档的改动。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FactoryAction {
-    /// 一次提交一组预算。只有运行时校验过的前沿快照可以携带候选机制。
-    SetBudgets {
-        #[serde(deserialize_with = "crate::analysis::metrics::requested_budgets")]
-        #[cfg_attr(feature = "specta", specta(type = Vec<crate::analysis::Budget>))]
-        budgets: Vec<crate::analysis::Budget>,
-        /// 草稿开始时的预算。提供时在同一事务内检查，避免覆盖其它客户端的编辑。
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::analysis::metrics::expected_budgets"
-        )]
-        #[cfg_attr(feature = "specta", specta(type = Option<Vec<crate::analysis::Budget>>))]
-        expected: Option<Vec<crate::analysis::Budget>>,
-        #[serde(skip)]
-        #[cfg_attr(feature = "specta", specta(skip))]
-        plan: Option<Vec<metatorio_core::Mechanic>>,
-    },
+    SetBudgets(
+        #[serde(deserialize_with = "named_input")]
+        #[cfg_attr(feature = "specta", specta(type = BudgetEdit))]
+        BudgetEdit,
+    ),
     SetName {
         name: String,
     },
@@ -417,23 +423,11 @@ pub enum FactoryAction {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum UniverseAction {
-    /// 一次提交一组预算。只有运行时校验过的前沿快照可以携带候选机制。
-    SetBudgets {
-        #[serde(deserialize_with = "crate::analysis::metrics::requested_budgets")]
-        #[cfg_attr(feature = "specta", specta(type = Vec<crate::analysis::Budget>))]
-        budgets: Vec<crate::analysis::Budget>,
-        /// 草稿开始时的预算。提供时在同一事务内检查，避免覆盖其它客户端的编辑。
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::analysis::metrics::expected_budgets"
-        )]
-        #[cfg_attr(feature = "specta", specta(type = Option<Vec<crate::analysis::Budget>>))]
-        expected: Option<Vec<crate::analysis::Budget>>,
-        #[serde(skip)]
-        #[cfg_attr(feature = "specta", specta(skip))]
-        plan: Option<Vec<metatorio_core::LocatedMechanic>>,
-    },
+    SetBudgets(
+        #[serde(deserialize_with = "named_input")]
+        #[cfg_attr(feature = "specta", specta(type = BudgetEdit))]
+        BudgetEdit,
+    ),
     Solve(SolveAction),
     Cleanup(CleanupAction),
     ExternalInput(

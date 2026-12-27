@@ -185,6 +185,21 @@ fn fixture_with_budgets(items: serde_json::Value, budgets: Vec<Budget>) -> Runti
     runtime.install_context("ctx".into(), store);
     runtime
 }
+fn start(
+    runtime: &Runtime,
+    scope: AnalysisScope,
+    candidates: bool,
+    query: AnalysisQuery,
+) -> AnalysisRun {
+    runtime
+        .analysis_task(PROJECT, scope)
+        .unwrap()
+        .resolve()
+        .unwrap()
+        .analyze_run(candidates, query, |_, _| {})
+        .unwrap()
+}
+
 fn snapshot(runtime: &Runtime) -> AnalysisSnapshot {
     runtime
         .analysis_snapshot(PROJECT, AnalysisScope::Factory(FACTORY))
@@ -204,11 +219,10 @@ fn save(runtime: &mut Runtime, budgets: Vec<Budget>) {
         .dispatch(AppMessage::Factory {
             project: PROJECT,
             factory: FACTORY,
-            action: FactoryAction::SetBudgets {
+            action: FactoryAction::SetBudgets(metatorio_runtime::BudgetEdit {
                 expected: None,
                 budgets,
-                plan: None,
-            },
+            }),
         })
         .unwrap();
 }
@@ -301,9 +315,9 @@ fn reduced_cost_uses_the_current_budget_and_includes_soft_penalties() {
 fn frontier_caps_are_persistent_undoable_and_bound_to_the_input_snapshot() {
     let mut rt = fixture();
     let before = rt.state().read_snapshot();
-    let s = snapshot(&rt);
     let query = frontier(supply(None), vec![cap(1.8)]);
-    let report = s.analyze(false, &query, |_, _| {}).unwrap();
+    let run = start(&rt, AnalysisScope::Factory(FACTORY), false, query);
+    let report = run.report();
     let AnalysisResult::Frontier(f) = &report.result else {
         panic!()
     };
@@ -312,13 +326,13 @@ fn frontier_caps_are_persistent_undoable_and_bound_to_the_input_snapshot() {
     close(f.points[1].x, 1.8);
     close(f.points[1].exchange.unwrap(), 9.);
     assert_untouched(&rt, &before);
-    assert!(s.apply(&mut rt, false, &query, &report, 2).is_err());
-    assert!(s.apply(&mut rt, false, &query, &report, 0).unwrap().changed);
+    assert!(run.apply(&mut rt, 2).is_err());
+    assert!(run.apply(&mut rt, 0).unwrap().changed);
     let frame = rt.state().read_snapshot();
     close(cost(&mut rt), f.points[0].y);
     assert_eq!(ordinary(&frame).budgets(), &[cap(1.)]);
     let applied = frame.export_document();
-    assert!(s.apply(&mut rt, false, &query, &report, 1).is_err());
+    assert!(run.apply(&mut rt, 1).is_err());
     let restored: AppDocument =
         serde_json::from_str(&serde_json::to_string(&applied).unwrap()).unwrap();
     assert_eq!(restored, applied);
@@ -338,15 +352,15 @@ fn auto_candidates_are_not_written_until_confirmation() {
     rt.publish_plan(&rt.solve_snapshot_inputs(PROJECT, FACTORY).unwrap(), vec![])
         .unwrap();
     let before = rt.state().read_snapshot();
-    let s = snapshot(&rt);
     let query = frontier(supply(None), vec![]);
-    let report = s.analyze(true, &query, |_, _| {}).unwrap();
+    let run = start(&rt, AnalysisScope::Factory(FACTORY), true, query);
+    let report = run.report();
     let AnalysisResult::Frontier(f) = &report.result else {
         panic!()
     };
     assert_eq!(f.points.len(), 2);
     assert_untouched(&rt, &before);
-    s.apply(&mut rt, true, &query, &report, 0).unwrap();
+    run.apply(&mut rt, 0).unwrap();
     assert_eq!(ordinary(&rt.state().read_snapshot()).len(), 1);
     close(cost(&mut rt), f.points[0].cost);
     rt.dispatch(AppMessage::History(HistoryAction::Undo))
@@ -368,13 +382,14 @@ fn located_resource_prices_and_caps_do_not_leak_across_locations() {
         .is_err()
     );
     let q = frontier(supply(Some(Location::planet("nauvis"))), vec![]);
-    let report = s.analyze(false, &q, |_, _| {}).unwrap();
+    let run = start(&rt, scope, false, q);
+    let report = run.report();
     let AnalysisResult::Frontier(f) = &report.result else {
         panic!()
     };
     assert_eq!(f.points.len(), 2);
     let original = rt.state().read_snapshot();
-    s.apply(&mut rt, false, &q, &report, 0).unwrap();
+    run.apply(&mut rt, 0).unwrap();
     let new = rt.analysis_snapshot(PROJECT, scope).unwrap();
     let p = new
         .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
@@ -474,11 +489,10 @@ fn invalid_budget_edits_are_rejected_before_history_or_document_changes() {
             rt.dispatch(AppMessage::Factory {
                 project: PROJECT,
                 factory: FACTORY,
-                action: FactoryAction::SetBudgets {
+                action: FactoryAction::SetBudgets(metatorio_runtime::BudgetEdit {
                     expected: None,
                     budgets,
-                    plan: None
-                }
+                })
             })
             .is_err()
         );
@@ -491,11 +505,10 @@ fn invalid_budget_edits_are_rejected_before_history_or_document_changes() {
             rt.dispatch(AppMessage::Universe {
                 project: PROJECT,
                 universe: UNIVERSE,
-                action: UniverseAction::SetBudgets {
+                action: UniverseAction::SetBudgets(metatorio_runtime::BudgetEdit {
                     expected: None,
                     budgets: vec![Budget { metric, ..cap(2.) }],
-                    plan: None
-                }
+                })
             })
             .is_err()
         );
@@ -714,4 +727,79 @@ fn indexed_quotes_match_full_column_valuation_and_reject_replaced_inputs() {
     let book = snapshot(&rt).recipe_quotes(|_, _| {}).unwrap();
     save(&mut rt, vec![]);
     assert!(!book.current(&rt));
+}
+
+#[cfg(feature = "highs")]
+#[test]
+fn a_detached_frontier_cannot_replace_columns_or_redirect_the_commit() {
+    let mut rt = fixture();
+    let scope = AnalysisScope::Factory(FACTORY);
+    let before = rt.state().read_snapshot();
+    let run = start(&rt, scope, true, frontier(Indicator::Machines, vec![]));
+    let mut detached = run.report().clone();
+    let AnalysisResult::Frontier(frontier) = &mut detached.result else {
+        panic!()
+    };
+    assert!(!frontier.points[0].mechanics.is_empty());
+    frontier.points[0].mechanics.clear();
+    frontier.points[0].x = 0.;
+
+    // The old apply API accepted this factory's result on the universe
+    // snapshot and silently dropped all ordinary rows. Neither the receiving
+    // scope nor the columns can be provided by the caller now.
+    let commit = run.prepare_point(0, Some(vec![cap(9.)])).unwrap();
+    assert_eq!(
+        Diagnostic::from(commit(&mut rt).unwrap_err()).code,
+        "stale-budgets"
+    );
+    assert_untouched(&rt, &before);
+    let result = run.apply(&mut rt, 0).unwrap();
+    assert!(result.changed);
+    assert!(result.commands.contains(&RuntimeCommand::Recompute {
+        project: PROJECT,
+        factory: FACTORY
+    }));
+    let next = rt.state().read_snapshot();
+    assert!(!ordinary(&next).is_empty());
+    assert!(ordinary(&next).budgets()[0].max.unwrap() > 0.);
+    assert_eq!(
+        located_rows(&next).solve_version(),
+        located_rows(&before).solve_version()
+    );
+    assert_eq!(
+        next.export_project(PROJECT).unwrap().universes,
+        before.export_project(PROJECT).unwrap().universes
+    );
+    rt.undo().unwrap();
+    assert_saved_state(&rt, &before);
+    assert!(run.apply(&mut rt, 0).is_err());
+}
+
+#[test]
+fn a_failed_observation_pass_does_not_leave_a_partially_annotated_run() {
+    let rt = fixture();
+    let mut run = start(
+        &rt,
+        AnalysisScope::Factory(FACTORY),
+        false,
+        frontier(supply(None), vec![]),
+    );
+    let saved = serde_json::to_value(run.report()).unwrap();
+    let mut count = 0;
+    let result = run.inspect_points(|snapshot, candidates, _| {
+        assert!(matches!(snapshot,AnalysisSnapshot::Factory(f) if f.factory == FACTORY));
+        assert!(!candidates);
+        count += 1;
+        if count == 2 {
+            return Err("stop".into());
+        }
+        Ok(vec![PlanInspection {
+            id: "demo".into(),
+            title: "demo".into(),
+            facts: vec![],
+            notes: vec![],
+        }])
+    });
+    assert_eq!(result.unwrap_err(), "stop");
+    assert_eq!(serde_json::to_value(run.report()).unwrap(), saved);
 }

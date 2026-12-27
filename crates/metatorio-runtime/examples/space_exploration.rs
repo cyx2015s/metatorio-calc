@@ -228,9 +228,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 p.x, p.y, p.cost
             );
             // Undo invalidates project caches. Never reuse a stale analysis token.
-            let fresh = runtime.analysis_snapshot(ProjectId(1), AnalysisScope::Factory(six))?;
-            let replay = fresh.analyze(true, &query, |_, _| {})?;
-            fresh.apply(&mut runtime, true, &query, &replay, i)?;
+            runtime
+                .analysis_task(ProjectId(1), AnalysisScope::Factory(six))?
+                .resolve()?
+                .analyze_run(true, query.clone(), |_, _| {})?
+                .apply(&mut runtime, i)?;
             let selected = runtime.state().read_snapshot().export_document();
             let solved = runtime.solve_factory(ProjectId(1), six)?;
             if let SolveStatus::Solved { flows, cost, .. } = &solved.status {
@@ -326,19 +328,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A second document opens with all columns already present. "Current"
     // and "all candidates" must give the same prices on that document.
     let full = FactoryId(3);
-    let candidates = metatorio_runtime::solve::factory_candidates(
-        &runtime.solve_snapshot_inputs(ProjectId(1), full)?,
-    )?;
+    let source = runtime.factory_task(ProjectId(1), full)?.resolve()?;
+    let candidates = metatorio_runtime::solve::factory_candidates(&source)?;
     println!("Materialising {} mechanisms", candidates.len());
-    runtime.dispatch(AppMessage::Factory {
-        project: ProjectId(1),
-        factory: full,
-        action: FactoryAction::SetBudgets {
-            expected: None,
-            budgets: vec![],
-            plan: Some(candidates),
-        },
-    })?;
+    source.publish(&mut runtime, candidates)?;
     let current = runtime
         .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(full))?
         .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})?;
@@ -385,7 +378,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             action: ProjectAction::Planning(PlanningAction::SetIgnoreSurfaceConditions { ignore }),
         })?;
         let factory = FactoryId(6); // Four science packs without imports.
-        let snapshot = runtime.solve_snapshot_inputs(ProjectId(1), factory)?;
+        let snapshot = runtime.factory_task(ProjectId(1), factory)?.resolve()?;
         let candidates = metatorio_runtime::solve::factory_candidates(&snapshot)?;
         let ids = candidates
             .iter()
@@ -414,15 +407,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         };
         controls.push(serde_json::json!({"tag": tag, "error":error, "recipes":ids,"mechanisms":candidates.len()}));
-        runtime.dispatch(AppMessage::Factory {
-            project: ProjectId(1),
-            factory,
-            action: FactoryAction::SetBudgets {
-                expected: None,
-                budgets: vec![],
-                plan: Some(candidates),
-            },
-        })?;
+        snapshot.publish(&mut runtime, candidates)?;
         let mut project = runtime.document_for_save(ProjectId(1))?;
         project.projects[0].factories.retain(|f| f.id == factory);
         project.projects[0].name = if ignore {
@@ -518,7 +503,7 @@ fn verify_script_inputs(
     runtime.dispatch(AppMessage::Factory {
         project: ProjectId(1),
         factory,
-        action: FactoryAction::SetBudgets {
+        action: FactoryAction::SetBudgets(metatorio_runtime::BudgetEdit {
             expected: Some(vec![]),
             budgets: vec![Budget {
                 metric: Indicator::Linear(Box::new(metric)),
@@ -526,8 +511,7 @@ fn verify_script_inputs(
                 max: Some(0.),
                 penalty: Some(100.),
             }],
-            plan: None,
-        },
+        }),
     })?;
     let report = runtime
         .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(factory))?
@@ -641,9 +625,11 @@ fn verify_universe(
     assert!(curve.points.len() >= 2);
     let baseline = runtime.state().read_snapshot().export_document();
     for (index, vertex) in curve.points.iter().enumerate() {
-        let fresh = runtime.analysis_snapshot(pid, scope)?;
-        let latest = fresh.analyze(true, &query, |_, _| {})?;
-        fresh.apply(runtime, true, &query, &latest, index)?;
+        runtime
+            .analysis_task(pid, scope)?
+            .resolve()?
+            .analyze_run(true, query.clone(), |_, _| {})?
+            .apply(runtime, index)?;
         let result = runtime.solve_universe(pid, uid)?;
         let metatorio_runtime::UniverseSolveStatus::Solved { cost, flows, .. } = &result.status
         else {

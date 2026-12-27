@@ -52,6 +52,12 @@ use crate::message::{
     RuntimeCommand, SolveAction, TargetAction, TargetExpressionAction, TemperatureEdit,
 };
 
+/// 只能由已核对输入的规划或分析任务提交，消息协议中没有此类型。
+pub(crate) enum ProductionPlan {
+    Factory(FactoryId, Vec<Mechanic>),
+    Universe(crate::UniverseId, Vec<LocatedMechanic>),
+}
+
 /// 独立于任何 GUI 框架的可变应用状态。
 #[derive(Debug, PartialEq)]
 pub struct RuntimeState {
@@ -297,57 +303,6 @@ impl RuntimeState {
         Ok(result)
     }
 
-    /// 用给定机制整体替换工厂的机制列表（自动规划回写用）。
-    ///
-    /// 走与 reducer 相同的收尾流程：bump revision、标记 dirty、产生
-    /// `Persist` / `Recompute` 命令——**不要**绕过它直接
-    /// 改写 `factory.mechanics`，否则文档不会落盘、GUI 也收不到变更广播。
-    pub fn replace_factory_mechanics(
-        &mut self,
-        project: ProjectId,
-        factory: FactoryId,
-        mechanics: Vec<Mechanic>,
-    ) -> Result<DispatchResult, RuntimeError> {
-        let mut edit = self.transaction();
-        let outcome = edit.replace_rows(project, factory, mechanics)?;
-        edit.commit(outcome, "自动规划")
-    }
-
-    /// 自动规划回写：替换机制列表，**并把工厂标记为严格供给**。
-    ///
-    /// 自动规划**总是**按严格供给求解（[`crate::solve::plan_auto_plan`] 里写死
-    /// `strict_source = true`），所以文档必须跟着落在同一个模式下：否则规划按严格
-    /// 供给给出 A，而之后任何一次普通重解（[`crate::solve::solve_snapshot_with`]
-    /// 按 `factory.strict_source` 走）会给出 B，同一个工厂两套结果——实际使用中
-    /// 反复出现「人和 agent 都忘了开严格供给，于是看到错误结果」。
-    ///
-    /// 替换模式下，配置列表等价时保留顺序和 ID，启用已选配置并补严格供给标记。重新分配机制 id 会让前端
-    /// 的选择态失效，而计划本身没变。两者都没变时返回 `changed = false`，调用方
-    /// 可据此直接重解（命中缓存）而不必落盘。
-    pub fn apply_auto_plan(
-        &mut self,
-        project: ProjectId,
-        factory: FactoryId,
-        mechanics: Vec<Mechanic>,
-    ) -> Result<DispatchResult, RuntimeError> {
-        self.apply_auto_plan_with_store(project, factory, mechanics, None)
-    }
-
-    pub(crate) fn apply_auto_plan_with_store(
-        &mut self,
-        project: ProjectId,
-        factory: FactoryId,
-        mechanics: Vec<Mechanic>,
-        store: Option<&PrototypeStore>,
-    ) -> Result<DispatchResult, RuntimeError> {
-        let mut edit = self.transaction();
-        let applied = edit.install_factory_plan(project, factory, mechanics, store)?;
-        let mut outcome =
-            Outcome::solve_if(applied.changed, project, AnalysisScope::Factory(factory));
-        outcome.created.mechanics = applied.created;
-        edit.commit_edit(outcome, "自动规划", store)
-    }
-
     /// 关闭（从工作区移除）一个项目（`RuntimeCommand::CloseProject` 的回写）。
     pub fn close_project(&mut self, project: ProjectId) -> Result<DispatchResult, RuntimeError> {
         let mut edit = self.transaction();
@@ -451,30 +406,6 @@ impl RuntimeState {
             "使用最佳插件",
             store,
         )
-    }
-
-    pub fn apply_universe_auto_plan(
-        &mut self,
-        project: ProjectId,
-        universe: crate::UniverseId,
-        mechanics: Vec<LocatedMechanic>,
-    ) -> Result<DispatchResult, RuntimeError> {
-        self.apply_universe_auto_plan_with_store(project, universe, mechanics, None)
-    }
-
-    pub(crate) fn apply_universe_auto_plan_with_store(
-        &mut self,
-        project: ProjectId,
-        universe: crate::UniverseId,
-        mechanics: Vec<LocatedMechanic>,
-        store: Option<&PrototypeStore>,
-    ) -> Result<DispatchResult, RuntimeError> {
-        let mut edit = self.transaction();
-        let applied = edit.install_universe_plan(project, universe, mechanics, store)?;
-        let mut outcome =
-            Outcome::solve_if(applied.changed, project, AnalysisScope::Universe(universe));
-        outcome.created.mechanics = applied.created;
-        edit.commit_edit(outcome, "宇宙自动规划", store)
     }
 }
 impl RuntimeState {
@@ -764,28 +695,11 @@ impl Edit<'_> {
         let owner = self.world.owner(project_id, Some(scope))?;
         let mut tables = flows::Tables::universe(self, project_id, universe_id, owner);
         match action {
-            UniverseAction::SetBudgets {
-                budgets,
-                expected,
-                plan,
-            } => {
-                crate::analysis::Budget::validate_edit(
-                    &self.constraints(project_id, scope)?.budgets,
-                    expected.as_deref(),
-                    &budgets,
-                    true,
-                )?;
-                let applied = plan
-                    .map(|rows| self.install_universe_plan(project_id, universe_id, rows, store))
-                    .transpose()?
-                    .unwrap_or_default();
-                let budgets_changed = self
-                    .change_constraints(project_id, scope, |c| replace(&mut c.budgets, budgets))?;
-                let mut outcome =
-                    Outcome::solve_if(budgets_changed || applied.changed, project_id, scope);
-                outcome.created.mechanics = applied.created;
-                Ok(outcome)
-            }
+            UniverseAction::SetBudgets(edit) => Ok(Outcome::solve_if(
+                self.set_budgets(project_id, scope, edit)?,
+                project_id,
+                scope,
+            )),
             UniverseAction::Solve(action) => Ok(Outcome::command(match action {
                 SolveAction::Recompute => RuntimeCommand::RecomputeUniverse {
                     project: project_id,
@@ -870,6 +784,21 @@ impl Edit<'_> {
         }
     }
 
+    fn set_budgets(
+        &mut self,
+        project: ProjectId,
+        scope: AnalysisScope,
+        edit: crate::BudgetEdit,
+    ) -> Result<bool, RuntimeError> {
+        crate::analysis::Budget::validate_edit(
+            &self.constraints(project, scope)?.budgets,
+            edit.expected.as_deref(),
+            &edit.budgets,
+            matches!(scope, AnalysisScope::Universe(_)),
+        )?;
+        self.change_constraints(project, scope, |c| replace(&mut c.budgets, edit.budgets))
+    }
+
     fn apply_factory(
         &mut self,
         project_id: ProjectId,
@@ -882,28 +811,11 @@ impl Edit<'_> {
         let mut tables = flows::Tables::factory(self, project_id, factory_id, owner);
 
         match action {
-            FactoryAction::SetBudgets {
-                budgets,
-                expected,
-                plan,
-            } => {
-                crate::analysis::Budget::validate_edit(
-                    &self.constraints(project_id, scope)?.budgets,
-                    expected.as_deref(),
-                    &budgets,
-                    false,
-                )?;
-                let applied = plan
-                    .map(|rows| self.install_factory_plan(project_id, factory_id, rows, store))
-                    .transpose()?
-                    .unwrap_or_default();
-                let budgets_changed = self
-                    .change_constraints(project_id, scope, |c| replace(&mut c.budgets, budgets))?;
-                let mut outcome =
-                    Outcome::solve_if(budgets_changed || applied.changed, project_id, scope);
-                outcome.created.mechanics = applied.created;
-                Ok(outcome)
-            }
+            FactoryAction::SetBudgets(edit) => Ok(Outcome::solve_if(
+                self.set_budgets(project_id, scope, edit)?,
+                project_id,
+                scope,
+            )),
             FactoryAction::SetName { name } => {
                 let changed =
                     self.rename(project_id, Some(scope), non_empty(name, "Unnamed factory"))?;
@@ -1123,11 +1035,11 @@ fn message_label(message: &AppMessage) -> &'static str {
             _ => "项目设置",
         },
         AppMessage::Factory {
-            action: FactoryAction::SetBudgets { .. },
+            action: FactoryAction::SetBudgets(_),
             ..
         }
         | AppMessage::Universe {
-            action: crate::message::UniverseAction::SetBudgets { .. },
+            action: crate::message::UniverseAction::SetBudgets(_),
             ..
         } => "应用工厂预算与前沿方案",
         AppMessage::Factory { .. } => "工厂操作",
@@ -2281,9 +2193,28 @@ mod tests {
         );
     }
 
-    /// 自动规划/清理的回写必须走与 reducer 相同的收尾流程：bump revision、
+    #[cfg(feature = "highs")]
+    fn install_plan(
+        state: &mut RuntimeState,
+        project: ProjectId,
+        factory: FactoryId,
+        rows: Vec<Mechanic>,
+    ) -> DispatchResult {
+        let store = PrototypeStore::load(&serde_json::json!({})).unwrap();
+        state
+            .commit_plan(
+                project,
+                ProductionPlan::Factory(factory, rows),
+                &store,
+                None,
+            )
+            .unwrap()
+    }
+
+    /// 自动规划的回写必须走与 reducer 相同的收尾流程，bump revision、
     /// 标记 dirty、产生 Persist/Recompute 命令。否则机制被换掉了却不落盘、
     /// GUI 也收不到变更广播。
+    #[cfg(feature = "highs")]
     #[test]
     fn mechanic_writeback_goes_through_reducer_bookkeeping() {
         let (mut state, project, factory) = state_with_factory();
@@ -2292,9 +2223,7 @@ mod tests {
             .expect("recipe 机制可用");
         let before = state.revision;
 
-        let outcome = state
-            .replace_factory_mechanics(project, factory, vec![recipe.clone(), recipe])
-            .unwrap();
+        let outcome = install_plan(&mut state, project, factory, vec![recipe.clone(), recipe]);
         assert!(outcome.changed, "回写应标记文档已变更");
         assert_eq!(state.revision, before + 1, "回写应 bump revision");
         assert!(state.dirty_projects.contains(&project), "回写应标记 dirty");
@@ -2331,9 +2260,12 @@ mod tests {
         let original = make("original");
         let disabled = make("disabled");
         let added = make("added");
-        state
-            .replace_factory_mechanics(project, factory, vec![original.clone(), disabled])
-            .unwrap();
+        install_plan(
+            &mut state,
+            project,
+            factory,
+            vec![original.clone(), disabled],
+        );
         let mechanic = factory_rows(&state, project, factory).row(1).id;
         state
             .dispatch(AppMessage::Factory {
@@ -2365,9 +2297,12 @@ mod tests {
                 .setting::<fields::PreserveExistingMechanics>()
                 .unwrap()
         );
-        let result = state
-            .apply_auto_plan(project, factory, vec![added.clone(), added.clone()])
-            .unwrap();
+        let result = install_plan(
+            &mut state,
+            project,
+            factory,
+            vec![added.clone(), added.clone()],
+        );
         let after = factory_rows(&state, project, factory);
         assert_eq!(before.len(), 2);
         assert_eq!(after.len(), 3);
@@ -2379,9 +2314,7 @@ mod tests {
         }
         assert_eq!(result.created.mechanics.len(), 1);
         assert!(after.strict_source());
-        let result = state
-            .apply_auto_plan(project, factory, vec![original, added])
-            .unwrap();
+        let result = install_plan(&mut state, project, factory, vec![original, added]);
         assert!(!result.changed);
         assert!(result.commands.is_empty());
         let old: crate::PlanningPreferences = serde_json::from_str("{}").unwrap();
@@ -2407,9 +2340,7 @@ mod tests {
 
         // 1) 机制不同：换列表 + 补标记，只有一次 revision bump。
         let before = state.revision;
-        let outcome = state
-            .apply_auto_plan(project, factory, vec![recipe.clone()])
-            .unwrap();
+        let outcome = install_plan(&mut state, project, factory, vec![recipe.clone()]);
         assert!(outcome.changed);
         assert_eq!(
             state.revision,
@@ -2432,9 +2363,7 @@ mod tests {
 
         // 2) 机制等价 + 已严格供给：无变化、无副作用命令。
         let without = factory_rows(&state, project, factory).len();
-        let outcome = state
-            .apply_auto_plan(project, factory, vec![recipe.clone()])
-            .unwrap();
+        let outcome = install_plan(&mut state, project, factory, vec![recipe.clone()]);
         assert!(!outcome.changed, "计划与标记都没变时不应报 changed");
         assert!(outcome.commands.is_empty(), "{:?}", outcome.commands);
 
@@ -2447,9 +2376,7 @@ mod tests {
             })
             .unwrap();
         let ids_before = row_ids(factory_rows(&state, project, factory));
-        let outcome = state
-            .apply_auto_plan(project, factory, vec![recipe])
-            .unwrap();
+        let outcome = install_plan(&mut state, project, factory, vec![recipe]);
         assert!(outcome.changed, "只补标记也要落盘并重解（求解语义变了）");
         assert!(factory_rows(&state, project, factory).strict_source());
         let ids_after = row_ids(factory_rows(&state, project, factory));

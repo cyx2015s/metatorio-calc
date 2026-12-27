@@ -217,7 +217,7 @@ pub fn analyze_window(
         }
         report
     } else {
-        super::evaluate(&snapshot, &request, Ok(&inspections), |_, _| {})?
+        super::evaluate(snapshot, request.clone(), Ok(&inspections), |_, _| {})?.into_report()
     };
     let context_id = project.context_id.clone();
     Ok(project.receipt(Analysis {

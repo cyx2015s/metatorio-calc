@@ -122,3 +122,64 @@ impl AnalysisSnapshot {
         }
     }
 }
+
+impl FixedSnapshot<AnalysisSnapshot> {
+    pub(crate) fn prepare_frontier<'a>(
+        &'a self,
+        edit: crate::BudgetEdit,
+        rows: Option<&[crate::analysis::PlanUsage]>,
+    ) -> Result<
+        impl FnOnce(&mut Runtime) -> Result<DispatchResult, RuntimeError> + use<'a>,
+        RuntimeError,
+    > {
+        use crate::{analysis::PlanColumn, state::ProductionPlan};
+        let (snapshot, scope) = self.source().inputs();
+        let project = snapshot.project;
+        let mismatch = || RuntimeError::InvalidOperation("前沿折点包含其他类型工厂的候选");
+        let plan = match (scope, rows) {
+            (_, None) => None,
+            (AnalysisScope::Factory(id), Some(rows)) => Some(ProductionPlan::Factory(
+                id,
+                rows.iter()
+                    .map(|row| match &row.column {
+                        PlanColumn::Factory(m) => Ok(m.clone()),
+                        _ => Err(mismatch()),
+                    })
+                    .collect::<Result<_, _>>()?,
+            )),
+            (AnalysisScope::Universe(id), Some(rows)) => Some(ProductionPlan::Universe(
+                id,
+                rows.iter()
+                    .map(|row| match &row.column {
+                        PlanColumn::Universe(m) => Ok(m.clone()),
+                        _ => Err(mismatch()),
+                    })
+                    .collect::<Result<_, _>>()?,
+            )),
+        };
+        Ok(move |runtime: &mut Runtime| {
+            if !self.current(runtime) {
+                return Err(RuntimeError::InvalidOperation(
+                    "分析后工厂、项目或游戏数据已变化，请重新计算",
+                ));
+            }
+            if let Some(plan) = plan {
+                return runtime
+                    .state
+                    .commit_plan(project, plan, &snapshot.store, Some(edit));
+            }
+            runtime.dispatch(match scope {
+                AnalysisScope::Factory(factory) => AppMessage::Factory {
+                    project,
+                    factory,
+                    action: crate::FactoryAction::SetBudgets(edit),
+                },
+                AnalysisScope::Universe(universe) => AppMessage::Universe {
+                    project,
+                    universe,
+                    action: crate::UniverseAction::SetBudgets(edit),
+                },
+            })
+        })
+    }
+}

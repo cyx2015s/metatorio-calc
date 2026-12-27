@@ -805,11 +805,11 @@ impl Runtime {
                 "该工厂或项目设置在自动规划期间被修改，已放弃本次回写，请重试",
             ));
         }
-        self.state.apply_auto_plan_with_store(
+        self.state.commit_plan(
             snapshot.project,
-            snapshot.factory,
-            mechanics,
-            Some(&snapshot.store),
+            crate::state::ProductionPlan::Factory(snapshot.factory, mechanics),
+            &snapshot.store,
+            None,
         )
     }
 
@@ -836,11 +836,11 @@ impl Runtime {
                 "该宇宙工厂或项目设置在规划期间被修改，已放弃回写，请重试",
             ));
         }
-        self.state.apply_universe_auto_plan_with_store(
+        self.state.commit_plan(
             snapshot.project,
-            snapshot.universe_doc.id,
-            mechanics,
-            Some(&snapshot.store),
+            crate::state::ProductionPlan::Universe(snapshot.universe_doc.id, mechanics),
+            &snapshot.store,
+            None,
         )
     }
 

@@ -306,19 +306,20 @@ fn a_limited_warm_source_and_a_hot_source_can_split_the_same_exchanger_duty() {
         },
     )))
     .unwrap();
-    rt.dispatch(message(FactoryAction::SetBudgets {
-        expected: None,
-        budgets: vec![Budget {
-            metric: Indicator::Supply(Resource {
-                location: None,
-                flow: heat(5001.),
-            }),
-            min: None,
-            max: Some(30.),
-            penalty: None,
-        }],
-        plan: None,
-    }))
+    rt.dispatch(message(FactoryAction::SetBudgets(
+        metatorio_runtime::BudgetEdit {
+            expected: None,
+            budgets: vec![Budget {
+                metric: Indicator::Supply(Resource {
+                    location: None,
+                    flow: heat(5001.),
+                }),
+                min: None,
+                max: Some(30.),
+                penalty: None,
+            }],
+        },
+    )))
     .unwrap();
     rt.auto_plan(P, F).unwrap();
     let SolveStatus::Solved {
@@ -468,7 +469,7 @@ fn check_ungraded_input(solver: metatorio_solver::LpSolver) {
         rt.dispatch(AppMessage::Factory {
             project: P,
             factory: F,
-            action: FactoryAction::SetBudgets {
+            action: FactoryAction::SetBudgets(metatorio_runtime::BudgetEdit {
                 expected: None,
                 budgets: vec![Budget {
                     metric: metric.clone(),
@@ -476,8 +477,7 @@ fn check_ungraded_input(solver: metatorio_solver::LpSolver) {
                     max: Some(limit), // Supply indicators use MW, not W.
                     penalty: None,
                 }],
-                plan: None,
-            },
+            }),
         })
         .unwrap();
         if limit == 4. {

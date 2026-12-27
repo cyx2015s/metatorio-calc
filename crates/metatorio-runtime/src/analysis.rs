@@ -6,6 +6,8 @@ mod linear;
 mod loads;
 pub(crate) mod metrics;
 mod pricing;
+mod publication;
+pub use publication::AnalysisRun;
 mod quotes;
 pub use linear::{LinearIndicator, LinearTerm, Measure};
 pub use loads::{EquipmentDelta, SolvedLoads};
@@ -18,10 +20,7 @@ pub use pricing::{
 pub use quotes::{QuoteWindow, RecipeQuotes};
 
 use crate::solve::{SolveSnapshot, UniverseSnapshot, check_solve_cancelled};
-use crate::{
-    AppMessage, DispatchResult, FactoryAction, FactoryId, MechanicEntry, MechanicId, ProjectId,
-    Runtime, RuntimeError, UniverseAction, UniverseId,
-};
+use crate::{FactoryId, MechanicEntry, MechanicId, ProjectId, Runtime, RuntimeError, UniverseId};
 use metatorio_core::{LocatedMechanic, Mechanic};
 use metatorio_solver::{
     ItemIdent, LpSolution,
@@ -637,161 +636,4 @@ fn plan_usage<K: Key, R: ItemIdent>(
         }
     }
     usage.into_values().collect()
-}
-
-impl crate::solve::FixedSnapshot<AnalysisSnapshot> {
-    /// Keep the worker's seal through publication. Dereferencing to the public
-    /// AnalysisSnapshot before applying would require a full comparison.
-    pub fn apply(
-        &self,
-        runtime: &mut Runtime,
-        candidates: bool,
-        query: &AnalysisQuery,
-        report: &AnalysisReport,
-        index: usize,
-    ) -> Result<DispatchResult, RuntimeError> {
-        self.apply_with_expected_budgets(runtime, candidates, query, report, index, None)
-    }
-
-    pub fn apply_with_expected_budgets(
-        &self,
-        runtime: &mut Runtime,
-        candidates: bool,
-        query: &AnalysisQuery,
-        report: &AnalysisReport,
-        index: usize,
-        expected: Option<Vec<Budget>>,
-    ) -> Result<DispatchResult, RuntimeError> {
-        self.checked(self.current(runtime))?
-            .apply_current(runtime, candidates, query, report, index, expected)
-    }
-}
-
-impl AnalysisSnapshot {
-    /// Only trusted snapshot results enter the reducer. The public wire command
-    /// supplies an opaque run ID and index, never a list of client-made columns.
-    pub fn apply(
-        &self,
-        runtime: &mut Runtime,
-        candidates: bool,
-        query: &AnalysisQuery,
-        report: &AnalysisReport,
-        index: usize,
-    ) -> Result<DispatchResult, RuntimeError> {
-        self.apply_with_expected_budgets(runtime, candidates, query, report, index, None)
-    }
-
-    /// The editor can have started before this snapshot. Check that earlier
-    /// budget baseline in the same transaction as the plan and axis caps.
-    pub fn apply_with_expected_budgets(
-        &self,
-        runtime: &mut Runtime,
-        candidates: bool,
-        query: &AnalysisQuery,
-        report: &AnalysisReport,
-        index: usize,
-        expected: Option<Vec<Budget>>,
-    ) -> Result<DispatchResult, RuntimeError> {
-        self.checked(self.current(runtime))?
-            .apply_current(runtime, candidates, query, report, index, expected)
-    }
-
-    fn checked(&self, current: bool) -> Result<&Self, RuntimeError> {
-        current
-            .then_some(self)
-            .ok_or(RuntimeError::InvalidOperation(
-                "分析后工厂、项目或游戏数据已变化，请重新计算",
-            ))
-    }
-
-    fn apply_current(
-        &self,
-        runtime: &mut Runtime,
-        candidates: bool,
-        query: &AnalysisQuery,
-        report: &AnalysisReport,
-        index: usize,
-        expected: Option<Vec<Budget>>,
-    ) -> Result<DispatchResult, RuntimeError> {
-        let (AnalysisQuery::Frontier { x, y, budgets, .. }, AnalysisResult::Frontier(frontier)) =
-            (query, &report.result)
-        else {
-            return Err(RuntimeError::InvalidOperation("只有前沿方案可以应用"));
-        };
-        let point = frontier
-            .points
-            .get(index)
-            .ok_or(RuntimeError::InvalidOperation("没有这个前沿折点"))?;
-        let mut budgets = budgets.clone();
-        // The ordinary objective already minimises cost. Cap the other axes at
-        // the chosen efficient values and retain all user-specified intervals.
-        for (metric, value) in [(x, point.x), (y, point.y)] {
-            if metric != &Indicator::Cost {
-                let cap = budgets
-                    .iter()
-                    .filter(|b| b.metric == *metric && b.penalty.is_none())
-                    .filter_map(|b| b.min)
-                    .fold(value, f64::max);
-                if let Some(b) = budgets
-                    .iter_mut()
-                    .find(|b| b.metric == *metric && b.penalty.is_none())
-                {
-                    // A solution may differ from a lower bound by a few ulps.
-                    b.max = Some(b.max.map_or(cap, |max| cap.min(max)));
-                } else {
-                    budgets.push(Budget {
-                        metric: metric.clone(),
-                        min: None,
-                        max: Some(value),
-                        penalty: None,
-                    });
-                }
-            }
-        }
-        let message = match self {
-            Self::Factory(f) => {
-                let plan = candidates.then(|| {
-                    point
-                        .mechanics
-                        .iter()
-                        .filter_map(|row| match &row.column {
-                            PlanColumn::Factory(m) => Some(m.clone()),
-                            _ => None,
-                        })
-                        .collect()
-                });
-                AppMessage::Factory {
-                    project: f.project,
-                    factory: f.factory,
-                    action: FactoryAction::SetBudgets {
-                        budgets,
-                        expected,
-                        plan,
-                    },
-                }
-            }
-            Self::Universe(u) => {
-                let plan = candidates.then(|| {
-                    point
-                        .mechanics
-                        .iter()
-                        .filter_map(|row| match &row.column {
-                            PlanColumn::Universe(m) => Some(m.clone()),
-                            _ => None,
-                        })
-                        .collect()
-                });
-                AppMessage::Universe {
-                    project: u.project,
-                    universe: u.universe_doc.id,
-                    action: UniverseAction::SetBudgets {
-                        budgets,
-                        expected,
-                        plan,
-                    },
-                }
-            }
-        };
-        runtime.dispatch(message)
-    }
 }

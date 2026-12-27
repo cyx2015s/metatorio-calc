@@ -1,7 +1,7 @@
 //! File IDs may repeat in imported documents. A selected configuration
 //! must retain its actual entity, including extensions that have no DTO.
 use super::*;
-use metatorio_core::{LocatedMechanic, Mechanic};
+use metatorio_data::store::PrototypeStore;
 const LOCAL: AnalysisScope = AnalysisScope::Factory(F);
 const NETWORK: AnalysisScope = AnalysisScope::Universe(UniverseId(7));
 
@@ -39,37 +39,47 @@ fn annotated(preserve: bool) -> RuntimeState {
     state
 }
 
-fn apply(state: &mut RuntimeState, target: AnalysisScope, request: &[usize]) -> DispatchResult {
-    let rows = state.read_scope(P, target).unwrap();
+fn mount(state: RuntimeState) -> Runtime {
+    let mut runtime = Runtime::new();
+    runtime.replace_workspace(state).unwrap();
+    runtime.install_context("game".into(), PrototypeStore::load(&json!({})).unwrap());
+    runtime.set_active_context(Some("game".into()));
+    runtime
+}
+
+fn apply(runtime: &mut Runtime, target: AnalysisScope, request: &[usize]) -> DispatchResult {
     match target {
         AnalysisScope::Factory(id) => {
-            let plan: Vec<Mechanic> = request
+            let source = runtime.factory_task(P, id).unwrap().resolve().unwrap();
+            let plan = request
                 .iter()
-                .map(|&i| rows.factory_entry(i).unwrap().mechanic)
+                .map(|&i| source.factory_doc.mechanics[i].mechanic.clone())
                 .collect();
-            state.apply_auto_plan(P, id, plan).unwrap()
+            source.publish(runtime, plan).unwrap()
         }
         AnalysisScope::Universe(id) => {
-            let plan: Vec<LocatedMechanic> = request
+            let source = runtime.universe_task(P, id).unwrap().resolve().unwrap();
+            let plan = request
                 .iter()
-                .map(|&i| rows.universe_entry(i).unwrap().mechanic)
+                .map(|&i| source.universe_doc.mechanics[i].mechanic.clone())
                 .collect();
-            state.apply_universe_auto_plan(P, id, plan).unwrap()
+            source.publish(runtime, plan).unwrap()
         }
     }
 }
 
-// Replacing raw rows doesn't carry the strict-source semantics of planning.
+// An empty order edit does not carry the strict-source semantics of planning.
 #[test]
-fn an_empty_replacement_keeps_redo_but_an_empty_plan_can_still_set_strict_supply() {
-    let mut state = RuntimeState::new(
+fn an_empty_order_edit_keeps_redo_but_an_empty_plan_can_still_set_strict_supply() {
+    let state = RuntimeState::new(
         serde_json::from_value(json!({
             "projects":[{"id":P,"factories":[{"id":F,"strict_source":false}]}]
         }))
         .unwrap(),
     )
     .unwrap();
-    state
+    let mut runtime = mount(state);
+    runtime
         .dispatch(AppMessage::Factory {
             project: P,
             factory: F,
@@ -78,22 +88,34 @@ fn an_empty_replacement_keeps_redo_but_an_empty_plan_can_still_set_strict_supply
             },
         })
         .unwrap();
-    state.undo().unwrap();
-    let history = state.history_status();
-    let saved = state.read_snapshot();
-    let dirty = state.dirty_projects.clone();
+    runtime.undo().unwrap();
+    let history = runtime.state().history_status();
+    let saved = runtime.state().read_snapshot();
+    let dirty = runtime.state().dirty_projects.clone();
     assert!(history.can_redo);
-    let unchanged = state.replace_factory_mechanics(P, F, vec![]).unwrap();
+    let unchanged = runtime
+        .dispatch(AppMessage::Factory {
+            project: P,
+            factory: F,
+            action: FactoryAction::MechanicList(MechanicListAction::SetOrder { mechanics: vec![] }),
+        })
+        .unwrap();
     assert!(!unchanged.changed && unchanged.commands.is_empty());
-    assert_eq!(state.history_status(), history);
-    assert_eq!(state.dirty_projects, dirty);
-    assert!(saved.is_current(&state));
-    assert!(state.redo().unwrap().changed);
-    assert_eq!(state.read_scope(P, LOCAL).unwrap().name(), "redo");
+    assert_eq!(runtime.state().history_status(), history);
+    assert_eq!(runtime.state().dirty_projects, dirty);
+    assert!(saved.is_current(runtime.state()));
+    assert!(runtime.redo().unwrap().changed);
+    assert_eq!(runtime.state().read_scope(P, LOCAL).unwrap().name(), "redo");
 
-    assert!(state.apply_auto_plan(P, F, vec![]).unwrap().changed);
-    assert!(state.read_scope(P, LOCAL).unwrap().strict_source());
-    assert!(!state.apply_auto_plan(P, F, vec![]).unwrap().changed);
+    assert!(apply(&mut runtime, LOCAL, &[]).changed);
+    assert!(
+        runtime
+            .state()
+            .read_scope(P, LOCAL)
+            .unwrap()
+            .strict_source()
+    );
+    assert!(!apply(&mut runtime, LOCAL, &[]).changed);
 }
 
 fn check(state: &RuntimeState, target: AnalysisScope, labels: &[Option<usize>]) {
@@ -115,60 +137,77 @@ fn check(state: &RuntimeState, target: AnalysisScope, labels: &[Option<usize>]) 
 #[test]
 fn replacement_keeps_the_selected_entities_and_consumes_ties_in_row_order() {
     for target in [LOCAL, NETWORK] {
-        let mut state = annotated(false);
-        let pin = state.read_snapshot();
+        let mut runtime = mount(annotated(false));
+        let pin = runtime.state().read_snapshot();
         let before = pin.scope(P, target).unwrap();
-        let published = apply(&mut state, target, &[2, 3, 1]);
+        let published = apply(&mut runtime, target, &[2, 3, 1]);
         assert_eq!(published.created.mechanics.len(), 1);
-        let next = state.read_scope(P, target).unwrap();
+        let next = runtime.state().read_scope(P, target).unwrap();
         assert_eq!(next.row_entity(0), before.row_entity(1), "{target:?}");
         assert_eq!(next.row_entity(2), before.row_entity(2));
-        assert!(!state.world().contains(before.row_entity(0).unwrap()));
+        assert!(
+            !runtime
+                .state()
+                .world()
+                .contains(before.row_entity(0).unwrap())
+        );
         assert_eq!(next.row_id(1), Some(published.created.mechanics[0]));
         assert!(next.rows().all(|row| row.enabled));
         let after = [Some(1), None, Some(2)];
-        check(&state, target, &after);
+        check(runtime.state(), target, &after);
         assert_eq!(next.mechanic_version(M), Some(published.revision));
-        state.undo().unwrap();
-        check(&state, target, &[Some(0), Some(1), Some(2), Some(3)]);
-        state.redo().unwrap();
-        check(&state, target, &after);
-        let unchanged = apply(&mut state, target, &[2, 0, 1]);
+        runtime.undo().unwrap();
+        check(
+            runtime.state(),
+            target,
+            &[Some(0), Some(1), Some(2), Some(3)],
+        );
+        runtime.redo().unwrap();
+        check(runtime.state(), target, &after);
+        let unchanged = apply(&mut runtime, target, &[2, 0, 1]);
         assert!(!unchanged.changed);
         assert!(unchanged.created.mechanics.is_empty());
-        check(&state, target, &after);
+        check(runtime.state(), target, &after);
     }
 }
 
 #[test]
 fn append_keeps_disabled_drafts_and_creates_each_missing_configuration_once() {
     for target in [LOCAL, NETWORK] {
-        let mut state = annotated(true);
-        let published = apply(&mut state, target, &[3, 2, 1, 3, 0]);
+        let mut runtime = mount(annotated(true));
+        let published = apply(&mut runtime, target, &[3, 2, 1, 3, 0]);
         assert_eq!(published.created.mechanics.len(), 1);
-        check(&state, target, &[Some(0), Some(1), Some(2), Some(3), None]);
-        let rows = state.read_scope(P, target).unwrap();
+        check(
+            runtime.state(),
+            target,
+            &[Some(0), Some(1), Some(2), Some(3), None],
+        );
+        let rows = runtime.state().read_scope(P, target).unwrap();
         assert!(!rows.row(3).enabled);
         assert!(rows.row(4).enabled);
         assert_eq!(rows.row_id(4), Some(published.created.mechanics[0]));
-        assert!(!apply(&mut state, target, &[3, 4, 0]).changed);
+        assert!(!apply(&mut runtime, target, &[3, 4, 0]).changed);
     }
 }
 
 #[test]
 fn an_exact_ordinary_plan_reactivates_in_place_even_if_requested_in_reverse() {
-    let mut state = annotated(false);
-    let pin = state.read_snapshot();
-    let changed = apply(&mut state, LOCAL, &[3, 2, 1, 0]);
+    let mut runtime = mount(annotated(false));
+    let pin = runtime.state().read_snapshot();
+    let changed = apply(&mut runtime, LOCAL, &[3, 2, 1, 0]);
     assert!(changed.changed && changed.created.mechanics.is_empty());
-    let rows = state.read_scope(P, LOCAL).unwrap();
+    let rows = runtime.state().read_scope(P, LOCAL).unwrap();
     let before = pin.scope(P, LOCAL).unwrap();
     for i in 0..4 {
         assert_eq!(before.row_entity(i), rows.row_entity(i));
         assert!(rows.row(i).enabled);
     }
     assert!(!before.row(3).enabled);
-    check(&state, LOCAL, &[Some(0), Some(1), Some(2), Some(3)]);
+    check(
+        runtime.state(),
+        LOCAL,
+        &[Some(0), Some(1), Some(2), Some(3)],
+    );
 }
 
 // Straight-line reference independent of buckets, generation stamps and
@@ -221,16 +260,17 @@ fn writeback_matches_independent_fifo_selection_across_short_plans() {
     // All sequences of 0..4 requests, including repeated and reversed drafts.
     for preserve in [false, true] {
         let base = annotated(preserve);
+        let mut runtime = mount(base.clone());
         for target in [LOCAL, NETWORK] {
             for size in 0..=4 {
                 for digits in 0..4usize.pow(size) {
                     let request: Vec<_> = (0..size).map(|p| digits / 4usize.pow(p) % 4).collect();
-                    let mut state = base.clone();
-                    let before = state.read_snapshot();
+                    runtime.replace_workspace(base.clone()).unwrap();
+                    let before = runtime.state().read_snapshot();
                     let old = before.scope(P, target).unwrap();
                     let expected = reference(target, preserve, &request);
-                    let receipt = apply(&mut state, target, &request);
-                    let rows = state.read_scope(P, target).unwrap();
+                    let receipt = apply(&mut runtime, target, &request);
+                    let rows = runtime.state().read_scope(P, target).unwrap();
                     assert_eq!(rows.len(), expected.len());
                     let mut created = receipt.created.mechanics.iter();
                     for (i, (label, key, enabled)) in expected.into_iter().enumerate() {

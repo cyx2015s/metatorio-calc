@@ -270,7 +270,11 @@ fn zero_load_temperature_witness_has_the_actual_modules_after_apply() {
             rt.install_context("bench".into(), store.clone());
             if apply {
                 let scope = AnalysisScope::Factory(FactoryId(2));
-                let snap = rt.analysis_snapshot(ProjectId(1), scope).unwrap();
+                let snap = rt
+                    .analysis_task(ProjectId(1), scope)
+                    .unwrap()
+                    .resolve()
+                    .unwrap();
                 let q = AnalysisQuery::Frontier {
                     x: Indicator::Cost,
                     y: Indicator::Machines,
@@ -278,7 +282,8 @@ fn zero_load_temperature_witness_has_the_actual_modules_after_apply() {
                     budget: 5,
                     tolerance: 1e-6,
                 };
-                let report = snap.analyze(true, &q, |_, _| {}).unwrap();
+                let run = snap.analyze_run(true, q, |_, _| {}).unwrap();
+                let report = run.report();
                 let AnalysisResult::Frontier(points) = &report.result else {
                     panic!()
                 };
@@ -291,7 +296,7 @@ fn zero_load_temperature_witness_has_the_actual_modules_after_apply() {
                     matches!(&witness.column,PlanColumn::Factory(Mechanic::Recipe(r))
                 if r.recipe.id=="witness" && !r.module_config.modules.is_empty())
                 );
-                snap.apply(&mut rt, true, &q, &report, 0).unwrap();
+                run.apply(&mut rt, 0).unwrap();
             } else {
                 let result = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
                 assert_eq!(result.report.temperature_witnesses, Some(1));

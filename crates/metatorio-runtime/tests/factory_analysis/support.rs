@@ -473,8 +473,8 @@ fn applying_a_candidate_vertex_retains_its_temperature_support() {
         let mut rt = setup(vertex_solvers().next().unwrap(), false, true, |_| {});
         let before = rt.state().read_snapshot();
         let query = frontier(Indicator::Machines, vec![]);
-        let snapshot = rt.analysis_snapshot(PROJECT, scope).unwrap();
-        let report = snapshot.analyze(true, &query, |_, _| {}).unwrap();
+        let run = start(&rt, scope, true, query);
+        let report = run.report();
         let AnalysisResult::Frontier(frontier) = &report.result else {
             panic!()
         };
@@ -483,7 +483,7 @@ fn applying_a_candidate_vertex_retains_its_temperature_support() {
         assert_eq!(point.mechanics.iter().filter(|m| m.amount == 0.).count(), 1);
         close(point.x, 1.);
         close(point.cost, 1.);
-        snapshot.apply(&mut rt, true, &query, &report, 0).unwrap();
+        run.apply(&mut rt, 0).unwrap();
         check_history(&mut rt, before);
         match scope {
             AnalysisScope::Factory(_) => close(cost(&mut rt), 1.),
@@ -511,11 +511,9 @@ fn an_axis_can_measure_a_real_remote_source_before_any_budget_has_been_saved() {
     });
     let before = rt.state().read_snapshot();
     let query = frontier(resource_metric(true), vec![]);
-    let snapshot = rt
-        .analysis_snapshot(PROJECT, AnalysisScope::Universe(UNIVERSE))
+    start(&rt, AnalysisScope::Universe(UNIVERSE), false, query)
+        .apply(&mut rt, 0)
         .unwrap();
-    let report = snapshot.analyze(false, &query, |_, _| {}).unwrap();
-    snapshot.apply(&mut rt, false, &query, &report, 0).unwrap();
     check_history(&mut rt, before);
     close(
         rt.solve_universe(PROJECT, UNIVERSE).unwrap().report.budgets[0].value,
