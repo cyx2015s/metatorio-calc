@@ -67,16 +67,8 @@ impl Edit<'_> {
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
         let key = (project, scope, mechanic);
-        let changed = self.edit_production(key, |w, id, state, before| {
-            apply_field(
-                w,
-                id,
-                state,
-                key,
-                before.and_then(|m| m.machine),
-                action,
-                store,
-            )
+        let changed = self.edit_production(key, |w, id, state, _| {
+            apply_field(w, id, state, key, action, store)
         })?;
         Ok(Outcome::solve_if(changed, project, scope))
     }
@@ -89,7 +81,6 @@ pub(super) fn apply_field(
     id: Entity,
     state: &RuntimeState,
     (project, scope, mechanic): row::Key,
-    old_machine: Option<&IdWithQuality>,
     action: MechanicAction,
     store: Option<&PrototypeStore>,
 ) -> Result<bool, RuntimeError> {
@@ -105,24 +96,20 @@ pub(super) fn apply_field(
         return Ok(true);
     };
     let current = mechanism::query(w, id).expect("edited local roles");
-    let compat = selection || (machine_edit && current.recipe.is_some());
-    let clamp = machine_edit && current.modules.is_some();
-    let selected = if compat {
+    // Only changing the work can select a different machine. An explicit
+    // machine choice has already passed the pair check in Production::machine.
+    let selected = if selection {
         let prefs = state.setting::<fields::MachinePreferences>(project, Some(scope))?;
         select_machine(current, store, prefs)
     } else {
         None
     };
-    if !clamp && selected.is_none() {
-        return Ok(true);
+    if selected.is_some() || (machine_edit && current.modules.is_some()) {
+        let machine = selected.as_ref().or(current.machine).expect("machine role");
+        let max = effective_module_slots(store, &machine.id, &machine.quality);
+        mechanism::repair(w, id, selected, max);
     }
-    let machine = selected.as_ref().or(current.machine).expect("machine role");
-    let max = effective_module_slots(store, &machine.id, &machine.quality);
-    // Only a machine edit can fall back to the original machine
-    // and leave the row unchanged. A real slot clamp still counts.
-    let restored = clamp && old_machine == Some(machine);
-    let trimmed = mechanism::repair(w, id, selected, max);
-    Ok(!restored || trimmed)
+    Ok(true)
 }
 
 // A compatible machine always wins. Otherwise prefer the first compatible

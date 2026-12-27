@@ -179,6 +179,17 @@ async fn mechanic_preview_batch(
 
 #[tauri::command]
 #[specta::specta]
+async fn allowed_machines(
+    host: HostState<'_>,
+    context_id: String,
+    kind: metatorio_runtime::MechanicKind,
+    selection: String,
+) -> Result<Vec<String>, String> {
+    metatorio_shell::app::allowed_machines(&host_of(&host), context_id, kind, selection).await
+}
+
+#[tauri::command]
+#[specta::specta]
 async fn allowed_modules(
     host: HostState<'_>,
     context_id: String,

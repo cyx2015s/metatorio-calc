@@ -139,6 +139,87 @@ fn no_phantom_output_and_no_preserved_plan_commit_for_invalid_active_rows() {
 }
 
 #[test]
+fn explicit_machine_choices_and_manual_picker_share_the_same_physical_pairs() {
+    use MechanicKind::{Mining, Recipe};
+    use analysis::AnalysisScope::{Factory, Universe};
+    let crafting = &["assembler", "legacy", "oven", "preset"][..];
+    for (role, work, expected) in [
+        (Recipe, "", crafting),
+        (Recipe, "plain", &["assembler", "legacy"]),
+        (Recipe, "fixed", &["assembler", "legacy", "preset"]),
+        (Recipe, "mixed", &["legacy", "oven"]),
+        (Recipe, "wet", &[]),
+        (Mining, "ore", &["drill"]),
+        (Mining, "hard", &[]),
+        (Mining, "", &["drill"]),
+    ] {
+        let row = if role == Recipe {
+            recipe("", work)
+        } else {
+            json!({"type":"mining","resource":work})
+        };
+        for (target, mechanic) in [(Factory(F), MechanicId(4)), (Universe(U), MechanicId(5))] {
+            let mut rt = runtime(row.clone(), true);
+            let mut offered =
+                validate::allowed_machines(rt.context_store(P).unwrap(), role, work).unwrap();
+            offered.sort();
+            assert_eq!(offered, expected, "{role:?} {work}");
+            for machine in ["assembler", "legacy", "oven", "preset", "drill"] {
+                let before = rt.state().read_snapshot();
+                let result = rt.dispatch(AppMessage::edit(
+                    P,
+                    target,
+                    ScopeAction::Mechanic {
+                        mechanic,
+                        action: MechanicAction::SetMachine(machine.into()),
+                    },
+                ));
+                if expected.contains(&machine) {
+                    assert!(result.unwrap().changed);
+                    let local = rt
+                        .state()
+                        .read_scope(P, target)
+                        .unwrap()
+                        .row(0)
+                        .local()
+                        .unwrap();
+                    assert_eq!(local.machine.unwrap().id, machine);
+                    rt.undo().unwrap();
+                } else {
+                    let error = result.unwrap_err().to_string();
+                    assert!(error.contains(machine), "{error}");
+                    assert!(before.is_current(rt.state()));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn disabled_incompatible_row_rejects_an_invalid_reselection_and_can_be_repaired() {
+    let mut rt = runtime(recipe("preset", "plain"), false);
+    let pick = |machine: &str| {
+        AppMessage::edit(
+            P,
+            F,
+            ScopeAction::Mechanic {
+                mechanic: MechanicId(4),
+                action: MechanicAction::SetMachine(machine.into()),
+            },
+        )
+    };
+    let before = rt.state().read_snapshot();
+    let error = rt.dispatch(pick("preset")).unwrap_err().to_string();
+    assert!(error.contains("固定使用配方 fixed"), "{error}");
+    assert!(before.is_current(rt.state()));
+    rt.dispatch(pick("assembler")).unwrap();
+    assert_eq!(first_row(&rt).machine.unwrap().id, "assembler");
+    assert!(!rt.state().read_scope(P, F.into()).unwrap().row(0).enabled);
+    rt.undo().unwrap();
+    assert_eq!(first_row(&rt).machine.unwrap().id, "preset");
+}
+
+#[test]
 fn editor_preserves_the_unmatched_row_and_replaces_only_with_a_compatible_machine() {
     let mut rt = runtime(recipe("assembler", "plain"), true);
     let set = |name: &str| {

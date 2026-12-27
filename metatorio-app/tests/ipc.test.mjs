@@ -32,6 +32,7 @@ test('generated commands preserve wire names, argument casing and UI adapters', 
     'set-name': { name: 'Orbit' },
   } } };
   await client.dispatch(rename, expected);
+  await client.allowedMachines('ctx', 'recipe', 'cooling-water');
   assert.deepEqual(calls, [
     ['prototype_detail', { contextId: 'ctx', kind: 'item', name: 'iron-plate' }],
     ['suggest', { contextId: 'ctx', flow }],
@@ -41,6 +42,7 @@ test('generated commands preserve wire names, argument casing and UI adapters', 
     ['dispatch', { message, expected: null }],
     ['dispatch', { message: edit, expected }],
     ['dispatch', { message: rename, expected }],
+    ['allowed_machines', { contextId: 'ctx', kind: 'recipe', selection: 'cooling-water' }],
   ]);
   // The legacy one-argument JS call omits undefined on Tauri's JSON boundary.
   assert.deepEqual(JSON.parse(JSON.stringify(calls[4][1])), {message});

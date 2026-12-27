@@ -77,6 +77,7 @@ export const loadIcon = commands.icon;
 export const loadGameContext = (executablePath: string, modDir?: string | null) => commands.loadGameContext(executablePath, modDir ?? null);
 export const prototypeDetail = (kind: string, name: string, contextId: string) => commands.prototypeDetail(contextId, kind, name);
 export const suggest = (flow: DualVar, contextId: string) => commands.suggest(contextId, flow);
+export const allowedMachines = commands.allowedMachines;
 export const allowedModules = (machineKind: string, machine: string, recipe: string | null, contextId: string) => commands.allowedModules(contextId, machineKind, machine, recipe);
 
 export async function writeNetworkPngTile(exportId: number, x: number, y: number, png: Blob): Promise<void> {

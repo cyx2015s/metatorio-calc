@@ -81,11 +81,11 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
       const {createMechanicActions} = await import('/src/lib/mechanics/actions.ts');
       const {MechanicCommands} = await import('/src/lib/runtime/mechanic-commands.ts');
       const document = structuredClone(window.__layoutDocument), requests = [], messages = [];
+      const guard = {session: 'browser', revision: 0, context_generation: 0};
       const host = {
         document, selectedProjectId: 1, selectedFactoryId: 2, effectiveContextId: 'test',
-        captureEdit: project => ({session: 'browser', project, revision: 0, context_generation: 0}),
+        captureEdit: project => ({...guard, project}),
         mechanicFactory: ({project, factory}) => document.projects.find(p=>p.id===project)?.factories.find(f=>f.id===factory) ?? null,
-        getDetail: async () => ({categories: ['crafting']}),
         localizedName: (_kind, name) => name,
         mechanicCommands(scope) {
           return new MechanicCommands({
@@ -105,12 +105,27 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
       await extract.onSelect('water', 'normal');
       await dispose.onSelect('lava', 'normal');
       host.selectedFactoryId = 2;
-      let resolveDetail;
-      host.getDetail = () => new Promise(resolve => { resolveDetail = resolve; });
-      const pending = actions.pick(1, 'machine');
-      host.selectedFactoryId = 999;
-      resolveDetail({categories: ['crafting']});
-      await pending;
+      const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
+      let release;
+      ipc.invoke = (command, args) => command === 'allowed_machines'
+        ? new Promise(resolve => { release = resolve; }) : invoke(command, args);
+      try {
+        for (const invalidate of [
+          () => { host.selectedFactoryId = 999; },
+          () => { guard.revision++; },
+          () => { guard.context_generation++; }, // Same context ID, new data.
+          () => { guard.session = 'reopened'; },
+        ]) {
+          host.selectedFactoryId = 2;
+          release = undefined;
+          const pending = actions.pick(1, 'machine');
+          invalidate();
+          release(['assembling-machine-2']);
+          await pending;
+        }
+      } finally {
+        ipc.invoke = invoke;
+      }
       return {purposes: [extract.tilePurpose, dispose.tilePurpose], requests: requests.length, messages};
     });
     assert.deepEqual(shared.purposes, ['extract', 'dispose']);

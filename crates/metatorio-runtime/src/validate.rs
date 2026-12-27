@@ -27,6 +27,8 @@ use crate::state::RuntimeError;
 use crate::{ScopeAction, TableAction, analysis::AnalysisScope};
 
 mod category;
+pub use category::allowed_machines;
+pub(crate) use category::machine_pair;
 mod module_edit;
 mod profile;
 pub(crate) use profile::{
@@ -746,7 +748,7 @@ pub(crate) fn validate_mechanic_site(
             if let Some(issue) = profile::retired_fixed_recipe(store, &m.id) {
                 return Err(RuntimeError::InvalidValue(issue));
             }
-            Ok(())
+            require_component::<metatorio_data::CraftingMachineComponent>(store, m, "制造机")
         }
         (Kind::Generator, SetMachine(m)) => category::generator(store, &m.id).map(|_| ()),
         (Kind::Mining, SetMachine(m)) => {

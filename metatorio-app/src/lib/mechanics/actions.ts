@@ -1,4 +1,4 @@
-import { allowedModules } from '../runtime/client';
+import { allowedMachines, allowedModules } from '../runtime/client';
 import { diagnosticFrom } from '../diagnostic';
 import { itemOf } from '../runtime/types';
 import type { CatalogKind, DualVar, Mechanic, MechanicEntry, MechanicId, PrototypeDetail } from '../runtime/types';
@@ -149,20 +149,26 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
             entry?.mechanic.recipe?.quality,
           );
           break;
-        case "machine": {
-          // 机器列表按当前配方的 categories 过滤（组装机/电炉/火箭发射井等）
-          const recipeId = entry?.mechanic.recipe?.id;
-          const recipe = recipeId ? await runtime.getDetail("recipe", recipeId) : null;
-          const filter = recipe?.categories ?? [];
-          const allowedNames = recipe?.ingredients?.some(ingredient => ingredient.kind === 'fluid')
-            ? (runtime.catalogIndex?.entries ?? []).filter(entry => entry.kind === 'machine' && entry.supports_fluid_input).map(entry => entry.name)
-            : undefined;
+        case "machine":
+        case "mining-machine": {
+          // The physical pair is checked by the same Rust rules as SetMachine.
+          // In particular, a category match does not override a fixed recipe.
+          const mining = kind === "mining-machine";
+          const selection = mining ? entry?.mechanic.resource : entry?.mechanic.recipe?.id;
+          const allowedNames = await allowedMachines(
+            runtime.effectiveContextId, mining ? "mining" : "recipe", selection ?? "",
+          );
+          if (!ready()) return;
+          // Selector treats an empty whitelist as unrestricted.
+          if (!allowedNames.length) {
+            return showNotice(mining ? "当前目录没有符合条件的采矿机" : "当前目录没有符合条件的制造机");
+          }
           openSelector(
-            "machine",
-            "选择机器",
+            kind,
+            mining ? "选择采矿机" : "选择机器",
             (name, quality) => commands.setMachine(mechanic, name, quality),
-            [{ kind: "machine", label: "制造机" }],
-            filter,
+            [{ kind, label: mining ? "采矿机" : "制造机" }],
+            undefined,
             allowedNames,
             entry?.mechanic.machine?.id,
             entry?.mechanic.machine?.quality,
@@ -195,24 +201,6 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
             entry?.mechanic.tile,
             undefined,
             isDispose ? "dispose" : "extract",
-          );
-          break;
-        }
-        case "mining-machine": {
-          // 采矿机列表按当前资源的 category 过滤
-          const resource = entry?.mechanic.resource;
-          const filter = resource
-            ? (await runtime.getDetail("resource", resource))?.categories ?? []
-            : [];
-          openSelector(
-            "mining-machine",
-            "选择采矿机",
-            (name, quality) => commands.setMachine(mechanic, name, quality),
-            [{ kind: "mining-machine", label: "采矿机" }],
-            filter,
-            undefined,
-            entry?.mechanic.machine?.id,
-            entry?.mechanic.machine?.quality,
           );
           break;
         }

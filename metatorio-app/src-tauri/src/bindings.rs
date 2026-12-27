@@ -60,6 +60,7 @@ pub(super) fn builder() -> Builder<tauri::Wry> {
                 suggest,
                 implicit_sources,
                 mechanic_preview_batch,
+                allowed_machines,
                 allowed_modules,
                 dispatch,
                 parse_linear_indicator,

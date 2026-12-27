@@ -26,23 +26,75 @@ pub(super) fn resource<'a>(
         .transpose()
 }
 
-pub(super) fn check(
+/// Physical choices for a manual recipe or mining row. An unfinished row
+/// may select any machine of its role. Missing legacy categories do not
+/// prove a mismatch, unlike automatic planning which requires a positive match.
+pub fn allowed_machines(
     store: &PrototypeStore,
+    kind: MechanicKind,
+    selection: &str,
+) -> Result<Vec<String>, RuntimeError> {
+    let entities = store.group(PrototypeGroup::Entity);
+    let choices = match kind {
+        MechanicKind::Recipe => {
+            let recipe = store
+                .get(PrototypeGroup::Recipe, selection)
+                .and_then(|record| record.component::<RecipeComponent>());
+            entities
+                .filter(|machine| {
+                    let fits = match recipe {
+                        Some(recipe) => machine.recipe_machine(selection, recipe).is_ok(),
+                        None => machine
+                            .component::<metatorio_data::CraftingMachineComponent>()
+                            .is_some(),
+                    };
+                    fits && super::profile::retired_fixed_recipe(store, &machine.name).is_none()
+                })
+                .map(|machine| machine.name.clone())
+                .collect()
+        }
+        MechanicKind::Mining => {
+            let resource = resource(store, selection)?;
+            entities
+                .filter(|machine| {
+                    machine
+                        .component::<MiningDrillComponent>()
+                        .is_some_and(|drill| {
+                            resource.is_none_or(|resource| {
+                                drill.supports_resource(resource) != Some(false)
+                            })
+                        })
+                })
+                .map(|machine| machine.name.clone())
+                .collect()
+        }
+        _ => {
+            return Err(RuntimeError::InvalidOperation(
+                "只有配方和采矿机制支持此选机查询",
+            ));
+        }
+    };
+    Ok(choices)
+}
+
+// Validate the physical pair separately from installed modules. Switching
+// to a smaller compatible machine may trim slots, and other old fields may
+// still need repair. Neither justifies substituting a different machine.
+pub(crate) fn machine_pair<'s>(
+    store: &'s PrototypeStore,
     id: MechanicId,
     row: MechanicComponents<'_>,
-) -> Result<(), RuntimeError> {
+    machine: &str,
+) -> Result<Option<ModuleHost<'s>>, RuntimeError> {
     match row.kind {
         MechanicKind::Recipe => {
             let selected = row.recipe.expect("recipe role");
-            let host = row.machine.expect("crafting machine role");
-            let Some(recipe) = store
+            if let Some(recipe) = store
                 .get(PrototypeGroup::Recipe, &selected.id)
                 .and_then(|r| r.component::<RecipeComponent>())
-            else {
-                return Ok(());
-            };
-            if let Some(machine) = store.entity(&host.id) {
-                let machine = machine
+                && let Some(record) = store.entity(machine)
+            {
+                let host = record
                     .recipe_machine(&selected.id, recipe)
                     .map_err(|reason| {
                         let reason = match reason {
@@ -53,42 +105,51 @@ pub(super) fn check(
                         };
                         RuntimeError::InvalidValue(format!(
                             "机制 {}：设备 {} 无法制造配方 {}（{reason}），请更换机器或配方",
-                            id.0, host.id, selected.id
+                            id.0, machine, selected.id
                         ))
                     })?;
-                ModuleHost::Crafting(machine, Some(recipe))
-                    .check_installed(store, host, row.modules.expect("module role"))
-                    .map_err(|reason| {
-                        RuntimeError::InvalidValue(format!(
-                            "机制 {}（{}）：{reason}",
-                            id.0, selected.id
-                        ))
-                    })?;
+                return Ok(Some(ModuleHost::Crafting(host, Some(recipe))));
             }
         }
         MechanicKind::Mining => {
             let selected = row.resource.expect("resource role");
-            let host = row.machine.expect("drill role");
             if let Some(resource) = resource(store, selected)?
                 && let Some(drill) = store
-                    .entity(&host.id)
+                    .entity(machine)
                     .and_then(|r| r.component::<MiningDrillComponent>())
             {
                 if drill.supports_resource(resource) == Some(false) {
                     return Err(RuntimeError::InvalidValue(format!(
                         "机制 {}：采矿机 {} 无法开采资源 {}（需要 {} 类别），请更换采矿机或资源",
                         id.0,
-                        host.id,
+                        machine,
                         selected,
                         resource.effective_category()
                     )));
                 }
-                ModuleHost::Drill(drill)
-                    .check_installed(store, host, row.modules.expect("module role"))
+                return Ok(Some(ModuleHost::Drill(drill)));
+            }
+        }
+        _ => {}
+    }
+    Ok(None)
+}
+
+pub(super) fn check(
+    store: &PrototypeStore,
+    id: MechanicId,
+    row: MechanicComponents<'_>,
+) -> Result<(), RuntimeError> {
+    match row.kind {
+        MechanicKind::Recipe | MechanicKind::Mining => {
+            let host = row.machine.expect("machine role");
+            if let Some(site) = machine_pair(store, id, row, &host.id)? {
+                site.check_installed(store, host, row.modules.expect("module role"))
                     .map_err(|reason| {
                         RuntimeError::InvalidValue(format!(
                             "机制 {}（{}）：{reason}",
-                            id.0, selected
+                            id.0,
+                            row.recipe.map_or(host.id.as_str(), |r| r.id.as_str())
                         ))
                     })?;
             }

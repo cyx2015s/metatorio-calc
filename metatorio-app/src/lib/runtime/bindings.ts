@@ -24,6 +24,7 @@ export const commands = {
 	suggest: (contextId: string, flow: DualVar_Deserialize) => __TAURI_INVOKE<Suggestion_Serialize[]>("suggest", { contextId, flow }),
 	implicitSources: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<DualVar_Serialize[]>("implicit_sources", { project, factory }),
 	mechanicPreviewBatch: (request: PreviewRequest_Deserialize, rows: ([number, MechanicId])[]) => __TAURI_INVOKE<(MechanicPreview_Serialize | null)[]>("mechanic_preview_batch", { request, rows }),
+	allowedMachines: (contextId: string, kind: MechanicKind, selection: string) => __TAURI_INVOKE<string[]>("allowed_machines", { contextId, kind, selection }),
 	allowedModules: (contextId: string, machineKind: string, machine: string, recipe: string | null) => __TAURI_INVOKE<string[]>("allowed_modules", { contextId, machineKind, machine, recipe }),
 	dispatch: (message: AppMessage_Deserialize, expected: DispatchGuard | null) => __TAURI_INVOKE<DispatchResult_Serialize>("dispatch", { message, expected }),
 	parseLinearIndicator: (json: string) => __TAURI_INVOKE<LinearIndicator_Serialize>("parse_linear_indicator", { json }),
@@ -2627,8 +2628,6 @@ export type IndexEntry = IndexEntry_Serialize | IndexEntry_Deserialize;
 
 /**  目录索引条目：一次性下发到前端，筛选/分组/排序全部前端本地做。 */
 export type IndexEntry_Deserialize = {
-	/**  配方是否支持流体输入（独立于流体燃料）。 */
-	supports_fluid_input: boolean,
 	tile?: TileCapabilities_Deserialize | null,
 	kind: string,
 	name: string,
@@ -2661,8 +2660,6 @@ export type IndexEntry_Deserialize = {
 
 /**  目录索引条目：一次性下发到前端，筛选/分组/排序全部前端本地做。 */
 export type IndexEntry_Serialize = {
-	/**  配方是否支持流体输入（独立于流体燃料）。 */
-	supports_fluid_input: boolean,
 	tile?: TileCapabilities_Serialize,
 	kind: string,
 	name: string,

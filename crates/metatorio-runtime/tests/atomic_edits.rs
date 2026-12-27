@@ -264,7 +264,38 @@ fn a_supply_edit_that_raises_quality_publishes_both_changes_at_once() {
 }
 
 #[test]
-fn falling_back_to_the_original_machine_or_limit_does_not_erase_redo() {
+fn invalid_machine_cannot_change_quality_or_trim_to_a_preference() {
+    for universe in [false, true] {
+        for prefer_small in [false, true] {
+            let mut rt = runtime();
+            if prefer_small {
+                rt.dispatch(AppMessage::Project {
+                    project: P,
+                    action: ProjectAction::Planning(PlanningAction::AddMachinePreference {
+                        machine: "small".into(),
+                    }),
+                })
+                .unwrap();
+            }
+            let snapshot = rt.state().read_snapshot();
+            // Previously this silently published basic@rare or small@rare.
+            // The latter also removed the two installed speed modules.
+            let error = rt
+                .dispatch(edit(
+                    universe,
+                    MechanicAction::SetMachine(IdWithQuality::new("fast", "rare")),
+                ))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("fast") && error.contains("gear"), "{error}");
+            assert!(snapshot.is_current(rt.state()));
+            assert_published(rt.state(), &snapshot);
+        }
+    }
+}
+
+#[test]
+fn unchanged_or_rejected_machine_and_unchanged_limit_do_not_erase_redo() {
     let mut r = runtime();
     let change = edit(
         false,
@@ -276,10 +307,21 @@ fn falling_back_to_the_original_machine_or_limit_does_not_erase_redo() {
     let receipt = r
         .dispatch(edit(
             false,
-            MechanicAction::SetMachine(IdWithQuality::new("fast", "normal")),
+            MechanicAction::SetMachine(IdWithQuality::new("basic", "normal")),
         ))
         .unwrap();
     assert!(!receipt.changed);
+    assert_eq!(*r.state(), before);
+
+    // The invalid explicit choice used to fall back to basic, also a no-op.
+    let error = r
+        .dispatch(edit(
+            false,
+            MechanicAction::SetMachine(IdWithQuality::new("fast", "normal")),
+        ))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("类别"), "{error}");
     assert_eq!(*r.state(), before);
     r.redo().unwrap();
     let before = r.state().clone();

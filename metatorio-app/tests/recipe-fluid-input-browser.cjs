@@ -8,8 +8,24 @@ withBrowser({ port: 5225 }, async (browser, url) => {
   await page.addInitScript(()=>{
    const raw=window.__TAURI_INTERNALS__.invoke;window.__fluidRequired=true;
    window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
+    const solid = ['stone-furnace','steel-furnace','assembling-machine-1','blast-furnace'];
+    if (command === 'allowed_machines') {
+      (window.__pickerQueries ??= []).push(args);
+      // This host ties 'fixed-furnace' to a different recipe. It shares
+      // both the smelting category and fluid input with the blast furnace.
+      if (window.__noCandidates) return [];
+      return window.__fluidRequired ? ['blast-furnace'] : solid;
+    }
     const value=await raw(command,args);
-    if(command==='catalog_index')for(const [name,localized_name,supports_fluid_input] of [['stone-furnace','石炉',false],['steel-furnace','钢炉',false],['assembling-machine-1','组装机 1',false],['blast-furnace','高炉',true]])if(!value.entries.some(entry=>entry.kind==='machine'&&entry.name===name))value.entries.push({kind:'machine',name,localized_name,supports_fluid_input,categories:['smelting'],group:'test',subgroup:'test'});
+    if (command === 'catalog_index') {
+      for (const [name,localized_name] of [
+        ['stone-furnace','石炉'],['steel-furnace','钢炉'],['assembling-machine-1','组装机 1'],
+        ['blast-furnace','高炉'],['fixed-furnace','专用炉'],
+      ]) {
+        if (!value.entries.some(entry=>entry.kind==='machine' && entry.name===name))
+          value.entries.push({kind:'machine',name,localized_name,categories:['smelting'],group:'test',subgroup:'test'});
+      }
+    }
     if(command==='prototype_detail'&&args.kind==='recipe')return {...value,categories:['smelting'],ingredients:window.__fluidRequired?[{kind:'fluid',name:'water',amount:1}]:[]};
     return value;
    };
@@ -22,6 +38,14 @@ withBrowser({ port: 5225 }, async (browser, url) => {
   await page.evaluate(async()=>{window.__fluidRequired=false;const {runtime}=await import('/src/lib/runtime/store.svelte.ts');runtime.clearCatalogCache();await runtime.loadCatalogIndex();});
   await page.locator('.machine-button').click();await picker.waitFor();
   assert.equal(await picker.locator('.sg-items > button').count(),4,'solid-only smelting still offers machines without fluid input');
+  assert.equal(await picker.getByRole('button', { name: '专用炉' }).count(), 0);
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => {window.__noCandidates = true;});
+  await page.locator('.machine-button').click();
+  await page.getByText('当前目录没有符合条件的制造机', {exact: true}).waitFor();
+  assert.equal(await picker.count(), 0, 'an empty result must not expose the unfiltered catalog');
+  const query = {contextId:'test',kind:'recipe',selection:'iron-plate'};
+  assert.deepEqual(await page.evaluate(() => window.__pickerQueries), [query,query,query]);
   assert.deepEqual(errors,[]);
   console.log('Recipe fluid-input selector passed: incompatible machines hidden, solid-only recipe unaffected.');
 }).catch(error=>{console.error(error);process.exitCode=1});

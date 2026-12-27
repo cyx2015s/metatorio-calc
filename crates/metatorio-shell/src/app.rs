@@ -323,8 +323,6 @@ pub struct GroupCount {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct IndexEntry {
-    /// 配方是否支持流体输入（独立于流体燃料）。
-    pub supports_fluid_input: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tile: Option<metatorio_core::planet::TileCapabilities>,
     pub kind: String,
@@ -2076,9 +2074,6 @@ pub(crate) fn catalog_index_from_store(
                         _ => Vec::new(),
                     };
                     out.push(IndexEntry {
-                        supports_fluid_input: record
-                            .component::<CraftingMachineComponent>()
-                            .is_some_and(CraftingMachineComponent::supports_fluid_input),
                         kind: kind.to_string(),
                         name: name.clone(),
                         localized_name: localized_name(locale, kind, name),
@@ -3217,6 +3212,24 @@ pub async fn suggest(
 ) -> Result<Vec<Suggestion>, String> {
     let state = host.state();
     suggest_for(state, &context_id, flow).await
+}
+
+pub async fn allowed_machines(
+    host: &Arc<dyn Host>,
+    context_id: String,
+    kind: metatorio_runtime::MechanicKind,
+    selection: String,
+) -> Result<Vec<String>, String> {
+    if context_id.is_empty() {
+        return Ok(Vec::new());
+    }
+    let store = context_store_arc(host.state(), &context_id).await?;
+    tokio::task::spawn_blocking(move || {
+        metatorio_runtime::validate::allowed_machines(&store, kind, &selection)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 pub async fn allowed_modules(
@@ -5212,7 +5225,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn manual_recipe_and_machine_edits_repair_fluid_input_in_both_factory_modes() {
+    async fn auto_pair_recipe_and_reject_explicit_wrong_machine_in_both_factory_modes() {
         for universe_mode in [false, true] {
             let concrete = file_host();
             let app: Arc<dyn Host> = concrete.clone();
@@ -5231,12 +5244,18 @@ mod tests {
                     ("assembling-machine-2", true),
                     ("blast-furnace", true),
                 ] {
-                    assert_eq!(
+                    assert!(
                         index
                             .iter()
-                            .find(|entry| entry.kind == "machine" && entry.name == name)
+                            .any(|entry| entry.kind == "machine" && entry.name == name)
+                    );
+                    assert_eq!(
+                        store
+                            .entity(name)
                             .unwrap()
-                            .supports_fluid_input,
+                            .component::<CraftingMachineComponent>()
+                            .unwrap()
+                            .supports_fluid_input(),
                         expected,
                         "{name}"
                     );
@@ -5294,9 +5313,24 @@ mod tests {
                     .mechanics[0];
                 (project, target, mechanic)
             };
-            for edit in [
-                serde_json::json!({"set-recipe":{"id":"reduce-iron-chloride","quality":"normal"}}),
-                serde_json::json!({"set-machine":{"id":"stone-furnace","quality":"normal"}}),
+            let offered = allowed_machines(
+                &app,
+                "test".into(),
+                metatorio_runtime::MechanicKind::Recipe,
+                "reduce-iron-chloride".into(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(offered, ["blast-furnace"]);
+            for (edit, valid) in [
+                (
+                    serde_json::json!({"set-recipe":{"id":"reduce-iron-chloride","quality":"normal"}}),
+                    true,
+                ),
+                (
+                    serde_json::json!({"set-machine":{"id":"stone-furnace","quality":"normal"}}),
+                    false,
+                ),
             ] {
                 let message = serde_json::json!({
                     "scope":"edit", "action":{
@@ -5304,10 +5338,22 @@ mod tests {
                         "action":{"mechanic":{"mechanic":mechanic,"action":edit}}
                     }
                 });
-                dispatch(&app, serde_json::from_value(message).unwrap())
-                    .await
-                    .unwrap();
+                let before = concrete
+                    .state
+                    .runtime
+                    .lock()
+                    .unwrap()
+                    .state()
+                    .read_snapshot();
+                let result = dispatch(&app, serde_json::from_value(message).unwrap()).await;
                 let runtime = concrete.state.runtime.lock().unwrap();
+                if valid {
+                    assert!(result.unwrap().changed);
+                } else {
+                    let issue = result.unwrap_err();
+                    assert!(issue.message.contains("流体输入"), "{issue:?}");
+                    assert!(before.is_current(runtime.state()));
+                }
                 let scope = runtime.state().read_scope(project, target).unwrap();
                 let row = scope.row(0);
                 assert_eq!(row.id, mechanic);

@@ -159,7 +159,6 @@ impl Edit<'_> {
                 id,
                 self.state,
                 (p, s, entry.key()),
-                None,
                 field,
                 store,
             )?;

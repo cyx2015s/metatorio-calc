@@ -237,6 +237,18 @@ fn enabled_conflicts_fail_before_planning_and_are_repairable_in_sync() {
 #[test]
 fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
     let mut rt = runtime("advanced", "oil-refinery", false, false);
+    // Even a blank recipe must not offer a machine fixed to a retired one.
+    for selection in ["", "advanced"] {
+        assert_eq!(
+            validate::allowed_machines(
+                rt.context_store(P).unwrap(),
+                MechanicKind::Recipe,
+                selection
+            )
+            .unwrap(),
+            ["oil-refinery"]
+        );
+    }
     let before = rt.state().clone();
     for scope in [Factory(F), Universe(U)] {
         rejected(rt.dispatch(edit(scope, MechanicAction::SetRecipe("basic".into()))));

@@ -26,13 +26,13 @@ pub(in crate::state) fn repair(
     entity: Entity,
     selected: Option<IdWithQuality>,
     max: usize,
-) -> bool {
+) {
     if let Some(machine) = selected {
         world.insert(entity, Machine(machine));
     }
     let installed = world.get::<InstalledModules>(entity).expect("module role");
     if installed.value().modules.len() <= max {
-        return false;
+        return;
     }
     world
         .get_mut::<InstalledModules>(entity)
@@ -40,7 +40,6 @@ pub(in crate::state) fn repair(
         .edit()
         .modules
         .truncate(max);
-    true
 }
 
 struct Production<'a> {
@@ -155,6 +154,9 @@ impl Production<'_> {
         use metatorio_core::mechanic::MechanicKind as Kind;
         let mut changed = false;
         if let Some(row) = super::query(self.world, self.entity) {
+            if let Some(store) = self.store {
+                crate::validate::machine_pair(store, self.id, row, &machine.id)?;
+            }
             match row.kind {
                 // Reselecting a burner also fixes an obsolete inlet in a saved row.
                 Kind::Generator if self.burns_items(&machine) => {
