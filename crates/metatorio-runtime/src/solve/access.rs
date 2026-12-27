@@ -24,10 +24,13 @@ impl Cache {
         options: &AccessibilityOptions,
     ) -> Option<Accessibility> {
         let ptr = Arc::as_ptr(store);
-        let index = self
-            .0
-            .iter()
-            .position(|e| e.store.as_ptr() == ptr && e.options == *options)?;
+        let index = self.0.iter().position(|e| {
+            e.store.as_ptr() == ptr
+                    && e.options == *options
+                    // IndexSet equality ignores order. The selector's array
+                    // includes these seeds in document order, even on a hit.
+                    && e.options.forced_accessible.iter().eq(&options.forced_accessible)
+        })?;
         let hit = self.0.remove(index)?;
         let value = hit.result.clone();
         self.0.push_front(hit);

@@ -3545,6 +3545,55 @@ mod tests {
     }
 
     #[test]
+    fn readding_a_milestone_preserves_the_new_seed_order_on_cache_hits() {
+        let mut runtime = load_accessibility_runtime();
+        let project = new_project(&mut runtime);
+        let first = Accessible::Item("iron-plate".into());
+        let second = Accessible::Item("steel-plate".into());
+        let add = |runtime: &mut Runtime, node: &Accessible| {
+            dispatch_project(
+                runtime,
+                project,
+                ProjectAction::AddMilestone {
+                    node: node.clone(),
+                    unlocked: true,
+                },
+            );
+        };
+        let trace = |runtime: &Runtime| {
+            runtime
+                .project_accessibility(project)
+                .unwrap()
+                .accessible()
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+
+        add(&mut runtime, &first);
+        add(&mut runtime, &second);
+        assert_eq!(&trace(&runtime)[..2], &[first.clone(), second.clone()]);
+        dispatch_project(
+            &mut runtime,
+            project,
+            ProjectAction::RemoveMilestone {
+                node: first.clone(),
+            },
+        );
+        add(&mut runtime, &first);
+
+        let after = trace(&runtime);
+        assert_eq!(&after[..2], &[second, first]);
+        assert!(
+            runtime
+                .project_settings_snapshot(project)
+                .unwrap()
+                .has_cached_accessibility()
+        );
+        assert_eq!(trace(&runtime), after);
+    }
+
+    #[test]
     fn milestone_settings_persist_in_document() {
         let mut runtime = load_accessibility_runtime();
         let project = new_project(&mut runtime);
