@@ -1,5 +1,6 @@
 //! A planning request pins exactly one World publication. Cut ordered
 //! entity ranges before decoding rows or serializing domain values.
+mod solutions;
 #[cfg(test)]
 mod tests;
 

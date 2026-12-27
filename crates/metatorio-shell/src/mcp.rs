@@ -349,7 +349,7 @@ impl MetatorioMcp {
                 .map(|solved| verify_solve_read(guard, read.workspace, solved))
                 .transpose()?;
             let mut report = PageReport::default();
-            let mut value = serde_json::json!({"project":project, "solve":solve, "revision":revision, "edit_guard":guard});
+            let mut value = serde_json::json!({"project":project, "solve":null, "revision":revision, "edit_guard":guard});
             if let Some(row) = row {
                 let index = scope
                     .index(row.id)
@@ -357,7 +357,6 @@ impl MetatorioMcp {
                 let (entry, preview) = universe_row_preview(host.state(), row.task, index)
                     .await
                     .map_err(|e| McpError::invalid_params(e, None))?;
-                verify_expansion_read(&host, guard)?;
                 value["universe"] = serde_json::json!(universe);
                 value["mechanic"] = serde_json::json!(entry);
                 value["expansion"] = serde_json::json!(preview);
@@ -366,19 +365,13 @@ impl MetatorioMcp {
                     effective_page(&read.effective(project, target)?, &mut report, page);
                 value["universe"] = planning::scope_page(scope, page, &mut report)?;
             }
-            if let Some(object) = value
-                .get_mut("solve")
-                .and_then(|r| r.get_mut("status"))
-                .and_then(|s| s.as_object_mut())
-            {
-                for key in ["mechanics", "flows", "no_provider", "no_consumer"] {
-                    report.page_key(object, key, &format!("solve.{key}"), page);
-                }
+            if let Some(solve) = solve {
+                value["solve"] = report.universe_solve(solve, page);
             }
-            value
-                .as_object_mut()
-                .unwrap()
-                .insert("page".into(), report.value(page));
+            value["page"] = report.value(page);
+            if params.mechanic.is_some() {
+                verify_expansion_read(&host, guard)?;
+            }
             return Ok(CallToolResult::structured(value));
         }
 
@@ -440,12 +433,8 @@ impl MetatorioMcp {
                     solved,
                 )
             })
-            .transpose()?
-            .map(serde_json::to_value)
-            .transpose()
-            .map_err(|error| {
-                McpError::internal_error(format!("solve 序列化失败: {error}"), None)
-            })?;
+            .transpose()?;
+        let mut report = PageReport::default();
 
         // 3) 指定 mechanic：再下一层，**聚焦到这一个机制**（配置 + 系数 = 1 的每秒
         //      产/耗）。机制在文档里只有 machine/recipe/modules 这些零件，agent 光看
@@ -458,37 +447,16 @@ impl MetatorioMcp {
                 ));
             };
             let scope = read.scope(p, AnalysisScope::Factory(f))?;
-            let mut report = PageReport::default();
-            let mut object =
-                match mechanic_level_value(&host, p.0, f.0, scope, row, page, &mut report).await? {
-                    serde_json::Value::Object(object) => object,
-                    _ => serde_json::Map::new(),
-                };
-            // `recompute` 与 `mechanic` 同时给出时，求解结果也算出来了，别丢掉。
-            if let Some(mut solve) = solve {
-                if let Some(status) = solve.get_mut("status").and_then(|s| s.as_object_mut())
-                    && let Some(solved) = status.get_mut("solved").and_then(|s| s.as_object_mut())
-                {
-                    report.page_key(solved, "mechanics", "solve.mechanics", page);
-                    report.page_key(solved, "flows", "solve.flows", page);
-                }
-                object.insert("solve".to_string(), solve);
-            }
-            object.insert(
-                "revision".to_string(),
-                serde_json::Value::Number(revision.into()),
-            );
+            let value =
+                mechanic_level_value(&host, p.0, f.0, scope, row, page, &mut report).await?;
+            let mut value = report.finish_read(value, solve, revision, page)?;
             if let Some(guard) = guard.as_ref() {
                 verify_expansion_read(&host, guard)?;
-                object.insert("edit_guard".into(), serde_json::json!(guard));
+                value["edit_guard"] = serde_json::json!(guard);
             }
-            object.insert("page".to_string(), report.value(page));
-            return Ok(CallToolResult::structured(serde_json::Value::Object(
-                object,
-            )));
+            return Ok(CallToolResult::structured(value));
         }
 
-        let mut report = PageReport::default();
         let mut planning_generation = None;
         let mut value = match (project, factory) {
             (None, _) => planning::document_index(&read.view, page, &mut report),
@@ -518,18 +486,10 @@ impl MetatorioMcp {
                 let mut auto_plan = match &status.state {
                     AutoPlanState::Running(_) => serde_json::json!({ "status": "running" }),
                     AutoPlanState::Failed(error) => {
-                        let mut diagnostic = serde_json::to_value(&error).unwrap_or_default();
-                        if let Some(object) = diagnostic.as_object_mut() {
-                            for field in ["no_provider", "no_consumer", "flows"] {
-                                report.page_key(
-                                    object,
-                                    field,
-                                    &format!("auto_plan.diagnostic.{field}"),
-                                    page,
-                                );
-                            }
-                        }
-                        serde_json::json!({ "status": "failed", "error": error.message, "diagnostic": diagnostic })
+                        let mut value =
+                            serde_json::json!({ "status": "failed", "error": error.message });
+                        value["diagnostic"] = report.plan_failure(error, page);
+                        value
                     }
                     AutoPlanState::Done(result) => {
                         let revision = result.revision;
@@ -539,23 +499,21 @@ impl MetatorioMcp {
                                 && result.report.context_generation == Some(g.context_generation)
                                 && planning_generation.is_some_and(|last| last <= revision)
                         });
-                        let mut result =
-                            serde_json::to_value(&*result).unwrap_or(serde_json::Value::Null);
-                        if let Some(solved) = result
-                            .get_mut("status")
-                            .and_then(|status| status.as_object_mut())
-                            .and_then(|status| status.get_mut("solved"))
-                            .and_then(|solved| solved.as_object_mut())
-                        {
-                            report.page_key(solved, "mechanics", "auto_plan.mechanics", page);
-                            report.page_key(solved, "flows", "auto_plan.flows", page);
-                        }
-                        serde_json::json!({
+                        let mut value = serde_json::json!({
                             "status": "done",
                             "current": current,
                             "revision": revision,
-                            "result": result,
-                        })
+                        });
+                        value["result"] =
+                            report
+                                .factory_solve(result, page, "auto_plan")
+                                .map_err(|error| {
+                                    McpError::internal_error(
+                                        format!("自动规划结果序列化失败 {error}"),
+                                        None,
+                                    )
+                                })?;
+                        value
                     }
                 };
                 if !matches!(status.state, AutoPlanState::Running(_)) {
@@ -569,28 +527,9 @@ impl MetatorioMcp {
                 }
             }
         }
-        // 工厂层可选带上重算结果：它的 mechanics/flows 同样按 page 截断。
-        if let Some(solve) = solve
-            && let Some(object) = value.as_object_mut()
-        {
-            let mut solve = solve;
-            if let Some(status) = solve.get_mut("status").and_then(|s| s.as_object_mut())
-                && let Some(solved) = status.get_mut("solved").and_then(|s| s.as_object_mut())
-            {
-                report.page_key(solved, "mechanics", "solve.mechanics", page);
-                report.page_key(solved, "flows", "solve.flows", page);
-            }
-            object.insert("solve".to_string(), solve);
-        }
-        // 顶层补充 revision 与分页元信息：版本便于判断新鲜度，page 说明截断情况。
-        if let serde_json::Value::Object(object) = &mut value {
-            object.insert(
-                "revision".to_string(),
-                serde_json::Value::Number(revision.into()),
-            );
-            object.insert("page".to_string(), report.value(page));
-        }
-        Ok(CallToolResult::structured(value))
+        Ok(CallToolResult::structured(
+            report.finish_read(value, solve, revision, page)?,
+        ))
     }
 
     /// 一站式入口：建项目/工厂 + 配好目标/星球/品质/插件/插件塔/外部输入，然后
@@ -1265,24 +1204,29 @@ async fn execute_dispatch(
     let crate::app::CommandResults {
         solve,
         universe_solve,
-        errors,
-        diagnostics,
+        mut errors,
+        mut diagnostics,
         ..
     } = run_dispatch_commands(&host, &mut outcome, expected.as_ref())
         .await
         .map_err(edit_error)?;
-    let solve = solve.and_then(|result| serde_json::to_value(&result).ok());
-    // 求解结果可能很长（机制/流各几百条）：同样按 page 截断并如实上报。
     let mut report = PageReport::default();
-    let solve = solve.map(|mut solve| {
-        if let Some(status) = solve.get_mut("status").and_then(|s| s.as_object_mut())
-            && let Some(solved) = status.get_mut("solved").and_then(|s| s.as_object_mut())
-        {
-            report.page_key(solved, "mechanics", "solve.mechanics", page);
-            report.page_key(solved, "flows", "solve.flows", page);
-        }
-        solve
-    });
+    // Losing a response after commit must not make a keyed edit retryable.
+    let solve = solve.and_then(
+        |result| match report.factory_solve(&result, page, "solve") {
+            Ok(value) => Some(value),
+            Err(error) => {
+                let message = format!("求解结果序列化失败 {error}");
+                diagnostics.push(metatorio_runtime::Diagnostic::new(
+                    "solve-serialization",
+                    message.clone(),
+                ));
+                errors.push(message);
+                None
+            }
+        },
+    );
+    // Unlike get_planning_state, dispatch has always returned the full universe solution.
     let payload = serde_json::json!({
         "revision": outcome.revision,
         "changed": outcome.changed,
@@ -1795,12 +1739,23 @@ struct Page {
 }
 
 impl Page {
+    fn window(self, total: usize) -> std::ops::Range<usize> {
+        let start = self.offset.min(total);
+        start..start.saturating_add(self.limit).min(total)
+    }
+
     /// 按页切一个数组，返回 `(页内元素, 截断前总数)`。
     fn slice<T: Clone>(&self, items: &[T]) -> (Vec<T>, usize) {
-        let total = items.len();
-        let start = self.offset.min(total);
-        let end = start.saturating_add(self.limit).min(total);
-        (items[start..end].to_vec(), total)
+        (items[self.window(items.len())].to_vec(), items.len())
+    }
+
+    /// Owned rows can discard the tail before shifting at most one page.
+    fn retain_page<T>(self, rows: &mut Vec<T>) -> usize {
+        let total = rows.len();
+        let range = self.window(total);
+        rows.truncate(range.end);
+        rows.drain(..range.start);
+        total
     }
 }
 
@@ -1840,9 +1795,7 @@ impl PageReport {
     }
 
     fn trim<T>(&mut self, rows: &mut Vec<T>, path: &str, page: Page) {
-        let total = rows.len();
-        rows.drain(..page.offset.min(total));
-        rows.truncate(page.limit);
+        let total = page.retain_page(rows);
         self.record(path, total, rows.len());
     }
 
@@ -1865,14 +1818,12 @@ impl PageReport {
         let Some(items) = object.get_mut(key).and_then(|v| v.as_array_mut()) else {
             return;
         };
-        let total = items.len();
-        items.drain(..page.offset.min(total));
-        items.truncate(page.limit);
+        let total = page.retain_page(items);
         self.record_key(object, key, path, total);
     }
 
-    /// The World reader already sliced these rows. Preserve the same
-    /// totals and hints as arrays trimmed after serialization.
+    /// For rows paged before serialization, retain the same totals and hints
+    /// as arrays trimmed in the JSON response.
     fn record_key(
         &mut self,
         object: &mut serde_json::Map<String, serde_json::Value>,
