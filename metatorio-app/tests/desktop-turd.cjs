@@ -58,6 +58,11 @@ module.exports = async function testTurd({contexts, project, fixtures, withDeskt
       await click(button(root, '恢复全部采集值'));
       await attached(root.getByText('已改选 0 / 64', {exact:true}));
       await click(button(root, '返回'));
+      const prompt = page.getByRole('dialog', {name:'放弃规则改动？'});
+      await click(button(prompt, '取消'));
+      await attached(root.getByText('已改选 0 / 64', {exact:true}));
+      await click(button(root, '返回'));
+      await click(button(prompt, '放弃改动'));
     } else {
       await click(button(root, '生成规则副本'));
       await attached(root.getByRole('status').filter({hasText:'规则副本已就绪'}));

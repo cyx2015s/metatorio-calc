@@ -41,6 +41,16 @@
     return item.field.kind.choice?.options.find(o => o.value === value)?.label ?? value;
   }
 
+  // A saved copy may already differ from capture. Protect work done since
+  // opening this editor, including a blocked choice and unsubmitted text.
+  const opened = untrack(() => new Map(initial.fields.map(({ field }) => [field.id, field.value])));
+  export function exitState() {
+    if (operation === "install") return "publishing";
+    if (operation === "preview" || pending || view.fields.length !== opened.size ||
+      view.fields.some(({ field }) => opened.get(field.id) !== field.value)) return "draft";
+    return "clean";
+  }
+
   function discard() {
     if (operation) return;
     failedPreview = "";

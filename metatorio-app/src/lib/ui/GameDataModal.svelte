@@ -51,6 +51,7 @@
   const rulePickers: Record<string, HTMLInputElement> = Object.create(null);
   const capturePickers: Record<string, HTMLInputElement> = Object.create(null);
   let editor = $state.raw<{ input: string; preview: ProfilePreview }>();
+  let profileForm = $state<ReturnType<typeof ProfileEditor>>();
   let generation = 0;
   $effect(() => {
     if (!dataOpen) {
@@ -216,7 +217,27 @@
     return lines.join("\n");
   }
 
-  const dataBackdrop = createBackdropClose(() => (dataOpen = false));
+  function leaveProfile(destination: "list" | "close") {
+    const session = editor;
+    const leave = () => {
+      if (editor !== session || profileForm?.exitState() === "publishing") return;
+      editor = undefined;
+      if (destination === "close") dataOpen = false;
+    };
+    if (profileForm?.exitState() === "draft") {
+      onRequestConfirm({
+        title: "放弃规则改动？",
+        message: "本次改选或数字草稿还没有生成规则副本。放弃后，原始采集和已保存的副本都保持不变。",
+        confirmLabel: "放弃改动",
+        danger: true,
+        action: leave,
+      });
+    } else {
+      leave();
+    }
+  }
+
+  const dataBackdrop = createBackdropClose(() => leaveProfile("close"));
   const fontSettingsBackdrop = createBackdropClose(() => (fontSettingsOpen = false));
   const loadGameBackdrop = createBackdropClose(() => (loadGameOpen = false));
 
@@ -243,15 +264,17 @@
           <span class="eyebrow">游戏数据</span>
           <strong>{editor ? "势力与规则选择" : "上下文与缓存"}</strong>
         </div>
-        <button class="icon-btn" title="关闭游戏数据" aria-label="关闭游戏数据" onclick={() => (dataOpen = false)}>×</button>
+        <button class="icon-btn" title="关闭游戏数据" aria-label="关闭游戏数据"
+          disabled={profileForm?.exitState() === "publishing"} onclick={() => leaveProfile("close")}>×</button>
       </header>
 
       {#if editor}
         {@const session = editor}
-        <ProfileEditor input={session.input} initial={session.preview} close={(published) => {
+        <ProfileEditor bind:this={profileForm} input={session.input} initial={session.preview} close={(published) => {
           if (editor !== session) return;
+          if (!published) return leaveProfile("list");
           editor = undefined;
-          if (published) importNotice = "规则副本已就绪。选择「应用」才会切换上下文。";
+          importNotice = "规则副本已就绪。选择「应用」才会切换上下文。";
         }} />
       {:else}
       <div class="data-actions">

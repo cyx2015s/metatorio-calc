@@ -144,6 +144,13 @@ async function editor(browser, url, work, dump, base, plugin, previewOnly) {
   };
 }
 
+const draftPrompt = page => page.getByRole('dialog', {name:'放弃规则改动？'});
+async function discardProfile(page) {
+  const prompt = draftPrompt(page);
+  await prompt.getByRole('button', {name:'放弃改动'}).click({timeout:5000});
+  await prompt.waitFor({state:'detached'});
+}
+
 async function permit(browser, url, work) {
   const dump = path.join(work, 'base.json');
   const raw = '{"recipe":{"gear":{"enabled":true},"wire":{"enabled":true}}}';
@@ -206,6 +213,7 @@ async function permit(browser, url, work) {
   await choice('禁止生产').click();
   await waiting();
   await close.click();
+  await discardProfile(page);
   await open.click();
   await upload(capture.replace('gear', 'wire'));
   await selected('允许生产');
@@ -249,6 +257,11 @@ async function permit(browser, url, work) {
   await publish.click();
   await waiting();
   assert.ok(await publish.isDisabled() && await restore.isDisabled() && await choice('允许生产').isDisabled());
+  assert.ok(await close.isDisabled(), 'a publication already accepted by the host cannot be dismissed');
+  await page.keyboard.press('Escape');
+  await page.mouse.click(2, 2);
+  assert.ok(await dialog.isVisible() && await publish.isVisible());
+  assert.equal(await draftPrompt(page).count(), 0);
   await release();
   await ready();
   await unchanged();
@@ -264,6 +277,11 @@ async function permit(browser, url, work) {
   await counter(1);
   assert.deepEqual(reopens, [first]);
   assert.equal(previews.at(-1).view.fields[0].captured, 'yes');
+  // A reopened copy already differs from capture. It starts clean.
+  await button('返回').click();
+  await unchanged();
+  await button('改选…', copy).click();
+  await selected('禁止生产');
   await restore.click();
   await selected('允许生产');
   // The context refresh after installation no longer offers any compiler.
@@ -352,6 +370,17 @@ async function numberDraft(browser, url, work) {
     assert.ok(await publish.isEnabled());
   }
   assert.equal(calls.length, 4);
+  await box.fill('1e-');
+  await search.fill('hidden');
+  await page.mouse.click(2, 2);
+  const prompt = draftPrompt(page);
+  await prompt.waitFor({timeout:5000});
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), '取消');
+  await page.keyboard.press('Escape');
+  await prompt.waitFor({state:'detached'});
+  await search.clear();
+  assert.equal(await box.inputValue(), '1e-');
+  await box.fill('25');
   await button('返回').click();
   await unchanged();
   await page.close();
@@ -438,7 +467,9 @@ async function refinery(browser, url, work) {
   await count(0);
   assert.equal(await speed.inputValue(), '25');
   assert.ok(await publish.isEnabled());
+  // Restoring the capture *is* a change relative to this reopened copy.
   await button('返回').click();
+  await discardProfile(page);
   await unchanged();
   await page.close();
 }
@@ -457,6 +488,10 @@ async function turd(browser, url, work, output) {
   await dialog.getByRole('alert').filter({hasText:/extra-drones.*近似/}).waitFor();
   assert.ok(await publish.isDisabled());
   assert.equal(previews.at(-1).view.rules, null);
+  await button('关闭游戏数据').click();
+  await button('取消', draftPrompt(page)).click();
+  await selected('extra-drones');
+  assert.ok(await publish.isDisabled());
   await search.fill('脚本事件');
   await choice('仅估算存活设备').click();
   await selected('仅估算存活设备');
@@ -465,6 +500,11 @@ async function turd(browser, url, work, output) {
   const saved = JSON.parse(previews.at(-1).view.rules).authoring.values;
   assert.equal(saved['metatorio-py-turd/bhoddos-upgrade'], 'extra-drones');
   assert.equal(saved['metatorio-py-turd/@risk'], 'survival');
+  await search.focus();
+  await page.keyboard.press('Escape');
+  await button('取消', draftPrompt(page)).click();
+  await selected('仅估算存活设备');
+  assert.deepEqual(installs, []);
   await search.clear();
   const filter = dialog.getByRole('checkbox', {name:'仅看改选'});
   await filter.check();
