@@ -760,9 +760,11 @@ impl FluidPortRegistry {
         };
         self.transfer
             .restrict(available, |node| access.is_accessible(&node));
+        // A standby furnace must be able to run every downstream recipe,
+        // even with manual equipment or a dump that omits inserters.
+        Arc::make_mut(&mut self.reclamation)
+            .restrict(|name| access.is_accessible(&Accessible::Recipe(name.to_owned())));
         if !manual_equipment && let Some(catalog) = &mut self.inserters {
-            std::sync::Arc::make_mut(&mut self.reclamation)
-                .restrict(|name| access.is_accessible(&Accessible::Recipe(name.to_owned())));
             self.sorting.restrict(available);
             self.pulse_counter &= ["constant-combinator", "decider-combinator"]
                 .into_iter()

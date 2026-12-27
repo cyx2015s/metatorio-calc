@@ -400,10 +400,7 @@ mod tests {
         assert_eq!(upgrades.automatic_recipe("mill", "dust"), Some("fines"));
     }
 
-    #[test]
-    fn script_quality_prevents_a_normal_only_loop_even_with_empty_slots() {
-        use metatorio_data::profile::{context_id, materialize};
-
+    fn typed_fixture() -> (Value, BranchSpec) {
         let (mut dump, b) = fixture();
         // The standalone port fixture needs no material tags. Passing a
         // complete dump through the typed store does.
@@ -416,6 +413,93 @@ mod tests {
         }
         dump["module"]["refine"]["hidden"] = true.into();
         dump["module"]["refine"]["category"] = "quality".into();
+        (dump, b)
+    }
+
+    #[test]
+    fn manual_logistics_cannot_unlock_a_downstream_reclamation_recipe() {
+        use metatorio_core::Accessible;
+        use metatorio_data::store::PrototypeStore;
+        use metatorio_runtime::{
+            AppDocument, FactoryDocument, FactoryId, Milestone, ProjectDocument, ProjectId, Runtime,
+        };
+
+        for has_arm in [true, false] {
+            let (mut dump, b) = typed_fixture();
+            if has_arm {
+                // A locked logistics device must remain available in manual mode.
+                dump["item"]["arm"] = json!({"place_result":"arm","stack_size":50});
+                dump["inserter"] = json!({"arm":{
+                    "pickup_position":[0,-1],"insert_position":[0,1],
+                    "rotation_speed":0.03,"extension_speed":0.04,
+                    "energy_source":{"type":"electric"}
+                }});
+            }
+            let store = PrototypeStore::load(&dump).unwrap();
+            for unlocked in [true, false] {
+                let mut project = ProjectDocument {
+                    id: ProjectId(1),
+                    context_id: Some("mill".into()),
+                    factories: vec![FactoryDocument {
+                        id: FactoryId(2),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                };
+                project.settings.milestones = [
+                    (Accessible::Item("vault".into()), true),
+                    (Accessible::Entity("vault".into()), true),
+                    (Accessible::Entity("arm".into()), false),
+                    (Accessible::Recipe("split".into()), true),
+                    (Accessible::Recipe("abrade".into()), true),
+                    (Accessible::Recipe("fines".into()), unlocked),
+                ]
+                .into_iter()
+                .map(|(node, unlocked)| Milestone { node, unlocked })
+                .collect();
+                let mut runtime = Runtime::from_document(AppDocument {
+                    projects: vec![project],
+                    ..Default::default()
+                })
+                .unwrap();
+                runtime.install_context("mill".into(), store.clone());
+                let snapshot = runtime
+                    .solve_snapshot_inputs(ProjectId(1), FactoryId(2))
+                    .unwrap();
+                let access = snapshot.resolve_accessibility();
+                assert_eq!(
+                    access.is_accessible(&Accessible::Recipe("fines".into())),
+                    unlocked
+                );
+                for manual in [false, true] {
+                    let mut ports = FluidPortRegistry::from_raw_dump(&dump);
+                    let menu = crate::LogisticsCatalog::for_factory(
+                        &snapshot, &mut ports, &access, manual,
+                    );
+                    assert_eq!(
+                        menu.inserters.iter().any(|a| a.name == "arm"),
+                        has_arm && manual
+                    );
+                    assert_eq!(ports.buffer(16), Some("vault"));
+                    assert_eq!(ports.automatic_recipe("mill", "part"), Some("split"));
+                    assert_eq!(
+                        ports.automatic_recipe("mill", "dust"),
+                        unlocked.then_some("fines"),
+                        "has_arm={has_arm}, manual={manual}"
+                    );
+                    // Splitting a part emits dust. Losing its only sink invalidates
+                    // the standby loop even when both upstream recipes are allowed.
+                    assert_eq!(ports.can_reclaim(&b, "part", |_| 0.), unlocked);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn script_quality_prevents_a_normal_only_loop_even_with_empty_slots() {
+        use metatorio_data::profile::{context_id, materialize};
+
+        let (mut dump, b) = typed_fixture();
         dump["beacon"]["script"] = json!({
             "hidden":true, "module_slots":1, "distribution_effectivity":1.,
             "energy_source":{"type":"void"}
