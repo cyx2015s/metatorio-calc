@@ -19,7 +19,7 @@ impl Workbench {
         Self::with_extra(0)
     }
 
-    fn with_extra(extra: u64) -> Self {
+    fn fixture(extra: u64) -> AppDocument {
         // Real game data. The incompatible enabled rows coexist with a valid
         // boiler, a disabled incompatible row and unrelated transport rows.
         let mut doc = scenario::demo();
@@ -38,7 +38,10 @@ impl Workbench {
             unreachable!()
         };
         incompatible(&mut local.mechanic);
-        let mut r = Runtime::from_document(doc).unwrap();
+        doc
+    }
+    fn with_extra(extra: u64) -> Self {
+        let mut r = Runtime::from_document(Self::fixture(extra)).unwrap();
         let asset = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
         r.install_context("game".into(), app::load_store_from_dump(&asset).unwrap());
         r.set_active_context(Some("game".into()));
@@ -55,6 +58,29 @@ impl Workbench {
             workers,
             session,
         }
+    }
+    // The serialized fixture is an independent differential oracle. Check
+    // World row identity as well: rebuilding a table could pass that oracle
+    // while dropping components belonging to other plugins.
+    fn assert_disabled(&self, before: &ReadSnapshot, disabled: &[u64], expected: &AppDocument) {
+        let after = published(&self.session);
+        let project = ProjectId(1);
+        let mut changed = Vec::new();
+        for (target, _) in before.scopes(project) {
+            let old = before.scope(project, target).unwrap();
+            let current = after.scope(project, target).unwrap();
+            assert_eq!(old.len(), current.len());
+            for (index, (left, right)) in old.rows().zip(current.rows()).enumerate() {
+                assert_eq!(left.id, right.id);
+                assert_eq!(old.row_entity(index), current.row_entity(index));
+                if left.enabled != right.enabled {
+                    assert!(!right.enabled);
+                    changed.push(right.id.0);
+                }
+            }
+        }
+        assert_eq!(changed, disabled);
+        assert_eq!(&after.export_document(), expected);
     }
     fn frame(&mut self, events: Vec<Event>) -> FullOutput {
         self.ctx.run(input(events), |ctx| {
@@ -75,7 +101,7 @@ impl Workbench {
 #[test]
 fn explicitly_selected_conflicts_disable_as_one_undoable_command() {
     let mut ui = Workbench::new();
-    let before = published(&ui.session).export_document();
+    let before = published(&ui.session);
     ui.tap("15");
     ui.frame(replace_text("36"));
     ui.tap("检查设备…");
@@ -96,7 +122,10 @@ fn explicitly_selected_conflicts_disable_as_one_undoable_command() {
     );
     ui.tap("确认停用所选机制");
     assert_eq!(ui.session.pending(), 0);
-    assert_eq!(published(&ui.session).export_document(), before);
+    assert_eq!(
+        published(&ui.session).export_document(),
+        before.export_document()
+    );
     ui.tap("全选冲突项");
     ui.tap("清空选择");
     assert!(text(&ui.frame(vec![]), "已选 0 / 2 项").is_some());
@@ -105,28 +134,32 @@ fn explicitly_selected_conflicts_disable_as_one_undoable_command() {
     ui.tap("确认停用所选机制");
     assert_eq!(ui.session.pending(), 1);
     ui.settle();
-    let mut disabled = before.clone();
+    let mut disabled = Workbench::fixture(0);
     for row in &mut disabled.projects[0].factories[0].mechanics[1..=2] {
         row.enabled = false;
     }
     assert_eq!(ui.session.revision(), 1);
-    assert_eq!(published(&ui.session).export_document(), disabled);
+    ui.assert_disabled(&before, &[11, 12], &disabled);
     ui.tap("检查设备…");
     let empty = ui.settle();
     assert!(text(&empty, "已启用的机制中未发现明确的设备冲突。").is_some());
     ui.tap("关闭检查");
     ui.tap("撤销");
     ui.settle();
-    assert_eq!(published(&ui.session).export_document(), before);
+    assert_eq!(
+        published(&ui.session).export_document(),
+        before.export_document()
+    );
     ui.tap("重做");
     ui.settle();
-    assert_eq!(published(&ui.session).export_document(), disabled);
+    ui.assert_disabled(&before, &[11, 12], &disabled);
 }
 
 #[test]
 fn selected_ids_span_pages_without_disabling_every_conflict() {
     let mut ui = Workbench::with_extra(12);
-    let mut expected = published(&ui.session).export_document();
+    let before = published(&ui.session);
+    let mut expected = Workbench::fixture(12);
     ui.tap("检查设备…");
     let frame = ui.settle();
     assert!(text(&frame, "已选 0 / 14 项").is_some());
@@ -143,13 +176,14 @@ fn selected_ids_span_pages_without_disabling_every_conflict() {
             row.enabled = false;
         }
     }
-    assert_eq!(published(&ui.session).export_document(), expected);
+    ui.assert_disabled(&before, &[11, 111], &expected);
 }
 
 #[test]
 fn a_late_factory_inspection_cannot_take_over_the_universe_review() {
     let mut ui = Workbench::new();
-    let mut expected = published(&ui.session).export_document();
+    let before = published(&ui.session);
+    let mut expected = Workbench::fixture(0);
     ui.tap("检查设备…");
     ui.tap("关闭检查");
     ui.tap("星际 · Nauvis → Fulgora");
@@ -163,7 +197,7 @@ fn a_late_factory_inspection_cannot_take_over_the_universe_review() {
     ui.tap("确认停用所选机制");
     ui.settle();
     expected.projects[0].universes[0].mechanics[1].enabled = false;
-    assert_eq!(published(&ui.session).export_document(), expected);
+    ui.assert_disabled(&before, &[23], &expected);
 }
 
 #[test]

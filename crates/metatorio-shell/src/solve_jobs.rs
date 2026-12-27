@@ -404,12 +404,14 @@ mod tests {
         project: ProjectId,
         factory: FactoryId,
     ) -> impl Fn() -> Result<SolveSnapshot, String> + Send + Sync + 'static {
-        let runtime = runtime.clone();
+        // Whole-document jobs still test revision identity. Only capture the
+        // World under the lock, just like the numerical path below.
+        let capture = task_fn(runtime, project, factory);
         move || {
-            let runtime = runtime.lock().unwrap();
-            runtime
-                .solve_snapshot_inputs(project, factory)
-                .map_err(|error| error.to_string())
+            capture()?
+                .resolve()
+                .map(FixedSnapshot::into_inner)
+                .map_err(|e| e.to_string())
         }
     }
 
@@ -567,12 +569,37 @@ mod tests {
         let runtime = Arc::new(runtime);
         let take = snapshot_fn(&runtime, project, factory);
         let key = (project, factory);
-        // Keep the same Arc<PrototypeStore>, scope IDs and zero generations.
-        let replace = |runtime: &StdMutex<Runtime>, strict| {
+        // A different file in the same host. Do not derive its contents or
+        // revision from the workspace it replaces.
+        let replace = move |runtime: &StdMutex<Runtime>, strict| {
+            use metatorio_runtime::{AppDocument, FactoryDocument, ProjectDocument, RuntimeState};
+            let next = RuntimeState::new(AppDocument {
+                projects: vec![ProjectDocument {
+                    id: project,
+                    name: "p".into(),
+                    factories: vec![FactoryDocument {
+                        id: factory,
+                        name: "f".into(),
+                        strict_source: strict,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .unwrap();
             let mut r = runtime.lock().unwrap();
-            let mut doc = r.state.read_snapshot().export_document();
-            doc.projects[0].factories[0].strict_source = strict;
-            r.state = metatorio_runtime::RuntimeState::new(doc).unwrap();
+            let owner = r.workspace_id();
+            let store = r.context_arc(project).unwrap();
+            r.state = next;
+            assert_ne!(owner, r.workspace_id());
+            assert!(Arc::ptr_eq(&store, &r.context_arc(project).unwrap()));
+            let table = r
+                .state
+                .read_scope(project, AnalysisScope::Factory(factory))
+                .unwrap();
+            assert_eq!((r.state.revision, table.solve_version()), (0, 0));
+            assert_eq!(table.strict_source(), strict);
         };
         let jobs = SolveJobs::<bool>::default();
         let strict = |s: &SolveSnapshot| Ok(s.factory_doc.strict_source);

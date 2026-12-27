@@ -168,21 +168,75 @@ async fn universe_dispatch_repairs_compatibility_and_clamps_before_recompute() {
 }
 #[tokio::test]
 async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_lock() {
-    let concrete = host(scenario());
-    let jobs = SolveJobs::<f64, String, UniverseSnapshot>::default();
-    let calls = Arc::new(AtomicUsize::new(0));
-    for _ in 0..2 {
-        let read = concrete.clone();
-        let compute = concrete.clone();
-        let calls = calls.clone();
-        let value=jobs.run((ProjectId(1),FactoryId(3)),move||read.state.runtime.lock().unwrap().universe_snapshot_inputs(ProjectId(1),UniverseId(3)).map_err(|e|e.to_string()),move|snapshot|{
-   let count=calls.fetch_add(1,Ordering::SeqCst);let mut runtime=compute.state.runtime.try_lock().expect("compute must not hold runtime");
-   if count==0{runtime.dispatch(serde_json::from_value(json!({"scope":"universe","action":{"project":1,"universe":3,"action":{"set-target-amount":{"target":10,"amount":2}}}})).unwrap()).unwrap();}
-   Ok(snapshot.universe_doc.targets[0].amount)
-  }).await.unwrap();
-        assert_eq!(value, 2.0);
+    use metatorio_runtime::{TargetId, analysis::AnalysisScope};
+
+    let project = ProjectId(1);
+    let universe = UniverseId(3);
+    let key = (project, FactoryId(universe.0));
+    // Keep coverage of revision-based jobs and also drive the scheduling
+    // path used by a live universe solve.
+    for numerical in [false, true] {
+        let concrete = host(scenario());
+        let jobs = SolveJobs::<f64, String, UniverseSnapshot>::default();
+        let calls = Arc::new(AtomicUsize::new(0));
+        for _ in 0..2 {
+            let take = || {
+                concrete
+                    .state
+                    .runtime
+                    .lock()
+                    .unwrap()
+                    .universe_task(project, universe)
+                    .map_err(|e| e.to_string())
+            };
+            let compute = concrete.clone();
+            let calls = calls.clone();
+            let calculate = move |snapshot: &UniverseSnapshot| {
+                let count = calls.fetch_add(1, Ordering::SeqCst);
+                let mut runtime = compute
+                    .state
+                    .runtime
+                    .try_lock()
+                    .expect("compute must not hold runtime");
+                if count == 0 {
+                    runtime
+                        .dispatch(
+                            serde_json::from_value(json!({
+                                "scope":"universe","action":{"project":1,"universe":3,"action":{
+                                    "set-target-amount":{"target":10,"amount":2}
+                                }}
+                            }))
+                            .unwrap(),
+                        )
+                        .unwrap();
+                }
+                let live = runtime
+                    .state
+                    .read_scope(project, AnalysisScope::Universe(universe))
+                    .unwrap();
+                assert_eq!(live.target_id(0), Some(TargetId(10)));
+                assert_eq!(live.target(0).2, 2.);
+                let amount = snapshot.universe_doc.targets[0].amount;
+                assert_eq!(amount, if count == 0 { 1. } else { 2. });
+                Ok(amount)
+            };
+            if numerical {
+                assert_eq!(
+                    jobs.run_numeric(key, take, calculate).await.unwrap(),
+                    (2., 1)
+                );
+            } else {
+                let full = || {
+                    take()?
+                        .resolve()
+                        .map(|s| s.into_inner())
+                        .map_err(|e| e.to_string())
+                };
+                assert_eq!(jobs.run(key, full, calculate).await.unwrap(), 2.);
+            }
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 #[test]
 fn quality_limit_covers_ordinary_expressions_and_universe_sources() {
