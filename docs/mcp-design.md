@@ -7,7 +7,7 @@
 从仓库根目录启动独立服务，只开放查询、自动规划和消息分发工具。
 
 ```sh
-cargo run --locked -p metatorio-headless -- --mcp-port 8765 --mcp-tools list_contexts,list_prototypes,get_planning_state,auto_plan,dispatch
+cargo run --locked -p metatorio-headless -- --mcp-port 8765 --mcp-tools list_contexts,list_prototypes,get_planning_state,preview_local_edit,auto_plan,dispatch
 ```
 
 客户端连接后用 `tools/list` 核实工具和参数，再用 `list_contexts` 检查游戏数据是否就绪。启动时恢复缓存可能需要时间。若桌面服务已占用默认端口，应连接原服务或为新实例选择其他端口。
@@ -24,30 +24,51 @@ cargo run --locked -p metatorio-headless -- --mcp-port 8765 --mcp-tools list_con
 
 [桌面入口](../metatorio-app/src-tauri/src/launch.rs)会拒绝未配置 token 的非回环绑定。它还支持互斥的 `--headless` 和 `--no-mcp`。[独立程序](../crates/metatorio-headless/src/main.rs)没有同样的启动拦截，非回环监听缺少 token 时，服务会告警但仍可能接受请求。不能仅凭进程还在运行推断端口已监听或已开启鉴权。
 
-需要跨设备使用时，应指定受控的监听地址、非空随机 token 和必要工具，并使用可信的传输通道。Host 检查无法代替鉴权，普通 HTTP 也不会加密请求。只读接入应省略 `dispatch`、`auto_plan` 和 `apply_frontier` 等写入口，尤其要注意 `dispatch` 还可执行工程文件操作。
+需要跨设备使用时，应指定受控的监听地址、非空随机 token 和必要工具，并使用可信的传输通道。Host 检查无法代替鉴权，普通 HTTP 也不会加密请求。只读接入建议明确列出允许的查询工具。`dispatch` 还可以执行工程文件操作，`auto_plan` 会创建项目，`apply_frontier` 会修改工厂，`publish_profile` 会在宿主登记新的游戏数据副本。
 
 ## 读取工程
 
-除特别注明的消息片段外，示例使用工具的 `arguments`。请用上一步查询到的项目、工厂和行 ID。目标、产量和消耗速率一律用**每秒**，界面时间刻度不改变接口单位。
+下文的 JSON 是调用 `tools/call` 时传给指定工具的 `arguments`，客户端应读取结构化结果 `structuredContent`。示例中的项目、工厂和行 ID 请用实际返回值替换。目标、产量和消耗速率按**每秒**填写，界面时间刻度不改变接口单位。
 
 | 调用 | 读取内容 |
 | --- | --- |
 | `list_contexts` | 已缓存的游戏数据、版本、Mod 和激活状态 |
 | `list_prototypes` | 按 `context_id`、`kind` 和 `name_contains` 查询原型。写入时尽量使用确定的原型 ID |
 | `localized_names` | 用 `queries` 查询本地化名称或 ID，每次 1 到 50 个。`limit_per_query` 默认 8，最大 50。遇到同名物品、配方或设备，用 `kind` 消除歧义 |
-| `get_planning_state` 传 `{}` | 工作区项目索引 |
+| `get_planning_state` 传 `{}` | 工作区项目索引、最新动作标签 `history` 及对应的 `history_cursor` |
 | 仅传 `project` | 项目默认设置和偏好、工厂与宇宙索引、导入提示 `import_notices` |
 | 传 `project` 和 `factory` 或 `universe` | 普通工厂的 `factory_document` 或宇宙工厂的 `universe`。另见 `effective` 里的生效值和文档里 `overrides` 的本地字段 |
 | 再加 `mechanic` | 指定行的配置和展开明细，供核对品质、温度、地点和单位流量 |
+| 同时传 `mechanic` 和 `picker` | 只查该行字段的可选项，不必先配齐其他字段或运行求解 |
 | 指定工厂或宇宙并加 `recompute: true` | 同步重算当前生产线。若返回 `stale-read`，丢弃混合版本的读取，重新发起查询 |
+
+工厂详情会尝试读取绑定的游戏数据。若返回 `context_error`，可继续核对保存的行和本地覆盖。此时 `effective` 只计算工程内的继承，无法判断游戏原型带来的隐式品质提升。先补齐对应的游戏数据，再重新读取工厂和 `edit_guard`。展开、选项和重算需要有效的游戏数据，缺失时会报错。
 
 对有 `page` 的集合，用 `offset` 和 `limit` 翻页。默认取 50 条，范围为 1 到 1,000。一次请求可能同时切分多个列表。逐项对照 `page.totals`，用 `offset + 本页条数` 判断是否到末尾。`page.truncated` 表示本页没有覆盖整个集合，最后一页也可能包含该标记。只有列入分页元数据的集合才遵循这个规则。
 
-读多页时核对 `revision` 和随项目返回的 `edit_guard`。期间发生切换或编辑就从头读取。不要把一页机制、里程碑或价格误当成完整列表写回。
+读多页时核对 `revision` 和随项目返回的 `edit_guard`。期间发生切换或编辑就从头读取。不要把一页机制、里程碑或价格误当成完整列表写回。普通工厂的预算随 `factory_document.budgets` 分页，检查 `page.totals.budgets`。宇宙预算随 `universe.budgets` 一次返回。空预算可能省略。
+
+例如 `{"project":1,"universe":6,"mechanic":7,"picker":"machine","offset":0,"limit":20}`。普通工厂改用 `factory`。只选其中一个工厂。`picker` 还支持 `resource`、`module`、`{"beacon-module":{"beacon":0}}`、`fuel` 和 `working-fluid`。不得同时传 `recompute` 或 `check_machines` 为真。`options` 为 `null` 时没有附加筛选。`options.names` 按 `page.totals["options.names"]` 翻页，空列表和未筛选含义不同。择定后带这次的 `edit_guard` 提交。见[选项分页和过期提交](../crates/metatorio-shell/src/mcp/auto_plan_assets_tests/edit_generation.rs)。
+
+### 使用游戏规则副本
+
+`list_contexts` 可查原始游戏数据、已安装的 `profile_compilers` 和已有副本。`preview_profile` 的 `input` 需要原始 `base_context`，并且只选 `capture`（UTF-8 采集原文）或 `source_context`（可重放的副本 ID）之一。每次请求都从指定的输入开始，`changes` 需包含这一轮希望保留的所有修改。查看 `blocked` 和 `notes`。预览返回 `rules_revision` 后，可调用 `publish_profile`，传入相同的 `input`，把 `expected_revision` 设为该值。搜索和分页仅影响预览显示。
+
+发布不会切换项目或全局上下文。确认采用后，以项目的 `edit_guard` 发送 `scope: "project"` 的 `set-context` 消息，`context` 填新副本 ID。示例见[原型规则扩展](factorio-profile-extensions.md)。
 
 ## 提交编辑
 
-`dispatch` 的 `message` 是 [AppMessage](../crates/metatorio-runtime/src/message.rs)。最外层 `scope` 选择分支，其余字段放在 `action` 内。已有对象的编辑应把原始 `edit_guard` 放进与 `message` 同级的 `expected`。下面是客户端示意，`call` 返回工具的结构化载荷，`requestId` 是调用方为这一次写入生成的唯一字符串。
+`dispatch.message` 采用 [AppMessage](../crates/metatorio-runtime/src/message.rs) 的相邻标签格式。按动作类型选择 `scope`，把操作对象和具体动作放在 `action` 内。
+
+| 要做的事 | `scope` | `action` 中的地址和动作 |
+| --- | --- | --- |
+| 两类工厂共有的改名、严格供给或消耗、预算、机制编辑和排序、清理、求解 | `edit` | `project`、`target`、`action`。`target` 只能是 `{"factory":2}` 或 `{"universe":3}` 之一 |
+| 普通工厂的环境、新建机制、流表 | `factory` | `project`、`factory`、`action`。动作是 `context`、`add-mechanic` 或 `table` |
+| 宇宙工厂的新建本地机制、运输和地点、流表 | `universe` | `project`、`universe`、`action`。动作是 `add-mechanic`、`add-rocket-export`、`add-orbital-drop`、`set-mechanic-location` 或 `table` |
+| 修改项目默认值、创建或移除工厂 | `project` | `project`、`action` |
+| 局部设置、只读分析的显示参数、禁用检查发现的冲突设备 | `settings`、`inspection`、`disable-incompatible` | 按各自的输入结构传 `project` 和 `target`。`inspection` 修改项目默认值时显式传 `target: null` |
+
+**编辑已有对象时，把读取时的 `edit_guard` 原样放在与 `message` 同级的 `expected`。** 下文独立 JSON 示例省略了可选的 `expected` 和 `request_id`，实际编辑时建议按以下代码补齐。假定 `call` 返回工具的结构化结果，`requestId` 是本次写入的唯一字符串。
 
 ```js
 const scope = { project: 1, factory: 2 }
@@ -60,55 +81,193 @@ const receipt = await call("dispatch", {
     scope: "factory",
     action: {
       ...scope,
-      action: { "external-input": { "set-prices": { prices: [price] } } }
+      action: { table: { "external-input": { "set-prices": { prices: [price] } } } }
     }
   }
 })
 ```
 
-- `expected` 保护读取时的会话、项目、游戏数据和该操作依赖的内容。若 `error.data.code` 为 `stale-edit`，保留原意，重新读取并核对冲突。不要只替换凭据再强行重试。省略它的普通编辑缺少这层并发保护。
-- 编辑项目默认值用 `scope: "project"`。指定某个工厂或宇宙单独跟随、复制或修改字段用 `scope: "settings"`，具体消息见[项目默认值与工厂覆盖](settings-scopes.md)。修改预算的 `set-budgets.expected` 可再校验草稿开始时的整份预算列表，和外层凭据作用不同。
-- 返回的 `created`、`existing_external_input`、`scheduled_commands`、`solve`、`universe_solve` 与 `diagnostics` 分别说明创建结果和后续处理。检查工具层 `isError` 与 `errors`，并单独检查求解状态。求解失败时编辑可能已经提交。`changed` 也可能计入命令执行期间的版本变化，不能用来判断某一行是否真的新增。
-- `{"message":{"scope":"history","action":"undo"}}` 作用于共享工作区的最新历史，无需项目凭据。不要在写入失败时自动调用它来补偿，最新记录可能属于别人。
+- [编辑凭据](../crates/metatorio-runtime/src/solve/edit.rs)包含 `session`、`project`、`revision` 和 `context_generation`。请保留开始编辑时的凭据。运行时按操作检查依赖，其他行的改动不一定阻止提交。整表重排依赖完整作用域。切换工作区或重装游戏数据后，即使 ID 一样也应重新读取。`error.data.code` 为 `stale-edit` 时重新核对冲突，避免用最新凭据强行覆盖。
+- 检查工具层 `isError` 和 `errors`，再检查 `diagnostics`、`scheduled_commands` 及 `solve` 或 `universe_solve` 的数值状态。求解失败时编辑可能已经提交。用 `created` 取新 ID，`changed` 还可能计入命令执行期间的版本变化。
+- `dispatch` 的参数只接受 `message`、`expected`、`request_id`、`limit` 和 `offset`。写成 `edit_guard` 或 `requestId` 会在执行前报错。
+- 撤销或重做前调用 `get_planning_state({})`，核对 `history` 中的 `can_undo`、`undo_label` 或 `can_redo`、`redo_label`。用同一次读取的 `history_cursor` 作为 `dispatch.expected`，即使当前没有项目也可重做。其他人提交过编辑或工作区已更换时会报 `stale-edit`，需重新确认。省略游标会操作执行时的共享栈顶，可能影响别人刚提交的操作。写入失败时不要自动撤销。
 
-### 外供价格
+```js
+const index = await call("get_planning_state", {})
+// 用户已核对 index.history.undo_label 并确认本次撤销。重做用 "redo"。
+await call("dispatch", {
+  message: {scope: "history", action: "undo"},
+  expected: index.history_cursor,
+  request_id: requestId
+})
+```
 
-外供的 `penalty` 是优化目标中每单位外供的成本系数。显式报价优先于同一资源的天然免费来源。资源按完整身份匹配，包括物品品质、流体温度区间和宇宙中的地点。两个温度区间即使相交也可以有不同价格。旧的无等级 `Heat` 和 `HeatSupply` 视为同一外供，分级热量仍分开计算。
+旧客户端迁移时，请将两类工厂的共用动作移到 `edit`，包括宇宙工厂改名。新建机制使用各自的 `add-mechanic`。目标、表达式和外供编辑都要放在 `table` 内。
 
-- 普通添加遇到重复资源会保留原价，返回 `existing_external_input.id` 与 `penalty`。如果目的是调价，应使用上面的 `set-prices`。它更新已有行或追加新行，未提到的资源不动，已有行的 ID、位置和原始流写法保留。
-- 整批价格必须有限且非负。重复的相同报价可以合并，冲突报价使整批失败。把已有行移到另一条已报价的资源上也会被拒绝。
-- [旧工程导入](../crates/metatorio-runtime/src/supply.rs)单独处理历史重复行。保留第一行的位置和 ID，采用原工程实际生效的最后一个价格。打开工程的 `diagnostics` 会给出 `merged-external-price`，随后读取项目时 `import_notices` 提供文字说明。请核对后另存。相关对照见 [external_prices](../crates/metatorio-runtime/tests/external_prices.rs)。
+### 机制与顺序
 
-普通与宇宙工厂共用 `target`、`target-expression` 和 `external-input`。宇宙工厂选 `scope: "universe"`，每一处 `flow` 都需要同时给出地点和资源。下例展示与 `project`、`universe` 同级的 `action` 值。
+换机、换配方或更改其他本地字段前，可使用只读工具 `preview_local_edit`。例如把四个槽装满的组装机 3 换成组装机 2。返回的 `machine` 表示有变化的机器或品质，`removed_modules` 为本例将移除的两个机内插件，`cleared_fields` 列出清空的字段，`issues` 提示保留配置的首个冲突。草稿可以保留冲突，空列表也不保证整座工厂可行。试算不改历史，不调用求解器。
+
+```js
+const target = { factory: 2 } // 宇宙工厂则用 { universe: 3 }
+const mechanic = 7
+const action = { "set-machine": { id: "assembling-machine-2", quality: "normal" } }
+const { edit_guard: expected } = await call("get_planning_state", { project: 1, ...target })
+const review = await call("preview_local_edit", { target, mechanic, action, expected })
+// 先向使用者展示 review，确认后再用原来的 expected 提交相同动作。
+await call("dispatch", {
+  message: {
+    scope: "edit",
+    action: { project: expected.project, target, action: { mechanic: { mechanic, action } } }
+  },
+  expected,
+  request_id: requestId
+})
+```
+
+若任一步返回 `stale-edit`，重新读取并试算。不同作用域内的相同编号可能指向不同的行。参见[试算和提交对照](../crates/metatorio-shell/src/mcp/auto_plan_assets_tests/edit_generation.rs)。
+
+下面的 `dispatch` 示例为宇宙工厂在 Nauvis 新建一个空配方行。普通工厂用 `"scope":"factory"` 和 `"factory":2`，内层动作简化为 `{"add-mechanic":{"kind":"recipe","initial":null}}`。`initial` 也可传一个该机制支持的初始编辑动作。
 
 ```json
 {
-  "external-input": {
-    "set-prices": {
-      "prices": [
-        { "flow": { "location": { "kind": "space" }, "flow": "Electricity" }, "penalty": 0.02 }
-      ]
+  "message": {
+    "scope": "universe",
+    "action": {
+      "project": 1,
+      "universe": 3,
+      "action": {
+        "add-mechanic": {
+          "location": { "kind": "planet", "name": "nauvis" },
+          "mechanic": { "kind": "recipe", "initial": null }
+        }
+      }
     }
   }
 }
 ```
 
-单行移动可用 `reorder`。整表排序请一次提交 `{"external-input":{"set-order":{"inputs":[14,13,12,11]}}}`，给出该作用域全部外供 ID 的唯一排列。校验失败时整批不生效。展示顺序不影响报价。
+用 `created.mechanics` 中的 ID 读取新行，再提交 `edit`。下例假设行 ID 为 7。
+
+```json
+{
+  "message": {
+    "scope": "edit",
+    "action": {
+      "project": 1,
+      "target": { "universe": 3 },
+      "action": { "mechanic": { "mechanic": 7, "action": {
+        "set-recipe": { "id": "iron-gear-wheel", "quality": "normal" }
+      } } }
+    }
+  }
+}
+```
+
+- 改名用 `{"set-name":{"name":"轨道加工"}}`，启停机制用 `{"mechanic-list":{"set-enabled":{"mechanic":7,"enabled":false}}}`，都放入 `edit` 的内层 `action`。
+- 合并拖动若干行时，用 `{"mechanic-list":{"set-order":{"mechanics":[9,7,8]}}}` 一次提交包含所有机制（含停用行）的唯一 ID 排列。遗漏、重复、外来或歧义 ID 都会使整次编辑失败。纯重排不触发求解，顺序有变化时可一次撤销。单行移动仍可用 `reorder`。
+- 修改继承和覆盖关系时使用 `settings`，见[项目默认值与工厂覆盖](settings-scopes.md)。
+
+### 目标和表达式
+
+`table` 包住一次流表编辑。下例在普通工厂添加每秒 1 块铁板的目标。`table.target` 操作目标表，`edit` 的 `target` 则定位工厂。
+
+```json
+{
+  "message": {
+    "scope": "factory",
+    "action": {
+      "project": 1,
+      "factory": 2,
+      "action": { "table": { "target": { "add": {
+        "flow": { "Item": { "id": "iron-plate", "quality": "normal" } },
+        "amount": 1.0
+      } } } }
+    }
+  }
+}
+```
+
+`table.target-expression.add` 需要 `constant` 和 `terms`。每一项都用含 `flow`、`coefficient` 的对象。`add-term` 还要提供 `expression`。一般省略新增行和项的 `id`，从 `created` 取得分配结果。显式指定时必须使用合法、无冲突的 ID。不要把工程存档里的整行对象或位置数组当成[编辑动作](../crates/metatorio-runtime/src/message/tables.rs)。
+
+对相同的流，直接目标和表达式有不同的[求解规则](../crates/metatorio-runtime/src/solve/inputs.rs)。
+
+- 多条直接目标的 `amount` 按顺序累加。重试一次 `add` 可能增加总需求，改量请用 `set-amount`。
+- 同一表达式内的流必须唯一，系数为零也算一项。添加重复项或把一项改成另一项的流会收到 `duplicate-expression-flow`。改系数请用 `set-term-coefficient`。不同表达式可以各自引用同一流。
+
+### 外供价格
+
+外供的 `penalty` 是优化目标中每单位外供的成本系数。显式报价优先于同一资源的天然免费来源。资源按完整身份匹配，包括物品品质、流体温度区间和宇宙中的地点。两个温度区间即使相交也可以有不同价格。旧的无等级 `Heat` 和 `HeatSupply` 视为同一外供，分级热量仍分开计算。
+
+- `external-input.add` 传 `flow`、`penalty`。已有同一资源时保留原价，返回 `existing_external_input.id` 和 `existing_external_input.penalty`，不会新建行。按已知 ID 调价可用 `set-penalty`。按流批量调价用 `table.external-input.set-prices`，它只更新列出的资源或追加新行，已有 ID、顺序和流写法保留。
+- 整批价格必须有限且非负。重复的相同报价可以合并，冲突报价使整批失败。把已有行移到另一条已报价的资源上也会被拒绝。
+
+[旧工程导入](../crates/metatorio-runtime/src/state/import.rs)会合并重复外供以及同一表达式里的重复流。每组保留第一行的位置和 ID，采用旧工程实际生效的最后一个价格或系数。打开工程的 `diagnostics` 会分别给出 `merged-external-price` 或 `merged-expression-flow`，再次读取项目时可查看 `import_notices`。请核对后另存。
+
+宇宙工厂的 `table` 中每个 `flow` 都带地点，包括表达式项。以下 `dispatch` 给太空的电力设价。费用按工厂流的原单位计算，电力外供列用 W，预算指标中的功率用 MW。
+
+```json
+{
+  "message": {
+    "scope": "universe",
+    "action": {
+      "project": 1,
+      "universe": 3,
+      "action": { "table": { "external-input": { "set-prices": {
+        "prices": [
+          { "flow": { "location": { "kind": "space" }, "flow": "Electricity" }, "penalty": 0.02 }
+        ]
+      } } } }
+    }
+  }
+}
+```
+
+外供单行移动可用 `reorder`。整表排序的内层动作是 `{"table":{"external-input":{"set-order":{"inputs":[14,13,12,11]}}}}`，给出该作用域全部外供 ID 的唯一排列。校验失败时整批不生效，展示顺序不影响报价。
+
+### 替换预算
+
+`set-budgets` 每次替换完整预算列表，传 `budgets: []` 会清空。要保留部分限制，先读取同一版本的全部预算，再把要保留的对象也放入新列表。以下 `dispatch` 只允许在原列表为空时设置机器上限。
+
+```json
+{
+  "message": {
+    "scope": "edit",
+    "action": {
+      "project": 1,
+      "target": { "factory": 2 },
+      "action": { "set-budgets": {
+        "expected": [],
+        "budgets": [{ "metric": "machines", "max": 12 }]
+      } }
+    }
+  }
+}
+```
+
+- `message.action.action["set-budgets"].expected` 比较草稿开始时的完整有序预算列表，不一致时返回 `stale-budgets`。省略或传 `null` 会跳过这项比较。外层 `dispatch.expected` 仍应传编辑凭据，先发生版本冲突时可能收到 `stale-edit`。
+- 每条预算用对象指明 `metric` 和 `min` 或 `max`，边界有限且下限不大于上限。省略 `penalty` 或传 `null` 表示硬约束，正的有限罚值按越界量计入总成本。总成本 `cost` 只支持硬预算，存在软预算时总成本只能设上限。
+- `machines` 统计连续满载主设备当量。`power` 按 MW 统计用电负荷。`supply` 限制实际外供量，宇宙工厂应指定地点。指标定义和单位见[工厂分析](factory-analysis.md)。
 
 ### 先检查再禁用冲突设备
 
 向 `get_planning_state` 传 `{"project":1,"factory":2,"check_machines":true}`。宇宙工厂用 `universe` 代替 `factory`。此检查不能与 `recompute` 或 `mechanic` 同用。查看 `issues` 中已启用的本地设备、位置和 `diagnostic`，明确选择要禁用的机制。
 
-以检查返回的 `edit_guard` 作为 `dispatch.expected`，原样使用检查的 `target`。以下只展示 `message`，假设已确认禁用第 7 号机制。
+把检查返回的 `edit_guard` 作为 `dispatch.expected`，原样使用检查的 `target`。这一步必须携带凭据，例如在已确认禁用第 7 号机制后执行以下客户端调用。
 
-```json
-{
-  "scope": "disable-incompatible",
-  "action": { "project": 1, "target": { "factory": 2 }, "mechanics": [7] }
-}
+```js
+const checked = await call("get_planning_state", { project: 1, factory: 2, check_machines: true })
+// 核对 checked.issues 并确认禁用第 7 号机制后再提交
+await call("dispatch", {
+  expected: checked.edit_guard,
+  message: {
+    scope: "disable-incompatible",
+    action: { project: checked.project, target: checked.target, mechanics: [7] }
+  }
+})
 ```
 
-这项操作必须带凭据。运行时会复查所选行，整批禁用可以一次撤销，也会随工程保存。禁用不兼容设备并不能保证供需可行，需要继续检查重算结果。
+运行时会复查所选行，整批禁用可一次撤销，也会随工程保存。禁用不兼容设备后仍需检查重算结果。
 
 ## 规划和轮询
 
@@ -135,27 +294,81 @@ const receipt = await call("dispatch", {
 | `done` 且 `current: false` | 这是旧方案。规划偏好或游戏数据等已经变化。按需重算现状或重新规划 |
 | `failed` | 检查 `error` 和结构化 `diagnostic`。新建的项目仍可能存在，先读取文档再决定下一步 |
 
-已有普通或宇宙工厂通过 `dispatch` 在相应工厂的内层 `action` 传 `{"solve":"auto-plan"}`，等待本次命令结果。只想重算既有机制时传 `{"solve":"recompute"}`。重算不会更新以前的后台规划状态。读取中同时出现 `solve` 和 `auto_plan.result` 时，二者可能对应不同版本。
+对已有普通或宇宙工厂，用 `dispatch` 的 `edit` 分支，等待本次命令结果。下例通过自动规划写回已有宇宙工厂。只想重算现有机制时，改传 `{"solve":"recompute"}`。重算不会更新过去的后台规划状态。读取中同时出现 `solve` 和 `auto_plan.result` 时，二者可能对应不同版本。
 
-普通工厂若在方案写入后、重解完成前被再次修改，直接 `dispatch` 的 `diagnostics` 可能给出 `stale-plan`，同时保留当前数值解。后台 `auto_plan` 在这种情况下返回 `failed` 和同一诊断。它表示方案已应用但已被后续输入取代，不能把这次重解当成原方案的报告。参见[规划发布回归](../crates/metatorio-shell/src/mcp/auto_plan_assets_tests/plan_publication.rs)。
+```json
+{
+  "message": {
+    "scope": "edit",
+    "action": { "project": 1, "target": { "universe": 3 }, "action": { "solve": "auto-plan" } }
+  }
+}
+```
+
+普通或宇宙工厂若在方案写入后、重解完成前被再次修改，直接 `dispatch` 的 `diagnostics` 可能给出 `stale-plan`，同时保留当前数值解。后台 `auto_plan` 在这种情况下返回 `failed` 和同一诊断。它表示方案已应用但已被后续输入取代，不能把这次重解当成原方案的报告。参见[规划发布回归](../crates/metatorio-shell/src/mcp/auto_plan_assets_tests/plan_publication.rs)。
 
 ## 请求重放与异常恢复
 
-`dispatch` 和 `auto_plan` 共用宿主内的 `request_id` 缓存。每个独立意图用全新的键，跨工具和客户端也要唯一。服务按键查找，不比较载荷。只有重发**同一次请求**时才使用相同键，调整参数或换工具要换键。若想翻页查看先前写入的结果，改用 `get_planning_state` 查询，避免再次执行写操作。
+`dispatch` 和 `auto_plan` 共用宿主内的 `request_id` 缓存。每个独立意图用全新的键，跨工具和客户端也要唯一。已占用的键用于其他工具或另一工作区会报 `request-id-conflict`。同一工具、同一工作区内不比较载荷。只有重发**同一次请求**时才使用相同键。翻页用 `get_planning_state`，避免再次执行写操作。
 
-- 键正在使用时，同键调用会等待，约 120 秒仍未完成则提示稍后重试。已完成的成功回执会原样重放，并带 `idempotent_replay: true`。`auto_plan` 缓存的是受理回执，任务结束后重放仍可能显示 `running`。
-- 缓存按请求进入的顺序淘汰已完成记录，通常上限为 256 项。处理中的请求不会被淘汰，进程重启则会失去全部记录。带命令错误的 `dispatch` 不缓存失败回执。调用中断或超时后，若无法确认提交状态，先查当前文档和新建对象，再判断能否重发。重复提交非幂等的添加动作可能创建第二条记录。
+- 同键调用会等待正在处理的那次请求，约 120 秒仍未完成则提示稍后重试。重放带 `idempotent_replay: true`，保留原回执的工具错误标志。`auto_plan` 缓存的是受理回执，任务结束后重放仍可能显示 `running`。
+- 成功回执和已经变更状态的失败回执都可以重放。例如编辑提交后保存失败，重试会重放这份错误，不会再添加一行。未改变状态的失败释放占位，下一次请求可重试。
+- [缓存](../crates/metatorio-shell/src/app/requests.rs)按完成顺序保留最近 256 份回执，处理中的请求另计。进程重启会失去全部记录。中断、超时或过期后，若无法确认提交状态，先查当前文档和新建对象，再判断能否重发。
 
 [并发与重放测试](../crates/metatorio-shell/src/mcp/auto_plan_assets_tests.rs)覆盖同键请求和任务完成后的回放。[代际测试](../crates/metatorio-shell/src/mcp/auto_plan_assets_tests/edit_generation.rs)覆盖共享编辑中的冲突判断。
 
 ## 分析与前沿确认
 
-用 `analyze_factory` 查看影子价格、检验数或试算帕累托前沿。分析中的边际价格取决于本次解，不能直接当作工程保存的外供报价。请求格式见[工厂分析示例](factory-analysis.md#mcp)。
+如使用工具白名单，开放 `analyze_factory`、`inspect_frontier` 和 `cancel_analysis`，允许写入时再加 `apply_frontier`。每次新分析使用独立的 `run_id`。建议使用不超过 124 个 UTF-8 字节的非空名称，服务内部加上 `mcp-` 前缀。此标识供查询和取消使用，不提供 `request_id` 的重放能力。报表中的边际价格取决于本次最优解，与保存的外供报价含义不同。
 
-1. 每次分析指定新的 `run_id`。建议使用不超过 124 个 UTF-8 字节的非空名称，服务在内部加上 `mcp-` 前缀。运行中或尚有保留预览的名称不能重复使用。
-2. `inspect_frontier` 按 `run_id` 和从零开始的 `index` 分页查看该点的机制、外供、紧约束、预算和只读检查结果 `inspections`。未展开的折点可能只有摘要，不能把其空明细当成零产量。
-3. 用户确认后调用 `apply_frontier`。它使用服务保留的方案，复核快照后写入并重算，可一次撤销。MCP 选择折点会主动替换预算，不会额外核对某个桌面编辑器尚未提交的草稿。预览有容量限制，确认有效下标后会被取走。遇到过期或冲突需重新分析。
-4. 不再使用时调用 `cancel_analysis` 请求取消或释放预览。`run_id` 不提供请求重放，也不能用于取消 `auto_plan`。
+### 配方定价与续读
+
+| `request.query` | `candidates` | 运行方式 |
+| --- | --- | --- |
+| `"recipe-loss"` | `false` | 求解当前工厂，查看已配置配方的影子价格和检验数。每次调用重新计算，不传 `resume_quotes` |
+| `"recipe-quotes"` | `false` | 固定当前工厂的解，试算额外可达配置。缺少必要流价格时检查 `missing-price` 和各项 `missing` |
+| `"recipe-loss"` | `true` | 依照规划偏好与严格供给重算候选最优解，按物理配置读取用量和检验数。不会写回工程 |
+
+后两种组合支持从同一次运行续读。`"recipe-quotes"` 不接受 `candidates: true`。例如用 `analyze_factory` 查询普通工厂中原型 ID 含 `gear` 的新增候选。
+
+```json
+{
+  "run_id": "gear-prices-1",
+  "request": { "project": 1, "scope": { "factory": 2 }, "candidates": false, "query": "recipe-quotes" },
+  "recipe": "gear",
+  "limit": 25,
+  "offset": 0
+}
+```
+
+1. 读取 `report.result["recipe-loss"]`。`quotes` 仅在新增试算时为真。`quote_window.total` 和 `page.totals.recipes` 是筛选后的物理配方数，`report.variables` 是实际求解模型的变量数。等效配置可能共用一个变量，用量只计入选中配置。窗口里的 `id` 只在本次报价中有效，不能当作工程机制 ID。
+2. 对同一 `run_id` 保持项目、作用域、定价方式不变，传 `resume_quotes: true` 和下一页的 `offset`。切换 `recipe` 筛选时回到 `offset: 0` 也可续读。`prices`、`budgets`、`target_prices` 分别按相同偏移分页，可能先于配方列表读完。
+3. 省略 `resume_quotes` 时，偏移大于零默认要求续读。首次直接跳页用新 `run_id` 和 `resume_quotes: false`。已有同名报价时 `false` 也不会强制刷新。若工厂输入、游戏数据已变，或原报价已释放，请用新的标识从头读取，不要拼接不同批次的价格。
+4. 完成后向 `cancel_analysis` 发送 `{"run_id":"gear-prices-1"}`。宿主最多保留 4 份报价和另外 4 份前沿预览，新建时可能淘汰最早的一份。取消也可请求停止正在执行的分析，不能停止 `auto_plan`。
+
+### 查看和应用前沿
+
+以下 `analyze_factory` 示例在当前机制上比较总成本与设备量。`frontier.budgets` 在本次试算中替换已保存的预算，`[]` 表示试算时不带这些限制。`budget` 控制求解次数。两轴须不同，存在软预算时其中一轴必须是 `cost`。
+
+```json
+{
+  "run_id": "cost-machines-1",
+  "request": {
+    "project": 1,
+    "scope": { "factory": 2 },
+    "candidates": false,
+    "query": { "frontier": {
+      "x": "cost", "y": "machines", "budgets": [], "budget": 12, "tolerance": 0.000001
+    } }
+  },
+  "point": 0
+}
+```
+
+1. 查看 `report.result.frontier.points`。`point` 指定本页要展开的折点，其余点只给摘要。未展开的空列表不能解释成零用量。`pending` 非零时仍有待细分区间。
+2. 再次查看时调用 `inspect_frontier`，例如 `{"run_id":"cost-machines-1","index":0,"offset":0,"limit":50}`。索引从零开始，可分页读取机制、外供、紧约束、预算和只读检查结果 `inspections`。
+3. 确认写入时调用 `apply_frontier`，只传 `{"run_id":"cost-machines-1","index":0}`。宿主从[保留的分析运行](../crates/metatorio-runtime/src/analysis/publication.rs)取回原始查询和所选折点，在同一次提交中复核输入。客户端修改过的报告、分页结果和检查器注解不能指定写入内容。
+4. 应用会用试算的预算替换工程预算，并为非总成本轴增加或收紧硬上限。`candidates: false` 保留现有机制，`true` 同时应用该点的规划方案。MCP 不会校验桌面编辑器尚未提交的预算草稿。有效下标的预览在尝试应用时即取走，失败需重新分析。成功后检查 `changed`、`revision` 和 `history`，可用 `get_planning_state` 加 `recompute: true` 核实当前解。若放弃应用，用 `cancel_analysis` 释放预览。
 
 长任务的锁与发布条件见 [Runtime 并发与锁纪律](runtime-concurrency.md)。
 
@@ -168,13 +381,13 @@ const receipt = await call("dispatch", {
 3. 全量求解传 `"request":{"full":{"allow_approximate":false}}`。可在 `full` 内指定 `solver`。HiGHS 列生成传 `"request":{"column-generation":{"allow_approximate":false}}`。只在接受当前模型假设后传 `true`，标为不支持的模型仍会被拒绝。读取 `report.cost` 时一并查看 `report.model.cost_unit` 和 `report.max_violation`。若有原生导出，检查 `report.export.status`，成功时 `report.export.json` 是完整字符串。
 4. 对可编辑加载器，调用 `configure_activity` 并传相同的 `loader`、原文 `json` 和新 `run_id`，省略 `changes` 可读 `configuration.fields`。批量修改成功后使用 `configuration.document` 和 `configuration.preview`，再提交新文档求解。修改不会自动替换上一次输入。
 
-例如，宿主通过 `METATORIO_LUA_ADAPTERS` 配置了[双磨坊适配器](../example/extensions/twin-mill/adapter.json)的绝对路径后，从 `activity_loaders` 指定 `twin-mill` 获取样例。把下面的 `json` 占位值换成这份原文，调用 `configure_activity`。原订单的成本为 30 点，湿磨机改接蓝网后为 26 点。
+例如，宿主可通过 `METATORIO_LUA_ADAPTERS` 配置[双磨坊适配器](../example/extensions/twin-mill/adapter.json)的绝对路径。以下 `configure_activity` 请求内嵌了[示例订单](../example/extensions/twin-mill/order.json)。原订单的成本为 30 点，湿磨机改接蓝网后为 26 点。
 
 ```json
 {
   "loader": "twin-mill",
   "run_id": "order-edit-3",
-  "json": "<样例原文>",
+  "json": "{\"schema\":1,\"ticks_per_second\":20,\"ore\":\"ore@iron\",\"target\":{\"item\":\"dust@iron\",\"per_second\":12},\"water_mB_s\":50,\"treatment\":\"once\",\"grids\":{\"red\":18,\"blue\":40},\"mills\":{\"dry\":{\"grid\":\"red\",\"ticks\":20,\"FE_t\":1,\"mB\":0,\"cost\":2},\"wet\":{\"grid\":\"red\",\"ticks\":10,\"FE_t\":4,\"mB\":5,\"cost\":2}},\"notes\":{\"region\":\"north\",\"batches\":[],\"owner\":null}}",
   "changes": [{ "id": "/mills/wet/grid", "value": "blue" }]
 }
 ```
@@ -212,4 +425,16 @@ const receipt = await call("dispatch", {
 }
 ```
 
-若有先前读取的工厂编辑版本，另在顶层传 `expected`。`input.expected_revision` 只约束外部模型。求解过程中变更工厂、项目或原型会导致结果被丢弃。可用 `cancel_analysis` 和同一个 `run_id` 请求取消。`exchange.report.cost` 是联合成本，`exchange.report.revision` 是工厂文档版本。`exchange.revision` 对应外部矩阵。`offset` 和 `limit` 分别作用于设备、外供、预算、端口、活动和外部约束，单位向量与对应列表同步切页。这里不会生成可应用的预览或改写工程。
+若有先前读取的工厂编辑版本，另在顶层传 `expected`。`input.expected_revision` 只约束外部模型。工厂输入、项目生效设置或原型已过期时需要重新试算。可用 `cancel_analysis` 和同一个 `run_id` 请求取消。`exchange.report.cost` 是联合成本，`exchange.report.revision` 是工厂文档版本。`exchange.revision` 对应外部矩阵。`offset` 和 `limit` 分别作用于设备、外供、预算、端口、活动和外部约束，单位向量与对应列表同步切页。这里不会生成可应用的预览或改写工程。
+
+## 维护者验证
+
+在仓库根目录用 HiGHS 运行以下回归。这些测试覆盖工具说明里的 `dispatch` 示例、旧格式拒绝、编辑守卫、两种候选报价的续读与过期、前沿确认和跨端撤销。最后一条检查直接目标、表达式、外供去重和机制重排。
+
+```sh
+cargo test --locked -p metatorio-shell --no-default-features --features highs --lib dispatch_
+cargo test --locked -p metatorio-shell --no-default-features --features highs --lib mcp::auto_plan_assets_tests::edit_generation::
+cargo test --locked -p metatorio-shell --no-default-features --features highs --lib mcp::auto_plan_assets_tests::quote_windows::
+cargo test --locked -p metatorio-shell --no-default-features --features highs --lib scripted_area_crosses_real_mcp_preview_commit_and_desktop_undo
+cargo test --locked -p metatorio-runtime --no-default-features --features highs --test flow_tables --test expression_import --test external_prices --test mechanic_order
+```

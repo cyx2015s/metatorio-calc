@@ -16,18 +16,48 @@ pnpm check
 node --test tests/ipc.test.mjs tests/snapshot.test.mjs
 ```
 
-[生成脚本](../metatorio-app/package.json) 用 `--no-default-features` 运行指定的 Rust 测试，无需构建 HiGHS 和 SoPlex，仍需 Tauri 平台依赖和 Rust 工具链。只有显式执行忽略的导出测试会重写源码。检查测试生成临时文件，统一换行后比较。[发布工作流](../.github/workflows/build-and-release.yml) 也执行该检查。生成成功不能证明当前二进制已编入某个求解后端。
+[生成脚本](../metatorio-app/package.json) 用 `--no-default-features` 运行指定的 Rust 测试，无需构建 HiGHS 和 SoPlex，仍需 Tauri 平台依赖和 Rust 工具链。只有显式执行忽略的导出测试会重写源码。检查测试生成临时文件，统一换行后比较。[发布工作流](../.github/workflows/build-and-release.yml) 也执行该检查。生成成功不能证明当前二进制已编入某个求解后端。 同一个注册表还导出 `SETTINGS_CATALOG` 和 `MECHANIC_FLOW_BATCH_LIMIT`，前端直接引用。
 
 ## 一次编辑的生命周期
 
 以用户打开目标流选择器、随后 MCP 客户端修改工厂为例。
 
-1. **显示已发布的值。** [store.svelte.ts](../metatorio-app/src/lib/runtime/store.svelte.ts) 调用 `syncDocument(base)`。初次传 `null`，后续用最后成功安装的文档修订号。`document-changed` 的载荷可以是修订号或 `null`。事件和命令回执中的修订号可能领先于已显示的文档，拿它做差量基准会跳过尚未接收的编辑。
+1. **显示已发布的值。** [store.svelte.ts](../metatorio-app/src/lib/runtime/store.svelte.ts) 调用 `syncDocument(base)`。初次传 `null`，后续用最近应用到界面的文档修订号。`document-changed` 的载荷可以是修订号或 `null`。事件和命令回执中的修订号可能领先于已显示的文档，拿它做差量基准会跳过尚未接收的编辑。
 2. **打开时固定对象。** 记录项目、普通工厂或宇宙工厂、稳定行 ID 和 `runtime.captureEdit(project)`。数字框可复用 [edit-guard.ts](../metatorio-app/src/lib/ui/edit-guard.ts)。`EditGuard` 包含会话、项目、已发布修订号和游戏数据代次。离线代次也来自同一快照。不要等用户确认后才重新取凭据。
-3. **带原凭据提交。** 使用 `runtime.send(message, expected)` 或相应的作用域方法。生成命令是 `dispatch(message, expected)`。兼容旧调用的 `null` 会放弃该前置检查。Rust 按操作涉及的行或范围验证，别的行变化可以与当前编辑无关。遇到 `stale-edit` 时刷新并让用户核对，禁止用新版本自动重放旧草稿。见[并发规则](runtime-concurrency.md)和[目标编辑回归](../metatorio-app/tests/target-edit-browser.cjs)。
+3. **带原凭据提交。** `runtime.send(message, expected)` 经生成的 `dispatch(message, expected)` 进入 [dispatch_desktop](../crates/metatorio-shell/src/app.rs)。已有项目的桌面编辑、保存、另存和关闭都要求凭据，缺少时返回 `stale-edit`。只读重算可在队首取最新输入。立即点击使用发送入口捕获的当前版本。输入框、文件选择器、地点和行操作菜单沿用打开时的版本，`disable-incompatible` 保留检查结果中的版本。Rust 按动作检查相关行或范围，允许无关行发生变化。遇到冲突，刷新并让用户核对。见[目标](../metatorio-app/tests/target-edit-browser.cjs)与[宇宙工厂菜单](../metatorio-app/tests/universe-workspace-browser.cjs)回归。
 4. **区分提交、求解和写盘。** `changed=false` 也可能是有效回应。例如重复添加外供会返回 `existing_external_input` 并保留旧价。文档提交后，求解和自动保存仍可能失败。保留 `command-error` 和求解错误的处理，勿把 Promise 成功直接显示为保存成功。
 
-[快照合并](../metatorio-app/src/lib/runtime/snapshot.ts) 对 `factory-row` 和 `universe-row` 校验会话、`base`、位置和 ID，再替换整行。`revision-only` 只推进历史版本，仍须匹配基线。结构变更返回 `full`。发生版本断层、会话变动或缺少求解代次时，重新请求完整快照。即使返回 `current`，也要处理游戏数据代次。服务端签发每座工厂的[求解版本](../metatorio-app/src/lib/runtime/solve-versions.ts)，客户端不再复刻数值输入的签名。旧的 `tracked` 字段和可选的求解版本均已退役。
+### 撤销与重做
+
+桌面端的历史操作保护整个工作区。`dispatch({scope: "history", action: "undo"}, cursor)` 和 `redo` 必须携带 `DocumentCursor`，只含 `session` 与当前显示的 `revision`，无需选中项目。`expected` 的两种对象都拒绝未知字段。历史操作传项目凭据、漏传游标或使用过期的栈顶会被拒绝。
+
+命令执行期间另一个窗口也可能完成写入。界面先同步，再检查回执确实发生变更、仍属同一会话、修订号恰好前进一步且仍为最新显示版本。只有全部符合时才按 `history.focus` 切换选中项。原生与 MCP 的调用差异见[并发规则](runtime-concurrency.md)。
+
+### 应用同步结果
+
+[快照合并](../metatorio-app/src/lib/runtime/snapshot.ts) 接收服务端已经提交的值。`full` 提供完整文档。其余更新都要求同一会话和相同的 `base`。
+
+`syncDocument` 返回的 `WorkspaceSync` 在 `DocumentSync` 的同一层增加 `project_paths`。`dirty_projects` 和 `[项目 ID, 路径]` 列表来自一次读取。保存或绑定路径可以只改变元数据，`document-changed` 的 `null` 载荷也要触发同步。收到 `current` 仍须更新红点和路径。分页数据或项目文档指针是否改变不能用来推断磁盘状态。
+
+| `update.kind` | 核对与应用 |
+| --- | --- |
+| `current` | 修订号不变，保留文档 |
+| `revision-only` | 仅会话组件变动，保留文档并推进修订号 |
+| `factory-row`、`universe-row` | 核对项目、工厂、行位置和 ID，再替换整行 |
+| `factory-table`、`universe-table` | 核对基准、工厂和表的种类，整体替换一张表。对同一表的连续结构与单元格改动可合并，无法证明连续时重取完整文档 |
+| `scalar` | 核对项目、作用域、表内位置与 ID，写入有限数。`amount` 改目标量，`penalty` 改外供价格，`constant` 改表达式常数，`coefficient` 还要核对 `term_index` 与 `term` |
+
+每次都应用同帧的历史、游戏数据代次和各工厂的[求解代次](../metatorio-app/src/lib/runtime/solve-versions.ts)，包括 `current`。`implicit_factory_quality` 只列出有效品质上限高于存档值的普通工厂。`inspection_catalog` 为空时可省略。客户端按请求顺序丢弃迟到结果。差量拼接失败或 `solve_generations` 不完整时用 `syncDocument(null)` 重取一次，完整响应仍无效就报告错误。新会话必须从完整文档开始，可以从较小的修订号重新计数。
+
+### 目标、外供与表达式
+
+普通和宇宙工厂共用[流表动作](../crates/metatorio-runtime/src/message/tables.rs)，分别填 `DualVar` 和 `LocatedDualVar`。使用具名参数。新增行可省略 `id` 让服务端分配，显式 `null` 会报错。下例把目标 5 的数量改为 12，展示的是内层动作。
+
+```json
+{"target":{"set-amount":{"target":5,"amount":12}}}
+```
+
+`external-input.add` 遇到相同资源保留原价。有意调价时按行用 `set-penalty`，批量新增或改价用 `set-prices`。`target-expression.add` 需要明确的 `constant` 和 `terms`，每项提供 `flow` 与 `coefficient`。编辑协议不再接受 `flow.add-to-target` 或 `flow.add-to-external-input`。一条表达式内的同一资源只能出现一次，改变流造成重复时也拒绝。多个直接目标仍可要求同一资源。旧文件遇到重复外供或重复系数时的警告与保护规则见[工程文件](project-files.md)。
 
 ### 生产字段与整行替换
 
@@ -41,13 +71,15 @@ node --test tests/ipc.test.mjs tests/snapshot.test.mjs
 {"mechanic":{"mechanic":7,"action":{"set-item":{"id":"iron-plate","quality":"normal"}}}}
 ```
 
+使用 `factory.add-mechanic` 或 `universe.add-mechanic` 提交 `NewMechanic`，可带 `initial`。创建和首次选择在同一事务中完成。宇宙本地行还需 `location`。拖动合并组时用 `mechanic-list.set-order` 提交全排列。[拖动回归](../metatorio-app/tests/reorder-browser.cjs)覆盖迟到的动画与操作回执。只传顺序，不能用拖动开始时的行值覆盖已提交的新值。
+
 `replace-mechanic` 只替换本地生产内容，保留行 ID、位置、启用状态和第三方组件。机器最多指定一次，先选定设备，再按序应用其余字段。空 `fields` 显式请求空白草稿。货运行不能转成生产行。任何一步失败都不发布工作副本。
 
 ```json
 {"replace-mechanic":{"mechanic":3,"kind":"generator","fields":[{"set-machine":{"id":"steam-engine","quality":"normal"}},{"set-fluid":"steam"},{"set-temperature":{"input":165}}]}}
 ```
 
-已删除按机制嵌套的消息、`set-local-mechanic` 中的字符串 JSON、`set-transport-item` 以及宿主传入任意上限的 `clamp-modules`。这些属于编辑命令。工程文件继续按其版本和原生机制形态读取。参见[协议回归](../crates/metatorio-runtime/tests/command_fields.rs)和[实体角色回归](../crates/metatorio-runtime/tests/mechanism_roles.rs)。
+编辑命令已删除按机制嵌套的消息、`set-local-mechanic` 中的字符串 JSON、`set-transport-item` 以及宿主指定上限的 `clamp-modules`。`request-suggestions`、`replace-from-location` 和 `replace-external-inputs` 也已退役。读取目录建议用 `commands.suggest(contextId, flow)`，接受建议时另行提交编辑。`check-for-update`、`install-update` 与 `restart-after-update` 已由桌面端的更新流程取代。工程文件继续按其版本和原生机制形态读取。见[协议回归](../crates/metatorio-runtime/tests/ipc_shapes.rs)、[字段回归](../crates/metatorio-runtime/tests/command_fields.rs)和[实体角色回归](../crates/metatorio-runtime/tests/mechanism_roles.rs)。
 
 派发后要继续打开选择器时，直接使用本次 `created.mechanics` 中的 ID。并发追加会破坏按列表尾项猜新行的假设。运输选择器要把宇宙工厂、位置和凭据一起捕获。首次 `solveUniverse` 仍在进行时，纯外供重排不能丢掉求解结果。若有在途编辑或尚未合并的更新，先核对快照和求解输入，再发布成功或错误，仅本次请求可以结束自己的加载状态。
 
@@ -56,9 +88,13 @@ node --test tests/ipc.test.mjs tests/snapshot.test.mjs
 | 场景 | 调用与约束 |
 | --- | --- |
 | 项目默认与本地覆盖 | `accessibility`、`milestonesOrdered`、`productivity` 的第二个参数是 `target`。项目默认传 `null`，本地传 `{factory: id}` 或 `{universe: id}`。`effectiveQualityLimit(expected, target)` 严格匹配当前凭据后返回实际计算上限，无可验证的游戏数据时可为 `null`。不要把提示值写回旧档。见[设置作用域](settings-scopes.md) |
-| 预览普通工厂机制 | `mechanicFlowBatch(project, factory, revision, rows)` 的每项是位置与 ID 对。按导出的 `MECHANIC_FLOW_BATCH_LIMIT` 分页。返回的 `null` 行表示位置或 ID 已失效，空数组表示展开成功且没有流。宇宙工厂走 `universePreview` |
+| 按行预览 | `mechanicPreviewBatch(request, rows)` 对两类工厂共用。`request` 包含会话、项目、作用域、修订号与数据代次，每页最多 512 对位置与 ID。过期请求拒绝整批。单项 `null` 表示行缺失或已移动，行上 `error` 表示配置错误，成功的空流列表也合法 |
+| 试算换配方、换设备或资源 | `previewLocalEdit(message, expected)` 接受指向本地生产行的 `scope: 'edit'` 消息。`machine`、`removed_modules`、`cleared_fields` 和 `issues` 告知连带影响。确认时仍提交原消息和原凭据。试算不更改历史，也不证明整厂可行 |
+| 查询机制的可选值 | `mechanicOptions(request, mechanic, field)` 使用同一类请求，按行的真实角色计算候选。字段有 `machine`、`resource`、`module`、`{"beacon-module":{"beacon":0}}`、`fuel` 和 `working-fluid`。返回 `null` 表示没有附加筛选，`names: []` 表示没有符合要求的候选。提交时仍由 Rust 校验 |
 | 检查设备 | `machineReview(project, target)` 仅读取已启用设备。明确选择冲突行后，用检查结果中的 `guard` 提交一次 `disable-incompatible`。不兼容检查通过也不能证明工厂可行 |
-| 分析并应用 | `analyzeFactory` 的进度按 `run_id` 区分。`applyFrontier(runId, index, expected)` 的第三参是预期预算列表，类型与 `dispatch` 的编辑凭据不同。失效或已取消的预览需要重算。见[工厂分析](factory-analysis.md) |
+| 分析并应用 | `analyzeFactory` 的进度按 `run_id` 区分。`applyFrontier(runId, index, expected)` 和 `set-budgets` 动作中的 `expected` 指原预算列表，与 `dispatch` 的凭据分开。候选机制由服务端根据有效的预览写入。见[工厂分析](factory-analysis.md) |
+| 大批量配方价格 | 只有返回 `quote_window` 才能用同一 `runId` 调 `recipeQuoteWindow(runId, offset, limit, recipe)`。`recipe` 对原型 ID 作区分大小写的子串筛选。`total` 统计匹配的物理配置，窗口内排序不能代表全局最佳。取全传 `offset=0` 和 `limit=null`，关闭时用 `cancelAnalysis` 释放 |
+| 创建规则副本 | `previewProfile(base, input, changes)` 生成预览，仅在 `rules` 有值且用户确认后把该文本传给 `installProfile(base, rules)`。创建和切换工程绑定分开进行。`profileRules(context)` 读取已发布的规则文本。见[规则扩展](factorio-profile-extensions.md) |
 | 独立生产模型 | `activityLoaders` 返回加载器与编辑能力。`configureActivity` 和 `evaluateActivityCatalog` 接收加载器定义的 UTF-8 原文，避免先经 JavaScript 数值转换或合并重复键。使用独立任务 ID，关闭时可调用 `cancelAnalysis`。结果不进入 Factorio 工程。见[扩展指南](extension-development.md) |
 | 下载独立模型 | `prepareActivityFile(runId, loader, document, expectedRevision, output)` 的输出选择 `catalog` 或 `project`。直接下载返回的文本。重新解析再序列化可能改变负零。已经验证过的冻结包则用原始字节和 `inspectActivityProject` 返回的 `catalog`。见[工程包](activity-projects.md) |
 

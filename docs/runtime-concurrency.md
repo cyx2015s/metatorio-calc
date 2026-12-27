@@ -7,79 +7,86 @@
 | 场景 | 读取时保留 | 返回时怎么判断 |
 | --- | --- | --- |
 | 用户开始编辑 | 实际显示的值、项目与目标 ID、当时的 `EditGuard` | 原样交给 `dispatch_checked`，由运行时核对这个动作依赖的对象 |
-| 增量刷新文档 | 已成功安装的文档所属会话和 `revision` | 确认会话、`base` 和行身份，再替换对应数据 |
+| 撤销与重做 | 桌面端使用已显示的会话与修订号 | 必须与当前工作区历史栈顶匹配，其他项目的操作也会推进历史 |
+| 增量刷新文档 | 界面已应用的文档所属会话和 `revision` | 先核对会话、`base`、行身份和求解代际，再应用同一帧的值和元数据 |
 | 展示已有生产线的数值解 | 工厂或宇宙的求解代际和游戏数据代际 | 两者都有效时可以跨过无关的界面改动复用 |
-| 发布自动规划 | 原始作用域快照，包含有效设置、候选偏好和待替换的生产线 | 在运行时锁内用 `publish_plan` 或 `publish_universe_plan` 复核，再决定是否写入 |
+| 发布自动规划 | 原始作用域快照，包含有效设置、候选偏好和待替换的生产线 | 在运行时锁内用 `FixedSnapshot::publish` 复核，写入后再核对重解来源 |
 
 ## 一次编辑的边界
 
-读者需要区分「未固定上下文且没有默认数据」与「项目固定了某份当前缺失的数据」。前者跟随默认选择的代次，后者跟随指定 ID 的安装或移除代次。卸载时只为仍由打开工程引用的 ID 保留移除记录。这样安装无关 Mod 包不会打断离线编辑，同一个 ID 先上线再离线也不会复活旧草稿。Rust 的 `Runtime::edit_guard`、原生工作台和 Web 的 `DocumentSync.offline_generations` 使用相应项目的代次。安装及移除不要求文档修订号变化。客户端必须应用代次元数据，即使本次没有行补丁。
+[Runtime::edit_guard 和 dispatch_checked](../crates/metatorio-runtime/src/solve/edit.rs) 负责项目草稿的版本检查。`EditGuard` 包含 `session`、`project`、`revision` 和 `context_generation`。它用于发现并发冲突，身份认证由宿主另行负责。
 
-[Runtime::dispatch](../crates/metatorio-runtime/src/solve.rs) 处理带游戏数据的编辑。需要保护既有草稿时，用 [Runtime::edit_guard 和 dispatch_checked](../crates/metatorio-runtime/src/solve/edit.rs)。桌面外壳对应 [app::dispatch_edit](../crates/metatorio-shell/src/app.rs)，MCP 对应 [dispatch 的 expected](mcp-design.md#提交编辑)。新建项目和全局撤销、重做没有单个目标项目，不附项目凭据。
-
-1. 在同一次读取中取得值和凭据。打开选择器、聚焦输入框或启动后台预览时保留这份凭据。异步查询结束后不得用新凭据给旧输入续期。
-2. 提交时把凭据检查和消息处理放在同一段可变借用内。若返回 `stale-edit`，本次操作没有写文档、追加历史或安排命令。保留草稿，重读目标，交由使用者核对冲突后重新提交。
+1. 在同一次读取中取得显示值和凭据。打开选择器、聚焦输入框或启动后台预览时保留它们，避免异步查询结束后用新凭据给旧输入续期。
+2. 提交时在同一段可变借用内检查凭据并处理消息。若编辑被 `stale-edit` 拒绝，旧草稿没有提交，也没有追加历史或安排命令。保留草稿，重读目标，交由使用者核对后重新提交。
 3. 一条成功的普通编辑连同必要的[一致性修正](../crates/metatorio-runtime/src/state/consistency.rs)一起发布。例如切换配方时重新选择兼容机器、按有效槽位调整插件、按实际需求提升品质上限。粘贴一整套插件用 `ModuleAction::ReplaceConfig`。不要用一串清空、添加、设置数量的消息模拟事务。
 4. 释放运行时锁后再执行排定的命令和广播。桌面端 `DispatchResult.changed` 描述原消息是否改了文档。自动规划由后续命令写入，即使产生了新历史，原消息的 `changed` 也可能为 `false`。MCP 的 `dispatch` 还会比较命令执行前后的版本。求解或保存失败不会撤回已经提交的编辑。分别检查命令错误、诊断和数值状态，收到 `document-changed` 后重新同步。
 
-`EditGuard` 的 `session`、`project`、`revision`、`context_generation` 用于检测并发冲突，不提供身份认证。[代际表](../crates/metatorio-runtime/src/state/generations.rs)记录上次改动发生的版本。逐行编辑会检查机制、目标、外供或表达式条目及其依赖。整批替换和依赖顺序的动作需要检查更大的范围。由此，修改另一条独立目标后，旧机制编辑仍可能成功。同一条机制被别人改过又撤销，即使字面值相同，旧草稿仍会被拒绝。重装同名原型库、切换跟随的游戏数据也可能让凭据失效，即使文档版本未变。
+[World 的代际记录](../crates/metatorio-runtime/src/state/world/guard.rs)区分行级编辑、作用域输入、数值求解和规划。逐行编辑会检查机制、目标、外供或表达式条目及其依赖。整批替换和相对位置操作会检查更大的范围。修改另一条独立目标后，旧机制编辑仍可能成功。同一机制被改过又撤销，即使字面值相同，旧草稿仍会被拒绝。
 
-若一项操作确实依赖整份工作区，可在 Rust 宿主使用 `app::dispatch_at` 并传入读取时的 `Runtime::input_version()`。它检查全局版本和可达性失效代次，失败返回 `stale-document`。独立行的日常编辑用 `dispatch_edit`，避免因无关工厂的改动丢失编辑机会。
+上下文装卸可以保持文档修订号不变。未固定数据的离线项目跟随默认选择的代次，绑定缺失数据的项目跟随指定 ID 的安装或移除代次。安装无关数据不会打断离线编辑。同一 ID 先上线再离线会让旧凭据失效。`DocumentSync.offline_generations` 仅供编辑校验，数值解需要实际加载的上下文。
 
 ### 字段继承也会改变输入
 
-读取某厂的设置用 `Runtime::effective_settings`，计算时选 `settings_snapshot(project, Some(scope))`、`solve_snapshot_inputs` 或 `universe_snapshot_inputs`。项目默认值和当前工厂的有效值可能不同。跟随项目的字段会响应默认值变化，已覆盖的字段按本地值计算。即使数值相同，切换字段归属也会使依赖该设置的编辑失效。时间刻度变化会影响输入框的单位，但内部速率保持每秒计量，已求得的数值解仍可复用。切回跟随时还要检查草稿打开后该项默认值有没有变。字段操作见[作用域设置](settings-scopes.md)。
+读取有效设置用 `Runtime::effective_settings`。后台任务固定只读 World 帧，`ReadSnapshot::resolved_inputs` 按项目和作用域解析继承关系，结果放在 `ProjectSnapshot.selected` 中。已覆盖字段按本地值计算，跟随项读取项目默认。切回跟随时还要检查草稿打开后该项默认值有没有变。即使数值相同，切换归属也会使依赖该设置的编辑失效。时间刻度变化影响输入单位，内部速率仍按秒计量，原数值解可以继续使用。见[作用域设置](settings-scopes.md)。
 
 例如，旧档中的一台高品质机器可能抬高多个工厂共享的有效上限。删除该厂、撤销删除或恢复一份离线编辑的历史，都可能使旁边工厂的数值解失效。带游戏数据的运行时会比较前后的有效上限并更新受影响的代际。缺少游戏数据时可以保留原配置，不能据此证明配置在游戏中可用。读取旧档无需改写它来表示推导结果。
 
 ### 历史与文档同步
 
-[历史](../crates/metatorio-runtime/src/state/history.rs)属于整个工作区，最多保留 128 个状态，含当前状态。撤销或重做也会发布新版本，撤销后提交有变化的分支会舍弃原重做路径。每个位置保存一份分页共享的 World 帧。恢复删除的实体时重新分配身份并重映射链接，防止旧编辑命中新行。对已加载游戏的应用，历史操作也应通过 `Runtime::dispatch` 发送 `AppMessage::History`，以便同步更新有效输入。
+[历史](../crates/metatorio-runtime/src/state/history.rs)属于整个工作区，最多保留 128 个状态，含当前状态。每个位置保存一份分页共享的 World 帧。撤销或重做会发布新版本，恢复删除的实体时重新分配身份并重映射链接。撤销后提交有变化的分支会舍弃原重做路径。通过 `Runtime` 提交 `AppMessage::History`，让恢复的配置与当前游戏数据一起参与有效输入检查。
 
-原生界面可以在锁内取 `RuntimeState::read_snapshot()`，同时捕获编辑凭据与匹配的原型目录，再在锁外绘制。跨 IPC 的界面调用 `sync_document`，按 [DocumentSync](../crates/metatorio-runtime/src/state/sync.rs) 处理返回值。首次调用传 `None`，以后传本地**已经安装**的版本。事件通知或命令回执上的最新版本不能充当这个参数。
+| 入口 | 执行历史动作的条件 |
+| --- | --- |
+| Tauri | `app::dispatch_desktop` 要求 `DocumentCursor`。在同一次加锁中，`check_history_cursor` 严格核对会话、修订号再提交。最后一个项目已关闭时仍可使用 |
+| Rust 原生界面 | `app::dispatch_at` 传入原帧的 `InputVersion`，同时检查工作区身份、全局修订号和可达性失效代次。失效返回 `stale-document` |
+| MCP | [dispatch](mcp-design.md#提交编辑) 的 `expected` 在项目编辑时接收 `edit_guard`，撤销或重做时可传项目索引的 `history_cursor`。游标和动作标签来自同一帧。省略游标会操作执行时的栈顶。`request_id` 只用于相同请求重试 |
 
-- `full` 覆盖本地文档并安装同帧的求解代次。缺少作用域代次时不得把当前文档当作后续差量基线。
-- `current` 表示文档内容无需替换。仍应接收历史、上下文和求解代际等元数据。
-- `revision-only` 用于只改变会话组件的历史版本。接收端应核对会话和基线，保留文件内容，更新历史与修订号。
-- `factory-row` 和 `universe-row` 给出完整条目。先匹配会话和 `base`，然后检查项目、作用域、位置和行 ID。任一不符就放弃这次拼接，以 `None` 重取全文。不要把输入动作在前端重放一遍。
-- 并行请求可能乱序。旧响应不得覆盖已经安装的新版本。重新连接到新会话时，即使两边版本号碰巧相同，也应重新取全文。
+原生帧在 `AppState::try_read` 内捕获 `RuntimeState::read_snapshot()`、匹配的凭据和原型库，锁外绘制。桌面同步先固定同一版本，再在锁外生成 [DocumentSync](../crates/metatorio-runtime/src/state/sync.rs)。只修改会话组件的多步历史可以合并成 `revision-only`，也可与同一机制行或同一标量的修改合成一次更新。结构变化、混合多个地址或找不到连续基线时返回全文。客户端检查和重取规则见 [IPC 合约](typed-ipc.md#应用同步结果)。
 
 回归入口包括 [edit_guard](../crates/metatorio-runtime/tests/edit_guard.rs)、[atomic_edits](../crates/metatorio-runtime/tests/atomic_edits.rs)、[quality_ceiling](../crates/metatorio-runtime/tests/quality_ceiling.rs)、[document_sync](../crates/metatorio-runtime/tests/document_sync.rs) 和[浏览器同步回放](../metatorio-app/tests/document-sync-browser.cjs)。
 
 ## 在锁外执行长任务
 
-读取同一版输入、校验或提交时才持有 `AppState::runtime`。不要拿着它等待异步锁、磁盘、前端事件或工作线程。`Arc<PrototypeStore>` 可以共享，但复制工厂行、首次构造依赖图、推导默认里程碑和校验大量输入仍有实际开销。新增读接口应只取必要的范围。
+[SnapshotTask](../crates/metatorio-runtime/src/solve/task.rs) 在 `AppState::runtime` 锁内固定只读 World、工作区版本、作用域和已安装的原型库与依赖图。工作线程调用 `resolve` 构造所需输入，随后释放任务对 World 的引用。`FixedSnapshot` 保留原版本。普通和宇宙工厂只算数值用 `factory_calculation` 和 `universe_calculation`，要编辑行表用 `factory_task` 和 `universe_task`。分析和设置读取分别用 `analysis_task` 和 `settings_task`。
 
-- 在求解快照上用 `resolve_accessibility` 取得可达性。若缓存未命中，在锁外计算，再用 [cache_accessibility_if_current](../crates/metatorio-runtime/src/solve/access.rs) 检查版本、失效代次和原型库身份。缓存最多保留八项，按原型库实例和完整可达性选项区分。同一个项目的不同工厂可能需要不同的科技进度。
-- 普通工厂按行预览用 [mechanic_flow_batch](../crates/metatorio-shell/src/app/flow.rs)。每次传同一版文档的 `revision` 和最多 `MECHANIC_FLOW_BATCH_LIMIT` 个 `(index, MechanicId)`，当前上限为 512。只复制选中的行，和单行查询共用展开逻辑。按输入位置返回，缺行或 ID 不符为 `None`，空列表则代表展开成功但没有流。禁用行也能预览。异步返回时仍须检查当前作用域、文档版本和游戏数据，丢弃过期结果。
+- `ProjectSnapshot` 的克隆共享有效设置、目录、版本和一次性初始化的可达性结果。运行时按原型库实例和完整选项最多缓存八组结果。未命中时在锁外调用 `resolve_accessibility`，完成后只能把原快照传给 [cache_accessibility_if_current](../crates/metatorio-runtime/src/solve/access.rs)。它不触发冷计算，会核对工作区、修订号、可达性代次、上下文代次和原型库身份。工厂的本地科技进度不能借另一工厂的凭据填入缓存。
+- [mechanic_preview_batch](../crates/metatorio-shell/src/app/flow.rs) 读取同一版本中的普通或宇宙工厂行，每批最多 `MECHANIC_FLOW_BATCH_LIMIT` 对位置与 ID。停用行也能预览。缺行或位置已变返回 `None`，配置错误保留在该行的 `error` 中，空流量也可代表成功。`preview_local_edit` 用原凭据试算单条本地生产行的字段修改，返回换机、删插件、清空字段或保留冲突的提示。页面收到迟到的结果与错误时要再确认工作区、所选工厂和原行。
 
 ### 求解、规划与清理
 
-[SolveJobs](../crates/metatorio-shell/src/solve_jobs.rs) 分别为普通和宇宙工厂的求解、规划维护四组队列。每组内同一项目和工厂键串行，不同键可并行。规划与普通求解可以同时运行，写入安全性来自发布前的校验。
+[SolveJobs](../crates/metatorio-shell/src/solve_jobs.rs) 有三组队列。普通和宇宙工厂分别有独立的现状求解队列，自动规划共用带类型的作用域键。项目和工厂编号相同的两种工厂不会互相占用同一个槽。组内同键的计算串行，不同键可并行。规划与现状求解可以重叠。写入由运行时锁内的[发布检查](../crates/metatorio-runtime/src/solve/publication.rs)保护。
 
 | 任务 | 快照和重试 | 调用者需要知道的结果 |
 | --- | --- | --- |
-| 已有生产线求解 | 排到后读取最新输入。`run_numeric` 按求解代际、上下文代际和原型库实例校验。计算中输入变化时最多共算三轮 | 复用时返回的是结果通过校验时的文档版本。错误不缓存，但成功返回的对象仍可能表示不可行。持续变化时稍后重试 |
-| 自动规划 | 入队前取快照，锁外求候选，发布时检查规划代际、上下文、有效设置和原工厂内容 | 若目标或依赖已变，放弃旧方案。重新规划需要新的用户意图。仅改候选偏好也足以让方案失效，即使当前生产线的数值解可复用 |
-| 清理未用机制 | 在对应求解队列用 `run_once` 处理原快照，提交前再核对 | 不把清理动作当作求解缓存，也不对较新的生产线自动重复删除 |
+| 已有生产线求解 | `run_numeric` 排到后捕获 `SnapshotTask`，查缓存前和工作线程完成后都检查任务所属项目与作用域，重读时对比工作区、求解代次、上下文代次及目录身份。输入变化最多共算三轮 | 每组保留最近八个键的结果。命中时返回校验通过时的文档版本。`Err` 不缓存，`Ok` 仍可能表示不可行 |
+| 依赖文档版本的宿主读取 | `run` 也接收 `SnapshotTask`，按完整版本复核。传入可变文档副本的旧接口已移除 | 同一组队列只用于同一种计算。即使工厂编号和修订号相同也不能用另一种计算的结果 |
+| 自动规划 | 排队前取快照，发布时检查作用域、工作区、游戏数据和规划代际，必要时复核有效设置及原表 | 候选偏好变化可使方案失效，即使现状数值解仍有效。旧方案被拒绝后由用户决定是否重算 |
+| 清理未用机制 | 捕获 `analysis_task`，在对应求解队列用 `run_once` 生成清理方案。`apply` 在锁内复核原输入再写入 | 清理结果不进入数值缓存。冲突后不会把删除动作重放到新生产线上 |
 
-自动规划写入和写入后的重解之间允许其他编辑。即使规划没有改动行，也会取当前数值解。外壳在附加规划报告前用 `SolveOrigin::covers_plan` 核对来源。普通工厂直接通过 MCP 规划时，`stale-plan` 表示方案已经写入，但随后取得的最新数值解无法代表原方案。不能把旧报告与它拼成一份当前规划。先同步文档，再决定是否重算或重新规划。异步状态的判读见 [MCP 的规划和轮询](mcp-design.md#规划和轮询)。
+自动规划发布后再求解现状，两步之间可以发生其他编辑。`SolveOrigin::covers_plan` 要求同一工作区和游戏数据代次，且重解版本等于写入版本，或版本更晚但规划输入仍未变。任一工厂若收到 `stale-plan`，方案已应用，但最新数值解无法代表原方案。直接派发可以同时返回这份数值解，后台 `auto_plan` 会报告 `failed`。即使任务为 `done`，也要检查 `current`。轮询步骤见 [MCP 说明](mcp-design.md#规划和轮询)。
 
-默认等待上限为求解 120 秒、规划 1,800 秒。`METATORIO_SOLVE_TIMEOUT_MS` 同时覆盖两者。排队和每轮工作分别计时，端到端耗时可以更长。超时或调用方放弃等待会请求取消，底层计算在检查取消标记时才会退出。在此之前，同键的下一次请求仍然排队。
+默认求解等待上限 120 秒、规划 1,800 秒。`METATORIO_SOLVE_TIMEOUT_MS` 可覆盖两者，桌面启动参数另有 `--solve-timeout-ms`。排队和每轮计算分别计时。超时或放弃等待会请求取消，底层计算退出前仍占用该键。这个上限只约束调度器里的等待。
 
-### 分析与文件操作
+### 独立任务与文件操作
 
-[分析入口](../crates/metatorio-shell/src/app/analysis.rs) 按 `run_id` 管理取消和前沿预览。发布报告、查看折点和应用折点都会检查快照。宿主最多保留四份已完成的前沿预览，按完成顺序淘汰。确认有效下标后就会取走这份预览，再检查能否写入。即使最终因冲突被拒绝，也应重新计算。桌面端编辑预算时，还会用原预算列表检查打开草稿后是否有外部替换。
+- [最优插件搜索](../crates/metatorio-runtime/src/solve/modules.rs)在提交入口固定输入，锁外计算后重新验证并提交。[蓝图导出](../crates/metatorio-shell/src/app/blueprint.rs)在独立工作线程按快照求解并布局。两者都不经过上述求解队列。
+- [分析入口](../crates/metatorio-shell/src/app/analysis.rs)按 `run_id` 管理工厂分析、联合试算与独立活动任务。标识长度为 1 至 128 个 UTF-8 字节，MCP 在宿主内加 `mcp-` 前缀。`cancel_analysis` 请求取消并释放对应预览或报价，自动规划另有状态。已完成的前沿预览和报价各最多保留四份。
+- 前沿报告展示还要核对检查插件的有效设置。应用时先确认折点下标，取走预览，再在同一运行时锁内校验生产输入、调用方提供的原预算并提交。即使写入发生冲突，也要重新计算预览。
+- [配方价格窗口](../crates/metatorio-shell/src/app/analysis/quotes.rs)保留同一次求解的对偶和物理配置顺序。`RecipeQuotes` 加 `candidates=false` 按现有解对新增配置试算。`RecipeLoss` 加 `candidates=true` 按全部候选和严格供给重新求解。翻页要使用原任务标识与模式，过期后重新分析。MCP 默认从非零偏移续读，回到首页时可显式传 `resume_quotes=true`。
 
-[工程文件操作](../crates/metatorio-shell/src/app/project_io.rs) 在宿主内排队。保存时先取得文档快照，在锁外准备文件，并在保存流程中分别检查磁盘版本、路径归属和当前文档。期间的新编辑仍保留为未保存状态。保存后关闭若发现并发编辑，会保留打开的项目。磁盘版本检查不能排除其他进程同时写同一路径的所有竞态，多个实例应避免同时保存同一份[工程文件](project-files.md)。
+[工程文件操作](../crates/metatorio-shell/src/app/project_io.rs) 在宿主内排队。排队前记录工作区和项目实体，到队首才固定内容。序列化、同步磁盘、哈希和并发编辑后的内容对照都在运行时锁外。核对磁盘版本后若需要等锁，就在锁释放后重新核对。在同一临界区复查实体代次和目标归属，完成最后的重命名和路径绑定。后续编辑保留为未保存状态，保存并关闭遇到冲突会保留项目。重命名本身可能阻塞。外部写入仍可能发生在最终检查和替换之间，多个实例应避免同时保存同一份[工程文件](project-files.md)。
 
 桌面宿主会广播 `command-error`、`solve-error`、`universe-solve-error` 或 `context-error` 等事件。只订阅数值结果会漏掉文件失败。显示错误时也要对齐来源，避免另一座工厂或较早一次重算的错误盖住当前视图。
 
 ## 交互求解和列生成的性能验证
 
-相同输入的结果缓存、更新目标量时复用的普通工厂 LP 模板、HiGHS 的基复用有不同的有效条件。模板只在结构和参数兼容时更新目标量与表达式常数，预算等不适用的情形会重新建模。宇宙工厂仍会重新展开并组装矩阵。测量热启动时要区分这些路径。
+测量时把三种复用分开。
 
-自动规划另有独立的定价与列生成流程。普通工厂的部分硬预算可以作为独立约束进入列生成，包括机器数、外供量、外供成本及只依赖机器、配方、外供的线性指标。软预算、依赖实际流量的指标、宇宙工厂的预算或不适合增量计算的数值情形会走全量模型。具体判定见 [column_gen/limits.rs](../crates/metatorio-runtime/src/column_gen/limits.rs)。比较前先确认实际走到的分支，不能仅凭选择了 HiGHS 推断使用了列生成。
+1. `run_numeric` 命中相同输入的结果时，直接返回缓存，跳过工厂投影与 LP 求解。
+2. 普通和宇宙工厂只改目标量或表达式常数时，[FactoryCalculation 与 UniverseCalculation](../crates/metatorio-runtime/src/solve/calculation.rs) 各自可以复用最近一次成功准备的 LP。原型库实例、后端、运输成本、游戏状态及表结构须相容，且没有预算。[直接从 World 取值](../crates/metatorio-runtime/src/state/world/rows/numerical.rs)时先检查机制行的共享身份、供给、目标键和表达式结构，再提取右端值。重复的直接目标按原顺序求和。若需要完整诊断，则还原逐条需求再求解。
+3. [HiGHS 交互会话](../crates/metatorio-solver/src/lp/edits.rs)可在矩阵兼容时复用后端模型。普通和宇宙工厂各保留一个模型槽。热启动失败或解未通过复核时走独立冷求解。命中 LP 模板不保证命中后端模型。
+
+自动规划另有定价与列生成流程。普通和宇宙工厂都能把部分硬预算作为独立约束加入主问题，包括机器数、外供量、外供成本和只依赖机器、配方、外供的线性指标。宇宙工厂按地点计算系数。软预算、总成本预算、依赖实际流量的指标或不适合增量计算的数值情形走完整模型。具体判定见 [column_gen/limits.rs](../crates/metatorio-runtime/src/column_gen/limits.rs)。基准应确认实际分支，仅选择 HiGHS 不能证明使用了列生成。
 
 在仓库根目录用 nightly 和真实 Space Age 数据运行以下 PowerShell 命令。保持 `METATORIO_FULL_ENUM_AUTOPLAN` 未设置。首项轮换测量冷求解、仅复用 HiGHS 模型和额外复用 LP 模板，排除快照、可达性计算和界面开销。第二项对照全量枚举。第三项输出规划中枚举、主问题与定价的分段耗时。
 
