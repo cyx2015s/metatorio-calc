@@ -7,6 +7,7 @@
 
 mod bridge;
 mod compiler;
+pub mod form;
 pub mod inspection;
 mod parameters;
 mod vm;

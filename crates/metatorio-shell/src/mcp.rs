@@ -59,6 +59,7 @@ use metatorio_runtime::{FactoryId, MechanicId, ProjectId};
 pub use crate::{DEFAULT_MCP_BIND, DEFAULT_MCP_PORT, MCP_PATH};
 
 mod activities;
+mod profiles;
 
 // dispatch 的 inputSchema **保持完整**：rmcp 会把整个 AppMessage 协议图
 // （46 个 $defs、89 个 $ref）内联进 tools/list，实测 44 KB、占工具面 77%。
@@ -985,16 +986,28 @@ impl MetatorioMcp {
         ))
     }
 
-    /// 上下文索引：有哪些游戏数据上下文（dump/导出缓存）、激活的是哪个。
-    ///
-    /// agent 需要它才能理解 `project.context_id` 的含义，并在多个上下文之间
-    /// 切换（`dispatch` + `{"scope":"application","action":{"set-active-context":…}}`）。
     #[tool(
-        description = "列出已注册的游戏数据上下文（id、显示名、来源、原型库是否已载入、\
-        当前激活的是哪个）。项目的 `context_id` 指向其中之一；切换用 dispatch \
-        {scope: application, action: {set-active-context: {context: id}}}。  \
-        上下文是「导出的游戏数据」按内容哈希得到的缓存——agent 不能创建，只能列举 / \
-        激活 / 重命名 / 删除已有的。"
+        description = "从游戏采集 JSON 原文或已登记的可重放副本读取升级选项，试改字段。只使用宿主已安装的编译器。返回限制和整套规则的 rules_revision，未通过时不产生版本号。"
+    )]
+    async fn preview_profile(
+        &self,
+        Parameters(params): Parameters<profiles::Preview>,
+    ) -> Result<CallToolResult, McpError> {
+        profiles::preview(&self.host, params).await
+    }
+
+    #[tool(
+        description = "用 preview_profile 相同的输入和 rules_revision 生成独立的游戏数据副本。不会切换项目或全局上下文。"
+    )]
+    async fn publish_profile(
+        &self,
+        Parameters(params): Parameters<profiles::Publish>,
+    ) -> Result<CallToolResult, McpError> {
+        profiles::publish(&self.host, params).await
+    }
+
+    #[tool(
+        description = "列出游戏数据上下文、来源、升级规则摘要和激活状态。用 preview_profile 试改升级。只为单个项目切换时，用 dispatch 传 {scope: project, action: {project: id, action: {set-context: {context: context_id}}}} 和读取时的 expected。"
     )]
     async fn list_contexts(&self) -> Result<CallToolResult, McpError> {
         let host = self.host.clone();

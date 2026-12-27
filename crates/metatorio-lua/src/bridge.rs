@@ -16,11 +16,15 @@ impl Bridge {
         let tag = array.clone();
         api.raw_set(
             "array",
-            lua.create_function(move |lua, args: MultiValue| {
-                if !args.is_empty() {
-                    return Err(Error::runtime("array() 不接受参数"));
-                }
-                let result = lua.create_table()?;
+            lua.create_function(move |lua, mut args: MultiValue| {
+                // Allow the Lua constructor idiom api.array{a,b}. Only
+                // explicitly tagged tables can cross as JSON arrays. The
+                // output bridge still rejects holes and non-index keys.
+                let result = match (args.pop_front(), args.pop_front()) {
+                    (None, None) => lua.create_table()?,
+                    (Some(Value::Table(t)), None) if t.metatable().is_none() => t,
+                    _ => return Err(Error::runtime("请使用 array() 或 array{...}")),
+                };
                 result.set_metatable(Some(tag.clone()))?;
                 Ok(result)
             })?,
@@ -90,7 +94,7 @@ impl Bridge {
         })
     }
 
-    fn output(&self, value: Value, depth: usize, left: &mut usize) -> Result<Json> {
+    pub(super) fn output(&self, value: Value, depth: usize, left: &mut usize) -> Result<Json> {
         if depth > MAX_DEPTH {
             return Err(Error::runtime("导出数据含循环或嵌套过深"));
         }

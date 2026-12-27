@@ -3,6 +3,7 @@
 //! runtime handles are installed in the providers.
 
 mod inspection;
+use crate::profiles::Compilers;
 
 use crate::activities::loaders::{self, Adapter, Loader, Loaders};
 use ecs_app::{App, Slots, order::Node};
@@ -12,10 +13,12 @@ use std::path::{Path, PathBuf};
 /// Explicit host-owned lists using the platform's path separator.
 pub const LUA_ADAPTERS: &str = "METATORIO_LUA_ADAPTERS";
 pub const LUA_INSPECTORS: &str = "METATORIO_LUA_INSPECTORS";
+pub const LUA_PROFILES: &str = "METATORIO_LUA_PROFILES";
 
 pub struct Extensions {
     pub loaders: Loaders,
     pub inspections: Inspectors,
+    pub compilers: Compilers,
 }
 
 fn configured_paths(key: &str) -> Vec<PathBuf> {
@@ -69,6 +72,25 @@ impl Extensions {
         Self::loaders(configured_paths(LUA_ADAPTERS))
     }
 
+    pub fn configured_profiles() -> Result<Compilers, String> {
+        Self::profiles(configured_paths(LUA_PROFILES))
+    }
+
+    pub fn profiles(
+        paths: impl IntoIterator<Item = impl AsRef<Path>>,
+    ) -> Result<Compilers, String> {
+        let mut app = App::new();
+        for path in paths {
+            let path = path.as_ref();
+            if !path.is_absolute() {
+                return Err(format!("{LUA_PROFILES} 需要绝对路径，收到 {path:?}"));
+            }
+            Compilers::install(&mut app, path)
+                .map_err(|e| format!("规则扩展 {} — {e}", path.display()))?;
+        }
+        finish(app, Compilers::assemble)
+    }
+
     /// A broken optional group cannot replace or disable the built-ins.
     pub(crate) fn configured_inspections() -> Result<Inspectors, String> {
         Self::inspection_group(configured_paths(LUA_INSPECTORS))
@@ -120,6 +142,7 @@ impl Extensions {
         Ok(Self {
             loaders: Self::loaders(paths)?,
             inspections: Self::inspectors(std::iter::empty::<PathBuf>())?,
+            compilers: Compilers::default(),
         })
     }
 
@@ -139,12 +162,13 @@ impl Extensions {
         finish(app, Loaders::assemble)?.with_startup_example(metatorio_foundry::LOADER_ID)
     }
 
-    /// Both slot families may also come from a single caller-owned app.
+    /// All extension groups may also come from a single caller-owned app.
     pub fn assemble(app: App) -> Result<Self, String> {
         finish(app, |slots| {
             Ok(Self {
                 loaders: Loaders::assemble(slots)?,
                 inspections: Inspectors::assemble(slots)?,
+                compilers: Compilers::assemble(slots)?,
             })
         })
     }

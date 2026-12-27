@@ -8,6 +8,7 @@ fn profile(dir: &Path, args: &[&str]) -> Result<Value, String> {
         .args(args)
         .env("METATORIO_MCP_PORT", "invalid-in-offline-mode")
         .env("METATORIO_LUA_ADAPTERS", "unrelated-to-factorio-profiles")
+        .env_remove("METATORIO_LUA_PROFILES")
         .output()
         .unwrap();
     if out.status.success() {
@@ -19,6 +20,112 @@ fn profile(dir: &Path, args: &[&str]) -> Result<Value, String> {
     let error: Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
     assert_eq!(error["code"], "profile-error");
     Err(error["message"].as_str().unwrap().to_owned())
+}
+
+#[test]
+fn an_external_capture_can_be_edited_and_reopened_without_running_a_plugin_to_solve() {
+    let dir = std::env::temp_dir().join(format!(
+        "metatorio-capture-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let compiler = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../example/extensions/recipe-permit/profile.json");
+    let compiler = compiler.to_str().unwrap();
+    fs::write(
+        dir.join("stock"),
+        r#"{"recipe":{"gear":{"enabled":true},"other":{}}}"#,
+    )
+    .unwrap();
+    let id = profile(&dir, &["stock"]).unwrap()["context_id"].clone();
+    let input = json!({"version":1,"save":"s","force":"east","revision":"42","base_context":id,
+        "providers":[{"id":"metatorio-permit","version":"0.1.0","payload":{"recipe":"gear","enabled":true}}]});
+    fs::write(dir.join("capture"), input.to_string()).unwrap();
+    assert!(
+        profile(&dir, &["stock", "--capture", "capture"])
+            .unwrap_err()
+            .contains("metatorio-permit")
+    );
+    let command = |source: &str, extra: &[&str]| {
+        let mut args = vec!["stock", "--capture", source, "--compiler", compiler];
+        args.extend_from_slice(extra);
+        profile(&dir, &args)
+    };
+    let field = "metatorio-permit/permission=no";
+    let preview = command("capture", &["--set", field]).unwrap();
+    assert_eq!(preview["fields"][0]["field"]["value"], "no");
+    assert_eq!(preview["fields"][0]["captured"], "yes");
+    let saved = command("capture", &["--set", field, "--rules-only"]).unwrap();
+    assert_eq!(
+        saved,
+        serde_json::from_str::<Value>(preview["rules"].as_str().unwrap()).unwrap()
+    );
+    fs::write(dir.join("saved"), saved.to_string()).unwrap();
+    assert_eq!(command("saved", &[]).unwrap(), preview);
+    let direct = command("capture", &["--set", field, "--output", "A"]).unwrap();
+    let frozen = profile(&dir, &["stock", "--rules", "saved", "--output", "B"]).unwrap();
+    assert_eq!(direct, frozen);
+    assert_eq!(direct, profile(&dir, &["A"]).unwrap());
+    assert_eq!(
+        fs::read(dir.join("A")).unwrap(),
+        fs::read(dir.join("B")).unwrap()
+    );
+    let effective: Value = serde_json::from_slice(&fs::read(dir.join("B")).unwrap()).unwrap();
+    assert!(effective["recipe"].get("gear").is_none());
+    assert!(effective["recipe"]["other"].is_object());
+    let duplicate = String::from_utf8(fs::read(dir.join("A")).unwrap())
+        .unwrap()
+        .replacen(
+            r#""disabled_recipes":"#,
+            r#""disabled_recipes":[],"disabled_recipes":"#,
+            1,
+        );
+    fs::write(dir.join("duplicate"), duplicate).unwrap();
+    assert!(profile(&dir, &["duplicate"]).is_err());
+    let mut tampered = saved.clone();
+    tampered["authoring"]["values"]["metatorio-permit/permission"] = "yes".into();
+    fs::write(dir.join("tampered"), tampered.to_string()).unwrap();
+    assert!(
+        profile(&dir, &["stock", "--rules", "tampered", "--output", "bad"])
+            .unwrap_err()
+            .contains("重新编译")
+    );
+    assert!(
+        command(
+            "capture",
+            &["--set", field, "--set", field, "--output", "bad"]
+        )
+        .is_err()
+    );
+    assert!(!dir.join("bad").exists());
+    // The only recipe can be disabled. A real, archived prototype and an
+    // empty document must still be distinguishable on a cold restart.
+    fs::write(dir.join("stock"), r#"{"recipe":{"gear":{"enabled":true}}}"#).unwrap();
+    let mut single = input.clone();
+    single["base_context"] = profile(&dir, &["stock"]).unwrap()["context_id"].clone();
+    fs::write(dir.join("single"), single.to_string()).unwrap();
+    let empty = command("single", &["--set", field, "--output", "empty"]).unwrap();
+    assert_eq!(profile(&dir, &["empty"]).unwrap(), empty);
+    fs::write(dir.join("stock"), "{}").unwrap();
+    assert!(profile(&dir, &["stock"]).is_err());
+    for name in [
+        "stock",
+        "capture",
+        "saved",
+        "A",
+        "B",
+        "single",
+        "empty",
+        "duplicate",
+        "tampered",
+    ] {
+        fs::remove_file(dir.join(name)).unwrap();
+    }
+    fs::remove_dir(dir).unwrap();
 }
 
 #[test]

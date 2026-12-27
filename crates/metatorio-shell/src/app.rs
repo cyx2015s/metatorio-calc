@@ -53,6 +53,7 @@ pub(crate) const DEMO_DUMP: &str =
 pub struct AppState {
     loaders: Result<crate::activities::loaders::Loaders, String>,
     inspections: Result<Arc<metatorio_insights::Inspectors>, String>,
+    compilers: Result<crate::profiles::Compilers, String>,
     analyses: Mutex<analysis::AnalysisJobs>,
     pub(crate) runtime: Mutex<Runtime>,
     /// 求解调度器：长求解在锁外跑，按 (project, factory) 单飞 + latest-wins。
@@ -336,14 +337,21 @@ pub(crate) async fn claim_request_id(host: &Arc<dyn Host>, request_id: &str) -> 
 impl Default for AppState {
     fn default() -> Self {
         use crate::extensions::Extensions;
-        Self::from_groups(
-            Extensions::configured_loaders(),
-            Extensions::configured_inspections(),
-        )
+        Self {
+            compilers: Extensions::configured_profiles(),
+            ..Self::from_groups(
+                Extensions::configured_loaders(),
+                Extensions::configured_inspections(),
+            )
+        }
     }
 }
 
 impl AppState {
+    pub fn profile_compilers(&self) -> Result<&crate::profiles::Compilers, String> {
+        self.compilers.as_ref().map_err(Clone::clone)
+    }
+
     /// Share the same frozen provider set with in-process views.
     pub fn activity_providers(&self) -> Result<&crate::activities::loaders::Loaders, String> {
         self.loaders.as_ref().map_err(Clone::clone)
@@ -399,7 +407,10 @@ impl AppState {
     pub(crate) fn from_assembly(assembly: Result<crate::extensions::Extensions, String>) -> Self {
         use crate::extensions::Extensions;
         match assembly {
-            Ok(e) => Self::from_groups(Ok(e.loaders), Ok(e.inspections)),
+            Ok(e) => Self {
+                compilers: Ok(e.compilers),
+                ..Self::from_groups(Ok(e.loaders), Ok(e.inspections))
+            },
             Err(error) => Self::from_groups(
                 Err(error),
                 Extensions::inspectors(std::iter::empty::<PathBuf>()),
@@ -414,6 +425,7 @@ impl AppState {
         Self {
             loaders,
             inspections: inspections.map(Arc::new),
+            compilers: Ok(Default::default()),
             analyses: Mutex::default(),
             runtime: Mutex::new(Runtime::new()),
             solve_jobs: solve_jobs::SolveJobs::default(),
@@ -557,6 +569,8 @@ pub struct ContextInfo {
 pub struct ContextList {
     pub active: Option<String>,
     pub contexts: Vec<ContextInfo>,
+    /// (provider mod ID, title) in stable order. None denotes an invalid installation.
+    pub profile_compilers: Option<Vec<(String, String)>>,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -1313,6 +1327,7 @@ pub(crate) fn context_list(state: &AppState) -> ContextList {
         return ContextList {
             active: None,
             contexts: Vec::new(),
+            profile_compilers: None,
         };
     };
     context_list_with(runtime, state)
@@ -1335,6 +1350,7 @@ pub(crate) fn context_list_with(runtime: &Runtime, state: &AppState) -> ContextL
         return ContextList {
             active: None,
             contexts: Vec::new(),
+            profile_compilers: None,
         };
     };
     let active = runtime.active_context().map(str::to_string);
@@ -1344,7 +1360,15 @@ pub(crate) fn context_list_with(runtime: &Runtime, state: &AppState) -> ContextL
         .filter_map(|id| context_info_from(registry, runtime, id))
         .collect();
     contexts.sort_by_key(|x| std::cmp::Reverse(x.created_at));
-    ContextList { active, contexts }
+    ContextList {
+        active,
+        contexts,
+        profile_compilers: state
+            .compilers
+            .as_ref()
+            .ok()
+            .map(crate::profiles::Compilers::catalog),
+    }
 }
 
 /// 调用方持有 runtime 锁时传 `Some(runtime)`，否则传 `None`。
@@ -2727,7 +2751,7 @@ pub struct ProjectFileOpen {
 
 mod cache;
 mod profiles;
-pub use profiles::{ProfileSummary, install_profile};
+pub use profiles::{ProfileSummary, install_profile, profile_rules};
 
 mod analysis;
 pub use analysis::*;

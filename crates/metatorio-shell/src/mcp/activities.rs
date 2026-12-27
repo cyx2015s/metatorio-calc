@@ -23,7 +23,7 @@ pub(super) struct List {
 #[derive(JsonSchema)]
 #[schemars(deny_unknown_fields)]
 #[allow(dead_code)]
-struct ChangeSchema {
+pub(super) struct ChangeSchema {
     id: String,
     value: String,
 }

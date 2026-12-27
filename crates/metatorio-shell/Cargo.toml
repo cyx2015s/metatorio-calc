@@ -18,6 +18,7 @@ soplex = ["metatorio-solver/soplex", "metatorio-runtime/soplex", "metatorio-acti
 
 [dependencies]
 ecs-app.workspace = true
+metatorio-json.workspace = true
 metatorio-lua = { path = "../metatorio-lua", default-features = false }
 metatorio-foundry = { path = "../metatorio-foundry", default-features = false }
 metatorio-insights = { path = "../metatorio-insights" }

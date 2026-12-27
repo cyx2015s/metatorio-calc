@@ -179,6 +179,28 @@ pub struct Fields {
 }
 
 impl Fields {
+    /// Resolve a form whose declarations come from an immutable external
+    /// document. The callback can only consume changes to fields it actually
+    /// declares. Unlike Editor::configure there is no editable source text
+    /// or dynamic second pass: the caller receives a separate value.
+    pub fn resolve<T>(
+        changes: Vec<Change>,
+        declare: impl FnOnce(&mut Self) -> Result<T, Failure>,
+    ) -> Result<(Vec<Field>, T), Failure> {
+        let mut fields = Self::new(Pass::Apply);
+        for Change { id, value } in changes {
+            if fields.pending.insert(id.clone(), value).is_some() {
+                return Err(invalid_change(format!("重复修改字段 {id:?}")));
+            }
+        }
+        check_cancelled()?;
+        let result = declare(&mut fields)?;
+        if let Some(id) = fields.pending.keys().next() {
+            return Err(invalid_change(format!("未知字段 {id:?}")));
+        }
+        Ok((fields.output, result))
+    }
+
     fn new(pass: Pass) -> Self {
         Self {
             output: Vec::new(),

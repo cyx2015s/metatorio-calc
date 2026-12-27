@@ -3639,6 +3639,7 @@ dependencies = [
  "metatorio-foundry",
  "metatorio-icons",
  "metatorio-insights",
+ "metatorio-json",
  "metatorio-lua",
  "metatorio-runtime",
  "metatorio-solver",

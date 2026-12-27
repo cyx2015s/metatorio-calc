@@ -1,0 +1,7 @@
+{
+  "api": 1,
+  "kind": "factorio-profile",
+  "id": "metatorio-permit",
+  "title": "配方许可示例",
+  "script": "profile.lua"
+}

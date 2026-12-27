@@ -59,6 +59,16 @@ pub struct ProfileSummary {
     pub choices: Vec<(String, String)>,
     pub replacements: usize,
     pub machine_effects: usize,
+    #[serde(default)]
+    pub machine_replacements: usize,
+    #[serde(default)]
+    pub enabled_recipes: usize,
+    #[serde(default)]
+    pub disabled_recipes: usize,
+    #[serde(default)]
+    pub replayable: bool,
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 impl From<profile::Profile> for ProfileSummary {
@@ -66,10 +76,27 @@ impl From<profile::Profile> for ProfileSummary {
         let mut choices = Vec::new();
         let mut replacements = 0;
         let mut machine_effects = 0;
+        let mut machine_replacements = 0;
+        let mut enabled_recipes = 0;
+        let mut disabled_recipes = 0;
         for entry in data.selections {
             choices.push((entry.source, entry.choice));
-            replacements += entry.recipe_replacements.len();
-            machine_effects += entry.machine_base_effects.len();
+            replacements += entry.recipe_replacements.len() + entry.recipe_substitutions.len();
+            machine_effects += entry.machine_base_effects.len() + entry.scripted_beacons.len();
+            machine_replacements += entry.machine_replacements.len();
+            enabled_recipes += entry.enabled_recipes.len();
+            disabled_recipes += entry.disabled_recipes.len();
+        }
+        // A single selection may materialize a full set of independent
+        // choices. Keep those inspectable without starting a Lua VM.
+        if let Some(authoring) = &data.authoring
+            && !authoring.values.is_empty()
+        {
+            choices = authoring
+                .values
+                .iter()
+                .map(|(id, value)| (id.clone(), value.clone()))
+                .collect();
         }
         Self {
             base_context: data.base_context,
@@ -79,8 +106,37 @@ impl From<profile::Profile> for ProfileSummary {
             choices,
             replacements,
             machine_effects,
+            machine_replacements,
+            enabled_recipes,
+            disabled_recipes,
+            replayable: data.authoring.is_some(),
+            notes: data.authoring.map(|a| a.notes).unwrap_or_default(),
         }
     }
+}
+
+/// Only data from a content-addressed, registered context may be read back.
+/// No compiler is needed for this read or for loading an existing project.
+pub fn profile_rules(state: &AppState, context: &str) -> Result<String, String> {
+    let path = {
+        let registry = state.contexts.lock().map_err(|_| "contexts 锁损坏")?;
+        let profile = registry
+            .meta
+            .get(context)
+            .and_then(|m| m.profile.as_ref())
+            .ok_or("找不到规则副本")?;
+        if !profile.replayable {
+            return Err("该副本没有可重放的采集数据".into());
+        }
+        registry.dump_path(context)
+    };
+    let raw = fs::read(path).map_err(|e| e.to_string())?;
+    if context != profile::context_id(&raw) {
+        return Err("规则副本内容与登记的上下文不匹配".into());
+    }
+    // Skip the large prototype tables; the immutable file was checked when
+    // it was added to the cache. Only the authoring data crosses the IPC.
+    serde_json::to_string(&crate::profiles::read_rules(&raw)?).map_err(|e| e.to_string())
 }
 
 pub(super) fn import(
@@ -112,9 +168,22 @@ fn derive(state: &AppState, base: &str, rules: &str) -> Result<ContextInfo, Stri
     let prepared = profile::prepare(&raw, rules)?;
     drop(raw);
     let header = ProfileSummary::from(prepared.profile);
+    let id = context_id_of(&prepared.raw);
+    let name = if header.replayable {
+        // Several what-if scenarios share the same save, force and tick.
+        format!(
+            "{} · {} / {} · {}",
+            source.name,
+            header.save,
+            header.force,
+            &id[..8]
+        )
+    } else {
+        format!("{} · {} ({})", source.name, header.force, header.revision)
+    };
     let meta = ContextMeta {
-        id: context_id_of(&prepared.raw),
-        name: format!("{} · {} ({})", source.name, header.force, header.revision),
+        id,
+        name,
         game_version: source.game_version,
         mods: source.mods,
         created_at: now_secs(),

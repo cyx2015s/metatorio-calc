@@ -60,6 +60,8 @@ json_record! {
         pub compilers: BTreeMap<String,String>,
         pub values: BTreeMap<String,String>,
         pub notes: Vec<String>,
+        /// Consistency check for offline imports, not authentication.
+        pub compiled_revision: String,
     }
 }
 
@@ -207,6 +209,45 @@ fn named(kind: &str, value: &str) -> Result<(), String> {
 }
 
 impl Profile {
+    fn compiled_revision(&self, input: &Authoring) -> Result<String, String> {
+        let bytes = serde_json::to_vec(&(
+            self.version,
+            &self.base_context,
+            &self.save,
+            &self.force,
+            &self.revision,
+            &self.selections,
+            &input.capture,
+            &input.compilers,
+            &input.values,
+            &input.notes,
+        ))
+        .map_err(|e| e.to_string())?;
+        Ok(format!("{:032x}", xxhash_rust::xxh3::xxh3_128(&bytes)))
+    }
+
+    /// Called by the compiler after composition. Importers only validate
+    /// this binding; never regenerate it on data read from disk.
+    pub fn record_authoring(
+        &mut self,
+        capture: String,
+        compilers: BTreeMap<String, String>,
+        values: BTreeMap<String, String>,
+        notes: Vec<String>,
+    ) -> Result<(), String> {
+        self.canonicalize();
+        let mut input = Authoring {
+            capture,
+            compilers,
+            values,
+            notes,
+            compiled_revision: String::new(),
+        };
+        input.compiled_revision = self.compiled_revision(&input)?;
+        self.authoring = Some(input);
+        self.index().map(|_| ())
+    }
+
     /// Authors provide a finished selection, not an order-dependent patch
     /// list. Different contributors may own different fields of one machine.
     fn index(&self) -> Result<Index<'_>, String> {
@@ -226,6 +267,11 @@ impl Profile {
         named("采集版本", &self.revision)?;
         if self.version == 1 && self.authoring.is_some() {
             return Err("可重放的输入需要规则档版本 2".into());
+        }
+        if let Some(input) = &self.authoring
+            && self.compiled_revision(input)? != input.compiled_revision
+        {
+            return Err("编辑记录和已编译规则的版本不一致，请用原始采集文件重新编译".into());
         }
         if self.selections.is_empty() {
             return Err("规则档没有选择任何效果".into());
