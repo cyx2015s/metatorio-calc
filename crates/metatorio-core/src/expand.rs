@@ -924,14 +924,19 @@ fn expand_generator(mechanic: &GeneratorMechanic, ctx: &Context) -> Option<Flow>
         -output.fluid_used_per_second,
     );
     temp.add(DualVar::Electricity, output.power_per_second);
-    if let Some(spent) = generator.effective_spent_fluid(fluid) {
+    if output.power_per_second > 0.
+        && let Some(spent) = generator.effective_spent_fluid(fluid)
+    {
         temp.add(
             crate::energy::spent_fluid_key(ctx, spent),
             output.fluid_used_per_second * spent.amount,
         );
     }
     for (name, amount) in &generator.energy_source.emissions_per_minute {
-        temp.add(DualVar::Pollution { name: name.clone() }, amount / 60.0);
+        temp.add(
+            DualVar::Pollution { name: name.clone() },
+            amount / 60. * fluid.emissions_multiplier * output.relative_load,
+        );
     }
     temp.scale(default_quality_multiplier(ctx, &mechanic.generator.quality));
     Some(temp.into_flow())

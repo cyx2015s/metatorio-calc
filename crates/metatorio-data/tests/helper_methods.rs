@@ -149,6 +149,27 @@ fn generator_power_capped() {
 }
 
 #[test]
+fn a_filtered_generator_with_an_explicit_rating_rejects_foreign_fluids() {
+    let f = fluid(15., 1000., 5_000_000.);
+    for burns_fluid in [true, false] {
+        let g = GeneratorComponent {
+            burns_fluid,
+            fluid_usage_per_tick: 1.,
+            maximum_temperature: 100.,
+            max_power_output: Some(energy(1_000_000.)),
+            fluid_box: FluidBox {
+                filter: Some("steam".into()),
+                ..Default::default()
+            },
+            destroy_non_fuel_fluid: true,
+            ..Default::default()
+        };
+        assert!(g.get_output("steam", &f, 100.).power_per_second > 0.);
+        assert_eq!(g.get_output("fuel-oil", &f, 100.), Default::default());
+    }
+}
+
+#[test]
 fn generator_temperature_diff() {
     let g = GeneratorComponent {
         burns_fluid: false,

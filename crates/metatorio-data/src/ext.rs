@@ -693,6 +693,8 @@ pub struct GeneratorOutput {
     pub fluid_used_per_second: f64,
     /// 每秒产生的电量（焦耳）。
     pub power_per_second: f64,
+    /// 电口输出相对于普通品质额定功率的比例，决定主动排放。
+    pub relative_load: f64,
 }
 
 impl GeneratorComponent {
@@ -715,92 +717,75 @@ impl GeneratorComponent {
         temperature: f64,
     ) -> GeneratorOutput {
         if self
-            .minimum_input_temperature
-            .is_some_and(|min| temperature < min)
+            .fluid_box
+            .filter
+            .as_deref()
+            .is_some_and(|name| name != fluid_name)
+            || self
+                .minimum_input_temperature
+                .is_some_and(|min| temperature < min)
             || self
                 .maximum_input_temperature
                 .is_some_and(|max| temperature > max)
         {
-            return GeneratorOutput {
-                fluid_used_per_second: 0.0,
-                power_per_second: 0.0,
-            };
+            return GeneratorOutput::default();
         }
+
+        let usage = self.fluid_usage_per_tick;
         let effectivity = if self.effectivity > 0.0 {
             self.effectivity
         } else {
             1.0
         };
-        let flow_per_second = self.fluid_usage_per_tick * 60.0;
-
-        let (power_per_tick, max_power_per_tick) = if self.burns_fluid {
-            let fuel_value = fluid.fuel_value().amount;
-            if fuel_value <= 0.0 {
-                return GeneratorOutput {
-                    fluid_used_per_second: if self.destroy_non_fuel_fluid {
-                        flow_per_second
-                    } else {
-                        0.0
-                    },
-                    power_per_second: 0.0,
-                };
-            }
-            (
-                self.fluid_usage_per_tick * fuel_value * effectivity,
-                self.max_power_output.map(|power| power.amount),
-            )
+        // All power values here use Factorio's internal joules per tick.
+        let (available, natural_rating) = if self.burns_fluid {
+            let power = usage * fluid.fuel_value().amount * effectivity;
+            (power, power)
         } else {
-            if self.max_power_output.is_none()
-                && self
-                    .fluid_box
-                    .filter
-                    .as_deref()
-                    .is_some_and(|filter| filter != fluid_name)
-            {
-                return GeneratorOutput {
-                    fluid_used_per_second: 0.0,
-                    power_per_second: 0.0,
-                };
-            }
-            let capacity = fluid.heat_capacity().amount;
-            let max_temperature = fluid.max_temperature().min(self.maximum_temperature);
+            let power = |t: f64| {
+                (t - fluid.default_temperature).max(0.)
+                    * usage
+                    * fluid.heat_capacity().amount
+                    * effectivity
+            };
             (
-                (temperature - fluid.default_temperature).max(0.0)
-                    * self.fluid_usage_per_tick
-                    * capacity
-                    * effectivity,
-                self.max_power_output.map(|power| power.amount).or_else(|| {
-                    Some(
-                        (max_temperature - fluid.default_temperature).max(0.0)
-                            * self.fluid_usage_per_tick
-                            * capacity
-                            * effectivity,
-                    )
-                }),
+                power(temperature),
+                power(fluid.max_temperature().min(self.maximum_temperature)),
             )
         };
-
-        let power_per_tick = max_power_per_tick
-            .map(|max| power_per_tick.min(max))
-            .unwrap_or(power_per_tick);
-        let scale = if self.scale_fluid_usage && power_per_tick > 0.0 {
-            power_per_tick
-                / (if self.burns_fluid {
-                    let fuel_value = fluid.fuel_value().amount;
-                    self.fluid_usage_per_tick * fuel_value * effectivity
+        if available <= 0. {
+            // Inert fluid can be discarded even with the electric outlet shut.
+            // This is not generation and does not produce a spent fluid.
+            return GeneratorOutput {
+                fluid_used_per_second: if self.destroy_non_fuel_fluid {
+                    usage * 60.
                 } else {
-                    let capacity = fluid.heat_capacity().amount;
-                    (temperature - fluid.default_temperature).max(0.0)
-                        * self.fluid_usage_per_tick
-                        * capacity
-                        * effectivity
-                })
+                    0.
+                },
+                ..Default::default()
+            };
+        }
+
+        let rated = self.max_power_output.map_or(natural_rating, |p| p.amount);
+        let full = available.min(rated);
+        if full <= 0. {
+            return GeneratorOutput::default();
+        }
+        // scale_fluid_usage only controls excess energy at full load. The
+        // electric port throttles actual throughput in *both* modes.
+        let delivered = self
+            .energy_source
+            .output_flow_limit
+            .map_or(full, |p| p.amount.clamp(0., full));
+        let fraction = if self.scale_fluid_usage {
+            delivered / available
         } else {
-            1.0
+            delivered / full
         };
         GeneratorOutput {
-            fluid_used_per_second: flow_per_second * scale,
-            power_per_second: power_per_tick * 60.0,
+            fluid_used_per_second: usage * 60. * fraction,
+            power_per_second: delivered * 60.,
+            relative_load: delivered / rated,
         }
     }
 }
