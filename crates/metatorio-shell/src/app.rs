@@ -3544,7 +3544,10 @@ pub(crate) async fn prepare_edit_context(
                     metatorio_runtime::Diagnostic::new("context-unavailable", reason)
                 })?;
         }
-    } else if let Some(project) = message.project() {
+    } else if !matches!(message, AppMessage::Application(_))
+        && let Some(project) = message.project()
+    {
+        // File commands never depend on the project's game being available.
         // An unrelated offline edit does not depend on installing a new store.
         let _ = ensure_context_for_project_offlock(state, project).await;
     }
@@ -3644,6 +3647,23 @@ pub async fn dispatch_desktop(
         return Err(metatorio_runtime::Diagnostic::new(
             "stale-edit",
             "请仅在撤销或重做时提供当前工作区的历史版本",
+        ));
+    }
+    // A read-only recompute intentionally uses the latest inputs on its
+    // queue. Every other project action must bring its UI publication.
+    if expected.is_none()
+        && message.project().is_some()
+        && !matches!(
+            message,
+            AppMessage::Edit {
+                action: ScopeAction::Solve(SolveAction::Recompute),
+                ..
+            }
+        )
+    {
+        return Err(metatorio_runtime::Diagnostic::new(
+            "stale-edit",
+            "请从已同步的项目提交编辑或保存操作",
         ));
     }
     dispatch_guarded(host, expected, message).await

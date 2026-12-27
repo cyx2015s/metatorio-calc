@@ -181,6 +181,12 @@ function installServer({fixture, games}) {
       patch = undefined;
     },
     force: kind => forced = kind,
+    // This external writer sees the server's current publication, while
+    // the UI may still be waiting for an older session's first frame.
+    get editGuard() {
+      const generation = versions.find(([p]) => p === project.id)?.[1] ?? 0;
+      return {session, revision, project: project.id, context_generation: generation};
+    },
     get session() { return session; },
     get revision() { return revision; },
     get history() { return history; },
@@ -263,6 +269,15 @@ function installServer({fixture, games}) {
     if (command === 'dispatch') {
       const { message } = args;
       const action = message.action?.action;
+      // A direct command and a delayed draft both need an identity. Two
+      // outstanding clicks may legitimately share the older publication.
+      if (message.scope !== 'history' && message.scope !== 'application' && action?.solve !== 'recompute') {
+        const guard = args.expected;
+        if (!guard || guard.project !== message.action.project || guard.session !== session
+            || !Number.isSafeInteger(guard.revision) || guard.revision > revision
+            || !Number.isSafeInteger(guard.context_generation))
+          throw Error('desktop write omitted the original scope guard: ' + JSON.stringify(args));
+      }
       const list = action?.['mechanic-list'];
       const universe = message.scope === 'universe' ? message.action.universe
         : message.scope === 'edit' ? message.action.target.universe : undefined;
@@ -409,7 +424,9 @@ async function regressions(browser, url) {
     const pending = s.delay('dispatch');
     const commands = r.mechanicCommands({project:1, factory:2});
     const older = commands.setMechanicEnabled(2, false);
-    await pending.started;
+    // A rejected command never reaches the delayed response. Surface the
+    // rejection instead of waiting for a signal that can no longer arrive.
+    await Promise.race([pending.started, older.then(() => {throw Error('expected a delayed edit');})]);
     await commands.setMechanicEnabled(3, false);
     const latest = r.history.undo_label;
     pending.release();
@@ -759,7 +776,7 @@ async function workspaceEvents(browser, url) {
 
     // New-session events can precede the document notification. A progress
     // probe may already be reading a frame older than the final solution.
-    const externalWrite = strict => window.__TAURI_INTERNALS__.invoke('dispatch', {
+    const externalWrite = strict => window.__TAURI_INTERNALS__.invoke('dispatch', {expected:s.editGuard,
       message:{scope:'edit',action:{project:1, target:{universe:7}, action:{'set-strict-source':{strict}}}},
     });
     s.restart(false, false);
@@ -868,7 +885,7 @@ async function universePlanning(browser, url) {
     // The write reached the World, but verification failed. No document
     // notification is needed to refresh. Only the stamped error is current.
     const verify = await start(true);
-    await window.__TAURI_INTERNALS__.invoke('dispatch', {message:{scope:'edit',
+    await window.__TAURI_INTERNALS__.invoke('dispatch', {expected:s.editGuard,message:{scope:'edit',
       action:{project:1,target:{universe:7},action:{'set-strict-source':{strict:false}}}}});
     await verify();
     const refreshed = [r.selectedUniverse.strict_source, r.universeSolve === null, r.universeSolveError];

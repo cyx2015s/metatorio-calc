@@ -91,11 +91,25 @@ impl AppMessage {
         }
     }
 
-    /// The scope owner for acquiring a game context or an editor guard.
-    /// Application commands and history have separate lifetime checks.
+    /// The existing project addressed by this message. A save, close or
+    /// reorder has an owner even though it need not load its game data.
     pub fn project(&self) -> Option<ProjectId> {
         match self {
-            Self::Application(_) | Self::History(_) => None,
+            Self::History(_) => None,
+            Self::Application(action) => match action {
+                ApplicationAction::SaveProject { project }
+                | ApplicationAction::SaveProjectAs { project, .. }
+                | ApplicationAction::CloseProject { project, .. }
+                | ApplicationAction::DeleteProject { project, .. }
+                | ApplicationAction::ReorderProject { project, .. } => Some(*project),
+                ApplicationAction::NewProject { .. }
+                | ApplicationAction::OpenProject { .. }
+                | ApplicationAction::LoadGameContext { .. }
+                | ApplicationAction::LoadCachedContext
+                | ApplicationAction::SetActiveContext { .. }
+                | ApplicationAction::RenameContext { .. }
+                | ApplicationAction::DeleteContext { .. } => None,
+            },
             Self::Project { project, .. }
             | Self::Settings { project, .. }
             | Self::Inspection { project, .. }
@@ -119,8 +133,6 @@ pub enum InspectionAction {
     /// Resume inheritance, or restore the registered default at the project.
     Reset,
 }
-
-pub type RuntimeMessage = AppMessage;
 
 // These records come from the save format. Preserve supported defaults
 // (e.g. omitted row IDs and older cost tables), but do not turn a misspelled

@@ -402,6 +402,94 @@ async fn returning_to_the_pinned_value_during_save_can_mark_it_clean() {
     assert!(!dirty(&file.state, p));
 }
 
+fn project_guard(host: &Arc<dyn Host>, project: ProjectId) -> Option<crate::app::DispatchGuard> {
+    let guard = host
+        .state()
+        .runtime
+        .lock()
+        .unwrap()
+        .edit_guard(project)
+        .unwrap();
+    Some(crate::app::DispatchGuard::Project(guard))
+}
+
+#[tokio::test]
+async fn desktop_requires_a_guard_before_an_edit_can_reach_the_world_or_disk() {
+    use crate::app::dispatch_desktop;
+    use metatorio_runtime::message::{DeleteDecision, ScopeAction, SolveAction};
+    let (host, file, project) = fixture();
+    let path = file.dir.path().join("copy.metatorio");
+    let read = || file.state.runtime.lock().unwrap().state().read_snapshot();
+    let start = read();
+    let factory = start
+        .project_rows()
+        .next()
+        .unwrap()
+        .factories()
+        .next()
+        .unwrap()
+        .0;
+    let save = AppMessage::Application(ApplicationAction::SaveProjectAs {
+        project,
+        path: path.to_string_lossy().into_owned(),
+    });
+    let rename = AppMessage::Project {
+        project,
+        action: ProjectAction::SetName {
+            name: "edited".into(),
+        },
+    };
+    let changes = [
+        rename.clone(),
+        save.clone(),
+        AppMessage::Application(ApplicationAction::SaveProject { project }),
+        AppMessage::Application(ApplicationAction::CloseProject {
+            project,
+            decision: CloseDecision::Discard,
+        }),
+        AppMessage::Application(ApplicationAction::DeleteProject {
+            project,
+            decision: DeleteDecision::Confirm,
+        }),
+        AppMessage::Application(ApplicationAction::ReorderProject {
+            project,
+            position: 0,
+        }),
+        AppMessage::edit(
+            project,
+            factory,
+            ScopeAction::SetStrictSink { strict: true },
+        ),
+        AppMessage::edit(project, factory, ScopeAction::Solve(SolveAction::AutoPlan)),
+    ];
+    for edit in changes {
+        let error = dispatch_desktop(&host, None, edit.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "stale-edit", "{edit:?}");
+    }
+    assert_eq!(read().revision(), start.revision());
+    assert!(!path.exists());
+    assert!(file.revisions.lock().unwrap().is_empty());
+    let stale = project_guard(&host, project);
+    let saved = dispatch_desktop(&host, project_guard(&host, project), rename)
+        .await
+        .unwrap();
+    assert!(saved.changed);
+    assert_eq!(
+        dispatch_desktop(&host, stale, save.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "stale-edit"
+    );
+    assert!(!path.exists());
+    dispatch_desktop(&host, project_guard(&host, project), save)
+        .await
+        .unwrap();
+    assert_eq!(disk_name(&path), "edited");
+}
+
 async fn file_status(host: &Arc<dyn Host>, base: u64) -> serde_json::Value {
     let sync = crate::app::sync_document(host, Some(base)).await.unwrap();
     let value = serde_json::to_value(sync).unwrap();
@@ -419,7 +507,7 @@ async fn project_file_status_can_change_without_a_document_edit() {
     let base = file.state.runtime.lock().unwrap().state().revision;
     let error = crate::app::dispatch_desktop(
         &host,
-        None,
+        project_guard(&host, p),
         AppMessage::Application(ApplicationAction::SaveProject { project: p }),
     )
     .await
@@ -1049,7 +1137,7 @@ async fn migrated_quotes_are_opened_once_as_a_protected_copy_and_resave_cleanly(
     assert_eq!(again.projects, [p]);
     let error = crate::app::dispatch_desktop(
         &host,
-        None,
+        project_guard(&host, p),
         AppMessage::Application(ApplicationAction::SaveProjectAs {
             project: p,
             path: source.to_string_lossy().into_owned(),

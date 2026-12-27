@@ -234,17 +234,7 @@ impl RuntimeState {
         revision: u64,
         message: &AppMessage,
     ) -> Result<(), Diagnostic> {
-        let owner = match message {
-            AppMessage::Application(
-                ApplicationAction::SaveProject { project }
-                | ApplicationAction::SaveProjectAs { project, .. }
-                | ApplicationAction::CloseProject { project, .. }
-                | ApplicationAction::DeleteProject { project, .. }
-                | ApplicationAction::ReorderProject { project, .. },
-            ) => Some(*project),
-            _ => message.project(),
-        };
-        if owner != Some(project)
+        if message.project() != Some(project)
             || revision > self.revision
             || self
                 .world

@@ -631,8 +631,13 @@ class RuntimeStore {
    * 「刚刚创建了什么」的调用方使用（如 openProject 选出新导入的项目）。
    */
   async send(message: AppMessage, expected?: EditGuard): Promise<DispatchResult> {
-    const solve = message.scope === "edit" && "solve" in message.action.action;
-    return this.commitDispatch(() => dispatch(message, expected ?? null), solve ? "solve" : "banner");
+    const solve = message.scope === "edit" && "solve" in message.action.action ? message.action.action.solve : null;
+    // A draft or picker owns its original guard. An immediate button still
+    // needs the publication the user saw before crossing the IPC boundary.
+    const guard = expected ?? (message.scope === "application" || message.scope === "history"
+      || solve === "recompute"
+      ? null : this.captureEdit(message.action.project));
+    return this.commitDispatch(() => dispatch(message, guard), solve ? "solve" : "banner");
   }
 
   async applyFrontier(runId: string, index: number, expected: Budget_Deserialize[]): Promise<DispatchResult> {
@@ -1309,7 +1314,7 @@ class RuntimeStore {
     await this.send({
       scope: "application",
       action: { "close-project": { project, decision } },
-    }, expected);
+    }, expected ?? this.captureEdit(project));
   }
 
   /** 只有已绑定且允许自动写回的项目才有保存位置。 */
