@@ -756,7 +756,10 @@ pub(crate) fn solve_universe_inner(
     if let (Some(cooling), Some(witnesses)) = (cooling, witnesses) {
         witnesses.extend(cooling.active(&prim).map(|id| mapping[id]));
     }
-    let mut mechanic_amounts: HashMap<MechanicId, (Location, f64, f64, f64)> = HashMap::new();
+    // Preserve first occurrence in the solver's ordered columns. Iterating
+    // a HashMap here reshuffled deliveries on each read of one snapshot.
+    let mut mechanic_amounts: metatorio_core::AIndexMap<MechanicId, (Location, f64, f64, f64)> =
+        Default::default();
     for (id, value) in &prim {
         if let Some(origin) = origins.get(id) {
             let entry = mechanic_amounts

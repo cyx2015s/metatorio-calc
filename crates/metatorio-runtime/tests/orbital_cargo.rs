@@ -141,6 +141,10 @@ fn no_hidden_delivery_and_disabled_drop_cannot_satisfy_target() {
             .cost,
         1.28
     );
+    assert_eq!(
+        mechanics.iter().map(|m| m.mechanic).collect::<Vec<_>>(),
+        [MechanicId(10), *drop_id],
+    );
     assert!(mechanics.iter().all(|m| (m.amount - 100.0).abs() < 1e-8));
     r.dispatch(AppMessage::edit(
         ProjectId(1),
