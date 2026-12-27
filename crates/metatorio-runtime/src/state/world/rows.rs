@@ -336,7 +336,7 @@ impl Node for ProjectDocument {
         }
         let fields = builtin_settings();
         fields
-            .write_project(w, id, &self.settings, &self.planning)
+            .install_project(w, id, &self.settings, &self.planning)
             .expect("project role");
         inspectors(w, id).write(w, id, None, &self.inspection_settings);
         reconcile(

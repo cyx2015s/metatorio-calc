@@ -535,3 +535,174 @@ fn foreign_settings_are_rejected_before_an_import_starts() {
         assert_eq!(state.document().projects[2].id.0, 3);
     }
 }
+
+#[test]
+fn offline_list_commands_obey_the_same_checks_before_changing_history() {
+    use metatorio_runtime::{
+        AppMessage, FactoryId, PlanningAction, ProjectAction, ProjectId, RuntimeState,
+        SettingAction, UniverseId, analysis::AnalysisScope,
+    };
+    let project = ProjectId(1);
+    let mut state = RuntimeState::new(serde_json::from_value(json!({"projects":[{
+        "id":1, "factories":[{"id":2}], "universes":[{"id":3}], "planning":{"enumerate_beacons":[{}]}
+    }]})).unwrap()).unwrap();
+    let set = |name: &str| ProjectAction::SetInfiniteTechLevel {
+        level: metatorio_runtime::InfiniteTechLevel {
+            tech: name.to_owned(),
+            level: 3,
+        },
+    };
+    state
+        .dispatch(AppMessage::Project {
+            project,
+            action: set("drill"),
+        })
+        .unwrap();
+    state.undo().unwrap();
+    let before = state.clone();
+    let view = state.document_snapshot();
+    let mut plan = metatorio_runtime::AutoBeaconPlan::default();
+    plan.module_config
+        .beacons
+        .push(metatorio_core::BeaconConfig {
+            beacon: "test".into(),
+            share: f64::NAN,
+            ..Default::default()
+        });
+    for action in [
+        set(""),
+        ProjectAction::SetRecipeProductivity {
+            productivity: Default::default(),
+        },
+        ProjectAction::Planning(PlanningAction::SetEnumeratedBeacon { beacon: 0, plan }),
+    ] {
+        for target in [
+            AnalysisScope::Factory(FactoryId(2)),
+            AnalysisScope::Universe(UniverseId(3)),
+        ] {
+            assert!(
+                state
+                    .dispatch(AppMessage::Settings {
+                        project,
+                        target,
+                        action: SettingAction::Set(Box::new(action.clone()))
+                    })
+                    .is_err()
+            );
+        }
+        assert!(
+            state
+                .dispatch(AppMessage::Project { project, action })
+                .is_err()
+        );
+    }
+    assert_eq!(state, before);
+    assert!(std::sync::Arc::ptr_eq(&view, &state.document_snapshot()));
+    state.redo().unwrap();
+    let target = AnalysisScope::Factory(FactoryId(2));
+    state
+        .dispatch(AppMessage::Settings {
+            project,
+            target,
+            action: SettingAction::Localize {
+                fields: vec![fields::InfiniteLevels::KEY],
+            },
+        })
+        .unwrap();
+    assert_eq!(
+        state
+            .setting::<fields::InfiniteLevels>(project, Some(target))
+            .unwrap()[0]
+            .tech,
+        "drill"
+    );
+}
+
+#[test]
+fn project_defaults_cannot_serialize_nonfinite_numbers_as_null() {
+    use metatorio_runtime::{AppDocument, RuntimeState, write_document_file};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.metatorio");
+    let valid = AppDocument {
+        projects: vec![project()],
+        ..Default::default()
+    };
+    write_document_file(&valid, &path).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let mut state = RuntimeState::new(valid.clone()).unwrap();
+    let mut world = World::default();
+    let parent = world.spawn();
+    let registry = builtin_settings();
+    let p = &valid.projects[0];
+    registry
+        .write_project(&mut world, parent, &p.settings, &p.planning)
+        .unwrap();
+    let active = registry.project(&world, parent).unwrap();
+    for i in 0..4 {
+        let mut invalid = valid.clone();
+        let p = &mut invalid.projects[0];
+        p.settings.all_accessible = false;
+        match i {
+            0 => p.settings.mining_productivity = f64::NAN,
+            1 => p.settings.orbital_transport_costs.item_flow_penalty_per_sec = f64::INFINITY,
+            2 => p.settings.recipe_productivity[0].productivity = f64::NAN,
+            _ => p.planning.enumerate_beacons[0].module_config.beacons.push(
+                metatorio_core::BeaconConfig {
+                    share: f64::NEG_INFINITY,
+                    ..Default::default()
+                },
+            ),
+        }
+        assert!(
+            registry
+                .write_project(&mut world, parent, &p.settings, &p.planning)
+                .is_err()
+        );
+        assert_eq!(registry.project(&world, parent).unwrap(), active);
+        assert!(RuntimeState::new(invalid.clone()).is_err());
+        assert!(state.import_projects(&invalid).is_err());
+        assert!(write_document_file(&invalid, &path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+    assert_eq!(state.document(), &valid);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn repairable_old_defaults_can_be_preserved_and_cleaned_one_at_a_time() {
+    use metatorio_runtime::{
+        AppMessage, ProjectAction, ProjectId, ProjectImport, RuntimeState, write_document_file,
+    };
+    let doc=ProjectImport::parse(r#"{"schema_version":2,"projects":[{"id":1,
+        "planning":{"alternative_count":0},
+        "settings":{"recipe_productivity":[{"recipe":"","productivity":1},{"recipe":"bad","productivity":-1}]}
+    }]}"#).unwrap().into_document().unwrap();
+    let mut state = RuntimeState::new(doc.clone()).unwrap();
+    let path = tempfile::tempdir().unwrap();
+    let file = path.path().join("old.metatorio");
+    write_document_file(state.document(), &file).unwrap();
+    assert_eq!(
+        ProjectImport::read(&file).unwrap().into_document().unwrap(),
+        doc
+    );
+    let project = ProjectId(1);
+    for recipe in ["", "bad"] {
+        state
+            .dispatch(AppMessage::Project {
+                project,
+                action: ProjectAction::RemoveRecipeProductivity {
+                    recipe: recipe.into(),
+                },
+            })
+            .unwrap();
+    }
+    assert!(
+        state
+            .setting::<fields::RecipeProductivity>(project, None)
+            .unwrap()
+            .is_empty()
+    );
+    state.undo().unwrap();
+    state.undo().unwrap();
+    assert_eq!(state.export_project(project).unwrap(), doc.projects[0]);
+}

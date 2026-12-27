@@ -232,6 +232,21 @@ impl Site<'_> {
         self,
         apply: impl FnOnce(&mut F::Value) -> Result<bool, RuntimeError>,
     ) -> Applied {
+        self.edit_collection::<F>(|slot| {
+            let changed = apply(slot)?;
+            if changed {
+                crate::settings::validate_field::<F>(slot)?;
+            }
+            Ok(changed)
+        })
+    }
+
+    // Removal can repair an old invalid list one entry at a time. All other
+    // writes go through field() above. A detached layer must always validate.
+    fn edit_collection<F: SettingField>(
+        self,
+        apply: impl FnOnce(&mut F::Value) -> Result<bool, RuntimeError>,
+    ) -> Applied {
         let def = F::DEFINITION;
         let changed = match self {
             Self::Inspect => false,
@@ -287,9 +302,9 @@ impl Site<'_> {
                     Ok(replace(&mut m.unlocked, *unlocked))
                 })
             }
-            E::RemoveMilestone { node } => {
-                self.field::<fields::Milestones>(|list| Ok(remove(list, |i| &i.node == node)))
-            }
+            E::RemoveMilestone { node } => self.edit_collection::<fields::Milestones>(|list| {
+                Ok(remove(list, |i| &i.node == node))
+            }),
             E::SetDefaultMilestones => {
                 self.requires_runtime::<fields::Milestones>(DEFAULT_MILESTONES)
             }
@@ -298,16 +313,17 @@ impl Site<'_> {
                     validate_non_negative("配方产能", p.productivity)?;
                     Ok(upsert(list, p.clone(), |i| i.recipe == p.recipe))
                 }),
-            E::RemoveRecipeProductivity { recipe } => {
-                self.field::<fields::RecipeProductivity>(|list| {
+            E::RemoveRecipeProductivity { recipe } => self
+                .edit_collection::<fields::RecipeProductivity>(|list| {
                     Ok(remove(list, |i| &i.recipe == recipe))
-                })
-            }
+                }),
             E::SetInfiniteTechLevel { level } => self.field::<fields::InfiniteLevels>(|list| {
                 Ok(upsert(list, level.clone(), |i| i.tech == level.tech))
             }),
             E::RemoveInfiniteTechLevel { tech } => {
-                self.field::<fields::InfiniteLevels>(|list| Ok(remove(list, |i| &i.tech == tech)))
+                self.edit_collection::<fields::InfiniteLevels>(|list| {
+                    Ok(remove(list, |i| &i.tech == tech))
+                })
             }
             E::Planning(plan) => self.plan(plan, store),
             _ => Err(RuntimeError::InvalidOperation(
@@ -328,11 +344,10 @@ impl Site<'_> {
                     Ok(true)
                 })
             }
-            P::RemoveMachinePreference { machine } => {
-                self.field::<fields::MachinePreferences>(|list| {
+            P::RemoveMachinePreference { machine } => self
+                .edit_collection::<fields::MachinePreferences>(|list| {
                     Ok(remove(list, |candidate| candidate == machine))
-                })
-            }
+                }),
             P::ReorderMachinePreference { machine, position } => self
                 .field::<fields::MachinePreferences>(|list| {
                     let index = list
@@ -350,11 +365,10 @@ impl Site<'_> {
                 list.insert(0, module.clone());
                 Ok(true)
             }),
-            P::RemoveEnumeratedModule { module } => {
-                self.field::<fields::EnumerateModules>(|list| {
+            P::RemoveEnumeratedModule { module } => self
+                .edit_collection::<fields::EnumerateModules>(|list| {
                     Ok(remove(list, |candidate| candidate == module))
-                })
-            }
+                }),
             P::UseBestModules { .. } => {
                 self.requires_runtime::<fields::EnumerateModules>(BEST_MODULES)
             }
@@ -376,15 +390,14 @@ impl Site<'_> {
                     list.push(plan);
                     Ok(true)
                 }),
-            P::RemoveEnumeratedBeacon { beacon } => {
-                self.field::<fields::EnumerateBeacons>(|list| {
+            P::RemoveEnumeratedBeacon { beacon } => self
+                .edit_collection::<fields::EnumerateBeacons>(|list| {
                     if *beacon >= list.len() {
                         return Err(RuntimeError::InvalidValue("枚举插件塔下标越界".to_string()));
                     }
                     list.remove(*beacon);
                     Ok(true)
-                })
-            }
+                }),
             P::SetEnumeratedBeacon { beacon, plan } => {
                 self.field::<fields::EnumerateBeacons>(|list| {
                     let current = list.get_mut(*beacon).ok_or_else(|| {

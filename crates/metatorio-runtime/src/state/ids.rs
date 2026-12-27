@@ -3,7 +3,7 @@
 
 use super::{
     AppDocument, Edit, FactoryDocument, ProjectDocument, RuntimeError, RuntimeState,
-    validate_overrides,
+    validate_project_settings,
 };
 use crate::document::UniverseDocument;
 use std::collections::{BTreeSet, HashSet};
@@ -120,7 +120,7 @@ impl RuntimeState {
         }
         let mut projects = imported.projects.clone();
         for p in &mut projects {
-            validate_overrides(p)?;
+            validate_project_settings(p)?;
             self.inspection_registry().bind_project(p)?;
         }
         let mut edit = self.transaction();
@@ -166,7 +166,7 @@ impl RuntimeState {
         &mut self,
         mut project: ProjectDocument,
     ) -> Result<super::DispatchResult, RuntimeError> {
-        validate_overrides(&project)?;
+        validate_project_settings(&project)?;
         self.inspection_registry().bind_project(&mut project)?;
         let mut edit = self.transaction();
         project.id = edit.allocate_id();

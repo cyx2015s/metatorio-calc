@@ -90,9 +90,37 @@ impl SettingRegistry {
         Ok(())
     }
 
+    /// Existing files predate some edit constraints. Preserve repairable
+    /// values, but never let an in-memory NaN/inf become JSON null.
+    pub(crate) fn check_persisted_defaults(
+        &self,
+        project: &ProjectDocument,
+    ) -> Result<(), RuntimeError> {
+        for field in &self.keys {
+            field
+                .0
+                .check_default(&project.settings, &project.planning, true)?;
+        }
+        Ok(())
+    }
+
     /// Register or update the defaults. The 18 legacy fields have a direct
     /// projection; installed extensions without one keep their own defaults.
     pub fn write_project(
+        &self,
+        world: &mut World,
+        project: Entity,
+        settings: &ProjectSettings,
+        planning: &PlanningPreferences,
+    ) -> Result<(), RuntimeError> {
+        for field in &self.keys {
+            field.0.check_default(settings, planning, false)?;
+        }
+        self.install_project(world, project, settings, planning)
+    }
+
+    /// Internal publication of a validated transaction or history frame.
+    pub(crate) fn install_project(
         &self,
         world: &mut World,
         project: Entity,
@@ -246,12 +274,12 @@ fn check_owner(world: &World, entity: Entity) -> Result<(), RuntimeError> {
 fn invalid_owner() -> RuntimeError {
     RuntimeError::InvalidOperation("设置的实体或项目来源无效")
 }
-fn validate<F: SettingField>(value: &F::Value) -> Result<(), RuntimeError> {
+pub(crate) fn validate<F: SettingField>(value: &F::Value) -> Result<(), RuntimeError> {
     if (F::DEFINITION.check)(value) {
         return Ok(());
     }
     Err(RuntimeError::InvalidValue(format!(
-        "本地设置 {} 的值无效或包含重复项",
+        "设置 {} 的值无效或包含重复项",
         F::DEFINITION.name
     )))
 }
@@ -270,6 +298,12 @@ pub(super) trait Column: Sync + Send {
     fn decode(&self, value: &serde_json::Value) -> Result<SettingValue, serde_json::Error>;
     fn json(&self, value: &SettingValue) -> Result<serde_json::Value, serde_json::Error>;
     fn validate(&self, v: &SettingValue) -> Result<(), RuntimeError>;
+    fn check_default(
+        &self,
+        settings: &ProjectSettings,
+        planning: &PlanningPreferences,
+        persisted: bool,
+    ) -> Result<(), RuntimeError>;
     fn equal(&self, a: &SettingValue, b: &SettingValue) -> bool;
     fn changed(
         &self,
@@ -332,6 +366,28 @@ impl<F: SettingField> Column for Typed<F> {
     }
     fn validate(&self, v: &SettingValue) -> Result<(), RuntimeError> {
         validate::<F>(v.typed::<F>())
+    }
+    fn check_default(
+        &self,
+        settings: &ProjectSettings,
+        planning: &PlanningPreferences,
+        persisted: bool,
+    ) -> Result<(), RuntimeError> {
+        let Origin::Builtin { read, .. } = F::DEFINITION.origin else {
+            return Ok(());
+        };
+        let value = read(settings, planning);
+        let check = validate::<F>(value);
+        // Only legacy values outside today's edit domain need a round trip.
+        if persisted
+            && check.is_err()
+            && serde_json::to_value(value)
+                .and_then(F::Value::deserialize)
+                .is_ok_and(|saved| saved == *value)
+        {
+            return Ok(());
+        }
+        check
     }
     fn equal(&self, a: &SettingValue, b: &SettingValue) -> bool {
         a.typed::<F>() == b.typed::<F>()

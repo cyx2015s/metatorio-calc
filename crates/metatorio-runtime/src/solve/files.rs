@@ -280,7 +280,7 @@ pub fn stage_document_file(
     } = document;
     supported_version(*schema_version)?;
     for project in projects {
-        crate::state::validate_overrides(project)?;
+        crate::state::validate_project_settings(project)?;
     }
     let snapshot = Snapshot {
         schema_version: document.required_schema_version(),

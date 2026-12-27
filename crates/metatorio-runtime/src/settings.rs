@@ -22,6 +22,7 @@ mod inspection;
 pub use inspection::{InspectionControl, InspectionRegistry, InspectionSettings};
 mod registry;
 pub(crate) mod wire;
+pub(crate) use registry::validate as validate_field;
 pub use registry::{SettingRegistry, builtin_settings};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
