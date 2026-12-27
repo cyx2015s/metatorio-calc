@@ -1,3 +1,4 @@
+use crate::pages::Pages;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -16,7 +17,8 @@ impl Default for AllocatorId {
     }
 }
 
-/// A handle local to one live world. Use application IDs for persistence.
+/// A handle shared by snapshots containing the same live incarnation.
+/// New entities belong to one branch. Use application IDs for persistence.
 /// The generation tracks slot reuse, not changes to component values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Entity {
@@ -33,22 +35,36 @@ impl Entity {
 
 #[derive(Default)]
 pub(crate) struct EntityAllocator {
-    owner: AllocatorId,
-    slots: Vec<EntitySlot>,
-    free: Vec<u32>,
+    issuer: Option<AllocatorId>,
+    slots: Pages<EntitySlot, 256>,
+    free: Pages<u32, 256>,
 }
 
+#[derive(Clone, Copy)]
 struct EntitySlot {
     generation: u32,
-    alive: bool,
+    owner: Option<AllocatorId>,
+}
+
+impl Clone for EntityAllocator {
+    fn clone(&self) -> Self {
+        // Forks can reuse the same free slot, with the same generation.
+        // Give each branch a fresh issuer on its first allocation.
+        Self {
+            issuer: None,
+            slots: self.slots.clone(),
+            free: self.free.clone(),
+        }
+    }
 }
 
 impl EntityAllocator {
     pub fn spawn(&mut self) -> Entity {
+        let owner = *self.issuer.get_or_insert_with(AllocatorId::default);
         let index = if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
             slot.generation += 1;
-            slot.alive = true;
+            slot.owner = Some(owner);
             index
         } else {
             // Dense component indices use one-based u32 offsets.
@@ -59,23 +75,21 @@ impl EntityAllocator {
             let index = self.slots.len() as u32;
             self.slots.push(EntitySlot {
                 generation: 0,
-                alive: true,
+                owner: Some(owner),
             });
             index
         };
         Entity {
             index,
             generation: self.slots[index as usize].generation,
-            owner: self.owner,
+            owner,
         }
     }
 
     pub fn contains(&self, entity: Entity) -> bool {
-        entity.owner == self.owner
-            && self
-                .slots
-                .get(entity.index())
-                .is_some_and(|slot| slot.alive && slot.generation == entity.generation)
+        self.slots.get(entity.index()).is_some_and(|slot| {
+            slot.owner == Some(entity.owner) && slot.generation == entity.generation
+        })
     }
 
     pub fn despawn(&mut self, entity: Entity) -> bool {
@@ -86,7 +100,7 @@ impl EntityAllocator {
         if entity.generation != u32::MAX {
             self.free.push(entity.index);
         }
-        self.slots[entity.index()].alive = false;
+        self.slots[entity.index()].owner = None;
         true
     }
 }

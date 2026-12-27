@@ -265,7 +265,7 @@ fn decode(field: Binding, raw: &str) -> Result<SettingValue, RuntimeError> {
 
 // Only the explicit keys and unavailable values need independent storage.
 // Known payloads live exclusively in Setting<F>, just like built-in values.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Layout {
     explicit: Vec<Binding>,
     unavailable: BTreeMap<String, String>,

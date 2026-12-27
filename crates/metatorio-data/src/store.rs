@@ -25,7 +25,7 @@ pub use force::{ForceRules, Retired, ScriptedBeacon};
 pub type AIndexMap<K, V> = indexmap::IndexMap<K, V, ahash::RandomState>;
 pub use crate::generated_components::prototype_groups::PrototypeGroup;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PrototypeIdentity {
     pub name: String,
     pub type_: String,
@@ -69,7 +69,12 @@ impl<'a> PrototypeRecord<'a> {
         component_by_name(self.world, self.id, name)
     }
     pub fn component<T: Send + Sync + 'static>(self) -> Option<&'a T> {
-        self.world.get(self.id)
+        if let Some(read) = self.world.try_reader::<T>() {
+            return read(self.id);
+        }
+        self.world
+            .get::<Attached<T>>(self.id)
+            .map(|value| value.0.as_ref())
     }
     #[track_caller]
     pub fn component_required<T: Send + Sync + 'static>(self) -> &'a T {
@@ -78,9 +83,9 @@ impl<'a> PrototypeRecord<'a> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct SciencePack;
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct FluidTemperatures(pub Vec<i32>);
 /// A borrowed index over temperature components, including fluids
 /// mentioned only in a partial dump. No cloned table on inspection.
@@ -114,7 +119,7 @@ impl std::ops::Index<&str> for TemperatureTable<'_> {
 
 /// The Factorio schema requires a slot count. In legacy extracts a missing
 /// field needs to stay distinguishable from an explicit zero.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct MissingBeaconSlots;
 
 /// 加载失败汇总（不 panic：收集全部失败，由调用方决定处理）。
@@ -205,6 +210,16 @@ pub struct PrototypeCatalog {
 /// changing the Factorio schema. Foreign crates cannot implement this for
 /// the game's original component types.
 pub trait Annotation: Send + Sync + 'static {}
+
+// An extension only supplies an immutable annotation. It need not implement
+// Clone to participate in snapshots of the underlying World.
+struct Attached<T>(Arc<T>);
+impl<T> Clone for Attached<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
 pub struct CatalogBuilder<'a> {
     catalog: &'a mut PrototypeCatalog,
     source: &'a Value,
@@ -237,7 +252,7 @@ impl CatalogBuilder<'_> {
                 std::any::type_name::<T>()
             ));
         }
-        self.catalog.world.insert(id, value);
+        self.catalog.world.insert(id, Attached(Arc::new(value)));
         Ok(())
     }
 }
@@ -407,6 +422,7 @@ impl PrototypeCatalog {
             .and_then(|masks| serde_json::from_value(masks.clone()).ok())
             .unwrap_or_default();
         let mut result = Self {
+            world: World::packed(),
             profile: projection.as_ref().map(|p| p.id),
             weight_constants: crate::item_weight::WeightConstants::from_dump(dump),
             ..Self::default()

@@ -107,6 +107,7 @@ fn high_index_first_then_cross_page_swaps() {
 #[cfg(panic = "unwind")]
 #[test]
 fn panicking_drops_finish_cleanup_and_resume_the_first_failure() {
+    #[derive(Clone)]
     struct Tracked<const N: usize>(Arc<AtomicUsize>);
     impl<const N: usize> Drop for Tracked<N> {
         fn drop(&mut self) {
@@ -139,15 +140,15 @@ fn panicking_drops_finish_cleanup_and_resume_the_first_failure() {
     assert_eq!(drops.load(Ordering::Relaxed), 5);
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 struct Position(i64);
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 struct Velocity(i64);
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 struct Frozen;
 
 // Independent model: one record per live entity, never indexed by the raw slot.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Row {
     x: Option<i64>,
     v: Option<i64>,
@@ -184,7 +185,7 @@ fn assert_invariants(w: &World, model: &Model, seed: u64, step: usize) {
     );
 }
 
-fn replay(seed: u64, width: usize, steps: usize) {
+fn replay(mut w: World, seed: u64, width: usize, steps: usize) {
     let mut state = seed;
     let mut rand = || {
         state ^= state << 13;
@@ -192,12 +193,16 @@ fn replay(seed: u64, width: usize, steps: usize) {
         state ^= state << 17;
         state
     };
-    let mut w = World::default();
     let mut live: Vec<_> = (0..width).map(|_| w.spawn()).collect();
     let mut model: Model = live.iter().map(|&e| (e, Row::default())).collect();
     assert_eq!(model.len(), width);
     let mut stale = Vec::new();
+    let mut pinned = None;
     for step in 0..steps {
+        // Keep a nonempty checkpoint alive across all remaining writes.
+        if step == steps / 2 {
+            pinned = Some((w.clone(), model.clone()));
+        }
         let i = rand() as usize % width;
         let e = live[i];
         let value = rand() as i64;
@@ -255,12 +260,16 @@ fn replay(seed: u64, width: usize, steps: usize) {
         assert!(w.despawn(e));
     }
     assert_invariants(&w, &Model::new(), seed, steps);
+    if let Some((held, rows)) = pinned {
+        assert_invariants(&held, &rows, seed, steps / 2);
+    }
 }
 
 #[test]
 fn randomized_world_against_rows() {
     for seed in [1, 42, 20261222, u64::MAX] {
-        replay(seed, 513, 50_000);
+        replay(World::default(), seed, 513, 50_000);
+        replay(World::packed(), seed, 513, 50_000);
     }
 }
 
@@ -268,6 +277,115 @@ fn randomized_world_against_rows() {
 #[ignore = "cargo test --release world_ten_million -- --ignored"]
 fn world_ten_million() {
     for seed in 1..=10 {
-        replay(seed, 1021, 1_000_000);
+        replay(World::default(), seed, 1021, 1_000_000);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn sibling_births_are_disjoint_even_with_the_same_free_stack() {
+    let mut root = World::default();
+    let shared = root.spawn();
+    root.insert(shared, Position(0));
+    let vacant = root.spawn();
+    assert!(root.despawn(vacant));
+    let ((mut a, left_ids), (mut b, right_ids)) = std::thread::scope(|s| {
+        let fork = |x| {
+            let mut w = root.clone();
+            w.get_mut::<Position>(shared).unwrap().0 = x;
+            let births = [w.spawn(), w.spawn()];
+            (w, births)
+        };
+        let left = s.spawn(move || fork(1));
+        let right = s.spawn(move || fork(2));
+        (left.join().unwrap(), right.join().unwrap())
+    });
+    assert_eq!(root.get::<Position>(shared), Some(&Position(0)));
+    assert_eq!(a.get::<Position>(shared), Some(&Position(1)));
+    assert_eq!(b.get::<Position>(shared), Some(&Position(2)));
+    for (i, own) in [root.spawn(), root.spawn()].into_iter().enumerate() {
+        let (left, right) = (left_ids[i], right_ids[i]);
+        assert_eq!(left.index(), right.index());
+        assert_eq!(left.index(), own.index());
+        assert!(!root.contains(left) && !root.contains(right));
+        assert!(!a.contains(own) && !b.contains(own));
+        assert!(!a.despawn(right) && !b.despawn(left));
+        assert!(a.contains(left) && b.contains(right));
+    }
+}
+
+#[cfg(panic = "unwind")]
+#[test]
+fn panicking_tail_clone_keeps_every_column_live() {
+    struct Body(usize);
+    impl Clone for Body {
+        fn clone(&self) -> Self {
+            assert_ne!(self.0, 513, "tail copy");
+            Self(self.0)
+        }
+    }
+    let mut root = World::default();
+    let ids: Vec<_> = (0..514)
+        .map(|i| {
+            let id = root.spawn();
+            root.insert(id, Position(i as i64));
+            root.insert(id, Body(i));
+            root.insert(id, Frozen);
+            id
+        })
+        .collect();
+    let mut branch = root.clone();
+    let first = ids[0];
+    assert!(catch_unwind(AssertUnwindSafe(|| branch.despawn(first))).is_err());
+    for w in [&root, &branch] {
+        assert!(w.contains(first) && w.get::<Frozen>(first).is_some());
+        assert_eq!(w.get::<Position>(first), Some(&Position(0)));
+        assert_eq!(w.get::<Body>(first).unwrap().0, 0);
+        assert_eq!(w.get::<Body>(ids[513]).unwrap().0, 513);
+        assert_eq!(w.iter::<Body>().count(), ids.len());
+    }
+    drop(root);
+    assert!(branch.despawn(first));
+    assert!(branch.get::<Body>(first).is_none());
+    assert_eq!(branch.get::<Body>(ids[513]).unwrap().0, 513);
+}
+
+#[test]
+fn history_depth_never_multiplies_the_copy_cost() {
+    struct Counted(usize, Arc<AtomicUsize>);
+    impl Clone for Counted {
+        fn clone(&self) -> Self {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            Self(self.0, self.1.clone())
+        }
+    }
+
+    for (mut w, cost) in [(World::default(), 64), (World::packed(), 1024)] {
+        let copies = Arc::new(AtomicUsize::new(0));
+        let ids: Vec<_> = (0..1024)
+            .map(|n| {
+                let e = w.spawn();
+                w.insert(e, Counted(n, copies.clone()));
+                w.insert(e, Position(n as i64));
+                e
+            })
+            .collect();
+        let history = vec![w.clone(); 128];
+        let missing = w.spawn();
+        assert!(w.get_mut::<Counted>(missing).is_none());
+        assert!(w.remove::<Counted>(missing).is_none());
+        assert_eq!(copies.load(Ordering::Relaxed), 0);
+        w.get_mut::<Counted>(ids[129]).unwrap().0 = 1;
+        w.get_mut::<Counted>(ids[130]).unwrap().0 = 2;
+        assert_eq!(copies.load(Ordering::Relaxed), cost);
+        for snapshot in history {
+            for i in [129, 130] {
+                assert_eq!(snapshot.get::<Counted>(ids[i]).unwrap().0, i);
+                assert!(std::ptr::eq(
+                    w.get::<Position>(ids[i]).unwrap(),
+                    snapshot.get::<Position>(ids[i]).unwrap()
+                ));
+            }
+        }
     }
 }

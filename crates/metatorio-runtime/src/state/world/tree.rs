@@ -7,11 +7,11 @@ use std::hash::Hash;
 pub(super) trait Key: Copy + Eq + Hash + Send + Sync + 'static {}
 impl<K: Copy + Eq + Hash + Send + Sync + 'static> Key for K {}
 
+#[derive(Clone)]
 pub(super) struct Links<K> {
-    order: Vec<Entity>,
-    by_id: HashMap<K, usize>,
+    order: Arc<Vec<Entity>>,
+    by_id: Arc<HashMap<K, usize>>,
 }
-
 pub(super) fn lookup<K: Key>(world: &World, parent: Entity, key: K) -> Option<(usize, Entity)> {
     let links = world.get::<Links<K>>(parent)?;
     let i = *links.by_id.get(&key)?;
@@ -87,10 +87,8 @@ pub(super) fn reconcile<T: Node>(
         .into_iter()
         .flat_map(|t| t.order.iter().copied().map(Some))
         .collect();
-    let mut ids = Links {
-        order: Vec::with_capacity(next.len()),
-        by_id: HashMap::with_capacity(next.len()),
-    };
+    let mut order = Vec::with_capacity(next.len());
+    let mut by_id = HashMap::with_capacity(next.len());
     let mut dirty = false;
     for value in next {
         let key = value.key();
@@ -114,8 +112,8 @@ pub(super) fn reconcile<T: Node>(
                 w.insert(id, Changed(rev));
             }
         }
-        ids.by_id.entry(key).or_insert(ids.order.len());
-        ids.order.push(id);
+        by_id.entry(key).or_insert(order.len());
+        order.push(id);
     }
     let mut removed = Vec::new();
     for id in old_ids.into_iter().flatten() {
@@ -126,8 +124,14 @@ pub(super) fn reconcile<T: Node>(
     for id in removed {
         assert!(w.despawn(id));
     }
-    if !ids.order.is_empty() {
-        w.insert(parent, ids);
+    if !order.is_empty() {
+        w.insert(
+            parent,
+            Links {
+                order: Arc::new(order),
+                by_id: Arc::new(by_id),
+            },
+        );
     }
     dirty
 }

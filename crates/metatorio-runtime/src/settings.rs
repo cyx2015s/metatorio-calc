@@ -54,6 +54,14 @@ pub enum Setting<F: SettingField> {
     Own(F::Value),
     Inherit(Entity),
 }
+impl<F: SettingField> Clone for Setting<F> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Own(value) => Self::Own(value.clone()),
+            Self::Inherit(owner) => Self::Inherit(*owner),
+        }
+    }
+}
 
 impl<F: SettingField> Setting<F> {
     /// The only valid parent is an owner. This makes malformed links, cycles

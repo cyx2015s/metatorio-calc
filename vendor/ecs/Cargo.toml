@@ -2,5 +2,6 @@
 name = "metatorio-ecs"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 publish = false
-description = "Exclusive-write CECS world for Metatorio documents"
+description = "Paged copy-on-write CECS world for Metatorio"

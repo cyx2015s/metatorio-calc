@@ -1,47 +1,55 @@
 //! Each group covers 64 stable column IDs. Only columns present on a
 //! despawned entity need to be accessed through their erased type.
-use crate::Entity;
+use crate::{Entity, pages::Pages};
+use std::sync::Arc;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Membership {
-    groups: Vec<Vec<u64>>,
+    groups: Arc<Vec<Pages<u64, 256>>>,
+}
+
+fn columns(group: usize, mut mask: u64) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        if mask == 0 {
+            return None;
+        }
+        let bit = mask.trailing_zeros() as usize;
+        mask &= mask - 1;
+        Some(group * 64 + bit)
+    })
 }
 
 impl Membership {
     pub fn insert(&mut self, entity: Entity, column: usize) {
         let group = column / 64;
         let i = entity.index();
-        if self.groups.len() <= group {
-            self.groups.resize_with(group + 1, Vec::new);
+        let groups = Arc::make_mut(&mut self.groups);
+        if groups.len() <= group {
+            groups.resize_with(group + 1, Pages::default);
         }
-        let words = &mut self.groups[group];
-        if words.len() <= i {
-            words.resize(i + 1, 0);
-        }
+        let words = &mut groups[group];
+        words.grow_to(i + 1, 0);
         words[i] |= 1 << (column % 64);
     }
 
     pub fn remove(&mut self, entity: Entity, column: usize) {
-        self.groups[column / 64][entity.index()] &= !(1 << (column % 64));
+        Arc::make_mut(&mut self.groups)[column / 64][entity.index()] &= !(1 << (column % 64));
+    }
+
+    pub fn columns(&self, entity: Entity) -> impl Iterator<Item = usize> + '_ {
+        self.groups
+            .iter()
+            .enumerate()
+            .flat_map(move |(g, words)| columns(g, words.get(entity.index()).copied().unwrap_or(0)))
     }
 
     // The caller must exhaust this iterator even if a component drop unwinds.
     pub fn drain(&mut self, entity: Entity) -> impl Iterator<Item = usize> + '_ {
         let i = entity.index();
-        self.groups
+        Arc::make_mut(&mut self.groups)
             .iter_mut()
             .enumerate()
-            .flat_map(move |(group, words)| {
-                let mut mask = words.get_mut(i).map_or(0, std::mem::take);
-                std::iter::from_fn(move || {
-                    if mask == 0 {
-                        return None;
-                    }
-                    let bit = mask.trailing_zeros() as usize;
-                    mask &= mask - 1;
-                    Some(group * 64 + bit)
-                })
-            })
+            .flat_map(move |(g, words)| columns(g, words.get_mut(i).map_or(0, std::mem::take)))
     }
 }
 
@@ -62,7 +70,7 @@ mod tests {
         assert_eq!(members.groups[2].capacity(), 0);
         assert_eq!(members.groups[3].capacity(), 0);
         assert_eq!(
-            members.groups.iter().map(Vec::len).sum::<usize>(),
+            members.groups.iter().map(Pages::len).sum::<usize>(),
             3 * 16_384
         );
         members.remove(entity, 63);

@@ -43,7 +43,7 @@ macro_rules! columns {
     ($( $field:ident: $column:ident($ty:ty) ),+ $(,)?) => {
         $(
             #[doc = concat!("Stored ", stringify!($field), " of a local production mechanism.")]
-            #[derive(Debug)]
+            #[derive(Clone, Debug)]
             pub struct $column($ty);
             impl $column {
                 pub fn value(&self) -> &$ty { &self.0 }

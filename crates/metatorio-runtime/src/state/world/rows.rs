@@ -116,6 +116,7 @@ impl<F: Clone + PartialEq + Send + Sync + 'static> Leaf for TargetTerm<F> {
     }
 }
 
+#[derive(Clone)]
 struct Constant(f64);
 impl<F: Clone + PartialEq + Send + Sync + 'static> Node for TargetExpression<F> {
     type Id = TargetExpressionId;
@@ -322,6 +323,7 @@ impl Node for UniverseDocument {
     }
 }
 
+#[derive(Clone)]
 struct CatalogId(Option<String>);
 impl Node for ProjectDocument {
     type Id = ProjectId;

@@ -1,81 +1,148 @@
-use crate::Entity;
+use crate::{Entity, pages::Pages};
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 const PAGE_SIZE: usize = 256;
 // One-based offsets leave a niche for missing components.
 type Page = [Option<NonZeroU32>; PAGE_SIZE];
 
-pub(crate) struct SparseSet<T> {
-    sparse: Vec<Option<Box<Page>>>,
-    entities: Vec<Entity>,
-    components: Vec<T>,
+// Both layouts use exactly the same sparse index and entity checks. An
+// immutable catalog can trade a whole-column detach for contiguous reads.
+#[derive(Clone)]
+enum Dense<T> {
+    Packed(Vec<T>),
+    Paged(Pages<T, 64>),
 }
-
-impl<T> Default for SparseSet<T> {
-    fn default() -> Self {
-        Self {
-            sparse: Vec::new(),
-            entities: Vec::new(),
-            components: Vec::new(),
+impl<T> Dense<T> {
+    fn new(packed: bool) -> Self {
+        if packed {
+            Self::Packed(Vec::new())
+        } else {
+            Self::Paged(Pages::default())
+        }
+    }
+    fn len(&self) -> usize {
+        match self {
+            Self::Packed(v) => v.len(),
+            Self::Paged(v) => v.len(),
+        }
+    }
+    #[inline]
+    fn get(&self, i: usize) -> Option<&T> {
+        match self {
+            Self::Packed(v) => v.get(i),
+            Self::Paged(v) => v.get(i),
+        }
+    }
+    fn chunks(&self) -> impl Iterator<Item = &[T]> {
+        let (single, pages): (_, &[Arc<Vec<T>>]) = match self {
+            Self::Packed(v) => (Some(v.as_slice()), &[]),
+            Self::Paged(v) => (None, v.chunks()),
+        };
+        single.into_iter().chain(pages.iter().map(|p| p.as_slice()))
+    }
+}
+impl<T: Clone> Dense<T> {
+    fn value_mut(&mut self, i: usize) -> &mut T {
+        match self {
+            Self::Packed(v) => &mut v[i],
+            Self::Paged(v) => &mut v[i],
+        }
+    }
+    fn push(&mut self, value: T) {
+        match self {
+            Self::Packed(v) => v.push(value),
+            Self::Paged(v) => v.push(value),
+        }
+    }
+    fn swap_remove(&mut self, i: usize) -> T {
+        match self {
+            Self::Packed(v) => v.swap_remove(i),
+            Self::Paged(v) => v.swap_remove(i),
         }
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct SparseSet<T> {
+    sparse: Arc<Vec<Option<Arc<Page>>>>,
+    entities: Dense<Entity>,
+    components: Dense<T>,
+}
+
 impl<T> SparseSet<T> {
-    fn dense_index(&self, entity: Entity) -> Option<usize> {
+    pub fn new(packed: bool) -> Self {
+        Self {
+            sparse: Arc::default(),
+            entities: Dense::new(packed),
+            components: Dense::new(packed),
+        }
+    }
+    #[inline]
+    pub fn dense_index(&self, entity: Entity) -> Option<usize> {
         let index = entity.index();
         let page = self.sparse.get(index / PAGE_SIZE)?.as_deref()?;
         let dense = page[index % PAGE_SIZE]?.get() as usize - 1;
-        (self.entities[dense] == entity).then_some(dense)
+        (*self.entities.get(dense)? == entity).then_some(dense)
     }
 
     pub fn get(&self, entity: Entity) -> Option<&T> {
         self.components.get(self.dense_index(entity)?)
     }
 
-    pub fn get_mut(&mut self, entity: Entity) -> Option<&mut T> {
-        let dense = self.dense_index(entity)?;
-        self.components.get_mut(dense)
-    }
-
     pub fn iter(&self) -> impl Iterator<Item = (Entity, &T)> {
-        self.entities.iter().copied().zip(&self.components)
+        self.entities
+            .chunks()
+            .zip(self.components.chunks())
+            .flat_map(|(keys, values)| keys.iter().copied().zip(values))
+    }
+}
+
+impl<T: Clone> SparseSet<T> {
+    pub fn value_mut(&mut self, dense: usize) -> &mut T {
+        self.components.value_mut(dense)
     }
 
-    // The world has already checked liveness. Publish membership only after
-    // both dense buffers have room, and never on replacement.
-    pub fn insert(&mut self, entity: Entity, value: T, on_new: impl FnOnce()) -> Option<T> {
+    fn slot(&mut self, entity: Entity) -> &mut Option<NonZeroU32> {
         let index = entity.index();
         let page = index / PAGE_SIZE;
-        if self.sparse.len() <= page {
-            self.sparse.resize_with(page + 1, || None);
+        let sparse = Arc::make_mut(&mut self.sparse);
+        if sparse.len() <= page {
+            sparse.resize_with(page + 1, || None);
         }
-        let entries = self.sparse[page].get_or_insert_with(|| Box::new([None; PAGE_SIZE]));
-        let slot = &mut entries[index % PAGE_SIZE];
-        if let Some(offset) = slot {
-            let dense = offset.get() as usize - 1;
-            assert_eq!(self.entities[dense], entity, "entity slot already occupied");
-            return Some(std::mem::replace(&mut self.components[dense], value));
+        let entries = sparse[page].get_or_insert_with(|| Arc::new([None; PAGE_SIZE]));
+        &mut Arc::make_mut(entries)[index % PAGE_SIZE]
+    }
+
+    // The world has already checked liveness. Publish only after the user
+    // component has been cloned successfully.
+    pub fn insert(&mut self, entity: Entity, value: T, on_new: impl FnOnce()) -> Option<T> {
+        if let Some(dense) = self.dense_index(entity) {
+            return Some(std::mem::replace(self.components.value_mut(dense), value));
         }
-        self.entities.reserve(1);
-        self.components.reserve(1);
         let offset = NonZeroU32::new(self.entities.len() as u32 + 1).unwrap();
-        on_new();
-        *slot = Some(offset);
-        self.entities.push(entity);
         self.components.push(value);
+        self.entities.push(entity);
+        on_new();
+        *self.slot(entity) = Some(offset);
         None
+    }
+
+    pub fn prepare_remove(&mut self, entity: Entity) {
+        let dense = self.dense_index(entity).expect("component membership");
+        if let Dense::Paged(values) = &mut self.components {
+            values.prepare_remove(dense);
+        }
     }
 
     pub fn remove(&mut self, entity: Entity) -> Option<T> {
         let dense = self.dense_index(entity)?;
-        let index = entity.index();
-        let offset = self.sparse[index / PAGE_SIZE].as_mut().unwrap()[index % PAGE_SIZE].take();
-        self.entities.swap_remove(dense);
+        // User Clone must run before we detach either key or offset.
         let removed = self.components.swap_remove(dense);
-        if let Some(moved) = self.entities.get(dense) {
-            let index = moved.index();
-            self.sparse[index / PAGE_SIZE].as_mut().unwrap()[index % PAGE_SIZE] = offset;
+        self.entities.swap_remove(dense);
+        let offset = self.slot(entity).take();
+        if let Some(&moved) = self.entities.get(dense) {
+            *self.slot(moved) = offset;
         }
         Some(removed)
     }
@@ -91,7 +158,7 @@ mod tests {
         let mut ids = EntityAllocator::default();
         let low = ids.spawn();
         let high = (0..65_536).map(|_| ids.spawn()).last().unwrap();
-        let mut set = SparseSet::default();
+        let mut set = SparseSet::new(false);
         assert_eq!(set.insert(high, 7, || {}), None);
         assert_eq!(set.sparse.iter().flatten().count(), 1);
         assert_eq!(set.get(low), None);

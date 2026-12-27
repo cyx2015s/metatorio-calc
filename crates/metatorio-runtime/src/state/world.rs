@@ -18,6 +18,7 @@ use guard::{same_expressions, same_targets};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ChildOf(pub Entity);
+#[derive(Clone)]
 struct Schema {
     version: u32,
     needs_update: bool,
@@ -30,11 +31,13 @@ impl From<&AppDocument> for Schema {
         }
     }
 }
+#[derive(Clone)]
 struct Title(String);
 
 /// No scope in this project needs an implicit raise under this exact order.
 /// Only a successful scan records this fact. A changed project loses it
 /// unless the sole change is a row with the same maximum quality.
+#[derive(Clone)]
 struct VerifiedQualities(Box<[String]>);
 
 /// The last revision of the actual value, independent of its position.
@@ -51,7 +54,7 @@ struct Dependencies {
 #[derive(Default, Clone, PartialEq, Eq)]
 struct Defaults(BTreeMap<crate::SettingKey, u64>);
 
-fn stored<T: Default + Send + Sync + 'static>(w: &mut World, id: Entity) -> &mut T {
+fn stored<T: Clone + Default + Send + Sync + 'static>(w: &mut World, id: Entity) -> &mut T {
     if w.get::<T>(id).is_none() {
         w.insert(id, T::default());
     }

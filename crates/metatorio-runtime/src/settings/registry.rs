@@ -257,7 +257,7 @@ fn unknown(key: SettingKey) -> RuntimeError {
 }
 
 // A fully localized scope is still a scope, never a valid parent.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Owner {
     Project,
     Scope(Entity),

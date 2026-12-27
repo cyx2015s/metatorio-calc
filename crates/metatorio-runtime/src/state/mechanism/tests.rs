@@ -119,6 +119,7 @@ fn role_queries_resolve_current_prototypes_without_erasing_inactive_values() {
 
 #[test]
 fn invalid_composition_cannot_be_serialized_and_detach_preserves_other_roles() {
+    #[derive(Clone)]
     struct Location;
     let mut world = World::default();
     let e = world.spawn();

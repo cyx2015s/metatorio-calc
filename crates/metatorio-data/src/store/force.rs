@@ -16,9 +16,9 @@ pub enum Retired {
 
 #[derive(Debug, Clone, Copy)]
 pub struct ScriptedBeacon(pub crate::types::Effect);
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Channels(Vec<(usize, Vec<String>)>);
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Exempt(Vec<usize>);
 
 impl PrototypeCatalog {
