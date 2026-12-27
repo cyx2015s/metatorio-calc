@@ -138,11 +138,22 @@ pub struct Accessibility {
     // A solved reachability set is immutable. Share it with concurrent
     // queries and snapshots instead of cloning all of its prototype names.
     accessible: std::sync::Arc<AIndexSet<Accessible>>,
+    // A data set may provide usable grades but no unlock rule for them.
+    // Only an explicit machine selection may use this fallback. Keep
+    // automatic discovery (including blueprint equipment) conservative.
+    ungated_grades: std::sync::Arc<[String]>,
 }
 
 impl Accessibility {
     pub fn is_accessible(&self, node: &Accessible) -> bool {
         self.accessible.contains(node)
+    }
+
+    /// Preserve an authored grade when the dump declares no technology
+    /// for it. A locked technology or an explicit ban remains binding.
+    pub fn allows_preferred_quality(&self, name: &str) -> bool {
+        self.is_accessible(&Accessible::Quality(name.to_owned()))
+            || self.ungated_grades.iter().any(|q| q == name)
     }
 
     pub fn accessible(&self) -> &AIndexSet<Accessible> {
@@ -1156,6 +1167,7 @@ pub fn compute_accessibility(
         let accessible: AIndexSet<_> = collect_nodes(store).into_iter().collect();
         return Accessibility {
             accessible: accessible.into(),
+            ..Default::default()
         };
     }
     let graph = build_graph(store);
@@ -1172,6 +1184,7 @@ pub fn compute_accessibility_with_graph(
         let accessible: AIndexSet<_> = collect_nodes(store).into_iter().collect();
         return Accessibility {
             accessible: accessible.into(),
+            ..Default::default()
         };
     }
 
@@ -1267,8 +1280,20 @@ pub fn compute_accessibility_with_graph(
         }
     }
 
+    let ungated_grades = store
+        .quality_order()
+        .iter()
+        .filter(|name| {
+            let node = Accessible::Quality((*name).clone());
+            !accessible.contains(&node)
+                && !options.forced_inaccessible.contains(&node)
+                && !graph.techs_by_unlock.contains_key(&node)
+        })
+        .cloned()
+        .collect();
     Accessibility {
         accessible: accessible.into(),
+        ungated_grades,
     }
 }
 

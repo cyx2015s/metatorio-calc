@@ -21,6 +21,37 @@ fn fixture() -> PrototypeStore {
 }
 
 #[test]
+fn authored_grades_without_unlock_metadata_still_respect_explicit_locks() {
+    let store = PrototypeStore::load(&json!({
+        "quality": {
+            "normal": {"level":0, "next":"ungated"},
+            "ungated": {"level":1, "next":"gated"},
+            "gated": {"level":2}
+        },
+        "technology": {"permit":{"effects":[{"type":"unlock-quality","quality":"gated"}]}}
+    }))
+    .unwrap();
+    let mut options = AccessibilityOptions::default();
+    let grades = compute_accessibility(&store, &options);
+    assert!(grades.allows_preferred_quality("normal"));
+    assert!(grades.allows_preferred_quality("gated"));
+    assert!(grades.allows_preferred_quality("ungated"));
+    assert!(!grades.allows_preferred_quality("unknown"));
+    assert!(!grades.is_accessible(&Accessible::Quality("ungated".into())));
+
+    options
+        .forced_inaccessible
+        .insert(Accessible::Tech("permit".into()));
+    let locked = compute_accessibility(&store, &options);
+    assert!(!locked.allows_preferred_quality("gated"));
+    assert!(locked.allows_preferred_quality("ungated"));
+    options
+        .forced_inaccessible
+        .insert(Accessible::Quality("ungated".into()));
+    assert!(!compute_accessibility(&store, &options).allows_preferred_quality("ungated"));
+}
+
+#[test]
 fn location_unlocks_follow_effects_and_milestones_not_technology_names() {
     let store = fixture();
     let result = compute_accessibility(&store, &AccessibilityOptions::default());

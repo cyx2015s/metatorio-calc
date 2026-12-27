@@ -434,9 +434,10 @@ impl SurfaceEnvironment {
                     .iter()
                     .position(|q| q == &machine.quality)
                     .is_some_and(|i| i <= options.quality_limit)
-                    && options.accessibility.as_ref().is_none_or(|a| {
-                        a.is_accessible(&Accessible::Quality(machine.quality.clone()))
-                    })
+                    && options
+                        .accessibility
+                        .as_ref()
+                        .is_none_or(|a| a.allows_preferred_quality(&machine.quality))
             };
             if allowed && seen.insert(machine) {
                 env.machine_preferences.push(machine.clone());
