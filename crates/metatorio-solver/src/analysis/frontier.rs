@@ -40,8 +40,25 @@ impl<I: ItemIdent, R: ItemIdent> Model<I, R> {
         x: &Metric,
         y: &Metric,
         options: FrontierOptions,
+        progress: impl FnMut(usize, usize),
+    ) -> Result<Frontier, Error> {
+        self.supported_frontier(x, y, options, &[], progress)
+    }
+
+    /// Weighted support queries over an optional union of faces. Each
+    /// query optimizes all permitted directions independently. With pairs,
+    /// only returned points are certified feasible, not the segments or
+    /// unsupported Pareto points between them. The budget counts support
+    /// optimizations (including tie breaks), not internal LP retries/nodes.
+    pub fn supported_frontier(
+        &self,
+        x: &Metric,
+        y: &Metric,
+        options: FrontierOptions,
+        pairs: &[[R; 2]],
         mut progress: impl FnMut(usize, usize),
     ) -> Result<Frontier, Error> {
+        let pairs = self.pair_indices(pairs)?;
         self.validate(x)?;
         self.validate(y)?;
         let FrontierOptions { budget, tolerance } = options;
@@ -79,7 +96,8 @@ impl<I: ItemIdent, R: ItemIdent> Model<I, R> {
                                     terms: axis.terms.clone(),
                                 });
                             }
-                            let sol = super::solve_primal(lp, Some(&tie_session), skip)?;
+                            let sol =
+                                super::exclusive::minimize(lp, Some(&tie_session), skip, &pairs)?;
                             self.check_limits(&sol)?;
                             Ok(sol)
                         })
@@ -142,7 +160,8 @@ impl<I: ItemIdent, R: ItemIdent> Model<I, R> {
                     terms: metric.terms.clone(),
                 });
             }
-            let mut solution = super::solve_primal(lp, lock.is_none().then_some(&session), false)?;
+            let mut solution =
+                super::exclusive::minimize(lp, lock.is_none().then_some(&session), false, &pairs)?;
             self.check_limits(&solution)?;
             cancelled()?;
             // Downstream consumers always see the original factory cost.

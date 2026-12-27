@@ -2,6 +2,7 @@
 //! No variable is inferred from a net balance. In particular, an external supply
 //! is its own non-negative column even if the item is recycled in the factory.
 
+mod exclusive;
 mod frontier;
 pub use frontier::{Frontier, FrontierOptions, FrontierPoint};
 
