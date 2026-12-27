@@ -177,6 +177,29 @@ impl AppState {
         Self::with_extensions(extensions).embed(runtime)
     }
 
+    /// Initialize an unshared host from a local dump and an optional project
+    /// copy. The installed passes may depend on per-session configuration.
+    /// Build the catalog with this group, before importing legacy data that
+    /// uses its quality order and milestones. Neither path is a save binding.
+    pub fn with_local_dump(
+        mut self,
+        dump: &Path,
+        expected: Option<&str>,
+        project: Option<&Path>,
+    ) -> Result<Self, String> {
+        let (id, store) = load_context_dump_with(dump, expected, &self.catalog_passes()?)
+            .map_err(|e| format!("{} · {e}", dump.display()))?;
+        let runtime = self.runtime.get_mut().map_err(|_| "runtime 锁已损坏")?;
+        runtime.install_context(id.clone(), store);
+        runtime.set_active_context(Some(id));
+        if let Some(path) = project {
+            runtime
+                .load_document_file(path)
+                .map_err(|e| format!("{} · {e}", path.display()))?;
+        }
+        Ok(self)
+    }
+
     /// Pin a read snapshot and its version/guards under the same short lock.
     /// Render, search and submit edits only after returning from this closure.
     /// A busy writer returns None. The native host can reuse its last frame.
@@ -793,7 +816,9 @@ pub fn load_store_from_dump(dump_path: &Path) -> Result<PrototypeStore, String> 
     load_context_dump(dump_path, None).map(|(_, store)| store)
 }
 
-/// Read once. Return the actual content ID when the caller has no binding.
+/// Detached load using a fresh installation of the built-ins. Return the
+/// content ID when the caller has no binding. To open a native workspace
+/// with its configured passes, prefer [AppState::with_local_dump].
 pub fn load_context_dump(
     dump_path: &Path,
     expected: Option<&str>,

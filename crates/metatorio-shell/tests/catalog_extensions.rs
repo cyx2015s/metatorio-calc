@@ -168,6 +168,33 @@ fn preloaded(store: PrototypeStore) -> Runtime {
 }
 
 #[test]
+fn local_catalog_and_project_copy_use_the_session_installation() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("game.json");
+    let raw = dump(7);
+    fs::write(&file, &raw).unwrap();
+    let copy = Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../example/extensions/line-exchange/factory.metatorio"
+    ));
+    // A pass with a per-installation setting cannot trust a new group,
+    // even if its registration name and current configuration are identical.
+    let id = profile::context_id(&raw);
+    let state = AppState::with_extensions(configured(11))
+        .with_local_dump(&file, None, Some(copy))
+        .unwrap();
+    state
+        .try_read(|r| {
+            assert_eq!(r.active_context(), Some(id.as_str()));
+            let press = r.context_store_by_id(&id).unwrap().entity("press").unwrap();
+            assert_eq!(press.component::<Adjusted>().unwrap().0, 11);
+            assert_eq!(r.state().project_rows().len(), 1);
+        })
+        .unwrap()
+        .unwrap();
+}
+
+#[test]
 fn embedding_checks_every_context_against_the_actual_installation() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("game.json");
@@ -176,6 +203,7 @@ fn embedding_checks_every_context_against_the_actual_installation() {
     let passes = first.inspections.catalog_passes().clone();
     let (_, old) = app::load_context_dump_with(&file, None, &passes).unwrap();
     drop(passes);
+    assert!(AppState::from_runtime_with_extensions(preloaded(old.clone()), configured(7)).is_err());
     let state = AppState::from_runtime_with_extensions(preloaded(old.clone()), first).unwrap();
     assert_eq!(
         state
@@ -227,7 +255,7 @@ fn detached_profiles_require_a_real_trace_only_when_requested() {
     let (_, untraced) =
         app::load_context_dump_with(&file, None, fake.inspections.catalog_passes()).unwrap();
     assert!(AppState::from_runtime_with_extensions(preloaded(untraced), builtin()).is_err());
-    // The detached loader and the native session construct separate groups.
+    // Detached built-in installations may accept a self-checked trace.
     let (_, traced) = app::load_context_dump(&file, None).unwrap();
     AppState::from_runtime_with_extensions(preloaded(traced), builtin()).unwrap();
 }

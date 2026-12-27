@@ -7,7 +7,7 @@ use metatorio_native::{
     session::{Dialog, Session},
 };
 use metatorio_runtime::Runtime;
-use metatorio_shell::app::load_context_dump;
+use metatorio_shell::app::AppState;
 use std::{
     error::Error,
     path::{Path, PathBuf},
@@ -155,7 +155,7 @@ fn load_project(
     options: Options,
     sample: impl FnOnce() -> Option<PathBuf>,
     pick: impl FnOnce() -> Option<PathBuf>,
-) -> Result<Option<Runtime>, Box<dyn Error>> {
+) -> Result<Option<AppState>, Box<dyn Error>> {
     if options.rows.is_some_and(|n| n < 3) {
         return Err("--rows 至少为 3".into());
     }
@@ -173,19 +173,16 @@ fn load_project(
     {
         return Err("上下文 ID 不能为空".into());
     }
-    let (id, store) = load_context_dump(&dump, options.context_id.as_deref())
-        .map_err(|e| format!("{} · {e}", dump.display()))?;
-    let mut runtime = if demo {
+    let runtime = if demo {
         Runtime::from_document(options.rows.map_or_else(scenario::demo, scenario::document))?
     } else {
         Runtime::new()
     };
-    runtime.install_context(id.clone(), store);
-    runtime.set_active_context(Some(id));
-    if let Some(path) = options.project {
-        runtime.load_document_file(path)?;
-    }
-    Ok(Some(runtime))
+    Ok(Some(AppState::from_runtime(runtime)?.with_local_dump(
+        &dump,
+        options.context_id.as_deref(),
+        options.project.as_deref(),
+    )?))
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -194,7 +191,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let projects = if options.processes || profile.is_some() {
         None
     } else {
-        let Some(runtime) = load_project(
+        let Some(state) = load_project(
             options,
             || {
                 repository_dump(
@@ -212,7 +209,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         else {
             return Ok(());
         };
-        Some(runtime)
+        Some(state)
     };
     let workers = projects
         .as_ref()
@@ -238,8 +235,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             configure(&cc.egui_ctx);
             let workspace = if let Some((dump, capture)) = profile {
                 Workspace::Profiles(Box::new(ProfilePanel::open(dump, capture)))
-            } else if let Some((runtime, handle)) = project_host {
-                let mut session = Session::new(runtime, &cc.egui_ctx, handle)?;
+            } else if let Some((state, handle)) = project_host {
+                let mut session = Session::from_state(state, &cc.egui_ctx, handle)?;
                 if let Some(first) = session.first_scope() {
                     session.send(first.solve());
                 }
@@ -302,8 +299,13 @@ mod tests {
         assert!(load_project(options(), || None, || None).unwrap().is_none());
         let empty = load_project(options(), || None, pick).unwrap().unwrap();
         let id = metatorio_shell::profiles::context_id(raw);
-        assert_eq!(empty.active_context(), Some(id.as_str()));
-        assert_eq!(empty.state().project_rows().len(), 0);
+        empty
+            .try_read(|r| {
+                assert_eq!(r.active_context(), Some(id.as_str()));
+                assert_eq!(r.state().project_rows().len(), 0);
+            })
+            .unwrap()
+            .unwrap();
 
         let imported = load_project(
             Options {
@@ -315,13 +317,23 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert_eq!(imported.state().project_rows().len(), 1);
-        assert_eq!(
-            imported.state().project_rows().next().unwrap().name(),
-            "铁板联合生产"
-        );
+        imported
+            .try_read(|r| {
+                assert_eq!(r.state().project_rows().len(), 1);
+                assert_eq!(
+                    r.state().project_rows().next().unwrap().name(),
+                    "铁板联合生产"
+                );
+            })
+            .unwrap()
+            .unwrap();
         let example = load_project(options(), pick, never).unwrap().unwrap();
-        assert_eq!(example.state().project_rows().len(), 1);
+        assert_eq!(
+            example
+                .try_read(|r| r.state().project_rows().len())
+                .unwrap(),
+            Some(1)
+        );
         let invalid = Options {
             dump: Some(temp.path().join("missing.json")),
             ..options()

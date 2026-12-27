@@ -121,7 +121,7 @@ impl Session {
         ctx: &Context,
         workers: tokio::runtime::Handle,
     ) -> Result<Self, String> {
-        Self::build(runtime, ctx, workers, AppState::from_runtime)
+        Self::from_state(AppState::from_runtime(runtime)?, ctx, workers)
     }
 
     /// Embed a private game/editor configuration without setting global
@@ -132,18 +132,20 @@ impl Session {
         workers: tokio::runtime::Handle,
         extensions: metatorio_shell::extensions::Extensions,
     ) -> Result<Self, String> {
-        Self::build(runtime, ctx, workers, move |r| {
-            AppState::from_runtime_with_extensions(r, extensions)
-        })
+        Self::from_state(
+            AppState::from_runtime_with_extensions(runtime, extensions)?,
+            ctx,
+            workers,
+        )
     }
 
-    fn build(
-        runtime: Runtime,
+    /// Adopt the prepared workspace, including the exact installation that
+    /// built its prototype catalogs. No providers are discovered here.
+    pub fn from_state(
+        state: AppState,
         ctx: &Context,
         workers: tokio::runtime::Handle,
-        state: impl FnOnce(Runtime) -> Result<AppState, String>,
     ) -> Result<Self, String> {
-        let state = state(runtime)?;
         let (view, editor) = state
             .try_read(|runtime| {
                 let view = View::capture(runtime);
