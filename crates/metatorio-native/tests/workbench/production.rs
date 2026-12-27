@@ -213,7 +213,11 @@ fn an_installed_module_can_be_removed_without_its_machine_or_catalogue() {
                 slot: 0,
                 module: None,
             };
-            apply(&mut f, &mut rt, scope.edit(M, MechanicAction::Module(clear)));
+            apply(
+                &mut f,
+                &mut rt,
+                scope.edit(M, MechanicAction::Module(clear)),
+            );
             assert_eq!(installed(&rt, scope), &modules[1..]);
             assert_eq!(installed(&rt, other), modules);
             rt.undo().unwrap();

@@ -225,7 +225,10 @@ fn native_archive_uses_the_same_single_read_of_labels_as_its_revision() {
     let replay = evaluate(&recovered.catalog, Mode::Preview, false).unwrap();
     assert_eq!(replay.revision(), recovered.revision);
     assert_eq!(recovered.source, SOURCE);
-    let Outcome::Preview { rows, activities, .. } = replay.outcome() else {
+    let Outcome::Preview {
+        rows, activities, ..
+    } = replay.outcome()
+    else {
         panic!()
     };
     assert_eq!(rows[0].unit, "kg/s");
