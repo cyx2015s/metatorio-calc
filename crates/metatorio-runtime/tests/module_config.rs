@@ -41,6 +41,11 @@ fn runtime() -> Runtime {
 
 fn open(document: AppDocument) -> Runtime {
     let mut rt = Runtime::from_document(document).unwrap();
+    install_data(&mut rt);
+    rt
+}
+
+fn install_data(rt: &mut Runtime) {
     let store = PrototypeStore::load(&json!({
         "quality": {
             "normal":{"level":0,"next":"rare"},
@@ -68,7 +73,13 @@ fn open(document: AppDocument) -> Runtime {
             "allowed_module_categories":["boost"],"allowed_effects":["speed"]}}
     })).unwrap();
     rt.install_context("game".into(), store);
-    rt
+}
+
+fn try_offline(rt: &Runtime, edit: AppMessage) {
+    // Independent edit against the same committed rows, without a game catalog.
+    let mut offline = Runtime::new();
+    offline.state = rt.state.clone();
+    offline.dispatch(edit).unwrap();
 }
 
 fn config() -> ModuleConfig {
@@ -373,10 +384,10 @@ fn single_tower_edits_observe_capacity_and_allow_repair_of_legacy_overloads() {
     // data with an overfilled row and repair it gradually, without clearing it.
     let mut rt = runtime();
     rt.dispatch(replace(3, config())).unwrap();
-    let mut offline = Runtime::from_document(rt.state.read_snapshot().export_document()).unwrap();
-    offline.dispatch(edit(3, units(1))).unwrap();
-    offline.dispatch(edit(3, quantity(0, 6))).unwrap();
-    rt.state = offline.state;
+    rt.remove_context("game");
+    rt.dispatch(edit(3, units(1))).unwrap();
+    rt.dispatch(edit(3, quantity(0, 6))).unwrap();
+    install_data(&mut rt);
     rt.dispatch(edit(3, units(2))).unwrap();
     rt.dispatch(edit(3, quantity(0, 4))).unwrap();
     reject(&mut rt, edit(3, quantity(0, 5)));
@@ -434,10 +445,7 @@ fn legacy_plan_commands_observe_the_resolvers_actual_input_shape() {
     reject(&mut rt, set(SingleColumnDense, towers.clone()));
     towers.beacons.truncate(1);
     reject(&mut rt, set(SingleColumnDense, towers.clone()));
-    let mut offline = Runtime::from_document(rt.state.read_snapshot().export_document()).unwrap();
-    offline
-        .dispatch(set(SingleColumnDense, towers.clone()))
-        .unwrap();
+    try_offline(&rt, set(SingleColumnDense, towers.clone()));
     towers.beacons[0].modules.truncate(1);
     rt.dispatch(set(SingleColumnDense, towers.clone())).unwrap();
     reject(
@@ -492,9 +500,9 @@ fn new_input_is_complete_but_legacy_documents_still_have_defaults() {
 
 #[test]
 fn no_data_allows_only_identical_or_empty_replacements() {
-    let mut rt = runtime();
-    rt.dispatch(replace(3, config())).unwrap();
-    let mut offline = Runtime::from_document(rt.state.read_snapshot().export_document()).unwrap();
+    let mut offline = runtime();
+    offline.dispatch(replace(3, config())).unwrap();
+    offline.remove_context("game");
     let equal = offline.dispatch(replace(3, config())).unwrap();
     assert!(!equal.changed);
     reject(&mut offline, replace(5, config()));
@@ -540,8 +548,7 @@ fn switching_to_automatic_layout_must_not_discard_custom_towers_or_extra_modules
     rt.dispatch(plan(0, towers.clone())).unwrap();
     // Four modules fit across two towers but not in one automatic template.
     reject(&mut rt, switch(DualColumnSandwich));
-    let mut offline = Runtime::from_document(rt.state.read_snapshot().export_document()).unwrap();
-    offline.dispatch(switch(SingleColumnDense)).unwrap();
+    try_offline(&rt, switch(SingleColumnDense));
     towers.beacons[0].modules.truncate(1);
     rt.dispatch(plan(0, towers)).unwrap();
     let before = rt.state.read_snapshot();

@@ -25,28 +25,35 @@ fn game() -> PrototypeStore {
     }))
     .unwrap()
 }
-fn setup() -> Runtime {
-    let doc = serde_json::from_value(json!({"projects":[{"id":1,"context_id":"game",
-       "settings":{"quality_limit":"normal","all_accessible":false},
-       "factories":[{"id":2,"strict_source":true,
-          "targets":[{"id":4,"flow":{"Item":q("part","normal")},"amount":1.0}],
-          "external_inputs":[{"id":5,"flow":{"Item":q("ore","normal")},"penalty":1.0},
-              {"id":6,"flow":"Electricity","penalty":0.0}]}]}]}))
-    .unwrap();
-    let mut r = Runtime::from_document(doc).unwrap();
-    r.install_context("game".into(), game());
-    for node in [
+fn base_document() -> AppDocument {
+    let milestones = [
         Accessible::Item("ore".into()),
         Accessible::Item("part".into()),
         Accessible::Entity("assembler".into()),
         Accessible::Recipe("part".into()),
-    ] {
+    ]
+    .map(|node| Milestone {
+        node,
+        unlocked: true,
+    });
+    serde_json::from_value(json!({"projects":[{"id":1,"context_id":"game",
+       "settings":{"quality_limit":"normal","all_accessible":false,"milestones":milestones},
+       "factories":[{"id":2,"strict_source":true,
+          "targets":[{"id":4,"flow":{"Item":q("part","normal")},"amount":1.0}],
+          "external_inputs":[{"id":5,"flow":{"Item":q("ore","normal")},"penalty":1.0},
+              {"id":6,"flow":"Electricity","penalty":0.0}]}]}]}))
+    .unwrap()
+}
+
+fn setup() -> Runtime {
+    let mut doc = base_document();
+    let milestones = std::mem::take(&mut doc.projects[0].settings.milestones);
+    let mut r = Runtime::from_document(doc).unwrap();
+    r.install_context("game".into(), game());
+    for Milestone { node, unlocked } in milestones {
         r.dispatch(AppMessage::Project {
             project: P,
-            action: ProjectAction::AddMilestone {
-                node,
-                unlocked: true,
-            },
+            action: ProjectAction::AddMilestone { node, unlocked },
         })
         .unwrap();
     }
@@ -136,7 +143,7 @@ fn world_quality_inputs_match_the_original_file_without_changing_it() {
         "other-factory",
         "located",
     ] {
-        let mut doc = setup().state.read_snapshot().export_document();
+        let mut doc = base_document();
         let p = &mut doc.projects[0];
         let rare = q("gain", "rare");
         match path {
@@ -243,7 +250,7 @@ fn cleanup_and_planning_carry_the_effective_floor_as_one_history_step() {
     use metatorio_runtime::analysis::AnalysisScope;
     for universe in [false, true] {
         for cleanup in [true, false] {
-            let mut doc = setup().state.read_snapshot().export_document();
+            let mut doc = base_document();
             let p = &mut doc.projects[0];
             let old = json!({"type":"recipe","machine":q("assembler","rare"),"recipe":q("part","normal")});
             let scope = if universe {
@@ -269,9 +276,9 @@ fn cleanup_and_planning_carry_the_effective_floor_as_one_history_step() {
             let mut r = Runtime::from_document(doc.clone()).unwrap();
             r.install_context("game".into(), game());
             let effective = |r: &Runtime| {
-                r.project_settings_snapshot(P)
+                r.state
+                    .resolved_inputs(P, None, r.context_store(P).unwrap())
                     .unwrap()
-                    .project_doc
                     .settings
                     .quality_limit
             };
@@ -298,18 +305,12 @@ fn cleanup_and_planning_carry_the_effective_floor_as_one_history_step() {
             assert_eq!(r.state.revision, 1);
             assert!(r.state.read_scope(P, scope).unwrap().is_empty());
             assert_eq!(stored_limit(&r), Some("rare"));
-            let after = r.state.read_snapshot();
-            assert_eq!(
-                after.export_project(P).unwrap().factories[0],
-                doc.projects[0].factories[0]
-            );
+            let after = r.state.read_snapshot().export_document();
+            assert_eq!(after.projects[0].factories[0], doc.projects[0].factories[0]);
             r.state.undo().unwrap();
             assert_eq!(r.state.read_snapshot().export_document(), doc);
             r.state.redo().unwrap();
-            assert_eq!(
-                r.state.read_snapshot().export_document(),
-                after.export_document()
-            );
+            assert_eq!(r.state.read_snapshot().export_document(), after);
         }
     }
 }
@@ -363,7 +364,6 @@ fn stored_limit(r: &Runtime) -> Option<&str> {
 }
 
 fn assert_peers(r: &Runtime, result: &DispatchResult, expected: Option<&str>, advanced: bool) {
-    let frame = r.state.read_snapshot();
     for scope in [
         Scope::Factory(F),
         Scope::Universe(U),
@@ -380,7 +380,7 @@ fn assert_peers(r: &Runtime, result: &DispatchResult, expected: Option<&str>, ad
             if detached { Some("normal") } else { expected }
         );
         let version = if changed { result.revision } else { 0 };
-        let table = frame.scope(P, scope).unwrap();
+        let table = r.state.read_scope(P, scope).unwrap();
         assert_eq!(table.solve_version(), version);
         assert_eq!(table.planning_version(), version);
         let command = match scope {
@@ -563,8 +563,8 @@ fn display_edits_do_not_persist_an_implicit_floor_in_another_scope() {
     for local in [false, true] {
         let mut r = implicit_runtime(true, local);
         r.install_context("game".into(), game());
-        let before = r.state.read_snapshot();
-        let original = before.export_project(P).unwrap();
+        let before = r.state.read_snapshot().export_document();
+        let original = &before.projects[0];
         let source = r.universe_snapshot_inputs(P, UniverseId(5)).unwrap();
         let key = fields::TimeScale::KEY;
         for action in [
@@ -587,15 +587,12 @@ fn display_edits_do_not_persist_an_implicit_floor_in_another_scope() {
                 command,
                 RuntimeCommand::Recompute { .. } | RuntimeCommand::RecomputeUniverse { .. }
             )));
-            let saved = r.state.read_snapshot().export_project(P).unwrap();
+            let saved = r.state.export_project(P).unwrap();
             assert_eq!(saved.settings, original.settings);
             assert_eq!(saved.universes, original.universes);
             assert!(r.universe_document_matches(&source));
         }
-        assert_eq!(
-            r.state.read_snapshot().export_document(),
-            before.export_document()
-        );
+        assert_eq!(r.state.read_snapshot().export_document(), before);
     }
 }
 

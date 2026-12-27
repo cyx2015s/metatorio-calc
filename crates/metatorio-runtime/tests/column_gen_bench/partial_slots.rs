@@ -2,7 +2,7 @@
 //! A comparison of the two planners alone would miss a shared enumeration bug.
 
 use super::*;
-use metatorio_core::Mechanic;
+use metatorio_runtime::MechanicKind;
 
 #[test]
 fn vanilla_gears_can_prefer_partial_modules_or_an_empty_beaconed_machine() {
@@ -56,14 +56,16 @@ fn vanilla_gears_can_prefer_partial_modules_or_an_empty_beaconed_machine() {
                     panic!("gear plan failed: {:?}", result.status);
                 };
                 assert!((cost - expected).abs() < 1e-8, "{cost} != {expected}");
-                let saved = rt.document_for_save(ProjectId(1)).unwrap();
-                let entries = &saved.projects[0].factories[0].mechanics;
-                assert!(entries.iter().any(|entry| {
-                    matches!(&entry.mechanic, Mechanic::Recipe(r)
-                    if entry.enabled && r.recipe == id("iron-gear-wheel")
-                    && r.machine == id("assembling-machine-3")
-                    && r.module_config.modules == vec![id("productivity-module-3"); fill]
-                    && r.module_config.beacons.len() == usize::from(plates == 0.))
+                assert!(bench_factory(&rt).rows().any(|row| {
+                    let recipe = row.local().unwrap();
+                    row.enabled
+                        && recipe.kind == MechanicKind::Recipe
+                        && recipe.recipe == Some(&id("iron-gear-wheel"))
+                        && recipe.machine == Some(&id("assembling-machine-3"))
+                        && recipe.modules.is_some_and(|cfg| {
+                            cfg.modules == vec![id("productivity-module-3"); fill]
+                                && cfg.beacons.len() == usize::from(plates == 0.)
+                        })
                 }));
             };
             with_full_enumeration(run);

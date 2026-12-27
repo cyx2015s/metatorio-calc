@@ -1,7 +1,10 @@
 use super::*;
 use metatorio_core::{AccessibilityOptions, Mechanic, compute_accessibility};
 use metatorio_data::profile;
-use metatorio_runtime::{auto_plan::best_modules, solve::factory_candidates};
+use metatorio_runtime::{
+    MechanicKind, auto_plan::best_modules, settings::fields::EnumerateBeacons,
+    solve::factory_candidates,
+};
 use serde_json::json;
 
 #[test]
@@ -96,14 +99,17 @@ fn scripted_beacon_changes_the_machine_shortlist_without_using_a_slot() {
                     (cost - 1.).abs() < 1e-10,
                     "expected one machine, got {cost}"
                 );
-                let saved = rt.document_for_save(project).unwrap();
-                let entries = &saved.projects[0].factories[0].mechanics;
-                assert!(entries.iter().any(|entry| matches!(
-                    &entry.mechanic, Mechanic::Recipe(r)
-                    if entry.enabled && r.recipe.id == target && r.machine.id == expected
-                        && r.module_config.modules == vec![IdWithQuality::from("ordinary"); slots]
-                        && r.module_config.beacons.is_empty()
-                )));
+                assert!(bench_factory(&rt).rows().any(|row| {
+                    let recipe = row.local().unwrap();
+                    row.enabled
+                        && recipe.kind == MechanicKind::Recipe
+                        && recipe.recipe.is_some_and(|r| r.id == target)
+                        && recipe.machine.is_some_and(|m| m.id == expected)
+                        && recipe.modules.is_some_and(|cfg| {
+                            cfg.modules == vec![IdWithQuality::from("ordinary"); slots]
+                                && cfg.beacons.is_empty()
+                        })
+                }));
             };
             with_full_enumeration(run);
             run();
@@ -210,8 +216,12 @@ fn script_only_module_inside_a_buildable_tower_cannot_poison_the_full_model() {
                     assert!(notes[0].contains("插件塔方案 1 未参与规划"));
                     assert!(notes[0].contains("bonus") && notes[0].contains("脚本"));
                 }
-                let saved = rt.document_for_save(ProjectId(1)).unwrap();
-                assert_eq!(saved.projects[0].planning.enumerate_beacons, plans);
+                assert_eq!(
+                    rt.state
+                        .setting::<EnumerateBeacons>(ProjectId(1), None)
+                        .unwrap(),
+                    &plans
+                );
             };
             with_full_enumeration(run);
             run();

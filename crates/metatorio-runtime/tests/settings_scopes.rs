@@ -2,7 +2,7 @@
 //! solutions, prepared plans, edit lifetimes and visibility use one fixture.
 use metatorio_core::{Accessible, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::settings::{SettingField as _, fields};
+use metatorio_runtime::settings::{SettingField, fields};
 use metatorio_runtime::{analysis::AnalysisScope as Scope, *};
 use serde_json::json;
 
@@ -93,9 +93,11 @@ fn tech(level: u32) -> ProjectAction {
 fn effective(r: &Runtime, target: Scope) -> ProjectSnapshot {
     r.settings_snapshot(P, Some(target)).unwrap()
 }
+fn setting<F: SettingField>(r: &Runtime, target: Scope) -> &F::Value {
+    r.state.setting::<F>(P, Some(target)).unwrap()
+}
 fn stamps(r: &Runtime) -> [u64; 3] {
-    let frame = r.state.read_snapshot();
-    [A, B, U].map(|s| frame.scope(P, s).unwrap().solve_version())
+    [A, B, U].map(|s| r.state.read_scope(P, s).unwrap().solve_version())
 }
 fn requests(receipt: &DispatchResult) -> Vec<Scope> {
     receipt
@@ -112,13 +114,14 @@ fn requests(receipt: &DispatchResult) -> Vec<Scope> {
 #[test]
 fn every_field_can_be_detached_and_reattached_without_invalidating_unchanged_lps() {
     let mut r = setup();
-    let start = r.state.read_snapshot();
-    let p = start.export_project(P).unwrap();
+    let start = r.state.read_snapshot().export_document();
+    let p = &start.projects[0];
     let keys = SettingKey::ALL;
-    let count = |v: serde_json::Value| v.as_object().unwrap().len();
+    let settings = json!(p.settings);
+    let planning = json!(p.planning);
     assert_eq!(
         keys.len(),
-        count(json!(p.settings)) + count(json!(p.planning))
+        settings.as_object().unwrap().len() + planning.as_object().unwrap().len()
     );
     for scope in [A, U] {
         let message = localize(scope, keys);
@@ -137,18 +140,14 @@ fn every_field_can_be_detached_and_reattached_without_invalidating_unchanged_lps
         for key in keys {
             let encoded = serde_json::to_value(key).unwrap();
             let field = encoded.as_str().unwrap();
-            let expected = if let Some(value) = json!(p.settings).get(field) {
-                value.clone()
-            } else {
-                json!(p.planning)[field].clone()
-            };
+            let expected = settings.get(field).or_else(|| planning.get(field)).unwrap();
             let entry = wire
                 .as_array()
                 .unwrap()
                 .iter()
                 .find(|entry| entry["field"] == field)
                 .unwrap();
-            assert_eq!(entry.get("value"), Some(&expected), "{field}");
+            assert_eq!(entry.get("value"), Some(expected), "{field}");
         }
         assert_eq!(
             *layer,
@@ -157,16 +156,10 @@ fn every_field_can_be_detached_and_reattached_without_invalidating_unchanged_lps
         assert!(!r.dispatch(message).unwrap().changed);
         let undo = r.state.undo().unwrap();
         assert_eq!(requests(&undo), []);
-        assert_eq!(
-            r.state.read_snapshot().export_document(),
-            start.export_document()
-        );
+        assert_eq!(r.state.read_snapshot().export_document(), start);
         r.state.redo().unwrap();
         r.dispatch(inherit(scope, keys)).unwrap();
-        assert_eq!(
-            r.state.read_snapshot().export_document(),
-            start.export_document()
-        );
+        assert_eq!(r.state.read_snapshot().export_document(), start);
         assert_eq!(stamps(&r), [0, 0, 0]);
     }
 }
@@ -360,15 +353,9 @@ fn only_followers_observe_project_updates_including_history_and_paused_calculati
     assert!(!r.document_matches(&a_before));
     let reset = r.dispatch(inherit(A, &fields)).unwrap();
     assert_eq!(requests(&reset), [A]);
-    assert_eq!(
-        effective(&r, A).project_doc.settings.infinite_levels[0].level,
-        7
-    );
+    assert_eq!(setting::<fields::InfiniteLevels>(&r, A)[0].level, 7);
     r.state.undo().unwrap();
-    assert_eq!(
-        effective(&r, A).project_doc.settings.infinite_levels[0].level,
-        10
-    );
+    assert_eq!(setting::<fields::InfiniteLevels>(&r, A)[0].level, 10);
     assert_eq!(
         r.state
             .read_project(P)
@@ -439,6 +426,7 @@ fn interleaved_catalog_queries_match_a_cold_start_even_for_the_same_project_id()
     r.dispatch(edit(A, unlock)).unwrap();
     r.dispatch(edit(U, ProjectAction::SetAllAccessible { enabled: true }))
         .unwrap();
+    let source = r.state.read_snapshot().export_document();
     for targets in [[U, B, A], [A, B, U], [B, U, A]] {
         for target in targets {
             let snap = effective(&r, target);
@@ -447,7 +435,7 @@ fn interleaved_catalog_queries_match_a_cold_start_even_for_the_same_project_id()
             let cold =
                 solve::make_game_state_with_accessibility(&snap.store, &snap.project_doc, &access);
             let mut copy = setup();
-            copy.state = RuntimeState::new(r.state.read_snapshot().export_document()).unwrap();
+            copy.state = RuntimeState::new(source.clone()).unwrap();
             let isolated = effective(&copy, target).resolve_accessibility();
             assert_eq!(isolated.accessible(), access.accessible());
             assert!(r.cache_accessibility_if_current(&snap, access.clone()));
@@ -472,16 +460,13 @@ fn interleaved_catalog_queries_match_a_cold_start_even_for_the_same_project_id()
         ProjectAction::RemoveMilestone { node: ore.clone() },
     ))
     .unwrap();
-    assert!(effective(&r, A).project_doc.settings.milestones.is_empty());
+    assert!(setting::<fields::Milestones>(&r, A).is_empty());
     assert!(!r.cache_accessibility_if_current(&stale, stale.resolve_accessibility()));
-    assert_eq!(
-        effective(&r, B).project_doc.settings.milestones[0].node,
-        ore
-    );
+    assert_eq!(setting::<fields::Milestones>(&r, B)[0].node, ore);
     r.dispatch(edit(A, ProjectAction::SetDefaultMilestones))
         .unwrap();
     assert_eq!(
-        effective(&r, A).project_doc.settings.milestones[0].node,
+        setting::<fields::Milestones>(&r, A)[0].node,
         Accessible::Item("science".into())
     );
     r.dispatch(inherit(A, &[fields::Milestones::KEY])).unwrap();
@@ -596,26 +581,19 @@ fn local_preservation_and_candidate_settings_are_used_by_both_publication_paths(
             }),
         ))
         .unwrap();
-        let actual = effective(&r, s);
         assert_eq!(
-            actual.project_doc.planning.enumerate_modules,
+            setting::<fields::EnumerateModules>(&r, s).as_slice(),
             [IdWithQuality::from("boost")]
         );
-        assert!(
-            effective(&r, B)
-                .project_doc
-                .planning
-                .enumerate_modules
-                .is_empty()
-        );
+        assert!(setting::<fields::EnumerateModules>(&r, B).is_empty());
         let a = r.solve_snapshot_inputs(P, FactoryId(3)).unwrap();
         r.dispatch(edit(
             s,
             ProjectAction::Planning(PlanningAction::SetAlternativeCount { count: 1 }),
         ))
         .unwrap();
-        assert_eq!(effective(&r, s).project_doc.planning.alternative_count, 1);
-        assert_eq!(effective(&r, B).project_doc.planning.alternative_count, 3);
+        assert_eq!(*setting::<fields::AlternativeCount>(&r, s), 1);
+        assert_eq!(*setting::<fields::AlternativeCount>(&r, B), 3);
         assert!(r.document_matches(&a));
     }
 }
@@ -673,10 +651,7 @@ fn external_editors_can_use_the_same_field_address_for_a_single_write_and_a_batc
         &mut r,
         serde_json::json!({"set":{"set-infinite-tech-level":{"level":{"tech":"efficiency","level":5}}}}),
     );
-    assert_eq!(
-        effective(&r, A).project_doc.settings.infinite_levels[0].level,
-        5
-    );
+    assert_eq!(setting::<fields::InfiniteLevels>(&r, A)[0].level, 5);
     send(
         &mut r,
         serde_json::json!({"inherit":{"fields":["quality_limit","infinite_levels"]}}),

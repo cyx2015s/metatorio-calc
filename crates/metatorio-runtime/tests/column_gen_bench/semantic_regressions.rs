@@ -762,14 +762,19 @@ fn preserving_disabled_mechanic_excludes_it_from_pricing() {
                 let mut rt = Runtime::from_document(doc.clone()).unwrap();
                 rt.install_context("bench".into(), store.clone());
                 let result = rt.auto_plan(ProjectId(1), FactoryId(2));
-                let saved = rt.document_for_save(ProjectId(1)).unwrap();
-                let entries = &saved.projects[0].factories[0].mechanics;
+                let factory = bench_factory(&rt);
                 let original = &doc.projects[0].factories[0].mechanics[0];
-                assert!(entries.contains(original), "disabled entry was modified");
+                let config = original.mechanic.components();
                 assert!(
-                    entries
-                        .iter()
-                        .all(|e| !e.enabled || e.mechanic != original.mechanic),
+                    factory.rows().any(|e| e.id == original.id
+                        && e.enabled == original.enabled
+                        && e.local() == Some(config)),
+                    "disabled entry was modified"
+                );
+                assert!(
+                    factory
+                        .rows()
+                        .all(|e| !e.enabled || e.local() != Some(config)),
                     "disabled configuration was regenerated"
                 );
                 result.map(|s| match s.status {

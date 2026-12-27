@@ -7,13 +7,14 @@ use metatorio_runtime::{
     id::{FactoryId, ProjectId, UniverseId},
     message::{AppMessage, RuntimeCommand},
     solve::Runtime,
-    state::read::{ReadScope, ReadSnapshot},
+    state::read::ReadScope,
 };
 use serde_json::{Value, json};
 
-fn universe_rows(frame: &ReadSnapshot) -> ReadScope<'_> {
-    frame
-        .scope(ProjectId(1), AnalysisScope::Universe(UniverseId(3)))
+fn universe_rows(runtime: &Runtime) -> ReadScope<'_> {
+    runtime
+        .state
+        .read_scope(ProjectId(1), AnalysisScope::Universe(UniverseId(3)))
         .unwrap()
 }
 fn setup(factory: Value, universe: Value) -> Runtime {
@@ -129,11 +130,11 @@ fn edit_side_effects_parity() {
             RuntimeCommand::RecomputeUniverse { project, universe }
         ]
     );
-    let current = r.state.read_snapshot();
-    let ordinary = current
-        .scope(project, AnalysisScope::Factory(factory))
+    let ordinary = r
+        .state
+        .read_scope(project, AnalysisScope::Factory(factory))
         .unwrap();
-    for scope in [ordinary, universe_rows(&current)] {
+    for scope in [ordinary, universe_rows(&r)] {
         let row = scope.row(0).local().unwrap();
         assert_eq!(row.machine.unwrap().id, "assembler");
         assert_eq!(row.modules.unwrap().modules.len(), 2);
@@ -149,11 +150,8 @@ fn auto_plan_commit_parity() {
     let before = r.state.history_status();
     let result = r.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
     let after = r.state.read_snapshot();
-    let u = universe_rows(&after);
-    let original_disabled = (0..u.len()).any(|i| {
-        let row = u.row(i);
-        row.id.0 == 20 && !row.enabled
-    });
+    let u = universe_rows(&r);
+    let original_disabled = u.rows().any(|row| row.id.0 == 20 && !row.enabled);
     println!(
         "AUTO revision {} -> {}; dirty={:?}; undo {} -> {}; strict={}; original_disabled_preserved={}; report_candidates={}; status={:?}",
         rev,
@@ -184,8 +182,7 @@ fn auto_plan_commit_parity() {
         .dispatch(serde_json::from_value(json!({"scope":"history","action":"undo"})).unwrap())
         .unwrap();
     assert_eq!(undone.history.focus.unwrap().universe, Some(UniverseId(3)));
-    let frame = r.state.read_snapshot();
-    let rows = universe_rows(&frame);
+    let rows = universe_rows(&r);
     assert_eq!(rows.len(), 1);
     assert!(!rows.strict_source());
 }
@@ -293,8 +290,7 @@ fn universe_cleanup_is_one_undoable_commit_and_keeps_tiny_support() {
         )
         .unwrap();
     assert_eq!(runtime.state.revision, revision + 1);
-    let frame = runtime.state.read_snapshot();
-    let rows = universe_rows(&frame);
+    let rows = universe_rows(&runtime);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows.row_id(0), Some(metatorio_runtime::MechanicId(20)));
     runtime
@@ -345,7 +341,7 @@ fn headless_cleanup_executes_the_universe_command() {
         effect,
         metatorio_runtime::solve::CommandEffect::Mutated
     ));
-    assert_eq!(universe_rows(&runtime.state.read_snapshot()).len(), 1);
+    assert_eq!(universe_rows(&runtime).len(), 1);
     runtime
         .dispatch(serde_json::from_value(json!({"scope":"history","action":"undo"})).unwrap())
         .unwrap();
