@@ -86,7 +86,8 @@ fn a_project_can_research_an_independent_route_but_cannot_reopen_a_retired_grant
     runtime.install_context(context.clone(), build(&[plan]));
     assert!(unlocked(&runtime, SHARED));
     assert!(!unlocked(&runtime, EXCLUSIVE));
-    assert!(!runtime.cache_accessibility_if_current(&observed, observed.resolve_accessibility()));
+    observed.resolve_accessibility();
+    assert!(!runtime.cache_accessibility_if_current(&observed));
     edit(
         &mut runtime,
         ProjectAction::SetMilestoneUnlocked {

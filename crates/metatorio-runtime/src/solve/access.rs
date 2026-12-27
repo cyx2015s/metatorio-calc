@@ -57,13 +57,19 @@ impl Cache {
 }
 
 impl Runtime {
-    /// Publish a calculation under its original inputs. In particular a
-    /// factory-local milestone set cannot populate the project default.
-    pub fn cache_accessibility_if_current(
-        &self,
-        snapshot: &ProjectSnapshot,
-        accessibility: Accessibility,
-    ) -> bool {
+    /// Publish only the value computed from this snapshot. The caller
+    /// cannot pair a factory's guard with an unrelated reachability set.
+    /// Never enter a cold initializer while holding the runtime lock.
+    ///
+    /// ```compile_fail,E0061
+    /// fn mix(r: &metatorio_runtime::Runtime, a: &metatorio_runtime::ProjectSnapshot, b: &metatorio_runtime::ProjectSnapshot) {
+    ///     r.cache_accessibility_if_current(b, a.resolve_accessibility());
+    /// }
+    /// ```
+    pub fn cache_accessibility_if_current(&self, snapshot: &ProjectSnapshot) -> bool {
+        let Some(accessibility) = snapshot.accessibility.get() else {
+            return false;
+        };
         if self.workspace_id() != snapshot.session
             || self.state.revision != snapshot.revision
             || self.accessibility_epoch.load(Ordering::SeqCst) != snapshot.accessibility_epoch
@@ -77,7 +83,7 @@ impl Runtime {
         self.accessibilities
             .lock()
             .unwrap()
-            .insert(snapshot, accessibility);
+            .insert(snapshot, accessibility.clone());
         true
     }
 }

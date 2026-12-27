@@ -98,6 +98,11 @@ impl AnalysisSnapshot {
         }
     }
 
+    /// Resolved settings, installed game and target share one publication.
+    pub fn inputs(&self) -> (&ProjectSnapshot, AnalysisScope) {
+        self.source().inputs()
+    }
+
     pub(crate) fn current_at(&self, runtime: &Runtime, sealed: Option<InputVersion>) -> bool {
         self.source().current(runtime, sealed)
     }
@@ -130,7 +135,6 @@ pub struct PreparedAutoPlan {
     source: FixedSnapshot<AnalysisSnapshot>,
     rows: crate::state::ProductionPlan,
     report: AutoPlanReport,
-    accessibility: Accessibility,
 }
 
 /// Keep the original snapshot alive until the caller has released the write
@@ -149,7 +153,7 @@ impl FixedSnapshot<AnalysisSnapshot> {
         progress: impl FnMut(AutoPlanProgress),
     ) -> Result<PreparedAutoPlan, RuntimeError> {
         use crate::state::ProductionPlan;
-        let (input, _) = self.source().inputs();
+        let (input, _) = self.inputs();
         let accessibility = input.resolve_accessibility();
         let (rows, report) = match &*self {
             AnalysisSnapshot::Factory(f) => {
@@ -165,7 +169,6 @@ impl FixedSnapshot<AnalysisSnapshot> {
             source: self,
             rows,
             report,
-            accessibility,
         })
     }
 }
@@ -177,15 +180,14 @@ impl PreparedAutoPlan {
             source,
             rows,
             report,
-            accessibility,
         } = self;
-        let (input, _) = source.source().inputs();
+        let (input, _) = source.inputs();
         if !source.current(runtime) {
             return Err(RuntimeError::InvalidOperation(
                 "规划期间工厂、项目设置或游戏数据已变化，已放弃本次回写，请重试",
             ));
         }
-        runtime.cache_accessibility_if_current(input, accessibility);
+        runtime.cache_accessibility_if_current(input);
         let written = runtime
             .state
             .commit_plan(input.project, rows, &input.store, None)?;
@@ -199,7 +201,7 @@ impl PreparedAutoPlan {
 
 impl CommittedAutoPlan {
     pub fn inputs(&self) -> (&ProjectSnapshot, AnalysisScope) {
-        self.source.source().inputs()
+        self.source.inputs()
     }
 }
 
@@ -213,7 +215,7 @@ impl FixedSnapshot<AnalysisSnapshot> {
         RuntimeError,
     > {
         use crate::{analysis::PlanColumn, state::ProductionPlan};
-        let (snapshot, scope) = self.source().inputs();
+        let (snapshot, scope) = self.inputs();
         let project = snapshot.project;
         let mismatch = || RuntimeError::InvalidOperation("前沿折点包含其他类型工厂的候选");
         let plan = match (scope, rows) {

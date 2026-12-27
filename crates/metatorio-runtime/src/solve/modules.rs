@@ -13,7 +13,6 @@ pub struct BestModulesTask {
 pub struct PreparedBestModules {
     inputs: FixedSnapshot<ProjectSnapshot>,
     target: Option<AnalysisScope>,
-    accessibility: Accessibility,
     modules: Vec<IdWithQuality>,
 }
 
@@ -69,7 +68,6 @@ impl BestModulesTask {
         Ok(PreparedBestModules {
             inputs,
             target: self.target,
-            accessibility,
             modules,
         })
     }
@@ -100,7 +98,7 @@ impl PreparedBestModules {
     }
 
     pub(super) fn commit(&self, runtime: &mut Runtime) -> Result<DispatchResult, RuntimeError> {
-        runtime.cache_accessibility_if_current(&self.inputs, self.accessibility.clone());
+        runtime.cache_accessibility_if_current(&self.inputs);
         let project = self.inputs.project;
         let store = &self.inputs.store;
         match self.target {

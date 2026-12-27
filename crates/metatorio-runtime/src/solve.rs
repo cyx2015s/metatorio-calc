@@ -1,5 +1,5 @@
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::{collections::HashMap, sync::Arc};
 
 mod access;
@@ -601,7 +601,7 @@ impl Runtime {
     ) -> Result<Accessibility, RuntimeError> {
         let snapshot = self.project_settings_snapshot(project_id)?;
         let result = snapshot.resolve_accessibility();
-        self.cache_accessibility_if_current(&snapshot, result.clone());
+        self.cache_accessibility_if_current(&snapshot);
         Ok(result)
     }
 
@@ -614,7 +614,7 @@ impl Runtime {
     ) -> Result<ProductivityView, RuntimeError> {
         let snapshot = self.project_settings_snapshot(project_id)?;
         let accessibility = snapshot.resolve_accessibility();
-        self.cache_accessibility_if_current(&snapshot, accessibility.clone());
+        self.cache_accessibility_if_current(&snapshot);
         Ok(productivity_view(&snapshot, &accessibility))
     }
 
@@ -729,7 +729,7 @@ impl Runtime {
             .resolve()?
             .into_inner();
         let accessibility = snapshot.resolve_accessibility();
-        self.cache_accessibility_if_current(&snapshot, accessibility.clone());
+        self.cache_accessibility_if_current(&snapshot);
         snapshot
             .solve_with(&accessibility)
             .map_err(RuntimeError::InvalidValue)
@@ -897,7 +897,7 @@ impl Runtime {
             .resolve()?
             .into_inner();
         let accessibility = input.resolve_accessibility();
-        self.cache_accessibility_if_current(&input, accessibility.clone());
+        self.cache_accessibility_if_current(&input);
         input.solve_with(&accessibility)
     }
     /// 同步规划、一次性提交所选机制与严格供给，再解已提交的模型。
@@ -1455,8 +1455,28 @@ fn plan_universe(
 ///
 /// 供可达性 / 产能 / 里程碑排序等**只读重计算**在锁外执行——这些计算在
 /// 大型 mod 上下文里可能需要首次构建依赖图，不应占着 runtime 锁。
+///
+/// Even after detaching a task, its resolved settings, sources and guards
+/// stay together. Edit the World to request a different set of inputs.
+///
+/// ```compile_fail,E0594
+/// fn retarget(mut s: metatorio_runtime::ProjectSnapshot) {
+///     s.selected.settings.all_accessible = true;
+/// }
+/// ```
 #[derive(Debug, Clone)]
-pub struct ProjectSnapshot {
+pub struct ProjectSnapshot(Arc<ProjectInputs>);
+
+impl std::ops::Deref for ProjectSnapshot {
+    type Target = ProjectInputs;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// One immutable set of project inputs shared by a task and its clones.
+#[derive(Debug)]
+pub struct ProjectInputs {
     session: WorkspaceId,
     // Stable even when the detached factory rows are used for draft solves.
     target: Option<crate::analysis::AnalysisScope>,
@@ -1476,8 +1496,9 @@ pub struct ProjectSnapshot {
     /// 当可达性缓存未命中时，基于项目配置派生的计算选项。
     accessibility_options: AccessibilityOptions,
     edit_sessions: Arc<EditSessions>,
-    /// 已缓存的可达性结果；为 `None` 时需在锁外计算。
-    accessibility: Option<Accessibility>,
+    /// A hit from the bounded cache or a private result computed by a worker.
+    /// Only completion under the original guard can publish it to the runtime.
+    accessibility: OnceLock<Accessibility>,
     /// Selected once from this version of the World, including inherited
     /// settings, sibling quality floors and host-defined inspector fields.
     pub selected: ResolvedSettings,
@@ -1491,7 +1512,7 @@ struct EditSessions {
     universe: metatorio_solver::EditSession,
 }
 
-impl std::ops::Deref for ProjectSnapshot {
+impl std::ops::Deref for ProjectInputs {
     type Target = InstalledContext;
     fn deref(&self) -> &Self::Target {
         &self.installed
@@ -1505,15 +1526,14 @@ impl ProjectSnapshot {
 
     /// 快照是否已携带热可达性缓存。
     pub fn has_cached_accessibility(&self) -> bool {
-        self.accessibility.is_some()
+        self.accessibility.get().is_some()
     }
 
     /// 解析本次计算要用的可达性：有缓存直接用，否则现算（纯函数，可锁外跑）。
     pub fn resolve_accessibility(&self) -> Accessibility {
-        match &self.accessibility {
-            Some(cached) => cached.clone(),
-            None => self.graph.compute(&self.accessibility_options),
-        }
+        self.accessibility
+            .get_or_init(|| self.graph.compute(&self.accessibility_options))
+            .clone()
     }
 }
 

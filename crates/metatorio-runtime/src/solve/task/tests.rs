@@ -154,7 +154,8 @@ fn delayed_work_keeps_its_world_and_never_seeds_a_replaced_workspace() {
     };
     assert!(old.factory_doc.strict_source);
     assert_eq!(r.state.revision, before.revision);
-    assert!(!r.cache_accessibility_if_current(old, old.resolve_accessibility()));
+    old.resolve_accessibility();
+    assert!(!r.cache_accessibility_if_current(old));
     assert!(
         !r.factory_task(P, F)
             .unwrap()
@@ -239,7 +240,13 @@ fn extracted_dtos_cannot_use_the_sealed_publication_shortcut() {
     assert!(!r.document_matches(&ordinary));
     assert!(r.publish_plan(&ordinary, vec![]).is_err());
     let mut universe = r.universe_snapshot_inputs(P, U).unwrap();
-    universe.inputs.selected.settings.quality_limit = Some("rare".into());
+    // Forge the inconsistent settings from inside this private test.
+    // External callers cannot obtain mutable input access, even detached.
+    Arc::get_mut(&mut universe.inputs.0)
+        .unwrap()
+        .selected
+        .settings
+        .quality_limit = Some("rare".into());
     assert!(!r.universe_document_matches(&universe));
     assert!(r.publish_universe_plan(&universe, vec![]).is_err());
     assert_eq!(r.state.revision, 0);

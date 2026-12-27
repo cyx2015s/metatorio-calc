@@ -25,6 +25,7 @@ impl Source {
         project: ProjectId,
         target: Option<AnalysisScope>,
         selected: ResolvedSettings,
+        solve_generation: Option<u64>,
     ) -> ProjectSnapshot {
         let accessibility_options = selected.accessibility_options();
         let accessibility = self
@@ -32,10 +33,10 @@ impl Source {
             .lock()
             .unwrap()
             .find(&self.installed.store, &accessibility_options);
-        ProjectSnapshot {
+        ProjectSnapshot(Arc::new(ProjectInputs {
             session: self.version.session,
             target,
-            solve_generation: None,
+            solve_generation,
             edit_sessions: self.edit_sessions,
             project,
             revision: self.version.revision,
@@ -44,9 +45,9 @@ impl Source {
             installed: self.installed,
             resolved_context_id: self.context_id,
             accessibility_options,
-            accessibility,
+            accessibility: accessibility.map_or_else(OnceLock::new, OnceLock::from),
             selected,
-        }
+        }))
     }
 }
 
@@ -97,8 +98,9 @@ impl<T> SnapshotTask<T> {
         let selected =
             self.view
                 .resolved_inputs(self.project, self.target, &self.source.installed.store)?;
-        let mut inputs = self.source.assemble(self.project, self.target, selected);
-        inputs.solve_generation = self.generation;
+        let inputs = self
+            .source
+            .assemble(self.project, self.target, selected, self.generation);
         Ok(FixedSnapshot {
             version,
             value: (self.build)(&self.view, inputs)?,

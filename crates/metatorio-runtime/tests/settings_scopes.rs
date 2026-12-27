@@ -551,7 +551,7 @@ fn interleaved_catalog_queries_match_a_cold_start_even_for_the_same_project_id()
                 .unwrap();
             let isolated = effective(&copy, target).resolve_accessibility();
             assert_eq!(isolated.accessible(), access.accessible());
-            assert!(r.cache_accessibility_if_current(&snap, access.clone()));
+            assert!(r.cache_accessibility_if_current(&snap));
             let cached = effective(&r, target);
             assert!(cached.has_cached_accessibility());
             let replay = cached.resolve_accessibility();
@@ -567,7 +567,8 @@ fn interleaved_catalog_queries_match_a_cold_start_even_for_the_same_project_id()
     ))
     .unwrap();
     assert!(setting::<fields::Milestones>(&r, A).is_empty());
-    assert!(!r.cache_accessibility_if_current(&stale, stale.resolve_accessibility()));
+    stale.resolve_accessibility();
+    assert!(!r.cache_accessibility_if_current(&stale));
     assert_eq!(setting::<fields::Milestones>(&r, B)[0].node, ore);
     r.dispatch(edit(A, ProjectAction::SetDefaultMilestones))
         .unwrap();
@@ -582,7 +583,8 @@ fn interleaved_catalog_queries_match_a_cold_start_even_for_the_same_project_id()
         "game".into(),
         PrototypeStore::load(&json!({"item":{"other":{}}})).unwrap(),
     );
-    assert!(!r.cache_accessibility_if_current(&previous, previous.resolve_accessibility()));
+    previous.resolve_accessibility();
+    assert!(!r.cache_accessibility_if_current(&previous));
     assert!(!effective(&r, U).resolve_accessibility().is_accessible(&ore));
 }
 
@@ -799,3 +801,41 @@ fn display_units_are_independent_of_an_in_flight_plan() {
 
 #[path = "settings_scopes/best_modules.rs"]
 mod best_modules;
+
+#[test]
+fn only_a_resolved_result_from_the_same_snapshot_can_be_published() {
+    let mut r = setup();
+    let ore = Accessible::Item("ore".to_owned());
+    r.dispatch(project(ProjectAction::AddMilestone {
+        node: ore.clone(),
+        unlocked: false,
+    }))
+    .unwrap();
+    r.dispatch(edit(
+        A,
+        ProjectAction::SetMilestoneUnlocked {
+            node: ore.clone(),
+            unlocked: true,
+        },
+    ))
+    .unwrap();
+    let a = effective(&r, A);
+    let b = effective(&r, B);
+    assert!(a.resolve_accessibility().is_accessible(&ore));
+    assert!(!r.cache_accessibility_if_current(&b));
+    assert!(!b.has_cached_accessibility());
+    let other = b.clone();
+    let worker = std::thread::spawn(move || other.resolve_accessibility());
+    let access = b.resolve_accessibility();
+    assert!(std::ptr::eq(
+        access.accessible(),
+        worker.join().unwrap().accessible()
+    ));
+    assert!(!access.is_accessible(&ore));
+    assert!(!effective(&r, B).has_cached_accessibility());
+    assert!(r.cache_accessibility_if_current(&b));
+    assert!(effective(&r, B).has_cached_accessibility());
+    assert!(r.cache_accessibility_if_current(&a));
+    assert!(!r.project_accessibility(P).unwrap().is_accessible(&ore));
+    assert!(effective(&r, A).resolve_accessibility().is_accessible(&ore));
+}

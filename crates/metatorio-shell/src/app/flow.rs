@@ -484,18 +484,19 @@ pub(super) async fn preview<S, T: Send + 'static>(
     select: impl FnOnce(ReadScope<'_>) -> Result<S, String> + Send + 'static,
     expand: impl FnOnce(S, &ProjectSnapshot, &Accessibility) -> T + Send + 'static,
 ) -> Result<T, String> {
-    let (inputs, accessibility, flows) = tokio::task::spawn_blocking(move || {
+    let (publish, flows) = tokio::task::spawn_blocking(move || {
         let selected = select(task.scope().ok_or("工厂不存在")?)?;
         let inputs = task.resolve().map_err(|e| e.to_string())?;
+        let cold = !inputs.has_cached_accessibility();
         let accessibility = inputs.resolve_accessibility();
         let flows = expand(selected, &inputs, &accessibility);
-        Ok::<_, String>((inputs, accessibility, flows))
+        Ok::<_, String>((cold.then_some(inputs), flows))
     })
     .await
     .map_err(|error| error.to_string())??;
-    if !inputs.has_cached_accessibility() {
+    if let Some(inputs) = publish {
         with_runtime(state, |runtime| {
-            runtime.cache_accessibility_if_current(&inputs, accessibility);
+            runtime.cache_accessibility_if_current(&inputs);
             Ok(())
         })?;
     }

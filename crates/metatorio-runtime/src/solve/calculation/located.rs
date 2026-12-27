@@ -268,15 +268,16 @@ fn same_revision_drafts_cannot_borrow_a_changed_constraint_or_environment() {
     assert!(Arc::ptr_eq(&slot(&rt), &first));
     // A price or a transport cost may leave the same physical matrix but
     // changes the objective. Production settings are checked after access.
-    let mut price = rhs.clone();
+    let mut price = rt.universe_snapshot_inputs(P, U).unwrap();
+    price.universe_doc = rhs.universe_doc;
     price.universe_doc.external_inputs[1].penalty = 1.;
     assert!(
         matches!(check(&price).status,UniverseSolveStatus::Solved{cost,..} if (cost-101.).abs()<1e-8)
     );
     let second = slot(&rt);
     assert!(!Arc::ptr_eq(&second, &first));
-    price
-        .inputs
+    Arc::get_mut(&mut price.inputs.0)
+        .unwrap()
         .selected
         .settings
         .orbital_transport_costs
@@ -284,8 +285,8 @@ fn same_revision_drafts_cannot_borrow_a_changed_constraint_or_environment() {
     check(&price);
     let third = slot(&rt);
     assert!(!Arc::ptr_eq(&third, &second));
-    price
-        .inputs
+    Arc::get_mut(&mut price.inputs.0)
+        .unwrap()
         .selected
         .settings
         .reactor_neighbours

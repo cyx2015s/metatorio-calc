@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     DispatchResult, MechanicId,
-    analysis::{AnalysisScope, AnalysisSnapshot},
+    analysis::AnalysisSnapshot,
     message::{CleanupAction, RuntimeCommand},
     universe::{UniverseSolveStatus, solve_universe_inner, solve_universe_probe},
 };
@@ -182,25 +182,15 @@ impl PreparedCleanup {
             ));
         }
         let count = (!self.witnesses.is_empty()).then_some(self.witnesses.len());
-        let (project, target, store) = match self.snapshot {
-            AnalysisSnapshot::Factory(s) => (
-                s.project,
-                AnalysisScope::Factory(s.factory),
-                s.inputs.installed.store,
-            ),
-            AnalysisSnapshot::Universe(s) => (
-                s.project,
-                AnalysisScope::Universe(s.universe_doc.id),
-                s.inputs.installed.store,
-            ),
-        };
+        let (inputs, target) = self.snapshot.inputs();
+        let project = inputs.project;
         let mut written = runtime.state.apply_cleanup_retaining(
             project,
             target,
             self.action,
             &self.usage,
             &self.witnesses,
-            Some(&store),
+            Some(&inputs.store),
         )?;
         // A protected witness may be the only idle column. Report it without
         // creating a spurious history entry or modifying the document.

@@ -2489,17 +2489,13 @@ fn with_snapshot_accessibility<R, E>(
 ) -> Result<R, E> {
     let accessibility = snapshot.resolve_accessibility();
     let result = compute(&accessibility)?;
-    cache_snapshot_accessibility(host, snapshot, accessibility);
+    cache_snapshot_accessibility(host, snapshot);
     Ok(result)
 }
 
-fn cache_snapshot_accessibility(
-    host: &dyn Host,
-    snapshot: &metatorio_runtime::ProjectSnapshot,
-    accessibility: metatorio_core::Accessibility,
-) {
+fn cache_snapshot_accessibility(host: &dyn Host, snapshot: &metatorio_runtime::ProjectSnapshot) {
     if let Ok(runtime) = host.state().runtime.lock() {
-        runtime.cache_accessibility_if_current(snapshot, accessibility);
+        runtime.cache_accessibility_if_current(snapshot);
     }
 }
 
@@ -2518,15 +2514,15 @@ async fn read_project_accessibility<R: Send + 'static>(
             .settings_task(project, target)
             .map_err(|error| error.to_string())
     })?;
-    let (snapshot, accessibility, result) = tokio::task::spawn_blocking(move || {
+    let (snapshot, result) = tokio::task::spawn_blocking(move || {
         let snapshot = task.resolve().map_err(|e| e.to_string())?;
         let accessibility = snapshot.resolve_accessibility();
         let result = compute(&snapshot, &accessibility);
-        Ok::<_, String>((snapshot, accessibility, result))
+        Ok::<_, String>((snapshot, result))
     })
     .await
     .map_err(|error| error.to_string())??;
-    cache_snapshot_accessibility(host.as_ref(), &snapshot, accessibility);
+    cache_snapshot_accessibility(host.as_ref(), &snapshot);
     Ok(result)
 }
 
