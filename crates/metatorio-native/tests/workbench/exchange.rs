@@ -16,7 +16,7 @@ fn an_installed_activity_can_supply_a_live_factory_without_publishing_machine_ro
     runtime
         .load_document_file(root.join("factory.metatorio"))
         .unwrap();
-    let before = runtime.state.document_snapshot();
+    let before = runtime.state.read_snapshot();
     let ctx = Context::default();
     metatorio_native::configure(&ctx);
     let workers = tokio::runtime::Builder::new_multi_thread()
@@ -89,6 +89,6 @@ fn an_installed_activity_can_supply_a_live_factory_without_publishing_machine_ro
         &workers
             .block_on(app::get_document(&session.host()))
             .unwrap(),
-        before.as_ref()
+        &before.export_document()
     );
 }

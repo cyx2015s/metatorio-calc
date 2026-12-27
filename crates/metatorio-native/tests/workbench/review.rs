@@ -70,17 +70,12 @@ impl Workbench {
         assert_eq!(self.session.pending(), 0);
         self.frame(vec![])
     }
-    fn document(&self) -> AppDocument {
-        self.workers
-            .block_on(app::get_document(&self.session.host()))
-            .unwrap()
-    }
 }
 
 #[test]
 fn explicitly_selected_conflicts_disable_as_one_undoable_command() {
     let mut ui = Workbench::new();
-    let before = ui.document();
+    let before = published(&ui.session).export_document();
     ui.tap("15");
     ui.frame(replace_text("36"));
     ui.tap("检查设备…");
@@ -101,7 +96,7 @@ fn explicitly_selected_conflicts_disable_as_one_undoable_command() {
     );
     ui.tap("确认停用所选机制");
     assert_eq!(ui.session.pending(), 0);
-    assert_eq!(ui.document(), before);
+    assert_eq!(published(&ui.session).export_document(), before);
     ui.tap("全选冲突项");
     ui.tap("清空选择");
     assert!(text(&ui.frame(vec![]), "已选 0 / 2 项").is_some());
@@ -115,23 +110,23 @@ fn explicitly_selected_conflicts_disable_as_one_undoable_command() {
         row.enabled = false;
     }
     assert_eq!(ui.session.revision(), 1);
-    assert_eq!(ui.document(), disabled);
+    assert_eq!(published(&ui.session).export_document(), disabled);
     ui.tap("检查设备…");
     let empty = ui.settle();
     assert!(text(&empty, "已启用的机制中未发现明确的设备冲突。").is_some());
     ui.tap("关闭检查");
     ui.tap("撤销");
     ui.settle();
-    assert_eq!(ui.document(), before);
+    assert_eq!(published(&ui.session).export_document(), before);
     ui.tap("重做");
     ui.settle();
-    assert_eq!(ui.document(), disabled);
+    assert_eq!(published(&ui.session).export_document(), disabled);
 }
 
 #[test]
 fn selected_ids_span_pages_without_disabling_every_conflict() {
     let mut ui = Workbench::with_extra(12);
-    let mut expected = ui.document();
+    let mut expected = published(&ui.session).export_document();
     ui.tap("检查设备…");
     let frame = ui.settle();
     assert!(text(&frame, "已选 0 / 14 项").is_some());
@@ -148,13 +143,13 @@ fn selected_ids_span_pages_without_disabling_every_conflict() {
             row.enabled = false;
         }
     }
-    assert_eq!(ui.document(), expected);
+    assert_eq!(published(&ui.session).export_document(), expected);
 }
 
 #[test]
 fn a_late_factory_inspection_cannot_take_over_the_universe_review() {
     let mut ui = Workbench::new();
-    let mut expected = ui.document();
+    let mut expected = published(&ui.session).export_document();
     ui.tap("检查设备…");
     ui.tap("关闭检查");
     ui.tap("星际 · Nauvis → Fulgora");
@@ -168,7 +163,7 @@ fn a_late_factory_inspection_cannot_take_over_the_universe_review() {
     ui.tap("确认停用所选机制");
     ui.settle();
     expected.projects[0].universes[0].mechanics[1].enabled = false;
-    assert_eq!(ui.document(), expected);
+    assert_eq!(published(&ui.session).export_document(), expected);
 }
 
 #[test]
@@ -185,10 +180,11 @@ fn a_competing_edit_before_the_worker_invalidates_confirmation_and_clears_select
     ui.workers.block_on(app::dispatch(&host, peer)).unwrap();
     let stale = ui.settle();
     assert!(text(&stale, "工程或游戏数据已更改，不能用旧结果停用机制。").is_some());
-    let doc = ui.document();
-    let rows = &doc.projects[0].factories[0].mechanics;
-    assert!(!rows[1].enabled);
-    assert!(rows[2].enabled);
+    let target = Scope::factory(ProjectId(1), FactoryId(2));
+    let snapshot = published(&ui.session);
+    let rows = snapshot.scope(target.project, target.target).unwrap();
+    assert!(!rows.row(1).enabled);
+    assert!(rows.row(2).enabled);
     assert_eq!(ui.session.revision(), 1);
     ui.tap("重新检查");
     let fresh = ui.settle();
@@ -196,5 +192,15 @@ fn a_competing_edit_before_the_worker_invalidates_confirmation_and_clears_select
     ui.tap("机制 #12");
     ui.tap("确认停用所选机制");
     ui.settle();
-    assert!(!ui.document().projects[0].factories[0].mechanics[2].enabled);
+    assert!(
+        !published(&ui.session)
+            .scope(target.project, target.target)
+            .unwrap()
+            .row(2)
+            .enabled
+    );
+    assert!(
+        rows.row(2).enabled,
+        "the older published frame is immutable"
+    );
 }

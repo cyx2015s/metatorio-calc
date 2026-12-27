@@ -6,7 +6,10 @@ use metatorio_native::{
     scenario,
     session::Session,
 };
-use metatorio_runtime::*;
+use metatorio_runtime::{
+    state::read::{ReadContent, ReadScope, ReadSnapshot},
+    *,
+};
 use metatorio_shell::{app, host::Solution};
 use std::{
     path::Path,
@@ -19,6 +22,25 @@ mod exchange;
 mod review;
 #[path = "workbench/settings.rs"]
 mod settings;
+
+fn published(session: &Session) -> ReadSnapshot {
+    session
+        .host()
+        .state()
+        .try_read(|r| r.state.read_snapshot())
+        .unwrap()
+        .expect("the worker has finished")
+}
+
+fn assert_boiler(rows: ReadScope<'_>, index: usize, temperature: i32) {
+    let row = rows.row(index);
+    assert_eq!(row.id, MechanicId(10));
+    let ReadContent::Local(local) = row.content else {
+        panic!("expected a local boiler")
+    };
+    assert_eq!(local.kind, MechanicKind::Boiler);
+    assert_eq!(local.input, Some(&Some(temperature)));
+}
 
 fn run_worker(workers: &tokio::runtime::Runtime) {
     workers.block_on(async {
@@ -211,9 +233,12 @@ fn draft_follows_its_id_through_sibling_edits_and_sorting_but_not_aba() {
         "keep the original displayed values as the edit base"
     );
     assert!(r.dispatch_checked(&base, message.clone()).unwrap().changed);
-    let row = &r.state.document().projects[0].factories[0].mechanics[3];
-    assert_eq!(row.id, MechanicId(10));
-    assert!(matches!(&row.mechanic, Mechanic::Boiler(m) if m.temperature == Some(23)));
+    let scope = Scope::factory(ProjectId(1), FactoryId(2));
+    assert_boiler(
+        r.state.read_scope(scope.project, scope.target).unwrap(),
+        3,
+        23,
+    );
     r.state.undo().unwrap();
     assert_eq!(
         r.dispatch_checked(&base, message).unwrap_err().code,
@@ -259,12 +284,12 @@ fn temperature_drafts_are_local_and_never_overwrite_a_concurrent_edit() {
         )
     );
     r.dispatch(action).unwrap();
-    let Mechanic::Boiler(boiler) =
-        &r.state.document().projects[0].factories[0].mechanics[0].mechanic
-    else {
-        panic!()
-    };
-    assert_eq!(boiler.temperature, Some(31));
+    let scope = Scope::factory(ProjectId(1), FactoryId(2));
+    assert_boiler(
+        r.state.read_scope(scope.project, scope.target).unwrap(),
+        0,
+        31,
+    );
 }
 
 #[test]
@@ -473,10 +498,9 @@ fn selection_survives_reorder_between_apply_and_receipt_and_the_next_edit() {
         );
         assert!(text(&output, after).is_some());
     }
-    let doc = workers.block_on(app::get_document(&host)).unwrap();
-    let row = &doc.projects[0].factories[0].mechanics[3];
-    assert_eq!(row.id, MechanicId(10));
-    assert!(matches!(&row.mechanic, Mechanic::Boiler(m) if m.temperature == Some(31)));
+    let scope = Scope::factory(ProjectId(1), FactoryId(2));
+    let frame = published(&session);
+    assert_boiler(frame.scope(scope.project, scope.target).unwrap(), 3, 31);
 }
 
 #[test]

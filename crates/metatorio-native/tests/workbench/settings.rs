@@ -1,4 +1,5 @@
 use super::*;
+use metatorio_runtime::settings::{Setting, SettingField, fields};
 use serde_json::json;
 
 fn scopes() -> [Scope; 2] {
@@ -55,7 +56,7 @@ fn saved_limits_and_computed_limits_follow_the_selected_owner_without_writing() 
             {"field": "major_quality", "value": "rare"}
         ]}]
     }));
-    let before = runtime.state.document_snapshot();
+    let before = runtime.state.read_snapshot();
     let [factory, universe] = scopes();
     let mut ui = opened(&runtime, universe);
     ui.click("品质上限");
@@ -91,7 +92,18 @@ fn saved_limits_and_computed_limits_follow_the_selected_owner_without_writing() 
     let frame = ui.events(vec![]);
     assert!(text(&frame, "已开启无视可达性，当前可使用全部品质。").is_some());
     assert!(text(&frame, missing).is_none());
-    assert_eq!(runtime.state.document(), before.as_ref());
+    assert!(before.is_current(&runtime.state));
+    assert_eq!(
+        runtime.state.read_snapshot().export_document(),
+        before.export_document()
+    );
+    let local = before.scope(universe.project, universe.target).unwrap();
+    assert!(matches!(
+        before
+            .world()
+            .get::<Setting<fields::QualityLimit>>(local.entity()),
+        Some(Setting::Own(None))
+    ));
 }
 
 #[test]
@@ -121,11 +133,10 @@ fn quality_receipts_explain_both_partial_lowering_and_an_unchanged_limit() {
         assert!(text(&frame(vec![]), notice).is_none());
     }
     assert_eq!(session.revision(), 1);
-    let doc = workers
-        .block_on(app::get_document(&session.host()))
-        .unwrap();
+    let view = published(&session);
+    let owner = view.project(ProjectId(1)).unwrap();
     assert_eq!(
-        doc.projects[0].settings.quality_limit.as_deref(),
+        owner.setting::<fields::QualityLimit>().unwrap().as_deref(),
         Some("rare")
     );
 }
@@ -134,7 +145,7 @@ fn quality_receipts_explain_both_partial_lowering_and_an_unchanged_limit() {
 fn both_scopes_can_copy_every_field_and_rejoin_without_touching_their_sibling() {
     for scope in scopes() {
         let mut runtime = Runtime::from_document(scenario::demo()).unwrap();
-        let initial = runtime.state.document_snapshot();
+        let initial = runtime.state.read_snapshot().export_document();
         let mut ui = opened(&runtime, scope);
         let output = ui.events(vec![]);
         for label in [
@@ -162,37 +173,35 @@ fn both_scopes_can_copy_every_field_and_rejoin_without_touching_their_sibling() 
                 },
             }
         );
-        let p = runtime.state.project(scope.project).unwrap();
+        let p = runtime.state.read_project(scope.project).unwrap();
+        let assert_localized = |owner: ReadScope<'_>| {
+            let mut fields = owner.local_fields().collect::<Vec<_>>();
+            let mut expected = SettingKey::ALL.to_vec();
+            fields.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(fields, expected);
+        };
         for sibling in scopes() {
-            let expected = if sibling == scope {
-                SettingKey::ALL.len()
+            let target = p.scope(sibling.target).unwrap();
+            if sibling == scope {
+                assert_localized(target);
             } else {
-                0
-            };
-            assert_eq!(
-                p.overrides(sibling.target).unwrap().iter().count(),
-                expected
-            );
+                assert!(target.local_fields().next().is_none());
+            }
         }
         ui.click("全部恢复跟随");
         assert!(ui.action.is_none());
         ui.click("确认恢复");
         submit(&mut ui, &mut runtime);
-        assert_eq!(runtime.state.document(), initial.as_ref());
+        assert_eq!(runtime.state.read_snapshot().export_document(), initial);
         runtime.state.undo().unwrap();
-        assert_eq!(
-            runtime
-                .state
-                .project(scope.project)
-                .unwrap()
-                .overrides(scope.target)
-                .unwrap()
-                .iter()
-                .count(),
-            SettingKey::ALL.len()
-        );
+        let restored = runtime
+            .state
+            .read_scope(scope.project, scope.target)
+            .unwrap();
+        assert_localized(restored);
         runtime.state.undo().unwrap();
-        assert_eq!(runtime.state.document(), initial.as_ref());
+        assert_eq!(runtime.state.read_snapshot().export_document(), initial);
     }
 }
 
@@ -224,21 +233,32 @@ fn local_and_project_settings_use_real_prototypes_and_distinct_commands() {
         panic!("missing research action")
     };
     assert!(runtime.dispatch_checked(&base, message).unwrap().changed);
-    let p = runtime.state.project(factory.project).unwrap();
-    let local = p.resolved_settings(universe.target).unwrap().settings;
-    assert_eq!(local.major_quality, "rare");
-    assert_eq!(local.quality_limit.as_deref(), Some("epic"));
-    assert!(!local.all_accessible);
-    assert!(!local.milestones[0].unlocked);
-    assert!(
-        local.infinite_levels[0]
-            .tech
-            .starts_with("mining-productivity")
-    );
-    assert_eq!(local.infinite_levels[0].level, 12);
+    let view = runtime.state.read_snapshot();
+    let local = view.scope(universe.project, universe.target).unwrap();
+    assert_eq!(local.setting::<fields::MajorQuality>().unwrap(), "rare");
     assert_eq!(
-        p.resolved_settings(factory.target).unwrap().settings,
-        p.settings
+        local.setting::<fields::QualityLimit>().unwrap().as_deref(),
+        Some("epic")
+    );
+    assert!(!local.setting::<fields::AllAccessible>().unwrap());
+    assert!(!local.setting::<fields::Milestones>().unwrap()[0].unlocked);
+    let first = &local.setting::<fields::InfiniteLevels>().unwrap()[0];
+    assert!(first.tech.starts_with("mining-productivity"));
+    assert_eq!(first.level, 12);
+    assert_eq!(
+        view.resolved_settings(factory.project, Some(factory.target))
+            .unwrap()
+            .settings,
+        view.resolved_settings(factory.project, None)
+            .unwrap()
+            .settings
+    );
+    assert!(
+        view.scope(factory.project, factory.target)
+            .unwrap()
+            .local_fields()
+            .next()
+            .is_none()
     );
     let mut ui = opened(&runtime, universe);
     ui.click("项目默认");
@@ -250,32 +270,32 @@ fn local_and_project_settings_use_real_prototypes_and_distinct_commands() {
             ..
         } if value.get::<metatorio_runtime::settings::fields::MajorQuality>().map(String::as_str) == Some("uncommon")
     ));
-    let p = runtime.state.project(factory.project).unwrap();
+    let p = runtime.state.read_project(factory.project).unwrap();
+    let ordinary = p.scope(factory.target).unwrap();
+    let located = p.scope(universe.target).unwrap();
     assert_eq!(
-        p.resolved_settings(factory.target)
-            .unwrap()
-            .settings
-            .major_quality,
+        ordinary.setting::<fields::MajorQuality>().unwrap(),
         "uncommon"
     );
-    assert_eq!(
-        p.resolved_settings(universe.target)
-            .unwrap()
-            .settings
-            .major_quality,
-        "rare"
+    assert_eq!(located.setting::<fields::MajorQuality>().unwrap(), "rare");
+    assert!(
+        located
+            .local_fields()
+            .any(|key| key == fields::MajorQuality::KEY)
     );
     ui.click("当前工厂");
     ui.click("恢复跟随");
     ui.click("确认恢复");
     submit(&mut ui, &mut runtime);
-    let p = runtime.state.project(factory.project).unwrap();
+    let p = runtime.state.read_project(factory.project).unwrap();
+    let located = p.scope(universe.target).unwrap();
     assert_eq!(
-        p.resolved_settings(universe.target)
-            .unwrap()
-            .settings
-            .major_quality,
+        located.setting::<fields::MajorQuality>().unwrap(),
         "uncommon"
+    );
+    assert!(
+        matches!(runtime.state.world().get::<Setting<fields::MajorQuality>>(located.entity()),
+        Some(Setting::Inherit(owner)) if *owner == p.entity())
     );
 }
 
@@ -337,7 +357,6 @@ fn a_settings_receipt_only_advances_its_own_panel_and_keeps_the_selected_row() {
     metatorio_native::configure(&ctx);
     let r = Runtime::from_document(scenario::demo()).unwrap();
     let mut session = Session::new(r, &ctx, workers.handle().clone()).unwrap();
-    let host = session.host();
     let frame = |session: &mut Session, events| {
         ctx.run(input(events), |ctx| assert!(session.frame(ctx).is_none()))
     };
@@ -361,27 +380,51 @@ fn a_settings_receipt_only_advances_its_own_panel_and_keeps_the_selected_row() {
     run_worker(&workers);
     tick(&mut session, &ctx);
     let [factory, universe] = scopes();
-    let doc = workers.block_on(app::get_document(&host)).unwrap();
-    let p = &doc.projects[0];
-    let selected = p.resolved_settings(factory.target).unwrap().planning;
-    assert_eq!(selected.alternative_count, 6);
-    assert!(selected.preserve_existing_mechanics);
+    let view = published(&session);
+    let selected = view.scope(factory.project, factory.target).unwrap();
+    assert_eq!(*selected.setting::<fields::AlternativeCount>().unwrap(), 6);
+    assert!(
+        *selected
+            .setting::<fields::PreserveExistingMechanics>()
+            .unwrap()
+    );
     assert_eq!(
-        p.resolved_settings(universe.target).unwrap().planning,
-        p.planning
+        view.resolved_settings(universe.project, Some(universe.target))
+            .unwrap()
+            .planning,
+        view.resolved_settings(universe.project, None)
+            .unwrap()
+            .planning
+    );
+    assert!(
+        view.scope(universe.project, universe.target)
+            .unwrap()
+            .local_fields()
+            .next()
+            .is_none()
     );
     tap(&mut session, "关闭设置");
     assert!(text(&tick(&mut session, &ctx), "机制  #12").is_some());
     tap(&mut session, "撤销");
     run_worker(&workers);
     tick(&mut session, &ctx);
-    let doc = workers.block_on(app::get_document(&host)).unwrap();
-    let selected = doc.projects[0]
-        .resolved_settings(factory.target)
-        .unwrap()
-        .planning;
-    assert_eq!(selected.alternative_count, 6);
-    assert!(!selected.preserve_existing_mechanics);
+    let after = published(&session);
+    let restored = after.scope(factory.project, factory.target).unwrap();
+    assert_eq!(*restored.setting::<fields::AlternativeCount>().unwrap(), 6);
+    assert!(
+        !restored
+            .setting::<fields::PreserveExistingMechanics>()
+            .unwrap()
+    );
+    assert_eq!(
+        restored.local_fields().collect::<Vec<_>>(),
+        [fields::AlternativeCount::KEY]
+    );
+    assert!(
+        *selected
+            .setting::<fields::PreserveExistingMechanics>()
+            .unwrap()
+    );
     assert_eq!(session.editor.current(), Some(factory));
 }
 
@@ -425,14 +468,12 @@ fn a_peer_writing_before_or_after_the_worker_cannot_be_implicitly_accepted() {
         assert_eq!(session.pending(), 0);
         assert!(text(&output, "放弃草稿").is_some());
         assert!(session.editor.has_draft());
-        let doc = workers.block_on(app::get_document(&host)).unwrap();
+        let view = published(&session);
+        let selected = view.scope(scope.project, scope.target).unwrap();
+        assert_eq!(*selected.setting::<fields::AlternativeCount>().unwrap(), 9);
         assert_eq!(
-            doc.projects[0]
-                .resolved_settings(scope.target)
-                .unwrap()
-                .planning
-                .alternative_count,
-            9
+            selected.local_fields().collect::<Vec<_>>(),
+            [fields::AlternativeCount::KEY]
         );
     }
 }
@@ -457,21 +498,22 @@ fn offline_number_edit_preserves_value_and_never_rounds_an_invalid_input_to_zero
         panic!("no numeric edit")
     };
     runtime.dispatch_checked(&base, message).unwrap();
-    let p = runtime.state.project(factory.project).unwrap();
+    let p = runtime.state.read_project(factory.project).unwrap();
+    let edited = p.scope(factory.target).unwrap();
+    let sibling = p.scope(universe.target).unwrap();
     assert_eq!(
-        p.resolved_settings(factory.target)
-            .unwrap()
-            .settings
-            .mining_productivity,
+        *edited.setting::<fields::MiningProductivity>().unwrap(),
         0.125
     );
     assert_eq!(
-        p.resolved_settings(universe.target)
-            .unwrap()
-            .settings
-            .mining_productivity,
+        edited.local_fields().collect::<Vec<_>>(),
+        [fields::MiningProductivity::KEY]
+    );
+    assert_eq!(
+        *sibling.setting::<fields::MiningProductivity>().unwrap(),
         0.
     );
+    assert!(sibling.local_fields().next().is_none());
 }
 
 #[test]
@@ -515,14 +557,14 @@ fn removing_a_scope_keeps_the_input_visible_but_never_applies_it_to_the_survivin
         ui.events(vec![]);
         assert_eq!(ui.editor.current(), Some(remaining));
         assert!(!ui.editor.has_draft());
+        let p = runtime.state.read_project(remaining.project).unwrap();
+        assert!(p.scope(removed.target).is_none());
         assert!(
-            runtime
-                .state
-                .project(remaining.project)
+            p.scope(remaining.target)
                 .unwrap()
-                .overrides(remaining.target)
-                .unwrap()
-                .is_empty()
+                .local_fields()
+                .next()
+                .is_none()
         );
     }
 }
@@ -546,45 +588,53 @@ fn a_local_list_starts_from_the_project_then_owns_even_an_empty_value() {
     ui.type_in("搜索原型名", "assembling-machine-2");
     ui.click("添加");
     submit(&mut ui, &mut runtime);
-    let p = runtime.state.project(scope.project).unwrap();
-    let local = p.resolved_settings(scope.target).unwrap().planning;
-    assert_eq!(local.machine_preferences.len(), 2);
-    assert_eq!(local.machine_preferences[1].quality, "rare");
-    assert_eq!(local.machine_preferences[1].id, "assembling-machine-2");
+    let local = runtime
+        .state
+        .read_scope(scope.project, scope.target)
+        .unwrap();
+    let preferences = local.setting::<fields::MachinePreferences>().unwrap();
+    assert_eq!(preferences.len(), 2);
+    assert_eq!(preferences[1].quality, "rare");
+    assert_eq!(preferences[1].id, "assembling-machine-2");
     ui.click("下移");
     submit(&mut ui, &mut runtime);
-    let p = runtime.state.project(scope.project).unwrap();
+    let local = runtime
+        .state
+        .read_scope(scope.project, scope.target)
+        .unwrap();
     assert_eq!(
-        p.resolved_settings(scope.target)
-            .unwrap()
-            .planning
-            .machine_preferences[0]
-            .quality,
+        local.setting::<fields::MachinePreferences>().unwrap()[0].quality,
         "rare"
     );
     for _ in 0..2 {
         ui.click("移除");
         submit(&mut ui, &mut runtime);
     }
-    let p = runtime.state.project(scope.project).unwrap();
+    let p = runtime.state.read_project(scope.project).unwrap();
+    let local = p.scope(scope.target).unwrap();
     assert!(
-        p.resolved_settings(scope.target)
+        local
+            .setting::<fields::MachinePreferences>()
             .unwrap()
-            .planning
-            .machine_preferences
             .is_empty()
     );
-    assert_eq!(p.planning.machine_preferences.len(), 1);
+    assert!(
+        matches!(runtime.state.world().get::<Setting<fields::MachinePreferences>>(local.entity()),
+        Some(Setting::Own(items)) if items.is_empty())
+    );
+    assert_eq!(p.setting::<fields::MachinePreferences>().unwrap().len(), 1);
     ui.click("恢复跟随");
     ui.click("确认恢复");
     submit(&mut ui, &mut runtime);
-    let p = runtime.state.project(scope.project).unwrap();
+    let p = runtime.state.read_project(scope.project).unwrap();
+    let local = p.scope(scope.target).unwrap();
     assert_eq!(
-        p.resolved_settings(scope.target)
-            .unwrap()
-            .planning
-            .machine_preferences,
-        p.planning.machine_preferences
+        local.setting::<fields::MachinePreferences>().unwrap(),
+        p.setting::<fields::MachinePreferences>().unwrap()
+    );
+    assert!(
+        matches!(runtime.state.world().get::<Setting<fields::MachinePreferences>>(local.entity()),
+        Some(Setting::Inherit(owner)) if *owner == p.entity())
     );
 }
 
@@ -627,19 +677,22 @@ fn inspector_fields_use_the_same_guarded_editor_even_offline() {
         assert!(
             matches!(submit(&mut ui,&mut r), AppMessage::Inspection{action: Action::Set{json},target:None,..} if json=="true")
         );
-        assert!(*r.state.setting::<Toggle>(scope.project, None).unwrap());
-        assert!(
-            !r.state
-                .setting::<Toggle>(scope.project, Some(scope.target))
-                .unwrap()
-        );
+        let p = r.state.read_project(scope.project).unwrap();
+        let local = p.scope(scope.target).unwrap();
+        assert!(*p.setting::<Toggle>().unwrap());
+        assert!(!local.setting::<Toggle>().unwrap());
+        assert!(matches!(
+            r.state.world().get::<Setting<Toggle>>(local.entity()),
+            Some(Setting::Own(false))
+        ));
         ui.click("当前工厂");
         ui.click("恢复跟随");
         submit(&mut ui, &mut r);
+        let p = r.state.read_project(scope.project).unwrap();
+        let local = p.scope(scope.target).unwrap();
+        assert!(*local.setting::<Toggle>().unwrap());
         assert!(
-            *r.state
-                .setting::<Toggle>(scope.project, Some(scope.target))
-                .unwrap()
+            matches!(r.state.world().get::<Setting<Toggle>>(local.entity()), Some(Setting::Inherit(owner)) if *owner == p.entity())
         );
         ui.click("编辑 JSON");
         ui.type_in("234", "9007199254740993");
@@ -664,18 +717,14 @@ fn inspector_fields_use_the_same_guarded_editor_even_offline() {
         ui.click("放弃草稿");
         ui.click("重读设置");
         assert!(text(&ui.events(vec![]), "9007199254740993").is_some());
-        assert_eq!(
-            *r.state
-                .setting::<N>(scope.project, Some(scope.target))
-                .unwrap(),
-            9_007_199_254_740_993
-        );
+        let local = r.state.read_scope(scope.project, scope.target).unwrap();
+        assert_eq!(*local.setting::<N>().unwrap(), 9_007_199_254_740_993);
         r.state.undo().unwrap();
-        assert_eq!(
-            *r.state
-                .setting::<N>(scope.project, Some(scope.target))
-                .unwrap(),
-            234
+        let p = r.state.read_project(scope.project).unwrap();
+        let local = p.scope(scope.target).unwrap();
+        assert_eq!(*local.setting::<N>().unwrap(), 234);
+        assert!(
+            matches!(r.state.world().get::<Setting<N>>(local.entity()), Some(Setting::Inherit(owner)) if *owner == p.entity())
         );
     }
 }
