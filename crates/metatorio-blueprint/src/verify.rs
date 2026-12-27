@@ -948,6 +948,23 @@ pub(crate) fn verify_layout(
         .map(|ports| crate::topology::verify_transport(bp, generated, ports, options))
         .unwrap_or_default();
     if let (Some((plan, _)), Some(store), Some(ports)) = (generated, store, prototypes) {
+        // The plan and emitted requests can agree but refer to a mod that
+        // is no longer installed. Check each loadout once, not every copy.
+        for branch in &plan.branches {
+            let tower = branch.beacon.as_ref();
+            let names = branch
+                .machine_modules
+                .iter()
+                .chain(tower.into_iter().flat_map(|b| &b.modules_per_beacon));
+            if let Err(message) = crate::extract::check_module_requests(
+                store,
+                tower.map(|b| b.beacon.as_str()),
+                names.map(|(name, _)| name.as_str()),
+            ) {
+                item_transport_errors.push(message);
+                break;
+            }
+        }
         for (&id, inventory) in &plan.transfer_inventories {
             let batch = options.belt_stack_size.max(1);
             if !bp

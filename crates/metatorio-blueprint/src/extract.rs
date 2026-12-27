@@ -1105,6 +1105,33 @@ pub(crate) struct PhysicalRows<'a> {
     pub inferred_fuels: Vec<(String, f64)>,
 }
 
+// A legacy row can retain references to a missing mod. Expansion omits
+// those effects, but the game cannot fulfill a blueprint request by that ID.
+pub(crate) fn check_module_requests<'a>(
+    store: &PrototypeStore,
+    beacon: Option<&str>,
+    modules: impl Iterator<Item = &'a str>,
+) -> Result<(), String> {
+    if let Some(name) = beacon
+        && store
+            .entity(name)
+            .and_then(|r| r.component::<metatorio_data::BeaconComponent>())
+            .is_none()
+    {
+        return Err(format!("当前游戏数据中找不到蓝图所需的插件塔 {name}"));
+    }
+    for name in modules {
+        if store
+            .item(name)
+            .and_then(|r| r.component::<metatorio_data::ModuleComponent>())
+            .is_none()
+        {
+            return Err(format!("当前游戏数据中找不到蓝图所需的插件 {name}"));
+        }
+    }
+    Ok(())
+}
+
 /// Reconstruct gross recipe ports and allocate actual item fuel before
 /// choosing an engine. Net LP flows alone erase catalyst circulation.
 pub(crate) fn physical_rows<'a>(
@@ -1161,6 +1188,29 @@ pub(crate) fn physical_rows<'a>(
             ExtractError::Mechanic(format!("missing solved mechanic {:?}", sol.mechanic))
         })?;
         if let Mechanic::Recipe(rm) = mechanic {
+            let config = &rm.module_config;
+            let store = ctx.prototype;
+            check_module_requests(
+                store,
+                None,
+                config
+                    .placed_modules(store, &rm.machine.id)
+                    .iter()
+                    .map(|m| m.id.as_str()),
+            )
+            .map_err(ExtractError::Mechanic)?;
+            for tower in config.placed_beacons(store, &rm.machine.id) {
+                check_module_requests(
+                    store,
+                    Some(&tower.beacon.id),
+                    tower
+                        .modules
+                        .iter()
+                        .filter(|(_, n)| *n > 0)
+                        .map(|(m, _)| m.id.as_str()),
+                )
+                .map_err(ExtractError::Mechanic)?;
+            }
             fuel::check_recipe(rm, ctx)?;
             ports
                 .check_energy(rm, ctx.prototype)

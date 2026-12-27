@@ -1170,3 +1170,51 @@ fn bounds_cover_the_power_grid_and_apply_before_the_search_selects_a_winner() {
     opts.search.max_height = Some(1);
     assert!(build(&opts).unwrap_err().contains("限制"));
 }
+
+#[test]
+fn only_placed_towers_and_installed_modules_need_to_exist() {
+    let (store, ports) = data();
+    let game = GameState::default();
+    let opts = LayoutOptions::default();
+    let plan = |name: &str, count, n| {
+        let (mut doc, status) = solved(&[("iron-gear-wheel", "assembling-machine-3", 1.)]);
+        let Mechanic::Recipe(row) = &mut doc.mechanics[0].mechanic else {
+            unreachable!()
+        };
+        row.module_config
+            .beacons
+            .push(metatorio_core::BeaconConfig {
+                beacon: name.into(),
+                count,
+                share: 1.,
+                modules: vec![("absent-module".into(), n)],
+            });
+        crate::extract::production_plan(&doc, &status, store, ports, &game, &opts)
+    };
+    assert!(
+        plan("absent-beacon", 0, 1).unwrap().branches[0]
+            .beacon
+            .is_none()
+    );
+    assert!(
+        plan("absent-beacon", 1, 0)
+            .unwrap_err()
+            .to_string()
+            .contains("absent-beacon")
+    );
+    assert!(
+        plan("beacon", 1, 1)
+            .unwrap_err()
+            .to_string()
+            .contains("absent-module")
+    );
+    let idle = plan("beacon", 1, 0).unwrap();
+    assert!(
+        idle.branches[0]
+            .beacon
+            .as_ref()
+            .unwrap()
+            .modules_per_beacon
+            .is_empty()
+    );
+}

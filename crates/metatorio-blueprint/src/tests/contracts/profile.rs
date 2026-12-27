@@ -259,3 +259,67 @@ fn same_names_do_not_prove_the_same_operating_point() {
         assert!(build_factory_blueprint(&doc, &status, &next, &ports, &game, &options).is_err());
     }
 }
+
+#[test]
+fn every_quality_slot_is_requested_and_a_missing_mod_breaks_replay() {
+    let mut data = base_dump();
+    let press = &mut data["assembling-machine"]["press"];
+    press["module_slots"] = json!(16);
+    press["quality_affects_module_slots"] = json!(true);
+    press["module_slots_quality_bonus"] = json!({"normal":9});
+    data["module"]["boost"] =
+        json!({"name":"boost","category":"speed","tier":1,"effect":{"speed":0.01}});
+    let store = PrototypeStore::load(&data).unwrap();
+    let ports = FluidPortRegistry::from_raw_dump(&data);
+    let game = GameState::default();
+    let opts = LayoutOptions::default();
+    let (mut doc, status) = solved(&[("basic", "press", 1.)]);
+    let Mechanic::Recipe(row) = &mut doc.mechanics[0].mechanic else {
+        unreachable!()
+    };
+    row.module_config.modules = vec!["boost".into(); 25];
+    let generated = build_factory_blueprint(&doc, &status, &store, &ports, &game, &opts).unwrap();
+    assert!(
+        generated.verification.passed,
+        "{:?}",
+        generated.verification
+    );
+    let branch = &generated.plan.branches[0];
+    assert_eq!(branch.machine_modules.len(), 25);
+    assert!((branch.item_outputs[0].1 - 1.5).abs() < 1e-9);
+    let bp = crate::decode_blueprint_string(&generated.blueprint_string).unwrap();
+    let press = bp.entities.iter().find(|e| e.name == "press").unwrap();
+    let [request] = press.items.as_slice() else {
+        panic!("expected one module type")
+    };
+    assert_eq!(request.id.name, "boost");
+    assert_eq!(request.items.in_inventory.len(), 25);
+    for (i, slot) in request.items.in_inventory.iter().enumerate() {
+        assert_eq!(usize::from(slot.stack), i);
+        assert_eq!(slot.count, Some(1));
+    }
+
+    // An old branch and its encoded requests can still agree after a mod is removed.
+    data.as_object_mut().unwrap().remove("module");
+    let missing = PrototypeStore::load(&data).unwrap();
+    let ports = FluidPortRegistry::from_raw_dump(&data);
+    let error = production_plan(&doc, &status, &missing, &ports, &game, &opts).unwrap_err();
+    assert!(error.to_string().contains("boost"), "{error}");
+    assert!(build_factory_blueprint(&doc, &status, &missing, &ports, &game, &opts).is_err());
+    let report = crate::verify_generated(
+        &bp,
+        &opts,
+        &generated.plan,
+        &generated.layout_report,
+        &missing,
+        &ports,
+    );
+    assert!(
+        !report.passed
+            && report
+                .item_transport_errors
+                .iter()
+                .any(|m| m.contains("boost")),
+        "{report:?}"
+    );
+}
