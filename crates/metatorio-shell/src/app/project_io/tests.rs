@@ -247,6 +247,31 @@ async fn save_as_cannot_bind_an_identical_replacement_workspace() {
 }
 
 #[tokio::test]
+async fn returning_to_the_pinned_value_during_save_can_mark_it_clean() {
+    let (host, file, p) = fixture();
+    let path = file.dir.path().join("undone.metatorio");
+    let (release, task) = paused(&host, p, save_as(&path)).await;
+    let stamp = || {
+        file.state
+            .runtime
+            .lock()
+            .unwrap()
+            .state
+            .project_revision(p)
+            .unwrap()
+    };
+    let before = stamp();
+    rename(&file.state, p, "briefly changed");
+    let changed = stamp();
+    file.state.runtime.lock().unwrap().state.undo().unwrap();
+    assert!(before < changed && changed < stamp());
+    release.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    assert_eq!(disk_name(&path), "original");
+    assert!(!dirty(&file.state, p));
+}
+
+#[tokio::test]
 async fn late_save_does_not_mark_new_edits_clean_and_ignores_other_projects() {
     let (host, file, p) = fixture();
     let path = file.dir.path().join("current.metatorio");

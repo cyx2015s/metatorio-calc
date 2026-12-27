@@ -138,6 +138,9 @@ impl DocumentWorld {
     pub(super) fn inspectors(&self) -> &Arc<InspectionRegistry> {
         part(&self.w, self.root)
     }
+    fn export_project(&self, project: ProjectId) -> Result<ProjectDocument, RuntimeError> {
+        Ok(ProjectDocument::read(&self.w, self.owner(project, None)?))
+    }
     pub(super) fn export(&self) -> AppDocument {
         AppDocument {
             schema_version: part::<Schema>(&self.w, self.root).version,
@@ -258,17 +261,21 @@ impl RuntimeState {
     /// Materialize just the requested project from the live columns for
     /// storage or transfer. This never serializes session entity handles.
     pub fn export_project(&self, project: ProjectId) -> Result<ProjectDocument, RuntimeError> {
-        let id = self
-            .project_entity(project)
-            .ok_or(RuntimeError::ProjectNotFound(project))?;
-        Ok(ProjectDocument::read(self.world(), id))
+        self.world.export_project(project)
+    }
+
+    /// Last publication that touched this project or one of its descendants.
+    /// Compare only within the same workspace. Undo and redo also advance it.
+    pub fn project_revision(&self, project: ProjectId) -> Result<u64, RuntimeError> {
+        let owner = self.world.owner(project, None)?;
+        Ok(guard::changed(self.world(), owner))
     }
 
     pub(crate) fn document_instance(&self) -> u64 {
         self.world.instance
     }
 
-    pub(crate) fn planning_version(&self, p: ProjectId, s: AnalysisScope) -> Option<u64> {
+    pub fn planning_version(&self, p: ProjectId, s: AnalysisScope) -> Option<u64> {
         self.world.planning(p, s)
     }
     pub(crate) fn solve_version(&self, p: ProjectId, s: AnalysisScope) -> Option<u64> {

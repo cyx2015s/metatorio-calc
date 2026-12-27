@@ -35,7 +35,20 @@ impl ReadSnapshot {
     ) -> Result<crate::ResolvedSettings, RuntimeError> {
         self.0.resolve(project, target, Some(store))
     }
-    pub fn projects(&self) -> impl Iterator<Item = (ProjectId, &str)> {
+    /// Build the file/IPC boundary value without borrowing the live runtime.
+    pub fn export_document(&self) -> AppDocument {
+        self.0.export()
+    }
+
+    pub fn export_project(&self, project: ProjectId) -> Result<ProjectDocument, RuntimeError> {
+        self.0.export_project(project)
+    }
+
+    pub fn schema_version(&self) -> u32 {
+        part::<Schema>(&self.0.w, self.0.root).version
+    }
+
+    pub fn projects(&self) -> impl ExactSizeIterator<Item = (ProjectId, &str)> {
         let w = &self.0.w;
         nodes::<ProjectId>(w, self.0.root)
             .map(move |id| (*part(w, id), part::<Title>(w, id).0.as_str()))
@@ -139,6 +152,9 @@ pub enum ReadContent<'a> {
 impl<'a> ReadScope<'a> {
     pub fn name(self) -> &'a str {
         &part::<Title>(self.w, self.id).0
+    }
+    pub fn planning_version(self) -> u64 {
+        self.versions.planning
     }
     pub fn solve_version(self) -> u64 {
         self.versions.solve

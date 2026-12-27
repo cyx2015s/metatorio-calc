@@ -70,7 +70,10 @@ pub(super) fn order<K: Key>(world: &World, parent: Entity) -> &[Entity] {
         .map_or(&[], |links| &links.order)
 }
 
-pub(super) fn nodes<K: Key>(world: &World, parent: Entity) -> impl Iterator<Item = Entity> + '_ {
+pub(super) fn nodes<K: Key>(
+    world: &World,
+    parent: Entity,
+) -> impl ExactSizeIterator<Item = Entity> + '_ {
     order::<K>(world, parent).iter().copied()
 }
 

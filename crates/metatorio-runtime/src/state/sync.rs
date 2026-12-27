@@ -62,25 +62,37 @@ impl RuntimeState {
     /// `base` is the last document revision accepted by this client. It is
     /// not the highest revision seen in events or command acknowledgements.
     pub fn sync_document(&self, base: Option<u64>) -> DocumentSync {
-        let update = base.and_then(|base| {
-            if base == self.revision {
-                return Some(DocumentUpdate::Current { base });
+        self.sync_task(base)()
+    }
+
+    pub(crate) fn sync_task(&self, base: Option<u64>) -> impl FnOnce() -> DocumentSync + use<> {
+        let world = self.world.clone();
+        let revision = self.revision;
+        let history = self.history_status();
+        let row = base
+            .filter(|&b| b != revision)
+            .and_then(|b| self.history.updated_row(b));
+        move || {
+            let update = match base {
+                Some(base) if base == revision => Some(DocumentUpdate::Current { base }),
+                Some(base) => {
+                    row.and_then(|key| world.row_at(key).map(|row| row.update(key, base)))
+                }
+                None => None,
+            };
+            DocumentSync {
+                session: String::new(),
+                offline_generations: Vec::new(),
+                inspection_catalog: world.inspectors().controls().to_vec(),
+                revision,
+                history,
+                context_generations: Vec::new(),
+                solve_generations: Some(world.solve_generations()),
+                update: update.unwrap_or_else(|| DocumentUpdate::Full {
+                    document: world.export(),
+                    tracked: true,
+                }),
             }
-            let key = self.history.updated_row(base)?;
-            self.world.row_at(key).map(|row| row.update(key, base))
-        });
-        DocumentSync {
-            session: String::new(),
-            offline_generations: Vec::new(),
-            inspection_catalog: self.inspection_registry().controls().to_vec(),
-            revision: self.revision,
-            history: self.history_status(),
-            context_generations: Vec::new(),
-            solve_generations: Some(self.world.solve_generations()),
-            update: update.unwrap_or_else(|| DocumentUpdate::Full {
-                document: self.document().clone(),
-                tracked: true,
-            }),
         }
     }
 }

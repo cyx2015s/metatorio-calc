@@ -11,7 +11,8 @@ impl DocumentWorld {
 }
 
 impl RuntimeState {
-    pub(crate) fn project_bindings(&self) -> impl Iterator<Item = (ProjectId, Option<&str>)> {
+    /// Ordered bindings, including projects that follow the active catalog.
+    pub fn project_bindings(&self) -> impl ExactSizeIterator<Item = (ProjectId, Option<&str>)> {
         let w = self.world();
         nodes::<ProjectId>(w, self.world.root)
             .map(move |id| (*part(w, id), part::<CatalogId>(w, id).0.as_deref()))

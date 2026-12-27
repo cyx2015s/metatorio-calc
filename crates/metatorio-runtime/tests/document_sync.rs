@@ -50,6 +50,43 @@ fn rename(name: &str) -> AppMessage {
 }
 
 #[test]
+fn background_file_and_ipc_readers_publish_exactly_their_captured_world() {
+    let mut r = Runtime::new();
+    r.state = state(3);
+    let project = ProjectId(1);
+    let initial = r.state.revision;
+    let file = r.state.read_snapshot();
+    let save = r.document_for_save(project).unwrap();
+    let full_before = r.sync_task(None);
+    let before = serde_json::to_value(r.sync_document(None)).unwrap();
+    r.state.dispatch(enabled(11, false)).unwrap();
+    r.install_context(
+        "game".into(),
+        metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
+    );
+    let patch = r.sync_task(Some(initial));
+    let changed = serde_json::to_value(r.sync_document(Some(initial))).unwrap();
+    assert_eq!(changed["update"]["kind"], "factory-row");
+    assert!(
+        !changed["context_generations"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    r.state.undo().unwrap();
+    r.state.dispatch(rename("another branch")).unwrap();
+    r.state = r.state.clone();
+    drop(r);
+    std::thread::spawn(move || {
+        assert_eq!(serde_json::to_value(full_before()).unwrap(), before);
+        assert_eq!(serde_json::to_value(patch()).unwrap(), changed);
+        assert_eq!(file.document_for_save(project).unwrap(), save);
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
 fn context_stamps_are_scoped_captured_before_solve_and_never_saved() {
     let mut runtime = Runtime::from_document(
         serde_json::from_value(json!({

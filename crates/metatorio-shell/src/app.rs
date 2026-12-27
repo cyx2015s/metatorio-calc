@@ -1373,11 +1373,10 @@ pub(crate) fn context_list(state: &AppState) -> ContextList {
 ///
 /// 抽成纯函数是为了可单测：GUI 命令与消息层共用同一条守卫，避免 agent 走
 /// dispatch 时绕过「先解除关联」的限制。
-pub(crate) fn context_referenced(document: &AppDocument, id: &str) -> bool {
-    document
-        .projects
-        .iter()
-        .any(|project| project.context_id.as_deref() == Some(id))
+pub(crate) fn context_referenced(state: &metatorio_runtime::RuntimeState, id: &str) -> bool {
+    state
+        .project_bindings()
+        .any(|(_, binding)| binding == Some(id))
 }
 
 pub(crate) fn context_list_with(runtime: &Runtime, state: &AppState) -> ContextList {
@@ -1741,7 +1740,7 @@ pub(crate) async fn delete_registered_context(
             .runtime
             .lock()
             .map_err(|_| "runtime 锁已损坏（poisoned）")?;
-        if context_referenced(runtime.state.document(), &id) {
+        if context_referenced(&runtime.state, &id) {
             return Err("有项目正在引用该上下文，请先解除关联".to_string());
         }
         {
@@ -3352,8 +3351,7 @@ impl SolveOrigin {
         revision == self.revision
             || with_runtime(state, |r| {
                 Ok(r.state
-                    .generations()
-                    .planning(project, scope)
+                    .planning_version(project, scope)
                     .is_some_and(|v| v <= self.revision))
             })
             .unwrap_or(false)
@@ -4519,15 +4517,36 @@ async fn finish_dispatch(
     Ok(outcome)
 }
 
+async fn read_document<T, F>(
+    host: &Arc<dyn Host>,
+    pin: impl FnOnce(&Runtime) -> F + Send + 'static,
+) -> Result<T, String>
+where
+    F: FnOnce() -> T,
+    T: Send + 'static,
+{
+    let host = host.clone();
+    tokio::task::spawn_blocking(move || {
+        let task = with_runtime(host.state(), |r| Ok(pin(r)))?;
+        Ok(task())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 pub async fn get_document(host: &Arc<dyn Host>) -> Result<AppDocument, String> {
-    run_blocking(host, |runtime| Ok(runtime.state.document().clone())).await
+    read_document(host, |runtime| {
+        let snapshot = runtime.state.read_snapshot();
+        move || snapshot.export_document()
+    })
+    .await
 }
 
 pub async fn sync_document(
     host: &Arc<dyn Host>,
     base: Option<u64>,
 ) -> Result<metatorio_runtime::DocumentSync, String> {
-    run_blocking(host, move |runtime| Ok(runtime.sync_document(base))).await
+    read_document(host, move |runtime| runtime.sync_task(base)).await
 }
 
 pub async fn history_state(
@@ -6065,9 +6084,10 @@ mod tests {
         document.projects.push(pinned);
         document.projects.push(follows_active);
 
-        assert!(context_referenced(&document, "hash-a"));
-        assert!(!context_referenced(&document, "hash-b"));
-        assert!(!context_referenced(&document, ""));
+        let state = metatorio_runtime::RuntimeState::new(document).unwrap();
+        assert!(context_referenced(&state, "hash-a"));
+        assert!(!context_referenced(&state, "hash-b"));
+        assert!(!context_referenced(&state, ""));
     }
 
     /// `list_prototypes` 的过滤契约：kind 精确、名字大小写不敏感、同时匹配

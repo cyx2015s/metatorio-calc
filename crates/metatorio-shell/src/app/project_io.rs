@@ -92,7 +92,7 @@ impl Files {
             .into_iter()
             .flat_map(|source| &source.projects)
             .copied()
-            .filter(|id| runtime.state.project(*id).is_ok())
+            .filter(|id| runtime.state.project_entity(*id).is_some())
             .collect()
     }
 
@@ -130,10 +130,9 @@ impl Files {
 
     fn conflicts(&self, path: &str, project: ProjectId, runtime: &Runtime) -> bool {
         self.0.get(path).is_some_and(|source| {
-            source
-                .projects
-                .iter()
-                .any(|&id| (source.protected || id != project) && runtime.state.project(id).is_ok())
+            source.projects.iter().any(|&id| {
+                (source.protected || id != project) && runtime.state.project_entity(id).is_some()
+            })
         })
     }
 }
@@ -207,13 +206,15 @@ async fn open(host: &Arc<dyn Host>, path: String, bind: bool) -> Result<ProjectF
                 "读取旧版工程「{path}」期间游戏数据已切换，请重新打开。"
             ));
         }
-        let first = runtime.state.document().projects.len();
+        let first = runtime.state.project_bindings().len();
         runtime
             .import_project_file(value)
             .map_err(|error| format!("导入工程「{path}」失败：{error}"))?;
-        let projects = runtime.state.document().projects[first..]
-            .iter()
-            .map(|project| project.id)
+        let projects = runtime
+            .state
+            .project_bindings()
+            .skip(first)
+            .map(|(id, _)| id)
             .collect::<Vec<_>>();
         let notices = import_notices(runtime, &projects);
         if let Some(version) = version {
@@ -330,13 +331,13 @@ async fn persist_with(
             Ok(())
         };
 
-        let snapshot = with_runtime(state, |runtime| {
+        let view = with_runtime(state, |runtime| {
             same_workspace(runtime)?;
             check(runtime)?;
             let paths = state.project_paths.lock().map_err(|e| e.to_string())?;
             if files.conflicts(&origin, project, runtime)
                 || paths.iter().any(|(id, other)| {
-                    *id != project && *other == origin && runtime.state.project(*id).is_ok()
+                    *id != project && *other == origin && runtime.state.project_entity(*id).is_some()
                 })
             {
                 return Err(format!(
@@ -344,8 +345,11 @@ async fn persist_with(
                 ));
             }
             drop(paths);
-            runtime.document_for_save(project).map_err(|e| e.to_string())
+            Ok(runtime.state.read_snapshot())
         })?;
+        let saved_at = view.revision();
+        let snapshot = view.document_for_save(project).map_err(|e| e.to_string())?;
+        drop(view);
         // Outside runtime/path locks. The file queue still owns this path.
         let expected = if save_as {
             if target.try_exists().map_err(|e| format!("无法检查另存目标「{path}」：{e}"))? {
@@ -371,7 +375,7 @@ async fn persist_with(
                 if !save_as {
                     with_runtime(state, |runtime| {
                         same_workspace(runtime)?;
-                        if runtime.state.project(project).is_ok() {
+                        if runtime.state.project_entity(project).is_some() {
                             runtime.state.dirty_projects.insert(project);
                         }
                         Ok(())
@@ -381,10 +385,22 @@ async fn persist_with(
             }
         };
         let actual = dunce::canonicalize(target).map_err(|e| e.to_string())?;
+        // A concurrent edit in another project doesn't need a comparison.
+        // A changed project may have been undone back to the saved value.
+        // Materialize that exceptional comparison outside the runtime lock.
+        let candidate = with_runtime(state, |runtime| {
+            same_workspace(runtime)?;
+            let revision = runtime.state.project_revision(project).map_err(|e| e.to_string())?;
+            Ok((revision > saved_at).then(|| runtime.state.read_snapshot()))
+        })?;
+        let (checked_at, same_content) = match candidate {
+            Some(view) => (view.revision(), view.export_project(project).map_err(|e| e.to_string())? == snapshot.projects[0]),
+            None => (saved_at, true),
+        };
         with_runtime(state, |runtime| {
             same_workspace(runtime)?;
-            let current = runtime.state.project(project).map_err(|e| e.to_string())?;
-            let unchanged = *current == snapshot.projects[0] && check(runtime).is_ok();
+            let revision = runtime.state.project_revision(project).map_err(|e| e.to_string())?;
+            let unchanged = same_content && revision <= checked_at && check(runtime).is_ok();
             // A successful Save As switches future writes even if an edit is queued.
             files.bind(
                 state,

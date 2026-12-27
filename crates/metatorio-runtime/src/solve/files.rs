@@ -213,8 +213,9 @@ impl Runtime {
         }
     }
 
-    /// Save just one project. An asynchronous host should obtain a snapshot
-    /// with [`Self::document_for_save`] before releasing its lock.
+    /// Save just one project. Asynchronous callers can pin a
+    /// [read snapshot](crate::RuntimeState::read_snapshot) and export it
+    /// on the writer thread after releasing their runtime lock.
     pub fn save_document_file(
         &mut self,
         project: ProjectId,
@@ -227,18 +228,26 @@ impl Runtime {
     }
 
     pub fn document_for_save(&self, project: ProjectId) -> Result<AppDocument, RuntimeError> {
-        supported_version(self.state.document().schema_version)?;
-        let mut document = AppDocument {
-            schema_version: DOCUMENT_SCHEMA_VERSION,
-            projects: vec![self.state.export_project(project)?],
-        };
-        document.update_schema_version();
-        Ok(document)
+        self.state.read_snapshot().document_for_save(project)
     }
 
     /// The caller has verified the current revision was successfully saved.
     pub fn mark_saved(&mut self, project: ProjectId) {
         self.state.dirty_projects.remove(&project);
+    }
+}
+
+impl crate::state::read::ReadSnapshot {
+    /// Only this project pays the cost of file materialization. Other projects
+    /// may require a newer schema, so determine the output version afresh.
+    pub fn document_for_save(&self, project: ProjectId) -> Result<AppDocument, RuntimeError> {
+        supported_version(self.schema_version())?;
+        let mut document = AppDocument {
+            schema_version: DOCUMENT_SCHEMA_VERSION,
+            projects: vec![self.export_project(project)?],
+        };
+        document.update_schema_version();
+        Ok(document)
     }
 }
 

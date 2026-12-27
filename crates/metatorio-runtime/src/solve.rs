@@ -520,18 +520,33 @@ impl Runtime {
     /// Read document, history and store identities under the same lock.
     /// These process-local generations never enter project files or history.
     pub fn sync_document(&self, base: Option<u64>) -> crate::DocumentSync {
-        let mut sync = self.state.sync_document(base);
-        // The GUI constructs EditGuard from this same publication.
-        sync.session = self.wire_session();
+        self.sync_task(base)()
+    }
+
+    /// Pin the publication and its host identities together. A full IPC frame
+    /// may then be materialized without holding the application mutex.
+    pub fn sync_task(
+        &self,
+        base: Option<u64>,
+    ) -> impl FnOnce() -> crate::DocumentSync + Send + use<> {
+        let task = self.state.sync_task(base);
+        let session = self.wire_session();
+        let mut online = Vec::new();
+        let mut offline = Vec::new();
         for (project, binding) in self.state.project_bindings() {
             if let Ok((_, _, generation)) = self.installed(binding) {
-                sync.context_generations.push((project, generation));
+                online.push((project, generation));
             } else {
-                sync.offline_generations
-                    .push((project, self.offline_generation(binding)));
+                offline.push((project, self.offline_generation(binding)));
             }
         }
-        sync
+        move || {
+            let mut sync = task();
+            sync.session = session;
+            sync.context_generations = online;
+            sync.offline_generations = offline;
+            sync
+        }
     }
 
     fn offline_generation(&self, binding: Option<&str>) -> u64 {

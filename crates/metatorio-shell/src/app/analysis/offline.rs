@@ -4,7 +4,7 @@
 use super::{AnalysisReport, AnalysisRequest, AnalysisSnapshot};
 use crate::extensions::Extensions;
 use metatorio_runtime::{
-    AppDocument, Diagnostic, ProjectId, ProjectImport, Runtime,
+    Diagnostic, ProjectId, ProjectImport, Runtime,
     analysis::{AnalysisQuery, AnalysisScope},
 };
 use serde::Serialize;
@@ -77,48 +77,58 @@ impl Project {
         let mut runtime = Runtime::with_inspectors(providers.settings().clone());
         runtime.install_context(context_id.clone(), store);
         runtime.set_active_context(Some(context_id.clone()));
-        let locate = |doc: &AppDocument| -> Result<_, String> {
-            let i = unique(doc.projects.iter().map(|p| p.id.0), project, "project")?;
-            let p = &doc.projects[i];
-            let j = match scope {
-                Some(AnalysisScope::Universe(id)) => {
-                    unique(p.universes.iter().map(|u| u.id.0), Some(id.0), "universe")?
-                }
-                Some(AnalysisScope::Factory(id)) => {
-                    unique(p.factories.iter().map(|f| f.id.0), Some(id.0), "factory")?
-                }
-                None => unique(p.factories.iter().map(|f| f.id.0), None, "factory")?,
-            };
-            Ok((i, j))
+        let (flag, expected) = match scope {
+            Some(AnalysisScope::Universe(id)) => ("universe", Some(id.0)),
+            Some(AnalysisScope::Factory(id)) => ("factory", Some(id.0)),
+            None => ("factory", None),
         };
-        let (i, j) = if file.is_legacy() {
+        let universe = matches!(scope, Some(AnalysisScope::Universe(_)));
+        let original = if file.is_legacy() {
             // Pre-document projects only acquire IDs during migration.
             runtime
                 .import_project_file(file)
                 .map_err(|e| e.to_string())?;
-            locate(runtime.state.document())?
+            None
         } else {
             let doc = file.into_document().map_err(|e| e.to_string())?;
-            let index = locate(&doc)?;
+            let i = unique(doc.projects.iter().map(|p| p.id.0), project, "project")?;
+            let p = &doc.projects[i];
+            let j = if universe {
+                unique(p.universes.iter().map(|u| u.id.0), expected, flag)?
+            } else {
+                unique(p.factories.iter().map(|f| f.id.0), expected, flag)?
+            };
             runtime
                 .state
                 .import_projects(&doc)
                 .map_err(|e| e.to_string())?;
-            index
+            Some((i, j))
         };
-        let p = &runtime.state.document().projects[i];
-        if let Some(expected) = &p.context_id
-            && expected != &context_id
+        let view = runtime.state.read_snapshot();
+        let i = match original {
+            Some((i, _)) => i,
+            None => unique(view.projects().map(|(p, _)| p.0), project, "project")?,
+        };
+        let (id, _) = view.projects().nth(i).ok_or("导入后未找到原项目")?;
+        if let Some(expected) = view.project_context(id).map_err(|e| e.to_string())?
+            && expected != context_id
         {
             return Err(format!(
                 "工程需要上下文 {expected}，当前文件为 {context_id}"
             ));
         }
-        let selected = match scope {
-            Some(AnalysisScope::Universe(_)) => AnalysisScope::Universe(p.universes[j].id),
-            _ => AnalysisScope::Factory(p.factories[j].id),
+        let scopes = || {
+            view.scopes(id).filter_map(|(scope, _)| match scope {
+                AnalysisScope::Factory(f) if !universe => Some((scope, f.0)),
+                AnalysisScope::Universe(u) if universe => Some((scope, u.0)),
+                _ => None,
+            })
         };
-        let id = p.id;
+        let j = match original {
+            Some((_, j)) => j,
+            None => unique(scopes().map(|(_, key)| key), expected, flag)?,
+        };
+        let (selected, _) = scopes().nth(j).ok_or("导入后未找到原工厂")?;
         let mut notices = runtime.state.import_notices(id).to_vec();
         if project.is_some_and(|key| key != id.0) || scope.is_some_and(|s| s != selected) {
             notices.push(Diagnostic::new("remapped-scope",

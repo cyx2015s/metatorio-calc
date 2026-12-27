@@ -65,13 +65,7 @@ impl PreparedProject {
                 }
             }
         }
-        let project = draft
-            .state
-            .document()
-            .projects
-            .first()
-            .cloned()
-            .expect("the draft owns one project");
+        let project = draft.state.export_project(project)?;
         if !matches!(project.factories.as_slice(),[f] if f.id==factory)
             || !project.universes.is_empty()
         {
