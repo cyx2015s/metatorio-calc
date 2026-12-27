@@ -17,6 +17,8 @@ pub struct DocumentSync {
     /// Per-project edit guards when no game is installed. These cannot
     /// authorize numerical results, so keep them separate from loaded games.
     pub offline_generations: Vec<(ProjectId, u64)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub inspection_catalog: Vec<crate::settings::InspectionControl>,
     pub revision: u64,
     pub history: HistoryStatus,
     /// Project IDs paired with their effective in-memory game version.
@@ -77,6 +79,7 @@ impl RuntimeState {
         DocumentSync {
             session: String::new(),
             offline_generations: Vec::new(),
+            inspection_catalog: self.inspection_registry().controls().to_vec(),
             revision: self.revision,
             history: self.history_status(),
             context_generations: Vec::new(),
@@ -101,7 +104,7 @@ macro_rules! parent_comparison {
 }
 
 parent_comparison!(same_project, ProjectDocument {
-    id, name, settings, planning, context_id; factories, universes
+    id, name, settings, planning, inspection_settings, context_id; factories, universes
 });
 // A saved external price is unique by resource. Its visual placement
 // affects document synchronization, but not a pending plan or its costs.
@@ -109,7 +112,7 @@ macro_rules! scope_comparison {
     ($same:ident,$ty:ident {$($field:ident),+}) => {
         impl $ty {
             fn same_header_except_overrides(&self, b: &Self) -> bool {
-                let $ty { $($field),+, overrides: _, mechanics: _, external_inputs: _ } = self;
+                let $ty { $($field),+, overrides: _, inspection_settings: _, mechanics: _, external_inputs: _ } = self;
                 $($field == &b.$field)&&+
             }
             pub(crate) fn same_prices(&self, other:&Self)->bool {
@@ -125,7 +128,8 @@ macro_rules! scope_comparison {
             }
         }
         pub(super) fn $same(a:&$ty,b:&$ty)->bool {
-            a.same_header_except_overrides(b) && a.overrides == b.overrides && a.external_inputs == b.external_inputs
+            a.same_header_except_overrides(b) && a.overrides == b.overrides
+                && a.inspection_settings == b.inspection_settings && a.external_inputs == b.external_inputs
         }
     }
 }

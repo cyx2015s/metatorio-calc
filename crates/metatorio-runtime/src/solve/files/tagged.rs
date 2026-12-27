@@ -89,7 +89,10 @@ fn setting_fields(input: &Value, saved: &Value, field: &str) -> Result<(), Issue
                 setting_fields(value, child, field).map_err(|e| e.at(i))?;
             }
         }
-        (Value::Number(_), Value::Number(_)) => {}
+        (Value::Number(src), Value::Number(dst))
+            if dst.is_f64()
+                && !src.is_f64()
+                && src.as_i128() == dst.as_f64().map(|v| v as i128) => {}
         (src, dst) if src == dst => {}
         _ => {
             return Err(Issue::Invalid(format!(

@@ -1,0 +1,276 @@
+//! An external inspector registers one field without editing any runtime list.
+use metatorio_runtime::{
+    analysis::AnalysisScope as Scope,
+    message::InspectionAction as Action,
+    settings::{Definition, InspectionRegistry, Setting, SettingField, SettingImpact},
+    *,
+};
+use serde_json::json;
+
+const KEY: &str = "example.top@1";
+const P: ProjectId = ProjectId(1);
+const F: Scope = Scope::Factory(FactoryId(2));
+const U: Scope = Scope::Universe(UniverseId(3));
+const BIG: u64 = 9_007_199_254_740_993;
+
+struct Top;
+impl SettingField for Top {
+    type Value = u64;
+    const DEFINITION: Definition<u64> =
+        Definition::new(KEY, "展示记录数", SettingImpact::Display, || 5).validate(|n| *n > 0);
+}
+fn registered() -> InspectionRegistry {
+    let mut r = InspectionRegistry::default();
+    r.register::<Top>().unwrap();
+    assert!(r.register::<Top>().is_err());
+    r
+}
+fn doc() -> AppDocument {
+    serde_json::from_value(
+        json!({"projects":[{"id":1,"factories":[{"id":2}],"universes":[{"id":3}]}]}),
+    )
+    .unwrap()
+}
+fn message(target: Option<Scope>, action: Action) -> AppMessage {
+    AppMessage::Inspection {
+        project: P,
+        target,
+        field: KEY.into(),
+        action,
+    }
+}
+fn set(target: Option<Scope>, n: u64) -> AppMessage {
+    message(
+        target,
+        Action::Set {
+            json: n.to_string(),
+        },
+    )
+}
+fn values(r: &Runtime) -> [u64; 3] {
+    [None, Some(F), Some(U)].map(|scope| *r.state.setting::<Top>(P, scope).unwrap())
+}
+
+#[test]
+fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transfers() {
+    let mut r = Runtime::with_document_and_inspectors(doc(), registered()).unwrap();
+    r.install_context(
+        "game".into(),
+        metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
+    );
+    r.set_active_context(Some("game".into()));
+    let a = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
+    let u = r.universe_snapshot_inputs(P, UniverseId(3)).unwrap();
+    assert_eq!(values(&r), [5, 5, 5]);
+    let base = r.state.document_snapshot();
+    r.dispatch(set(None, 12)).unwrap();
+    assert_eq!(values(&r), [12; 3]);
+    let receipt = r.dispatch(message(Some(F), Action::Localize)).unwrap();
+    assert!(receipt.changed);
+    assert!(!receipt.commands.iter().any(|c| matches!(
+        c,
+        RuntimeCommand::Recompute { .. } | RuntimeCommand::RecomputeUniverse { .. }
+    )));
+    let captured = r.edit_guard(P).unwrap();
+    r.dispatch(set(None, BIG)).unwrap();
+    assert_eq!(values(&r), [BIG, 12, BIG]);
+    assert!(
+        r.dispatch_checked(&captured, message(Some(F), Action::Reset))
+            .is_err()
+    );
+    assert_eq!(base.schema_version, 2);
+    assert_eq!(r.state.document().schema_version, 4);
+    assert!(r.document_matches(&a));
+    assert!(r.universe_document_matches(&u));
+    for s in [F, U] {
+        assert_eq!(r.state.generations().solve(P, s), Some(0));
+        assert_eq!(r.state.generations().planning(P, s), Some(0));
+        let snap = r.settings_snapshot(P, Some(s)).unwrap();
+        assert_eq!(
+            snap.project_doc.inspection_settings.get::<Top>(),
+            Some(if s == F { &12 } else { &BIG })
+        );
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("extension.metatorio");
+    r.save_document_file(P, &path).unwrap();
+    let raw = std::fs::read_to_string(&path).unwrap();
+    let wire: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(
+        wire["projects"][0]["inspection_settings"][KEY],
+        BIG.to_string()
+    );
+    let saved = r.state.document_snapshot();
+    let mut offline = Runtime::new();
+    offline.load_document_file(&path).unwrap();
+    assert_eq!(offline.state.document(), &*saved);
+    let before = offline.state.clone();
+    assert!(offline.dispatch(set(None, 4)).is_err());
+    assert_eq!(before, offline.state);
+    offline.save_document_file(P, &path).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+    let mut again =
+        Runtime::with_document_and_inspectors(AppDocument::default(), registered()).unwrap();
+    again.load_document_file(&path).unwrap();
+    assert_eq!(values(&again), [BIG, 12, BIG]);
+    let copy = again.state.clone();
+    let p = copy.project_entity(P).unwrap();
+    assert!(
+        matches!(copy.world().get::<Setting<Top>>(copy.scope_entity(P,U).unwrap()),Some(Setting::Inherit(e)) if *e==p)
+    );
+    assert!(!again.state.world().contains(p));
+    again.dispatch(message(Some(F), Action::Reset)).unwrap();
+    again.dispatch(message(None, Action::Reset)).unwrap();
+    assert_eq!(values(&again), [5; 3]);
+    assert_eq!(again.state.document().schema_version, 2);
+    again.state.undo().unwrap();
+    assert_eq!(values(&again), [BIG; 3]);
+    again.state.undo().unwrap();
+    assert_eq!(values(&again), [BIG, 12, BIG]);
+    assert_eq!(again.state.export_project(P).unwrap(), saved.projects[0]);
+    again.state.redo().unwrap();
+    assert_eq!(values(&again), [BIG; 3]);
+}
+
+#[test]
+fn malformed_or_uninstalled_options_never_partially_publish() {
+    let mut r = Runtime::with_document_and_inspectors(doc(), registered()).unwrap();
+    let old = r.state.clone();
+    let entity = r.state.scope_entity(P, F);
+    let mut later = doc();
+    later.projects.push(later.projects[0].clone());
+    later.projects[1].universes[0].inspection_settings =
+        serde_json::from_value(json!({KEY:"0"})).unwrap();
+    assert!(r.state.import_projects(&later).is_err());
+    for raw in ["0", "-1", "null", "[]", "1.5", r#"{"x":1,"x":2}"#] {
+        assert!(
+            r.dispatch(message(Some(U), Action::Set { json: raw.into() }))
+                .is_err()
+        );
+    }
+    assert_eq!(r.state, old);
+    assert_eq!(r.state.scope_entity(P, F), entity);
+    assert_eq!(r.state.document(), &doc());
+    for x in [
+        r#"{"example.top@1":"1","example.top@1":"2"}"#,
+        r#"{"example.top@1":"[1,]"}"#,
+        r#"{"field":"1"}"#,
+        r#"{"example.top@1":42}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<settings::InspectionSettings>(x).is_err(),
+            "{x}"
+        );
+    }
+    let mut raw = serde_json::to_value(later).unwrap();
+    raw["schema_version"] = json!(3);
+    assert!(r.import_document_value(raw).is_err());
+    assert_eq!(r.state, old);
+}
+
+#[test]
+fn an_inspector_cannot_install_a_hidden_constraint_or_round_an_integer() {
+    struct Limit;
+    impl SettingField for Limit {
+        type Value = u64;
+        const DEFINITION: Definition<u64> =
+            Definition::new("fake.constraint@1", "预算", SettingImpact::Solve, || 1);
+    }
+    let mut fields = registered();
+    assert!(fields.register::<Limit>().is_err());
+    struct Float;
+    impl SettingField for Float {
+        type Value = f64;
+        const DEFINITION: Definition<f64> =
+            Definition::new("example.float@1", "比率", SettingImpact::Display, || 1.);
+    }
+    fields.register::<Float>().unwrap();
+    let mut d = doc();
+    d.projects[0].inspection_settings =
+        serde_json::from_value(json!({"example.float@1": BIG.to_string()})).unwrap();
+    assert!(Runtime::with_document_and_inspectors(d, fields).is_err());
+}
+
+#[test]
+fn embedded_history_rebinds_opaque_values_once_and_rejects_invalid_redo() {
+    let mut original = doc();
+    original.schema_version = 4;
+    original.projects[0].inspection_settings = serde_json::from_value(json!({KEY: "19"})).unwrap();
+    original.projects[0].factories[0].overrides = serde_json::from_value(json!([
+        {"field":"quality_limit", "value":null}
+    ]))
+    .unwrap();
+    // A v4 file may also use v3 fields.
+    let imported = solve::ProjectImport::parse(&serde_json::to_string(&original).unwrap())
+        .unwrap()
+        .into_document()
+        .unwrap();
+    let mut state = RuntimeState::new(imported).unwrap();
+    let owner = state.project_entity(P).unwrap();
+    let child = state.scope_entity(P, F).unwrap();
+    let mut invalid = doc();
+    invalid.schema_version = 4;
+    invalid.projects[0].universes[0].inspection_settings =
+        serde_json::from_value(json!({KEY:"0"})).unwrap();
+    state.import_projects(&invalid).unwrap();
+    state.undo().unwrap();
+    let before = state.clone();
+    assert!(state.attach_inspectors(&registered()).is_err());
+    assert_eq!(before, state);
+    assert!(state.world().get::<Setting<Top>>(child).is_none());
+    let mut state = RuntimeState::new(original).unwrap();
+    let live = state.project_entity(P).unwrap();
+    assert_ne!(owner, live);
+    let held = state.document_snapshot();
+    state.import_projects(&doc()).unwrap();
+    state.undo().unwrap();
+    state.attach_inspectors(&registered()).unwrap();
+    assert_eq!(state.project_entity(P), Some(live));
+    assert_eq!(state.setting::<Top>(P, Some(F)).unwrap(), &19);
+    assert_eq!(held.projects[0].inspection_settings.get::<Top>(), None);
+    assert_eq!(
+        state.document().projects[0]
+            .inspection_settings
+            .get::<Top>(),
+        Some(&19)
+    );
+    assert!(
+        state
+            .attach_inspectors(&InspectionRegistry::default())
+            .is_err()
+    );
+    state.attach_inspectors(&registered()).unwrap();
+    state.redo().unwrap();
+    state.undo().unwrap();
+    assert_eq!(state.setting::<Top>(P, Some(F)).unwrap(), &19);
+    assert_eq!(
+        state.export_project(P).unwrap(),
+        state.document().projects[0]
+    );
+    let sync = state.sync_document(None);
+    let control = sync.inspection_catalog.first().unwrap();
+    assert_eq!(control.field, KEY);
+    assert_eq!(control.default_json, "5");
+}
+
+#[test]
+fn reports_observe_only_their_effective_inspection_fields() {
+    let mut r = Runtime::with_document_and_inspectors(doc(), registered()).unwrap();
+    r.install_context(
+        "game".into(),
+        metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
+    );
+    r.set_active_context(Some("game".into()));
+    let f = r.analysis_snapshot(P, F).unwrap();
+    let u = r.analysis_snapshot(P, U).unwrap();
+    r.dispatch(message(Some(F), Action::Localize)).unwrap();
+    assert!(f.inspections_current(&r));
+    r.dispatch(set(None, BIG)).unwrap();
+    assert!(f.inspections_current(&r));
+    assert!(!u.inspections_current(&r));
+    assert!(f.current(&r) && u.current(&r));
+    assert_eq!(u.inspection_settings().get::<Top>(), Some(&5));
+    r.dispatch(message(Some(F), Action::Reset)).unwrap();
+    assert!(!f.inspections_current(&r));
+    assert!(f.current(&r));
+}

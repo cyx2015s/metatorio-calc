@@ -118,13 +118,17 @@ impl RuntimeState {
         if imported.projects.is_empty() {
             return Ok(());
         }
-        imported.projects.iter().try_for_each(validate_overrides)?;
+        let mut projects = imported.projects.clone();
+        for p in &mut projects {
+            validate_overrides(p)?;
+            self.inspection_registry().bind_project(p)?;
+        }
         let mut edit = self.transaction();
         let mut available = edit.claimable_ids(imported.projects.iter().flat_map(project_ids));
         let mut live: HashSet<_> = edit.document.projects.iter().map(|p| p.id).collect();
         // File bindings and legacy unguarded commands can outlive even
         // a discarded history branch. Never reissue its project address.
-        for mut project in imported.projects.iter().cloned() {
+        for mut project in projects {
             let copy = live.contains(&project.id);
             if copy || edit.world.issued(project.id) || !available.remove(&project.id.0) {
                 project.id = edit.allocate_id();
@@ -163,6 +167,7 @@ impl RuntimeState {
         mut project: ProjectDocument,
     ) -> Result<super::DispatchResult, RuntimeError> {
         validate_overrides(&project)?;
+        self.inspection_registry().bind_project(&mut project)?;
         let mut edit = self.transaction();
         project.id = edit.allocate_id();
         let mut outcome = super::Outcome::meta(project.id);

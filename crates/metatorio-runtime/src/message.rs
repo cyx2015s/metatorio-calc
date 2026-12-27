@@ -34,6 +34,13 @@ pub enum AppMessage {
         target: crate::analysis::AnalysisScope,
         action: crate::SettingAction,
     },
+    /// 只读分析的显示参数。target 为空时编辑项目默认值。
+    Inspection {
+        project: ProjectId,
+        target: Option<crate::analysis::AnalysisScope>,
+        field: String,
+        action: InspectionAction,
+    },
     /// 只禁用设备检查确认的不兼容行。必须使用检查时的 EditGuard 提交。
     DisableIncompatible {
         project: ProjectId,
@@ -59,11 +66,25 @@ impl AppMessage {
             Self::Application(_) | Self::History(_) => None,
             Self::Project { project, .. }
             | Self::Settings { project, .. }
+            | Self::Inspection { project, .. }
             | Self::DisableIncompatible { project, .. }
             | Self::Factory { project, .. }
             | Self::Universe { project, .. } => Some(*project),
         }
     }
+}
+
+/// JSON text preserves integer precision over the WebView boundary.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum InspectionAction {
+    Set {
+        json: String,
+    },
+    Localize,
+    /// Resume inheritance, or restore the registered default at the project.
+    Reset,
 }
 
 pub type RuntimeMessage = AppMessage;

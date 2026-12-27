@@ -72,13 +72,13 @@ pub struct RuntimeState {
 
 impl Default for RuntimeState {
     fn default() -> Self {
-        Self::from_validated(AppDocument::default())
+        Self::from_validated(AppDocument::default(), Arc::default())
     }
 }
 
 // An in-memory layer may have been decoded by another host's registry.
 // Reject incompatible components before reserving IDs or publishing any entity.
-fn validate_overrides(project: &ProjectDocument) -> Result<(), RuntimeError> {
+pub(crate) fn validate_overrides(project: &ProjectDocument) -> Result<(), RuntimeError> {
     let registry = crate::settings::builtin_settings();
     for layer in project
         .factories
@@ -93,11 +93,24 @@ fn validate_overrides(project: &ProjectDocument) -> Result<(), RuntimeError> {
 
 impl RuntimeState {
     pub fn new(document: AppDocument) -> Result<Self, RuntimeError> {
-        document.projects.iter().try_for_each(validate_overrides)?;
-        Ok(Self::from_validated(document))
+        Self::with_document_and_inspectors(document, Default::default())
     }
 
-    fn from_validated(mut document: AppDocument) -> Self {
+    pub fn with_document_and_inspectors(
+        mut document: AppDocument,
+        registry: crate::settings::InspectionRegistry,
+    ) -> Result<Self, RuntimeError> {
+        for p in &mut document.projects {
+            validate_overrides(p)?;
+            registry.bind_project(p)?;
+        }
+        Ok(Self::from_validated(document, Arc::new(registry)))
+    }
+
+    fn from_validated(
+        mut document: AppDocument,
+        registry: Arc<crate::settings::InspectionRegistry>,
+    ) -> Self {
         document.migrate_legacy_major_quality();
         if document.required_schema_version() > document.schema_version {
             document.update_schema_version();
@@ -109,7 +122,7 @@ impl RuntimeState {
                 import_notices.insert(project.id, notices);
             }
         }
-        let world = DocumentWorld::new(&document);
+        let world = DocumentWorld::with_inspectors(&document, registry);
         let mut state = Self {
             import_notices,
             // The normalized input is already the exact first read model.
@@ -170,6 +183,12 @@ impl RuntimeState {
                 target,
                 action,
             } => edit.apply_local_settings(project, target, action, store)?,
+            AppMessage::Inspection {
+                project,
+                target,
+                field,
+                action,
+            } => edit.apply_inspection(project, target, &field, action)?,
             AppMessage::Factory {
                 project,
                 factory,
@@ -2235,6 +2254,7 @@ fn message_label(message: &AppMessage) -> &'static str {
         },
         AppMessage::DisableIncompatible { .. } => "禁用不兼容设备",
         AppMessage::Settings { .. } => "工厂设置",
+        AppMessage::Inspection { .. } => "分析插件设置",
         AppMessage::Project { action, .. } => match action {
             ProjectAction::SetName { .. } => "重命名项目",
             ProjectAction::AddFactory { .. } => "新建工厂",
@@ -3470,17 +3490,18 @@ mod tests {
         })
         .unwrap();
         let original = state.document().clone();
-        state.import_projects(&AppDocument {
-            projects: vec![
-                project,
-                ProjectDocument {
-                    id: ProjectId(14),
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        })
-        .unwrap();
+        state
+            .import_projects(&AppDocument {
+                projects: vec![
+                    project,
+                    ProjectDocument {
+                        id: ProjectId(14),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            })
+            .unwrap();
         // Inspect serialized IDs independently of the allocator's inventory helper.
         fn ids(value: &serde_json::Value, out: &mut Vec<u64>) {
             match value {

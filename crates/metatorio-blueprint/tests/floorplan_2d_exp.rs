@@ -147,6 +147,7 @@ fn build_nauvis_doc(name: &str, targets: Vec<(DualVar, f64)>) -> AppDocument {
     let factory = FactoryDocument {
         id: factory_id,
         overrides: Default::default(),
+        inspection_settings: Default::default(),
         name: name.to_string(),
         settings: FactorySettings {
             planet: Some("nauvis".to_string()),
@@ -165,6 +166,7 @@ fn build_nauvis_doc(name: &str, targets: Vec<(DualVar, f64)>) -> AppDocument {
     AppDocument {
         schema_version: 1,
         projects: vec![ProjectDocument {
+            inspection_settings: Default::default(),
             id: project_id,
             name: "fp-exp".to_string(),
             settings,

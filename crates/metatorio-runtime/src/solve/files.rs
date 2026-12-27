@@ -2,7 +2,9 @@
 //! old level-indexed format needs a game context to finish its migration.
 
 use super::{AppDocument, ProjectId, Runtime, RuntimeError};
-use crate::document::{DOCUMENT_SCHEMA_VERSION, SCOPED_SETTINGS_SCHEMA_VERSION};
+use crate::document::{
+    DOCUMENT_SCHEMA_VERSION, INSPECTION_SETTINGS_SCHEMA_VERSION, SCOPED_SETTINGS_SCHEMA_VERSION,
+};
 use serde_json::Value;
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -68,9 +70,9 @@ fn unknown(path: &str) -> RuntimeError {
 }
 
 fn supported_version(version: u32) -> Result<(), RuntimeError> {
-    if version > SCOPED_SETTINGS_SCHEMA_VERSION {
+    if version > INSPECTION_SETTINGS_SCHEMA_VERSION {
         return Err(RuntimeError::DataLoad(format!(
-            "工程格式版本 {version} 高于当前支持的版本 {SCOPED_SETTINGS_SCHEMA_VERSION}，请更新软件"
+            "工程格式版本 {version} 高于当前支持的版本 {INSPECTION_SETTINGS_SCHEMA_VERSION}，请更新软件"
         )));
     }
     Ok(())
@@ -130,6 +132,13 @@ impl ProjectImport {
         check_input: impl FnOnce(&AppDocument) -> Result<(), RuntimeError>,
     ) -> Result<Self, RuntimeError> {
         supported_version(document.schema_version)?;
+        if document.schema_version < INSPECTION_SETTINGS_SCHEMA_VERSION
+            && document.required_schema_version() == INSPECTION_SETTINGS_SCHEMA_VERSION
+        {
+            return Err(RuntimeError::DataLoad(format!(
+                "工程包含分析插件设置，必须声明 schema_version 为 {INSPECTION_SETTINGS_SCHEMA_VERSION}"
+            )));
+        }
         if document.schema_version < SCOPED_SETTINGS_SCHEMA_VERSION
             && document.required_schema_version() == SCOPED_SETTINGS_SCHEMA_VERSION
         {
@@ -271,16 +280,7 @@ pub fn stage_document_file(
     } = document;
     supported_version(*schema_version)?;
     for project in projects {
-        for layer in project
-            .factories
-            .iter()
-            .map(|f| &f.overrides)
-            .chain(project.universes.iter().map(|u| &u.overrides))
-        {
-            if !layer.is_empty() {
-                crate::settings::builtin_settings().validate_layer(layer)?;
-            }
-        }
+        crate::state::validate_overrides(project)?;
     }
     let snapshot = Snapshot {
         schema_version: document.required_schema_version(),

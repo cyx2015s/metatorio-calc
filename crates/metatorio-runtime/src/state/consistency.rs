@@ -1,8 +1,8 @@
 //! Dependent edits are part of the initiating transaction. A host must
 //! never repair a newer document by executing an older command receipt.
 use super::*;
-use crate::settings::{SettingField as _, fields};
 use crate::prototype::effective_module_slots;
+use crate::settings::{SettingField as _, fields};
 use metatorio_core::{DualVar, IdWithQuality};
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord};
 use metatorio_data::{
@@ -452,6 +452,7 @@ impl ProjectDocument {
             name: self.name.clone(),
             settings: selected.settings,
             planning: selected.planning,
+            inspection_settings: crate::settings::InspectionSettings::capture(selected.extensions),
             context_id: self.context_id.clone(),
             factories: Vec::new(),
             universes: Vec::new(),

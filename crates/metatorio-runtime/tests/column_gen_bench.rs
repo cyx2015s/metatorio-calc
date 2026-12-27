@@ -100,6 +100,7 @@ fn make_nauvis_project(
     let factory = FactoryDocument {
         id: factory_id,
         overrides: Default::default(),
+        inspection_settings: Default::default(),
         name: format!("{item_id}-{target_quality}"),
         settings: FactorySettings {
             planet: Some("nauvis".to_string()),
@@ -153,6 +154,7 @@ fn make_nauvis_project(
     AppDocument {
         schema_version: 1,
         projects: vec![ProjectDocument {
+            inspection_settings: Default::default(),
             id: project_id,
             name: "bench".to_string(),
             settings,
@@ -359,6 +361,7 @@ fn make_universe_project(
     let universe = UniverseDocument {
         id: universe_id,
         overrides: Default::default(),
+        inspection_settings: Default::default(),
         name: format!("universe-{item_id}-{target_quality}"),
         external_inputs,
         mechanics: Vec::new(),
@@ -379,6 +382,7 @@ fn make_universe_project(
     AppDocument {
         schema_version: 1,
         projects: vec![ProjectDocument {
+            inspection_settings: Default::default(),
             id: project_id,
             name: "universe-bench".to_string(),
             settings,

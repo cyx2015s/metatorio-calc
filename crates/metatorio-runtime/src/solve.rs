@@ -257,18 +257,24 @@ impl Runtime {
         Self::default()
     }
 
+    pub fn with_inspectors(registry: crate::settings::InspectionRegistry) -> Self {
+        Self {
+            state: RuntimeState::with_inspectors(registry),
+            ..Default::default()
+        }
+    }
+
     pub fn from_document(document: AppDocument) -> Result<Self, RuntimeError> {
+        Self::with_document_and_inspectors(document, Default::default())
+    }
+
+    pub fn with_document_and_inspectors(
+        document: AppDocument,
+        registry: crate::settings::InspectionRegistry,
+    ) -> Result<Self, RuntimeError> {
         Ok(Self {
-            state: RuntimeState::new(document)?,
-            session: edit::Session::default(),
-            contexts: HashMap::new(),
-            active_context: None,
-            active_generation: 0,
-            removed_generations: HashMap::new(),
-            accessibilities: Mutex::default(),
-            accessibility_epoch: AtomicU64::new(0),
-            graph_cache: Mutex::new(HashMap::new()),
-            edit_sessions: Arc::default(),
+            state: RuntimeState::with_document_and_inspectors(document, registry)?,
+            ..Default::default()
         })
     }
 
@@ -1273,6 +1279,7 @@ pub(crate) fn universe_candidates(
         id: universe_id,
         name: universe_doc.name.clone(),
         overrides: universe_doc.overrides.clone(),
+        inspection_settings: universe_doc.inspection_settings.clone(),
         external_inputs: universe_doc.external_inputs.clone(),
         mechanics: entries,
         targets: universe_doc.targets.clone(),

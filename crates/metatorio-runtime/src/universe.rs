@@ -802,6 +802,7 @@ mod tests {
         };
         let universe = UniverseDocument {
             overrides: Default::default(),
+            inspection_settings: Default::default(),
             id: UniverseId(3),
             name: "test".into(),
             mechanics: vec![
@@ -926,6 +927,7 @@ mod tests {
         };
         let universe = UniverseDocument {
             overrides: Default::default(),
+            inspection_settings: Default::default(),
             id: UniverseId(3),
             name: "transfer".into(),
             mechanics: vec![
@@ -1013,6 +1015,7 @@ mod tests {
         };
         let mut universe = UniverseDocument {
             overrides: Default::default(),
+            inspection_settings: Default::default(),
             id: UniverseId(3),
             name: "source".into(),
             mechanics: Vec::new(),

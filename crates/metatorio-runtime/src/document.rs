@@ -14,6 +14,7 @@ use crate::id::{
 /// Projects without local overrides remain readable by v2 clients.
 pub const DOCUMENT_SCHEMA_VERSION: u32 = 2;
 pub const SCOPED_SETTINGS_SCHEMA_VERSION: u32 = 3;
+pub const INSPECTION_SETTINGS_SCHEMA_VERSION: u32 = 4;
 
 /// 可序列化的应用文档。选中项、对话框、求解结果与文件路径**故意**不放进这个结构里。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -35,6 +36,17 @@ impl Default for AppDocument {
 
 impl AppDocument {
     pub fn required_schema_version(&self) -> u32 {
+        if self.projects.iter().any(|p| {
+            !p.inspection_settings.is_empty()
+                || p.factories
+                    .iter()
+                    .any(|f| !f.inspection_settings.is_empty())
+                || p.universes
+                    .iter()
+                    .any(|u| !u.inspection_settings.is_empty())
+        }) {
+            return INSPECTION_SETTINGS_SCHEMA_VERSION;
+        }
         if self
             .projects
             .iter()
@@ -104,6 +116,11 @@ pub struct ProjectDocument {
     pub factories: Vec<FactoryDocument>,
     /// 宇宙工厂与普通工厂并列。每座工厂逐项继承项目默认值。
     pub universes: Vec<UniverseDocument>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::settings::InspectionSettings::is_empty"
+    )]
+    pub inspection_settings: crate::settings::InspectionSettings,
 }
 
 impl Default for ProjectDocument {
@@ -113,6 +130,7 @@ impl Default for ProjectDocument {
             name: "Unnamed project".to_string(),
             settings: ProjectSettings::default(),
             planning: PlanningPreferences::default(),
+            inspection_settings: Default::default(),
             context_id: None,
             factories: Vec::new(),
             universes: Vec::new(),
@@ -284,6 +302,11 @@ pub struct FactoryDocument {
     /// Only fields explicitly owned by this factory are saved here.
     #[serde(default, skip_serializing_if = "crate::LocalSettings::is_empty")]
     pub overrides: crate::LocalSettings,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::settings::InspectionSettings::is_empty"
+    )]
+    pub inspection_settings: crate::settings::InspectionSettings,
 }
 
 impl Default for FactoryDocument {
@@ -291,6 +314,7 @@ impl Default for FactoryDocument {
         Self {
             id: FactoryId::default(),
             overrides: Default::default(),
+            inspection_settings: Default::default(),
             name: "Unnamed factory".to_string(),
             settings: FactorySettings::default(),
             targets: Vec::new(),
@@ -358,6 +382,11 @@ pub struct UniverseDocument {
     /// Only fields explicitly owned by this factory are saved here.
     #[serde(default, skip_serializing_if = "crate::LocalSettings::is_empty")]
     pub overrides: crate::LocalSettings,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::settings::InspectionSettings::is_empty"
+    )]
+    pub inspection_settings: crate::settings::InspectionSettings,
 }
 
 impl Default for UniverseDocument {
@@ -365,6 +394,7 @@ impl Default for UniverseDocument {
         Self {
             id: UniverseId::default(),
             overrides: Default::default(),
+            inspection_settings: Default::default(),
             name: "Unnamed universe".to_string(),
             mechanics: Vec::new(),
             targets: Vec::new(),

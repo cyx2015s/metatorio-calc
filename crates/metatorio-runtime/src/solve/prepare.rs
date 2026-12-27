@@ -39,7 +39,8 @@ impl PreparedProject {
                 | AppMessage::Application(_)
                 | AppMessage::History(_)
                 | AppMessage::DisableIncompatible { .. }
-                | AppMessage::Universe { .. } => {
+                | AppMessage::Universe { .. }
+                | AppMessage::Inspection { .. } => {
                     return Err(RuntimeError::InvalidOperation(
                         "新项目草稿只接受当前项目及工厂的配置",
                     ));

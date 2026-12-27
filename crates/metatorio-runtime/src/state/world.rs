@@ -2,6 +2,7 @@
 //! beside their components. Entity handles and revision stamps are local
 //! to one session and never enter a project file or a worker snapshot.
 use super::*;
+use crate::settings::{InspectionRegistry, InspectionSettings};
 use crate::{UniverseDocument, UniverseId, settings::builtin_settings};
 use metatorio_ecs::{Entity, World};
 use std::{collections::BTreeMap, sync::OnceLock};
@@ -98,11 +99,12 @@ pub(super) struct DocumentWorld {
 }
 
 impl DocumentWorld {
-    pub(super) fn new(doc: &AppDocument) -> Self {
+    pub(super) fn with_inspectors(doc: &AppDocument, registry: Arc<InspectionRegistry>) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let mut w = World::default();
         let root = w.spawn();
+        w.insert(root, registry);
         w.insert(root, Schema::from(doc));
         reconcile(&mut w, root, &[], &doc.projects, 0);
         Self {
@@ -115,6 +117,32 @@ impl DocumentWorld {
             frames: OnceLock::new(),
         }
     }
+    pub(super) fn inspectors(&self) -> &Arc<InspectionRegistry> {
+        part(&self.w, self.root)
+    }
+    pub(super) fn attach_inspectors(
+        &mut self,
+        doc: &AppDocument,
+        registry: Arc<InspectionRegistry>,
+    ) {
+        self.w.insert(self.root, registry.clone());
+        let projects: Vec<_> = nodes::<ProjectId>(&self.w, self.root).collect();
+        for (owner, project) in projects.into_iter().zip(&doc.projects) {
+            registry.write(&mut self.w, owner, None, &project.inspection_settings);
+            let children: Vec<_> = nodes::<FactoryId>(&self.w, owner)
+                .chain(nodes::<UniverseId>(&self.w, owner))
+                .collect();
+            let options = project
+                .factories
+                .iter()
+                .map(|f| &f.inspection_settings)
+                .chain(project.universes.iter().map(|u| &u.inspection_settings));
+            for (id, layer) in children.into_iter().zip(options) {
+                registry.write(&mut self.w, id, Some(owner), layer);
+            }
+        }
+    }
+
     pub(super) fn export(&self) -> AppDocument {
         AppDocument {
             schema_version: part::<Schema>(&self.w, self.root).version,
@@ -261,7 +289,7 @@ impl Clone for DocumentWorld {
     fn clone(&self) -> Self {
         // A clone is an independent workspace. Remap inherited values and
         // parent edges by import, never copy a foreign-world handle.
-        let mut copy = Self::new(&self.export());
+        let mut copy = Self::with_inspectors(&self.export(), self.inspectors().clone());
         copy.issued.clone_from(&self.issued);
         for (a, b) in self.ordered_nodes().into_iter().zip(copy.ordered_nodes()) {
             let (changed, deps, defaults) = self.versions(a);
@@ -280,7 +308,8 @@ impl Clone for DocumentWorld {
 }
 impl PartialEq for DocumentWorld {
     fn eq(&self, other: &Self) -> bool {
-        self.issued == other.issued
+        self.inspectors().equivalent(other.inspectors())
+            && self.issued == other.issued
             && self.export() == other.export()
             && self
                 .ordered_nodes()
@@ -362,7 +391,10 @@ impl RuntimeState {
         project: ProjectId,
         scope: Option<AnalysisScope>,
     ) -> Result<crate::ResolvedSettings, RuntimeError> {
-        builtin_settings().resolve(self.world(), self.settings_owner(project, scope)?)
+        let owner = self.settings_owner(project, scope)?;
+        let mut resolved = builtin_settings().resolve(self.world(), owner)?;
+        resolved.extensions = self.world.inspectors().resolve(self.world(), owner)?;
+        Ok(resolved)
     }
     /// Find a direct child in a typed stable ID namespace.
     pub fn child_entity<K: Copy + Eq + std::hash::Hash + Send + Sync + 'static>(

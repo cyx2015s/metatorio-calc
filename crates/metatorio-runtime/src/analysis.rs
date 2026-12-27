@@ -229,6 +229,29 @@ impl Runtime {
 }
 
 impl AnalysisSnapshot {
+    /// A read-only provider sees effective values from the same frozen scope
+    /// as the candidate plan, never the mutable host or the project default alone.
+    pub fn inspection_settings(&self) -> &crate::settings::InspectionSettings {
+        match self {
+            Self::Factory(f) => &f.project_doc.inspection_settings,
+            Self::Universe(u) => &u.project_doc.inspection_settings,
+        }
+    }
+
+    /// A report may become stale even though the numerical plan can still
+    /// be committed. Check its display inputs only when reading observations.
+    pub fn inspections_current(&self, runtime: &Runtime) -> bool {
+        let (project, scope) = match self {
+            Self::Factory(f) => (f.project, AnalysisScope::Factory(f.factory)),
+            Self::Universe(u) => (u.project, AnalysisScope::Universe(u.universe_doc.id)),
+        };
+        let state = &runtime.state;
+        state
+            .scope_entity(project, scope)
+            .and_then(|id| state.inspection_registry().resolve(state.world(), id).ok())
+            .is_some_and(|layer| self.inspection_settings().same_values(&layer))
+    }
+
     pub fn current(&self, runtime: &Runtime) -> bool {
         match self {
             Self::Factory(f) => runtime.document_matches(f),

@@ -130,6 +130,7 @@ fn build_doc(cfg: &StageConfig) -> AppDocument {
     let factory = FactoryDocument {
         id: factory_id,
         overrides: Default::default(),
+        inspection_settings: Default::default(),
         name: cfg.name.to_string(),
         settings: FactorySettings {
             planet: Some(cfg.planet.to_string()),
@@ -147,6 +148,7 @@ fn build_doc(cfg: &StageConfig) -> AppDocument {
 
     AppDocument {
         projects: vec![ProjectDocument {
+            inspection_settings: Default::default(),
             id: project_id,
             name: cfg.name.to_string(),
             settings,

@@ -20,7 +20,7 @@ pub fn builtin_settings() -> &'static SettingRegistry {
 /// mutable registry, and no input file can cause a plugin to be installed.
 #[derive(Debug, Clone, Default)]
 pub struct SettingRegistry {
-    keys: Vec<Binding>,
+    pub(super) keys: Vec<Binding>,
 }
 
 impl SettingRegistry {

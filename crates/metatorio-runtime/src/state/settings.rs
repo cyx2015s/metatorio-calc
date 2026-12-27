@@ -7,6 +7,37 @@ use crate::{
 };
 
 impl RuntimeState {
+    /// Freeze the registry before the first import. An uninstalled inspector
+    /// can neither write fields nor change the meaning of calculations.
+    pub fn with_inspectors(registry: crate::settings::InspectionRegistry) -> Self {
+        Self::from_validated(AppDocument::default(), Arc::new(registry))
+    }
+
+    pub fn inspection_registry(&self) -> &Arc<crate::settings::InspectionRegistry> {
+        self.world.inspectors()
+    }
+
+    /// Attach an inspector set once, when embedding a prepared runtime.
+    /// All checkpoints must validate before activating the first column.
+    pub fn attach_inspectors(
+        &mut self,
+        registry: &crate::settings::InspectionRegistry,
+    ) -> Result<(), RuntimeError> {
+        let active = self.inspection_registry();
+        if active.equivalent(registry) {
+            return Ok(());
+        }
+        if !active.controls().is_empty() {
+            return Err(RuntimeError::InvalidOperation(
+                "工程已绑定其他分析插件，不能替换运行中的设置",
+            ));
+        }
+        self.history.bind_inspectors(registry)?;
+        self.world
+            .attach_inspectors(self.history.current(), Arc::new(registry.clone()));
+        Ok(())
+    }
+
     pub(crate) fn set_local_value(
         &mut self,
         project: ProjectId,
@@ -22,6 +53,51 @@ impl RuntimeState {
     }
 }
 impl Edit<'_> {
+    pub(super) fn apply_inspection(
+        &mut self,
+        project: ProjectId,
+        target: Option<AnalysisScope>,
+        name: &str,
+        action: crate::message::InspectionAction,
+    ) -> Result<Outcome, RuntimeError> {
+        use crate::message::InspectionAction;
+        let schema = self.world.inspectors().clone();
+        schema.key(name)?;
+        let mut next = match target {
+            Some(AnalysisScope::Factory(f)) => {
+                self.factory(project, f)?.inspection_settings.clone()
+            }
+            Some(AnalysisScope::Universe(u)) => {
+                self.universe(project, u)?.inspection_settings.clone()
+            }
+            None => self.project(project)?.inspection_settings.clone(),
+        };
+        let changed = match action {
+            InspectionAction::Set { json } => schema.edit(&mut next, name, &json)?,
+            InspectionAction::Reset => next.forget(name),
+            InspectionAction::Localize => {
+                let owner = target
+                    .and_then(|t| self.scope_entity(project, t))
+                    .ok_or(RuntimeError::InvalidOperation("本地化需要指定工厂"))?;
+                schema.localize(&mut next, name, self.world(), owner)?
+            }
+        };
+        if !changed {
+            return Ok(Outcome::none());
+        }
+        let slot = match target {
+            Some(AnalysisScope::Factory(f)) => {
+                &mut self.factory_mut(project, f)?.inspection_settings
+            }
+            Some(AnalysisScope::Universe(u)) => {
+                &mut self.universe_mut(project, u)?.inspection_settings
+            }
+            None => &mut self.project_mut(project)?.inspection_settings,
+        };
+        *slot = next;
+        Ok(Outcome::meta(project))
+    }
+
     pub(super) fn apply_local_settings(
         &mut self,
         project: ProjectId,

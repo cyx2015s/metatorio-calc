@@ -44,7 +44,9 @@ pub fn validate_message(store: &PrototypeStore, message: &AppMessage) -> Result<
             crate::SettingKey::for_edit(action)?;
             validate_project(store, action)
         }
-        AppMessage::Settings { .. } | AppMessage::DisableIncompatible { .. } => Ok(()),
+        AppMessage::Settings { .. }
+        | AppMessage::Inspection { .. }
+        | AppMessage::DisableIncompatible { .. } => Ok(()),
         AppMessage::Factory { action, .. } => validate_factory(store, action),
         AppMessage::Universe { action, .. } => validate_universe(store, action),
     }
@@ -356,11 +358,15 @@ fn validate_project(store: &PrototypeStore, action: &ProjectAction) -> Result<()
                 }
             }
         }
-        if let Some(quality) = value.get::<fields::MajorQuality>()
-            .or_else(|| value.get::<fields::QualityLimit>()?.as_ref()) {
+        if let Some(quality) = value
+            .get::<fields::MajorQuality>()
+            .or_else(|| value.get::<fields::QualityLimit>()?.as_ref())
+        {
             require_quality(store, quality)?;
         }
-        if let Some(solver) = value.get::<fields::Solver>() && !solver.is_available() {
+        if let Some(solver) = value.get::<fields::Solver>()
+            && !solver.is_available()
+        {
             return Err(RuntimeError::InvalidValue(solver.unavailable_reason()));
         }
         return Ok(());

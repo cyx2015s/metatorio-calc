@@ -1210,6 +1210,7 @@ pub fn solve_universe_autoplan_column_gen(
         id: universe_doc.id,
         name: universe_doc.name.clone(),
         overrides: universe_doc.overrides.clone(),
+        inspection_settings: universe_doc.inspection_settings.clone(),
         external_inputs: universe_doc.external_inputs.clone(),
         mechanics: entries,
         targets: universe_doc.targets.clone(),

@@ -230,6 +230,10 @@ fn put_header(
         .expect("validated scoped settings");
 }
 
+fn inspectors(w: &World, project: Entity) -> Arc<InspectionRegistry> {
+    part::<Arc<InspectionRegistry>>(w, part::<ChildOf>(w, project).0).clone()
+}
+
 impl Node for FactoryDocument {
     type Id = FactoryId;
     fn key(&self) -> Self::Id {
@@ -242,6 +246,7 @@ impl Node for FactoryDocument {
             budgets: self.budgets.clone(),
         };
         put_header(w, id, parent, &self.name, constraints, &self.overrides, rev);
+        inspectors(w, parent).write(w, id, Some(parent), &self.inspection_settings);
         if old.is_none_or(|o| o.settings != self.settings) {
             w.insert(id, self.settings.clone());
             invalidate(w, id, rev);
@@ -266,6 +271,7 @@ impl Node for FactoryDocument {
             overrides: builtin_settings()
                 .overrides(w, id)
                 .expect("factory settings"),
+            inspection_settings: InspectionSettings::read(w, id),
         }
     }
     fn children(w: &World, id: Entity, out: &mut Vec<Entity>) {
@@ -285,6 +291,7 @@ impl Node for UniverseDocument {
             budgets: self.budgets.clone(),
         };
         put_header(w, id, parent, &self.name, constraints, &self.overrides, rev);
+        inspectors(w, parent).write(w, id, Some(parent), &self.inspection_settings);
         if self.table_data().put(w, id, old.map(Self::table_data), rev) && rev != 0 {
             invalidation(w, id).solve = rev;
         }
@@ -304,6 +311,7 @@ impl Node for UniverseDocument {
             overrides: builtin_settings()
                 .overrides(w, id)
                 .expect("universe settings"),
+            inspection_settings: InspectionSettings::read(w, id),
         }
     }
     fn children(w: &World, id: Entity, out: &mut Vec<Entity>) {
@@ -330,6 +338,7 @@ impl Node for ProjectDocument {
         fields
             .write_project(w, id, &self.settings, &self.planning)
             .expect("project role");
+        inspectors(w, id).write(w, id, None, &self.inspection_settings);
         reconcile(
             w,
             id,
@@ -398,6 +407,7 @@ impl Node for ProjectDocument {
             context_id: part::<CatalogId>(w, id).0.clone(),
             settings: settings.settings,
             planning: settings.planning,
+            inspection_settings: InspectionSettings::read(w, id),
             factories: materialize(w, id),
             universes: materialize(w, id),
         }

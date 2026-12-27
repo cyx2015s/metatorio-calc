@@ -128,6 +128,39 @@ impl History {
         }
     }
 
+    /// Activate opaque options only when an embedding host supplies its
+    /// inspector set. A pinned older view may carry unbound values: never
+    /// reuse it across this boundary. Row deltas contain no settings.
+    pub(super) fn bind_inspectors(
+        &mut self,
+        registry: &crate::settings::InspectionRegistry,
+    ) -> Result<(), crate::RuntimeError> {
+        let mut staged = Vec::new();
+        for (index, snapshot) in self.snapshots.iter().enumerate() {
+            let Contents::Full(doc) = &snapshot.contents else {
+                continue;
+            };
+            if doc.required_schema_version() < crate::document::INSPECTION_SETTINGS_SCHEMA_VERSION {
+                continue;
+            }
+            let mut next = (**doc).clone();
+            for project in &mut next.projects {
+                registry.bind_project(project)?;
+            }
+            staged.push((index, Arc::new(next)));
+        }
+        for (index, doc) in staged {
+            self.snapshots[index].contents = Contents::Full(doc);
+        }
+        self.previous = None;
+        for s in &mut self.snapshots {
+            if let Contents::Row(r) = &mut s.contents {
+                r.view = Weak::new();
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn current(&self) -> &AppDocument {
         self.current_arc()
     }
