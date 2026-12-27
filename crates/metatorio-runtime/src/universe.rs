@@ -5,6 +5,8 @@
 //! 物品并送往指定行星；项目级估算价格分别按千克与按堆叠计入发运和空投成本。
 
 pub(crate) mod cargo;
+#[cfg(all(test, feature = "highs"))]
+mod edit_bench;
 mod inputs;
 mod sites;
 pub(crate) use inputs::UniverseInputs;
