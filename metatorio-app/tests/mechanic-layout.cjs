@@ -100,6 +100,7 @@ async function seed(page, count, withHeat = false) {
      const product={kind:'item',name:'iron-plate',amount:2,base_rate:1,probability:0.5,productivity:1,amount_min:2,amount_max:6,quality_min:'rare',quality_max:'legendary',quality_change:1,temperature:null,min_temperature:null,max_temperature:null};
      return {kind:args.kind,name:args.name,localized_name:names[args.name]||args.name,module_slots:3,beacon_module_slots:2,uses_beacon_effects:true,machine_energy_source:withHeat&&args.kind==='boiler'?'heat':'electric',heat_working_temperature:withHeat&&args.kind==='boiler'?5000:null,boiler_mode:'heat-fluid-inside',boiler_burns_fluid:false,ingredients:[],results:args.kind==='recipe'?[product,{...product,productivity:2}]:[],categories:[],fuel_value_j:null,fuel_categories:[],rocket_launch_products:[],surface_conditions:[],calculation:{stats:args.kind==='recipe'?[stat('craft-time',2,'seconds')]:[],qualities,tile}};
     }
+    if(command==='preview_local_edit')return {machine:null,removed_modules:0,cleared_fields:[],issues:[]};
     if(command==='mechanic_options') {
      const {project,scope}=args.request;
      const p=doc.projects.find(p=>p.id===project);

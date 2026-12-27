@@ -18,6 +18,11 @@ export function scopeMessage(scope: MechanicScope, action: ScopeAction): AppMess
   return { scope: "edit", action: { project: scope.project, target: scopeTarget(scope), action } };
 }
 
+export interface FieldChange {
+  readonly message: AppMessage;
+  apply(): Promise<DispatchResult>;
+}
+
 export interface MechanicCommandHost {
   send(message: AppMessage): Promise<DispatchResult>;
   getFactory(scope: MechanicScope): MechanicDocument | null;
@@ -90,16 +95,22 @@ export class MechanicCommands {
     return entry && mechanicView(entry);
   }
 
-  async setRecipe(mechanic: MechanicId, id: string, quality = "normal"): Promise<void> {
-    await this.commitMechanic(mechanic, { "set-recipe": { id, quality } });
+  /** The preview and eventual commit must have identical destinations and payloads. */
+  private proposal(mechanic: MechanicId, action: MechanicAction): FieldChange {
+    const message = scopeMessage(this.scope, { mechanic: { mechanic, action } });
+    return {message, apply: () => this.dispatch(message)};
   }
 
-  async setMachine(mechanic: MechanicId, id: string, quality = "normal"): Promise<void> {
-    await this.commitMechanic(mechanic, { "set-machine": { id, quality } });
+  recipeEdit(mechanic: MechanicId, id: string, quality = "normal") {
+    return this.proposal(mechanic, { "set-recipe": { id, quality } });
   }
 
-  async setResource(mechanic: MechanicId, resource: string): Promise<void> {
-    await this.commitMechanic(mechanic, { "set-resource": resource });
+  machineEdit(mechanic: MechanicId, id: string, quality = "normal") {
+    return this.proposal(mechanic, { "set-machine": { id, quality } });
+  }
+
+  resourceEdit(mechanic: MechanicId, resource: string) {
+    return this.proposal(mechanic, { "set-resource": resource });
   }
 
   async setItem(mechanic: MechanicId, id: string, quality = "normal"): Promise<void> {

@@ -1,7 +1,8 @@
-import { mechanicOptions } from '../runtime/client';
+import { mechanicOptions, previewLocalEdit } from '../runtime/client';
+import type { ConfirmState } from '../ui/WorkspaceDialogs.svelte';
 import { diagnosticFrom } from '../diagnostic';
 import type { CatalogKind, DualVar, Location, Mechanic, MechanicEntry, MechanicId, PrototypeDetail } from '../runtime/types';
-import type { MechanicScope } from '../runtime/mechanic-commands';
+import type { FieldChange, MechanicScope } from '../runtime/mechanic-commands';
 import type { EditGuard, runtime as Runtime } from '../runtime/store.svelte';
 
 export type MechanicPickKind = CatalogKind | 'beacon-module';
@@ -26,6 +27,7 @@ export interface MechanicFlowSelection {
 }
 export interface MechanicEditorHost {
   select(request: MechanicSelection): void;
+  confirm(request: ConfirmState): void;
   notice(message: string): void;
 }
 
@@ -66,6 +68,9 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
   const getEntry = (id: MechanicId) => commands.getEntry(id);
   const showNotice = ui.notice;
   let pending: { mechanic?: MechanicId } | null = null;
+  // The picker closes as soon as a choice is made. A trial outlives that
+  // menu, but opening a newer picker supersedes it.
+  let selection = 0;
   function cancelPending(mechanic?: MechanicId) {
     if (mechanic == null || pending?.mechanic === mechanic) pending = null;
   }
@@ -75,6 +80,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
   // tab is selected before the user confirms it.
   function beginSelection(mechanic?: MechanicId) {
     const ticket = pending = { mechanic };
+    const session = ++selection;
     const source = runtime.prototypeKey;
     const expected = runtime.captureEdit(scope.project);
     const commands = runtime.mechanicCommands(scope, expected);
@@ -102,7 +108,31 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
         },
       });
     }
-    return { commands, openSelector, ready, expected };
+    async function review(edit: FieldChange) {
+      const selected = runtime.selectedTarget;
+      const current = () => session === selection && sameProject() && selected === runtime.selectedTarget;
+      const result = await previewLocalEdit(edit.message, expected);
+      if (!current()) return;
+      const {machine, removed_modules, cleared_fields, issues} = result;
+      if (!removed_modules && !cleared_fields.length && !issues.length) {
+        await edit.apply();
+        return;
+      }
+      if (!isCurrent()) return showNotice("已切换工厂，请返回原工厂确认更换。");
+      const effects: string[] = [];
+      if (machine) effects.push(`换用 ${machine.id}（${machine.quality}）`);
+      if (removed_modules) effects.push(`将移除 ${removed_modules} 个插件，从机器末尾的槽位开始。`);
+      if (cleared_fields.length) effects.push(`将清空${cleared_fields.join("、")}。`);
+      if (issues.length) effects.push("其余配置会保留。以下冲突可能导致求解失败。", ...issues);
+      ui.confirm({
+        title: "确认更换", message: effects.join("\n"), confirmLabel: "应用更改", expected,
+        action: () => {
+          if (!current() || !isCurrent()) return showNotice("当前工厂或数据已更换，操作已取消。");
+          void edit.apply().catch(error => showNotice(diagnosticFrom(error).message));
+        },
+      });
+    }
+    return { commands, openSelector, ready, expected, review };
   }
 
   function pickTransport(direction: "rocket-export" | "orbital-drop") {
@@ -130,14 +160,14 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
         ? label + " · 必要时会换机并移除超出槽位的插件"
         : label + " · 必要时会自动换机";
     };
-    const { commands, openSelector, ready } = beginSelection(mechanic);
+    const { commands, openSelector, ready, review } = beginSelection(mechanic);
     try {
       switch (kind) {
         case "recipe":
           openSelector(
             "recipe",
             workTitle("选择配方"),
-            (name, quality) => commands.setRecipe(mechanic, name, quality),
+            (name, quality) => review(commands.recipeEdit(mechanic, name, quality)),
             [],
             [],
             undefined,
@@ -160,7 +190,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
           openSelector(
             kind,
             mining ? "选择采矿机" : "选择机器",
-            (name, quality) => commands.setMachine(mechanic, name, quality),
+            (name, quality) => review(commands.machineEdit(mechanic, name, quality)),
             [{ kind, label: mining ? "采矿机" : "制造机" }],
             undefined,
             allowedNames,
@@ -173,7 +203,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
           openSelector(
             "offshore-pump",
             "选择抽水机",
-            (name, quality) => commands.setMachine(mechanic, name, quality),
+            (name, quality) => review(commands.machineEdit(mechanic, name, quality)),
             [{ kind: "offshore-pump", label: "抽水机" }],
             undefined,
             undefined,
@@ -203,7 +233,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
           openSelector(
             "resource",
             workTitle("选择资源"),
-            (name) => commands.setResource(mechanic, name),
+            (name) => review(commands.resourceEdit(mechanic, name)),
             [{ kind: "resource", label: "资源" }],
             undefined,
             options?.names,
@@ -288,7 +318,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
           openSelector(
             kind,
             title,
-            (name, quality) => commands.setMachine(mechanic, name, quality),
+            (name, quality) => review(commands.machineEdit(mechanic, name, quality)),
             [],
             [],
             undefined,

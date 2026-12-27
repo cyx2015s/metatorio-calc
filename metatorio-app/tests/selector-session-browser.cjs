@@ -205,6 +205,11 @@ async function checkMechanicEdits(browser, url) {
       if (command === 'sync_document') {
         return {...await invoke(command, args), revision: game.revision, context_generations: [[1, 20]]};
       }
+      if (command === 'preview_local_edit' && game.reviewNext) {
+        game.reviewNext = false;
+        game.preview = JSON.parse(JSON.stringify(args));
+        return {...await invoke(command, args), issues: ['当前插件无法生效']};
+      }
       if (command === 'prototype_detail' && args.kind === 'machine') {
         return {...await invoke(command, args), machine_energy_source: 'burner', burner_fuel_categories: ['chemical']};
       }
@@ -293,16 +298,27 @@ async function checkMechanicEdits(browser, url) {
 
   await card(1).locator('.machine-button').click();
   await modal.locator('.q-chip[aria-label="传说"]').click();
+  await page.evaluate(() => { window.game.reviewNext = true; });
+  await modal.locator('.foot-actions .primary').click();
+  await page.getByText(/当前插件无法生效/).waitFor();
+  assert.equal((await writes()).length, 3);
+  // Another writer commits after a successful trial and publishes the
+  // change. Final dispatch must still carry the original guard.
   await page.evaluate(async () => {
     const game = window.game;
     game.rows[0].mechanic.machine.quality = 'rare';
     game.revision++;
     await game.runtime.refresh();
   });
-  await modal.locator('.foot-actions .primary').click();
+  await page.getByRole('button', {name:'应用更改', exact:true}).click();
   await committed(4);
+  const trial = await page.evaluate(() => window.game.preview);
+  assert.deepEqual(trial.expected, guard(4));
+  assert.deepEqual(trial.message.action.target, {factory:2});
+  assert.deepEqual(trial.message.action.action.mechanic, (await writes())[3].edit);
   assert.deepEqual((await writes())[3].expected, guard(4));
   assert.equal(await page.evaluate(() => window.game.rows[0].mechanic.machine.quality), 'rare');
+  assert.deepEqual(await page.evaluate(() => window.game.runtime.captureEdit(1)), guard(5));
 
   // An old permission lookup may finish after the menu closed and even
   // after another request opened a different picker in the same factory.

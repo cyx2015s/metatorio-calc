@@ -4,6 +4,7 @@
   export { backdropKeydown } from "$lib/ui/modal-backdrop";
 
   export type ConfirmState = {
+    title?: string;
     message: string;
     action: () => void;
     confirmLabel?: string;
@@ -187,7 +188,7 @@
   {@const confirm = confirmState}
   <div class="backdrop" role="button" tabindex="0" {...confirmBackdrop}>
     <div class="mini-modal">
-      <div class="mini-title">确认</div>
+      <div class="mini-title">{confirm.title ?? "确认"}</div>
       <div class="confirm-text">{confirm.message}</div>
       <div class="mini-actions">
         <button class="btn ghost" onclick={() => (confirmState = null)}>取消</button>
@@ -293,6 +294,8 @@
   }
 
   .confirm-text {
+    white-space: pre-line;
+    overflow-wrap: anywhere;
     color: var(--muted);
     font-size: 11.5px;
     line-height: 1.55;

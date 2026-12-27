@@ -334,6 +334,10 @@
           },
           {
             select: (request) => (selector = request),
+            confirm: (request) => {
+              if (!confirmState && !selector && !flowSelector) confirmState = request;
+              else showNotice("已打开其他编辑器，请重新选择要更换的配置。", "warn");
+            },
             notice: showNotice,
           },
         )

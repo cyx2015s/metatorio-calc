@@ -27,7 +27,7 @@ function fixture() {
 test('the captured scope does not follow later selection or caller mutation', async () => {
   const {commands, scope, messages} = fixture();
   scope.project = 11;
-  await commands.setMachine(1, 'assembler', 'rare');
+  await commands.machineEdit(1, 'assembler', 'rare').apply();
   assert.equal(messages[0].scope, 'edit');
   assert.equal(messages[0].action.project, 10);
   assert.deepEqual(messages[0].action.target, {factory: 20});
@@ -36,9 +36,22 @@ test('the captured scope does not follow later selection or caller mutation', as
   assert.ok(Object.isFrozen(commands.scope));
 });
 
+test('a trial creates no write and commits its exact original message once requested', async () => {
+  const {commands, scope, messages} = fixture();
+  const proposed = commands.recipeEdit(1, 'iron-plate', 'rare');
+  scope.factory = 33;
+  assert.equal(messages.length, 0);
+  await proposed.apply();
+  assert.equal(messages[0], proposed.message);
+  assert.deepEqual(messages[0].action.target, {factory: 20});
+  const canceled = commands.resourceEdit(2, 'uranium-ore');
+  assert.deepEqual(canceled.message.action.action.mechanic.action, {'set-resource': 'uranium-ore'});
+  assert.equal(messages.length, 1);
+});
+
 test('recipe, mining and tile extraction use one machine edit with the original row ID', async () => {
   const {commands, messages} = fixture();
-  for (const id of [1, 2, 3]) await commands.setMachine(id, 'machine', 'legendary');
+  for (const id of [1, 2, 3]) await commands.machineEdit(id, 'machine', 'legendary').apply();
   assert.deepEqual(messages.map(message => message.action.action.mechanic),
     [1, 2, 3].map(mechanic => ({mechanic, action: {'set-machine': {id: 'machine', quality: 'legendary'}}})));
 });
@@ -108,10 +121,10 @@ test('fusion edits preserve the device, fuel, temperature and inherited neighbou
   const {commands, first, messages} = fixture();
   first.mechanics.push({id: 4, mechanic: {type: 'fusion-reactor'}}, {id: 5, mechanic: {type: 'fusion-generator'}});
   const fuel = {kind: 'item', item: {id: 'fusion-power-cell', quality: 'normal'}};
-  await commands.setMachine(4, 'fusion-reactor', 'rare');
+  await commands.machineEdit(4, 'fusion-reactor', 'rare').apply();
   await commands.setNeighbours(4, null);
   await commands.setFuel(4, fuel);
-  await commands.setMachine(5, 'fusion-generator', 'legendary');
+  await commands.machineEdit(5, 'fusion-generator', 'legendary').apply();
   await commands.setTemperature(5, {input: 4000000});
   assert.deepEqual(messages.map(m => m.action.action.mechanic), [
     {mechanic: 4, action: {'set-machine': {id: 'fusion-reactor', quality: 'rare'}}},
@@ -146,10 +159,10 @@ test('temperatures do not need a type lookup and resolve one captured scope per 
 test('field commands do not scan the document or wrap null, zero and false in objects', async () => {
   const {commands, host, messages} = fixture();
   host.getFactory = () => ({get mechanics() { throw new Error('unexpected type lookup'); }});
-  await commands.setRecipe(1, 'iron-plate', 'rare');
-  await commands.setMachine(1, 'electric-furnace');
+  await commands.recipeEdit(1, 'iron-plate', 'rare').apply();
+  await commands.machineEdit(1, 'electric-furnace').apply();
   await commands.setFuel(1, null);
-  await commands.setResource(2, 'iron-ore');
+  await commands.resourceEdit(2, 'iron-ore').apply();
   await commands.setTile(3, 'water');
   await commands.setItem(4, 'yumako-seed');
   await commands.setFluid(5, 'steam');
