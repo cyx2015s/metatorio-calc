@@ -6,6 +6,7 @@ mod linear;
 mod loads;
 pub(crate) mod metrics;
 mod pricing;
+mod quotes;
 pub use linear::{LinearIndicator, LinearTerm, Measure};
 pub use loads::{EquipmentDelta, SolvedLoads};
 pub use metrics::{Budget, Indicator, Resource};
@@ -14,6 +15,7 @@ pub use pricing::{
     BudgetPrice, PriceCoefficient, PriceReport, RecipePrice, RecipeStatus, ShadowPrice,
     TargetPrice, ValueTerm,
 };
+pub use quotes::{QuoteWindow, RecipeQuotes};
 
 use crate::solve::{SolveSnapshot, UniverseSnapshot, check_solve_cancelled};
 use crate::{

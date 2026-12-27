@@ -12,15 +12,14 @@ fn outputs(ctx: &Context<'_>, grades: &mut Grades, m: &Mechanic) {
 }
 
 impl LocalInputs<'_> {
-    /// Only an enabled column with positive net production can introduce
-    /// a local grade. A catalyst may break even on the seed and first appear
-    /// with productivity. Stop as soon as each declared outlet is witnessed.
-    pub(crate) fn observe(
-        &mut self,
+    /// This test must precede slot enumeration *and* construction of any
+    /// exact representatives. The fuel pass also visits non-recipe families
+    /// which may have more physical ranks than the final quote index can hold.
+    pub(in crate::auto_plan) fn missing_grades(
+        &self,
         ctx: &Context<'_>,
         family: &families::Family<'_>,
-        visit: impl FnOnce(&mut dyn FnMut(Mechanic) -> bool),
-    ) {
+    ) -> Vec<(String, i32)> {
         use metatorio_data::types::Product;
         let (products, energy): (&[Product], _) = match family.operation {
             families::Operation::Recipe { recipe, machine } => {
@@ -33,7 +32,7 @@ impl LocalInputs<'_> {
                     .and_then(|r| r.component::<EntityComponent>())
                     .and_then(EntityComponent::minable)
                 else {
-                    return;
+                    return Vec::new();
                 };
                 (&minable.results, &drill.energy_source)
             }
@@ -73,6 +72,19 @@ impl LocalInputs<'_> {
                 }
             }
         }
+        missing
+    }
+
+    /// Only an enabled column with positive net production can introduce
+    /// a local grade. A catalyst may break even on the seed and first appear
+    /// with productivity. Stop as soon as each declared outlet is witnessed.
+    pub(crate) fn observe(
+        &mut self,
+        ctx: &Context<'_>,
+        family: &families::Family<'_>,
+        visit: impl FnOnce(&mut dyn FnMut(Mechanic) -> bool),
+    ) {
+        let mut missing = self.missing_grades(ctx, family);
         if missing.is_empty() {
             return;
         }

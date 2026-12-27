@@ -26,6 +26,7 @@ use std::{borrow::Cow, ops::Range, sync::Arc};
 pub(crate) enum Enumeration {
     Physical,
     RecipesOnly,
+    Index(Box<super::RecipeIndex>),
     ForSolve(Packed),
 }
 
@@ -81,7 +82,7 @@ impl Enumeration {
     }
 
     pub fn recipes_only(&self) -> bool {
-        matches!(self, Self::RecipesOnly)
+        matches!(self, Self::RecipesOnly | Self::Index(_))
     }
 
     /// A family is either completely represented or completely enumerated.
@@ -96,6 +97,16 @@ impl Enumeration {
         let Self::ForSolve(packed) = self else {
             return false;
         };
+        Self::defer_into(packed, ctx, family, inputs, location)
+    }
+
+    fn defer_into(
+        packed: &mut Packed,
+        ctx: &Context,
+        family: &Family,
+        inputs: &mut LocalInputs,
+        location: Option<&Location>,
+    ) -> bool {
         if packed.failure.is_some() {
             return true;
         }
@@ -162,14 +173,31 @@ impl Enumeration {
         family: &Family,
         inputs: &mut LocalInputs,
     ) {
-        if let Self::ForSolve(packed) = self {
-            let from = packed.pending.len();
-            if self.defer(ctx, family, inputs, None) {
-                if let Self::ForSolve(packed) = self {
-                    packed.pending.truncate(from);
-                }
-                return;
+        // Pricing also needs this pass when a thermal inlet exists. The
+        // search for temperatures may group exact equivalents even though
+        // every individual load is still addressable in the final index.
+        let mut temporary;
+        let packed = match self {
+            Self::ForSolve(packed) => packed,
+            Self::Index(_) => {
+                temporary = Packed::default();
+                &mut temporary
             }
+            _ => return inputs.observe(ctx, family, |check| family.visit_candidates(ctx, check)),
+        };
+        if inputs.missing_grades(ctx, family).is_empty() {
+            return;
+        }
+        let from = packed.pending.len();
+        if Self::defer_into(packed, ctx, family, inputs, None) {
+            packed.pending.truncate(from);
+            let failure = packed.failure.clone();
+            if let Self::Index(index) = self
+                && let Some(reason) = failure
+            {
+                index.fail(reason);
+            }
+            return;
         }
         inputs.observe(ctx, family, |check| family.visit_candidates(ctx, check));
     }

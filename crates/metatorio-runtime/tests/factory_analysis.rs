@@ -571,3 +571,100 @@ fn quotes_never_borrow_a_price_from_another_location() {
     assert!(space.reduced_cost.is_none());
     assert_eq!(rt.state.document(), &before);
 }
+
+#[test]
+fn indexed_quotes_match_full_column_valuation_and_reject_replaced_inputs() {
+    let mut rt = fixture();
+    let lean = rt.state.factory(PROJECT, FACTORY).unwrap().mechanics[1]
+        .mechanic
+        .clone();
+    rt.state
+        .replace_factory_mechanics(PROJECT, FACTORY, vec![lean])
+        .unwrap();
+    let current = rt.state.document().projects[0].universes[0].mechanics[1]
+        .mechanic
+        .clone();
+    rt.state
+        .apply_universe_auto_plan(PROJECT, UNIVERSE, vec![current])
+        .unwrap();
+    save(
+        &mut rt,
+        vec![Budget {
+            metric: Indicator::Machines,
+            penalty: Some(2.),
+            ..cap(0.5)
+        }],
+    );
+
+    for scope in [
+        AnalysisScope::Factory(FACTORY),
+        AnalysisScope::Universe(UNIVERSE),
+    ] {
+        let s = rt.analysis_snapshot(PROJECT, scope).unwrap();
+        let full = s
+            .analyze(false, &AnalysisQuery::RecipeQuotes, |_, _| {})
+            .unwrap();
+        let book = s.recipe_quotes(|_, _| {}).unwrap();
+        assert!(book.current(&rt));
+        let AnalysisResult::RecipeLoss(expected) = full.result else {
+            panic!()
+        };
+        assert!(!expected.recipes.is_empty());
+        let mut rows = vec![];
+        for offset in 0..=expected.recipes.len() {
+            let page = book.page(offset, 1, None).unwrap();
+            assert_eq!(page.revision, full.revision);
+            assert_eq!(page.planning_notices, full.planning_notices);
+            let AnalysisResult::RecipeLoss(q) = page.result else {
+                panic!()
+            };
+            let w = q.quote_window.unwrap();
+            assert_eq!(
+                (w.offset, w.limit, w.total),
+                (offset, 1, expected.recipes.len())
+            );
+            assert!(q.quotes);
+            close(q.cost, expected.cost);
+            assert_eq!(
+                q.recipes.len(),
+                usize::from(offset < expected.recipes.len())
+            );
+            rows.extend(q.recipes);
+        }
+        assert_eq!(
+            serde_json::to_value(&rows).unwrap(),
+            serde_json::to_value(&expected.recipes).unwrap()
+        );
+        let sites = match scope {
+            AnalysisScope::Factory(_) => vec![None],
+            AnalysisScope::Universe(_) => {
+                vec![Some(Location::planet("nauvis")), Some(Location::Space)]
+            }
+        };
+        for (filter, n) in [("che", sites.len()), ("absent", 0)] {
+            let q = book.page(0, 2, Some(filter)).unwrap();
+            let AnalysisResult::RecipeLoss(q) = q.result else {
+                panic!()
+            };
+            assert_eq!(q.quote_window.unwrap().total, n);
+            assert_eq!(q.recipes.len(), n);
+            if n != 0 {
+                let old = rows
+                    .iter()
+                    .filter(|x| x.recipe.id == "cheap")
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    old.iter().map(|r| r.location.clone()).collect::<Vec<_>>(),
+                    sites
+                );
+                assert_eq!(
+                    serde_json::to_value(&q.recipes).unwrap(),
+                    serde_json::to_value(old).unwrap()
+                );
+            }
+        }
+    }
+    let book = snapshot(&rt).recipe_quotes(|_, _| {}).unwrap();
+    save(&mut rt, vec![]);
+    assert!(!book.current(&rt));
+}

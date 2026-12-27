@@ -267,7 +267,9 @@ pub(crate) fn enumerate_with_inputs(
         |family| {
             if !recipes_only || matches!(family.operation, families::Operation::Recipe { .. }) {
                 family.record_machines(&mut set.machine_search);
-                if !enumeration.defer(ctx, &family, &mut local, location) {
+                if let Enumeration::Index(index) = enumeration {
+                    index.collect(ctx, family, location);
+                } else if !enumeration.defer(ctx, &family, &mut local, location) {
                     if !recipes_only {
                         local.observe(ctx, &family, |check| family.visit_candidates(ctx, check));
                     }
@@ -743,7 +745,9 @@ pub(crate) mod existing;
 pub(crate) mod families;
 pub(crate) mod fluids;
 mod for_solve;
+mod quote_index;
 pub(crate) use for_solve::Enumeration;
+pub(crate) use quote_index::RecipeIndex;
 
 // ── 简单机制（无机器/插件） ───────────────────────────────────────
 

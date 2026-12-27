@@ -373,10 +373,362 @@ fn more_than_usize_loads_can_still_have_a_small_exact_solution() {
             .unwrap();
         assert_eq!(m.modules.len(), 200);
         assert!(m.modules.iter().any(|i| i.id != "m19"));
+        // Exact costing is representable. A distinct ID per physical
+        // configuration is not. Never walk the catalyst product on the
+        // way to reporting this limitation.
+        let snap = rt
+            .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
+            .unwrap();
+        let Err(error) = snap.recipe_quotes(|_, _| {}) else {
+            panic!("expected overflow")
+        };
+        assert!(error.to_string().contains("可编号范围"), "{error}");
         let result = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
         assert!(
             matches!(result.status,metatorio_runtime::universe::UniverseSolveStatus::Solved{cost,..}
             if (cost-1.).abs()<1e-8)
         );
+    }
+}
+
+#[test]
+fn a_cold_mine_cannot_exhaust_the_thermal_recipe_quote_index() {
+    let _guard = column_generation_session();
+    let mut data = press(0);
+    data["fluid"] =
+        json!({"steam":{"default_temperature":15,"max_temperature":500,"heat_capacity":"200J"}});
+    data["assembling-machine"]["thermal"] = json!({
+        "crafting_speed":1,"crafting_categories":["pressing"],"energy_usage":"1kW",
+        "energy_source":{"type":"fluid","burns_fluid":false,
+            "fluid_box":{"filter":"steam"},"effectivity":1,"maximum_temperature":500}});
+    data["resource"] = json!({"ore":{"category":"basic-solid","minable":{"mining_time":1,
+        "results":[{"type":"item","name":"sample","amount":1}]}}});
+    data["mining-drill"] = json!({"wide-drill":{"resource_categories":["basic-solid"],
+        "mining_speed":1,"energy_source":{"type":"void"},"module_slots":200,
+        "allowed_effects":["speed","productivity","consumption","pollution"],
+        "allowed_module_categories":["alias"]}});
+    // More than usize physical ranks and C(204,4) distinct raw effects.
+    // This family has no fluid output, so neither table is needed to quote.
+    let effects = ["speed", "productivity", "consumption", "pollution"];
+    let names: Vec<_> = (0..20).map(|i| format!("mine-{i}")).collect();
+    for (i, name) in names.iter().enumerate() {
+        let mut module = data["module"]["a"].clone();
+        module["effect"] = json!({ (effects[i % effects.len()]): 0.25 });
+        data["module"][name.as_str()] = module;
+    }
+    let mut d = make_nauvis_project("sample", "normal", "normal", 1., vec![]);
+    let p = &mut d.projects[0];
+    p.planning.enumerate_modules = names.into_iter().map(IdWithQuality::from).collect();
+    let f = &mut p.factories[0];
+    f.external_inputs.clear();
+    f.mechanics = vec![saved(71, true, "stamp", 0)];
+    let mut rt = Runtime::from_document(d).unwrap();
+    rt.install_context("bench".into(), PrototypeStore::load(&data).unwrap());
+    // Confirm that the huge mining family really is available.
+    let project = ProjectId(1);
+    let factory = FactoryId(2);
+    let error = with_full_enumeration(|| rt.auto_plan(project, factory)).unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("wide-drill") && message.contains("物理候选列表"),
+        "{message}"
+    );
+
+    let book = rt
+        .analysis_snapshot(project, AnalysisScope::Factory(factory))
+        .unwrap()
+        .recipe_quotes(|_, _| {})
+        .unwrap();
+    let AnalysisResult::RecipeLoss(prices) = book.page(0, 1, None).unwrap().result else {
+        panic!()
+    };
+    assert_eq!(prices.quote_window.unwrap().total, 1);
+    assert!(matches!(
+        prices.recipes[0].fuel,
+        Some(metatorio_core::Fuel::Fluid {
+            temperature: Some(500),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn quote_index_can_jump_to_the_last_physical_fill_without_pricing_the_prefix() {
+    let _guard = column_generation_session();
+    let mut data = press(200);
+    data["module"]["c"] = data["module"]["a"].clone();
+    data["module"]["d"] = data["module"]["a"].clone();
+    let store = PrototypeStore::load(&data).unwrap();
+    let mut d = make_nauvis_project("sample", "normal", "normal", 1., vec![]);
+    let p = &mut d.projects[0];
+    p.planning.enumerate_modules = ["a", "b", "c", "d"].map(Into::into).into();
+    p.planning.preserve_existing_mechanics = true;
+    let f = &mut p.factories[0];
+    f.external_inputs.clear();
+    f.mechanics = vec![saved(71, true, "stamp", 0), saved(73, false, "stamp", 2)];
+    let mut rt = Runtime::from_document(d).unwrap();
+    rt.install_context("bench".into(), store);
+    let book = rt
+        .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
+        .unwrap()
+        .recipe_quotes(|_, _| {})
+        .unwrap();
+    // C(204, 4) less the installed empty machine and the disabled 2-b fill.
+    const TOTAL: usize = 70_058_751 - 2;
+    // The host refuses an oversized response in the first batch. It can
+    // still read the end without rerunning the optimum or visiting its prefix.
+    let mut inspected = 0;
+    assert!(book.suggested_rows(32 * 1024 * 1024) < 4096);
+    let error = book
+        .try_page(0, usize::MAX, None, |block| {
+            inspected += block.len();
+            Err(metatorio_runtime::RuntimeError::InvalidOperation(
+                "response too large",
+            ))
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("response too large"));
+    assert!((1..=512).contains(&inspected));
+    let page = book.page(TOTAL - 1, 32, Some("stamp")).unwrap();
+    let AnalysisResult::RecipeLoss(last) = page.result else {
+        panic!()
+    };
+    let w = last.quote_window.unwrap();
+    assert_eq!((w.offset, w.total), (TOTAL - 1, TOTAL));
+    assert_eq!(last.recipes.len(), 1);
+    let row = &last.recipes[0];
+    assert_eq!(row.id, MechanicId(TOTAL as u64));
+    assert_eq!(row.modules.modules.len(), 200);
+    assert!(
+        row.modules
+            .modules
+            .iter()
+            .all(|m| m == &row.modules.modules[0])
+    );
+    assert!(row.reduced_cost.unwrap() < 0.);
+    let AnalysisResult::RecipeLoss(first) = book.page(0, 1, None).unwrap().result else {
+        panic!()
+    };
+    assert_eq!(first.recipes[0].id, MechanicId(1));
+    assert_eq!(first.recipes[0].modules.modules.len(), 1);
+    let AnalysisResult::RecipeLoss(past) = book.page(usize::MAX, 1, None).unwrap().result else {
+        panic!()
+    };
+    assert!(past.recipes.is_empty());
+    assert_eq!(past.quote_window.unwrap().total, TOTAL);
+}
+
+#[test]
+fn mixed_front_and_tail_match_unpaged_quotes() {
+    use metatorio_core::{Fuel, LocalLocatedMechanic};
+    use metatorio_runtime::document::UniverseMechanicEntry;
+    let _guard = column_generation_session();
+    let mut data = press(7);
+    data["planet"]["cold"] = json!({});
+    data["quality"] = json!({"normal":{"level":0,"next":"rare"},"rare":{"level":2}});
+    data["item"]["blank"] = json!({"stack_size":50,"weight":1000});
+    data["fluid"] =
+        json!({"steam":{"default_temperature":15,"max_temperature":500,"heat_capacity":"200J"}});
+    data["recipe"]["stamp"]["ingredients"] = json!([{"type":"item","name":"blank","amount":1}]);
+    data["recipe"]["second"] = data["recipe"]["stamp"].clone();
+    data["recipe"]["second"]["energy_required"] = json!(2);
+    data["assembling-machine"]["thermal"] = data["assembling-machine"]["press"].clone();
+    data["assembling-machine"]["thermal"]["energy_usage"] = json!("60kW");
+    data["assembling-machine"]["thermal"]["energy_source"] = json!({"type":"fluid","burns_fluid":false,
+        "fluid_box":{"filter":"steam"},"scale_fluid_usage":true,"effectivity":1,"maximum_temperature":500});
+    data["beacon"] = json!({"tower":{"distribution_effectivity":1,"module_slots":1,"energy_usage":"0W",
+        "energy_source":{"type":"void"},"allowed_effects":["speed"],"allowed_module_categories":["alias"]}});
+    let store = PrototypeStore::load(&data).unwrap();
+    let tower = BeaconConfig {
+        beacon: "tower".into(),
+        count: 1,
+        share: 1.,
+        modules: vec![("a".into(), 1)],
+    };
+    let plan = AutoBeaconPlan {
+        strategy: Default::default(),
+        module_config: ModuleConfig {
+            modules: Vec::new(),
+            beacons: vec![tower.clone()],
+        },
+    };
+    for preserve in [false, true] {
+        let mut d = make_nauvis_project(
+            "sample",
+            "normal",
+            "rare",
+            1.,
+            vec![plan.clone(), plan.clone()],
+        );
+        let p = &mut d.projects[0];
+        p.planning.enumerate_modules = vec!["a".into(), "b".into()];
+        p.planning.preserve_existing_mechanics = preserve;
+        p.settings.major_quality = "normal".into();
+        let f = &mut p.factories[0];
+        f.external_inputs = vec![
+            ExternalInput {
+                id: ExternalInputId(1),
+                flow: DualVar::Item("blank".into()),
+                penalty: 0.2,
+            },
+            ExternalInput {
+                id: ExternalInputId(2),
+                flow: DualVar::Fluid {
+                    name: "steam".into(),
+                    temperature: [165, 165],
+                },
+                penalty: 0.1,
+            },
+        ];
+        let mut heated = saved(8, false, "second", 7);
+        let Mechanic::Recipe(m) = &mut heated.mechanic else {
+            panic!()
+        };
+        m.machine = "thermal".into();
+        m.recipe.quality = "rare".into();
+        m.fuel = Some(Fuel::Fluid {
+            fluid: "steam".into(),
+            temperature: Some(165),
+        });
+        m.module_config.beacons.push(tower.clone());
+        m.module_config.modules = vec!["a".into(); 7];
+        let mut first = heated.clone();
+        first.id = MechanicId(9);
+        first.enabled = true;
+        let Mechanic::Recipe(m) = &mut first.mechanic else {
+            panic!()
+        };
+        m.recipe = "stamp".into();
+        m.module_config.modules = vec!["a".into(), "b".into()];
+        let mut unsorted = saved(11, true, "stamp", 2);
+        unsorted.mechanic.components_mut().modules.unwrap().modules = vec!["b".into(), "a".into()];
+        f.mechanics = vec![
+            saved(4, true, "stamp", 0),
+            saved(5, false, "stamp", 0),
+            saved(6, false, "stamp", 1),
+            saved(7, true, "second", 2),
+            heated,
+            first,
+            unsorted,
+        ];
+        let mut rows = f.mechanics.clone();
+        with_cap_and_universe(&mut d, 1000.);
+        let p = &mut d.projects[0];
+        let u = &mut p.universes[0];
+        u.mechanics = rows
+            .drain(..)
+            .map(|r| UniverseMechanicEntry {
+                id: r.id,
+                enabled: r.enabled,
+                mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
+                    location: Location::planet("nauvis"),
+                    mechanic: r.mechanic,
+                }),
+            })
+            .collect();
+        u.mechanics.push(UniverseMechanicEntry {
+            id: MechanicId(19),
+            enabled: true,
+            mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
+                location: Location::planet("cold"),
+                mechanic: saved(19, true, "second", 2).mechanic,
+            }),
+        });
+        for budgets in [&mut p.factories[0].budgets, &mut u.budgets] {
+            budgets.push(Budget {
+                metric: Indicator::Machines,
+                min: None,
+                max: Some(0.01),
+                penalty: Some(0.1),
+            });
+        }
+        let mut rt = Runtime::from_document(d).unwrap();
+        rt.install_context("bench".into(), store.clone());
+        for scope in [
+            AnalysisScope::Factory(FactoryId(2)),
+            AnalysisScope::Universe(UniverseId(3)),
+        ] {
+            let snap = rt.analysis_snapshot(ProjectId(1), scope).unwrap();
+            let baseline = snap
+                .analyze(false, &AnalysisQuery::RecipeQuotes, |_, _| {})
+                .unwrap();
+            let AnalysisResult::RecipeLoss(old) = baseline.result else {
+                panic!()
+            };
+            assert!(old.recipes.iter().any(|r| r.budget_cost.abs() > 0.01));
+            assert!(old.recipes.iter().any(|r| !r.modules.beacons.is_empty()));
+            assert!(old.recipes.iter().any(|r| r.recipe.quality == "rare"));
+            assert!(old.recipes.iter().any(|r| matches!(
+                r.fuel,
+                Some(Fuel::Fluid {
+                    temperature: Some(165),
+                    ..
+                })
+            )));
+            assert!(old.recipes.iter().any(|r| matches!(
+                r.fuel,
+                Some(Fuel::Fluid {
+                    temperature: Some(500),
+                    ..
+                })
+            )));
+            assert!(old.recipes.len() > 512);
+            // 36 fills × 2 qualities × 2 tower states × 2 recipes ×
+            // (one press + two inlet temperatures). Subtract three installed
+            // rows, plus two disabled rows when preserving ordinary input.
+            // The other planet and orbit have only the 500 °C inlet.
+            assert_eq!(
+                old.recipes.len(),
+                match scope {
+                    AnalysisScope::Factory(_) if preserve => 859,
+                    AnalysisScope::Factory(_) => 861,
+                    AnalysisScope::Universe(_) => 2012,
+                }
+            );
+            let mut used = std::collections::HashSet::new();
+            assert!(old.recipes.iter().all(|r| used.insert(r.id)));
+            eprintln!(
+                "scope={scope:?} preserve={preserve} physical={}",
+                old.recipes.len()
+            );
+            let page = snap.recipe_quotes(|_, _| {}).unwrap();
+            for keep in [None, Some("tam"), Some("econ"), Some("absent")] {
+                let rows = old
+                    .recipes
+                    .iter()
+                    .filter(|r| keep.is_none_or(|k| r.recipe.id.contains(k)))
+                    .collect::<Vec<_>>();
+                let total = rows.len();
+                let cuts = [
+                    (0, total),
+                    (0, 0),
+                    (0, 1),
+                    (1, 39),
+                    (7, 513),
+                    (511, 25),
+                    (512, 8),
+                    (total.saturating_sub(6), usize::MAX),
+                    (total, 5),
+                    (usize::MAX, 0),
+                ];
+                for (offset, limit) in cuts {
+                    let report = page.page(offset, limit, keep).unwrap();
+                    let AnalysisResult::RecipeLoss(got) = report.result else {
+                        panic!()
+                    };
+                    assert_eq!(got.quote_window.unwrap().total, total);
+                    let expected =
+                        &rows[offset.min(total)..offset.saturating_add(limit).min(total)];
+                    assert_eq!(got.recipes.len(), expected.len());
+                    for (i, (a, b)) in expected.iter().zip(&got.recipes).enumerate() {
+                        assert_eq!(
+                            serde_json::to_value(a).unwrap(),
+                            serde_json::to_value(b).unwrap(),
+                            "index={i} {scope:?} {preserve:?} {keep:?} @{offset}/{limit}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

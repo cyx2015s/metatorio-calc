@@ -20,6 +20,8 @@ use std::collections::HashMap;
 pub struct PriceReport {
     /// True when only additional columns are priced, keeping the original LP fixed.
     pub quotes: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quote_window: Option<super::QuoteWindow>,
     pub cost: f64,
     pub dual_cost: f64,
     pub target_prices: Vec<TargetPrice>,
@@ -174,6 +176,7 @@ pub(super) fn price<K: Key, R: ItemIdent>(
         .collect();
     PriceReport {
         quotes: false,
+        quote_window: None,
         cost: s.solution.cost,
         dual_cost: s.dual_cost,
         target_prices,
@@ -306,8 +309,19 @@ pub(super) fn quote_additional<K: Key, R: ItemIdent>(
     };
     prices.quotes = true;
     let current = std::mem::take(&mut prices.recipes);
+    append_quotes(prices, &current, candidates, columns)
+}
+
+/// The paged reader has excluded installed rows by their exact physical
+/// ranks. It can append several batches without rebuilding the current LP.
+pub(super) fn append_quotes<K: Key, R: ItemIdent>(
+    prices: &mut PriceReport,
+    current: &[RecipePrice],
+    candidates: &metatorio_solver::SolverData<K, R>,
+    columns: &Columns<R>,
+) -> Result<(), RuntimeError> {
     let mut existing = HashMap::<_, Vec<_>>::new();
-    for r in &current {
+    for r in current {
         existing
             .entry((r.location.as_ref(), &r.recipe, &r.machine))
             .or_default()
