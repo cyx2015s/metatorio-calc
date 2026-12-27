@@ -1,5 +1,6 @@
 use super::*;
 
+mod replay;
 mod scripted_beacons;
 
 fn item_var(name: &str) -> DualVar {

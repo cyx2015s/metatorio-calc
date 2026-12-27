@@ -4,7 +4,7 @@
 //! 1. **种子集**：每个 `(配方/采矿, 机器, 品质)` 优先选取无塔空槽列，
 //!    补齐不同温度转换所必需的代表列。反馈回边和纯耗散列可退回定价组。
 //! 2. **截断后效应去重**：同一分组下，经 `restrict_effect` / `maximum_productivity` / `clamped`
-//!    后产生完全相同有效效应的插件组合只保留一个代表；
+//!    后产生完全相同有效效应时，缓存表只保留一个代表。大组按需重放全部组合；
 //! 3. **Phase I（Farkas 定价）+ Phase II（对偶定价）**：
 //!    - 若初始种子集不可行（例如高倍率品质模组跳过相邻品质，必须混插速度插件降品），
 //!      自动切入 Phase I 取 Farkas 影子价格拉入可行混合列；
@@ -59,7 +59,7 @@ pub struct ColumnGenStats {
     pub planning_notices: Vec<String>,
     /// 初始放进 RMP 的种子候选数。
     pub seed_candidates: usize,
-    /// 若全量枚举（去重后）对应的总候选数。
+    /// 缓存组按效果去重后的候选数。重放组以未过滤的物理组合数计入上界。
     pub total_unique_candidates: usize,
     /// 原始全量枚举（去重前）的总候选数。
     pub raw_full_candidates: usize,
@@ -1104,6 +1104,7 @@ pub fn solve_universe_autoplan_column_gen(
     let mut mechanic_to_group: std::collections::HashMap<MechanicId, (usize, usize)> =
         std::collections::HashMap::new();
     let mut next_mechanic = 1u64;
+    let mut cache = pricing::EffectCache::default();
     let mut raw_full_candidates = 0usize;
     let mut total_unique_candidates = 0usize;
     let mut module_search_limit = None;
@@ -1155,11 +1156,11 @@ pub fn solve_universe_autoplan_column_gen(
                 location,
                 project_doc.planning.preserve_existing_mechanics,
             );
-            enumerate_seed_and_groups(store, &ctx, &options, accessibility, inputs)
+            pricing::enumerate_cached(store, &ctx, &options, accessibility, inputs, &mut cache)
         };
         crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
-        raw_full_candidates += loc_raw;
-        total_unique_candidates += loc_unique;
+        raw_full_candidates = raw_full_candidates.saturating_add(loc_raw);
+        total_unique_candidates = total_unique_candidates.saturating_add(loc_unique);
         module_search_limit = module_search_limit.or(loc_limit);
         machine_search.merge(loc_search);
 

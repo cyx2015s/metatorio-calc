@@ -1,7 +1,7 @@
 //! 自动规划：按规划偏好生成候选，完整模型与延迟定价共用同一组生产族。
 //!
 //! 为每种机制枚举候选实例（配方 × 机器 × 插件组合 × 信塔配置 × 品质），
-//! 在这些候选内优化。大插件池或极多槽位可能触发历史限制，见 [ModuleSearchLimit]。
+//! 在这些候选内优化。按实际槽位枚举全部允许的插件多重集，包括部分填充。
 
 use crate::solve::ExpandedVarId;
 use metatorio_core::{
@@ -136,8 +136,7 @@ pub(crate) fn heat_temperature(flow: &metatorio_core::DualVar) -> Option<f64> {
     }
 }
 
-/// 首个被截断的机器与配方（或资源）。只描述插件组合，不代表机器偏好、科技、
-/// 地表条件等其余选择的覆盖范围。即使求解器收敛，也可能有未搜索的可行解或更优解。
+/// 历史版本记录的首个插件组合截断。保留报告兼容性，当前按槽位完整遍历。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModuleSearchLimit {
@@ -193,7 +192,7 @@ impl MachineSearch {
         }
     }
 
-    /// 可与插件组合未穷举的提示同时存在。备选数量只限制自动补选，保留显式偏好。
+    /// 备选数量只限制自动补选，保留显式偏好。
     pub fn notices(&self) -> Vec<String> {
         if self.examples.is_empty() {
             return Vec::new();
@@ -237,7 +236,7 @@ pub struct CandidateSet {
 }
 
 /// Raw candidates, including locked recipes. Use [enumerate_with_coverage] to
-/// inspect module cutoffs or select only unlocked recipes before materialization.
+/// inspect machine shortlists or select only unlocked recipes before materialization.
 pub fn enumerate_all(
     store: &PrototypeStore,
     ctx: &Context,
@@ -289,7 +288,7 @@ pub(crate) fn enumerate_with_inputs(
                 if !recipes_only {
                     local.observe(ctx, &family);
                 }
-                family.record_limits(&mut set.module_search_limit, &mut set.machine_search);
+                family.record_machines(&mut set.machine_search);
                 family.enumerate(ctx, &mut set.mechanics);
             }
         },
@@ -1796,13 +1795,13 @@ mod tests {
             };
             let raw = enumerate_all(&store, &ctx, &planning);
             assert_eq!(recipe_machines(&raw, "enabled").len(), 6);
-            // The 325 historical partial fills plus both pure full fills.
-            assert_eq!(recipe_machines(&raw, "blocked").len(), 325 + 2);
+            // Choosing 0 to 30 modules of two kinds gives C(32, 2).
+            assert_eq!(recipe_machines(&raw, "blocked").len(), 496);
             let (reference, _) = filter_accessible_candidates(&store, &accessibility, raw);
             let actual =
                 enumerate_with_coverage(&store, &ctx, &planning, Some(&accessibility), false);
             assert_eq!(actual.mechanics, reference);
-            assert_eq!(actual.module_search_limit.is_some(), options.all_accessible);
+            assert!(actual.module_search_limit.is_none());
         }
     }
 

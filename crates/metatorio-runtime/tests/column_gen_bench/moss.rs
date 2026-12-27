@@ -103,24 +103,10 @@ fn check(store: PrototypeStore, recipe: &str, second_module: bool) {
             .amount;
         assert!((units - 1.).abs() < 1e-9, "{recipe}: {units}");
 
-        // Full endpoints don't make a capped search exhaustive.
+        // The machine preference limit is independent of physical slots.
         let notes = reply.report.planning_notices.join("\n");
         assert!(notes.contains("3/4") && notes.contains(FARMS[0]), "{notes}");
-        let limit = reply
-            .report
-            .module_search_limit
-            .expect("partial fills were omitted");
-        assert_eq!(limit.operation, recipe);
-        assert_eq!(limit.machine, BEST);
-        assert_eq!(limit.slots, 60);
-        assert_eq!(
-            (limit.compatible_modules, limit.combinations),
-            if second_module {
-                (2, 325 + 2)
-            } else {
-                (1, 25 + 1)
-            }
-        );
+        assert!(reply.report.module_search_limit.is_none());
     };
     with_full_enumeration(&mut run);
     run();
@@ -192,13 +178,12 @@ fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
             .analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {})
             .unwrap_err()
             .to_string();
-        for hint in [
-            "插件组合未穷举",
-            "机型候选已截断",
-            "3/4",
-            FARMS[0],
-            "机器偏好",
-        ] {
+        assert!(!error.contains("插件组合未穷举"), "{error}");
+        assert!(
+            !analysis_error.contains("插件组合未穷举"),
+            "{analysis_error}"
+        );
+        for hint in ["机型候选已截断", "3/4", FARMS[0], "机器偏好"] {
             assert!(error.contains(hint), "missing {hint}: {error}");
             assert!(
                 analysis_error.contains(hint),
@@ -328,5 +313,119 @@ fn selected_py_moss_farms_keep_their_full_rate() {
             if case == "path2" { Some(2.5) } else { None }
         );
         check(store, recipe, second_module);
+    }
+}
+
+/// Real four-tier enclosure. Keep only this line via the same milestone
+/// settings as the moss test, retaining the actual recipe and all module IDs.
+#[test]
+#[ignore = "requires METATORIO_TURD_DUMPS including the current path2.json"]
+fn two_hundred_physical_slots_allow_a_mix_after_disabling_the_fastest_fill() {
+    use metatorio_runtime::{document::MechanicEntry, id::MechanicId};
+    let _guard = column_generation_session();
+    let dir = std::path::PathBuf::from(std::env::var_os("METATORIO_TURD_DUMPS").unwrap());
+    let bytes = std::fs::read(dir.join("path2.json")).unwrap();
+    let store = PrototypeStore::load(&serde_json::from_slice(&bytes).unwrap()).unwrap();
+    const HOST: &str = "kmauts-enclosure-mk04";
+    let doc = |rate: f64| {
+        let mut d = make_nauvis_project("kmauts", "normal", "normal", rate, vec![]);
+        let p = &mut d.projects[0];
+        p.settings.ignore_productivity = true;
+        p.settings.all_accessible = false;
+        p.planning.enumerate_modules = ["kmauts", "kmauts-mk02", "kmauts-mk03", "kmauts-mk04"]
+            .map(IdWithQuality::from)
+            .into();
+        for r in store.group(PrototypeGroup::Entity) {
+            p.settings.milestones.push(Milestone {
+                node: Accessible::Entity(r.name.clone()),
+                unlocked: r.name == HOST,
+            });
+        }
+        for r in store.group(PrototypeGroup::Recipe) {
+            p.settings.milestones.push(Milestone {
+                node: Accessible::Recipe(r.name.clone()),
+                unlocked: r.name == "kmauts-1",
+            });
+        }
+        p.factories[0].external_inputs = [
+            DualVar::Electricity,
+            DualVar::Item("kmauts-cub".into()),
+            DualVar::Item("caged-ulric".into()),
+            DualVar::Item("water-barrel".into()),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, flow)| ExternalInput {
+            id: ExternalInputId(i as u64 + 10),
+            flow,
+            penalty: 0.,
+        })
+        .collect();
+        d
+    };
+    for disabled in [false, true] {
+        // The -100% receiver offsets base speed. Each of 200 mk04 gives
+        // +100%, mk03 gives +75%. One kmauts per 150s recipe, 0.068 speed.
+        let speed = if disabled { 199.75 } else { 200. };
+        let mut d = doc(speed * 0.068 / 150.);
+        if disabled {
+            let p = &mut d.projects[0];
+            p.planning.preserve_existing_mechanics = true;
+            p.factories[0].mechanics.push(MechanicEntry {
+                id: MechanicId(99),
+                enabled: false,
+                mechanic: Mechanic::Recipe(metatorio_core::RecipeMechanic {
+                    recipe: "kmauts-1".into(),
+                    machine: HOST.into(),
+                    fuel: None,
+                    module_config: ModuleConfig {
+                        modules: vec![IdWithQuality::from("kmauts-mk04"); 200],
+                        beacons: vec![],
+                    },
+                }),
+            });
+        }
+        let mut runtime = Runtime::from_document(d);
+        runtime.install_context("bench".into(), store.clone());
+        let start = Instant::now();
+        let solution = runtime.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+        eprintln!("kmauts-1 disabled={disabled} elapsed={:?}", start.elapsed());
+        let SolveStatus::Solved {
+            cost, mechanics, ..
+        } = solution.status
+        else {
+            panic!("{:?}", solution.status)
+        };
+        assert!(
+            (cost - 100.).abs() < 1e-8,
+            "expected one 10x10 enclosure, got {cost}"
+        );
+        let rows = &runtime.state.document().projects[0].factories[0].mechanics;
+        assert_eq!(
+            rows.iter().filter(|r| !r.enabled).count(),
+            usize::from(disabled)
+        );
+        let recipe = rows
+            .iter()
+            .find(|r| r.enabled && matches!(&r.mechanic,Mechanic::Recipe(m) if m.machine.id==HOST))
+            .unwrap();
+        assert!(
+            (mechanics
+                .iter()
+                .find(|m| m.mechanic == recipe.id)
+                .unwrap()
+                .amount
+                - 1.)
+                .abs()
+                < 1e-9
+        );
+        let Mechanic::Recipe(m) = &recipe.mechanic else {
+            unreachable!()
+        };
+        let mut expected = vec![IdWithQuality::from("kmauts-mk04"); 200];
+        if disabled {
+            expected[0] = "kmauts-mk03".into();
+        }
+        assert_eq!(m.module_config.modules, expected);
     }
 }

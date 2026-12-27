@@ -1,120 +1,15 @@
 //! One source of recipe and mining candidates for both full enumeration and pricing.
-//! A family borrows prototypes and slot templates only during the callback. The
-//! delayed planner copies compact counts, never a Mechanic for every combination.
+//! Full enumeration materializes each visit. Delayed pricing can hold just
+//! a physical loadout ordinal and reconstruct winning modules on demand.
+
+mod slots;
 
 use super::*;
-use metatorio_core::{AIndexMap, BeaconConfig, Fuel, MiningMechanic, RecipeMechanic};
+use metatorio_core::{BeaconConfig, Fuel, MiningMechanic, RecipeMechanic};
+pub(crate) use slots::Slots;
+#[cfg(feature = "highs")]
+pub(crate) use slots::{Load, Walk};
 use std::sync::Arc;
-
-#[derive(Debug, Clone)]
-pub(crate) struct ModuleCounts {
-    pub counts: Arc<[usize]>,
-}
-
-impl ModuleCounts {
-    pub fn materialize(&self, modules: &[IdWithQuality]) -> Vec<IdWithQuality> {
-        debug_assert_eq!(modules.len(), self.counts.len());
-        modules
-            .iter()
-            .zip(self.counts.iter())
-            .flat_map(|(module, count)| std::iter::repeat_n(module, *count).cloned())
-            .collect()
-    }
-}
-
-struct Templates {
-    choices: Vec<ModuleCounts>,
-    limited: bool,
-}
-
-// Extend the former single-type fallback only when the actual search is small.
-// This is a per-family growth bound, never applied to *reduce* older searches.
-// Compute C(m+b,b) until the first crossing, without factorials or overflow.
-fn small_mixed_pool(modules: usize, slots: usize) -> bool {
-    const EXTRA_POOL_LIMIT: usize = 1024;
-    let mut count = 1usize;
-    for i in 1..=slots.min(modules) {
-        let Some(next) = slots
-            .max(modules)
-            .checked_add(i)
-            .and_then(|n| count.checked_mul(n))
-        else {
-            return false;
-        };
-        count = next / i;
-        if count > EXTRA_POOL_LIMIT {
-            return false;
-        }
-    }
-    true
-}
-
-/// An empty slot is an implicit extra choice. Even without quality effects,
-/// speed and productivity multiply, so partial fills can strictly beat both
-/// endpoints. With m modules and a slot budget b, this gives C(b + m, m)
-/// multisets in lexicographic order, empty machine first. The large-catalog
-/// fallback below retains the old order of single-module choices.
-fn slot_templates(modules: usize, slots: usize, single_quality: bool) -> Templates {
-    fn visit(counts: &mut [usize], i: usize, free: usize, out: &mut Vec<ModuleCounts>) {
-        if i == counts.len() {
-            out.push(ModuleCounts {
-                counts: Arc::from(&*counts),
-            });
-            return;
-        }
-        for n in 0..=free {
-            counts[i] = n;
-            visit(counts, i + 1, free - n, out);
-        }
-    }
-
-    fn pure_fills(counts: &mut [usize], n: usize, out: &mut Vec<ModuleCounts>) {
-        counts.fill(0);
-        for i in 0..counts.len() {
-            counts[i] = n;
-            out.push(ModuleCounts {
-                counts: Arc::from(&*counts),
-            });
-            counts[i] = 0;
-        }
-    }
-
-    // Preserve the two historical cutoffs. With 3–5 modules, 17–24 slots
-    // use 16, but >24 use 24. A single positive-quality module previously
-    // had no cutoff.
-    let budget = match (modules, slots) {
-        (1, _) if single_quality => slots,
-        (3..=5, 17..=24) => 16,
-        _ => slots.min(24),
-    };
-    let mut out = Vec::new();
-    let mut counts = vec![0; modules];
-    let sparse = slots == 0 || (modules > 5 && (slots == 1 || !small_mixed_pool(modules, slots)));
-    if sparse {
-        // With one slot the historical order is exhaustive, even in a huge catalogue.
-        out.push(ModuleCounts {
-            counts: Arc::from(&*counts),
-        });
-        if budget > 0 {
-            pure_fills(&mut counts, budget, &mut out);
-        }
-    } else {
-        visit(&mut counts, 0, budget, &mut out);
-    }
-    // Appending one endpoint per module preserves the previous search order.
-    // Adding a second module must not remove a feasible full machine (Py moss).
-    if slots > budget {
-        pure_fills(&mut counts, slots, &mut out);
-    }
-    Templates {
-        choices: out,
-        limited: if sparse {
-            slots > 1
-        } else {
-            modules > 0 && slots > budget && !(modules == 1 && slots == budget + 1)
-        },
-    }
-}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Operation<'a> {
@@ -163,8 +58,7 @@ pub(crate) struct Family<'a> {
     pub fuels: &'a [Option<Arc<Fuel>>],
     pub allowed_modules: Vec<IdWithQuality>,
     pub beacons: Vec<Vec<BeaconConfig>>,
-    slots: &'a [ModuleCounts],
-    limited_slots: Option<usize>,
+    pub slots: Slots,
     omitted: Option<OmittedMachine<'a>>,
 }
 
@@ -178,25 +72,8 @@ impl Family<'_> {
         }
     }
 
-    pub fn choices(&self) -> &[ModuleCounts] {
-        self.slots
-    }
-
-    pub fn record_limits(
-        &self,
-        first: &mut Option<ModuleSearchLimit>,
-        machines: &mut MachineSearch,
-    ) {
+    pub fn record_machines(&self, machines: &mut MachineSearch) {
         machines.record(self.name, self.omitted);
-        if let Some(slots) = self.limited_slots {
-            first.get_or_insert_with(|| ModuleSearchLimit {
-                machine: self.machine.id.clone(),
-                operation: self.name.to_owned(),
-                slots,
-                compatible_modules: self.allowed_modules.len(),
-                combinations: self.slots.len(),
-            });
-        }
     }
 
     pub fn enumerate(&self, ctx: &Context, out: &mut Vec<Mechanic>) {
@@ -209,9 +86,9 @@ impl Family<'_> {
     /// Stop early once all the requested thermal outputs are witnessed.
     pub(super) fn visit_candidates(&self, ctx: &Context, mut next: impl FnMut(Mechanic) -> bool) {
         // Keep enumeration order stable: modules, quality, beacons.
-        for (i, choice) in self.choices().iter().enumerate() {
+        self.slots.visit(&[], |i, choice| {
             if i % 256 == 0 && metatorio_solver::control::check_cancelled().is_err() {
-                return;
+                return false;
             }
             let modules = choice.materialize(&self.allowed_modules);
             for q in 0..self.qualities {
@@ -221,7 +98,7 @@ impl Family<'_> {
                             && i % 256 == 0
                             && metatorio_solver::control::check_cancelled().is_err()
                         {
-                            return;
+                            return false;
                         }
                         let module_config = ModuleConfig {
                             modules: modules.clone(),
@@ -233,12 +110,13 @@ impl Family<'_> {
                             fuel.as_deref().cloned(),
                         );
                         if !next(mechanic) {
-                            return;
+                            return false;
                         }
                     }
                 }
             }
-        }
+            true
+        });
     }
 }
 
@@ -254,7 +132,6 @@ pub(crate) fn visit_families(
 ) {
     let major_quality = quality_name(ctx, options.major_quality);
     let plans = buildable_beacon_plans(store, options, environment);
-    let mut templates = AIndexMap::default();
     let mut emit = |name: &str,
                     machine: IdWithQuality,
                     operation: Operation<'_>,
@@ -269,7 +146,6 @@ pub(crate) fn visit_families(
         };
         let receiver = host.receiver();
         let mut allowed_modules = Vec::new();
-        let mut quality_involved = false;
         if receiver.is_none_or(|r| r.uses_module_effects) {
             for id in &options.enumerate_modules {
                 if let Some(module) = store
@@ -277,16 +153,12 @@ pub(crate) fn visit_families(
                     .and_then(|r| r.component::<ModuleComponent>())
                     && host.accepts(module)
                 {
-                    quality_involved |= module.effect.quality > 0.;
                     allowed_modules.push(id.clone());
                 }
             }
         }
         let num_slots = host.slots(store, &machine.quality);
-        let single_quality = allowed_modules.len() == 1 && num_slots > 24 && quality_involved;
-        let slots = templates
-            .entry((allowed_modules.len(), num_slots, single_quality))
-            .or_insert_with(|| slot_templates(allowed_modules.len(), num_slots, single_quality));
+        let slots = Slots::new(allowed_modules.len(), num_slots);
         let beacons = beacon_variants(
             store,
             &plans,
@@ -302,8 +174,7 @@ pub(crate) fn visit_families(
             qualities,
             allowed_modules,
             beacons,
-            slots: &slots.choices,
-            limited_slots: slots.limited.then_some(num_slots),
+            slots,
             omitted,
         });
     };
@@ -438,86 +309,5 @@ pub(crate) fn visit_families(
                 );
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::slot_templates;
-    use std::collections::HashSet;
-
-    #[test]
-    fn each_small_slot_assignment_has_one_multiset_including_empty_positions() {
-        // Independent oracle: label each physical slot, then forget slot order.
-        for modules in 0..=7usize {
-            for slots in 0..=4usize {
-                let mut expected = HashSet::new();
-                for mut code in 0..(modules + 1).pow(slots as u32) {
-                    let mut counts = vec![0; modules];
-                    for _ in 0..slots {
-                        let option = code % (modules + 1);
-                        if option != modules {
-                            counts[option] += 1;
-                        }
-                        code /= modules + 1;
-                    }
-                    expected.insert(counts);
-                }
-                let pool = slot_templates(modules, slots, false);
-                assert!(!pool.limited);
-                let choices = pool.choices;
-                assert_eq!(choices[0].counts.as_ref(), vec![0; modules]);
-                assert_eq!(choices.len(), expected.len());
-                if modules <= 5 || slots != 1 {
-                    assert!(choices.windows(2).all(|w| w[0].counts < w[1].counts));
-                }
-                for choice in choices {
-                    assert!(expected.remove(choice.counts.as_ref()));
-                }
-                assert!(expected.is_empty());
-            }
-        }
-    }
-
-    #[test]
-    fn large_slot_budgets_retain_the_historical_endpoints() {
-        for (modules, slots, count, maximum) in [
-            (2, 25, 325, 24),
-            (3, 17, 969, 16),
-            (3, 24, 969, 16),
-            (3, 25, 2925, 24),
-            (6, 0, 1, 0),
-            (6, 30, 7, 24),
-        ] {
-            let pool = slot_templates(modules, slots, false);
-            assert_eq!(pool.limited, maximum < slots);
-            let (choices, full_fills) = pool.choices.split_at(count);
-            assert_eq!(full_fills.len(), if maximum < slots { modules } else { 0 });
-            assert!(
-                choices
-                    .iter()
-                    .all(|c| c.counts.iter().sum::<usize>() <= maximum)
-            );
-            for module in 0..modules {
-                let mut full = vec![0; modules];
-                full[module] = maximum;
-                assert!(choices.iter().any(|c| c.counts.as_ref() == full.as_slice()));
-                if maximum < slots {
-                    full[module] = slots;
-                    assert_eq!(full_fills[module].counts.as_ref(), full.as_slice());
-                }
-            }
-        }
-        let large = usize::from(u16::MAX);
-        let choices = slot_templates(1, large, false).choices;
-        assert_eq!(choices.len(), 26);
-        assert_eq!(choices[24].counts[0], 24);
-        assert_eq!(choices[25].counts[0], large);
-        assert_eq!(slot_templates(1, 30, true).choices.len(), 31);
-        assert!(!slot_templates(1, 25, false).limited);
-        assert!(slot_templates(1, 26, false).limited);
-        assert!(!slot_templates(6, 6, false).limited);
-        assert!(slot_templates(6, 7, false).limited);
-        assert!(!super::small_mixed_pool(usize::MAX, usize::MAX));
     }
 }

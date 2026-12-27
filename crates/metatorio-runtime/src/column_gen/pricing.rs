@@ -20,14 +20,17 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_data::types::Effect;
 use metatorio_solver::{AIndexMap, AIndexSet, control};
 
-use crate::auto_plan::families::{Activity, ModuleCounts, Operation, visit_families};
+mod loadouts;
+use crate::auto_plan::families::{Activity, Load, Operation, Slots, visit_families};
 use crate::auto_plan::{
     EnumerateOptions, fluids::LocalInputs, prepare_candidates, quality_name, recipe_unlocked,
 };
+pub(super) use loadouts::EffectCache;
+use loadouts::{Replay, exclusions};
 
 #[derive(Debug, Clone)]
 struct ComboCandidate {
-    choice: ModuleCounts,
+    ordinal: usize,
     effective: Effect,
 }
 
@@ -90,6 +93,8 @@ pub(super) struct PricingGroup {
     fuel: Option<Arc<Fuel>>,
     beacons: Vec<BeaconConfig>,
     allowed_modules: Vec<IdWithQuality>,
+    slots: Slots,
+    replay: Option<Box<Replay>>,
     // Effective effects and slot counts are identical across recipe qualities.
     // Only the membership of the restricted master varies.
     combos: Arc<[ComboCandidate]>,
@@ -100,14 +105,23 @@ pub(super) struct PricingGroup {
 
 impl PricingGroup {
     pub(super) fn has_pending_combos(&self) -> bool {
-        self.added.contains(&false)
+        self.replay.is_some() || self.added.contains(&false)
     }
 
     pub(super) fn materialize(&self, combo_idx: usize) -> Mechanic {
+        self.materialize_loadout(combo_idx, None)
+    }
+
+    fn materialize_loadout(&self, idx: usize, load: Option<Load<'_>>) -> Mechanic {
+        let modules = match load {
+            Some(load) => load.materialize(&self.allowed_modules),
+            None => {
+                let ordinal = self.combos.get(idx).map_or(idx, |c| c.ordinal);
+                self.slots.materialize(ordinal, &self.allowed_modules)
+            }
+        };
         let module_config = ModuleConfig {
-            modules: self.combos[combo_idx]
-                .choice
-                .materialize(&self.allowed_modules),
+            modules,
             beacons: self.beacons.clone(),
         };
         self.activity.clone().materialize(
@@ -118,7 +132,15 @@ impl PricingGroup {
     }
 
     pub(super) fn mark_added(&mut self, idx: usize) {
-        self.added[idx] = true;
+        if let Some(added) = self.added.get_mut(idx) {
+            *added = true;
+        } else {
+            self.replay
+                .as_mut()
+                .expect("replayed candidate")
+                .added
+                .insert(idx);
+        }
     }
 
     pub(super) fn defer_seed(&mut self) {
@@ -156,34 +178,44 @@ impl PricingGroup {
                 return;
             }
         }
-        for idx in 0..self.combos.len() {
-            if idx % 256 == 0 && control::check_cancelled().is_err() {
-                return;
-            }
-            let mechanic = self.materialize(idx);
-            let Some(var) = metatorio_core::expand::expand([(0, &mechanic)], ctx)
-                .variables
-                .pop()
-            else {
-                continue;
-            };
-            let mut witness = false;
-            for (key, &amount) in &var.flow {
-                if let PricingKernel::Expanded(support) = &mut self.kernel {
-                    support.include(key, amount);
+        let mut support = Support::default();
+        let mut witnesses = Vec::new();
+        self.visit_loadouts(
+            None,
+            true,
+            || control::check_cancelled().is_err(),
+            |idx, added, _, load| {
+                let mechanic = self.materialize_loadout(idx, load);
+                let Some(var) = metatorio_core::expand::expand([(0, &mechanic)], ctx)
+                    .variables
+                    .pop()
+                else {
+                    return;
+                };
+                let mut witness = false;
+                for (key, &amount) in &var.flow {
+                    if matches!(self.kernel, PricingKernel::Expanded(_)) {
+                        support.include(key, amount);
+                    }
+                    if matches!(
+                        key,
+                        DualVar::Heat | DualVar::HeatAt { .. } | DualVar::Fluid { .. }
+                    ) && seen.insert(key.clone())
+                    {
+                        witness = true;
+                    }
                 }
-                if matches!(
-                    key,
-                    DualVar::Heat | DualVar::HeatAt { .. } | DualVar::Fluid { .. }
-                ) && seen.insert(key.clone())
-                {
-                    witness = true;
+                if witness && !added {
+                    seeds.push(mechanic);
+                    witnesses.push(idx);
                 }
-            }
-            if witness && !self.added[idx] {
-                seeds.push(mechanic);
-                self.added[idx] = true;
-            }
+            },
+        );
+        if let PricingKernel::Expanded(out) = &mut self.kernel {
+            **out = support;
+        }
+        for idx in witnesses {
+            self.mark_added(idx);
         }
     }
 }
@@ -312,6 +344,24 @@ pub(super) fn enumerate_seed_and_groups(
     accessibility: &Accessibility,
     inputs: LocalInputs<'_>,
 ) -> SeedSet {
+    enumerate_cached(
+        store,
+        ctx,
+        options,
+        accessibility,
+        inputs,
+        &mut EffectCache::default(),
+    )
+}
+
+pub(super) fn enumerate_cached(
+    store: &PrototypeStore,
+    ctx: &Context,
+    options: &EnumerateOptions,
+    accessibility: &Accessibility,
+    inputs: LocalInputs<'_>,
+    cache: &mut EffectCache,
+) -> SeedSet {
     let (environment, mut seeds, mut local) =
         prepare_candidates(store, ctx, options, Some(accessibility), false, inputs);
     let mut groups = Vec::new();
@@ -319,7 +369,6 @@ pub(super) fn enumerate_seed_and_groups(
     let mut conversion_keys = HashSet::new();
     let mut raw_full_candidates = 0usize;
     let mut total_unique_candidates = 0usize;
-    let mut module_search_limit = None;
     let mut machine_search = crate::auto_plan::MachineSearch::default();
 
     if !local.disabled().is_empty() {
@@ -337,7 +386,7 @@ pub(super) fn enumerate_seed_and_groups(
         |family| {
             local.observe(ctx, &family);
             let disabled = local.disabled();
-            family.record_limits(&mut module_search_limit, &mut machine_search);
+            family.record_machines(&mut machine_search);
             let module_effects: Vec<_> = family
                 .allowed_modules
                 .iter()
@@ -376,57 +425,13 @@ pub(super) fn enumerate_seed_and_groups(
                     beacons,
                     |effect| beacon_effects.push(effect),
                 );
-                let choices = family.choices();
-                let compile = |check: Option<(&Activity, Option<&Fuel>)>| -> Arc<[ComboCandidate]> {
-                    let mut seen = HashSet::with_capacity(choices.len());
-                    let mut combos = Vec::with_capacity(choices.len());
-                    for (i, choice) in choices.iter().enumerate() {
-                        if i % 1024 == 0 && control::check_cancelled().is_err() {
-                            return Arc::from([]);
-                        }
-                        if let Some((activity, fuel)) = check {
-                            let cfg = ModuleConfig {
-                                modules: choice.materialize(&family.allowed_modules),
-                                beacons: beacons.clone(),
-                            };
-                            let candidate = activity.clone().materialize(
-                                family.machine.clone(),
-                                cfg,
-                                fuel.cloned(),
-                            );
-                            if disabled.contains(&&candidate) {
-                                continue;
-                            }
-                        }
-                        // Match ModuleConfig::get_effect_on exactly, including the
-                        // addition order. A 1-ulp difference can split a heat grade.
-                        let mut raw = Effect::default();
-                        for (&effect, &count) in module_effects.iter().zip(choice.counts.iter()) {
-                            for _ in 0..count {
-                                raw = raw + effect;
-                            }
-                        }
-                        for &effect in &beacon_effects {
-                            raw = raw + effect;
-                        }
-                        let effective = match family.operation {
-                            Operation::Recipe { recipe, machine } => {
-                                recipe_effects(machine, recipe, bonus, raw)
-                            }
-                            Operation::Mining(drill) => mining_effects(drill, bonus, raw),
-                        };
-                        if seen.insert(effect_key(&effective)) {
-                            combos.push(ComboCandidate {
-                                choice: choice.clone(),
-                                effective,
-                            });
-                        }
-                    }
-                    combos.into()
+                let count = family.slots.count();
+                let mut compile = |excluded| {
+                    cache.compile(&family, &module_effects, &beacon_effects, bonus, excluded)
                 };
-
-                let common = (!affected).then(|| compile(None));
-                raw_full_candidates += choices.len() * seeded.len();
+                let common = (!affected).then(|| compile(Vec::new()));
+                raw_full_candidates =
+                    raw_full_candidates.saturating_add(count.saturating_mul(seeded.len()));
                 for (i, seeded) in seeded.iter_mut().enumerate() {
                     if i > 0 && i % 256 == 0 && control::check_cancelled().is_err() {
                         return;
@@ -434,13 +439,24 @@ pub(super) fn enumerate_seed_and_groups(
                     let q = i / family.fuels.len();
                     let fuel = &family.fuels[i % family.fuels.len()];
                     let activity = family.activity(ctx, q);
-                    let combos = common
-                        .clone()
-                        .unwrap_or_else(|| compile(Some((&activity, fuel.as_deref()))));
+                    let loadouts::Table { combos, replay } = common.clone().unwrap_or_else(|| {
+                        compile(exclusions(
+                            disabled,
+                            &activity,
+                            &family.machine,
+                            beacons,
+                            fuel.as_deref(),
+                        ))
+                    });
                     if combos.is_empty() {
                         continue;
                     }
-                    total_unique_candidates += combos.len();
+                    total_unique_candidates =
+                        total_unique_candidates.saturating_add(if replay.is_some() {
+                            count
+                        } else {
+                            combos.len()
+                        });
                     let fast = match activity {
                         Activity::Recipe(_) if fuel.is_none() => {
                             compile_recipe(ctx, family.name, q, &family.machine, beacons)
@@ -461,6 +477,8 @@ pub(super) fn enumerate_seed_and_groups(
                         allowed_modules: family.allowed_modules.clone(),
                         expanded: Vec::new(),
                         added: vec![false; combos.len()],
+                        slots: family.slots,
+                        replay,
                         combos,
                     };
                     let recipe = matches!(group.activity, Activity::Recipe(_));
@@ -484,15 +502,15 @@ pub(super) fn enumerate_seed_and_groups(
     let before = seeds.len();
     machine_search.merge(environment.fixed_search);
     local.add_converters(ctx, &mut seeds);
-    raw_full_candidates += seeds.len() - before;
-    total_unique_candidates += seeds.len() - before;
+    raw_full_candidates = raw_full_candidates.saturating_add(seeds.len() - before);
+    total_unique_candidates = total_unique_candidates.saturating_add(seeds.len() - before);
     SeedSet {
         seeds,
         groups,
         recipe_seed_links,
         raw_full_candidates,
         total_unique_candidates,
-        module_search_limit,
+        module_search_limit: None,
         machine_search,
     }
 }
@@ -659,77 +677,91 @@ fn scan_recipe_prices(
             (out, table)
         })
         .collect();
-    let mut q_cache: Vec<(u64, PerCraft)> = Vec::new();
+    // A wide mixed catalogue can have a distinct quality at almost every
+    // leaf. Bound both lookup time and storage. Hash collisions just evict
+    // the old entry; reuse still requires the exact same f64 bits.
+    const CACHE_BITS: u32 = 5;
+    let mut q_cache: [Option<(u64, PerCraft)>; 1 << CACHE_BITS] = [None; 1 << CACHE_BITS];
     let constant = fixed.net.value();
     let machine = power.net.value();
     let pollution = emissions.net.value();
     let per_input = inputs.net.value();
-    for (idx, combo) in group.combos.iter().enumerate() {
-        if idx != 0 && idx % 256 == 0 && prices.cancelled() {
-            return;
-        }
-        if group.added[idx] {
-            continue;
-        }
-        let eff = &combo.effective;
-        let q_bits = norm_f64_bits(eff.quality);
-        let outputs = if let Some(&(_, cached)) = q_cache.iter().find(|(k, _)| *k == q_bits) {
-            cached
-        } else {
-            let mut vb = base_out.clone();
-            let mut vp = prod_out.clone();
-            if !item_dual_tables.is_empty() {
-                let dist =
-                    calc_quality_distribution(ctx, eff.quality, fast.recipe_quality, q_limit);
-                for (out, table) in &item_dual_tables {
-                    let mut expected = Dot::default();
-                    if out.affected_by_quality {
-                        for (&prob, &price) in dist.iter().zip(table) {
-                            expected.add(prob * price);
-                            expected.add(-prob * item_penalty);
-                        }
-                    } else if let Some(&price) = table.first() {
-                        expected.add(price);
-                        expected.add(-item_penalty);
-                    }
-                    vb.add_scaled(&expected, out.base);
-                    vp.add_scaled(&expected, out.prod);
-                }
-            }
-            let value = PerCraft {
-                net: vb.net.value(),
-                productivity: vp.net.value(),
-                gross: vb.gross,
-                gross_productivity: vp.gross,
+    group.visit_loadouts(
+        Some(ctx),
+        false,
+        || prices.cancelled(),
+        |idx, _, effect, load| {
+            let Some(eff) = effect else {
+                price_expanded(group, idx, load, prices, adjustment, &mut consider);
+                return;
             };
-            q_cache.push((q_bits, value));
-            value
-        };
+            let q_bits = norm_f64_bits(eff.quality);
+            let bucket = (q_bits.wrapping_mul(0x9e3779b97f4a7c15) >> (64 - CACHE_BITS)) as usize;
+            let outputs = if let Some((key, cached)) = q_cache[bucket]
+                && key == q_bits
+            {
+                cached
+            } else {
+                let mut vb = base_out.clone();
+                let mut vp = prod_out.clone();
+                if !item_dual_tables.is_empty() {
+                    let dist =
+                        calc_quality_distribution(ctx, eff.quality, fast.recipe_quality, q_limit);
+                    for (out, table) in &item_dual_tables {
+                        let mut expected = Dot::default();
+                        if out.affected_by_quality {
+                            for (&prob, &price) in dist.iter().zip(table) {
+                                expected.add(prob * price);
+                                expected.add(-prob * item_penalty);
+                            }
+                        } else if let Some(&price) = table.first() {
+                            expected.add(price);
+                            expected.add(-item_penalty);
+                        }
+                        vb.add_scaled(&expected, out.base);
+                        vp.add_scaled(&expected, out.prod);
+                    }
+                }
+                let value = PerCraft {
+                    net: vb.net.value(),
+                    productivity: vp.net.value(),
+                    gross: vb.gross,
+                    gross_productivity: vp.gross,
+                };
+                q_cache[bucket] = Some((q_bits, value));
+                value
+            };
 
-        let scale = fast.base_rate * (1.0 + eff.speed).max(0.0);
-        let energy = machine * (1.0 + eff.consumption);
-        let pollution_term = pollution * (1.0 + eff.pollution) * (1.0 + eff.consumption);
-        let output = scale * (outputs.net + eff.productivity * outputs.productivity);
-        let input = scale * per_input;
-        let rc = constant + energy + pollution_term - (output - input);
-        let gross = fixed.gross
-            + (1. + eff.consumption).abs()
-                * (power.gross + (1. + eff.pollution).abs() * emissions.gross)
-            + scale.abs()
-                * (inputs.gross
-                    + outputs.gross
-                    + eff.productivity.abs() * outputs.gross_productivity);
-        if !rc.is_finite()
-            || !gross.is_finite()
-            || (gross > 0. && (rc - super::improvement_threshold(base_cost)).abs() <= guard * gross)
-        {
-            price_expanded(group, idx, prices, adjustment, &mut consider);
-            continue;
-        }
-        let local_scale =
-            1.0 + constant.abs() + energy.abs() + pollution_term.abs() + output.abs() + input.abs();
-        consider(idx, rc, local_scale, base_cost);
-    }
+            let scale = fast.base_rate * (1.0 + eff.speed).max(0.0);
+            let energy = machine * (1.0 + eff.consumption);
+            let pollution_term = pollution * (1.0 + eff.pollution) * (1.0 + eff.consumption);
+            let output = scale * (outputs.net + eff.productivity * outputs.productivity);
+            let input = scale * per_input;
+            let rc = constant + energy + pollution_term - (output - input);
+            let gross = fixed.gross
+                + (1. + eff.consumption).abs()
+                    * (power.gross + (1. + eff.pollution).abs() * emissions.gross)
+                + scale.abs()
+                    * (inputs.gross
+                        + outputs.gross
+                        + eff.productivity.abs() * outputs.gross_productivity);
+            if !rc.is_finite()
+                || !gross.is_finite()
+                || (gross > 0.
+                    && (rc - super::improvement_threshold(base_cost)).abs() <= guard * gross)
+            {
+                price_expanded(group, idx, load, prices, adjustment, &mut consider);
+                return;
+            }
+            let local_scale = 1.0
+                + constant.abs()
+                + energy.abs()
+                + pollution_term.abs()
+                + output.abs()
+                + input.abs();
+            consider(idx, rc, local_scale, base_cost);
+        },
+    );
 }
 
 // The game state and costs are fixed during a planning run. Allocate
@@ -758,27 +790,27 @@ fn scan_expanded_prices(
     adjustment: f64,
     mut consider: impl FnMut(usize, f64, f64, f64),
 ) {
-    for idx in 0..group.combos.len() {
-        if idx != 0 && idx % 256 == 0 && prices.cancelled() {
-            return;
-        }
-        if group.added[idx] {
-            continue;
-        }
-        price_expanded(group, idx, prices, adjustment, &mut consider);
-    }
+    group.visit_loadouts(
+        None,
+        false,
+        || prices.cancelled(),
+        |idx, _, _, load| {
+            price_expanded(group, idx, load, prices, adjustment, &mut consider);
+        },
+    );
 }
 
 fn price_expanded(
     group: &PricingGroup,
     idx: usize,
+    load: Option<Load<'_>>,
     prices: &Prices,
     adjustment: f64,
     consider: &mut impl FnMut(usize, f64, f64, f64),
 ) {
     let (ctx, costs, duals) = (prices.ctx, prices.costs, prices.duals);
     let expand = || {
-        let mech = group.materialize(idx);
+        let mech = group.materialize_loadout(idx, load);
         let exp = metatorio_core::expand::expand([(0usize, &mech)], ctx);
         let var = exp.variables.into_iter().next()?;
         let cost = var.cost + crate::solve::recipe_item_flow_penalty(&mech, &var.flow, costs);
@@ -844,6 +876,12 @@ pub(super) fn pricing_group_io(
     let ceiling = quality_limit(ctx);
     let mut first = fast.recipe_quality;
     let mut last = first;
+    if group.replay.is_some() {
+        // The seed alone does not constrain quality in a replay group.
+        // This is a dependency superset, not evidence of a thermal output.
+        first = 0;
+        last = ceiling.max(last);
+    }
     for combo in group.combos.iter() {
         if combo.effective.quality < 0. {
             first = 0;

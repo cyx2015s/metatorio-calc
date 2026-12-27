@@ -371,8 +371,121 @@ fn six_compatible_modules_keep_the_mixed_optimum() {
     check_writeback(doc, store, 0.25);
 }
 
+fn mixed_fixture(types: usize, slots: usize) -> (AppDocument, Value) {
+    let mut doc = model_project(item("normal"), None);
+    let mut data = sample_data(json!({"type":"void"}), json!({"speed":1}), json!([]));
+    data["assembling-machine"]["machine"]["module_slots"] = json!(slots);
+    for n in 1..types {
+        let name = format!("option-{n}");
+        let effect = if n == 1 {
+            json!({"productivity":1})
+        } else {
+            json!({"speed":0.125})
+        };
+        data["module"][&name] =
+            json!({"tier":1, "category":"boost", "effect":effect,"stack_size":50,"weight":1000});
+        doc.projects[0]
+            .planning
+            .enumerate_modules
+            .push(IdWithQuality::from(name));
+    }
+    (doc, data)
+}
+
+fn mixed_loadout(types: usize, slots: usize) {
+    let (doc, data) = mixed_fixture(types, slots);
+    // One productivity module reaches the 100% cap, so every
+    // remaining position must be filled with the fastest module.
+    check_writeback(
+        doc,
+        PrototypeStore::load(&data).unwrap(),
+        1. / (2. * slots as f64),
+    );
+}
+
 #[test]
-fn a_limited_catalogue_is_visible_in_both_scopes_and_queries() {
+fn seventeenth_slot_can_require_a_mix() {
+    mixed_loadout(3, 17);
+}
+
+#[test]
+fn both_quality_bonuses_count_in_a_beaconed_mix() {
+    let (mut doc, mut data) = mixed_fixture(3, 16);
+    data["assembling-machine"]["machine"]["quality_affects_module_slots"] = json!(true);
+    data["quality"]["normal"]["crafting_machine_module_slots_bonus"] = json!(1);
+    data["quality"]["normal"]["beacon_module_slots_bonus"] = json!(1);
+    data["beacon"]["tower"] = json!({
+        "module_slots":24,"quality_affects_module_slots":true,"distribution_effectivity":1,
+        "energy_source":{"type":"void"},"energy_usage":"0W","allowed_effects":["speed"],
+        "collision_box":[[-0.5,-0.5],[0.5,0.5]]
+    });
+    doc.projects[0]
+        .planning
+        .enumerate_beacons
+        .push(AutoBeaconPlan {
+            module_config: ModuleConfig {
+                beacons: vec![BeaconConfig {
+                    beacon: "tower".into(),
+                    modules: vec![("upgrade".into(), 25)],
+                    count: 1,
+                    share: 1.,
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+    // Machine and tower each cost 1. One productivity and sixteen speed
+    // modules plus 25 in the tower give (1+16+25)*2=84 items/s.
+    check_writeback(doc, PrototypeStore::load(&data).unwrap(), 1. / 42.);
+}
+
+#[test]
+fn twenty_fifth_slot_can_require_a_mix() {
+    mixed_loadout(2, 25);
+}
+
+#[test]
+fn six_module_catalogue_can_require_a_seven_slot_mix() {
+    mixed_loadout(6, 7);
+}
+
+#[test]
+#[ignore = "prices 1,947,792 loadouts per scan without constructing a full model"]
+fn millions_of_loadouts_use_the_best_mixed_machine_in_both_scopes() {
+    let _guard = column_generation_session();
+    let (doc, store) = six_modules(30);
+    let mut rt = Runtime::from_document(doc);
+    rt.install_context("bench".into(), store);
+    let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+    let located = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
+    assert!(matches!(local.status, SolveStatus::Solved {cost,..} if (cost-1./60.).abs()<1e-8));
+    assert!(
+        matches!(located.status, UniverseSolveStatus::Solved {cost,..} if (cost-1./60.).abs()<1e-8)
+    );
+    for report in [local.report, located.report] {
+        assert_eq!(report.candidates_used, 1);
+        assert!(report.candidates_considered < 100);
+        assert!(report.module_search_limit.is_none());
+    }
+}
+
+#[test]
+fn leaving_four_of_thirty_two_slots_empty_is_strictly_better() {
+    let doc = model_project(item("normal"), None);
+    let mut data = sample_data(
+        json!({"type":"void"}),
+        json!({"speed":-1./64., "productivity":1./8.}),
+        json!([]),
+    );
+    data["assembling-machine"]["machine"]["module_slots"] = json!(32);
+    data["recipe"]["recipe"]["maximum_productivity"] = json!(8);
+    // (1 - x/64) * (1 + x/8) has its unique maximum 81/32 at x = 28.
+    // Both 24 modules and a full machine yield only 5/2 per second.
+    check_writeback(doc, PrototypeStore::load(&data).unwrap(), 32. / 81.);
+}
+
+#[test]
+fn large_module_catalogue_is_complete_in_both_scopes_and_queries() {
     use metatorio_runtime::analysis::{AnalysisQuery, AnalysisScope};
 
     let _guard = column_generation_session();
@@ -382,18 +495,13 @@ fn a_limited_catalogue_is_visible_in_both_scopes_and_queries() {
         rt.install_context("bench".into(), store.clone());
         let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
         let located = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
-        let limit = local.report.module_search_limit.as_ref().unwrap();
-        assert_eq!(limit.machine, "machine");
-        assert_eq!(limit.operation, "recipe");
-        assert_eq!(
-            (limit.slots, limit.compatible_modules, limit.combinations),
-            (7, 6, 7)
+        assert!(matches!(local.status, SolveStatus::Solved {cost,..} if (cost-1./14.).abs()<1e-8));
+        assert!(
+            matches!(located.status, UniverseSolveStatus::Solved {cost,..} if (cost-1./14.).abs()<1e-8)
         );
-        assert_eq!(located.report.module_search_limit.as_ref(), Some(limit));
-        assert_eq!(
-            serde_json::to_value(&local).unwrap()["report"]["module_search_limit"]["slots"],
-            7
-        );
+        assert!(local.report.module_search_limit.is_none());
+        assert!(located.report.module_search_limit.is_none());
+        assert!(serde_json::to_value(&local).unwrap()["report"]["module_search_limit"].is_null());
         for scope in [
             AnalysisScope::Factory(FactoryId(2)),
             AnalysisScope::Universe(UniverseId(3)),
@@ -408,7 +516,7 @@ fn a_limited_catalogue_is_visible_in_both_scopes_and_queries() {
                 (false, AnalysisQuery::RecipeQuotes),
             ] {
                 let report = snap.analyze(candidates, &query, |_, _| {}).unwrap();
-                assert_eq!(report.module_search_limit.as_ref(), Some(limit));
+                assert!(report.module_search_limit.is_none());
             }
         }
     };
@@ -417,7 +525,7 @@ fn a_limited_catalogue_is_visible_in_both_scopes_and_queries() {
 }
 
 #[test]
-fn a_limited_search_does_not_claim_unconditional_infeasibility() {
+fn infeasibility_does_not_claim_a_spurious_slot_limit() {
     let _guard = column_generation_session();
     let (mut doc, store) = six_modules(7);
     doc.projects[0].factories[0].targets[0].flow = item("rare");
@@ -425,12 +533,14 @@ fn a_limited_search_does_not_claim_unconditional_infeasibility() {
     let run = || {
         let mut rt = Runtime::from_document(doc.clone());
         rt.install_context("bench".into(), store.clone());
+        let revision = rt.state.revision;
         for err in [
             rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap_err(),
             rt.auto_plan_universe(ProjectId(1), UniverseId(3))
                 .unwrap_err(),
         ] {
-            assert!(err.to_string().contains("插件组合未穷举"), "{err}");
+            assert!(!err.to_string().contains("插件组合未穷举"), "{err}");
+            assert_eq!(rt.state.revision, revision);
         }
     };
     with_full_enumeration(run);

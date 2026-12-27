@@ -1,0 +1,346 @@
+use super::*;
+
+#[test]
+fn no_cache_has_the_same_physical_columns_and_prices_in_both_phases() {
+    let (store, game, mut options, access) = fixture_with(|data| {
+        // A quality bonus adds a fourth physical slot on this machine.
+        data["quality"]["rare"]["crafting_machine_module_slots_bonus"] = json!(1);
+        data["assembling-machine"]["grid"]["quality_affects_module_slots"] = json!(true);
+    });
+    options
+        .enumerate_modules
+        .push(IdWithQuality::from("purity"));
+    let ctx = Context::new(&store, &game);
+    let full = crate::auto_plan::enumerate_all(&store, &ctx, &options);
+    let mut set = enumerate_cached(
+        &store,
+        &ctx,
+        &options,
+        &access,
+        Default::default(),
+        &mut EffectCache(0),
+    );
+    let mut remaining = set.seeds.clone();
+    let thermal_keys: HashSet<_> = expand(set.seeds.iter().enumerate(), &ctx)
+        .variables
+        .into_iter()
+        .flat_map(|var| var.flow.into_keys())
+        .collect();
+    let costs = OrbitalTransportCosts {
+        item_flow_penalty_per_sec: 0.57,
+        ..Default::default()
+    };
+    let mut towers = false;
+    let mut scalar = false;
+    let mut expanded = false;
+    for group in &mut set.groups {
+        let (inputs, outputs) = pricing_group_io(group, &ctx);
+        let mut physical = Vec::new();
+        group.visit_loadouts(
+            None,
+            true,
+            || false,
+            |idx, added, _, load| {
+                let mech = group.materialize_loadout(idx, load);
+                assert_eq!(mech, group.materialize(idx));
+                if !added {
+                    remaining.push(mech.clone());
+                }
+                physical.push((idx, mech));
+            },
+        );
+        if group.machine.id == "grid" {
+            assert_eq!(group.slots.capacity, 4);
+            assert_eq!(physical.len(), 70); // C(4+4,4)
+        }
+        towers |= !group.beacons.is_empty();
+        scalar |= group.scalable_recipe().is_some();
+        expanded |= group.scalable_recipe().is_none();
+        let mut duals = AIndexMap::default();
+        for var in expand(physical.iter().map(|(idx, m)| (*idx, m)), &ctx).variables {
+            for (key, rate) in var.flow {
+                let deps = if rate < 0. { &inputs } else { &outputs };
+                assert!(rate == 0. || deps.contains(&key), "{key:?}");
+                if matches!(
+                    key,
+                    DualVar::Heat | DualVar::HeatAt { .. } | DualVar::Fluid { .. }
+                ) {
+                    assert!(thermal_keys.contains(&key), "{key:?}");
+                }
+                let shadow = if matches!(key, DualVar::Item(_)) {
+                    3.1
+                } else {
+                    -0.00017
+                };
+                duals.insert(key, shadow);
+            }
+        }
+        // Include the first column and all thermal witnesses in this audit.
+        group.added.fill(false);
+        if let Some(replay) = group.replay.as_mut() {
+            replay.added.clear();
+        }
+        for phase in [false, true] {
+            let prices = Prices::new(&ctx, &costs, &duals, phase);
+            let mut actual = Vec::new();
+            scan_prices(group, &prices, -1., |idx, price, _, _| {
+                actual.push((idx, price))
+            });
+            let mut expected = Vec::new();
+            scan_expanded_prices(group, &prices, -1., |idx, price, scale, _| {
+                expected.push((idx, price, scale))
+            });
+            assert_eq!(actual.len(), physical.len());
+            assert_eq!(expected.len(), physical.len());
+            for ((i, rc), (j, exact, scale)) in actual.into_iter().zip(expected) {
+                assert_eq!(i, j);
+                assert!(
+                    (rc - exact).abs() < 1e-11 * scale,
+                    "column {i}: {rc} vs {exact}"
+                );
+            }
+        }
+    }
+    assert!(scalar && expanded && towers);
+    assert_eq!(set.raw_full_candidates, full.len());
+    assert_eq!(remaining.len(), full.len());
+    let signatures = |items: &[Mechanic]| {
+        items
+            .iter()
+            .map(|m| serde_json::to_string(m).unwrap())
+            .collect::<HashSet<_>>()
+    };
+    assert_eq!(signatures(&remaining), signatures(&full));
+}
+
+#[test]
+fn exclusions_and_sparse_winners_never_confuse_raw_and_cached_ordinals() {
+    use crate::{
+        document::{FactoryDocument, MechanicEntry},
+        id::MechanicId,
+    };
+    let (store, game, mut options, access) = fixture_with(|data| {
+        data["module"]["alt"] = data["module"]["efficiency"].clone();
+        data["assembling-machine"]["grid"]["module_slots"] = json!(2);
+    });
+    let ctx = Context::new(&store, &game);
+    options.enumerate_modules = vec!["efficiency".into(), "alt".into()];
+    options.enumerate_beacons.clear();
+    let mut f = FactoryDocument::default();
+    let grid = |m: &Mechanic| matches!(m, Mechanic::Recipe(r) if r.recipe.id=="grid" && r.recipe.quality=="normal");
+    let all: Vec<_> = crate::auto_plan::enumerate_all(&store, &ctx, &options)
+        .into_iter()
+        .filter(grid)
+        .collect();
+    assert_eq!(all.len(), 6);
+    // [] / alt / alt+alt / efficiency / efficiency+alt / efficiency+efficiency
+    // Ban the empty seed and the first full machine, not their effect classes.
+    for i in [0, 2] {
+        f.mechanics.push(MechanicEntry {
+            id: MechanicId(i as u64 + 1),
+            enabled: false,
+            mechanic: all[i].clone(),
+        });
+    }
+    for budget in [usize::MAX, 0] {
+        let mut group = enumerate_cached(
+            &store,
+            &ctx,
+            &options,
+            &access,
+            LocalInputs::factory(&f, true),
+            &mut EffectCache(budget),
+        )
+        .groups
+        .into_iter()
+        .find(|g| grid(&g.materialize(0)))
+        .unwrap();
+        assert_eq!(group.materialize(0), all[1]);
+        group.defer_seed();
+        let mut found = Vec::new();
+        group.visit_loadouts(
+            None,
+            false,
+            || false,
+            |i, _, _, _| found.push((i, group.materialize(i))),
+        );
+        assert!(found.iter().all(|(_, m)| m != &all[0] && m != &all[2]));
+        assert_eq!(found.len(), if budget == 0 { 4 } else { 2 });
+        let winner = found.iter().find(|(_, m)| m == &all[4]).unwrap().0;
+        group.mark_added(winner);
+        let mut rest = Vec::new();
+        group.visit_loadouts(None, false, || false, |i, _, _, _| rest.push(i));
+        assert!(!rest.contains(&winner));
+        assert!(rest.contains(&0));
+        assert_eq!(rest.len() + 1, found.len());
+    }
+}
+
+#[test]
+fn million_loadouts_price_the_last_mixed_fill_and_cancel_promptly() {
+    let (store, mut game, mut options, access) = fixture_with(|data| {
+        data["recipe"] = json!({"grid":{
+            "category":"grid","enabled":true,"energy_required":1,
+            "allow_productivity":true,"maximum_productivity":1,"allow_speed":true,
+            "results":[{"type":"item","name":"plate","amount":1}]
+        }});
+        data["assembling-machine"]["grid"] = json!({
+            "crafting_categories":["grid"],"crafting_speed":1,"module_slots":30,
+            "allowed_effects":["productivity","speed"],"energy_source":{"type":"void"},
+            "collision_box":[[-0.5,-0.5],[0.5,0.5]]
+        });
+        for i in 0..6 {
+            let effect = match i {
+                0 => json!({"speed":1}),
+                1 => json!({"productivity":1}),
+                _ => json!({"speed":1./(i as f64)}),
+            };
+            data["module"][format!("m{i}")] = json!({"category":"boost","tier":1,"effect":effect});
+        }
+    });
+    game.entities_require_heating = false;
+    options.enumerate_modules = (0..6)
+        .map(|i| IdWithQuality::from(format!("m{i}")))
+        .collect();
+    options.enumerate_beacons.clear();
+    let ctx = Context::new(&store, &game);
+    let mut group = enumerate_seed_and_groups(&store, &ctx, &options, &access, Default::default())
+        .groups
+        .into_iter()
+        .find(|g| g.machine.id == "grid")
+        .unwrap();
+    assert_eq!(group.combos.len(), 1);
+    assert!(group.replay.is_some());
+    assert_eq!(group.slots.count(), 1_947_792);
+    let costs = OrbitalTransportCosts {
+        item_flow_penalty_per_sec: 0.,
+        ..Default::default()
+    };
+    let duals = [(item_var("plate"), 2.)].into_iter().collect();
+    let start = std::time::Instant::now();
+    let winners = price_all_groups(
+        std::slice::from_ref(&group),
+        &ctx,
+        &costs,
+        &duals,
+        false,
+        &[],
+    )
+    .unwrap();
+    eprintln!(
+        "1,947,792 physical loadouts, {} cached, pricing {:?}",
+        group.combos.len(),
+        start.elapsed()
+    );
+    let [(0, winner, _)] = winners.as_slice() else {
+        panic!("{winners:?}")
+    };
+    assert_eq!(*winner, group.slots.count() - 2);
+    let Mechanic::Recipe(winner_config) = group.materialize(*winner) else {
+        unreachable!()
+    };
+    assert_eq!(
+        winner_config.module_config.modules[..29],
+        vec![IdWithQuality::from("m0"); 29]
+    );
+    assert_eq!(winner_config.module_config.modules[29].id, "m1");
+    group.mark_added(*winner);
+    let token = control::CancellationToken::default();
+    let prices = token.scope(|| Prices::new(&ctx, &costs, &duals, true));
+    let mut visits = 0;
+    scan_prices(&group, &prices, 0., |_, _, _, _| {
+        visits += 1;
+        token.cancel();
+    });
+    assert!(visits > 0 && visits <= 256);
+    assert!(
+        token
+            .scope(|| price_all_groups(&[group], &ctx, &costs, &duals, true, &[]))
+            .is_err()
+    );
+}
+
+#[test]
+fn equivalent_prefixes_keep_the_first_allowed_physical_representative() {
+    use crate::{
+        document::{FactoryDocument, MechanicEntry},
+        id::MechanicId,
+    };
+    let (store, mut game, mut options, access) = fixture_with(|data| {
+        data["resource"] = json!({});
+        data["recipe"] = json!({"grid":data["recipe"]["grid"].clone()});
+        data["assembling-machine"]["grid"]["module_slots"] = json!(12);
+        // Repeated pair effects, an identical module under another name
+        // and decimals whose differently ordered sums need not be equal.
+        for (i, speed) in [0.1, 0.2, 0.3, 0.4, 0.1].into_iter().enumerate() {
+            data["module"][format!("m{i}")] = json!({
+                "category":"boost","tier":1,"effect":{"speed":speed,"pollution":1.,"quality":0.05}
+            });
+        }
+    });
+    game.entities_require_heating = false;
+    options.quality_limit = 0;
+    options.enumerate_beacons.clear();
+    options.enumerate_modules = (0..5)
+        .map(|i| IdWithQuality::from(format!("m{i}")))
+        .collect();
+    let ctx = Context::new(&store, &game);
+    let full: Vec<_> = crate::auto_plan::enumerate_all(&store, &ctx, &options)
+        .into_iter()
+        .filter(|m| matches!(m, Mechanic::Recipe(_)))
+        .collect();
+    assert_eq!(full.len(), 6188);
+    for disabled in [vec![], vec![0usize, 1, 2, 12, 23, 79, 300, 892, 1349]] {
+        let mut f = FactoryDocument::default();
+        for &i in &disabled {
+            f.mechanics.push(MechanicEntry {
+                id: MechanicId(i as u64 + 1),
+                enabled: false,
+                mechanic: full[i].clone(),
+            });
+        }
+        let get = |bound: usize| {
+            enumerate_cached(
+                &store,
+                &ctx,
+                &options,
+                &access,
+                LocalInputs::factory(&f, true),
+                &mut EffectCache(bound),
+            )
+            .groups
+            .into_iter()
+            .find(|g| g.machine.id == "grid")
+            .unwrap()
+        };
+        // A budget just under the physical count activates prefix sharing.
+        let reference = get(usize::MAX);
+        let reduced = get(full.len() - 1);
+        assert!(reduced.replay.is_none());
+        assert!(reduced.combos.len() < full.len());
+        assert_eq!(reference.combos.len(), reduced.combos.len());
+        for (i, (want, actual)) in reference.combos.iter().zip(&reduced.combos[..]).enumerate() {
+            assert_eq!(want.ordinal, actual.ordinal);
+            assert_eq!(effect_key(&want.effective), effect_key(&actual.effective));
+            assert_eq!(reduced.materialize(i), full[actual.ordinal]);
+            assert!(!disabled.contains(&actual.ordinal));
+        }
+        // If the memo table fills, discard it and resume physical replay.
+        let fallback = get(15);
+        assert!(fallback.replay.is_some());
+        let mut visited = 0;
+        fallback.visit_loadouts(
+            None,
+            true,
+            || false,
+            |i, _, _, load| {
+                while disabled.contains(&visited) {
+                    visited += 1
+                }
+                assert_eq!(fallback.materialize_loadout(i, load), full[visited]);
+                visited += 1;
+            },
+        );
+        assert_eq!(visited, full.len());
+    }
+}
