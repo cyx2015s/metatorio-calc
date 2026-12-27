@@ -510,6 +510,11 @@ fn large_module_catalogue_is_complete_in_both_scopes_and_queries() {
                 .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
                 .unwrap();
             assert!(current.planning_notices.is_empty());
+            let metatorio_runtime::analysis::AnalysisResult::RecipeLoss(baseline) = current.result
+            else {
+                panic!("expected recipe prices")
+            };
+            assert_eq!(baseline.recipes.len(), 1);
             for (candidates, query) in [
                 (true, AnalysisQuery::RecipeLoss),
                 (false, AnalysisQuery::RecipeQuotes),
@@ -522,7 +527,28 @@ fn large_module_catalogue_is_complete_in_both_scopes_and_queries() {
                 };
                 // Six allowed modules in seven slots have C(13,6)
                 // distinct physical assignments for one normal recipe.
-                assert!(prices.recipes.len() >= 1716, "{}", prices.recipes.len());
+                // Additional quotes exclude the installed configuration.
+                let mut seen = std::collections::HashSet::new();
+                let installed = baseline.recipes.iter().filter(|_| prices.quotes);
+                for row in prices.recipes.iter().chain(installed) {
+                    if row.recipe.quality != "normal"
+                        || row
+                            .location
+                            .as_ref()
+                            .is_some_and(|l| *l != Location::planet("nauvis"))
+                    {
+                        continue;
+                    }
+                    let mut load = row
+                        .modules
+                        .modules
+                        .iter()
+                        .map(|i| &i.id)
+                        .collect::<Vec<_>>();
+                    load.sort_unstable();
+                    assert!(seen.insert(load), "duplicate physical choice");
+                }
+                assert_eq!(seen.len(), 1716);
                 assert_eq!(prices.quotes, !candidates);
                 assert!((prices.cost - 1. / 14.).abs() < 1e-8);
             }

@@ -13,6 +13,10 @@ fn setup(factory: Value, universe: Value) -> Runtime {
 
 fn setup_with(factory: Value, universe: Value, preserve: bool) -> Runtime {
     let doc:AppDocument=serde_json::from_value(json!({"projects":[{"id":1,"settings":{"all_accessible":true,"solver":"microlp"},"planning":{"preserve_existing_mechanics":preserve},"factories":[factory],"universes":[universe]}]})).unwrap();
+    open(doc)
+}
+
+fn open(doc: AppDocument) -> Runtime {
     let mut r = Runtime::from_document(doc);
     r.install_context("audit".into(),PrototypeStore::load(&json!({
   "item":{"ore":{"stack_size":100},"plate":{"stack_size":100}},
@@ -308,14 +312,22 @@ fn unsupported_backend_is_not_relabelled_as_infeasible() {
         json!({"id":2}),
         json!({"id":3,"targets":[{"id":20,"flow":{"location":location(),"flow":{"Item":{"id":"plate","quality":"normal"}}},"amount":1}]}),
     );
-    runtime
+    let before = runtime.state.document().clone();
+    let refused = runtime
         .dispatch(AppMessage::Project {
             project: ProjectId(1),
             action: ProjectAction::SetSolver {
                 solver: metatorio_solver::LpSolver::Clarabel,
             },
         })
-        .unwrap();
+        .unwrap_err();
+    assert!(refused.to_string().contains("unavailable"));
+    assert_eq!(runtime.state.document(), &before);
+    // A document created on another build can still request this solver.
+    // Exercise the planning diagnostic independently of the edit validator.
+    let mut doc = before;
+    doc.projects[0].settings.solver = metatorio_solver::LpSolver::Clarabel;
+    let mut runtime = open(doc);
     let error = runtime
         .auto_plan_universe(ProjectId(1), UniverseId(3))
         .unwrap_err();

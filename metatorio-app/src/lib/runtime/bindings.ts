@@ -361,7 +361,6 @@ export type AnalysisReport = AnalysisReport_Serialize | AnalysisReport_Deseriali
 
 export type AnalysisReport_Deserialize = {
 	revision: number,
-	module_search_limit?: ModuleSearchLimit | null,
 	planning_notices: string[],
 	solver: LpSolver,
 	strict_source: boolean,
@@ -373,7 +372,6 @@ export type AnalysisReport_Deserialize = {
 
 export type AnalysisReport_Serialize = {
 	revision: number,
-	module_search_limit?: ModuleSearchLimit,
 	planning_notices?: string[],
 	solver: LpSolver,
 	strict_source: boolean,
@@ -1630,7 +1628,7 @@ export type DocumentSync_Deserialize = {
 	 *  No entry for unavailable games or a standalone document-only reader.
 	 */
 	context_generations: ([ProjectId, number])[],
-	/**  Absent only on uncommitted documents outside the reducer. */
+	/**  Always populated by a transactional document. */
 	solve_generations?: SolveGenerations | null,
 	update: DocumentUpdate_Deserialize,
 };
@@ -1653,7 +1651,7 @@ export type DocumentSync_Serialize = {
 	 *  No entry for unavailable games or a standalone document-only reader.
 	 */
 	context_generations: ([ProjectId, number])[],
-	/**  Absent only on uncommitted documents outside the reducer. */
+	/**  Always populated by a transactional document. */
 	solve_generations: SolveGenerations | null,
 	update: DocumentUpdate_Serialize,
 };
@@ -3446,18 +3444,6 @@ export type ModuleConfig_Serialize = {
 };
 
 /**
- *  首个被截断的机器与配方（或资源）。只描述插件组合，不代表机器偏好、科技、
- *  地表条件等其余选择的覆盖范围。即使求解器收敛，也可能有未搜索的可行解或更优解。
- */
-export type ModuleSearchLimit = {
-	machine: string,
-	operation: string,
-	slots: number,
-	compatible_modules: number,
-	combinations: number,
-};
-
-/**
  *  行星与太空之间的货运机制。
  * 
  *  `location` 为所属行星：`RocketExport` 的起点，或 `OrbitalDrop` 的终点；
@@ -4973,7 +4959,6 @@ export type SolveDiagnostics_Deserialize = {
 	candidates_total: number,
 	candidates_considered: number,
 	candidates_used: number,
-	module_search_limit?: ModuleSearchLimit | null,
 	/**  为使原解的温度转换可重算，额外保留的候选解零负荷配置数。 */
 	temperature_witnesses?: number | null,
 };
@@ -4998,7 +4983,6 @@ export type SolveDiagnostics_Serialize = {
 	candidates_total: number,
 	candidates_considered: number,
 	candidates_used: number,
-	module_search_limit?: ModuleSearchLimit,
 	/**  为使原解的温度转换可重算，额外保留的候选解零负荷配置数。 */
 	temperature_witnesses?: number,
 };
