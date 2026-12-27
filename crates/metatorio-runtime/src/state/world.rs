@@ -31,6 +31,11 @@ impl From<&AppDocument> for Schema {
 }
 struct Title(String);
 
+/// No scope in this project needs an implicit raise under this exact order.
+/// Only a successful scan records this fact. A changed project loses it
+/// unless the sole change is a row with the same maximum quality.
+struct VerifiedQualities(Box<[String]>);
+
 /// The last revision of the actual value, independent of its position.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct Changed(pub u64);
@@ -171,6 +176,35 @@ impl DocumentWorld {
         })
     }
 
+    pub(super) fn quality_verified(
+        &mut self,
+        row: &row::Row,
+        before: &AppDocument,
+        order: &[String],
+    ) -> bool {
+        if order.len() < 2 {
+            return true;
+        }
+        if row.changes_quality(before, order) {
+            return false;
+        }
+        let project = row.project(before);
+        let (row::Row::Factory(pos, _) | row::Row::Universe(pos, _)) = row;
+        let id = at(&self.w, self.root, pos.project, project.id);
+        if self
+            .w
+            .get::<VerifiedQualities>(id)
+            .is_some_and(|v| v.0.as_ref() == order)
+        {
+            return true;
+        }
+        if project.has_implicit_quality(order) {
+            return false;
+        }
+        self.w.insert(id, VerifiedQualities(order.into()));
+        true
+    }
+
     /// Replace exactly one row and publish its actual component values.
     pub(super) fn publish_row(
         &mut self,
@@ -188,6 +222,13 @@ impl DocumentWorld {
         };
         let id = at(&self.w, parent, pos.index, key);
         let w = &mut self.w;
+        // History and offline writes may have no store, or a different one.
+        // Check the order under which this project was actually verified.
+        if w.get::<VerifiedQualities>(owner)
+            .is_some_and(|v| row.changes_quality(before, &v.0))
+        {
+            w.remove::<VerifiedQualities>(owner);
+        }
         for changed in [owner, parent, id] {
             w.insert(changed, Changed(rev));
         }

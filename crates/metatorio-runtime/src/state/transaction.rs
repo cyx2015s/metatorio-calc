@@ -89,9 +89,10 @@ impl<'a> Edit<'a> {
         let Some(row) = self.row.as_ref() else {
             return true;
         };
-        let before = &*self.document;
-        if !row.changes_quality(before, store.quality_order())
-            && !row.project(before).has_implicit_quality(store)
+        if self
+            .state
+            .world
+            .quality_verified(row, &self.document, store.quality_order())
         {
             return false;
         }

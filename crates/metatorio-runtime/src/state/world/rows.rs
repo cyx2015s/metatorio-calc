@@ -320,6 +320,7 @@ impl Node for ProjectDocument {
         self.id
     }
     fn put(&self, w: &mut World, id: Entity, _: Entity, old: Option<&Self>, rev: u64) {
+        w.remove::<VerifiedQualities>(id);
         w.insert(id, Title(self.name.clone()));
         if old.is_none_or(|o| o.context_id != self.context_id) {
             w.insert(id, CatalogId(self.context_id.clone()));

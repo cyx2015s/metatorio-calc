@@ -560,3 +560,111 @@ fn inspecting_an_old_quality_limit_matches_the_solve_and_never_repairs_the_file(
         );
     }
 }
+
+// An unrelated local edit must also reconcile a disabled row in a sibling
+// universe. Give the two rows the same file ID to exercise scope ownership.
+fn quality_pair(local: bool) -> Runtime {
+    let mut doc = implicit_runtime(true, local).state.document().clone();
+    doc.projects[0].factories[0].mechanics.push(
+        serde_json::from_value(json!({"id":6,"enabled":false,"mechanic":{
+            "type":"recipe","machine":q("assembler","normal"),"recipe":q("part","normal")
+        }}))
+        .unwrap(),
+    );
+    Runtime::from_document(doc).unwrap()
+}
+
+fn toggle(enabled: bool) -> AppMessage {
+    AppMessage::Factory {
+        project: P,
+        factory: F,
+        action: FactoryAction::MechanicList(MechanicListAction::SetEnabled {
+            mechanic: MechanicId(6),
+            enabled,
+        }),
+    }
+}
+
+#[test]
+fn comparing_quality_orders_uses_the_entire_chain() {
+    let mut r = quality_pair(true);
+    let target = Scope::Universe(UniverseId(5));
+    let limit = |r: &Runtime| {
+        r.state
+            .resolved_settings(P, Some(target))
+            .unwrap()
+            .settings
+            .quality_limit
+    };
+    r.dispatch(AppMessage::Settings {
+        project: P,
+        target,
+        action: SettingAction::Set(Box::new(ProjectAction::SetQualityLimit {
+            quality: Some("epic".into()),
+        })),
+    })
+    .unwrap();
+    let order = |a: &str, b: &str| {
+        PrototypeStore::load(&json!({"quality":{
+            "normal":{"level":0,"next":a},(a):{"level":1,"next":b},(b):{"level":2}
+        }}))
+        .unwrap()
+    };
+    r.install_context("game".into(), order("rare", "epic"));
+    r.dispatch(toggle(true)).unwrap();
+    assert_eq!(limit(&r).as_deref(), Some("epic"));
+    r.install_context("game".into(), order("epic", "rare"));
+    r.dispatch(toggle(false)).unwrap();
+    assert_eq!(limit(&r).as_deref(), Some("rare"));
+    assert_eq!(r.state.project(P).unwrap().settings.quality_limit, None);
+    r.dispatch(AppMessage::History(HistoryAction::Undo))
+        .unwrap();
+    assert_eq!(limit(&r).as_deref(), Some("epic"));
+    r.dispatch(toggle(false)).unwrap();
+    assert_eq!(limit(&r).as_deref(), Some("rare"));
+}
+
+#[test]
+fn offline_rows_history_and_bulk_changes_invalidate_project_quality() {
+    let machine = |quality| AppMessage::Universe {
+        project: P,
+        universe: UniverseId(5),
+        action: UniverseAction::Mechanic {
+            mechanic: MechanicId(6),
+            action: MechanicAction::Recipe(RecipeMechanicAction::SetMachine {
+                machine: q("assembler", quality),
+            }),
+        },
+    };
+    for mode in ["offline", "undo", "settings"] {
+        let mut r = quality_pair(false);
+        r.state.dispatch(machine("normal")).unwrap();
+        r.install_context("game".into(), game());
+        r.dispatch(toggle(true)).unwrap();
+        match mode {
+            "offline" => r.state.dispatch(machine("rare")).unwrap(),
+            "undo" => {
+                r.state.undo().unwrap(); // first toggle
+                r.dispatch(AppMessage::History(HistoryAction::Undo))
+                    .unwrap()
+            }
+            _ => r.state.dispatch(major()).unwrap(),
+        };
+        assert_eq!(r.state.project(P).unwrap().settings.quality_limit, None);
+        let before = r.state.document_snapshot();
+        r.dispatch(toggle(mode == "undo")).unwrap();
+        assert_eq!(
+            r.state
+                .project(P)
+                .unwrap()
+                .settings
+                .quality_limit
+                .as_deref(),
+            Some("rare"),
+            "{mode}"
+        );
+        r.dispatch(AppMessage::History(HistoryAction::Undo))
+            .unwrap();
+        assert_eq!(r.state.document(), &*before);
+    }
+}

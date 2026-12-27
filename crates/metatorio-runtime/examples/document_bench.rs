@@ -1,5 +1,6 @@
-//! A/B of public, offline document editing. See examples/document_bench.rs.
+//! Compare public document edits offline or with a multi-quality dump.
 //! cargo run --release -p metatorio-runtime --example document_bench -- 10000 64
+//! Add an optional third argument (e.g. assets/data-raw-dump.json) for online dispatch.
 //! The only output is JSON. Compare "signature" exactly, "ns" per operation.
 use metatorio_core::{
     GeneratorMechanic, IdWithQuality, LocalLocatedMechanic, LocatedMechanic, Location, Mechanic,
@@ -366,6 +367,65 @@ fn run(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     Ok(json!({"signature":sig, "ns":ns}))
 }
 
+// Compare online dispatch without timing the catalog load. Keep the offline
+// trace unchanged. The first online edit may need to inspect the project.
+fn online(rows: usize, edits: usize, path: String) -> Result<Value, RuntimeError> {
+    let data = std::fs::read(path).expect("read prototype dump");
+    let store =
+        metatorio_data::store::PrototypeStore::load(&serde_json::from_slice(&data).unwrap())
+            .unwrap();
+    assert!(store.quality_order().len() > 1, "use a multi-quality dump");
+    let mut sig = json!({"rows":rows,"edits":edits,"qualities":store.quality_order()});
+    let mut runtime = Runtime::new();
+    runtime.install_context("bench".into(), store);
+    runtime.set_active_context(Some("bench".into()));
+    let mut ns = json!({});
+    let row = MechanicId(99 + rows as u64);
+    for accessible in [false, true] {
+        let mut document = fixture(rows);
+        document.projects[0].settings.all_accessible = accessible;
+        runtime.state = RuntimeState::new(document)?;
+        let mut measure = |label: &str, n: usize, op: &dyn Fn(usize) -> AppMessage| {
+            let key = if accessible {
+                format!("all_{label}")
+            } else {
+                label.to_owned()
+            };
+            let mut log = Vec::with_capacity(n);
+            let start = Instant::now();
+            for i in 0..n {
+                log.push(runtime.dispatch(op(i)).unwrap());
+            }
+            ns[&key] = json!(start.elapsed().as_nanos() / n as u128);
+            assert!(log.iter().all(|r| r.changed), "{key}");
+            sig[&key] = json!({"receipt":checksum(&log),"stamp":stamps(&runtime.state,row)});
+        };
+        measure("first", 1, &|_| temperature(row, 175));
+        measure("temperature", edits, &|i| {
+            temperature(row, 180 + (i % 20) as i32)
+        });
+        measure("enabled", edits, &|i| {
+            list(MechanicListAction::SetEnabled {
+                mechanic: row,
+                enabled: i % 2 == 1,
+            })
+        });
+        measure("sibling", edits, &|i| {
+            temperature(LOCAL, 200 + (i % 20) as i32)
+        });
+        measure("undo", edits.min(12), &|_| {
+            AppMessage::History(HistoryAction::Undo)
+        });
+        measure("redo", edits.min(12), &|_| {
+            AppMessage::History(HistoryAction::Redo)
+        });
+        measure("after", edits, &|i| temperature(row, 240 + (i % 20) as i32));
+        sig[if accessible { "all_final" } else { "final" }] =
+            json!(checksum(runtime.state.document()));
+    }
+    Ok(json!({"signature":sig, "ns":ns}))
+}
+
 fn main() -> Result<(), RuntimeError> {
     let mut args = std::env::args().skip(1);
     let rows = args
@@ -373,7 +433,12 @@ fn main() -> Result<(), RuntimeError> {
         .map(|arg| arg.parse().unwrap())
         .unwrap_or(10_000);
     let edits = args.next().map(|arg| arg.parse().unwrap()).unwrap_or(64);
+    let dump = args.next();
     assert!(rows >= 8 && (2..=512).contains(&edits) && args.next().is_none());
-    println!("{}", run(rows, edits)?);
+    let result = match dump {
+        Some(path) => online(rows, edits, path)?,
+        None => run(rows, edits)?,
+    };
+    println!("{result}");
     Ok(())
 }

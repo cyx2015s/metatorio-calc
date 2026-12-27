@@ -296,13 +296,13 @@ impl ProjectDocument {
         out
     }
 
-    pub(super) fn has_implicit_quality(&self, store: &PrototypeStore) -> bool {
-        let current = self.increases(store);
+    pub(super) fn has_implicit_quality(&self, qualities: &[String]) -> bool {
+        let current = self.increases_with(qualities, None, None);
         current.shared > 0 || !current.local.is_empty()
     }
 
     fn increases(&self, store: &PrototypeStore) -> Increases {
-        self.increases_with(store, None, None)
+        self.increases_with(store.quality_order(), None, None)
     }
 
     // Standalone callers can pass an edited scope next to its original
@@ -310,11 +310,10 @@ impl ProjectDocument {
     // still share their quality setting. Never clone a candidate document.
     fn increases_with(
         &self,
-        store: &PrototypeStore,
+        qualities: &[String],
         factory: Option<&FactoryDocument>,
         universe: Option<&crate::UniverseDocument>,
     ) -> Increases {
-        let qualities = store.quality_order();
         let mut out = Increases::default();
         if qualities.len() < 2 {
             return out;
@@ -468,7 +467,7 @@ impl ProjectDocument {
             store,
             Some(AnalysisScope::Factory(factory.id)),
             &factory.overrides,
-            self.increases_with(store, Some(factory), None),
+            self.increases_with(store.quality_order(), Some(factory), None),
         ))
     }
 
@@ -481,7 +480,7 @@ impl ProjectDocument {
             store,
             Some(AnalysisScope::Universe(universe.id)),
             &universe.overrides,
-            self.increases_with(store, None, Some(universe)),
+            self.increases_with(store.quality_order(), None, Some(universe)),
         ))
     }
 
