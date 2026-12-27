@@ -161,6 +161,17 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: JobSnapshot
         self
     }
 
+    // Test hosts can observe the exact post-validation handoff without sleeps
+    // or relying on the number of times a worker calls Host::state.
+    #[cfg(test)]
+    pub(crate) fn has_validated_result(&self, key: SolveKey) -> bool {
+        self.slots.try_lock().is_ok_and(|slots| {
+            slots
+                .get(&key)
+                .is_some_and(|slot| slot.try_lock().is_ok_and(|s| s.last.is_some()))
+        })
+    }
+
     /// 取某个工厂的键锁（不同键可并行）。
     async fn slot(&self, key: SolveKey) -> Arc<Mutex<Slot<R>>> {
         self.slots

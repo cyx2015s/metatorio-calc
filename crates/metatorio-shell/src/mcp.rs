@@ -315,9 +315,15 @@ impl MetatorioMcp {
                 .map_err(|e| McpError::invalid_params(e, None))?;
             let solve = if params.recompute {
                 Some(
-                    crate::app::solve_universe_offlock(&host, host.state(), project, universe)
-                        .await
-                        .map_err(|e| McpError::invalid_params(e, None))?,
+                    crate::app::solve_universe_tracked(
+                        &host,
+                        host.state(),
+                        project,
+                        universe,
+                        &mut None,
+                    )
+                    .await
+                    .map_err(|e| McpError::invalid_params(e, None))?,
                 )
             } else {
                 None
@@ -327,9 +333,9 @@ impl MetatorioMcp {
             let scope = read.scope(project, target)?;
             let guard = read.guard.as_ref().expect("project guard");
             let revision = guard.revision;
-            if let Some(solved) = &solve {
-                verify_solve_read(guard, solved.revision, solved.report.context_generation)?;
-            }
+            let solve = solve
+                .map(|solved| verify_solve_read(guard, read.workspace, solved))
+                .transpose()?;
             let mut report = PageReport::default();
             let mut value = serde_json::json!({"project":project, "solve":solve, "revision":revision, "edit_guard":guard});
             if let Some(mechanic) = params.mechanic {
@@ -415,10 +421,15 @@ impl MetatorioMcp {
         )?;
         let revision = read.view.revision();
         let guard = &read.guard;
-        if let (Some(solved), Some(guard)) = (&solve, guard) {
-            verify_solve_read(guard, solved.revision, solved.report.context_generation)?;
-        }
         let solve = solve
+            .map(|solved| {
+                verify_solve_read(
+                    guard.as_ref().expect("project guard"),
+                    read.workspace,
+                    solved,
+                )
+            })
+            .transpose()?
             .map(serde_json::to_value)
             .transpose()
             .map_err(|error| {
@@ -490,15 +501,10 @@ impl MetatorioMcp {
         // 调用方轮询。这是「稍后查这个 project + factory」的落点：状态与结果都由
         // 那次规划自己写入，不用猜、也不会与当前文档的 recompute 混淆。
         if let (Some(p), Some(f)) = (project, factory) {
-            let status = host
-                .state()
-                .auto_plans
-                .lock()
-                .ok()
-                .and_then(|plans| plans.get(&(p, f)).cloned());
+            let status = host.state().auto_plan_status(p, f);
             if let Some(status) = status {
                 let auto_plan = match status {
-                    AutoPlanState::Running => serde_json::json!({ "status": "running" }),
+                    AutoPlanState::Running(_) => serde_json::json!({ "status": "running" }),
                     AutoPlanState::Failed(error) => {
                         let mut diagnostic = serde_json::to_value(&error).unwrap_or_default();
                         if let Some(object) = diagnostic.as_object_mut() {
@@ -513,9 +519,14 @@ impl MetatorioMcp {
                         }
                         serde_json::json!({ "status": "failed", "error": error.message, "diagnostic": diagnostic })
                     }
-                    AutoPlanState::Done { revision, result } => {
+                    AutoPlanState::Done {
+                        revision,
+                        workspace,
+                        result,
+                    } => {
                         let current = guard.as_ref().is_some_and(|g| {
-                            revision <= g.revision
+                            workspace == read.workspace
+                                && revision <= g.revision
                                 && result.report.context_generation == Some(g.context_generation)
                                 && planning_generation.is_some_and(|last| last <= revision)
                         });
@@ -1314,13 +1325,16 @@ async fn dispatch_message(
 }
 
 // Do not publish a read guard for a mixture of two different snapshots.
-fn verify_solve_read(
+fn verify_solve_read<T>(
     guard: &metatorio_runtime::EditGuard,
-    revision: u64,
-    generation: Option<u64>,
-) -> Result<(), McpError> {
-    if guard.revision == revision && Some(guard.context_generation) == generation {
-        return Ok(());
+    workspace: metatorio_runtime::solve::WorkspaceId,
+    (result, origin): (T, crate::app::SolveOrigin),
+) -> Result<T, McpError> {
+    if origin.workspace == workspace
+        && origin.revision == guard.revision
+        && origin.context_generation == Some(guard.context_generation)
+    {
+        return Ok(result);
     }
     Err(stale_read())
 }

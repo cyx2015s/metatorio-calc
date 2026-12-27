@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 pub(super) struct PlanningRead {
     pub(super) view: ReadSnapshot,
+    pub(super) workspace: metatorio_runtime::solve::WorkspaceId,
     pub(super) guard: Option<EditGuard>,
     catalog: Option<Arc<PrototypeStore>>,
     notices: Vec<String>,
@@ -47,6 +48,7 @@ impl PlanningRead {
         };
         Ok(Self {
             view: runtime.state.read_snapshot(),
+            workspace: runtime.workspace_id(),
             guard,
             catalog: project
                 .filter(|_| scope.is_some())

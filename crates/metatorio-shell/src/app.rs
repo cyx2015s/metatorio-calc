@@ -36,7 +36,7 @@ use metatorio_runtime::{
         effective_resource_category, fluid_fuel_info, fluid_tags, item_fuel_info, item_tags,
         surface_condition_text,
     },
-    solve::{Runtime, attach_auto_plan_report},
+    solve::{Runtime, WorkspaceId, attach_auto_plan_report},
     state::DispatchResult,
 };
 use serde::{Deserialize, Serialize};
@@ -95,9 +95,10 @@ pub struct AppState {
 #[derive(Debug, Clone)]
 pub enum AutoPlanState {
     /// 已受理，枚举/求解/回写进行中。
-    Running,
+    Running(std::sync::Weak<()>),
     /// 完成：`revision` 是回写后的文档版本，`result` 是回写后的重解结果。
     Done {
+        workspace: WorkspaceId,
         revision: u64,
         result: Box<metatorio_runtime::SolveResult>,
     },
@@ -471,6 +472,24 @@ impl AppState {
     }
 }
 
+impl AppState {
+    pub(crate) fn auto_plan_status(
+        &self,
+        project: ProjectId,
+        factory: FactoryId,
+    ) -> Option<AutoPlanState> {
+        let plans = self.auto_plans.lock().ok()?;
+        // Inspect liveness under the publication lock. A successfully finished
+        // task replaces its slot before releasing the ticket.
+        Some(match plans.get(&(project, factory))? {
+            AutoPlanState::Running(ticket) if ticket.strong_count() == 0 => AutoPlanState::Failed(
+                metatorio_runtime::Diagnostic::new("cancelled", "自动规划任务已中止"),
+            ),
+            state => state.clone(),
+        })
+    }
+}
+
 /// 触发一次**异步**自动规划：立刻返回，把状态写进 `AppState::auto_plans` 供轮询。
 ///
 /// `execute_command` 的 `AutoPlan` 分支本身是「锁外枚举 → 版本校验 → 回写 → 重解」
@@ -482,10 +501,25 @@ pub(crate) fn spawn_auto_plan(
     factory: FactoryId,
     expected: Option<metatorio_runtime::EditGuard>,
 ) {
+    tokio::spawn(queued_auto_plan(host, project, factory, expected));
+}
+
+// Reserve the poll slot before scheduling. A later request may reuse the
+// same document IDs; only the future owning this ticket may finish it.
+fn queued_auto_plan(
+    host: Arc<dyn Host>,
+    project: ProjectId,
+    factory: FactoryId,
+    expected: Option<metatorio_runtime::EditGuard>,
+) -> impl Future<Output = ()> + Send + 'static {
+    let ticket = Arc::new(());
     if let Ok(mut plans) = host.state().auto_plans.lock() {
-        plans.insert((project, factory), AutoPlanState::Running);
+        plans.insert(
+            (project, factory),
+            AutoPlanState::Running(Arc::downgrade(&ticket)),
+        );
     }
-    tokio::spawn(async move {
+    async move {
         let command = RuntimeCommand::AutoPlan { project, factory };
         let outcome =
             execute_guarded_command(&host, host.state(), &command, expected.as_ref()).await;
@@ -509,18 +543,24 @@ pub(crate) fn spawn_auto_plan(
             AutoPlanState::Failed(stale)
         } else {
             match outcome.effect {
-                Some(metatorio_runtime::CommandEffect::Solve(result)) => AutoPlanState::Done {
-                    revision: result.revision,
-                    result: Box::new(result),
-                },
+                Some((metatorio_runtime::CommandEffect::Solve(result), origin)) => {
+                    AutoPlanState::Done {
+                        workspace: origin.workspace,
+                        revision: result.revision,
+                        result: Box::new(result),
+                    }
+                }
                 _ => AutoPlanState::Failed("自动规划没有产出求解结果".into()),
             }
         };
-        if let Ok(mut plans) = host.state().auto_plans.lock() {
-            plans.insert((project, factory), next);
+        if let Ok(mut plans) = host.state().auto_plans.lock()
+            && let Some(slot) = plans.get_mut(&(project, factory))
+            && matches!(&*slot, AutoPlanState::Running(owner) if owner.ptr_eq(&Arc::downgrade(&ticket)))
+        {
+            *slot = next;
         }
         host.emit("document-changed", serde_json::json!(revision));
-    });
+    }
 }
 
 /// 缓存在 `<app_data>/contexts/<id>/` 下的游戏上下文磁盘索引。
@@ -2952,8 +2992,8 @@ pub(crate) async fn solve_factory_offlock(
     state: &AppState,
     project: ProjectId,
     factory: FactoryId,
-) -> Result<metatorio_runtime::SolveResult, String> {
-    solve_factory_tracked(host, state, project, factory, &mut SolveOrigin::default()).await
+) -> Result<(metatorio_runtime::SolveResult, SolveOrigin), String> {
+    solve_factory_tracked(host, state, project, factory, &mut None).await
 }
 
 async fn solve_factory_tracked(
@@ -2961,8 +3001,8 @@ async fn solve_factory_tracked(
     state: &AppState,
     project: ProjectId,
     factory: FactoryId,
-    origin: &mut SolveOrigin,
-) -> Result<metatorio_runtime::SolveResult, String> {
+    origin: &mut Option<SolveOrigin>,
+) -> Result<(metatorio_runtime::SolveResult, SolveOrigin), String> {
     // All readers, including MCP recompute and post-plan solves, may be
     // the first to request a pinned catalog restored only on disk.
     ensure_context_for_project_offlock(state, project).await?;
@@ -2973,7 +3013,11 @@ async fn solve_factory_tracked(
             (project, factory),
             || {
                 with_runtime(state, |runtime| {
-                    *origin = SolveOrigin::capture(runtime, project);
+                    *origin = Some(SolveOrigin::read(
+                        runtime,
+                        project,
+                        metatorio_runtime::analysis::AnalysisScope::Factory(factory),
+                    ));
                     runtime
                         .factory_task(project, factory)
                         .map_err(|e| e.to_string())
@@ -2988,7 +3032,8 @@ async fn solve_factory_tracked(
         )
         .await?;
     solution.revision = revision;
-    Ok(solution)
+    let read = SolveOrigin::validated(*origin, revision, solution.report.context_generation)?;
+    Ok((solution, read))
 }
 
 pub async fn auto_plan_universe_offlock(
@@ -2997,7 +3042,9 @@ pub async fn auto_plan_universe_offlock(
     project: ProjectId,
     universe: metatorio_runtime::UniverseId,
 ) -> Result<metatorio_runtime::universe::UniverseSolveResult, metatorio_runtime::Diagnostic> {
-    guarded_universe_plan(host, state, project, universe, None).await
+    guarded_universe_plan(host, state, project, universe, None)
+        .await
+        .map(|(result, _, _)| result)
 }
 
 async fn guarded_universe_plan(
@@ -3006,7 +3053,14 @@ async fn guarded_universe_plan(
     project: ProjectId,
     universe: metatorio_runtime::UniverseId,
     expected: Option<&metatorio_runtime::EditGuard>,
-) -> Result<metatorio_runtime::universe::UniverseSolveResult, metatorio_runtime::Diagnostic> {
+) -> Result<
+    (
+        metatorio_runtime::universe::UniverseSolveResult,
+        SolveOrigin,
+        Option<metatorio_runtime::Diagnostic>,
+    ),
+    metatorio_runtime::Diagnostic,
+> {
     ensure_context_for_project_offlock(state, project).await?;
     let progress = crate::auto_plan_progress::PlanningProgress::start_universe(
         host.clone(),
@@ -3061,10 +3115,7 @@ async fn guarded_universe_plan(
             .publish(runtime, mechanics)
             .map_err(|e| e.to_string())
     })?;
-    let publication = SolveOrigin {
-        revision: written.revision,
-        context_generation: Some(snapshot.context_generation),
-    };
+    let publication = SolveOrigin::written(&snapshot, written.revision);
     drop(snapshot);
     for command in &written.commands {
         if !matches!(command, RuntimeCommand::RecomputeUniverse { project: p, universe: u }
@@ -3080,20 +3131,23 @@ async fn guarded_universe_plan(
             }
         }
     }
-    let mut result = solve_universe_offlock(host, state, project, universe).await?;
-    if publication.covers_plan(
-        state,
-        project,
-        metatorio_runtime::analysis::AnalysisScope::Universe(universe),
-        result.revision,
-        result.report.context_generation,
-    ) {
+    let (mut result, origin) =
+        solve_universe_tracked(host, state, project, universe, &mut None).await?;
+    let stale = if publication.covers_plan(origin) {
         metatorio_runtime::solve::attach_universe_plan_report(&mut result, report);
-    }
+        None
+    } else {
+        let diagnostic = stale_plan();
+        result
+            .report
+            .planning_notices
+            .push(diagnostic.message.clone());
+        Some(diagnostic)
+    };
     host.publish_solution(Solution::Universe(&result));
     let revision = with_runtime(state, |r| Ok(r.state.revision))?;
     emit(host, "document-changed", revision);
-    Ok(result)
+    Ok((result, origin, stale))
 }
 
 pub async fn universe_preview_offlock(
@@ -3126,16 +3180,24 @@ pub async fn solve_universe_offlock(
     project: ProjectId,
     universe: metatorio_runtime::UniverseId,
 ) -> Result<metatorio_runtime::universe::UniverseSolveResult, String> {
-    solve_universe_tracked(host, state, project, universe, &mut SolveOrigin::default()).await
+    solve_universe_tracked(host, state, project, universe, &mut None)
+        .await
+        .map(|(result, _)| result)
 }
 
-async fn solve_universe_tracked(
+pub(crate) async fn solve_universe_tracked(
     host: &Arc<dyn Host>,
     state: &AppState,
     project: ProjectId,
     universe: metatorio_runtime::UniverseId,
-    origin: &mut SolveOrigin,
-) -> Result<metatorio_runtime::universe::UniverseSolveResult, String> {
+    origin: &mut Option<SolveOrigin>,
+) -> Result<
+    (
+        metatorio_runtime::universe::UniverseSolveResult,
+        SolveOrigin,
+    ),
+    String,
+> {
     ensure_context_for_project_offlock(state, project).await?;
     let cache = host.clone();
     let (mut solution, revision) = state
@@ -3144,7 +3206,11 @@ async fn solve_universe_tracked(
             (project, FactoryId(universe.0)),
             || {
                 with_runtime(state, |r| {
-                    *origin = SolveOrigin::capture(r, project);
+                    *origin = Some(SolveOrigin::read(
+                        r,
+                        project,
+                        metatorio_runtime::analysis::AnalysisScope::Universe(universe),
+                    ));
                     r.universe_task(project, universe)
                         .map_err(|e| e.to_string())
                 })
@@ -3157,7 +3223,8 @@ async fn solve_universe_tracked(
         )
         .await?;
     solution.revision = revision;
-    Ok(solution)
+    let read = SolveOrigin::validated(*origin, revision, solution.report.context_generation)?;
+    Ok((solution, read))
 }
 
 /// 一条（或一组嵌套）命令的执行结果。
@@ -3168,18 +3235,17 @@ async fn solve_universe_tracked(
 #[derive(Default)]
 pub(crate) struct CommandOutcome {
     /// 求解类命令的结构化产出。
-    effect: Option<metatorio_runtime::CommandEffect>,
+    effect: Option<(metatorio_runtime::CommandEffect, SolveOrigin)>,
     /// 失败信息（按发生顺序累积；GUI 事件不受影响）。
     errors: Vec<String>,
     diagnostics: Vec<metatorio_runtime::Diagnostic>,
 }
 
 impl CommandOutcome {
-    fn done(effect: Option<metatorio_runtime::CommandEffect>) -> Self {
+    fn done(effect: metatorio_runtime::CommandEffect, origin: SolveOrigin) -> Self {
         Self {
-            effect,
-            errors: Vec::new(),
-            diagnostics: Vec::new(),
+            effect: Some((effect, origin)),
+            ..Self::default()
         }
     }
 
@@ -3202,13 +3268,17 @@ impl CommandOutcome {
         witnesses: usize,
     ) -> Option<Solution<'_>> {
         use metatorio_runtime::{CommandEffect, analysis::AnalysisScope};
+        let (effect, solved) = self.effect.as_mut()?;
+        if publication.workspace != solved.workspace {
+            return None;
+        }
         let current = |owner, revision, generation| {
             project == owner
                 && publication.revision == revision
                 && publication.context_generation.is_some()
                 && publication.context_generation == generation
         };
-        match (scope, self.effect.as_mut()?) {
+        match (scope, effect) {
             (AnalysisScope::Factory(id), CommandEffect::Solve(r))
                 if id == r.factory
                     && current(r.project, r.revision, r.report.context_generation) =>
@@ -3295,12 +3365,12 @@ where
         }
         let outcome = execute(command).await;
         match outcome.effect {
-            Some(metatorio_runtime::CommandEffect::Solve(result)) => {
+            Some((metatorio_runtime::CommandEffect::Solve(result), _)) => {
                 if solve.is_none() {
                     solve = Some(result);
                 }
             }
-            Some(metatorio_runtime::CommandEffect::UniverseSolve(result)) => {
+            Some((metatorio_runtime::CommandEffect::UniverseSolve(result), _)) => {
                 if universe_solve.is_none() {
                     universe_solve = Some(result);
                 }
@@ -3316,57 +3386,86 @@ where
 /// Use the command's initial scope before a store is available. On every
 /// attempt capture the exact version under the same lock as the snapshot.
 /// Never re-label a late failure at emit time.
-#[derive(Clone, Copy, Default)]
-struct SolveOrigin {
-    revision: u64,
-    context_generation: Option<u64>,
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SolveOrigin {
+    pub(crate) workspace: WorkspaceId,
+    pub(crate) revision: u64,
+    pub(crate) context_generation: Option<u64>,
+    planning_version: Option<u64>,
 }
 
 impl SolveOrigin {
-    fn capture(runtime: &Runtime, project: ProjectId) -> Self {
+    pub(crate) fn capture(runtime: &Runtime, project: ProjectId) -> Self {
         Self {
+            workspace: runtime.workspace_id(),
             revision: runtime.state.revision,
             context_generation: runtime.context_generation(project),
+            planning_version: None,
         }
     }
 
-    /// The solve following a successful write can observe an intervening
-    /// edit or a different installation of the same project context. It
-    /// still owns its numerical result. Attach candidate diagnostics only
-    /// when the specific planning inputs of this publication survived.
-    fn covers_plan(
-        self,
-        state: &AppState,
+    fn read(
+        runtime: &Runtime,
         project: ProjectId,
         scope: metatorio_runtime::analysis::AnalysisScope,
-        revision: u64,
-        generation: Option<u64>,
-    ) -> bool {
-        if self.context_generation.is_none()
-            || self.context_generation != generation
-            || revision < self.revision
-        {
-            return false;
+    ) -> Self {
+        Self {
+            planning_version: runtime.state.planning_version(project, scope),
+            ..Self::capture(runtime, project)
         }
-        revision == self.revision
-            || with_runtime(state, |r| {
-                Ok(r.state
-                    .planning_version(project, scope)
-                    .is_some_and(|v| v <= self.revision))
-            })
-            .unwrap_or(false)
     }
 
-    fn initial(state: &AppState, project: ProjectId) -> Self {
-        with_runtime(state, |r| Ok(Self::capture(r, project))).unwrap_or_default()
+    // run_numeric takes a frame even on a cache hit. Its final take is the
+    // one that validated the result, not a later view of the live runtime.
+    fn validated(
+        origin: Option<Self>,
+        revision: u64,
+        generation: Option<u64>,
+    ) -> Result<Self, String> {
+        origin
+            .filter(|o| {
+                o.revision == revision && generation.is_some() && o.context_generation == generation
+            })
+            .ok_or_else(|| "求解来源与已验证的工程版本或游戏数据不符".to_owned())
     }
+
+    fn written(snapshot: &metatorio_runtime::ProjectSnapshot, revision: u64) -> Self {
+        Self {
+            workspace: snapshot.workspace_id(),
+            revision,
+            context_generation: Some(snapshot.context_generation),
+            planning_version: None,
+        }
+    }
+
+    // A post-write solve may belong to a different workspace, even when
+    // all counters match. Metadata edits within one workspace remain valid.
+    fn covers_plan(self, solved: Self) -> bool {
+        self.workspace == solved.workspace
+            && self.context_generation.is_some()
+            && self.context_generation == solved.context_generation
+            && (solved.revision == self.revision
+                || solved.revision > self.revision
+                    && solved.planning_version.is_some_and(|v| v <= self.revision))
+    }
+
+    fn initial(state: &AppState, project: ProjectId) -> Option<Self> {
+        with_runtime(state, |r| Ok(Self::capture(r, project))).ok()
+    }
+}
+
+fn stale_plan() -> metatorio_runtime::Diagnostic {
+    metatorio_runtime::Diagnostic::new(
+        STALE_PLAN,
+        "规划方案已应用，但重解时工程、规划条件或游戏数据已变化。最新求解不代表本次规划，请核对工程后重新规划。",
+    )
 }
 
 fn emit_factory_solve_error(
     host: &Arc<dyn Host>,
     project: ProjectId,
     factory: FactoryId,
-    origin: SolveOrigin,
+    origin: Option<SolveOrigin>,
     error: impl Into<metatorio_runtime::Diagnostic>,
 ) {
     emit(
@@ -3375,8 +3474,8 @@ fn emit_factory_solve_error(
         crate::events::FactorySolveError {
             project,
             factory,
-            revision: origin.revision,
-            context_generation: origin.context_generation,
+            revision: origin.map_or(0, |o| o.revision),
+            context_generation: origin.and_then(|o| o.context_generation),
             diagnostic: error.into(),
         },
     );
@@ -3398,7 +3497,7 @@ async fn cleanup_offlock(
     let prepared: Result<_, String> = async {
         ensure_context_for_project_offlock(state, project).await?;
         let snapshot = with_runtime(state, |r| {
-            origin = SolveOrigin::capture(r, project);
+            origin = Some(SolveOrigin::capture(r, project));
             if let Some(guard) = expected {
                 let message = match scope {
                     AnalysisScope::Factory(factory) => AppMessage::Factory {
@@ -3447,14 +3546,11 @@ async fn cleanup_offlock(
     for command in &written.commands {
         outcome.absorb(Box::pin(execute_command(host, state, command)).await);
     }
-    let publication = SolveOrigin {
-        revision: written.revision,
-        ..origin
-    };
-    if let Some(count) = witnesses
-        && let Some(solution) = outcome.cleanup_report(publication, project, scope, count)
-    {
-        host.publish_solution(solution);
+    if let (Some(count), Some(mut publication)) = (witnesses, origin) {
+        publication.revision = written.revision;
+        if let Some(solution) = outcome.cleanup_report(publication, project, scope, count) {
+            host.publish_solution(solution);
+        }
     }
     outcome
 }
@@ -3484,11 +3580,12 @@ async fn execute_guarded_command(
         RuntimeCommand::RecomputeUniverse { project, universe } => {
             let mut origin = SolveOrigin::initial(state, *project);
             match solve_universe_tracked(host, state, *project, *universe, &mut origin).await {
-                Ok(result) => {
+                Ok((result, read)) => {
                     host.publish_solution(Solution::Universe(&result));
-                    CommandOutcome::done(Some(metatorio_runtime::CommandEffect::UniverseSolve(
-                        result,
-                    )))
+                    CommandOutcome::done(
+                        metatorio_runtime::CommandEffect::UniverseSolve(result),
+                        read,
+                    )
                 }
                 Err(error) => {
                     emit(
@@ -3497,8 +3594,8 @@ async fn execute_guarded_command(
                         crate::events::UniverseSolveError {
                             project: *project,
                             universe: *universe,
-                            revision: origin.revision,
-                            context_generation: origin.context_generation,
+                            revision: origin.map_or(0, |o| o.revision),
+                            context_generation: origin.and_then(|o| o.context_generation),
                             message: error.clone(),
                         },
                     );
@@ -3512,8 +3609,13 @@ async fn execute_guarded_command(
             ))
             .await
             {
-                Ok(r) => {
-                    CommandOutcome::done(Some(metatorio_runtime::CommandEffect::UniverseSolve(r)))
+                Ok((result, origin, stale)) => {
+                    let mut outcome = CommandOutcome::done(
+                        metatorio_runtime::CommandEffect::UniverseSolve(result),
+                        origin,
+                    );
+                    outcome.diagnostics.extend(stale);
+                    outcome
                 }
                 Err(e) => CommandOutcome::failed(e),
             }
@@ -3543,9 +3645,9 @@ async fn execute_guarded_command(
             let (project, factory) = (*project, *factory);
             let mut origin = SolveOrigin::initial(state, project);
             match solve_factory_tracked(host, state, project, factory, &mut origin).await {
-                Ok(result) => {
+                Ok((result, read)) => {
                     host.publish_solution(Solution::Factory(&result));
-                    CommandOutcome::done(Some(metatorio_runtime::CommandEffect::Solve(result)))
+                    CommandOutcome::done(metatorio_runtime::CommandEffect::Solve(result), read)
                 }
                 Err(error) => {
                     emit_factory_solve_error(host, project, factory, origin, error.clone());
@@ -3677,7 +3779,7 @@ async fn execute_guarded_command(
                             .runtime
                             .lock()
                             .map_err(|_| "runtime 锁已损坏（poisoned）".to_string())?;
-                        origin = SolveOrigin::capture(&runtime, project);
+                        origin = Some(SolveOrigin::capture(&runtime, project));
                         if let Some(guard) = expected {
                             runtime.check_edit(
                                 guard,
@@ -3742,10 +3844,7 @@ async fn execute_guarded_command(
             // A shared quality change may also recompute other factories.
             // Publish those effects to their owners. Only the target solve
             // can be the reply to this plan, regardless of command order.
-            let publication = SolveOrigin {
-                revision: written.revision,
-                context_generation: Some(snapshot.context_generation),
-            };
+            let publication = SolveOrigin::written(&snapshot, written.revision);
             drop(snapshot);
             let mut outcome = CommandOutcome::default();
             for command in &written.commands {
@@ -3758,26 +3857,17 @@ async fn execute_guarded_command(
             }
             outcome.effect = None;
             match solve_factory_tracked(host, state, project, factory, &mut origin).await {
-                Ok(mut result) => {
-                    if publication.covers_plan(
-                        state,
-                        project,
-                        metatorio_runtime::analysis::AnalysisScope::Factory(factory),
-                        result.revision,
-                        result.report.context_generation,
-                    ) {
+                Ok((mut result, read)) => {
+                    if publication.covers_plan(read) {
                         attach_auto_plan_report(&mut result, auto_report);
                     } else {
                         // Report a committed operation with superseded inputs.
                         // Treating it as an uncommitted failure would allow a
                         // direct MCP dispatch to replay the write on retry.
-                        outcome.diagnostics.push(metatorio_runtime::Diagnostic::new(
-                            STALE_PLAN,
-                            "规划方案已应用，但重解时规划条件或游戏数据已变化。最新求解不代表本次规划，请核对工程后重新规划。",
-                        ));
+                        outcome.diagnostics.push(stale_plan());
                     }
                     host.publish_solution(Solution::Factory(&result));
-                    outcome.effect = Some(metatorio_runtime::CommandEffect::Solve(result));
+                    outcome.effect = Some((metatorio_runtime::CommandEffect::Solve(result), read));
                 }
                 Err(error) => {
                     emit_factory_solve_error(host, project, factory, origin, error.clone());
@@ -4818,11 +4908,11 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        let publication = SolveOrigin {
-            revision: runtime.state.revision,
-            context_generation: Some(7),
-        };
         let state = AppState::from_runtime(runtime).unwrap();
+        let publication = SolveOrigin {
+            context_generation: Some(7),
+            ..SolveOrigin::capture(&state.runtime.lock().unwrap(), project)
+        };
         let edit = |action| {
             state
                 .runtime
@@ -4836,10 +4926,13 @@ mod tests {
                 AnalysisScope::Factory(factory),
                 AnalysisScope::Universe(universe),
             ] {
-                assert_eq!(
-                    publication.covers_plan(&state, project, scope, revision, Some(context),),
-                    expected
-                );
+                let runtime = state.runtime.lock().unwrap();
+                let solved = SolveOrigin {
+                    revision,
+                    context_generation: Some(context),
+                    ..SolveOrigin::read(&runtime, project, scope)
+                };
+                assert_eq!(publication.covers_plan(solved), expected);
             }
         };
         accepts(publication.revision, 7, true);
@@ -4867,6 +4960,13 @@ mod tests {
         accepts(changed.revision, 7, false);
         let restored = state.runtime.lock().unwrap().state.undo().unwrap();
         accepts(restored.revision, 7, false);
+        let mut runtime = state.runtime.lock().unwrap();
+        // Return to the very same revision and catalog as publication.
+        let file = runtime.state.read_snapshot().export_document();
+        runtime.state = metatorio_runtime::RuntimeState::new(file).unwrap();
+        assert_eq!(runtime.state.revision, publication.revision);
+        drop(runtime);
+        accepts(publication.revision, 7, false);
     }
 
     #[test]
@@ -5001,13 +5101,14 @@ mod tests {
             state,
             dir: dir.path().to_owned(),
         });
-        let result = solve_factory_offlock(&host, host.state(), project, factory)
+        let (result, read) = solve_factory_offlock(&host, host.state(), project, factory)
             .await
             .unwrap();
         assert!(
             matches!(result.status, SolveStatus::Solved {cost, ..} if (cost - 6.).abs() < 1e-9)
         );
         let runtime = host.state().runtime.lock().unwrap();
+        assert_eq!(read.workspace, runtime.workspace_id());
         assert_eq!(runtime.active_context(), Some("other"));
         assert!(runtime.context_store_by_id(&cached.id).is_some());
         assert_eq!(
@@ -5055,6 +5156,9 @@ mod tests {
         let fresh = SolveOrigin::capture(&runtime, project);
         assert_eq!(written.revision, fresh.revision);
         assert_ne!(written.context_generation, fresh.context_generation);
+        let previous = fresh;
+        runtime.state = runtime.state.clone();
+        let fresh = SolveOrigin::capture(&runtime, project);
         for (scope, effect) in [
             (
                 AnalysisScope::Factory(factory),
@@ -5065,8 +5169,13 @@ mod tests {
                 CommandEffect::UniverseSolve(runtime.solve_universe(project, universe).unwrap()),
             ),
         ] {
-            let mut outcome = CommandOutcome::done(Some(effect));
+            let mut outcome = CommandOutcome::done(effect, fresh);
             assert!(outcome.cleanup_report(written, project, scope, 7).is_none());
+            assert!(
+                outcome
+                    .cleanup_report(previous, project, scope, 7)
+                    .is_none()
+            );
             let sibling = match scope {
                 AnalysisScope::Factory(_) => AnalysisScope::Factory(FactoryId(4)),
                 AnalysisScope::Universe(_) => AnalysisScope::Universe(UniverseId(4)),
@@ -6727,19 +6836,22 @@ mod tests {
                         diagnostic.flows.push(DualVar::Heat);
                         CommandOutcome::failed(diagnostic)
                     } else {
-                        CommandOutcome::done(Some(metatorio_runtime::CommandEffect::Solve(
-                            metatorio_runtime::SolveResult {
-                                revision: 0,
-                                project: ProjectId(1),
-                                factory: FactoryId(2),
-                                report: Default::default(),
-                                status: SolveStatus::NotSolved {
-                                    no_provider: Vec::new(),
-                                    no_consumer: Vec::new(),
-                                    description: "test".to_string(),
+                        CommandOutcome::done(
+                            metatorio_runtime::CommandEffect::Solve(
+                                metatorio_runtime::SolveResult {
+                                    revision: 0,
+                                    project: ProjectId(1),
+                                    factory: FactoryId(2),
+                                    report: Default::default(),
+                                    status: SolveStatus::NotSolved {
+                                        no_provider: Vec::new(),
+                                        no_consumer: Vec::new(),
+                                        description: "test".to_string(),
+                                    },
                                 },
-                            },
-                        )))
+                            ),
+                            SolveOrigin::capture(&Runtime::new(), ProjectId(1)),
+                        )
                     }
                 }
             })
@@ -6750,6 +6862,51 @@ mod tests {
         assert_eq!(diagnostics[0].message, "boom");
         assert_eq!(diagnostics[0].flows, vec![DualVar::Heat]);
         assert_eq!(serialized.len(), 2, "每条命令都应序列化");
+    }
+
+    #[cfg(feature = "highs")]
+    #[tokio::test]
+    async fn a_delayed_failure_or_cancel_cannot_end_a_replacement_poll() {
+        let mut runtime = Runtime::from_document(
+            serde_json::from_value(serde_json::json!({
+                "projects":[{"id":1, "context_id":"game", "factories":[{"id":2}]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        runtime.install_context(
+            "game".into(),
+            PrototypeStore::load(&serde_json::json!({})).unwrap(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let host = Arc::new(FileHost {
+            state: AppState::from_runtime(runtime).unwrap(),
+            dir: dir.path().to_owned(),
+        });
+        let (p, f) = (ProjectId(1), FactoryId(2));
+        let queue = || {
+            let guard = host.state.runtime.lock().unwrap().edit_guard(p).unwrap();
+            queued_auto_plan(host.clone(), p, f, Some(guard))
+        };
+        let old = queue();
+        {
+            let mut runtime = host.state.runtime.lock().unwrap();
+            runtime.state = runtime.state.clone();
+        }
+        let abandoned = queue();
+        let current = queue();
+        // Drive the old, now stale request to completion after the new one
+        // reserved its slot. No scheduling or timer assumptions.
+        drop(abandoned);
+        old.await;
+        assert!(matches!(
+            host.state.auto_plan_status(p, f),
+            Some(AutoPlanState::Running(_))
+        ));
+        drop(current);
+        assert!(
+            matches!(host.state.auto_plan_status(p,f), Some(AutoPlanState::Failed(error)) if error.code == "cancelled")
+        );
     }
 
     #[cfg(feature = "highs")]

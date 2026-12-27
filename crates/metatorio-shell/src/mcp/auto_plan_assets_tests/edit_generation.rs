@@ -66,6 +66,88 @@ async fn mcp_read_edit_retry_and_stale_undo_share_one_runtime_guard() {
     );
 }
 
+#[cfg(any(feature = "highs", feature = "microlp"))]
+#[tokio::test]
+async fn recompute_cannot_lend_a_guard_from_a_replacement_world() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // Replace the World after the numerical result has been validated,
+    // precisely as the MCP handler comes back to pin its document page.
+    struct Swap {
+        state: AppState,
+        replaced: AtomicBool,
+    }
+    impl Host for Swap {
+        fn state(&self) -> &AppState {
+            let key = (ProjectId(1), FactoryId(2));
+            if (self.state.solve_jobs.has_validated_result(key)
+                || self.state.universe_jobs.has_validated_result(key))
+                && !self.replaced.swap(true, Ordering::SeqCst)
+            {
+                let mut r = self.state.runtime.lock().unwrap();
+                let before = r.edit_guard(key.0).unwrap();
+                r.state = r.state.clone();
+                let after = r.edit_guard(key.0).unwrap();
+                assert_eq!(before.revision, after.revision);
+                assert_eq!(before.context_generation, after.context_generation);
+                assert_ne!(before.session, after.session);
+            }
+            &self.state
+        }
+        fn app_data_dir(&self) -> std::path::PathBuf {
+            panic!("no files required")
+        }
+        fn emit(&self, _: &str, _: Value) {}
+    }
+    for target in ["factory", "universe"] {
+        let mut r = metatorio_runtime::Runtime::from_document(serde_json::from_value(json!({
+            "projects":[{"id":1,"context_id":"game","factories":[{"id":2}],"universes":[{"id":2}]}]
+        })).unwrap()).unwrap();
+        r.install_context("game".into(), PrototypeStore::load(&json!({})).unwrap());
+        let host = Arc::new(Swap {
+            state: AppState::from_runtime(r).unwrap(),
+            replaced: AtomicBool::new(false),
+        });
+        let mcp = MetatorioMcp { host: host.clone() };
+        let request = json!({"project":1, (target):2, "recompute":true});
+        let answer = mcp.get_planning_state(params(request.clone())).await;
+        assert!(host.replaced.load(Ordering::SeqCst));
+        assert_eq!(
+            answer.unwrap_err().data.unwrap()["code"],
+            "stale-read",
+            "{target}"
+        );
+        let fresh = payload(mcp.get_planning_state(params(request)).await.unwrap());
+        assert!(fresh["solve"].is_object());
+        assert_eq!(fresh["edit_guard"]["revision"], fresh["solve"]["revision"]);
+    }
+}
+
+#[cfg(feature = "highs")]
+#[tokio::test]
+async fn real_plan_poll_does_not_follow_the_same_ids_into_a_new_world() {
+    let _permit = GATE.acquire().await.unwrap();
+    let mcp = handler(BASE);
+    let ids = start(
+        &mcp,
+        json!({"targets":[{"item":"iron-gear-wheel","amount":1}]}),
+    )
+    .await;
+    let first = finish(&mcp, &ids).await;
+    assert_solved(&mcp, &ids, &first);
+    assert_eq!(first["auto_plan"]["current"], true, "{first}");
+    {
+        let mut runtime = mcp.host.state().runtime.lock().unwrap();
+        runtime.state = runtime.state.clone();
+    }
+    let second = poll(&mcp, &ids, 1000, 0).await;
+    let (a, b) = (&first["edit_guard"], &second["edit_guard"]);
+    assert_eq!(a["revision"], b["revision"]);
+    assert_eq!(a["context_generation"], b["context_generation"]);
+    assert_ne!(a["session"], b["session"]);
+    assert_eq!(second["auto_plan"]["result"], first["auto_plan"]["result"]);
+    assert_eq!(second["auto_plan"]["current"], false);
+}
+
 #[test]
 fn mixed_expansion_or_result_does_not_grant_a_new_edit_guard() {
     let guard = metatorio_runtime::EditGuard {
@@ -74,10 +156,17 @@ fn mixed_expansion_or_result_does_not_grant_a_new_edit_guard() {
         revision: 8,
         context_generation: 12,
     };
-    verify_solve_read(&guard, 8, Some(12)).unwrap();
+    let runtime = metatorio_runtime::Runtime::new();
+    let workspace = runtime.workspace_id();
+    let mut origin = crate::app::SolveOrigin::capture(&runtime, guard.project);
+    origin.revision = 8;
+    origin.context_generation = Some(12);
+    verify_solve_read(&guard, workspace, ((), origin)).unwrap();
     for (revision, game) in [(7, Some(12)), (8, None), (8, Some(11))] {
+        origin.revision = revision;
+        origin.context_generation = game;
         assert_eq!(
-            verify_solve_read(&guard, revision, game)
+            verify_solve_read(&guard, workspace, ((), origin))
                 .unwrap_err()
                 .data
                 .unwrap()["code"],
