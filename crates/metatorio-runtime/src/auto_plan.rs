@@ -230,6 +230,23 @@ pub fn enumerate_with_coverage(
     accessibility: Option<&Accessibility>,
     recipes_only: bool,
 ) -> CandidateSet {
+    // Standalone callers may provide a default game plus an explicit orbit.
+    // Give the physical checks the same environment as the surface filter.
+    let mut orbital;
+    let bound;
+    let ctx = if options.surface.is_some() && !ctx.game.solar_continuous_daylight {
+        orbital = ctx.game.clone();
+        crate::solve::apply_environment_to_game_state(
+            store,
+            &mut orbital,
+            options.planet.as_deref(),
+            options.surface.as_deref(),
+        );
+        bound = Context::new(store, &orbital);
+        &bound
+    } else {
+        ctx
+    };
     enumerate_with_inputs(
         store,
         ctx,
