@@ -1129,14 +1129,11 @@ impl Edit<'_> {
                 action,
                 store,
             ),
-            UniverseAction::AddTarget { flow, amount } => {
-                validate_finite("目标速率", amount)?;
-                tables.add_target(FlowTarget {
-                    id: TargetId::default(),
-                    flow,
-                    amount,
-                })
-            }
+            UniverseAction::AddTarget { flow, amount } => tables.add_target(FlowTarget {
+                id: TargetId::default(),
+                flow,
+                amount,
+            }),
             UniverseAction::RemoveTarget { target } => tables.remove_target(target),
             UniverseAction::SetTargetFlow { target, flow } => tables.set_flow(target, flow),
             UniverseAction::SetTargetAmount { target, amount } => tables.set_amount(target, amount),

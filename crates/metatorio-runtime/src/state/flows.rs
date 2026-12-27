@@ -99,6 +99,7 @@ where
         if target.id.0 != 0 && rows.iter().any(|r| r.id == target.id) {
             return Err(RuntimeError::DuplicateId("目标"));
         }
+        validate_finite("目标速率", target.amount)?;
         self.edit.assign_edit_ids(once(&mut target.id.0));
         let mut outcome = self.solve();
         outcome.created.target(target.id);
@@ -183,6 +184,10 @@ where
         if expression.id.0 != 0 && rows.iter().any(|r| r.id == expression.id) {
             return Err(RuntimeError::DuplicateId("目标表达式"));
         }
+        validate_finite("目标表达式常数", expression.constant)?;
+        for term in &expression.terms {
+            validate_finite("目标项系数", term.coefficient)?;
+        }
         self.edit.assign_edit_ids(
             once(&mut expression.id.0)
                 .chain(expression.terms.iter_mut().map(|term| &mut term.id.0)),
@@ -239,6 +244,7 @@ where
         if term.id.0 != 0 && terms.iter().any(|r| r.id == term.id) {
             return Err(RuntimeError::DuplicateId("目标项"));
         }
+        validate_finite("目标项系数", term.coefficient)?;
         self.edit.assign_edit_ids(once(&mut term.id.0));
         let mut outcome = self.solve();
         outcome.created.term(term.id);

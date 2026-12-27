@@ -208,3 +208,110 @@ fn duplicate_flow_precedes_duplicate_id_and_missing_row_errors_keep_their_order(
     );
     assert_eq!(state.document(), &before);
 }
+
+#[test]
+fn every_insertion_path_rejects_nonfinite_values_without_publishing() {
+    let mut state = RuntimeState::new(base()).unwrap();
+    let id = state
+        .dispatch(expression(TargetExpressionAction::Add {
+            expression: TargetExpression::default(),
+        }))
+        .unwrap()
+        .created
+        .target_expressions[0];
+    let before = state.document().clone();
+    let term = TargetTerm {
+        flow: DualVar::Heat,
+        coefficient: f64::NEG_INFINITY,
+        ..Default::default()
+    };
+    for message in [
+        ordinary(FactoryAction::Target(TargetAction::Add {
+            target: FlowTarget {
+                flow: DualVar::Heat,
+                amount: f64::NAN,
+                ..Default::default()
+            },
+        })),
+        ordinary(FactoryAction::Flow(FlowAction::AddToTarget {
+            flow: DualVar::Heat,
+            amount: f64::INFINITY,
+        })),
+        located(UniverseAction::AddTarget {
+            flow: space(DualVar::Heat),
+            amount: f64::NAN,
+        }),
+        expression(TargetExpressionAction::Add {
+            expression: TargetExpression {
+                constant: f64::NAN,
+                ..Default::default()
+            },
+        }),
+        expression(TargetExpressionAction::Add {
+            expression: TargetExpression {
+                terms: vec![term.clone()],
+                ..Default::default()
+            },
+        }),
+        expression(TargetExpressionAction::AddTerm {
+            expression: id,
+            term,
+        }),
+    ] {
+        assert!(matches!(
+            state.dispatch(message),
+            Err(RuntimeError::InvalidValue(_))
+        ));
+        assert_eq!(state.revision, 1);
+        assert_eq!(state.document(), &before);
+    }
+    state.undo().unwrap();
+    assert_eq!(state.document(), &base());
+}
+
+#[test]
+fn adding_an_individual_term_checks_the_flow_when_a_catalog_is_installed() {
+    let mut runtime = Runtime::from_document(base()).unwrap();
+    runtime.install_context(
+        "game".into(),
+        metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
+    );
+    let id = runtime
+        .dispatch(expression(TargetExpressionAction::Add {
+            expression: TargetExpression::default(),
+        }))
+        .unwrap()
+        .created
+        .target_expressions[0];
+    let add = |flow| {
+        expression(TargetExpressionAction::AddTerm {
+            expression: id,
+            term: TargetTerm {
+                flow,
+                coefficient: 0.0,
+                ..Default::default()
+            },
+        })
+    };
+    let before = runtime.state.document().clone();
+    for flow in [
+        DualVar::Unknown,
+        DualVar::Item(metatorio_core::IdWithQuality::new(
+            "not-installed",
+            "normal",
+        )),
+    ] {
+        assert!(
+            matches!(runtime.dispatch(add(flow)), Err(RuntimeError::Diagnostic(d)) if d.code=="invalid-flow")
+        );
+        assert_eq!(runtime.state.document(), &before);
+    }
+    assert!(
+        runtime
+            .dispatch(add(DualVar::Custom {
+                name: "extension".into()
+            }))
+            .unwrap()
+            .changed
+    );
+}

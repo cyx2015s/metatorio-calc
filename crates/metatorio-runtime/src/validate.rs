@@ -471,6 +471,7 @@ fn validate_factory(store: &PrototypeStore, action: &FactoryAction) -> Result<()
         },
         FactoryAction::TargetExpression(action) => match action {
             TargetExpressionAction::Add { expression } => validate_expression(store, expression),
+            TargetExpressionAction::AddTerm { term, .. } => require_flow(store, &term.flow),
             TargetExpressionAction::SetTermFlow { flow, .. } => require_flow(store, flow),
             _ => Ok(()),
         },
