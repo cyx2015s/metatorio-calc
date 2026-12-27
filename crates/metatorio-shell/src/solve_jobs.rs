@@ -14,7 +14,7 @@
 //! - 自动规划和清理固定提交时的输入，由写回入口核对生命周期。
 //! - 失败结果不缓存（避免一次瞬时失败被后续请求反复命中）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -24,7 +24,7 @@ use metatorio_runtime::{
     solve::{FixedSnapshot, InputVersion, SnapshotTask, WorkspaceId},
 };
 use metatorio_solver::control::CancellationToken;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 pub trait JobSnapshot: Clone + Send + Sync + 'static {
     /// Custom snapshots without a replaceable World retain the original
@@ -59,6 +59,12 @@ pub type SolveKey = (ProjectId, FactoryId);
 
 /// 求解期间文档最多重算几轮（防止持续编辑导致的活锁）。
 const MAX_ROUNDS: usize = 3;
+
+// One scheduler per purpose. A result includes every production row and
+// balance. Bound the idle working set independently of project lifetimes.
+const RECENT_RESULTS: usize = 8;
+
+type Queue<R> = Mutex<Slot<R>>;
 
 /// 每键一份的求解槽位。
 struct Slot<R> {
@@ -116,7 +122,10 @@ impl KeyLocks {
 /// `R` 是这次「求解」的产出：重算产 [`metatorio_runtime::SolveResult`]，自动规划产
 /// `(快照, 候选机制)`（快照用于回写前的版本校验）。
 pub struct SolveJobs<R, E = String, S = SolveSnapshot> {
-    slots: Mutex<HashMap<SolveKey, Arc<Mutex<Slot<R>>>>>,
+    // A queued request and a running worker both own their queue. Losing
+    // a place in the result cache must never split a live key in two.
+    slots: Mutex<HashMap<SolveKey, Weak<Queue<R>>>>,
+    recent: std::sync::Mutex<VecDeque<Arc<Queue<R>>>>,
     /// 单次求解及键锁等待的上限：超时请求协作取消，旧任务退出前同键
     /// 重试不得开始。普通重算默认 120s，异步 auto_plan 默认
     /// 1800s；`METATORIO_SOLVE_TIMEOUT_MS` 可调。
@@ -127,7 +136,8 @@ pub struct SolveJobs<R, E = String, S = SolveSnapshot> {
 impl<R, E, S> Default for SolveJobs<R, E, S> {
     fn default() -> Self {
         Self {
-            slots: Mutex::new(HashMap::new()),
+            slots: Mutex::default(),
+            recent: std::sync::Mutex::default(),
             timeout: solve_timeout_from_env(Duration::from_secs(120)),
             error: std::marker::PhantomData,
         }
@@ -150,7 +160,8 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: JobSnapshot
     /// 高于普通同步重算。显式配置的超时时间仍然优先。
     pub fn for_auto_plan() -> Self {
         Self {
-            slots: Mutex::new(HashMap::new()),
+            slots: Mutex::default(),
+            recent: std::sync::Mutex::default(),
             timeout: solve_timeout_from_env(Duration::from_secs(1800)),
             error: std::marker::PhantomData,
         }
@@ -165,24 +176,45 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: JobSnapshot
     // or relying on the number of times a worker calls Host::state.
     #[cfg(test)]
     pub(crate) fn has_validated_result(&self, key: SolveKey) -> bool {
-        self.slots.try_lock().is_ok_and(|slots| {
-            slots
-                .get(&key)
-                .is_some_and(|slot| slot.try_lock().is_ok_and(|s| s.last.is_some()))
-        })
+        self.slots
+            .try_lock()
+            .ok()
+            .and_then(|slots| slots.get(&key)?.upgrade())
+            .is_some_and(|slot| slot.try_lock().is_ok_and(|s| s.last.is_some()))
     }
 
     /// 取某个工厂的键锁（不同键可并行）。
-    async fn slot(&self, key: SolveKey) -> Arc<Mutex<Slot<R>>> {
-        self.slots
-            .lock()
-            .await
-            .entry(key)
-            .or_insert_with(|| Arc::new(Mutex::new(Slot { last: None })))
-            .clone()
+    async fn slot(&self, key: SolveKey) -> Arc<Queue<R>> {
+        let mut slots = self.slots.lock().await;
+        slots.retain(|_, queue| queue.strong_count() != 0);
+        if let Some(queue) = slots.get(&key).and_then(Weak::upgrade) {
+            return queue;
+        }
+        let queue = Arc::new(Mutex::new(Slot { last: None }));
+        slots.insert(key, Arc::downgrade(&queue));
+        queue
     }
 
-    async fn reserve(&self, key: SolveKey) -> Result<tokio::sync::OwnedMutexGuard<Slot<R>>, E> {
+    // Only validated reads retain a queue after the final waiter leaves.
+    // No await or acquisition of another key lock under the recency lock.
+    fn remember(&self, slot: OwnedMutexGuard<Slot<R>>) {
+        let queue = OwnedMutexGuard::mutex(&slot);
+        let evicted = {
+            let mut recent = self.recent.lock().unwrap();
+            recent.retain(|old| !Arc::ptr_eq(old, queue));
+            let retired = if recent.len() == RECENT_RESULTS {
+                recent.pop_front()
+            } else {
+                None
+            };
+            recent.push_back(queue.clone());
+            retired
+        };
+        drop(slot);
+        drop(evicted);
+    }
+
+    async fn reserve(&self, key: SolveKey) -> Result<OwnedMutexGuard<Slot<R>>, E> {
         let slot = self.slot(key).await;
         tokio::time::timeout(self.timeout, slot.lock_owned())
             .await
@@ -191,9 +223,9 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: JobSnapshot
 
     async fn run_locked<T: Send + 'static>(
         &self,
-        slot: tokio::sync::OwnedMutexGuard<Slot<R>>,
+        slot: OwnedMutexGuard<Slot<R>>,
         task: impl FnOnce() -> Result<T, E> + Send + 'static,
-    ) -> Result<(tokio::sync::OwnedMutexGuard<Slot<R>>, Result<T, E>), E> {
+    ) -> Result<(OwnedMutexGuard<Slot<R>>, Result<T, E>), E> {
         let cancellation = CancellationToken::default();
         // Retain the key until the worker actually exits, including after an
         // aborted future or a timeout in a non-interruptible native call.
@@ -322,7 +354,9 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: JobSnapshot
             if let Some(cached) = &slot.last
                 && cached.matches(token, store)
             {
-                return Ok((cached.result.clone(), revision));
+                let result = cached.result.clone();
+                self.remember(slot);
+                return Ok((result, revision));
             }
             let store = store.clone();
             let task = compute.clone();
@@ -335,11 +369,13 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: JobSnapshot
             let (current, revision, current_store) = identify(&snapshot);
             if token == current && Arc::ptr_eq(&store, current_store) {
                 if !matches!(token, Basis::Untracked(..)) {
-                    slot.last = Some(Cached {
+                    let previous = slot.last.replace(Cached {
                         basis: token,
                         store: Arc::downgrade(&store),
                         result: result.clone(),
                     });
+                    self.remember(slot);
+                    drop(previous);
                 }
                 return Ok((result, revision));
             }
@@ -428,6 +464,135 @@ mod tests {
                 .factory_task(project, factory)
                 .map_err(|e| e.to_string())
         }
+    }
+
+    fn working_set() -> (Arc<StdMutex<Runtime>>, Vec<SolveKey>) {
+        let (runtime, project, _) = demo_runtime();
+        let mut r = runtime.into_inner().unwrap();
+        for i in 0..RECENT_RESULTS {
+            r.dispatch(AppMessage::Project {
+                project,
+                action: ProjectAction::AddFactory {
+                    name: format!("extra-{i}"),
+                    template: FactoryTemplate::Empty,
+                },
+            })
+            .unwrap();
+        }
+        let keys = r
+            .state
+            .read_project(project)
+            .unwrap()
+            .factories()
+            .take(RECENT_RESULTS + 1)
+            .map(|(factory, _)| (project, factory))
+            .collect();
+        (Arc::new(StdMutex::new(r)), keys)
+    }
+
+    #[tokio::test]
+    async fn recent_results_retain_hits_and_release_the_least_recent_value() {
+        struct DropProbe(Arc<AtomicUsize>);
+        impl Drop for DropProbe {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let (runtime, keys) = working_set();
+        let jobs = SolveJobs::<Arc<DropProbe>>::default();
+        let drops = Arc::new(AtomicUsize::new(0));
+        let compute = |key: SolveKey| {
+            let counter = drops.clone();
+            jobs.run_numeric(key, task_fn(&runtime, key.0, key.1), move |_| {
+                Ok(Arc::new(DropProbe(counter.clone())))
+            })
+        };
+        let mut probes = Vec::new();
+        for &key in &keys[..RECENT_RESULTS] {
+            let (value, _) = compute(key).await.unwrap();
+            probes.push(Arc::downgrade(&value));
+        }
+        let first = keys[0];
+        let (hit, _) = jobs
+            .run_numeric(first, task_fn(&runtime, first.0, first.1), |_| {
+                panic!("the original inputs still match")
+            })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&hit, &probes[0].upgrade().unwrap()));
+        drop(hit);
+        drop(compute(keys[RECENT_RESULTS]).await.unwrap());
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        assert!(probes[0].upgrade().is_some());
+        assert!(probes[1].upgrade().is_none());
+        drop(jobs);
+        assert_eq!(drops.load(Ordering::SeqCst), RECENT_RESULTS + 1);
+    }
+
+    #[tokio::test]
+    async fn uncached_keys_leave_no_live_slots() {
+        let jobs = SolveJobs::<()>::default();
+        for n in 0..2 * RECENT_RESULTS {
+            let key = (ProjectId(1), FactoryId(n as u64 + 1));
+            jobs.run_once(key, || Ok(())).await.unwrap();
+        }
+        let slots = jobs.slots.lock().await;
+        assert!(slots.len() <= 1);
+        assert!(slots.values().all(|q| q.upgrade().is_none()));
+    }
+
+    #[tokio::test]
+    async fn result_eviction_does_not_split_a_cancelled_worker_from_its_waiters() {
+        let (runtime, keys) = working_set();
+        let jobs = Arc::new(SolveJobs::<()>::default().with_timeout(Duration::from_secs(30)));
+        let read =
+            |key: SolveKey| jobs.run_numeric(key, task_fn(&runtime, key.0, key.1), |_| Ok(()));
+        let first = keys[0];
+        read(first).await.unwrap();
+        let original = Arc::downgrade(&jobs.slot(first).await);
+
+        // Abort the caller, leaving a non-preemptible worker holding the key.
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let worker = jobs.clone();
+        let caller = tokio::spawn(async move {
+            worker
+                .run_once(first, move || {
+                    let _ = started.send(());
+                    let _ = wait.recv();
+                    Ok(())
+                })
+                .await
+        });
+        ready.await.unwrap();
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        let waiting = jobs.reserve(first);
+        tokio::pin!(waiting);
+        tokio::select! {
+            biased;
+            _ = &mut waiting => panic!("the first worker still owns the key"),
+            _ = std::future::ready(()) => {}
+        }
+
+        for &key in &keys[1..] {
+            read(key).await.unwrap();
+        }
+        let same = jobs.slot(first).await;
+        assert!(Arc::ptr_eq(&same, &original.upgrade().unwrap()));
+        assert!(
+            !jobs
+                .recent
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|q| Arc::ptr_eq(q, &same))
+        );
+        assert!(same.try_lock().is_err());
+        release.send(()).unwrap();
+        let waiter = waiting.await.unwrap();
+        assert!(Arc::ptr_eq(OwnedMutexGuard::mutex(&waiter), &same));
+        assert!(jobs.slot(first).await.try_lock().is_err());
     }
 
     #[tokio::test]
