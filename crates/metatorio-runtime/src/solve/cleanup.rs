@@ -69,9 +69,10 @@ impl AnalysisSnapshot {
         let (usage, witnesses) = match &self {
             Self::Factory(snapshot) => {
                 let access = snapshot.resolve_accessibility();
+                let game = snapshot.game_state(&access);
                 let result = solve_document(
                     snapshot,
-                    &access,
+                    std::borrow::Cow::Borrowed(&game),
                     Some(&snapshot.edit_sessions.factory),
                     None,
                     removing.then_some(&mut hints),
@@ -90,7 +91,15 @@ impl AnalysisSnapshot {
                     |ids| {
                         let mut probe = snapshot.clone();
                         probe.factory_doc.mechanics.retain(|e| ids.contains(&e.id));
-                        match solve_document(&probe, &access, None, None, None)?.status {
+                        match solve_document(
+                            &probe,
+                            std::borrow::Cow::Borrowed(&game),
+                            None,
+                            None,
+                            None,
+                        )?
+                        .status
+                        {
                             SolveStatus::Solved { cost, .. } => Ok(cost),
                             SolveStatus::NotSolved { description, .. } => {
                                 Err(invalid_cleanup(description))

@@ -114,12 +114,21 @@ fn direct_solve_preview_and_detached_draft_apply_their_own_bonus() {
 
 #[test]
 fn factory_graph_does_not_invent_an_external_source_for_local_productivity() {
-    let mut r = setup();
-    let status = r.solve_factory(P, F).unwrap().status;
-    let snap = r.solve_snapshot_inputs(P, F).unwrap();
-    let project = &r.state.export_project(P).unwrap();
-    for p in [project, &snap.project_doc] {
-        let graph = extract_factory_graph(p, &snap.factory_doc, &status, &snap.store, 45.).unwrap();
+    let r = setup();
+    let mut snap = r.solve_snapshot_inputs(P, F).unwrap();
+    // A candidate list or standalone override cannot replace the layer
+    // already resolved for this calculation.
+    for detached in [false, true] {
+        if detached {
+            snap.factory_doc.overrides = serde_json::from_value(json!([
+                {"field":"recipe_productivity","value":[{"recipe":"part","productivity":3.0}]}
+            ]))
+            .unwrap();
+        }
+        let (solved, game) = snap
+            .solve_with_environment(&snap.resolve_accessibility())
+            .unwrap();
+        let graph = extract_factory_graph(&snap, &solved.status, &game, 45.).unwrap();
         assert_eq!(graph.edges.len(), 1, "{:?}", graph.edges);
         assert_eq!(graph.edges[0].rate, 1.);
         assert_eq!(

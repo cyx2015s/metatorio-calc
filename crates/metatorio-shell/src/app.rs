@@ -2875,13 +2875,13 @@ pub async fn analyze_factory_clusters(
 
     let snapshot = factory_snapshot(host.state(), project, factory).await?;
     tokio::task::spawn_blocking(move || {
-        let solved = metatorio_runtime::solve::solve_snapshot(&snapshot)
+        let (solved, game) = snapshot
+            .solve_with_environment(&snapshot.resolve_accessibility())
             .map_err(|e| format!("工厂求解失败: {e}"))?;
         let graph = extract_factory_graph(
-            &snapshot.project_doc,
-            &snapshot.factory_doc,
+            &snapshot,
             &solved.status,
-            &snapshot.store,
+            &game,
             45.0, // Standard express belt equivalent for comparing factory analyses.
         )?;
         let partition = fafp_ns_partition(&graph, &SplitCostConfig::default(), true);
@@ -4050,27 +4050,24 @@ pub async fn implicit_sources(
     project: ProjectId,
     factory: FactoryId,
 ) -> Result<Vec<DualVar>, String> {
-    let state = host.state();
-    let snapshot = factory_snapshot(state, project, factory).await?;
-    tokio::task::spawn_blocking(move || {
-        let factory_doc = &snapshot.factory_doc;
-        let Some(planet) = factory_doc.settings.planet.as_deref() else {
-            return Vec::new();
+    flow::read_factory_environment(host.state(), project, factory, |store, settings, scope| {
+        let Some(planet) = settings.planet.as_deref() else {
+            return Ok(Vec::new());
         };
         let mut implicit = metatorio_runtime::planet::implicit_source_flows(
-            &snapshot.store,
+            store,
             planet,
-            factory_doc.settings.surface.as_deref(),
+            settings.surface.as_deref(),
         );
-        for input in &factory_doc.external_inputs {
-            implicit.shift_remove(&input.flow);
+        for index in 0..scope.external_input_count() {
+            let (_, flow, _) = scope.external_input(index);
+            implicit.shift_remove(flow);
         }
-        let mut keys: Vec<DualVar> = implicit.keys().cloned().collect();
+        let mut keys: Vec<_> = implicit.into_keys().collect();
         keys.sort_by_cached_key(|flow| format!("{flow:?}"));
-        keys
+        Ok(keys)
     })
     .await
-    .map_err(|error| error.to_string())
 }
 
 pub async fn suggest(
@@ -4098,36 +4095,24 @@ pub async fn solar_balance(
     factory: FactoryId,
     mechanic: MechanicId,
 ) -> Result<Option<metatorio_core::SolarBalance>, String> {
-    let state = host.state();
-    let snapshot = factory_snapshot(state, project, factory).await?;
-    tokio::task::spawn_blocking(move || {
-        let accessibility = snapshot.resolve_accessibility();
-        let store = &snapshot.store;
-        let factory_doc = &snapshot.factory_doc;
-        let entry = factory_doc
-            .mechanics
-            .iter()
-            .find(|entry| entry.id == mechanic)
-            .ok_or("机制不存在")?;
-        let Mechanic::Solar(mechanic) = &entry.mechanic else {
-            return Ok(None);
-        };
-        let mut game = metatorio_runtime::solve::make_game_state_with_accessibility(
-            store,
-            &snapshot.project_doc,
-            &accessibility,
-        );
-        metatorio_runtime::solve::apply_environment_to_game_state(
-            store,
-            &mut game,
-            factory_doc.settings.planet.as_deref(),
-            factory_doc.settings.surface.as_deref(),
-        );
-        let context = metatorio_core::Context::new(store, &game);
-        Ok(metatorio_core::solar_balance(&context, mechanic))
-    })
+    flow::read_factory_environment(
+        host.state(),
+        project,
+        factory,
+        move |store, settings, scope| {
+            let entry = scope
+                .index(mechanic)
+                .and_then(|index| scope.factory_entry(index))
+                .ok_or("机制不存在")?;
+            let Mechanic::Solar(panel) = &entry.mechanic else {
+                return Ok(None);
+            };
+            let game = metatorio_runtime::solve::factory_environment(store, settings);
+            let context = metatorio_core::Context::new(store, &game);
+            Ok(metatorio_core::solar_balance(&context, panel))
+        },
+    )
     .await
-    .map_err(|error| error.to_string())?
 }
 
 pub async fn allowed_modules(

@@ -76,6 +76,31 @@ async fn factory_flow_task(
     })
 }
 
+/// Pin the table and prototypes together, including for a cold project.
+/// These queries need only the environment. Resolving the task would
+/// initialize a production graph and project settings for no benefit.
+pub(super) async fn read_factory_environment<T: Send + 'static>(
+    state: &AppState,
+    project: ProjectId,
+    factory: FactoryId,
+    read: impl FnOnce(
+        &metatorio_data::store::PrototypeStore,
+        &FactorySettings,
+        ReadScope<'_>,
+    ) -> Result<T, String>
+    + Send
+    + 'static,
+) -> Result<T, String> {
+    let task = factory_flow_task(state, project, factory, None).await?;
+    tokio::task::spawn_blocking(move || {
+        let scope = task.scope().ok_or("工厂不存在")?;
+        let settings = scope.factory_settings().ok_or("工厂不存在")?;
+        read(task.store(), settings, scope)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 pub(super) async fn mechanic_flow_for(
     state: &AppState,
     project: ProjectId,
@@ -107,7 +132,7 @@ pub(crate) async fn factory_row_preview(
             ))
         },
         |(settings, entry), inputs, accessibility| {
-            let game = game_state(inputs, &settings, accessibility);
+            let game = inputs.factory_game_state(&settings, accessibility);
             let flows = expand_entry(&Context::new(&inputs.store, &game), &entry)?;
             Ok((entry, flows))
         },
@@ -194,7 +219,7 @@ pub async fn mechanic_columns(
         },
         move |selected, inputs, accessibility| match selected {
             Selected::Local(settings, entry) => {
-                let game = game_state(inputs, &settings, accessibility);
+                let game = inputs.factory_game_state(&settings, accessibility);
                 let ctx = Context::new(&inputs.store, &game);
                 Ok(variables(&ctx, &entry)?
                     .map(|flow| flow.into_iter().map(|(k, v)| (None, k, v)).collect())
@@ -262,27 +287,8 @@ pub fn mechanic_flow_from_snapshot(
         .find(|row| row.id == mechanic)
         .ok_or("机制不存在")?;
     let accessibility = snapshot.resolve_accessibility();
-    let game = game_state(snapshot, &factory.settings, &accessibility);
+    let game = snapshot.game_state(&accessibility);
     expand_entry(&Context::new(&snapshot.store, &game), entry)
-}
-
-fn game_state(
-    inputs: &ProjectSnapshot,
-    settings: &FactorySettings,
-    accessibility: &Accessibility,
-) -> metatorio_core::GameState {
-    let mut game = metatorio_runtime::solve::make_game_state_with_accessibility(
-        &inputs.store,
-        &inputs.project_doc,
-        accessibility,
-    );
-    metatorio_runtime::solve::apply_environment_to_game_state(
-        &inputs.store,
-        &mut game,
-        settings.planet.as_deref(),
-        settings.surface.as_deref(),
-    );
-    game
 }
 
 fn expand_rows<'a>(
@@ -291,7 +297,7 @@ fn expand_rows<'a>(
     accessibility: &Accessibility,
     rows: impl Iterator<Item = Option<&'a MechanicEntry>>,
 ) -> Vec<RowPreview> {
-    let game = game_state(inputs, settings, accessibility);
+    let game = inputs.factory_game_state(settings, accessibility);
     let context = Context::new(&inputs.store, &game);
     rows.map(|row| expand_entry(&context, row.ok_or("机制不存在")?))
         .collect()

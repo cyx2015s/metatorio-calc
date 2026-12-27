@@ -318,14 +318,7 @@ impl AnalysisSnapshot {
                 let store = &snapshot.store;
                 let project = &snapshot.project_doc;
                 let mut factory = snapshot.factory_doc.clone();
-                let mut game =
-                    crate::solve::make_game_state_with_accessibility(store, project, &access);
-                crate::solve::apply_environment_to_game_state(
-                    store,
-                    &mut game,
-                    factory.settings.planet.as_deref(),
-                    factory.settings.surface.as_deref(),
-                );
+                let game = snapshot.game_state(&access);
                 if candidates || quote {
                     let options = crate::solve::factory_options(&game, project, &factory, &access);
                     let context = metatorio_core::Context::new(store, &game);

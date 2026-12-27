@@ -684,7 +684,7 @@ pub async fn generate_factory_blueprint(
         let (fluid_ports, access, catalog) =
             load_blueprint_logistics_context(&snapshot, &dump_path, manual)?;
 
-        let solve_res = metatorio_runtime::solve::solve_snapshot(&snapshot)
+        let (solve_res, game) = snapshot.solve_with_environment(&access)
             .map_err(|e| format!("工厂求解失败，无法生成蓝图: {e}"))?;
         if !matches!(solve_res.status, metatorio_runtime::SolveStatus::Solved { .. }) {
             return Err("当前工厂未处于已求解状态，请先完成求解或自动规划。".to_string());
@@ -814,15 +814,6 @@ pub async fn generate_factory_blueprint(
         options.include_port_labels = opts.include_port_labels.unwrap_or(false);
         options.include_sandbox_io = opts.include_sandbox_io.unwrap_or(false);
 
-        let mut game = metatorio_runtime::solve::make_game_state_with_accessibility(
-            &snapshot.store,
-            &snapshot.project_doc,
-            &access,
-        );
-        metatorio_runtime::solve::apply_environment_to_game_state(
-            &snapshot.store, &mut game, snapshot.factory_doc.settings.planet.as_deref(),
-            snapshot.factory_doc.settings.surface.as_deref(),
-        );
         let generated =
             metatorio_blueprint::build_factory_blueprint(
                 &snapshot.factory_doc,

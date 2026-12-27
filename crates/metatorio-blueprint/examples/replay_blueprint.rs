@@ -10,7 +10,7 @@ use metatorio_blueprint::{
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     ProjectImport,
-    solve::{self, Runtime, SolveStatus},
+    solve::{Runtime, SolveStatus},
 };
 use serde_json::json;
 use std::{env, fs, path::PathBuf, process::ExitCode};
@@ -79,17 +79,10 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let (mut options, warnings) = LayoutOptions::from_catalog(&catalog, None, stack, None);
     options.include_port_labels = true;
     let f = &snapshot.factory_doc;
-    let solved = solve::solve_snapshot(&snapshot)?;
+    let (solved, game) = snapshot.solve_with_environment(&access)?;
     let SolveStatus::Solved { mechanics, .. } = &solved.status else {
         return Err(format!("factory did not solve: {:?}", solved.status).into());
     };
-    let mut game = solve::make_game_state_with_accessibility(store, &snapshot.project_doc, &access);
-    solve::apply_environment_to_game_state(
-        store,
-        &mut game,
-        f.settings.planet.as_deref(),
-        f.settings.surface.as_deref(),
-    );
     let mut report = json!({"targets":f.targets,"mechanics":f.mechanics.len(),"solution":mechanics,
                           "belt":options.effective_belt_spec(),"stack":options.belt_stack_size,
                           "pole":options.pole_name,"warnings":warnings,"context":p_context});

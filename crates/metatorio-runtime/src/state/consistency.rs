@@ -252,7 +252,7 @@ impl RuntimeState {
 
 impl ProjectDocument {
     fn increases(&self, store: &PrototypeStore) -> Increases {
-        self.increases_with(store.quality_order(), None, None)
+        self.increases_with(store.quality_order(), None)
     }
 
     // Standalone callers can pass an edited scope next to its original
@@ -261,19 +261,13 @@ impl ProjectDocument {
     fn increases_with(
         &self,
         qualities: &[String],
-        factory: Option<&FactoryDocument>,
         universe: Option<&crate::UniverseDocument>,
     ) -> Increases {
         if qualities.len() < 2 {
             return Increases::default();
         }
         let mut scan = quality::Scan::new(qualities, self);
-        for f in self
-            .factories
-            .iter()
-            .filter(|f| factory.is_none_or(|draft| f.id != draft.id))
-            .chain(factory)
-        {
+        for f in &self.factories {
             scan.scope(AnalysisScope::Factory(f.id), &f.overrides, || {
                 let flows = f
                     .targets
@@ -362,19 +356,6 @@ impl ProjectDocument {
         }
     }
 
-    pub(crate) fn for_factory_draft(
-        &self,
-        store: &PrototypeStore,
-        factory: &FactoryDocument,
-    ) -> Self {
-        self.settings_only(self.with_quality_floor(
-            store,
-            Some(AnalysisScope::Factory(factory.id)),
-            &factory.overrides,
-            self.increases_with(store.quality_order(), Some(factory), None),
-        ))
-    }
-
     pub(crate) fn for_universe_draft(
         &self,
         store: &PrototypeStore,
@@ -384,7 +365,7 @@ impl ProjectDocument {
             store,
             Some(AnalysisScope::Universe(universe.id)),
             &universe.overrides,
-            self.increases_with(store.quality_order(), None, Some(universe)),
+            self.increases_with(store.quality_order(), Some(universe)),
         ))
     }
 

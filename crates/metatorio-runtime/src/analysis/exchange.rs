@@ -216,13 +216,7 @@ fn factory(snapshot: &SolveSnapshot) -> Result<Problem, RuntimeError> {
     let store = &snapshot.store;
     crate::validate::indicators(store, doc.budgets.iter().map(|b| &b.metric), false)?;
     let access = snapshot.resolve_accessibility();
-    let mut game = solve::make_game_state_with_accessibility(store, &snapshot.project_doc, &access);
-    solve::apply_environment_to_game_state(
-        store,
-        &mut game,
-        doc.settings.planet.as_deref(),
-        doc.settings.surface.as_deref(),
-    );
+    let game = snapshot.game_state(&access);
     // Only item and electricity ports are admitted: neither introduces a new
     // temperature, fuel category or heat grade into the conversion graph.
     let (base, _) = solve::build_factory_problem(

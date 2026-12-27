@@ -1571,17 +1571,53 @@ pub fn solve_snapshot_with(
     accessibility: &Accessibility,
 ) -> Result<SolveResult, RuntimeError> {
     check_solve_cancelled()?;
-    let mut result = solve_document(
-        snapshot,
-        accessibility,
-        Some(&snapshot.edit_sessions.factory),
-        Some(&snapshot.edit_sessions.prepared),
-        None,
-    )?;
-    result.revision = snapshot.revision;
-    result.report.accessibility_epoch = snapshot.accessibility_epoch;
-    result.report.context_generation = Some(snapshot.context_generation);
-    Ok(result)
+    snapshot.solve_in(std::borrow::Cow::Owned(snapshot.game_state(accessibility)))
+}
+
+impl ProjectSnapshot {
+    /// Use the already selected project layer, including the quality floor
+    /// contributed by sibling factories. A draft row cannot replace it.
+    pub fn factory_game_state(
+        &self,
+        settings: &crate::FactorySettings,
+        access: &Accessibility,
+    ) -> GameState {
+        let game = make_game_state_with_accessibility(&self.store, &self.project_doc, access);
+        with_factory_environment(&self.store, settings, game)
+    }
+}
+
+impl SolveSnapshot {
+    pub fn game_state(&self, access: &Accessibility) -> GameState {
+        self.inputs
+            .factory_game_state(&self.factory_doc.settings, access)
+    }
+
+    /// Keep the exact inputs used by the LP for a subsequent layout or
+    /// material flow analysis. Only a newly cached template needs its own copy.
+    pub fn solve_with_environment(
+        &self,
+        access: &Accessibility,
+    ) -> Result<(SolveResult, GameState), RuntimeError> {
+        check_solve_cancelled()?;
+        let game = self.game_state(access);
+        let result = self.solve_in(std::borrow::Cow::Borrowed(&game))?;
+        Ok((result, game))
+    }
+
+    fn solve_in(&self, game: std::borrow::Cow<'_, GameState>) -> Result<SolveResult, RuntimeError> {
+        let mut result = solve_document(
+            self,
+            game,
+            Some(&self.edit_sessions.factory),
+            Some(&self.edit_sessions.prepared),
+            None,
+        )?;
+        result.revision = self.revision;
+        result.report.accessibility_epoch = self.accessibility_epoch;
+        result.report.context_generation = Some(self.context_generation);
+        Ok(result)
+    }
 }
 
 /// 自动规划所处阶段；矩阵维度在 LP 构建完成后可知。
@@ -1740,15 +1776,7 @@ pub fn factory_candidates_with_coverage(
     snapshot: &SolveSnapshot,
 ) -> Result<crate::auto_plan::CandidateSet, RuntimeError> {
     let access = snapshot.resolve_accessibility();
-    let settings = &snapshot.factory_doc.settings;
-    let mut game =
-        make_game_state_with_accessibility(&snapshot.store, &snapshot.project_doc, &access);
-    apply_environment_to_game_state(
-        &snapshot.store,
-        &mut game,
-        settings.planet.as_deref(),
-        settings.surface.as_deref(),
-    );
+    let game = snapshot.game_state(&access);
     let options = factory_options(&game, &snapshot.project_doc, &snapshot.factory_doc, &access);
     let context = metatorio_core::Context::new(&snapshot.store, &game);
     enumerate_factory_candidates(
@@ -1826,15 +1854,7 @@ fn plan_factory(
             crate::validate::configured_machine(store, entry.id, &entry.mechanic)?;
         }
     }
-    let mut game = make_game_state_with_accessibility(store, project_doc, accessibility);
-    // 与 solve_document 保持一致：自动规划也必须带上星球/地表环境（太阳能倍率、
-    // 昼夜周期），否则展开出的电量相关流与真实求解不一致。
-    apply_environment_to_game_state(
-        store,
-        &mut game,
-        factory_doc.settings.planet.as_deref(),
-        factory_doc.settings.surface.as_deref(),
-    );
+    let game = snapshot.game_state(accessibility);
     let context = metatorio_core::Context::new(store, &game);
     let options = factory_options(&game, project_doc, factory_doc, accessibility);
     phase("environment-ready", 0);
@@ -2469,7 +2489,7 @@ pub(crate) fn build_enumerated_factory_problem(
 
 fn solve_document(
     snapshot: &SolveSnapshot,
-    accessibility: &metatorio_core::Accessibility,
+    game: std::borrow::Cow<'_, GameState>,
     session: Option<&metatorio_solver::EditSession>,
     templates: Option<&Mutex<Option<Arc<FactoryTemplate>>>>,
     witnesses: Option<&mut Vec<MechanicId>>,
@@ -2503,13 +2523,6 @@ fn solve_document(
         result
     };
     crate::validate::indicators(prototype, factory.budgets.iter().map(|b| &b.metric), false)?;
-    let mut game = make_game_state_with_accessibility(prototype, project, accessibility);
-    apply_environment_to_game_state(
-        prototype,
-        &mut game,
-        factory.settings.planet.as_deref(),
-        factory.settings.surface.as_deref(),
-    );
     let target = inputs::targets(&factory.targets);
     if let (Some(session), Some(slot), None) = (session, templates, &witnesses)
         && let Some(cached) = slot.lock().ok().and_then(|guard| guard.clone())
@@ -2553,7 +2566,7 @@ fn solve_document(
     if let (Some(slot), Some(lp)) = (templates, prepared) {
         let next = Arc::new(FactoryTemplate {
             store: Arc::downgrade(prototype),
-            game,
+            game: game.into_owned(),
             factory: factory.clone(),
             costs: project.settings.orbital_transport_costs,
             solver: project.settings.solver,
@@ -2943,6 +2956,35 @@ fn max_quality_index(
     }
 }
 
+fn catalog_game(store: &PrototypeStore) -> GameState {
+    let mut game = GameState::default();
+    let qualities = store.quality_order();
+    if !qualities.is_empty() {
+        game.qualities = qualities.to_vec();
+    }
+    game
+}
+
+fn with_factory_environment(
+    store: &PrototypeStore,
+    settings: &crate::FactorySettings,
+    mut game: GameState,
+) -> GameState {
+    apply_environment_to_game_state(
+        store,
+        &mut game,
+        settings.planet.as_deref(),
+        settings.surface.as_deref(),
+    );
+    game
+}
+
+/// Solar and storage previews only depend on prototype quality order and
+/// the physical environment. Use SolveSnapshot::game_state for production.
+pub fn factory_environment(store: &PrototypeStore, settings: &crate::FactorySettings) -> GameState {
+    with_factory_environment(store, settings, catalog_game(store))
+}
+
 /// 与 `make_game_state` 等价，但复用**外部已算好**的可达性结果，而不是在
 /// 调用处重新 `compute_accessibility`。py(Pyanodon) 上下文下该计算约 2.5s，
 /// 是"创建新工厂都卡"的主因——求解/自动规划/悬停展开都走这里，必须复用
@@ -2952,14 +2994,8 @@ pub fn make_game_state_with_accessibility(
     project: &ProjectDocument,
     accessibility: &metatorio_core::Accessibility,
 ) -> GameState {
-    let mut game = GameState {
-        reactor_neighbours: project.settings.reactor_neighbours.clone(),
-        ..Default::default()
-    };
-    let qualities = prototype.quality_order();
-    if !qualities.is_empty() {
-        game.qualities = qualities.to_vec();
-    }
+    let mut game = catalog_game(prototype);
+    game.reactor_neighbours = project.settings.reactor_neighbours.clone();
     let required = if project.settings.all_accessible {
         None
     } else {
@@ -3152,7 +3188,7 @@ mod tests {
                 let start = Instant::now();
                 let result = solve_document(
                     &snapshot,
-                    &access,
+                    std::borrow::Cow::Owned(snapshot.game_state(&access)),
                     (mode != 0).then_some(&snapshot.edit_sessions.factory),
                     (mode == 2).then_some(&snapshot.edit_sessions.prepared),
                     None,

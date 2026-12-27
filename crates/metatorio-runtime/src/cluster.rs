@@ -1,16 +1,14 @@
 //! 实验性功能：基于有向流图与部分子集节点分裂的工厂自动分区（FAFP-NS）。
 //!
-//! 从已求解的 `FactoryDocument` + `SolveStatus::Solved` 提取物理物料流图，
+//! 从已求解的 `SolveSnapshot` + `SolveStatus::Solved` 提取物理物料流图，
 //! 对比无向 Louvain 社区发现、流归因硬划分与支持部分子集分裂的 FAFP-NS 算法。
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use metatorio_core::{Context, DualVar, GameState, Mechanic, NORMAL_QUALITY};
-use metatorio_data::store::PrototypeStore;
 
-use crate::document::{FactoryDocument, ProjectDocument};
 use crate::id::MechanicId;
-use crate::solve::{SolveStatus, apply_environment_to_game_state, make_game_state};
+use crate::solve::{SolveSnapshot, SolveStatus};
 
 /// 物料流类别：固体按传送带带宽折算，流体按管道当量折算。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -221,32 +219,16 @@ fn mechanic_display(m: &Mechanic) -> (String, String, bool, f64) {
     }
 }
 
-/// 从真实求解结果抽取物流带宽加权有向流图。
+/// 使用求解时的原型、有效设置与工厂行抽取带宽加权流图。
+/// 同时需要解和环境时使用 [SolveSnapshot::solve_with_environment]。
 pub fn extract_factory_graph(
-    project: &ProjectDocument,
-    factory: &FactoryDocument,
+    snapshot: &SolveSnapshot,
     status: &SolveStatus,
-    store: &PrototypeStore,
-    belt_speed: f64,
-) -> Result<FactoryGraph, String> {
-    let selected = project.for_factory_draft(store, factory);
-    let mut game = make_game_state(store, &selected);
-    apply_environment_to_game_state(
-        store,
-        &mut game,
-        factory.settings.planet.as_deref(),
-        factory.settings.surface.as_deref(),
-    );
-    extract_factory_graph_with_game(factory, status, store, &game, belt_speed)
-}
-
-pub fn extract_factory_graph_with_game(
-    factory: &FactoryDocument,
-    status: &SolveStatus,
-    store: &PrototypeStore,
     game: &GameState,
     belt_speed: f64,
 ) -> Result<FactoryGraph, String> {
+    let factory = &snapshot.factory_doc;
+    let store = &snapshot.store;
     let SolveStatus::Solved { mechanics, .. } = status else {
         return Err(format!("工厂未求解成功: {status:?}"));
     };

@@ -8,6 +8,8 @@ use metatorio_runtime::{
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
+mod environment;
+
 const PROJECT: ProjectId = ProjectId(1);
 const FACTORY: FactoryId = FactoryId(2);
 struct MemoryHost(AppState);
@@ -325,4 +327,42 @@ async fn benchmark_mechanic_flow_pages() {
     );
     assert_eq!(actual[..32], reference);
     assert!(actual.iter().all(Option::is_some));
+}
+
+/// Manual comparison on the same installed catalog and identical first four
+/// mechanics, with and without ten thousand unrelated recipe rows.
+#[tokio::test]
+#[ignore = "manual timing"]
+async fn time_environment_reads() {
+    use crate::app::{implicit_sources, solar_balance};
+    for rows in [4, 10_004] {
+        let host = host(rows);
+        let query = || async {
+            assert!(
+                implicit_sources(&host, PROJECT, FACTORY)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            let balance = solar_balance(&host, PROJECT, FACTORY, MechanicId(13))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(balance.continuous_daylight);
+            assert!((balance.peak_power - 180_000.).abs() < 1e-9);
+        };
+        query().await;
+        let mut times = Vec::new();
+        for _ in 0..32 {
+            let start = std::time::Instant::now();
+            query().await;
+            times.push(start.elapsed());
+        }
+        times.sort_unstable();
+        eprintln!(
+            "{rows} rows, implicit_sources + solar_balance, warm: median={:?} p95={:?}",
+            (times[15] + times[16]) / 2,
+            times[30]
+        );
+    }
 }

@@ -225,12 +225,13 @@ fn run_scenario(store: &PrototypeStore, doc: AppDocument) {
         res.status
     );
 
-    let saved_doc = rt.document_for_save(project_id).expect("读取文档失败");
-    let project = &saved_doc.projects[0];
-    let factory = &project.factories[0];
-    let g =
-        extract_factory_graph(project, factory, &res.status, store, 45.0).expect("流图抽取失败");
-
+    let snapshot = rt
+        .factory_task(project_id, factory_id)
+        .unwrap()
+        .resolve()
+        .unwrap();
+    let game = snapshot.game_state(&snapshot.resolve_accessibility());
+    let g = extract_factory_graph(&snapshot, &res.status, &game, 45.0).expect("流图抽取失败");
     let internal_count = g
         .nodes
         .iter()

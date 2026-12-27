@@ -5,8 +5,7 @@ use metatorio_blueprint::{
 };
 use metatorio_core::GameState;
 use metatorio_runtime::{
-    FactoryId, ProjectId, Runtime, RuntimeError, SolveResult, SolveSnapshot,
-    solve::{FixedSnapshot, apply_environment_to_game_state, make_game_state_with_accessibility},
+    FactoryId, ProjectId, Runtime, RuntimeError, SolveResult, SolveSnapshot, solve::FixedSnapshot,
 };
 
 pub(super) struct SolvedFactory {
@@ -30,18 +29,7 @@ impl SolvedFactory {
         // A plan can change the production rows and the effective quality
         // ceiling. Read that exact factory, using the final solve's access cache.
         let snapshot = rt.factory_task(result.project, result.factory)?.resolve()?;
-        let mut game = make_game_state_with_accessibility(
-            &snapshot.store,
-            &snapshot.project_doc,
-            &snapshot.resolve_accessibility(),
-        );
-        let settings = &snapshot.factory_doc.settings;
-        apply_environment_to_game_state(
-            &snapshot.store,
-            &mut game,
-            settings.planet.as_deref(),
-            settings.surface.as_deref(),
-        );
+        let game = snapshot.game_state(&snapshot.resolve_accessibility());
         Ok(Self {
             snapshot,
             result,

@@ -100,7 +100,7 @@ impl AnalysisSnapshot {
         let access = match &self {
             Self::Factory(s) => {
                 let access = s.resolve_accessibility();
-                let game = factory_game(s, &access);
+                let game = s.game_state(&access);
                 let ctx = Context::new(&s.store, &game);
                 let options =
                     solve::factory_options(&game, &s.project_doc, &s.factory_doc, &access);
@@ -137,18 +137,6 @@ impl AnalysisSnapshot {
             index: index.finish()?,
         })
     }
-}
-
-fn factory_game(s: &solve::SolveSnapshot, access: &Accessibility) -> metatorio_core::GameState {
-    let mut game = solve::make_game_state_with_accessibility(&s.store, &s.project_doc, access);
-    let env = &s.factory_doc.settings;
-    solve::apply_environment_to_game_state(
-        &s.store,
-        &mut game,
-        env.planet.as_deref(),
-        env.surface.as_deref(),
-    );
-    game
 }
 
 impl RecipeQuotes {
@@ -201,7 +189,7 @@ impl RecipeQuotes {
         };
         let total = match &self.snapshot {
             AnalysisSnapshot::Factory(s) => {
-                let game = factory_game(s, &self.access);
+                let game = s.game_state(&self.access);
                 let mut doc = s.factory_doc.clone();
                 doc.mechanics.clear();
                 doc.strict_source = true;
