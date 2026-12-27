@@ -132,6 +132,92 @@ async fn batch_preserves_order_empty_rows_quality_temperature_and_environment() 
 }
 
 #[tokio::test]
+async fn profile_conflicts_are_diagnostic_without_poisoning_the_rest_of_a_page() {
+    use metatorio_data::profile::{context_id, prepare};
+    use metatorio_runtime::UniverseId;
+
+    let raw = serde_json::to_vec(&json!({
+        "module":{"script-module":{"hidden":true,"category":"speed","effect":{"speed":0.5}}},
+        "assembling-machine":{"press":{"crafting_speed":1,"crafting_categories":["crafting"],
+            "module_slots":1,"energy_source":{"type":"void"}}},
+        "recipe":{"craft":{"enabled":true,"energy_required":1,
+            "results":[{"type":"item","name":"part","amount":1}]}},
+        "item":{"part":{}}
+    }))
+    .unwrap();
+    let rules = json!({"version":2,"base_context":context_id(&raw),
+        "save":"test","force":"player","revision":"1",
+        "selections":[{"source":"demo","choice":"mode","reserved_modules":["script-module"]}]});
+    let store = prepare(&raw, &rules.to_string()).unwrap().store;
+    let valid = json!({"type":"recipe","machine":IdWithQuality::from("press"),
+        "recipe":IdWithQuality::from("craft")});
+    let mut stale = valid.clone();
+    stale["module_config"] = json!({"modules":[IdWithQuality::from("script-module")]});
+    let mut runtime = Runtime::from_document(
+        serde_json::from_value(json!({
+            "projects":[{"id":1,"context_id":"demo","settings":{"all_accessible":true},
+                "factories":[{"id":2,"mechanics":[
+                    {"id":10,"enabled":false,"mechanic":stale},
+                    {"id":11,"enabled":false,"mechanic":valid}
+                ]}],
+                "universes":[{"id":3,"mechanics":[{"id":12,"enabled":true,
+                    "mechanic":{"type":"local","location":Location::Space,"mechanic":stale}}]}]
+            }]
+        }))
+        .unwrap(),
+    );
+    runtime.install_context("demo".into(), store);
+    let version = runtime.input_version();
+    let snapshot = runtime.solve_snapshot_inputs(PROJECT, FACTORY).unwrap();
+    let state = AppState::default();
+    *state.runtime.lock().unwrap() = runtime;
+    let host: Arc<dyn Host> = Arc::new(MemoryHost(state));
+    let page = mechanic_flow_batch(
+        &host,
+        PROJECT,
+        FACTORY,
+        0,
+        vec![(0, MechanicId(10)), (1, MechanicId(11))],
+    )
+    .await
+    .unwrap();
+    assert_eq!(page[0], None);
+    let good = mechanic_flow_for(host.state(), PROJECT, FACTORY, MechanicId(11))
+        .await
+        .unwrap();
+    assert!(good.contains(&(DualVar::Item("part".into()), 1.)));
+    assert_eq!(page[1], Some(good));
+    for error in [
+        mechanic_flow_for(host.state(), PROJECT, FACTORY, MechanicId(10))
+            .await
+            .unwrap_err(),
+        mechanic_flow_from_snapshot(&snapshot, MechanicId(10)).unwrap_err(),
+        mechanic_columns(
+            &host,
+            PROJECT,
+            AnalysisScope::Factory(FACTORY),
+            version,
+            0,
+            MechanicId(10),
+        )
+        .await
+        .unwrap_err(),
+        mechanic_columns(
+            &host,
+            PROJECT,
+            AnalysisScope::Universe(UniverseId(3)),
+            version,
+            0,
+            MechanicId(12),
+        )
+        .await
+        .unwrap_err(),
+    ] {
+        assert!(error.contains("script-module"), "{error}");
+    }
+}
+
+#[tokio::test]
 async fn batch_checks_scope_revision_after_edits_undo_redo_and_page_size() {
     let host = host(4);
     let read =

@@ -1,6 +1,6 @@
 //! A companion mod (or a local experiment) can publish the *resolved*
 //! state of a force. Do not try to replay control.lua events, infer an
-//! unlock from a technology choice or add together hidden beacons.
+//! unlock from a technology choice or fold a beacon into a machine base.
 //!
 //! Keep the base file untouched. The result is a self-contained dump for
 //! both PrototypeStore and direct readers such as the blueprint registry.
@@ -12,6 +12,9 @@ use metatorio_json::json_record;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+
+mod channels;
+mod projection;
 
 pub const KEY: &str = "__metatorio_profile";
 
@@ -43,6 +46,20 @@ json_record! {
         pub force: String,
         pub revision: String,
         pub selections: Vec<Selection>,
+        /// Optional replay data. Loading a frozen profile uses the resolved
+        /// selections alone and never consults a script or an installation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub authoring: Option<Authoring>,
+    }
+}
+
+json_record! {
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Authoring {
+        pub capture: String,
+        pub compilers: BTreeMap<String,String>,
+        pub values: BTreeMap<String,String>,
+        pub notes: Vec<String>,
     }
 }
 
@@ -51,10 +68,72 @@ json_record! {
     pub struct Selection {
         pub source: String,
         pub choice: String,
+        /// v1 couples replacement and unlock. v2 separates those actions.
         #[serde(default)]
         pub recipe_replacements: Vec<Replacement>,
         #[serde(default)]
         pub machine_base_effects: Vec<MachineEffect>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub recipe_substitutions: Vec<Replacement>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub enabled_recipes: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub disabled_recipes: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub machine_replacements: Vec<Replacement>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub reserved_modules: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub reserved_beacons: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub scripted_beacons: Vec<ScriptedBeacon>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub beacon_channels: Option<BeaconChannels>,
+        /// Force-specific effective non-receivers, independently of module
+        /// slots. These machines cannot consume tower power or gain effects.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub disable_beacons: Vec<String>,
+    }
+}
+
+json_record! {
+    /// One policy per contribution. A channel may be occupied at most
+    /// once per non-exempt receiver, even by two different transmitters.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct BeaconChannels {
+        pub channels: BTreeMap<String, Vec<String>>,
+        #[serde(default)]
+        pub exempt: Vec<String>,
+    }
+}
+
+json_record! {
+    /// One script-owned transmitter per accepting machine. Resolve its
+    /// normal-quality module from the pinned dump, never from UI numbers.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct ScriptedBeacon {
+        pub machine: String,
+        pub beacon: String,
+        pub module: String,
+        /// Optional cross-check against the runtime values sent by a game.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub observed: Option<ModuleBonuses>,
+    }
+}
+
+json_record! {
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct ModuleBonuses {
+        #[serde(default)]
+        pub consumption: f64,
+        #[serde(default)]
+        pub speed: f64,
+        #[serde(default)]
+        pub productivity: f64,
+        #[serde(default)]
+        pub pollution: f64,
+        #[serde(default)]
+        pub quality: f64,
     }
 }
 
@@ -93,12 +172,31 @@ pub struct Projection<'a> {
     pub id: ProfileId,
     pub replacements: BTreeMap<String, String>,
     pub retired: &'a Map<String, Value>,
+    pub restrictions: Restrictions,
+    /// Normal-quality effect emitted by the one script-owned beacon at
+    /// each machine, before applying machine and recipe restrictions.
+    pub scripted: BTreeMap<String, crate::types::Effect>,
+}
+
+/// Restrictions that survive projection for diagnostics, candidate
+/// construction and the independent physical blueprint check.
+#[derive(Debug, Default, Clone)]
+pub struct Restrictions {
+    pub disabled_recipes: BTreeSet<String>,
+    pub machine_replacements: BTreeMap<String, String>,
+    pub reserved_modules: BTreeSet<String>,
+    pub reserved_beacons: BTreeSet<String>,
+    channels: Vec<BeaconChannels>,
 }
 
 #[derive(Default)]
 struct Index<'a> {
     replacements: BTreeMap<String, String>,
     effects: BTreeMap<(&'a str, &'static str), f64>,
+    enabled: BTreeSet<String>,
+    restrictions: Restrictions,
+    beacons: BTreeMap<&'a str, &'a ScriptedBeacon>,
+    disable_beacons: BTreeSet<&'a str>,
 }
 
 fn named(kind: &str, value: &str) -> Result<(), String> {
@@ -112,8 +210,11 @@ impl Profile {
     /// Authors provide a finished selection, not an order-dependent patch
     /// list. Different contributors may own different fields of one machine.
     fn index(&self) -> Result<Index<'_>, String> {
-        if self.version != 1 {
-            return Err(format!("规则档版本 {} 不受支持，需要版本 1", self.version));
+        if !matches!(self.version, 1 | 2) {
+            return Err(format!(
+                "规则档版本 {} 不受支持，需要版本 1 或 2",
+                self.version
+            ));
         }
         if self.base_context.len() != 16
             || !self.base_context.bytes().all(|c| c.is_ascii_hexdigit())
@@ -123,6 +224,9 @@ impl Profile {
         named("存档标识", &self.save)?;
         named("势力", &self.force)?;
         named("采集版本", &self.revision)?;
+        if self.version == 1 && self.authoring.is_some() {
+            return Err("可重放的输入需要规则档版本 2".into());
+        }
         if self.selections.is_empty() {
             return Err("规则档没有选择任何效果".into());
         }
@@ -134,11 +238,27 @@ impl Profile {
             if !sources.insert(&selection.source) {
                 return Err(format!("规则来源 {} 有多个选择", selection.source));
             }
-            if selection.recipe_replacements.is_empty() && selection.machine_base_effects.is_empty()
+            let extended = selection.extended();
+            if extended && self.version == 1 {
+                return Err("分离解锁、设备替换和脚本专用原型需要规则档版本 2".into());
+            }
+            if self.version == 2 && !selection.recipe_replacements.is_empty() {
+                return Err("版本 2 请分开声明 recipe_substitutions 和 enabled_recipes".into());
+            }
+            if !extended
+                && selection.recipe_replacements.is_empty()
+                && selection.machine_base_effects.is_empty()
             {
                 return Err(format!("选择 {} 没有可执行的效果", selection.choice));
             }
-            for Replacement { from, to } in &selection.recipe_replacements {
+            if extended {
+                index.extend(selection)?;
+            }
+            for Replacement { from, to } in selection
+                .recipe_replacements
+                .iter()
+                .chain(&selection.recipe_substitutions)
+            {
                 named("原配方", from)?;
                 named("目标配方", to)?;
                 if index
@@ -147,6 +267,9 @@ impl Profile {
                     .is_some()
                 {
                     return Err(format!("配方 {from} 有多个替换声明"));
+                }
+                if self.version == 1 {
+                    index.enabled.insert(to.clone());
                 }
             }
             for effect in &selection.machine_base_effects {
@@ -170,14 +293,15 @@ impl Profile {
                 }
             }
         }
-        for (old, target) in &index.replacements {
-            if index.replacements.contains_key(target) {
-                return Err(format!(
-                    "配方 {old} → {target} 涉及自引用、链或环，请提供最终替换目标"
-                ));
-            }
-        }
+        index.check()?;
         Ok(index)
+    }
+
+    /// Check the algebra of a composed contribution before reading a dump.
+    /// Prototype presence, types and identities are verified at publication.
+    pub fn normalize(&mut self) -> Result<(), String> {
+        self.canonicalize();
+        self.index().map(|_| ())
     }
 
     fn canonicalize(&mut self) {
@@ -189,6 +313,26 @@ impl Profile {
             selection.machine_base_effects.sort_by(|a, b| {
                 (&a.machine, a.speed.is_none()).cmp(&(&b.machine, b.speed.is_none()))
             });
+            selection
+                .recipe_substitutions
+                .sort_by(|a, b| a.from.cmp(&b.from));
+            selection
+                .machine_replacements
+                .sort_by(|a, b| a.from.cmp(&b.from));
+            selection.enabled_recipes.sort();
+            selection.disabled_recipes.sort();
+            selection.reserved_modules.sort();
+            selection.reserved_beacons.sort();
+            selection.disable_beacons.sort();
+            if let Some(policy) = &mut selection.beacon_channels {
+                policy.exempt.sort();
+                for names in policy.channels.values_mut() {
+                    names.sort();
+                }
+            }
+            selection
+                .scripted_beacons
+                .sort_by(|a, b| a.machine.cmp(&b.machine));
         }
     }
 }
@@ -227,12 +371,18 @@ pub fn provenance(dump: &Value) -> Result<Option<Profile>, String> {
     let Some(map) = stamp.as_object() else {
         return Err("规则记录应为对象".into());
     };
-    if map.len() != 2 || !map.contains_key("rules") || !map.contains_key("retired") {
-        return Err("规则记录必须包含 rules 和 retired".into());
+    let rules: Profile =
+        serde_json::from_value(stamp["rules"].clone()).map_err(|e| e.to_string())?;
+    if !map.contains_key("retired")
+        || match rules.version {
+            1 => map.len() != 2,
+            2 => map.len() != 3 || !stamp["archive"].is_object(),
+            _ => true,
+        }
+    {
+        return Err("规则记录版本或原型归档不完整".into());
     }
-    serde_json::from_value(stamp["rules"].clone())
-        .map(Some)
-        .map_err(|e| e.to_string())
+    Ok(Some(rules))
 }
 
 /// Direct readers (e.g. the port registry) must not silently forget a
@@ -248,17 +398,29 @@ pub fn read_projection(dump: &Value) -> Result<Option<Projection<'_>>, String> {
     let retired = dump[KEY]["retired"]
         .as_object()
         .ok_or("原配方记录必须为对象")?;
-    if retired.len() != index.replacements.len() {
+    if retired.len() != index.replacements.len() + index.restrictions.disabled_recipes.len() {
         return Err("原配方数量与替换记录不一致".into());
     }
-    for (from, to) in &index.replacements {
-        if !retired.get(from).is_some_and(Value::is_object)
-            || dump["recipe"].get(from).is_some()
-            || dump["recipe"][to]["enabled"].as_bool() != Some(true)
-        {
-            return Err(format!("有效原型与配方替换 {from} → {to} 不一致"));
+    for from in index.retired_recipes() {
+        if !retired.get(from).is_some_and(Value::is_object) || dump["recipe"].get(from).is_some() {
+            return Err(format!("有效原型与配方退役 {from} 不一致"));
         }
     }
+    for target in index.replacements.values() {
+        if !dump["recipe"][target].is_object() {
+            return Err(format!("找不到目标配方 {target}"));
+        }
+    }
+    for name in &index.enabled {
+        if dump["recipe"][name]["enabled"].as_bool() != Some(true) {
+            return Err(format!("配方 {name} 未按规则启用"));
+        }
+    }
+    let scripted = if rules.version == 2 {
+        index.read_archive(dump)?
+    } else {
+        BTreeMap::new()
+    };
     for ((name, field), expected) in index.effects {
         let kind = machine_type(dump, name)?;
         if dump[kind][name]["effect_receiver"]["base_effect"][field].as_f64() != Some(expected) {
@@ -269,6 +431,8 @@ pub fn read_projection(dump: &Value) -> Result<Option<Projection<'_>>, String> {
         id,
         replacements: index.replacements,
         retired,
+        restrictions: index.restrictions,
+        scripted,
     }))
 }
 
@@ -309,21 +473,28 @@ pub fn prepare(raw: &[u8], rules: &str) -> Result<Prepared, String> {
         crate::adapt::normalize_dump(&mut dump);
     }
     let mut retired = Map::new();
-    if !index.replacements.is_empty() {
+    if index.retired_recipes().next().is_some() || !index.enabled.is_empty() {
         let recipes = dump["recipe"].as_object_mut().ok_or("原始数据没有配方表")?;
-        for (from, to) in index.replacements {
+        for from in index.retired_recipes() {
             let old = recipes
-                .remove(&from)
+                .remove(from)
                 .filter(Value::is_object)
                 .ok_or_else(|| format!("找不到原配方 {from}"))?;
+            retired.insert(from.clone(), old);
+        }
+        for to in &index.enabled {
             let target = recipes
-                .get_mut(&to)
+                .get_mut(to)
                 .and_then(Value::as_object_mut)
                 .ok_or_else(|| format!("找不到目标配方 {to}"))?;
             target.insert("enabled".into(), true.into());
-            retired.insert(from, old);
         }
     }
+    let archive = if profile.version == 2 {
+        Some(index.project(&mut dump)?)
+    } else {
+        None
+    };
     for ((name, field), value) in index.effects {
         let kind = machine_type(&dump, name)?;
         let receiver = object(&mut dump[kind][name], "effect_receiver")?;
@@ -331,6 +502,9 @@ pub fn prepare(raw: &[u8], rules: &str) -> Result<Prepared, String> {
         base[field] = value.into();
     }
     dump[KEY] = serde_json::json!({"rules":profile,"retired":retired});
+    if let Some(archive) = archive {
+        dump[KEY]["archive"] = archive;
+    }
     // Cargo feature unification may enable preserve_order in one host but
     // not another. Make the derived identity independent of that choice.
     dump.sort_all_objects();

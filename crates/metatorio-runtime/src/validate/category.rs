@@ -17,15 +17,12 @@ pub(super) fn check(
                 .get(PrototypeGroup::Recipe, &m.recipe.id)
                 .and_then(|r| r.component::<RecipeComponent>())
             else {
-                return super::check_profile_row(store, id, row);
+                return Ok(());
             };
             if let Some(machine) = store.entity(&m.machine.id) {
                 let machine = machine
                     .recipe_machine(&m.recipe.id, recipe)
                     .map_err(|reason| {
-                        if let Err(issue) = super::check_profile_row(store, id, row) {
-                            return issue;
-                        }
                         let reason = match reason {
                             RecipeMismatch::Category => "制造类别不匹配".to_string(),
                             RecipeMismatch::Fixed(name) => format!("设备固定使用配方 {name}"),

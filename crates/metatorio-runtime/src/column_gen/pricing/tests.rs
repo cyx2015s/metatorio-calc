@@ -1,5 +1,7 @@
 use super::*;
 
+mod scripted_beacons;
+
 fn item_var(name: &str) -> DualVar {
     DualVar::Item(IdWithQuality::new(name, "normal"))
 }

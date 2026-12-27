@@ -1200,11 +1200,17 @@ pub fn compute_accessibility_with_graph(
 
     // 强制可达（里程碑 unlocked=true）：并入根种子。
     for node in &options.forced_accessible {
-        // 旧存档里的里程碑不能恢复已经被该存档规则替换的生产方式。
-        // 只排除明确退役的配方，仍允许手动指定未收录的其它来源。
-        if let Accessible::Recipe(name) = node
-            && store.recipe_replacement(name).is_some()
-        {
+        // Force-specific exclusions outrank milestones. Unknown sources
+        // without such a restriction are still valid user-supplied roots.
+        if store.restrictions().is_some_and(|limits| match node {
+            Accessible::Recipe(name) => store.recipe_retired(name),
+            Accessible::Entity(name) => {
+                limits.machine_replacements.contains_key(name)
+                    || limits.reserved_beacons.contains(name)
+            }
+            Accessible::Item(name) => limits.reserved_modules.contains(name),
+            _ => false,
+        }) {
             continue;
         }
         seed(node.clone());

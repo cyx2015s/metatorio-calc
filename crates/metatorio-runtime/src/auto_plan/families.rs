@@ -339,7 +339,13 @@ pub(crate) fn visit_families(
                             &r.name,
                             &major_quality,
                         );
-                        crafter_score(m, Some(e), slots)
+                        crafter_score(
+                            m,
+                            Some(e),
+                            slots,
+                            recipe,
+                            store.scripted_beacon_effect(&r.name),
+                        )
                     })
                     .unwrap_or(0.)
             },

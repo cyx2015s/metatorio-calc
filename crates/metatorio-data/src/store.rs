@@ -127,10 +127,12 @@ pub type ReverseOrderInfo = AIndexMap<String, (usize, usize, usize)>;
 /// A force can retire a recipe without changing the game's item masses.
 /// Keep those records out of every prototype index and derived gameplay cache.
 #[derive(Debug)]
-struct ProjectedRecipes {
+struct ProjectedCatalog {
     id: crate::profile::ProfileId,
     replacements: std::collections::BTreeMap<String, String>,
     retired: Vec<PrototypeRecord>,
+    restrictions: crate::profile::Restrictions,
+    scripted: std::collections::BTreeMap<String, crate::types::Effect>,
 }
 
 /// 原型仓库：按 (PrototypeGroup, name) 索引的全部原型记录。
@@ -138,7 +140,7 @@ struct ProjectedRecipes {
 pub struct PrototypeStore {
     pub(crate) item_weights: OnceLock<AIndexMap<String, crate::item_weight::ItemWeight>>,
     pub(crate) weight_constants: crate::item_weight::WeightConstants,
-    projected_recipes: Option<Arc<ProjectedRecipes>>,
+    projection: Option<Arc<ProjectedCatalog>>,
     science_packs: OnceLock<std::collections::BTreeSet<String>>,
     referenced_pollutants: std::collections::BTreeSet<String>,
     /// 按聚合组分类：组 → (name → 记录)。主键语义 (PrototypeGroup, name) 不变。
@@ -163,7 +165,7 @@ impl PrototypeStore {
     /// A retired recipe is absent from the catalog. This lookup is for
     /// diagnosing stale references, never an implicit alias during expansion.
     pub fn recipe_replacement(&self, old: &str) -> Option<&str> {
-        self.projected_recipes
+        self.projection
             .as_ref()?
             .replacements
             .get(old)
@@ -171,21 +173,32 @@ impl PrototypeStore {
     }
 
     pub fn has_recipe_replacements(&self) -> bool {
-        self.projected_recipes
+        self.projection
             .as_ref()
             .is_some_and(|p| !p.replacements.is_empty())
     }
 
     pub fn profile_id(&self) -> Option<crate::profile::ProfileId> {
-        self.projected_recipes.as_ref().map(|p| p.id)
+        self.projection.as_ref().map(|p| p.id)
+    }
+
+    pub fn restrictions(&self) -> Option<&crate::profile::Restrictions> {
+        self.projection.as_ref().map(|p| &p.restrictions)
+    }
+
+    pub fn recipe_retired(&self, name: &str) -> bool {
+        self.projection.as_ref().is_some_and(|p| {
+            p.replacements.contains_key(name) || p.restrictions.disabled_recipes.contains(name)
+        })
+    }
+
+    pub fn scripted_beacon_effect(&self, machine: &str) -> Option<crate::types::Effect> {
+        self.projection.as_ref()?.scripted.get(machine).copied()
     }
 
     pub(crate) fn weight_recipes(&self) -> impl Iterator<Item = &PrototypeRecord> {
-        self.group(PrototypeGroup::Recipe).chain(
-            self.projected_recipes
-                .iter()
-                .flat_map(|profile| &profile.retired),
-        )
+        self.group(PrototypeGroup::Recipe)
+            .chain(self.projection.iter().flat_map(|profile| &profile.retired))
     }
 
     pub fn beacon_slots_missing(&self, name: &str) -> bool {
@@ -340,11 +353,13 @@ impl PrototypeStore {
             Ok(Self {
                 item_weights: OnceLock::new(),
                 weight_constants: crate::item_weight::WeightConstants::from_dump(dump),
-                projected_recipes: projection.map(|profile| {
-                    Arc::new(ProjectedRecipes {
+                projection: projection.map(|profile| {
+                    Arc::new(ProjectedCatalog {
                         id: profile.id,
                         replacements: profile.replacements,
                         retired: retired_recipes,
+                        restrictions: profile.restrictions,
+                        scripted: profile.scripted,
                     })
                 }),
                 science_packs: OnceLock::new(),

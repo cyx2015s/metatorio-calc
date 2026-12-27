@@ -122,13 +122,12 @@ impl ModuleConfig {
     /// 插件与插件塔的效果汇总（迁移自 egui ModuleConfig::get_effect）。
     ///
     /// **不区分目标机器**：等价于 [`Self::get_effect_for`] 的 `receiver = None`。
-    /// 生产路径请用 `get_effect_for`，以便机器自己声明
-    /// `uses_module_effects` / `uses_beacon_effects`。
+    /// 制造机的生产路径请用 [`Self::get_effect_on`]，同时考虑接收器和脚本塔。
     pub fn get_effect(&self, ctx: &Context) -> Effect {
         self.get_effect_for(ctx, None)
     }
 
-    /// 目标机器感知的效果汇总：
+    /// 仅汇总显式配置的插件和塔，考虑接收器的开关。
     /// - `receiver.uses_module_effects == false` → 机器自身插件无效（忽略 `modules`）；
     /// - `receiver.uses_beacon_effects == false` → 插件塔对该机器无效（忽略 `beacons`）。
     ///
@@ -136,6 +135,26 @@ impl ModuleConfig {
     pub fn get_effect_for(
         &self,
         ctx: &Context,
+        receiver: Option<&metatorio_data::EffectReceiver>,
+    ) -> Effect {
+        self.combined_effect(ctx, None, receiver)
+    }
+
+    /// Include the force's scripted tower for this specific machine. The
+    /// receiver alone cannot identify a machine with a script-owned bonus.
+    pub fn get_effect_on(
+        &self,
+        ctx: &Context,
+        machine: &str,
+        receiver: Option<&metatorio_data::EffectReceiver>,
+    ) -> Effect {
+        self.combined_effect(ctx, Some(machine), receiver)
+    }
+
+    fn combined_effect(
+        &self,
+        ctx: &Context,
+        machine: Option<&str>,
         receiver: Option<&metatorio_data::EffectReceiver>,
     ) -> Effect {
         let uses_modules = receiver.is_none_or(|receiver| receiver.uses_module_effects);
@@ -147,25 +166,48 @@ impl ModuleConfig {
                 }
             }
         }
-        self.for_each_beacon_effect(ctx, receiver, |effect| total_effect = total_effect + effect);
+        Self::visit_beacon_effects(ctx, machine, receiver, &self.beacons, |effect| {
+            total_effect = total_effect + effect;
+        });
         total_effect
     }
 
-    /// Report contributions in application order, after machine modules.
-    /// Re-associating sums can change the exact bits of a heat grade.
+    /// Explicit towers only, as in [`Self::get_effect_for`].
     pub fn for_each_beacon_effect(
         &self,
         ctx: &Context,
         receiver: Option<&metatorio_data::EffectReceiver>,
+        add: impl FnMut(Effect),
+    ) {
+        Self::visit_beacon_effects(ctx, None, receiver, &self.beacons, add);
+    }
+
+    /// Report tower contributions in application order, after machine
+    /// modules. Pricing must preserve that order, including when the list
+    /// of player-built towers is empty. A scripted tower is pre-resolved
+    /// and belongs to a distinct, non-buildable type. Its single hit affects
+    /// total-count profiles, never another tower's sockets or type count.
+    pub fn visit_beacon_effects(
+        ctx: &Context,
+        machine: Option<&str>,
+        receiver: Option<&metatorio_data::EffectReceiver>,
+        beacons: &[BeaconConfig],
         mut add: impl FnMut(Effect),
     ) {
-        if self.beacons.is_empty() || receiver.is_some_and(|r| !r.uses_beacon_effects) {
+        if receiver.is_some_and(|r| !r.uses_beacon_effects) {
+            return;
+        }
+        let scripted = machine.and_then(|id| ctx.prototype.scripted_beacon_effect(id));
+        if let Some(effect) = scripted {
+            add(effect);
+        }
+        if beacons.is_empty() {
             return;
         }
         let mut beacon_count = 0usize;
         let mut beacon_count_by_type: crate::prim_var::AIndexMap<String, usize> =
             Default::default();
-        for bc in &self.beacons {
+        for bc in beacons {
             if beacon_prototype(ctx, &bc.beacon.id)
                 .and_then(|record| record.component::<BeaconComponent>())
                 .is_some()
@@ -176,7 +218,8 @@ impl ModuleConfig {
                     .or_insert(0) += bc.count;
             }
         }
-        for bc in &self.beacons {
+        let total_hits = beacon_count.saturating_add(usize::from(scripted.is_some()));
+        for bc in beacons {
             if bc.count == 0 || beacon_count == 0 {
                 continue;
             }
@@ -194,7 +237,7 @@ impl ModuleConfig {
                             .unwrap_or(0);
                         bp.get_profile(count)
                     }
-                    _ => bp.get_profile(beacon_count),
+                    _ => bp.get_profile(total_hits),
                 };
                 let base_efficiency = bp.distribution_effectivity
                     + bp.distribution_effectivity_bonus_per_quality_level

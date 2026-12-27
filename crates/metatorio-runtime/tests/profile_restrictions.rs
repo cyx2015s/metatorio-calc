@@ -1,0 +1,358 @@
+//! No recipe replacement in these fixtures. In particular, an empty alias
+//! table must not turn off force restrictions in solvers or old documents.
+use metatorio_core::{Accessible, DualVar, IdWithQuality, Location};
+use metatorio_data::profile::{context_id, prepare};
+use metatorio_runtime::{
+    analysis::{
+        AnalysisScope::{Factory, Universe},
+        Budget, Indicator, LinearIndicator, LinearTerm, Measure,
+    },
+    *,
+};
+use serde_json::{Value, json};
+
+const P: ProjectId = ProjectId(1);
+const F: FactoryId = FactoryId(2);
+const U: UniverseId = UniverseId(3);
+const ROW: MechanicId = MechanicId(4);
+const LOCAL: MechanicId = MechanicId(5);
+
+fn recipe(name: &str, machine: &str) -> Value {
+    json!({"type":"recipe","recipe":IdWithQuality::from(name),"machine":IdWithQuality::from(machine)})
+}
+
+fn replacement() -> Value {
+    json!({"machine_replacements":[{"from":"press","to":"upgraded"}]})
+}
+
+fn reserved() -> Value {
+    json!({"reserved_modules":["script-module"],"reserved_beacons":["script-tower"]})
+}
+
+fn runtime(mut selection: Value, row: Value) -> Runtime {
+    let machine = json!({"crafting_categories":["crafting"],"crafting_speed":1,"module_slots":1,
+        "energy_source":{"type":"void"}});
+    let make = json!({"enabled":true,"energy_required":1,
+        "results":[{"type":"item","name":"part","amount":1}]});
+    let raw = serde_json::to_vec(&json!({
+        "recipe":{"assemble":make,"locked":make},
+        "item":{"part":{},"press":{"place_result":"press"}},
+        "assembling-machine":{"press":machine,"upgraded":machine,
+            "fixed":{"fixed_recipe":"locked","crafting_categories":["crafting"],"crafting_speed":1}},
+        "beacon":{"script-tower":{"hidden":true},"normal-tower":{"module_slots":1}},
+        "module":{"script-module":{"hidden":true,"category":"speed","effect":{"speed":0.5}}},
+        "planet":{"nauvis":{}}
+    })).unwrap();
+    selection["source"] = "demo:assembly".into();
+    selection["choice"] = "new".into();
+    let rules = json!({"version":2,"base_context":context_id(&raw),"save":"fixture",
+        "force":"player","revision":"1","selections":[selection]});
+    let store = prepare(&raw, &rules.to_string()).unwrap().store;
+    assert!(!store.has_recipe_replacements());
+    let target = DualVar::Item("part".into());
+    let mut rt = Runtime::from_document(serde_json::from_value(json!({"projects":[{
+        "id":P,"context_id":"force","settings":{"all_accessible":true},
+        "planning":{"preserve_existing_mechanics":true},
+        "factories":[{"id":F,"targets":[{"id":6,"flow":target,"amount":1}],
+            "mechanics":[{"id":ROW,"enabled":true,"mechanic":row}]}],
+        "universes":[{"id":U,"targets":[{"id":7,"flow":{"location":Location::Space,"flow":target},"amount":1}],
+            "mechanics":[{"id":LOCAL,"enabled":true,"mechanic":{
+                "type":"local","location":Location::Space,"mechanic":row}}]}]
+    }]})).unwrap());
+    rt.install_context("force".into(), store);
+    rt
+}
+
+fn factory(action: FactoryAction) -> AppMessage {
+    AppMessage::Factory {
+        project: P,
+        factory: F,
+        action,
+    }
+}
+
+fn universe(action: UniverseAction) -> AppMessage {
+    AppMessage::Universe {
+        project: P,
+        universe: U,
+        action,
+    }
+}
+
+fn project(action: ProjectAction) -> AppMessage {
+    AppMessage::Project { project: P, action }
+}
+
+fn reject<T>(outcome: Result<T, RuntimeError>, name: &str) {
+    let message = outcome
+        .err()
+        .expect("restricted prototype was accepted")
+        .to_string();
+    assert!(message.contains(name), "{name:?} missing in {message}");
+}
+
+#[test]
+fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
+    let disabled = json!({"disabled_recipes":["locked"]});
+    let modules = |config: Value| {
+        let mut row = recipe("assemble", "upgraded");
+        row["module_config"] = config;
+        row
+    };
+    let hidden_module = IdWithQuality::from("script-module");
+    for (rules, stale, key) in [
+        (replacement(), recipe("assemble", "press"), "upgraded"),
+        (disabled.clone(), recipe("locked", "upgraded"), "locked"),
+        (disabled, recipe("assemble", "fixed"), "locked"),
+        (
+            reserved(),
+            modules(json!({"modules":[hidden_module]})),
+            "script-module",
+        ),
+        (
+            reserved(),
+            modules(json!({"beacons":[{"beacon":IdWithQuality::from("script-tower")}]})),
+            "script-tower",
+        ),
+        (
+            reserved(),
+            modules(
+                json!({"beacons":[{"beacon":IdWithQuality::from("normal-tower"),
+            "modules":[[hidden_module,1]]}]}),
+            ),
+            "script-module",
+        ),
+    ] {
+        let mut rt = runtime(rules, stale.clone());
+        let before = rt.state.clone();
+        reject(rt.solve_factory(P, F), key);
+        reject(rt.solve_universe(P, U), key);
+        reject(rt.auto_plan(P, F), key);
+        reject(rt.auto_plan_universe(P, U), key);
+        reject(
+            solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()),
+            key,
+        );
+        reject(
+            rt.dispatch(factory(FactoryAction::MechanicList(
+                MechanicListAction::Clone { mechanic: ROW },
+            ))),
+            key,
+        );
+        reject(
+            rt.dispatch(universe(UniverseAction::CloneMechanic { mechanic: LOCAL })),
+            key,
+        );
+        assert_eq!(rt.state, before);
+
+        for (target, id) in [(Factory(F), ROW), (Universe(U), LOCAL)] {
+            let review = rt
+                .machine_review_snapshot(P, target)
+                .unwrap()
+                .inspect()
+                .unwrap();
+            assert_eq!(review.issues.len(), 1);
+            assert_eq!(review.issues[0].mechanic, id);
+            assert!(review.issues[0].diagnostic.message.contains(key));
+            rt.dispatch_checked(
+                &review.guard,
+                AppMessage::DisableIncompatible {
+                    project: P,
+                    target,
+                    mechanics: vec![id],
+                },
+            )
+            .unwrap();
+        }
+        let disabled = rt.state.clone();
+        reject(
+            rt.dispatch(factory(FactoryAction::MechanicList(
+                MechanicListAction::SetEnabled {
+                    mechanic: ROW,
+                    enabled: true,
+                },
+            ))),
+            key,
+        );
+        reject(
+            rt.dispatch(universe(UniverseAction::SetMechanicEnabled {
+                mechanic: LOCAL,
+                enabled: true,
+            })),
+            key,
+        );
+        let edit = |row: &Value| {
+            universe(UniverseAction::SetLocalMechanic {
+                mechanic: LOCAL,
+                mechanic_json: row.to_string(),
+            })
+        };
+        reject(rt.dispatch(edit(&stale)), key);
+        assert_eq!(rt.state, disabled);
+        rt.dispatch(edit(&recipe("assemble", "upgraded"))).unwrap();
+        rt.dispatch(universe(UniverseAction::SetMechanicEnabled {
+            mechanic: LOCAL,
+            enabled: true,
+        }))
+        .unwrap();
+        assert!(
+            rt.machine_review_snapshot(P, Universe(U))
+                .unwrap()
+                .inspect()
+                .unwrap()
+                .issues
+                .is_empty()
+        );
+        for _ in 0..4 {
+            rt.dispatch(AppMessage::History(HistoryAction::Undo))
+                .unwrap();
+        }
+        assert_eq!(rt.state.document, before.document);
+    }
+}
+
+#[test]
+fn old_references_can_be_removed_without_unlocking_or_aliasing_them() {
+    let mut rule = replacement();
+    rule["disabled_recipes"] = json!(["locked"]);
+    rule["reserved_modules"] = json!(["script-module"]);
+    let mut rt = runtime(rule, recipe("assemble", "upgraded"));
+    let mut doc = rt.state.document.clone();
+    let owner = &mut doc.projects[0];
+    owner.planning.machine_preferences.push("press".into());
+    owner
+        .planning
+        .enumerate_modules
+        .push("script-module".into());
+    owner.settings.recipe_productivity = serde_json::from_value(json!([
+        {"recipe":"locked","productivity":0.5}
+    ]))
+    .unwrap();
+    rt.state = RuntimeState::new(doc);
+    for (name, node) in [
+        ("locked", Accessible::Recipe("locked".into())),
+        ("press", Accessible::Entity("press".into())),
+        ("script-module", Accessible::Item("script-module".into())),
+    ] {
+        reject(
+            rt.dispatch(project(ProjectAction::AddMilestone {
+                node,
+                unlocked: true,
+            })),
+            name,
+        );
+    }
+    for action in [
+        ProjectAction::Planning(PlanningAction::RemoveMachinePreference {
+            machine: "press".into(),
+        }),
+        ProjectAction::Planning(PlanningAction::RemoveEnumeratedModule {
+            module: "script-module".into(),
+        }),
+        ProjectAction::RemoveRecipeProductivity {
+            recipe: "locked".into(),
+        },
+    ] {
+        assert!(rt.dispatch(project(action)).unwrap().changed);
+    }
+    // The placeable item retains its name. Only the old entity was retired.
+    let target = |flow| {
+        factory(FactoryAction::Flow(FlowAction::AddToTarget {
+            flow,
+            amount: 1.,
+        }))
+    };
+    reject(
+        rt.dispatch(target(DualVar::Entity("press".into()))),
+        "upgraded",
+    );
+    rt.dispatch(target(DualVar::Item("press".into()))).unwrap();
+}
+
+#[test]
+fn hard_caps_in_old_documents_do_not_become_free_on_other_machines() {
+    for (rules, measure, key) in [
+        (replacement(), Measure::Machine("press".into()), "upgraded"),
+        (
+            json!({"disabled_recipes":["locked"]}),
+            Measure::Recipe("locked".into()),
+            "locked",
+        ),
+    ] {
+        let mut rt = runtime(rules, recipe("assemble", "upgraded"));
+        let cap = |location| Budget {
+            metric: Indicator::Linear(Box::new(LinearIndicator {
+                version: 1,
+                id: "test:quota".into(),
+                label: "加工上限".into(),
+                unit: "台".into(),
+                assumptions: vec![],
+                terms: vec![LinearTerm {
+                    location,
+                    measure: measure.clone(),
+                    factor: 1.,
+                }],
+            })),
+            min: None,
+            max: Some(0.),
+            penalty: None,
+        };
+        let mut doc = rt.state.document.clone();
+        doc.projects[0].factories[0].budgets = vec![cap(None)];
+        doc.projects[0].universes[0].budgets = vec![cap(Some(Location::Space))];
+        rt.state = RuntimeState::new(doc);
+        reject(rt.solve_factory(P, F), key);
+        reject(rt.solve_universe(P, U), key);
+        reject(rt.auto_plan(P, F), "test:quota");
+        reject(rt.auto_plan_universe(P, U), "test:quota");
+    }
+}
+
+#[test]
+fn protected_flows_are_caught_before_aggregation_and_in_orbital_cargo() {
+    let mut rt = runtime(reserved(), recipe("assemble", "upgraded"));
+    let mut doc = rt.state.document.clone();
+    let flow = DualVar::Item("script-module".into());
+    let project = &mut doc.projects[0];
+    project.planning.preserve_existing_mechanics = false;
+    project.factories[0].target_expressions = serde_json::from_value(json!([{
+        "id":8,"terms":[{"id":9,"flow":flow,"coefficient":1},{"id":10,"flow":flow,"coefficient":-1}]
+    }]))
+    .unwrap();
+    project.universes[0].external_inputs = serde_json::from_value(json!([{
+        "id":11,"flow":{"location":Location::Space,"flow":flow},"penalty":0
+    }]))
+    .unwrap();
+    rt.state = RuntimeState::new(doc.clone());
+    reject(rt.solve_factory(P, F), "script-module");
+    reject(rt.solve_universe(P, U), "script-module");
+    reject(rt.auto_plan(P, F), "script-module");
+    reject(rt.auto_plan_universe(P, U), "script-module");
+    // The worker must reject this before publication, even if it would
+    // otherwise choose an empty or fully regenerated list.
+    let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
+    reject(solve::factory_candidates(&snapshot), "script-module");
+    reject(
+        solve::plan_auto_plan(&snapshot, &snapshot.resolve_accessibility()),
+        "script-module",
+    );
+    let snapshot = rt.universe_snapshot_inputs(P, U).unwrap();
+    reject(
+        solve::plan_universe_with_progress(&snapshot, &snapshot.resolve_accessibility(), |_| {}),
+        "script-module",
+    );
+    let project = &mut doc.projects[0];
+    project.universes[0].external_inputs.clear();
+    project.planning.preserve_existing_mechanics = true;
+    for kind in ["rocket-export", "orbital-drop"] {
+        project.universes[0].mechanics[0].mechanic = serde_json::from_value(json!({
+            "type":kind,"location":Location::planet("nauvis"),"item":IdWithQuality::from("script-module")
+        })).unwrap();
+        rt.state = RuntimeState::new(AppDocument {
+            projects: vec![project.clone()],
+            ..Default::default()
+        });
+        reject(rt.solve_universe(P, U), "script-module");
+        reject(rt.auto_plan_universe(P, U), "script-module");
+    }
+}

@@ -195,9 +195,11 @@ pub(super) fn expand_recipe_into(
             .get(&mechanic.recipe.id)
             .copied()
             .unwrap_or_default(),
-        mechanic
-            .module_config
-            .get_effect_for(ctx, terms.machine.effect_receiver.as_ref()),
+        mechanic.module_config.get_effect_on(
+            ctx,
+            &mechanic.machine.id,
+            terms.machine.effect_receiver.as_ref(),
+        ),
     );
     let mut fulfillment = 1.0;
     for (flow, rate) in terms.energy(&effects, &mut fulfillment)? {

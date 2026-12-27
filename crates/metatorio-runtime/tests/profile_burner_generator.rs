@@ -1,0 +1,264 @@
+//! A historical generator row is not a request to discard a fluid choice
+//! when its machine is replaced with a different force's burner prototype.
+use metatorio_core::{DualVar, IdWithQuality, Location};
+use metatorio_data::profile::{context_id, prepare};
+use metatorio_runtime::{
+    analysis::AnalysisScope::{self, Factory, Universe},
+    *,
+};
+use serde_json::json;
+
+const P: ProjectId = ProjectId(1);
+const F: FactoryId = FactoryId(2);
+const U: UniverseId = UniverseId(3);
+
+fn runtime(machine: &str, fluid: &str, temperature: Option<i32>) -> Runtime {
+    let burner = json!({
+        "burner":{"type":"burner","fuel_categories":["chemical"],"fuel_inventory_size":1,"effectivity":1.},
+        "energy_source":{"type":"electric","usage_priority":"secondary-output"},
+        "max_power_output":"1MW"
+    });
+    let mut invalid = burner.clone();
+    invalid["max_power_output"] = "0W".into();
+    let raw = serde_json::to_vec(&json!({
+        "burner-generator":{"old-generator":burner,"new-generator":burner,"zero-output":invalid},
+        "assembling-machine":{"assembler":{"crafting_categories":["crafting"],"crafting_speed":1,
+            "energy_source":{"type":"void"}}},
+        "fluid":{"steam":{"default_temperature":15,"max_temperature":500}},
+        "generator":{"steam-generator":{"fluid_box":{"filter":"steam"},"maximum_temperature":500}}
+    }))
+    .unwrap();
+    let rules = json!({
+        "version":2, "base_context":context_id(&raw), "save":"fixture", "force":"player","revision":"1",
+        "selections":[{"source":"demo","choice":"upgrade",
+            "machine_replacements":[{"from":"old-generator","to":"new-generator"}]}]
+    });
+    let store = prepare(&raw, &rules.to_string()).unwrap().store;
+    let row = json!({"type":"generator","generator":IdWithQuality::from(machine),"fluid":fluid,"temperature":temperature});
+    let mut rt = Runtime::from_document(serde_json::from_value(json!({"projects":[{
+        "id":P,"context_id":"force","settings":{"all_accessible":true},
+        "factories":[{"id":F,"targets":[{"id":6,"flow":DualVar::Electricity,"amount":1}],
+            "mechanics":[{"id":4,"enabled":true,"mechanic":row}]}],
+        "universes":[{"id":U,"targets":[{"id":7,"flow":{"location":Location::Space,"flow":DualVar::Electricity},"amount":1}],
+            "mechanics":[{"id":5,"enabled":true,"mechanic":{"type":"local","location":Location::Space,"mechanic":row}}]}]
+    }]})).unwrap());
+    rt.install_context("force".into(), store);
+    rt
+}
+
+fn edit(scope: AnalysisScope, action: MechanicAction) -> AppMessage {
+    match scope {
+        Factory(factory) => AppMessage::Factory {
+            project: P,
+            factory,
+            action: FactoryAction::Mechanic {
+                mechanic: MechanicId(4),
+                action,
+            },
+        },
+        Universe(universe) => AppMessage::Universe {
+            project: P,
+            universe,
+            action: UniverseAction::Mechanic {
+                mechanic: MechanicId(5),
+                action,
+            },
+        },
+    }
+}
+
+fn select(id: &str) -> MechanicAction {
+    MechanicAction::Generator(GeneratorMechanicAction::SetGenerator {
+        generator: id.into(),
+    })
+}
+
+#[test]
+fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
+    use GeneratorMechanicAction::{SetFluid, SetTemperature};
+    let clean = runtime("new-generator", "", None).state.document;
+    for scope in [Factory(F), Universe(U)] {
+        // Reselecting the same burner also repairs a stale historical row.
+        for original in ["steam-generator", "new-generator"] {
+            let mut rt = runtime(original, "steam", Some(165));
+            let before = rt.state.document.clone();
+            let mut expected = before.clone();
+            let project = &mut expected.projects[0];
+            match scope {
+                Factory(_) => project.factories.clone_from(&clean.projects[0].factories),
+                Universe(_) => project.universes.clone_from(&clean.projects[0].universes),
+            }
+            let revision = rt.state.revision;
+            let request = edit(scope, select("new-generator"));
+            // The online entry point passes the pinned prototype store to
+            // the state reducer. An unbound document cannot infer the kind.
+            assert!(rt.dispatch(request.clone()).unwrap().changed);
+            assert_eq!(rt.state.document, expected);
+            assert_eq!(rt.state.revision, revision + 1);
+            let switched = rt.state.clone();
+            assert!(!rt.dispatch(request).unwrap().changed);
+            assert_eq!(rt.state, switched);
+            for bad in [
+                MechanicAction::Generator(SetFluid {
+                    fluid: "steam".into(),
+                }),
+                MechanicAction::Generator(SetTemperature {
+                    temperature: Some(500),
+                }),
+                MechanicAction::SetTemperature(TemperatureEdit::Input(Some(500))),
+                select("old-generator"),
+                select("assembler"),
+            ] {
+                assert!(rt.dispatch(edit(scope, bad)).is_err());
+                assert_eq!(rt.state, switched);
+            }
+            rt.dispatch(AppMessage::History(HistoryAction::Undo))
+                .unwrap();
+            assert_eq!(rt.state.document, before);
+            assert!(!rt.state.history_status().can_undo);
+            rt.dispatch(AppMessage::History(HistoryAction::Redo))
+                .unwrap();
+            assert_eq!(rt.state.document, expected);
+            assert!(!rt.state.history_status().can_redo);
+            // A genuine fluid machine must restore both editing capabilities.
+            for action in [
+                select("steam-generator"),
+                MechanicAction::Generator(SetFluid {
+                    fluid: "steam".into(),
+                }),
+                MechanicAction::SetTemperature(TemperatureEdit::Input(Some(165))),
+            ] {
+                assert!(rt.dispatch(edit(scope, action)).unwrap().changed);
+            }
+            if original == "steam-generator" {
+                assert_eq!(rt.state.document, before);
+            }
+        }
+    }
+}
+
+#[test]
+fn offline_state_cannot_infer_that_a_new_machine_name_removes_the_inlet() {
+    let mut state = runtime("steam-generator", "steam", Some(165)).state;
+    let before = state.document.clone();
+    state
+        .dispatch(edit(Factory(F), select("new-generator")))
+        .unwrap();
+    let expected = runtime("new-generator", "steam", Some(165)).state.document;
+    assert_eq!(
+        state.document.projects[0].factories,
+        expected.projects[0].factories
+    );
+    state
+        .dispatch(AppMessage::History(HistoryAction::Undo))
+        .unwrap();
+    assert_eq!(state.document, before);
+}
+
+#[test]
+fn another_entity_is_not_a_generator_even_in_a_stored_row_or_local_json() {
+    let mut rt = runtime("assembler", "", None);
+    for scope in [Factory(F), Universe(U)] {
+        let review = rt
+            .machine_review_snapshot(P, scope)
+            .unwrap()
+            .inspect()
+            .unwrap();
+        assert_eq!(review.issues.len(), 1);
+        assert!(review.issues[0].diagnostic.message.contains("assembler"));
+    }
+    assert!(
+        rt.solve_factory(P, F)
+            .unwrap_err()
+            .to_string()
+            .contains("assembler")
+    );
+    assert!(
+        rt.solve_universe(P, U)
+            .unwrap_err()
+            .to_string()
+            .contains("assembler")
+    );
+    let mut rt = runtime("new-generator", "", None);
+    let before = rt.state.clone();
+    let wrong = json!({"type":"generator","generator":IdWithQuality::from("assembler")});
+    let edit = AppMessage::Universe {
+        project: P,
+        universe: U,
+        action: UniverseAction::SetLocalMechanic {
+            mechanic: MechanicId(5),
+            mechanic_json: wrong.to_string(),
+        },
+    };
+    assert!(
+        rt.dispatch(edit)
+            .unwrap_err()
+            .to_string()
+            .contains("assembler")
+    );
+    assert_eq!(rt.state, before);
+}
+
+#[test]
+fn review_and_solve_reject_old_names_and_any_fluid_fields_on_the_new_burner() {
+    for (machine, fluid, temperature, expected) in [
+        ("old-generator", "", None, "替换"),
+        ("new-generator", "steam", None, "固体燃料"),
+        ("new-generator", "", Some(165), "固体燃料"),
+        ("new-generator", "steam", Some(165), "固体燃料"),
+    ] {
+        let mut rt = runtime(machine, fluid, temperature);
+        for scope in [Factory(F), Universe(U)] {
+            let review = rt
+                .machine_review_snapshot(P, scope)
+                .unwrap()
+                .inspect()
+                .unwrap();
+            assert_eq!(review.issues.len(), 1);
+            let msg = &review.issues[0].diagnostic.message;
+            assert!(
+                msg.contains(expected) && msg.contains("new-generator"),
+                "{msg}"
+            );
+        }
+        for error in [
+            rt.solve_factory(P, F).unwrap_err(),
+            rt.solve_universe(P, U).unwrap_err(),
+        ] {
+            let msg = error.to_string();
+            assert!(
+                msg.contains(expected) && msg.contains("new-generator"),
+                "{msg}"
+            );
+        }
+    }
+    for rt in [
+        runtime("new-generator", "", None),
+        runtime("steam-generator", "steam", Some(165)),
+    ] {
+        let review = rt
+            .machine_review_snapshot(P, Factory(F))
+            .unwrap()
+            .inspect()
+            .unwrap();
+        assert!(review.issues.is_empty(), "{:?}", review.issues);
+    }
+}
+
+#[test]
+fn unusable_burner_power_is_reported_even_if_the_generator_would_be_idle() {
+    let mut rt = runtime("zero-output", "", None);
+    let review = rt
+        .machine_review_snapshot(P, Factory(F))
+        .unwrap()
+        .inspect()
+        .unwrap();
+    assert_eq!(review.issues.len(), 1);
+    assert!(review.issues[0].diagnostic.message.contains("zero-output"));
+    assert!(
+        rt.solve_factory(P, F)
+            .unwrap_err()
+            .to_string()
+            .contains("zero-output")
+    );
+}

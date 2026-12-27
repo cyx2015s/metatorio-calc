@@ -294,8 +294,8 @@ pub fn resolve_auto_beacon_plan(
     machine_id: &str,
     recipe: Option<&RecipeComponent>,
 ) -> Option<Vec<BeaconConfig>> {
-    match plan.strategy {
-        BeaconLayoutStrategy::Custom => Some(plan.module_config.beacons.clone()),
+    let towers = match plan.strategy {
+        BeaconLayoutStrategy::Custom => plan.module_config.beacons.clone(),
         BeaconLayoutStrategy::DualColumnSandwich
         | BeaconLayoutStrategy::SingleColumnDense
         | BeaconLayoutStrategy::SparseBeaconsDenseMachines => {
@@ -316,14 +316,18 @@ pub fn resolve_auto_beacon_plan(
                     remaining -= take;
                 }
             }
-            Some(vec![BeaconConfig {
+            vec![BeaconConfig {
                 modules: scaled_modules,
                 beacon: template.beacon.clone(),
                 count: geom.count,
                 share: geom.share,
-            }])
+            }]
         }
-    }
+    };
+    // A single template can produce several interfering towers. Check its
+    // actual count once, before building full candidates or pricing groups.
+    metatorio_core::modules::check_beacon_channels(store, machine_id, &towers).ok()?;
+    Some(towers)
 }
 
 #[cfg(test)]
@@ -344,9 +348,8 @@ mod tests {
             }
         });
         let store = PrototypeStore::load(&dump).unwrap();
-        let reach = |name: &str| {
-            effective_supply_area_distance(&store, &IdWithQuality::new(name, "rare"))
-        };
+        let reach =
+            |name: &str| effective_supply_area_distance(&store, &IdWithQuality::new(name, "rare"));
         assert_eq!(reach("far"), 64);
         assert_eq!(reach("near"), 6);
         assert_eq!(reach("fixed"), 3);

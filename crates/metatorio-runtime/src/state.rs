@@ -2879,6 +2879,7 @@ fn apply_module_action(
                     crate::validate::automatic_layout(store, towers.clone())?;
                 }
                 crate::validate::effect_count(store, towers)?;
+                site.adding_beacon(store, &next, config.beacons.iter())?;
             }
             config.beacons.push(next);
             Ok(true)

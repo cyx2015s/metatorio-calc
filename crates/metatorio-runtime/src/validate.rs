@@ -26,6 +26,9 @@ use crate::message::{
 use crate::state::RuntimeError;
 
 mod category;
+mod profile;
+pub(crate) use profile::{check_located_profile_row, factory_profile, universe_profile};
+pub use profile::{check_profile_factory, check_profile_row};
 
 /// 校验一条消息里引用的原型名。只校验**本次要写入的字段**——文档里已有的
 /// 其它引用（可能来自别的上下文/旧 modpack）不受影响。
@@ -119,11 +122,13 @@ pub(crate) fn indicators<'a>(
                 validate_location(store, location)?;
             }
             match &term.measure {
-                Measure::Machine(machine) => {
-                    require_id(store, PrototypeGroup::Entity, "机器", machine)?;
-                }
-                Measure::Recipe(recipe) => {
-                    require_id(store, PrototypeGroup::Recipe, "配方", recipe).map_err(|error| {
+                Measure::Machine(id) | Measure::Recipe(id) => {
+                    let (group, kind) = if matches!(&term.measure, Measure::Machine(_)) {
+                        (PrototypeGroup::Entity, "机器")
+                    } else {
+                        (PrototypeGroup::Recipe, "配方")
+                    };
+                    require_id(store, group, kind, id).map_err(|error| {
                         RuntimeError::InvalidValue(format!(
                             "线性指标“{}”（{}）：{error}",
                             definition.label, definition.id
@@ -203,109 +208,16 @@ fn missing(kind: &str, name: &str) -> RuntimeError {
     RuntimeError::InvalidValue(format!("{kind} {name} 不存在于当前游戏上下文"))
 }
 
-// A profile is a decision, not an alias. Never rebind old rows, milestones
-// or constraints to a recipe with different inputs or throughput.
-fn retired_recipe(store: &PrototypeStore, name: &str) -> Option<String> {
-    let target = store.recipe_replacement(name)?;
-    Some(format!(
-        "当前规则已将配方 {name} 替换为 {target}，请核对后重新选择"
-    ))
-}
-
-fn retired_fixed_recipe(store: &PrototypeStore, machine: &str) -> Option<String> {
-    let assembler = store
-        .entity(machine)?
-        .component::<metatorio_data::AssemblingMachineComponent>()?;
-    let issue = retired_recipe(store, &assembler.fixed_recipe)?;
-    Some(format!("设备 {machine} 的固定配方已失效。{issue}"))
-}
-
-/// Reject a retired recipe, including a machine's fixed recipe, in a force's
-/// projected context. Check enabled rows before filtering out idle loads.
-/// Pass `None` when the caller supplies its own row identifier in diagnostics.
-/// This checks only recipe replacements, not general machine compatibility.
-pub fn check_profile_row(
-    store: &PrototypeStore,
-    id: impl Into<Option<MechanicId>>,
-    row: &Mechanic,
-) -> Result<(), RuntimeError> {
-    if store.has_recipe_replacements()
-        && let Mechanic::Recipe(m) = row
-        && !m.recipe.id.is_empty()
-        && let Some(issue) = retired_recipe(store, &m.recipe.id)
-            .or_else(|| retired_fixed_recipe(store, &m.machine.id))
-    {
-        return Err(RuntimeError::InvalidValue(match id.into() {
-            Some(id) => format!("机制 {}：{issue}", id.0),
-            None => issue,
-        }));
-    }
-    Ok(())
-}
-
-// Candidate exports and publications may bypass the solver. Check original
-// IDs before enumeration renumbers them, or writeback allocates new IDs.
-pub(crate) fn factory_profile(
-    store: &PrototypeStore,
-    factory: &crate::FactoryDocument,
-    preserve: bool,
-    plan: &[Mechanic],
-) -> Result<(), RuntimeError> {
-    if store.has_recipe_replacements() {
-        if preserve {
-            for e in factory.mechanics.iter().filter(|e| e.enabled) {
-                check_profile_row(store, e.id, &e.mechanic)?;
-            }
-        }
-        for row in plan {
-            check_profile_row(store, None, row)?;
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn universe_profile(
-    store: &PrototypeStore,
-    universe: &crate::UniverseDocument,
-    preserve: bool,
-    plan: &[metatorio_core::LocatedMechanic],
-) -> Result<(), RuntimeError> {
-    if store.has_recipe_replacements() {
-        if preserve {
-            for e in universe.mechanics.iter().filter(|e| e.enabled) {
-                check_located_profile_row(store, e.id, &e.mechanic)?;
-            }
-        }
-        for row in plan {
-            check_located_profile_row(store, None, row)?;
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn check_located_profile_row(
-    store: &PrototypeStore,
-    id: impl Into<Option<MechanicId>>,
-    row: &metatorio_core::LocatedMechanic,
-) -> Result<(), RuntimeError> {
-    if let metatorio_core::LocatedMechanic::Local(local) = row {
-        check_profile_row(store, id, &local.mechanic)?;
-    }
-    Ok(())
-}
-
 fn require(
     store: &PrototypeStore,
     group: PrototypeGroup,
     kind: &str,
     name: &str,
 ) -> Result<(), RuntimeError> {
-    if store.get(group, name).is_some() {
-        Ok(())
-    } else if group == PrototypeGroup::Recipe
-        && let Some(issue) = retired_recipe(store, name)
-    {
+    if let Some(issue) = profile::retired(store, group, name) {
         Err(RuntimeError::InvalidValue(issue))
+    } else if store.get(group, name).is_some() {
+        Ok(())
     } else {
         Err(missing(kind, name))
     }
@@ -365,11 +277,12 @@ fn require_fuel(store: &PrototypeStore, fuel: &Option<Fuel>) -> Result<(), Runti
 /// A stored row can predate both its current prototype pack and the editor's
 /// validation. Leave unfinished cards editable, but diagnose an invalid active
 /// machine even when another provider could satisfy every target.
-pub(crate) fn configured_machine(
+pub fn configured_machine(
     store: &PrototypeStore,
     id: MechanicId,
     row: &Mechanic,
 ) -> Result<(), RuntimeError> {
+    check_profile_row(store, id, row)?;
     category::check(store, id, row)?;
     let Some(fuel) = row.references().fuel else {
         return Ok(());
@@ -474,19 +387,8 @@ fn validate_project(store: &PrototypeStore, action: &ProjectAction) -> Result<()
             }
         }
 
-        ProjectAction::AddMilestone {
-            node: metatorio_core::Accessible::Recipe(name),
-            ..
-        }
-        | ProjectAction::SetMilestoneUnlocked {
-            node: metatorio_core::Accessible::Recipe(name),
-            ..
-        } => {
-            if let Some(issue) = retired_recipe(store, name) {
-                return Err(RuntimeError::InvalidValue(issue));
-            }
-            Ok(())
-        }
+        ProjectAction::AddMilestone { node, .. }
+        | ProjectAction::SetMilestoneUnlocked { node, .. } => profile::check_milestone(store, node),
         ProjectAction::SetRecipeProductivity { productivity } => {
             require(store, PrototypeGroup::Recipe, "配方", &productivity.recipe)
         }
@@ -495,7 +397,7 @@ fn validate_project(store: &PrototypeStore, action: &ProjectAction) -> Result<()
         }
         // 退役配方仍是已知名称，允许清理旧存档的手工覆盖。
         ProjectAction::RemoveRecipeProductivity { recipe } => {
-            if store.recipe_replacement(recipe).is_some() {
+            if store.recipe_retired(recipe) {
                 return Ok(());
             }
             require(store, PrototypeGroup::Recipe, "配方", recipe)
@@ -520,6 +422,9 @@ fn validate_planning(store: &PrototypeStore, action: &PlanningAction) -> Result<
         // 实测踩到过：`remove-enumerated-module` 传 `speed-module-99` 时静默「成功」，
         // 调用方以为已排除，而计划里那条插件依旧生效。
         PlanningAction::RemoveMachinePreference { machine } => {
+            if profile::retired(store, PrototypeGroup::Entity, &machine.id).is_some() {
+                return Ok(());
+            }
             require_id(store, PrototypeGroup::Entity, "机器", machine)
         }
         // 同族的「排序」也带机器名。它本来就不是静默失败（reducer 会报
@@ -529,6 +434,9 @@ fn validate_planning(store: &PrototypeStore, action: &PlanningAction) -> Result<
             require_id(store, PrototypeGroup::Entity, "机器", machine)
         }
         PlanningAction::RemoveEnumeratedModule { module } => {
+            if profile::retired(store, PrototypeGroup::Item, &module.id).is_some() {
+                return Ok(());
+            }
             require_id(store, PrototypeGroup::Item, "插件", module)
         }
         PlanningAction::SetEnumeratedBeacon { plan, .. } => validate_beacon_plan(store, plan),
@@ -541,6 +449,9 @@ fn validate_planning(store: &PrototypeStore, action: &PlanningAction) -> Result<
 }
 
 fn validate_beacon_plan(store: &PrototypeStore, plan: &AutoBeaconPlan) -> Result<(), RuntimeError> {
+    if let Some(issue) = profile::retired_config(store, &plan.module_config) {
+        return Err(RuntimeError::InvalidValue(issue));
+    }
     for beacon in &plan.module_config.beacons {
         require_id(store, PrototypeGroup::Entity, "插件塔", &beacon.beacon)?;
         for (module, _) in &beacon.modules {
@@ -683,7 +594,7 @@ fn validate_mechanic(store: &PrototypeStore, action: &MechanicAction) -> Result<
             }
             RecipeMechanicAction::SetMachine { machine } => {
                 require_id(store, PrototypeGroup::Entity, "机器", machine)?;
-                if let Some(issue) = retired_fixed_recipe(store, &machine.id) {
+                if let Some(issue) = profile::retired_fixed_recipe(store, &machine.id) {
                     return Err(RuntimeError::InvalidValue(issue));
                 }
                 Ok(())
@@ -832,6 +743,39 @@ impl ModuleSite<'_> {
     pub(crate) fn automatic(&self) -> bool {
         matches!(self, Self::Plan(strategy) if *strategy != crate::BeaconLayoutStrategy::Custom)
     }
+
+    /// Test only interference introduced by this row. Existing conflicts
+    /// between other towers must not prevent a staged repair of a legacy row.
+    pub(crate) fn adding_beacon<'a>(
+        &self,
+        store: &PrototypeStore,
+        next: &BeaconConfig,
+        others: impl Iterator<Item = &'a BeaconConfig>,
+    ) -> Result<(), RuntimeError> {
+        let machine = match self {
+            Self::Recipe(m, _) | Self::Mining(m) => m.id.as_str(),
+            Self::Plan(_) => return Ok(()),
+        };
+        let Some(rules) = metatorio_core::modules::beacon_channel_rules(store, machine) else {
+            return Ok(());
+        };
+        let name = next.beacon.id.as_str();
+        if next.count == 0 || !rules.has_channel_beacon(name) {
+            return Ok(());
+        }
+        if next.count > 1 {
+            // Self-interference in every applicable non-exempt policy.
+            return rules
+                .check_beacon_channels(machine, [(name, next.count)])
+                .map_err(RuntimeError::InvalidValue);
+        }
+        for other in others.filter(|b| b.count > 0) {
+            rules
+                .check_beacon_channels(machine, [(name, 1), (other.beacon.id.as_str(), 1)])
+                .map_err(RuntimeError::InvalidValue)?;
+        }
+        Ok(())
+    }
 }
 
 fn module<'a>(
@@ -860,6 +804,9 @@ pub(crate) fn module_config(
     let store = store.ok_or(RuntimeError::InvalidOperation(
         "游戏数据不可用，无法校验整套插件配置",
     ))?;
+    if let Some(issue) = profile::retired_config(store, config) {
+        return Err(RuntimeError::InvalidValue(issue));
+    }
     let (machine, recipe) = match site {
         ModuleSite::Recipe(machine, recipe) => (machine, Some(recipe)),
         ModuleSite::Mining(machine) => (machine, None),
@@ -940,7 +887,9 @@ pub(crate) fn module_config(
             )));
         }
     }
-    validate_towers(store, &config.beacons)
+    validate_towers(store, &config.beacons)?;
+    metatorio_core::modules::check_beacon_channels(store, &machine.id, &config.beacons)
+        .map_err(RuntimeError::InvalidValue)
 }
 
 fn tower_limit(b: &BeaconConfig, limit: usize) -> Result<(), RuntimeError> {
@@ -1001,6 +950,16 @@ pub(crate) fn tower_edit(
             .enumerate()
             .map(|(i, b)| if i == index { next } else { b }),
     )?;
+    if next.count > old.count || next.beacon.id != old.beacon.id {
+        site.adding_beacon(
+            store,
+            next,
+            towers
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| (i != index).then_some(b)),
+        )?;
+    }
     let Some(slots) = known_slots(store, next) else {
         return Ok(());
     };

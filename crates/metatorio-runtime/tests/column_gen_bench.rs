@@ -11,6 +11,8 @@ mod budgets;
 mod partial_slots;
 #[path = "column_gen_bench/preserved_universe.rs"]
 mod preserved_universe;
+#[path = "column_gen_bench/scripted_beacons.rs"]
+mod scripted_beacons;
 #[path = "column_gen_bench/semantic_regressions.rs"]
 mod semantic_regressions;
 

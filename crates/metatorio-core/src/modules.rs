@@ -1,5 +1,5 @@
-//! Physical module installation limits. Each restriction applies to the
-//! device that actually contains a module, never to a nearby receiver.
+//! Module installation limits apply to the device containing the module.
+//! Tower interference is checked separately at the receiving machine.
 use crate::{BeaconConfig, IdWithQuality, ModuleConfig};
 use metatorio_data::{
     BeaconComponent, CraftingMachineComponent, EffectReceiver, MiningDrillComponent,
@@ -204,6 +204,7 @@ impl<'a> ModuleHost<'a> {
         }
         if !config.beacons.is_empty() && self.receiver().is_none_or(|r| r.uses_beacon_effects) {
             check_beacons(store, &config.beacons)?;
+            check_beacon_channels(store, &machine.id, &config.beacons)?;
         }
         Ok(())
     }
@@ -235,6 +236,42 @@ pub fn check_beacons(store: &PrototypeStore, beacons: &[BeaconConfig]) -> Result
     for b in beacons {
         total = total.checked_add(b.count).ok_or("插件塔总数溢出")?;
         b.check_modules(store, b.count)?;
+    }
+    Ok(())
+}
+
+/// Templates have no receiver. Resolve channels only when the actual machine
+/// is known, and leave unused tower rows on non-receiving machines inert.
+pub fn beacon_channel_rules<'a>(
+    store: &'a PrototypeStore,
+    machine: &str,
+) -> Option<&'a metatorio_data::profile::Restrictions> {
+    let rules = store.restrictions().filter(|r| r.has_beacon_channels())?;
+    let record = store.entity(machine)?;
+    let host = record
+        .component()
+        .map(|m| ModuleHost::Crafting(m, None))
+        .or_else(|| record.component().map(ModuleHost::Drill))?;
+    host.receiver()
+        .is_none_or(|r| r.uses_beacon_effects)
+        .then_some(rules)
+}
+
+/// Only the player's physical towers occupy channels. A scripted effect can
+/// change the distribution profile but adds no tower to this configuration.
+pub fn check_beacon_channels(
+    store: &PrototypeStore,
+    machine: &str,
+    beacons: &[BeaconConfig],
+) -> Result<(), String> {
+    if beacons.is_empty() || matches!(beacons, [tower] if tower.count <= 1) {
+        return Ok(());
+    }
+    if let Some(rules) = beacon_channel_rules(store, machine) {
+        rules.check_beacon_channels(
+            machine,
+            beacons.iter().map(|b| (b.beacon.id.as_str(), b.count)),
+        )?;
     }
     Ok(())
 }

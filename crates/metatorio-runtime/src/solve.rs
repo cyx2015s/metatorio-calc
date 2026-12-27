@@ -1145,9 +1145,12 @@ pub(crate) fn universe_candidates(
     use crate::document::{UniverseDocument, UniverseMechanicEntry};
     use metatorio_core::{LocatedMechanic, Location, OrbitalCargoMechanic};
     let universe_id = universe_doc.id;
-    if !recipes_only && project_doc.planning.preserve_existing_mechanics {
-        crate::validate::universe_profile(store, universe_doc, true, &[])?;
-    }
+    crate::validate::universe_profile(
+        store,
+        universe_doc,
+        !recipes_only && project_doc.planning.preserve_existing_mechanics,
+        &[],
+    )?;
     // 枚举完整候选集：每个已解锁行星的本地机制、太空机制以及各星球各品质物品的双向货运，
     // 再组装为统一的宇宙 LP 一次联合求解。
     let mut locations: Vec<Location> = store
@@ -1354,10 +1357,13 @@ fn plan_universe(
     let store = &snapshot.store;
     let universe_doc = &snapshot.universe_doc;
     crate::validate::indicators(store, universe_doc.budgets.iter().map(|b| &b.metric), true)?;
+    crate::validate::universe_profile(store, universe_doc, false, &[])?;
     if project_doc.planning.preserve_existing_mechanics {
         for entry in universe_doc.mechanics.iter().filter(|e| e.enabled) {
             if let LocatedMechanic::Local(local) = &entry.mechanic {
                 crate::validate::configured_machine(store, entry.id, &local.mechanic)?;
+            } else {
+                crate::validate::check_located_profile_row(store, entry.id, &entry.mechanic)?;
             }
         }
     }
@@ -1751,9 +1757,12 @@ pub(crate) fn enumerate_factory_candidates(
     let store = &snapshot.store;
     let project_doc = &snapshot.project_doc;
     let factory_doc = &snapshot.factory_doc;
-    if project_doc.planning.preserve_existing_mechanics {
-        crate::validate::factory_profile(store, factory_doc, true, &[])?;
-    }
+    crate::validate::factory_profile(
+        store,
+        factory_doc,
+        project_doc.planning.preserve_existing_mechanics,
+        &[],
+    )?;
     let mut candidates = crate::auto_plan::enumerate_with_inputs(
         store,
         context,
@@ -1859,6 +1868,7 @@ fn plan_factory(
     let project_doc = &snapshot.project_doc;
     let factory_doc = &snapshot.factory_doc;
     crate::validate::indicators(store, factory_doc.budgets.iter().map(|b| &b.metric), false)?;
+    crate::validate::factory_profile(store, factory_doc, false, &[])?;
     // In preserve mode every enabled row survives the commit, even if the
     // optimizer never uses its column. Do not wait for replay to reject it.
     if project_doc.planning.preserve_existing_mechanics {
@@ -2419,6 +2429,7 @@ pub(crate) fn build_factory_problem(
     game: &GameState,
     target: Flow,
 ) -> Result<FactoryProblem, RuntimeError> {
+    crate::validate::factory_profile(prototype, factory, false, &[])?;
     let all_sources = factory_source_prices(prototype, factory)?;
     let context = Context::new(prototype, game);
     let mut mech_by_id = HashMap::with_capacity(factory.mechanics.len());

@@ -91,7 +91,7 @@ export class MechanicFlowPages {
     }
     const offset = page.rows.push([index, id]) - 1;
     const flows = (await page.result)[offset];
-    if (flows == null) throw Error('机制不存在或位置已改变');
+    if (flows == null) throw Error('机制不存在、位置已改变或配置不兼容，请刷新并检查设备');
     return flows.map(([flow, amount]) => ({flow, amount: amount ?? NaN}));
   }
 }

@@ -4,6 +4,8 @@ use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_runtime::*;
 use serde_json::{Value, json};
 
+#[path = "machine_categories/channels.rs"]
+mod channels;
 #[path = "machine_categories/modules.rs"]
 mod modules;
 #[path = "machine_categories/review.rs"]

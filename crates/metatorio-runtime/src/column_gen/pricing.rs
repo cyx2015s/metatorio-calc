@@ -367,13 +367,13 @@ pub(super) fn enumerate_seed_and_groups(
                     return;
                 }
                 let mut beacon_effects = Vec::new();
-                if !beacons.is_empty() {
-                    ModuleConfig {
-                        modules: Vec::new(),
-                        beacons: beacons.clone(),
-                    }
-                    .for_each_beacon_effect(ctx, receiver, |effect| beacon_effects.push(effect));
-                }
+                ModuleConfig::visit_beacon_effects(
+                    ctx,
+                    Some(&family.machine.id),
+                    receiver,
+                    beacons,
+                    |effect| beacon_effects.push(effect),
+                );
                 let choices = family.choices();
                 let compile = |check: Option<(&Activity, Option<&Fuel>)>| -> Arc<[ComboCandidate]> {
                     let mut seen = HashSet::with_capacity(choices.len());
@@ -396,7 +396,7 @@ pub(super) fn enumerate_seed_and_groups(
                                 continue;
                             }
                         }
-                        // Match ModuleConfig::get_effect_for exactly, including the
+                        // Match ModuleConfig::get_effect_on exactly, including the
                         // addition order. A 1-ulp difference can split a heat grade.
                         let mut raw = Effect::default();
                         for (&effect, &count) in module_effects.iter().zip(choice.counts.iter()) {

@@ -247,6 +247,7 @@ pub fn expand_located_mechanic_with_costs(
     costs: &crate::document::OrbitalTransportCosts,
 ) -> Result<Vec<(SolverFlow<LocatedDualVar>, f64)>, String> {
     costs.validate()?;
+    crate::validate::check_located_profile_row(store, None, mechanic).map_err(|e| e.to_string())?;
     match mechanic {
         LocatedMechanic::Local(local) => {
             let (planet, surface) = environment_for(&local.location);
@@ -352,12 +353,20 @@ pub fn preview_universe(
         .mechanics
         .iter()
         .map(|entry| {
-            match expand_located_mechanic_with_costs(
-                store,
-                &base,
-                &entry.mechanic,
-                &project.settings.orbital_transport_costs,
-            ) {
+            let valid = if let LocatedMechanic::Local(local) = &entry.mechanic {
+                crate::validate::configured_machine(store, entry.id, &local.mechanic)
+                    .map_err(|e| e.to_string())
+            } else {
+                Ok(())
+            };
+            match valid.and_then(|()| {
+                expand_located_mechanic_with_costs(
+                    store,
+                    &base,
+                    &entry.mechanic,
+                    &project.settings.orbital_transport_costs,
+                )
+            }) {
                 Ok(variants) => {
                     let mut total = SolverFlow::default();
                     for (flow, _) in variants {
@@ -448,6 +457,7 @@ fn build_in_locations(
     accessibility: &metatorio_core::Accessibility,
     locations: BTreeSet<Location>,
 ) -> Result<UniverseProblem, String> {
+    crate::validate::universe_profile(store, universe, false, &[]).map_err(|e| e.to_string())?;
     let base = make_game_state_with_accessibility(store, project, accessibility);
     let mut flows: metatorio_core::AIndexMap<UniverseVarId, (SolverFlow<LocatedDualVar>, f64)> =
         metatorio_core::AIndexMap::default();

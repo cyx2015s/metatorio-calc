@@ -576,14 +576,22 @@ pub(crate) fn crafter_score(
     machine: &CraftingMachineComponent,
     entity: Option<&EntityComponent>,
     slots: usize,
+    recipe: &RecipeComponent,
+    scripted: Option<metatorio_data::types::Effect>,
 ) -> f64 {
     let area = entity
         .and_then(|e| e.collision_box.as_ref())
         .map_or(25.0, |bb| (bb.1.0 - bb.0.0).abs() * (bb.1.1 - bb.0.1).abs());
     let mut score = machine.crafting_speed / area;
-    if let Some(effect_receiver) = &machine.effect_receiver
-        && let Some(base) = &effect_receiver.base_effect
-    {
+    // An always-present script tower can change which machine survives
+    // the alternative limit. Apply the same per-recipe restrictions as in
+    // expansion. Preserve the existing ranking of unaffected machines.
+    let receiver = machine.effect_receiver.as_ref();
+    let baseline = scripted
+        .filter(|_| receiver.is_none_or(|r| r.uses_beacon_effects))
+        .map(|effect| metatorio_core::expand::recipe_effects(machine, recipe, 0., effect))
+        .or_else(|| receiver.and_then(|r| r.base_effect));
+    if let Some(base) = baseline {
         score *= 1.0 + base.speed;
         score *= 1.0 + (base.productivity * 2.0);
     }
@@ -1119,7 +1127,7 @@ pub fn recipe_unlocked(store: &PrototypeStore, accessible: &Accessibility, name:
     let Some(record) = store.get(PrototypeGroup::Recipe, name) else {
         // Missing mod prototypes are tolerated. A retired recipe is a known
         // prohibition, even if a milestone, fixed machine or technology names it.
-        return store.recipe_replacement(name).is_none();
+        return !store.recipe_retired(name);
     };
     let Some(recipe) = record.component::<RecipeComponent>() else {
         return true;
