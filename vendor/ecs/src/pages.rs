@@ -1,7 +1,9 @@
 //! A shared page table over packed rows. The table and the pages have
 //! independent ownership so a value edit never copies the key/index pages.
 use std::ops::{Index, IndexMut};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
+
+pub(crate) type TableId<T> = Weak<Vec<Arc<Vec<T>>>>;
 
 #[derive(Clone)]
 pub(crate) struct Pages<T, const N: usize> {
@@ -31,6 +33,10 @@ impl<T, const N: usize> Pages<T, N> {
     #[inline]
     pub fn get(&self, i: usize) -> Option<&T> {
         self.pages.get(i / N)?.get(i % N)
+    }
+
+    pub fn table_id(&self) -> TableId<T> {
+        Arc::downgrade(&self.pages)
     }
 
     pub fn shares_table(&self, other: &Self) -> bool {

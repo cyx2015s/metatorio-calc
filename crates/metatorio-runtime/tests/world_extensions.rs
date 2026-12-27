@@ -336,3 +336,66 @@ fn duplicating_subtrees_rekeys_files_and_remaps_only_internal_pins() {
         Some(&Pin(scope))
     );
 }
+
+#[test]
+fn a_replayed_component_uses_the_authored_snapshot_even_after_two_independent_clones() {
+    // A pure mapper need not obey composition: this value records which
+    // snapshot's handle was mapped directly to this owner for a displayed note.
+    #[derive(Clone, Debug, PartialEq)]
+    struct Origin {
+        target: Entity,
+        previous: Option<Entity>,
+    }
+    impl SessionComponent for Origin {
+        fn remap(&self, map: &EntityMap) -> Option<Self> {
+            map.get(self.target).map(|target| Self {
+                target,
+                previous: Some(self.target),
+            })
+        }
+    }
+    let mut base = session();
+    let (p, _, m) = entities(&base);
+    base.edit_components(&base.read_snapshot(), "实体来源", |edit| {
+        edit.set(
+            p,
+            Origin {
+                target: m,
+                previous: None,
+            },
+        )
+    })
+    .unwrap();
+    for enabled in [false, true, false] {
+        base.dispatch(change(MechanicListAction::SetEnabled {
+            mechanic: M,
+            enabled,
+        }))
+        .unwrap();
+    }
+    let first = base.clone();
+    let mut second = first.clone();
+    let (p2, _, m2) = entities(&second);
+    let from_first = Origin {
+        target: m2,
+        previous: Some(entities(&first).2),
+    };
+    assert_eq!(second.world().get::<Origin>(p2), Some(&from_first));
+    let pinned = second.read_snapshot();
+    for redo in [false, false, true, true] {
+        if redo {
+            second.redo().unwrap();
+        } else {
+            second.undo().unwrap();
+        }
+        assert_eq!(entities(&second).2, m2);
+        assert_eq!(
+            second.world().get::<Origin>(p2),
+            Some(&Origin {
+                target: m2,
+                previous: Some(m)
+            })
+        );
+        assert_eq!(pinned.world().get::<Origin>(p2), Some(&from_first));
+    }
+}

@@ -2,6 +2,8 @@
 //! checkpoint. Only session stamps are monotone. Transplant the current
 //! stamps of survivors and replay the exact invalidations of this edge.
 use super::*;
+use metatorio_ecs::Replay;
+use std::any::TypeId;
 
 fn carry<T: Clone + PartialEq + Send + Sync + 'static>(
     next: &mut World,
@@ -16,19 +18,65 @@ fn carry<T: Clone + PartialEq + Send + Sync + 'static>(
 }
 
 impl DocumentWorld {
+    pub(in crate::state) fn replay() -> Replay {
+        Replay::new([TypeId::of::<Changed>(), TypeId::of::<Dependencies>()])
+    }
+
     pub(in crate::state) fn restore(
         &self,
         live: &Self,
-        before: &Self,
-        after: &Self,
+        cursor: &Self,
+        replay: &mut Replay,
+        redo: bool,
         authored: u64,
         rev: u64,
     ) -> Self {
-        let (mut w, map) = self.w.restored_after(&live.w);
-        carry::<Changed>(&mut w, &live.w, &self.w);
-        carry::<Dependencies>(&mut w, &live.w, &self.w);
-        carry::<Defaults>(&mut w, &live.w, &self.w);
+        let (before, after) = if redo { (cursor, self) } else { (self, cursor) };
+        let mut root = live.root;
+        // A branch may carry a sparse map of field stamps that predates
+        // this command. Restoring just the authored entries would lose
+        // other keys after an owner was removed and revived.
+        if after
+            .w
+            .changed_pages::<Defaults>(&before.w)
+            .next()
+            .is_some()
+        {
+            *replay = Self::replay();
+        }
+        let w = replay.restore(&live.w, &cursor.w, &self.w, |w, map| {
+            if let Some(map) = map {
+                root = map.resolve(self.root);
+                carry::<Changed>(w, &live.w, &self.w);
+                carry::<Dependencies>(w, &live.w, &self.w);
+                carry::<Defaults>(w, &live.w, &self.w);
+            }
+            Self::restamp(w, before, after, authored, rev);
+            let Some(map) = map else { return };
+            for (_, id) in map.iter() {
+                if live.w.contains(id) {
+                    continue;
+                }
+                if w.get::<ProjectId>(id).is_some()
+                    || w.get::<FactoryId>(id).is_some()
+                    || w.get::<UniverseId>(id).is_some()
+                {
+                    invalidate(w, id, rev);
+                } else {
+                    w.insert(id, Changed(rev));
+                }
+            }
+        });
+        Self {
+            w,
+            root,
+            instance: live.instance,
+            issued: live.issued.clone(),
+            frames: OnceLock::new(),
+        }
+    }
 
+    fn restamp(w: &mut World, before: &Self, after: &Self, authored: u64, rev: u64) {
         for (e, stamp) in after.w.changed_pages::<Changed>(&before.w) {
             if stamp.0 == authored
                 && let Some(now) = w.counterpart(&after.w, e)
@@ -40,7 +88,7 @@ impl DocumentWorld {
             if (deps.inputs == authored || deps.solve == authored || deps.planning == authored)
                 && let Some(now) = w.counterpart(&after.w, e)
             {
-                let active = invalidation(&mut w, now);
+                let active = invalidation(w, now);
                 if deps.inputs == authored {
                     active.inputs = rev;
                 }
@@ -56,30 +104,10 @@ impl DocumentWorld {
             if let Some(now) = w.counterpart(&after.w, e) {
                 for (&key, &stamp) in &keys.0 {
                     if stamp == authored {
-                        set_default_revision(&mut w, now, key, rev);
+                        set_default_revision(w, now, key, rev);
                     }
                 }
             }
-        }
-        for (_, id) in map.iter() {
-            if live.w.contains(id) {
-                continue;
-            }
-            if w.get::<ProjectId>(id).is_some()
-                || w.get::<FactoryId>(id).is_some()
-                || w.get::<UniverseId>(id).is_some()
-            {
-                invalidate(&mut w, id, rev);
-            } else {
-                w.insert(id, Changed(rev));
-            }
-        }
-        Self {
-            w,
-            root: map.resolve(self.root),
-            instance: live.instance,
-            issued: live.issued.clone(),
-            frames: OnceLock::new(),
         }
     }
 

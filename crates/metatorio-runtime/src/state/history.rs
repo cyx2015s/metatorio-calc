@@ -19,10 +19,18 @@ struct Frame {
     row: Option<row::Address>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(super) struct History {
     frames: Vec<Frame>,
     cursor: usize,
+    replay: metatorio_ecs::Replay,
+}
+
+// The last replay is a disposable fast path, never part of history.
+impl PartialEq for History {
+    fn eq(&self, other: &Self) -> bool {
+        self.cursor == other.cursor && self.frames == other.frames
+    }
 }
 
 impl History {
@@ -37,6 +45,7 @@ impl History {
                 row: None,
             }],
             cursor: 0,
+            replay: DocumentWorld::replay(),
         }
     }
 
@@ -120,8 +129,9 @@ impl History {
         let before = &self.frames[later - 1];
         let revived = self.frames[next].world.restore(
             live,
-            &before.world,
-            &after.world,
+            &self.frames[self.cursor].world,
+            &mut self.replay,
+            redo,
             after.authored,
             revision,
         );

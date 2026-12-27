@@ -15,7 +15,7 @@ use sparse::SparseSet;
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 /// Components containing local entity handles opt into rekeying by using
 /// [World::insert_linked]. Return a replacement only for a changed value.
@@ -28,6 +28,7 @@ trait Column: Any + Send + Sync {
     fn fork(&self) -> Arc<dyn Column>;
     fn prepare_remove(&mut self, entity: Entity);
     fn rekey(&mut self, from: Entity, to: Entity);
+    fn replay(&self, from: &dyn Column, to: &dyn Column) -> Option<Arc<dyn Column>>;
     fn has_links(&self) -> bool;
     fn relink(&mut self, map: &EntityMap);
     fn copy_row(&mut self, from: Entity, to: Entity, links: &EntityMap);
@@ -60,6 +61,11 @@ impl<T: Clone + Send + Sync + 'static> Column for SparseSet<T> {
 
     fn rekey(&mut self, from: Entity, to: Entity) {
         SparseSet::rekey(self, from, to);
+    }
+    fn replay(&self, from: &dyn Column, to: &dyn Column) -> Option<Arc<dyn Column>> {
+        let from = (from as &dyn Any).downcast_ref::<Self>()?;
+        let to = (to as &dyn Any).downcast_ref::<Self>()?;
+        Some(Arc::new(self.replay_values(from, to)?))
     }
     fn has_links(&self) -> bool {
         self.remap.is_some()
@@ -96,6 +102,93 @@ pub struct World {
     members: Membership,
     indices: Arc<HashMap<TypeId, usize, hash::TypeIdHasher>>,
     columns: Arc<Vec<Arc<dyn Column>>>,
+}
+
+// An edit detaches at least one of these two tables, even if only Weak
+// observers are left. Retaining a Weak also rules out address recycling.
+#[derive(Clone, Debug)]
+struct Snapshot {
+    columns: Weak<Vec<Arc<dyn Column>>>,
+    slots: pages::TableId<entity::EntitySlot>,
+}
+impl Snapshot {
+    fn of(w: &World) -> Self {
+        Self {
+            columns: Arc::downgrade(&w.columns),
+            slots: w.ids.slot_id(),
+        }
+    }
+    fn matches(&self, w: &World) -> bool {
+        self.columns.as_ptr() == Arc::as_ptr(&w.columns) && self.slots.ptr_eq(&w.ids.slot_id())
+    }
+}
+
+/// Optional acceleration for restoring a sequence of checkpoints. Holds
+/// weak identities, never a second copy of a component or a surviving key.
+#[derive(Clone, Debug)]
+pub struct Replay {
+    local: Box<[TypeId]>,
+    last: Option<(Snapshot, Snapshot)>,
+}
+
+impl Replay {
+    /// Local components (e.g. edit stamps) stay on surviving entities
+    /// during value-only moves. The caller carries them on a full restore.
+    pub fn new(local: impl Into<Box<[TypeId]>>) -> Self {
+        Self {
+            local: local.into(),
+            last: None,
+        }
+    }
+
+    /// Restore a checkpoint and invoke the caller's session adjustments.
+    /// Some(map) denotes a full [World::restored_after], even when empty.
+    /// None means all live handles and local columns are already in place.
+    /// Editing any other column or the entity layout disables reuse.
+    pub fn restore(
+        &mut self,
+        live: &World,
+        from: &World,
+        to: &World,
+        adjust: impl FnOnce(&mut World, Option<&EntityMap>),
+    ) -> World {
+        let (raw, map) = match self.values(live, from, to) {
+            Some(w) => (w, None),
+            None => {
+                let (w, map) = to.restored_after(live);
+                (w, Some(map))
+            }
+        };
+        let mut next = raw.clone();
+        adjust(&mut next, map.as_ref());
+        let clean = raw.ids.shares_slots(&next.ids)
+            && Arc::ptr_eq(&raw.indices, &next.indices)
+            && raw.indices.iter().all(|(ty, &i)| {
+                Arc::ptr_eq(&raw.columns[i], &next.columns[i]) || self.local.contains(ty)
+            });
+        self.last = clean.then(|| (Snapshot::of(to), Snapshot::of(&next)));
+        next
+    }
+
+    fn values(&self, live: &World, from: &World, to: &World) -> Option<World> {
+        let (checkpoint, current) = self.last.as_ref()?;
+        if !current.matches(live)
+            || !checkpoint.matches(from)
+            || !from.ids.shares_slots(&to.ids)
+            || !Arc::ptr_eq(&from.indices, &to.indices)
+        {
+            return None;
+        }
+        let mut next = live.clone();
+        for (&ty, &i) in from.indices.iter() {
+            let (a, b) = (&from.columns[i], &to.columns[i]);
+            if !Arc::ptr_eq(a, b) && !self.local.contains(&ty) {
+                let column = live.columns.get(i)?.replay(a.as_ref(), b.as_ref())?;
+                Arc::make_mut(&mut next.columns)[i] = column;
+            }
+        }
+        Some(next)
+    }
 }
 
 impl World {

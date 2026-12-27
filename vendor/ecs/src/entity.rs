@@ -41,7 +41,7 @@ pub(crate) struct EntityAllocator {
 }
 
 #[derive(Clone, Copy)]
-struct EntitySlot {
+pub(crate) struct EntitySlot {
     generation: u32,
     // The birth issuer never changes. The live owner is renewed when a
     // previously absent identity returns via history.
@@ -62,6 +62,14 @@ impl Clone for EntityAllocator {
 }
 
 impl EntityAllocator {
+    pub fn slot_id(&self) -> crate::pages::TableId<EntitySlot> {
+        self.slots.table_id()
+    }
+
+    pub fn shares_slots(&self, other: &Self) -> bool {
+        self.slots.shares_table(&other.slots)
+    }
+
     pub fn spawn(&mut self) -> Entity {
         let owner = *self.issuer.get_or_insert_with(AllocatorId::default);
         let index = if let Some(index) = self.free.pop() {

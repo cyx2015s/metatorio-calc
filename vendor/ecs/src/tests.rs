@@ -550,3 +550,75 @@ fn changed_pages_skip_shared_columns_and_detect_moved_tail_keys() {
             .any(|(e, _)| e == keys[255])
     );
 }
+
+#[test]
+fn replay_reuses_rekeyed_values_only_for_the_recorded_pair() {
+    let mut first = World::default();
+    let parent = first.spawn();
+    let child = first.spawn();
+    first.insert(child, Position(1));
+    first.insert(child, Velocity(2));
+    first.insert_linked(parent, Link(child));
+    let mut second = first.clone();
+    second.insert(child, Position(9));
+    let mut deleted = second.clone();
+    deleted.despawn(child);
+
+    let mut replay = Replay::new([TypeId::of::<Velocity>()]);
+    let current = replay.restore(&deleted, &deleted, &second, |w, map| {
+        let fresh = map.unwrap().get(child).unwrap();
+        w.insert(fresh, Velocity(3));
+    });
+    let fresh = current.get::<Link>(parent).unwrap().0;
+    let previous = replay.clone().restore(&current, &second, &first, |_, map| {
+        assert!(map.is_none());
+    });
+    assert_eq!(previous.get::<Position>(fresh), Some(&Position(1)));
+    assert_eq!(previous.get::<Velocity>(fresh), Some(&Velocity(3)));
+    assert_eq!(previous.get::<Link>(parent), Some(&Link(fresh)));
+    assert!(!previous.contains(child));
+
+    // A fork may differ only in a linked component or an empty slot.
+    let full = |_: &mut World, map: Option<&EntityMap>| assert!(map.is_some());
+    let mut branch = current.clone();
+    branch.insert_linked(parent, Link(parent));
+    let restored = replay.clone().restore(&branch, &second, &first, full);
+    assert_eq!(restored.get::<Link>(parent), Some(&Link(fresh)));
+    let mut branch = current.clone();
+    let extra = branch.spawn();
+    let restored = replay.clone().restore(&branch, &second, &first, full);
+    assert!(!restored.contains(extra));
+
+    let mut branch = second.clone();
+    branch.insert(child, Velocity(42));
+    replay.clone().restore(&current, &branch, &first, full);
+    let mut relinked = first.clone();
+    relinked.insert_linked(parent, Link(parent));
+    replay.clone().restore(&current, &second, &relinked, full);
+    let mut moved = first.clone();
+    moved.remove::<Position>(child);
+    moved.insert(parent, Position(10));
+    let restored = replay.restore(&current, &second, &moved, full);
+    assert_eq!(restored.get::<Position>(parent), Some(&Position(10)));
+    assert_eq!(restored.get::<Position>(fresh), None);
+}
+
+#[test]
+fn replay_rejects_a_divergent_adjustment_and_pins_no_payload() {
+    let mut original = World::default();
+    let e = original.spawn();
+    let retained = Arc::new(1);
+    original.insert(e, retained.clone());
+    original.insert(e, Position(1));
+    let mut next = original.clone();
+    next.insert(e, Position(5));
+    let mut replay = Replay::new([]);
+    let altered = replay.restore(&original, &original, &original, |w, _| {
+        w.insert(e, Arc::new(3));
+    });
+    let restored = replay.restore(&altered, &original, &next, |_, map| assert!(map.is_some()));
+    assert_eq!(restored.get::<Arc<i32>>(e), Some(&retained));
+    drop((restored, altered, original, next));
+    assert_eq!(Arc::strong_count(&retained), 1);
+    drop(replay);
+}

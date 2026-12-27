@@ -129,6 +129,28 @@ impl<T> SparseSet<T> {
 }
 
 impl<T: Clone> SparseSet<T> {
+    // Restoring a checkpoint can change dense keys without changing the
+    // slot-to-dense index. Inserting/removing any member detaches that index.
+    pub fn replay_values(&self, from: &Self, to: &Self) -> Option<Self> {
+        let (Dense::Paged(current), Dense::Paged(previous)) = (&self.components, &from.components)
+        else {
+            return None;
+        };
+        if self.remap.is_some()
+            || from.remap.is_some()
+            || to.remap.is_some()
+            || !current.shares_table(previous)
+            || !Arc::ptr_eq(&self.sparse, &from.sparse)
+            || !Arc::ptr_eq(&from.sparse, &to.sparse)
+        {
+            return None;
+        }
+        Some(Self {
+            components: to.components.clone(),
+            ..self.clone()
+        })
+    }
+
     pub fn rekey(&mut self, from: Entity, to: Entity) {
         let dense = self.dense_index(from).expect("live key in member column");
         *self.entities.value_mut(dense) = to;
