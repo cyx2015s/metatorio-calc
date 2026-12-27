@@ -152,20 +152,37 @@ impl Replay {
         to: &World,
         adjust: impl FnOnce(&mut World, Option<&EntityMap>),
     ) -> World {
-        let (raw, map) = match self.values(live, from, to) {
+        if live.ids.shares_slots(&to.ids) {
+            // No rekeying to amortize. Restore as cheaply as cloning the
+            // frame, including the caller's usual full stamp adjustment.
+            self.last = None;
+            let mut next = to.clone();
+            adjust(&mut next, Some(&EntityMap::default()));
+            return next;
+        }
+        let (mut next, map) = match self.values(live, from, to) {
             Some(w) => (w, None),
             None => {
                 let (w, map) = to.restored_after(live);
                 (w, Some(map))
             }
         };
-        let mut next = raw.clone();
+        // Keep the layout and non-local column identities alive during
+        // adjustment. Pinning the entire World would copy the freshly
+        // rekeyed stamp pages a second time when reviving a large subtree.
+        let slots = next.ids.slot_id();
+        let indices = next.indices.clone();
+        let protected: Vec<_> = indices
+            .iter()
+            .filter(|(ty, _)| !self.local.contains(ty))
+            .map(|(_, &i)| (i, next.columns[i].clone()))
+            .collect();
         adjust(&mut next, map.as_ref());
-        let clean = raw.ids.shares_slots(&next.ids)
-            && Arc::ptr_eq(&raw.indices, &next.indices)
-            && raw.indices.iter().all(|(ty, &i)| {
-                Arc::ptr_eq(&raw.columns[i], &next.columns[i]) || self.local.contains(ty)
-            });
+        let clean = slots.ptr_eq(&next.ids.slot_id())
+            && Arc::ptr_eq(&indices, &next.indices)
+            && protected
+                .iter()
+                .all(|(i, column)| Arc::ptr_eq(column, &next.columns[*i]));
         self.last = clean.then(|| (Snapshot::of(to), Snapshot::of(&next)));
         next
     }
