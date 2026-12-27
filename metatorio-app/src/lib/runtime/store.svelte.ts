@@ -707,14 +707,17 @@ class RuntimeStore {
     if (action === "redo" && !this.history.can_redo) return;
     const cursor = {session: this.session, revision: this.publishedRevision};
     const result = await this.commitDispatch(() => dispatch({scope: "history", action}, cursor), "banner");
-    // A single history step advances by one. If another write won the race
-    // while effects ran, the host may already report the newer stack head.
     // A session-only step does not request a document selection change.
-    if (result.changed && result.history.focus && cursor.session === this.session
-        && result.revision === cursor.revision + 1
-        && result.revision === this.publishedRevision && result.revision === this.revision) {
+    if (result.history.focus && cursor.session === this.session && this.isCurrentStep(cursor.revision, result)) {
       await this.applyHistoryFocus(result.history.focus);
     }
+  }
+
+  // A later commit can update the host's reported revision while this
+  // command runs its effects. Only follow the original single publication.
+  private isCurrentStep(base: number, result: DispatchResult): boolean {
+    return result.changed && result.revision === base + 1
+      && result.revision === this.publishedRevision && result.revision === this.revision;
   }
 
   /** 撤销/重做后把选中态落到受影响对象上（删除类则落回第一个项目）。 */
@@ -1305,10 +1308,8 @@ class RuntimeStore {
 
   // ── 项目 / 工厂 ─────────────────────────────────────────────────
 
-  async newProject(name: string): Promise<void> {
-    const result = await this.send({ scope: "application", action: { "new-project": { name } } });
-    const project = result.created.projects[0];
-    if (project != null) await this.selectProject(project);
+  newProject(name: string): Promise<void> {
+    return this.createAndSelect({ scope: "application", action: { "new-project": { name } } });
   }
 
   /** 关闭项目：decision = "discard"（不保存关闭）| "save"（先保存再关闭）。 */
@@ -1331,24 +1332,51 @@ class RuntimeStore {
 
   async addFactory(name: string, expected?: EditGuard): Promise<void> {
     const project = expected?.project ?? this.requireProject();
-    const result = await this.send({
+    return this.createAndSelect({
       scope: "project",
       action: { project, action: { "add-factory": { name, template: "empty" } } },
     }, expected);
-    const created = result.created.factories[0];
-    if (project === this.selectedProjectId && this.selectedProject?.factories.some(f => f.id === created)) {
-      await this.selectFactory(created);
-    }
   }
 
   async addUniverse(name: string, expected?: EditGuard): Promise<void> {
     const project = expected?.project ?? this.requireProject();
-    const result = await this.send({
+    return this.createAndSelect({
       scope: "project",
       action: { project, action: { "add-universe": { name } } },
     }, expected);
+  }
+
+  cloneFactory({ project, factory, kind }: MechanicScope, expected?: EditGuard): Promise<void> {
+    const action: ProjectAction = kind === "universe"
+      ? { "clone-universe": { universe: factory } }
+      : { "clone-factory": { factory } };
+    return this.createAndSelect({ scope: "project", action: { project, action } }, expected);
+  }
+
+  private async createAndSelect(
+    message: Extract<AppMessage, { scope: "application" | "project" }>, expected?: EditGuard,
+  ): Promise<void> {
+    // A local tab switch (including A → B → A) need not publish a new document.
+    const owner = this.settingsOwner;
+    const base = this.publishedRevision;
+    const result = await this.send(message, expected);
+    if (owner !== this.settingsOwner || !this.isCurrentStep(base, result)) return;
+    if (message.scope === "application") {
+      const id = result.created.projects[0];
+      if (this.document?.projects.some(p => p.id === id)) await this.selectProject(id);
+      return;
+    }
+    const { project, action } = message.action;
+    if (project !== owner.project || typeof action === "string") return;
+    if ("add-factory" in action || "clone-factory" in action) {
+      const id = result.created.factories[0];
+      if (this.selectedProject?.factories.some(f => f.id === id)) await this.selectFactory(id);
+      return;
+    }
     const created = result.created.universes[0];
-    if (project !== this.selectedProjectId || !this.selectedProject?.universes.some(u => u.id === created)) return;
+    if (!this.selectedProject?.universes.some(u => u.id === created)) return;
+    if ("clone-universe" in action) return this.selectUniverse(created);
+    // A new empty universe has nothing to solve yet.
     this.previousFactoryId = this.selectedFactoryId;
     this.selectedUniverseId = created;
     this.selectedFactoryId = this.selectedMechanic = null;
@@ -1691,28 +1719,6 @@ class RuntimeStore {
 
   setStrictSink(strict: boolean, scope: MechanicScope): Promise<DispatchResult> {
     return this.send(scopeMessage(scope, { "set-strict-sink": { strict } }));
-  }
-
-  /** 克隆工厂（整份追加为新工厂）。 */
-  async cloneFactory({ project, factory, kind }: MechanicScope, expected?: EditGuard): Promise<void> {
-    if (kind === "universe") {
-      const result = await this.send({
-        scope: "project",
-        action: { project, action: { "clone-universe": { universe: factory } } },
-      }, expected);
-      if (this.selectedProjectId === project) {
-        await this.selectUniverse(result.created.universes.at(-1) ?? factory);
-      }
-      return;
-    }
-    const result = await this.send({
-      scope: "project",
-      action: { project, action: { "clone-factory": { factory } } },
-    }, expected);
-    if (this.selectedProjectId === project) {
-      const created = result.created.factories[0];
-      if (this.selectedProject?.factories.some(f => f.id === created)) await this.selectFactory(created);
-    }
   }
 
   // ── 目标 ────────────────────────────────────────────────────────

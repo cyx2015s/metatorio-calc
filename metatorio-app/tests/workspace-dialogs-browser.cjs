@@ -177,7 +177,7 @@ async function environmentControls(browser, url) {
     project.factories.push({ ...structuredClone(factory), id: 3, name: '另一个工厂' });
     project.universes = [{ id: 2, name: '同号宇宙', mechanics: [], targets: [], external_inputs: [],
       target_expressions: [], strict_source: true, strict_sink: true }];
-    const probe = window.probe = { revision: 1, game: 5, requests: [] };
+    const probe = window.probe = { revision: 1, game: 5, requests: [], solves: [], nextId: 20 };
     api.invoke = async (command, args) => {
       if (command === 'catalog_index') {
         const index = structuredClone(await invoke(command, args));
@@ -190,10 +190,13 @@ async function environmentControls(browser, url) {
         ...await invoke(command, args), revision: probe.revision, context_generations: [[1, probe.game]],
         solve_generations: window.__scopeVersions(doc, probe.revision),
       };
-      if (command === 'solve_universe') return {
-        project: 1, universe: 2, revision: probe.revision, report: { context_generation: probe.game },
-        status: { solved: { cost: 0, mechanics: [], flows: [] } },
-      };
+      if (command === 'solve_universe') {
+        probe.solves.push(args.universe);
+        return {
+          project: 1, universe: args.universe, revision: probe.revision, report: { context_generation: probe.game },
+          status: { solved: { cost: 0, mechanics: [], flows: [] } },
+        };
+      }
       const action = args?.message?.action?.action;
       if (command !== 'dispatch' || !action || action.solve) return invoke(command, args);
       probe.requests.push(structuredClone(args));
@@ -208,6 +211,34 @@ async function environmentControls(browser, url) {
         throw Error('延迟拒绝');
       }
       if (probe.reject) throw Error('约束写入失败');
+      if (args.message.scope === 'project') {
+        const [key, options] = Object.entries(action)[0];
+        const table = key.endsWith('universe') ? 'universes' : 'factories';
+        const rows = project[table], id = probe.nextId++;
+        const source = rows.find(row => row.id === (options.factory ?? options.universe)) ?? rows[0];
+        rows.push({ ...structuredClone(source), id, name: options.name ?? '副本' + id });
+        const result = { revision: ++probe.revision, changed: true, created: { [table]: [id] },
+          commands: [], history: { can_undo: true, can_redo: false } };
+        if (probe.delay) {
+          probe.delay = false;
+          await new Promise(resolve => {
+            probe.finish = change => {
+              delete probe.finish;
+              if (change === 'undo') {
+                rows.pop();
+                ++probe.revision;
+              } else if (change === 'newer') {
+                // A concurrent write while the host runs command effects can
+                // replace the receipt's revision with the current stack head.
+                project.name += '!';
+                result.revision = ++probe.revision;
+              }
+              resolve();
+            };
+          });
+        }
+        return result;
+      }
       if (action.context) {
         const row = project.factories.find(f => f.id === local);
         Object.assign(row.settings, Object.values(action.context)[0]);
@@ -299,6 +330,63 @@ async function environmentControls(browser, url) {
       }
     }
   }
+  await delayedCreations(page);
   assert.deepEqual(errors, []);
   await page.close();
+}
+
+async function delayedCreations(page) {
+  const button = name => page.getByRole('button', { name, exact: true });
+  const selection = () => page.evaluate(() => {
+    const r = window.probe.runtime;
+    return [r.selectedFactoryId, r.selectedUniverseId];
+  });
+
+  // A real context menu on a sibling tab may clone a non-active factory.
+  await page.evaluate(() => {
+    window.probe.delay = true;
+    return window.probe.runtime.selectFactory(2);
+  });
+  await button('同号宇宙').click({ button: 'right' });
+  await button('克隆宇宙工厂').click();
+  await page.waitForFunction(() => !!window.probe.finish);
+  await page.evaluate(() => window.probe.finish('undo'));
+  await page.waitForFunction(() => !window.probe.runtime.busy);
+  assert.deepEqual(await selection(), [2, null], 'never switch to a vanished clone');
+  assert.equal(await page.evaluate(() => window.probe.solves.includes(20)), false, 'no ghost solve');
+
+  for (const [kind, stale, wanted] of [
+    ['clone-factory', 'switch', [null, 2]],
+    ['clone-universe', 'aba', [2, null]],
+    ['add-universe', 'switch', [null, 2]],
+    ['add-factory', 'newer', [2, null]],
+  ]) {
+    const committed = await page.evaluate(async ({ kind, stale }) => {
+      const probe = window.probe, r = probe.runtime;
+      await r.selectFactory(2);
+      probe.delay = true;
+      const op = kind === 'add-factory' ? r.addFactory('新工厂')
+        : kind === 'add-universe' ? r.addUniverse('新宇宙')
+        : r.cloneFactory({ project: 1, factory: 2, kind: kind === 'clone-universe' ? 'universe' : undefined });
+      if (stale !== 'newer') await r.selectUniverse(2);
+      if (stale === 'aba') await r.selectFactory(2);
+      probe.finish(stale);
+      await op;
+      const rows = kind.endsWith('universe') ? r.selectedProject.universes : r.selectedProject.factories;
+      return rows.some(row => row.id === probe.nextId - 1);
+    }, { kind, stale });
+    assert.equal(committed, true, kind + ' still publishes the document');
+    assert.deepEqual(await selection(), wanted, kind + ' preserves the current selection');
+  }
+
+  const fresh = await page.evaluate(async () => {
+    const p = window.probe, r = p.runtime;
+    await r.cloneFactory({ project: 1, factory: 3 });
+    const factory = r.selectedFactoryId;
+    await r.addUniverse('空宇宙');
+    const empty = r.selectedUniverseId;
+    await r.cloneFactory({ project: 1, factory: 2, kind: 'universe' });
+    return [factory, empty, r.selectedUniverseId, p.solves.includes(empty), p.solves.includes(r.selectedUniverseId)];
+  });
+  assert.deepEqual(fresh, [25, 26, 27, false, true], 'only the populated clone requests an immediate solve');
 }

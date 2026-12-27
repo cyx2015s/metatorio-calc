@@ -55,6 +55,7 @@ async function seed(page, count, withHeat = false) {
   for(const [name,localized_name] of Object.entries(names)) for(const kind of ['item','entity','recipe','machine','module','fluid','quality','beacon','mining-machine','generator','boiler','reactor','solar-panel','accumulator','tile','resource']) index.entries.push({kind,name,localized_name,group:'test',subgroup:'test',icon_type:kind==='fluid'?'fluid':'item',module_slots:3,categories:['crafting','basic-solid'],fuel_categories:[],fuel_value_j:null,technology_base_level:0,technology_max_level:null});
   for(const entry of index.entries) if(entry.kind==='tile') {entry.tile={fluid:entry.name==='water'?'water':null,destroys_dropped_items:entry.name==='lava'}; if(entry.name==='water') entry.localized_name='湖面';}
   const history={can_undo:false,can_redo:false};
+  let creationRevision=0;
   // A static fixture has one initial stamp. Scenarios that mutate numerical
   // inputs publish their own advancing generations.
   window.__scopeVersions=(document,stamp=0)=>({
@@ -83,7 +84,7 @@ async function seed(page, count, withHeat = false) {
     if(command==='sync_document') {
      // One publication owns both the history cursor and the displayed rows.
      const document=structuredClone(doc);
-     return {session:'browser',revision:0,history,dirty_projects: [], project_paths: [], offline_generations:[],context_generations:[],
+     return {session:'browser',revision:creationRevision,history,dirty_projects: [], project_paths: [], offline_generations:[],context_generations:[],
        solve_generations:window.__scopeVersions(document),update:{kind:'full',document}};
     }
     if(command==='list_contexts') return {active:'test',contexts:[ctx]};
@@ -148,7 +149,7 @@ async function seed(page, count, withHeat = false) {
       created.id=id; created.name=args.message.action['new-project'].name;
       created.factories=[{...structuredClone(project.factories[0]),id:id+1,mechanics:[],targets:[],external_inputs:[],target_expressions:[]}];
       doc.projects.push(created);
-      return {revision:1,changed:true,created:{projects:[id],factories:[id+1]},commands:[],history};
+      return {revision:++creationRevision,changed:true,created:{projects:[id],factories:[id+1]},commands:[],history};
      }
      const action=args.message.action?.action;
      if(action?.['mechanic-list']?.['set-enabled']) {const a=action['mechanic-list']['set-enabled']; mechanics.find(m=>m.id===a.mechanic).enabled=a.enabled;}
