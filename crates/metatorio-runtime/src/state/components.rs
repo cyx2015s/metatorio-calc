@@ -4,6 +4,7 @@ use super::*;
 use metatorio_ecs::World;
 pub use metatorio_ecs::{Entity, EntityMap};
 use read::ReadSnapshot;
+use std::any::TypeId;
 
 /// Opt in with a type owned by the extension. The orphan rules prevent
 /// consumers from opting in built-in columns such as [Enabled] or [ChildOf].
@@ -23,11 +24,17 @@ pub trait SessionComponent: Clone + PartialEq + Send + Sync + 'static {
     }
 }
 
+type ChangedKey = fn(&World, &World, Entity) -> bool;
+
+fn changed<T: SessionComponent>(before: &World, after: &World, id: Entity) -> bool {
+    before.get::<T>(id) != after.get::<T>(id)
+}
+
 /// Write only the caller's component types. The World and all joins are
 /// readable, but entity lifetime, stable IDs and solver inputs are protected.
 pub struct ComponentEdit<'a> {
     world: &'a mut World,
-    changed: bool,
+    touched: HashMap<(TypeId, Entity), ChangedKey>,
 }
 
 impl ComponentEdit<'_> {
@@ -47,7 +54,7 @@ impl ComponentEdit<'_> {
         self.check(id)?;
         if self.world.get::<T>(id) != Some(&value) {
             self.world.insert_mapped(id, value, T::remap);
-            self.changed = true;
+            self.touched.insert((TypeId::of::<T>(), id), changed::<T>);
         }
         Ok(())
     }
@@ -55,7 +62,7 @@ impl ComponentEdit<'_> {
         self.check(id)?;
         if self.world.get::<T>(id).is_some() {
             self.world.remove::<T>(id);
-            self.changed = true;
+            self.touched.insert((TypeId::of::<T>(), id), changed::<T>);
         }
         Ok(())
     }
@@ -64,7 +71,7 @@ impl ComponentEdit<'_> {
 impl RuntimeState {
     /// Atomically attach or update session data on existing document entities.
     /// A stale base is rejected before invoking the extension. Only a successful
-    /// edit publishes a new revision. It participates in the same history as
+    /// edit with a net change publishes a new revision. It participates in the same history as
     /// document actions, without dirtying files or invalidating any solve.
     ///
     /// Use a registered setting for project data which must survive file I/O.
@@ -82,10 +89,16 @@ impl RuntimeState {
         let mut edit = self.transaction();
         let mut batch = ComponentEdit {
             world: edit.ecs_mut(),
-            changed: false,
+            touched: HashMap::new(),
         };
         apply(&mut batch)?;
-        if !batch.changed {
+        // A batch can undo its own writes. Compare only the final values
+        // of the touched keys before committing a new history branch.
+        let changed = batch
+            .touched
+            .iter()
+            .any(|(&(_, id), compare)| compare(base.world(), batch.world, id));
+        if !changed {
             return edit.state.finish(Outcome::none());
         }
         edit.publish(label).finish(Outcome::meta_without_project())

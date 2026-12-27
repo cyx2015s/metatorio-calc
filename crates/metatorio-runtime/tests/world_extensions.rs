@@ -123,6 +123,72 @@ fn metadata_is_undoable_without_dirtying_files_or_invalidating_solve() {
 }
 
 #[test]
+fn a_successful_batch_with_no_net_change_keeps_the_branch_and_the_original_frame() {
+    let mut s = session();
+    annotate(&mut s);
+    let (_, f, m) = entities(&s);
+    s.dispatch(change(MechanicListAction::SetEnabled {
+        mechanic: M,
+        enabled: false,
+    }))
+    .unwrap();
+    s.undo().unwrap();
+    let before = s.read_snapshot();
+    let history = s.history_status();
+    assert!(history.can_redo);
+    let result = s
+        .edit_components(&before, "临时标注", |edit| {
+            edit.set(f, Caption("tmp".into()))?;
+            edit.remove::<Caption>(f)?;
+            edit.remove::<Pin>(f)?;
+            edit.set(f, Pin(m))?;
+            edit.set(m, Caption("new".into()))?;
+            assert_eq!(edit.world().get::<Caption>(m).unwrap().0, "new");
+            edit.set(m, Caption("panel".into()))
+        })
+        .unwrap();
+    assert!(!result.changed && result.commands.is_empty());
+    assert_eq!(result.history, history);
+    assert!(before.is_current(&s));
+    assert!(std::ptr::eq(
+        before.world().get::<Caption>(m).unwrap(),
+        s.world().get::<Caption>(m).unwrap(),
+    ));
+    assert!(s.redo().unwrap().changed);
+    assert!(
+        !s.world()
+            .get::<metatorio_runtime::state::Enabled>(m)
+            .unwrap()
+            .0
+    );
+    verify(&s);
+}
+
+#[test]
+fn a_real_component_change_survives_reversions_on_other_types_and_entities() {
+    let mut s = session();
+    annotate(&mut s);
+    let (_, f, m) = entities(&s);
+    let before = s.read_snapshot();
+    let result = s
+        .edit_components(&before, "工厂标注", |edit| {
+            edit.set(f, Caption("factory".into()))?;
+            edit.remove::<Pin>(f)?;
+            edit.set(f, Pin(m))?;
+            edit.remove::<Caption>(m)?;
+            edit.set(m, Caption("panel".into()))
+        })
+        .unwrap();
+    assert!(result.changed && result.commands.is_empty());
+    assert_eq!(s.revision, before.revision() + 1);
+    assert_eq!(s.world().get::<Caption>(f).unwrap().0, "factory");
+    verify(&s);
+    s.undo().unwrap();
+    assert!(s.world().get::<Caption>(f).is_none());
+    verify(&s);
+}
+
+#[test]
 fn a_failed_batch_drops_real_writes_and_preserves_redo_and_pinned_frames() {
     let mut s = session();
     annotate(&mut s);
