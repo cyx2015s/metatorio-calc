@@ -393,6 +393,33 @@ where
         false
     }
 
+    /// Target-only items never enter the balance map. Include them in the
+    /// diagnostic sets only when the equation requires one specific flow.
+    fn disconnected_targets(
+        &self,
+        present: impl Fn(&I) -> bool,
+        missing: &mut AIndexSet<I>,
+        excess: &mut AIndexSet<I>,
+    ) {
+        for target in &self.target {
+            let mut terms = target.coefficients.iter().filter(|(_, c)| **c != 0.);
+            if target.constant != 0.
+                && target.constant.is_finite()
+                && let Some((item, &coef)) = terms.next()
+                && coef.is_finite()
+                && terms.next().is_none()
+                && !present(item)
+            {
+                // Use signs directly. A ratio of unlike units could overflow.
+                if coef.is_sign_positive() == target.constant.is_sign_positive() {
+                    missing.insert(item.clone());
+                } else {
+                    excess.insert(item.clone());
+                }
+            }
+        }
+    }
+
     /// A target replaces the ordinary balance for each named item, including
     /// zero-weight members. Both LP assemblers must use the same membership.
     pub(crate) fn target_terms(&self) -> AIndexMap<I, Vec<(usize, f64)>> {
@@ -502,12 +529,22 @@ where
             item_to_constraint.insert(item_id.clone(), constraints.len() - 1);
         };
         let mut target_exprs = vec![crate::lp_model::Expression::default(); self.target.len()];
+        let mut disconnected = false;
         for (item, terms) in &targets_by_item {
             if let Some(balance) = item_balances.get(item) {
                 for &(index, coef) in terms {
                     target_exprs[index].add_scaled(coef, balance);
                 }
+            } else {
+                disconnected = true;
             }
+        }
+        if disconnected {
+            self.disconnected_targets(
+                |item| item_balances.contains_key(item),
+                &mut no_providers,
+                &mut no_consumers,
+            );
         }
         for (item_id, expr) in item_balances {
             // 污染这类「指标」完全不受约束：没有污染时吸收污染的建筑照样正常工作，
@@ -603,9 +640,14 @@ where
             *slot = None;
         }
         if self.flows.is_empty() && self.sources.is_empty() {
+            let (mut missing, mut excess) = (AIndexSet::default(), AIndexSet::default());
+            self.disconnected_targets(|_| false, &mut missing, &mut excess);
             return SolverSolution::NotSolved {
-                no_provider: vec![],
-                no_consumer: vec![],
+                no_provider: missing.into_iter().collect(),
+                no_consumer: excess
+                    .into_iter()
+                    .filter(|i| !self.sinks.contains_key(i))
+                    .collect(),
                 description: "没有可用的配方".to_string(),
             };
         }
@@ -1087,6 +1129,47 @@ mod tests {
             AIndexMap::default();
         let solution = SolverData::<&'static str, &'static str>::new_simple(target, flows).solve();
         assert!(matches!(solution, SolverSolution::NotSolved { .. }));
+    }
+
+    #[test]
+    fn unconnected_demands_have_directional_diagnostics_even_without_any_columns() {
+        for with_other_source in [false, true] {
+            let targets = [("power", 2.), ("waste", -1.), ("idle", 0.)];
+            let mut data = SolverData::<_, &str>::new_simple(
+                targets.into_iter().collect(),
+                AIndexMap::default(),
+            );
+            data.target.extend([
+                TargetSpec {
+                    constant: -1.,
+                    coefficients: [("ore", -1e-10), ("zero", 0.)].into_iter().collect(),
+                },
+                TargetSpec {
+                    constant: 3.,
+                    coefficients: [("a", 1.), ("b", 1.)].into_iter().collect(),
+                },
+                TargetSpec {
+                    constant: 1.,
+                    coefficients: [("power", 1.)].into_iter().collect(),
+                },
+            ]);
+            if with_other_source {
+                data.sources.insert("a", 1.);
+            }
+            let SolverSolution::NotSolved {
+                no_provider,
+                no_consumer,
+                ..
+            } = data.solve()
+            else {
+                panic!("disconnected targets must be infeasible");
+            };
+            assert_eq!(no_provider, ["power", "ore"]);
+            assert!(no_consumer.contains(&"waste"));
+            for key in ["b", "zero", "idle", "power", "ore"] {
+                assert!(!no_consumer.contains(&key));
+            }
+        }
     }
 
     #[test]
