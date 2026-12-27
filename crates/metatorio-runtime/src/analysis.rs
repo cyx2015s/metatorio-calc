@@ -206,7 +206,7 @@ fn analysis_error(e: ResolutionError) -> RuntimeError {
 
 #[derive(Default)]
 struct AnalysisSearch<'a> {
-    values: Option<&'a mut crate::auto_plan::RecipeValues>,
+    pricing: pricing::Rows<'a>,
     candidates: bool,
     planning_notices: Vec<String>,
 }
@@ -277,7 +277,12 @@ impl AnalysisSnapshot {
         } else {
             crate::auto_plan::Enumeration::physical_rows(quote)
         };
-        self.analyze_with(candidates, query, progress, &mut enumeration, None)
+        let pricing = if quote {
+            pricing::Rows::WithOffers
+        } else {
+            pricing::Rows::Current
+        };
+        self.analyze_with(candidates, query, progress, &mut enumeration, pricing)
             .map(|(report, _)| report)
     }
 
@@ -287,7 +292,7 @@ impl AnalysisSnapshot {
         query: &AnalysisQuery,
         mut progress: impl FnMut(usize, usize),
         enumeration: &mut crate::auto_plan::Enumeration,
-        values: Option<&mut crate::auto_plan::RecipeValues>,
+        pricing: pricing::Rows<'_>,
     ) -> Result<(AnalysisReport, metatorio_core::Accessibility), RuntimeError> {
         check_solve_cancelled()?;
         progress(0, 0);
@@ -317,7 +322,7 @@ impl AnalysisSnapshot {
         }
         let mut search = AnalysisSearch {
             candidates,
-            values,
+            pricing,
             ..Default::default()
         };
         let access = match self {
@@ -512,7 +517,7 @@ fn analyze<K: Key, R: ItemIdent>(
                 s,
                 current,
                 &metrics,
-                search.values,
+                search.pricing,
             )?)
         }
         AnalysisQuery::Frontier {

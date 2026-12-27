@@ -62,7 +62,7 @@ impl AnalysisSnapshot {
             &AnalysisQuery::RecipeLoss,
             progress,
             &mut enumeration,
-            Some(&mut values),
+            pricing::Rows::Indexed(&mut values),
         )?;
         Ok(RecipeQuotes {
             version: None,
@@ -82,7 +82,7 @@ impl AnalysisSnapshot {
             &AnalysisQuery::RecipeLoss,
             |i, _| progress(i, 2),
             &mut Enumeration::Physical,
-            None,
+            pricing::Rows::WithOffers,
         )?;
         check_solve_cancelled()?;
         progress(2, 2);

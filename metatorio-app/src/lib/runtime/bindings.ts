@@ -4518,7 +4518,7 @@ export type RecipePrice_Deserialize = {
 	/**  Opportunity cost of active extra constraints (possibly negative). */
 	budget_cost: number | null,
 	burden: number | null,
-	/**  None only for an additional column that references missing balance rows. */
+	/**  None for an additional column with a missing balance or an unpriced fuel route. */
 	reduced_cost?: number | null,
 	loss?: number | null,
 	status: RecipeStatus,
@@ -4540,7 +4540,7 @@ export type RecipePrice_Serialize = {
 	/**  Opportunity cost of active extra constraints (possibly negative). */
 	budget_cost: number | null,
 	burden: number | null,
-	/**  None only for an additional column that references missing balance rows. */
+	/**  None for an additional column with a missing balance or an unpriced fuel route. */
 	reduced_cost: number | null,
 	loss: number | null,
 	status: RecipeStatus,

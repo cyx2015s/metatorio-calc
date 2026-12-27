@@ -848,3 +848,6 @@ fn supporting_points_can_choose_different_directions_without_certifying_the_line
         assert_eq!(p.exchange, None);
     }
 }
+
+#[path = "burner_pollution/quotes.rs"]
+mod quotes;

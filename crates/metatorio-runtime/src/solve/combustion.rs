@@ -131,7 +131,8 @@ impl<R: ItemIdent + Copy> Inputs<R> {
         // Distinct quality or fuel rows may share exactly the same supply
         // key and multiplier. Keep the original rows for physical replay.
         let mut supplies = AIndexMap::<(K, u64), Vec<(R, f64)>>::default();
-        for (id, multiplier) in self.suppliers {
+        result.producers = self.suppliers;
+        for &(id, multiplier) in &result.producers {
             let Some((s, &power)) = problem.flows[&id]
                 .coefficients
                 .iter()
@@ -436,6 +437,9 @@ impl<K> Load<K> {
 /// sparse LP has been consumed. Never store a product of source × load IDs.
 #[derive(Debug)]
 pub(crate) struct Routing<K, R> {
+    // A quoted recipe can be the first emission-sensitive consumer.
+    // Retain the original sparse keys even if no private rows were needed.
+    pub producers: Vec<(R, f64)>,
     supplies: Vec<Vec<(R, f64)>>,
     loads: Vec<Vec<(R, f64)>>,
     draws: Vec<(R, usize, usize)>,
@@ -449,6 +453,7 @@ pub(crate) struct Routing<K, R> {
 impl<K, R> Default for Routing<K, R> {
     fn default() -> Self {
         Self {
+            producers: vec![],
             supplies: vec![],
             loads: vec![],
             draws: vec![],

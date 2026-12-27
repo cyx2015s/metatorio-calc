@@ -2,6 +2,8 @@
 //! is different from an absent balance row. A zero reduced cost is necessary,
 //! but not sufficient, for an unused column to participate in another optimum.
 
+mod fuel;
+
 use super::metrics::{Budget, BudgetRows, Columns, Key, Resource};
 use super::metrics::{Evaluator, Origin};
 use super::{AnalysisReport, AnalysisResult, BudgetUsage, RuntimeError};
@@ -89,7 +91,7 @@ pub struct RecipePrice {
     /// Opportunity cost of active extra constraints (possibly negative).
     pub budget_cost: f64,
     pub burden: f64,
-    /// None only for an additional column that references missing balance rows.
+    /// None for an additional column with a missing balance or an unpriced fuel route.
     pub reduced_cost: Option<f64>,
     pub loss: Option<f64>,
     pub status: RecipeStatus,
@@ -124,7 +126,17 @@ pub struct ValueTerm {
 struct FuelPrice {
     supply: Resource,
     multiplier: f64,
-    per_watt: f64,
+    per_watt: fuel::Bid,
+}
+
+/// How the caller will use the shadow prices. Only additional quotes
+/// need offers for grades that have no current emission-sensitive load.
+#[derive(Default)]
+pub(super) enum Rows<'a> {
+    #[default]
+    Current,
+    WithOffers,
+    Indexed(&'a mut RecipeValues),
 }
 
 pub(super) fn price<K: Key, R: ItemIdent>(
@@ -134,7 +146,7 @@ pub(super) fn price<K: Key, R: ItemIdent>(
     s: Sensitivity<K, R>,
     budgets: &[Budget],
     rows: &[BudgetRows],
-    mut book: Option<&mut RecipeValues>,
+    mut mode: Rows<'_>,
 ) -> Result<PriceReport, RuntimeError> {
     let fuels: std::sync::Arc<[_]> = routing
         .grades
@@ -142,14 +154,18 @@ pub(super) fn price<K: Key, R: ItemIdent>(
         .map(|(key, m, private)| FuelPrice {
             supply: key.resource(),
             multiplier: *m,
-            per_watt: s.prices.get(key).copied().unwrap_or_default()
-                + s.prices.get(private).copied().unwrap_or_default() / MW,
+            per_watt: fuel::Bid::Price(
+                s.prices.get(key).copied().unwrap_or_default()
+                    + s.prices.get(private).copied().unwrap_or_default() / MW,
+            ),
         })
         .collect();
+    let quote_fuels = matches!(mode, Rows::WithOffers) && !routing.producers.is_empty();
+    let mut converters = Vec::new();
     let weights: Vec<_> = budgets
         .iter()
         .zip(rows)
-        .filter(|_| !fuels.is_empty())
+        .filter(|_| !fuels.is_empty() || quote_fuels)
         .map(|(b, r)| {
             let price = r.max.map_or(0., |i| s.limits[i]) - r.min.map_or(0., |i| s.limits[i]);
             (price, Evaluator::new(&b.metric))
@@ -171,13 +187,18 @@ pub(super) fn price<K: Key, R: ItemIdent>(
         let Some(&(mechanic, origin)) = columns.0.get(id) else {
             continue;
         };
-        if let Some(values) = book.as_deref_mut() {
-            if matches!(origin.local(), Some((Mechanic::Recipe(_), _))) {
-                values.record(mechanic, amount, rc)?;
+        match origin.local() {
+            Some((Mechanic::Recipe(_), _)) => {}
+            Some((Mechanic::ItemFuel(_), _)) => {
+                if quote_fuels {
+                    converters.push((id, amount));
+                }
+                continue;
             }
-            continue;
+            _ => continue,
         }
-        if !matches!(origin.local(), Some((Mechanic::Recipe(_), _))) {
+        if let Rows::Indexed(values) = &mut mode {
+            values.record(mechanic, amount, rc)?;
             continue;
         }
         let nominal = routing.nominal(spec, model.data());
@@ -197,6 +218,13 @@ pub(super) fn price<K: Key, R: ItemIdent>(
             recipes.push(row);
         }
     }
+    // Additional quotes have to buy actual energy. Existing activities
+    // and the candidate LP retain the dual of the installed assignments.
+    let fuels = if quote_fuels {
+        fuel::offers(model.data(), &routing.producers, &s, &weights, &converters)?.into()
+    } else {
+        fuels
+    };
     let target_prices = model
         .data()
         .target
@@ -293,21 +321,31 @@ fn price_recipe<K: Key>(
 ) -> Result<Option<RecipePrice>, RuntimeError> {
     let mut chosen = None;
     let mut metered = false;
+    let mut unpriced = None;
     if !fuels.is_empty()
         && let Some((d, &raw)) = spec
             .coefficients
             .iter()
             .find(|(k, v)| **v < 0. && matches!(k.flow(), DualVar::ItemFuel { .. }))
         && let (Some(neutral), false) = lookup(d)
+        && (current.is_some() || fuels.iter().any(|f| f.multiplier != 1. && f.accepts(d)))
     {
-        let mut best = 0.;
+        // D in the current LP can be backed exclusively by non-neutral
+        // items. It is not itself a purchasable neutral grade.
+        let mut best = if current.is_none() { f64::INFINITY } else { 0. };
         let mut pollutant_cost = None;
         for fuel in fuels {
-            if d.location() != fuel.supply.location.as_ref()
-                || !fuel.supply.flow.supplies_burner(d.flow())
-            {
+            if !fuel.accepts(d) {
                 continue;
             }
+            let per_watt = match fuel.per_watt {
+                fuel::Bid::Price(p) => p,
+                fuel::Bid::Unavailable => continue,
+                fuel::Bid::Unknown => {
+                    chosen = None;
+                    break;
+                }
+            };
             metered = true;
             let base = match &pollutant_cost {
                 Some(value) => *value,
@@ -324,11 +362,19 @@ fn price_recipe<K: Key>(
             } else {
                 emission_cost(spec, fuel.multiplier, &lookup, budgets)?
             };
-            let delta = (-raw) * (fuel.per_watt - neutral) + (cost - base);
+            let delta = (-raw) * (per_watt - neutral) + (cost - base);
+            if !delta.is_finite() {
+                return Err(RuntimeError::InvalidValue(
+                    "燃料定价溢出，请调整单位".into(),
+                ));
+            }
             if delta < best {
                 best = delta;
-                chosen = Some((d, fuel));
+                chosen = Some((d, fuel, per_watt));
             }
+        }
+        if current.is_none() && chosen.is_none() {
+            unpriced = Some(d);
         }
     }
     // The LP replaces emissions with a load coordinate. Report these
@@ -340,7 +386,7 @@ fn price_recipe<K: Key>(
         physical
             .coefficients
             .sort_by_key(|k, _| matches!(k.flow(), DualVar::Pollution { .. }));
-        if let Some((_, fuel)) = chosen {
+        if let Some((_, fuel, _)) = chosen {
             for (key, v) in &mut physical.coefficients {
                 if matches!(key.flow(), DualVar::Pollution { .. }) {
                     *v *= fuel.multiplier;
@@ -362,7 +408,8 @@ fn price_recipe<K: Key>(
         origin,
         spec,
         |flow| match chosen {
-            Some((d, fuel)) if d == flow => (Some(fuel.per_watt), false),
+            _ if unpriced == Some(flow) => (None, true),
+            Some((d, _, price)) if d == flow => (Some(price), false),
             _ => lookup(flow),
         },
         valuation,
