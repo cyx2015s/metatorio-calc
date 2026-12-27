@@ -343,10 +343,26 @@ impl InspectionRegistry {
 fn decode(field: Binding, raw: &str) -> Result<SettingValue, RuntimeError> {
     let name = field.1.name();
     let json: serde_json::Value = crate::solve::strict_input(raw).map_err(|e| invalid(name, e))?;
-    let value = field.0.decode(&json).map_err(|e| invalid(name, e))?;
-    field.0.validate(&value)?;
+    let read = |source| {
+        let value = field.0.decode(source).map_err(|e| invalid(name, e))?;
+        field.0.validate(&value)?;
+        Ok::<_, RuntimeError>(value)
+    };
+    let value = read(&json)?;
     let saved = field.0.json(&value).map_err(|e| invalid(name, e))?;
     crate::solve::check_setting_fields(&json, &saved, name)?;
+    // A struct may fill omitted fields with a value that it cannot
+    // deserialize (e.g. a non-finite default encoded as null). Check the
+    // actual persisted shape before publishing either an edit or a binding.
+    // Canonical inputs already passed this exact reader above.
+    if saved != json {
+        let stored =
+            crate::solve::strict_input(&saved.to_string()).map_err(|e| invalid(name, e))?;
+        let restored = read(&stored)?;
+        if restored != value || field.0.json(&restored).map_err(|e| invalid(name, e))? != saved {
+            return Err(invalid(name, "补全默认值后无法无损保存"));
+        }
+    }
     Ok(value)
 }
 

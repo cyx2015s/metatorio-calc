@@ -755,3 +755,77 @@ fn inspector_controls_follow_the_declared_domain_not_the_default_literal() {
         assert_eq!(read(&r), Some(true));
     }
 }
+
+#[test]
+fn inspection_edits_and_rebinding_require_readable_serialized_defaults() {
+    fn missing() -> f64 {
+        f64::NAN
+    }
+
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    enum Display {
+        Off,
+        Chart {
+            #[serde(default = "missing")]
+            threshold: f64,
+        },
+        // A generated output field must not make the next open fail.
+        Cached {
+            #[serde(default)]
+            active: bool,
+            #[serde(skip_deserializing)]
+            derived: u32,
+        },
+        Summary {
+            #[serde(default)]
+            limit: u16,
+        },
+    }
+    struct Mode;
+    impl SettingField for Mode {
+        type Value = Display;
+        const DEFINITION: Definition<Display> =
+            Definition::new(KEY, "展示方式", SettingImpact::Display, || Display::Off);
+    }
+
+    let mut registry = InspectionRegistry::default();
+    registry.register::<Mode>().unwrap();
+    let mut r = Runtime::with_document_and_inspectors(doc(), registry.clone()).unwrap();
+    let set = |target, raw: &str| message(target, Action::Set { json: raw.into() });
+    let before = r.state().clone();
+    for raw in [r#"{"Chart":{}}"#, r#"{"Cached":{}}"#] {
+        for target in [None, Some(F), Some(U)] {
+            assert!(r.dispatch(set(target, raw)).is_err(), "{target:?}: {raw}");
+            assert_eq!(*r.state(), before);
+        }
+        // The same source must be recoverable without the plugin. Failed
+        // binding must not replace the opaque source or switch workspaces.
+        let mut file = doc();
+        file.projects[0].inspection_settings = serde_json::from_value(json!({KEY:raw})).unwrap();
+        let mut offline = Runtime::from_document(file).unwrap();
+        let pinned = offline.state().read_snapshot();
+        assert!(offline.attach_inspectors(&registry).is_err(), "{raw}");
+        assert!(pinned.is_current(offline.state()));
+        assert_eq!(
+            offline
+                .state()
+                .read_project(P)
+                .unwrap()
+                .inspection_settings()
+                .raw(KEY),
+            Some(raw)
+        );
+    }
+
+    // Ordinary omitted defaults still expand and reopen.
+    r.dispatch(set(Some(U), r#"{"Summary":{}}"#)).unwrap();
+    let saved = serde_json::to_string(&r.document_for_save(P).unwrap()).unwrap();
+    let reopened =
+        Runtime::with_document_and_inspectors(serde_json::from_str(&saved).unwrap(), registry)
+            .unwrap();
+    assert_eq!(
+        reopened.state().setting::<Mode>(P, Some(U)).unwrap(),
+        &Display::Summary { limit: 0 }
+    );
+}
