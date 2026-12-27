@@ -12,8 +12,8 @@ withBrowser({ port: 5214 }, async (browser, url) => {
    const local=(id,location)=>({id,enabled:true,mechanic:{type:'local',location,mechanic:structuredClone(p.factories[0].mechanics[0].mechanic)}});
    p.universes=[{id:7,name:'宇宙工厂',external_inputs:[],strict_source:true,strict_sink:false,mechanics:[local(101,planet('nauvis')),local(102,planet('fulgora')),{id:103,enabled:true,mechanic:{type:'rocket-export',location:planet('nauvis'),item:q('iron-plate')}}],targets:[{id:201,flow:{location:planet('nauvis'),flow:{Fluid:{name:'water',temperature:[15,100]}}},amount:1},{id:202,flow:{location:{kind:'space'},flow},amount:2}],target_expressions:[{id:301,constant:1,terms:[{id:401,flow:{location:planet('fulgora'),flow},coefficient:1},{id:402,flow:{location:{kind:'space'},flow},coefficient:2}]}]}];
    const u=p.universes[0],raw=window.__TAURI_INTERNALS__.invoke;let next=500,revision=0,inputs=0;
-   // A location edit followed by undo restores the exact rows under newer guards.
-   window.__undoLocation=()=>{revision+=2;inputs=revision;};
+   // A row edit followed by undo restores the exact rows under newer guards.
+   window.__undoRowEdit=()=>{revision+=2;inputs=revision;};
    window.__universeWrites=[];window.__universeSolves=0;window.__locationIcons=[];window.__pngExports=[];
    window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
     if(command==='sync_document') {
@@ -102,6 +102,10 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      }
      if(external.remove)u.external_inputs=u.external_inputs.filter(i=>i.id!==external.remove.input);
      const find=id=>u.mechanics.find(e=>e.id===id);
+     if(list?.clone || list?.remove || list?.['set-enabled']){
+      window.__listEdit={list,expected:args.expected};
+      if(args.expected?.revision!==revision)throw {code:'stale-edit',message:'机制已变更'};
+     }
      if(list?.['set-enabled']){const v=list['set-enabled'];find(v.mechanic).enabled=v.enabled;}
      if(a['set-mechanic-location']){
       window.__locationGuard=args.expected;
@@ -260,36 +264,65 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   assert.deepEqual(moduleWrite,{scope:'edit',action:{project:1,target:{universe:7},action:{mechanic:{mechanic:101,action:{module:{'remove-beacon-module':{beacon:0,module:0}}}}}}});
   assert.equal(await page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].factories)),ordinaryBeforeModuleEdit);
   await page.keyboard.press('Escape');
+  await waitFor(async()=>page.evaluate(()=>!!window.__publishedUniverse()));
   const solvesBefore=await page.evaluate(()=>window.__universeSolves);
+  const clickRevision=await page.evaluate(()=>window.__universeRevision());
   await card.getByRole('switch').click();
   await waitFor(async()=>page.evaluate(()=>window.__universeWrites.some(w=>w.action.action['mechanic-list']?.['set-enabled'])));
   await page.waitForTimeout(250);assert.equal(await page.evaluate(()=>window.__universeSolves),solvesBefore+1,'backend dispatch supplies result without timer-based duplicate solve');
+  assert.equal(await page.evaluate(()=>window.__listEdit.expected.revision),clickRevision,'direct toggle uses the click revision');
   const place=card.getByRole('button',{name:'机制地点',exact:true});
   const fulgora=page.getByRole('dialog',{name:'机制地点',exact:true}).getByRole('button',{name:'fulgora',exact:true});
   await waitFor(async()=>page.evaluate(()=>!!window.__publishedUniverse()));
-  await place.click();
-  const atOpen=await page.evaluate(async()=>{
+  const undoBehindMenu=()=>page.evaluate(async()=>{
     const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
     const guard=runtime.captureEdit(1);
-    window.__undoLocation();
+    window.__undoRowEdit();
     await runtime.refresh();
     return guard;
   });
-  await fulgora.click();
-  await page.waitForFunction(()=>window.__locationGuard!==undefined);
-  assert.deepEqual(await page.evaluate(()=>window.__locationGuard),atOpen,'the open menu must not rebase after undo');
-  await page.waitForFunction(async()=>{
+  const rejected=()=>page.waitForFunction(async()=>{
     const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
     return !runtime.busy && runtime.lastDiagnostic?.code==='stale-edit';
   });
+  await place.click();
+  const atOpen=await undoBehindMenu();
+  await fulgora.click();
+  await page.waitForFunction(()=>window.__locationGuard!==undefined);
+  assert.deepEqual(await page.evaluate(()=>window.__locationGuard),atOpen,'the open menu must not rebase after undo');
+  await rejected();
   assert.equal(await page.evaluate(()=>window.__publishedUniverse().mechanics[0].mechanic.location.name),'nauvis');
   await place.click();
   await fulgora.click();
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].mechanics[0].mechanic.location.name==='fulgora'));
   assert.equal(await page.evaluate(()=>window.__locationGuard.revision),atOpen.revision+2,'the reopened menu uses the new guard');
   await page.mouse.move(1200,80);await page.getByRole('tooltip').waitFor({state:'detached'});
-  await card.getByRole('button', {name: /^更多机制操作/}).click();
-  await page.getByRole('menuitem', {name: '克隆机制'}).click();
+  const more=row=>row.getByRole('button',{name:/^更多机制操作/});
+  const menuItem=name=>page.getByRole('menuitem',{name,exact:true});
+  await waitFor(async()=>page.evaluate(()=>!!window.__publishedUniverse()));
+  const rows=()=>page.evaluate(()=>window.__publishedUniverse()?.mechanics);
+  const initial=await rows();
+  for(const [action,label] of [['clone','克隆机制'],['remove','移除机制']]){
+    await more(card).click();
+    const expected=await undoBehindMenu();
+    await menuItem(label).click();
+    const edit=await page.evaluate(()=>window.__listEdit);
+    assert.deepEqual(edit,{list:{[action]:{mechanic:101}},expected},label+' must retain its opening guard');
+    await rejected();
+    assert.deepEqual(await rows(),initial,'stale menu did not change rows');
+  }
+  // Fresh openings rebind, including keyboard activation on the new row.
+  await more(card).click();
+  await menuItem('克隆机制').click();
+  await waitFor(async()=>(await page.locator('.mech-card').count())===4);
+  const copyId=(await rows()).at(-1).id;
+  await more(page.locator('[data-mechanic-id="'+copyId+'"]')).press('Enter');
+  await menuItem('移除机制').press('Enter');
+  await waitFor(async()=>(await page.locator('.mech-card').count())===3);
+  assert.deepEqual((await page.evaluate(()=>window.__listEdit)).list,{remove:{mechanic:copyId}});
+  assert.deepEqual(await rows(),initial);
+  await more(card).click();
+  await menuItem('克隆机制').click();
   await waitFor(async()=>(await page.locator('.mech-card').count())===4);
   const before=await page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].factories));
   await page.getByLabel('期望温度下限（℃）').fill('120');await page.getByLabel('期望温度下限（℃）').press('Tab');

@@ -3,16 +3,19 @@
   import { dismissHover } from "./hover-controller";
 
   type Action = { label: string; run: () => void; danger?: boolean };
-  let { label, actions, trigger, onOpenChange }: {
+  let { label, actions, trigger, onOpenChange, captureOnOpen = false }: {
     label: string;
     actions: () => Action[];
+    /** Bind mutation targets once per opening. View actions stay live by default. */
+    captureOnOpen?: boolean;
     trigger?: Snippet<[(event: MouseEvent) => void, boolean]>;
     onOpenChange?: (open: boolean) => void;
   } = $props();
 
-  let anchor = $state<HTMLButtonElement | null>(null);
+  let session = $state.raw<{ anchor: HTMLButtonElement; items?: Action[] } | null>(null);
+  const anchor = $derived(session?.anchor);
   let menu = $state<HTMLDivElement>();
-  let open = $derived(anchor !== null);
+  const open = $derived(session !== null);
 
   function portal(node: HTMLElement) {
     document.body.appendChild(node);
@@ -21,12 +24,15 @@
 
   function close(restoreFocus = false) {
     if (restoreFocus) anchor?.focus({ preventScroll: true });
-    anchor = null;
+    session = null;
   }
 
   function toggle(event: MouseEvent) {
     dismissHover();
-    anchor = open ? null : event.currentTarget as HTMLButtonElement;
+    session = open ? null : {
+      anchor: event.currentTarget as HTMLButtonElement,
+      items: captureOnOpen ? actions() : undefined,
+    };
   }
 
   let origin: DOMRect | undefined;
@@ -103,7 +109,7 @@
   <!-- 菜单挂在 body 上，在捕获阶段阻止上层弹窗将这次按下识别为外部点击。 -->
   <div use:portal bind:this={menu} role="menu" tabindex="-1" aria-label={label} class="quick-menu"
     onpointerdowncapture={(event) => event.stopPropagation()}>
-    {#each actions() as action}
+    {#each session?.items ?? actions() as action}
       <button type="button" role="menuitem" tabindex="-1" class:danger={action.danger}
         onclick={() => { close(true); action.run(); }}>{action.label}</button>
     {/each}

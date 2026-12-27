@@ -42,8 +42,6 @@
 
   const onPick = (kind: CatalogKind | 'beacon-module', a?: number, b?: number) => actions.pick(entry.id, kind, a, b);
   const onToggleEnabled = () => actions.commands.setMechanicEnabled(entry.id, !entry.enabled).catch(() => {});
-  const onRemove = () => actions.commands.removeMechanic(entry.id).catch(() => {});
-  const onClone = () => actions.commands.cloneMechanic(entry.id).catch(() => {});
   const onAddBeacon = () => actions.addBeacon(entry.id);
   const onPickFuel = () => actions.pickFuel(entry.id);
   $effect(() => {
@@ -194,11 +192,13 @@
   }
 
   function moreActions() {
-    const reveal = onRevealInNetwork;
+    const reveal = onRevealInNetwork, id = entry.id;
+    const scope = actions.commands.scope;
+    const commands = runtime.mechanicCommands(scope, runtime.captureEdit(scope.project));
     return [
-      ...(reveal ? [{ label: "在网络定位", run: () => reveal(entry.id) }] : []),
-      { label: "克隆机制", run: onClone },
-      { label: "移除机制", run: onRemove, danger: true },
+      ...(reveal ? [{ label: "在网络定位", run: () => reveal(id) }] : []),
+      { label: "克隆机制", run: () => commands.cloneMechanic(id).catch(() => {}) },
+      { label: "移除机制", run: () => commands.removeMechanic(id).catch(() => {}), danger: true },
     ];
   }
 
@@ -496,7 +496,7 @@
           aria-label={entry.enabled ? "停用机制" : "启用机制"} title={entry.enabled ? "已启用，点击停用" : "已停用，点击启用"} onclick={onToggleEnabled}>
           <span></span>
         </button>
-        <QuickMenu label={`更多机制操作 · ${primaryLabel || kindText}`} actions={moreActions} onOpenChange={(open) => menus.actions = open} />
+        <QuickMenu label={`更多机制操作 · ${primaryLabel || kindText}`} actions={moreActions} captureOnOpen onOpenChange={(open) => menus.actions = open} />
       </div>
     </div>
   </div>
