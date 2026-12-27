@@ -2654,6 +2654,9 @@ pub fn add_conversion_flows(
             }
         }
     }
+    let accepts_any_heat = seen.contains_key(&DualVar::FluidHeat {
+        filter: String::new(),
+    });
     for (name, temps) in &fluid_temps {
         for narrow in temps {
             for broad in temps {
@@ -2688,6 +2691,16 @@ pub fn add_conversion_flows(
                 .and_then(|record| record.component::<FluidComponent>())
                 .map(|fluid| fluid.heat_capacity().amount)
                 .unwrap_or(0.0);
+            // Cooling can be the only producer of this named heat, especially
+            // after an idle extractor has been removed from a plan. Expose it
+            // to an existing local wildcard balance through the usual one-way
+            // merge below, without creating a new outlet or a second edge.
+            if heat_capacity > 0.0 && accepts_any_heat {
+                seen.entry(DualVar::FluidHeat {
+                    filter: name.clone(),
+                })
+                .or_default();
+            }
             for &t1 in &fixed {
                 for &t2 in &fixed {
                     // **只保留降温**（t2 < t1）：把显热排进 FluidHeat。

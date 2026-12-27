@@ -284,6 +284,8 @@ fn preserve_existing(rt: &mut Runtime) {
 
 #[path = "auto_fluid_energy/abstract_inputs.rs"]
 mod abstract_inputs;
+#[path = "auto_fluid_energy/cooling.rs"]
+mod cooling;
 #[path = "auto_fluid_energy/devices.rs"]
 mod devices;
 #[cfg(feature = "highs")]

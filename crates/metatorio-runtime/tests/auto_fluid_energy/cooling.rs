@@ -1,0 +1,162 @@
+//! Cooling releases usable heat even when no explicit heat extractor survives.
+use super::*;
+use metatorio_runtime::auto_plan::{with_default_planner, with_full_enumeration};
+
+const RELEASED: f64 = (500. - 165.) * 200.;
+
+fn dump() -> Value {
+    json!({
+        "planet":{"nauvis":{}, "remote":{}},
+        "quality":{"normal":{"level":0}},
+        "fluid":{
+            "steam":{"default_temperature":15,"max_temperature":500,"heat_capacity":"200J"},
+            "brine":{"default_temperature":25,"max_temperature":125,"heat_capacity":"100J"}
+        }
+    })
+}
+
+fn heat(filter: &str) -> DualVar {
+    DualVar::FluidHeat {
+        filter: filter.into(),
+    }
+}
+
+fn cooling(filter: &str, site: &str) -> ProjectDocument {
+    // One hot unit enters via a direct negative target (a signed expression
+    // for the universe). It must leave as one cold unit, never be consumed.
+    let mut p = signed_project(fluid("steam", 500), 1., (fluid("steam", 165), 1.));
+    let f = &mut p.factories[0];
+    f.strict_sink = true;
+    f.targets.push(FlowTarget {
+        id: TargetId(15),
+        flow: heat(filter),
+        amount: RELEASED,
+    });
+    let u = &mut p.universes[0];
+    u.strict_sink = true;
+    u.targets.push(LocatedTarget {
+        id: TargetId(25),
+        flow: LocatedDualVar::new(Location::planet(site), heat(filter)),
+        amount: RELEASED,
+    });
+    p
+}
+
+#[test]
+fn cooling_alone_can_supply_named_or_unfiltered_heat() {
+    for filter in ["steam", ""] {
+        let mut rt = install(&dump(), cooling(filter, "nauvis"));
+        assert!(factory_scope(&rt).is_empty() && universe_scope(&rt).is_empty());
+        let SolveStatus::Solved {
+            cost,
+            mechanics,
+            flows,
+        } = rt.solve_factory(P, F).unwrap().status
+        else {
+            panic!("missing cooling route for filter {filter:?}")
+        };
+        close(cost, 0.);
+        assert!(mechanics.iter().all(|m| m.is_virtual));
+        close(
+            flows
+                .iter()
+                .find(|f| f.flow == heat(filter))
+                .unwrap()
+                .amount,
+            RELEASED,
+        );
+
+        let UniverseSolveStatus::Solved {
+            cost,
+            mechanics,
+            flows,
+        } = rt.solve_universe(P, U).unwrap().status
+        else {
+            panic!("missing located cooling route for filter {filter:?}")
+        };
+        close(cost, 0.);
+        assert!(mechanics.is_empty());
+        let key = LocatedDualVar::new(Location::planet("nauvis"), heat(filter));
+        close(
+            flows.iter().find(|f| f.flow == key).unwrap().amount,
+            RELEASED,
+        );
+    }
+}
+
+#[test]
+fn cooling_cannot_supply_a_different_filter_or_a_different_planet() {
+    let mut rt = install(&dump(), cooling("brine", "nauvis"));
+    assert!(matches!(
+        rt.solve_factory(P, F).unwrap().status,
+        SolveStatus::NotSolved { .. }
+    ));
+    for (filter, site) in [("brine", "nauvis"), ("", "remote")] {
+        let rt = install(&dump(), cooling(filter, site));
+        assert!(matches!(
+            rt.solve_universe(P, U).unwrap().status,
+            UniverseSolveStatus::NotSolved { .. }
+        ));
+    }
+}
+
+#[test]
+fn different_fluids_merge_only_once_and_only_at_their_own_site() {
+    for (site, wanted, feasible) in [
+        ("nauvis", RELEASED + 10_000., true),
+        ("nauvis", RELEASED + 10_001., false),
+        ("remote", RELEASED + 10_000., false),
+    ] {
+        let mut p = cooling("", "nauvis");
+        let u = &mut p.universes[0];
+        u.targets[1].amount = wanted;
+        // 125 -> 25 at 100 J/K supplies another 10 kW at this site.
+        for (id, temperature, amount) in [(26, 125, -1.), (27, 25, 1.)] {
+            u.targets.push(LocatedTarget {
+                id: TargetId(id),
+                flow: LocatedDualVar::new(Location::planet(site), fluid("brine", temperature)),
+                amount,
+            });
+        }
+        let rt = install(&dump(), p);
+        let result = rt.solve_universe(P, U).unwrap();
+        assert_eq!(
+            matches!(result.status, UniverseSolveStatus::Solved { .. }),
+            feasible,
+            "{result:?}"
+        );
+    }
+}
+
+#[test]
+fn both_planners_replay_cooling_without_retaining_idle_heat_extractors() {
+    let run = || {
+        for strict in [false, true] {
+            let mut p = energy_project(
+                fluid("steam", 500),
+                &[(fluid("steam", 165), 1.), (heat(""), RELEASED)],
+            );
+            p.settings.solver = LpSolver::Highs;
+            p.factories[0].strict_sink = strict;
+            p.universes[0].strict_sink = strict;
+            // Direct extraction consumes a second purchase. Cooling alone
+            // achieves the lower bound set by the single cold fluid target.
+            p.factories[0].external_inputs[0].penalty = 7.;
+            p.universes[0].external_inputs[0].penalty = 7.;
+            let mut rt = install(&dump(), p);
+            let f = rt.auto_plan(P, F).unwrap();
+            let u = rt.auto_plan_universe(P, U).unwrap();
+            expect_cost(f.status, u.status, 7.);
+            assert_eq!(f.report.conversion_witnesses, None);
+            assert_eq!(u.report.conversion_witnesses, None);
+            assert!(factory_scope(&rt).is_empty() && universe_scope(&rt).is_empty());
+            expect_cost(
+                rt.solve_factory(P, F).unwrap().status,
+                rt.solve_universe(P, U).unwrap().status,
+                7.,
+            );
+        }
+    };
+    with_default_planner(run);
+    with_full_enumeration(run);
+}
