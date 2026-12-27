@@ -111,8 +111,14 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
     async function review(edit: FieldChange) {
       const selected = runtime.selectedTarget;
       const current = () => session === selection && sameProject() && selected === runtime.selectedTarget;
-      const result = await previewLocalEdit(edit.message, expected);
-      if (!current()) return;
+      // A late success or failure only belongs to the row we tried. Once
+      // shown, confirmation still uses the original server-side edit guard.
+      const unchanged = edit.watchSource();
+      const relevant = () => current() && unchanged();
+      const result = await previewLocalEdit(edit.message, expected).catch(error => {
+        if (relevant()) throw error;
+      });
+      if (!result || !relevant()) return;
       const {machine, removed_modules, cleared_fields, issues} = result;
       if (!removed_modules && !cleared_fields.length && !issues.length) {
         await edit.apply();

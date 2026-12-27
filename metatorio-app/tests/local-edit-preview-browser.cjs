@@ -69,8 +69,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
         throw { code: 'stale-edit', message: '预览版本已过期', no_provider:[], no_consumer:[], flows:[] };
       if (preview) {
         if (g.pause) {
+          const fail = g.pause === 'reject';
           g.pause = false;
           await new Promise(resolve => { window.releaseTrial = resolve; });
+          if (fail) throw {code:'preview-failed', message:'车间旧预览错误'};
         }
         const clean = {machine:null, removed_modules:0, cleared_fields:[], issues:[]};
         if (located) return {...clean, issues:['传送带配方不支持保留的产能插件']};
@@ -91,13 +93,16 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
       return { revision: ++g.revision, changed: true, commands: [], created: {}, history: {can_undo:true, can_redo:false} };
     };
   });
-  await page.goto(url);
   const card = id => page.locator('[data-mechanic-id="' + id + '"]');
   const modules = n => card(1).getByRole('button', {name:new RegExp('^编辑插件与插件塔：' + n + ' 个')});
-  await modules(4).waitFor();
-  await page.evaluate(async () => {
-    window.live = (await import('/src/lib/runtime/store.svelte.ts')).runtime;
-  });
+  const openFixture = async () => {
+    await page.goto(url);
+    await modules(4).waitFor();
+    await page.evaluate(async () => {
+      window.live = (await import('/src/lib/runtime/store.svelte.ts')).runtime;
+    });
+  };
+  await openFixture();
   const published = revision => page.waitForFunction(revision =>
     window.live.captureEdit(1).revision === revision && !window.live.busy, revision);
   const picker = page.getByRole('dialog').filter({has:page.getByLabel('搜索原型')});
@@ -161,17 +166,24 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
   if (await picker.isVisible()) await page.keyboard.press('Escape');
   await page.evaluate(() => { window.probe.stale = false; });
 
-  // Same project, scope number, row number and revision. A delayed trial
-  // from the factory must never prompt the user on the universe tab.
-  await page.evaluate(() => { window.probe.pause = true; });
-  await machine();
-  await page.waitForFunction(() => !!window.releaseTrial);
-  await page.getByTitle('切换到宇宙工厂：星港').click();
-  await modules(1).waitFor();
-  await page.evaluate(async () => {
+  const hold = async (pause = true) => {
+    await page.evaluate(pause => {
+      delete window.releaseTrial;
+      window.probe.pause = pause;
+    }, pause);
+    await machine();
+    await page.waitForFunction(() => !!window.releaseTrial);
+  };
+  const release = () => page.evaluate(async () => {
     window.releaseTrial();
     await new Promise(requestAnimationFrame);
   });
+  // Same project, scope number, row number and revision. A delayed trial
+  // from the factory must never prompt the user on the universe tab.
+  await hold();
+  await page.getByTitle('切换到宇宙工厂：星港').click();
+  await modules(1).waitFor();
+  await release();
   assert.equal(await apply.count(), 0);
   assert.deepEqual((await read()).writes, []);
 
@@ -222,5 +234,44 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
   assert.equal(done.generator.fluid, '');
   assert.equal(done.generator.temperature, null);
   assert.equal(done.mining.resource, 'coal');
+
+  // Start with the four installed modules again. A rejected trial for a
+  // superseded owner must not post a notification over the new workspace.
+  await openFixture();
+  await hold('reject');
+  await page.getByTitle('切换到宇宙工厂：星港').click();
+  await modules(1).waitFor();
+  await release();
+  assert.equal(await page.getByText(/车间旧预览错误/).count(), 0);
+  await page.getByTitle('切换到工厂：车间').click();
+  await modules(4).waitFor();
+
+  // An independent edit to #3 does not invalidate the pending review for #1.
+  await hold();
+  await page.evaluate(async () => {
+    window.probe.mining.resource = 'coal';
+    window.probe.revision++;
+    await window.live.refresh();
+  });
+  await published(4);
+  await release();
+  await removed.waitFor();
+  await cancel.click();
+  await apply.waitFor({state:'hidden'});
+
+  // Removing #1 does invalidate it, even though the tab, context and
+  // selection have not changed. Do not offer to edit a vanished row.
+  await hold();
+  await page.evaluate(async () => {
+    window.__layoutDocument.projects[0].factories[0].mechanics.shift();
+    window.probe.revision++;
+    await window.live.refresh();
+  });
+  await published(5);
+  await card(1).waitFor({state:'detached'});
+  await release();
+  assert.equal(await apply.count(), 0);
+  assert.deepEqual((await read()).trials, [swap, swap, machineEdit]);
+  assert.deepEqual((await read()).writes, []);
   assert.deepEqual(errors, []);
 }).catch(error => { console.error(error); process.exitCode = 1; });

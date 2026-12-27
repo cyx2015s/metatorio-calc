@@ -49,6 +49,23 @@ test('a trial creates no write and commits its exact original message once reque
   assert.equal(messages.length, 1);
 });
 
+test('a trial belongs to one published row including its universe location', () => {
+  const {first, host, messages} = fixture();
+  const commands = new MechanicCommands(host, {project: 10, factory: 20, kind: 'universe'});
+  const mechanic = {type: 'local', location: {kind:'planet', name:'nauvis'}, mechanic: first.mechanics[0].mechanic};
+  const row = first.mechanics[0] = {id:1, mechanic};
+  const unchanged = commands.machineEdit(1, 'assembler').watchSource();
+  first.mechanics.reverse();
+  assert.equal(unchanged(), true);
+  first.mechanics[2] = {...row, mechanic:{...mechanic, location:{kind:'space'}}};
+  assert.equal(unchanged(), false);
+  first.mechanics.pop();
+  assert.equal(unchanged(), false);
+  const missing = commands.machineEdit(1, 'assembler').watchSource();
+  assert.equal(missing(), false);
+  assert.deepEqual(messages, []);
+});
+
 test('recipe, mining and tile extraction use one machine edit with the original row ID', async () => {
   const {commands, messages} = fixture();
   for (const id of [1, 2, 3]) await commands.machineEdit(id, 'machine', 'legendary').apply();

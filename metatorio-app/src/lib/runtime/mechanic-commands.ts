@@ -20,6 +20,7 @@ export function scopeMessage(scope: MechanicScope, action: ScopeAction): AppMess
 
 export interface FieldChange {
   readonly message: AppMessage;
+  watchSource(): () => boolean;
   apply(): Promise<DispatchResult>;
 }
 
@@ -89,16 +90,29 @@ export class MechanicCommands {
     return this.send({ mechanic: { mechanic, action } });
   }
 
+  private sourceRow(mechanic: MechanicId) {
+    return this.host.getFactory(this.scope)?.mechanics.find(entry => entry.id === mechanic);
+  }
+
   /** Only project the selected row, without rebuilding the universe's targets and flows. */
   getEntry(mechanic: MechanicId) {
-    const entry = this.host.getFactory(this.scope)?.mechanics.find(entry => entry.id === mechanic);
+    const entry = this.sourceRow(mechanic);
     return entry && mechanicView(entry);
   }
 
   /** The preview and eventual commit must have identical destinations and payloads. */
   private proposal(mechanic: MechanicId, action: MechanicAction): FieldChange {
     const message = scopeMessage(this.scope, { mechanic: { mechanic, action } });
-    return {message, apply: () => this.dispatch(message)};
+    return {
+      message,
+      // Only a delayed review needs to read the source. Ordinary commands
+      // can be sent without ever looking up the row or its current type.
+      watchSource: () => {
+        const source = this.sourceRow(mechanic);
+        return () => !!source && source === this.sourceRow(mechanic);
+      },
+      apply: () => this.dispatch(message),
+    };
   }
 
   recipeEdit(mechanic: MechanicId, id: string, quality = "normal") {
