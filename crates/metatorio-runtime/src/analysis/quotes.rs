@@ -2,7 +2,7 @@
 //! for another window must never run a solver or select different duals.
 use super::{
     AnalysisQuery, AnalysisReport, AnalysisResult, AnalysisSnapshot,
-    metrics::{MeasuredFluids, Origin},
+    metrics::{MeasuredGrades, Origin},
     pricing,
 };
 use crate::{
@@ -117,7 +117,7 @@ impl AnalysisSnapshot {
                     &ctx,
                     &access,
                     &options,
-                    MeasuredFluids::saved(&s.factory_doc.budgets),
+                    MeasuredGrades::saved(&s.factory_doc.budgets),
                     &mut enumeration,
                     |_, _| {},
                 )?;
@@ -127,7 +127,7 @@ impl AnalysisSnapshot {
             Self::Universe(s) => {
                 let (_, notices) = solve::enumerate_universe_rows(
                     &s.universe_inputs(&access),
-                    MeasuredFluids::saved(&s.universe_doc.budgets),
+                    MeasuredGrades::saved(&s.universe_doc.budgets),
                     &mut enumeration,
                 )?;
                 report.planning_notices.extend(notices);

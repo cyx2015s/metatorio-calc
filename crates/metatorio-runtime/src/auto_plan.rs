@@ -1034,8 +1034,8 @@ pub(crate) fn enumerate_energy(
         }
     }
     // Between the idle threshold and full load the attainable power is
-    // linear in the temperature headroom. Only actual supply grades can
-    // introduce useful breakpoints. Retain the rated column as well.
+    // linear in the temperature headroom. Balances and measured inlets
+    // can distinguish partial loads. Retain the rated column as well.
     heat_temperatures.sort_by(f64::total_cmp);
     heat_temperatures.dedup();
     for i in energy_start..out.len() {

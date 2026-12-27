@@ -38,7 +38,10 @@ impl<'a> LocalInputs<'a> {
     /// balances, interval measurements match neither endpoint individually.
     pub(crate) fn requesting(mut self, measured: &[&DualVar]) -> Self {
         for key in measured {
-            include_grade(&mut self.requested, key);
+            match key {
+                DualVar::HeatAt { temperature } => self.heat_temperatures.push(temperature.0),
+                _ => include_grade(&mut self.requested, key),
+            }
         }
         self
     }
@@ -278,7 +281,10 @@ impl FuelCatalog {
                 // One interval-valued inlet, independent of temperature.
                 add(None);
             } else {
-                let mut points = inputs.grades.get(name).cloned().unwrap_or_default();
+                // A measured inlet can consume a hotter supply via cooling.
+                // Like a generator it can request a grade, but that request
+                // alone cannot create a physical converter or local supply.
+                let mut points: BTreeSet<_> = inputs.local_points(name).collect();
                 // Retain the highest accepted grade even when external sources
                 // are implicit. Never borrow producer grades from another planet.
                 points.insert(hi);

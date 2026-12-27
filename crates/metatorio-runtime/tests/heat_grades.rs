@@ -291,6 +291,90 @@ fn exchanger_matches_engine_at_zero_partial_and_rated_heat() {
 }
 #[cfg(feature = "highs")]
 #[test]
+fn a_measured_heat_inlet_is_a_load_option_not_a_source() {
+    // Nothing in the catalog or balances names the intermediate inlet.
+    // At 5000.5°C this exchanger can use exactly 30 MW, so we need two.
+    for source in [10000., 5000.25] {
+        let mut rt = exchanger(source);
+        let f = AnalysisScope::Factory(F);
+        let u = AnalysisScope::Universe(U);
+        for (scope, location) in [(f, None), (u, Some(home()))] {
+            rt.dispatch(AppMessage::edit(
+                P,
+                scope,
+                ScopeAction::SetBudgets(BudgetEdit {
+                    expected: None,
+                    budgets: vec![Budget {
+                        metric: Indicator::Linear(Box::new(LinearIndicator {
+                            version: 1,
+                            id: "test:partial".into(),
+                            label: "Partial draw".into(),
+                            unit: "MW".into(),
+                            assumptions: vec![],
+                            terms: vec![LinearTerm {
+                                location,
+                                measure: Measure::NetInput(heat(5000.5)),
+                                factor: 1.,
+                            }],
+                        })),
+                        min: Some(60.),
+                        max: None,
+                        penalty: None,
+                    }],
+                }),
+            ))
+            .unwrap();
+        }
+        if source < 5000.5 {
+            assert!(rt.auto_plan(P, F).is_err());
+            assert!(rt.auto_plan_universe(P, U).is_err());
+            continue;
+        }
+        let SolveStatus::Solved { cost, .. } = rt.auto_plan(P, F).unwrap().status else {
+            panic!()
+        };
+        let UniverseSolveStatus::Solved { cost: joint, .. } =
+            rt.auto_plan_universe(P, U).unwrap().status
+        else {
+            panic!()
+        };
+        close(joint, cost);
+        for scope in [f, u] {
+            let unit = rt.state().read_scope(P, scope).unwrap();
+            assert!(
+                unit.rows()
+                    .any(|r| r.local().unwrap().heat == Some(&Some(5000.5)))
+            );
+            close(prices(&rt, scope).budgets[0].usage.value, 60.);
+        }
+        let SolveStatus::Solved {
+            cost: replayed,
+            mechanics: used,
+            ..
+        } = solve(&mut rt)
+        else {
+            panic!()
+        };
+        close(replayed, cost);
+        // Two physical heat exchangers, and 60 MW on the downward
+        // conversion edge. The latter is not another 60 buildings.
+        close(
+            used.iter()
+                .filter(|m| !m.is_virtual)
+                .map(|m| m.amount)
+                .sum(),
+            2.,
+        );
+        close(
+            used.iter().filter(|m| m.is_virtual).map(|m| m.amount).sum(),
+            60.,
+        );
+        close(cost, 60. + 2. * 16.);
+    }
+}
+
+#[cfg(feature = "highs")]
+#[test]
 fn a_limited_warm_source_and_a_hot_source_can_split_the_same_exchanger_duty() {
     let mut rt = exchanger(5001.);
     let message = |action| AppMessage::Factory {

@@ -237,3 +237,82 @@ fn a_measurement_is_not_a_water_supply() {
     assert!(rt.auto_plan(P, F).is_err());
     assert!(rt.auto_plan_universe(P, U).is_err());
 }
+
+fn measured_inlet(source: i32) -> (Value, ProjectDocument) {
+    let mut d = fixture();
+    d["boiler"] = json!({});
+    let mut p = energy_project(fluid("water", source), &[(product(), 1.)]);
+    p.settings.solver = LpSolver::Highs;
+    p.factories[0].external_inputs[0].penalty = 1.;
+    p.universes[0].external_inputs[0].penalty = 1.;
+    let budget = |site| Budget {
+        metric: meter(site, 115, true, 1.),
+        min: Some(6.),
+        max: None,
+        penalty: None,
+    };
+    p.factories[0].budgets.push(budget(None));
+    p.universes[0]
+        .budgets
+        .push(budget(Some(Location::planet("nauvis"))));
+    (d, p)
+}
+
+#[test]
+fn a_metered_thermal_inlet_can_use_a_hotter_supply_via_cooling() {
+    // No boiler, target or supply at 115°C. The 600 W plant needs
+    // 600 / (115 - 15) = 6 water/s. Cooling 200→115 releases 510 W
+    // of surplus heat; the plant costs 1 and buying all six units costs 6.
+    let (d, p) = measured_inlet(200);
+    let fuel = Fuel::Fluid {
+        fluid: "water".into(),
+        temperature: Some(115),
+    };
+    let plant = Mechanic::Recipe(metatorio_core::RecipeMechanic {
+        recipe: "make".into(),
+        machine: "plant".into(),
+        fuel: Some(fuel.clone()),
+        ..Default::default()
+    });
+    check_column(&d, p.clone(), plant, 7.);
+
+    // Pricing recomputes the candidates from the empty factory, not
+    // from a committed row that might itself introduce the missing grade.
+    let rt = install(&d, p);
+    for scope in [AnalysisScope::Factory(F), AnalysisScope::Universe(U)] {
+        let page = rt
+            .analysis_snapshot(P, scope)
+            .unwrap()
+            .candidate_recipe_prices(|_, _| {})
+            .unwrap()
+            .page(0, 64, Some("make"))
+            .unwrap();
+        let AnalysisResult::RecipeLoss(prices) = page.result else {
+            unreachable!()
+        };
+        close(prices.cost, 7.);
+        close(prices.budgets[0].usage.value, 6.);
+        let used = prices.recipes.iter().find(|r| r.amount > 0.).unwrap();
+        assert_eq!(used.fuel.as_ref(), Some(&fuel));
+        close(used.amount, 1.);
+    }
+}
+
+#[test]
+fn a_metered_inlet_cannot_upgrade_a_colder_supply() {
+    let (d, mut p) = measured_inlet(95);
+    let mut rt = install(&d, p.clone());
+    assert!(rt.auto_plan(P, F).is_err());
+    assert!(rt.auto_plan_universe(P, U).is_err());
+
+    // This water can power the same plant directly at 600 / (95 - 15)
+    // = 7.5 units/s. Only the required 115°C inlet makes the plan infeasible.
+    p.factories[0].budgets.clear();
+    p.universes[0].budgets.clear();
+    let mut unrestricted = install(&d, p);
+    expect_cost(
+        unrestricted.auto_plan(P, F).unwrap().status,
+        unrestricted.auto_plan_universe(P, U).unwrap().status,
+        8.5,
+    );
+}

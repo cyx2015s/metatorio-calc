@@ -27,7 +27,7 @@ use metatorio_solver::{
     analysis::{FrontierOptions, Model},
     lp_model::ResolutionError,
 };
-use metrics::{Columns, Key, MeasuredFluids};
+use metrics::{Columns, Key, MeasuredGrades};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -343,7 +343,7 @@ impl AnalysisSnapshot {
                         &context,
                         &access,
                         &options,
-                        MeasuredFluids::new(metrics.clone()),
+                        MeasuredGrades::new(metrics.clone()),
                         enumeration,
                         |_, _| {},
                     )?;
@@ -410,7 +410,7 @@ impl AnalysisSnapshot {
                 let expanded = if candidates || quote {
                     let (document, notices) = crate::solve::universe_candidates(
                         &inputs,
-                        MeasuredFluids::new(metrics.clone()),
+                        MeasuredGrades::new(metrics.clone()),
                         enumeration,
                     )?;
                     search.planning_notices = notices;

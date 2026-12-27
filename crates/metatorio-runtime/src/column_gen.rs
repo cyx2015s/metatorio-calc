@@ -1151,8 +1151,7 @@ pub(crate) fn plan_universe_selected(
     )
     .map(|flow| &flow.location)
     .collect();
-    let measured = crate::analysis::metrics::MeasuredFluids::saved(budgets);
-    let mut sites = inputs.sites();
+    let mut sites = inputs.sites(crate::analysis::metrics::MeasuredGrades::saved(budgets));
     let locations = sites.locations();
     let planet_locations = locations
         .iter()
@@ -1185,7 +1184,7 @@ pub(crate) fn plan_universe_selected(
 
     for location in &locations {
         crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
-        let (game, options, local) = sites.at(location, &measured);
+        let (game, options, local) = sites.at(location);
 
         // 宇宙工厂使用精简种子（仅无插件塔空槽），所有插件/插件塔组合与星际货运均延迟定价；
         // 随后基于纯图论前向深度分层将回边与纯耗散空槽列也退回定价组，保持前向骨架行集稳定。

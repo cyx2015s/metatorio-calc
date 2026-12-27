@@ -103,9 +103,9 @@ pub(crate) fn expected_budgets<'de, D: serde::Deserializer<'de>>(
 /// temperature. Index the referenced keys once, even for many planets. A
 /// supply measurement prices existing sources and never requests a step.
 #[derive(Default)]
-pub(crate) struct MeasuredFluids<'a>(HashMap<Option<&'a Location>, Vec<&'a DualVar>>);
+pub(crate) struct MeasuredGrades<'a>(HashMap<Option<&'a Location>, Vec<&'a DualVar>>);
 
-impl<'a> MeasuredFluids<'a> {
+impl<'a> MeasuredGrades<'a> {
     pub(crate) fn saved(limits: &'a [Budget]) -> Self {
         Self::new(limits.iter().map(|b| &b.metric))
     }
@@ -117,11 +117,14 @@ impl<'a> MeasuredFluids<'a> {
                 continue;
             };
             for term in &definition.terms {
-                if let Measure::NetInput(key) | Measure::NetOutput(key) = &term.measure
-                    && matches!(key, DualVar::Fluid { .. })
-                {
-                    flows.0.entry(term.location.as_ref()).or_default().push(key);
-                }
+                let key = match &term.measure {
+                    Measure::NetInput(key @ DualVar::HeatAt { .. }) => key,
+                    Measure::NetInput(key) | Measure::NetOutput(key) if matches!(key,DualVar::Fluid{temperature:[lo,hi],..} if lo==hi) => {
+                        key
+                    }
+                    _ => continue,
+                };
+                flows.0.entry(term.location.as_ref()).or_default().push(key);
             }
         }
         flows

@@ -3,6 +3,7 @@
 //! against the World, including siblings that share a quality limit.
 //! Neither candidate rows nor temporary LP documents are settings sources.
 use super::*;
+use crate::analysis::metrics::MeasuredGrades;
 use crate::auto_plan::{EnumerateOptions, fluids::LocalInputs};
 use metatorio_core::{Accessibility, Accessible, GameState};
 use std::cell::OnceCell;
@@ -86,9 +87,10 @@ impl<'a> UniverseInputs<'a> {
         &base.qualities[..=base.max_quality]
     }
 
-    pub(crate) fn sites(&self) -> CandidateSites<'_> {
+    pub(crate) fn sites<'s>(&'s self, measured: MeasuredGrades<'s>) -> CandidateSites<'s> {
         CandidateSites {
             inputs: self,
+            measured,
             options: crate::solve::planning_options(self.base(), self.project, self.accessibility),
         }
     }
@@ -116,6 +118,7 @@ pub(super) fn game_at(store: &PrototypeStore, base: &GameState, location: &Locat
 pub(crate) struct CandidateSites<'a> {
     inputs: &'a UniverseInputs<'a>,
     options: EnumerateOptions,
+    measured: MeasuredGrades<'a>,
 }
 
 impl CandidateSites<'_> {
@@ -132,7 +135,6 @@ impl CandidateSites<'_> {
     pub(crate) fn at(
         &mut self,
         location: &Location,
-        measured: &crate::analysis::metrics::MeasuredFluids<'_>,
     ) -> (GameState, &EnumerateOptions, LocalInputs<'_>) {
         let (store, project, universe, _) = self.inputs.parts();
         let (planet, surface) = environment_for(location);
@@ -143,7 +145,7 @@ impl CandidateSites<'_> {
             location,
             project.planning.preserve_existing_mechanics,
         )
-        .requesting(measured.at(Some(location)));
+        .requesting(self.measured.at(Some(location)));
         (
             game_at(store, self.inputs.base(), location),
             &self.options,

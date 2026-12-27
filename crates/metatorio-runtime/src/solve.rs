@@ -38,7 +38,7 @@ use metatorio_data::{FluidComponent, LabComponent, PrototypeBaseComponent};
 use metatorio_solver::{AIndexMap, ItemIdent, SolverData, SolverSolution};
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::metrics::MeasuredFluids;
+use crate::analysis::metrics::MeasuredGrades;
 use crate::auto_plan::Enumeration;
 use crate::document::{
     AppDocument, FactoryDocument, InfiniteTechLevel, ProjectDocument, ProjectSettings,
@@ -1069,7 +1069,7 @@ fn attach_planning_diagnostics(diagnostics: &mut SolveDiagnostics, report: AutoP
 }
 pub(crate) fn universe_candidates(
     inputs: &crate::universe::UniverseInputs<'_>,
-    measured: MeasuredFluids<'_>,
+    measured: MeasuredGrades<'_>,
     enumeration: &mut Enumeration,
 ) -> Result<(crate::UniverseDocument, Vec<String>), RuntimeError> {
     let (entries, notices) = enumerate_universe_rows(inputs, measured, enumeration)?;
@@ -1085,7 +1085,7 @@ pub(crate) fn universe_candidates(
 // Index-only searches need the same ordering and checks, but no LP document.
 pub(crate) fn enumerate_universe_rows(
     inputs: &crate::universe::UniverseInputs<'_>,
-    measured: MeasuredFluids<'_>,
+    measured: MeasuredGrades<'_>,
     enumeration: &mut Enumeration,
 ) -> Result<(Vec<crate::UniverseMechanicEntry>, Vec<String>), RuntimeError> {
     let (store, effective, universe_doc, accessibility) = inputs.parts();
@@ -1100,13 +1100,13 @@ pub(crate) fn enumerate_universe_rows(
     )?;
     // 枚举完整候选集：每个已解锁行星的本地机制、太空机制以及各星球各品质物品的双向货运，
     // 再组装为统一的宇宙 LP 一次联合求解。
-    let mut sites = inputs.sites();
+    let mut sites = inputs.sites(measured);
     let mut entries: Vec<UniverseMechanicEntry> = Vec::new();
     let mut machine_search = crate::auto_plan::MachineSearch::default();
     let mut next_mechanic = 1u64;
     for location in &sites.locations() {
         check_solve_cancelled()?;
-        let (game, options, local) = sites.at(location, &measured);
+        let (game, options, local) = sites.at(location);
         let context = Context::new(store, &game);
         let candidates = crate::auto_plan::enumerate_with_inputs(
             store,
@@ -1364,7 +1364,7 @@ fn plan_universe(
     let mut enumeration = Enumeration::for_solve();
     let (mut temp, planning_notices) = universe_candidates(
         &inputs,
-        MeasuredFluids::saved(&universe_doc.budgets),
+        MeasuredGrades::saved(&universe_doc.budgets),
         &mut enumeration,
     )?;
     let candidates_total = temp.mechanics.len();
@@ -1760,7 +1760,7 @@ pub(crate) fn enumerate_factory_candidates(
     context: &metatorio_core::Context<'_>,
     accessibility: &Accessibility,
     options: &crate::auto_plan::EnumerateOptions,
-    measured: MeasuredFluids<'_>,
+    measured: MeasuredGrades<'_>,
     enumeration: &mut Enumeration,
     phase: impl Fn(&str, usize),
 ) -> Result<crate::auto_plan::CandidateSet, RuntimeError> {
@@ -1837,7 +1837,7 @@ pub fn factory_candidates_with_coverage(
         &context,
         &access,
         &options,
-        MeasuredFluids::saved(&snapshot.factory_doc.budgets),
+        MeasuredGrades::saved(&snapshot.factory_doc.budgets),
         &mut Enumeration::Physical,
         |_, _| {},
     )
@@ -1961,7 +1961,7 @@ fn plan_factory(
                     factory_doc,
                     effective.planning.preserve_existing_mechanics,
                 )
-                .requesting(MeasuredFluids::saved(&factory_doc.budgets).at(None)),
+                .requesting(MeasuredGrades::saved(&factory_doc.budgets).at(None)),
                 budgets: &factory_doc.budgets,
                 price_emissions: combustion::emission_targets(
                     &factory_doc.targets,
@@ -2039,7 +2039,7 @@ fn plan_factory(
         &context,
         accessibility,
         &options,
-        MeasuredFluids::saved(&factory_doc.budgets),
+        MeasuredGrades::saved(&factory_doc.budgets),
         &mut enumeration,
         phase,
     )?;
