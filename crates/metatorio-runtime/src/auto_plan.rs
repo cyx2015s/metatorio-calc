@@ -6,7 +6,7 @@
 use crate::solve::ExpandedVarId;
 use metatorio_core::{
     Accessibility, Accessible, Context, IdWithQuality, Mechanic, ModuleConfig, NORMAL_QUALITY,
-    energy::{fluid_input_bounds, integer_temperature_range},
+    energy::{fluid_input_bounds, integer_temperature_range, pump_load},
 };
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
 use metatorio_data::types::{EnergySource, Modifier};
@@ -411,6 +411,17 @@ pub(crate) fn enumerate_tiles(
     if generated.is_some_and(|tiles| tiles.is_empty()) {
         return;
     }
+    // Rank unpinned alternatives at the quality that will actually be used.
+    // An incompatible or unpowered pump must not consume an alternative slot.
+    let multiplier = store
+        .get(PrototypeGroup::Quality, &major_quality)
+        .and_then(|r| r.component::<metatorio_data::QualityComponent>())
+        .map_or(1., |q| q.default_multiplier());
+    let rate = |r: PrototypeRecord<'_>| {
+        pump_load(r.component::<OffshorePumpComponent>()?, multiplier)
+            .ok()
+            .map(|v| v.rate)
+    };
     let mut disposal_tile: Option<String> = None;
     for record in store.group(PrototypeGroup::Tile) {
         if metatorio_solver::control::check_cancelled().is_err() {
@@ -437,15 +448,9 @@ pub(crate) fn enumerate_tiles(
             options.alternative_count,
             &major_quality,
             |machine| {
-                machine.component::<OffshorePumpComponent>().is_some()
-                    && entity_available(store, machine, options, environment)
+                rate(machine).is_some() && entity_available(store, machine, options, environment)
             },
-            |machine| {
-                machine
-                    .component::<OffshorePumpComponent>()
-                    .map(|pump| pump.pumping_speed)
-                    .unwrap_or(0.0)
-            },
+            |machine| rate(machine).unwrap_or_default(),
         );
         environment.fixed_search.record(&record.name, omitted);
         for machine in machines {

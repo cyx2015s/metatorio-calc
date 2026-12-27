@@ -678,19 +678,22 @@ fn expand_tile_extract(mechanic: &TileExtractMechanic, ctx: &Context) -> Option<
         .entity(&mechanic.machine.id)
         .and_then(|record| record.component::<OffshorePumpComponent>())?;
 
-    // `pumping_speed` 是「单位/刻」，×60 换成每秒；温度用该流体的默认温度。
-    // 原版 offshore-pump 的 `energy_source` 是 `void`——它不耗电，所以这里不计能耗。
-    let temperature = fluid.default_temperature as i32;
+    let load = crate::energy::pump_load(
+        pump,
+        default_quality_multiplier(ctx, &mechanic.machine.quality),
+    )
+    .ok()?;
     let mut temp = TempFlow::new();
     add_fluid_interval(
         &mut temp,
         &fluid_name,
-        pump.pumping_speed * 60.0,
-        f64::from(temperature),
-        f64::from(temperature),
+        load.rate,
+        fluid.default_temperature,
+        fluid.default_temperature,
     );
-    temp.scale(default_quality_multiplier(ctx, &mechanic.machine.quality));
-    Some(temp.into_flow())
+    let mut flow = temp.into_flow();
+    load.add_energy(&mut flow);
+    Some(flow)
 }
 
 fn expand_tile_dispose(mechanic: &TileDisposeMechanic, ctx: &Context) -> Option<Flow> {

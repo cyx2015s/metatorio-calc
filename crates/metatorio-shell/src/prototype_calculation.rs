@@ -189,13 +189,22 @@ pub fn calculation_detail(
             Watts,
         );
     }
-    if let Some(pump) = record.component::<OffshorePumpComponent>() {
-        stat(
-            &mut detail.stats,
-            "pumping-rate",
-            pump.pumping_speed * 60.0,
-            PerSecond,
-        );
+    let pump = record.component::<OffshorePumpComponent>();
+    if let Some(pump) = pump {
+        if let Ok(load) = metatorio_core::energy::pump_load(pump, 1.) {
+            stat(&mut detail.stats, "pumping-rate", load.rate, PerSecond);
+        }
+        if matches!(
+            pump.energy_source,
+            metatorio_data::types::EnergySource::Electric(_)
+        ) {
+            stat(
+                &mut detail.stats,
+                "power",
+                pump.energy_usage.amount * 60.,
+                Watts,
+            );
+        }
     }
     if let Some(fluid) = record.component::<FluidComponent>() {
         stat(
@@ -367,6 +376,11 @@ pub fn calculation_detail(
             stat(&mut stats, "science-value", value, Number);
         }
         let multiplier = quality.map_or(1.0, QualityComponent::default_multiplier);
+        if let Some(pump) = pump
+            && let Ok(load) = metatorio_core::energy::pump_load(pump, multiplier)
+        {
+            stat(&mut stats, "pumping-rate", load.rate, PerSecond);
+        }
         if let Some(reactor) = record.component::<metatorio_data::FusionReactorComponent>() {
             stat(
                 &mut stats,
@@ -551,6 +565,29 @@ mod tests {
                 .is_empty()
         );
     }
+    #[test]
+    fn pump_preview_separates_rated_power_from_quality_limited_output() {
+        let store = PrototypeStore::load(&json!({
+            "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
+            "offshore-pump":{"pump":{"pumping_speed":20,"energy_usage":"50kW",
+                "energy_source":{"type":"electric","input_flow_limit":"25kW"}}}
+        }))
+        .unwrap();
+        let detail = calculation_detail(&store, store.entity("pump").unwrap());
+        assert_eq!(
+            detail
+                .stats
+                .iter()
+                .find(|s| s.key == "power")
+                .unwrap()
+                .value,
+            50_000.
+        );
+        for (quality, rate) in [("normal", 600.), ("rare", 1536.)] {
+            assert!((value(&detail, quality, "pumping-rate") - rate).abs() < 1e-8);
+        }
+    }
+
     #[test]
     fn tile_metadata_and_detail_lookup_share_the_same_capabilities() {
         let store = store();

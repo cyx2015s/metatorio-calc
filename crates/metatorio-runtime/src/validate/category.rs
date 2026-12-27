@@ -93,6 +93,20 @@ pub(super) fn check(
                     })?;
             }
         }
+        MechanicKind::TileExtract => {
+            let host = row.machine.expect("offshore pump role");
+            if let Some(pump) = store
+                .entity(&host.id)
+                .and_then(|r| r.component::<metatorio_data::OffshorePumpComponent>())
+            {
+                metatorio_core::energy::pump_load(pump, 1.).map_err(|reason| {
+                    RuntimeError::InvalidValue(format!(
+                        "机制 {}：海上泵 {}，{reason}",
+                        id.0, host.id
+                    ))
+                })?;
+            }
+        }
         // Legacy generators could carry fluid fields even on a solid-fuel
         // device. Discarding them would silently change the model.
         MechanicKind::Generator => {

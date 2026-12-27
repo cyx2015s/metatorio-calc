@@ -1,5 +1,5 @@
 //! Surface physical limits on energy candidates, including inlet temperatures
-//! outside the integer grid and invalid solid-fuel generators.
+//! outside the integer grid, unsupported pumps and invalid solid-fuel generators.
 use super::*;
 use metatorio_data::FusionGeneratorComponent;
 
@@ -9,6 +9,14 @@ fn inspect(
     selected: Option<&Mechanic>,
     mut report: impl FnMut(String),
 ) {
+    if let Some(pump) = record.component::<metatorio_data::OffshorePumpComponent>() {
+        if selected.is_none()
+            && let Err(reason) = metatorio_core::energy::pump_load(pump, 1.)
+        {
+            report(format!("海上泵 {} 未参与自动规划，{reason}。", record.name));
+        }
+        return;
+    }
     if let Some(generator) = record.component::<BurnerGeneratorComponent>() {
         if selected.is_none()
             && let Err(reason) = metatorio_core::energy::validate_burner_generator(generator)

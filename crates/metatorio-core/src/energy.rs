@@ -8,9 +8,12 @@ use crate::dual_var::DualVar;
 use crate::prim_var::Flow;
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::types::{
-    BurnerEnergySource, Effect, EnergyAmount, EnergySource, FluidEnergySource, HeatEnergySource,
+    BurnerEnergySource, Effect, ElectricEnergySource, EnergyAmount, EnergySource,
+    FluidEnergySource, HeatEnergySource,
 };
-use metatorio_data::{BurnerGeneratorComponent, FluidComponent, ItemComponent};
+use metatorio_data::{
+    BurnerGeneratorComponent, FluidComponent, ItemComponent, OffshorePumpComponent,
+};
 
 /// 明确选择的燃料。
 ///
@@ -162,6 +165,85 @@ fn burner_demand(source: &BurnerEnergySource) -> DualVar {
         category: source.fuel_categories.clone(),
         has_burnt_result: source.burnt_inventory_size.is_some_and(|size| size > 0),
     }
+}
+
+/// One pump at the maximum sustained rate of its electrical connection.
+/// Rate is in fluid units/s. Watts include any explicit drain.
+#[derive(Debug, Clone, Copy)]
+pub struct PumpLoad<'a> {
+    pub rate: f64,
+    pub watts: f64,
+    fraction: f64,
+    source: Option<&'a ElectricEnergySource>,
+}
+
+impl PumpLoad<'_> {
+    pub(crate) fn add_energy(self, flow: &mut Flow) {
+        if let Some(source) = self.source {
+            add_electric_load(flow, source, &Effect::default(), self.watts, self.fraction);
+        }
+    }
+}
+
+/// Factorio 2.1.28: quality scales both the intake limit and the nominal
+/// pumping speed, not the rated work power. A restricted inlet first
+/// supplies the work, then any explicit drain. The implicit drain is zero
+/// even though the 2.1 prototype documentation says otherwise.
+pub fn pump_load(pump: &OffshorePumpComponent, quality: f64) -> Result<PumpLoad<'_>, &'static str> {
+    let rate = pump.pumping_speed * 60. * quality;
+    if !rate.is_finite() || rate <= 0. {
+        return Err("抽取速率必须为有限正数");
+    }
+    let source = match &pump.energy_source {
+        EnergySource::Void => {
+            return Ok(PumpLoad {
+                rate,
+                watts: 0.,
+                fraction: 1.,
+                source: None,
+            });
+        }
+        EnergySource::Electric(source) => source,
+        EnergySource::Burner(_) => return Err("暂不支持固体燃料供能的海上泵"),
+        EnergySource::Fluid(_) => return Err("暂不支持流体供能的海上泵"),
+        EnergySource::Heat(_) => return Err("暂不支持热量供能的海上泵"),
+    };
+    let rated = pump.energy_usage.amount * 60.;
+    if !rated.is_finite() || rated <= 0. {
+        return Err("额定用电功率必须为有限正数");
+    }
+    let drain = electric_drain_watts(&pump.energy_source, pump.energy_usage, false);
+    if drain < 0. || !(rated + drain).is_finite() {
+        return Err("待机功耗或总功率无效");
+    }
+    let watts = match source.input_flow_limit {
+        None => rated + drain,
+        Some(limit) => {
+            let cap = limit.amount * 60. * quality;
+            if !cap.is_finite() || cap <= 0. {
+                return Err("电力输入上限须为有限正数，零输入时无法抽取流体");
+            }
+            cap.min(rated + drain)
+        }
+    };
+    let fraction = (watts / rated).min(1.);
+    Ok(PumpLoad {
+        rate: rate * fraction,
+        watts,
+        fraction,
+        source: Some(source),
+    })
+}
+
+fn add_electric_load(
+    flow: &mut Flow,
+    source: &ElectricEnergySource,
+    effects: &Effect,
+    watts: f64,
+    fraction: f64,
+) {
+    add(flow, DualVar::Electricity, -watts);
+    add_emissions(flow, &source.emissions_per_minute, effects, fraction);
 }
 
 /// Check the generator itself, independent of the fuels installed in the
@@ -397,8 +479,7 @@ pub(crate) fn checked_operating_flow(
     match energy_source {
         EnergySource::Void => {}
         EnergySource::Electric(source) => {
-            add(&mut flow, DualVar::Electricity, -usage);
-            add_emissions(&mut flow, &source.emissions_per_minute, effects, 1.0);
+            add_electric_load(&mut flow, source, effects, usage, 1.0);
         }
         EnergySource::Heat(source) => {
             let load = heat_load(source, usage / 60., None);
