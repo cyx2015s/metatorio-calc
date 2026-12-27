@@ -257,9 +257,9 @@ impl Runtime {
         Self::default()
     }
 
-    pub fn from_document(document: AppDocument) -> Self {
-        Self {
-            state: RuntimeState::new(document),
+    pub fn from_document(document: AppDocument) -> Result<Self, RuntimeError> {
+        Ok(Self {
+            state: RuntimeState::new(document)?,
             session: edit::Session::default(),
             contexts: HashMap::new(),
             active_context: None,
@@ -269,7 +269,7 @@ impl Runtime {
             accessibility_epoch: AtomicU64::new(0),
             graph_cache: Mutex::new(HashMap::new()),
             edit_sessions: Arc::default(),
-        }
+        })
     }
 
     pub fn input_version(&self) -> InputVersion {
@@ -3126,7 +3126,7 @@ mod tests {
         let factory = doc.projects[0].factories[0].id;
         doc.projects[0].context_id = Some("edit-bench".into());
         doc.projects[0].settings.solver = metatorio_solver::LpSolver::Highs;
-        let mut runtime = Runtime::from_document(doc);
+        let mut runtime = Runtime::from_document(doc).unwrap();
         let bytes = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../assets/data-raw-dump.json"
@@ -6008,7 +6008,7 @@ mod tests {
         let dump: serde_json::Value = serde_json::from_slice(&raw).expect("解析 dump");
         let store = PrototypeStore::load(&dump).expect("dump 加载失败");
 
-        let mut runtime = Runtime::from_document(doc);
+        let mut runtime = Runtime::from_document(doc).unwrap();
         runtime.install_context(context_id, store);
         Some((runtime, project, factory))
     }
@@ -6085,7 +6085,7 @@ mod tests {
         let raw = std::fs::read(&dump_path).expect("读 dump");
         let dump: serde_json::Value = serde_json::from_slice(&raw).expect("解析 dump");
         let store = PrototypeStore::load(&dump).expect("dump 加载失败");
-        let mut runtime = Runtime::from_document(doc);
+        let mut runtime = Runtime::from_document(doc).unwrap();
         runtime.install_context(context_id, store);
         let result = runtime.auto_plan(project, factory).expect("自动规划");
         eprintln!("[fixture] report = {:?}", result.report);

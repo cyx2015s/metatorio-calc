@@ -133,7 +133,7 @@ fn enter_on_the_conflict_frame_cannot_submit_a_stale_temperature() {
         if matches!(change, "pinned-late" | "pinned-cycle" | "other-default") {
             doc.projects[0].context_id = Some("test".into());
         }
-        let mut runtime = Runtime::from_document(doc);
+        let mut runtime = Runtime::from_document(doc).unwrap();
         let store = || metatorio_data::store::PrototypeStore::load(&serde_json::json!({})).unwrap();
         if change == "reinstalled" {
             runtime.install_context("test".into(), store());
@@ -187,7 +187,7 @@ fn enter_on_the_conflict_frame_cannot_submit_a_stale_temperature() {
 
 #[test]
 fn draft_follows_its_id_through_sibling_edits_and_sorting_but_not_aba() {
-    let mut r = Runtime::from_document(scenario::document(7));
+    let mut r = Runtime::from_document(scenario::document(7)).unwrap();
     let mut ui = Frame::new(&r);
     ui.type_in("15", "23");
     r.dispatch(scenario::cycle(7, 0)[1].1.clone()).unwrap();
@@ -227,7 +227,7 @@ fn draft_follows_its_id_through_sibling_edits_and_sorting_but_not_aba() {
 
 #[test]
 fn temperature_drafts_are_local_and_never_overwrite_a_concurrent_edit() {
-    let mut r = Runtime::from_document(scenario::document(100));
+    let mut r = Runtime::from_document(scenario::document(100)).unwrap();
     let mut ui = Frame::new(&r);
     ui.type_in("15", "-");
     ui.click("应用");
@@ -274,7 +274,7 @@ fn a_10k_list_handles_composition_and_scroll_without_materializing_all_rows() {
         panic!()
     };
     row.recipe.id = "铜线".into();
-    let r = Runtime::from_document(doc);
+    let r = Runtime::from_document(doc).unwrap();
     let mut ui = Frame::new(&r);
     let n = ui.editor.visible_range().len();
     assert!((8..20).contains(&n));
@@ -297,7 +297,7 @@ fn a_10k_list_handles_composition_and_scroll_without_materializing_all_rows() {
 }
 
 fn loaded() -> Runtime {
-    let mut r = Runtime::from_document(scenario::demo());
+    let mut r = Runtime::from_document(scenario::demo()).unwrap();
     let asset = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
     r.install_context("game".into(), app::load_store_from_dump(&asset).unwrap());
     r.set_active_context(Some("game".into()));
@@ -341,7 +341,7 @@ fn selection_survives_reorder_between_apply_and_receipt_and_the_next_edit() {
         .unwrap();
     let ctx = Context::default();
     metatorio_native::configure(&ctx);
-    let runtime = Runtime::from_document(scenario::document(7));
+    let runtime = Runtime::from_document(scenario::document(7)).unwrap();
     let mut session = Session::new(runtime, &ctx, workers.handle().clone()).unwrap();
     let host = session.host();
     tick(&mut session, &ctx);
@@ -392,7 +392,7 @@ fn selection_survives_reorder_between_apply_and_receipt_and_the_next_edit() {
 #[test]
 fn selection_does_not_jump_to_the_replacement_of_a_deleted_row() {
     for dirty in [false, true] {
-        let mut runtime = Runtime::from_document(scenario::demo());
+        let mut runtime = Runtime::from_document(scenario::demo()).unwrap();
         let mut ui = Frame::new(&runtime);
         if dirty {
             ui.type_in("15", "23");

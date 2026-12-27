@@ -382,7 +382,8 @@ fn strict_sink_disposes_the_coproduct_at_its_own_quality_in_both_scopes() {
         "universes":[{"id":3, "strict_sink":true,
             "external_inputs":[{"id":6,"flow":LocatedDualVar::new(here.clone(),ore),"penalty":2.}],
             "targets":[{"id":7,"flow":LocatedDualVar::new(here.clone(),gear),"amount":1.}]}]
-    }]})).unwrap());
+    }]})).unwrap())
+    .unwrap();
     rt.install_context("tiles".into(), PrototypeStore::load(&dump).unwrap());
     let p = ProjectId(1);
     let f = FactoryId(2);
@@ -852,7 +853,8 @@ fn relaxed_tiles_reach_dependent_machines_without_unlocking_explicit_milestones(
             ..Default::default()
         }],
         ..Default::default()
-    });
+    })
+    .unwrap();
     rt.install_context("tiles".into(), store);
     let machine = Accessible::Entity("fast".into());
     let fluid = Accessible::Fluid("brine".into());
@@ -945,7 +947,7 @@ fn fourth_machine_restores_feasibility_without_an_electricity_source() {
             "targets":[{"id":3,"flow":{"Item":{"id":"sample","quality":"normal"}},"amount":1}]}]
     }]}))
     .unwrap();
-    let mut runtime = Runtime::from_document(doc);
+    let mut runtime = Runtime::from_document(doc).unwrap();
     runtime.install_context("test".into(), store);
     let project = ProjectId(1);
     let factory = FactoryId(2);
@@ -1078,7 +1080,7 @@ fn explicitly_selected_second_grade_is_available_to_a_hard_machine_budget() {
             "mechanics":[{"id":4,"mechanic":{"type":"recipe"}}]}]
     }]}))
     .unwrap();
-    let mut runtime = Runtime::from_document(doc);
+    let mut runtime = Runtime::from_document(doc).unwrap();
     runtime.install_context("test".into(), store);
     let project = ProjectId(1);
     let factory = FactoryId(2);

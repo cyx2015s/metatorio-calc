@@ -211,7 +211,7 @@ fn six_sciences_keep_the_solved_recipe_mix_and_minimal_boundary() {
 
     let project_id = doc.projects[0].id;
     let factory_id = doc.projects[0].factories[0].id;
-    let mut rt = Runtime::from_document(doc);
+    let mut rt = Runtime::from_document(doc).unwrap();
     rt.install_context("real".to_string(), store.clone());
     let solve_res = rt.auto_plan(project_id, factory_id).unwrap();
     let saved_doc = rt.document_for_save(project_id).unwrap();

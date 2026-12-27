@@ -39,7 +39,7 @@ async fn run_with_edit(edit: AppMessage, direct: bool) -> (Value, metatorio_runt
             "targets":[{"id":3,"flow":{"Item":IdWithQuality::from("iron-gear-wheel")},"amount":1}],
             "external_inputs":[{"id":4,"flow":{"Item":IdWithQuality::from("iron-plate")},"penalty":1},
                 {"id":5,"flow":"Electricity","penalty":0}]}]}]})).unwrap();
-    let mut runtime = Runtime::from_document(doc);
+    let mut runtime = Runtime::from_document(doc).unwrap();
     let store = PrototypeStore::load(&serde_json::from_str(DEMO_DUMP).unwrap()).unwrap();
     runtime.install_context("game".into(), store);
     let guard = runtime.edit_guard(P).unwrap();

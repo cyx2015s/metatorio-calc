@@ -283,7 +283,8 @@ async fn guarded_offline_rebind_loads_the_destination_once_and_refuses_stale_or_
                 "projects":[{"id":1,"context_id":"missing-mod"}]
             }))
             .unwrap(),
-        );
+        )
+        .unwrap();
         runtime.edit_guard(project).unwrap()
     };
     let bind = |id: &str| AppMessage::Project {

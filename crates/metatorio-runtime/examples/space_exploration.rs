@@ -130,7 +130,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         projects: vec![project],
         ..Default::default()
     };
-    let mut runtime = Runtime::from_document(document.clone());
+    let mut runtime = Runtime::from_document(document.clone())?;
     runtime.install_context(id, store);
     fs::create_dir_all(&output)?;
     let six = FactoryId(2);

@@ -147,7 +147,8 @@ pub(super) fn check(store: PrototypeStore, case: &str) {
     let mut runtime = Runtime::from_document(AppDocument {
         projects: vec![project],
         ..Default::default()
-    });
+    })
+    .unwrap();
     runtime.install_context(case.into(), store);
     let reply = runtime.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
     let SolveStatus::Solved {

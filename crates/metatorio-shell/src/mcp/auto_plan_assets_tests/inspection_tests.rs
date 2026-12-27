@@ -29,7 +29,7 @@ fn fixture(state: AppState) -> (MetatorioMcp, AnalysisRequest, AppDocument) {
         let mut r = state.runtime.lock().unwrap();
         r.install_context("asset".into(), prototype());
         r.set_active_context(Some("asset".into()));
-        r.state = RuntimeState::new(doc.clone());
+        r.state = RuntimeState::new(doc.clone()).unwrap();
     }
     let request = serde_json::from_value(json!({
         "project":1,"scope":{"factory":2},"candidates":false,

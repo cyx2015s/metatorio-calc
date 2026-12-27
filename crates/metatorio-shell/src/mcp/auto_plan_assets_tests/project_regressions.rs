@@ -45,7 +45,7 @@ async fn ammonia_quantum_dot_existing_and_auto_plan() {
                 // The space control must not inherit free planetary deposits.
                 factory.settings.planet = None;
             }
-            let mut runtime = Runtime::from_document(document);
+            let mut runtime = Runtime::from_document(document).unwrap();
             runtime.install_context("asset".into(), context.clone());
             let begun = Instant::now();
             eprintln!("[AMMONIA] strict={strict} auto={auto}");
@@ -119,7 +119,7 @@ async fn project_file_auto_plan_benchmark() {
     let project_id = project.id;
     let factory_id = project.factories[0].id;
     let input = serde_json::to_value(&project).unwrap();
-    let mut runtime = Runtime::from_document(document);
+    let mut runtime = Runtime::from_document(document).unwrap();
     runtime.install_context("asset".into(), context);
     let load_ms = begun.elapsed().as_millis();
     eprintln!(
@@ -178,7 +178,7 @@ async fn lengden_legendary_lds_auto_plan() {
         "[LENGDEN] missing machine preferences={} target=legendary low-density-structure 120/s",
         missing_machines.len()
     );
-    let mut runtime = Runtime::from_document(document);
+    let mut runtime = Runtime::from_document(document).unwrap();
     runtime.install_context("asset".into(), context);
     let begun = Instant::now();
     let result = runtime.auto_plan(project_id, factory_id);

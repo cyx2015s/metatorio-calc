@@ -52,7 +52,7 @@ fn space(flow: DualVar) -> LocatedDualVar {
 
 #[test]
 fn duplicate_add_reuses_id_preserves_price_and_does_not_consume_an_id_or_history() {
-    let mut state = RuntimeState::new(base());
+    let mut state = RuntimeState::new(base()).unwrap();
     let factory = state
         .dispatch(add(DualVar::Heat, 7.0))
         .unwrap()
@@ -115,7 +115,7 @@ fn duplicate_add_reuses_id_preserves_price_and_does_not_consume_an_id_or_history
 
 #[test]
 fn explicit_quotes_are_atomic_and_each_scope_undoes_in_one_step() {
-    let mut s = RuntimeState::new(base());
+    let mut s = RuntimeState::new(base()).unwrap();
     let id = s
         .dispatch(add(DualVar::Heat, 1.0))
         .unwrap()
@@ -214,7 +214,7 @@ fn explicit_quotes_are_atomic_and_each_scope_undoes_in_one_step() {
 
 #[test]
 fn overlapping_temperature_ranges_and_distinct_qualities_keep_independent_prices() {
-    let mut s = RuntimeState::new(base());
+    let mut s = RuntimeState::new(base()).unwrap();
     let mut flows = vec![
         DualVar::Heat,
         DualVar::heat_at(165.0),
@@ -267,7 +267,7 @@ fn old_conflicting_prices_are_migrated_once_preserving_the_pre_migration_objecti
             {"id":offset+7,"flow":flow,"penalty":3.0}
         ]);
     }
-    let mut r = Runtime::from_document(serde_json::from_value(doc).unwrap());
+    let mut r = Runtime::from_document(serde_json::from_value(doc).unwrap()).unwrap();
     r.install_context(
         "game".into(),
         metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
@@ -291,7 +291,7 @@ fn old_conflicting_prices_are_migrated_once_preserving_the_pre_migration_objecti
         (u.len(), u[0].id, u[0].penalty),
         (1, ExternalInputId(15), 3.0)
     );
-    let clean = RuntimeState::new(r.state.document().clone());
+    let clean = RuntimeState::new(r.state.document().clone()).unwrap();
     assert!(clean.import_notices(P).is_empty());
     let SolveStatus::Solved { cost, .. } = r.solve_factory(P, F).unwrap().status else {
         panic!()
@@ -305,7 +305,7 @@ fn old_conflicting_prices_are_migrated_once_preserving_the_pre_migration_objecti
 
 #[test]
 fn forged_snapshots_cannot_bypass_the_unique_price_rule() {
-    let mut r = Runtime::from_document(base());
+    let mut r = Runtime::from_document(base()).unwrap();
     r.install_context(
         "game".into(),
         metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
@@ -344,7 +344,7 @@ fn mass_import_bounds_notices_but_still_keeps_the_final_effective_price() {
             penalty: i as f64,
         })
         .collect();
-    let state = RuntimeState::new(doc);
+    let state = RuntimeState::new(doc).unwrap();
     let prices = &state.document().projects[0].factories[0].external_inputs;
     assert_eq!(prices.len(), 1);
     assert_eq!(prices[0].penalty, 9999.);

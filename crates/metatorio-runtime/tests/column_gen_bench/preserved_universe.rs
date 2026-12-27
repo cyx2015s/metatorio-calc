@@ -80,7 +80,7 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
         let complete = enabled.len() == required.len();
         let initial = &doc.projects[0].universes[0];
         let run = || {
-            let mut rt = Runtime::from_document(doc.clone());
+            let mut rt = Runtime::from_document(doc.clone()).unwrap();
             rt.install_context("bench".into(), store.clone());
             let manual = rt.solve_universe(ProjectId(1), UniverseId(2)).unwrap();
             assert_eq!(

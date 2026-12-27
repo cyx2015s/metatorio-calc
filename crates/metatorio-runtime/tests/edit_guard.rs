@@ -18,6 +18,7 @@ fn fixture() -> Runtime {
         ]}))
         .unwrap(),
     )
+    .unwrap()
 }
 
 fn project(project: ProjectId, action: ProjectAction) -> AppMessage {
@@ -291,7 +292,7 @@ fn disconnected_drafts_cannot_authorize_edits_even_when_bytes_match_again() {
     let original = r.state.document_snapshot();
     let mut detached = original.as_ref().clone();
     detached.projects[0].name = "off protocol".into();
-    let mut fork = Runtime::from_document(detached);
+    let mut fork = Runtime::from_document(detached).unwrap();
     let foreign = fork.edit_guard(P).unwrap();
     assert_eq!(foreign.revision, opened.revision);
     assert_eq!(foreign.context_generation, opened.context_generation);

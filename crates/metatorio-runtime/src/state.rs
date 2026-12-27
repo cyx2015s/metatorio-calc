@@ -72,12 +72,32 @@ pub struct RuntimeState {
 
 impl Default for RuntimeState {
     fn default() -> Self {
-        Self::new(AppDocument::default())
+        Self::from_validated(AppDocument::default())
     }
 }
 
+// An in-memory layer may have been decoded by another host's registry.
+// Reject incompatible components before reserving IDs or publishing any entity.
+fn validate_overrides(project: &ProjectDocument) -> Result<(), RuntimeError> {
+    let registry = crate::settings::builtin_settings();
+    for layer in project
+        .factories
+        .iter()
+        .map(|factory| &factory.overrides)
+        .chain(project.universes.iter().map(|universe| &universe.overrides))
+    {
+        registry.validate_layer(layer)?;
+    }
+    Ok(())
+}
+
 impl RuntimeState {
-    pub fn new(mut document: AppDocument) -> Self {
+    pub fn new(document: AppDocument) -> Result<Self, RuntimeError> {
+        document.projects.iter().try_for_each(validate_overrides)?;
+        Ok(Self::from_validated(document))
+    }
+
+    fn from_validated(mut document: AppDocument) -> Self {
         document.migrate_legacy_major_quality();
         if document.required_schema_version() > document.schema_version {
             document.update_schema_version();
@@ -3396,7 +3416,7 @@ mod tests {
                 ..ProjectDocument::default()
             }],
         };
-        state.import_projects(&imported);
+        state.import_projects(&imported).unwrap();
         assert_eq!(state.document().projects.len(), 1);
         assert!(state.history_status().can_undo, "导入应记入历史");
         state.undo().unwrap();
@@ -3411,7 +3431,8 @@ mod tests {
                 ..Default::default()
             }],
             ..Default::default()
-        });
+        })
+        .unwrap();
         state.close_project(ProjectId(10)).unwrap();
         let incoming = AppDocument {
             projects: [10, 7, 11]
@@ -3422,7 +3443,7 @@ mod tests {
                 .to_vec(),
             ..Default::default()
         };
-        state.import_projects(&incoming);
+        state.import_projects(&incoming).unwrap();
         assert!(state.document().projects[0].id.0 > 11);
         assert_eq!(state.document().projects[1..], incoming.projects[1..]);
         state.undo().unwrap();
@@ -3446,7 +3467,8 @@ mod tests {
         let mut state = RuntimeState::new(AppDocument {
             projects: vec![project.clone()],
             ..Default::default()
-        });
+        })
+        .unwrap();
         let original = state.document().clone();
         state.import_projects(&AppDocument {
             projects: vec![
@@ -3457,7 +3479,8 @@ mod tests {
                 },
             ],
             ..Default::default()
-        });
+        })
+        .unwrap();
         // Inspect serialized IDs independently of the allocator's inventory helper.
         fn ids(value: &serde_json::Value, out: &mut Vec<u64>) {
             match value {
@@ -3514,7 +3537,7 @@ mod tests {
                 ..ProjectDocument::default()
             }],
         };
-        state.import_projects(&imported);
+        state.import_projects(&imported).unwrap();
         let ids: Vec<u64> = state
             .document()
             .projects
@@ -3539,7 +3562,7 @@ mod tests {
             ]}]
         }))
         .unwrap();
-        let mut state = RuntimeState::new(document);
+        let mut state = RuntimeState::new(document).unwrap();
         let before = state.clone();
         let mechanic = MechanicId(5);
         let actions = [
@@ -4646,7 +4669,7 @@ mod tests {
                 },
             ],
         };
-        state.import_projects(&imported);
+        state.import_projects(&imported).unwrap();
 
         let f_ids: Vec<FactoryId> = state
             .document()

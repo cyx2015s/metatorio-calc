@@ -49,7 +49,7 @@ fn vanilla_gears_can_prefer_partial_modules_or_an_empty_beaconed_machine() {
             },
         ];
         let run = || {
-            let mut rt = Runtime::from_document(doc.clone());
+            let mut rt = Runtime::from_document(doc.clone()).unwrap();
             rt.install_context("bench".into(), store.clone());
             let result = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
             let SolveStatus::Solved { cost, .. } = result.status else {

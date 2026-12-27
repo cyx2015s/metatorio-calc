@@ -77,7 +77,7 @@ fn project(store: &PrototypeStore, recipe: &str, second_module: bool) -> AppDocu
 
 fn check(store: PrototypeStore, recipe: &str, second_module: bool) {
     let doc = project(&store, recipe, second_module);
-    let mut runtime = Runtime::from_document(doc);
+    let mut runtime = Runtime::from_document(doc).unwrap();
     runtime.install_context("bench".into(), store);
     let initial = runtime.state.clone();
     let mut run = || {
@@ -163,7 +163,7 @@ fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
     f.budgets[0].metric = Indicator::Power;
     f.budgets[0].max = Some(0.11);
     let run = || {
-        let mut rt = Runtime::from_document(doc.clone());
+        let mut rt = Runtime::from_document(doc.clone()).unwrap();
         rt.install_context("bench".into(), store.clone());
         let revision = rt.state.revision;
         let error = rt
@@ -195,7 +195,7 @@ fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
         let prefs = &mut pinned.projects[0].planning;
         prefs.alternative_count = 1;
         prefs.machine_preferences.push(FARMS[0].into());
-        let mut rt = Runtime::from_document(pinned);
+        let mut rt = Runtime::from_document(pinned).unwrap();
         rt.install_context("bench".into(), store.clone());
         let reply = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
         assert!(
@@ -255,7 +255,7 @@ fn shortlist_notes_cover_both_scopes_and_quotes_only_when_truncated() {
     for count in [1, 2] {
         doc.projects[0].planning.alternative_count = count;
         let run = || {
-            let mut rt = Runtime::from_document(doc.clone());
+            let mut rt = Runtime::from_document(doc.clone()).unwrap();
             rt.install_context("bench".into(), store.clone());
             let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
             let located = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
@@ -385,7 +385,7 @@ fn two_hundred_physical_slots_allow_a_mix_after_disabling_the_fastest_fill() {
                 }),
             });
         }
-        let mut runtime = Runtime::from_document(d);
+        let mut runtime = Runtime::from_document(d).unwrap();
         runtime.install_context("bench".into(), store.clone());
         let start = Instant::now();
         let solution = runtime.auto_plan(ProjectId(1), FactoryId(2)).unwrap();

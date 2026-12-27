@@ -50,7 +50,7 @@ fn host(size: usize) -> Arc<dyn Host> {
         row.enabled = true;
         entries.push(row);
     }
-    let mut runtime = Runtime::from_document(document);
+    let mut runtime = Runtime::from_document(document).unwrap();
     runtime.install_context("demo".into(), PrototypeStore::load(&dump).unwrap());
     runtime.set_active_context(Some("demo".into()));
     let state = AppState::default();
@@ -165,7 +165,8 @@ async fn profile_conflicts_are_diagnostic_without_poisoning_the_rest_of_a_page()
             }]
         }))
         .unwrap(),
-    );
+    )
+    .unwrap();
     runtime.install_context("demo".into(), store);
     let version = runtime.input_version();
     let snapshot = runtime.solve_snapshot_inputs(PROJECT, FACTORY).unwrap();

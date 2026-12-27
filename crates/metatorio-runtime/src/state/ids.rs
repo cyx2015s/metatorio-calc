@@ -1,7 +1,10 @@
 //! Stable document addresses. LP variables and virtual mechanisms use their
 //! own ID schemes and never pass through this file or edit boundary.
 
-use super::{AppDocument, Edit, FactoryDocument, ProjectDocument, RuntimeState};
+use super::{
+    AppDocument, Edit, FactoryDocument, ProjectDocument, RuntimeError, RuntimeState,
+    validate_overrides,
+};
 use crate::document::UniverseDocument;
 use std::collections::{BTreeSet, HashSet};
 use std::iter::once;
@@ -96,23 +99,27 @@ impl RuntimeState {
         &mut self,
         document: &AppDocument,
         notices: Vec<crate::Diagnostic>,
-    ) {
-        debug_assert_eq!(document.projects.len(), 1);
+    ) -> Result<(), RuntimeError> {
+        if document.projects.len() != 1 {
+            return Err(RuntimeError::InvalidOperation("旧版工程必须包含一个项目"));
+        }
         let index = self.document().projects.len();
-        self.import_projects(document);
+        self.import_projects(document)?;
         if !notices.is_empty() {
             let id = self.document().projects[index].id;
             self.import_notices.entry(id).or_default().extend(notices);
         }
+        Ok(())
     }
 
     /// Append projects. Preserve valid, unoccupied addresses. Copying an
     /// already-open project gives its entire subtree new identities.
-    pub fn import_projects(&mut self, imported: &AppDocument) {
-        let mut edit = self.transaction();
+    pub fn import_projects(&mut self, imported: &AppDocument) -> Result<(), RuntimeError> {
         if imported.projects.is_empty() {
-            return;
+            return Ok(());
         }
+        imported.projects.iter().try_for_each(validate_overrides)?;
+        let mut edit = self.transaction();
         let mut available = edit.claimable_ids(imported.projects.iter().flat_map(project_ids));
         let mut live: HashSet<_> = edit.document.projects.iter().map(|p| p.id).collect();
         // File bindings and legacy unguarded commands can outlive even
@@ -146,6 +153,7 @@ impl RuntimeState {
             edit.document.projects.push(project);
         }
         edit.record("导入项目");
+        Ok(())
     }
 
     /// Publish a validated draft. Every temporary ID is replaced, even
@@ -153,7 +161,8 @@ impl RuntimeState {
     pub(crate) fn publish_project(
         &mut self,
         mut project: ProjectDocument,
-    ) -> Result<super::DispatchResult, super::RuntimeError> {
+    ) -> Result<super::DispatchResult, RuntimeError> {
+        validate_overrides(&project)?;
         let mut edit = self.transaction();
         project.id = edit.allocate_id();
         let mut outcome = super::Outcome::meta(project.id);
@@ -231,5 +240,40 @@ impl Edit<'_> {
         }
         universe.name.push_str(" copy");
         universe
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::{Definition, SettingField, fields};
+
+    #[test]
+    fn private_publishers_check_marker_identity_before_assigning_ids_or_notices() {
+        // A foreign registry may reuse a built-in key and even its payload.
+        struct Other;
+        impl SettingField for Other {
+            type Value = bool;
+            const DEFINITION: Definition<bool> = fields::AllAccessible::DEFINITION;
+        }
+        let mut factory = FactoryDocument::default();
+        factory
+            .overrides
+            .set(crate::SettingValue::new::<Other>(true));
+        let project = ProjectDocument {
+            factories: vec![factory],
+            ..Default::default()
+        };
+        let mut state = RuntimeState::default();
+        let before = state.clone();
+        assert!(state.publish_project(project.clone()).is_err());
+        assert_eq!(state, before);
+        let legacy = AppDocument {
+            projects: vec![project],
+            ..Default::default()
+        };
+        let notice = crate::Diagnostic::new("migration", "old");
+        assert!(state.import_legacy(&legacy, vec![notice]).is_err());
+        assert_eq!(state, before);
     }
 }

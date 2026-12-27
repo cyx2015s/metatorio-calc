@@ -393,7 +393,7 @@ fn unknown_fields_versions_and_conflicting_definitions_cannot_change_history() {
 #[test]
 fn offline_import_and_conflicting_editor_commits_are_atomic() {
     let doc = fixture().state.document().clone();
-    let mut rt = Runtime::from_document(doc.clone());
+    let mut rt = Runtime::from_document(doc.clone()).unwrap();
     let b = bound(definition(), 7.5);
     let mut incoming = serde_json::to_value(&doc).unwrap();
     incoming["projects"][0]["factories"][0]["budgets"] = json!([b]);

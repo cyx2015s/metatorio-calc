@@ -5,7 +5,7 @@ use metatorio_runtime::*;
 use serde_json::{Value, json};
 
 fn runtime(mechanic: Value) -> Runtime {
-    Runtime::from_document(initial_document(mechanic))
+    Runtime::from_document(initial_document(mechanic)).unwrap()
 }
 
 fn initial_document(mechanic: Value) -> AppDocument {
@@ -250,7 +250,7 @@ fn prototype_gates_follow_the_project_after_refresh_and_preserve_history() {
     assert_eq!(rt.state.document(), &first);
     let saved: AppDocument = serde_json::from_slice(&serde_json::to_vec(&first).unwrap()).unwrap();
     assert_eq!(saved, first);
-    rt.state.import_projects(&saved);
+    rt.state.import_projects(&saved).unwrap();
     let copy = &rt.state.document().projects[1];
     assert_ne!(copy.factories[0].mechanics[0].id, MechanicId(3));
     assert_ne!(copy.universes[0].mechanics[0].id, MechanicId(5));
@@ -377,7 +377,7 @@ fn thermal_reactor_document() -> AppDocument {
 }
 
 fn thermal_reactor(document: AppDocument) -> Runtime {
-    let mut rt = Runtime::from_document(document);
+    let mut rt = Runtime::from_document(document).unwrap();
     rt.install_context("game".into(), reactor_store(false));
     rt
 }

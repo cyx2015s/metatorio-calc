@@ -24,6 +24,7 @@ fn state(n: u64) -> RuntimeState {
         }))
         .unwrap(),
     )
+    .unwrap()
 }
 
 fn factory(action: MechanicListAction) -> AppMessage {
@@ -58,7 +59,8 @@ fn context_stamps_are_scoped_captured_before_solve_and_never_saved() {
             ]
         }))
         .unwrap(),
-    );
+    )
+    .unwrap();
     let store = || metatorio_data::store::PrototypeStore::load(&json!({})).unwrap();
     let base = runtime.state.revision;
     let saved = serde_json::to_value(runtime.state.document()).unwrap();
@@ -267,7 +269,7 @@ fn structural_changes_and_simultaneous_edits_cannot_be_lost() {
         verify(&s, &start, "full");
     }
     let mut s = start.clone();
-    s.import_projects(start.document());
+    s.import_projects(start.document()).unwrap();
     assert_eq!(s.revision, start.revision + 1);
     verify(&s, &start, "full");
     let imported = s.clone();

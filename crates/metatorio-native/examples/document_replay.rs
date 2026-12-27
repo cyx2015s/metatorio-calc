@@ -4,13 +4,13 @@ use metatorio_native::scenario::{cycle, document};
 use metatorio_runtime::{DocumentUpdate, Runtime};
 use serde_json::json;
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rows = std::env::args()
         .nth(1)
         .map_or(10_000, |s| s.parse::<usize>().expect("row count"));
     let mut document = document(rows);
     document.projects[0].context_id = Some("test".into());
-    let mut runtime = Runtime::from_document(document);
+    let mut runtime = Runtime::from_document(document)?;
     let dump =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
     runtime.install_context(
@@ -40,4 +40,5 @@ fn main() {
     data["tasks"] = json!(tasks);
     data["edits"] = json!(edits);
     serde_json::to_writer(std::io::stdout().lock(), &data).unwrap();
+    Ok(())
 }

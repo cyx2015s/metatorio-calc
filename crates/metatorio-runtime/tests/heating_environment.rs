@@ -387,7 +387,8 @@ fn runtime_solver_balances_heating_against_net_reactor_output() {
         let mut runtime = Runtime::from_document(AppDocument {
             projects: vec![project],
             ..Default::default()
-        });
+        })
+        .unwrap();
         runtime.install_context("test".into(), fixture());
         runtime.set_active_context(Some("test".into()));
         let result = runtime.solve_factory(ProjectId(1), FactoryId(1)).unwrap();

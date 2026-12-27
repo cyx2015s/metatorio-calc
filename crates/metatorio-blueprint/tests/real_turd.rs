@@ -200,7 +200,8 @@ fn force_choices_survive_physical_layout_and_the_blueprint_codec() {
     let mut runtime = Runtime::from_document(AppDocument {
         projects: vec![project],
         ..Default::default()
-    });
+    })
+    .unwrap();
     runtime.install_context(context, store);
     let first = runtime
         .solve_snapshot_inputs(ProjectId(1), FactoryId(10))

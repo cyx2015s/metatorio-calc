@@ -33,7 +33,7 @@ fn with_planning(
     row["module_config"] = json!(modules);
     let mut doc = document(row, true);
     configure(&mut doc.projects[0].planning);
-    let mut rt = Runtime::from_document(doc);
+    let mut rt = Runtime::from_document(doc).unwrap();
     let out = json!([{"type":"item","name":"part","amount":1}]);
     let store = PrototypeStore::load(&json!({
         "item":{"part":{}},

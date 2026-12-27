@@ -154,7 +154,7 @@ fn render_project_delivery_and_extension() {
         metatorio_native::configure(&ctx);
         let mut session = Session::new(
             {
-                let mut r = Runtime::from_document(scenario::demo());
+                let mut r = Runtime::from_document(scenario::demo()).unwrap();
                 r.install_context(
                     "game".into(),
                     metatorio_shell::app::load_store_from_dump(&path).unwrap(),

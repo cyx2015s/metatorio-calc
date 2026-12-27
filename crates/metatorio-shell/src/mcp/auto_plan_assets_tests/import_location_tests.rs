@@ -528,7 +528,7 @@ async fn fulgora_strict_quality_comparison() {
                 amount: 240.0,
             }];
         }
-        let mut runtime = Runtime::from_document(document);
+        let mut runtime = Runtime::from_document(document).unwrap();
         runtime.install_context("asset".into(), context.clone());
         let begun = Instant::now();
         eprintln!("[FULGORA-STRICT] quality={quality} amount=240");

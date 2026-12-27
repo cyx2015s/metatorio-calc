@@ -2894,7 +2894,7 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
             continue;
         }
         let doc = build_doc(cfg);
-        let mut rt = Runtime::from_document(doc);
+        let mut rt = Runtime::from_document(doc)?;
         rt.install_context("demo".to_string(), store.clone());
         let solve_res = match solve_case(&mut rt, cfg) {
             Ok(result) => result,

@@ -457,7 +457,7 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
             }}]}]
         }]
     })).unwrap();
-    state.runtime.lock().unwrap().state = RuntimeState::new(doc.clone());
+    state.runtime.lock().unwrap().state = RuntimeState::new(doc.clone()).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("exchanger.metatorio");
     state
@@ -562,7 +562,7 @@ async fn scripted_area_crosses_real_mcp_preview_commit_and_desktop_undo() {
             }]
         }]
     })).unwrap();
-    state.runtime.lock().unwrap().state = RuntimeState::new(doc.clone());
+    state.runtime.lock().unwrap().state = RuntimeState::new(doc.clone()).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("furnaces.metatorio");
     state

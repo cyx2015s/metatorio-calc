@@ -38,7 +38,7 @@ fn save_selects_the_smallest_safe_version_for_each_project_and_for_collections()
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("selection.metatorio");
     let mut document = parse(&mixed());
-    let rt = Runtime::from_document(document.clone());
+    let rt = Runtime::from_document(document.clone()).unwrap();
     for (id, version) in [(41, 2), (51, 3), (61, 3)] {
         let saved = rt.document_for_save(ProjectId(id)).unwrap();
         assert_eq!(saved.schema_version, version);
@@ -142,7 +142,7 @@ fn every_setting_round_trips_in_an_unordered_sparse_layer() {
 }
 
 fn reject_both(text: &str) {
-    let mut rt = Runtime::from_document(parse(&mixed()));
+    let mut rt = Runtime::from_document(parse(&mixed())).unwrap();
     let before = rt.state.clone();
     assert!(ProjectImport::parse(text).is_err(), "accepted raw {text}");
     let value = serde_json::from_str(text).unwrap();
@@ -170,7 +170,7 @@ fn nonempty_layers_require_an_explicit_v3_for_both_kinds_of_scope() {
     for version in [1, 2, 3] {
         let old = json!({"schema_version":version,"projects":[{"id":42,"factories":[{}],"universes":[{}]}]});
         assert_eq!(
-            Runtime::from_document(parse(&old))
+            Runtime::from_document(parse(&old)).unwrap()
                 .document_for_save(ProjectId(42))
                 .unwrap()
                 .schema_version,
@@ -279,7 +279,7 @@ fn old_factory_quality_differences_migrate_once_and_never_shadow_a_v3_setting() 
     explicit["projects"][0]["settings"] = json!({"major_quality":"legendary"});
     let mut raw = Runtime::new();
     raw.state
-        .import_projects(&serde_json::from_value(explicit).unwrap());
+        .import_projects(&serde_json::from_value(explicit).unwrap()).unwrap();
     let p = &raw.state.document().projects[0];
     assert_eq!(p.settings.major_quality, "legendary");
     assert_eq!(

@@ -199,10 +199,9 @@ impl Runtime {
                 let (document, notices) =
                     crate::migrate::migrate_old_project_with_notices(&value, context, &[], store)
                         .map_err(RuntimeError::DataLoad)?;
-                self.state.import_legacy(&document, notices);
+                self.state.import_legacy(&document, notices)
             }
         }
-        Ok(())
     }
 
     /// Save just one project. An asynchronous host should obtain a snapshot
@@ -430,7 +429,7 @@ mod tests {
                         store.quality_order(),
                         ["normal", "uncommon", "rare", "epic", "legendary"]
                     );
-                    let mut rt = Runtime::from_document(AppDocument::default());
+                    let mut rt = Runtime::new();
                     rt.install_context("asset".into(), store);
                     rt.set_active_context(Some("asset".into()));
                     rt.import_project_file(parsed).unwrap();

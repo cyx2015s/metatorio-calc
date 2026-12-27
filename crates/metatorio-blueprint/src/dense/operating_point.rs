@@ -121,7 +121,8 @@ mod tests {
         let mut runtime = Runtime::from_document(AppDocument {
             projects: vec![project],
             ..Default::default()
-        });
+        })
+        .unwrap();
         runtime.install_context("gear".into(), store.clone());
         let solved = runtime.solve_factory(ProjectId(1), doc.id).unwrap();
         assert!((solved.report.budgets[0].value - 0.4).abs() < 1e-9);

@@ -93,7 +93,8 @@ fn setup(
     let mut runtime = Runtime::from_document(AppDocument {
         projects: vec![project],
         ..Default::default()
-    });
+    })
+    .unwrap();
     runtime.install_context("ctx".into(), data);
     runtime
 }

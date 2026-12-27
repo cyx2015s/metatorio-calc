@@ -44,6 +44,7 @@ fn fixture(enabled: bool, complete: bool) -> Runtime {
             "external_inputs":[{"id":9,"flow":{"location":loc,"flow":coal},"penalty":1}],
             "mechanics":[{"id":5,"enabled":enabled,"mechanic":{"type":"local","location":loc,"mechanic":machine}}]}]
     }]})).unwrap())
+    .unwrap()
 }
 
 fn select(fuel: Option<Fuel>, located: bool) -> AppMessage {

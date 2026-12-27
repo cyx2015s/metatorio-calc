@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for n in [32, 10_000] {
         let mut document = scenario::document(n);
         document.projects[0].context_id = Some("test".into());
-        let mut runtime = Runtime::from_document(document);
+        let mut runtime = Runtime::from_document(document)?;
         runtime.install_context("test".into(), store.clone());
         let ctx = Context::default();
         let mut editor = Editor::default();

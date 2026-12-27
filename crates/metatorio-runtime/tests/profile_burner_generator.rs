@@ -46,7 +46,8 @@ fn runtime_with_rows(factory_row: &serde_json::Value, universe_row: &serde_json:
             "mechanics":[{"id":4,"enabled":true,"mechanic":factory_row}]}],
         "universes":[{"id":U,"targets":[{"id":7,"flow":{"location":Location::Space,"flow":DualVar::Electricity},"amount":1}],
             "mechanics":[{"id":5,"enabled":true,"mechanic":{"type":"local","location":Location::Space,"mechanic":universe_row}}]}]
-    }]})).unwrap());
+    }]})).unwrap())
+    .unwrap();
     rt.install_context("force".into(), store);
     rt
 }

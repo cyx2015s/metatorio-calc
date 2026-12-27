@@ -62,7 +62,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let store = PrototypeStore::load(&data)?;
     let mut ports = FluidPortRegistry::from_raw_dump(&data);
     let p_context = context.to_owned();
-    let mut runtime = Runtime::from_document(doc);
+    let mut runtime = Runtime::from_document(doc)?;
     runtime.install_context(p_context.clone(), store);
     if follows_default {
         // An unbound project follows the active context, even when the

@@ -17,7 +17,7 @@ fn setup_with(factory: Value, universe: Value, preserve: bool) -> Runtime {
 }
 
 fn open(doc: AppDocument) -> Runtime {
-    let mut r = Runtime::from_document(doc);
+    let mut r = Runtime::from_document(doc).unwrap();
     r.install_context("audit".into(),PrototypeStore::load(&json!({
   "item":{"ore":{"stack_size":100},"plate":{"stack_size":100}},
   "fluid":{"steam":{"default_temperature":15,"max_temperature":500,"heat_capacity":"200J"}},

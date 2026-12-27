@@ -4586,7 +4586,8 @@ mod tests {
                 ..Default::default()
             }],
             ..Default::default()
-        });
+        })
+        .unwrap();
         let publication = SolveOrigin {
             revision: runtime.state.revision,
             context_generation: Some(7),
@@ -4750,7 +4751,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let mut runtime = Runtime::from_document(original.clone());
+        let mut runtime = Runtime::from_document(original.clone()).unwrap();
         let store = metatorio_data::store::PrototypeStore::load(&serde_json::json!({
             "item": { "ore": {} }
         }))
@@ -4916,7 +4917,8 @@ mod tests {
             runtime.state.import_projects(&AppDocument {
                 projects: vec![project],
                 ..Default::default()
-            });
+            })
+            .unwrap();
             let imported = runtime.state.document().projects.last().unwrap();
             (imported.id, imported.factories[0].id)
         };

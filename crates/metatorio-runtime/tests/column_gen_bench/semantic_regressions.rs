@@ -101,7 +101,7 @@ fn model_project(target: DualVar, source: Option<(DualVar, f64)>) -> AppDocument
 fn check_writeback(doc: AppDocument, store: PrototypeStore, expected: f64) {
     let _guard = column_generation_session();
     let run = || {
-        let mut rt = Runtime::from_document(doc.clone());
+        let mut rt = Runtime::from_document(doc.clone()).unwrap();
         rt.install_context("bench".into(), store.clone());
         let local = rt
             .auto_plan(ProjectId(1), FactoryId(2))
@@ -454,7 +454,7 @@ fn six_module_catalogue_can_require_a_seven_slot_mix() {
 fn millions_of_loadouts_use_the_best_mixed_machine_in_both_scopes() {
     let _guard = column_generation_session();
     let (doc, store) = six_modules(30);
-    let mut rt = Runtime::from_document(doc);
+    let mut rt = Runtime::from_document(doc).unwrap();
     rt.install_context("bench".into(), store);
     let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
     let located = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
@@ -491,7 +491,7 @@ fn large_module_catalogue_is_complete_in_both_scopes_and_queries() {
     let _guard = column_generation_session();
     let (doc, store) = six_modules(7);
     let run = || {
-        let mut rt = Runtime::from_document(doc.clone());
+        let mut rt = Runtime::from_document(doc.clone()).unwrap();
         rt.install_context("bench".into(), store.clone());
         let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
         let located = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
@@ -565,7 +565,7 @@ fn infeasibility_does_not_claim_a_spurious_slot_limit() {
     doc.projects[0].factories[0].targets[0].flow = item("rare");
     doc.projects[0].universes[0].targets[0].flow.flow = item("rare");
     let run = || {
-        let mut rt = Runtime::from_document(doc.clone());
+        let mut rt = Runtime::from_document(doc.clone()).unwrap();
         rt.install_context("bench".into(), store.clone());
         let revision = rt.state.revision;
         for err in [
@@ -647,7 +647,7 @@ fn check_transport(
     }
     project.universes = vec![universe];
     let run = || {
-        let mut rt = Runtime::from_document(doc.clone());
+        let mut rt = Runtime::from_document(doc.clone()).unwrap();
         rt.install_context("bench".into(), store.clone());
         rt.auto_plan_universe(ProjectId(1), UniverseId(3))
             .map(|s| match s.status {
@@ -749,7 +749,7 @@ fn preserving_disabled_mechanic_excludes_it_from_pricing() {
     }];
     for expected in [1., 0.5] {
         let run = || {
-            let mut rt = Runtime::from_document(doc.clone());
+            let mut rt = Runtime::from_document(doc.clone()).unwrap();
             rt.install_context("bench".into(), store.clone());
             let result = rt.auto_plan(ProjectId(1), FactoryId(2));
             let saved = rt.document_for_save(ProjectId(1)).unwrap();

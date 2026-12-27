@@ -487,7 +487,8 @@ mod tests {
             let cases = spec.scenarios(&dump, &store, &mut fixed).unwrap();
             let cfg = cases.iter().find(|case| case.name == recipe).unwrap();
             assert_eq!(cfg.planet, location);
-            let mut rt = super::super::Runtime::from_document(super::super::build_doc(cfg));
+            let mut rt =
+                super::super::Runtime::from_document(super::super::build_doc(cfg)).unwrap();
             rt.install_context("demo".into(), store.clone());
             let solve = super::super::solve_case(&mut rt, cfg).unwrap();
             let project = &rt.state.document().projects[0];
@@ -565,7 +566,8 @@ mod tests {
             let mut fixed = vec![];
             let specs = spec.scenarios(&dump, &store, &mut fixed).unwrap();
             let cfg = &specs[0];
-            let mut rt = super::super::Runtime::from_document(super::super::build_doc(cfg));
+            let mut rt =
+                super::super::Runtime::from_document(super::super::build_doc(cfg)).unwrap();
             rt.install_context("demo".into(), store.clone());
             let solve = super::super::solve_case(&mut rt, cfg).unwrap();
             let project = &rt.state.document().projects[0];

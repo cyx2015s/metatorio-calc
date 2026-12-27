@@ -51,7 +51,7 @@ fn setup() -> Runtime {
         .unwrap()
         .into_document()
         .unwrap();
-    let mut runtime = Runtime::from_document(doc);
+    let mut runtime = Runtime::from_document(doc).unwrap();
     runtime.install_context("game".into(), store);
     runtime
 }

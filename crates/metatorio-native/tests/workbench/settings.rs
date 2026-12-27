@@ -30,8 +30,8 @@ fn submit(ui: &mut Frame, r: &mut Runtime) -> AppMessage {
 }
 
 fn quality_runtime(project: serde_json::Value) -> Runtime {
-    let mut runtime =
-        Runtime::from_document(serde_json::from_value(json!({ "projects": [project] })).unwrap());
+    let doc = serde_json::from_value(json!({ "projects": [project] })).unwrap();
+    let mut runtime = Runtime::from_document(doc).unwrap();
     let store = metatorio_data::store::PrototypeStore::load(&json!({
         "quality": {
             "normal": {"level": 0, "next": "rare"},
@@ -133,7 +133,7 @@ fn quality_receipts_explain_both_partial_lowering_and_an_unchanged_limit() {
 #[test]
 fn both_scopes_can_copy_every_field_and_rejoin_without_touching_their_sibling() {
     for scope in scopes() {
-        let mut runtime = Runtime::from_document(scenario::demo());
+        let mut runtime = Runtime::from_document(scenario::demo()).unwrap();
         let initial = runtime.state.document_snapshot();
         let mut ui = opened(&runtime, scope);
         let output = ui.events(vec![]);
@@ -283,7 +283,7 @@ fn local_and_project_settings_use_real_prototypes_and_distinct_commands() {
 fn settings_and_rows_cannot_replace_each_others_drafts_or_follow_stale_guards() {
     let [factory, universe] = scopes();
     for reinstall in [false, true] {
-        let mut r = Runtime::from_document(scenario::demo());
+        let mut r = Runtime::from_document(scenario::demo()).unwrap();
         let mut ui = Frame::new(&r);
         ui.type_in("15", "23");
         ui.click("工厂设置…");
@@ -335,7 +335,7 @@ fn a_settings_receipt_only_advances_its_own_panel_and_keeps_the_selected_row() {
         .unwrap();
     let ctx = Context::default();
     metatorio_native::configure(&ctx);
-    let r = Runtime::from_document(scenario::demo());
+    let r = Runtime::from_document(scenario::demo()).unwrap();
     let mut session = Session::new(r, &ctx, workers.handle().clone()).unwrap();
     let host = session.host();
     let frame = |session: &mut Session, events| {
@@ -394,7 +394,7 @@ fn a_peer_writing_before_or_after_the_worker_cannot_be_implicitly_accepted() {
             .unwrap();
         let ctx = Context::default();
         metatorio_native::configure(&ctx);
-        let r = Runtime::from_document(scenario::demo());
+        let r = Runtime::from_document(scenario::demo()).unwrap();
         let mut session = Session::new(r, &ctx, workers.handle().clone()).unwrap();
         let host = session.host();
         let mut frame =
@@ -439,7 +439,7 @@ fn a_peer_writing_before_or_after_the_worker_cannot_be_implicitly_accepted() {
 
 #[test]
 fn offline_number_edit_preserves_value_and_never_rounds_an_invalid_input_to_zero() {
-    let mut runtime = Runtime::from_document(scenario::demo());
+    let mut runtime = Runtime::from_document(scenario::demo()).unwrap();
     let [factory, universe] = scopes();
     let mut ui = opened(&runtime, factory);
     ui.click("采矿产能");
@@ -493,7 +493,7 @@ fn removing_a_scope_keeps_the_input_visible_but_never_applies_it_to_the_survivin
             },
         ),
     ] {
-        let mut runtime = Runtime::from_document(scenario::demo());
+        let mut runtime = Runtime::from_document(scenario::demo()).unwrap();
         let mut ui = opened(&runtime, removed);
         ui.click("候选机器数量");
         ui.click("修改");

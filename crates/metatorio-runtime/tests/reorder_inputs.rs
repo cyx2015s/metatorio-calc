@@ -60,7 +60,7 @@ fn runtime(case: Case) -> Runtime {
         "factories":[scope(case,false)], "universes":[scope(case,true)]
     }]}))
     .unwrap();
-    let mut r = Runtime::from_document(doc);
+    let mut r = Runtime::from_document(doc).unwrap();
     r.install_context(
         "game".into(),
         metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),

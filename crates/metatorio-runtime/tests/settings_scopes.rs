@@ -48,7 +48,7 @@ fn setup() -> Runtime {
             "targets":[{"id":41,"amount":12.0,"flow":{"location":space,"flow":part}}],
             "external_inputs":[{"id":42,"penalty":2.0,"flow":{"location":space,"flow":ore}}]
         }]}]})).unwrap();
-    let mut r = Runtime::from_document(document);
+    let mut r = Runtime::from_document(document).unwrap();
     r.install_context("game".into(), PrototypeStore::load(&raw).unwrap());
     r
 }
@@ -430,7 +430,7 @@ fn interleaved_catalog_queries_match_a_cold_start_even_for_the_same_project_id()
             let cold =
                 solve::make_game_state_with_accessibility(&snap.store, &snap.project_doc, &access);
             let mut copy = setup();
-            copy.state = RuntimeState::new(r.state.document().clone());
+            copy.state = RuntimeState::new(r.state.document().clone()).unwrap();
             let isolated = effective(&copy, target).resolve_accessibility();
             assert_eq!(isolated.accessible(), access.accessible());
             assert!(r.cache_accessibility_if_current(&snap, access.clone()));

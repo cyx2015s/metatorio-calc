@@ -110,7 +110,8 @@ fn solve(f: &FactoryDocument) -> (GameState, SolveResult) {
     let mut runtime = Runtime::from_document(AppDocument {
         projects: vec![project],
         ..Default::default()
-    });
+    })
+    .unwrap();
     runtime.install_context("ctx".into(), store.clone());
     (game, runtime.solve_factory(ProjectId(1), f.id).unwrap())
 }

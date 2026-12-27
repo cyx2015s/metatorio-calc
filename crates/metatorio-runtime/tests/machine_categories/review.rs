@@ -24,7 +24,7 @@ fn fixture(target: AnalysisScope) -> Runtime {
     if target == Universe(U) {
         rows.as_array_mut().unwrap().push(json!({"id":26,"enabled":true,"mechanic":{"type":"orbital-drop","location":{"kind":"planet","name":"nauvis"}}}));
     }
-    rt.state = RuntimeState::new(serde_json::from_value(raw).unwrap());
+    rt.state = RuntimeState::new(serde_json::from_value(raw).unwrap()).unwrap();
     rt
 }
 

@@ -679,7 +679,7 @@ fn check_unbound_burner(cfg: ScenarioConfig<'_>, inlets: usize) {
     let (store, ports) = data();
     let mut doc = build_doc(&cfg);
     doc.projects[0].factories[0].strict_source = false;
-    let mut rt = Runtime::from_document(doc);
+    let mut rt = Runtime::from_document(doc).unwrap();
     rt.install_context("demo".into(), store.clone());
     let solve = solve_case(&mut rt, &cfg).unwrap();
     let metatorio_runtime::solve::SolveStatus::Solved { flows, .. } = &solve.status else {
@@ -743,7 +743,7 @@ fn generate_using(
             .unwrap(),
         scale,
     );
-    let mut rt = Runtime::from_document(build_doc(&cfg));
+    let mut rt = Runtime::from_document(build_doc(&cfg)).unwrap();
     rt.install_context("demo".into(), store.clone());
     let solve = solve_case(&mut rt, &cfg).unwrap();
     let project = &rt.state.document().projects[0];
@@ -2295,7 +2295,7 @@ fn demand_using(
         .unwrap();
     configure(&mut options);
     let cfg = cases.iter().find(|c| c.slug == slug).unwrap();
-    let mut rt = Runtime::from_document(build_doc(cfg));
+    let mut rt = Runtime::from_document(build_doc(cfg)).unwrap();
     rt.install_context("demo".into(), store.clone());
     let solve = solve_case(&mut rt, cfg).unwrap();
     let project = &rt.state.document().projects[0];

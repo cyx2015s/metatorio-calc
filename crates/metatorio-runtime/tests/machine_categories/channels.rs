@@ -53,7 +53,7 @@ fn fixture(machine: &str, towers: Vec<BeaconConfig>) -> Runtime {
         recipe(machine, "part")
     };
     row["module_config"] = json!(config(towers));
-    let mut rt = Runtime::from_document(document(row, true));
+    let mut rt = Runtime::from_document(document(row, true)).unwrap();
     rt.install_context(
         "game".into(),
         profile::prepare(&raw, &rules.to_string()).unwrap().store,
@@ -277,7 +277,7 @@ fn only_a_compatible_pair_can_join_the_scripted_bonus_in_either_planner() {
     // A same-channel row of five would be cheaper at 14 / 7.5 per part.
     p.factories[0].targets[0].amount = 4.5;
     p.universes[0].targets[0].amount = 4.5;
-    rt.state = RuntimeState::new(doc);
+    rt.state = RuntimeState::new(doc).unwrap();
     let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     let rows = candidates
         .iter()

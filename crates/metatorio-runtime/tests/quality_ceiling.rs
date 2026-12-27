@@ -33,7 +33,7 @@ fn setup() -> Runtime {
           "external_inputs":[{"id":5,"flow":{"Item":q("ore","normal")},"penalty":1.0},
               {"id":6,"flow":"Electricity","penalty":0.0}]}]}]}))
     .unwrap();
-    let mut r = Runtime::from_document(doc);
+    let mut r = Runtime::from_document(doc).unwrap();
     r.install_context("game".into(), game());
     for node in [
         Accessible::Item("ore".into()),
@@ -157,7 +157,7 @@ fn imported_explicit_qualities_are_used_by_full_and_lean_snapshots_without_editi
                 "external_inputs":[{"id":78,"flow":{"location":{"kind":"space"},"flow":{"Item":q("ore","rare")}},"penalty":1.0}]})).unwrap()),
             _=>unreachable!()
         }
-        let mut r = Runtime::from_document(doc.clone());
+        let mut r = Runtime::from_document(doc.clone()).unwrap();
         r.install_context("game".into(), game());
         for snap in [
             r.project_snapshot(P).unwrap(),
@@ -257,7 +257,7 @@ fn cleanup_and_planning_carry_the_effective_floor_as_one_history_step() {
                 );
                 AnalysisScope::Factory(FactoryId(44))
             };
-            let mut r = Runtime::from_document(doc.clone());
+            let mut r = Runtime::from_document(doc.clone()).unwrap();
             r.install_context("game".into(), game());
             let effective = |r: &Runtime| {
                 r.project_settings_snapshot(P)
@@ -336,7 +336,7 @@ fn implicit_runtime(universe: bool, local: bool) -> Runtime {
             .unwrap(),
         );
     }
-    Runtime::from_document(doc)
+    Runtime::from_document(doc).unwrap()
 }
 
 fn assert_peers(r: &Runtime, result: &DispatchResult, expected: Option<&str>, advanced: bool) {
@@ -445,7 +445,7 @@ fn remaining_requirement_keeps_shared_solutions_and_pending_plans_live() {
         serde_json::from_value(json!({"id":7,"flow":{"Item":q("part","rare")},"amount":1.0}))
             .unwrap(),
     );
-    let mut r = Runtime::from_document(doc);
+    let mut r = Runtime::from_document(doc).unwrap();
     r.install_context("game".into(), game());
     r.set_active_context(Some("game".into()));
     let a = r.solve_snapshot_inputs(P, F).unwrap();

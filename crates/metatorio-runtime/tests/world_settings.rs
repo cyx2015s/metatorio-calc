@@ -63,7 +63,8 @@ fn native_and_generated_controls_use_the_same_actions_and_backend_fields() {
                 "projects":[{"id":1,"factories":[{"id":2}]}]
             }))
             .unwrap(),
-        );
+        )
+        .unwrap();
         for on in [true, false] {
             let action: ProjectAction = serde_json::from_value(json!({
                 "set-value":{"field":name,"value":on}
@@ -486,4 +487,51 @@ fn a_wider_registry_cannot_mask_tracked_settings() {
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].key, fields::MajorQuality::KEY);
     assert!(changes[0].value_changed);
+}
+
+#[test]
+fn foreign_settings_are_rejected_before_an_import_starts() {
+    use metatorio_runtime::{AppDocument, Runtime, RuntimeError, RuntimeState};
+    use std::sync::Arc;
+
+    let mut provider = builtin_settings().clone();
+    provider.register::<StressLimit>().unwrap();
+    let foreign = provider
+        .parse_layer(r#"[{"field":"demo.stress_limit","value":42}]"#)
+        .unwrap();
+    let initial: AppDocument = serde_json::from_value(json!({"projects":[{"id":1}]})).unwrap();
+    let accepts_error =
+        |error: RuntimeError| assert!(error.to_string().contains("demo.stress_limit"));
+
+    for universe in [false, true] {
+        let mut batch: AppDocument = serde_json::from_value(json!({"projects":[
+            {"id":1}, {"id":100,"factories":[{"id":101}],"universes":[{"id":102}]}
+        ]}))
+        .unwrap();
+        if universe {
+            batch.projects[1].universes[0].overrides = foreign.clone();
+        } else {
+            batch.projects[1].factories[0].overrides = foreign.clone();
+        }
+        accepts_error(RuntimeState::new(batch.clone()).unwrap_err());
+        let Err(error) = Runtime::from_document(batch.clone()) else {
+            panic!("unregistered layer was accepted")
+        };
+        accepts_error(error);
+
+        let mut state = RuntimeState::new(initial.clone()).unwrap();
+        state.import_projects(&initial).unwrap();
+        state.undo().unwrap();
+        let before = state.clone();
+        let snapshot = state.document_snapshot();
+        accepts_error(state.import_projects(&batch).unwrap_err());
+        assert_eq!(state, before);
+        assert!(Arc::ptr_eq(&snapshot, &state.document_snapshot()));
+
+        // A rejected batch neither consumed the first project's ID nor cleared redo.
+        state.redo().unwrap();
+        assert_eq!(state.document().projects.len(), 2);
+        state.import_projects(&initial).unwrap();
+        assert_eq!(state.document().projects[2].id.0, 3);
+    }
 }

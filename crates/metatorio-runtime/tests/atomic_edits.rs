@@ -19,7 +19,7 @@ fn runtime() -> Runtime {
         "factories":[{"id":2,"mechanics":[{"id":4,"mechanic":row}]}],
         "universes":[{"id":3,"mechanics":[{"id":5,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":row}}]}]
     }]})).unwrap();
-    let mut r = Runtime::from_document(doc);
+    let mut r = Runtime::from_document(doc).unwrap();
     let machine = |category, speed, slots| {
         json!({"crafting_categories":[category],"crafting_speed":speed,"module_slots":slots,
         "energy_usage":"100W","energy_source":{"type":"electric"},"collision_box":[[0,0],[1,1]]})

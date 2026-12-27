@@ -70,7 +70,8 @@ fn runtime(recipe: &str, machine: &str, enabled: bool, preserve: bool) -> Runtim
             "external_inputs":[{"id":9,"flow":{"location":Location::Space,"flow":DualVar::Electricity},"penalty":0.0}],
             "targets":[{"id":7,"flow":{"location":Location::Space,"flow":target},"amount":5}],
             "mechanics":[{"id":U_ROW,"enabled":enabled,"mechanic":{"type":"local","location":Location::Space,"mechanic":row}}]}]
-    }]})).unwrap());
+    }]})).unwrap())
+    .unwrap();
     rt.install_context("effective".into(), store());
     rt
 }
@@ -331,8 +332,8 @@ fn a_hard_cap_cannot_disappear_or_migrate_to_the_replacement() {
     let mut doc = rt.state.document().clone();
     doc.projects[0].factories[0].budgets = ordinary;
     doc.projects[0].universes[0].budgets = located;
-    rt.state =
-        RuntimeState::new(serde_json::from_slice(&serde_json::to_vec(&doc).unwrap()).unwrap());
+    let saved = serde_json::to_vec(&doc).unwrap();
+    rt.state = RuntimeState::new(serde_json::from_slice(&saved).unwrap()).unwrap();
     for err in [
         rt.solve_factory(P, F).unwrap_err(),
         rt.solve_universe(P, U).unwrap_err(),

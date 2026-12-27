@@ -140,7 +140,7 @@ fn load_project(options: Options) -> Result<Runtime, Box<dyn Error>> {
     let mut runtime = if options.project.is_some() {
         Runtime::new()
     } else {
-        Runtime::from_document(options.rows.map_or_else(scenario::demo, scenario::document))
+        Runtime::from_document(options.rows.map_or_else(scenario::demo, scenario::document))?
     };
     let dump = options.dump.unwrap_or_else(|| {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json")

@@ -101,7 +101,8 @@ fn install(data: &Value, project: ProjectDocument) -> Runtime {
     let mut runtime = Runtime::from_document(AppDocument {
         projects: vec![project],
         ..Default::default()
-    });
+    })
+    .unwrap();
     runtime.install_context("energy".into(), PrototypeStore::load(data).unwrap());
     runtime
 }

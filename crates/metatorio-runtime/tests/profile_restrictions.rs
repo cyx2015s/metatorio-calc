@@ -58,7 +58,8 @@ fn runtime(mut selection: Value, row: Value) -> Runtime {
         "universes":[{"id":U,"targets":[{"id":7,"flow":{"location":Location::Space,"flow":target},"amount":1}],
             "mechanics":[{"id":LOCAL,"enabled":true,"mechanic":{
                 "type":"local","location":Location::Space,"mechanic":row}}]}]
-    }]})).unwrap());
+    }]})).unwrap())
+    .unwrap();
     rt.install_context("force".into(), store);
     rt
 }
@@ -228,7 +229,7 @@ fn old_references_can_be_removed_without_unlocking_or_aliasing_them() {
         {"recipe":"locked","productivity":0.5}
     ]))
     .unwrap();
-    rt.state = RuntimeState::new(doc);
+    rt.state = RuntimeState::new(doc).unwrap();
     for (name, node) in [
         ("locked", Accessible::Recipe("locked".into())),
         ("press", Accessible::Entity("press".into())),
@@ -300,7 +301,7 @@ fn hard_caps_in_old_documents_do_not_become_free_on_other_machines() {
         let mut doc = rt.state.document().clone();
         doc.projects[0].factories[0].budgets = vec![cap(None)];
         doc.projects[0].universes[0].budgets = vec![cap(Some(Location::Space))];
-        rt.state = RuntimeState::new(doc);
+        rt.state = RuntimeState::new(doc).unwrap();
         reject(rt.solve_factory(P, F), key);
         reject(rt.solve_universe(P, U), key);
         reject(rt.auto_plan(P, F), "test:quota");
@@ -323,7 +324,7 @@ fn protected_flows_are_caught_before_aggregation_and_in_orbital_cargo() {
         "id":11,"flow":{"location":Location::Space,"flow":flow},"penalty":0
     }]))
     .unwrap();
-    rt.state = RuntimeState::new(doc.clone());
+    rt.state = RuntimeState::new(doc.clone()).unwrap();
     reject(rt.solve_factory(P, F), "script-module");
     reject(rt.solve_universe(P, U), "script-module");
     reject(rt.auto_plan(P, F), "script-module");
@@ -351,7 +352,8 @@ fn protected_flows_are_caught_before_aggregation_and_in_orbital_cargo() {
         rt.state = RuntimeState::new(AppDocument {
             projects: vec![project.clone()],
             ..Default::default()
-        });
+        })
+        .unwrap();
         reject(rt.solve_universe(P, U), "script-module");
         reject(rt.auto_plan_universe(P, U), "script-module");
     }

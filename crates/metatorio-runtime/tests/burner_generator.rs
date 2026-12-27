@@ -41,7 +41,8 @@ fn with_target(data: &Value, flow: DualVar, target: f64) -> Runtime {
         "universes":[{"id":U,"strict_source":true,
             "external_inputs":[{"id":6,"flow":LocatedDualVar::new(here.clone(),source),"penalty":800.}],
             "targets":[{"id":7,"flow":LocatedDualVar::new(here,flow),"amount":target}]}]
-    }]})).unwrap());
+    }]})).unwrap())
+    .unwrap();
     rt.install_context("power".into(), PrototypeStore::load(data).unwrap());
     rt
 }

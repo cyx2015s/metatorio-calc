@@ -172,13 +172,13 @@ fn run_one(label: &str, store: &PrototypeStore, doc: &AppDocument) {
         .clone()
         .unwrap_or_else(|| "bench".to_string());
 
-    let mut rt_full = Runtime::from_document(doc.clone());
+    let mut rt_full = Runtime::from_document(doc.clone()).unwrap();
     rt_full.install_context(ctx_id.clone(), store.clone());
     let t0 = Instant::now();
     let full_res = with_full_enumeration(|| rt_full.auto_plan(project_id, factory_id));
     let full_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
-    let mut rt_cg = Runtime::from_document(doc.clone());
+    let mut rt_cg = Runtime::from_document(doc.clone()).unwrap();
     rt_cg.install_context(ctx_id, store.clone());
     let t1 = Instant::now();
     let cg_res = rt_cg.auto_plan(project_id, factory_id);
@@ -393,7 +393,7 @@ fn make_universe_project(
 fn measure_universe(label: &str, store: &PrototypeStore, doc: &AppDocument) -> (f64, f64) {
     let project = &doc.projects[0];
     let universe = &project.universes[0];
-    let mut rt = Runtime::from_document(doc.clone());
+    let mut rt = Runtime::from_document(doc.clone()).unwrap();
     rt.install_context(project.context_id.clone().unwrap(), store.clone());
     let start = Instant::now();
     let result = rt
@@ -488,7 +488,7 @@ fn pricing_timings() {
             .item_flow_penalty_per_sec = penalty;
         let project = &doc.projects[0];
         for _ in 0..5 {
-            let mut rt = Runtime::from_document(doc.clone());
+            let mut rt = Runtime::from_document(doc.clone()).unwrap();
             rt.install_context(
                 project.context_id.clone().unwrap_or_else(|| "bench".into()),
                 store.clone(),
@@ -542,7 +542,7 @@ fn stress_universe_file() {
         project.settings.solver
     );
     project.settings.solver = LpSolver::Highs;
-    let mut rt = Runtime::from_document(doc);
+    let mut rt = Runtime::from_document(doc).unwrap();
     let dump = read("METATORIO_STRESS_DUMP");
     rt.install_context(
         context,

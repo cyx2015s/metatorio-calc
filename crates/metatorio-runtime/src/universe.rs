@@ -1092,7 +1092,7 @@ mod tests {
             schema_version: DOCUMENT_SCHEMA_VERSION,
             projects: vec![project],
         };
-        let mut runtime = Runtime::from_document(document);
+        let mut runtime = Runtime::from_document(document).unwrap();
         runtime.install_context("vanilla".to_string(), store);
         runtime.set_active_context(Some("vanilla".to_string()));
         runtime
@@ -1152,7 +1152,7 @@ mod tests {
             schema_version: DOCUMENT_SCHEMA_VERSION,
             projects: vec![project],
         };
-        let mut runtime = Runtime::from_document(document);
+        let mut runtime = Runtime::from_document(document).unwrap();
         runtime.install_context("vanilla".to_string(), store);
         runtime.set_active_context(Some("vanilla".to_string()));
         let result = runtime
@@ -1228,7 +1228,7 @@ mod tests {
             schema_version: DOCUMENT_SCHEMA_VERSION,
             projects: vec![project],
         };
-        let mut runtime = Runtime::from_document(document);
+        let mut runtime = Runtime::from_document(document).unwrap();
         runtime.install_context("vanilla".to_string(), store);
         runtime.set_active_context(Some("vanilla".to_string()));
         let result = runtime

@@ -88,7 +88,7 @@ impl Project {
         } else {
             let doc = file.into_document().map_err(|e| e.to_string())?;
             let index = locate(&doc)?;
-            runtime.state.import_projects(&doc);
+            runtime.state.import_projects(&doc).map_err(|e| e.to_string())?;
             index
         };
         let p = &runtime.state.document().projects[i];

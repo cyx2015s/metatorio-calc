@@ -361,7 +361,7 @@ mod tests {
         for flow in [DualVar::Heat, DualVar::Electricity] {
             assert!(f.external_inputs.iter().any(|i| i.flow == flow));
         }
-        let mut rt = Runtime::from_document(doc);
+        let mut rt = Runtime::from_document(doc).unwrap();
         rt.install_context("demo".into(), store);
         let result = solve_case(&mut rt, &cfg).unwrap();
         let report = Report::new(&cfg, &rt.state.document().projects[0].factories[0], &result);
@@ -394,7 +394,7 @@ mod tests {
             .into_iter()
             .find(|s| s.slug == "many65")
             .unwrap();
-        let mut rt = Runtime::from_document(build_doc(&cfg));
+        let mut rt = Runtime::from_document(build_doc(&cfg)).unwrap();
         rt.install_context("demo".into(), store.clone());
         let solve = solve_case(&mut rt, &cfg).unwrap();
         let project = &rt.state.document().projects[0];
@@ -437,7 +437,7 @@ mod tests {
             .into_iter()
             .find(|s| s.slug == "ap15_outpost")
             .unwrap();
-        let mut rt = Runtime::from_document(build_doc(&cfg));
+        let mut rt = Runtime::from_document(build_doc(&cfg)).unwrap();
         rt.install_context("demo".into(), store.clone());
         let solve = solve_case(&mut rt, &cfg).unwrap();
         let project = &rt.state.document().projects[0];
@@ -472,7 +472,7 @@ mod tests {
         let scenarios = spec.auto_plan.as_ref().unwrap().scenarios(&store).unwrap();
         for id in ["fv04_", "fv05_", "fv07_", "fv10_", "fv12_", "fv13_"] {
             let cfg = scenarios.iter().find(|s| s.slug.starts_with(id)).unwrap();
-            let mut rt = Runtime::from_document(build_doc(cfg));
+            let mut rt = Runtime::from_document(build_doc(cfg)).unwrap();
             rt.install_context("demo".into(), store.clone());
             let solve = solve_case(&mut rt, cfg).unwrap();
             let project = &rt.state.document().projects[0];
@@ -621,7 +621,7 @@ mod tests {
             .remove(0);
         let options = spec.logistics(&catalog).unwrap();
         assert_eq!(options.belt_stack_size, 4);
-        let mut rt = Runtime::from_document(build_doc(&cfg));
+        let mut rt = Runtime::from_document(build_doc(&cfg)).unwrap();
         rt.install_context("demo".into(), store.clone());
         let solve = solve_case(&mut rt, &cfg).unwrap();
         let project = &rt.state.document().projects[0];

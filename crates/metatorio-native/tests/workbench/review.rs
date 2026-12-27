@@ -38,7 +38,7 @@ impl Workbench {
             unreachable!()
         };
         incompatible(&mut local.mechanic);
-        let mut r = Runtime::from_document(doc);
+        let mut r = Runtime::from_document(doc).unwrap();
         let asset = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
         r.install_context("game".into(), app::load_store_from_dump(&asset).unwrap());
         r.set_active_context(Some("game".into()));

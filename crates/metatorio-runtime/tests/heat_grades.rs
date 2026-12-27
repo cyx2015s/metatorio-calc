@@ -152,7 +152,8 @@ fn build_runtime(store: PrototypeStore, factory: FactoryDocument, remote: bool) 
             ..Default::default()
         }],
         ..Default::default()
-    });
+    })
+    .unwrap();
     rt.install_context("test".into(), store);
     rt
 }

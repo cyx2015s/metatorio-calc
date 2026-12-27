@@ -64,7 +64,7 @@ fn inputs() -> Runtime {
             flow,
         }),
     );
-    Runtime::from_document(doc)
+    Runtime::from_document(doc).unwrap()
 }
 
 fn universe(action: UniverseAction) -> AppMessage {

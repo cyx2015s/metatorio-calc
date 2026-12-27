@@ -27,6 +27,7 @@ fn session() -> RuntimeState {
              {"id":6,"mechanic":{"type":"orbital-drop","location":{"kind":"planet","name":"nauvis"}}}]}]
         }]
     })).unwrap())
+    .unwrap()
 }
 fn list(action: MechanicListAction) -> AppMessage {
     AppMessage::Factory {
@@ -175,7 +176,7 @@ fn owner_switches_and_copies_rebind_even_with_equal_payloads() {
     assert_eq!(s.generations().solve(P, THERE), Some(2));
     let file = serde_json::to_value(s.document()).unwrap();
     let saved: AppDocument = serde_json::from_value(file.clone()).unwrap();
-    let reopened = RuntimeState::new(saved);
+    let reopened = RuntimeState::new(saved).unwrap();
     assert_eq!(serde_json::to_value(reopened.document()).unwrap(), file);
     let new_project = reopened.project_entity(P).unwrap();
     assert_ne!(p, new_project);
@@ -211,7 +212,7 @@ fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
     f.mechanics[1].id = M;
     f.mechanics[1].enabled = false;
     let plan: Vec<_> = f.mechanics.iter().map(|e| e.mechanic.clone()).collect();
-    let mut state = RuntimeState::new(doc.clone());
+    let mut state = RuntimeState::new(doc.clone()).unwrap();
     let first = state
         .child_entity(state.scope_entity(P, HERE).unwrap(), M)
         .unwrap();
@@ -231,7 +232,7 @@ fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
 fn first_row_edit_normalizes_an_overspecified_schema_once() {
     let mut doc = session().document().clone();
     doc.schema_version = 3;
-    let mut state = RuntimeState::new(doc.clone());
+    let mut state = RuntimeState::new(doc.clone()).unwrap();
     state.dispatch(toggle(false)).unwrap();
     assert_eq!(state.document().schema_version, 2);
     state.undo().unwrap();

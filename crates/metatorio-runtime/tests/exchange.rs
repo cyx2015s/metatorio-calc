@@ -52,7 +52,8 @@ fn factory() -> Runtime {
                 "type":"recipe","recipe":IdWithQuality::from("finish"),"machine":IdWithQuality::from("press")
             }}]
         }]
-    }]})).unwrap());
+    }]})).unwrap())
+    .unwrap();
     rt.install_context("fixture".into(), store);
     rt
 }

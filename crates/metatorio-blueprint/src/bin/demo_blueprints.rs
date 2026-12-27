@@ -159,7 +159,7 @@ fn build_doc(cfg: &StageConfig) -> AppDocument {
     }
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let out_dir = args
         .next()
@@ -332,7 +332,7 @@ fn main() {
         println!("\n============================================================");
         println!("Running {}: {}", stage.slug, stage.name);
         let doc = build_doc(stage);
-        let mut rt = Runtime::from_document(doc);
+        let mut rt = Runtime::from_document(doc)?;
         rt.install_context("demo".to_string(), store.clone());
         let solve_res = rt
             .auto_plan(ProjectId(1), FactoryId(2))
@@ -480,4 +480,5 @@ fn main() {
         stages.len(),
         out_dir.display()
     );
+    Ok(())
 }

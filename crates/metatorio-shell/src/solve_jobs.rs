@@ -421,7 +421,7 @@ mod tests {
             let mut r = runtime.lock().unwrap();
             let mut doc = r.state.document().clone();
             doc.projects[0].factories[0].strict_source = strict;
-            r.state = metatorio_runtime::RuntimeState::new(doc);
+            r.state = metatorio_runtime::RuntimeState::new(doc).unwrap();
         };
         let jobs = SolveJobs::<bool>::default();
         let strict = |s: &SolveSnapshot| Ok(s.factory_doc.strict_source);

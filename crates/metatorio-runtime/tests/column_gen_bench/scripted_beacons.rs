@@ -73,7 +73,7 @@ fn scripted_beacon_changes_the_machine_shortlist_without_using_a_slot() {
             penalty: 0.,
         }];
         let run = || {
-            let mut rt = Runtime::from_document(doc.clone());
+            let mut rt = Runtime::from_document(doc.clone()).unwrap();
             rt.install_context("bench".into(), store.clone());
             let project = ProjectId(1);
             let factory = FactoryId(2);

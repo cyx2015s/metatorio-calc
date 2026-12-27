@@ -48,7 +48,7 @@ fn scenario() -> AppDocument {
 }
 fn host(doc: AppDocument) -> Arc<TestHost> {
     let host = Arc::new(TestHost::default());
-    let mut runtime = Runtime::from_document(doc);
+    let mut runtime = Runtime::from_document(doc).unwrap();
     runtime.install_context("test".into(),metatorio_data::store::PrototypeStore::load(&json!({
  "item":{"ore":{"stack_size":100},"plate":{"stack_size":100}},"module":{"speed":{"stack_size":50,"category":"speed","tier":1,"effect":{"speed":0.2}}},
  "planet":{"nauvis":{}},"quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},

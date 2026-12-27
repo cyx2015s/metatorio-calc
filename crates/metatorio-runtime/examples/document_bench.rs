@@ -133,10 +133,10 @@ fn stamps(state: &RuntimeState, row: MechanicId) -> Value {
 
 // Small cold trace. Record every transition, including error and no-op, to
 // separate correctness from the cost of serializing ten thousand rows.
-fn trace() -> Value {
+fn trace() -> Result<Value, RuntimeError> {
     use MechanicListAction as L;
     let row = MechanicId(107);
-    let mut state = RuntimeState::new(fixture(8));
+    let mut state = RuntimeState::new(fixture(8))?;
     let mut rev = 0;
     let mut log = Vec::new();
     let mut step = |name, msg| {
@@ -233,18 +233,18 @@ fn trace() -> Value {
     step("branch", temperature(copy, 210));
     step("no-redo", redo());
     assert!(!state.history_status().can_redo);
-    json!(log)
+    Ok(json!(log))
 }
 
 // Retain receipts only. A reader is present exclusively in the named stages.
-fn run(rows: usize, edits: usize) -> Value {
+fn run(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     use MechanicListAction as L;
     let row = MechanicId(99 + rows as u64);
     let mut ns = json!({});
-    let mut sig = json!({"trace":trace(), "rows":rows, "edits":edits});
+    let mut sig = json!({"trace":trace()?, "rows":rows, "edits":edits});
     let doc = fixture(rows);
     let start = Instant::now();
-    let mut state = RuntimeState::new(doc);
+    let mut state = RuntimeState::new(doc)?;
     ns["new"] = json!(start.elapsed().as_nanos());
     sig["initial"] = json!(checksum(&*state.document_snapshot()));
     let mut rev = 0;
@@ -363,10 +363,10 @@ fn run(rows: usize, edits: usize) -> Value {
     sig["final"] = json!({"doc":checksum(&*final_doc), "sync":checksum(&state.sync_document(None)),
         "history":state.history_status(), "revision":rev});
     assert_eq!(final_doc.projects[0].factories[0].mechanics[0].id, row);
-    json!({"signature":sig, "ns":ns})
+    Ok(json!({"signature":sig, "ns":ns}))
 }
 
-fn main() {
+fn main() -> Result<(), RuntimeError> {
     let mut args = std::env::args().skip(1);
     let rows = args
         .next()
@@ -374,5 +374,6 @@ fn main() {
         .unwrap_or(10_000);
     let edits = args.next().map(|arg| arg.parse().unwrap()).unwrap_or(64);
     assert!(rows >= 8 && (2..=512).contains(&edits) && args.next().is_none());
-    println!("{}", run(rows, edits));
+    println!("{}", run(rows, edits)?);
+    Ok(())
 }

@@ -70,7 +70,7 @@ fn editing_while_solving_and_filtering() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
     let store = load_store_from_dump(&path).unwrap();
     for n in [32, 10_000] {
-        let mut r = Runtime::from_document(scenario::document(n));
+        let mut r = Runtime::from_document(scenario::document(n)).unwrap();
         r.install_context("game".into(), store.clone());
         r.set_active_context(Some("game".into()));
         let ctx = Context::default();

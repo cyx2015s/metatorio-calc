@@ -338,7 +338,8 @@ fn solve_and_route_explicit_steam_and_report_unverified_heat_supply() {
     let mut runtime = Runtime::from_document(AppDocument {
         projects: vec![project.clone()],
         ..Default::default()
-    });
+    })
+    .unwrap();
     runtime.install_context("probe".into(), store.clone());
     let options = LayoutOptions::default();
     for (name, factory) in names

@@ -35,7 +35,7 @@ fn with_universe(configure: impl FnOnce(&mut metatorio_runtime::UniverseDocument
     let mut doc:AppDocument=serde_json::from_value(json!({"projects":[{"id":1,"settings":{"all_accessible":true,"quality_limit":"rare"},"planning":{"preserve_existing_mechanics":false},"universes":[{"id":3,"strict_source":true,"targets":[{"id":4,"flow":{"location":{"kind":"planet","name":"b"},"flow":{"Item":{"id":"ore","quality":"rare"}}},"amount":100}],"external_inputs":[{"id":5,"flow":{"location":{"kind":"planet","name":"a"},"flow":{"Item":{"id":"ore","quality":"rare"}}},"penalty":0},{"id":6,"flow":{"location":{"kind":"planet","name":"a"},"flow":"RocketWeightCapacity"},"penalty":0}]}]}]})).unwrap();
     doc.projects[0].settings.solver = solver();
     configure(&mut doc.projects[0].universes[0]);
-    let mut r = Runtime::from_document(doc);
+    let mut r = Runtime::from_document(doc).unwrap();
     r.install_context("cargo".into(), store());
     r.set_active_context(Some("cargo".into()));
     r

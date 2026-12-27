@@ -35,7 +35,7 @@ fn document(row: Value, enabled: bool) -> AppDocument {
 }
 
 fn runtime(row: Value, enabled: bool) -> Runtime {
-    let mut rt = Runtime::from_document(document(row, enabled));
+    let mut rt = Runtime::from_document(document(row, enabled)).unwrap();
     let out = json!([{"type":"item","name":"part","amount":1}]);
     let store = PrototypeStore::load(&json!({
         "item":{"part":{}},
