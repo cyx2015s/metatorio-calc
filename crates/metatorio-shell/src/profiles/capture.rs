@@ -1,11 +1,11 @@
-//! A provider describes the choices in its own save fragment. The host owns
+//! A provider describes the fields in its own save fragment. The host owns
 //! the force, base, source identity and editor. Saved values are inert data.
 //! A recompiled projection is always derived from the original dump.
 use crate::activities::editor::{Change, Choice, Field, FieldKind, Fields};
 use ecs_app::{App, Slot, Slots};
 use metatorio_data::profile::{Authoring, Profile, Selection};
 use metatorio_json::json_record;
-use metatorio_lua::form::Program;
+use metatorio_lua::form::{Number, Program};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
@@ -34,8 +34,34 @@ json_record! {
     }
 }
 
+// Keep the original choice contract. Numeric fields require a numeric
+// capture and a unit. Each variant rejects the other variant's keys.
+enum FieldSpec {
+    Choice(ChoiceSpec),
+    Number(NumberSpec),
+}
+
 json_record! {
-    struct FieldSpec {
+    struct NumberSpec {
+        id: String,
+        label: String,
+        value: serde_json::Number,
+        unit: String,
+        #[serde(default)]
+        help: String,
+        #[serde(default,deserialize_with="bound")]
+        min: Option<serde_json::Number>,
+        #[serde(default,deserialize_with="bound")]
+        max: Option<serde_json::Number>,
+    }
+}
+
+fn bound<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<serde_json::Number>, D::Error> {
+    serde::Deserialize::deserialize(d).map(Some)
+}
+
+json_record! {
+    struct ChoiceSpec {
         id: String,
         label: String,
         value: String,
@@ -80,12 +106,18 @@ impl ProfileOption {
     /// choice. Native hosts can cache this index for the life of a preview.
     pub fn search_text(&self) -> String {
         let mut text = format!("{}\n{}\n{}", self.field.label, self.field.id, self.help);
-        if let FieldKind::Choice { options } = &self.field.kind {
-            for option in options {
+        match &self.field.kind {
+            FieldKind::Number { unit } => {
                 text.push('\n');
-                text.push_str(&option.label);
-                text.push('\n');
-                text.push_str(&option.value);
+                text.push_str(unit);
+            }
+            FieldKind::Choice { options } => {
+                for option in options {
+                    text.push('\n');
+                    text.push_str(&option.label);
+                    text.push('\n');
+                    text.push_str(&option.value);
+                }
             }
         }
         for detail in self.details.values() {
@@ -260,6 +292,16 @@ impl Compilers {
         let base = data.base_context.as_str();
         let capture = serde_json::to_string(&data).map_err(|e| e.to_string())?;
         let mut result = Assembly::default();
+        // Replay through the same typed input validation as a fresh edit.
+        // Keep duplicate edits for Fields::resolve to reject.
+        let mut changes = changes;
+        if let Some(prior) = replay {
+            let mut saved = prior.values.clone();
+            for edit in &changes {
+                saved.remove(&edit.id);
+            }
+            changes.extend(saved.into_iter().map(|(id, value)| Change { id, value }));
+        }
         let (fields, ()) = Fields::resolve(changes, |fields| {
             for provider in &data.providers {
                 let id = &provider.id;
@@ -274,7 +316,7 @@ impl Compilers {
                     "base_context": base
                 });
                 program
-                    .evaluate(source, |form| result.resolve(fields, id, form, replay))
+                    .evaluate(source, |form| result.resolve(fields, id, form))
                     .and_then(|v| result.append(id, v))
                     .map_err(|message| crate::activities::Failure::new("profile-error", message))?;
             }
@@ -337,6 +379,41 @@ impl Compilers {
     }
 }
 
+impl NumberSpec {
+    fn resolve(&self, fields: &mut Fields, key: &str) -> Result<(String, Value), String> {
+        if self.unit.trim().is_empty() || self.unit.contains(char::is_control) {
+            return Err(format!("数字字段 {key} 缺少有效单位"));
+        }
+        let read = |n| Number::read(key, n).map_err(|e| e.to_string());
+        let lo = self.min.as_ref().map(read).transpose()?.map(Number::value);
+        let hi = self.max.as_ref().map(read).transpose()?.map(Number::value);
+        if lo.zip(hi).is_some_and(|(a, b)| a > b) {
+            return Err(format!("数字字段 {key} 下限高于上限"));
+        }
+        let check = |v: f64| {
+            if let Some(min) = lo
+                && v < min
+            {
+                return Err(format!("数字字段 {key} 不能低于 {min} {}", self.unit));
+            }
+            if let Some(max) = hi
+                && v > max
+            {
+                return Err(format!("数字字段 {key} 不能高于 {max} {}", self.unit));
+            }
+            Ok(())
+        };
+        let mut value = read(&self.value)?;
+        check(value.value())?;
+        let captured = crate::activities::editor::number_text(value.value());
+        value
+            .edit(fields, key, &self.label, &self.unit)
+            .map_err(|e| e.to_string())?;
+        check(value.value())?;
+        Ok((captured, value.into_json()))
+    }
+}
+
 #[derive(Default)]
 struct Assembly {
     descriptions: Vec<(String, String, BTreeMap<String, String>)>,
@@ -349,45 +426,66 @@ impl Assembly {
     fn resolve(
         &mut self,
         fields: &mut Fields,
-        id: &str,
+        provider: &str,
         form: Value,
-        replay: Option<&Authoring>,
     ) -> Result<Value, String> {
-        let specs: Vec<FieldSpec> =
-            serde_json::from_value(form).map_err(|e| format!("表单无效，{e}"))?;
+        let Value::Array(specs) = form else {
+            return Err(format!("扩展 {provider} 的表单需要字段数组"));
+        };
         let mut values = serde_json::Map::new();
-        for f in specs {
-            let key = format!("{id}/{}", f.id);
-            let mut value = replay
-                .and_then(|r| r.values.get(&key))
-                .cloned()
-                .unwrap_or_else(|| f.value.clone());
-            let mut details = BTreeMap::new();
-            let options: Vec<_> = f
-                .options
-                .into_iter()
-                .map(|o| {
-                    if !o.detail.is_empty() {
-                        details.insert(o.value.clone(), o.detail);
-                    }
-                    Choice {
-                        label: o.label,
-                        value: o.value,
-                    }
-                })
-                .collect();
-            if f.id.trim() != f.id
-                || f.id.is_empty()
-                || f.id.contains(char::is_control)
-                || !options.iter().any(|o| o.value == f.value)
-            {
-                return Err(format!("无效的字段或采集值 {key}"));
+        for (index, raw) in specs.into_iter().enumerate() {
+            let key = match raw.get("id").and_then(Value::as_str) {
+                Some(id) if id.trim() != id || id.is_empty() || id.contains(char::is_control) => {
+                    return Err(format!("扩展 {provider} 第 {} 个字段 id 无效", index + 1));
+                }
+                Some(id) => format!("{provider}/{id}"),
+                None => {
+                    return Err(format!(
+                        "扩展 {provider} 第 {} 个字段缺少字符串 id",
+                        index + 1
+                    ));
+                }
+            };
+            // The type of the captured value is the discriminant. Decode
+            // only that variant so authors see the actual misspelled key.
+            let field = match raw.get("value") {
+                Some(Value::Number(_)) => serde_json::from_value(raw).map(FieldSpec::Number),
+                Some(Value::String(_)) => serde_json::from_value(raw).map(FieldSpec::Choice),
+                _ => return Err(format!("字段 {key} 需要数字或字符串 value")),
             }
-            fields
-                .choice(key, f.label, options, &mut value)
-                .map_err(|e| e.to_string())?;
-            self.descriptions.push((f.value, f.help, details));
-            values.insert(f.id, value.into());
+            .map_err(|e| format!("字段 {key} 无效，{e}"))?;
+            let mut details = BTreeMap::new();
+            let (id, captured, help, value) = match field {
+                FieldSpec::Choice(f) => {
+                    if !f.options.iter().any(|o| o.value == f.value) {
+                        return Err(format!("无效的字段或采集值 {key}"));
+                    }
+                    let mut value = f.value.clone();
+                    let options = f
+                        .options
+                        .into_iter()
+                        .map(|o| {
+                            if !o.detail.is_empty() {
+                                details.insert(o.value.clone(), o.detail);
+                            }
+                            Choice {
+                                label: o.label,
+                                value: o.value,
+                            }
+                        })
+                        .collect();
+                    fields
+                        .choice(key, f.label, options, &mut value)
+                        .map_err(|e| e.to_string())?;
+                    (f.id, f.value, f.help, Value::String(value))
+                }
+                FieldSpec::Number(f) => {
+                    let (captured, value) = f.resolve(fields, &key)?;
+                    (f.id, captured, f.help, value)
+                }
+            };
+            self.descriptions.push((captured, help, details));
+            values.insert(id, value);
         }
         Ok(Value::Object(values))
     }

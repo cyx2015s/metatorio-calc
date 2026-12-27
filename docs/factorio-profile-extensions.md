@@ -1,6 +1,6 @@
 # 为一个 Factorio Mod 写可编辑的势力扩展
 
-从[最小的齿轮生产许可](../example/extensions/recipe-permit)开始。它只读取当前势力一条配方的许可。玩家可以保留采集值，也可以改选并另存计算副本。这个例子和 [Py 的 60 组升级](../example/extensions/py-turd)走同一个入口。示例均不要求重新编译 Rust 或在前端登记选项。
+从[最小的齿轮生产许可](../example/extensions/recipe-permit)开始。它只读取当前势力一条配方的许可。玩家可以保留采集值，也可以改选并另存计算副本。[炼油调参](../example/extensions/refinery-lab)演示带单位的数值字段和单选混排。[Py 的 60 组升级](../example/extensions/py-turd)走同一个入口。示例均不要求重新编译 Rust 或在前端登记选项。
 
 如果已经知道最终规则并且无需编辑，也可沿用[旧版静态接口](factorio-profiles.md)。若目标是另一个游戏的原生生产模型，参见[架构实施报告](Metatorio-2.0-Implementation.md)的加载器和生产活动部分。本页专门处理有现成 Factorio 原型的势力差异。
 
@@ -41,7 +41,10 @@ $env:METATORIO_LUA_PROFILES = (Join-Path $dir 'profile.json')
 见[可运行的示例](../example/extensions/recipe-permit/profile.lua)。`local input, api = ...` 取得自己的输入和容器工具。输入含 `version`（伴随 Mod 版本）、`payload`、可选 `labels`、`force`、`save`、`revision` 和 `base_context`。不提供其他扩展的数据或游戏进程句柄。
 
 - 返回两个值。第一个是字段数组，第二个是接收完整选择对象的函数。声明表单时只依赖原始输入。一次改选只改变选择，不增删字段。
-- 每个字段给出 `id`、`label`、`value`、`options`，可有 `help`。每个选项给出字符串 `value`、`label`，可有 `detail`。字段默认值必须是其中一个选项。当前通用规则编辑器支持离散单选和说明。表格、画布、脚本自定义组件不在此版本的契约内。
+- 每个字段给出 `id`、`label` 和采集值 `value`，可有 `help`。字段类型由采集值决定。
+  - 字符串表示单选。必须提供 `options` 数组，每个选项有字符串 `value`、`label`，可有 `detail`。采集值必须是其中一个选项。
+  - 数字表示数值输入。必须提供非空 `unit`，可给出数值下界 `min` 和上界 `max`，包括端点。不能再提供 `options`。扩展负责单位换算，也可在 `help` 中解释范围。示例见[炼油脚本](../example/extensions/refinery-lab/profile.lua)。
+- 编辑消息统一用字符串传入字段值。数字不带单位，可用科学计数法。宿主校验采集值、重放值和编辑后的值，编译函数得到 Lua 数字。拒绝非有限值、下溢到零的非零数字文本，以及无法经由双精度往返的整数文本。小数按双精度处理。脚本仍需自行检查后续运算。表格、画布和脚本自定义控件未开放。
 - 选择对象按脚本内的字段 ID 索引。对外字段 ID 为 `提供者/字段`。重复修改和未声明字段均拒绝。把冲突处理、替换顺序和近似同意显式建成字段，避免依赖列表顺序。
 - 函数返回一个对象。必有 `selections` 数组，每项有 `source`、`choice` 和下表的规则。宿主会给 `source` 加上提供者前缀。`notes` 可记录需要随副本保存的假设。`blocked` 非空时只给预览，不允许生成副本。不可修复的输入错误直接 `error(...)`。
 - 可选扩展在当前方案中不提供规则时，显式返回 `{inactive=true, selections=api.array()}`。仍可提供 `notes`，不得同时贡献规则或阻止原因。表单和编译器版本会随其他扩展的有效规则一起保存，重开后可以再启用。若所有扩展均停用，只能预览和改选，不能生成空副本。

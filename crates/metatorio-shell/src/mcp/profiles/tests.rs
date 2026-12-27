@@ -24,12 +24,13 @@ fn response(result: Result<CallToolResult, McpError>) -> Value {
     result.unwrap().structured_content.unwrap()
 }
 
-#[tokio::test]
-async fn changes_require_an_exact_preview_and_never_rebind_the_project() {
+async fn setup(name: &str, dump: &[u8]) -> (tempfile::TempDir, MetatorioMcp, String) {
     let temp = tempfile::tempdir().unwrap();
     let mut plugins = Extensions::bundled().unwrap();
     plugins.compilers = Extensions::profiles([PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../example/extensions/recipe-permit/profile.json")])
+        .join("../../example/extensions")
+        .join(name)
+        .join("profile.json")])
     .unwrap();
     let host: Arc<dyn Host> = Arc::new(MemoryHost(
         AppState::with_extensions(plugins),
@@ -37,12 +38,18 @@ async fn changes_require_an_exact_preview_and_never_rebind_the_project() {
     ));
     app::restore_contexts(&host);
     let path = temp.path().join("base.json");
-    fs::write(&path, br#"{"recipe":{"gear":{"enabled":true}}}"#).unwrap();
+    fs::write(&path, dump).unwrap();
     let base = app::load_dump(&host, path.to_string_lossy().into_owned())
         .await
         .unwrap()
         .id;
-    let mcp = MetatorioMcp { host };
+    (temp, MetatorioMcp { host }, base)
+}
+
+#[tokio::test]
+async fn changes_require_an_exact_preview_and_never_rebind_the_project() {
+    let (temp, mcp, base) =
+        setup("recipe-permit", br#"{"recipe":{"gear":{"enabled":true}}}"#).await;
     let capture = json!({"version":1,"base_context":base,"force":"f","save":"s","revision":"123",
         "providers":[{"id":"metatorio-permit","version":"0.1.0","payload":{"recipe":"gear","enabled":true}}]});
     let mut input = json!({"capture":capture.to_string(),"base_context":base});
@@ -112,6 +119,55 @@ async fn changes_require_an_exact_preview_and_never_rebind_the_project() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn numeric_edits_require_a_complete_matching_preview_and_survive_reopening() {
+    let (_dir, mcp, base) = setup("refinery-lab", br#"{
+        "recipe":{"basic-oil-processing":{},"advanced-oil-processing":{"enabled":false}},
+        "assembling-machine":{"oil-refinery":{"effect_receiver":{"base_effect":{"productivity":0.1}}}}
+    }"#).await;
+    let capture = include_str!("../../../../../example/extensions/refinery-lab/capture.json")
+        .replace("003847031bc6add9", &base);
+    let mut input = json!({
+        "capture":capture, "base_context":base, "changes":[
+            {"id":"refinery-lab/recipe","value":"advanced"},
+            {"id":"refinery-lab/speed","value":"-1.25e1"},
+            {"id":"refinery-lab/consumption","value":"37.5"}
+        ]
+    });
+    let page = response(
+        mcp.preview_profile(args(json!({"input":input,"query":"%","limit":1})))
+            .await,
+    );
+    let row = &page["fields"][0];
+    assert_eq!(page["page"]["totals"]["fields"], 2);
+    assert_eq!(row["field"]["value"], "-12.5");
+    assert_eq!(row["captured"], "25");
+    let revision = page["rules_revision"].as_str().unwrap();
+    // The other value is outside the displayed page. Both an invalid
+    // number and a valid but different value must prevent publishing.
+    for unreviewed in ["-81", "0", "1e-400"] {
+        input["changes"][2]["value"] = json!(unreviewed);
+        assert!(
+            mcp.publish_profile(args(json!({"input":input,"expected_revision":revision})))
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(app::list_contexts(mcp.host.state()).contexts.len(), 1);
+    input["changes"][2]["value"] = json!("37.5");
+    let published = response(
+        mcp.publish_profile(args(json!({"input":input,"expected_revision":revision})))
+            .await,
+    );
+    let context = &published["context"];
+    let replay = json!({"base_context":base,"source_context":context["id"]});
+    let view = response(mcp.preview_profile(args(json!({"input":replay}))).await);
+    assert_eq!(&view["fields"][1], row);
+    assert_eq!(view["fields"][2]["field"]["value"], "37.5");
+    assert_eq!(view["fields"][0]["field"]["value"], "advanced");
+    assert_eq!(view["rules_revision"], revision);
 }
 
 #[test]

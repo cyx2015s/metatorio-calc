@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "base_context": "003847031bc6add9",
+  "save": "example/refinery",
+  "force": "player",
+  "revision": "scenario-1",
+  "providers": [
+    {
+      "id": "refinery-lab",
+      "version": "0.1.0",
+      "payload": {"recipe": "basic", "speed": 25, "consumption": 30}
+    }
+  ]
+}

@@ -6,6 +6,7 @@
 | 从已解方案核对本地和跨星球的外供集中度 | [Lua 检查器](se-exposure.lua)和[样例工程](purchases/) | 按[检查器指南](../../docs/lua-inspectors.md)用桌面、MCP 或离线命令运行 |
 | 让脚本产线和原厂按成本与应力上限共同分担产量 | [轧机与铁板工厂](line-exchange/) | 按[联合试算指南](../../docs/factory-exchange.md)连接三个单向端口 |
 | 从游戏中采集某势力的最终选择 | [Factorio 2.1 伴随 Mod](factorio-bridge/) | 由明确列出的提供者在同一游戏刻导出，交给规则副本入口 |
+| 组合单选、数值、单位和上下限 | [炼油调参实验](refinery-lab/) | 用原型样例比较方案，Web、原生界面、命令行和 MCP 共享校验与重放 |
 | 让一个存档改变指定配方和设备基础效果 | [炼油规则](oil-profile.json) | 按[规则副本指南](../../docs/factorio-profiles.md)导入对应的原始数据 |
 | 安装带参数表和原生导出的游戏加载器 | [双电网矿磨清单](twin-mill/adapter.json)和[原生订单](twin-mill/order.json) | 按[Lua 适配器指南](../../docs/lua-adapters.md)显式配置，重启后选择「双电网矿磨」 |
 | 描述另一种游戏的生产过程、设备和约束 | [洗矿目录](ore-washing/washing.json)、[原生黄铜模型](../../crates/metatorio-foundry/fixtures/brass.json) 或[已编译的黄铜目录](../../crates/metatorio-foundry/fixtures/brass.activities.json) | 桌面「项目 → 外部生产模型…」，也可用 `metatorio-headless activities` |

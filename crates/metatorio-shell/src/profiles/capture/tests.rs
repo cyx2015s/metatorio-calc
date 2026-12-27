@@ -336,3 +336,177 @@ fn invalid_lua_forms_and_ambient_authority_fail_before_compilation() {
         );
     }
 }
+
+const REFINERY: &str = include_str!("../../../../../example/extensions/refinery-lab/profile.lua");
+const CAPTURE: &str = include_str!("../../../../../example/extensions/refinery-lab/capture.json");
+
+#[test]
+fn numbers_and_choices_are_typed_bounded_and_replayable_together() {
+    let root = tempfile::tempdir().unwrap();
+    let plugins = Extensions::profiles([manifest(root.path(), "refinery-lab", REFINERY)]).unwrap();
+    let input = CAPTURE.replace("003847031bc6add9", BASE);
+    let edit = |field: &str, value: &str| Change {
+        id: format!("refinery-lab/{field}"),
+        value: value.into(),
+    };
+    let capture = plugins.preview(BASE, &input, vec![]).unwrap();
+    assert_eq!(capture.fields[1].captured, "25");
+    assert!(capture.fields[1].search_text().contains('%'));
+    let edited = plugins
+        .preview(
+            BASE,
+            &input,
+            vec![
+                edit("recipe", "advanced"),
+                edit("speed", "-8e1"),
+                edit("consumption", "3.75"),
+            ],
+        )
+        .unwrap();
+    assert_eq!(edited.fields.len(), 3);
+    assert!(matches!(&edited.fields[1].field.kind,FieldKind::Number{unit,..} if unit=="%"));
+    assert_eq!(edited.fields[1].field.value, "-80");
+    let rules = edited.into_rules().unwrap();
+    let value: Value = serde_json::from_str(&rules).unwrap();
+    assert_eq!(value["authoring"]["values"]["refinery-lab/speed"], "-80");
+    let row = &value["selections"][0];
+    assert_eq!(
+        row["recipe_substitutions"][0]["to"],
+        "advanced-oil-processing"
+    );
+    assert_eq!(row["enabled_recipes"], json!(["advanced-oil-processing"]));
+    assert_eq!(row["machine_base_effects"][0]["speed"], -0.8);
+    assert_eq!(row["machine_base_effects"][0]["consumption"], 0.0375);
+    assert_eq!(
+        plugins
+            .preview(BASE, &rules, Vec::new())
+            .unwrap()
+            .into_rules()
+            .unwrap(),
+        rules
+    );
+    let replay = plugins
+        .preview(BASE, &rules, vec![edit("speed", "100")])
+        .unwrap();
+    assert_eq!(replay.fields[1].captured, "25");
+    assert_eq!(replay.fields[1].field.value, "100");
+    assert_eq!(replay.fields[2].field.value, "3.75");
+    assert_eq!(replay.fields[0].field.value, "advanced");
+    let reset = replay
+        .fields
+        .iter()
+        .map(|row| Change {
+            id: row.field.id.clone(),
+            value: row.captured.clone(),
+        })
+        .collect();
+    assert_eq!(
+        plugins.preview(BASE, &rules, reset).unwrap().rules,
+        capture.rules
+    );
+    for value in [
+        "-80.0001", "101", "1e-400", "NaN", "", "infinity", "-", "25%",
+    ] {
+        let result = plugins.preview(
+            BASE,
+            &rules,
+            vec![edit("recipe", "basic"), edit("speed", value)],
+        );
+        let err = result.unwrap_err();
+        assert!(err.contains("speed"), "{value:?}: {err}");
+    }
+    assert!(
+        plugins
+            .preview(BASE, &rules, vec![edit("speed", "10"), edit("speed", "11")])
+            .is_err()
+    );
+    let mut altered = value;
+    altered["authoring"]["values"]["refinery-lab/speed"] = json!("-81");
+    assert!(
+        plugins
+            .preview(BASE, &altered.to_string(), vec![edit("speed", "25")])
+            .is_err()
+    );
+    let invalid = input.replace("\"speed\": 25", "\"speed\": 101");
+    assert_ne!(input, invalid);
+    assert!(
+        plugins
+            .preview(BASE, &invalid, vec![edit("speed", "25")])
+            .is_err()
+    );
+}
+
+fn number_form(spec: &str) -> Compilers {
+    one(&format!(
+        r#"
+        local _,api=...
+        return api.array{{{{id="permission",label="Heat", {spec}}}}}, function(values)
+          assert(type(values.permission)=="number")
+          return {{selections=api.array{{{{source="permit",choice="ok",enabled_recipes=api.array{{"gear"}}}}}}}}
+        end
+    "#
+    ))
+}
+
+#[test]
+fn numeric_form_rejects_ambiguous_declarations_and_lossy_integer_literals() {
+    let input = doc(vec![provider("iron", "gear")]);
+    for spec in [
+        r#"value=25"#,
+        r#"value="25",unit="%" "#,
+        r#"value=25,unit="" "#,
+        r#"value=25,unit="%",options=api.array{}"#,
+        r#"value=25,unit="%",min=30,max=20"#,
+        r#"value=25,unit="%",max=1"#,
+        r#"value=25,unit="%",min="2" "#,
+        r#"value=9007199254740993,unit="x" "#,
+        r#"value=25,unit="x",max=9007199254740993"#,
+        r#"value="s",min=10,options=api.array{{label="s",value="s"}}"#,
+    ] {
+        assert!(
+            number_form(spec).preview(BASE, &input, vec![]).is_err(),
+            "{spec}"
+        );
+    }
+    let err = number_form(r#"value=25,unit="%",maximum=100"#)
+        .preview(BASE, &input, Vec::new())
+        .unwrap_err();
+    assert!(
+        err.contains("iron/permission") && err.contains("maximum"),
+        "{err}"
+    );
+    let compiler = number_form(r#"value=1,unit="x" "#);
+    for token in ["9007199254740993", "-9223372036854775809"] {
+        assert!(
+            compiler
+                .preview(BASE, &input, vec![change("iron", token)])
+                .is_err(),
+            "{token}"
+        );
+    }
+    for token in [
+        "-0",
+        "9007199254740994",
+        "-9223372036854775808",
+        "1e20",
+        "1.25e-12",
+    ] {
+        let view = compiler
+            .preview(BASE, &input, vec![change("iron", token)])
+            .unwrap();
+        let text = &view.fields[0].field.value;
+        assert_eq!(
+            text.parse::<f64>().unwrap().to_bits(),
+            token.parse::<f64>().unwrap().to_bits()
+        );
+        let rules = view.into_rules().unwrap();
+        assert_eq!(
+            compiler
+                .preview(BASE, &rules, vec![])
+                .unwrap()
+                .into_rules()
+                .unwrap(),
+            rules
+        );
+    }
+}

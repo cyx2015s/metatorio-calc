@@ -20,7 +20,7 @@ struct Input {
     capture: Option<String>,
     /// 已登记可重放副本的 ID。用 list_contexts 查询。
     source_context: Option<String>,
-    /// 从预览里取 field.id 与所选选项的 value。每次都以原始输入为起点。
+    /// 从预览取 field.id。value 为选项的值或数字文本，均不带单位。
     #[serde(default)]
     #[schemars(with = "Vec<ChangeSchema>")]
     changes: Vec<Change>,
@@ -30,7 +30,7 @@ struct Input {
 #[serde(deny_unknown_fields)]
 pub(super) struct Preview {
     input: Input,
-    /// 按字段 ID、标签、选项值、说明、配方或设备名过滤。只影响显示。
+    /// 按字段 ID、标签、单位、选项值、说明、配方或设备名过滤。只影响显示。
     query: Option<String>,
     #[serde(flatten)]
     page: PageParams,

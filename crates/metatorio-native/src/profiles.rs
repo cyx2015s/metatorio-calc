@@ -38,9 +38,6 @@ impl Source {
         let mut search = Vec::new();
         for row in &preview.fields {
             let field = &row.field;
-            let FieldKind::Choice { .. } = &field.kind else {
-                return Err(format!("规则字段 {} 不是选择项", field.id));
-            };
             values.push(Change {
                 id: field.id.clone(),
                 value: field.value.clone(),
@@ -70,6 +67,9 @@ struct Job {
 #[derive(Default)]
 pub struct ProfilePanel {
     current: Option<Arc<Document>>,
+    // Mirrors the current preview in field order. Keep raw numeric text
+    // between selections, including empty or not-yet-parseable values.
+    draft: Vec<Change>,
     checkpoint: Vec<Change>,
     job: Option<Job>,
     error: Option<String>,
@@ -113,7 +113,7 @@ impl ProfilePanel {
     pub fn unsaved(&self) -> bool {
         self.current
             .as_ref()
-            .is_some_and(|d| d.values != self.checkpoint)
+            .is_some_and(|d| d.values != self.checkpoint || d.values != self.draft)
     }
 
     fn run(
@@ -149,6 +149,7 @@ impl ProfilePanel {
                 if self.current.is_none() {
                     self.checkpoint.clone_from(&doc.values);
                 }
+                self.draft.clone_from(&doc.values);
                 self.current = Some(doc);
                 self.saved = None;
             }
@@ -168,13 +169,18 @@ impl ProfilePanel {
         self.run("正在重新编译选择", move || source.compile(changes));
     }
 
+    fn can_save(&self, doc: &Document) -> bool {
+        !self.pending()
+            && self.error.is_none()
+            && self.draft == doc.values
+            && doc.preview.rules.is_some()
+            && doc.preview.blocked.is_empty()
+    }
+
     fn save(&mut self, choose: impl FnOnce() -> Result<Option<PathBuf>, String> + Send + 'static) {
-        let Some(doc) = self.current.clone() else {
+        let Some(doc) = self.current.clone().filter(|doc| self.can_save(doc)) else {
             return;
         };
-        if self.error.is_some() || doc.preview.rules.is_none() || !doc.preview.blocked.is_empty() {
-            return;
-        }
         self.run(
             "请选择新文件名，写入前会核对完整原型",
             move || {

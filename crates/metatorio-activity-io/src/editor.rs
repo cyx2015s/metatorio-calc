@@ -167,6 +167,19 @@ enum Pass {
     Refresh,
 }
 
+/// The display value is also a resubmittable edit token. The shortest
+/// decimal for i64::MIN can be outside i64. Conversely, a large float
+/// outside that range must not look like a rounded integer literal.
+pub fn number_text(value: f64) -> String {
+    if value.abs() >= (1_u64 << 53) as f64 {
+        if let Ok(integer) = i64::try_from(value as i128) {
+            return integer.to_string();
+        }
+        return format!("{value:e}");
+    }
+    value.to_string()
+}
+
 /// Declaration order defines presentation order. A field ID must keep its
 /// meaning across modes. Use different IDs for independently edited values.
 /// Values stay as strings on the wire to avoid rounding in the UI.
@@ -284,20 +297,10 @@ impl Fields {
         if !value.is_finite() {
             return Err(Failure::invalid(format!("字段 {id:?} 需要有限数值")));
         }
-        // The shortest float representation of i64::MIN, for example,
-        // rounds to a decimal integer outside i64 even though it is exact
-        // in binary. Keep such values readable by integer-aware adapters.
-        let display = if value.abs() >= (1_u64 << 53) as f64
-            && let Ok(integer) = i64::try_from(*value as i128)
-        {
-            integer.to_string()
-        } else {
-            value.to_string()
-        };
         self.output.push(Field {
             id,
             label,
-            value: display,
+            value: number_text(*value),
             kind: FieldKind::Number { unit: unit.into() },
         });
         Ok(())

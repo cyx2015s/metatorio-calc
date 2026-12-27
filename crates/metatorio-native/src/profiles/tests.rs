@@ -69,18 +69,19 @@ fn finish(panel: &mut ProfilePanel) {
     }
 }
 
-fn click(panel: &mut ProfilePanel, ctx: &Context, text: &str) {
-    let mut frame = |events| {
-        let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1024., 650.))),
-            events,
-            ..Default::default()
-        };
-        ctx.run(input, |ctx| {
-            CentralPanel::default().show(ctx, |ui| panel.show(ui, || Ok(None)));
-        })
+fn frame(panel: &mut ProfilePanel, ctx: &Context, events: Vec<Event>) -> egui::FullOutput {
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1024., 650.))),
+        events,
+        ..Default::default()
     };
-    let pos = frame(vec![])
+    ctx.run(input, |ctx| {
+        CentralPanel::default().show(ctx, |ui| panel.show(ui, || Ok(None)));
+    })
+}
+
+fn press(panel: &mut ProfilePanel, ctx: &Context, text: &str) {
+    let pos = frame(panel, ctx, vec![])
         .shapes
         .iter()
         .find_map(|s| match &s.shape {
@@ -97,8 +98,12 @@ fn click(panel: &mut ProfilePanel, ctx: &Context, text: &str) {
         pressed,
         modifiers: egui::Modifiers::NONE,
     };
-    frame(vec![Event::PointerMoved(pos), button(true)]);
-    frame(vec![button(false)]);
+    frame(panel, ctx, vec![Event::PointerMoved(pos), button(true)]);
+    frame(panel, ctx, vec![button(false)]);
+}
+
+fn click(panel: &mut ProfilePanel, ctx: &Context, text: &str) {
+    press(panel, ctx, text);
     finish(panel);
     assert!(panel.error.is_none(), "{:?}", panel.error);
 }
@@ -187,4 +192,115 @@ fn malformed_edits_wrong_base_missing_prototype_and_existing_files_are_safe() {
     let mut wrong = load(root);
     finish(&mut wrong);
     assert!(wrong.current.is_none() && wrong.error.is_some());
+}
+
+fn replace_number(panel: &mut ProfilePanel, ctx: &Context, old: &str, new: &str) {
+    press(panel, ctx, old);
+    frame(
+        panel,
+        ctx,
+        vec![
+            Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            },
+            Event::Paste(new.into()),
+        ],
+    );
+    assert!(!panel.pending(), "typing must not submit a partial number");
+}
+
+#[test]
+fn raw_number_drafts_survive_search_and_failed_previews_but_cannot_be_saved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fixture(root);
+    fs::write(
+        root.join("mill.lua"),
+        r#"
+        local _, api = ...
+        local function list(...)
+            local a = api.array()
+            for i, v in ipairs({...}) do a[i] = v end
+            return a
+        end
+        return list(
+            {id="speed",label="Speed",unit="rpm",value=25,min=0,max=100},
+            {id="power",label="Power",unit="kW",value=30,min=0,max=100},
+            {id="method",label="Method",value="cold",options=list(
+                {value="cold",label="Cool"}, {value="hot",label="Warm"})}
+        ), function(v)
+            local enabled = list(v.method)
+            if v.speed == 37.5 and v.power == 42 then enabled[2] = "side" end
+            return {selections=list({source="mill",choice=v.method,enabled_recipes=enabled})}
+        end
+    "#,
+    )
+    .unwrap();
+    let mut p = load(root);
+    finish(&mut p);
+    assert!(p.error.is_none(), "{:?}", p.error);
+    let ctx = Context::default();
+    let initial = p.current.clone().unwrap();
+    let speed = &initial.values[0].value;
+    let power = &initial.values[1].value;
+    p.filter = "RPM".into();
+    replace_number(&mut p, &ctx, speed, "1e-400");
+    assert!(p.unsaved());
+    p.save(|| panic!("must not write the preview behind a draft"));
+    assert!(!p.pending());
+    p.filter = "kw".into();
+    replace_number(&mut p, &ctx, power, "4.2e1");
+    p.filter = "hidden".into();
+    press(&mut p, &ctx, "应用并预览");
+    finish(&mut p);
+    assert!(p.error.is_some());
+    assert!(Arc::ptr_eq(p.current.as_ref().unwrap(), &initial));
+    p.save(|| panic!("invalid numbers must block the file picker"));
+    assert!(!p.pending());
+    p.filter = "rpm".into();
+    replace_number(&mut p, &ctx, "1e-400", "37.500");
+    p.filter = "method".into();
+    click(&mut p, &ctx, "Warm");
+    let accepted = p.current.clone().unwrap();
+    assert_eq!(accepted.values[0].value, "37.5");
+    assert_eq!(accepted.values[1].value, "42");
+    assert_eq!(accepted.values[2].value, "hot");
+    assert!(p.unsaved());
+    let output = root.join("copy.json");
+    let path = output.clone();
+    p.save(move || Ok(Some(path)));
+    finish(&mut p);
+    assert!(!p.unsaved(), "{:?}", p.error);
+    let projected: Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+    assert_eq!(projected["recipe"]["hot"]["enabled"], true);
+    assert_eq!(projected["recipe"]["side"]["enabled"], true);
+
+    fs::write(
+        root.join("input.json"),
+        accepted.preview.rules.as_ref().unwrap(),
+    )
+    .unwrap();
+    let mut reopened = load(root);
+    finish(&mut reopened);
+    assert_eq!(reopened.current.as_ref().unwrap().values, accepted.values);
+    reopened.filter = "rpm".into();
+    replace_number(&mut reopened, &ctx, "37.5", "101");
+    press(&mut reopened, &ctx, "应用并预览");
+    finish(&mut reopened);
+    assert!(reopened.error.is_some());
+    click(&mut reopened, &ctx, "放弃数字草稿");
+    assert!(!reopened.unsaved());
+    click(&mut reopened, &ctx, "恢复此项");
+    assert!(reopened.unsaved());
+    click(&mut reopened, &ctx, "应用并预览");
+    let now = &reopened.current.as_ref().unwrap().values;
+    assert_eq!(&now[0].value, speed);
+    assert_eq!(now[1..], accepted.values[1..]);
+    replace_number(&mut reopened, &ctx, speed, "-");
+    click(&mut reopened, &ctx, "全部恢复采集值");
+    assert_eq!(reopened.current.as_ref().unwrap().values, initial.values);
 }

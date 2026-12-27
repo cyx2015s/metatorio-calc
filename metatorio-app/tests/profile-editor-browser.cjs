@@ -26,7 +26,7 @@ function profile(dump, args = [], input) {
   return JSON.parse(run.stdout);
 }
 
-async function editor(browser, url, work, dump, base, plugin) {
+async function editor(browser, url, work, dump, base, plugin, previewOnly) {
   const compiler = path.join(root, 'example/extensions', plugin, 'profile.json');
   const page = await browser.newPage({viewport:{width:1350, height:900}});
   page.setDefaultTimeout(30000);
@@ -34,9 +34,13 @@ async function editor(browser, url, work, dump, base, plugin) {
   const copies = new Map();
   page.on('pageerror', error => errors.push(error.message));
 
-  // Only the context list and transport are simulated. Use the actual
-  // compiler on every edit, including the replay of a newly written file.
+  // The raw-input probe can supply an isolated validation failure. All
+  // integration cases use the CLI on every edit, including saved replays.
   await page.exposeFunction('profileCommand', (command, args) => {
+    if (previewOnly) {
+      assert.equal(command, 'preview_profile');
+      return previewOnly(args);
+    }
     if (command === 'profile_rules') {
       reopens.push(args.context);
       const saved = profile(copies.get(args.context));
@@ -51,7 +55,7 @@ async function editor(browser, url, work, dump, base, plugin) {
       return view;
     }
     assert.equal(command, 'install_profile');
-    assert.equal(plugin, 'recipe-permit', 'the optional game capture is preview-only');
+    assert.ok(['recipe-permit', 'refinery-lab'].includes(plugin), 'the optional game capture is preview-only');
     assert.equal(args.rules, previews.at(-1).view.rules, 'install exactly the successful preview');
     installs.push(args.rules);
     const file = path.join(work, 'rules-' + installs.length + '.json');
@@ -60,9 +64,9 @@ async function editor(browser, url, work, dump, base, plugin) {
     const {context_id:id, profile:p} = profile(dump, ['--rules', file, '--output', output]);
     copies.set(id, output);
     const [choice] = p.selections;
-    return {id, name:'许可副本 ' + id, profile:{
+    return {id, name:(plugin === 'recipe-permit' ? '许可副本 ' : '炼油副本 ') + id, profile:{
       base_context:p.base_context, save:p.save, force:p.force, revision:p.revision,
-      replacements:0, machine_effects:0, machine_replacements:0,
+      replacements:choice.recipe_substitutions?.length ?? 0, machine_effects:choice.machine_base_effects?.length ?? 0, machine_replacements:0,
       choices:[[choice.source, choice.choice]], replayable:!!p.authoring, notes:p.authoring.notes,
       enabled_recipes:choice.enabled_recipes?.length ?? 0, disabled_recipes:choice.disabled_recipes?.length ?? 0,
     }};
@@ -315,6 +319,130 @@ async function permit(browser, url, work) {
   await page.close();
 }
 
+// No headless binary needed here. An invalid literal must reach the host
+// unchanged, even if search/filtering unmounted its input before submission.
+async function numberDraft(browser, url, work) {
+  const base = 'abcd112233445566', calls = [];
+  const {page, dialog, button, publish, upload, unchanged} =
+    await editor(browser, url, work, null, base, 'recipe-permit', args => {
+      calls.push(args.changes);
+      if (args.changes.length) throw Error('请校验原始速率');
+      return {base_context:base, save:'实验', force:'A', revision:'1', providers:{demo:'Demo'},
+        fields:[{field:{id:'demo/rate', label:'速率', value:'25', kind:{number:{unit:'kW'}}},
+          captured:'25', help:'', details:{}}], rules:'previous preview', blocked:[], notes:[]};
+    });
+  await upload('{}');
+  const box = dialog.getByRole('textbox', {name:'速率'});
+  const search = dialog.getByRole('searchbox', {name:'搜索规则'});
+  await box.waitFor();
+  await page.setViewportSize({width:480,height:720});
+  for (const literal of ['1e-400', '', '9007199254740993']) {
+    await box.fill(literal);
+    await search.fill('hidden');
+    assert.equal(await box.count(), 0);
+    assert.ok(await publish.isDisabled());
+    await button('应用并预览').click();
+    await dialog.getByRole('alert').filter({hasText:'请校验原始速率'}).waitFor();
+    assert.deepEqual(calls.at(-1), [{id:'demo/rate', value:literal}]);
+    assert.ok(await publish.isDisabled());
+    await search.fill('KW');
+    assert.equal(await box.inputValue(), literal);
+    await button('保留上次预览').click();
+    assert.equal(await box.inputValue(), '25');
+    assert.ok(await publish.isEnabled());
+  }
+  assert.equal(calls.length, 4);
+  await button('返回').click();
+  await unchanged();
+  await page.close();
+}
+
+async function refinery(browser, url, work) {
+  const dump = path.join(work, 'refinery.json');
+  const raw = JSON.stringify({
+    recipe:{'basic-oil-processing':{}, 'advanced-oil-processing':{enabled:false}},
+    'assembling-machine':{'oil-refinery':{effect_receiver:{base_effect:{productivity:0.1}}}},
+  });
+  fs.writeFileSync(dump, raw, {flag:'wx'});
+  const base = profile(dump).context_id;
+  const capture = JSON.parse(read(path.join(root, 'example/extensions/refinery-lab/capture.json')));
+  capture.base_context = base;
+  const {page, dialog, button, publish, restore, hold, waiting, release, upload, unchanged,
+    row, previews, copies, installs} = await editor(browser, url, work, dump, base, 'refinery-lab');
+  const search = dialog.getByRole('searchbox', {name:'搜索规则'});
+  const field = label => dialog.getByRole('textbox', {name:label});
+  const pick = label => dialog.locator('.list button').filter({hasText:label}).click();
+  const count = n => dialog.getByText('已改选 ' + n + ' / 3', {exact:true}).waitFor();
+  await upload(JSON.stringify(capture));
+  await count(0);
+  await search.fill('%');
+  assert.equal(await dialog.locator('.list button').count(), 2);
+  const speed = field('速度加成'), power = field('能耗加成');
+  await speed.fill('101');
+  await speed.press('Enter');
+  await dialog.getByRole('alert').filter({hasText:'改选失败'}).waitFor();
+  assert.equal(await speed.inputValue(), '101');
+  assert.ok(await publish.isDisabled());
+  await speed.fill('37.500');
+  await pick('能耗加成');
+  await power.fill('4.2e1');
+  const filter = dialog.getByRole('checkbox', {name:'仅看改选'});
+  await filter.check();
+  assert.equal(await dialog.locator('.list button').count(), 2);
+  await filter.uncheck();
+  await search.clear();
+  await pick('炼油配方');
+  await hold('preview_profile');
+  await dialog.locator('.choice button').nth(1).click();
+  await waiting();
+  await pick('速度加成');
+  assert.ok(await speed.isDisabled() && await publish.isDisabled() && await restore.isDisabled());
+  assert.deepEqual(previews.at(-1).args.changes, [
+    {id:'refinery-lab/recipe', value:'advanced'},
+    {id:'refinery-lab/speed', value:'37.500'},
+    {id:'refinery-lab/consumption', value:'4.2e1'},
+  ]);
+  await release();
+  await count(3);
+  assert.equal(await speed.inputValue(), '37.5');
+  await hold('install_profile');
+  await publish.click();
+  await waiting();
+  assert.ok(await speed.isDisabled() && await publish.isDisabled());
+  await release();
+  await dialog.getByRole('status').filter({hasText:'规则副本已就绪'}).waitFor();
+  await unchanged();
+  assert.equal(installs.length, 1);
+  const [[id,file]] = copies;
+  const written = JSON.parse(read(file));
+  assert.equal(written.recipe['basic-oil-processing'], undefined);
+  assert.equal(written.recipe['advanced-oil-processing'].enabled, true);
+  assert.deepEqual(written['assembling-machine']['oil-refinery'].effect_receiver.base_effect,
+    {speed:0.375, consumption:0.42, productivity:0.1});
+  assert.equal(read(dump), raw);
+  const copy = row('炼油副本 ' + id);
+  await copy.locator('summary').click();
+  await button('改选…', copy).click();
+  await count(3);
+  await pick('能耗加成');
+  assert.equal(await power.inputValue(), '42');
+  await button('恢复此项').click();
+  assert.ok(await publish.isDisabled());
+  await button('应用并预览').click();
+  await count(2);
+  assert.equal(await power.inputValue(), '30');
+  await pick('速度加成');
+  assert.equal(await speed.inputValue(), '37.5');
+  await speed.fill('-');
+  await restore.click();
+  await count(0);
+  assert.equal(await speed.inputValue(), '25');
+  assert.ok(await publish.isEnabled());
+  await button('返回').click();
+  await unchanged();
+  await page.close();
+}
+
 async function turd(browser, url, work, output) {
   const capture = read(path.join(output, 'turd/unselected.json'));
   const base = JSON.parse(capture).base_context;
@@ -353,10 +481,12 @@ async function turd(browser, url, work, output) {
 withBrowser({port:Number(process.env.UI_TEST_PORT || 5274)}, async (browser, url) => {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'metatorio-profile-ui-'));
   try {
+    await numberDraft(browser, url, work);
     await permit(browser, url, work);
+    await refinery(browser, url, fs.mkdtempSync(path.join(work, 'refinery-')));
     const output = process.env.METATORIO_TURD_OUTPUT;
     if (output) await turd(browser, url, work, output);
-    console.log('Profile editor browser passed' + (output ? ' with Py TURD.' : ' (permit only).'));
+    console.log('Profile editor browser passed' + (output ? ' with Py TURD.' : ' (permit + refinery).'));
   } finally {
     fs.rmSync(work, {recursive:true, force:true});
   }

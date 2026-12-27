@@ -314,7 +314,15 @@ impl Scalar {
         fields: Option<&mut Fields>,
     ) -> Result<Option<Value>, Failure> {
         match (self, value) {
-            (Self::Number { unit }, Value::Number(n)) => number(fields, path, label, unit, n),
+            (Self::Number { unit }, Value::Number(n)) => {
+                let mut number = crate::form::Number::read(path, n)?;
+                let Some(fields) = fields else {
+                    return Ok(None);
+                };
+                let before = number.value();
+                number.edit(fields, path, label, unit)?;
+                Ok((before.to_bits() != number.value().to_bits()).then(|| number.into_json()))
+            }
             (Self::Choice { options }, Value::String(s)) => {
                 let Some(fields) = fields else {
                     if !options.iter().any(|o| o.value == *s) {
@@ -341,47 +349,4 @@ impl Scalar {
             }
         }
     }
-}
-
-fn exact(integer: i64) -> bool {
-    // Casting back to i64 would saturate at MAX and hide a rounded 2^63.
-    integer as f64 as i128 == i128::from(integer)
-}
-
-fn number(
-    fields: Option<&mut Fields>,
-    path: &str,
-    label: &str,
-    unit: &str,
-    n: &serde_json::Number,
-) -> Result<Option<Value>, Failure> {
-    let old = n
-        .as_f64()
-        .filter(|_| n.as_i64().is_none_or(exact))
-        .ok_or_else(|| Failure::invalid(format!("参数 {path:?} 无法无损转换为 f64")))?;
-    let Some(fields) = fields else {
-        return Ok(None);
-    };
-    if let Some(raw) = fields.pending_value(path)
-        && !raw.contains(['.', 'e', 'E'])
-        && !raw.parse::<i64>().is_ok_and(exact)
-    {
-        return Err(Failure::new(
-            "invalid-change",
-            format!("参数 {path:?} 需要能精确表示的 i64 整数"),
-        ));
-    }
-    let mut value = old;
-    fields.number(path, label, unit, &mut value)?;
-    if value.to_bits() == old.to_bits() {
-        return Ok(None);
-    }
-    // Keep native integer parameters integral whenever possible.
-    if n.is_i64()
-        && let Ok(i) = i64::try_from(value as i128)
-        && (i as f64).to_bits() == value.to_bits()
-    {
-        return Ok(Some(Value::from(i)));
-    }
-    Ok(Some(Value::from(value)))
 }
