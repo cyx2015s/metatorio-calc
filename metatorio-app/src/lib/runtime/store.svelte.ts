@@ -78,6 +78,7 @@ import type {
   ContextInfo,
   ContextList,
   DispatchResult,
+  FactoryContextAction,
   FactoryDocument,
   FactoryId,
   UniverseId,
@@ -1675,20 +1676,11 @@ class RuntimeStore {
 
   // ── 工厂环境（星球/地表/主品质） ────────────────────────────────
 
-  async setFactoryPlanet(planet: string | null): Promise<void> {
-    const { project, factory } = this.requireFactory();
-    await this.send({
+  setFactoryContext(factory: FactoryId, context: FactoryContextAction, expected: EditGuard): Promise<DispatchResult> {
+    return this.send({
       scope: "factory",
-      action: { project, factory, action: { context: { "set-planet": { planet } } } },
-    });
-  }
-
-  async setFactorySurface(surface: string | null): Promise<void> {
-    const { project, factory } = this.requireFactory();
-    await this.send({
-      scope: "factory",
-      action: { project, factory, action: { context: { "set-surface": { surface } } } },
-    });
+      action: { project: expected.project, factory, action: { context } },
+    }, expected);
   }
 
   setStrictSource(strict: boolean, scope: MechanicScope): Promise<DispatchResult> {

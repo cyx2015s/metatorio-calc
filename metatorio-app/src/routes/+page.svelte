@@ -244,10 +244,6 @@
     onSelectFlow: (flow: DualVar) => void;
   } | null>(null);
 
-  const openSelector: OpenSelectorFn = (request) => {
-    selector = { kinds: [], ...request };
-  };
-
   const openSettingsSelector: OpenSelectorFn = request => {
     const owner = runtime.settingsOwner;
     function current() {
@@ -257,15 +253,31 @@
         : "工厂或编辑范围已切换，请重新选择。", "warn");
       return false;
     }
-    openSelector({
+    selector = {
+      kinds: [],
       ...request,
-      projectDefaults: owner.target == null,
+      projectDefaults: request.projectDefaults ?? (owner.target == null),
       onSelect: (name, quality) => { if (current()) request.onSelect(name, quality); },
       onPickKind: request.onPickKind && ((kind, name, quality) => {
         if (current()) request.onPickKind?.(kind, name, quality);
       }),
-    });
+    };
   };
+
+  function editEnvironment(kind: "planet" | "surface", clear = false) {
+    const { project, selection } = runtime.settingsOwner;
+    const factory = selection?.factory;
+    if (project == null || factory == null) return;
+    const expected = runtime.captureEdit(project);
+    const apply = (name: string | null) => runtime.setFactoryContext(factory, kind === "planet"
+      ? { "set-planet": { planet: name } }
+      : { "set-surface": { surface: name } }, expected).catch(() => {});
+    if (clear) return apply(null);
+    openSettingsSelector({
+      kind, title: kind === "planet" ? "选择星球" : "选择地表",
+      projectDefaults: false, onSelect: apply,
+    });
+  }
 
   function renameContextPrompt(context: ContextInfo) {
     renameCtx = { id: context.id, name: context.name };
@@ -1172,21 +1184,43 @@
 
 <svelte:window onkeydown={handleGlobalKeydown} />
 
+{#snippet environmentControl(kind: "planet" | "surface", value: string | null | undefined)}
+  {@const label = kind === "planet" ? "星球" : "地表"}
+  {@const text = `${label}：${value ? runtime.localizedName(kind, value) : "未选择"}`}
+  <div class="env-row">
+    <button
+      class="icon-btn"
+      class:empty={!value}
+      aria-label={text}
+      title={value ? undefined : text}
+      onclick={() => editEnvironment(kind)}
+    >
+      <HoverIcon type={kind} name={value || kind} size={24} detailKind={value ? kind : undefined} hint={`点击选择${label}`} />
+    </button>
+    <span class="sub">{text}</span>
+    {#if value}
+      <button class="btn ghost" title={`清除${label}`} onclick={() => editEnvironment(kind, true)}>×</button>
+    {/if}
+  </div>
+{/snippet}
+
 {#snippet strictControls(owner: MechanicScope, source: boolean, sink: boolean)}
-  <label class="check">
-    <input
-      type="checkbox"
-      checked={source}
-      onchange={(e) => runtime.setStrictSource(e.currentTarget.checked, owner).catch(() => {})}
-    />严格供给（只允许环境资源与指定输入）
-  </label>
-  <label class="check">
-    <input
-      type="checkbox"
-      checked={sink}
-      onchange={(e) => runtime.setStrictSink(e.currentTarget.checked, owner).catch(() => {})}
-    />严格消耗（未出现在目标中的物品必须配平）
-  </label>
+  {#key runtime.settingsOwner}
+    <label class="check">
+      <input
+        type="checkbox"
+        checked={source}
+        onchange={event => commitToggle(event.currentTarget, () => source, value => runtime.setStrictSource(value, owner))}
+      />严格供给（只允许环境资源与指定输入）
+    </label>
+    <label class="check">
+      <input
+        type="checkbox"
+        checked={sink}
+        onchange={event => commitToggle(event.currentTarget, () => sink, value => runtime.setStrictSink(value, owner))}
+      />严格消耗（未出现在目标中的物品必须配平）
+    </label>
+  {/key}
 {/snippet}
 
 {#snippet planButton()}
@@ -1320,74 +1354,8 @@
                   环境与约束
                   <span>{factory.settings.planet ? runtime.localizedName("planet", factory.settings.planet) : "未选择星球"}</span>
                 </summary>
-                <div class="env-row">
-                  <button
-                    class="icon-btn"
-                    class:empty={!factory.settings.planet}
-                    aria-label={`星球：${factory.settings.planet ? runtime.localizedName("planet", factory.settings.planet) : "未选择"}`}
-                    title={factory.settings.planet ? undefined : "星球：未选择"}
-                    onclick={() =>
-                      openSelector({
-                        kind: "planet",
-                        title: "选择星球",
-                        onSelect: (name) => runtime.setFactoryPlanet(name),
-                      })}
-                  >
-                    <HoverIcon
-                      type="planet"
-                      name={factory.settings.planet || "planet"}
-                      size={24}
-                      detailKind={factory.settings.planet ? "planet" : undefined}
-                      hint="点击选择星球"
-                    />
-                  </button>
-                  <span class="sub">
-                    {factory.settings.planet
-                      ? `星球：${runtime.localizedName("planet", factory.settings.planet)}`
-                      : "星球：未选择"}
-                  </span>
-                  {#if factory.settings.planet}
-                    <button
-                      class="btn ghost"
-                      title="清除星球"
-                      onclick={() => runtime.setFactoryPlanet(null).catch(() => {})}
-                    >×</button>
-                  {/if}
-                </div>
-                <div class="env-row">
-                  <button
-                    class="icon-btn"
-                    class:empty={!factory.settings.surface}
-                    aria-label={`地表：${factory.settings.surface ? runtime.localizedName("surface", factory.settings.surface) : "未选择"}`}
-                    title={factory.settings.surface ? undefined : "地表：未选择"}
-                    onclick={() =>
-                      openSelector({
-                        kind: "surface",
-                        title: "选择地表",
-                        onSelect: (name) => runtime.setFactorySurface(name),
-                      })}
-                  >
-                    <HoverIcon
-                      type="surface"
-                      name={factory.settings.surface || "surface"}
-                      size={24}
-                      detailKind={factory.settings.surface ? "surface" : undefined}
-                      hint="点击选择地表"
-                    />
-                  </button>
-                  <span class="sub">
-                    {factory.settings.surface
-                      ? `地表：${runtime.localizedName("surface", factory.settings.surface)}`
-                      : "地表：未选择"}
-                  </span>
-                  {#if factory.settings.surface}
-                    <button
-                      class="btn ghost"
-                      title="清除地表"
-                      onclick={() => runtime.setFactorySurface(null).catch(() => {})}
-                    >×</button>
-                  {/if}
-                </div>
+                {@render environmentControl("planet", factory.settings.planet)}
+                {@render environmentControl("surface", factory.settings.surface)}
                 {@render strictControls(actions.commands.scope, factory.strict_source, factory.strict_sink)}
               </details>
             {/if}

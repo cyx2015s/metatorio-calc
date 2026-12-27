@@ -133,5 +133,147 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
   assert.deepEqual(closed, { 'close-project': { project: 1, decision: 'discard' } });
   assert.deepEqual(await page.evaluate(() => window.edits.map(e => e.expected?.project)), [1, 1, 1]);
   assert.deepEqual(errors, []);
+  await page.close();
+  await environmentControls(browser, url);
   console.log('Workspace dialogs passed.');
 }).catch(error => { console.error(error); process.exitCode = 1; });
+
+// The selector outlives the click that opened it. A native checkbox, in
+// contrast, has no draft but flips the DOM before the host can reject it.
+async function environmentControls(browser, url) {
+  const page = await browser.newPage({ viewport: { width: 1600, height: 900 } });
+  page.setDefaultTimeout(10000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  await seed(page, 2);
+  await page.addInitScript(() => {
+    const api = window.__TAURI_INTERNALS__, invoke = api.invoke;
+    const doc = window.__layoutDocument, project = doc.projects[0], factory = project.factories[0];
+    project.factories.push({ ...structuredClone(factory), id: 3, name: '另一个工厂' });
+    project.universes = [{ id: 2, name: '同号宇宙', mechanics: [], targets: [], external_inputs: [],
+      target_expressions: [], strict_source: true, strict_sink: true }];
+    const probe = window.probe = { revision: 1, game: 5, requests: [] };
+    api.invoke = async (command, args) => {
+      if (command === 'catalog_index') {
+        const index = structuredClone(await invoke(command, args));
+        for (const [kind, name] of [['planet', 'gleba'], ['surface', 'orbit']]) {
+          index.entries.push({ ...index.entries[0], kind, name, localized_name: name });
+        }
+        return index;
+      }
+      if (command === 'sync_document') return {
+        ...await invoke(command, args), revision: probe.revision, context_generations: [[1, probe.game]],
+        solve_generations: window.__scopeVersions(doc, probe.revision),
+      };
+      if (command === 'solve_universe') return {
+        project: 1, universe: 2, revision: probe.revision, report: { context_generation: probe.game },
+        status: { solved: { cost: 0, mechanics: [], flows: [] } },
+      };
+      const action = args?.message?.action?.action;
+      if (command !== 'dispatch' || !action || action.solve) return invoke(command, args);
+      probe.requests.push(structuredClone(args));
+      const { project: id, factory: local, target } = args.message.action, { expected } = args;
+      if (id !== 1 || expected?.project !== id || expected.session !== 'browser'
+          || expected.revision !== probe.revision || expected.context_generation !== probe.game) {
+        throw { code: 'stale-edit', message: '环境已改变' };
+      }
+      if (probe.hold) {
+        probe.hold = false;
+        await new Promise(resolve => { probe.release = resolve; });
+        throw Error('延迟拒绝');
+      }
+      if (probe.reject) throw Error('约束写入失败');
+      if (action.context) {
+        const row = project.factories.find(f => f.id === local);
+        Object.assign(row.settings, Object.values(action.context)[0]);
+      } else {
+        const row = target.universe != null ? project.universes.find(u => u.id === target.universe)
+          : project.factories.find(f => f.id === target.factory);
+        if ('set-strict-source' in action) row.strict_source = action['set-strict-source'].strict;
+        else row.strict_sink = action['set-strict-sink'].strict;
+      }
+      return { revision: ++probe.revision, changed: true, created: {}, commands: [],
+        history: { can_undo: true, can_redo: false } };
+    };
+  });
+  await page.goto(url);
+  const panel = page.locator('details.panel').filter({ hasText: '环境与约束' });
+  await panel.locator('summary').click();
+  await page.evaluate(async () => {
+    window.probe.runtime = (await import('/src/lib/runtime/store.svelte.ts')).runtime;
+  });
+  const done = () => page.waitForFunction(() => !window.probe.runtime.busy);
+  const select = id => page.evaluate(id => window.probe.runtime.selectFactory(id), id);
+  const requests = () => page.evaluate(() => window.probe.requests);
+  const open = name => panel.getByRole('button', { name }).click();
+  const pick = async name => {
+    await page.locator('.sg-items > button[aria-label="' + name + '"]').click();
+    await done();
+  };
+  await open(/^星球：/);
+  await select(3);
+  await pick('gleba');
+  await open(/^地表：/);
+  await select(2);
+  await select(3);
+  await pick('orbit');
+  await select(2);
+  await open(/^地表：/);
+  await page.evaluate(() => window.probe.runtime.selectUniverse(2));
+  await pick('orbit');
+  assert.deepEqual(await requests(), [], 'switched, ABA and same-ID universe pickers expire');
+
+  await select(2);
+  await panel.locator('summary').click();
+  for (const [field, value, guard] of [['revision', 3, 'revision'], ['game', 6, 'context_generation']]) {
+    await open(/^星球：/);
+    await page.evaluate(async ({ field, value }) => {
+      // A write/undo pair can restore the same data under a later revision.
+      window.probe[field] = value;
+      await window.probe.runtime.refresh();
+    }, { field, value });
+    await pick('gleba');
+    assert.equal((await requests()).at(-1).expected[guard], field === 'revision' ? 1 : 5);
+    assert.equal(await page.evaluate(() => window.probe.runtime.lastDiagnostic?.code), 'stale-edit');
+    assert.equal(await page.evaluate(() => window.probe.runtime.selectedFactory.settings.planet), 'nauvis');
+  }
+  for (const [label, key, name] of [['星球', 'planet', 'gleba'], ['地表', 'surface', 'orbit']]) {
+    await open(new RegExp('^' + label + '：'));
+    await pick(name);
+    const current = () => page.evaluate(key => window.probe.runtime.selectedFactory.settings[key], key);
+    assert.equal(await current(), name);
+    await panel.getByTitle('清除' + label).click();
+    await done();
+    assert.equal(await current(), null);
+  }
+
+  const checkboxes = panel.getByRole('checkbox');
+  // A pending native toggle must not carry over into B when A and B have
+  // the same published value. The two panels otherwise reuse the same DOM.
+  await page.evaluate(() => { window.probe.hold = true; });
+  await checkboxes.first().click();
+  await page.waitForFunction(() => !!window.probe.release);
+  await select(3);
+  assert.equal(await checkboxes.first().isChecked(), true);
+  await page.evaluate(() => window.probe.release());
+  await done();
+  await select(2);
+  for (const target of [{ factory: 2 }, { universe: 2 }]) {
+    if (target.universe) {
+      await page.evaluate(() => window.probe.runtime.selectUniverse(2));
+      await panel.locator('summary').click();
+    }
+    for (const index of [0, 1]) {
+      for (const reject of [true, false]) {
+        await page.evaluate(reject => { window.probe.reject = reject; }, reject);
+        const control = checkboxes.nth(index);
+        await control.click();
+        await done();
+        assert.deepEqual((await requests()).at(-1).message.action.target, target);
+        assert.equal(await control.isChecked(), reject, 'render the accepted value, or restore it on rejection');
+      }
+    }
+  }
+  assert.deepEqual(errors, []);
+  await page.close();
+}
