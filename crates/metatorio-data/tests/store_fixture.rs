@@ -35,9 +35,7 @@ fn assembling_machine_is_two_records() {
         "组装机1 速度 0.5"
     );
     assert!(std::ptr::eq(
-        entity
-            .get("CraftingMachineComponent")
-            .unwrap()
+        (entity.get("CraftingMachineComponent").unwrap() as &dyn std::any::Any)
             .downcast_ref::<CraftingMachineComponent>()
             .unwrap(),
         crafter
