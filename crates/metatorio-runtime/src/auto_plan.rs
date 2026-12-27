@@ -19,7 +19,7 @@ use metatorio_data::{
 };
 
 thread_local! {
-    static PHYSICAL_REFERENCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PHYSICAL_REFERENCE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// Run a synchronous reference calculation on the calling thread. This
@@ -27,21 +27,34 @@ thread_local! {
 /// but equivalent candidates. Other workers keep their own strategy.
 ///
 /// This is intended for small differential checks. It does not propagate
-/// to tasks spawned inside `run`. The environment flag still applies to a
-/// whole process started explicitly in reference mode.
+/// to tasks spawned inside `run`.
 pub fn with_full_enumeration<T>(run: impl FnOnce() -> T) -> T {
-    struct Restore(bool);
+    with_physical_reference(true, run)
+}
+
+/// Run the other half of a synchronous differential check, ignoring
+/// `METATORIO_FULL_ENUM_AUTOPLAN` on this thread for the duration of `run`.
+/// Normal backend selection and constraints still apply. For example,
+/// a soft budget needs the complete LP even when HiGHS is available.
+pub fn with_default_planner<T>(run: impl FnOnce() -> T) -> T {
+    with_physical_reference(false, run)
+}
+
+fn with_physical_reference<T>(physical: bool, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<bool>);
     impl Drop for Restore {
         fn drop(&mut self) {
             PHYSICAL_REFERENCE.set(self.0);
         }
     }
-    let _restore = Restore(PHYSICAL_REFERENCE.replace(true));
+    let _restore = Restore(PHYSICAL_REFERENCE.replace(Some(physical)));
     run()
 }
 
 pub(crate) fn full_enumeration_requested() -> bool {
-    PHYSICAL_REFERENCE.get() || std::env::var_os("METATORIO_FULL_ENUM_AUTOPLAN").is_some()
+    PHYSICAL_REFERENCE
+        .get()
+        .unwrap_or_else(|| std::env::var_os("METATORIO_FULL_ENUM_AUTOPLAN").is_some())
 }
 
 /// 回写候选的过滤结果（含决策记录，见 [`crate::solve::SolveDiagnostics`]）。
@@ -1335,6 +1348,19 @@ mod tests {
             assert!(full_enumeration_requested());
             assert!(
                 std::panic::catch_unwind(|| with_full_enumeration(|| panic!("abort reference")))
+                    .is_err()
+            );
+            assert!(full_enumeration_requested());
+            with_default_planner(|| {
+                assert!(!full_enumeration_requested());
+                with_full_enumeration(|| assert!(full_enumeration_requested()));
+                assert!(!full_enumeration_requested());
+                let peer = std::thread::spawn(full_enumeration_requested);
+                assert_eq!(peer.join().unwrap(), configured);
+            });
+            assert!(full_enumeration_requested());
+            assert!(
+                std::panic::catch_unwind(|| with_default_planner(|| panic!("abort default")))
                     .is_err()
             );
             assert!(full_enumeration_requested());

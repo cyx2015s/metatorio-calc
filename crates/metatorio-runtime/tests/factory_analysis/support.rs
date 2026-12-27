@@ -344,11 +344,12 @@ fn unused_remote_cards_can_be_removed_without_invalidating_natural_supply_budget
     }
 }
 
-// Use the same backend for both models so differences are attributable
-// to candidate generation, not to how a solver selects an optimal basis.
+// Use the same backend for both runs, even under a process-wide reference
+// flag. The default planner prices eligible models. Budgeted universes run
+// the complete LP with the usual exact compression where applicable.
 #[cfg(feature = "highs")]
 fn both_planners(check: impl Fn()) {
-    check();
+    metatorio_runtime::auto_plan::with_default_planner(&check);
     metatorio_runtime::auto_plan::with_full_enumeration(check);
 }
 

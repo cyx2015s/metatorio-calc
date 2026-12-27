@@ -112,6 +112,61 @@ fn side_requirement_finds_a_delayed_column_in_each_phase_with_either_sign() {
 }
 
 #[test]
+fn default_planner_prices_a_delayed_fill_but_keeps_soft_bounds_in_the_full_lp() {
+    use metatorio_runtime::{
+        auto_plan::with_default_planner,
+        solve::{AutoPlanStage, plan_auto_plan_with_progress},
+    };
+
+    let (store, mut doc) = side_project(1., Some(1.5));
+    doc.projects[0].settings.solver = ProjectSettings::default().solver;
+    let runtime = |doc: &AppDocument| {
+        let mut rt = Runtime::from_document(doc.clone()).unwrap();
+        rt.install_context("bench".into(), store.clone());
+        rt
+    };
+    let snapshot = runtime(&doc)
+        .solve_snapshot_inputs(ProjectId(1), FactoryId(2))
+        .unwrap();
+    let access = snapshot.resolve_accessibility();
+    let plan = || {
+        let mut sizes = Vec::new();
+        let (_, report) = plan_auto_plan_with_progress(&snapshot, &access, |p| {
+            if p.stage == AutoPlanStage::Solving {
+                sizes.push(p.variables.unwrap());
+            }
+        })
+        .unwrap();
+        assert_eq!(report.solver, LpSolver::Highs);
+        assert_eq!(report.candidates_used, 2);
+        (sizes, report.candidates_total)
+    };
+
+    // Same input, same solver. The seed has two bare recipes and an ore
+    // source. Only pricing the slow fill makes the hard cap feasible.
+    with_full_enumeration(|| {
+        let physical = plan();
+        assert_eq!(physical.1, 3); // source excluded from physical candidates
+        let (seeds, columns) = with_default_planner(plan);
+        assert_eq!(seeds, [3]);
+        assert_eq!(columns, 4);
+        assert_eq!(plan(), physical);
+    });
+
+    // A soft cap must go through the complete model even in default mode.
+    // 1 main + 1 side + 1 ore + (1 - 0.5) * 2 penalty = 4.
+    let ore = &mut doc.projects[0].factories[0].budgets[1];
+    ore.max = Some(0.5);
+    ore.penalty = Some(2.);
+    let result =
+        with_default_planner(|| runtime(&doc).auto_plan(ProjectId(1), FactoryId(2))).unwrap();
+    assert_eq!(result.report.solver, LpSolver::Highs);
+    assert_eq!(result.report.candidates_total, 3);
+    assert!((result.report.budgets[1].charge - 1.).abs() < 1e-8);
+    assert!(matches!(result.status, SolveStatus::Solved { cost, .. } if (cost - 4.).abs() < 1e-8));
+}
+
+#[test]
 fn impossible_budget_leaves_no_partial_plan_or_history() {
     let _guard = column_generation_session();
     let (store, doc) = side_project(1., Some(0.75));
