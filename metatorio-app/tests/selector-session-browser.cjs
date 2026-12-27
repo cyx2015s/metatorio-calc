@@ -207,6 +207,14 @@ async function checkMechanicEdits(browser, url) {
       if (command === 'prototype_detail' && args.kind === 'machine') {
         return {...await invoke(command, args), machine_energy_source: 'burner', burner_fuel_categories: ['chemical']};
       }
+      if (command === 'allowed_fuels') {
+        if (args.kind !== 'recipe' || args.machine !== 'assembling-machine-2') throw Error('wrong fuel inlet');
+        if (game.holdFuel) {
+          game.fuelPending = true;
+          await game.holdFuel;
+        }
+        return {kind:'item', names:game.fuels ?? []};
+      }
       if (command === 'allowed_modules' && game.hold) {
         game.waiting = true;
         await game.hold;
@@ -329,12 +337,23 @@ async function checkMechanicEdits(browser, url) {
     const {runtime} = window.game;
     const entries = runtime.catalogIndex.entries.map(entry => {
       if (entry.kind !== 'item') return entry;
-      if (entry.name === 'coal') return {...entry, fuel_value_j: 4e6, fuel_categories: ['chemical']};
+      // Both are tagged as chemical, but only coal can use this burner.
+      if (['coal','iron-plate'].includes(entry.name)) return {...entry, fuel_value_j: 4e6, fuel_categories: ['chemical']};
       if (entry.name === 'iron-ore') return {...entry, fuel_value_j: 4e6, fuel_categories: ['nuclear']};
       return entry;
     });
     runtime.catalogIndex = {...runtime.catalogIndex, entries};
+    window.game.fuels = ['coal'];
+    window.game.holdFuel = new Promise(resolve => window.game.releaseFuel = resolve);
   });
+  await fuel.click();
+  await page.waitForFunction(() => window.game.fuelPending);
+  await page.keyboard.press('Escape');
+  await fuel.waitFor({state:'detached'});
+  await page.evaluate(() => window.game.releaseFuel());
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  assert.equal(await modal.count(), 0, 'closing the menu cancels a pending fuel picker');
+  await card(1).locator('.settings-button').click();
   await fuel.click();
   await modal.waitFor();
   assert.equal(await modal.locator('.kind-tabs').count(), 0, 'only item fuel can be selected');

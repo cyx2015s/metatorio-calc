@@ -1,6 +1,5 @@
-import { allowedMachines, allowedModules } from '../runtime/client';
+import { allowedFuels, allowedMachines, allowedModules } from '../runtime/client';
 import { diagnosticFrom } from '../diagnostic';
-import { itemOf } from '../runtime/types';
 import type { CatalogKind, DualVar, Mechanic, MechanicEntry, MechanicId, PrototypeDetail } from '../runtime/types';
 import type { MechanicScope } from '../runtime/mechanic-commands';
 import type { runtime as Runtime } from '../runtime/store.svelte';
@@ -27,7 +26,6 @@ export interface MechanicFlowSelection {
 }
 export interface MechanicEditorHost {
   select(request: MechanicSelection): void;
-  selectFlow(request: MechanicFlowSelection): void;
   notice(message: string): void;
 }
 
@@ -104,15 +102,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
         },
       });
     }
-    function openFlowSelector(request: MechanicFlowSelection) {
-      if (!ready()) return;
-      pending = null;
-      ui.selectFlow({...request, onSelectFlow(flow) {
-        if (!sameProject()) return showNotice("项目或游戏数据已更换，请重新选择");
-        request.onSelectFlow(flow);
-      }});
-    }
-    return { commands, openSelector, openFlowSelector, ready, expected };
+    return { commands, openSelector, ready, expected };
   }
 
   function pickTransport(direction: "rocket-export" | "orbital-drop") {
@@ -430,75 +420,40 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
     return detail?.fluid_filter ? [detail.fluid_filter] : [];
   }
 
-  /** 燃料按设备能量源筛选。流体显热和按热值燃烧使用不同的条件。 */
+  /** Query the same physical inlet as the native editor, only when opened.
+   * Selector treats an empty allowlist as unrestricted. Never open it empty. */
   async function pickFuel(mechanic: MechanicId) {
-    const { commands, openSelector, openFlowSelector, ready } = beginSelection(mechanic);
+    const { commands, openSelector, ready } = beginSelection(mechanic);
     const m = getEntry(mechanic)?.mechanic;
-    if (!m) return;
-    const device = fuelDevice(m);
-    const source = runtime.prototypeKey;
-    const sameDevice = () => {
-      const entry = getEntry(mechanic);
-      const current = entry && fuelDevice(entry.mechanic);
-      return source === runtime.prototypeKey && current?.kind === device?.kind && current?.id === device?.id;
-    };
-    if (device?.id) {
-      const detail = await runtime.getDetail(device.kind, device.id);
-      if (!ready() || !sameDevice()) return;
-      const categories = detail?.burner_fuel_categories ?? [];
-      const energySource = m.type === "fusion-reactor" ? "burner" : detail?.machine_energy_source;
-      if (energySource === "burner" || categories.length > 0) {
-        // burner 机器：只允许物品燃料（有热值），且（无类别限制 或 类别匹配）。
-        const allowedNames = (runtime.catalogIndex?.entries ?? [])
-          .filter(
-            (candidate) =>
-              candidate.kind === "item" &&
-              candidate.fuel_value_j != null &&
-              candidate.fuel_value_j > 0 &&
-              (categories.length === 0 ||
-                candidate.fuel_categories.some((category) => categories.includes(category))),
-          )
-          .map((candidate) => candidate.name);
-        // Selector treats an empty allowlist as unrestricted. A burner also
-        // cannot accept the arbitrary resources offered by the flow picker.
-        if (!allowedNames.length) return showNotice("当前目录没有符合设备要求的物品燃料");
-        const item = m.fuel?.kind === "item" ? m.fuel.item : undefined;
-        return openSelector("item", "选择燃料", (id, quality) => {
-          if (!sameDevice()) return showNotice("设备或数据源已更换，请重新选择燃料");
-          return commands.setFuel(mechanic, {kind: "item", item: {id, quality}});
-        }, [], undefined, allowedNames, item?.id, item?.quality);
-      } else if (energySource === "fluid" && detail) {
-        const category = detail.burns_fluid === false ? "fluid-heat" : "fluid-fuel";
-        const allowedNames = (runtime.catalogIndex?.entries ?? [])
-          .filter(candidate => candidate.kind === "fluid" &&
-            acceptsFuelFluid(detail, candidate.name) && candidate.categories.includes(category))
-          .map((candidate) => candidate.name);
-        // An empty allowedNames means "unrestricted" in Selector.
-        if (!allowedNames.length) return showNotice("当前目录没有符合设备要求的流体燃料");
-        return openSelector("fluid", "选择燃料", fluid => {
-          if (!sameDevice()) return showNotice("设备或数据源已更换，请重新选择燃料");
-          commands.setFuel(mechanic, {kind: "fluid", fluid}).catch(() => {});
-        }, [], undefined, allowedNames, m.fuel?.kind === "fluid" ? m.fuel.fluid : undefined);
+    const device = m && fuelDevice(m);
+    if (!m || !device?.id) return;
+    try {
+      const inlet = await allowedFuels(runtime.effectiveContextId, m.type, device.id);
+      if (!ready()) return;
+      if (!inlet) return showNotice("当前设备没有可选的燃料入口");
+      const { kind, names } = inlet;
+      if (!names.length) {
+        return showNotice(kind === "item"
+          ? "当前目录没有符合设备要求的物品燃料"
+          : "当前目录没有符合设备要求的流体燃料");
       }
+      const fuel = m.fuel;
+      const item = kind === "item" && fuel?.kind === "item" ? fuel.item : null;
+      const fluid = kind === "fluid" && fuel?.kind === "fluid" ? fuel.fluid : undefined;
+      const initial = item?.id ?? fluid;
+      const quality = item && runtime.catalogIndex?.qualities.includes(item.quality) ? item.quality : undefined;
+      openSelector(kind, "选择燃料", (id, quality) => {
+        const current = getEntry(mechanic)?.mechanic;
+        if (current?.type !== m.type || fuelDevice(current)?.id !== device.id) {
+          return showNotice("设备或数据源已更换，请重新选择燃料");
+        }
+        if (kind === "item") return commands.setFuel(mechanic, {kind, item: {id, quality}});
+        // Re-selecting the same fluid must keep a manual heat setting.
+        if (fluid !== id) return commands.setFuel(mechanic, {kind, fluid: id});
+      }, [], undefined, names, initial && names.includes(initial) ? initial : undefined, quality);
+    } catch (error) {
+      if (ready()) showNotice(diagnosticFrom(error).message);
     }
-    openFlowSelector({
-      title: "选择燃料",
-      onSelectFlow: (flow) => {
-        if (!sameDevice()) return showNotice("设备或数据源已更换，请重新选择燃料");
-        const item = itemOf(flow);
-        if (item) {
-          // 物品燃料：带品质。
-          commands.setFuel(mechanic, { kind: "item", item }).catch(() => {});
-          return;
-        }
-        if (flow !== null && typeof flow === "object" && "Fluid" in flow) {
-          const fluid = (flow as { Fluid: { name: string } }).Fluid.name;
-          commands.setFuel(mechanic, { kind: "fluid", fluid }).catch(() => {});
-          return;
-        }
-        commands.setFuel(mechanic, null).catch(() => {});
-      },
-    });
   }
 
   /** 添加插件塔：直接打开插件塔选择器（不再先加空配置行），重复插件塔拒绝。 */

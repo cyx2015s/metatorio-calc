@@ -3240,6 +3240,23 @@ pub async fn allowed_machines(
     .map_err(|error| error.to_string())?
 }
 
+pub async fn allowed_fuels(
+    host: &Arc<dyn Host>,
+    context_id: String,
+    kind: metatorio_runtime::MechanicKind,
+    machine: String,
+) -> Result<Option<metatorio_runtime::prototype::AllowedFuels>, String> {
+    if context_id.is_empty() {
+        return Ok(None);
+    }
+    let store = context_store_arc(host.state(), &context_id).await?;
+    tokio::task::spawn_blocking(move || {
+        metatorio_runtime::prototype::allowed_fuels(&store, kind, &machine)
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
 pub async fn allowed_modules(
     host: &Arc<dyn Host>,
     context_id: String,

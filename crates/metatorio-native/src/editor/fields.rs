@@ -13,6 +13,9 @@ use metatorio_runtime::{
     prototype::{ModuleTarget, allowed_modules, effective_module_slots},
 };
 
+mod fuel;
+use fuel::FuelDraft;
+
 struct Temperature {
     kind: TemperatureEdit,
     original: String,
@@ -197,6 +200,7 @@ pub(super) struct Draft {
     fields: Vec<Temperature>,
     heat_min: Option<f64>,
     slots: Option<Slots>,
+    fuel: Option<FuelDraft>,
     title: String,
     detail: String,
 }
@@ -215,6 +219,7 @@ impl Draft {
         let mut fields = Vec::new();
         let mut heat_min = None;
         let mut slots = None;
+        let mut fuel = None;
         if let Content::Local(m) = row.content {
             // One editable row, only when selected or changed. Use exactly
             // the same capability check as the reducer, including fuel mode.
@@ -233,6 +238,7 @@ impl Draft {
                 fields.push(Temperature::new(TemperatureEdit::Heat(*v)));
             }
             slots = Slots::read(store, m);
+            fuel = FuelDraft::read(store, m, supported.fuel.is_some());
         }
         Self {
             scope,
@@ -240,6 +246,7 @@ impl Draft {
             base,
             fields,
             slots,
+            fuel,
             heat_min,
             title: row.title().to_owned(),
             detail: row.detail(),
@@ -249,14 +256,15 @@ impl Draft {
     pub fn dirty(&self) -> bool {
         self.fields.iter().any(|f| f.original != f.text)
             || self.slots.as_ref().is_some_and(Slots::changed)
+            || self.fuel.as_ref().is_some_and(FuelDraft::changed)
     }
 
     pub fn show(&mut self, ui: &mut Ui) -> Option<AppMessage> {
         let mut action = None;
         ui.colored_label(ACCENT, RichText::new(&self.title).strong().size(17.));
         ui.weak(&self.detail);
-        if self.fields.is_empty() && self.slots.is_none() {
-            ui.label("此行没有可用的温度或插件设置。");
+        if self.fields.is_empty() && self.slots.is_none() && self.fuel.is_none() {
+            ui.label("此行没有可用的温度、燃料或插件设置。");
         }
         if !self.fields.is_empty() {
             ui.add_space(5.);
@@ -264,8 +272,10 @@ impl Draft {
         }
         let pending = self.fields.iter().position(|f| f.text != f.original);
         let module_pending = self.slots.as_ref().is_some_and(Slots::changed);
+        let fuel_pending = self.fuel.as_ref().is_some_and(FuelDraft::changed);
+        let busy = module_pending || fuel_pending;
         for (i, field) in self.fields.iter_mut().enumerate() {
-            ui.add_enabled_ui(!module_pending && pending.is_none_or(|j| i == j), |ui| {
+            ui.add_enabled_ui(!busy && pending.is_none_or(|j| i == j), |ui| {
                 ui.horizontal(|ui| {
                     ui.label(field.label());
                     let input = ui.add(
@@ -302,8 +312,15 @@ impl Draft {
                 }
             });
         }
+        if let Some(fuel) = &mut self.fuel {
+            ui.add_enabled_ui(!module_pending && pending.is_none(), |ui| {
+                if let Some(op) = fuel.show(ui) {
+                    action = Some(op);
+                }
+            });
+        }
         if let Some(slots) = &mut self.slots {
-            ui.add_enabled_ui(pending.is_none(), |ui| {
+            ui.add_enabled_ui(!fuel_pending && pending.is_none(), |ui| {
                 if let Some(op) = slots.show(ui) {
                     action = Some(op);
                 }

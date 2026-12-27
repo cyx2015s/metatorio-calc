@@ -8,7 +8,7 @@ use super::*;
 use metatorio_data::store::PrototypeRecord;
 use metatorio_data::store::PrototypeStore;
 use metatorio_data::types::BoilerMode;
-use metatorio_data::types::BurnerEnergySource;
+use metatorio_data::types::{BurnerEnergySource, FluidEnergySource};
 use metatorio_data::{
     BoilerComponent, CraftingMachineComponent, MiningDrillComponent, ReactorComponent,
 };
@@ -207,13 +207,9 @@ impl<'a> MechanicComponents<'a> {
     /// Resolve the burner accepting a manually specified fuel. A solid
     /// generator consumes the abstract fuel stream and has no choice slot.
     pub fn burner(self, store: &PrototypeStore) -> Option<&BurnerEnergySource> {
-        let device = self.device(Some(store));
-        if self.kind == MechanicKind::FusionReactor {
-            return Some(&device.record?.component::<FusionReactorComponent>()?.burner);
-        }
-        match device.source()? {
-            EnergySource::Burner(burner) => Some(burner),
-            _ => None,
+        match self.kind.fuel_source(store, &self.machine?.id)? {
+            FuelSource::Item(burner) => Some(burner),
+            FuelSource::Fluid(_) => None,
         }
     }
 
@@ -224,6 +220,37 @@ impl<'a> MechanicComponents<'a> {
         };
         self.device(store)
             .temperatures(self.input, self.output, self.heat, fluid)
+    }
+}
+
+/// Inlet accepting a manually chosen fuel, independent of the current
+/// choice. A fusion reactor has both electric power and a separate burner.
+pub enum FuelSource<'a> {
+    Item(&'a BurnerEnergySource),
+    Fluid(&'a FluidEnergySource),
+}
+
+impl MechanicKind {
+    pub fn fuel_source<'a>(
+        self,
+        store: &'a PrototypeStore,
+        machine: &str,
+    ) -> Option<FuelSource<'a>> {
+        let record = store.entity(machine)?;
+        if self == Self::FusionReactor {
+            return Some(FuelSource::Item(
+                &record.component::<FusionReactorComponent>()?.burner,
+            ));
+        }
+        let device = Device {
+            kind: self,
+            record: Some(record),
+        };
+        match device.source()? {
+            EnergySource::Burner(source) => Some(FuelSource::Item(source)),
+            EnergySource::Fluid(source) => Some(FuelSource::Fluid(source)),
+            _ => None,
+        }
     }
 }
 

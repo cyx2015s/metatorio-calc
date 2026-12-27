@@ -323,7 +323,6 @@
           },
           {
             select: (request) => (selector = request),
-            selectFlow: (request) => (flowSelector = request),
             notice: showNotice,
           },
         )

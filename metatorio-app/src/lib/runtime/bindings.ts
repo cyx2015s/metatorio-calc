@@ -25,6 +25,7 @@ export const commands = {
 	implicitSources: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<DualVar_Serialize[]>("implicit_sources", { project, factory }),
 	mechanicPreviewBatch: (request: PreviewRequest_Deserialize, rows: ([number, MechanicId])[]) => __TAURI_INVOKE<(MechanicPreview_Serialize | null)[]>("mechanic_preview_batch", { request, rows }),
 	allowedMachines: (contextId: string, kind: MechanicKind, selection: string) => __TAURI_INVOKE<string[]>("allowed_machines", { contextId, kind, selection }),
+	allowedFuels: (contextId: string, kind: MechanicKind, machine: string) => __TAURI_INVOKE<AllowedFuels | null>("allowed_fuels", { contextId, kind, machine }),
 	allowedModules: (contextId: string, machineKind: string, machine: string, recipe: string | null) => __TAURI_INVOKE<string[]>("allowed_modules", { contextId, machineKind, machine, recipe }),
 	dispatch: (message: AppMessage_Deserialize, expected: DispatchGuard | null) => __TAURI_INVOKE<DispatchResult_Serialize>("dispatch", { message, expected }),
 	parseLinearIndicator: (json: string) => __TAURI_INVOKE<LinearIndicator_Serialize>("parse_linear_indicator", { json }),
@@ -315,6 +316,12 @@ export type ActivityUsage = {
 	unit_cost: number | null,
 	cost: number | null,
 };
+
+/**
+ *  A missing inlet and an inlet without compatible prototypes are distinct.
+ *  The names are physical choices, before applying any UI search filter.
+ */
+export type AllowedFuels = { kind: "item"; names: string[] } | { kind: "fluid"; names: string[] };
 
 export type AnalysisProgress = {
 	run_id: string,

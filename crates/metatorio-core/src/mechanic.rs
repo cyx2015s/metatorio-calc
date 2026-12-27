@@ -383,7 +383,7 @@ pub enum Fuel {
 
 mod components;
 pub use components::{
-    Mechanic, MechanicComponents, MechanicComponentsMut, MechanicKind, MechanicRefs,
+    FuelSource, Mechanic, MechanicComponents, MechanicComponentsMut, MechanicKind, MechanicRefs,
     TemperatureFields, TemperatureView,
 };
 

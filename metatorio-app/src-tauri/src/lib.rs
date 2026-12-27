@@ -190,6 +190,17 @@ async fn allowed_machines(
 
 #[tauri::command]
 #[specta::specta]
+async fn allowed_fuels(
+    host: HostState<'_>,
+    context_id: String,
+    kind: metatorio_runtime::MechanicKind,
+    machine: String,
+) -> Result<Option<metatorio_runtime::prototype::AllowedFuels>, String> {
+    metatorio_shell::app::allowed_fuels(&host_of(&host), context_id, kind, machine).await
+}
+
+#[tauri::command]
+#[specta::specta]
 async fn allowed_modules(
     host: HostState<'_>,
     context_id: String,

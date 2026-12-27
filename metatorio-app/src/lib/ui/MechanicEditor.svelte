@@ -120,13 +120,19 @@
   const deviceKind = $derived(device?.kind);
   const deviceId = $derived(device?.id);
   const prototypeKey = $derived(runtime.prototypeKey);
-  const hasFluidFuel = $derived(entry.mechanic.fuel?.kind === "fluid");
-  let detail = $state.raw<PrototypeDetail | null>(null);
+  let menus = $state({ modules: false, settings: false, actions: false });
+  // Undefined is a pending lookup. Null is a draft without a matching
+  // prototype, where the same saved roles remain editable as in native.
+  let detail = $state.raw<PrototypeDetail | null>();
+  const fuel = $derived(entry.mechanic.fuel);
+  const fluidFuel = $derived(fuel?.kind === "fluid" ? fuel : null);
+  const readsFuelTemperature = $derived(fluidFuel && kind !== "fusion-reactor" &&
+    (detail === null || (detail?.burns_fluid === false && acceptsFuelFluid(detail, fluidFuel.fluid))));
   const burnerGenerator = $derived(kind === "generator" && detail?.machine_energy_source === "burner");
-  const unknownGenerator = $derived(kind === "generator" && !!primaryName && !detail && !fluidName);
+  const unknownGenerator = $derived(kind === "generator" && !!primaryName && detail === undefined && !fluidName);
   const hasInputTemperature = $derived("temperature" in entry.mechanic && !burnerGenerator && !unknownGenerator);
-  const heatFloor = $derived(detail?.heat_working_temperature == null
-    ? null : Math.max(15, detail.heat_working_temperature));
+  const heatFloor = $derived(detail === null && kind === "boiler" ? 15 :
+    detail?.heat_working_temperature == null ? null : Math.max(15, detail.heat_working_temperature));
   let invalidHeat = $state(false);
   function validateHeat(field: HTMLInputElement) {
     const floor = heatFloor ?? 15;
@@ -136,10 +142,14 @@
     return !invalidHeat;
   }
   $effect(() => {
-    detail = null;
+    detail = undefined;
     invalidHeat = false;
-    if (!deviceKind || !deviceId || deviceKind === "fusion-reactor" ||
-        (deviceKind === "reactor" && !hasFluidFuel)) return;
+    if (!deviceKind || deviceKind === "fusion-reactor" ||
+        (deviceKind === "reactor" && !menus.settings)) return;
+    if (!deviceId) {
+      detail = null;
+      return;
+    }
     const source = prototypeKey;
     const kind = deviceKind, id = deviceId;
     let alive = true;
@@ -172,7 +182,15 @@
   function fuelLabel(fuel: import("$lib/runtime/types").Fuel | null | undefined): string {
     if (!fuel) return "燃料：自动";
     if (fuel.kind === "fluid") return runtime.localizedName("fluid", fuel.fluid) || fuel.fluid;
-    return runtime.localizedName("item", fuel.item.id) || fuel.item.id;
+    const name = runtime.localizedName("item", fuel.item.id) || fuel.item.id;
+    const quality = fuel.item.quality;
+    return quality === "normal" ? name : name + " · " + (runtime.localizedName("quality", quality) || quality);
+  }
+
+  function resetFuel(value: import("$lib/runtime/types").Fuel | null) {
+    actions.cancelPending(entry.id);
+    const commands = runtime.mechanicCommands(actions.commands.scope, runtime.captureEdit(project));
+    return commands.setFuel(entry.id, value).catch(() => {});
   }
 
   function moreActions() {
@@ -184,7 +202,6 @@
     ];
   }
 
-  let menus = $state({ modules: false, settings: false, actions: false });
   function menuChanged(menu: "modules" | "settings", open: boolean) {
     if (!open && menus[menu]) actions.cancelPending(entry.id);
     menus[menu] = open;
@@ -195,9 +212,14 @@
   let beaconCount = $derived(beacons.reduce((sum, beacon) => sum + beacon.count, 0));
   let hasMachine = $derived(kind === "recipe" || kind === "mining" || kind === "tile-extract");
   let hasModules = $derived(kind === "recipe" || kind === "mining");
-  let hasFuel = $derived(!burnerGenerator && (detail?.machine_energy_source === "burner" || detail?.machine_energy_source === "fluid" ||
-    kind === "boiler" || kind === "reactor" || kind === "fusion-reactor"));
-  let hasSettings = $derived(!entry.transport && (hasFuel || hasInputTemperature || kind === "solar" || kind === "item-launch"));
+  const canPickFuel = $derived(!!deviceId && kind !== "generator" && (kind === "fusion-reactor" ||
+    detail?.machine_energy_source === "burner" || detail?.machine_energy_source === "fluid"));
+  const hasSettings = $derived(!entry.transport && (!!fuel || canPickFuel || hasInputTemperature ||
+    kind === "reactor" || kind === "fusion-reactor" || kind === "solar" || kind === "item-launch"));
+  $effect(() => {
+    // Clearing an inactive fuel can remove the entire menu mid-interaction.
+    if (!hasSettings && menus.settings) menuChanged("settings", false);
+  });
   let amountUnit = $derived(entry.transport ? "件/s" : hasMachine || ["generator", "fusion-generator", "boiler", "reactor", "fusion-reactor", "solar"].includes(kind) ? "台" : "系数");
   const kindText = $derived(entry.transport ? transportLabel(entry.transport) : kindLabel[kind]);
   const qualitySuffix = $derived(
@@ -299,11 +321,17 @@
             </button>
           {/snippet}
 
-          {#if hasFuel}
+          {#if fuel || canPickFuel}
             <div class="setting-line"><span>燃料</span>
-              <button class="btn" onclick={onPickFuel}>{fuelLabel(entry.mechanic.fuel)}</button>
-              {#if entry.mechanic.fuel}<button class="btn ghost" onclick={() => actions.commands.setFuel(entry.id, null).catch(() => {})}>恢复自动</button>{/if}
+              <button class="btn" disabled={!canPickFuel} onclick={onPickFuel}>{fuelLabel(fuel)}</button>
+              {#if fuel}<button class="btn ghost" onclick={() => resetFuel(null)}>恢复自动</button>{/if}
+              {#if fuel && !canPickFuel && detail !== undefined}
+                <span class="sub">已保留原配置，当前设备或目录没有可选的燃料入口。</span>
+              {/if}
             </div>
+          {/if}
+          {#if detail === null && (hasInputTemperature || readsFuelTemperature)}
+            <span class="sub">没有设备原型，温度按草稿编辑。</span>
           {/if}
             {#if hasInputTemperature || ["tile-extract", "reactor", "fusion-reactor", "solar"].includes(kind)}
             <div class="row2">
@@ -321,7 +349,7 @@
                   input => ({input}),
                   "默认", plasma ? "聚变发电机输入温度" : undefined,
                 )}
-                {#if detail?.boiler_mode === "heat-fluid-inside"}
+                {#if kind === "boiler" && (detail === null || detail?.boiler_mode === "heat-fluid-inside")}
                   {@render fluidTemperature("输出温度", entry.mechanic.output_temperature,
                     "连续加热的输出温度（留空使用流体最高温度）",
                     output => ({output}), "最高")}
@@ -416,13 +444,21 @@
               </div>
             {/if}
 
-            {#if entry.mechanic.fuel?.kind === "fluid" && detail?.burns_fluid === false && acceptsFuelFluid(detail, entry.mechanic.fuel.fluid)}
+            {#if fluidFuel && readsFuelTemperature}
               <div class="setting-line">
-                {@render fluidTemperature("燃料温度", entry.mechanic.fuel.temperature,
+                {@render fluidTemperature("燃料温度", fluidFuel.temperature,
                   "供能流体温度（留空使用默认温度）",
                   fuel => ({fuel}))}
-                {#if entry.mechanic.fuel.temperature == null}
+                {#if detail && fluidFuel.temperature == null}
                   <span class="sub">请输入高于流体默认温度的值，默认温度无法供热。</span>
+                {/if}
+              </div>
+            {:else if fluidFuel?.temperature != null && detail !== undefined}
+              <div class="setting-line">
+                <span class="sub">保留的温度 {fluidFuel.temperature} ℃ 未用于当前燃料。</span>
+                {#if detail?.burns_fluid && acceptsFuelFluid(detail, fluidFuel.fluid)}
+                  {@const fluid = fluidFuel.fluid}
+                  <button class="btn ghost" onclick={() => resetFuel({kind: "fluid", fluid})}>清除温度</button>
                 {/if}
               </div>
             {/if}

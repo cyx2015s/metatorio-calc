@@ -177,9 +177,14 @@ async function checkFluidFuel(browser, url) {
   await seed(page, 5);
   await page.addInitScript(() => {
     const factory = window.__layoutDocument.projects[0].factories[0];
-    factory.mechanics[2].mechanic.fuel = {kind:'fluid', fluid:'water'};
+    factory.mechanics[2].mechanic.fuel = {kind:'fluid', fluid:'water', temperature:91};
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__TAURI_INTERNALS__.invoke = async (command, args={}) => {
+      if (command === 'allowed_fuels') {
+        const devices = {recipe:'assembling-machine-2', mining:'assembling-machine-2', boiler:'boiler', reactor:'nuclear-reactor'};
+        if (devices[args.kind] !== args.machine) throw Error('wrong fuel inlet: ' + JSON.stringify(args));
+        return {kind:'fluid', names:[args.kind === 'mining' ? 'water' : 'steam']};
+      }
       const result = await invoke(command, args);
       if (command === 'catalog_index') {
         for (const entry of result.entries) {
@@ -216,12 +221,70 @@ async function checkFluidFuel(browser, url) {
     await fuel.fill('215');
     await fuel.press('Tab');
     await waitFor(() => page.evaluate(id => window.__layoutDocument.projects[0].factories[0].mechanics[id-1].mechanic.fuel.temperature === 215, id));
+    if (id === 1) {
+      await page.getByRole('button',{name:'蒸汽', exact:true}).click();
+      await picker.waitFor();
+      // The active item is preselected. Toggle it off, then on again.
+      const steam = picker.getByRole('button',{name:'蒸汽',exact:true});
+      await steam.click();
+      await steam.click();
+      await picker.waitFor({state:'detached'});
+      assert.equal(await page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics[0].mechanic.fuel.temperature), 215);
+    }
     await page.keyboard.press('Escape');
     await fuel.waitFor({state:'detached'});
   }
   await settings(3).click();
   await page.getByRole('button',{name:'恢复自动', exact:true}).waitFor();
   assert.equal(await fuel.count(), 0, 'burns_fluid ignores temperature');
+  const retained = page.getByText('保留的温度 91 ℃ 未用于当前燃料。');
+  await retained.waitFor();
+  await page.getByRole('button',{name:'清除温度'}).click();
+  await retained.waitFor({state:'detached'});
+  assert.deepEqual(await page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics[2].mechanic.fuel),
+    {kind:'fluid', fluid:'water'}, 'clearing a dormant temperature must not clear the explicit fuel');
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
+async function checkStoredFuels(browser, url) {
+  const page = await browser.newPage({viewport:{width:1600,height:1000}});
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await seed(page, 5);
+  await page.addInitScript(() => {
+    const rows = window.__layoutDocument.projects[0].factories[0].mechanics;
+    rows[0].mechanic.fuel = {kind:'item', item:{id:'coal', quality:'retired'}};
+    rows[3].mechanic.fuel = {kind:'fluid', fluid:'steam', temperature:211};
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__fuelRequests = 0;
+    window.__TAURI_INTERNALS__.invoke = async (command, args={}) => {
+      if (command === 'prototype_detail' && args.kind === 'boiler') return null;
+      if (command === 'allowed_fuels') window.__fuelRequests++;
+      return invoke(command,args);
+    };
+  });
+  await page.goto(url);
+  const settings = id => page.locator(`[data-mechanic-editor="${id}"] .settings-button`);
+  await settings(1).click();
+  const legacy = page.getByRole('button',{name:/retired/});
+  await legacy.waitFor();
+  assert.equal(await legacy.isDisabled(), true);
+  const rows = () => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics);
+  assert.equal((await rows())[0].mechanic.fuel.item.quality,'retired');
+  await page.getByRole('button',{name:'恢复自动',exact:true}).click();
+  await waitFor(async () => (await rows())[0].mechanic.fuel === null);
+  await settings(1).waitFor({state:'detached'});
+  await settings(4).click();
+  await page.getByText('没有设备原型，温度按草稿编辑。').waitFor();
+  assert.equal(await page.getByLabel('输出温度',{exact:true}).inputValue(),'165');
+  assert.equal(await page.getByLabel('供热温度（℃）',{exact:true}).inputValue(),'');
+  const field = page.getByLabel('燃料温度',{exact:true});
+  assert.equal(await field.inputValue(),'211');
+  await field.fill('220');
+  await field.press('Tab');
+  await waitFor(async () => (await rows())[3].mechanic.fuel.temperature === 220);
+  assert.equal(await page.evaluate(() => window.__fuelRequests),0,'rendering and restoring do not fetch picker lists');
   assert.deepEqual(errors, []);
   await page.close();
 }
@@ -229,6 +292,7 @@ async function checkFluidFuel(browser, url) {
 async function run() {
   return withBrowser({ port: Number(process.env.UI_TEST_PORT || 5197), attempts: 100 }, async (browser, url) => {
     await checkFluidFuel(browser, url);
+    await checkStoredFuels(browser, url);
     const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.stack || error.message));
