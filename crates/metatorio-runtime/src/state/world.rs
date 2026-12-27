@@ -20,7 +20,6 @@ mod rows;
 pub use rows::Enabled;
 mod guard;
 pub use guard::SolveGenerations;
-pub(super) use guard::ordered;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ChildOf(pub Entity);
@@ -170,10 +169,22 @@ impl DocumentWorld {
         scope: Option<AnalysisScope>,
         store: Option<&PrototypeStore>,
     ) -> Result<crate::ResolvedSettings, RuntimeError> {
+        let (owner, mut effective) = self.production_inputs(project, scope, store)?;
+        effective.extensions = self.inspectors().resolve(&self.w, owner)?;
+        Ok(effective)
+    }
+
+    // Plan publication compares production inputs under the host lock.
+    // Display providers may run arbitrary Clone/Serialize implementations.
+    fn production_inputs(
+        &self,
+        project: ProjectId,
+        scope: Option<AnalysisScope>,
+        store: Option<&PrototypeStore>,
+    ) -> Result<(Entity, crate::ResolvedSettings), RuntimeError> {
         use crate::settings::{Setting, fields::QualityLimit};
         let owner = self.owner(project, scope)?;
         let mut effective = builtin_settings().resolve(&self.w, owner)?;
-        effective.extensions = self.inspectors().resolve(&self.w, owner)?;
         if let Some(store) = store {
             let owns = scope.is_some()
                 && matches!(
@@ -184,7 +195,7 @@ impl DocumentWorld {
                 .increases(project, store.quality_order())?
                 .apply(store, scope, owns, effective);
         }
-        Ok(effective)
+        Ok((owner, effective))
     }
 
     fn project(&self, id: ProjectId) -> Option<Entity> {

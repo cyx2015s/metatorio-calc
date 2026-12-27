@@ -1,7 +1,7 @@
 //! The two kinds of factory share the same document operations. Native
 //! Factorio coefficients and candidate expansion stay in metatorio-core.
 use super::*;
-use crate::document::FrozenRows;
+use crate::document::{FrozenRows, MechanicRows};
 use crate::document::{LocatedExternalInput, UniverseMechanicEntry};
 use metatorio_core::{DualVar, LocatedDualVar, OrbitalCargoMechanic};
 
@@ -165,26 +165,106 @@ pub(in crate::state) struct Constraints {
 }
 
 /// Both scopes have the same four tables, with distinct flow and row
-/// types. This is the entire shape shared by import, export and disposal.
+/// types. Import and publication comparisons use the same field bindings.
 struct Contents<'a, M, P, F> {
-    mechanics: &'a [M],
+    name: &'a str,
+    strict_source: bool,
+    strict_sink: bool,
+    budgets: &'a [crate::analysis::Budget],
+    overrides: &'a crate::LocalSettings,
+    inspectors: &'a InspectionSettings,
+    mechanics: &'a MechanicRows<M>,
     external_inputs: &'a [P],
     targets: &'a [FlowTarget<F>],
     target_expressions: &'a [TargetExpression<F>],
 }
 impl<
     M: Node<Id = MechanicId> + Clone + Send + Sync + 'static,
-    P: Node<Id = ExternalInputId>,
+    P: Leaf<Key = ExternalInputId>,
     F: metatorio_solver::ItemIdent + Send + Sync + 'static,
 > Contents<'_, M, P, F>
 {
-    fn install(&self, w: &mut World, id: Entity, rev: u64) {
+    fn install(&self, w: &mut World, id: Entity, parent: Entity, rev: u64) {
+        w.insert(id, Title(self.name.to_owned()));
+        w.insert(
+            id,
+            Constraints {
+                strict_source: self.strict_source,
+                strict_sink: self.strict_sink,
+                budgets: self.budgets.to_vec(),
+            },
+        );
+        invalidate(w, id, rev);
+        builtin_settings()
+            .write_scope(w, id, parent, self.overrides)
+            .expect("validated scoped settings");
+        inspectors(w, parent).write(w, id, Some(parent), self.inspectors);
         install(w, id, self.mechanics, rev);
         install(w, id, self.external_inputs, rev);
         install(w, id, self.targets, rev);
         install(w, id, self.target_expressions, rev);
         w.insert(id, FrozenRows::<M>::default());
         quality::rebuild(w, id, true, true);
+    }
+
+    /// Cold comparison for an editable draft or a scope touched since
+    /// capture. Match by position even when imported IDs repeat. Never
+    /// materialize a second document or run a display provider here.
+    fn matches(
+        &self,
+        live: read::ReadScope<'_>,
+        same_row: impl Fn(&M, read::ReadRow<'_>) -> bool,
+    ) -> bool {
+        let (w, id) = (live.w, live.id);
+        if live.name() != self.name
+            || live.strict_source() != self.strict_source
+            || live.strict_sink() != self.strict_sink
+            || live.budgets() != self.budgets
+            || live.len() != self.mechanics.len()
+            || live.external_input_count() != self.external_inputs.len()
+            || live.target_count() != self.targets.len()
+            || live.expression_count() != self.target_expressions.len()
+            || !builtin_settings().same_plan_layer(w, id, self.overrides)
+        {
+            return false;
+        }
+        let target = w.reader::<FlowTarget<F>>();
+        let term = w.reader::<TargetTerm<F>>();
+        let targets = nodes::<TargetId>(w, id).map(|e| target(e).expect("committed target"));
+        targets.eq(self.targets)
+            && nodes::<TargetExpressionId>(w, id)
+                .zip(self.target_expressions)
+                .all(|(e, expr)| {
+                    *part::<TargetExpressionId>(w, e) == expr.id
+                        && part::<Constant>(w, e).0 == expr.constant
+                        && nodes::<TargetTermId>(w, e)
+                            .map(|t| term(t).expect("committed term"))
+                            .eq(&expr.terms)
+                })
+            && self.same_prices(live)
+            && (part::<FrozenRows<M>>(w, id).shares(self.mechanics)
+                || self
+                    .mechanics
+                    .iter()
+                    .zip(live.rows())
+                    .all(|(m, row)| same_row(m, row)))
+    }
+
+    fn same_prices(&self, live: read::ReadScope<'_>) -> bool {
+        let price = live.w.reader::<P>();
+        let rows = || {
+            nodes::<ExternalInputId>(live.w, live.id).map(|e| price(e).expect("committed price"))
+        };
+        if rows().eq(self.external_inputs) {
+            return true;
+        }
+        // Visual order never sets a price. Only sort borrowed rows in
+        // the uncommon case where the two sequences actually differ.
+        let mut current: Vec<_> = rows().collect();
+        let mut saved: Vec<_> = self.external_inputs.iter().collect();
+        current.sort_unstable_by_key(|&p| Leaf::key(p));
+        saved.sort_unstable_by_key(|&p| Leaf::key(p));
+        current == saved
     }
 
     /// Reissue file IDs in legacy allocation order after duplicating a
@@ -293,6 +373,12 @@ impl Edit<'_> {
 impl FactoryDocument {
     fn table_data(&self) -> Contents<'_, MechanicEntry, ExternalInput, DualVar> {
         Contents {
+            name: &self.name,
+            strict_source: self.strict_source,
+            strict_sink: self.strict_sink,
+            budgets: &self.budgets,
+            overrides: &self.overrides,
+            inspectors: &self.inspection_settings,
             mechanics: &self.mechanics,
             external_inputs: &self.external_inputs,
             targets: &self.targets,
@@ -306,6 +392,12 @@ impl UniverseDocument {
         &self,
     ) -> Contents<'_, UniverseMechanicEntry, LocatedExternalInput, LocatedDualVar> {
         Contents {
+            name: &self.name,
+            strict_source: self.strict_source,
+            strict_sink: self.strict_sink,
+            budgets: &self.budgets,
+            overrides: &self.overrides,
+            inspectors: &self.inspection_settings,
             mechanics: &self.mechanics,
             external_inputs: &self.external_inputs,
             targets: &self.targets,
@@ -314,21 +406,23 @@ impl UniverseDocument {
     }
 }
 
-fn put_header(
-    w: &mut World,
-    id: Entity,
-    parent: Entity,
-    name: &str,
-    constraints: Constraints,
-    overrides: &crate::LocalSettings,
-    rev: u64,
-) {
-    w.insert(id, Title(name.to_owned()));
-    w.insert(id, constraints);
-    invalidate(w, id, rev);
-    builtin_settings()
-        .write_scope(w, id, parent, overrides)
-        .expect("validated scoped settings");
+impl read::ReadScope<'_> {
+    pub(crate) fn matches_factory(self, draft: &FactoryDocument) -> bool {
+        self.w.get::<FactoryId>(self.id) == Some(&draft.id)
+            && self.factory_settings() == Some(&draft.settings)
+            && draft.table_data().matches(self, |m, row| {
+                m.id == row.id
+                    && m.enabled == row.enabled
+                    && row.local() == Some(m.mechanic.components())
+            })
+    }
+
+    pub(crate) fn matches_universe(self, draft: &UniverseDocument) -> bool {
+        self.w.get::<UniverseId>(self.id) == Some(&draft.id)
+            && draft.table_data().matches(self, |m, row| {
+                m.id == row.id && m.enabled == row.enabled && row.matches_located(&m.mechanic)
+            })
+    }
 }
 
 fn inspectors(w: &World, project: Entity) -> Arc<InspectionRegistry> {
@@ -458,15 +552,8 @@ impl Node for FactoryDocument {
         self.id
     }
     fn put(&self, w: &mut World, id: Entity, parent: Entity, rev: u64) {
-        let constraints = Constraints {
-            strict_source: self.strict_source,
-            strict_sink: self.strict_sink,
-            budgets: self.budgets.clone(),
-        };
-        put_header(w, id, parent, &self.name, constraints, &self.overrides, rev);
-        inspectors(w, parent).write(w, id, Some(parent), &self.inspection_settings);
         w.insert(id, self.settings.clone());
-        self.table_data().install(w, id, rev);
+        self.table_data().install(w, id, parent, rev);
     }
     fn read(w: &World, id: Entity) -> Self {
         TableRead::full(w, id).factory()
@@ -482,14 +569,7 @@ impl Node for UniverseDocument {
         self.id
     }
     fn put(&self, w: &mut World, id: Entity, parent: Entity, rev: u64) {
-        let constraints = Constraints {
-            strict_source: self.strict_source,
-            strict_sink: self.strict_sink,
-            budgets: self.budgets.clone(),
-        };
-        put_header(w, id, parent, &self.name, constraints, &self.overrides, rev);
-        inspectors(w, parent).write(w, id, Some(parent), &self.inspection_settings);
-        self.table_data().install(w, id, rev);
+        self.table_data().install(w, id, parent, rev);
     }
     fn read(w: &World, id: Entity) -> Self {
         TableRead::full(w, id).universe()

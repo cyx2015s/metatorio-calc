@@ -2,8 +2,7 @@
 //! when testing whether all file changes affect the same live row.
 use super::{HistoryStatus, RuntimeState, history::Delta};
 use crate::{
-    AppDocument, FactoryDocument, FactoryId, MechanicEntry, ProjectId, UniverseDocument,
-    UniverseId, UniverseMechanicEntry,
+    AppDocument, FactoryId, MechanicEntry, ProjectId, UniverseId, UniverseMechanicEntry,
     analysis::AnalysisScope,
     id::{ExternalInputId, TargetExpressionId, TargetId, TargetTermId},
 };
@@ -155,50 +154,3 @@ impl RuntimeState {
         }
     }
 }
-
-// A saved external price is unique by resource. Its visual placement
-// affects document synchronization, but not a pending plan or its costs.
-macro_rules! scope_comparison {
-    ($ty:ident {$($field:ident),+}) => {
-        impl $ty {
-            fn same_header_except_overrides(&self, b: &Self) -> bool {
-                let $ty { $($field),+, overrides: _, inspection_settings: _, mechanics: _, external_inputs: _ } = self;
-                $($field == &b.$field)&&+
-            }
-            pub(crate) fn same_prices(&self, other:&Self)->bool {
-                self.external_inputs==other.external_inputs ||
-                    (self.external_inputs.len()==other.external_inputs.len()
-                      && super::world::ordered(&self.external_inputs, |x| x.id)
-                      == super::world::ordered(&other.external_inputs, |x| x.id))
-            }
-            pub(crate) fn same_plan_source(&self, other:&Self)->bool {
-                self.same_header_except_overrides(other)
-                    && planning_overrides(&self.overrides).eq(planning_overrides(&other.overrides))
-                    && self.mechanics == other.mechanics && self.same_prices(other)
-            }
-        }
-    }
-}
-
-fn planning_overrides(layer: &crate::LocalSettings) -> impl Iterator<Item = &crate::SettingValue> {
-    layer.iter().filter(|value| value.key().impact().planning())
-}
-scope_comparison!(FactoryDocument {
-    id,
-    name,
-    settings,
-    targets,
-    target_expressions,
-    strict_source,
-    strict_sink,
-    budgets
-});
-scope_comparison!(UniverseDocument {
-    id,
-    name,
-    targets,
-    target_expressions,
-    strict_source,
-    strict_sink,
-    budgets
-});

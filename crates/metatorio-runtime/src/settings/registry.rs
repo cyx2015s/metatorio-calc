@@ -284,6 +284,23 @@ impl SettingRegistry {
         Ok((stored, changes))
     }
 
+    /// A saved override and an inherited value can have the same effect now
+    /// but different ownership. Check the saved planning layer as well.
+    pub(crate) fn same_plan_layer(&self, w: &World, owner: Entity, saved: &LocalSettings) -> bool {
+        let mut values = saved.iter().filter(|v| v.key().impact().planning());
+        for &Binding(field, key) in &self.keys {
+            if key.impact().planning()
+                && field.owns(w, owner)
+                && !values
+                    .next()
+                    .is_some_and(|v| v.key() == key && field.matches_owned(w, owner, v))
+            {
+                return false;
+            }
+        }
+        values.next().is_none()
+    }
+
     /// A detached plan can be edited by its caller. Compare every registered
     /// planning dependency even when the document's revision is unchanged.
     pub(crate) fn same_plan(&self, a: &ResolvedSettings, b: &ResolvedSettings) -> bool {
@@ -363,6 +380,7 @@ pub(super) trait Column: Sync + Send {
         persisted: bool,
     ) -> Result<(), RuntimeError>;
     fn equal(&self, a: &SettingValue, b: &SettingValue) -> bool;
+    fn matches_owned(&self, world: &World, entity: Entity, value: &SettingValue) -> bool;
     fn different(&self, a: &World, b: &World, id: Entity) -> Result<bool, RuntimeError>;
     fn same_resolved(&self, a: &ResolvedSettings, b: &ResolvedSettings) -> bool;
     fn capture(&self, value: &ResolvedSettings) -> SettingValue;
@@ -447,6 +465,9 @@ impl<F: SettingField> Column for Typed<F> {
     }
     fn equal(&self, a: &SettingValue, b: &SettingValue) -> bool {
         a.typed::<F>() == b.typed::<F>()
+    }
+    fn matches_owned(&self, world: &World, entity: Entity, value: &SettingValue) -> bool {
+        matches!(world.get::<Setting<F>>(entity), Some(Setting::Own(live)) if value.get::<F>() == Some(live))
     }
     fn same_resolved(&self, a: &ResolvedSettings, b: &ResolvedSettings) -> bool {
         match F::DEFINITION.origin {

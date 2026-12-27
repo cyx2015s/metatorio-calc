@@ -301,6 +301,75 @@ fn sealed_checks_agree_with_full_dto_checks_for_reorders_and_inheritance() {
 }
 
 #[test]
+fn detached_comparison_keeps_exact_rows_terms_and_orbital_roles() {
+    let planet = json!({"kind":"planet","name":"nauvis"});
+    let doc = serde_json::from_value(json!({"projects":[{
+        "id":P, "context_id":"game",
+        "factories":[{"id":F, "overrides":[{"field":"quality_limit","value":"normal"}],
+            "mechanics":[
+                {"id":7,"mechanic":{"type":"boiler","output_temperature":100}},
+                {"id":7,"mechanic":{"type":"boiler","output_temperature":500}}],
+            "target_expressions":[{"id":8,"constant":1.,"terms":[
+                {"id":9,"flow":"Electricity","coefficient":2.},
+                {"id":9,"flow":"Heat","coefficient":-1.}]}]}],
+        "universes":[{"id":U,"mechanics":[
+            {"id":7,"mechanic":{"type":"rocket-export","location":planet}},
+            {"id":7,"mechanic":{"type":"orbital-drop","location":planet}},
+            {"id":8,"mechanic":{"type":"local","location":planet,"mechanic":{"type":"boiler"}}}
+        ]}]
+    }]}))
+    .unwrap();
+    let rt = with_probe(doc, catalog());
+    let f = rt.solve_snapshot_inputs(P, F).unwrap();
+    let check = |change: fn(&mut crate::FactoryDocument)| {
+        let mut draft = f.clone();
+        change(&mut draft.factory_doc);
+        assert!(!rt.document_matches(&draft), "{:?}", draft.factory_doc);
+    };
+    assert!(rt.document_matches(&f));
+    check(|d| d.id = FactoryId(30));
+    check(|d| d.settings.planet = Some("vulcanus".into()));
+    check(|d| d.overrides = Default::default());
+    check(|d| d.mechanics.swap(0, 1));
+    check(|d| d.mechanics[1].enabled = false);
+    check(|d| d.target_expressions[0].constant = -1.);
+    check(|d| d.target_expressions[0].terms.swap(0, 1));
+    check(|d| d.target_expressions[0].terms[1].coefficient = 1.);
+    check(|d| d.target_expressions[0].terms[1].id = crate::TargetTermId(22));
+    let mut u = rt.universe_snapshot_inputs(P, U).unwrap();
+    u.universe_doc.mechanics.swap(0, 1);
+    assert!(!rt.universe_document_matches(&u));
+    u.universe_doc.mechanics.swap(0, 1);
+    assert!(rt.universe_document_matches(&u), "equal detached rows");
+    let metatorio_core::LocatedMechanic::Local(row) = &mut u.universe_doc.mechanics[2].mechanic
+    else {
+        panic!()
+    };
+    row.location = metatorio_core::Location::Space;
+    assert!(!rt.universe_document_matches(&u));
+}
+
+#[test]
+fn comparing_extracted_plans_does_not_clone_unrelated_inspector_values() {
+    let rt = tables();
+    let mut f = rt.solve_snapshot_inputs(P, F).unwrap();
+    let mut u = rt.universe_snapshot_inputs(P, U).unwrap();
+    COPIES.set(0);
+    f.factory_doc.external_inputs.reverse();
+    assert!(rt.document_matches(&f));
+    assert!(rt.universe_document_matches(&u));
+    f.factory_doc.external_inputs[0].penalty += 1.;
+    u.universe_doc.targets[0].amount += 1.;
+    assert!(!rt.document_matches(&f));
+    assert!(!rt.universe_document_matches(&u));
+    assert_eq!(
+        COPIES.get(),
+        0,
+        "publication must not invoke unrelated provider code"
+    );
+}
+
+#[test]
 fn report_checks_are_pinned_and_plugin_comparisons_run_outside_the_mutex() {
     for target in TARGETS {
         let rt = Mutex::new(tables());

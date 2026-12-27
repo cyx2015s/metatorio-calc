@@ -24,7 +24,7 @@ impl RuntimeState {
 
 impl ReadScope<'_> {
     /// A planning generation doesn't track renames, visual order or ownership
-    /// of equal-valued settings. A touched scope still needs same_plan_source.
+    /// of equal-valued settings. A touched scope still needs a row comparison.
     pub(crate) fn unchanged_for_plan(self, revision: u64) -> bool {
         // A mounted edit publishes shared quality changes with the real
         // catalog. A catalog swap has its own guard before this check.
@@ -33,6 +33,24 @@ impl ReadScope<'_> {
 }
 
 impl ReadSnapshot {
+    /// Recheck editable snapshots against the current production settings.
+    /// Only reports that consume inspections also compare provider values.
+    pub(crate) fn plan_scope(
+        &self,
+        project: ProjectId,
+        scope: AnalysisScope,
+        store: &PrototypeStore,
+        captured: &crate::ResolvedSettings,
+    ) -> Option<ReadScope<'_>> {
+        let (id, current) = self
+            .0
+            .production_inputs(project, Some(scope), Some(store))
+            .ok()?;
+        builtin_settings()
+            .same_plan(&current, captured)
+            .then(|| ReadScope::at(&self.0, id))
+    }
+
     pub(crate) fn inspections_match(
         &self,
         project: ProjectId,

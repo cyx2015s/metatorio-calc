@@ -14,14 +14,6 @@ pub struct SolveGenerations {
     pub universes: Vec<(ProjectId, UniverseId, u64)>,
 }
 
-// The documents store UI order. Compare by stable ID only on the cold
-// path where an input list actually changed.
-pub(in crate::state) fn ordered<T, K: Ord>(entries: &[T], key: impl Fn(&T) -> K) -> Vec<&T> {
-    let mut refs: Vec<_> = entries.iter().collect();
-    refs.sort_unstable_by_key(|v| key(v));
-    refs
-}
-
 fn expression_row(
     w: &World,
     scope: Entity,

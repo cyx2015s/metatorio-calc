@@ -13,6 +13,19 @@ pub(in crate::state) struct Applied {
 }
 
 impl<'a> ReadRow<'a> {
+    pub(super) fn matches_located(self, m: &LocatedMechanic) -> bool {
+        match (m, self.content) {
+            (LocatedMechanic::Local(m), ReadContent::Local(row)) => {
+                self.location == Some(&m.location) && row == m.mechanic.components()
+            }
+            (LocatedMechanic::RocketExport(m), ReadContent::RocketExport(row))
+            | (LocatedMechanic::OrbitalDrop(m), ReadContent::OrbitalDrop(row)) => {
+                self.location == Some(&m.location) && row == &m.item
+            }
+            _ => false,
+        }
+    }
+
     fn bucket(self) -> Bucket<'a> {
         match self.content {
             ReadContent::Local(local) => existing::local(local, self.location),
@@ -123,16 +136,7 @@ impl Edit<'_> {
             store,
             &plan,
             |store, m| crate::validate::check_located_profile_row(store, None, m),
-            |m, r| match (m, r.content) {
-                (LocatedMechanic::Local(m), ReadContent::Local(row)) => {
-                    r.location == Some(&m.location) && row == m.mechanic.components()
-                }
-                (LocatedMechanic::RocketExport(m), ReadContent::RocketExport(row))
-                | (LocatedMechanic::OrbitalDrop(m), ReadContent::OrbitalDrop(row)) => {
-                    r.location == Some(&m.location) && row == &m.item
-                }
-                _ => false,
-            },
+            |m, r| r.matches_located(m),
         )?;
         self.publish_rows(project, target, plan, selection, |id, mechanic| {
             UniverseMechanicEntry {

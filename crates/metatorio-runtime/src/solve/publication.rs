@@ -71,18 +71,15 @@ impl<'a> PlanSource<'a> {
         let (snapshot, scope) = self.inputs();
         // A local edit can be display-only (e.g. reordering prices). Compare
         // just this scope and its effective inputs, never a whole workspace.
-        view.resolved_inputs(snapshot.project, Some(scope), &snapshot.store)
-            .is_ok_and(|current| {
-                crate::settings::builtin_settings().same_plan(&current, &snapshot.selected)
-            })
-            && match self {
-                Self::Factory(f) => view
-                    .factory_document(f.project, f.factory)
-                    .is_ok_and(|table| table.same_plan_source(&f.factory_doc)),
-                Self::Universe(u) => view
-                    .universe_document(u.project, u.universe_doc.id)
-                    .is_ok_and(|table| table.same_plan_source(&u.universe_doc)),
-            }
+        let Some(live) =
+            view.plan_scope(snapshot.project, scope, &snapshot.store, &snapshot.selected)
+        else {
+            return false;
+        };
+        match self {
+            Self::Factory(f) => live.matches_factory(&f.factory_doc),
+            Self::Universe(u) => live.matches_universe(&u.universe_doc),
+        }
     }
 
     pub(super) fn current(self, runtime: &Runtime, sealed: Option<InputVersion>) -> bool {
