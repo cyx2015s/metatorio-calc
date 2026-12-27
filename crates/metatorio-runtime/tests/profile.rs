@@ -112,10 +112,12 @@ fn enable(scope: AnalysisScope) -> AppMessage {
                 enabled: true,
             },
         )),
-        Universe(_) => universe(UniverseAction::SetMechanicEnabled {
-            mechanic: U_ROW,
-            enabled: true,
-        }),
+        Universe(_) => universe(UniverseAction::MechanicList(
+            MechanicListAction::SetEnabled {
+                mechanic: U_ROW,
+                enabled: true,
+            },
+        )),
     }
 }
 fn rejected<T>(outcome: Result<T, RuntimeError>) {
@@ -173,7 +175,9 @@ fn enabled_conflicts_fail_before_planning_and_are_repairable_in_sync() {
         rejected(rt.dispatch(factory(FactoryAction::MechanicList(
             MechanicListAction::Clone { mechanic: F_ROW },
         ))));
-        rejected(rt.dispatch(universe(UniverseAction::CloneMechanic { mechanic: U_ROW })));
+        rejected(rt.dispatch(universe(UniverseAction::MechanicList(
+            MechanicListAction::Clone { mechanic: U_ROW },
+        ))));
         assert_eq!(rt.state, before);
         for (scope, id) in [(Factory(F), F_ROW), (Universe(U), U_ROW)] {
             let review = rt

@@ -524,10 +524,10 @@ fn reordering_a_mechanic_only_notifies_the_solver_when_the_file_key_rebinds() {
                     AppMessage::Universe {
                         project: P,
                         universe,
-                        action: UniverseAction::ReorderMechanic {
+                        action: UniverseAction::MechanicList(MechanicListAction::Reorder {
                             mechanic: M,
                             position: 1,
-                        },
+                        }),
                     },
                     RuntimeCommand::RecomputeUniverse {
                         project: P,
@@ -649,10 +649,10 @@ fn mixed_history_branches_keep_the_world_and_read_model_identical() {
             9 => AppMessage::Universe {
                 project: P,
                 universe: U,
-                action: UniverseAction::SetMechanicEnabled {
+                action: UniverseAction::MechanicList(MechanicListAction::SetEnabled {
                     mechanic: M,
                     enabled: random & 1024 != 0,
-                },
+                }),
             },
             10 => AppMessage::Universe {
                 project: P,

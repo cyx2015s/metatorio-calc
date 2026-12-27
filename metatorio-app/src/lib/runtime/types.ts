@@ -20,7 +20,6 @@ export type TimeScale = Wire.TimeScale;
 export type Accessible = Wire.Accessible;
 export type ProjectAction = Variant<Wire.ProjectAction_Deserialize>;
 export type MechanicKind = Wire.MechanicKind;
-export type MechanicListAction = Wire.MechanicListAction;
 export type MechanicAction = Variant<Wire.MechanicAction_Deserialize>;
 export type ModuleAction = Variant<Wire.ModuleAction_Deserialize>;
 export type PlanningAction = Variant<Wire.PlanningAction_Deserialize>;

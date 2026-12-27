@@ -3,6 +3,7 @@ export async function reorderIds(
   requested: readonly number[],
   read: () => readonly {id: number}[],
   move: (id: number, position: number) => Promise<unknown>,
+  replace?: (ids: number[]) => Promise<unknown>,
 ): Promise<void> {
   const order = [...requested];
   const current = read().map(entry => entry.id);
@@ -21,6 +22,10 @@ export async function reorderIds(
       await move(current[last], first);
       return;
     }
+  }
+  if (replace) {
+    await replace(order);
+    return;
   }
   // 任意置换保留稳定的从后往前移动算法；每次写入后重新读取，因为快照或列表成员可能已变化。
   for (let position = order.length - 1; position >= 0; position--) {

@@ -47,7 +47,7 @@ impl Edit<'_> {
     fn row_changed(&mut self, key: row::Key, owner: Entity, index: usize, id: Entity) {
         self.world.w.insert(id, Changed(self.rev));
         self.rows_changed(key.1, owner, true);
-        self.row = Some((key.0, key.1, index));
+        self.row = Some((key.0, key.1, row::Row::Mechanic(index)));
     }
 
     // A single command edits a private branch of the committed row. Borrow
@@ -148,13 +148,27 @@ impl Edit<'_> {
         p: ProjectId,
         s: AnalysisScope,
         entry: &T,
-        at: Option<usize>,
-    ) -> Result<Entity, RuntimeError> {
+        initial: Option<MechanicAction>,
+        store: Option<&PrototypeStore>,
+    ) -> Result<(), RuntimeError> {
         let owner = self.world.owner(p, Some(s))?;
-        let id = append(&mut self.world.w, owner, entry, self.rev, at);
+        let id = append(&mut self.world.w, owner, entry, self.rev, None);
+        if let Some(field) = initial {
+            consistency::apply_field(
+                &mut self.world.w,
+                id,
+                self.state,
+                (p, s, entry.key()),
+                None,
+                field,
+                store,
+            )?;
+        }
+        // Freeze and index only the final configuration. This is a structural
+        // change, never a single-row patch against a nonexistent prior row.
         quality::add_row(&mut self.world.w, owner, id);
         self.rows_changed(s, owner, true);
-        Ok(id)
+        Ok(())
     }
 
     pub(in crate::state) fn remove_mechanic(&mut self, key: row::Key) -> Result<(), RuntimeError> {
@@ -187,6 +201,45 @@ impl Edit<'_> {
             self.rows_changed(key.1, owner, false);
         }
         Ok(changed)
+    }
+
+    /// Resolve against one owner before changing any links. Legacy duplicate
+    /// IDs only resolve to the first occurrence, so they cannot cover every
+    /// position exactly once, even when the requested order looks unchanged.
+    pub(in crate::state) fn set_mechanic_order(
+        &mut self,
+        project: ProjectId,
+        scope: AnalysisScope,
+        mechanics: Vec<MechanicId>,
+    ) -> Result<bool, RuntimeError> {
+        let owner = self.world.owner(project, Some(scope))?;
+        let w = self.ecs();
+        let current = order::<MechanicId>(w, owner);
+        if mechanics.len() != current.len() {
+            return Err(RuntimeError::InvalidValue(format!(
+                "机制排序须包含当前全部 {} 行，收到 {} 行",
+                current.len(),
+                mechanics.len()
+            )));
+        }
+        let mut seen = vec![false; current.len()];
+        let mut next = Vec::with_capacity(current.len());
+        for id in mechanics {
+            let (i, entity) = lookup(w, owner, id).ok_or_else(|| missing((project, scope, id)))?;
+            if std::mem::replace(&mut seen[i], true) {
+                return Err(RuntimeError::InvalidValue(format!(
+                    "机制 ID {} 重复，无法确定唯一顺序",
+                    id.0
+                )));
+            }
+            next.push(entity);
+        }
+        if next.as_slice() == current {
+            return Ok(false);
+        }
+        set_order::<MechanicId>(&mut self.world.w, owner, next);
+        self.rows_changed(scope, owner, false);
+        Ok(true)
     }
 
     pub(in crate::state) fn filter_rows(

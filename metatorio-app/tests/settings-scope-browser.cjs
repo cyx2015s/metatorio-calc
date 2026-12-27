@@ -113,7 +113,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
     await run();
     await page.waitForFunction(() => !window.probe.runtime.busy && !window.probe.next);
     const calls = await page.evaluate(() => window.probe.writes.splice(0));
-    const expected = message.scope === 'history' ? null
+    const expected = message.scope === 'history' ? { session: 'scope', revision }
       : { session: 'scope', revision, project: 1, context_generation: 5, ...guard };
     assert.deepEqual(calls, [{ message, expected }]);
   };

@@ -3,7 +3,7 @@
   import { SvelteMap } from "svelte/reactivity";
   import {locationKey, locationLabel} from "$lib/mechanics/located";
   import LocationIcon from "./LocationIcon.svelte";
-  import { dndzone } from 'svelte-dnd-action';
+  import { dndzone, TRIGGERS, SOURCES, type DndEvent } from 'svelte-dnd-action';
   import { runtime } from '$lib/runtime/store.svelte';
   import { mechanicPrototype } from '$lib/display-labels';
   import { compactNumber } from "$lib/format";
@@ -180,21 +180,34 @@
     };
   });
 
-  function handleMechanicsConsider(event: CustomEvent<{ items: DragItem[] }>) {
-    if (filterActive || groupLocations) return;
-    if (event.detail.items.some(item => !contents.has(item.key))) return;
-    dragGroups = event.detail.items;
+  function captureDrag() {
+    const { scope } = actions.commands;
+    return { scope, owner: runtime.settingsOwner, expected: runtime.captureEdit(scope.project) };
   }
-  function handleMechanicsFinalize(event: CustomEvent<{ items: DragItem[] }>) {
+  let drag: ReturnType<typeof captureDrag> | undefined;
+  function handleMechanicsConsider(event: CustomEvent<DndEvent<DragItem>>) {
+    const { info, items } = event.detail;
+    if (info.trigger === TRIGGERS.DRAG_STOPPED) drag = undefined;
     if (filterActive || groupLocations) return;
-    const { items } = event.detail;
-    if (items.length !== committed.length || items.some(item => !contents.has(item.key))) {
+    if (info.trigger === TRIGGERS.DRAG_STARTED) drag = captureDrag();
+    if (items.some(item => !contents.has(item.key))) return;
+    dragGroups = items;
+  }
+  function handleMechanicsFinalize(event: CustomEvent<DndEvent<DragItem>>) {
+    const { info, items } = event.detail;
+    // Keyboard drags finalize each arrow press without another dragStarted.
+    const source = drag ?? (info.source === SOURCES.KEYBOARD ? captureDrag() : undefined);
+    drag = undefined;
+    if (!source || source.owner !== runtime.settingsOwner || filterActive || groupLocations
+        || items.length !== committed.length || items.some(item => !contents.has(item.key))
+        || items.every((item, i) => item.key === committed[i].key)) {
       dragGroups = committed;
       return;
     }
     dragGroups = items;
     const order = items.flatMap(({ key }) => contents.get(key)!.entries.map(entry => entry.id));
-    actions.commands.reorderMechanics(order).catch(() => { dragGroups = committed; });
+    runtime.mechanicCommands(source.scope, source.expected).reorderMechanics(order)
+      .catch(() => { dragGroups = committed; });
   }
 </script>
 

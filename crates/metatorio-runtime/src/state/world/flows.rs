@@ -71,6 +71,12 @@ where
         Outcome::solve(self.project, self.scope)
     }
 
+    // Only for a single scalar write. Schema and quality changes clear the
+    // hint at commit. Batched prices and structural edits never set one.
+    fn scalar(&mut self, cell: DocumentCell) {
+        self.edit.row = Some((self.project, self.scope, row::Row::Scalar(cell)));
+    }
+
     fn change<T: Clone + Send + Sync + 'static>(
         &mut self,
         id: Entity,
@@ -177,7 +183,8 @@ where
 
     pub(in crate::state) fn set_amount(&mut self, target: TargetId, amount: f64) -> Applied {
         validate_finite("目标速率", amount)?;
-        let (_, id) = self.target(target, RuntimeError::TargetNotFound(target))?;
+        let (index, id) = self.target(target, RuntimeError::TargetNotFound(target))?;
+        self.scalar(DocumentCell::Amount { index, id: target });
         self.change::<FlowTarget<I::Flow>>(id, |r| replace(&mut r.amount, amount), |_| None)
     }
 
@@ -278,11 +285,15 @@ where
         constant: f64,
     ) -> Applied {
         validate_finite("目标表达式常数", constant)?;
-        self.change::<Constant>(
-            self.expression_id(expression)?,
-            |r| replace(&mut r.0, constant),
-            |_| None,
-        )
+        let (index, id) = self.expression(
+            expression,
+            RuntimeError::TargetExpressionNotFound(expression),
+        )?;
+        self.scalar(DocumentCell::Constant {
+            index,
+            id: expression,
+        });
+        self.change::<Constant>(id, |r| replace(&mut r.0, constant), |_| None)
     }
 
     pub(in crate::state) fn reorder_expression(
@@ -340,8 +351,17 @@ where
         coefficient: f64,
     ) -> Applied {
         validate_finite("目标项系数", coefficient)?;
-        let parent = self.expression_id(expression)?;
-        let (_, id) = self.term(parent, term, RuntimeError::TargetTermNotFound(term))?;
+        let (index, parent) = self.expression(
+            expression,
+            RuntimeError::TargetExpressionNotFound(expression),
+        )?;
+        let (term_index, id) = self.term(parent, term, RuntimeError::TargetTermNotFound(term))?;
+        self.scalar(DocumentCell::Coefficient {
+            index,
+            id: expression,
+            term_index,
+            term,
+        });
         self.change::<TargetTerm<I::Flow>>(
             id,
             |r| replace(&mut r.coefficient, coefficient),
@@ -477,7 +497,8 @@ where
                 MISSING
             }
         };
-        let (_, id) = self.input(input).map_err(|_| missing)?;
+        let (index, id) = self.input(input).map_err(|_| missing)?;
+        self.scalar(DocumentCell::Penalty { index, id: input });
         self.change::<I>(id, |r| r.set_price(penalty), |_| None)
     }
 

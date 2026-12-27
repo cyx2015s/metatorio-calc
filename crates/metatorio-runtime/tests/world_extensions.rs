@@ -405,7 +405,7 @@ fn duplicating_subtrees_rekeys_files_and_remaps_only_internal_pins() {
         .dispatch(AppMessage::Universe {
             project: P,
             universe: cloned,
-            action: UniverseAction::CloneMechanic { mechanic: row },
+            action: UniverseAction::MechanicList(MechanicListAction::Clone { mechanic: row }),
         })
         .unwrap()
         .created

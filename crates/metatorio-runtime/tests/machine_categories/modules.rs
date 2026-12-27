@@ -317,10 +317,12 @@ fn a_known_item_is_not_always_a_module_or_a_known_machine_a_beacon() {
         r.dispatch(AppMessage::Universe {
             project: P,
             universe: U,
-            action: UniverseAction::SetMechanicEnabled {
-                mechanic: MechanicId(5),
-                enabled: false,
-            },
+            action: UniverseAction::MechanicList(
+                metatorio_runtime::MechanicListAction::SetEnabled {
+                    mechanic: MechanicId(5),
+                    enabled: false,
+                },
+            ),
         })
         .unwrap();
         r.solve_universe(P, U).unwrap();

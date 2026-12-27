@@ -165,7 +165,7 @@ impl Scope {
     pub fn toggle(self, mechanic: MechanicId, enabled: bool) -> AppMessage {
         self.address(
             || FactoryAction::MechanicList(MechanicListAction::SetEnabled { mechanic, enabled }),
-            || UniverseAction::SetMechanicEnabled { mechanic, enabled },
+            || UniverseAction::MechanicList(MechanicListAction::SetEnabled { mechanic, enabled }),
         )
     }
 

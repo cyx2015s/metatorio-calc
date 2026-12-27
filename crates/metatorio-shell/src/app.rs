@@ -2248,8 +2248,9 @@ pub(crate) async fn suggest_for(
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct Suggestion {
-    /// "recipe" | "resource" | "item-fuel" | "generator"
-    pub kind: String,
+    pub kind: metatorio_runtime::MechanicKind,
+    /// A typed initial selection, passed unchanged to the shared list command.
+    pub initial: metatorio_runtime::MechanicAction,
     pub name: String,
     /// "producer" = 产出该流；"consumer" = 消耗该流（作为原料）。
     pub role: String,
@@ -2263,7 +2264,7 @@ pub use flow::{
 };
 pub(crate) use flow::{factory_row_preview, universe_row_preview};
 
-/// 生成候选机制（与 suggest 命令共用；AutoPlan 也用它）。
+/// 生成编辑器的供需建议。自动规划按可达性、地点和配置独立枚举。
 ///
 /// 对物品/流体同时收集：
 /// - producer：产出该流的配方 / 产出矿点
@@ -2272,15 +2273,20 @@ pub(crate) use flow::{factory_row_preview, universe_row_preview};
 /// 其余能量类流沿用旧逻辑（只列生产者）。
 pub(crate) fn suggest_for_flow(store: &PrototypeStore, flow: DualVar) -> Vec<Suggestion> {
     let mut out = Vec::new();
-    let mut push = |kind: &str, name: &str, role: &str| {
+    use metatorio_runtime::{MechanicAction as Field, MechanicKind as Kind};
+    let mut push = |kind, name: &str, role: &str, field: fn(&str) -> Field| {
         out.push(Suggestion {
-            kind: kind.to_string(),
+            kind,
+            initial: field(name),
             name: name.to_string(),
             role: role.to_string(),
         });
     };
+    let set_machine = |name: &str| Field::SetMachine(name.into());
+    let set_recipe = |name: &str| Field::SetRecipe(name.into());
+    let set_item = |name: &str| Field::SetItem(name.into());
     match flow {
-        DualVar::VirtualScience(name) => push("virtual-science", &name, "producer"),
+        DualVar::VirtualScience(name) => push(Kind::VirtualScience, &name, "producer", set_item),
         DualVar::Item(item) => {
             let target = item.id.as_str();
             for record in store.group(PrototypeGroup::Recipe) {
@@ -2292,14 +2298,14 @@ pub(crate) fn suggest_for_flow(store: &PrototypeStore, flow: DualVar) -> Vec<Sug
                     .iter()
                     .any(|product| matches!(product, Product::Item(p) if p.name == target))
                 {
-                    push("recipe", &record.name, "producer");
+                    push(Kind::Recipe, &record.name, "producer", set_recipe);
                 }
                 if recipe
                     .ingredients
                     .iter()
                     .any(|ingredient| matches!(ingredient, Ingredient::Item(p) if p.name == target))
                 {
-                    push("recipe", &record.name, "consumer");
+                    push(Kind::Recipe, &record.name, "consumer", set_recipe);
                 }
             }
             for record in store.group(PrototypeGroup::Entity) {
@@ -2318,7 +2324,9 @@ pub(crate) fn suggest_for_flow(store: &PrototypeStore, flow: DualVar) -> Vec<Sug
                         .iter()
                         .any(|product| matches!(product, Product::Item(p) if p.name == target));
                 if yields_item {
-                    push("resource", &record.name, "producer");
+                    push(Kind::Mining, &record.name, "producer", |v| {
+                        Field::SetResource(v.into())
+                    });
                 }
             }
         }
@@ -2326,18 +2334,18 @@ pub(crate) fn suggest_for_flow(store: &PrototypeStore, flow: DualVar) -> Vec<Sug
             for record in store.group(PrototypeGroup::Entity) {
                 if let Some(r) = record.component::<FusionReactorComponent>() {
                     if r.output_fluid_box.filter.as_deref() == Some(name.as_str()) {
-                        push("fusion-reactor", &record.name, "producer");
+                        push(Kind::FusionReactor, &record.name, "producer", set_machine);
                     }
                     if r.input_fluid_box.filter.as_deref() == Some(name.as_str()) {
-                        push("fusion-reactor", &record.name, "consumer");
+                        push(Kind::FusionReactor, &record.name, "consumer", set_machine);
                     }
                 }
                 if let Some(g) = record.component::<FusionGeneratorComponent>() {
                     if g.output_fluid_box.filter.as_deref() == Some(name.as_str()) {
-                        push("fusion-generator", &record.name, "producer");
+                        push(Kind::FusionGenerator, &record.name, "producer", set_machine);
                     }
                     if g.input_fluid_box.filter.as_deref() == Some(name.as_str()) {
-                        push("fusion-generator", &record.name, "consumer");
+                        push(Kind::FusionGenerator, &record.name, "consumer", set_machine);
                     }
                 }
             }
@@ -2350,24 +2358,24 @@ pub(crate) fn suggest_for_flow(store: &PrototypeStore, flow: DualVar) -> Vec<Sug
                     .iter()
                     .any(|product| matches!(product, Product::Fluid(p) if p.name == *name))
                 {
-                    push("recipe", &record.name, "producer");
+                    push(Kind::Recipe, &record.name, "producer", set_recipe);
                 }
                 if recipe
                     .ingredients
                     .iter()
                     .any(|ingredient| matches!(ingredient, Ingredient::Fluid(p) if p.name == *name))
                 {
-                    push("recipe", &record.name, "consumer");
+                    push(Kind::Recipe, &record.name, "consumer", set_recipe);
                 }
             }
         }
         DualVar::Electricity => {
             for record in store.group(PrototypeGroup::Entity) {
                 if record.has("FusionGeneratorComponent") {
-                    push("fusion-generator", &record.name, "producer");
+                    push(Kind::FusionGenerator, &record.name, "producer", set_machine);
                 }
                 if record.has("GeneratorComponent") || record.has("BurnerGeneratorComponent") {
-                    push("generator", &record.name, "producer");
+                    push(Kind::Generator, &record.name, "producer", set_machine);
                 }
             }
         }
@@ -2381,7 +2389,7 @@ pub(crate) fn suggest_for_flow(store: &PrototypeStore, flow: DualVar) -> Vec<Sug
                         .iter()
                         .any(|candidate| item.fuel_categories.contains(candidate))
                 {
-                    push("item-fuel", &record.name, "producer");
+                    push(Kind::ItemFuel, &record.name, "producer", set_item);
                 }
             }
         }
@@ -3882,25 +3890,6 @@ async fn execute_guarded_command(
             },
             Err(error) => CommandOutcome::failed(error),
         },
-        // 以下命令目前只有消息侧定义、没有实现（GUI 分别走 `suggest` /
-        // `implicit_sources` 等独立 Tauri 命令，更新走 tauri-plugin-updater 的
-        // JS 插件）。保留显式分支而不是 `_ =>`，这样新增 RuntimeCommand 变体会在
-        // 编译期暴露；调用方也应收到明确的「未实现」而不是静默成功。
-        RuntimeCommand::RequestSuggestions { .. } => {
-            CommandOutcome::failed("request-suggestions 未实现（GUI 走 suggest 命令）")
-        }
-        RuntimeCommand::ReplaceExternalInputs { .. } => {
-            CommandOutcome::failed("replace-external-inputs 未实现（GUI 走 implicit_sources 命令）")
-        }
-        RuntimeCommand::CheckForUpdate => {
-            CommandOutcome::failed("check-for-update 未实现（前端走 updater 插件）")
-        }
-        RuntimeCommand::InstallUpdate => {
-            CommandOutcome::failed("install-update 未实现（前端走 updater 插件）")
-        }
-        RuntimeCommand::RestartAfterUpdate => {
-            CommandOutcome::failed("restart-after-update 未实现（前端走 updater 插件）")
-        }
     }
 }
 
@@ -4541,27 +4530,76 @@ pub async fn dispatch(
     dispatch_at(host, None, message).await
 }
 
-/// Desktop and native editors submit a guard captured when the user saw
-/// the editable values. Legacy clients can still submit ordinary commands.
+metatorio_json::json_record! {
+    #[cfg_attr(feature = "specta", derive(specta::Type))]
+    #[derive(Debug)]
+    pub struct DocumentCursor {
+        pub session: String,
+        pub revision: u64,
+    }
+}
+
+/// Keep the project edit wire format. Both records reject unknown fields,
+/// so a partial project guard cannot fall through as a history cursor.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DispatchGuard {
+    Project(metatorio_runtime::EditGuard),
+    History(DocumentCursor),
+}
+
+pub async fn dispatch_desktop(
+    host: &Arc<dyn Host>,
+    expected: Option<DispatchGuard>,
+    message: AppMessage,
+) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
+    if matches!(message, AppMessage::History(_))
+        != matches!(expected, Some(DispatchGuard::History(_)))
+    {
+        return Err(metatorio_runtime::Diagnostic::new(
+            "stale-edit",
+            "请仅在撤销或重做时提供当前工作区的历史版本",
+        ));
+    }
+    dispatch_guarded(host, expected, message).await
+}
+
+/// Native editors use a project guard for drafts and dispatch_at for history.
 pub async fn dispatch_edit(
     host: &Arc<dyn Host>,
     expected: Option<metatorio_runtime::EditGuard>,
+    message: AppMessage,
+) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
+    dispatch_guarded(host, expected.map(DispatchGuard::Project), message).await
+}
+
+async fn dispatch_guarded(
+    host: &Arc<dyn Host>,
+    expected: Option<DispatchGuard>,
     message: AppMessage,
 ) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
     let Some(expected) = expected else {
         return dispatch(host, message).await;
     };
     prepare_edit_context(host.state(), &message).await?;
-    let outcome = {
+    let (outcome, edit) = {
         let mut runtime = host
             .state()
             .runtime
             .lock()
             .map_err(|_| "runtime 锁已损坏（poisoned）".to_string())?;
-        commit_edit(&mut runtime, Some(&expected), message)?
+        let edit = match &expected {
+            DispatchGuard::Project(guard) => Some(guard),
+            DispatchGuard::History(base) => {
+                runtime.check_history_cursor(&base.session, base.revision)?;
+                None
+            }
+        };
+        (commit_edit(&mut runtime, edit, message)?, edit)
     };
     let outcome = outcome.finish(host.state()).await?;
-    finish_dispatch(host, outcome, Some(&expected))
+    finish_dispatch(host, outcome, edit)
         .await
         .map_err(Into::into)
 }
@@ -4745,6 +4783,116 @@ mod tests {
     use metatorio_runtime::{AppDocument, SolveStatus, analysis::AnalysisScope};
 
     use super::*;
+
+    #[test]
+    fn desktop_history_cursor_rejects_incomplete_or_mistyped_project_guards() {
+        use serde_json::{from_value, json};
+        for invalid in [
+            json!(["host", 8]),
+            json!(["host", 1, 8, 4]),
+            json!({"session":"host","revision":8,"project":1}),
+            json!({"session":"host","revision":8,"context_generation":4}),
+            json!({"session":"host","revision":8,"project":null,"context_generation":4}),
+            json!({"session":"host","revision":8,"contextGeneration":4}),
+        ] {
+            assert!(from_value::<DispatchGuard>(invalid).is_err());
+        }
+        assert!(matches!(
+            from_value::<DispatchGuard>(json!({"session":"host","revision":8})),
+            Ok(DispatchGuard::History(_))
+        ));
+        assert!(matches!(
+            from_value::<DispatchGuard>(
+                json!({"session":"host","revision":8,"project":1,"context_generation":4})
+            ),
+            Ok(DispatchGuard::Project(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn desktop_history_checks_the_shared_stack_even_when_no_project_is_open() {
+        use metatorio_runtime::message::HistoryAction::{Redo, Undo};
+        let dir = tempfile::tempdir().unwrap();
+        let host: Arc<dyn Host> = Arc::new(FileHost {
+            state: AppState::with_extensions(crate::extensions::Extensions::bundled().unwrap()),
+            dir: dir.path().to_owned(),
+        });
+        let add = |name: &str| {
+            AppMessage::Application(ApplicationAction::NewProject { name: name.into() })
+        };
+        let desktop = |expected, message| dispatch_desktop(&host, expected, message);
+        let first = desktop(None, add("A")).await.unwrap();
+        let project = first.created.projects[0];
+        let guard = host
+            .state()
+            .runtime
+            .lock()
+            .unwrap()
+            .edit_guard(project)
+            .unwrap();
+        let before = sync_document(&host, None).await.unwrap();
+        let at = |sync: &metatorio_runtime::DocumentSync| {
+            Some(DispatchGuard::History(DocumentCursor {
+                session: sync.session.clone(),
+                revision: sync.revision,
+            }))
+        };
+        for (expected, message) in [
+            (None, AppMessage::History(Undo)),
+            (
+                Some(DispatchGuard::Project(guard)),
+                AppMessage::History(Undo),
+            ),
+            (at(&before), add("bad")),
+        ] {
+            assert_eq!(
+                desktop(expected, message).await.unwrap_err().code,
+                "stale-edit"
+            );
+        }
+
+        // A second client pushes an edit in a different project.
+        let second = dispatch(&host, add("B")).await.unwrap();
+        let mut both = sync_document(&host, None).await.unwrap();
+        assert_eq!(both.revision, first.revision + 1);
+        assert_eq!(both.revision, second.revision);
+        let original = both.session.clone();
+        both.session.push_str("-reconnected");
+        for wrong in [at(&before), at(&both)] {
+            assert_eq!(
+                desktop(wrong, AppMessage::History(Undo))
+                    .await
+                    .unwrap_err()
+                    .code,
+                "stale-edit"
+            );
+        }
+        both.session = original;
+        let step = |sync: &metatorio_runtime::DocumentSync, action| {
+            desktop(at(sync), AppMessage::History(action))
+        };
+        assert!(step(&both, Undo).await.unwrap().changed);
+        let one = sync_document(&host, None).await.unwrap();
+        assert!(one.history.can_redo);
+        assert!(step(&one, Undo).await.unwrap().changed);
+        let empty = sync_document(&host, None).await.unwrap();
+        assert!(empty.history.can_redo);
+        assert_eq!(
+            host.state()
+                .runtime
+                .lock()
+                .unwrap()
+                .state
+                .project_rows()
+                .len(),
+            0
+        );
+        assert_eq!(step(&one, Redo).await.unwrap_err().code, "stale-edit");
+        assert!(step(&empty, Redo).await.unwrap().changed);
+        let runtime = host.state().runtime.lock().unwrap();
+        assert_eq!(runtime.state.project_rows().len(), 1);
+        assert!(runtime.state.read_project(project).is_some());
+    }
 
     #[tokio::test]
     async fn best_modules_checks_the_displayed_edit_and_projects_without_the_runtime_lock() {
@@ -5956,7 +6104,7 @@ mod tests {
                     .unwrap();
                 let universe=runtime.dispatch(serde_json::from_value(serde_json::json!({"scope":"project","action":{"project":project,"action":{"add-universe":{"name":"test"}}}})).unwrap()).unwrap().created.universes[0];
                 let add = if universe_mode {
-                    serde_json::json!({"scope":"universe","action":{"project":project,"universe":universe,"action":{"add-local-mechanic":{"location":{"kind":"planet","name":"nauvis"},"kind":"recipe"}}}})
+                    serde_json::json!({"scope":"universe","action":{"project":project,"universe":universe,"action":{"mechanic-list":{"add":{"location":{"kind":"planet","name":"nauvis"},"kind":"recipe"}}}}})
                 } else {
                     serde_json::json!({"scope":"factory","action":{"project":project,"factory":factory,"action":{"mechanic-list":{"add":{"kind":"recipe"}}}}})
                 };
@@ -6083,9 +6231,9 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::MechanicList(MechanicListAction::Add {
-                    kind: metatorio_runtime::document::MechanicKind::Recipe,
-                }),
+                action: FactoryAction::MechanicList(MechanicListAction::add(
+                    metatorio_runtime::document::MechanicKind::Recipe,
+                )),
             })
             .unwrap();
         let mechanic = runtime
@@ -6901,7 +7049,9 @@ mod tests {
     async fn run_commands_collects_errors_and_solve() {
         use metatorio_runtime::message::RuntimeCommand;
         let commands = vec![
-            RuntimeCommand::CheckForUpdate,
+            RuntimeCommand::SaveProject {
+                project: ProjectId(1),
+            },
             RuntimeCommand::Recompute {
                 project: ProjectId(1),
                 factory: FactoryId(2),
@@ -6909,7 +7059,7 @@ mod tests {
         ];
         let (solve, _universe_solve, serialized, errors, diagnostics) =
             run_commands(&commands, |command| {
-                let failed = matches!(command, RuntimeCommand::CheckForUpdate);
+                let failed = matches!(command, RuntimeCommand::SaveProject { .. });
                 async move {
                     if failed {
                         let mut diagnostic = metatorio_runtime::Diagnostic::new("test", "boom");
@@ -6941,7 +7091,14 @@ mod tests {
         assert_eq!(errors, vec!["boom".to_string()], "错误必须被收集");
         assert_eq!(diagnostics[0].message, "boom");
         assert_eq!(diagnostics[0].flows, vec![DualVar::Heat]);
-        assert_eq!(serialized.len(), 2, "每条命令都应序列化");
+        assert_eq!(
+            serialized,
+            vec![
+                serde_json::json!({"save-project":{"project":1}}),
+                serde_json::json!({"recompute":{"project":1,"factory":2}}),
+            ],
+            "失败与成功命令均按原顺序保留"
+        );
     }
 
     #[cfg(feature = "highs")]
@@ -7550,7 +7707,13 @@ mod fusion_tests {
         assert!(
             suggest_for_flow(&store, DualVar::Electricity)
                 .iter()
-                .any(|s| s.kind == "fusion-generator")
+                .any(
+                    |s| s.kind == metatorio_runtime::MechanicKind::FusionGenerator
+                        && s.initial
+                            == metatorio_runtime::MechanicAction::SetMachine(
+                                metatorio_core::IdWithQuality::from("g")
+                            )
+                )
         );
         let state = AppState::default();
         state

@@ -142,10 +142,12 @@ fn no_hidden_delivery_and_disabled_drop_cannot_satisfy_target() {
         1.28
     );
     assert!(mechanics.iter().all(|m| (m.amount - 100.0).abs() < 1e-8));
-    r.dispatch(action(UniverseAction::SetMechanicEnabled {
-        mechanic: *drop_id,
-        enabled: false,
-    }))
+    r.dispatch(action(UniverseAction::MechanicList(
+        metatorio_runtime::MechanicListAction::SetEnabled {
+            mechanic: *drop_id,
+            enabled: false,
+        },
+    )))
     .unwrap();
     assert!(matches!(
         r.solve_universe(ProjectId(1), UniverseId(3))
@@ -187,7 +189,7 @@ fn transport_commands_are_editable_clonable_and_undoable() {
     let id = reply.created.mechanics[0];
     for action in [
         json!({"mechanic":{"mechanic":id,"action":{"set-item":{"id":"ore","quality":"rare"}}}}),
-        json!({"clone-mechanic":{"mechanic":id}}),
+        json!({"mechanic-list":{"clone":{"mechanic":id}}}),
     ] {
         r.dispatch(
             serde_json::from_value(

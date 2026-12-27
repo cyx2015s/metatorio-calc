@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mergeDocument, reconcileSnapshot } from '../src/lib/runtime/snapshot.ts';
+import { solveVersions } from '../src/lib/runtime/solve-versions.ts';
 import { mechanicFlowSettings } from '../src/lib/runtime/flow-settings.ts';
 
 const fixture = () => ({ projects: [{ id: 1, settings: { time_scale: 'seconds', mining_productivity: 0 }, factories: [
@@ -120,4 +121,77 @@ test('wrong revisions, positions, IDs and scopes request a complete snapshot wit
   assert.equal(mergeDocument(previous, 5, {revision: 5, update}), undefined);
   assert.equal(mergeDocument(previous, 5, {revision: 4, update: {kind:'full',document:fixture()}}), undefined);
   assert.deepEqual(previous, saved);
+});
+
+function scalarFixture() {
+  const before = fixture();
+  const fields = {
+    targets:[{id:5, amount:5}, {id:5, amount:9}],
+    external_inputs:[{id:6, penalty:6}, {id:6, penalty:12}],
+    target_expressions:[
+      {id:7, constant:7, terms:[{id:8, coefficient:8}, {id:8, coefficient:16}]},
+      {id:7, constant:10, terms:[]},
+    ],
+  };
+  Object.assign(before.projects[0].factories[0], fields);
+  before.projects[0].universes = [{id:2, mechanics:[], ...structuredClone(fields)}];
+  return before;
+}
+
+test('scalar updates copy only the addressed path, including repeated file IDs and overlapping owner IDs', () => {
+  const before = scalarFixture(), saved = structuredClone(before);
+  for (const [scope, table, sibling] of [
+    [{factory:2}, 'factories', 'universes'], [{universe:2}, 'universes', 'factories'],
+  ]) {
+    for (const [kind, id, list] of [
+      ['amount',5,'targets'], ['penalty',6,'external_inputs'],
+      ['constant',7,'target_expressions'], ['coefficient',7,'target_expressions'],
+    ]) {
+      const cell = {kind, id, index:0, ...(kind === 'coefficient' ? {term_index:0,term:8} : {})};
+      const update = {kind:'scalar', project:1, scope, base:1, cell, value:0};
+      const after = mergeDocument(before, 1, {revision:4, update});
+      const expected = structuredClone(before);
+      const row = expected.projects[0][table][0][list][0];
+      (kind === 'coefficient' ? row.terms[0] : row)[kind] = 0;
+      assert.deepEqual(after, expected);
+      const old = before.projects[0][table][0], next = after.projects[0][table][0];
+      assert.equal(after.projects[0][sibling], before.projects[0][sibling]);
+      assert.equal(next.mechanics, old.mechanics);
+      assert.equal(next[list][1], old[list][1]);
+      for (const untouched of ['targets','external_inputs','target_expressions'].filter(l => l !== list)) {
+        assert.equal(next[untouched], old[untouched]);
+      }
+      if (kind === 'coefficient') assert.equal(next[list][0].terms[1], old[list][0].terms[1]);
+      if (kind === 'constant') assert.equal(next[list][0].terms, old[list][0].terms);
+    }
+  }
+  assert.deepEqual(before, saved);
+});
+
+test('stale scalar positions, missing terms, ambiguous scopes and invalid numbers request full sync', () => {
+  const before = scalarFixture(), saved = structuredClone(before);
+  const cell = {kind:'coefficient',id:7,index:0,term:8,term_index:0};
+  const update = {kind:'scalar',project:1,scope:{universe:2},base:1,cell,value:4};
+  for (const change of [
+    {base:0}, {scope:{}}, {scope:{universe:2,factory:2}}, {scope:{factory:22}},
+    {cell:{...cell,id:5}}, {cell:{...cell,index:-1}}, {cell:{...cell,term:9}},
+    {cell:{...cell,term_index:2}}, {cell:{...cell,term_index:0.5}}, {cell:{...cell,kind:'future'}},
+    {cell:{kind:'penalty',index:0,id:8}}, {cell:{kind:'amount',index:3,id:5}}, {value:NaN},
+  ]) assert.equal(mergeDocument(before, 1, {revision:2, update:{...update,...change}}), undefined);
+  assert.deepEqual(before, saved);
+});
+
+test('A → B → A preserves references while requiring a new solve stamp only for the edited scope', () => {
+  const before = scalarFixture();
+  const reply = {session:'x', revision:1, update:{kind:'full', document:before},
+    solve_generations:{factories:[[1,2,0],[1,4,1]],universes:[[1,2,1]]}};
+  const old = solveVersions(before, reply, new Map(), new Map());
+  const update = {kind:'scalar',project:1,scope:{universe:2},base:1,cell:{kind:'penalty',index:0,id:6},value:6};
+  const next = {...reply, revision:4, update};
+  assert.equal(mergeDocument(before, 1, next), before);
+  assert.equal(solveVersions(before, next, old.factories, old.universes), undefined);
+  next.solve_generations = {...reply.solve_generations, universes:[[1,2,3]]};
+  const fresh = solveVersions(before, next, old.factories, old.universes);
+  assert.equal(fresh.factories, old.factories);
+  assert.equal(fresh.universes.get('1:2').since, 3);
 });

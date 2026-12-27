@@ -1,0 +1,157 @@
+//! A suggested production row must be a single structural edit, including
+//! machine selection and any change to the implicit quality ceiling.
+use metatorio_core::{IdWithQuality, Location};
+use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::{analysis::AnalysisScope, *};
+use serde_json::json;
+
+const P: ProjectId = ProjectId(1);
+const F: AnalysisScope = AnalysisScope::Factory(FactoryId(2));
+const U: AnalysisScope = AnalysisScope::Universe(UniverseId(3));
+
+fn catalog() -> PrototypeStore {
+    PrototypeStore::load(&json!({
+        "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
+        "planet":{"home":{}},
+        "item":{"gear":{"stack_size":10}},
+        "assembling-machine":{
+            "first":{"crafting_categories":["crafting"],"crafting_speed":1},
+            "fast":{"crafting_categories":["crafting"],"crafting_speed":2}
+        },
+        "recipe":{"stamp":{"enabled":true,"energy_required":1,"ingredients":[],
+            "results":[{"type":"item","name":"gear","amount":1}]}}
+    }))
+    .unwrap()
+}
+
+fn runtime() -> Runtime {
+    let doc = serde_json::from_value(json!({"projects":[{
+        "id":P,"context_id":"catalog",
+        "planning":{"machine_preferences":[{"id":"first","quality":"normal"}]},
+        "factories":[{"id":2}],"universes":[{"id":3}]
+    }]}))
+    .unwrap();
+    let mut rt = Runtime::from_document(doc).unwrap();
+    rt.install_context("catalog".into(), catalog());
+    rt
+}
+
+fn create(scope: AnalysisScope, location: Option<Location>, initial: MechanicAction) -> AppMessage {
+    let change = MechanicListAction::Add {
+        kind: MechanicKind::Recipe,
+        location,
+        initial: Some(initial),
+    };
+    let msg = match scope {
+        AnalysisScope::Factory(factory) => AppMessage::Factory {
+            project: P,
+            factory,
+            action: FactoryAction::MechanicList(change),
+        },
+        AnalysisScope::Universe(universe) => AppMessage::Universe {
+            project: P,
+            universe,
+            action: UniverseAction::MechanicList(change),
+        },
+    };
+    let wire = serde_json::to_value(&msg).unwrap();
+    assert_eq!(
+        wire["action"]["action"]["mechanic-list"]["add"]["kind"],
+        "recipe"
+    );
+    serde_json::from_value(wire).unwrap()
+}
+
+fn choose() -> MechanicAction {
+    MechanicAction::SetRecipe(IdWithQuality::new("stamp", "rare"))
+}
+
+#[test]
+fn inserts_a_configured_row_in_one_publication_and_one_history_step() {
+    for (scope, location) in [(F, None), (U, Some(Location::planet("home")))] {
+        let mut rt = runtime();
+        let request = create(scope, location.clone(), choose());
+        let guard = rt.edit_guard(P).unwrap();
+        let before = rt.state.read_snapshot();
+        let receipt = rt.dispatch_checked(&guard, request.clone()).unwrap();
+        assert_eq!(rt.state.revision, before.revision() + 1);
+        assert_eq!(receipt.created.mechanics.len(), 1);
+        let id = receipt.created.mechanics[0];
+        let frame = rt.state.read_snapshot();
+        let rows = frame.scope(P, scope).unwrap();
+        assert_eq!(rows.len(), 1);
+        let row = rows.row(0);
+        assert_eq!(row.id, id);
+        assert_eq!(row.location, location.as_ref());
+        assert_eq!(
+            row.local().unwrap().recipe,
+            Some(&IdWithQuality::new("stamp", "rare"))
+        );
+        // Preferences outrank the faster alternative, as in scalar selection.
+        assert_eq!(
+            row.local().unwrap().machine,
+            Some(&IdWithQuality::from("first"))
+        );
+        assert_eq!(before.scope(P, scope).unwrap().len(), 0);
+        let DocumentUpdate::Full { document } = rt.sync_document(Some(before.revision())).update
+        else {
+            panic!("insertion sent an in-place row update")
+        };
+        assert_eq!(document, frame.export_document());
+        assert_eq!(
+            rt.dispatch_checked(&guard, request).unwrap_err().code,
+            "stale-edit"
+        );
+        rt.dispatch(AppMessage::History(HistoryAction::Undo))
+            .unwrap();
+        assert_eq!(
+            rt.state.read_snapshot().export_document(),
+            before.export_document()
+        );
+        rt.dispatch(AppMessage::History(HistoryAction::Redo))
+            .unwrap();
+        assert_eq!(rt.state.read_snapshot().export_document(), document);
+    }
+}
+
+#[test]
+fn failed_selection_neither_publishes_a_blank_nor_consumes_its_key() {
+    for (scope, location, bad) in [
+        (F, None, Some(Location::Space)),
+        (U, Some(Location::Space), None),
+    ] {
+        let mut rt = runtime();
+        let guard = rt.edit_guard(P).unwrap();
+        let before = rt.state.read_snapshot();
+        // The item exists. Failure is the incompatible field on the newly
+        // created recipe, after row allocation in the private World.
+        let invalid = create(
+            scope,
+            location.clone(),
+            MechanicAction::SetItem(IdWithQuality::from("gear")),
+        );
+        assert!(rt.dispatch_checked(&guard, invalid).is_err());
+        assert!(
+            rt.dispatch_checked(&guard, create(scope, bad, choose()))
+                .is_err()
+        );
+        assert_eq!(rt.state.revision, before.revision());
+        assert_eq!(
+            rt.state.read_snapshot().export_document(),
+            before.export_document()
+        );
+        assert!(!rt.state.history_status().can_undo);
+        let request = create(scope, location, choose());
+        let expected = runtime().dispatch(request.clone()).unwrap();
+        let actual = rt.dispatch_checked(&guard, request.clone()).unwrap();
+        assert_eq!(actual.created.mechanics, expected.created.mechanics);
+
+        let guard = rt.edit_guard(P).unwrap();
+        rt.install_context("catalog".into(), catalog());
+        assert_eq!(
+            rt.dispatch_checked(&guard, request).unwrap_err().code,
+            "stale-edit"
+        );
+        assert_eq!(rt.state.read_scope(P, scope).unwrap().len(), 1);
+    }
+}

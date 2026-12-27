@@ -32,7 +32,7 @@ pub use review::{MachineIssue, MachineReview, MachineReviewSnapshot};
 mod settings;
 use history::History;
 mod sync;
-pub use sync::{DocumentSync, DocumentUpdate};
+pub use sync::{DocumentCell, DocumentSync, DocumentUpdate};
 pub use world::{Changed, ChildOf, Enabled, SolveGenerations, read};
 
 use schemars::JsonSchema;
@@ -707,13 +707,6 @@ impl Edit<'_> {
                     id: id.clone(),
                 }))
             }
-            ApplicationAction::CheckForUpdate => {
-                Ok(Outcome::command(RuntimeCommand::CheckForUpdate))
-            }
-            ApplicationAction::InstallUpdate => Ok(Outcome::command(RuntimeCommand::InstallUpdate)),
-            ApplicationAction::RestartAfterUpdate => {
-                Ok(Outcome::command(RuntimeCommand::RestartAfterUpdate))
-            }
         }
     }
 
@@ -877,33 +870,8 @@ impl Edit<'_> {
             UniverseAction::ReorderExternalInput { input, position } => {
                 tables.reorder_input(input, position)
             }
-            UniverseAction::CloneMechanic { mechanic } => {
-                let id = self.duplicate_mechanic((project_id, scope, mechanic), store)?;
-                let mut outcome = Outcome::solve(project_id, scope);
-                outcome.created.mechanic(id);
-                Ok(outcome)
-            }
-            UniverseAction::AddLocalMechanic { location, kind } => {
-                let mechanic_id = self.allocate_id();
-                let mechanic = kind
-                    .default_mechanic()
-                    .ok_or(RuntimeError::UnsupportedMechanic)?;
-                self.insert_mechanic(
-                    project_id,
-                    scope,
-                    &UniverseMechanicEntry {
-                        id: mechanic_id,
-                        enabled: true,
-                        mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                            location,
-                            mechanic,
-                        }),
-                    },
-                    None,
-                )?;
-                let mut outcome = Outcome::solve(project_id, scope);
-                outcome.created.mechanic(mechanic_id);
-                Ok(outcome)
+            UniverseAction::MechanicList(action) => {
+                self.apply_mechanic_list(project_id, scope, action, store)
             }
             action @ (UniverseAction::AddRocketExport { .. }
             | UniverseAction::AddOrbitalDrop { .. }) => {
@@ -935,23 +903,11 @@ impl Edit<'_> {
                         },
                     },
                     None,
+                    store,
                 )?;
                 let mut outcome = Outcome::solve(project_id, scope);
                 outcome.created.mechanic(mechanic_id);
                 Ok(outcome)
-            }
-            UniverseAction::RemoveMechanic { mechanic } => {
-                self.remove_mechanic((project_id, scope, mechanic))?;
-                Ok(Outcome::solve(project_id, scope))
-            }
-            UniverseAction::ReorderMechanic { mechanic, position } => {
-                let changed = self.move_mechanic((project_id, scope, mechanic), position)?;
-                // Only a legacy duplicate ID can change the addressed row.
-                Ok(Outcome::reorder_if(changed, project_id, scope))
-            }
-            UniverseAction::SetMechanicEnabled { mechanic, enabled } => {
-                let changed = self.set_enabled((project_id, scope, mechanic), enabled, store)?;
-                Ok(Outcome::solve_if(changed, project_id, scope))
             }
             UniverseAction::SetStrictSource { strict } => {
                 let changed = self.change_constraints(project_id, scope, |c| {
@@ -1140,16 +1096,9 @@ impl Edit<'_> {
                 ExternalInputAction::Reorder { input, position } => {
                     tables.reorder_input(input, position)
                 }
-                ExternalInputAction::ReplaceFromLocation { location } => {
-                    Ok(Outcome::command(RuntimeCommand::ReplaceExternalInputs {
-                        project: project_id,
-                        factory: factory_id,
-                        location,
-                    }))
-                }
             },
             FactoryAction::MechanicList(action) => {
-                self.apply_mechanic_list(project_id, factory_id, action, store)
+                self.apply_mechanic_list(project_id, scope, action, store)
             }
             FactoryAction::ReplaceMechanic(replacement) => {
                 self.replace_mechanic(project_id, scope, replacement, store)
@@ -1169,14 +1118,6 @@ impl Edit<'_> {
                         flow,
                         penalty,
                     })
-                }
-                FlowAction::RequestSuggestions { flow, amount } => {
-                    Ok(Outcome::command(RuntimeCommand::RequestSuggestions {
-                        project: project_id,
-                        factory: factory_id,
-                        flow,
-                        amount,
-                    }))
                 }
             },
             FactoryAction::Cleanup(action) => Ok(Outcome::command(RuntimeCommand::Cleanup {
@@ -1200,20 +1141,53 @@ impl Edit<'_> {
     fn apply_mechanic_list(
         &mut self,
         project_id: ProjectId,
-        factory_id: FactoryId,
+        scope: AnalysisScope,
         action: MechanicListAction,
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
-        let scope = AnalysisScope::Factory(factory_id);
         match action {
-            MechanicListAction::Add { kind } => {
+            MechanicListAction::Add {
+                kind,
+                location,
+                initial,
+            } => {
                 let id = self.allocate_id();
                 let entry =
                     MechanicEntry::new(id, kind).ok_or(RuntimeError::UnsupportedMechanic)?;
-                self.insert_mechanic(project_id, scope, &entry, None)?;
+                match (scope, location) {
+                    (AnalysisScope::Factory(_), None) => {
+                        self.insert_mechanic(project_id, scope, &entry, initial, store)?
+                    }
+                    (AnalysisScope::Universe(_), Some(location)) => self.insert_mechanic(
+                        project_id,
+                        scope,
+                        &crate::UniverseMechanicEntry {
+                            id,
+                            enabled: true,
+                            mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
+                                location,
+                                mechanic: entry.mechanic,
+                            }),
+                        },
+                        initial,
+                        store,
+                    )?,
+                    (AnalysisScope::Factory(_), Some(_)) => {
+                        return Err(RuntimeError::InvalidOperation("普通工厂的机制使用工厂地点"));
+                    }
+                    (AnalysisScope::Universe(_), None) => {
+                        return Err(RuntimeError::InvalidOperation(
+                            "宇宙工厂的本地机制需要指定地点",
+                        ));
+                    }
+                }
                 let mut outcome = Outcome::solve(project_id, scope);
                 outcome.created.mechanic(id);
                 Ok(outcome)
+            }
+            MechanicListAction::SetOrder { mechanics } => {
+                let changed = self.set_mechanic_order(project_id, scope, mechanics)?;
+                Ok(Outcome::reorder_if(changed, project_id, scope))
             }
             MechanicListAction::Remove { mechanic } => {
                 self.remove_mechanic((project_id, scope, mechanic))?;
@@ -1340,7 +1314,9 @@ fn message_label(message: &AppMessage) -> &'static str {
         } => "应用工厂预算与前沿方案",
         AppMessage::Factory { .. } => "工厂操作",
         AppMessage::Universe { action, .. } => match action {
-            crate::message::UniverseAction::AddLocalMechanic { .. } => "添加宇宙机制",
+            crate::message::UniverseAction::MechanicList(MechanicListAction::Add { .. }) => {
+                "添加宇宙机制"
+            }
             crate::message::UniverseAction::AddRocketExport { .. } => "添加火箭发运",
             crate::message::UniverseAction::AddOrbitalDrop { .. } => "添加轨道投送",
             _ => "宇宙工厂操作",
@@ -2279,10 +2255,10 @@ mod tests {
         let before = state.clone();
         let mechanic = MechanicId(5);
         let actions = [
-            UniverseAction::SetMechanicEnabled {
+            UniverseAction::MechanicList(MechanicListAction::SetEnabled {
                 mechanic,
                 enabled: false,
-            },
+            }),
             UniverseAction::SetMechanicLocation {
                 mechanic,
                 location: Location::Space,
@@ -2361,9 +2337,9 @@ mod tests {
                 .dispatch(AppMessage::Factory {
                     project,
                     factory,
-                    action: FactoryAction::MechanicList(MechanicListAction::Add {
-                        kind: MechanicKind::Recipe,
-                    }),
+                    action: FactoryAction::MechanicList(MechanicListAction::add(
+                        MechanicKind::Recipe,
+                    )),
                 })
                 .unwrap();
         }
@@ -2685,9 +2661,9 @@ mod tests {
                 .dispatch(AppMessage::Factory {
                     project,
                     factory,
-                    action: FactoryAction::MechanicList(MechanicListAction::Add {
-                        kind: MechanicKind::Recipe,
-                    }),
+                    action: FactoryAction::MechanicList(MechanicListAction::add(
+                        MechanicKind::Recipe,
+                    )),
                 })
                 .unwrap();
         }
@@ -2753,9 +2729,7 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::MechanicList(MechanicListAction::Add {
-                    kind: MechanicKind::Recipe,
-                }),
+                action: FactoryAction::MechanicList(MechanicListAction::add(MechanicKind::Recipe)),
             })
             .unwrap();
         assert_eq!(outcome.created.mechanics.len(), 1);
@@ -2835,9 +2809,7 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::MechanicList(MechanicListAction::Add {
-                    kind: MechanicKind::Recipe,
-                }),
+                action: FactoryAction::MechanicList(MechanicListAction::add(MechanicKind::Recipe)),
             })
             .unwrap();
         assert!(result.changed);
@@ -2966,9 +2938,7 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::MechanicList(MechanicListAction::Add {
-                    kind: MechanicKind::Mining,
-                }),
+                action: FactoryAction::MechanicList(MechanicListAction::add(MechanicKind::Mining)),
             })
             .unwrap();
         let mechanic = factory_rows(&state, project, factory).row(0).id;
@@ -3022,9 +2992,7 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::MechanicList(MechanicListAction::Add {
-                    kind: MechanicKind::Recipe,
-                }),
+                action: FactoryAction::MechanicList(MechanicListAction::add(MechanicKind::Recipe)),
             })
             .unwrap();
         let mechanic = factory_rows(&state, project, factory).row(0).id;
@@ -3063,9 +3031,7 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::MechanicList(MechanicListAction::Add {
-                    kind: MechanicKind::Recipe,
-                }),
+                action: FactoryAction::MechanicList(MechanicListAction::add(MechanicKind::Recipe)),
             })
             .unwrap();
         let mechanic = factory_rows(&state, project, factory).row(0).id;
@@ -3139,7 +3105,7 @@ mod tests {
                 .dispatch(AppMessage::Factory {
                     project,
                     factory,
-                    action: FactoryAction::MechanicList(MechanicListAction::Add { kind }),
+                    action: FactoryAction::MechanicList(MechanicListAction::add(kind)),
                 })
                 .unwrap();
             let rows = factory_rows(state, project, factory);
@@ -3194,9 +3160,7 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::MechanicList(MechanicListAction::Add {
-                    kind: MechanicKind::Solar,
-                }),
+                action: FactoryAction::MechanicList(MechanicListAction::add(MechanicKind::Solar)),
             })
             .unwrap();
         let mechanic = factory_rows(&state, project, factory).row(0).id;

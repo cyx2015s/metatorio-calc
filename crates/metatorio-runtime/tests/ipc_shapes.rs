@@ -325,28 +325,77 @@ fn frontend_json_persistence_actions_become_commands() {
     );
 }
 
-/// 「已声明但未实现」的变体必须在 JSON Schema 里带上人话警告。
-///
-/// MCP 的 `dispatch` 工具直接把 `AppMessage` 的 JsonSchema 作为 inputSchema 下发，
-/// agent 会**先读 schema 再动手**。如果 schema 里看不出某条变体一定失败，agent
-/// 就会浪费一次调用（甚至误以为能力存在）。这里守住「文档注释真的进了 schema」
-/// 这一前提——否则下面的注释只是给人看的摆设。
+/// MCP advertises AppMessage directly. Do not invite callers to dispatch
+/// read-only queries or desktop updater operations as document mutations.
 #[test]
-fn unimplemented_variants_are_documented_in_the_schema() {
-    let schema = schemars::schema_for!(AppMessage);
-    let json = serde_json::to_string(&schema).unwrap();
-    assert!(
-        json.contains("未实现"),
-        "未实现变体的说明没有进入 JSON Schema（schemars 不再取文档注释？）"
-    );
-    for needle in [
+fn retired_actions_are_absent_from_schemas_and_rejected_at_decode() {
+    let requests = serde_json::to_string(&schemars::schema_for!(AppMessage)).unwrap();
+    let commands = serde_json::to_string(&schemars::schema_for!(RuntimeCommand)).unwrap();
+    assert!(requests.contains("set-prices") && requests.contains("显式设价"));
+    for tag in [
         "request-suggestions",
         "replace-from-location",
+        "replace-external-inputs",
+        "ExternalLocation",
         "check-for-update",
         "install-update",
+        "restart-after-update",
     ] {
-        assert!(json.contains(needle), "schema 里缺少 {needle} 的定义");
+        assert!(!requests.contains(tag) && !commands.contains(tag), "{tag}");
     }
+
+    for tag in ["check-for-update", "install-update", "restart-after-update"] {
+        let message = json!({"scope":"application", "action":tag});
+        assert!(serde_json::from_value::<AppMessage>(message).is_err());
+        assert!(serde_json::from_value::<RuntimeCommand>(json!(tag)).is_err());
+    }
+    for (action, command) in [
+        (
+            json!({"flow":{"request-suggestions":{"flow":"Electricity","amount":1}}}),
+            json!({"request-suggestions":{"project":1,"factory":2,"flow":"Electricity","amount":1}}),
+        ),
+        (
+            json!({"external-input":{"replace-from-location":{"location":{"planet":"nauvis"}}}}),
+            json!({"replace-external-inputs":{"project":1,"factory":2,"location":{"planet":"nauvis"}}}),
+        ),
+    ] {
+        let message = json!({"scope":"factory","action":{"project":1,"factory":2,"action":action}});
+        assert!(serde_json::from_value::<AppMessage>(message).is_err());
+        assert!(serde_json::from_value::<RuntimeCommand>(command).is_err());
+    }
+}
+
+#[test]
+fn frontend_json_external_price_shortcut_sets_explicit_prices() {
+    let mut runtime = load_demo_runtime();
+    let added = dispatch(
+        &mut runtime,
+        json!({"scope":"application","action":{"new-project":{"name":"prices"}}}),
+    );
+    let project = added.created.projects[0];
+    let factory = added.created.factories[0];
+    let result = dispatch(
+        &mut runtime,
+        json!({
+            "scope": "factory",
+            "action": {
+                "project": project, "factory": factory,
+                "action": {"external-input":{"set-prices":{"prices":[
+                    {"flow":"Electricity","penalty":7}
+                ]}}}
+            }
+        }),
+    );
+    assert_eq!(result.revision, added.revision + 1);
+    let scope = runtime
+        .state
+        .read_scope(project, AnalysisScope::Factory(factory))
+        .unwrap();
+    assert_eq!(scope.external_input_count(), 1);
+    assert_eq!(
+        scope.external_input(0),
+        (None, &metatorio_core::DualVar::Electricity, 7.)
+    );
 }
 
 /// 「使用最佳插件」的线上形状：前端按钮发的是

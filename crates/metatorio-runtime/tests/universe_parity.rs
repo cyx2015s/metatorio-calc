@@ -220,9 +220,9 @@ fn rare_transfer_candidate_parity() {
     r.dispatch(AppMessage::Universe {
         project: ProjectId(1),
         universe: UniverseId(3),
-        action: UniverseAction::RemoveMechanic {
+        action: UniverseAction::MechanicList(metatorio_runtime::MechanicListAction::Remove {
             mechanic: metatorio_runtime::MechanicId(20),
-        },
+        }),
     })
     .unwrap();
     let after = r.auto_plan_universe(ProjectId(1), UniverseId(3));

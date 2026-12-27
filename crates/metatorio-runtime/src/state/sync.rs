@@ -4,6 +4,8 @@ use super::{HistoryStatus, RuntimeState, history::Delta};
 use crate::{
     AppDocument, FactoryDocument, FactoryId, MechanicEntry, ProjectId, UniverseDocument,
     UniverseId, UniverseMechanicEntry,
+    analysis::AnalysisScope,
+    id::{ExternalInputId, TargetExpressionId, TargetId, TargetTermId},
 };
 use metatorio_data::store::PrototypeStore;
 use serde::Serialize;
@@ -34,8 +36,34 @@ pub struct DocumentSync {
     pub update: DocumentUpdate,
 }
 
-/// A replacement includes the whole entry, never a client-side replay of
-/// the mechanism operation. Structural changes always return a full document.
+/// File IDs and positions are both significant: legacy siblings can share
+/// a key. For a coefficient the first pair addresses its parent expression.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum DocumentCell {
+    Amount {
+        index: usize,
+        id: TargetId,
+    },
+    Penalty {
+        index: usize,
+        id: ExternalInputId,
+    },
+    Constant {
+        index: usize,
+        id: TargetExpressionId,
+    },
+    Coefficient {
+        index: usize,
+        id: TargetExpressionId,
+        term_index: usize,
+        term: TargetTermId,
+    },
+}
+
+/// A replacement carries the committed entry or scalar, never an operation
+/// to replay on the client. Structural changes always return a full document.
 /// RevisionOnly carries a new history revision without file changes. Keep
 /// the document only when the receiver accepted the exact base revision.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -50,6 +78,13 @@ pub enum DocumentUpdate {
     },
     RevisionOnly {
         base: u64,
+    },
+    Scalar {
+        base: u64,
+        project: ProjectId,
+        scope: AnalysisScope,
+        cell: DocumentCell,
+        value: f64,
     },
     FactoryRow {
         base: u64,
@@ -89,7 +124,7 @@ impl RuntimeState {
             let update = match (base, delta) {
                 (Some(base), _) if base == revision => Some(DocumentUpdate::Current { base }),
                 (Some(base), Delta::Session) => Some(DocumentUpdate::RevisionOnly { base }),
-                (Some(base), Delta::Row(key)) => world.row_at(key).map(|row| row.update(key, base)),
+                (Some(base), Delta::Row(key)) => world.row_update(key, base),
                 _ => None,
             };
             // Reuse the planning rule and the World's per-scope quality

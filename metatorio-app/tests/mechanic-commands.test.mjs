@@ -16,7 +16,7 @@ function fixture() {
     async send(message) {
       messages.push(message);
       const action = message.action.action;
-      const added = action['add-local-mechanic'] || action['mechanic-list']?.add;
+      const added = action['mechanic-list']?.add;
       return {created:{mechanics:added ? [42] : []}};
     },
   };
@@ -42,20 +42,34 @@ test('recipe, mining and tile extraction use one machine edit with the original 
     [1, 2, 3].map(mechanic => ({mechanic, action: {'set-machine': {id: 'machine', quality: 'legendary'}}})));
 });
 
-test('a multi-step reorder reads fresh snapshots and keeps its original factory over awaits', async () => {
-  const {commands, host, first, messages} = fixture();
-  host.send = async message => {
-    messages.push(message);
-    const {mechanic, position} = message.action.action['mechanic-list'].reorder;
-    first.mechanics = structuredClone(first.mechanics);
-    const index = first.mechanics.findIndex(entry => entry.id === mechanic);
-    first.mechanics.splice(position, 0, ...first.mechanics.splice(index, 1));
-    await Promise.resolve();
-  };
-  await commands.reorderMechanics([3, 2, 1]);
-  assert.deepEqual(first.mechanics.map(entry => entry.id), [3, 2, 1]);
-  assert.equal(messages.length, 2);
+test('one guarded list write per gesture, including a merged group permutation', async () => {
+  const {commands, scope, messages} = fixture();
+  scope.project = 11;
+  await commands.reorderMechanics([1, 2, 3]);
+  assert.equal(messages.length, 0);
+  await commands.reorderMechanics([2, 3, 1]);
+  const order = [3, 2, 1];
+  await commands.reorderMechanics(order);
+  order.reverse();
+  assert.deepEqual(messages.map(m => m.action.action), [
+    {'mechanic-list': {reorder: {mechanic: 1, position: 2}}},
+    {'mechanic-list': {'set-order': {mechanics: [3, 2, 1]}}},
+  ]);
   assert.ok(messages.every(message => message.action.project === 10 && message.action.factory === 20));
+});
+
+test('accepting a suggestion uses its typed selection and original location in the insertion', async () => {
+  const {commands, scope, host, messages} = fixture();
+  const universe = new MechanicCommands(host, {...scope, kind: 'universe'});
+  host.universeAddLocation = () => { throw new Error('location must already be bound'); };
+  const initial = {'set-resource': 'iron-ore'};
+  const location = {kind: 'planet', name: 'fulgora'};
+  assert.equal(await commands.addMechanic('mining', initial), 42);
+  assert.equal(await universe.addMechanic('mining', initial, location), 42);
+  assert.deepEqual(messages.map(m => m.action.action), [
+    {'mechanic-list': {add: {kind: 'mining', initial}}},
+    {'mechanic-list': {add: {kind: 'mining', initial, location}}},
+  ]);
 });
 
 test('deleted factory cannot redirect an old editor callback to another factory', async () => {
@@ -173,13 +187,13 @@ test('universe lists retain their operations while local and orbital cargo share
   await commands.setItem(1, 'steel-plate');
   await commands.removeMechanic(1);
   assert.deepEqual(messages.map(m => m.action.action), [
-    {'add-local-mechanic': {location: {kind:'space'}, kind:'generator'}},
-    {'clone-mechanic': {mechanic:1}},
-    {'reorder-mechanic': {mechanic:1, position:1}},
-    {'set-mechanic-enabled': {mechanic:1, enabled:false}},
+    {'mechanic-list': {add: {location: {kind:'space'}, kind:'generator'}}},
+    {'mechanic-list': {clone: {mechanic:1}}},
+    {'mechanic-list': {reorder: {mechanic:1, position:1}}},
+    {'mechanic-list': {'set-enabled': {mechanic:1, enabled:false}}},
     {mechanic: {mechanic:9, action:{'set-item': {id:'iron-plate', quality:'normal'}}}},
     {mechanic: {mechanic:1, action:{'set-item': {id:'steel-plate', quality:'normal'}}}},
-    {'remove-mechanic': {mechanic:1}},
+    {'mechanic-list': {remove: {mechanic:1}}},
   ]);
   assert.ok(messages.every(m => m.scope === 'universe' && m.action.universe === 20));
 });

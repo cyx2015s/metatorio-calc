@@ -38,5 +38,15 @@ export function solveVersions(document: AppDocument, reply: DocumentSync,
   }
   const f = read('factories', factories);
   const u = read('universes', universes);
-  if (f && u) return { factories: f, universes: u };
+  if (!f || !u) return;
+  // A scalar always changes the numerical input, even for an A → B → A
+  // interval. Never keep a solved result under a missing or old stamp.
+  if (reply.update?.kind === 'scalar') {
+    const { project, scope, base } = reply.update;
+    const stamp = scope.factory === undefined
+      ? u.get(`${project}:${scope.universe}`)
+      : f.get(`${project}:${scope.factory}`);
+    if (!stamp || stamp.since <= base) return;
+  }
+  return { factories: f, universes: u };
 }

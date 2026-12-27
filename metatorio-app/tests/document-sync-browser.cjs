@@ -101,7 +101,7 @@ function installServer({fixture, games}) {
   const listeners = new Map();
   let session = fixture?.session ?? 'sync-browser';
   let versions = fixture?.context_generations ?? [[project.id, 1]];
-  let inputs = fixture?.solve_generations;
+  let inputs = fixture?.solve_generations, scalarFactoryStamp;
   let revision = fixture?.revision ?? 0;
   let history = fixture?.history ?? { can_undo: false, can_redo: false };
   let patch, forced, hold, changed, response, rejectSolve = false;
@@ -192,7 +192,8 @@ function installServer({fixture, games}) {
         update = forced === 'bad-base' ? {...patch, base:base + 1} : patch;
       }
       const solve_generations = inputs ?? {
-        factories:[[project.id, factory.id, patch?.kind === 'revision-only' ? patch.base : revision]],
+        factories:[[project.id, factory.id, patch?.kind === 'revision-only' ? patch.base :
+          patch?.kind === 'scalar' ? scalarFactoryStamp : revision]],
         universes: (project.universes ?? []).map(u => [project.id, u.id, universeVersions.get(u.id) ?? 0]),
       };
       const value = {session, revision, history, offline_generations:fixture?.offline_generations
@@ -201,6 +202,10 @@ function installServer({fixture, games}) {
         implicit_factory_quality: implicit() ? [[project.id, factory.id, 1]] : undefined};
       const start = performance.now();
       if (forced === 'bad-generation') value.solve_generations = {factories:[], universes:[]};
+      if (forced === 'old-scalar' && update.kind === 'scalar') {
+        const stamp = value.solve_generations.universes.find(row => row[1] === update.scope.universe);
+        stamp[2] = update.base;
+      }
       response = JSON.stringify(value);
       const sent = performance.now();
       const copy = JSON.parse(response);
@@ -225,9 +230,17 @@ function installServer({fixture, games}) {
       if (games && message.scope === 'universe') {
         const u = project.universes.find(u => u.id === message.action.universe);
         const move = action['reorder-external-input'];
+        const price = action['set-external-input-penalty'];
         const cargo = action['add-rocket-export'] ?? action['add-orbital-drop'];
         const receipt = {revision, history, changed:false, commands:[], created:{mechanics:[]}};
-        if (move) {
+        if (price) {
+          const index = u.external_inputs.findIndex(row => row.id === price.input);
+          if (index < 0) throw Error('removed input');
+          if (patch?.kind !== 'scalar') scalarFactoryStamp = revision;
+          u.external_inputs[index].penalty = price.penalty;
+          patch = { kind:'scalar', base:revision, project:project.id, scope:{universe:u.id},
+            cell:{kind:'penalty',index,id:price.input}, value:price.penalty };
+        } else if (move) {
           const i = u.external_inputs.findIndex(row => row.id === move.input);
           if (i < 0) throw Error('removed input');
           u.external_inputs.splice(move.position, 0, ...u.external_inputs.splice(i, 1));
@@ -258,6 +271,11 @@ function installServer({fixture, games}) {
         throw Error('delayed failure from the old game');
       }
       if (message.scope === 'history') {
+        const cursor = args.expected;
+        if (!cursor || Object.keys(cursor).sort().join() !== 'revision,session')
+          throw Error('history needs the displayed workspace cursor');
+        if (cursor.session !== session || cursor.revision !== revision)
+          throw {code:'stale-edit', message:'history has changed'};
         const undo = message.action === 'undo';
         const [index, entry] = (undo ? previous : future).pop();
         (undo ? future : previous).push([index, rows[index]]);
@@ -271,7 +289,11 @@ function installServer({fixture, games}) {
         revision++;
         patch = undefined;
       } else if (!action?.solve) throw Error('unexpected dispatch ' + JSON.stringify(message));
-      return reply(command, structuredClone({ revision, history, changed:!action?.solve, commands:[], created:{} }));
+      const receipt = await reply(command, structuredClone({ revision, history, changed:!action?.solve, commands:[], created:{} }));
+      // The host refreshes the stack head if another edit committed during effects.
+      if (message.scope === 'history' && receipt.revision !== revision)
+        return {...receipt, revision, history:structuredClone(history)};
+      return receipt;
     }
     if (command === 'mechanic_flow_batch') {
       if (args.project !== project.id || args.factory !== factory.id || args.revision !== revision ||
@@ -557,8 +579,85 @@ async function gameRaces(browser, url) {
       version !== r.analysisVersion({project:1, factory:7, kind:'universe'})];
   });
   assert.deepEqual(swapped, [true,true,true,true,true,true,true]);
+  const history = await page.evaluate(async () => {
+    const {runtime:r} = window.__syncProbe, s = window.__server;
+    const stale = async action => {
+      const revision = s.revision;
+      const code = await r[action]().then(() => 'accepted', e => e.code);
+      return code === 'stale-edit' && !r.busy && revision === s.revision &&
+        r.captureEdit(1).revision === revision && r.history.undo_label === s.history.undo_label;
+    };
+    s.edit(0, !s.rows[0].enabled);
+    await r.refresh();
+    // Another client pushes its own step but the change event has not arrived.
+    s.edit(1, !s.rows[1].enabled);
+    const refused = await stale('undo');
+    if (!refused) throw Error('a stale undo was accepted or failed to refresh');
+    const shown = r.history.undo_label, revision = s.revision;
+    const sync = s.delay('sync_document');
+    const undo = r.undo();
+    await sync.started;
+    // The receipt may precede the visible document. Keep its cursor and
+    // label paired until the matching publication arrives.
+    const paired = r.history.undo_label === shown && r.captureEdit(1).revision === revision;
+    sync.release();
+    await undo;
+    // Following the affected factory may enqueue a background recompute.
+    // Wait for redo to be actionable before racing the workspace switch.
+    for (let frame = 0; r.busy && frame < 120; ++frame) {
+      await new Promise(requestAnimationFrame);
+    }
+    if (r.busy || !r.history.can_redo) throw Error('redo unavailable after a completed undo');
+    const session = r.captureEdit(1).session;
+    s.restart(false, false);
+    const replaced = await stale('redo') && session !== r.captureEdit(1).session;
+    if (!replaced) throw Error('a redo crossed workspaces or failed to refresh');
+    // A valid redo is committed. A further edit and selection supersede its
+    // focus before the reply comes back.
+    const ack = s.delay('dispatch');
+    const redo = r.redo();
+    await ack.started;
+    s.edit(2, !s.rows[2].enabled);
+    await r.refresh();
+    await r.selectUniverse(9);
+    ack.release();
+    await redo;
+    return {refused, paired, replaced, latest:r.history.undo_label === s.history.undo_label,
+      focus:r.selectedUniverseId};
+  });
+  assert.deepEqual(history, {refused:true, paired:true, replaced:true, latest:true, focus:9});
   await close();
   console.log(mode, 'late solve, error, cache, reinstall and removal at one revision passed');
+}
+
+async function scalarEdits(browser, url) {
+  const {page, close} = await open(browser, url, 8, null, true);
+  const result = await page.evaluate(async () => {
+    const {runtime:r} = window.__syncProbe, s = window.__server;
+    const price = penalty => r.dispatchUniverse(1, 7, {'set-external-input-penalty':{input:71,penalty}});
+    await r.selectUniverse(7);
+    const before = r.document.projects[0], old = r.selectedUniverse;
+    const wait = s.delay('solve_universe');
+    const pending = r.solveSelectedUniverse();
+    await wait.started;
+    const start = s.stats.length;
+    await price(3);
+    wait.release();
+    await pending;
+    const now = r.document.projects[0], current = r.selectedUniverse;
+    const first = [current.external_inputs[1].penalty, old.external_inputs[1].penalty,
+      current.external_inputs[0] === old.external_inputs[0], current.mechanics === old.mechanics,
+      now.factories === before.factories, now.universes[1] === before.universes[1],
+      r.universeSolve?.status.cost, r.universeSolving];
+    // A valid row with an obsolete numerical stamp still requires a full copy.
+    s.force('old-scalar');
+    await price(5);
+    return {first, last:r.selectedUniverse.external_inputs[1].penalty,
+      replies:s.stats.slice(start).map(x => x.kind)};
+  });
+  assert.deepEqual(result, {first:[3,0,true,true,true,true,73,false], last:5,
+    replies:['scalar','scalar','full']});
+  await close();
 }
 
 async function universeEdits(browser, url) {
@@ -905,6 +1004,7 @@ withSite(async (browser, url) => {
   await regressions(browser,url);
   await gameRaces(browser,url);
   await universeEdits(browser,url);
+  await scalarEdits(browser,url);
   await sharedQuality(browser,url);
   await previewRaces(browser,url);
   for (const n of list(process.env.SYNC_ROWS).map(Number)) {

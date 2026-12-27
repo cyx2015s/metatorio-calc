@@ -68,42 +68,61 @@ impl Edit<'_> {
     ) -> Result<Outcome, RuntimeError> {
         let key = (project, scope, mechanic);
         let changed = self.edit_production(key, |w, id, state, before| {
-            let machine_edit = matches!(action, MechanicAction::SetMachine(_));
-            let selection = matches!(
+            apply_field(
+                w,
+                id,
+                state,
+                key,
+                before.and_then(|m| m.machine),
                 action,
-                MechanicAction::SetRecipe(_) | MechanicAction::SetResource(_)
-            );
-            if !mechanism::apply(w, id, mechanic, action, store)? {
-                return Ok(false);
-            }
-            let Some(before) = before else {
-                return Ok(true);
-            };
-            let compat = selection || (machine_edit && before.recipe.is_some());
-            let clamp = machine_edit && before.modules.is_some();
-            let Some(store) = store.filter(|_| compat || clamp) else {
-                return Ok(true);
-            };
-            let current = mechanism::query(w, id).expect("edited local roles");
-            let selected = if compat {
-                let prefs = state.setting::<fields::MachinePreferences>(project, Some(scope))?;
-                select_machine(current, store, prefs)
-            } else {
-                None
-            };
-            if !clamp && selected.is_none() {
-                return Ok(true);
-            }
-            let machine = selected.as_ref().or(current.machine).expect("machine role");
-            let max = effective_module_slots(store, &machine.id, &machine.quality);
-            // Only a machine edit can fall back to the original machine
-            // and leave the row unchanged. A real slot clamp still counts.
-            let restored = clamp && before.machine == Some(machine);
-            let trimmed = mechanism::repair(w, id, selected, max);
-            Ok(!restored || trimmed)
+                store,
+            )
         })?;
         Ok(Outcome::solve_if(changed, project, scope))
     }
+}
+
+/// Run before a new row joins the quality index, or inside a scalar edit.
+/// Field setters preserve the kind, so the current row describes the roles.
+pub(super) fn apply_field(
+    w: &mut metatorio_ecs::World,
+    id: Entity,
+    state: &RuntimeState,
+    (project, scope, mechanic): row::Key,
+    old_machine: Option<&IdWithQuality>,
+    action: MechanicAction,
+    store: Option<&PrototypeStore>,
+) -> Result<bool, RuntimeError> {
+    let machine_edit = matches!(action, MechanicAction::SetMachine(_));
+    let selection = matches!(
+        action,
+        MechanicAction::SetRecipe(_) | MechanicAction::SetResource(_)
+    );
+    if !mechanism::apply(w, id, mechanic, action, store)? {
+        return Ok(false);
+    }
+    let Some(store) = store.filter(|_| selection || machine_edit) else {
+        return Ok(true);
+    };
+    let current = mechanism::query(w, id).expect("edited local roles");
+    let compat = selection || (machine_edit && current.recipe.is_some());
+    let clamp = machine_edit && current.modules.is_some();
+    let selected = if compat {
+        let prefs = state.setting::<fields::MachinePreferences>(project, Some(scope))?;
+        select_machine(current, store, prefs)
+    } else {
+        None
+    };
+    if !clamp && selected.is_none() {
+        return Ok(true);
+    }
+    let machine = selected.as_ref().or(current.machine).expect("machine role");
+    let max = effective_module_slots(store, &machine.id, &machine.quality);
+    // Only a machine edit can fall back to the original machine
+    // and leave the row unchanged. A real slot clamp still counts.
+    let restored = clamp && old_machine == Some(machine);
+    let trimmed = mechanism::repair(w, id, selected, max);
+    Ok(!restored || trimmed)
 }
 
 // A compatible machine always wins. Otherwise prefer the first compatible

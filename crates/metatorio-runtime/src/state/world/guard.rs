@@ -30,12 +30,10 @@ fn factory(w: &World, scope: Entity, action: &FactoryAction) -> Option<Entity> {
     };
     Some(match action {
         FactoryAction::Mechanic { mechanic, .. }
-        | FactoryAction::ReplaceMechanic(crate::MechanicReplacement { mechanic, .. })
-        | FactoryAction::MechanicList(
-            MechanicListAction::SetEnabled { mechanic, .. }
-            | MechanicListAction::Clone { mechanic }
-            | MechanicListAction::Remove { mechanic },
-        ) => lookup(w, scope, *mechanic)?.1,
+        | FactoryAction::ReplaceMechanic(crate::MechanicReplacement { mechanic, .. }) => {
+            lookup(w, scope, *mechanic)?.1
+        }
+        FactoryAction::MechanicList(action) => lookup(w, scope, action.row()?)?.1,
         FactoryAction::ExternalInput(
             Price::SetPenalty { input, .. }
             | Price::SetFlow { input, .. }
@@ -67,10 +65,10 @@ fn universe(w: &World, scope: Entity, action: &UniverseAction) -> Option<Entity>
     Some(match action {
         U::Mechanic { mechanic, .. }
         | U::SetMechanicLocation { mechanic, .. }
-        | U::SetMechanicEnabled { mechanic, .. }
-        | U::ReplaceMechanic(crate::MechanicReplacement { mechanic, .. })
-        | U::RemoveMechanic { mechanic }
-        | U::CloneMechanic { mechanic } => lookup(w, scope, *mechanic)?.1,
+        | U::ReplaceMechanic(crate::MechanicReplacement { mechanic, .. }) => {
+            lookup(w, scope, *mechanic)?.1
+        }
+        U::MechanicList(action) => lookup(w, scope, action.row()?)?.1,
         U::SetExternalInputPenalty { input, .. }
         | U::SetExternalInputFlow { input, .. }
         | U::RemoveExternalInput { input } => lookup(w, scope, *input)?.1,

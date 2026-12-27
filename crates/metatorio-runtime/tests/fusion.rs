@@ -224,7 +224,7 @@ fn both_new_mechanisms_are_editable_in_factories_and_universe_locations() {
     let u = first_universe(&rt, p);
     send(
         &mut rt,
-        json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"add-local-mechanic":{"location":{"kind":"space"},"kind":"fusion-reactor"}}}}),
+        json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"mechanic-list":{"add":{"location":{"kind":"space"},"kind":"fusion-reactor"}}}}}),
     );
     let frame = rt.state.read_snapshot();
     let row = frame.scope(p, AnalysisScope::Universe(u)).unwrap().row(0);

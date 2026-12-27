@@ -109,7 +109,7 @@ function projectReadKeys(project: ProjectDocument | null, target: AnalysisScope 
   return {domain, productivity: JSON.stringify([domain, settings?.mining_productivity, settings?.ignore_productivity, settings?.recipe_productivity, settings?.infinite_levels])};
 }
 
-export type EditGuard = NonNullable<Parameters<typeof dispatch>[1]>;
+export type EditGuard = import("./bindings").EditGuard;
 
 class RuntimeStore {
   // Published documents are immutable. Only the root is reactive. Never
@@ -465,8 +465,11 @@ class RuntimeStore {
       if (!publication) throw new Error('工程快照版本过旧或数据不完整，请重新加载');
     }
     const {shared, newSession, factories: afterFactory, universes: afterUniverse} = publication;
+    const games = new Map(reply.context_generations);
     const offline = new Map(reply.offline_generations);
     if (this.publishedRevision !== reply.revision || this.session !== reply.session
+        || this.contextGenerations.size !== games.size
+        || reply.context_generations?.some(([key, version]) => this.contextGenerations.get(key) !== version)
         || this.offlineGenerations.size !== offline.size
         || reply.offline_generations?.some(([key, version]) => this.offlineGenerations.get(key) !== version)) {
       this.publication++;
@@ -480,11 +483,9 @@ class RuntimeStore {
     this.offlineGenerations = offline;
     // The active game can be replaced without a document edit, including
     // while a solve event is queued. Always process a 'current' receipt too.
-    this.updateGameVersions(new Map(reply.context_generations), newSession);
-    if (newSession || reply.revision >= this.revision) {
-      this.revision = reply.revision;
-      this.history = reply.history;
-    }
+    this.updateGameVersions(games, newSession);
+    this.history = reply.history;
+    if (newSession || reply.revision >= this.revision) this.revision = reply.revision;
     this.factorySignatures = afterFactory;
     this.universeSignatures = afterUniverse;
     if (!this.document) {
@@ -493,7 +494,10 @@ class RuntimeStore {
     }
     if (shared === this.document && beforeFactory === afterFactory && beforeUniverse === afterUniverse) return;
     const previousContext = this.catalogContextId;
-    const beforeImplicit = factoryImplicitSignature(this.document, this.selectedProjectId, this.selectedFactoryId);
+    // A confirmed scalar cannot alter flow identities or settings. Avoid
+    // serializing and sorting both complete supply lists for a price edit.
+    const beforeImplicit = reply.update.kind === 'scalar' ? undefined
+      : factoryImplicitSignature(this.document, this.selectedProjectId, this.selectedFactoryId);
     const beforeReads = this.settingsReadKeys();
     const previousProject = this.selectedProjectId;
     const previousFactory = this.selectedFactoryId;
@@ -539,8 +543,9 @@ class RuntimeStore {
     if (previousProject !== this.selectedProjectId || previousContext !== this.catalogContextId) {
       this.syncEffectiveContext().catch(() => {});
     }
-    if (beforeImplicit !== factoryImplicitSignature(this.document, this.selectedProjectId, this.selectedFactoryId)
-      && previousProject === this.selectedProjectId && previousFactory === this.selectedFactoryId) {
+    if (beforeImplicit !== undefined
+      && previousProject === this.selectedProjectId && previousFactory === this.selectedFactoryId
+      && beforeImplicit !== factoryImplicitSignature(this.document, this.selectedProjectId, this.selectedFactoryId)) {
       this.refreshImplicitSources().catch(() => {});
     }
     this.refreshProjectPaths().catch(() => {});
@@ -588,9 +593,6 @@ class RuntimeStore {
     try {
       result = await operation();
       checkWorkspace();
-      if (result.revision >= this.revision) {
-        this.history = result.history;
-      }
       this.revision = Math.max(this.revision,result.revision);
       await this.refresh();
       checkWorkspace();
@@ -624,9 +626,14 @@ class RuntimeStore {
     if (this.busy) return;
     if (action === "undo" && !this.history.can_undo) return;
     if (action === "redo" && !this.history.can_redo) return;
-    const result = await this.send({ scope: "history", action });
-    // 无步可退/无步可进时后端返回 changed=false：不要动选中态。
-    if (result.changed && result.revision === this.revision) await this.applyHistoryFocus(result.history.focus);
+    const cursor = {session: this.session, revision: this.publishedRevision};
+    const result = await this.commitDispatch(() => dispatch({scope: "history", action}, cursor), true);
+    // A single history step advances by one. If another write won the race
+    // while effects ran, the host may already report the newer stack head.
+    if (result.changed && cursor.session === this.session && result.revision === cursor.revision + 1
+        && result.revision === this.publishedRevision && result.revision === this.revision) {
+      await this.applyHistoryFocus(result.history.focus);
+    }
   }
 
   /** 撤销/重做后把选中态落到受影响对象上（删除类则落回第一个项目）。 */
@@ -1630,20 +1637,6 @@ class RuntimeStore {
       scope: "factory",
       action: { project, factory, action: { "set-strict-sink": { strict } } },
     });
-  }
-
-  /** 采纳建议：新增对应机制并设置主项（机器由兼容回退自动推断）。 */
-  async addSuggestion(candidate:{kind:string;name:string},destination?:MechanicScope,location?:Location):Promise<void>{
-    const scope:MechanicScope=destination??(this.selectedUniverseId!=null?{project:this.requireProject(),factory:this.selectedUniverseId,kind:'universe' as const}:this.requireFactory());
-    const kind=({recipe:'recipe',resource:'mining','item-fuel':'item-fuel','virtual-science':'virtual-science',generator:'generator','fusion-reactor':'fusion-reactor','fusion-generator':'fusion-generator'} as Record<string,import('./types').MechanicKind>)[candidate.kind];
-    if(!kind)throw new Error(`未知建议类型 ${candidate.kind}`);
-    const result=await this.send(scope.kind==='universe'?{scope:'universe',action:{project:scope.project,universe:scope.factory,action:{'add-local-mechanic':{location:location??this.universeAddLocation,kind}}}}:{scope:'factory',action:{project:scope.project,factory:scope.factory,action:{'mechanic-list':{add:{kind}}}}});
-    const id=result.created.mechanics.at(-1);if(id==null)return;
-    const commands=this.mechanicCommands(scope);
-    if(candidate.kind==='recipe')await commands.setRecipe(id,candidate.name);
-    else if(candidate.kind==='resource')await commands.setResource(id,candidate.name);
-    else if(candidate.kind==='generator'||candidate.kind==='fusion-generator'||candidate.kind==='fusion-reactor')await commands.setMachine(id,candidate.name);
-    else await commands.setItem(id,candidate.name);
   }
 
   /** 克隆工厂（整份追加为新工厂）。 */

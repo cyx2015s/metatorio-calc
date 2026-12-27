@@ -178,7 +178,7 @@ impl Edit<'_> {
             Selection::Keep => {}
             Selection::Enable(indices) => {
                 if let [i] = indices.as_slice() {
-                    self.row = Some((project, target, *i));
+                    self.row = Some((project, target, row::Row::Mechanic(*i)));
                 }
                 let w = &mut self.world.w;
                 for i in indices {

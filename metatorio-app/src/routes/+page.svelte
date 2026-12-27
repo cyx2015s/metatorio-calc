@@ -189,21 +189,24 @@
   let prefsOpen = $state(false);
   let milestonesOpen = $state(false);
   // 建议系统弹窗
-  let suggestions = $state<SuggestionsState | null>(null);
-
-  let suggestionGeneration = 0;
+  let suggestions = $state.raw<SuggestionsState | null>(null);
   async function openSuggestions(flow: DualVar, location?: Location) {
     if (!project || !actions) return;
-    const scope = { ...actions.commands.scope },
-      generation = ++suggestionGeneration;
-    suggestions = { flow, location, scope, items: [], loading: true };
+    const { scope } = actions.commands;
+    const request: SuggestionsState = {
+      flow, scope,
+      location: location ?? (scope.kind === "universe" ? runtime.universeAddLocation : undefined),
+      owner: runtime.settingsOwner,
+      expected: runtime.captureEdit(scope.project),
+      contextId: runtime.effectiveContextId,
+      items: [], loading: true,
+    };
+    suggestions = request;
     try {
-      const items = await suggest(flow, runtime.effectiveContextId);
-      if (generation === suggestionGeneration && suggestions)
-        suggestions = { flow, location, scope, items, loading: false };
+      const items = await suggest(flow, request.contextId);
+      if (suggestions === request) suggestions = { ...request, items, loading: false };
     } catch {
-      if (generation === suggestionGeneration && suggestions)
-        suggestions = { flow, location, scope, items: [], loading: false };
+      if (suggestions === request) suggestions = { ...request, loading: false };
     }
   }
 

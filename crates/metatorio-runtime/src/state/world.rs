@@ -194,15 +194,9 @@ impl DocumentWorld {
         scope_id(&self.w, self.project(p)?, s)
     }
 
-    pub(super) fn row_at(&self, (p, s, index): row::Address) -> Option<row::Row> {
-        let w = &self.w;
-        let id = *order::<MechanicId>(w, self.scope(p, s)?).get(index)?;
-        Some(match s {
-            AnalysisScope::Factory(_) => row::Row::Factory(index, MechanicEntry::read(w, id)),
-            AnalysisScope::Universe(_) => {
-                row::Row::Universe(index, crate::UniverseMechanicEntry::read(w, id))
-            }
-        })
+    pub(super) fn row_update(&self, key: row::Address, base: u64) -> Option<DocumentUpdate> {
+        let rows = read::ReadScope::at(self, self.scope(key.0, key.1)?);
+        row::update(rows, key, base)
     }
 
     fn ordered_nodes(&self) -> Vec<Entity> {

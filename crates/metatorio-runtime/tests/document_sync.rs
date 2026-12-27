@@ -185,6 +185,37 @@ fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) {
                 json!({"kind":"revision-only","base":old.revision()})
             );
         }
+        "scalar" => {
+            let project = &mut actual["projects"][0];
+            assert_eq!(update["project"], project["id"]);
+            let (table, owner, since) = if let Some(f) = update["scope"].get("factory") {
+                ("factories", f, stamps.factories[0].2)
+            } else {
+                (
+                    "universes",
+                    &update["scope"]["universe"],
+                    stamps.universes[0].2,
+                )
+            };
+            assert!(since > old.revision());
+            let scope = &mut project[table][0];
+            assert_eq!(&scope["id"], owner);
+            let cell = &update["cell"];
+            let (list, field) = match cell["kind"].as_str().unwrap() {
+                "amount" => ("targets", "amount"),
+                "penalty" => ("external_inputs", "penalty"),
+                "constant" => ("target_expressions", "constant"),
+                "coefficient" => ("target_expressions", "coefficient"),
+                _ => panic!("unknown scalar: {cell}"),
+            };
+            let mut row = &mut scope[list][cell["index"].as_u64().unwrap() as usize];
+            assert_eq!(row["id"], cell["id"]);
+            if field == "coefficient" {
+                row = &mut row["terms"][cell["term_index"].as_u64().unwrap() as usize];
+                assert_eq!(row["id"], cell["term"]);
+            }
+            row[field] = update["value"].clone();
+        }
         _ => {
             let project = &mut actual["projects"][0];
             assert_eq!(update["project"], project["id"]);
@@ -213,6 +244,165 @@ fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) {
     );
 }
 
+fn scalar_state() -> RuntimeState {
+    // Legacy duplicate leaf IDs still select the first sibling with that ID.
+    let scope = |id, located: bool| {
+        let flow = |name: &str| {
+            if located {
+                json!({"location":{"kind":"space"},"flow":name})
+            } else {
+                json!(name)
+            }
+        };
+        json!({
+            "id":id,
+            "targets":[{"id":7,"flow":flow("Heat")},{"id":8,"flow":flow("Electricity")},{"id":8,"flow":flow("Heat"),"amount":7}],
+            "external_inputs":[{"id":5,"flow":flow("Heat"),"penalty":1},{"id":6,"flow":flow("Electricity"),"penalty":3}],
+            "target_expressions":[{"id":11},{"id":12,"terms":[
+                {"id":13,"flow":flow("Heat")},{"id":14,"flow":flow("Electricity")},{"id":14,"flow":flow("Heat")}
+            ]},{"id":12,"constant":12}]
+        })
+    };
+    RuntimeState::new(
+        serde_json::from_value(json!({"projects":[{
+            "id":1,"factories":[scope(2,false)],"universes":[scope(3,true)]
+        }]}))
+        .unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn scalar_cells_match_full_publication_for_both_scopes_and_history() {
+    let project = ProjectId(1);
+    let here = |action| AppMessage::Factory {
+        project,
+        factory: FactoryId(2),
+        action,
+    };
+    let there = |action| AppMessage::Universe {
+        project,
+        universe: UniverseId(3),
+        action,
+    };
+    let target = TargetId(8);
+    let input = ExternalInputId(6);
+    let expression = TargetExpressionId(12);
+    let term = TargetTermId(14);
+    let mut s = scalar_state();
+    for message in [
+        here(FactoryAction::Target(TargetAction::SetAmount {
+            target,
+            amount: 2.5,
+        })),
+        there(UniverseAction::SetTargetAmount {
+            target,
+            amount: 2.5,
+        }),
+        here(FactoryAction::ExternalInput(
+            ExternalInputAction::SetPenalty {
+                input,
+                penalty: 0.0,
+            },
+        )),
+        there(UniverseAction::SetExternalInputPenalty {
+            input,
+            penalty: 0.0,
+        }),
+        here(FactoryAction::TargetExpression(
+            TargetExpressionAction::SetConstant {
+                expression,
+                constant: 0.0,
+            },
+        )),
+        there(UniverseAction::SetTargetExpressionConstant {
+            expression,
+            constant: 0.0,
+        }),
+        here(FactoryAction::TargetExpression(
+            TargetExpressionAction::SetTermCoefficient {
+                expression,
+                term,
+                coefficient: -2.0,
+            },
+        )),
+        there(UniverseAction::SetTargetExpressionTermCoefficient {
+            expression,
+            term,
+            coefficient: -2.0,
+        }),
+    ] {
+        let before = s.read_snapshot();
+        assert!(s.dispatch(message.clone()).unwrap().changed);
+        verify(&s, &before, "scalar");
+        let changed = s.read_snapshot();
+        assert!(!s.dispatch(message).unwrap().changed);
+        verify(&s, &changed, "current");
+        s.undo().unwrap();
+        verify(&s, &changed, "scalar");
+        let undone = s.read_snapshot();
+        s.redo().unwrap();
+        verify(&s, &undone, "scalar");
+        verify(&s, &before, "full");
+    }
+}
+
+#[test]
+fn pinned_scalar_combines_only_the_same_address_across_missed_commits() {
+    let price = |penalty| AppMessage::Universe {
+        project: ProjectId(1),
+        universe: UniverseId(3),
+        action: UniverseAction::SetExternalInputPenalty {
+            input: ExternalInputId(6),
+            penalty,
+        },
+    };
+    let mut r = Runtime::new();
+    r.state = scalar_state();
+    let base = r.state.read_snapshot();
+    r.state.dispatch(price(9.0)).unwrap();
+    let pinned = r.sync_task(Some(base.revision()));
+    annotate(&mut r.state, 1);
+    r.state.dispatch(price(3.0)).unwrap();
+    verify(&r.state, &base, "scalar"); // A → B → A still invalidates earlier results
+    assert_eq!(
+        serde_json::to_value(pinned()).unwrap()["update"]["value"],
+        9.0
+    );
+    let latest = r.state.read_snapshot();
+    for _ in 0..3 {
+        r.state.undo().unwrap();
+    }
+    verify(&r.state, &latest, "scalar");
+    let fresh = r.state.read_snapshot();
+    r.state.dispatch(price(11.0)).unwrap();
+    verify(&r.state, &latest, "full"); // dropped branch
+    r.state
+        .dispatch(AppMessage::Universe {
+            project: ProjectId(1),
+            universe: UniverseId(3),
+            action: UniverseAction::SetTargetAmount {
+                target: TargetId(8),
+                amount: 3.0,
+            },
+        })
+        .unwrap();
+    verify(&r.state, &fresh, "full");
+    let fresh = r.state.read_snapshot();
+    r.state
+        .dispatch(AppMessage::Universe {
+            project: ProjectId(1),
+            universe: UniverseId(3),
+            action: UniverseAction::ReorderExternalInput {
+                input: ExternalInputId(6),
+                position: 0,
+            },
+        })
+        .unwrap();
+    r.state.dispatch(price(4.0)).unwrap();
+    verify(&r.state, &fresh, "full");
+}
+
 #[test]
 fn either_scope_and_history_navigation_match_fresh_snapshots() {
     let mut s = state(3);
@@ -234,10 +424,10 @@ fn either_scope_and_history_navigation_match_fresh_snapshots() {
     s.dispatch(AppMessage::Universe {
         project: ProjectId(1),
         universe: UniverseId(3),
-        action: UniverseAction::SetMechanicEnabled {
+        action: UniverseAction::MechanicList(MechanicListAction::SetEnabled {
             mechanic: MechanicId(4),
             enabled: false,
-        },
+        }),
     })
     .unwrap();
     verify(&s, &redone, "universe-row");
@@ -330,10 +520,10 @@ fn structural_changes_and_simultaneous_edits_cannot_be_lost() {
         AppMessage::Universe {
             project: ProjectId(1),
             universe: UniverseId(3),
-            action: UniverseAction::SetMechanicEnabled {
+            action: UniverseAction::MechanicList(MechanicListAction::SetEnabled {
                 mechanic: MechanicId(4),
                 enabled: false,
-            },
+            }),
         },
     ] {
         let mut s = seed.clone();
@@ -489,10 +679,10 @@ fn session_edits_can_bridge_one_row_but_not_a_different_row_or_structure() {
     s.dispatch(AppMessage::Universe {
         project: ProjectId(1),
         universe: UniverseId(3),
-        action: UniverseAction::SetMechanicEnabled {
+        action: UniverseAction::MechanicList(MechanicListAction::SetEnabled {
             mechanic: MechanicId(4),
             enabled: false,
-        },
+        }),
     })
     .unwrap();
     annotate(&mut s, 6);
@@ -606,14 +796,14 @@ fn reversible_rows_match_full_checkpoints_across_eviction_and_branches() {
                         10 => AppMessage::Universe {
                             project: p,
                             universe,
-                            action: UniverseAction::SetMechanicEnabled {
+                            action: UniverseAction::MechanicList(MechanicListAction::SetEnabled {
                                 mechanic: MechanicId(4),
                                 enabled: !view
                                     .scope(p, AnalysisScope::Universe(universe))
                                     .unwrap()
                                     .row(0)
                                     .enabled,
-                            },
+                            }),
                         },
                         _ => enabled(mechanic.0, !row.enabled),
                     };

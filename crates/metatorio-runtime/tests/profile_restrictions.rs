@@ -146,7 +146,9 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
             key,
         );
         reject(
-            rt.dispatch(universe(UniverseAction::CloneMechanic { mechanic: LOCAL })),
+            rt.dispatch(universe(UniverseAction::MechanicList(
+                MechanicListAction::Clone { mechanic: LOCAL },
+            ))),
             key,
         );
         assert_eq!(rt.state, before);
@@ -181,10 +183,12 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
             key,
         );
         reject(
-            rt.dispatch(universe(UniverseAction::SetMechanicEnabled {
-                mechanic: LOCAL,
-                enabled: true,
-            })),
+            rt.dispatch(universe(UniverseAction::MechanicList(
+                MechanicListAction::SetEnabled {
+                    mechanic: LOCAL,
+                    enabled: true,
+                },
+            ))),
             key,
         );
         let edit = |row: &Value| {
@@ -208,10 +212,12 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
         reject(rt.dispatch(edit(&stale)), key);
         assert_eq!(rt.state, disabled);
         rt.dispatch(edit(&recipe("assemble", "upgraded"))).unwrap();
-        rt.dispatch(universe(UniverseAction::SetMechanicEnabled {
-            mechanic: LOCAL,
-            enabled: true,
-        }))
+        rt.dispatch(universe(UniverseAction::MechanicList(
+            MechanicListAction::SetEnabled {
+                mechanic: LOCAL,
+                enabled: true,
+            },
+        )))
         .unwrap();
         assert!(
             rt.machine_review_snapshot(P, Universe(U))

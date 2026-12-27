@@ -1,41 +1,71 @@
-//! An exact row address for adjacent IPC deltas. Re-read the published
-//! component values instead of storing a second copy of either payload.
-use super::{AnalysisScope, MechanicId, ProjectId, sync};
-use crate::{MechanicEntry, UniverseMechanicEntry};
+//! History stores an address. The value always comes from the committed
+//! frame, even when an undo crosses several edits to the same cell.
+use super::{AnalysisScope, DocumentCell, DocumentUpdate, MechanicId, ProjectId, read::ReadScope};
 
-// A delta is emitted only if the ID at this exact position is unchanged.
-// Old files can contain two occurrences of an ID in one scope.
-pub(super) type Address = (ProjectId, AnalysisScope, usize);
+pub(super) type Address = (ProjectId, AnalysisScope, Row);
 pub(super) type Key = (ProjectId, AnalysisScope, MechanicId);
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Row {
-    Factory(usize, MechanicEntry),
-    Universe(usize, UniverseMechanicEntry),
+    Mechanic(usize),
+    Scalar(DocumentCell),
 }
-impl Row {
-    pub(super) fn update(self, key: Address, base: u64) -> sync::DocumentUpdate {
-        let (project, scope, _) = key;
-        match (scope, self) {
-            (AnalysisScope::Factory(factory), Self::Factory(index, entry)) => {
-                sync::DocumentUpdate::FactoryRow {
-                    base,
-                    project,
-                    factory,
-                    index,
-                    entry,
+
+pub(super) fn update(
+    rows: ReadScope<'_>,
+    (project, scope, row): Address,
+    base: u64,
+) -> Option<DocumentUpdate> {
+    Some(match row {
+        Row::Mechanic(index) => match scope {
+            AnalysisScope::Factory(factory) => DocumentUpdate::FactoryRow {
+                base,
+                project,
+                factory,
+                index,
+                entry: rows.factory_entry(index)?,
+            },
+            AnalysisScope::Universe(universe) => DocumentUpdate::UniverseRow {
+                base,
+                project,
+                universe,
+                index,
+                entry: rows.universe_entry(index)?,
+            },
+        },
+        Row::Scalar(cell) => {
+            let value = match cell {
+                DocumentCell::Amount { index, id } if rows.target_id(index)? == id => {
+                    rows.target(index).2
                 }
-            }
-            (AnalysisScope::Universe(universe), Self::Universe(index, entry)) => {
-                sync::DocumentUpdate::UniverseRow {
-                    base,
-                    project,
-                    universe,
-                    index,
-                    entry,
+                DocumentCell::Penalty { index, id } if rows.external_input_id(index)? == id => {
+                    rows.external_input(index).2
                 }
+                DocumentCell::Constant { index, id } if rows.expression_id(index)? == id => {
+                    rows.expression_constant(index)?
+                }
+                DocumentCell::Coefficient {
+                    index,
+                    id,
+                    term_index,
+                    term,
+                } if rows.expression_id(index)? == id
+                    && rows.term_id(index, term_index)? == term =>
+                {
+                    rows.terms(index).nth(term_index)?.2
+                }
+                _ => return None,
+            };
+            if !value.is_finite() {
+                return None;
             }
-            _ => unreachable!("row address changed across a nonstructural edit"),
+            DocumentUpdate::Scalar {
+                base,
+                project,
+                scope,
+                cell,
+                value,
+            }
         }
-    }
+    })
 }

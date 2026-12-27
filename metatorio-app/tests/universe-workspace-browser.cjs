@@ -36,7 +36,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      ctx.fillRect(0,0,64,64);ctx.fillStyle='#fff';ctx.font='bold 14px sans-serif';ctx.fillText(args.name.slice(0,3),6,35);
      return Array.from(atob(canvas.toDataURL().split(',')[1]),c=>c.charCodeAt(0));
     }
-    if(command==='suggest')return [{kind:'recipe',name:'iron-plate',role:'producer'}];
+    if(command==='suggest')return [{kind:'recipe',name:'iron-plate',role:'producer',initial:{'set-recipe':{id:'iron-plate',quality:'normal'}}}];
     if(command==='solve_universe' ||command==='auto_plan_universe') {
      window.__universeSolves++;
      if(command==='auto_plan_universe'&&!u.mechanics.some(e=>e.id===104)){u.mechanics.push(local(104,planet('nauvis')));inputs=++revision;}
@@ -47,7 +47,12 @@ withBrowser({ port: 5214 }, async (browser, url) => {
     if(command==='dispatch'&&args.message.scope==='universe'){
      const message=JSON.parse(JSON.stringify(args.message)),a=message.action.action;window.__universeWrites.push(message);const created=[];
      for(const type of ['rocket-export','orbital-drop']) if(a[`add-${type}`]){const entry={id:next++,enabled:true,mechanic:{type,...a[`add-${type}`]}};created.push(entry.id);u.mechanics.push(entry);}
-     if(a['add-local-mechanic']){const entry=local(next++,a['add-local-mechanic'].location);created.push(entry.id);u.mechanics.push(entry);}
+     const list=a['mechanic-list'];
+     if(list?.add){
+      const {location,initial}=list.add, entry=local(next++,location);
+      if(initial)entry.mechanic.mechanic.recipe=initial['set-recipe'];
+      created.push(entry.id);u.mechanics.push(entry);
+     }
      if(a['reorder-external-input']){const v=a['reorder-external-input'],i=u.external_inputs.findIndex(e=>e.id===v.input);u.external_inputs.splice(v.position,0,...u.external_inputs.splice(i,1));}
      const findInput=flow=>u.external_inputs.find(i=>JSON.stringify(i.flow)===JSON.stringify(flow));
      if(a['add-external-input']){
@@ -68,10 +73,12 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      }
      if(a['remove-external-input'])u.external_inputs=u.external_inputs.filter(i=>i.id!==a['remove-external-input'].input);
      const find=id=>u.mechanics.find(e=>e.id===id);
-     if(a['set-mechanic-enabled']){const v=a['set-mechanic-enabled'];find(v.mechanic).enabled=v.enabled;}
+     if(list?.['set-enabled']){const v=list['set-enabled'];find(v.mechanic).enabled=v.enabled;}
      if(a['set-mechanic-location']){const v=a['set-mechanic-location'];find(v.mechanic).mechanic.location=v.location;}
-     if(a['clone-mechanic']){const e=structuredClone(find(a['clone-mechanic'].mechanic));e.id=next++;u.mechanics.push(e);}
-     if(a['remove-mechanic'])u.mechanics=u.mechanics.filter(e=>e.id!==a['remove-mechanic'].mechanic);
+     if(list?.clone){const e=structuredClone(find(list.clone.mechanic));e.id=next++;u.mechanics.push(e);}
+     if(list?.remove)u.mechanics=u.mechanics.filter(e=>e.id!==list.remove.mechanic);
+     if(list?.reorder){const {mechanic,position}=list.reorder;u.mechanics.splice(position,0,...u.mechanics.splice(u.mechanics.findIndex(e=>e.id===mechanic),1));}
+     if(list?.['set-order'])u.mechanics=list['set-order'].mechanics.map(find);
      if(a.mechanic){
       const located=find(a.mechanic.mechanic).mechanic, row=located.type==='local'?located.mechanic:located, edit=a.mechanic.action;
       if(edit['set-recipe'])row.recipe=edit['set-recipe'];
@@ -86,7 +93,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      if(a['set-target-expression-term-flow']){const v=a['set-target-expression-term-flow'];u.target_expressions.find(e=>e.id===v.expression).terms.find(t=>t.id===v.term).flow=v.flow;}
      if(a['reorder-target-expression-term']){const v=a['reorder-target-expression-term'],e=u.target_expressions.find(e=>e.id===v.expression),i=e.terms.findIndex(t=>t.id===v.term);e.terms.splice(v.position,0,...e.terms.splice(i,1));}
      if(a['add-target'])u.targets.push({id:next++,flow:a['add-target'].flow,amount:a['add-target'].amount});
-     const orderOnly=Object.keys(a).some(k=>k.startsWith('reorder-'));
+     const orderOnly=Object.keys(a).some(k=>k.startsWith('reorder-'))||list?.reorder||list?.['set-order'];
      ++revision;
      if(!orderOnly)inputs=revision;
      return {revision,changed:true,created:{mechanics:created,external_inputs:[]},universe_solve:orderOnly?undefined:await window.__TAURI_INTERNALS__.invoke('solve_universe'),commands:[],history:{can_undo:true,can_redo:false}};
@@ -201,7 +208,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await page.keyboard.press('Escape');
   const solvesBefore=await page.evaluate(()=>window.__universeSolves);
   await card.getByRole('switch').click();
-  await waitFor(async()=>page.evaluate(()=>window.__universeWrites.some(w=>w.action.action['set-mechanic-enabled'])));
+  await waitFor(async()=>page.evaluate(()=>window.__universeWrites.some(w=>w.action.action['mechanic-list']?.['set-enabled'])));
   await page.waitForTimeout(250);assert.equal(await page.evaluate(()=>window.__universeSolves),solvesBefore+1,'backend dispatch supplies result without timer-based duplicate solve');
   await card.getByRole('button',{name:'机制地点',exact:true}).click();await page.getByRole('dialog',{name:'机制地点',exact:true}).getByRole('button',{name:'fulgora',exact:true}).click();
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].mechanics[0].mechanic.location.name==='fulgora'));
@@ -324,10 +331,13 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await page.getByRole('button',{name:'列表',exact:true}).click();
   assert.equal(await page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].factories)),before);
   await page.locator('.targets-panel .row-item').first().locator('.hover-icon').first().click({button:'right'});
+  const beforeSuggestion=await page.evaluate(()=>window.__universeWrites.length);
   await page.getByRole('button',{name:'添加',exact:true}).click();
-  await waitFor(async()=>page.evaluate(()=>window.__universeWrites.some(w=>w.action.action['add-local-mechanic'])));
+  await waitFor(async()=>page.evaluate(()=>window.__universeWrites.some(w=>w.action.action['mechanic-list']?.add?.initial)));
   assert.equal(await page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].mechanics.at(-1).mechanic.location.kind),'space');
   await page.getByRole('button',{name:'✓ 已添加',exact:true}).waitFor();
+  assert.deepEqual(await page.evaluate(n=>window.__universeWrites.slice(n).map(w=>w.action.action),beforeSuggestion),
+    [{'mechanic-list':{add:{kind:'recipe',location:{kind:'space'},initial:{'set-recipe':{id:'iron-plate',quality:'normal'}}}}}]);
   await page.getByRole('button',{name:'关闭',exact:true}).click();
   // Stage 2 cross-view verification: universe scope strip filters both list & network, and SolvePanel traces flows.
   const scopeStrip = page.getByRole('group', { name: '宇宙星球快速筛选', exact: true });

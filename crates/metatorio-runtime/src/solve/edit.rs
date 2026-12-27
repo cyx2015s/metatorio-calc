@@ -3,7 +3,6 @@
 use super::{Runtime, WorkspaceId};
 use crate::{AppMessage, Diagnostic, DispatchResult, ProjectId};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use std::{
     hash::{BuildHasher, RandomState},
     sync::{
@@ -27,16 +26,18 @@ impl Default for Session {
     }
 }
 
-/// Capture this with the values shown to the user, before any async work.
-/// Submit the original guard unchanged, even if a newer snapshot arrived.
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct EditGuard {
-    pub session: String,
-    pub project: ProjectId,
-    pub revision: u64,
-    pub context_generation: u64,
+metatorio_json::json_record! {
+    /// Capture this with the values shown to the user, before any async work.
+    /// Submit the original guard unchanged, even if a newer snapshot arrived.
+    #[cfg_attr(feature = "specta", derive(specta::Type))]
+    #[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
+    #[schemars(deny_unknown_fields)]
+    pub struct EditGuard {
+        pub session: String,
+        pub project: ProjectId,
+        pub revision: u64,
+        pub context_generation: u64,
+    }
 }
 
 impl Runtime {
@@ -55,6 +56,18 @@ impl Runtime {
         static PROCESS: LazyLock<u64> = LazyLock::new(|| RandomState::new().hash_one(0u8));
         let WorkspaceId { host, world } = self.workspace_id();
         format!("{:016x}-{host}-{world}", *PROCESS)
+    }
+
+    /// Undo and redo depend on the entire history, including changes in other
+    /// projects. The last project may already be gone.
+    pub fn check_history_cursor(&self, session: &str, revision: u64) -> Result<(), Diagnostic> {
+        if self.state.revision != revision || self.wire_session() != session {
+            return Err(Diagnostic::new(
+                "stale-edit",
+                "撤销或重做记录已更改，请核对最新记录后重试",
+            ));
+        }
+        Ok(())
     }
 
     /// All guards refer to committed versions in this runtime.

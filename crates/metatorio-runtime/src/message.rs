@@ -202,12 +202,6 @@ pub enum ApplicationAction {
     DeleteContext {
         id: String,
     },
-    /// **未实现**（三条更新动作）：reducer 会发出对应的 `RuntimeCommand`，但
-    /// app 层没有实现——GUI 的自动更新走前端 `@tauri-apps/plugin-updater`。
-    /// 调用会拿到明确的「未实现」错误，而不是静默成功。
-    CheckForUpdate,
-    InstallUpdate,
-    RestartAfterUpdate,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -467,14 +461,8 @@ pub enum UniverseAction {
         term: TargetTermId,
         position: usize,
     },
-    CloneMechanic {
-        mechanic: MechanicId,
-    },
-    /// 添加一个本地机制；实际机制由 `kind.default_mechanic()` 生成。
-    AddLocalMechanic {
-        location: Location,
-        kind: crate::document::MechanicKind,
-    },
+    /// 与普通工厂共用相同的行身份、排序与编辑历史。
+    MechanicList(MechanicListAction),
     /// 添加一个星球 -> 太空的火箭发运。
     AddRocketExport {
         location: Location,
@@ -484,17 +472,6 @@ pub enum UniverseAction {
     AddOrbitalDrop {
         location: Location,
         item: IdWithQuality,
-    },
-    RemoveMechanic {
-        mechanic: MechanicId,
-    },
-    ReorderMechanic {
-        mechanic: MechanicId,
-        position: usize,
-    },
-    SetMechanicEnabled {
-        mechanic: MechanicId,
-        enabled: bool,
     },
     SetStrictSource {
         strict: bool,
@@ -688,28 +665,25 @@ pub enum ExternalInputAction {
         input: ExternalInputId,
         position: usize,
     },
-    /// **未实现**：reducer 会发出 `ReplaceExternalInputs` 命令，app 层没有实现
-    /// （GUI 的「隐式来源」走只读的 `implicit_sources` 命令 + `external-input`
-    /// 消息）。调用会拿到明确的「未实现」错误。
-    ReplaceFromLocation {
-        location: ExternalLocation,
-    },
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum ExternalLocation {
-    Planet(String),
-    Surface(String),
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum MechanicListAction {
+    /// Initial selection uses the same role checks and machine preferences
+    /// as an edit. The new entity has no independently publishable blank state.
     Add {
         kind: MechanicKind,
+        /// Required for a local row in a universe, absent in ordinary factories.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        location: Option<Location>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        initial: Option<MechanicAction>,
+    },
+    /// One exact permutation, used when dragging a merged group.
+    SetOrder {
+        mechanics: Vec<MechanicId>,
     },
     Remove {
         mechanic: MechanicId,
@@ -725,6 +699,25 @@ pub enum MechanicListAction {
         mechanic: MechanicId,
         enabled: bool,
     },
+}
+
+impl MechanicListAction {
+    pub fn add(kind: MechanicKind) -> Self {
+        Self::Add {
+            kind,
+            location: None,
+            initial: None,
+        }
+    }
+
+    pub(crate) fn row(&self) -> Option<MechanicId> {
+        match self {
+            Self::Remove { mechanic }
+            | Self::Clone { mechanic }
+            | Self::SetEnabled { mechanic, .. } => Some(*mechanic),
+            Self::Add { .. } | Self::Reorder { .. } | Self::SetOrder { .. } => None,
+        }
+    }
 }
 
 /// 温度（℃）。传 null 恢复该字段的默认行为，不得省略要编辑的字段。
@@ -1014,21 +1007,8 @@ pub enum PlanningAction {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FlowAction {
-    AddToTarget {
-        flow: DualVar,
-        amount: f64,
-    },
-    AddToExternalInput {
-        flow: DualVar,
-        penalty: f64,
-    },
-    /// **未实现**：reducer 会发出 `RequestSuggestions` 命令，但 app 层没有实现
-    /// （GUI 的「建议」面板走只读的 `suggest` 命令，返回候选后由前端用
-    /// `mechanic-list` 消息落地）。调用会拿到明确的「未实现」错误。
-    RequestSuggestions {
-        flow: DualVar,
-        amount: f64,
-    },
+    AddToTarget { flow: DualVar, amount: f64 },
+    AddToExternalInput { flow: DualVar, penalty: f64 },
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -1120,25 +1100,6 @@ pub enum RuntimeCommand {
     },
     CloseProject {
         project: ProjectId,
-    },
-    /// 以下三条命令**已在 reducer 中声明但 app 层未实现**（`execute_command`
-    /// 返回明确的「未实现」错误）：更新三连由前端 updater 插件承担，
-    /// `ReplaceExternalInputs` / `RequestSuggestions` 的等效能力由只读命令
-    /// `implicit_sources` / `suggest` 提供。保留变体是为了让协议不自相矛盾地
-    /// 假装支持，同时给 headless 模式留接口。
-    CheckForUpdate,
-    InstallUpdate,
-    RestartAfterUpdate,
-    ReplaceExternalInputs {
-        project: ProjectId,
-        factory: FactoryId,
-        location: ExternalLocation,
-    },
-    RequestSuggestions {
-        project: ProjectId,
-        factory: FactoryId,
-        flow: DualVar,
-        amount: f64,
     },
     Cleanup {
         project: ProjectId,

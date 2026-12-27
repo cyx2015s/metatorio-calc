@@ -217,7 +217,10 @@ fn universe_editor_commands_clone_and_transfer_edits_are_undoable_and_scoped() {
         &mut runtime,
         json!({"mechanic":{"mechanic":m,"action":{"set-item":{"id":"copper","quality":"normal"}}}}),
     );
-    send(&mut runtime, json!({"clone-mechanic":{"mechanic":m}}));
+    send(
+        &mut runtime,
+        json!({"mechanic-list":{"clone":{"mechanic":m}}}),
+    );
     let entries = runtime.state.read_scope(p, scope).unwrap();
     assert_eq!(entries.len(), 2);
     let (first, second) = (entries.row(0), entries.row(1));

@@ -5,7 +5,6 @@ const { seed } = require('./mechanic-layout.cjs');
 withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, url) => {
   const page = await browser.newPage({viewport: {width: 1280, height: 800}});
   const errors = [];
-  page.setDefaultTimeout(7000);
   page.on('pageerror', e => errors.push(String(e)));
   await seed(page, 2);
   await page.addInitScript(() => {
@@ -33,6 +32,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
       if (command === 'suggest') {
         return Array.from({length: 14}, (_, i) => ({
           kind: 'recipe', role: 'producer', name: i ? 'variant-' + i : 'iron-plate',
+          initial: {'set-recipe': {id: i ? 'variant-' + i : 'iron-plate', quality: 'normal'}},
         }));
       }
       const result = await invoke(command, args);
@@ -93,6 +93,10 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
     };
   });
   await page.goto(url);
+  // Wait for startup IPC before timing interactions. Vite compiles the page
+  // lazily, and a cold dev server can still be loading the module graph.
+  await page.waitForFunction(() => window.__layoutCalls?.some(c => c.command === 'take_project_open_requests'));
+  page.setDefaultTimeout(7000);
   const start = page.getByRole('region', {name: '开始规划'});
   const results = page.locator('.solve-panel');
   const plan = start.getByRole('button', {name: '自动规划', exact: true});

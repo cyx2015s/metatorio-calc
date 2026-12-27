@@ -4192,9 +4192,7 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project: project_id,
                 factory: factory_id,
-                action: FactoryAction::MechanicList(MechanicListAction::Add {
-                    kind: MechanicKind::Recipe,
-                }),
+                action: FactoryAction::MechanicList(MechanicListAction::add(MechanicKind::Recipe)),
             })
             .unwrap();
         let mechanic_id = factory_rows(&runtime, project_id, factory_id).row(0).id;
@@ -4283,9 +4281,9 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::MechanicList(MechanicListAction::Add {
-                    kind: crate::document::MechanicKind::Recipe,
-                }),
+                action: FactoryAction::MechanicList(MechanicListAction::add(
+                    crate::document::MechanicKind::Recipe,
+                )),
             })
             .unwrap();
         let mechanic = factory_rows(&runtime, project, factory).row(0).id;
@@ -4387,9 +4385,7 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::MechanicList(MechanicListAction::Add {
-                    kind: MechanicKind::Recipe,
-                }),
+                action: FactoryAction::MechanicList(MechanicListAction::add(MechanicKind::Recipe)),
             })
             .unwrap();
         let mechanic = factory_rows(&runtime, project, factory).row(0).id;
@@ -4675,9 +4671,7 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::MechanicList(MechanicListAction::Add {
-                    kind: MechanicKind::Recipe,
-                }),
+                action: FactoryAction::MechanicList(MechanicListAction::add(MechanicKind::Recipe)),
             })
             .unwrap();
         let mechanic = factory_rows(&runtime, project, factory).row(0).id;
@@ -4881,9 +4875,7 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory: planned,
-                action: FactoryAction::MechanicList(MechanicListAction::Add {
-                    kind: MechanicKind::Recipe,
-                }),
+                action: FactoryAction::MechanicList(MechanicListAction::add(MechanicKind::Recipe)),
             })
             .unwrap();
         assert!(
@@ -4912,9 +4904,7 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::MechanicList(MechanicListAction::Add {
-                    kind: MechanicKind::Recipe,
-                }),
+                action: FactoryAction::MechanicList(MechanicListAction::add(MechanicKind::Recipe)),
             })
             .unwrap();
         let mechanic = factory_rows(&runtime, project, factory).row(0).id;
@@ -5441,7 +5431,7 @@ mod tests {
             }
         )));
         assert!(!message_affects_accessibility(&AppMessage::Application(
-            ApplicationAction::InstallUpdate
+            ApplicationAction::SaveProject { project }
         )));
     }
 

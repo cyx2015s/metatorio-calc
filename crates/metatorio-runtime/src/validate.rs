@@ -177,10 +177,8 @@ fn validate_universe(
     use crate::message::UniverseAction;
     match action {
         UniverseAction::SetBudgets { budgets, .. } => validate_budgets(store, budgets, true),
-        UniverseAction::AddLocalMechanic { location, .. }
-        | UniverseAction::SetMechanicLocation { location, .. } => {
-            validate_location(store, location)
-        }
+        UniverseAction::MechanicList(action) => validate_list(store, action, true),
+        UniverseAction::SetMechanicLocation { location, .. } => validate_location(store, location),
         UniverseAction::AddRocketExport { location, item }
         | UniverseAction::AddOrbitalDrop { location, item } => {
             validate_location(store, location)?;
@@ -520,6 +518,7 @@ fn validate_factory(store: &PrototypeStore, action: &FactoryAction) -> Result<()
             },
             FactoryContextAction::SetDebug { .. } => Ok(()),
         },
+        FactoryAction::MechanicList(action) => validate_list(store, action, false),
         FactoryAction::Mechanic { action, .. } => validate_mechanic(store, action),
         FactoryAction::ReplaceMechanic(row) => row
             .fields
@@ -551,9 +550,6 @@ fn validate_factory(store: &PrototypeStore, action: &FactoryAction) -> Result<()
             FlowAction::AddToTarget { flow, .. } | FlowAction::AddToExternalInput { flow, .. } => {
                 require_flow(store, flow)
             }
-            // `RequestSuggestions` 是**未实现**的变体：让 app 层报「未实现」更有用，
-            // 不必先在这里判名字（schema 里也自述了这一点）。
-            FlowAction::RequestSuggestions { .. } => Ok(()),
         },
         _ => Ok(()),
     }
@@ -628,6 +624,28 @@ pub(crate) fn validate_heat_temperature(
         return Err(RuntimeError::InvalidValue(format!(
             "供热温度必须高于 {floor} ℃"
         )));
+    }
+    Ok(())
+}
+
+fn validate_list(
+    store: &PrototypeStore,
+    action: &crate::MechanicListAction,
+    located: bool,
+) -> Result<(), RuntimeError> {
+    if let crate::MechanicListAction::Add {
+        initial, location, ..
+    } = action
+    {
+        if located != location.is_some() {
+            return Err(RuntimeError::InvalidOperation("机制地点与工厂类型不匹配"));
+        }
+        if let Some(location) = location {
+            validate_location(store, location)?;
+        }
+        if let Some(field) = initial {
+            validate_mechanic(store, field)?;
+        }
     }
     Ok(())
 }

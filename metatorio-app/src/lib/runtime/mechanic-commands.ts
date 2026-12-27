@@ -3,7 +3,7 @@ import { mechanicView } from '../mechanics/located.ts';
 import type { TemperatureEdit_Serialize as TemperatureEdit } from './bindings';
 import type {
   AppMessage, DispatchResult, FactoryAction, FactoryDocument, FactoryId, Location, MechanicAction,
-  MechanicId, MechanicKind, ModuleAction, ProjectId, UniverseAction, UniverseDocument,
+  MechanicId, MechanicKind, ModuleAction, ProjectId, UniverseDocument,
 } from './types';
 
 type MechanicMutation = Extract<FactoryAction,
@@ -33,23 +33,10 @@ export class MechanicCommands {
     if (kind === 'universe') {
       return this.host.send({
         scope: 'universe',
-        action: { project, universe: factory, action: this.universeAction(action) },
+        action: { project, universe: factory, action },
       });
     }
     return this.host.send({ scope: 'factory', action: { project, factory, action } });
-  }
-
-  /** Only list operations differ between ordinary and universe factories. */
-  private universeAction(action: MechanicMutation): UniverseAction {
-    if ('mechanic-list' in action) {
-      const list = action['mechanic-list'];
-      if ('add' in list) return { 'add-local-mechanic': { location: this.host.universeAddLocation(), kind: list.add.kind } };
-      if ('clone' in list) return { 'clone-mechanic': list.clone };
-      if ('remove' in list) return { 'remove-mechanic': list.remove };
-      if ('reorder' in list) return { 'reorder-mechanic': list.reorder };
-      return { 'set-mechanic-enabled': list['set-enabled'] };
-    }
-    return action;
   }
 
   async cleanup(action: import('./types').CleanupAction): Promise<void> {
@@ -60,8 +47,13 @@ export class MechanicCommands {
     await this.send({ "mechanic-list": { clone: { mechanic } } });
   }
 
-  async addMechanic(kind: MechanicKind): Promise<MechanicId | undefined> {
-    const result = await this.send({ "mechanic-list": { add: { kind } } });
+  async addMechanic(kind: MechanicKind, initial?: MechanicAction, location?: Location): Promise<MechanicId | undefined> {
+    const add = {
+      kind,
+      ...(initial ? { initial } : {}),
+      ...(this.scope.kind === "universe" ? { location: location ?? this.host.universeAddLocation() } : {}),
+    };
+    const result = await this.send({ "mechanic-list": { add } });
     return result.created.mechanics[0];
   }
 
@@ -76,7 +68,8 @@ export class MechanicCommands {
 
   reorderMechanics(order: MechanicId[]): Promise<void> {
     return reorderIds(order, () => this.host.getFactory(this.scope)?.mechanics ?? [],
-      (mechanic, position) => this.reorderMechanic(mechanic, position));
+      (mechanic, position) => this.reorderMechanic(mechanic, position),
+      mechanics => this.send({ "mechanic-list": { "set-order": { mechanics } } }));
   }
 
   async setMechanicEnabled(mechanic: MechanicId, enabled: boolean): Promise<void> {

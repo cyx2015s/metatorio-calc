@@ -673,10 +673,10 @@ fn two_enabled_aliases_need_distinct_ids_but_file_import_repairs_them() {
     rt.dispatch(AppMessage::Universe {
         project: PROJECT,
         universe: UNIVERSE,
-        action: UniverseAction::SetMechanicEnabled {
+        action: UniverseAction::MechanicList(metatorio_runtime::MechanicListAction::SetEnabled {
             mechanic: MechanicId(0),
             enabled: false,
-        },
+        }),
     })
     .unwrap();
     let enabled = rt.solve_universe(PROJECT, UNIVERSE).unwrap();

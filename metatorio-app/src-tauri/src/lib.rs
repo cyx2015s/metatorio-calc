@@ -238,9 +238,9 @@ fn prototype_detail(
 async fn dispatch(
     host: HostState<'_>,
     message: AppMessage,
-    expected: Option<metatorio_runtime::EditGuard>,
+    expected: Option<metatorio_shell::app::DispatchGuard>,
 ) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
-    metatorio_shell::app::dispatch_edit(&host_of(&host), expected, message).await
+    metatorio_shell::app::dispatch_desktop(&host_of(&host), expected, message).await
 }
 
 #[tauri::command]
