@@ -609,6 +609,7 @@
   }
 
   function onKeydown(event: KeyboardEvent) {
+    if (event.isComposing) return;
     if (handleQualityShortcut(event)) return;
     const target = event.target as HTMLElement | null;
     const typing =

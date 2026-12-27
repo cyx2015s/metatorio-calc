@@ -1114,6 +1114,7 @@
   /** 全局快捷键：Ctrl/Cmd+K 命令面板；Ctrl/Cmd+S 保存；Ctrl/Cmd+F 或 / 搜索聚焦；
    *  [ / ] 折展左右栏；Ctrl/Cmd+Z 撤销；Ctrl/Cmd+Shift+Z 或 Ctrl+Y 重做。 */
   function handleGlobalKeydown(event: KeyboardEvent): void {
+    if (event.isComposing) return;
     if (event.key === "Escape" && mechMenuOpen) {
       closeMenus();
       return;

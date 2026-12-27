@@ -104,6 +104,13 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   const active = () => page.locator('.scale-btn[aria-pressed=true]').innerText();
   const settings = (target, action) => ({ scope: 'settings', action: { project: 1, target, action } });
   const factory = action => settings({ factory: 2 }, action);
+  // Let the composition key bubble through the dialog, backdrop and global shortcuts.
+  const compose = async (input, key, modifiers = {}) => {
+    const unhandled = await input.evaluate((el, init) => el.dispatchEvent(new KeyboardEvent('keydown', {
+      ...init, bubbles: true, cancelable: true, isComposing: true,
+    })), { key, ...modifiers });
+    assert.ok(unhandled, 'IME must keep its ' + key + ' key');
+  };
   const write = async (snapshot, run, message, guard = {}) => {
     const revision = await page.evaluate(next => {
       window.probe.next = next;
@@ -246,6 +253,15 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   const picker = page.getByRole('dialog', { name: '选择主品质' });
   const search = picker.getByLabel('搜索原型');
   await search.fill('传说');
+  const palette = page.getByRole('dialog', { name: '命令面板' });
+  await compose(search, 'k', { ctrlKey: true });
+  await compose(search, 's', { ctrlKey: true });
+  await compose(search, 'Escape');
+  assert.ok(await picker.isVisible());
+  await compose(search, 'Enter');
+  assert.equal(await palette.count(), 0);
+  assert.equal(await search.inputValue(), '传说');
+  assert.deepEqual(await page.evaluate(() => window.probe.writes), []);
   await page.evaluate(async () => {
     const { runtime } = window.probe;
     await runtime.selectFactory(3);
@@ -280,6 +296,23 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   await write({ universe: [{ field: 'time_scale', value: 'hours' }] }, () => scale.selectOption('hours'),
     settings({ universe: 9 }, { set: { 'set-value': { field: 'time_scale', value: 'hours' } } }));
   assert.equal(await active(), '/h');
+
+  // Selecting a word must not execute the highlighted universe setting.
+  await page.keyboard.press('Control+k');
+  const query = palette.getByRole('textbox');
+  await query.fill('每分钟');
+  await palette.getByText('时间刻度：每分钟 (/min)').waitFor();
+  await compose(query, 'ArrowDown');
+  await compose(query, 'Escape');
+  assert.ok(await palette.isVisible());
+  await compose(query, 'Enter');
+  assert.ok(await palette.isVisible());
+  assert.deepEqual(await page.evaluate(() => window.probe.writes), []);
+  assert.equal(await active(), '/h');
+  await write({ universe: [{ field: 'time_scale', value: 'minutes' }] }, () => query.press('Enter'),
+    settings({ universe: 9 }, { set: { 'set-value': { field: 'time_scale', value: 'minutes' } } }));
+  await palette.waitFor({ state: 'detached' });
+  assert.equal(await active(), '/m');
   await button('项目默认').click();
   assert.equal(await scale.inputValue(), 'seconds');
   const reads = await page.evaluate(() => window.probe.reads);

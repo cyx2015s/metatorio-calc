@@ -14,6 +14,7 @@
 
 <script lang="ts">
   import { tick } from "svelte";
+  import { backdropKeydown } from "./modal-backdrop";
 
   let {
     open = $bindable(false),
@@ -103,6 +104,7 @@
   }
 
   function handlePaletteKeydown(event: KeyboardEvent) {
+    if (event.isComposing) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -146,20 +148,6 @@
     startedOnBackdrop = false;
     if (shouldClose) close(true);
   }
-
-  function handleBackdropKeydown(event: KeyboardEvent) {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      close(true);
-    } else if (
-      (event.key === "Enter" || event.key === " ") &&
-      event.target === event.currentTarget
-    ) {
-      event.preventDefault();
-      close(true);
-    }
-  }
 </script>
 
 {#if open}
@@ -169,7 +157,7 @@
     role="presentation"
     onpointerdown={handleBackdropPointerDown}
     onclick={handleBackdropClick}
-    onkeydown={handleBackdropKeydown}
+    onkeydown={(event) => backdropKeydown(event, close)}
   >
     <div
       class="palette"
