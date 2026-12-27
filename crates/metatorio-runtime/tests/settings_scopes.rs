@@ -541,3 +541,28 @@ fn external_editors_can_use_the_same_field_address_for_a_single_write_and_a_batc
     );
     assert!(!r.state.project(P).unwrap().has_local_settings());
 }
+
+#[test]
+fn display_units_are_independent_of_an_in_flight_plan() {
+    let mut r = setup();
+    let a = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
+    let u = r.universe_snapshot_inputs(P, UniverseId(4)).unwrap();
+    let set = |time_scale| ProjectAction::SetTimeScale { time_scale };
+    let old = stamps(&r);
+    r.dispatch(project(set(TimeScale::Minutes))).unwrap();
+    assert_eq!(old, stamps(&r));
+    assert!(r.document_matches(&a));
+    assert!(r.universe_document_matches(&u));
+    r.dispatch(edit(U, set(TimeScale::Hours))).unwrap();
+    let field = SettingKey::of::<settings::fields::TimeScale>();
+    r.dispatch(localize(A, &[field])).unwrap();
+    assert_eq!(old, stamps(&r));
+    assert!(r.document_matches(&a));
+    assert!(r.universe_document_matches(&u));
+    r.dispatch(edit(U, tech(2))).unwrap();
+    assert!(!r.universe_document_matches(&u));
+    r.dispatch(AppMessage::History(HistoryAction::Undo))
+        .unwrap();
+    assert!(!r.universe_document_matches(&u));
+    assert!(r.document_matches(&a));
+}

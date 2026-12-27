@@ -767,8 +767,13 @@ impl Runtime {
                 self.state
                     .resolved_inputs(p.id, Some(scope), &snapshot.store)
                     .is_ok_and(|r| {
-                        r.settings == snapshot.project_doc.settings
-                            && r.planning == snapshot.project_doc.planning
+                        // The same field metadata drives the generation
+                        // and this value check. Display units can change
+                        // while a planner uses rates per second.
+                        !crate::settings::builtin_settings()
+                            .changes(&p.settings_only(r), None, &snapshot.project_doc, None)
+                            .iter()
+                            .any(|change| change.impact.planning())
                     })
             })
     }

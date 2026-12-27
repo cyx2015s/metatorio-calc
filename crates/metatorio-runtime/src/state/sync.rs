@@ -108,8 +108,8 @@ parent_comparison!(same_project, ProjectDocument {
 macro_rules! scope_comparison {
     ($same:ident,$ty:ident {$($field:ident),+}) => {
         impl $ty {
-            fn same_header(&self, b: &Self) -> bool {
-                let $ty { $($field),+, mechanics: _, external_inputs: _ } = self;
+            fn same_header_except_overrides(&self, b: &Self) -> bool {
+                let $ty { $($field),+, overrides: _, mechanics: _, external_inputs: _ } = self;
                 $($field == &b.$field)&&+
             }
             pub(crate) fn same_prices(&self, other:&Self)->bool {
@@ -119,20 +119,24 @@ macro_rules! scope_comparison {
                       == super::world::ordered(&other.external_inputs, |x| x.id))
             }
             pub(crate) fn same_plan_source(&self, other:&Self)->bool {
-                self.same_header(other) && self.mechanics == other.mechanics && self.same_prices(other)
+                self.same_header_except_overrides(other)
+                    && planning_overrides(&self.overrides).eq(planning_overrides(&other.overrides))
+                    && self.mechanics == other.mechanics && self.same_prices(other)
             }
         }
         pub(super) fn $same(a:&$ty,b:&$ty)->bool {
-            a.same_header(b) && a.external_inputs == b.external_inputs
+            a.same_header_except_overrides(b) && a.overrides == b.overrides && a.external_inputs == b.external_inputs
         }
     }
+}
+fn planning_overrides(layer: &crate::LocalSettings) -> impl Iterator<Item = &crate::SettingValue> {
+    layer.iter().filter(|value| value.key().impact().planning())
 }
 scope_comparison!(
     same_factory,
     FactoryDocument {
         id,
         name,
-        overrides,
         settings,
         targets,
         target_expressions,
@@ -146,7 +150,6 @@ scope_comparison!(
     UniverseDocument {
         id,
         name,
-        overrides,
         targets,
         target_expressions,
         strict_source,
