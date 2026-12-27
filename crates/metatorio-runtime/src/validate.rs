@@ -26,6 +26,7 @@ use crate::message::{
 use crate::state::RuntimeError;
 
 mod category;
+mod module_edit;
 mod profile;
 pub(crate) use profile::{check_located_profile_row, factory_profile, universe_profile};
 pub use profile::{check_profile_factory, check_profile_row};
@@ -400,8 +401,9 @@ fn validate_planning(store: &PrototypeStore, action: &PlanningAction) -> Result<
         PlanningAction::AddMachinePreference { machine } => {
             require_id(store, PrototypeGroup::Entity, "机器", machine)
         }
-        PlanningAction::AddEnumeratedModule { module } => {
-            require_id(store, PrototypeGroup::Item, "插件", module)
+        PlanningAction::AddEnumeratedModule { module: item } => module(store, item).map(|_| ()),
+        PlanningAction::AddEnumeratedBeaconWithPrototype { beacon } => {
+            module_edit::tower(store, beacon).map(|_| ())
         }
         // 删除只查「原型是否存在」，不查「是否在列表里」（理由见模块文档）。
         // 实测踩到过：`remove-enumerated-module` 传 `speed-module-99` 时静默「成功」，
@@ -738,6 +740,7 @@ impl ModuleSite<'_> {
         next: &BeaconConfig,
         others: impl Iterator<Item = &'a BeaconConfig>,
     ) -> Result<(), RuntimeError> {
+        self.accepts_towers(store)?;
         let machine = match self {
             Self::Recipe(m, _) | Self::Mining(m) => m.id.as_str(),
             Self::Plan(_) => return Ok(()),
@@ -768,11 +771,11 @@ fn module<'a>(
     store: &'a PrototypeStore,
     id: &IdWithQuality,
 ) -> Result<&'a metatorio_data::ModuleComponent, RuntimeError> {
-    require_quality(store, &id.quality)?;
+    require_id(store, PrototypeGroup::Item, "插件", id)?;
     store
         .item(&id.id)
         .and_then(|record| record.component())
-        .ok_or_else(|| missing("插件", &id.id))
+        .ok_or_else(|| RuntimeError::InvalidValue(format!("{} 不是插件", id.id)))
 }
 
 /// Validate the complete replacement against the actual recipient before
@@ -782,8 +785,6 @@ pub(crate) fn module_config(
     site: ModuleSite<'_>,
     config: &metatorio_core::ModuleConfig,
 ) -> Result<(), RuntimeError> {
-    use metatorio_core::modules::ModuleHost;
-
     if config.modules.is_empty() && config.beacons.is_empty() {
         return Ok(());
     }
@@ -793,72 +794,24 @@ pub(crate) fn module_config(
     if let Some(issue) = profile::retired_config(store, config) {
         return Err(RuntimeError::InvalidValue(issue));
     }
-    let (machine, recipe) = match site {
-        ModuleSite::Recipe(machine, recipe) => (machine, Some(recipe)),
-        ModuleSite::Mining(machine) => (machine, None),
-        ModuleSite::Plan(strategy) => {
-            // resolve_auto_beacon_plan reads only towers. Automatic layouts
-            // use the first row as one tower and infer its count and share.
-            if !config.modules.is_empty() {
-                return Err(RuntimeError::InvalidOperation(
-                    "插件塔规划模板没有机器插件槽",
-                ));
-            }
-            if strategy != crate::BeaconLayoutStrategy::Custom {
-                automatic_layout(store, config.beacons.iter())?;
-            }
-            return validate_towers(store, &config.beacons);
+    if let ModuleSite::Plan(strategy) = site {
+        // Automatic layouts receive one tower before geometry chooses its count.
+        if !config.modules.is_empty() {
+            return Err(RuntimeError::InvalidOperation(
+                "插件塔规划模板没有机器插件槽",
+            ));
         }
-    };
-    require_quality(store, &machine.quality)?;
-    let device = store
-        .entity(&machine.id)
-        .ok_or_else(|| missing("设备", &machine.id))?;
-    let host = if let Some(r) = recipe {
-        let m = device
-            .component()
-            .ok_or_else(|| missing("制造机", &machine.id))?;
-        let recipe = if r.id.is_empty() || config.modules.is_empty() {
-            None
-        } else {
-            Some(
-                store
-                    .get(PrototypeGroup::Recipe, &r.id)
-                    .and_then(|record| record.component())
-                    .ok_or_else(|| missing("配方", &r.id))?,
-            )
-        };
-        ModuleHost::Crafting(m, recipe)
-    } else {
-        ModuleHost::Drill(
-            device
-                .component()
-                .ok_or_else(|| missing("采矿机", &machine.id))?,
-        )
-    };
-    let receiver = host.receiver();
-    if !config.beacons.is_empty() && receiver.is_some_and(|r| !r.uses_beacon_effects) {
-        return Err(RuntimeError::InvalidOperation("该设备不接收插件塔效果"));
+        if strategy != crate::BeaconLayoutStrategy::Custom {
+            automatic_layout(store, config.beacons.iter())?;
+        }
+        return validate_towers(store, &config.beacons);
+    }
+    let (machine, host) = site.device(store, !config.modules.is_empty())?;
+    if !config.beacons.is_empty() {
+        module_edit::receiver(host)?;
     }
     if !config.modules.is_empty() {
-        if receiver.is_some_and(|r| !r.uses_module_effects) {
-            return Err(RuntimeError::InvalidOperation("该设备不接收机器插件效果"));
-        }
-        let slots = host.slots(store, &machine.quality);
-        if config.modules.len() > slots {
-            return Err(RuntimeError::InvalidValue(format!(
-                "{} 只有 {slots} 个插件槽",
-                machine.id
-            )));
-        }
-        for id in &config.modules {
-            if !host.accepts(module(store, id)?) {
-                return Err(RuntimeError::InvalidValue(format!(
-                    "设备或配方不支持插件 {}",
-                    id.id
-                )));
-            }
-        }
+        module_edit::machine_modules(store, machine, host, 0, &config.modules)?;
     }
     // Machine edits have always treated a tower id + quality as unique.
     // Custom plans, in contrast, can supply distinct module mixes in separate
@@ -936,6 +889,24 @@ pub(crate) fn tower_edit(
             .enumerate()
             .map(|(i, b)| if i == index { next } else { b }),
     )?;
+    // Re-check only newly effective placements. Other invalid modules in
+    // a legacy row must not prevent the user from decreasing quantities.
+    let activated = old.count == 0 && next.count > 0;
+    if activated || next.beacon.id != old.beacon.id {
+        let host = module_edit::tower(store, &next.beacon)?;
+        for (item, count) in &next.modules {
+            if *count > 0 {
+                module_edit::tower_module(store, &next.beacon, host, item)?;
+            }
+        }
+    } else if let Some(((item, _), _)) = next
+        .modules
+        .iter()
+        .zip(&old.modules)
+        .find(|(a, b)| a.1 > b.1)
+    {
+        site.insert_tower_module(store, &next.beacon, item)?;
+    }
     if next.count > old.count || next.beacon.id != old.beacon.id {
         site.adding_beacon(
             store,
@@ -949,7 +920,7 @@ pub(crate) fn tower_edit(
     let Some(slots) = known_slots(store, next) else {
         return Ok(());
     };
-    if next.count > old.count
+    if (next.count > old.count && !activated)
         || next
             .modules
             .iter()
@@ -997,20 +968,10 @@ fn validate_towers(store: &PrototypeStore, towers: &[BeaconConfig]) -> Result<()
                 "插件塔数量与共享比例必须为有限正数".into(),
             ));
         }
-        require_quality(store, &id.quality)?;
-        let tower = store
-            .entity(&id.id)
-            .and_then(|record| record.component::<metatorio_data::BeaconComponent>())
-            .ok_or_else(|| missing("插件塔", &id.id))?;
-        let host = metatorio_core::modules::ModuleHost::Beacon(tower);
+        let host = module_edit::tower(store, id)?;
         tower_limit(b, host.slots(store, &id.quality) * b.count)?;
         for (item, _) in &b.modules {
-            if !host.accepts(module(store, item)?) {
-                return Err(RuntimeError::InvalidValue(format!(
-                    "插件塔 {} 不支持插件 {}",
-                    id.id, item.id
-                )));
-            }
+            module_edit::tower_module(store, id, host, item)?;
         }
     }
     Ok(())
@@ -1024,13 +985,13 @@ fn validate_module(store: &PrototypeStore, action: &ModuleAction) -> Result<(), 
         ModuleAction::SetModuleSlot {
             module: Some(module),
             ..
-        } => require_id(store, PrototypeGroup::Item, "插件", module),
-        ModuleAction::AddBeacon { beacon } | ModuleAction::SetBeacon { value: beacon, .. } => {
-            require_id(store, PrototypeGroup::Entity, "插件塔", beacon)
         }
-        ModuleAction::AddBeaconModule { module, .. }
+        | ModuleAction::AddBeaconModule { module, .. }
         | ModuleAction::SetBeaconModule { value: module, .. } => {
-            require_id(store, PrototypeGroup::Item, "插件", module)
+            self::module(store, module).map(|_| ())
+        }
+        ModuleAction::AddBeacon { beacon } | ModuleAction::SetBeacon { value: beacon, .. } => {
+            module_edit::tower(store, beacon).map(|_| ())
         }
         _ => Ok(()),
     }

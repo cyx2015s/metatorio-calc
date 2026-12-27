@@ -2100,13 +2100,11 @@ fn apply_module_action(
         }
         ModuleAction::SetModuleSlot { slot, module } => {
             if let Some(module) = module {
-                if store.is_some()
-                    && matches!(site, ModuleSite::Plan(_))
-                    && config.modules.get(slot) != Some(&module)
-                {
-                    return Err(RuntimeError::InvalidOperation(
-                        "插件塔规划模板没有机器插件槽",
-                    ));
+                if config.modules.get(slot) == Some(&module) {
+                    return Ok(false);
+                }
+                if let Some(store) = store {
+                    site.insert_module(store, slot, &module)?;
                 }
                 if let Some(existing) = config.modules.get_mut(slot) {
                     return Ok(replace(existing, module));
@@ -2220,6 +2218,9 @@ fn apply_module_action(
                 .beacons
                 .get_mut(beacon)
                 .ok_or_else(|| RuntimeError::InvalidValue("插件塔下标越界".to_string()))?;
+            if let Some(store) = store {
+                site.insert_tower_module(store, &beacon.beacon, &module)?;
+            }
             beacon.modules.push((module, 0));
             Ok(true)
         }
@@ -2249,6 +2250,11 @@ fn apply_module_action(
                 .modules
                 .get_mut(module)
                 .ok_or_else(|| RuntimeError::InvalidValue("插件塔内插件下标越界".to_string()))?;
+            if slot.0 != value
+                && let Some(store) = store
+            {
+                site.insert_tower_module(store, &beacon.beacon, &value)?;
+            }
             Ok(replace(&mut slot.0, value))
         }
         ModuleAction::SetBeaconModuleCount {

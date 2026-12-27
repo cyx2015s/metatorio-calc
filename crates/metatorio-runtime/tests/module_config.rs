@@ -1,15 +1,23 @@
 //! A whole module paste is one transaction, including all beacon rows.
 use metatorio_core::{BeaconConfig, IdWithQuality, ModuleConfig};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::*;
+use metatorio_runtime::{
+    analysis::AnalysisScope,
+    settings::fields::{EnumerateBeacons, QualityLimit},
+    state::{mechanism::InstalledModules, read::ReadSnapshot},
+    *,
+};
 use serde_json::json;
+
+#[path = "module_config/scalar.rs"]
+mod scalar;
 
 fn normal(name: &str) -> IdWithQuality {
     IdWithQuality::new(name, "normal")
 }
 
-fn runtime() -> Runtime {
-    let document = serde_json::from_value(json!({
+fn initial_document() -> AppDocument {
+    serde_json::from_value(json!({
         "projects": [{
             "id":1, "context_id":"game",
             "planning":{"enumerate_beacons":[{},{"strategy":"single-column-dense"}]},
@@ -24,7 +32,14 @@ fn runtime() -> Runtime {
                 {"id":6,"mechanic":{"type":"orbital-drop","location":{"kind":"planet","name":"nauvis"}}}
             ]}]
         }]
-    })).unwrap();
+    })).unwrap()
+}
+
+fn runtime() -> Runtime {
+    open(initial_document())
+}
+
+fn open(document: AppDocument) -> Runtime {
     let mut rt = Runtime::from_document(document).unwrap();
     let store = PrototypeStore::load(&json!({
         "quality": {
@@ -48,7 +63,8 @@ fn runtime() -> Runtime {
             "drill":{"module_slots":1,"quality_affects_module_slots":true,
                 "allowed_module_categories":["boost"],"allowed_effects":["speed"]}
         },
-        "beacon":{"tower":{"module_slots":2,"quality_affects_module_slots":true,
+        "beacon":{"other-tower":{"module_slots":2,"allowed_module_categories":["other"]},
+            "tower":{"module_slots":2,"quality_affects_module_slots":true,
             "allowed_module_categories":["boost"],"allowed_effects":["speed"]}}
     })).unwrap();
     rt.install_context("game".into(), store);
@@ -121,17 +137,38 @@ fn plan(index: usize, config: ModuleConfig) -> AppMessage {
     }
 }
 
+fn installed(rt: &Runtime) -> &ModuleConfig {
+    let factory = rt
+        .state
+        .scope_entity(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
+        .unwrap();
+    let row = rt.state.child_entity(factory, MechanicId(3)).unwrap();
+    let world = rt.state.world();
+    assert_eq!(world.get::<MechanicKind>(row), Some(&MechanicKind::Recipe));
+    world.get::<InstalledModules>(row).unwrap().value()
+}
+
+fn assert_saved_state(rt: &Runtime, expected: &ReadSnapshot) {
+    assert_eq!(
+        rt.state.read_snapshot().export_document(),
+        expected.export_document()
+    );
+}
+
 fn reject(rt: &mut Runtime, msg: AppMessage) {
-    let before = rt.state.clone();
+    let before = rt.state.read_snapshot();
+    let history = rt.state.history_status();
+    let dirty = rt.state.dirty_projects.clone();
     let version = rt.input_version();
     assert!(
         rt.dispatch(msg.clone()).is_err(),
         "accepted invalid edit {msg:?}"
     );
     assert_eq!(rt.input_version(), version);
-    assert_eq!(rt.state.document(), before.document());
-    assert_eq!(rt.state.history_status(), before.history_status());
-    assert_eq!(rt.state.dirty_projects, before.dirty_projects);
+    assert!(before.is_current(&rt.state));
+    assert_saved_state(rt, &before);
+    assert_eq!(rt.state.history_status(), history);
+    assert_eq!(rt.state.dirty_projects, dirty);
 }
 
 #[test]
@@ -141,16 +178,14 @@ fn both_scopes_match_individual_edits_with_one_history_step() {
         // A new project-wide quality ceiling invalidates both scopes.
         // With the ceiling already set, preserve the single-scope check.
         let setup = || {
-            let mut r = runtime();
+            let mut doc = initial_document();
             if !raised {
-                let mut doc = r.state.document().clone();
                 doc.projects[0].settings.quality_limit = Some("rare".into());
-                r.state = RuntimeState::new(doc).unwrap();
             }
-            r
+            open(doc)
         };
         let mut rt = setup();
-        let before = rt.state.document().clone();
+        let before = rt.state.read_snapshot();
         let target = config();
         let mut reference = setup();
         let mut issue = |action| reference.dispatch(edit(row, action)).unwrap();
@@ -215,27 +250,27 @@ fn both_scopes_match_individual_edits_with_one_history_step() {
             raised || row == 5
         );
         assert_eq!(
-            rt.state.document().projects[0]
-                .settings
-                .quality_limit
+            rt.state
+                .setting::<QualityLimit>(ProjectId(1), None)
+                .unwrap()
                 .as_deref(),
             Some("rare")
         );
-        assert_eq!(rt.state.document(), reference.state.document());
-        let after = rt.state.document().clone();
+        assert_saved_state(&rt, &reference.state.read_snapshot());
+        let after = rt.state.read_snapshot();
         let repeat = rt.dispatch(msg).unwrap();
         assert!(!repeat.changed && repeat.commands.is_empty());
         assert_eq!(repeat.revision, first.revision);
         rt.dispatch(AppMessage::History(HistoryAction::Undo))
             .unwrap();
-        assert_eq!(rt.state.document(), &before);
+        assert_saved_state(&rt, &before);
         assert!(!rt.state.history_status().can_undo);
         let mut invalid = config();
         invalid.beacons[1].share = f64::INFINITY;
         reject(&mut rt, replace(row, invalid));
         rt.dispatch(AppMessage::History(HistoryAction::Redo))
             .unwrap();
-        assert_eq!(rt.state.document(), &after);
+        assert_saved_state(&rt, &after);
     }
 }
 
@@ -338,7 +373,7 @@ fn single_tower_edits_observe_capacity_and_allow_repair_of_legacy_overloads() {
     // data with an overfilled row and repair it gradually, without clearing it.
     let mut rt = runtime();
     rt.dispatch(replace(3, config())).unwrap();
-    let mut offline = Runtime::from_document(rt.state.document().clone()).unwrap();
+    let mut offline = Runtime::from_document(rt.state.read_snapshot().export_document()).unwrap();
     offline.dispatch(edit(3, units(1))).unwrap();
     offline.dispatch(edit(3, quantity(0, 6))).unwrap();
     rt.state = offline.state;
@@ -399,7 +434,7 @@ fn legacy_plan_commands_observe_the_resolvers_actual_input_shape() {
     reject(&mut rt, set(SingleColumnDense, towers.clone()));
     towers.beacons.truncate(1);
     reject(&mut rt, set(SingleColumnDense, towers.clone()));
-    let mut offline = Runtime::from_document(rt.state.document().clone()).unwrap();
+    let mut offline = Runtime::from_document(rt.state.read_snapshot().export_document()).unwrap();
     offline
         .dispatch(set(SingleColumnDense, towers.clone()))
         .unwrap();
@@ -427,7 +462,10 @@ fn legacy_plan_commands_observe_the_resolvers_actual_input_shape() {
     towers.beacons[1].share = 2.;
     rt.dispatch(plan(1, towers.clone())).unwrap();
     let store = rt.context_arc(ProjectId(1)).unwrap();
-    let saved = &rt.state.document().projects[0].planning.enumerate_beacons[1];
+    let saved = &rt
+        .state
+        .setting::<EnumerateBeacons>(ProjectId(1), None)
+        .unwrap()[1];
     let resolved =
         beacon_strategy::resolve_auto_beacon_plan(&store, saved, "assembler", None).unwrap();
     assert_eq!(resolved, towers.beacons);
@@ -456,7 +494,7 @@ fn new_input_is_complete_but_legacy_documents_still_have_defaults() {
 fn no_data_allows_only_identical_or_empty_replacements() {
     let mut rt = runtime();
     rt.dispatch(replace(3, config())).unwrap();
-    let mut offline = Runtime::from_document(rt.state.document().clone()).unwrap();
+    let mut offline = Runtime::from_document(rt.state.read_snapshot().export_document()).unwrap();
     let equal = offline.dispatch(replace(3, config())).unwrap();
     assert!(!equal.changed);
     reject(&mut offline, replace(5, config()));
@@ -502,15 +540,15 @@ fn switching_to_automatic_layout_must_not_discard_custom_towers_or_extra_modules
     rt.dispatch(plan(0, towers.clone())).unwrap();
     // Four modules fit across two towers but not in one automatic template.
     reject(&mut rt, switch(DualColumnSandwich));
-    let mut offline = Runtime::from_document(rt.state.document().clone()).unwrap();
+    let mut offline = Runtime::from_document(rt.state.read_snapshot().export_document()).unwrap();
     offline.dispatch(switch(SingleColumnDense)).unwrap();
     towers.beacons[0].modules.truncate(1);
     rt.dispatch(plan(0, towers)).unwrap();
-    let before = rt.state.document().clone();
+    let before = rt.state.read_snapshot();
     rt.dispatch(switch(SingleColumnDense)).unwrap();
     rt.dispatch(switch(DualColumnSandwich)).unwrap();
     rt.dispatch(switch(Custom)).unwrap();
-    assert_eq!(rt.state.document(), &before);
+    assert_saved_state(&rt, &before);
 }
 
 #[test]
@@ -563,7 +601,7 @@ fn vanilla_gear_assembler_consumes_the_committed_module_and_beacon_effects() {
         selected[kind][name] = source[kind][name].clone();
     }
     drop(source);
-    let mut document = runtime().state.document().clone();
+    let mut document = initial_document();
     let Mechanic::Recipe(row) = &mut document.projects[0].factories[0].mechanics[0].mechanic else {
         unreachable!()
     };
@@ -586,13 +624,10 @@ fn vanilla_gear_assembler_consumes_the_committed_module_and_beacon_effects() {
     let store = rt.context_arc(ProjectId(1)).unwrap();
     let game = GameState::default();
     let ctx = Context::new(&store, &game);
-    let Mechanic::Recipe(row) = &rt.state.document().projects[0].factories[0].mechanics[0].mechanic
-    else {
-        unreachable!()
-    };
-    let effects = row.module_config.get_effect(&ctx);
+    let committed = installed(&rt);
+    let effects = committed.get_effect(&ctx);
     assert!((effects.productivity - 0.08).abs() < 1e-10);
     // Two -5% penalties plus 2 × 20% × 1.5 from one beacon.
     assert!((effects.speed - 0.50).abs() < 1e-10);
-    assert!((row.module_config.get_consumption(&ctx) - 320_000.).abs() < 1e-6);
+    assert!((committed.get_consumption(&ctx) - 320_000.).abs() < 1e-6);
 }
