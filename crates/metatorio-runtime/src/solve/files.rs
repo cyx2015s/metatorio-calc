@@ -82,6 +82,28 @@ fn unknown(path: &str) -> RuntimeError {
     ))
 }
 
+/// Legacy factory quality is read-only on the wire. Never serialize it
+/// unmigrated, even when a tool supplies an already decoded document.
+fn needs_quality_migration(document: &AppDocument) -> Result<bool, RuntimeError> {
+    if document.projects.is_empty() {
+        return Err(RuntimeError::DataLoad("工程未包含任何项目".into()));
+    }
+    let legacy = document
+        .projects
+        .iter()
+        .flat_map(|p| &p.factories)
+        .any(|f| !f.settings.legacy_major_quality.is_empty());
+    if legacy
+        && (document.schema_version >= SCOPED_SETTINGS_SCHEMA_VERSION
+            || document.required_schema_version() >= SCOPED_SETTINGS_SCHEMA_VERSION)
+    {
+        return Err(RuntimeError::DataLoad(
+            "新版工程不能混用旧工厂字段 settings.major_quality，请改用 overrides".into(),
+        ));
+    }
+    Ok(legacy)
+}
+
 fn supported_version(version: u32) -> Result<(), RuntimeError> {
     if version > INSPECTION_SETTINGS_SCHEMA_VERSION {
         return Err(RuntimeError::DataLoad(format!(
@@ -163,22 +185,11 @@ impl ProjectImport {
         if let Some(path) = unused {
             return Err(unknown(&path));
         }
-        if document.projects.is_empty() {
-            return Err(RuntimeError::DataLoad("工程未包含任何项目".into()));
-        }
+        let migrate = needs_quality_migration(&document)?;
         check_input(&document)?;
-        if document.schema_version >= SCOPED_SETTINGS_SCHEMA_VERSION
-            && document
-                .projects
-                .iter()
-                .flat_map(|p| &p.factories)
-                .any(|f| !f.settings.legacy_major_quality.is_empty())
-        {
-            return Err(RuntimeError::DataLoad(
-                "新版工程不能混用旧工厂字段 settings.major_quality，请改用 overrides".into(),
-            ));
+        if migrate {
+            document.migrate_legacy_major_quality();
         }
-        document.migrate_legacy_major_quality();
         // A prototype store may be offline. Validate the structural
         // contract here and recheck prototype identities on first use.
         for project in &document.projects {
@@ -292,11 +303,12 @@ pub fn stage_document_file(
         schema_version: u32,
         projects: &'a [crate::ProjectDocument],
     }
-    let AppDocument {
-        schema_version,
-        projects,
-    } = document;
-    supported_version(*schema_version)?;
+    supported_version(document.schema_version)?;
+    let mut document = std::borrow::Cow::Borrowed(document);
+    if needs_quality_migration(&document)? {
+        document.to_mut().migrate_legacy_major_quality();
+    }
+    let projects = &document.projects;
     for project in projects {
         project.validate_persisted()?;
     }
@@ -326,6 +338,48 @@ pub fn stage_document_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_workspace_is_not_a_readable_project_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("safe.metatorio");
+        let original = br#"{"projects":[{"id":1}]}"#;
+        std::fs::write(&path, original).unwrap();
+        assert!(write_document_file(&AppDocument::default(), &path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn detached_legacy_factory_qualities_survive_staging_without_changing_the_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("qualities.metatorio");
+        let mut decoded: AppDocument = serde_json::from_str(
+            r#"{"schema_version":2,"projects":[{"id":1,
+            "factories":[{"id":2,"settings":{"major_quality":"rare"}},
+            {"id":3,"settings":{"major_quality":"epic"}}]}]}"#,
+        )
+        .unwrap();
+        write_document_file(&decoded, &path).unwrap();
+        assert_eq!(
+            decoded.projects[0].factories[0]
+                .settings
+                .legacy_major_quality,
+            "rare"
+        );
+        let saved = std::fs::read(&path).unwrap();
+        let reopened: AppDocument = serde_json::from_slice(&saved).unwrap();
+        let mut migrated = decoded.clone();
+        migrated.migrate_legacy_major_quality();
+        assert_eq!(reopened.schema_version, SCOPED_SETTINGS_SCHEMA_VERSION);
+        assert_eq!(reopened.projects[0].settings.major_quality, "rare");
+        assert_eq!(reopened, migrated);
+        ProjectImport::read(&path).unwrap();
+        // Mixed versions must fail before the previous file is touched.
+        decoded.schema_version = SCOPED_SETTINGS_SCHEMA_VERSION;
+        assert!(write_document_file(&decoded, &path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+    }
 
     #[test]
     fn invalid_in_memory_settings_cannot_replace_an_existing_file() {
