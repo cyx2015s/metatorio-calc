@@ -82,7 +82,7 @@ withBrowser({
     ipc.invoke = async (cmd,args={}) => {
       if (cmd === 'sync_document') return { ...await base(cmd, args), revision,
         solve_generations: window.__scopeVersions(doc, generation),
-        inspection_catalog:[{field:'demo.groups@1', label:'显示分组', default_json:'true'}] };
+        inspection_catalog:[{field:'demo.groups@1', label:'显示分组', default_json:'true',editor:'toggle'}] };
       if (cmd === 'plugin:event|listen' && args.event === 'document-changed') {
         window.externalFactoryEdit = () => {
           factory.targets[0].amount += 1;

@@ -728,3 +728,60 @@ fn inspector_fields_use_the_same_guarded_editor_even_offline() {
         );
     }
 }
+
+#[test]
+fn an_optional_boolean_can_select_explicit_null_or_edit_nonpreset_json() {
+    use metatorio_runtime::{
+        message::InspectionAction as Action,
+        settings::{Definition, InspectionRegistry, SettingField, SettingImpact},
+    };
+    struct Mode;
+    impl SettingField for Mode {
+        type Value = Option<bool>;
+        const DEFINITION: Definition<Self::Value> =
+            Definition::new("test.mode@1", "列模式", SettingImpact::Display, || {
+                Some(true)
+            });
+    }
+    let mut registry = InspectionRegistry::default();
+    registry
+        .register_with_presets::<Mode>([("自动选择", None), ("全部展开", Some(true))])
+        .unwrap();
+    for scope in scopes() {
+        let mut r =
+            Runtime::with_document_and_inspectors(scenario::demo(), registry.clone()).unwrap();
+        let mut ui = opened(&r, scope);
+        ui.click("分析插件");
+        ui.click("自动选择");
+        assert!(
+            matches!(submit(&mut ui,&mut r), AppMessage::Inspection{action:Action::Set{json},target:Some(t),..} if t==scope.target && json=="null")
+        );
+        let read = |r: &Runtime| {
+            *r.state()
+                .setting::<Mode>(scope.project, Some(scope.target))
+                .unwrap()
+        };
+        assert_eq!(read(&r), None);
+        ui.click("全部展开");
+        submit(&mut ui, &mut r);
+        assert_eq!(read(&r), Some(true));
+        ui.click("编辑 JSON");
+        ui.type_in("true", "false");
+        ui.click("应用 JSON");
+        let Some(Intent::Adjust { message, base }) = ui.action.take() else {
+            panic!("missing manual JSON edit")
+        };
+        assert!(
+            matches!(&message, AppMessage::Inspection{action:Action::Set{json},target:Some(t),..} if *t==scope.target && json=="false")
+        );
+        assert!(r.dispatch_checked(&base, message).unwrap().changed);
+        // The stand-alone frame has no session to acknowledge its draft.
+        ui.view = View::capture(&r);
+        ui.click("放弃草稿");
+        ui.click("重读设置");
+        assert_eq!(read(&r), Some(false));
+        ui.click("恢复跟随");
+        submit(&mut ui, &mut r);
+        assert_eq!(read(&r), Some(true));
+    }
+}

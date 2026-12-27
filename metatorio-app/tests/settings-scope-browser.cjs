@@ -394,12 +394,16 @@ async function checkInspectionSettings(page, button, write) {
   const panel = page.locator('details').filter({ has: page.locator('summary', { hasText: '分析插件' }) });
   const open = () => panel.locator('summary').click();
   assert.equal(await panel.count(), 0, 'empty catalog and no saved values');
-  const flag = 'demo.groups@1', config = 'sample.layout@3';
+  const flag = 'demo.groups@1', config = 'sample.layout@3', mode = 'sample.mode@1';
   const unavailable = { 'demo.groups@2': 'false' };
   const initial = '{"key":9007199254740993}', text = '{ "key": 18446744073709551615 }';
   const catalog = [
-    { field: flag, label: '显示分组', default_json: 'true' },
-    { field: config, label: '分析布局', default_json: initial },
+    { field: flag, label: '显示分组', default_json: 'true', editor: 'toggle' },
+    { field: config, label: '分析布局', default_json: initial,
+      editor: { json: { presets: [{ label: '最大整数', json: '{"key":18446744073709551615}' }] } } },
+    { field: mode, label: '列模式', default_json: 'true', editor: { json: { presets: [
+      { label: '自动选择', json: 'null' }, { label: '全部展开', json: 'true' },
+    ] } } },
   ];
   await page.evaluate(async ({ catalog, unavailable }) => {
     const p = window.probe;
@@ -423,7 +427,7 @@ async function checkInspectionSettings(page, button, write) {
   const off = { ...unavailable, [flag]: 'false' };
   await open();
   await panel.getByText('demo.groups@2').waitFor();
-  assert.equal(await panel.getByRole('group').count(), 2, 'a different version stays read-only');
+  assert.equal(await panel.getByRole('group').count(), 3, 'a different version stays read-only');
   assert.ok(await checkbox.isChecked());
   await send(null, flag, set('true'), { inspections: { project: { ...unavailable, [flag]: 'true' } } },
     click('固定为项目值'));
@@ -431,6 +435,25 @@ async function checkInspectionSettings(page, button, write) {
   assert.ok(await checkbox.isChecked(), 'no optimistic value after rejection');
   await send(null, flag, set('false'), { inspections: { project: off } }, toggle);
   assert.equal(await checkbox.isChecked(), false);
+
+  // The literal true can be a member of Option<bool>. Explicit null and
+  // removing a field have independent meanings, even after a previous choice.
+  const modeField = panel.getByRole('group', { name: '列模式' });
+  assert.equal(await modeField.getByRole('checkbox').count(), 0);
+  assert.equal(await modeField.locator('code').innerText(), 'true');
+  await send(null, mode, set('null'), { reject: '暂时不可用' }, click('自动选择', modeField));
+  assert.equal(await modeField.locator('code').innerText(), 'true');
+  await send(null, mode, set('null'), { inspections: { project: { ...off, [mode]: 'null' } } }, click('自动选择', modeField));
+  assert.equal(await modeField.locator('code').innerText(), 'null');
+  await send(null, mode, set('true'), { inspections: { project: { ...off, [mode]: 'true' } } }, click('全部展开', modeField));
+  await click('编辑 JSON', modeField)();
+  assert.equal(await modeField.getByRole('textbox').inputValue(), 'true');
+  await click('放弃草稿', modeField)();
+  await send(null, mode, 'reset', { inspections: { project: off } }, click('恢复插件默认', modeField));
+  const large = '{"key":18446744073709551615}';
+  await send(null, config, set(large), { inspections: { project: { ...off, [config]: large } } }, click('最大整数', layout));
+  assert.equal(await layout.locator('code').innerText(), large);
+  await send(null, config, 'reset', { inspections: { project: off } }, click('恢复插件默认', layout));
 
   // The server, not the WebView, validates JSON and owns numeric precision.
   const edit = click('编辑 JSON', layout), submit = click('应用', layout);

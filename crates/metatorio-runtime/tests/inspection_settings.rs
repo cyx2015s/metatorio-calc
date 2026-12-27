@@ -671,3 +671,87 @@ fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
     assert_eq!(frozen, &Counter(BIG));
     assert_eq!(CLONED.load(Relaxed), 0);
 }
+
+#[test]
+fn inspector_controls_follow_the_declared_domain_not_the_default_literal() {
+    use metatorio_runtime::settings::InspectionEditor;
+    struct Flag;
+    impl SettingField for Flag {
+        type Value = bool;
+        const DEFINITION: Definition<bool> =
+            Definition::new("example.bool@1", "显示", SettingImpact::Display, || true);
+    }
+    struct Mode;
+    impl SettingField for Mode {
+        type Value = Option<bool>;
+        const DEFINITION: Definition<Self::Value> = Definition::new(
+            "example.mode@1",
+            "列模式",
+            SettingImpact::Display,
+            || Some(true),
+        );
+    }
+    let mut reg = InspectionRegistry::default();
+    reg.register::<Flag>().unwrap();
+    reg.register::<Mode>().unwrap();
+    let controls = reg.controls();
+    assert_eq!(controls[0].default_json, controls[1].default_json);
+    assert_eq!(controls[0].editor, InspectionEditor::Toggle);
+    assert!(matches!(&controls[1].editor,InspectionEditor::Json{presets} if presets.is_empty()));
+    let mut reg = InspectionRegistry::default();
+    for invalid in [
+        [("", 1), ("二", 2)],
+        [("一", 1), ("一", 2)],
+        [("一", 1), ("二", 1)],
+        [("一", 1), ("禁用", 0)],
+    ] {
+        assert!(reg.register_with_presets::<Top>(invalid).is_err());
+        assert!(reg.controls().is_empty());
+        assert!(reg.defaults().is_empty());
+        assert_eq!(reg.keys().count(), 0);
+    }
+    reg.register_with_presets::<Top>([("一", 1), ("大整数", BIG)])
+        .unwrap();
+    reg.register_with_presets::<Mode>([("自动选择", None), ("全部展开", Some(true))])
+        .unwrap();
+    let catalog = serde_json::to_value(reg.controls()).unwrap();
+    assert_eq!(
+        catalog[0]["editor"]["json"]["presets"][1]["json"],
+        BIG.to_string()
+    );
+    let presets = &catalog[1]["editor"]["json"]["presets"];
+    assert_eq!(presets[0]["json"], "null");
+    let mut r = Runtime::with_document_and_inspectors(doc(), reg).unwrap();
+    for scope in [F, U] {
+        let mode = |action| AppMessage::Inspection {
+            project: P,
+            target: Some(scope),
+            field: "example.mode@1".into(),
+            action,
+        };
+        let read = |r: &Runtime| *r.state().setting::<Mode>(P, Some(scope)).unwrap();
+        r.dispatch(mode(Action::Set {
+            json: presets[0]["json"].as_str().unwrap().into(),
+        }))
+        .unwrap();
+        assert_eq!(read(&r), None);
+        assert_eq!(
+            r.state()
+                .read_scope(P, scope)
+                .unwrap()
+                .inspection_settings()
+                .raw("example.mode@1"),
+            Some("null")
+        );
+        // A valid value not included in the presets remains editable.
+        r.dispatch(mode(Action::Set {
+            json: "false".into(),
+        }))
+        .unwrap();
+        assert_eq!(read(&r), Some(false));
+        r.undo().unwrap();
+        assert_eq!(read(&r), None);
+        r.dispatch(mode(Action::Reset)).unwrap();
+        assert_eq!(read(&r), Some(true));
+    }
+}

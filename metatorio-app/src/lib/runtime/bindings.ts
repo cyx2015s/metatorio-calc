@@ -2750,12 +2750,26 @@ export type InspectionControl = {
 	field: string,
 	label: string,
 	default_json: string,
+	editor: InspectionEditor,
 };
+
+/**
+ *  The field's type determines whether two states are enough. A preset
+ *  is a shortcut to a checked value, never an exhaustive domain.
+ */
+export type InspectionEditor = "toggle" | { json: {
+	presets: InspectionPreset[],
+} };
 
 export type InspectionFact = {
 	label: string,
 	value: number | null,
 	unit: string,
+};
+
+export type InspectionPreset = {
+	label: string,
+	json: string,
 };
 
 /**

@@ -19,7 +19,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
     window.__TAURI_INTERNALS__.invoke = async (cmd, args = {}) => {
       if (cmd === 'sync_document') return {
         ...await invoke(cmd, args), session:'analysis', revision:state.rev, context_generations:[[1,state.game]],
-        inspection_catalog:[{field:'demo.inspection@1', label:'显示分类', default_json:'true'}],
+        inspection_catalog:[{field:'demo.inspection@1', label:'显示分类', default_json:'true',editor:'toggle'}],
         solve_generations:{factories:[[1,2,state.generation],[1,3,state.rev]],
           universes:(project.universes ?? []).map(u => [project.id, u.id, state.generation])},
       };

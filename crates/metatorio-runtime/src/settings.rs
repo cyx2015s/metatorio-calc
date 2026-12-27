@@ -19,7 +19,9 @@ use std::{
 
 pub mod fields;
 mod inspection;
-pub use inspection::{InspectionControl, InspectionRegistry, InspectionSettings};
+pub use inspection::{
+    InspectionControl, InspectionEditor, InspectionPreset, InspectionRegistry, InspectionSettings,
+};
 mod registry;
 pub(crate) mod wire;
 pub use registry::{SettingRegistry, builtin_settings};

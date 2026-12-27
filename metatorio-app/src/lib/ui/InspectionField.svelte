@@ -8,8 +8,6 @@
   // The panel is keyed by this address, including the workspace session.
   const owner = runtime.settingsOwner;
   const local = owner.target != null;
-  const isBoolean = (text: string) => text === "true" || text === "false";
-  const toggle = $derived(isBoolean(control.default_json) && isBoolean(value));
   const source = $derived(local ? (owned ? "本厂覆盖" : "继承项目") : (owned ? "项目设置" : "插件默认"));
   let pending = $state(false);
   let error = $state("");
@@ -55,7 +53,7 @@
     <button class="btn" onclick={() => send({ set: { json: draft } })}>应用</button>
     <button class="btn" onclick={close}>放弃草稿</button>
   {:else}
-    {#if toggle}
+    {#if control.editor === "toggle"}
       <label>
         <input type="checkbox" aria-label={control.label} checked={value === "true"}
           onchange={e => commitToggle(e.currentTarget, () => value === "true",
@@ -63,6 +61,9 @@
         启用
       </label>
     {:else}
+      {#each control.editor.json.presets as preset (preset.json)}
+        <button class="btn" aria-pressed={preset.json === value} onclick={() => send({ set: { json: preset.json } })}>{preset.label}</button>
+      {/each}
       <code>{value}</code>
       <button class="btn" onclick={edit}>编辑 JSON</button>
     {/if}
@@ -84,7 +85,8 @@
   .owned { color: var(--accent); }
   label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
   .btn { padding: 5px 7px; font-size: 11.5px; }
-  legend, code, p { overflow-wrap: anywhere; }
+  .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+  legend, code, p, .btn { overflow-wrap: anywhere; max-width: 100%; }
   textarea, code, p { width: 100%; min-width: 0; margin: 0; }
   code { white-space: pre-wrap; max-height: 7em; overflow: auto; }
   textarea { font-family: var(--mono); resize: vertical; background: var(--input-bg); padding: 6px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); }

@@ -3,14 +3,15 @@
 use super::{Scope, View};
 use egui::Ui;
 use metatorio_runtime::{
-    AppMessage, message::InspectionAction as Action, state::read::ReadSettings,
+    AppMessage, message::InspectionAction as Action, settings::InspectionEditor,
+    state::read::ReadSettings,
 };
 
 struct Field {
     key: String,
     label: String,
     value: String,
-    toggle: bool,
+    editor: InspectionEditor,
     explicit: bool,
 }
 
@@ -40,8 +41,7 @@ impl Page {
                     label: control.label.clone(),
                     value: value.to_owned(),
                     explicit: own.is_some(),
-                    toggle: matches!(control.default_json.as_str(), "true" | "false")
-                        && matches!(value, "true" | "false"),
+                    editor: control.editor.clone(),
                 }
             })
             .collect();
@@ -92,17 +92,37 @@ impl Page {
                     return;
                 }
                 ui.add_enabled_ui(self.draft.is_none(), |ui| {
-                    if field.toggle {
-                        let mut value = field.value == "true";
-                        if ui.checkbox(&mut value, "启用").changed() {
-                            edit(Action::Set {
-                                json: value.to_string(),
-                            });
+                    match &field.editor {
+                        InspectionEditor::Toggle => {
+                            let mut value = field.value == "true";
+                            if ui.checkbox(&mut value, "启用").changed() {
+                                edit(Action::Set {
+                                    json: value.to_string(),
+                                });
+                            }
                         }
-                    } else {
-                        ui.monospace(&field.value);
-                        if ui.button("编辑 JSON").clicked() {
-                            self.draft = Some((index, field.value.clone()));
+                        InspectionEditor::Json { presets } => {
+                            if !presets.is_empty() {
+                                ui.horizontal_wrapped(|ui| {
+                                    for preset in presets {
+                                        if ui
+                                            .selectable_label(
+                                                field.value == preset.json,
+                                                &preset.label,
+                                            )
+                                            .clicked()
+                                        {
+                                            edit(Action::Set {
+                                                json: preset.json.clone(),
+                                            });
+                                        }
+                                    }
+                                });
+                            }
+                            ui.monospace(&field.value);
+                            if ui.button("编辑 JSON").clicked() {
+                                self.draft = Some((index, field.value.clone()));
+                            }
                         }
                     }
                     if field.explicit {

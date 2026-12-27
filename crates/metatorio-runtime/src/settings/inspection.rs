@@ -184,6 +184,24 @@ pub struct InspectionControl {
     pub field: String,
     pub label: String,
     pub default_json: String,
+    pub editor: InspectionEditor,
+}
+
+/// The field's type determines whether two states are enough. A preset
+/// is a shortcut to a checked value, never an exhaustive domain.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub enum InspectionEditor {
+    Toggle,
+    Json { presets: Vec<InspectionPreset> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct InspectionPreset {
+    pub label: String,
+    pub json: String,
 }
 
 /// Register an inspector's ordinary typed fields before creating the
@@ -208,6 +226,16 @@ impl InspectionRegistry {
         INSPECTION_READS.replace(0)
     }
     pub fn register<F: SettingField>(&mut self) -> Result<(), RuntimeError> {
+        self.register_with_presets::<F>(std::iter::empty::<(&str, F::Value)>())
+    }
+
+    /// Declare shortcuts using the field's own value type. Validate them
+    /// before publishing anything. An explicit null is different from an
+    /// absent local value (inheritance), and integers cross IPC as text.
+    pub fn register_with_presets<F: SettingField>(
+        &mut self,
+        presets: impl IntoIterator<Item = (impl Into<String>, F::Value)>,
+    ) -> Result<(), RuntimeError> {
         let key = SettingKey::of::<F>();
         check_id(key.name())?;
         let Origin::Extension(default) = F::DEFINITION.origin else {
@@ -217,16 +245,49 @@ impl InspectionRegistry {
             return Err(invalid(key.name(), "分析设置不能参与计算或规划"));
         }
         let v = SettingValue::new::<F>(default());
-        let default_json = encoded(&v)?;
-        let typed = decode(v.field, &default_json)?;
-        if typed != v {
-            return Err(invalid(key.name(), "默认值无法无损保存"));
+        let checked = |value: &SettingValue| {
+            let text = encoded(value)?;
+            if &decode(value.field, &text)? != value {
+                return Err(invalid(key.name(), "控件值无法无损保存"));
+            }
+            Ok(text)
+        };
+        let default_json = checked(&v)?;
+        let mut choices = Vec::<InspectionPreset>::new();
+        for (label, option) in presets {
+            let label = label.into();
+            let json = checked(&SettingValue::new::<F>(option))?;
+            if label.trim().is_empty()
+                || label.trim() != label
+                || label.contains(char::is_control)
+                || choices.iter().any(|p| p.label == label || p.json == json)
+            {
+                return Err(invalid(key.name(), "预设名称无效或预设重复"));
+            }
+            choices.push(InspectionPreset { label, json });
         }
+        let editor = if choices.is_empty()
+            && TypeId::of::<F::Value>() == TypeId::of::<bool>()
+            && decode(
+                v.field,
+                if default_json == "true" {
+                    "false"
+                } else {
+                    "true"
+                },
+            )
+            .is_ok()
+        {
+            InspectionEditor::Toggle
+        } else {
+            InspectionEditor::Json { presets: choices }
+        };
         self.fields.register::<F>()?;
         self.controls.push(InspectionControl {
             field: key.name().to_owned(),
             label: key.label().to_owned(),
             default_json,
+            editor,
         });
         self.defaults.set(v);
         Ok(())
