@@ -15,6 +15,9 @@ use std::{
 
 pub mod exchange;
 pub mod offline;
+mod quotes;
+pub use quotes::recipe_quote_window;
+pub(crate) use quotes::{Read as QuoteRead, read_quotes};
 
 struct Preview {
     request: AnalysisRequest,
@@ -26,6 +29,7 @@ struct Preview {
 pub(super) struct AnalysisJobs {
     active: HashMap<String, CancellationToken>,
     previews: VecDeque<(String, Arc<Preview>)>,
+    quotes: VecDeque<(String, Arc<quotes::Book>)>,
 }
 
 struct Running<'a> {
@@ -45,16 +49,31 @@ impl Drop for Running<'_> {
 
 impl<'a> Running<'a> {
     fn begin(state: &'a AppState, id: &'a str) -> Result<Self, String> {
+        Self::acquire(state, id, false).map(|(running, _)| running)
+    }
+    fn acquire(
+        state: &'a AppState,
+        id: &'a str,
+        read_quotes: bool,
+    ) -> Result<(Self, Option<Arc<quotes::Book>>), String> {
         if id.is_empty() || id.len() > 128 {
             return Err("无效的分析任务标识".into());
         }
         let mut jobs = state.analyses.lock().map_err(|_| "分析任务锁已损坏")?;
-        if jobs.active.contains_key(id) || jobs.previews.iter().any(|(key, _)| key == id) {
+        let book = jobs
+            .quotes
+            .iter()
+            .find(|(key, _)| key == id)
+            .map(|(_, b)| b.clone());
+        if jobs.active.contains_key(id)
+            || jobs.previews.iter().any(|(key, _)| key == id)
+            || (!read_quotes && book.is_some())
+        {
             return Err("分析任务标识重复".into());
         }
         let token = CancellationToken::default();
         jobs.active.insert(id.into(), token.clone());
-        Ok(Self { state, id, token })
+        Ok((Self { state, id, token }, book))
     }
 }
 
@@ -280,6 +299,20 @@ pub async fn analyze_factory(
     run_id: String,
     request: AnalysisRequest,
 ) -> Result<AnalysisReport, String> {
+    if matches!(
+        request.query,
+        metatorio_runtime::analysis::AnalysisQuery::RecipeQuotes
+    ) {
+        return read_quotes(
+            host,
+            run_id,
+            QuoteRead::First(request),
+            0,
+            Some(quotes::INITIAL_ROWS),
+            None,
+        )
+        .await;
+    }
     let state = host.state();
     let running = Running::begin(state, &run_id)?;
     let inspections = state.inspections.clone();
@@ -350,6 +383,7 @@ pub fn cancel_analysis(state: &AppState, run_id: &str) -> Result<(), String> {
         token.cancel();
     }
     jobs.previews.retain(|(id, _)| id != run_id);
+    jobs.quotes.retain(|(id, _)| id != run_id);
     Ok(())
 }
 

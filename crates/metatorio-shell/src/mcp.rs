@@ -163,6 +163,10 @@ struct AnalysisParams {
     /// 亏模表只保留原型名包含此字符串的配方。
     #[serde(default)]
     recipe: Option<String>,
+    /// 新增配方报价续读。true 要求该 run_id 的冻结价格仍可用。
+    /// 默认 offset 大于零时续读。首次直接跳页可显式传 false。
+    #[serde(default)]
+    resume_quotes: Option<bool>,
     #[serde(flatten)]
     page: PageParams,
 }
@@ -852,7 +856,7 @@ impl MetatorioMcp {
     }
 
     #[tool(
-        description = "只读分析普通或宇宙工厂。query=recipe-loss 计算当前目标的影子价格、检验数和亏模度，用 recipe-quotes 且 candidates=false 以当前影子价格试算新增候选，或用 frontier 请求两项最小化指标。轴和预算可嵌入 linear 版本 1 指标，宇宙工厂每项需指定地点。candidates=true 展开自动规划候选并严格供给。流量为每秒，功率用 MW。前沿点索引从 0 起，指定 point 看明细。"
+        description = "只读分析普通或宇宙工厂。query=recipe-loss 计算当前目标的影子价格、检验数和亏模度，用 recipe-quotes 且 candidates=false 以当前影子价格试算新增候选。报价按物理顺序分页。用相同 run_id 和 resume_quotes=true 在同一组影子价格下翻页或按 recipe 原型 ID 子串筛选，完成后调用 cancel_analysis。也可用 frontier 请求两项最小化指标。轴和预算可嵌入 linear 版本 1 指标，宇宙工厂每项需指定地点。candidates=true 展开自动规划候选并严格供给。流量为每秒，功率用 MW。前沿点索引从 0 起，指定 point 看明细。"
     )]
     async fn analyze_factory(
         &self,
@@ -860,17 +864,41 @@ impl MetatorioMcp {
     ) -> Result<CallToolResult, McpError> {
         let page = params.page.resolve();
         let id = format!("mcp-{}", params.run_id);
-        let mut report = crate::app::analyze_factory(&self.host, id.clone(), params.request)
+        let mut report = if matches!(
+            params.request.query,
+            metatorio_runtime::analysis::AnalysisQuery::RecipeQuotes
+        ) {
+            crate::app::read_quotes(
+                &self.host,
+                id.clone(),
+                crate::app::QuoteRead::Tool {
+                    request: params.request,
+                    resume: params.resume_quotes.unwrap_or(page.offset != 0),
+                },
+                page.offset,
+                Some(page.limit),
+                params.recipe.clone(),
+            )
             .await
-            .map_err(|e| McpError::invalid_params(e, None))?;
+        } else {
+            if params.resume_quotes.is_some() {
+                return Err(McpError::invalid_params("只有新增配方报价可以续读", None));
+            }
+            crate::app::analyze_factory(&self.host, id.clone(), params.request).await
+        }
+        .map_err(|e| McpError::invalid_params(e, None))?;
         use metatorio_runtime::analysis::AnalysisResult;
         let mut pages = PageReport::default();
         match &mut report.result {
             AnalysisResult::RecipeLoss(prices) => {
-                if let Some(recipe) = params.recipe {
-                    prices.recipes.retain(|r| r.recipe.id.contains(&recipe));
+                if let Some(window) = prices.quote_window {
+                    pages.record("recipes", window.total, prices.recipes.len());
+                } else {
+                    if let Some(recipe) = params.recipe {
+                        prices.recipes.retain(|r| r.recipe.id.contains(&recipe));
+                    }
+                    pages.trim(&mut prices.recipes, "recipes", page);
                 }
-                pages.trim(&mut prices.recipes, "recipes", page);
                 pages.trim(&mut prices.prices, "prices", page);
                 pages.trim(&mut prices.target_prices, "target_prices", page);
                 pages.trim(&mut prices.budgets, "budgets", page);

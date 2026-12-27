@@ -11,6 +11,7 @@ mod import_location_tests;
 mod inspection_tests;
 mod plan_publication;
 mod project_regressions;
+mod quote_windows;
 
 const BASE: &str = "data-raw-dump.json";
 const MODDED: &str = "data-raw-dump-heavily-modded.json";

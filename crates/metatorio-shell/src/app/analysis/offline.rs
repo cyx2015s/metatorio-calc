@@ -88,7 +88,10 @@ impl Project {
         } else {
             let doc = file.into_document().map_err(|e| e.to_string())?;
             let index = locate(&doc)?;
-            runtime.state.import_projects(&doc).map_err(|e| e.to_string())?;
+            runtime
+                .state
+                .import_projects(&doc)
+                .map_err(|e| e.to_string())?;
             index
         };
         let p = &runtime.state.document().projects[i];
@@ -133,7 +136,29 @@ pub fn analyze(
     dump_path: &Path,
     json: &str,
 ) -> Result<Receipt<Analysis>, String> {
+    analyze_window(project_path, dump_path, json, None)
+}
+
+/// A CLI invocation owns its input files and solves one price basis. Live
+/// clients that need a shared optimum should use a single quote handle.
+pub struct QuoteRange<'a> {
+    pub offset: usize,
+    pub limit: std::num::NonZeroUsize,
+    pub recipe: Option<&'a str>,
+}
+
+pub fn analyze_window(
+    project_path: &Path,
+    dump_path: &Path,
+    json: &str,
+    range: Option<QuoteRange<'_>>,
+) -> Result<Receipt<Analysis>, String> {
     let request = AnalysisRequest::parse(json).map_err(|e| e.to_string())?;
+    if range.is_some()
+        && (request.candidates || !matches!(request.query, AnalysisQuery::RecipeQuotes))
+    {
+        return Err("报价窗口需要 recipe-quotes 和 candidates=false".into());
+    }
     let project = Project::read(
         project_path,
         dump_path,
@@ -151,13 +176,20 @@ pub fn analyze(
     let replaces_budgets = matches!(&request.query,
         AnalysisQuery::Frontier {budgets, ..} if budgets != saved
     );
-    let inspections = Extensions::configured_inspections();
-    let report = super::evaluate(
-        &snapshot,
-        &request,
-        inspections.as_ref().map_err(String::as_str),
-        |_, _| {},
-    )?;
+    let report = if let Some(range) = range {
+        snapshot
+            .recipe_quotes(|_, _| {})
+            .and_then(|book| book.page(range.offset, range.limit.get(), range.recipe))
+            .map_err(|e| e.to_string())?
+    } else {
+        let inspections = Extensions::configured_inspections();
+        super::evaluate(
+            &snapshot,
+            &request,
+            inspections.as_ref().map_err(String::as_str),
+            |_, _| {},
+        )?
+    };
     let context_id = project.context_id.clone();
     Ok(project.receipt(Analysis {
         context_id,

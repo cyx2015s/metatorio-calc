@@ -113,3 +113,56 @@ fn replacing_budgets_is_explicit_and_misspelled_or_unrepresentable_terms_are_not
         }
     }
 }
+
+#[test]
+fn offline_quote_page_preserves_candidate_ids_without_a_host_cache() {
+    let mut request: Value = serde_json::from_str(FACTORY).unwrap();
+    let run = |request: &Value, flags: &[&str]| {
+        let mut args = vec![
+            "analyze",
+            "../line-exchange/factory.metatorio",
+            "--dump",
+            "../line-exchange/dump.json",
+            "--request",
+            "-",
+        ];
+        args.extend_from_slice(flags);
+        offline::run(DIR, &args, Some(&request.to_string()), &[])
+    };
+    let flags = [
+        "--quote-limit",
+        "1",
+        "--quote-offset",
+        "0",
+        "--quote-recipe",
+        "mel",
+    ];
+    assert!(
+        run(&request, &flags).unwrap_err()["message"]
+            .as_str()
+            .unwrap()
+            .contains("recipe-quotes")
+    );
+    request["query"] = json!("recipe-quotes");
+    let full = run(&request, &[]).unwrap();
+    let all = full["report"]["result"]["recipe-loss"]["recipes"]
+        .as_array()
+        .unwrap();
+    assert!(!all.is_empty());
+    let window = run(&request, &flags).unwrap();
+    let prices = &window["report"]["result"]["recipe-loss"];
+    assert_eq!(
+        prices["quote_window"],
+        json!({"offset":0,"limit":1,"total":all.len()})
+    );
+    assert_eq!(prices["recipes"], json!([all[0]]));
+    let none = run(
+        &request,
+        &["--quote-limit", "1", "--quote-recipe", "absent"],
+    )
+    .unwrap();
+    assert_eq!(
+        none["report"]["result"]["recipe-loss"]["quote_window"]["total"],
+        0
+    );
+}

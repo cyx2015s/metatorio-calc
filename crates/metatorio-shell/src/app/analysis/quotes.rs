@@ -1,0 +1,210 @@
+//! Windowed queries share one price basis and candidate ordering.
+use super::*;
+use metatorio_runtime::ProjectId;
+use metatorio_runtime::analysis::{AnalysisQuery, AnalysisScope, RecipeQuotes};
+
+/// Controls the first IPC response, never which configurations are indexed.
+pub(super) const INITIAL_ROWS: usize = 4096;
+/// IPC has to hold both the native response and its JSON while delivering
+/// it. A deliberate "read all" must not allocate an entire 70M-row table.
+/// Meter expanded rows incrementally, independent of the number of slots.
+struct WireBudget(usize);
+
+impl std::io::Write for WireBudget {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(bytes.len())
+            .ok_or_else(|| std::io::Error::other("quote response exceeds the IPC byte budget"))?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl WireBudget {
+    fn admit(
+        &mut self,
+        rows: &[metatorio_runtime::analysis::RecipePrice],
+    ) -> Result<(), metatorio_runtime::RuntimeError> {
+        serde_json::to_writer(self, rows).map_err(|_| metatorio_runtime::RuntimeError::InvalidOperation(
+            "一次读取的配方明细超过 64 MiB，请分窗读取或按配方 ID 收窄范围。已加载的报价仍可用。"
+        ))
+    }
+}
+
+pub(super) struct Book {
+    window: usize,
+    owner: (ProjectId, AnalysisScope),
+    quotes: RecipeQuotes,
+}
+
+pub(crate) enum Read {
+    /// Preserve the original wire shape and release the index for small reports.
+    First(AnalysisRequest),
+    /// An existing handle is required. No implicit fresh optimum on eviction.
+    Next,
+    /// The same MCP run id can be paged or filtered again.
+    Tool {
+        request: AnalysisRequest,
+        resume: bool,
+    },
+}
+
+pub(crate) async fn read_quotes(
+    host: &Arc<dyn Host>,
+    run_id: String,
+    read: Read,
+    offset: usize,
+    limit: Option<usize>,
+    recipe: Option<String>,
+) -> Result<AnalysisReport, String> {
+    if limit == Some(0) || (limit.is_none() && offset != 0) {
+        return Err("报价窗口长度必须为正，完整读取必须从第 0 项开始".into());
+    }
+    let state = host.state();
+    let initial = matches!(read, Read::First(_));
+    let desktop = !matches!(read, Read::Tool { .. });
+    let resume = matches!(read, Read::Next | Read::Tool { resume: true, .. });
+    let (running, cached) = Running::acquire(state, &run_id, !initial)?;
+    let owner = match read {
+        Read::Next => None,
+        Read::First(request) | Read::Tool { request, .. } => {
+            if !matches!(request.query, AnalysisQuery::RecipeQuotes) || request.candidates {
+                return Err("试算候选时须沿用当前工厂的影子价格，请关闭候选重算".into());
+            }
+            Some((request.project, request.scope))
+        }
+    };
+    let source = if let Some(book) = cached {
+        if owner.is_some_and(|expected| expected != book.owner) {
+            return Err("报价任务属于另一个工厂，请使用新的任务标识".into());
+        }
+        if !with_runtime(state, |r| Ok(book.quotes.current(r)))? {
+            return Err("报价所用的工厂或游戏数据已变化，请重新分析".into());
+        }
+        Source::Cached(book)
+    } else {
+        let Some((project, scope)) = owner.filter(|_| !resume) else {
+            return Err("报价已释放，请重新分析".into());
+        };
+        ensure_context_for_project_offlock(state, project).await?;
+        let snapshot = with_runtime(state, |r| {
+            r.analysis_snapshot(project, scope)
+                .map_err(|e| e.to_string())
+        })?;
+        Source::Start((project, scope), Box::new(snapshot))
+    };
+    let worker = host.clone();
+    let token = running.token.clone();
+    let id = run_id.clone();
+    let (book, mut report, created) = tokio::task::spawn_blocking(move || {
+        token.scope(|| {
+            let created = matches!(source, Source::Start(..));
+            let book = match source {
+                Source::Cached(existing) => existing,
+                Source::Start(owner, snapshot) => {
+                    let quotes = snapshot
+                        .recipe_quotes(|step, budget| {
+                            emit(
+                                &worker,
+                                "analysis-progress",
+                                crate::events::AnalysisProgress {
+                                    run_id: id.clone(),
+                                    step,
+                                    budget,
+                                },
+                            )
+                        })
+                        .map_err(|e| e.to_string())?;
+                    let window = INITIAL_ROWS.min(quotes.suggested_rows(32 * 1024 * 1024));
+                    Arc::new(Book {
+                        owner,
+                        quotes,
+                        window,
+                    })
+                }
+            };
+            let count = if initial {
+                book.window
+            } else {
+                limit.unwrap_or(usize::MAX)
+            };
+            let mut bytes = WireBudget(64 * 1024 * 1024);
+            let report = book
+                .quotes
+                .try_page(offset, count, recipe.as_deref(), |rows| {
+                    // Normal-sized windows use the memory hint. Explicit bulk
+                    // reads pay for an exact byte count before publication.
+                    if count > book.window {
+                        bytes.admit(rows)
+                    } else {
+                        Ok(())
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+            Ok::<_, String>((book, report, created))
+        })
+    })
+    .await
+    .map_err(|e| format!("报价线程异常：{e}"))??;
+    let AnalysisResult::RecipeLoss(prices) = &mut report.result else {
+        unreachable!()
+    };
+    let window = prices.quote_window.as_mut().expect("windowed prices");
+    if desktop {
+        // JS clients represent document IDs and offsets as numbers.
+        let exact = 9_007_199_254_740_991u64;
+        if window.total as u64 > exact || prices.recipes.iter().any(|r| r.id.0 > exact) {
+            return Err("报价编号超出界面能精确表示的范围，请改用原生接口查询".into());
+        }
+    }
+    if limit.is_none() {
+        window.limit = book.window;
+    }
+    let complete = initial && window.total == prices.recipes.len();
+    if complete {
+        prices.quote_window = None;
+    }
+    if !with_runtime(state, |r| Ok(book.quotes.current(r)))? {
+        return Err("报价所用的工厂或游戏数据已变化，请重新分析".into());
+    }
+    let mut jobs = state.analyses.lock().map_err(|_| "分析任务锁已损坏")?;
+    if running.token.is_cancelled() {
+        return Err("分析已取消".into());
+    }
+    if !complete && created {
+        if jobs.quotes.len() >= 4 {
+            jobs.quotes.pop_front();
+        }
+        jobs.quotes.push_back((run_id.clone(), book));
+    }
+    Ok(report)
+}
+
+enum Source {
+    Cached(Arc<Book>),
+    Start((ProjectId, AnalysisScope), Box<AnalysisSnapshot>),
+}
+
+pub async fn recipe_quote_window(
+    host: &Arc<dyn Host>,
+    run_id: String,
+    offset: usize,
+    limit: Option<usize>,
+    recipe: Option<String>,
+) -> Result<AnalysisReport, String> {
+    read_quotes(host, run_id, Read::Next, offset, limit, recipe).await
+}
+
+#[test]
+fn charge_the_json_bytes_of_each_batch_before_joining_the_response() {
+    // The wire format of each empty batch is [].
+    let mut limit = WireBudget(4);
+    limit.admit(&[]).unwrap();
+    limit.admit(&[]).unwrap();
+    assert_eq!(limit.0, 0);
+    assert!(limit.admit(&[]).is_err());
+}
