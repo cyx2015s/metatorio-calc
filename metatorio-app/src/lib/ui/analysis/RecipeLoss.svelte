@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import { isEnergyFlow } from "../../dual-var";
   import type { Localize } from "../../display-labels";
   import type { PriceReport_Serialize as Report, RecipeStatus, RecipePrice_Serialize as Recipe } from "../../runtime/bindings";
@@ -18,6 +18,7 @@
   let search = $state("");
   let page = $state(0);
   let activeId = $state<number>();
+  let list: HTMLDivElement;
   const priceView = $derived(view === "prices");
   const best = $derived(bestRows(result.recipes));
   let group = $state<string>();
@@ -68,12 +69,21 @@
     search = "";
     filter("");
   }
-  function compare(row: Recipe) {
+  async function compare(row: Recipe) {
     selectView("all");
     filter("");
     search = "";
     group = recipeGroup(row);
     activeId = row.id;
+    // The representative can be last in the newly sorted group. Keep it
+    // selected and transfer keyboard focus from the disappearing button.
+    const index = recipes.findIndex(entry => entry.row.id === row.id);
+    if (index < 0) return;
+    page = Math.floor(index / pageSize);
+    await tick();
+    const button = list?.querySelector<HTMLButtonElement>("button[aria-pressed=true]");
+    button?.focus({ preventScroll: true });
+    button?.scrollIntoView({ block: "center", inline: "nearest" });
   }
 </script>
 
@@ -118,7 +128,7 @@
 
 <div class="layout">
   <div class="data">
-    <div class="scroll">
+    <div class="scroll" bind:this={list}>
       {#if priceView}
         <div class="price heading"><span>平衡流 · 按价格绝对值降序</span><span>影子价格 / 单位</span></div>
         {#each prices.slice(start,start+pageSize) as p}
