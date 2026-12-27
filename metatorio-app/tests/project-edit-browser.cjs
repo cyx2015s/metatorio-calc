@@ -12,9 +12,12 @@ withBrowser({ port: 5224 }, async (browser, url) => {
     p.factories.push({ ...structuredClone(p.factories[0]), id: 3, name: 'empty', mechanics: [] });
     p.universes = [{ id: 9, name: 'universe', mechanics: [], targets: [], external_inputs: [], target_expressions: [], strict_source: true, strict_sink: false }];
     const invoke = window.__TAURI_INTERNALS__.invoke;
-    let revision = 1;
+    let revision = 1, generation = 0;
+    window.__externalEdit = () => { generation = ++revision; };
     window.__previewRequests = [];
     window.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
+      if (command === 'sync_document') return { ...await invoke(command, args), revision,
+        solve_generations: window.__scopeVersions(doc, generation) };
       if (command === 'get_document' && window.__delayDocument) {
         window.__delayDocument = false;
         const old = structuredClone(doc);
@@ -28,6 +31,7 @@ withBrowser({ port: 5224 }, async (browser, url) => {
           const { field, value } = action['set-value'];
           if (!['time_scale', 'mining_productivity'].includes(field)) throw Error(field);
           p.settings[field] = value;
+          if (field === 'mining_productivity') generation = revision + 1;
         }
         return { revision: ++revision, changed: true, created: {}, commands: [], history: { can_undo: true, can_redo: false } };
       }
@@ -59,6 +63,7 @@ withBrowser({ port: 5224 }, async (browser, url) => {
     // One changed mechanic replaces its path, retaining siblings and the empty factory.
     const previous = runtime.selectedFactory.mechanics;
     window.__layoutDocument.projects[0].factories[0].mechanics[0].mechanic.recipe.id = 'steel-plate';
+    window.__externalEdit();
     await runtime.refresh(); await paint();
     const changed = { array: previous !== runtime.selectedFactory.mechanics,
       entry: previous[0] !== runtime.selectedFactory.mechanics[0], sibling: previous[1] === runtime.selectedFactory.mechanics[1],
@@ -85,6 +90,7 @@ withBrowser({ port: 5224 }, async (browser, url) => {
     const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
     const old = runtime.loadUniversePreview(1, 9).catch(() => 'old failure');
     window.__layoutDocument.projects[0].settings.mining_productivity = 1;
+    window.__externalEdit();
     await runtime.refresh();
     const current = runtime.loadUniversePreview(1, 9);
     const reused = runtime.loadUniversePreview(1, 9) === current;

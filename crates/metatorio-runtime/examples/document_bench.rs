@@ -401,7 +401,7 @@ fn run(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     sig["pinned_doc"] = json!(old_doc);
     let full = state.sync_document(None);
     assert!(
-        matches!(&full.update, DocumentUpdate::Full { document, tracked: true } if document == final_doc.as_ref())
+        matches!(&full.update, DocumentUpdate::Full { document } if document == final_doc.as_ref())
     );
     sig["final"] = json!({"doc":checksum(&*final_doc), "sync":checksum(&full),
         "history":state.history_status(), "revision":rev});

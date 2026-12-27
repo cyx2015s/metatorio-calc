@@ -27,12 +27,16 @@ export function reconcileSnapshot<T>(previous: T | null, next: T): T {
  * undefined requests an authoritative full copy, without applying any edit. */
 export function mergeDocument(previous: AppDocument | null, base: number | null,
                               { revision, update }: DocumentSync): AppDocument | undefined {
-  if (base != null && revision < base) return;
-  if (update.kind === 'full') return reconcileSnapshot<AppDocument>(previous, update.document);
+  if (!update || !Number.isSafeInteger(revision) || revision < 0 || (base != null && revision < base)) return;
+  if (update.kind === 'full') {
+    if (!Array.isArray(update.document?.projects)) return;
+    return reconcileSnapshot<AppDocument>(previous, update.document);
+  }
   if (!previous || base == null || update.base !== base) return;
   if (update.kind === 'current') return base === revision ? previous : undefined;
   if (update.kind === 'revision-only') return base < revision ? previous : undefined;
-  if (revision === base || !Number.isSafeInteger(update.index) || update.index < 0) return;
+  if (update.kind !== 'factory-row' && update.kind !== 'universe-row') return;
+  if (!update.entry || revision === base || !Number.isSafeInteger(update.index) || update.index < 0) return;
   const i = previous.projects.findIndex(p => p.id === update.project);
   if (i < 0) return;
   const projects = previous.projects.slice();

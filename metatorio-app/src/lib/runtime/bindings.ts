@@ -1644,8 +1644,13 @@ export type DocumentSync_Deserialize = {
 	 *  No entry for unavailable games or a standalone document-only reader.
 	 */
 	context_generations: ([ProjectId, number])[],
-	/**  Always populated by a transactional document. */
-	solve_generations?: SolveGenerations | null,
+	/**
+	 *  Only legacy/offline references raising a factory's saved ceiling.
+	 *  A sibling can change this grade without editing the factory's file.
+	 */
+	implicit_factory_quality: ([ProjectId, FactoryId, number])[],
+	/**  Complete numerical input versions pinned with the published World. */
+	solve_generations: SolveGenerations,
 	update: DocumentUpdate_Deserialize,
 };
 
@@ -1668,8 +1673,13 @@ export type DocumentSync_Serialize = {
 	 *  No entry for unavailable games or a standalone document-only reader.
 	 */
 	context_generations: ([ProjectId, number])[],
-	/**  Always populated by a transactional document. */
-	solve_generations: SolveGenerations | null,
+	/**
+	 *  Only legacy/offline references raising a factory's saved ceiling.
+	 *  A sibling can change this grade without editing the factory's file.
+	 */
+	implicit_factory_quality?: ([ProjectId, FactoryId, number])[],
+	/**  Complete numerical input versions pinned with the published World. */
+	solve_generations: SolveGenerations,
 	update: DocumentUpdate_Serialize,
 };
 
@@ -1687,7 +1697,7 @@ export type DocumentUpdate = DocumentUpdate_Serialize | DocumentUpdate_Deseriali
  *  RevisionOnly carries a new history revision without file changes. Keep
  *  the document only when the receiver accepted the exact base revision.
  */
-export type DocumentUpdate_Deserialize = { kind: "full"; document: AppDocument_Deserialize; tracked: boolean } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "factory-row"; base: number; project: ProjectId; factory: FactoryId; index: number; entry: MechanicEntry_Deserialize } | { kind: "universe-row"; base: number; project: ProjectId; universe: UniverseId; index: number; entry: UniverseMechanicEntry_Deserialize };
+export type DocumentUpdate_Deserialize = { kind: "full"; document: AppDocument_Deserialize } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "factory-row"; base: number; project: ProjectId; factory: FactoryId; index: number; entry: MechanicEntry_Deserialize } | { kind: "universe-row"; base: number; project: ProjectId; universe: UniverseId; index: number; entry: UniverseMechanicEntry_Deserialize };
 
 /**
  *  A replacement includes the whole entry, never a client-side replay of
@@ -1695,7 +1705,7 @@ export type DocumentUpdate_Deserialize = { kind: "full"; document: AppDocument_D
  *  RevisionOnly carries a new history revision without file changes. Keep
  *  the document only when the receiver accepted the exact base revision.
  */
-export type DocumentUpdate_Serialize = { kind: "full"; document: AppDocument_Serialize; tracked: boolean } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "factory-row"; base: number; project: ProjectId; factory: FactoryId; index: number; entry: MechanicEntry_Serialize } | { kind: "universe-row"; base: number; project: ProjectId; universe: UniverseId; index: number; entry: UniverseMechanicEntry_Serialize };
+export type DocumentUpdate_Serialize = { kind: "full"; document: AppDocument_Serialize } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "factory-row"; base: number; project: ProjectId; factory: FactoryId; index: number; entry: MechanicEntry_Serialize } | { kind: "universe-row"; base: number; project: ProjectId; universe: UniverseId; index: number; entry: UniverseMechanicEntry_Serialize };
 
 /**
  *  流标识。

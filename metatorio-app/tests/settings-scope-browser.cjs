@@ -33,11 +33,22 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
       limits: [], quality: 'legendary', game: 5 };
     const history = { can_undo: false, can_redo: false };
     const ipc = window.__TAURI_INTERNALS__, base = ipc.invoke;
+    const versions = () => {
+      const all = window.__scopeVersions(document);
+      // The productivity and accessibility edits reach the refinery and spaceport.
+      // The foundry overrides that field. Keep the same stamp as the first reply.
+      for (const row of [...all.factories, ...all.universes]) {
+        if (row[0] === 1 && row[1] !== 2) row[2] = probe.inheritedSince ?? 0;
+      }
+      return all;
+    };
     ipc.invoke = async (cmd, args) => {
       if (cmd === 'sync_document') return {
         session: probe.session ?? 'scope', revision: probe.revision, history: { ...history },
         inspection_catalog: probe.controls, context_generations: document.projects.map(p => [p.id, probe.game]),
-        update: { kind: 'full', tracked: true, document: structuredClone(document) },
+        offline_generations: [],
+        solve_generations: versions(),
+        update: { kind: 'full', document: structuredClone(document) },
       };
       if (cmd === 'effective_quality_limit') {
         probe.limits.push(structuredClone(args));
@@ -128,7 +139,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   assert.deepEqual(before.values, [0.4, 0, 0]);
   await page.evaluate(async () => {
     window.__layoutDocument.projects[0].settings.mining_productivity = 0.6;
-    ++window.probe.revision;
+    window.probe.inheritedSince = ++window.probe.revision;
     await window.probe.runtime.refresh();
   });
   const after = await signatures();
@@ -159,7 +170,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   // Two hover cards can share it without poisoning the factory's cache.
   await page.evaluate(async () => {
     window.__layoutDocument.projects[0].settings.all_accessible = false;
-    ++window.probe.revision;
+    window.probe.inheritedSince = ++window.probe.revision;
     await window.probe.runtime.refresh();
   });
   await badge('可达');

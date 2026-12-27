@@ -116,9 +116,8 @@ class RuntimeStore {
   // wrap all entries in proxies or mutate a previously accepted snapshot.
   document = $state.raw<AppDocument | null>(null);
   inspectionCatalog = $state.raw<InspectionControl[]>([]);
-  private documentRevision: number | null = null;
-  // Even an untracked full reply has a revision for reads. A dispatch
-  // acknowledgement can be newer than the document actually on screen.
+  // A dispatch receipt can be newer than the document actually on screen.
+  // Until a full publication arrives there is no accepted cursor.
   private publishedRevision = 0;
   private session = "";
   // Editing owners are stable across commits, never across workspaces.
@@ -293,6 +292,7 @@ class RuntimeStore {
   private flowPages = new MechanicFlowPages(mechanicFlowBatch);
   private flowPositions = new WeakMap<FactoryDocument['mechanics'], Map<number, number>>();
   private flowSettings = new WeakMap<ProjectDocument, Map<FactoryId, string>>();
+  private implicitFactoryQuality = $state.raw<ReadonlyMap<string, number>>();
   flowRevision = $state(0);
 
   /** 当前上下文的全量目录索引（前端本地筛选）。 */
@@ -377,7 +377,7 @@ class RuntimeStore {
     onDocumentChanged((revision) => {
       if (typeof revision === 'number') {
         this.revision = Math.max(this.revision, revision);
-        if (this.documentRevision != null && revision <= this.documentRevision) return;
+        if (this.document && revision <= this.publishedRevision) return;
       }
       this.refresh().catch(error => this.setOperationError(error));
     });
@@ -441,36 +441,42 @@ class RuntimeStore {
   }
 
   private async refreshSnapshot(generation: number): Promise<void> {
-    const base = this.documentRevision;
+    const base = this.document ? this.publishedRevision : null;
+    const beforeFactory = this.factorySignatures;
+    const beforeUniverse = this.universeSignatures;
     let reply = await syncDocument(base);
     if (generation !== this.refreshGeneration) return;
-    // Equal revisions in different sessions have unrelated document cursors.
-    // A full copy may restart at a lower revision. An old untracked reply
-    // carries no session identity and must still respect the existing base.
-    const replaced = () => !!this.session && !!reply.session && this.session !== reply.session;
-    const merge = () => replaced() ? mergeDocument(null, null, reply) : mergeDocument(this.document, base, reply);
-    let shared = merge();
-    if (!shared) {
-      // Unknown cursor, malformed address, or delayed data. Retry once
-      // without a base and never patch a different committed document.
+    // A full copy from a new runtime can restart at a lower revision.
+    // Never splice the other session's row or versions into this one.
+    const merge = () => {
+      const newSession = !!this.session && this.session !== reply.session;
+      const shared = newSession ? mergeDocument(null, null, reply) : mergeDocument(this.document, base, reply);
+      if (!shared) return;
+      const versions = solveVersions(shared, reply, beforeFactory, beforeUniverse);
+      if (versions) return {shared, newSession, ...versions};
+    };
+    let publication = merge();
+    if (!publication) {
+      // Reject malformed data before publishing *any* cursor, history or guard.
       reply = await syncDocument(null);
       if (generation !== this.refreshGeneration) return;
-      if (reply.update.kind !== 'full') throw new Error('未收到完整的工程快照');
-      shared = merge();
-      if (!shared) throw new Error('工程快照版本过旧，请重新加载');
+      if (reply.update?.kind !== 'full') throw new Error('未收到完整的工程快照');
+      publication = merge();
+      if (!publication) throw new Error('工程快照版本过旧或数据不完整，请重新加载');
     }
-    this.documentRevision = reply.update.kind === 'full' && !reply.update.tracked
-      ? null : reply.revision;
+    const {shared, newSession, factories: afterFactory, universes: afterUniverse} = publication;
     const offline = new Map(reply.offline_generations);
     if (this.publishedRevision !== reply.revision || this.session !== reply.session
         || this.offlineGenerations.size !== offline.size
         || reply.offline_generations?.some(([key, version]) => this.offlineGenerations.get(key) !== version)) {
       this.publication++;
     }
-    const newSession = replaced();
     this.publishedRevision = reply.revision;
     this.session = reply.session;
     this.inspectionCatalog = reply.inspection_catalog ?? [];
+    this.implicitFactoryQuality = reply.implicit_factory_quality?.length
+      ? new Map(reply.implicit_factory_quality.map(([p, f, level]) => [`${p}:${f}`, level]))
+      : undefined;
     this.offlineGenerations = offline;
     // The active game can be replaced without a document edit, including
     // while a solve event is queued. Always process a 'current' receipt too.
@@ -479,10 +485,6 @@ class RuntimeStore {
       this.revision = reply.revision;
       this.history = reply.history;
     }
-    const beforeFactory = this.factorySignatures;
-    const beforeUniverse = this.universeSignatures;
-    const {factories: afterFactory, universes: afterUniverse} =
-      solveVersions(shared, reply, beforeFactory, beforeUniverse, this.revision);
     this.factorySignatures = afterFactory;
     this.universeSignatures = afterUniverse;
     if (!this.document) {
@@ -1118,7 +1120,10 @@ class RuntimeStore {
         actual.planning?.ignore_surface_conditions ?? false, factory.settings]);
       settings.set(factory.id, value);
     }
-    return value;
+    // Old saves can inherit a higher ceiling from a sibling's equipment.
+    // This part of the environment is not keyed by the saved settings.
+    const grade = this.implicitFactoryQuality?.get(`${project.id}:${factory.id}`);
+    return grade === undefined ? value : `${grade}:${value}`;
   }
 
   /** Same cache as mechanism cards, but preserve failures for filter progress/retry. */

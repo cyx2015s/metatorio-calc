@@ -74,21 +74,23 @@ withBrowser({
     }
     // The test document, notifications and reports share one local revision
     // clock. A held report keeps the revision at which its request began.
-    let revision = 1;
-    const committed = () => ({revision:++revision,changed:true,created:{},commands:[],history:{can_undo:true,can_redo:false}});
-    window.silentLimit = max => { factory.budgets[0].max = max; revision++; };
+    let revision = 1, generation = 1;
+    const advance = () => generation = ++revision;
+    const committed = () => ({revision:advance(),changed:true,created:{},commands:[],history:{can_undo:true,can_redo:false}});
+    window.silentLimit = max => { factory.budgets[0].max = max; advance(); };
     window.changeDisplay = () => { factory.inspection_settings = {'demo.groups@1':'false'}; revision++; };
     ipc.invoke = async (cmd,args={}) => {
       if (cmd === 'sync_document') return { ...await base(cmd, args), revision,
+        solve_generations: window.__scopeVersions(doc, generation),
         inspection_catalog:[{field:'demo.groups@1', label:'显示分组', default_json:'true'}] };
       if (cmd === 'plugin:event|listen' && args.event === 'document-changed') {
         window.externalFactoryEdit = () => {
           factory.targets[0].amount += 1;
-          callbacks.get(args.handler)({payload:++revision});
+          callbacks.get(args.handler)({payload:advance()});
         };
         window.externalBudgetEdit = budgets => {
           factory.budgets = budgets;
-          callbacks.get(args.handler)({payload:++revision});
+          callbacks.get(args.handler)({payload:advance()});
         };
       }
       if (cmd === 'dispatch' && args.message.action.action?.['set-value']?.field === 'ignore_surface_conditions') {

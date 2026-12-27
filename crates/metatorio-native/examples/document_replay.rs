@@ -20,12 +20,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Initial file and host versions must come from one real IPC response.
     let mut data = {
         let start = runtime.sync_document(None);
-        let DocumentUpdate::Full {
-            document,
-            tracked: true,
-        } = start.update
-        else {
-            panic!("the first request must return a tracked full document");
+        let DocumentUpdate::Full { document } = start.update else {
+            panic!("the first request must return a full document");
         };
         json!({"document":document,"revision":start.revision,
             "history":start.history,"session":start.session,"offline_generations":start.offline_generations,

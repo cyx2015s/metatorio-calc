@@ -118,7 +118,7 @@ fn moves(case: Case) -> [AppMessage; 2] {
 }
 
 fn generations(r: &Runtime) -> [u64; 2] {
-    let v = r.sync_document(None).solve_generations.unwrap();
+    let v = r.sync_document(None).solve_generations;
     [v.factories[0].2, v.universes[0].2]
 }
 

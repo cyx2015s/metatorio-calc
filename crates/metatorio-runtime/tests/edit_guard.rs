@@ -81,7 +81,7 @@ fn temperature(id: u64, value: i32) -> AppMessage {
 
 fn stamps(r: &Runtime) -> (u64, u64, u64) {
     let reply = r.sync_document(Some(r.state.revision));
-    let versions = reply.solve_generations.unwrap();
+    let versions = reply.solve_generations;
     assert_eq!(versions.factories[2].2, 0);
     let read = |target| r.state.read_scope(P, target).unwrap().solve_version();
     let pinned = (
@@ -370,7 +370,10 @@ fn disconnected_drafts_cannot_authorize_edits_even_when_bytes_match_again() {
     stale(&mut r, &opened, enabled(4, true));
     let native = r.edit_guard(P).unwrap();
     let reply = r.sync_document(None);
-    assert!(reply.solve_generations.is_some());
+    assert_eq!(
+        reply.solve_generations,
+        r.sync_document(Some(reply.revision)).solve_generations
+    );
     let gui = EditGuard {
         session: reply.session,
         revision: reply.revision,

@@ -180,7 +180,7 @@ async fn importing_a_copy_has_a_new_revision_and_no_automatic_destination() {
     assert_eq!(snapshot.revision, before + 1);
     assert!(matches!(
         snapshot.update,
-        metatorio_runtime::DocumentUpdate::Full { tracked: true, .. }
+        metatorio_runtime::DocumentUpdate::Full { .. }
     ));
     assert_eq!(project_save_path(&file.state, detached), None);
     rename(&file.state, detached, "new");

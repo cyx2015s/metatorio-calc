@@ -277,7 +277,7 @@ impl Edit<'_> {
 }
 
 impl DocumentWorld {
-    pub(super) fn implicit_quality(
+    pub(in crate::state) fn implicit_quality(
         &self,
         p: ProjectId,
         store: &PrototypeStore,

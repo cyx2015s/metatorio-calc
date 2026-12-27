@@ -107,6 +107,14 @@ test('wrong revisions, positions, IDs and scopes request a complete snapshot wit
   ]) {
     assert.equal(mergeDocument(previous, 5, {revision: 6, update: {...update,...patch}}), undefined);
   }
+  const located = fixture();
+  located.projects[0].universes = [{id: 4, mechanics: [{id: 3}]}];
+  const unknown = {...update, kind: 'future-row', universe: 4};
+  assert.equal(mergeDocument(located, 5, {revision: 6, update: unknown}), undefined);
+  assert.equal(mergeDocument(previous, 5, {revision: 6, update: null}), undefined);
+  for (const revision of [NaN, 6.5, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(mergeDocument(previous, 5, {revision, update}), undefined);
+  }
   assert.equal(mergeDocument(null, 5, {revision: 6, update}), undefined);
   assert.equal(mergeDocument(previous, null, {revision: 6, update}), undefined);
   assert.equal(mergeDocument(previous, 5, {revision: 5, update}), undefined);

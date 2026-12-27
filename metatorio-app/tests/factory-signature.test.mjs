@@ -1,33 +1,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { factoryImplicitSignature, factorySolveSignatures } from '../src/lib/mechanics/factory-signature.ts';
+import { solveVersions } from '../src/lib/runtime/solve-versions.ts';
+import { factoryImplicitSignature } from '../src/lib/mechanics/factory-signature.ts';
 
 const fixture = () => ({projects:[{id:1,context_id:'test',settings:{time_scale:'seconds',reactor_neighbours:{}},factories:[{
   id:2,name:'factory',settings:{planet:'nauvis'},strict_source:true,strict_sink:false,
   mechanics:[{id:3,enabled:true,mechanic:{type:'recipe',recipe:{id:'iron',quality:'normal'}}},{id:4,enabled:true,mechanic:{type:'solar'}}],
   targets:[{id:5,flow:'Electricity',amount:1}],external_inputs:[],target_expressions:[],
 }]}]});
-const key = doc => factorySolveSignatures(doc).get('1:2');
+function read(document, stamp = 0, old = new Map()) {
+  const reply = { session: 'editor', revision: 10, solve_generations: { factories: [[1, 2, stamp]], universes: [] } };
+  return solveVersions(document, reply, old, new Map()).factories;
+}
 
-test('factory solve identity ignores names, row ordering and display time units', () => {
-  const doc=fixture(), before=key(doc);
-  doc.projects[0].factories[0].name='renamed';
-  doc.projects[0].settings.time_scale='minutes';
+test('only the published generation decides whether a solve stays current', () => {
+  const doc = fixture(), before = read(doc);
+  doc.projects[0].factories[0].name = 'renamed';
+  doc.projects[0].settings.time_scale = 'minutes';
   doc.projects[0].factories[0].mechanics.reverse();
-  assert.equal(key(doc),before);
+  assert.equal(read(doc, 0, before), before);
+  // Even a byte-identical undo or a hidden inherited change invalidates it.
+  const updated = read(doc, 8, before);
+  assert.notEqual(updated.get('1:2'), before.get('1:2'));
+  assert.equal(updated.get('1:2').since, 8);
 });
-test('factory solve identity includes targets, environment, mechanisms and project coefficients', () => {
-  for (const edit of [
-    doc=>doc.projects[0].factories[0].targets[0].amount++,
-    doc=>doc.projects[0].factories[0].settings.planet='fulgora',
-    doc=>doc.projects[0].factories[0].mechanics[0].enabled=false,
-    doc=>doc.projects[0].settings.reactor_neighbours.r=5,
-    doc=>doc.projects[0].context_id='other',
-    doc=>doc.projects[0].factories[0].budgets=[{metric:'machines',max:2}],
-    doc=>doc.projects[0].planning={ignore_surface_conditions:true},
-  ]) {
-    const doc=fixture(), before=key(doc);edit(doc);assert.notEqual(key(doc),before);
+
+test('building stamps never serializes mechanisms, flows or solver inputs', () => {
+  const doc = fixture();
+  const factory = doc.projects[0].factories[0];
+  for (const field of ['targets', 'settings', 'mechanics', 'budgets', 'external_inputs', 'target_expressions']) {
+    Object.defineProperty(factory, field, {get() { throw Error(field + ' should not be read'); }});
   }
+  assert.equal(read(doc, 4).get('1:2').since, 4);
 });
 
 test('implicit sources do not reload for target, mechanic or penalty-only edits', () => {

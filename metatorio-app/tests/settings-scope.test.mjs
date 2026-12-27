@@ -2,8 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SETTINGS_CATALOG } from '../src/lib/runtime/bindings.ts';
 import { effectiveProject, scopeDocument, settingLabels, planningToggles, toggleSetting } from '../src/lib/runtime/project-settings.ts';
-import { factoryImplicitSignature, factorySolveSignatures } from '../src/lib/mechanics/factory-signature.ts';
-import { universeSolveSignatures } from '../src/lib/mechanics/universe-signature.ts';
+import { factoryImplicitSignature } from '../src/lib/mechanics/factory-signature.ts';
 import { solveVersions } from '../src/lib/runtime/solve-versions.ts';
 
 test('the registered toggles retain their typed messages and project projections', () => {
@@ -62,11 +61,10 @@ test('explicit empty values mask defaults and factory edits do not mutate the pr
   assert.deepEqual(project, before);
 });
 
-test('only effective numeric changes invalidate scoped solves and implicit sources', () => {
+test('only effective numeric changes invalidate implicit sources', () => {
   const signatures = project => {
     const doc = { projects: [project] };
     return [
-      ...factorySolveSignatures(doc).values(), ...universeSolveSignatures(doc).values(),
       factoryImplicitSignature(doc, 1, 2), factoryImplicitSignature(doc, 1, 3),
     ];
   };
@@ -78,29 +76,26 @@ test('only effective numeric changes invalidate scoped solves and implicit sourc
   display.universes[0].inspection_settings = { 'missing.layout@1': '18446744073709551615' };
   assert.deepEqual(signatures(display), initial, 'inspection settings do not affect numerical inputs');
   const defaults = { ...project, settings: { ...project.settings, mining_productivity: 0.8 } };
-  assert.deepEqual(signatures(defaults).map((s, i) => s !== initial[i]), [false, true, false, true, false, true]);
+  assert.deepEqual(signatures(defaults).map((s, i) => s !== initial[i]), [false, true]);
   const changed = values => signatures(fixture([...local, ...values])).map((s, i) => s !== initial[i]);
   assert.deepEqual(changed([{ field: 'time_scale', value: 'hours' }, { field: 'alternative_count', value: 3 }]),
-    [false, false, false, false, false, false]);
+    [false, false]);
   assert.deepEqual(changed([{ field: 'ignore_surface_conditions', value: true }]),
-    [true, false, true, false, true, false]);
+    [true, false]);
 });
 
-test('an untracked refresh respects a newer notification only in changed scopes', () => {
-  const project = fixture(local);
-  const reply = { session: 'shared', revision: 0, update: { kind: 'full', tracked: false } };
-  const before = solveVersions({ projects: [project] }, reply, new Map(), new Map());
-  const changed = { ...project, settings: { ...project.settings, mining_productivity: 0.8 } };
-  for (const revision of [0, 2]) {
-    const after = solveVersions({ projects: [changed] }, { ...reply, revision }, before.factories, before.universes, 2);
-    for (const [type, localId, inheritedId] of [['factories', 2, 3], ['universes', 4, 5]]) {
-      assert.equal(after[type].get(`1:${localId}`), before[type].get(`1:${localId}`));
-      assert.equal(after[type].get(`1:${inheritedId}`).since, 2);
-    }
+test('local and inherited versions come only from the accepted host publication', () => {
+  const doc = { projects: [fixture(local)] };
+  const reply = { session: 'shared', revision: 2 };
+  assert.equal(solveVersions(doc, reply, new Map(), new Map()), undefined);
+  const published = n => ({ ...reply, solve_generations: {
+    factories: [[1, 2, 0], [1, 3, n]], universes: [[1, 4, 0], [1, 5, n]],
+  } });
+  const before = solveVersions(doc, published(0), new Map(), new Map());
+  const after = solveVersions(doc, published(2), before.factories, before.universes);
+  for (const [type, localId, inheritedId] of [['factories', 2, 3], ['universes', 4, 5]]) {
+    assert.equal(after[type].get(`1:${localId}`), before[type].get(`1:${localId}`));
+    assert.equal(after[type].get(`1:${inheritedId}`).since, 2);
   }
-  const generations = { factories: [[1, 2, 0], [1, 3, 2]], universes: [[1, 4, 0], [1, 5, 2]] };
-  const tracked = solveVersions({ projects: [changed] }, { ...reply, revision: 2, solve_generations: generations },
-    before.factories, before.universes, 10);
-  assert.equal(tracked.factories.get('1:3').since, 2, 'Rust generations are authoritative');
-  assert.equal(tracked.universes.get('1:4').since, 0);
+  assert.equal(solveVersions(doc, {...published(2), session:''}, new Map(), new Map()), undefined);
 });

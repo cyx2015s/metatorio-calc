@@ -29,8 +29,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
     };
     api.invoke = async (command, args) => {
       if (command === 'sync_document')
-        return { revision, history, session: 'browser',
-          update: { kind: 'full', tracked: true, document: structuredClone(doc) } };
+        return { revision, history, session: 'browser', context_generations: [], offline_generations: [],
+          solve_generations: window.__scopeVersions(doc, revision),
+          update: { kind: 'full', document: structuredClone(doc) } };
       if (command !== 'dispatch') return invoke(command, args);
       const { message, expected } = args, created = {};
       if (message.action?.action?.solve)

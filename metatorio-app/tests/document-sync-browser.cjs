@@ -80,6 +80,16 @@ function installServer({fixture, games}) {
   const document = fixture?.document ?? window.__layoutDocument;
   const project = document.projects[0], factory = project.factories[0];
   const rows = factory.mechanics;
+  const implicit = () => fixture?.quality && project.universes?.length;
+  if (fixture?.quality) {
+    rows.length = 1;
+    delete rows[0].mechanic.module_config;
+    Object.assign(project.settings, {all_accessible:false, quality_limit:null});
+    const mechanism = structuredClone(rows[0].mechanic);
+    mechanism.machine.quality = 'rare';
+    project.universes = [{id:5, name:'高品质', targets:[], external_inputs:[], target_expressions:[],
+      mechanics:[{id:6, enabled:false, mechanic:{type:'local', location:{kind:'space'}, mechanic:mechanism}}]}];
+  }
   const universeVersions = new Map(), transports = [];
   if (games) project.universes = [7, 9].map(id => ({
     id, name:'外星' + id, strict_source:true, strict_sink:false,
@@ -140,6 +150,11 @@ function installServer({fixture, games}) {
     install: generation => versions = generation == null ? [] : [[project.id, generation]],
     emit: (event, payload) => listeners.get(event)({payload}),
     rejectNextSolve: () => rejectSolve = true,
+    swapSibling() {
+      [project.universes, fixture.saved] = [fixture.saved ?? [], project.universes];
+      patch = undefined;
+      revision++;
+    },
     note() {
       patch = {kind:'revision-only', base:revision};
       revision++;
@@ -171,7 +186,7 @@ function installServer({fixture, games}) {
     }
     if (command === 'sync_document') {
       const base = args.base;
-      let update = { kind:'full', document, tracked:true };
+      let update = { kind:'full', document };
       if (base === revision && forced !== 'full') update = { kind:'current', base };
       else if (patch && patch.base === base && forced !== 'full') {
         update = forced === 'bad-base' ? {...patch, base:base + 1} : patch;
@@ -182,8 +197,10 @@ function installServer({fixture, games}) {
       };
       const value = {session, revision, history, offline_generations:fixture?.offline_generations
           ?? (games && !versions.length ? [[project.id,44],[8,89]] : []),
-        context_generations: versions, solve_generations, update};
+        context_generations: versions, solve_generations, update,
+        implicit_factory_quality: implicit() ? [[project.id, factory.id, 1]] : undefined};
       const start = performance.now();
+      if (forced === 'bad-generation') value.solve_generations = {factories:[], universes:[]};
       response = JSON.stringify(value);
       const sent = performance.now();
       const copy = JSON.parse(response);
@@ -260,6 +277,9 @@ function installServer({fixture, games}) {
       if (args.project !== project.id || args.factory !== factory.id || args.revision !== revision ||
           args.rows.some(([index, id]) => rows[index]?.id !== id)) throw Error('incorrect snapshot address');
       return reply(command, await raw(command, args));
+    }
+    if (command === 'mechanic_flow' && fixture?.quality) {
+      return [[{Item:{id:'iron-ore',quality:implicit() ? 'rare' : 'normal'}},-1]];
     }
     if (command === 'mechanic_flow' && !fixture) {
       const boiler = rows.length > 512 && args.mechanic === 84 && rows[83].mechanic.temperature === 15;
@@ -427,6 +447,18 @@ async function regressions(browser, url) {
     return {replies, changed, session: old.session !== fresh.session, sameRevision: old.revision === fresh.revision,
       reset: r.revision === 0 && r.selectedFactory.mechanics[0].enabled === before};
   });
+  const rejected = await page.evaluate(async () => {
+    const r = window.__syncProbe.runtime, s = window.__server;
+    const before = r.document, revision = r.captureEdit(1).revision, undo = r.history.undo_label;
+    s.edit(0, !s.rows[0].enabled);
+    s.force('bad-generation');
+    const failed = await r.refresh().then(() => false, () => true);
+    const safe = before === r.document && r.captureEdit(1).revision === revision && undo === r.history.undo_label;
+    s.force(null);
+    await r.refresh();
+    return [failed, safe, r.captureEdit(1).revision === revision + 1, before !== r.document];
+  });
+  assert.deepEqual(rejected, [true, true, true, true]);
   assert.deepEqual(restarted, {replies:['current','full'], changed:true, session:true, sameRevision:true, reset:true});
   await close();
   console.log(mode, 'document sync, races, history, identity, filtering and drag passed');
@@ -611,6 +643,47 @@ async function universeEdits(browser, url) {
   }
   await close();
   console.log(mode, 'universe first solve, numerical invalidation and captured transport destination passed');
+}
+
+// Mirrors quality_ceiling.rs: an unchanged card uses a high-grade ingredient
+// only while a disabled machine in another scope raises the project's ceiling.
+async function sharedQuality(browser, url) {
+  const {page, close} = await open(browser, url, 1, {quality:true});
+  const chip = page.locator('.mech-card .flow-chip').first();
+  const grade = async expected => {
+    await chip.waitFor();
+    assert.match(await chip.getAttribute('aria-label'), expected);
+  };
+  await grade(/稀有/);
+  await page.getByRole('button',{name:'筛选',exact:true}).click();
+  const panel = page.getByRole('region',{name:'机制流筛选'});
+  async function refresh(swap) {
+    await page.evaluate(async swap => {
+      const s = window.__server;
+      if (swap) s.swapSibling();
+      else s.edit(0, !s.rows[0].enabled);
+      await window.__syncProbe.runtime.refresh();
+      await window.__syncProbe.tick();
+    }, swap);
+    await waitFor(async () => !/正在读取|读取失败/.test(await panel.textContent()));
+  }
+  await refresh(false);
+  await grade(/稀有/);
+  await refresh(true);
+  await grade(/普通/);
+  await panel.getByRole('button',{name:'选择消耗对象',exact:true}).click();
+  await panel.locator('.flow-option').getByText('铁矿石',{exact:true}).click();
+  await panel.getByRole('combobox',{name:'消耗品质'}).selectOption('rare');
+  assert.equal(await page.locator('[data-mechanic-row]').count(), 0);
+  await refresh(true);
+  await grade(/稀有/);
+  assert.equal(await page.locator('[data-mechanic-row]').count(), 1);
+  // The toggle only changed its solve generation. The two grade changes
+  // must each refresh the card and filter with one shared IPC request.
+  assert.deepEqual(await page.evaluate(() => window.__layoutCalls
+    .filter(c => c.command === 'mechanic_flow_batch').map(c => c.args.revision)), [0, 2, 3]);
+  await close();
+  console.log(mode, 'implicit quality and sparse coefficient cache passed');
 }
 
 async function previewRaces(browser, url) {
@@ -832,6 +905,7 @@ withSite(async (browser, url) => {
   await regressions(browser,url);
   await gameRaces(browser,url);
   await universeEdits(browser,url);
+  await sharedQuality(browser,url);
   await previewRaces(browser,url);
   for (const n of list(process.env.SYNC_ROWS).map(Number)) {
     for (const full of [false,true]) await benchmark(browser,url,n,null,true,full);

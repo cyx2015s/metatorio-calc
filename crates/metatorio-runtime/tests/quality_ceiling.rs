@@ -743,3 +743,66 @@ fn offline_rows_history_and_bulk_changes_invalidate_project_quality() {
         );
     }
 }
+
+#[test]
+fn flow_cache_sees_the_effective_ceiling_of_its_pinned_publication() {
+    // The card's own normal assembler is unchanged. Its recipe consumes
+    // one grade higher ore, capped by the *shared* effective quality.
+    fn ore_grade(r: &Runtime, expected: &str) {
+        let scope = Scope::Factory(F);
+        let inputs = r.settings_task(P, Some(scope)).unwrap().resolve().unwrap();
+        let game = solve::make_game_state_with_accessibility(
+            &inputs.store,
+            &inputs.project_doc,
+            &inputs.resolve_accessibility(),
+        );
+        let row = r
+            .state
+            .read_scope(P, scope)
+            .unwrap()
+            .factory_entry(0)
+            .unwrap();
+        let ctx = metatorio_core::Context::new(&inputs.store, &game);
+        let expansion = metatorio_core::expand::expand([(row.id, &row.mechanic)], &ctx);
+        assert_eq!(
+            expansion.variables[0]
+                .flow
+                .get(&DualVar::Item(q("ore", expected))),
+            Some(&-1.0)
+        );
+        assert_eq!(stored_limit(r), None);
+    }
+    let mut r = quality_pair(false);
+    r.install_context("game".into(), game());
+    ore_grade(&r, "rare");
+    let before = r.sync_task(None);
+    let deletion = r
+        .dispatch(AppMessage::Project {
+            project: P,
+            action: ProjectAction::RemoveUniverse {
+                universe: UniverseId(5),
+            },
+        })
+        .unwrap();
+    ore_grade(&r, "normal");
+    let after = r.sync_task(Some(0));
+    r.dispatch(AppMessage::History(HistoryAction::Undo))
+        .unwrap();
+    ore_grade(&r, "rare");
+    let restored = r.sync_document(Some(deletion.revision));
+
+    // Execute queued work only after editing the World and evicting the game.
+    // Factory 4 detaches its own floor and must not share this invalidation.
+    r.remove_context("game");
+    let field = |sync: DocumentSync| {
+        serde_json::to_value(sync).unwrap()["implicit_factory_quality"].clone()
+    };
+    assert_eq!(field(before()), json!([[1, 2, 1]]));
+    assert_eq!(field(after()), serde_json::Value::Null);
+    assert_eq!(field(restored), json!([[1, 2, 1]]));
+    assert_eq!(field(r.sync_document(None)), serde_json::Value::Null);
+    let mut local = quality_pair(true);
+    local.install_context("game".into(), game());
+    ore_grade(&local, "normal");
+    assert_eq!(field(local.sync_document(None)), serde_json::Value::Null);
+}

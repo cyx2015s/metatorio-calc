@@ -5,7 +5,9 @@ use crate::{
     AppDocument, FactoryDocument, FactoryId, MechanicEntry, ProjectId, UniverseDocument,
     UniverseId, UniverseMechanicEntry,
 };
+use metatorio_data::store::PrototypeStore;
 use serde::Serialize;
+use std::sync::Arc;
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
@@ -23,8 +25,12 @@ pub struct DocumentSync {
     /// Project IDs paired with their effective in-memory game version.
     /// No entry for unavailable games or a standalone document-only reader.
     pub context_generations: Vec<(ProjectId, u64)>,
-    /// Always populated by a transactional document.
-    pub solve_generations: Option<super::SolveGenerations>,
+    /// Only legacy/offline references raising a factory's saved ceiling.
+    /// A sibling can change this grade without editing the factory's file.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub implicit_factory_quality: Vec<(ProjectId, FactoryId, usize)>,
+    /// Complete numerical input versions pinned with the published World.
+    pub solve_generations: super::SolveGenerations,
     pub update: DocumentUpdate,
 }
 
@@ -38,8 +44,6 @@ pub struct DocumentSync {
 pub enum DocumentUpdate {
     Full {
         document: AppDocument,
-        // Preserved in the wire protocol for older readers.
-        tracked: bool,
     },
     Current {
         base: u64,
@@ -67,10 +71,14 @@ impl RuntimeState {
     /// `base` is the last document revision accepted by this client. It is
     /// not the highest revision seen in events or command acknowledgements.
     pub fn sync_document(&self, base: Option<u64>) -> DocumentSync {
-        self.sync_task(base)()
+        self.sync_task(base, Vec::new())()
     }
 
-    pub(crate) fn sync_task(&self, base: Option<u64>) -> impl FnOnce() -> DocumentSync + use<> {
+    pub(crate) fn sync_task(
+        &self,
+        base: Option<u64>,
+        qualities: Vec<(ProjectId, Arc<PrototypeStore>)>,
+    ) -> impl FnOnce() -> DocumentSync + use<> {
         let world = self.world.clone();
         let revision = self.revision;
         let history = self.history_status();
@@ -84,17 +92,29 @@ impl RuntimeState {
                 (Some(base), Delta::Row(key)) => world.row_at(key).map(|row| row.update(key, base)),
                 _ => None,
             };
+            // Reuse the planning rule and the World's per-scope quality
+            // counts. No row scan, including on a full history replay.
+            let mut implicit_factory_quality = Vec::new();
+            for (project, store) in qualities {
+                let floors = world.implicit_quality(project, &store);
+                implicit_factory_quality.extend(
+                    floors
+                        .factories
+                        .into_iter()
+                        .map(|(factory, level)| (project, factory, level)),
+                );
+            }
             DocumentSync {
+                implicit_factory_quality,
                 session: String::new(),
                 offline_generations: Vec::new(),
                 inspection_catalog: world.inspectors().controls().to_vec(),
                 revision,
                 history,
                 context_generations: Vec::new(),
-                solve_generations: Some(world.solve_generations()),
+                solve_generations: world.solve_generations(),
                 update: update.unwrap_or_else(|| DocumentUpdate::Full {
                     document: world.export(),
-                    tracked: true,
                 }),
             }
         }

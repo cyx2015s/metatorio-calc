@@ -518,17 +518,21 @@ impl Runtime {
         &self,
         base: Option<u64>,
     ) -> impl FnOnce() -> crate::DocumentSync + Send + use<> {
-        let task = self.state.sync_task(base);
         let session = self.wire_session();
+        let mut qualities = Vec::new();
         let mut online = Vec::new();
         let mut offline = Vec::new();
         for (project, binding) in self.state.project_bindings() {
-            if let Ok((_, _, generation)) = self.installed(binding) {
+            if let Ok((_, installed, generation)) = self.installed(binding) {
                 online.push((project, generation));
+                if installed.store.quality_order().len() > 1 {
+                    qualities.push((project, Arc::clone(&installed.store)));
+                }
             } else {
                 offline.push((project, self.offline_generation(binding)));
             }
         }
+        let task = self.state.sync_task(base, qualities);
         move || {
             let mut sync = task();
             sync.session = session;

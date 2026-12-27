@@ -17,7 +17,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5377) }, async (browser, 
   await seed(page, 1);
   await page.addInitScript(size => {
     const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
-    const p = window.quotes = { runs: [], reads: [], cancelled: [], revision: 7 };
+    const p = window.quotes = { runs: [], reads: [], cancelled: [], revision: 7, generation: 7 };
     const snapshots = new Map();
     const item = id => ({ id, quality: 'normal' });
     // Iron plate straddles two windows. The lowest ratio is in the
@@ -57,7 +57,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5377) }, async (browser, 
         } } };
     }
     ipc.invoke = async (cmd, args) => {
-      if (cmd === 'sync_document') return { ...await invoke(cmd, args), revision: p.revision };
+      if (cmd === 'sync_document') return { ...await invoke(cmd, args), revision: p.revision,
+        solve_generations: window.__scopeVersions(window.__layoutDocument, p.generation) };
       if (cmd === 'analyze_factory') {
         p.runs.push(structuredClone(args));
         snapshots.set(args.runId, {
@@ -239,7 +240,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5377) }, async (browser, 
   await page.waitForFunction(() => !!window.quotes.release);
   await page.evaluate(async () => {
     const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
-    ++window.quotes.revision;
+    window.quotes.generation = ++window.quotes.revision;
     window.__layoutDocument.projects[0].factories[0].targets[0].amount++;
     await runtime.refresh();
   });

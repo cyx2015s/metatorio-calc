@@ -55,6 +55,12 @@ async function seed(page, count, withHeat = false) {
   for(const [name,localized_name] of Object.entries(names)) for(const kind of ['item','entity','recipe','machine','module','fluid','quality','beacon','mining-machine','generator','boiler','reactor','solar-panel','accumulator','tile','resource']) index.entries.push({kind,name,localized_name,group:'test',subgroup:'test',icon_type:kind==='fluid'?'fluid':'item',module_slots:3,categories:['crafting','basic-solid'],fuel_categories:[],fuel_value_j:null,technology_base_level:0,technology_max_level:null});
   for(const entry of index.entries) if(entry.kind==='tile') {entry.tile={fluid:entry.name==='water'?'water':null,destroys_dropped_items:entry.name==='lava'}; if(entry.name==='water') entry.localized_name='湖面';}
   const history={can_undo:false,can_redo:false};
+  // A static fixture has one initial stamp. Scenarios that mutate numerical
+  // inputs publish their own advancing generations.
+  window.__scopeVersions=(document,stamp=0)=>({
+    factories:document.projects.flatMap(p=>(p.factories??[]).map(f=>[p.id,f.id,stamp])),
+    universes:document.projects.flatMap(p=>(p.universes??[]).map(u=>[p.id,u.id,stamp])),
+  });
   window.__TAURI_INTERNALS__={
    transformCallback(callback){const id=callbackId++;callbacks.set(id,callback);return id;},
    unregisterCallback(id){callbacks.delete(id);},
@@ -72,7 +78,8 @@ async function seed(page, count, withHeat = false) {
      // reads so scenarios can still delay or replace the backing document.
      const ipc=window.__TAURI_INTERNALS__;
      const [document,history]=await Promise.all([ipc.invoke('get_document'),ipc.invoke('history_state')]);
-     return {session:'browser',revision:0,history,offline_generations:[],context_generations:[],update:{kind:'full',document,tracked:false}};
+     return {session:'browser',revision:0,history,offline_generations:[],context_generations:[],
+       solve_generations:window.__scopeVersions(document),update:{kind:'full',document}};
     }
     if(command==='get_document') return structuredClone(doc);
     if(command==='history_state') return history;

@@ -32,7 +32,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
       if (cmd === 'project_save_path') return probe.path;
       if (cmd === 'sync_document') return {
         session: 'review', revision: probe.revision, history: history(), context_generations: [[1, probe.game]],
-        update: { kind: 'full', tracked: true, document: structuredClone(doc) },
+        offline_generations: [],
+        solve_generations: window.__scopeVersions(doc, probe.revision),
+        update: { kind: 'full', document: structuredClone(doc) },
       };
       if (cmd === 'universe_preview') return { mechanics: [], sources: [] };
       if (cmd === 'solve_universe') return {

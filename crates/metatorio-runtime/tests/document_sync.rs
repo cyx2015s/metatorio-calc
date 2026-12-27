@@ -155,7 +155,7 @@ fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) {
     let sync = state.sync_document(Some(old.revision()));
     assert_eq!(sync.revision, state.revision);
     assert_eq!(sync.history, state.history_status());
-    let stamps = sync.solve_generations.as_ref().unwrap();
+    let stamps = &sync.solve_generations;
     let factories = state.project_rows().flat_map(|p| {
         p.factories()
             .map(move |(id, scope)| (p.id(), id, scope.solve_version()))
@@ -174,7 +174,7 @@ fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) {
     }
     match kind {
         "full" => {
-            assert_eq!(update["tracked"], true);
+            assert!(update.get("tracked").is_none());
             actual = update["document"].clone();
         }
         "current" => assert_eq!(sync.revision, old.revision()),
@@ -402,11 +402,7 @@ fn a_detached_write_cannot_change_a_patch_base() {
     let mut s = state(1);
     let original = s.clone();
     let base = s.read_snapshot();
-    let DocumentUpdate::Full {
-        mut document,
-        tracked: true,
-    } = s.sync_document(None).update
-    else {
+    let DocumentUpdate::Full { mut document } = s.sync_document(None).update else {
         panic!("expected a committed document")
     };
     document.projects[0].factories[0].mechanics[0].enabled = false;
@@ -415,7 +411,6 @@ fn a_detached_write_cannot_change_a_patch_base() {
     verify(&s, &base, "current");
     for revision in [None, Some(u64::MAX)] {
         let DocumentUpdate::Full {
-            tracked: true,
             document: published,
         } = s.sync_document(revision).update
         else {
@@ -691,4 +686,198 @@ fn consecutive_changes_to_one_row_can_collapse_but_not_cross_checkpoints() {
     s.dispatch(rename("checkpoint")).unwrap();
     s.dispatch(enabled(10, true)).unwrap();
     verify(&s, &latest, "full");
+}
+
+/// The World, not a second client-side serialization of the whole plan,
+/// decides which numerical results remain valid after a publication.
+#[test]
+fn solve_stamps_cover_both_scope_types_without_touching_unaffected_siblings() {
+    let mut state = RuntimeState::new(
+        serde_json::from_value(json!({"projects":[{
+            "id":1, "context_id":"game","settings":{"time_scale":"seconds"},
+            "factories":[{"id":2,"mechanics":[
+                {"id":10, "enabled":true,"mechanic":{"type":"solar"}},
+                {"id":11, "enabled":true,"mechanic":{"type":"boiler"}}
+            ],"targets":[{"id":8,"flow":"Electricity","amount":1}]}],
+            "universes":[{"id":3,"external_inputs":[
+                {"id":5,"flow":{"location":{"kind":"space"},"flow":"Electricity"},"penalty":0},
+                {"id":6,"flow":{"location":{"kind":"space"},"flow":"Heat"},"penalty":0}
+            ]},{"id":7}]
+        }]}))
+        .unwrap(),
+    )
+    .unwrap();
+    let versions = |state: &RuntimeState| {
+        let v = state.sync_document(Some(state.revision)).solve_generations;
+        [v.factories[0].2, v.universes[0].2, v.universes[1].2]
+    };
+    let mut edit = |message: AppMessage, affected: [bool; 3]| {
+        let before = versions(&state);
+        let label = format!("{message:?}");
+        let result = state.dispatch(message).unwrap();
+        assert!(result.changed, "{label}");
+        let expected = std::array::from_fn(|i| {
+            if affected[i] {
+                result.revision
+            } else {
+                before[i]
+            }
+        });
+        assert_eq!(versions(&state), expected, "{label}");
+    };
+    let project = |action| AppMessage::Project {
+        project: ProjectId(1),
+        action,
+    };
+    let here = |action| AppMessage::Factory {
+        project: ProjectId(1),
+        factory: FactoryId(2),
+        action,
+    };
+    let there = |action| AppMessage::Universe {
+        project: ProjectId(1),
+        universe: UniverseId(3),
+        action,
+    };
+    let [none, all] = [[false; 3], [true; 3]];
+    let local = [true, false, false];
+    let remote = [false, true, false];
+    edit(here(FactoryAction::SetName { name: "f".into() }), none);
+    edit(
+        project(ProjectAction::RenameUniverse {
+            universe: UniverseId(3),
+            name: "u".into(),
+        }),
+        none,
+    );
+    edit(
+        project(ProjectAction::SetTimeScale {
+            time_scale: TimeScale::Minutes,
+        }),
+        none,
+    );
+    edit(
+        factory(MechanicListAction::Reorder {
+            mechanic: MechanicId(10),
+            position: 1,
+        }),
+        none,
+    );
+    edit(
+        there(UniverseAction::ReorderExternalInput {
+            input: ExternalInputId(5),
+            position: 1,
+        }),
+        none,
+    );
+    edit(
+        there(UniverseAction::SetExternalInputPenalty {
+            input: ExternalInputId(5),
+            penalty: 8.0,
+        }),
+        remote,
+    );
+    edit(enabled(10, false), local);
+    edit(
+        here(FactoryAction::Target(TargetAction::SetAmount {
+            target: TargetId(8),
+            amount: 2.0,
+        })),
+        local,
+    );
+    edit(
+        here(FactoryAction::Context(FactoryContextAction::SetPlanet {
+            planet: Some("fulgora".into()),
+        })),
+        local,
+    );
+    let budgets = || serde_json::from_value(json!([{"metric":"machines","max":2}])).unwrap();
+    edit(
+        here(FactoryAction::SetBudgets {
+            budgets: budgets(),
+            expected: None,
+            plan: None,
+        }),
+        local,
+    );
+    edit(
+        there(UniverseAction::SetBudgets {
+            budgets: budgets(),
+            expected: None,
+            plan: None,
+        }),
+        remote,
+    );
+    edit(
+        project(ProjectAction::SetReactorNeighbours {
+            estimates: [("reactor".into(), 2)].into(),
+        }),
+        all,
+    );
+    edit(
+        project(ProjectAction::SetContext {
+            context: Some("other".into()),
+        }),
+        all,
+    );
+    edit(
+        project(ProjectAction::Planning(
+            PlanningAction::SetIgnoreSurfaceConditions { ignore: true },
+        )),
+        all,
+    );
+    let solver = if LpSolver::default() == LpSolver::Highs {
+        LpSolver::Microlp
+    } else {
+        LpSolver::Highs
+    };
+    edit(project(ProjectAction::SetSolver { solver }), all);
+}
+
+#[test]
+fn project_setting_stamps_follow_only_the_scopes_that_inherit_the_field() {
+    // Same owners as the settings browser fixture. A change in either
+    // direction must leave the foundry's cached analysis alone.
+    let mut s = RuntimeState::new(serde_json::from_value(json!({"projects":[{
+        "id":1, "settings":{"all_accessible":true,"mining_productivity":0.0,"time_scale":"minutes"},
+        "factories":[{"id":2,"overrides":[
+            {"field":"mining_productivity","value":0.4},
+            {"field":"all_accessible","value":false}
+        ]},{"id":3}],
+        "universes":[{"id":9}]
+    }]})).unwrap()).unwrap();
+    let project = ProjectId(1);
+    let expected = |s: &RuntimeState, since| {
+        for base in [None, Some(s.revision)] {
+            let v = s.sync_document(base).solve_generations;
+            assert_eq!(
+                v.factories,
+                [(project, FactoryId(2), 0), (project, FactoryId(3), since)]
+            );
+            assert_eq!(v.universes, [(project, UniverseId(9), since)]);
+        }
+    };
+    let edit = |action| AppMessage::Project { project, action };
+    expected(&s, 0);
+    let receipt = s
+        .dispatch(edit(ProjectAction::SetMiningProductivity {
+            productivity: 0.6,
+        }))
+        .unwrap();
+    assert!(receipt.changed);
+    expected(&s, receipt.revision);
+    s.dispatch(edit(ProjectAction::SetTimeScale {
+        time_scale: TimeScale::Seconds,
+    }))
+    .unwrap();
+    expected(&s, receipt.revision);
+    let access = s
+        .dispatch(edit(ProjectAction::SetAllAccessible { enabled: false }))
+        .unwrap();
+    assert!(access.changed);
+    expected(&s, access.revision);
+    s.undo().unwrap();
+    expected(&s, s.revision);
+    s.redo().unwrap();
+    expected(&s, s.revision);
 }
