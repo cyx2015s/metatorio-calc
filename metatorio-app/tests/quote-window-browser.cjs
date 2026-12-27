@@ -36,24 +36,35 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5377) }, async (browser, 
           price: null, amount: -1, missing: true }] : [],
       };
     });
-    function report(runId, quotes, offset = 0, limit = size, recipe = null) {
+    // Under the expanded optimum only the second window uses iron plate.
+    const optimized = rows.map((row, i) => ({
+      ...row, status: i === size ? 'used' : 'loss', amount: i === size ? 2.5 : 0,
+      cost: 2, burden: 2, outputs: i === size ? 2 : 1,
+      reduced_cost: i === size ? 0 : 1, loss: i === size ? 0 : 0.5, terms: [],
+    }));
+    function report(runId, offset = 0, limit = size, recipe = null) {
       const snapshot = snapshots.get(runId);
       if (!snapshot) throw Error('unknown quote handle');
-      const all = !quotes ? rows.slice(2, 3) : recipe ? rows.filter(r => r.recipe.id.includes(recipe)) : rows;
-      return { revision: snapshot, solver: 'highs', strict_source: true, strict_sink: false, variables: 3, constraints: 1,
+      const { revision, quotes, candidates, small } = snapshot;
+      const model = quotes ? rows : !candidates ? rows.slice(2, 3) : small ? optimized.slice(size, size + 1) : optimized;
+      const all = recipe ? model.filter(r => r.recipe.id.includes(recipe)) : model;
+      return { revision, solver: 'highs', strict_source: true, strict_sink: false, variables: 3, constraints: 1,
         result: { 'recipe-loss': {
           quotes, cost: 1, dual_cost: 1, max_complementarity: 0, max_dual_violation: 0,
           prices: [], budgets: [], target_prices: [],
           recipes: limit == null ? all : all.slice(offset, offset + limit),
-          ...(quotes && { quote_window: { offset, limit: limit ?? size, total: all.length } }),
+          ...((quotes || candidates) && !small && { quote_window: { offset, limit: limit ?? size, total: all.length } }),
         } } };
     }
     ipc.invoke = async (cmd, args) => {
       if (cmd === 'sync_document') return { ...await invoke(cmd, args), revision: p.revision };
       if (cmd === 'analyze_factory') {
         p.runs.push(structuredClone(args));
-        snapshots.set(args.runId, p.revision);
-        return report(args.runId, args.request.query === 'recipe-quotes');
+        snapshots.set(args.runId, {
+          revision: p.revision, quotes: args.request.query === 'recipe-quotes',
+          candidates: args.request.candidates, small: args.request.candidates && p.small,
+        });
+        return report(args.runId);
       }
       if (cmd === 'cancel_analysis') {
         p.cancelled.push(args.runId);
@@ -62,13 +73,14 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5377) }, async (browser, 
       }
       if (cmd !== 'recipe_quote_window') return invoke(cmd, args);
       p.reads.push(structuredClone(args));
-      const reply = report(args.runId, true, args.offset, args.limit, args.recipe);
+      const reply = report(args.runId, args.offset, args.limit, args.recipe);
       if (p.fail) { const message = p.fail; p.fail = null; throw Error(message); }
       if (p.hold) {
         p.hold = false;
         await new Promise(resolve => { p.release = resolve; });
       }
       if (p.wrongRevision) { p.wrongRevision = false; reply.revision++; }
+      if (p.wrongMode) { p.wrongMode = false; reply.result['recipe-loss'].quotes = true; }
       if (p.badOffset) { p.badOffset = false; reply.result['recipe-loss'].quote_window.offset = 0; }
       return reply;
     };
@@ -248,6 +260,73 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5377) }, async (browser, 
   await button('关闭工厂分析').click();
   await dialog.waitFor({ state: 'detached' });
   assert.ok(await page.evaluate(id => window.quotes.cancelled.includes(id), runId));
+
+  // Candidate optimization uses the same cursor, with a different price
+  // basis, real usage and no link to the project's mechanism IDs.
+  const scope = dialog.getByLabel('机制范围');
+  const solved = dialog.getByRole('region', { name: '候选配置定价窗口' });
+  const startAll = async () => {
+    await button('开始分析').click();
+    await solved.getByText(`1–${size} / ${total}`).waitFor();
+    const latest = await page.evaluate(() => window.quotes.runs.at(-1));
+    assert.equal(latest.request.query, 'recipe-loss');
+    assert.equal(latest.request.candidates, true);
+    return latest.runId;
+  };
+  await page.getByRole('button', { name: '配方亏模度', exact: true }).click();
+  await active.waitFor();
+  await scope.selectOption('all');
+  runId = await startAll();
+  const runs = await page.evaluate(() => window.quotes.runs.length);
+  assert.equal(await panel.count(), 0);
+  await dialog.getByText('求解模型 · 3 变量 · 1 约束').waitFor();
+  await solved.getByText(/等效满载台数.*显示范围之外/).waitFor();
+  await dialog.locator('.recipe.heading').getByText('求解用量').waitFor();
+  await dialog.getByLabel('配方排序').selectOption('amount');
+  await button('本窗已采用 0').click();
+  await dialog.getByText('没有匹配的结果。').waitFor();
+  await next.click();
+  await button('本窗已采用 1').waitFor();
+  await request(size);
+  assert.ok((await active.textContent()).endsWith('#' + (100 + size)));
+  await dialog.locator('button.recipe').getByText('2.5', { exact: true }).waitFor();
+  assert.equal(await button('定位机制').count(), 0);
+  await solved.getByLabel('全局配方 ID 子串').fill('iron');
+  await button('应用筛选').click();
+  await solved.getByText('1–3 / 3').waitFor();
+  await request(0, size, 'iron');
+  await button('每配方最优 1').waitFor();
+  assert.ok((await active.textContent()).endsWith('#' + (100 + size)));
+  await button('清除筛选').click();
+  await button(`读取全部 ${total} 项`).click();
+  await button('确认读取全部').click();
+  await button('每配方最优 ' + (total - 2)).waitFor();
+  await request(0, null);
+  assert.equal(await page.evaluate(() => window.quotes.runs.length), runs);
+
+  // Switching pricing modes must invalidate even a delayed response whose
+  // revision and physical cursor are otherwise correct.
+  await scope.selectOption('quotes');
+  const extra = await start();
+  await page.evaluate(() => window.quotes.hold = true);
+  await next.click();
+  await page.waitForFunction(() => !!window.quotes.release);
+  await scope.selectOption('all');
+  runId = await startAll();
+  await release();
+  assert.ok(await page.evaluate(id => window.quotes.cancelled.includes(id), extra));
+  await button('本窗已采用 0').waitFor();
+  await page.evaluate(() => window.quotes.wrongMode = true);
+  await next.click();
+  await dialog.getByText(/分析结果已过期/).waitFor();
+  assert.ok(await page.evaluate(id => window.quotes.cancelled.includes(id), runId));
+  await page.evaluate(() => window.quotes.small = true);
+  await button('开始分析').click();
+  await button('全部配置 1').waitFor();
+  await dialog.locator('.recipe.heading').getByText('活动量').waitFor();
+  assert.equal(await solved.count(), 0);
+  await button('关闭工厂分析').click();
+  await dialog.waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
   console.log('Quote windows passed: paging, global ID filter, local comparison, confirmation, cancellation and stale handles.');
 }).catch(error => { console.error(error); process.exitCode = 1; });

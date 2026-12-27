@@ -20,6 +20,7 @@
   let activeId = $state<number>();
   let list = $state<HTMLDivElement>();
   const priceView = $derived(view === "prices");
+  const amountLabel = $derived(result.quote_window ? "求解用量" : "活动量");
   const best = $derived(bestRows(result.recipes));
   let group = $state<string>();
   const groups = $derived.by(() => {
@@ -109,7 +110,7 @@
       {#if result.quotes}
         <option value="improvement">检验数 ↑</option>
       {:else}
-        <option value="amount">活动量 ↓</option>
+        <option value="amount">{amountLabel} ↓</option>
       {/if}
       <option value="name">名称 ↑</option>
     </select>
@@ -127,7 +128,7 @@
     {#each statuses as s}
       {#if counts[s] || status === s || s === "loss" || s === "unpriced" || s === "marginal" || (s === "used" && !result.quotes)}
         <button aria-pressed={status === s} onclick={() => filter(status === s ? "" : s)}>
-          {states[s]} <b>{counts[s]}</b>
+          {partial && s === "used" ? "本窗已采用" : states[s]} <b>{counts[s]}</b>
         </button>
       {/if}
     {/each}
@@ -149,7 +150,7 @@
           </div>
         {/each}
       {:else}
-        <div class="recipe heading"><span>配方 / 机器</span><span>{result.quotes ? "缺价流" : "活动量"}</span><span>检验数</span><span>亏模度</span></div>
+        <div class="recipe heading"><span>配方 / 机器</span><span>{result.quotes ? "缺价流" : amountLabel}</span><span>检验数</span><span>亏模度</span></div>
         {#each visible as {label, machine, row}}
           <button class="recipe" aria-pressed={active?.row.id === row.id} onclick={() => activeId = row.id}>
             <span class="recipe-label">

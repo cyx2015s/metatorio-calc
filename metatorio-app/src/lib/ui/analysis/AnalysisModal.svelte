@@ -34,6 +34,7 @@
   let scope = $state<"current" | "quotes" | "all">(untrack(() => active === 0 ? "all" : "current"));
   const candidates = $derived(scope === "all");
   const quotes = $derived(scope === "quotes" && mode === "recipe-loss");
+  const canPage = $derived(mode === "recipe-loss" && scope !== "current");
   let x = $state<Indicator>("cost");
   let y = $state<Indicator>("power");
   // Compare and commit against the draft's starting point, even if a newer
@@ -287,7 +288,7 @@
   }
 
   async function readWindow(offset: number, limit: number | null, recipe: string | null) {
-    if (!quotes || running || locked || disposed || previousInputs !== inputs || !runId
+    if (!canPage || running || locked || disposed || previousInputs !== inputs || !runId
       || !report?.result["recipe-loss"]?.quote_window) return;
     const id = runId;
     await readReport(() => recipeQuoteWindow(id, offset, limit, recipe), recipe, offset);
@@ -308,7 +309,8 @@
       }
       const prices = result.result["recipe-loss"], cursor = prices?.quote_window;
       if (origin !== inputs || !sameKeys(query, activeQuery) || result.revision < (origin.version?.since ?? 0)
-        || (revision != null && (revision !== result.revision || !cursor))) {
+        || (revision != null && (revision !== result.revision || !cursor))
+        || (cursor && (!canPage || prices?.quotes !== quotes))) {
         clear();
         hint = "分析结果已过期，请重新分析。";
         return;
@@ -502,7 +504,8 @@
 
       {#if report}
         <div class="meta">
-          <span>{report.solver}</span><span>{report.variables} 变量 · {report.constraints} 约束</span>
+          <span>{report.solver}</span>
+          <span>{candidates && report.result["recipe-loss"]?.quote_window ? "求解模型 · " : ""}{report.variables} 变量 · {report.constraints} 约束</span>
           <span>{report.strict_source ? "严格供给" : "允许缺供"} · {report.strict_sink ? "严格消耗" : "允许剩余"}</span>
           <span>版本 {report.revision}</span>
         </div>
@@ -514,7 +517,7 @@
           {@const cursor = prices.quote_window}
           {@const partial = !!cursor && prices.recipes.length < cursor.total}
           {#if cursor}
-            <QuoteWindow {cursor} {partial} count={prices.recipes.length} applied={quoteRecipe}
+            <QuoteWindow {cursor} {partial} count={prices.recipes.length} additional={prices.quotes} applied={quoteRecipe}
               {running} {cancel} load={readWindow} />
           {/if}
           {#key quoteRecipe}

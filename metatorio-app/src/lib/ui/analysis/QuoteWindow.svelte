@@ -2,10 +2,11 @@
   import { untrack } from "svelte";
   import type { PriceReport_Serialize } from "../../runtime/bindings";
 
-  let { cursor, count, partial, applied, running, load, cancel }: {
+  let { cursor, count, partial, additional, applied, running, load, cancel }: {
     cursor: NonNullable<PriceReport_Serialize["quote_window"]>;
     count: number;
     partial: boolean;
+    additional: boolean;
     applied: string | null;
     running: boolean;
     load: (offset: number, limit: number | null, recipe: string | null) => Promise<void>;
@@ -28,10 +29,10 @@
   }
 </script>
 
-<section aria-label="新增候选报价窗口">
+<section aria-label={additional ? "新增候选报价窗口" : "候选配置定价窗口"}>
   <div class="row">
     <strong role="status">
-      {applied ? "配方 ID 含「" + applied + "」" : "全部新增候选"} ·
+      {applied ? "配方 ID 含「" + applied + "」" : additional ? "全部新增候选" : "全部配方配置"} ·
       {count ? cursor.offset + 1 : 0}–{cursor.offset + count} / {cursor.total} 项
     </strong>
     {#if running}
@@ -68,13 +69,16 @@
       </fieldset>
       {#if confirm}
         <div class="row caution" role="group" aria-label="确认完整读取">
-          <span>将一次读取{applied ? "筛选命中的" : "全部"} {cursor.total} 项报价及净流明细。传输和排序可能占用大量内存，界面可能暂时无响应。</span>
+          <span>将一次读取{applied ? "筛选命中的" : "全部"} {cursor.total} 项{additional ? "报价" : "配置"}及净流明细。传输和排序可能占用大量内存，界面可能暂时无响应。</span>
           <button class="btn" onclick={() => read(0, null)}>确认读取全部</button>
           <button class="btn" onclick={() => confirm = false}>暂不读取</button>
         </div>
       {/if}
     {/if}
   </fieldset>
+  {#if !additional}
+    <p>每项对应一种配方配置。编号只在本次查询内有效。求解用量按等效满载台数计。同效配置可能共用求解变量，用量按本次最优解分配。{#if partial || applied}换窗或筛选不会重算，已采用的配置可能在显示范围之外。{/if}</p>
+  {/if}
   {#if partial}
     <p>按候选生成顺序分窗，同一配方可跨窗。下方配方搜索、排序、计数、代表和比较仅限本窗。</p>
   {:else if count}
