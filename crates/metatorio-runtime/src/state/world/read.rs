@@ -136,6 +136,17 @@ pub enum ReadContent<'a> {
     OrbitalDrop(&'a OrbitalCargoMechanic),
 }
 
+impl<'a> ReadRow<'a> {
+    /// Borrow the activity's roles for both ordinary and located production.
+    /// Orbital transport rows carry cargo instead.
+    pub fn local(self) -> Option<MechanicComponents<'a>> {
+        match self.content {
+            ReadContent::Local(components) => Some(components),
+            ReadContent::RocketExport(_) | ReadContent::OrbitalDrop(_) => None,
+        }
+    }
+}
+
 impl<'a> ReadScope<'a> {
     pub fn name(self) -> &'a str {
         &part::<Title>(self.w, self.id).0
@@ -162,25 +173,42 @@ impl<'a> ReadScope<'a> {
     pub fn row_id(self, index: usize) -> Option<MechanicId> {
         Some(*part(self.w, *self.rows.get(index)?))
     }
+    /// Borrow the committed rows in document order, including disabled rows.
+    pub fn rows(self) -> impl ExactSizeIterator<Item = ReadRow<'a>> + DoubleEndedIterator + 'a {
+        self.rows.iter().copied().map(self.reader())
+    }
     /// Read in document order, including disabled rows.
     /// Panics for indices outside `0..self.len()`.
     pub fn row(self, index: usize) -> ReadRow<'a> {
+        self.reader()(self.rows[index])
+    }
+
+    // Bind the sparse columns once per ordered scan. The closure keeps
+    // borrowing the same publication even if another worker starts an edit.
+    fn reader(self) -> impl Fn(Entity) -> ReadRow<'a> + 'a {
         use rows::Place;
-        let entity = self.rows[index];
-        let local = || {
-            ReadContent::Local(mechanism::query(self.w, entity).expect("committed production row"))
-        };
-        let (location, content) = match self.w.get::<Place>(entity) {
-            None => (None, local()),
-            Some(Place::Local(at)) => (Some(at), local()),
-            Some(Place::Export(cargo)) => (Some(&cargo.location), ReadContent::RocketExport(cargo)),
-            Some(Place::Drop(cargo)) => (Some(&cargo.location), ReadContent::OrbitalDrop(cargo)),
-        };
-        ReadRow {
-            id: *part(self.w, entity),
-            enabled: part::<Enabled>(self.w, entity).0,
-            location,
-            content,
+        let local = mechanism::reader(self.w);
+        let id = self.w.reader::<MechanicId>();
+        let enabled = self.w.reader::<Enabled>();
+        let place = self.w.reader::<Place>();
+        move |entity| {
+            let activity = || ReadContent::Local(local(entity).expect("committed production row"));
+            let (location, content) = match place(entity) {
+                None => (None, activity()),
+                Some(Place::Local(at)) => (Some(at), activity()),
+                Some(Place::Export(cargo)) => {
+                    (Some(&cargo.location), ReadContent::RocketExport(cargo))
+                }
+                Some(Place::Drop(cargo)) => {
+                    (Some(&cargo.location), ReadContent::OrbitalDrop(cargo))
+                }
+            };
+            ReadRow {
+                id: *id(entity).expect("committed row id"),
+                enabled: enabled(entity).expect("committed row state").0,
+                location,
+                content,
+            }
         }
     }
 

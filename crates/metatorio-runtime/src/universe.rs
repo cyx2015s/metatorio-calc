@@ -1089,6 +1089,8 @@ mod tests {
         use crate::id::FactoryId;
         use crate::id::ProjectId;
         use crate::solve::Runtime;
+        use crate::{analysis::AnalysisScope, state::read::ReadContent};
+        use metatorio_data::{RecipeComponent, types::Product};
 
         let dump: serde_json::Value =
             serde_json::from_str(include_str!("../../../assets/data-raw-dump.json")).unwrap();
@@ -1125,18 +1127,40 @@ mod tests {
         let mut runtime = Runtime::from_document(document).unwrap();
         runtime.install_context("vanilla".to_string(), store);
         runtime.set_active_context(Some("vanilla".to_string()));
-        runtime
+        let result = runtime
             .auto_plan(ProjectId(1), FactoryId(2))
             .expect("factory auto plan");
+        assert_eq!(result.report.solver, metatorio_solver::LpSolver::Highs);
+        let crate::SolveStatus::Solved { mechanics, .. } = result.status else {
+            panic!("written factory did not solve")
+        };
+        let rows = runtime
+            .state
+            .read_scope(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
+            .unwrap();
+        let store = runtime.context_store(ProjectId(1)).unwrap();
+        // An iron ore input or an idle machine with "iron" in its name is insufficient.
+        let active_recipes = mechanics
+            .iter()
+            .filter(|m| !m.is_virtual && m.amount > 0.0)
+            .filter_map(|m| {
+                let row = rows.row(rows.index(m.mechanic).unwrap());
+                assert!(row.enabled);
+                let ReadContent::Local(local) = row.content else {
+                    panic!("expected a local row")
+                };
+                local.recipe
+            });
         assert!(
-            runtime
-                .state
-                .factory(ProjectId(1), FactoryId(2))
-                .unwrap()
-                .mechanics
-                .iter()
-                .any(|entry| format!("{:?}", entry.mechanic).contains("iron")),
-            "factory auto plan produced no iron mechanics"
+            active_recipes
+                .filter_map(|id| store
+                    .get(PrototypeGroup::Recipe, &id.id)?
+                    .component::<RecipeComponent>())
+                .any(|recipe| recipe
+                    .results
+                    .iter()
+                    .any(|product| matches!(product, Product::Item(p) if p.name == "iron-plate"))),
+            "factory auto plan produced no iron plate"
         );
     }
 

@@ -89,9 +89,14 @@ fn delayed_work_keeps_its_world_and_never_seeds_a_replaced_workspace() {
     let mut r = runtime();
     let task = r.analysis_task(P, AnalysisScope::Factory(F)).unwrap();
     let before = r.solve_snapshot_inputs(P, F).unwrap();
-    let mut next = r.state.document().clone();
+    let published = r.state.read_snapshot();
+    let mut next = published.export_document();
     next.projects[0].factories[0].strict_source = false;
     r.state = RuntimeState::new(next).unwrap();
+    assert!(!published.is_current(&r.state));
+    let target = AnalysisScope::Factory(F);
+    assert!(published.scope(P, target).unwrap().strict_source());
+    assert!(!r.state.read_scope(P, target).unwrap().strict_source());
     let job = task.resolve().unwrap();
     assert!(!job.current(&r));
     let AnalysisSnapshot::Factory(old) = &*job else {

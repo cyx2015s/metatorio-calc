@@ -3168,9 +3168,23 @@ mod tests {
         FactoryAction, FlowAction, MechanicAction, MechanicListAction, ProjectAction,
         RecipeMechanicAction, RuntimeCommand, SolveAction,
     };
+    use crate::{analysis::AnalysisScope, settings::fields, state::read::ReadScope};
     use metatorio_core::IdWithQuality;
     use metatorio_data::store::PrototypeStore;
     use serde_json::json;
+
+    fn first_factory(runtime: &Runtime, project: ProjectId) -> FactoryId {
+        let p = runtime.state.read_project(project).unwrap();
+        let (id, _) = p.factories().next().unwrap();
+        id
+    }
+
+    fn factory_rows(runtime: &Runtime, project: ProjectId, factory: FactoryId) -> ReadScope<'_> {
+        runtime
+            .state
+            .read_scope(project, AnalysisScope::Factory(factory))
+            .unwrap()
+    }
 
     #[cfg(feature = "highs")]
     #[test]
@@ -3194,7 +3208,9 @@ mod tests {
             PrototypeStore::load(&serde_json::from_slice(&bytes).unwrap()).unwrap(),
         );
         runtime.auto_plan(project, factory).unwrap();
-        let target = runtime.state.factory(project, factory).unwrap().targets[0].id;
+        let target = factory_rows(&runtime, project, factory)
+            .target_id(0)
+            .unwrap();
         let mut timings = [Vec::new(), Vec::new(), Vec::new()];
         for i in 0..101 {
             runtime
@@ -3536,7 +3552,7 @@ mod tests {
                 },
             ))
             .unwrap();
-        runtime.state.document().projects.last().unwrap().id
+        runtime.state.project_rows().last().unwrap().id()
     }
 
     fn dispatch_project(runtime: &mut Runtime, project: ProjectId, action: ProjectAction) {
@@ -3560,18 +3576,27 @@ mod tests {
                 name: "renamed".to_string(),
             },
         );
-        assert_eq!(runtime.state.project(project).unwrap().name, "renamed");
+        assert_eq!(
+            runtime.state.read_project(project).unwrap().name(),
+            "renamed"
+        );
 
         let undone = runtime
             .dispatch(AppMessage::History(HistoryAction::Undo))
             .unwrap();
         assert!(undone.changed);
-        assert_eq!(runtime.state.project(project).unwrap().name, "test project");
+        assert_eq!(
+            runtime.state.read_project(project).unwrap().name(),
+            "test project"
+        );
 
         runtime
             .dispatch(AppMessage::History(HistoryAction::Redo))
             .unwrap();
-        assert_eq!(runtime.state.project(project).unwrap().name, "renamed");
+        assert_eq!(
+            runtime.state.read_project(project).unwrap().name(),
+            "renamed"
+        );
     }
 
     #[test]
@@ -3686,9 +3711,9 @@ mod tests {
                 unlocked: false,
             },
         );
-        let settings = &runtime.state.project(project).unwrap().settings;
+        let owner = runtime.state.read_project(project).unwrap();
         assert_eq!(
-            settings.milestones,
+            owner.setting::<fields::Milestones>().unwrap().as_slice(),
             vec![
                 crate::document::Milestone {
                     node: Accessible::Item("magic-item".to_string()),
@@ -3701,9 +3726,10 @@ mod tests {
             ]
         );
         // 文档 roundtrip（serde 持久化）：Milestone 的 Accessible 外部标签格式。
-        let encoded = serde_json::to_string(&runtime.state.document()).unwrap();
+        let document = runtime.state.read_snapshot().export_document();
+        let encoded = serde_json::to_string(&document).unwrap();
         let decoded: crate::document::AppDocument = serde_json::from_str(&encoded).unwrap();
-        assert_eq!(&decoded, runtime.state.document());
+        assert_eq!(decoded, document);
     }
 
     /// 默认里程碑 = 科技瓶物品（实验室 LabComponent.inputs），unlocked=true；
@@ -3753,9 +3779,9 @@ mod tests {
         let project = new_project(&mut runtime);
 
         assert!(runtime.set_default_milestones(project).unwrap().changed);
-        let settings = &runtime.state.project(project).unwrap().settings;
-        let nodes: Vec<Accessible> = settings
-            .milestones
+        let owner = runtime.state.read_project(project).unwrap();
+        let milestones = owner.setting::<fields::Milestones>().unwrap();
+        let nodes: Vec<Accessible> = milestones
             .iter()
             .map(|milestone| milestone.node.clone())
             .collect();
@@ -3771,7 +3797,7 @@ mod tests {
             !nodes.contains(&Accessible::Item("secret-science-pack".to_string())),
             "隐藏实验室（hidden）的输入不应进入默认里程碑"
         );
-        assert!(settings.milestones.iter().all(|m| m.unlocked));
+        assert!(milestones.iter().all(|m| m.unlocked));
 
         // 锁定科技瓶里程碑 → 该物品剪枝（不可达）。
         dispatch_project(
@@ -3794,16 +3820,8 @@ mod tests {
                 node: Accessible::Item("automation-science-pack".to_string()),
             },
         );
-        assert_eq!(
-            runtime
-                .state
-                .project(project)
-                .unwrap()
-                .settings
-                .milestones
-                .len(),
-            1
-        );
+        let owner = runtime.state.read_project(project).unwrap();
+        assert_eq!(owner.setting::<fields::Milestones>().unwrap().len(), 1);
     }
 
     /// 默认里程碑必须走完整 dispatch 管线：revision 递增 + 标记脏 + 落盘 +
@@ -3846,7 +3864,7 @@ mod tests {
                 template: crate::message::FactoryTemplate::Empty,
             },
         );
-        let factory = runtime.state.project(project).unwrap().factories[0].id;
+        let factory = first_factory(&runtime, project);
         let revision = runtime.state.revision;
 
         let result = runtime
@@ -3951,7 +3969,7 @@ mod tests {
                 template: crate::message::FactoryTemplate::Empty,
             },
         );
-        let factory = runtime.state.project(project).unwrap().factories[0].id;
+        let factory = first_factory(&runtime, project);
         // 可达性：用「强制可达」里程碑精确控制哪些插件算可达
         // （quality-module-1 故意不可达 → 不应进入枚举列表）。
         for name in [
@@ -3973,13 +3991,8 @@ mod tests {
         let revision = runtime.state.revision;
         // 品质由调用方给出——GUI 传的就是当前工厂的主品质。
         let project_quality = |runtime: &Runtime| {
-            runtime
-                .state
-                .project(project)
-                .unwrap()
-                .settings
-                .major_quality
-                .clone()
+            let owner = runtime.state.read_project(project).unwrap();
+            owner.setting::<fields::MajorQuality>().unwrap().clone()
         };
         let use_best = |quality: String| AppMessage::Project {
             project,
@@ -3991,12 +4004,10 @@ mod tests {
             .unwrap();
 
         let enumerated = |runtime: &Runtime| {
-            runtime
-                .state
-                .project(project)
+            let owner = runtime.state.read_project(project).unwrap();
+            owner
+                .setting::<fields::EnumerateModules>()
                 .unwrap()
-                .planning
-                .enumerate_modules
                 .iter()
                 .map(|module| (module.id.clone(), module.quality.clone()))
                 .collect::<Vec<_>>()
@@ -4152,13 +4163,8 @@ mod tests {
             }),
         };
         let enumerated = |runtime: &Runtime| {
-            runtime
-                .state
-                .project(project)
-                .unwrap()
-                .planning
-                .enumerate_modules
-                .clone()
+            let owner = runtime.state.read_project(project).unwrap();
+            owner.setting::<fields::EnumerateModules>().unwrap().clone()
         };
 
         // 上下文里不存在的品质 → 校验拒绝，文档不变。
@@ -4207,7 +4213,7 @@ mod tests {
                 },
             ))
             .unwrap();
-        let project_id = runtime.state.document().projects[0].id;
+        let project_id = runtime.state.project_rows().next().unwrap().id();
         runtime
             .dispatch(AppMessage::Project {
                 project: project_id,
@@ -4217,7 +4223,7 @@ mod tests {
                 },
             })
             .unwrap();
-        let factory_id = runtime.state.project(project_id).unwrap().factories[0].id;
+        let factory_id = first_factory(&runtime, project_id);
         runtime
             .dispatch(AppMessage::Factory {
                 project: project_id,
@@ -4227,12 +4233,7 @@ mod tests {
                 }),
             })
             .unwrap();
-        let mechanic_id = runtime
-            .state
-            .factory(project_id, factory_id)
-            .unwrap()
-            .mechanics[0]
-            .id;
+        let mechanic_id = factory_rows(&runtime, project_id, factory_id).row(0).id;
         runtime
             .dispatch(AppMessage::Factory {
                 project: project_id,
@@ -4311,7 +4312,7 @@ mod tests {
                 },
             })
             .unwrap();
-        let factory = runtime.state.project(project).unwrap().factories[0].id;
+        let factory = first_factory(&runtime, project);
         runtime
             .dispatch(AppMessage::Factory {
                 project,
@@ -4321,7 +4322,7 @@ mod tests {
                 }),
             })
             .unwrap();
-        let mechanic = runtime.state.factory(project, factory).unwrap().mechanics[0].id;
+        let mechanic = factory_rows(&runtime, project, factory).row(0).id;
         runtime
             .dispatch(AppMessage::Factory {
                 project,
@@ -4414,7 +4415,7 @@ mod tests {
                 template: crate::message::FactoryTemplate::Empty,
             },
         );
-        let factory = runtime.state.project(project).unwrap().factories[0].id;
+        let factory = first_factory(&runtime, project);
         // 工厂里放一条现有机制，这样普通重解有东西可解（自动规划不看现有机制，
         // 它按枚举偏好从仓库重新生成候选）。
         runtime
@@ -4426,7 +4427,7 @@ mod tests {
                 }),
             })
             .unwrap();
-        let mechanic = runtime.state.factory(project, factory).unwrap().mechanics[0].id;
+        let mechanic = factory_rows(&runtime, project, factory).row(0).id;
         for action in [
             MechanicAction::Recipe(RecipeMechanicAction::SetRecipe {
                 recipe: IdWithQuality::new("iron-gear-wheel", "normal"),
@@ -4454,13 +4455,7 @@ mod tests {
                 }),
             })
             .unwrap();
-        assert!(
-            !runtime
-                .state
-                .factory(project, factory)
-                .unwrap()
-                .strict_source
-        );
+        assert!(!factory_rows(&runtime, project, factory).strict_source());
 
         // 非严格重解：可以凭空借入 iron-plate，所以能解。
         let borrowed = runtime.solve_factory(project, factory).unwrap();
@@ -4533,7 +4528,7 @@ mod tests {
                 template: crate::message::FactoryTemplate::Empty,
             },
         );
-        let factory = runtime.state.project(project).unwrap().factories[0].id;
+        let factory = first_factory(&runtime, project);
         // 严格供给下 iron-plate 没有产出配方，必须显式声明为外部输入，
         // 否则 LP 会把该配方剪掉、规划无解（这本身就是严格供给的语义）。
         // 电同理：合成仓库里没有发电机制。
@@ -4563,11 +4558,7 @@ mod tests {
             })
             .unwrap();
         assert!(
-            !runtime
-                .state
-                .factory(project, factory)
-                .unwrap()
-                .strict_source,
+            !factory_rows(&runtime, project, factory).strict_source(),
             "前置：工厂默认不是严格供给"
         );
 
@@ -4587,27 +4578,16 @@ mod tests {
         let effect = runtime
             .run_command(&command)
             .unwrap_or_else(|error| panic!("auto-plan 应成功：{error}"));
+        let CommandEffect::Solve(result) = effect else {
+            panic!("auto-plan 应产出 Solve 效果")
+        };
+        assert_eq!(result.report.solver, metatorio_solver::LpSolver::Highs);
+        let written = factory_rows(&runtime, project, factory);
         assert!(
-            matches!(effect, CommandEffect::Solve(_)),
-            "auto-plan 应产出 Solve 效果"
-        );
-        assert!(
-            runtime
-                .state
-                .factory(project, factory)
-                .unwrap()
-                .strict_source,
+            written.strict_source(),
             "自动规划回写必须把工厂标记为严格供给"
         );
-        assert!(
-            !runtime
-                .state
-                .factory(project, factory)
-                .unwrap()
-                .mechanics
-                .is_empty(),
-            "自动规划应回写被选中的机制"
-        );
+        assert!(!written.is_empty(), "自动规划应回写被选中的机制");
     }
 
     #[cfg(feature = "highs")]
@@ -4631,7 +4611,7 @@ mod tests {
                 template: crate::message::FactoryTemplate::Empty,
             },
         );
-        let factory = runtime.state.project(project).unwrap().factories[0].id;
+        let factory = first_factory(&runtime, project);
         for flow in [
             DualVar::Item(IdWithQuality::new("iron-plate", "normal")),
             DualVar::Electricity,
@@ -4691,7 +4671,7 @@ mod tests {
                 },
             })
             .unwrap();
-        let factory = runtime.state.project(project).unwrap().factories[0].id;
+        let factory = first_factory(&runtime, project);
         let snapshot = runtime.solve_snapshot_inputs(project, factory).unwrap();
         let access = snapshot.resolve_accessibility();
         let token = metatorio_solver::control::CancellationToken::default();
@@ -4729,7 +4709,7 @@ mod tests {
                 },
             })
             .unwrap();
-        let factory = runtime.state.project(project).unwrap().factories[0].id;
+        let factory = first_factory(&runtime, project);
         runtime
             .dispatch(AppMessage::Factory {
                 project,
@@ -4739,7 +4719,7 @@ mod tests {
                 }),
             })
             .unwrap();
-        let mechanic = runtime.state.factory(project, factory).unwrap().mechanics[0].id;
+        let mechanic = factory_rows(&runtime, project, factory).row(0).id;
         for action in [
             MechanicAction::Recipe(RecipeMechanicAction::SetRecipe {
                 recipe: IdWithQuality::new("iron-gear-wheel", "normal"),
@@ -4778,7 +4758,9 @@ mod tests {
         );
 
         // 文档变更：目标量放大 42 倍。旧快照不应受影响。
-        let target = runtime.state.factory(project, factory).unwrap().targets[0].id;
+        let target = factory_rows(&runtime, project, factory)
+            .target_id(0)
+            .unwrap();
         runtime
             .dispatch(AppMessage::Factory {
                 project,
@@ -4895,14 +4877,10 @@ mod tests {
                     },
                 })
                 .unwrap();
-            runtime
-                .state
-                .project(project)
-                .unwrap()
-                .factories
-                .last()
-                .unwrap()
-                .id
+            let owner = runtime.state.read_project(project).unwrap();
+            let (id, rows) = owner.factories().last().unwrap();
+            assert_eq!(rows.name(), name);
+            id
         };
         let planned = add_factory(&mut runtime, "planned");
         let other = add_factory(&mut runtime, "other");
@@ -4972,7 +4950,7 @@ mod tests {
                 },
             })
             .unwrap();
-        let factory = runtime.state.project(project).unwrap().factories[0].id;
+        let factory = first_factory(&runtime, project);
         runtime
             .dispatch(AppMessage::Factory {
                 project,
@@ -4982,7 +4960,7 @@ mod tests {
                 }),
             })
             .unwrap();
-        let mechanic = runtime.state.factory(project, factory).unwrap().mechanics[0].id;
+        let mechanic = factory_rows(&runtime, project, factory).row(0).id;
         for action in [
             MechanicAction::Recipe(RecipeMechanicAction::SetRecipe {
                 recipe: IdWithQuality::new("iron-gear-wheel", "normal"),
@@ -5058,10 +5036,26 @@ mod tests {
                 },
             ))
             .unwrap();
-        let project_id = runtime.state.document().projects[0].id;
-
-        // Unpinned project resolves to the active context.
-        assert!(runtime.context_store(project_id).is_ok());
+        let owner = runtime.state.project_rows().next().unwrap();
+        let project_id = owner.id();
+        // New projects pin the current selection. Clear the pin to exercise fallback.
+        assert_eq!(owner.context_id(), Some("other"));
+        dispatch_project(
+            &mut runtime,
+            project_id,
+            ProjectAction::SetContext { context: None },
+        );
+        assert_eq!(
+            runtime.state.read_project(project_id).unwrap().context_id(),
+            None
+        );
+        assert!(
+            runtime
+                .context_store(project_id)
+                .unwrap()
+                .item("iron-plate")
+                .is_none()
+        );
 
         // Pinning the project to "test-context" overrides the active context.
         runtime
@@ -5073,15 +5067,16 @@ mod tests {
             })
             .unwrap();
         assert_eq!(
-            runtime
-                .state
-                .project(project_id)
-                .unwrap()
-                .context_id
-                .as_deref(),
+            runtime.state.read_project(project_id).unwrap().context_id(),
             Some("test-context")
         );
-        assert!(runtime.context_store(project_id).is_ok());
+        assert!(
+            runtime
+                .context_store(project_id)
+                .unwrap()
+                .item("iron-plate")
+                .is_some()
+        );
 
         // A pinned context that is not loaded → ContextNotFound.
         runtime
@@ -5434,9 +5429,15 @@ mod tests {
                 },
             })
             .unwrap();
-        let factory_id = runtime.state.project(project).unwrap().factories[0].id;
-        let settings = &runtime.state.factory(project, factory_id).unwrap().settings;
-        assert_eq!(settings.planet.as_deref(), Some("nauvis"));
+        let owner = runtime.state.read_project(project).unwrap();
+        // Check both the implicit starter factory and the newly added one.
+        assert_eq!(owner.factories().len(), 2);
+        for (_, rows) in owner.factories() {
+            assert_eq!(
+                rows.factory_settings().unwrap().planet.as_deref(),
+                Some("nauvis")
+            );
+        }
     }
 
     /// 可达性缓存失效守卫：只有可能改变可达性的消息才清空 accessibilities。
@@ -5517,7 +5518,7 @@ mod tests {
                 },
             })
             .unwrap();
-        let factory = runtime.state.project(project).unwrap().factories[0].id;
+        let factory = first_factory(&runtime, project);
         runtime
             .dispatch(AppMessage::Factory {
                 project,
@@ -5564,12 +5565,10 @@ mod tests {
         let t = now();
         let _graph = metatorio_core::build_graph(runtime.context_store(project).unwrap());
         eprintln!("[py] build_graph: {} ms", t.elapsed().as_millis());
-        let nodes: Vec<Accessible> = runtime
-            .state
-            .project(project)
+        let owner = runtime.state.read_project(project).unwrap();
+        let nodes: Vec<Accessible> = owner
+            .setting::<fields::Milestones>()
             .unwrap()
-            .settings
-            .milestones
             .iter()
             .map(|m| m.node.clone())
             .collect();

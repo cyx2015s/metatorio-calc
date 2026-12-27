@@ -444,7 +444,7 @@ mod tests {
                     rt.import_project_file(parsed).unwrap();
                     eprintln!(
                         "legacy: {} factories",
-                        rt.state.document().projects[0].factories.len()
+                        rt.state.project_rows().next().unwrap().factories().len()
                     );
                 } else {
                     measure(raw, 3, &path.to_string_lossy());
