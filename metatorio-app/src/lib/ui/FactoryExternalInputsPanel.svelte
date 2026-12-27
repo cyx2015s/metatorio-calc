@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { dndzone } from "svelte-dnd-action";
+  import { dndzone, type DndEvent } from "svelte-dnd-action";
+  import { dragOrigin } from "./drag";
   import { runtime, type EditGuard } from "$lib/runtime/store.svelte.ts";
   import type {
     DualVar,
@@ -57,13 +58,16 @@
     dragInputs = externalInputs;
   });
 
-  function handleInputsConsider(event: CustomEvent<{ items: ExternalInput[] }>) {
+  const drag = dragOrigin(() => inputs.startInputDrag());
+  function handleInputsConsider(event: CustomEvent<DndEvent<ExternalInput>>) {
+    drag.consider(event.detail.info);
     dragInputs = event.detail.items;
   }
 
-  function handleInputsFinalize(event: CustomEvent<{ items: ExternalInput[] }>) {
+  async function handleInputsFinalize(event: CustomEvent<DndEvent<ExternalInput>>) {
     dragInputs = event.detail.items;
-    runtime.reorderExternalInputs(event.detail.items.map((input) => input.id)).catch(() => {});
+    const commit = drag.take(event.detail.info);
+    if (!commit || !await commit(dragInputs.map(input => input.id))) dragInputs = externalInputs;
   }
 
   /** 流的显示名：物品/流体/实体优先本地化名，否则内部 id。 */
@@ -133,14 +137,14 @@
                 class="icon-btn"
                 aria-label={`撤销禁用：${flowLabel(input.flow)}`}
                 title="移除极高成本覆盖，当前环境若提供该资源则恢复免费输入"
-                onclick={() => runtime.removeExternalInput(input.id).catch(() => {})}
+                onclick={() => inputs.removeInput(input.id)}
               >↶</button>
             {/if}
             <button
               class="icon-btn danger"
               title={`移除外部输入「${flowLabel(input.flow)}」`}
               aria-label="移除外部输入"
-              onclick={() => runtime.removeExternalInput(input.id).catch(() => {})}
+              onclick={() => inputs.removeInput(input.id)}
             >×</button>
           </span>
         </div>

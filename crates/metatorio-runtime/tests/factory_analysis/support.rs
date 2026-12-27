@@ -206,68 +206,67 @@ fn vertex_solvers() -> impl Iterator<Item = LpSolver> {
 fn cleanup_preserves_required_temperature_ids_but_removes_other_idle_mechanisms() {
     use metatorio_runtime::{message::CleanupAction, solve::CommandEffect};
 
-    for action in [CleanupAction::RemoveUnused, CleanupAction::RemoveUnsolvable] {
-        let mut rt = setup(vertex_solvers().next().unwrap(), false, true, |p| {
-            for (i, name) in ["witness", "smelt", "witness"].into_iter().enumerate() {
-                let mechanic = recipe(name);
-                p.factories[0].mechanics.push(MechanicEntry {
-                    id: MechanicId(50 + i as u64),
-                    enabled: true,
-                    mechanic: mechanic.clone(),
-                });
-                p.universes[0].mechanics.push(UniverseMechanicEntry {
-                    id: MechanicId(60 + i as u64),
-                    enabled: true,
-                    mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                        location: Location::planet("nauvis"),
-                        mechanic,
-                    }),
-                });
-            }
-            p.factories[0].budgets = vec![budget(Indicator::Machines)];
-        });
-        let f = RuntimeCommand::Cleanup {
-            project: PROJECT,
-            factory: FACTORY,
-            action,
-        };
-        let u = RuntimeCommand::CleanupUniverse {
-            project: PROJECT,
-            universe: UNIVERSE,
-            action,
-        };
-        let before = rt.state.read_snapshot();
-        let CommandEffect::Solve(result) = rt.run_command(&f).unwrap() else {
-            panic!()
-        };
-        assert_eq!(result.report.temperature_witnesses, Some(1));
-        let frame = rt.state.read_snapshot();
-        let table = ordinary(&frame);
-        let ids: Vec<_> = (0..table.len())
-            .map(|i| table.row_id(i).unwrap().0)
-            .collect();
-        assert_eq!(ids, [50, 51]);
-        close(result.report.budgets[0].value, 1.);
-        check_history(&mut rt, before);
-        close(cost(&mut rt), 1.);
-        let before = rt.state.read_snapshot();
-        let CommandEffect::UniverseSolve(result) = rt.run_command(&u).unwrap() else {
-            panic!()
-        };
-        assert_eq!(result.report.temperature_witnesses, Some(1));
-        let frame = rt.state.read_snapshot();
-        let table = located_rows(&frame);
-        let ids: Vec<_> = (0..table.len())
-            .map(|i| table.row_id(i).unwrap().0)
-            .collect();
-        assert_eq!(ids, [60, 61]);
-        assert!(matches!(result.status, UniverseSolveStatus::Solved { .. }));
-        check_history(&mut rt, before);
-        let revision = rt.state.revision;
-        rt.run_command(&f).unwrap();
-        rt.run_command(&u).unwrap();
-        assert_eq!(rt.state.revision, revision);
-    }
+    let action = CleanupAction::RemoveUnused;
+    let mut rt = setup(vertex_solvers().next().unwrap(), false, true, |p| {
+        for (i, name) in ["witness", "smelt", "witness"].into_iter().enumerate() {
+            let mechanic = recipe(name);
+            p.factories[0].mechanics.push(MechanicEntry {
+                id: MechanicId(50 + i as u64),
+                enabled: true,
+                mechanic: mechanic.clone(),
+            });
+            p.universes[0].mechanics.push(UniverseMechanicEntry {
+                id: MechanicId(60 + i as u64),
+                enabled: true,
+                mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
+                    location: Location::planet("nauvis"),
+                    mechanic,
+                }),
+            });
+        }
+        p.factories[0].budgets = vec![budget(Indicator::Machines)];
+    });
+    let f = RuntimeCommand::Cleanup {
+        project: PROJECT,
+        factory: FACTORY,
+        action,
+    };
+    let u = RuntimeCommand::CleanupUniverse {
+        project: PROJECT,
+        universe: UNIVERSE,
+        action,
+    };
+    let before = rt.state.read_snapshot();
+    let CommandEffect::Solve(result) = rt.run_command(&f).unwrap() else {
+        panic!()
+    };
+    assert_eq!(result.report.temperature_witnesses, Some(1));
+    let frame = rt.state.read_snapshot();
+    let table = ordinary(&frame);
+    let ids: Vec<_> = (0..table.len())
+        .map(|i| table.row_id(i).unwrap().0)
+        .collect();
+    assert_eq!(ids, [50, 51]);
+    close(result.report.budgets[0].value, 1.);
+    check_history(&mut rt, before);
+    close(cost(&mut rt), 1.);
+    let before = rt.state.read_snapshot();
+    let CommandEffect::UniverseSolve(result) = rt.run_command(&u).unwrap() else {
+        panic!()
+    };
+    assert_eq!(result.report.temperature_witnesses, Some(1));
+    let frame = rt.state.read_snapshot();
+    let table = located_rows(&frame);
+    let ids: Vec<_> = (0..table.len())
+        .map(|i| table.row_id(i).unwrap().0)
+        .collect();
+    assert_eq!(ids, [60, 61]);
+    assert!(matches!(result.status, UniverseSolveStatus::Solved { .. }));
+    check_history(&mut rt, before);
+    let revision = rt.state.revision;
+    rt.run_command(&f).unwrap();
+    rt.run_command(&u).unwrap();
+    assert_eq!(rt.state.revision, revision);
 }
 
 #[test]

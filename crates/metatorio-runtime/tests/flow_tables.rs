@@ -1,4 +1,4 @@
-//! Shared target, expression and external input edits retain their public messages and diagnostics.
+//! Target, expression and external input edits share actions across both scopes.
 use metatorio_core::{DualVar, LocatedDualVar, Location};
 use metatorio_runtime::*;
 use serde_json::json;
@@ -44,17 +44,15 @@ const UNIVERSE: analysis::AnalysisScope = analysis::AnalysisScope::Universe(U);
 #[test]
 fn expression_import_reserves_explicit_ids_in_order_and_undoes_as_a_unit() {
     let mut state = RuntimeState::new(base()).unwrap();
-    let term = |id| TargetTerm {
-        id: TargetTermId(id),
+    let term = |id| ExpressionTerm {
+        id: Some(TargetTermId(id)),
         flow: DualVar::Heat,
         coefficient: -2.0,
     };
     let add = expression(TargetExpressionAction::Add {
-        expression: TargetExpression {
-            id: TargetExpressionId(7),
-            constant: 0.0,
-            terms: vec![term(0), term(8), term(8), term(F.0)],
-        },
+        id: Some(TargetExpressionId(7)),
+        constant: 0.0,
+        terms: vec![term(0), term(8), term(8), term(F.0)],
     });
     assert_eq!(state.read_scope(P, FACTORY).unwrap().expression_count(), 0);
     let receipt = state.dispatch(add.clone()).unwrap();
@@ -81,7 +79,9 @@ fn expression_import_reserves_explicit_ids_in_order_and_undoes_as_a_unit() {
     );
     let duplicate = expression(TargetExpressionAction::AddTerm {
         expression: TargetExpressionId(7),
-        term: term(8),
+        id: Some(TargetTermId(8)),
+        flow: DualVar::Heat,
+        coefficient: -2.,
     });
     assert_eq!(
         state.dispatch(duplicate).unwrap_err(),
@@ -106,10 +106,10 @@ fn expression_import_reserves_explicit_ids_in_order_and_undoes_as_a_unit() {
 fn add_shortcuts_and_located_terms_preserve_created_ids_recompute_and_noop() {
     let mut state = RuntimeState::new(base()).unwrap();
     let receipt = state
-        .dispatch(ordinary(FactoryAction::Flow(FlowAction::AddToTarget {
-            flow: DualVar::Electricity,
-            amount: -1.0,
-        })))
+        .dispatch(ordinary(FactoryAction::Target(TargetAction::add(
+            DualVar::Electricity,
+            -1.0,
+        ))))
         .unwrap();
     let target = receipt.created.targets[0];
     assert!(receipt.commands.iter().any(|c| matches!(
@@ -120,26 +120,34 @@ fn add_shortcuts_and_located_terms_preserve_created_ids_recompute_and_noop() {
         }
     )));
     let duplicate = ordinary(FactoryAction::Target(TargetAction::Add {
-        target: FlowTarget {
-            id: target,
-            flow: DualVar::Heat,
-            amount: 0.0,
-        },
+        id: Some(target),
+        flow: DualVar::Heat,
+        amount: 0.0,
     }));
     assert_eq!(
         state.dispatch(duplicate).unwrap_err(),
         RuntimeError::DuplicateId("目标")
     );
     let expression = state
-        .dispatch(located(UniverseAction::AddTargetExpression))
+        .dispatch(located(UniverseAction::TargetExpression(
+            TargetExpressionAction::Add {
+                id: None,
+                constant: 1.0,
+                terms: vec![],
+            },
+        )))
         .unwrap()
         .created
         .target_expressions[0];
     let receipt = state
-        .dispatch(located(UniverseAction::AddTargetExpressionTerm {
-            expression,
-            flow: space(DualVar::Heat),
-        }))
+        .dispatch(located(UniverseAction::TargetExpression(
+            TargetExpressionAction::AddTerm {
+                id: None,
+                expression,
+                flow: space(DualVar::Heat),
+                coefficient: 1.0,
+            },
+        )))
         .unwrap();
     assert!(receipt.commands.iter().any(|c| matches!(
         c,
@@ -150,11 +158,13 @@ fn add_shortcuts_and_located_terms_preserve_created_ids_recompute_and_noop() {
     )));
     let term = receipt.created.target_terms[0];
     let set = |coefficient| {
-        located(UniverseAction::SetTargetExpressionTermCoefficient {
-            expression,
-            term,
-            coefficient,
-        })
+        located(UniverseAction::TargetExpression(
+            TargetExpressionAction::SetTermCoefficient {
+                expression,
+                term,
+                coefficient,
+            },
+        ))
     };
     let noop = state.dispatch(set(1.0)).unwrap();
     assert!(!noop.changed && noop.commands.is_empty() && noop.revision == receipt.revision);
@@ -179,7 +189,9 @@ fn add_shortcuts_and_located_terms_preserve_created_ids_recompute_and_noop() {
     check(&state, -2.);
     state.undo().unwrap();
     check(&state, 1.);
-    let remove = located(UniverseAction::RemoveTargetExpressionTerm { expression, term });
+    let remove = located(UniverseAction::TargetExpression(
+        TargetExpressionAction::RemoveTerm { expression, term },
+    ));
     state.dispatch(remove.clone()).unwrap();
     assert_eq!(
         state.read_scope(P, UNIVERSE).unwrap().term_count(0),
@@ -197,20 +209,17 @@ fn duplicate_flow_precedes_duplicate_id_and_missing_row_errors_keep_their_order(
     let mut state = RuntimeState::new(base()).unwrap();
     let add = |id, flow| {
         external(ExternalInputAction::Add {
-            input: ExternalInput {
-                id: ExternalInputId(id),
-                flow,
-                penalty: 3.0,
-            },
+            id: Some(ExternalInputId(id)),
+            flow,
+            penalty: 3.0,
         })
     };
     state.dispatch(add(10, DualVar::Electricity)).unwrap();
     state.dispatch(add(11, DualVar::Heat)).unwrap();
     state
-        .dispatch(located(UniverseAction::AddExternalInput {
-            flow: space(DualVar::Heat),
-            penalty: 0.0,
-        }))
+        .dispatch(located(UniverseAction::ExternalInput(
+            ExternalInputAction::add(space(DualVar::Heat), 0.0),
+        )))
         .unwrap();
     let before = state.read_snapshot();
     let alias = state.dispatch(add(10, DualVar::HeatSupply)).unwrap();
@@ -232,10 +241,12 @@ fn duplicate_flow_precedes_duplicate_id_and_missing_row_errors_keep_their_order(
     assert!(
         matches!(state.dispatch(missing),Err(RuntimeError::InvalidValue(s)) if s.contains("#11"))
     );
-    let missing = located(UniverseAction::SetExternalInputFlow {
-        input,
-        flow: space(DualVar::Heat),
-    });
+    let missing = located(UniverseAction::ExternalInput(
+        ExternalInputAction::SetFlow {
+            input,
+            flow: space(DualVar::Heat),
+        },
+    ));
     assert_eq!(
         state.dispatch(missing).unwrap_err(),
         RuntimeError::InvalidOperation("找不到物品")
@@ -257,48 +268,48 @@ fn every_insertion_path_rejects_nonfinite_values_without_publishing() {
     let mut state = RuntimeState::new(base()).unwrap();
     let id = state
         .dispatch(expression(TargetExpressionAction::Add {
-            expression: TargetExpression::default(),
+            id: None,
+            constant: 1.0,
+            terms: vec![],
         }))
         .unwrap()
         .created
         .target_expressions[0];
     let before = state.read_snapshot();
-    let term = TargetTerm {
+    let term = ExpressionTerm {
+        id: None,
         flow: DualVar::Heat,
         coefficient: f64::NEG_INFINITY,
-        ..Default::default()
     };
     for message in [
         ordinary(FactoryAction::Target(TargetAction::Add {
-            target: FlowTarget {
-                flow: DualVar::Heat,
-                amount: f64::NAN,
-                ..Default::default()
-            },
-        })),
-        ordinary(FactoryAction::Flow(FlowAction::AddToTarget {
+            id: None,
             flow: DualVar::Heat,
-            amount: f64::INFINITY,
-        })),
-        located(UniverseAction::AddTarget {
-            flow: space(DualVar::Heat),
             amount: f64::NAN,
+        })),
+        ordinary(FactoryAction::Target(TargetAction::add(
+            DualVar::Heat,
+            f64::INFINITY,
+        ))),
+        located(UniverseAction::Target(TargetAction::add(
+            space(DualVar::Heat),
+            f64::NAN,
+        ))),
+        expression(TargetExpressionAction::Add {
+            id: None,
+            constant: f64::NAN,
+            terms: vec![],
         }),
         expression(TargetExpressionAction::Add {
-            expression: TargetExpression {
-                constant: f64::NAN,
-                ..Default::default()
-            },
-        }),
-        expression(TargetExpressionAction::Add {
-            expression: TargetExpression {
-                terms: vec![term.clone()],
-                ..Default::default()
-            },
+            id: None,
+            constant: 1.,
+            terms: vec![term.clone()],
         }),
         expression(TargetExpressionAction::AddTerm {
             expression: id,
-            term,
+            id: term.id,
+            flow: term.flow,
+            coefficient: term.coefficient,
         }),
     ] {
         assert!(matches!(
@@ -327,7 +338,9 @@ fn adding_an_individual_term_checks_the_flow_when_a_catalog_is_installed() {
     );
     let id = runtime
         .dispatch(expression(TargetExpressionAction::Add {
-            expression: TargetExpression::default(),
+            id: None,
+            constant: 1.0,
+            terms: vec![],
         }))
         .unwrap()
         .created
@@ -335,11 +348,9 @@ fn adding_an_individual_term_checks_the_flow_when_a_catalog_is_installed() {
     let add = |flow| {
         expression(TargetExpressionAction::AddTerm {
             expression: id,
-            term: TargetTerm {
-                flow,
-                coefficient: 0.0,
-                ..Default::default()
-            },
+            id: None,
+            flow,
+            coefficient: 0.0,
         })
     };
     let before = runtime.state.read_snapshot();
@@ -483,30 +494,30 @@ fn each_rebound_leaf_invalidates_drafts_even_if_the_numbers_match() {
     use UniverseAction as A;
     for (reorder, remove, draft) in [
         (
-            A::ReorderTarget {
+            A::Target(TargetAction::Reorder {
                 target,
                 position: 1,
-            },
-            A::RemoveTarget { target },
-            A::SetTargetAmount { target, amount: 5. },
+            }),
+            A::Target(TargetAction::Remove { target }),
+            A::Target(TargetAction::SetAmount { target, amount: 5. }),
         ),
         (
-            A::ReorderExternalInput { input, position: 1 },
-            A::RemoveExternalInput { input },
-            A::SetExternalInputPenalty { input, penalty: 5. },
+            A::ExternalInput(ExternalInputAction::Reorder { input, position: 1 }),
+            A::ExternalInput(ExternalInputAction::Remove { input }),
+            A::ExternalInput(ExternalInputAction::SetPenalty { input, penalty: 5. }),
         ),
         (
-            A::ReorderTargetExpressionTerm {
+            A::TargetExpression(TargetExpressionAction::ReorderTerm {
                 expression,
                 term,
                 position: 1,
-            },
-            A::RemoveTargetExpressionTerm { expression, term },
-            A::SetTargetExpressionTermCoefficient {
+            }),
+            A::TargetExpression(TargetExpressionAction::RemoveTerm { expression, term }),
+            A::TargetExpression(TargetExpressionAction::SetTermCoefficient {
                 expression,
                 term,
                 coefficient: 5.,
-            },
+            }),
         ),
     ] {
         for change in [reorder, remove] {

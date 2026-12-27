@@ -65,6 +65,114 @@ impl<I: Entry + rows::Leaf<Key = ExternalInputId>> Tables<'_, '_, I>
 where
     I::Flow: ItemIdent,
 {
+    pub(in crate::state) fn edit_target(&mut self, action: TargetAction<I::Flow>) -> Applied {
+        use TargetAction::*;
+        match action {
+            Add { id, flow, amount } => self.add_target(FlowTarget {
+                id: id.unwrap_or_default(),
+                flow,
+                amount,
+            }),
+            Remove { target } => self.remove_target(target),
+            SetFlow { target, flow } => self.set_flow(target, flow),
+            SetAmount { target, amount } => self.set_amount(target, amount),
+            Reorder { target, position } => self.reorder_target(target, position),
+        }
+    }
+
+    pub(in crate::state) fn edit_expression(
+        &mut self,
+        action: TargetExpressionAction<I::Flow>,
+    ) -> Applied {
+        use TargetExpressionAction::*;
+        match action {
+            Add {
+                id,
+                constant,
+                terms,
+            } => self.add_expression(TargetExpression {
+                id: id.unwrap_or_default(),
+                constant,
+                terms: terms
+                    .into_iter()
+                    .map(|term| TargetTerm {
+                        id: term.id.unwrap_or_default(),
+                        flow: term.flow,
+                        coefficient: term.coefficient,
+                    })
+                    .collect(),
+            }),
+            Remove { expression } => self.remove_expression(expression),
+            SetConstant {
+                expression,
+                constant,
+            } => self.set_constant(expression, constant),
+            Reorder {
+                expression,
+                position,
+            } => self.reorder_expression(expression, position),
+            AddTerm {
+                expression,
+                id,
+                flow,
+                coefficient,
+            } => self.add_term(
+                expression,
+                TargetTerm {
+                    id: id.unwrap_or_default(),
+                    flow,
+                    coefficient,
+                },
+            ),
+            RemoveTerm { expression, term } => self.remove_term(expression, term),
+            SetTermFlow {
+                expression,
+                term,
+                flow,
+            } => self.set_term_flow(expression, term, flow),
+            SetTermCoefficient {
+                expression,
+                term,
+                coefficient,
+            } => self.set_coefficient(expression, term, coefficient),
+            ReorderTerm {
+                expression,
+                term,
+                position,
+            } => self.reorder_term(expression, term, position),
+        }
+    }
+
+    pub(in crate::state) fn edit_input(&mut self, action: ExternalInputAction<I::Flow>) -> Applied {
+        use ExternalInputAction::*;
+        match action {
+            SetPrices { prices } => self.set_prices(prices),
+            Add { id, flow, penalty } => self.add_input(I::new(
+                id.unwrap_or_default(),
+                ExternalPrice { flow, penalty },
+            )),
+            Remove { input } => self.remove_input(input),
+            SetFlow { input, flow } => self.set_input_flow(input, flow),
+            SetPenalty { input, penalty } => self.set_penalty(input, penalty),
+            Reorder { input, position } => self.reorder_input(input, position),
+            SetOrder { inputs } => {
+                // A bijection of uniquely addressed inputs changes no prices or row bindings.
+                let changed = reorder_all(
+                    &mut self.edit.world.w,
+                    self.owner,
+                    inputs,
+                    "外供",
+                    RuntimeError::ExternalInputNotFound,
+                )?;
+                if !changed {
+                    return Ok(Outcome::none());
+                }
+                self.edit.touch(self.owner);
+                Ok(Outcome::reorder_if(true, self.project, self.scope))
+            }
+        }
+    }
+
     fn solve(&mut self) -> Outcome {
         invalidation(&mut self.edit.world.w, self.owner).solve = self.edit.rev;
         self.edit.touch(self.owner);
@@ -158,7 +266,7 @@ where
         })
     }
 
-    pub(in crate::state) fn add_target(&mut self, mut target: FlowTarget<I::Flow>) -> Applied {
+    fn add_target(&mut self, mut target: FlowTarget<I::Flow>) -> Applied {
         if target.id.0 != 0 && lookup(self.edit.ecs(), self.owner, target.id).is_some() {
             return Err(RuntimeError::DuplicateId("目标"));
         }
@@ -172,27 +280,23 @@ where
         Ok(outcome)
     }
 
-    pub(in crate::state) fn remove_target(&mut self, target: TargetId) -> Applied {
+    fn remove_target(&mut self, target: TargetId) -> Applied {
         self.remove::<FlowTarget<I::Flow>>(self.owner, self.target(target, MISSING)?, |r| &r.flow)
     }
 
-    pub(in crate::state) fn set_flow(&mut self, target: TargetId, flow: I::Flow) -> Applied {
+    fn set_flow(&mut self, target: TargetId, flow: I::Flow) -> Applied {
         let (_, id) = self.target(target, RuntimeError::TargetNotFound(target))?;
         self.change::<FlowTarget<I::Flow>>(id, |r| replace(&mut r.flow, flow), |r| Some(&r.flow))
     }
 
-    pub(in crate::state) fn set_amount(&mut self, target: TargetId, amount: f64) -> Applied {
+    fn set_amount(&mut self, target: TargetId, amount: f64) -> Applied {
         validate_finite("目标速率", amount)?;
         let (index, id) = self.target(target, RuntimeError::TargetNotFound(target))?;
         self.scalar(DocumentCell::Amount { index, id: target });
         self.change::<FlowTarget<I::Flow>>(id, |r| replace(&mut r.amount, amount), |_| None)
     }
 
-    pub(in crate::state) fn reorder_target(
-        &mut self,
-        target: TargetId,
-        position: usize,
-    ) -> Applied {
+    fn reorder_target(&mut self, target: TargetId, position: usize) -> Applied {
         let (index, id) = self.target(target, MISSING)?;
         let owner = self.owner;
         self.reorder::<TargetId, _>(owner, index, position, |w| {
@@ -232,10 +336,7 @@ where
         })
     }
 
-    pub(in crate::state) fn add_expression(
-        &mut self,
-        mut expression: TargetExpression<I::Flow>,
-    ) -> Applied {
+    fn add_expression(&mut self, mut expression: TargetExpression<I::Flow>) -> Applied {
         if expression.id.0 != 0 && lookup(self.edit.ecs(), self.owner, expression.id).is_some() {
             return Err(RuntimeError::DuplicateId("目标表达式"));
         }
@@ -263,10 +364,7 @@ where
         Ok(outcome)
     }
 
-    pub(in crate::state) fn remove_expression(
-        &mut self,
-        expression: TargetExpressionId,
-    ) -> Applied {
+    fn remove_expression(&mut self, expression: TargetExpressionId) -> Applied {
         let (index, id) = self.expression(expression, MISSING)?;
         for term in leaves::<TargetTerm<I::Flow>>(self.edit.state.world(), id) {
             quality::change_flow(
@@ -279,11 +377,7 @@ where
         self.erase::<TargetExpression<I::Flow>>(self.owner, index)
     }
 
-    pub(in crate::state) fn set_constant(
-        &mut self,
-        expression: TargetExpressionId,
-        constant: f64,
-    ) -> Applied {
+    fn set_constant(&mut self, expression: TargetExpressionId, constant: f64) -> Applied {
         validate_finite("目标表达式常数", constant)?;
         let (index, id) = self.expression(
             expression,
@@ -296,16 +390,12 @@ where
         self.change::<Constant>(id, |r| replace(&mut r.0, constant), |_| None)
     }
 
-    pub(in crate::state) fn reorder_expression(
-        &mut self,
-        expression: TargetExpressionId,
-        position: usize,
-    ) -> Applied {
+    fn reorder_expression(&mut self, expression: TargetExpressionId, position: usize) -> Applied {
         let (index, _) = self.expression(expression, MISSING)?;
         self.reorder::<TargetExpressionId, _>(self.owner, index, position, |_| ())
     }
 
-    pub(in crate::state) fn add_term(
+    fn add_term(
         &mut self,
         expression: TargetExpressionId,
         mut term: TargetTerm<I::Flow>,
@@ -324,16 +414,12 @@ where
         Ok(outcome)
     }
 
-    pub(in crate::state) fn remove_term(
-        &mut self,
-        expression: TargetExpressionId,
-        term: TargetTermId,
-    ) -> Applied {
+    fn remove_term(&mut self, expression: TargetExpressionId, term: TargetTermId) -> Applied {
         let parent = self.expression_id(expression)?;
         self.remove::<TargetTerm<I::Flow>>(parent, self.term(parent, term, MISSING)?, |r| &r.flow)
     }
 
-    pub(in crate::state) fn set_term_flow(
+    fn set_term_flow(
         &mut self,
         expression: TargetExpressionId,
         term: TargetTermId,
@@ -344,7 +430,7 @@ where
         self.change::<TargetTerm<I::Flow>>(id, |r| replace(&mut r.flow, flow), |r| Some(&r.flow))
     }
 
-    pub(in crate::state) fn set_coefficient(
+    fn set_coefficient(
         &mut self,
         expression: TargetExpressionId,
         term: TargetTermId,
@@ -369,7 +455,7 @@ where
         )
     }
 
-    pub(in crate::state) fn reorder_term(
+    fn reorder_term(
         &mut self,
         expression: TargetExpressionId,
         term: TargetTermId,
@@ -392,7 +478,7 @@ where
             .map(move |id| (id, read(id).expect("missing input")))
     }
 
-    pub(in crate::state) fn set_prices(&mut self, prices: Vec<ExternalPrice<I::Flow>>) -> Applied {
+    fn set_prices(&mut self, prices: Vec<ExternalPrice<I::Flow>>) -> Applied {
         if prices.is_empty() {
             return Ok(Outcome::none());
         }
@@ -429,7 +515,7 @@ where
         Ok(outcome)
     }
 
-    pub(in crate::state) fn add_input(&mut self, mut input: I) -> Applied {
+    fn add_input(&mut self, mut input: I) -> Applied {
         let name = match self.scope {
             AnalysisScope::Factory(_) => "外部输入惩罚系数",
             AnalysisScope::Universe(_) => "外部输入成本",
@@ -454,15 +540,11 @@ where
         lookup(self.edit.ecs(), self.owner, input).ok_or(MISSING)
     }
 
-    pub(in crate::state) fn remove_input(&mut self, input: ExternalInputId) -> Applied {
+    fn remove_input(&mut self, input: ExternalInputId) -> Applied {
         self.remove::<I>(self.owner, self.input(input)?, I::flow)
     }
 
-    pub(in crate::state) fn set_input_flow(
-        &mut self,
-        input: ExternalInputId,
-        flow: I::Flow,
-    ) -> Applied {
+    fn set_input_flow(&mut self, input: ExternalInputId, flow: I::Flow) -> Applied {
         let index = self.input(input);
         // The factory command checks price conflicts before a missing ID.
         if matches!(self.scope, AnalysisScope::Universe(_)) && index.is_err() {
@@ -478,11 +560,7 @@ where
         self.change::<I>(id, |r| replace(r.flow_mut(), flow), |r| Some(r.flow()))
     }
 
-    pub(in crate::state) fn set_penalty(
-        &mut self,
-        input: ExternalInputId,
-        penalty: f64,
-    ) -> Applied {
+    fn set_penalty(&mut self, input: ExternalInputId, penalty: f64) -> Applied {
         let missing = match self.scope {
             AnalysisScope::Factory(_) => {
                 validate_non_negative("外部输入惩罚系数", penalty)?;
@@ -502,11 +580,7 @@ where
         self.change::<I>(id, |r| r.set_price(penalty), |_| None)
     }
 
-    pub(in crate::state) fn reorder_input(
-        &mut self,
-        input: ExternalInputId,
-        position: usize,
-    ) -> Applied {
+    fn reorder_input(&mut self, input: ExternalInputId, position: usize) -> Applied {
         let (index, _) = self.input(input)?;
         self.reorder::<ExternalInputId, _>(self.owner, index, position, |_| ())
     }

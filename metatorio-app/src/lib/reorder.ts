@@ -1,4 +1,5 @@
-/** Reorder a scoped list, using one write for a normal single-item drag. */
+/** A drag is at most one edit. Prefer the small move message when possible.
+ *  Legacy repeated IDs are addressed at their first occurrence only. */
 export async function reorderIds(
   requested: readonly number[],
   read: () => readonly {id: number}[],
@@ -12,24 +13,18 @@ export async function reorderIds(
     if (first < 0) return;
     let last = current.length - 1;
     while (current[last] === order[last]) last--;
-    if (current[first] === order[last]
+    if (current[first] === order[last] && current.indexOf(current[first]) === first
       && current.slice(first + 1, last + 1).every((id, offset) => id === order[first + offset])) {
       await move(current[first], last);
       return;
     }
-    if (current[last] === order[first]
+    if (current[last] === order[first] && current.indexOf(current[last]) === last
       && current.slice(first, last).every((id, offset) => id === order[first + offset + 1])) {
       await move(current[last], first);
       return;
     }
   }
-  if (replace) {
-    await replace(order);
-    return;
-  }
-  // 任意置换保留稳定的从后往前移动算法；每次写入后重新读取，因为快照或列表成员可能已变化。
-  for (let position = order.length - 1; position >= 0; position--) {
-    const index = read().findIndex(entry => entry.id === order[position]);
-    if (index >= 0 && index !== position) await move(order[position], position);
-  }
+  // A single-row-only table cannot safely replay a stale or multi-row gesture.
+  if (!replace) throw new Error("列表已变化，请重新拖动");
+  await replace(order);
 }

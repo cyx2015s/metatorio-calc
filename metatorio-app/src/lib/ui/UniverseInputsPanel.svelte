@@ -1,9 +1,9 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { reorderIds } from '$lib/reorder';
   import {dndzone} from 'svelte-dnd-action';
+  import { dragOrigin } from './drag';
   import { runtime, type EditGuard } from '$lib/runtime/store.svelte';
-  import type { DualVar, LocatedDualVar, UniverseAction, UniverseDocument } from '$lib/runtime/types';
+  import type { DualVar, LocatedDualVar, UniverseDocument } from '$lib/runtime/types';
   import { flowSelectionInitial } from '$lib/mechanics/flow-selection';
   import type { MechanicFlowSelection } from '$lib/mechanics/actions';
   import { DISABLED_RESOURCE_PENALTY, sourceKey } from '$lib/external-input-shortcuts';
@@ -34,10 +34,7 @@
     untrack(()=>runtime.loadUniversePreview(p,u)).then(preview=>{if(alive)sources=preview.sources;}).catch(e=>{if(alive)error=String(e);}).finally(()=>{if(alive)loading=false;});
     return ()=>{alive=false;};
   });
-  function writer() {
-    const p = project, u = universe.id;
-    return (action: UniverseAction) => runtime.dispatchUniverse(p, u, action);
-  }
+  const drag = dragOrigin(() => planningInputs.startInputDrag());
   const label=(flow:DualVar)=>presentFlow(flow,(k,n)=>runtime.localizedName(k,n)).description;
   function choose(input: typeof inputs[number]) {
     const commands = planningInputs, expected = runtime.captureEdit(project), location = input.flow.location;
@@ -73,10 +70,13 @@
         <span class="list-head-cost">成本</span>
       </div>
     {/if}
-    <div class="rows" use:dndzone={{items:dragInputs,type:`universe-inputs-${project}-${universe.id}`,flipDurationMs:120}} onconsider={e=>dragInputs=e.detail.items} onfinalize={async e=>{
-      dragInputs=e.detail.items;const send=writer(),p=project,u=universe.id,order=dragInputs.map(i=>i.id);
-      await reorderIds(order, () => runtime.document?.projects.find(e=>e.id===p)?.universes?.find(e=>e.id===u)?.external_inputs ?? [],
-        (input,position) => send({'reorder-external-input':{input,position}}));
+    <div class="rows" use:dndzone={{items:dragInputs,type:`universe-inputs-${project}-${universe.id}`,flipDurationMs:120}} onconsider={e=>{
+      drag.consider(e.detail.info);
+      dragInputs = e.detail.items;
+    }} onfinalize={async e=>{
+      dragInputs = e.detail.items;
+      const commit = drag.take(e.detail.info);
+      if (!commit || !await commit(dragInputs.map(input => input.id))) dragInputs = inputs;
     }}>
     {#each dragInputs as input (input.id)}
       <div class="input-row" data-external-input-id={input.id}>
@@ -89,7 +89,7 @@
         <ExternalCost {project} compact flow={input.flow.flow} label={label(input.flow.flow)} penalty={input.penalty}
           onPrice={(penalty, expected) => planningInputs.setInputPrice(input.id, penalty, expected)} />
         <span class="row-actions">
-          <button class="icon-btn danger" aria-label="移除外部输入" title="移除覆盖；若环境提供该资源，将恢复免费输入" onclick={()=>writer()({'remove-external-input':{input:input.id}}).catch(()=>{})}>×</button>
+          <button class="icon-btn danger" aria-label="移除外部输入" title="移除覆盖；若环境提供该资源，将恢复免费输入" onclick={()=>planningInputs.removeInput(input.id)}>×</button>
         </span>
       </div>
     {/each}

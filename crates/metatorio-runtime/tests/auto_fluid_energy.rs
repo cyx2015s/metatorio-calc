@@ -159,21 +159,19 @@ fn another_source(rt: &mut Runtime, key: DualVar) {
         project: P,
         factory: F,
         action: FactoryAction::ExternalInput(ExternalInputAction::Add {
-            input: ExternalInput {
-                id: ExternalInputId(31),
-                flow: key.clone(),
-                penalty: 0.,
-            },
+            id: Some(ExternalInputId(31)),
+            flow: key.clone(),
+            penalty: 0.,
         }),
     })
     .unwrap();
     rt.dispatch(AppMessage::Universe {
         project: P,
         universe: U,
-        action: UniverseAction::AddExternalInput {
-            flow: LocatedDualVar::new(Location::planet("nauvis"), key),
-            penalty: 0.,
-        },
+        action: UniverseAction::ExternalInput(ExternalInputAction::add(
+            LocatedDualVar::new(Location::planet("nauvis"), key),
+            0.,
+        )),
     })
     .unwrap();
 }

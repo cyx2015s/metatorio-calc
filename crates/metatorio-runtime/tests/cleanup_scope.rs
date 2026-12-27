@@ -90,7 +90,6 @@ fn a_clean_document_and_a_pending_redo_survive_repeated_cleanup() {
         let mut s = state();
         for action in [
             CleanupAction::RemoveUnused,
-            CleanupAction::RemoveUnsolvable,
             CleanupAction::SortBySolutionRate,
         ] {
             unchanged(&mut s, scope, action, [2., 2., 1e-12]);

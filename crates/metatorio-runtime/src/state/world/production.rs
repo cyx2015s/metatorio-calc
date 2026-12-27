@@ -203,9 +203,6 @@ impl Edit<'_> {
         Ok(changed)
     }
 
-    /// Resolve against one owner before changing any links. Legacy duplicate
-    /// IDs only resolve to the first occurrence, so they cannot cover every
-    /// position exactly once, even when the requested order looks unchanged.
     pub(in crate::state) fn set_mechanic_order(
         &mut self,
         project: ProjectId,
@@ -213,31 +210,11 @@ impl Edit<'_> {
         mechanics: Vec<MechanicId>,
     ) -> Result<bool, RuntimeError> {
         let owner = self.world.owner(project, Some(scope))?;
-        let w = self.ecs();
-        let current = order::<MechanicId>(w, owner);
-        if mechanics.len() != current.len() {
-            return Err(RuntimeError::InvalidValue(format!(
-                "机制排序须包含当前全部 {} 行，收到 {} 行",
-                current.len(),
-                mechanics.len()
-            )));
-        }
-        let mut seen = vec![false; current.len()];
-        let mut next = Vec::with_capacity(current.len());
-        for id in mechanics {
-            let (i, entity) = lookup(w, owner, id).ok_or_else(|| missing((project, scope, id)))?;
-            if std::mem::replace(&mut seen[i], true) {
-                return Err(RuntimeError::InvalidValue(format!(
-                    "机制 ID {} 重复，无法确定唯一顺序",
-                    id.0
-                )));
-            }
-            next.push(entity);
-        }
-        if next.as_slice() == current {
+        if !reorder_all(&mut self.world.w, owner, mechanics, "机制", |id| {
+            missing((project, scope, id))
+        })? {
             return Ok(false);
         }
-        set_order::<MechanicId>(&mut self.world.w, owner, next);
         self.rows_changed(scope, owner, false);
         Ok(true)
     }

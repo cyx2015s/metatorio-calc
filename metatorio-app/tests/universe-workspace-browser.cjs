@@ -16,6 +16,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
    window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
     if(command==='sync_document') {
      const snapshot=await raw(command,args);
+     window.__universeRevision=()=>revision;
      snapshot.revision=revision;
      snapshot.solve_generations.universes=[[p.id,u.id,inputs]];
      return snapshot;
@@ -47,31 +48,34 @@ withBrowser({ port: 5214 }, async (browser, url) => {
     if(command==='dispatch'&&args.message.scope==='universe'){
      const message=JSON.parse(JSON.stringify(args.message)),a=message.action.action;window.__universeWrites.push(message);const created=[];
      for(const type of ['rocket-export','orbital-drop']) if(a[`add-${type}`]){const entry={id:next++,enabled:true,mechanic:{type,...a[`add-${type}`]}};created.push(entry.id);u.mechanics.push(entry);}
-     const list=a['mechanic-list'];
+     const list=a['mechanic-list'], external=a['external-input']??{}, target=a.target??{}, expr=a['target-expression']??{};
+     if ((external.reorder || external['set-order'] || target.reorder || expr['reorder-term']) && args.expected?.revision !== revision)
+       throw Error('stale table drag');
      if(list?.add){
       const {location,initial}=list.add, entry=local(next++,location);
       if(initial)entry.mechanic.mechanic.recipe=initial['set-recipe'];
       created.push(entry.id);u.mechanics.push(entry);
      }
-     if(a['reorder-external-input']){const v=a['reorder-external-input'],i=u.external_inputs.findIndex(e=>e.id===v.input);u.external_inputs.splice(v.position,0,...u.external_inputs.splice(i,1));}
+     if(external.reorder){const v=external.reorder,i=u.external_inputs.findIndex(e=>e.id===v.input);u.external_inputs.splice(v.position,0,...u.external_inputs.splice(i,1));}
+     if(external['set-order'])u.external_inputs=external['set-order'].inputs.map(id=>u.external_inputs.find(e=>e.id===id));
      const findInput=flow=>u.external_inputs.find(i=>JSON.stringify(i.flow)===JSON.stringify(flow));
-     if(a['add-external-input']){
-      const old=findInput(a['add-external-input'].flow);
+     if(external.add){
+      const old=findInput(external.add.flow);
       if(old)return {revision,changed:false,created:{external_inputs:[]},
        existing_external_input:{id:old.id,penalty:old.penalty},commands:[],history:{can_undo:true,can_redo:false}};
-      u.external_inputs.push({id:next++,...a['add-external-input']});
+      u.external_inputs.push({id:next++,...external.add});
      }
-     for(const price of a['set-external-prices']?.prices??[]){
+     for(const price of external['set-prices']?.prices??[]){
       const old=findInput(price.flow);
       if(old)old.penalty=price.penalty;else u.external_inputs.push({id:next++,...price});
      }
-     if(a['set-external-input-penalty']){const v=a['set-external-input-penalty'];u.external_inputs.find(i=>i.id===v.input).penalty=v.penalty;}
-     if(a['set-external-input-flow']){
-      const v=a['set-external-input-flow'],old=findInput(v.flow);
+     if(external['set-penalty']){const v=external['set-penalty'];u.external_inputs.find(i=>i.id===v.input).penalty=v.penalty;}
+     if(external['set-flow']){
+      const v=external['set-flow'],old=findInput(v.flow);
       if(old&&old.id!==v.input)throw Error('该地点已有相同资源，拒绝更换');
       u.external_inputs.find(i=>i.id===v.input).flow=v.flow;
      }
-     if(a['remove-external-input'])u.external_inputs=u.external_inputs.filter(i=>i.id!==a['remove-external-input'].input);
+     if(external.remove)u.external_inputs=u.external_inputs.filter(i=>i.id!==external.remove.input);
      const find=id=>u.mechanics.find(e=>e.id===id);
      if(list?.['set-enabled']){const v=list['set-enabled'];find(v.mechanic).enabled=v.enabled;}
      if(a['set-mechanic-location']){const v=a['set-mechanic-location'];find(v.mechanic).mechanic.location=v.location;}
@@ -86,14 +90,14 @@ withBrowser({ port: 5214 }, async (browser, url) => {
       if(edit['set-item'])row.item=edit['set-item'];
       if(edit.module?.['remove-beacon-module']){const {beacon,module}=edit.module['remove-beacon-module'];row.module_config.beacons[beacon].modules.splice(module,1);}
      }
-     if(a['set-target-flow']){const v=a['set-target-flow'];u.targets.find(t=>t.id===v.target).flow=v.flow;}
-     if(a['set-target-amount']){const v=a['set-target-amount'];u.targets.find(t=>t.id===v.target).amount=v.amount;}
-     if(a['reorder-target']){const v=a['reorder-target'],i=u.targets.findIndex(t=>t.id===v.target);u.targets.splice(v.position,0,...u.targets.splice(i,1));}
-     if(a['set-target-expression-term-coefficient']){const v=a['set-target-expression-term-coefficient'];u.target_expressions.find(e=>e.id===v.expression).terms.find(t=>t.id===v.term).coefficient=v.coefficient;}
-     if(a['set-target-expression-term-flow']){const v=a['set-target-expression-term-flow'];u.target_expressions.find(e=>e.id===v.expression).terms.find(t=>t.id===v.term).flow=v.flow;}
-     if(a['reorder-target-expression-term']){const v=a['reorder-target-expression-term'],e=u.target_expressions.find(e=>e.id===v.expression),i=e.terms.findIndex(t=>t.id===v.term);e.terms.splice(v.position,0,...e.terms.splice(i,1));}
-     if(a['add-target'])u.targets.push({id:next++,flow:a['add-target'].flow,amount:a['add-target'].amount});
-     const orderOnly=Object.keys(a).some(k=>k.startsWith('reorder-'))||list?.reorder||list?.['set-order'];
+     if(target['set-flow']){const v=target['set-flow'];u.targets.find(t=>t.id===v.target).flow=v.flow;}
+     if(target['set-amount']){const v=target['set-amount'];u.targets.find(t=>t.id===v.target).amount=v.amount;}
+     if(target.reorder){const v=target.reorder,i=u.targets.findIndex(t=>t.id===v.target);u.targets.splice(v.position,0,...u.targets.splice(i,1));}
+     if(expr['set-term-coefficient']){const v=expr['set-term-coefficient'];u.target_expressions.find(e=>e.id===v.expression).terms.find(t=>t.id===v.term).coefficient=v.coefficient;}
+     if(expr['set-term-flow']){const v=expr['set-term-flow'];u.target_expressions.find(e=>e.id===v.expression).terms.find(t=>t.id===v.term).flow=v.flow;}
+     if(expr['reorder-term']){const v=expr['reorder-term'],e=u.target_expressions.find(e=>e.id===v.expression),i=e.terms.findIndex(t=>t.id===v.term);e.terms.splice(v.position,0,...e.terms.splice(i,1));}
+     if(target.add)u.targets.push({id:next++,flow:target.add.flow,amount:target.add.amount});
+     const orderOnly=external.reorder||external['set-order']||target.reorder||expr.reorder||expr['reorder-term']||list?.reorder||list?.['set-order'];
      ++revision;
      if(!orderOnly)inputs=revision;
      return {revision,changed:true,created:{mechanics:created,external_inputs:[]},universe_solve:orderOnly?undefined:await window.__TAURI_INTERNALS__.invoke('solve_universe'),commands:[],history:{can_undo:true,can_redo:false}};
@@ -105,6 +109,14 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   });
   await page.addInitScript(installNetworkPngMock);
   await page.goto(url);
+  // Cold Vite startup precedes the timed gestures. The mock mutates the
+  // backing document before the asynchronous solve and sync complete.
+  await page.waitForFunction(()=>!!window.__universeRevision, undefined, {timeout:60000});
+  await page.evaluate(async()=>{
+    const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
+    window.__publishedUniverse=()=>runtime.captureEdit(1).revision === window.__universeRevision()
+      ? runtime.document?.projects[0].universes[0] : undefined;
+  });
 
   await page.getByRole('button',{name:'宇宙工厂',exact:true}).click();
   await page.locator('.mech-card').first().waitFor();
@@ -133,12 +145,12 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   assert.ok(await page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs.every(i=>i.penalty===0&&i.flow.location.name==='nauvis')));
   assert.equal(await inputsPanel.getByRole('button',{name:'已接入免费电力与热量',exact:true}).isDisabled(),true);
   assert.deepEqual(await page.evaluate(()=>window.__universeWrites.at(-1).action.action), {
-    'set-external-prices': {prices: ['Electricity','Heat'].map(flow => ({flow: {location: {kind: 'planet', name: 'nauvis'}, flow}, penalty: 0}))},
+    'external-input': {'set-prices': {prices: ['Electricity','Heat'].map(flow => ({flow: {location: {kind: 'planet', name: 'nauvis'}, flow}, penalty: 0}))}},
   });
-  const beforeInputReorder=await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action['reorder-external-input']).length);
+  const beforeInputReorder=await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action['external-input']?.reorder).length);
   const inputRows=inputsPanel.locator('.input-row:not(.implicit)');await waitFor(async()=>(await inputRows.count())===2);await inputRows.first().focus();await page.keyboard.press('Space');await page.keyboard.press('ArrowDown');await page.keyboard.press('Space');
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs[0].flow.flow==='Heat'));
-  assert.equal(await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action['reorder-external-input']).length),beforeInputReorder+1);
+  assert.equal(await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action['external-input']?.reorder).length),beforeInputReorder+1);
   const editHeat = inputRows.first().locator('.flow-ref .hover-icon');
   const temperature = page.locator('.direct-panel').getByRole('spinbutton');
   const applyHeat = page.locator('.direct-panel').getByRole('button',{name:'添加',exact:true});
@@ -182,6 +194,17 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   assert.deepEqual(await readInputs(),allInputs);
   await defaults.click();
   await page.getByRole('dialog',{name:'外部输入默认地点'}).getByRole('button',{name:'nauvis',exact:true}).click();
+  const beforeOrders=await page.evaluate(()=>window.__universeWrites.length);
+  for (const ordered of [[...allInputs].reverse(),allInputs]) {
+    await page.evaluate(async ids=>{
+      const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
+      await runtime.reorderExternalInputs(ids,{project:1,factory:7,kind:'universe'});
+    },ordered.map(row=>row.id));
+    assert.deepEqual(await readInputs(),ordered);
+  }
+  assert.deepEqual(await page.evaluate(count=>window.__universeWrites.slice(count),beforeOrders),
+    [[...allInputs].reverse(),allInputs].map(rows=>({scope:'universe',action:{project:1,universe:7,
+      action:{'external-input':{'set-order':{inputs:rows.map(row=>row.id)}}}}})));
   const rocket=page.locator('[data-mechanic-id="103"]');
   // Existing cargo edits use the same item action as local mechanisms. The
   // transport row keeps its location and does not acquire an item-launch mode.
@@ -219,16 +242,18 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   const before=await page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].factories));
   await page.getByLabel('期望温度下限（℃）').fill('120');await page.getByLabel('期望温度下限（℃）').press('Tab');
   await waitFor(async()=>page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].universes[0].targets[0].flow.flow.Fluid.temperature)==='[100,120]'));
-  const beforeTargetReorder=await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action['reorder-target']).length);
+  await waitFor(async()=>page.evaluate(()=>JSON.stringify(window.__publishedUniverse()?.targets[0].flow.flow.Fluid.temperature)==='[100,120]'));
+  const beforeTargetReorder=await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action.target?.reorder).length);
   await page.locator('.targets-panel .rows > .row-item').first().focus();await page.keyboard.press('Space');await page.keyboard.press('ArrowDown');await page.keyboard.press('Space');
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].targets[0].id===202));
-  assert.equal(await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action['reorder-target']).length),beforeTargetReorder+1);
+  assert.equal(await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action.target?.reorder).length),beforeTargetReorder+1);
   await page.locator('.targets-panel .flow-ref').first().locator('.hover-icon').click();
   await page.getByRole('textbox',{name:'搜索原型'}).waitFor();await page.keyboard.press('Escape');
   await page.mouse.move(1200,80);await page.getByRole('tooltip').waitFor({state:'detached'});
   await page.getByRole('button',{name:/目标表达式/}).click();
   await page.getByLabel('表达式系数').first().fill('3');await page.getByLabel('表达式系数').first().press('Tab');
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].target_expressions[0].terms[0].coefficient===3));
+  await waitFor(async()=>page.evaluate(()=>window.__publishedUniverse()?.target_expressions[0].terms[0].coefficient===3));
   await page.locator('.expr-term').first().focus();await page.keyboard.press('Space');await page.keyboard.press('ArrowDown');await page.keyboard.press('Space');
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].target_expressions[0].terms[0].id===402));
   await page.getByRole('tab',{name:/项目/}).click();await page.getByLabel('时间刻度').waitFor();await page.getByRole('tab',{name:/工厂/}).click();

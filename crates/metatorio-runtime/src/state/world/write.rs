@@ -178,8 +178,15 @@ impl Edit<'_> {
         action: FactoryContextAction,
     ) -> Result<bool, RuntimeError> {
         let e = self.world.owner(p, Some(AnalysisScope::Factory(id)))?;
-        let changed =
-            apply_factory_context(self.world.w.get_mut(e).expect("factory settings"), action)?;
+        let settings = self
+            .world
+            .w
+            .get_mut::<crate::FactorySettings>(e)
+            .expect("factory settings");
+        let changed = match action {
+            FactoryContextAction::SetPlanet { planet } => replace(&mut settings.planet, planet),
+            FactoryContextAction::SetSurface { surface } => replace(&mut settings.surface, surface),
+        };
         if changed {
             invalidate(&mut self.world.w, e, self.rev);
             self.touch(e);

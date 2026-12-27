@@ -32,14 +32,15 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
       if (command === 'suggest') {
         return Array.from({length: 14}, (_, i) => ({
           kind: 'recipe', role: 'producer', name: i ? 'variant-' + i : 'iron-plate',
-          initial: {'set-recipe': {id: i ? 'variant-' + i : 'iron-plate', quality: 'normal'}},
+          initial: {'set-recipe': {id: i ? 'variant-' + i : 'iron-plate', quality: i === 12 ? 'rare' : 'normal'}},
+          note: i === 13 ? '仅按物品名匹配。' : undefined,
         }));
       }
       const result = await invoke(command, args);
       if (command !== 'dispatch') return result;
       const action = args.message.action?.action;
-      const goal = action?.flow?.['add-to-target'];
-      const input = action?.['external-input']?.add?.input;
+      const goal = action?.target?.add;
+      const input = action?.['external-input']?.add;
       const edit = action?.target?.['set-amount'];
       const change = action?.target?.['set-flow'];
       if (change) f.targets.find(t => t.id === change.target).flow = change.flow;
@@ -287,6 +288,9 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
   const search = suggestions.getByLabel('搜索建议');
   await search.fill('variant-12');
   assert.equal(await suggestions.locator('.prefs-item').count(), 1);
+  await suggestions.getByText(/配方品质/).waitFor();
+  await search.fill('variant-13');
+  await suggestions.getByText('仅按物品名匹配。', { exact: true }).waitFor();
   await search.fill('铁板');
   assert.equal(await suggestions.locator('.prefs-item').count(), 1);
   await search.press('Escape');

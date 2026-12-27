@@ -282,12 +282,7 @@ fn old_references_can_be_removed_without_unlocking_or_aliasing_them() {
         assert!(rt.dispatch(project(action)).unwrap().changed);
     }
     // The placeable item retains its name. Only the old entity was retired.
-    let target = |flow| {
-        factory(FactoryAction::Flow(FlowAction::AddToTarget {
-            flow,
-            amount: 1.,
-        }))
-    };
+    let target = |flow| factory(FactoryAction::Target(TargetAction::add(flow, 1.)));
     reject(
         rt.dispatch(target(DualVar::Entity("press".into()))),
         "upgraded",

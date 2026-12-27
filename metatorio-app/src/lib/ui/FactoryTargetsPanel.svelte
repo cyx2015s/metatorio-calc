@@ -2,9 +2,11 @@
   import TargetAmount from './TargetAmount.svelte';
   import { rateUnit } from '$lib/target-rate';
   import { reorderIds } from '$lib/reorder';
-  import { dndzone } from 'svelte-dnd-action';
+  import { dndzone, type DndEventInfo } from 'svelte-dnd-action';
+  import { dragOrigin } from './drag';
   import { runtime, type EditGuard } from '$lib/runtime/store.svelte';
-  import type { FactoryAction, UniverseAction, FlowTarget, TargetExpression, DualVar, Location } from '$lib/runtime/types';
+  import type { TableEdit } from '$lib/runtime/table-message';
+  import type { FlowTarget, TargetExpression, DualVar, Location } from '$lib/runtime/types';
   import type { PlanningInputs } from '$lib/planning-inputs.svelte';
   import { beginEdit, continueEdit, editGuard, sameEdit } from './edit-guard';
   import { publishedValue } from './input';
@@ -44,61 +46,55 @@
     selectFlow({title,...flowSelectionInitial(current),onSelectFlow:apply});
   }
   function setTarget(target: FlowTarget, flow: DualVar, expected?: EditGuard, location = target.location) {
-    return inputs.writeTarget(
-      {target: {'set-flow': {target: target.id, flow}}},
-      {'set-target-flow': {target: target.id, flow: {location: location ?? runtime.universeAddLocation, flow}}},
-      expected,
-    );
+    const place = location ?? runtime.universeAddLocation;
+    return inputs.writeTarget(at => ({target: {'set-flow': {target: target.id, flow: at(flow, place)}}}), expected);
   }
   function editTerm(expression: number, term: TargetExpression['terms'][number], next?: DualVar,
       expected = runtime.captureEdit(scope.project), location = term.location ?? runtime.universeAddLocation) {
     const { writeTarget } = inputs;
     const id = term.id;
-    const apply = (flow: DualVar) => writeTarget(
-      {'target-expression': {'set-term-flow': {expression, term: id, flow}}},
-      {'set-target-expression-term-flow': {expression, term: id, flow: {location, flow}}},
-      expected,
-    );
+    const apply = (flow: DualVar) => writeTarget(at => ({
+      'target-expression': {'set-term-flow': {expression, term: id, flow: at(flow, location)}},
+    }), expected);
     if (next) return apply(next);
     choose('更改目标表达式的流', term.flow, apply);
   }
   function addTerm(expression: number) {
     const { writeTarget } = inputs;
     const expected = runtime.captureEdit(scope.project), location = runtime.universeAddLocation;
-    choose('添加目标表达式项', undefined, flow => writeTarget(
-      {'target-expression': {'add-term': {expression, term: {id: 0, flow, coefficient: 1}}}},
-      {'add-target-expression-term': {expression, flow: {location, flow}}},
-      expected,
-    ));
+    choose('添加目标表达式项', undefined, flow => writeTarget(at => ({
+      'target-expression': {'add-term': {expression, flow: at(flow, location), coefficient: 1}},
+    }), expected));
+  }
+  function addExpression() {
+    // Preserve the two editors' original initial constants.
+    const constant = scope.kind === 'universe' ? 1 : 0;
+    return inputs.writeTarget({'target-expression': {add: {constant, terms: []}}});
   }
 
-  type Actions = [FactoryAction, UniverseAction];
-  async function setNumber(input: HTMLInputElement, read: () => number | null, build: (value: number) => Actions) {
+  async function setNumber(input: HTMLInputElement, read: () => number | null, build: (value: number) => TableEdit) {
     if (!input.isConnected) return;
     const raw = input.value, value = Number(raw);
     if (!Number.isFinite(value)) { input.value = String(read() ?? ''); return; }
     const expected = editGuard(input, scope.project);
-    const receipt = await inputs.writeTarget(...build(value), expected);
+    const receipt = await inputs.writeTarget(build(value), expected);
     if (!sameEdit(input, expected, raw)) return;
     if (receipt) continueEdit(input, expected, raw, receipt);
     input.value = String(read() ?? '');
   }
 
-  let drag: EditGuard | undefined;
-  function consider() {
-    drag ??= runtime.captureEdit(scope.project);
-  }
-  async function reorder(order: number[], read: () => {id: number}[], move: (id: number, position: number) => Actions) {
+  const drag = dragOrigin(() => runtime.captureEdit(scope.project));
+  async function reorder(info: DndEventInfo, order: number[], read: () => {id: number}[], move: (id: number, position: number) => TableEdit) {
     const owner = inputs;
-    const expected = drag ?? runtime.captureEdit(scope.project);
-    drag = undefined;
-    let rejected = false;
-    await reorderIds(order, read, async (id, position) => {
-      if (rejected) return;
-      const receipt = await owner.writeTarget(...move(id, position), expected);
-      if (!receipt) rejected = true;
-    });
-    if (rejected && owner === inputs) {
+    const expected = drag.take(info);
+    let accepted = false;
+    if (expected) {
+      accepted = true;
+      await reorderIds(order, read, async (id, position) => {
+        accepted = !!await owner.writeTarget(move(id, position), expected);
+      }).catch(() => { accepted = false; });
+    }
+    if (!accepted && owner === inputs) {
       rows = targets;
       resetExpressions();
     }
@@ -115,11 +111,11 @@
   </button>
   {#if targetsOpen}
     <div class="rows" use:dndzone={{items:rows,type:`targets-${scope.kind ?? 'factory'}-${scope.factory}`,flipDurationMs:120}}
-      onconsider={e => { consider(); rows = e.detail.items; }} onfinalize={e => {
+      onconsider={e => { drag.consider(e.detail.info); rows = e.detail.items; }} onfinalize={e => {
         rows = e.detail.items;
         const read = reader();
-        return reorder(rows.map(t => t.id), () => read()?.targets ?? [],
-          (target, position) => [{target: {reorder: {target, position}}}, {'reorder-target': {target, position}}]);
+        return reorder(e.detail.info, rows.map(t => t.id), () => read()?.targets ?? [],
+          (target, position) => ({target: {reorder: {target, position}}}));
       }}>
       {#each rows as target (target.id)}
         <div class="row-item target-row">
@@ -128,7 +124,7 @@
           <FlowRangeEditor project={scope.project} flow={target.flow} onChange={(flow, expected)=>setTarget(target,flow,expected)} />
           <span class="target-value">
             <TargetAmount {target} {inputs} />
-            <button class="icon-btn danger" aria-label="移除目标" title="移除目标" onclick={()=>inputs.writeTarget({target:{remove:{target:target.id}}},{'remove-target':{target:target.id}})}>×</button>
+            <button class="icon-btn danger" aria-label="移除目标" title="移除目标" onclick={()=>inputs.writeTarget({target:{remove:{target:target.id}}})}>×</button>
           </span>
         </div>
       {/each}
@@ -145,11 +141,11 @@
   </button>
   {#if expressionsOpen}
     <div use:dndzone={{items:exprRows,type:`expressions-${scope.kind??'factory'}-${scope.factory}`,flipDurationMs:120}}
-      onconsider={e => { consider(); exprRows = e.detail.items; }} onfinalize={e => {
+      onconsider={e => { drag.consider(e.detail.info); exprRows = e.detail.items; }} onfinalize={e => {
       exprRows = e.detail.items;
       const read = reader();
-      return reorder(exprRows.map(e => e.id), () => read()?.target_expressions ?? [],
-        (expression, position) => [{'target-expression': {reorder: {expression, position}}}, {'reorder-target-expression': {expression, position}}]);
+      return reorder(e.detail.info, exprRows.map(e => e.id), () => read()?.target_expressions ?? [],
+        (expression, position) => ({'target-expression': {reorder: {expression, position}}}));
     }}>
     {#each exprRows as expression (expression.id)}
       <div class="expr-card">
@@ -157,22 +153,20 @@
           <label class="expr-const">常数
             <input class="num" type="number" aria-label="目标表达式常数" use:publishedValue={expression.constant}
               onfocus={e => beginEdit(e.currentTarget, scope.project)}
-              onchange={e => setNumber(e.currentTarget, () => expression.constant, constant => [
-                {'target-expression': {'set-constant': {expression: expression.id, constant}}},
-                {'set-target-expression-constant': {expression: expression.id, constant}},
-              ])} />
+              onchange={e => setNumber(e.currentTarget, () => expression.constant, constant => ({
+                'target-expression': {'set-constant': {expression: expression.id, constant}},
+              }))} />
           </label>
-          <button class="icon-btn danger" title="移除表达式" onclick={()=>inputs.writeTarget({'target-expression':{remove:{expression:expression.id}}},{'remove-target-expression':{expression:expression.id}})}>×</button>
+          <button class="icon-btn danger" title="移除表达式" onclick={()=>inputs.writeTarget({'target-expression':{remove:{expression:expression.id}}})}>×</button>
         </div>
         <div use:dndzone={{items:expression.terms,type:`expression-terms-${expression.id}`,flipDurationMs:120}}
-          onconsider={e => { consider(); expression.terms = e.detail.items; }} onfinalize={e => {
+          onconsider={e => { drag.consider(e.detail.info); expression.terms = e.detail.items; }} onfinalize={e => {
           expression.terms = e.detail.items;
           const read = reader(), id = expression.id;
-          return reorder(expression.terms.map(t => t.id), () => read()?.target_expressions.find(e => e.id === id)?.terms ?? [],
-            (term, position) => [
-              {'target-expression': {'reorder-term': {expression: id, term, position}}},
-              {'reorder-target-expression-term': {expression: id, term, position}},
-            ]);
+          return reorder(e.detail.info, expression.terms.map(t => t.id), () => read()?.target_expressions.find(e => e.id === id)?.terms ?? [],
+            (term, position) => ({
+              'target-expression': {'reorder-term': {expression: id, term, position}},
+            }));
         }}>
         {#each expression.terms as term (term.id)}
           <div class="row-item expr-term">
@@ -181,11 +175,10 @@
             <FlowRangeEditor project={scope.project} flow={term.flow} onChange={(flow, expected)=>editTerm(expression.id,term,flow,expected)} />
             <input class="num" type="number" aria-label="表达式系数" use:publishedValue={term.coefficient}
               onfocus={e => beginEdit(e.currentTarget, scope.project)}
-              onchange={e => setNumber(e.currentTarget, () => term.coefficient, coefficient => [
-                {'target-expression': {'set-term-coefficient': {expression: expression.id, term: term.id, coefficient}}},
-                {'set-target-expression-term-coefficient': {expression: expression.id, term: term.id, coefficient}},
-              ])} />
-            <button class="icon-btn danger" title="移除项" onclick={()=>inputs.writeTarget({'target-expression':{'remove-term':{expression:expression.id,term:term.id}}},{'remove-target-expression-term':{expression:expression.id,term:term.id}})}>×</button>
+              onchange={e => setNumber(e.currentTarget, () => term.coefficient, coefficient => ({
+                'target-expression': {'set-term-coefficient': {expression: expression.id, term: term.id, coefficient}},
+              }))} />
+            <button class="icon-btn danger" title="移除项" onclick={()=>inputs.writeTarget({'target-expression':{'remove-term':{expression:expression.id,term:term.id}}})}>×</button>
           </div>
         {/each}
         </div>
@@ -194,7 +187,7 @@
     {/each}
     </div>
     {#if !exprRows.length}<div class="empty-hint">目标表达式 = 常数 + Σ(流 × 系数)</div>{/if}
-    <button class="btn block" onclick={()=>inputs.writeTarget({'target-expression':{add:{expression:{id:0,constant:0,terms:[]}}}},'add-target-expression')}>+ 添加表达式</button>
+    <button class="btn block" onclick={addExpression}>+ 添加表达式</button>
   {/if}
 </section>
 <style>

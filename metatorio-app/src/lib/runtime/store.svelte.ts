@@ -9,6 +9,7 @@ import { effectiveProject, scopeDocument, type DirectSetting } from './project-s
 import { universeView } from "$lib/mechanics/located";
 import { universePreview, type UniversePreview } from "./client";
 import { MechanicCommands, type MechanicScope } from "./mechanic-commands";
+import { tableMessage } from "./table-message";
 import { IconCache } from "./icon-cache";
 import { CatalogNameIndex } from "./catalog-names.ts";
 import {
@@ -1664,97 +1665,57 @@ class RuntimeStore {
   // ── 目标 ────────────────────────────────────────────────────────
 
   async addTarget(itemId: string, amount: number): Promise<void> {
+    return this.addTargetFlow({ Item: { id: itemId, quality: "normal" } }, amount);
+  }
+
+  async addTargetFlow(flow: DualVar, amount: number): Promise<void> {
     const { project, factory } = this.requireFactory();
     await this.send({
       scope: "factory",
-      action: {
-        project,
-        factory,
-        action: {
-          flow: {
-            "add-to-target": { flow: { Item: { id: itemId, quality: "normal" } }, amount },
-          },
-        },
-      },
+      action: { project, factory, action: { target: { add: { flow, amount } } } },
     });
   }
 
-  async addTargetFlow(flow: import("./types").DualVar, amount: number): Promise<void> {
-    const { project, factory } = this.requireFactory();
-    await this.send({
-      scope: "factory",
-      action: { project, factory, action: { flow: { "add-to-target": { flow, amount } } } },
-    });
-  }
-
-  /** 外部输入支持任意 DualVar 流（物品/流体/实体/电/热/火箭运力…）。 */
   async addExternalInputFlow(
-    flow: import("./types").DualVar, penalty: number,
-    { project, factory } = this.requireFactory(), expected?: EditGuard,
+    flow: DualVar, penalty: number, scope: MechanicScope = this.requireFactory(),
+    expected?: EditGuard, location?: Location,
   ): Promise<DispatchResult> {
-    return this.send({
-      scope: "factory",
-      action: {
-        project,
-        factory,
-        action: {
-          "external-input": {
-            add: { input: { id: 0, flow, penalty } },
-          },
-        },
-      },
-    }, expected);
+    return this.send(tableMessage(scope, at => ({
+      "external-input": { add: { flow: at(flow, location), penalty } },
+    })), expected);
   }
 
-  async removeExternalInput(input: ExternalInputId): Promise<void> {
-    const { project, factory } = this.requireFactory();
-    await this.send({
-      scope: "factory",
-      action: {
-        project,
-        factory,
-        action: { "external-input": { remove: { input } } },
-      },
-    });
+  async removeExternalInput(input: ExternalInputId, scope: MechanicScope = this.requireFactory()): Promise<void> {
+    await this.send(tableMessage(scope, { "external-input": { remove: { input } } }), this.captureEdit(scope.project));
   }
 
   /** 更改已有外部输入的流（不改变惩罚系数）。 */
   async setExternalInputFlow(
-    input: ExternalInputId,
-    flow: import("./types").DualVar,
-    { project, factory } = this.requireFactory(), expected?: EditGuard,
+    input: ExternalInputId, flow: DualVar, scope: MechanicScope = this.requireFactory(),
+    expected?: EditGuard, location?: Location,
   ): Promise<DispatchResult> {
-    return this.send({
-      scope: "factory",
-      action: {
-        project,
-        factory,
-        action: { "external-input": { "set-flow": { input, flow } } },
-      },
-    }, expected);
+    return this.send(tableMessage(scope, at => ({
+      "external-input": { "set-flow": { input, flow: at(flow, location) } },
+    })), expected);
   }
 
-  async reorderExternalInputs(order: ExternalInputId[]): Promise<void> {
-    const {project, factory} = this.requireFactory();
+  async reorderExternalInputs(
+    order: ExternalInputId[], scope: MechanicScope = this.requireFactory(), expected = this.captureEdit(scope.project),
+  ): Promise<void> {
     await reorderIds(order,
-      () => this.document?.projects.find(p => p.id === project)?.factories.find(f => f.id === factory)?.external_inputs ?? [],
-      (input, position) => this.send({scope: 'factory', action: {
-        project, factory, action: {'external-input': {reorder: {input, position}}},
-      }}));
+      () => this.mechanicDestination(scope)?.document.external_inputs ?? [],
+      (input, position) => this.send(tableMessage(scope, {
+        "external-input": { reorder: { input, position } },
+      }), expected),
+      inputs => this.send(tableMessage(scope, {
+        "external-input": { "set-order": { inputs } },
+      }), expected));
   }
 
   async setExternalInputPenalty(
-    input: ExternalInputId, penalty: number,
-    { project, factory } = this.requireFactory(), expected?: EditGuard,
+    input: ExternalInputId, penalty: number, scope: MechanicScope = this.requireFactory(), expected?: EditGuard,
   ): Promise<DispatchResult> {
-    return this.send({
-      scope: "factory",
-      action: {
-        project,
-        factory,
-        action: { "external-input": { "set-penalty": { input, penalty } } },
-      },
-    }, expected);
+    return this.send(tableMessage(scope, { "external-input": { "set-penalty": { input, penalty } } }), expected);
   }
 
   universeSolving = $state(false);

@@ -7077,10 +7077,10 @@ mod tests {
                 .dispatch(AppMessage::Factory {
                     project,
                     factory,
-                    action: FactoryAction::Flow(metatorio_runtime::FlowAction::AddToTarget {
-                        flow: DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
-                        amount: 1.0,
-                    }),
+                    action: FactoryAction::Target(metatorio_runtime::TargetAction::add(
+                        DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
+                        1.0,
+                    )),
                 })
                 .unwrap();
             (project, factory)
@@ -7480,14 +7480,14 @@ mod tests {
                     .dispatch(AppMessage::Factory {
                         project,
                         factory,
-                        action: FactoryAction::Flow(
-                            metatorio_runtime::message::FlowAction::AddToTarget {
-                                flow: DualVar::Item(IdWithQuality::new(
+                        action: FactoryAction::Target(
+                            metatorio_runtime::message::TargetAction::add(
+                                DualVar::Item(IdWithQuality::new(
                                     "electromagnetic-plant",
                                     "legendary",
                                 )),
                                 amount,
-                            },
+                            ),
                         ),
                     })
                     .unwrap();

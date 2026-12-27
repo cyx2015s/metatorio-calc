@@ -158,11 +158,9 @@ fn spent_fuel_requires_a_sink_on_both_sides_of_the_compatibility_link() {
         project: P,
         factory: F,
         action: FactoryAction::Target(TargetAction::Add {
-            target: FlowTarget {
-                id: TargetId(100),
-                flow: DualVar::Electricity,
-                amount: 111_000_000.,
-            },
+            id: Some(TargetId(100)),
+            flow: DualVar::Electricity,
+            amount: 111_000_000.,
         }),
     })
     .unwrap();

@@ -78,10 +78,10 @@ fn implicit_source_promotion_overrides_zero_cost_and_supports_history_and_reload
         &mut runtime,
         project,
         factory,
-        FactoryAction::Flow(FlowAction::AddToTarget {
-            flow: DualVar::Item(IdWithQuality::new("plate", "normal")),
-            amount: 2.0,
-        }),
+        FactoryAction::Target(TargetAction::add(
+            DualVar::Item(IdWithQuality::new("plate", "normal")),
+            2.0,
+        )),
     );
     let baseline = cost(runtime.auto_plan(project, factory).unwrap());
     assert_eq!(
@@ -92,13 +92,7 @@ fn implicit_source_promotion_overrides_zero_cost_and_supports_history_and_reload
         &mut runtime,
         project,
         factory,
-        FactoryAction::ExternalInput(ExternalInputAction::Add {
-            input: ExternalInput {
-                id: ExternalInputId(0),
-                flow: flow.clone(),
-                penalty: 3.0,
-            },
-        }),
+        FactoryAction::ExternalInput(ExternalInputAction::add(flow.clone(), 3.0)),
     );
     assert_eq!(
         cost(runtime.solve_factory(project, factory).unwrap()),
@@ -178,22 +172,19 @@ fn auto_plan_converts_legendary_science_and_writes_back_zero_cost_mechanism() {
         &mut runtime,
         project,
         factory,
-        FactoryAction::Flow(FlowAction::AddToTarget {
-            flow: DualVar::VirtualScience("red".into()),
-            amount: 12.0,
-        }),
+        FactoryAction::Target(TargetAction::add(
+            DualVar::VirtualScience("red".into()),
+            12.0,
+        )),
     );
     send(
         &mut runtime,
         project,
         factory,
-        FactoryAction::ExternalInput(ExternalInputAction::Add {
-            input: ExternalInput {
-                id: ExternalInputId(0),
-                flow: DualVar::Item(IdWithQuality::new("red", "legendary")),
-                penalty: 3.0,
-            },
-        }),
+        FactoryAction::ExternalInput(ExternalInputAction::add(
+            DualVar::Item(IdWithQuality::new("red", "legendary")),
+            3.0,
+        )),
     );
     let result = runtime.auto_plan(project, factory).unwrap();
     assert_eq!(cost(result), 6.0);
@@ -210,10 +201,10 @@ fn auto_plan_converts_legendary_science_and_writes_back_zero_cost_mechanism() {
         let error = runtime.dispatch(AppMessage::Factory {
             project,
             factory,
-            action: FactoryAction::Flow(FlowAction::AddToTarget {
-                flow: DualVar::VirtualScience(name.into()),
-                amount: 1.0,
-            }),
+            action: FactoryAction::Target(TargetAction::add(
+                DualVar::VirtualScience(name.into()),
+                1.0,
+            )),
         });
         assert!(error.is_err());
     }

@@ -890,11 +890,8 @@ mod tests {
                 .dispatch(AppMessage::Factory {
                     project,
                     factory,
-                    action: FactoryAction::Flow(
-                        metatorio_runtime::FlowAction::AddToExternalInput {
-                            flow: DualVar::Electricity,
-                            penalty: 999.0,
-                        },
+                    action: FactoryAction::ExternalInput(
+                        metatorio_runtime::ExternalInputAction::add(DualVar::Electricity, 999.0),
                     ),
                 })
                 .unwrap();

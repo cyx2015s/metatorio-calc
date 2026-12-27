@@ -90,8 +90,12 @@
     }
   });
 
+  function recipeQuality(candidate: Suggestion) {
+    return candidate.initial["set-recipe"]?.quality;
+  }
   function candidateKey(candidate: Suggestion): string {
-    return `${candidate.kind}:${candidate.name}`;
+    // A recipe can consume and produce the same item at different grades.
+    return JSON.stringify([candidate.kind, candidate.name, recipeQuality(candidate)]);
   }
 
   function mechanicMatchesCandidate(entry: MechanicEntry, candidate: Suggestion): boolean {
@@ -100,7 +104,10 @@
       return false;
     }
     const m = entry.mechanic;
-    return m.type === candidate.kind && mechanicPrimary(m).name === candidate.name;
+    if (m.type !== candidate.kind) return false;
+    const primary = mechanicPrimary(m);
+    const grade = recipeQuality(candidate);
+    return primary.name === candidate.name && (grade == null || primary.quality === grade);
   }
 
   function isExisting(candidate: Suggestion): boolean {
@@ -158,6 +165,7 @@
       {#if searchable}
         <input class="search" type="search" bind:value={query} placeholder="搜索名称或内部 ID" aria-label="搜索建议" />
       {/if}
+      <span class="muted catalog-note">按原型目录推荐，未核对工厂的科技、地表和品质上限。</span>
       <div class="suggestion-list">
         {#if suggestions.loading}
           <span class="muted">生成中…</span>
@@ -174,7 +182,8 @@
             {#if section.items.length > 0}
               <div class="prefs-title">{section.title}</div>
               <div class="prefs-list">
-                {#each section.items as candidate (candidate.kind + candidate.name)}
+                {#each section.items as candidate (candidateKey(candidate))}
+                  {@const grade = recipeQuality(candidate)}
                   {@const icon = suggestionIcon(candidate.kind)}
                   {@const key = candidateKey(candidate)}
                   {@const added = addedKeys.has(key)}
@@ -185,12 +194,21 @@
                       type={icon.type}
                       name={candidate.name}
                       size={22}
+                      quality={grade}
                       detailKind={icon.detailKind}
                     />
-                    <span class="prefs-name" title={candidate.name}>
-                      {suggestionName(candidate.kind, candidate.name)}
-                      <span class="muted">（{suggestionKindLabel(candidate.kind)}）</span>
-                    </span>
+                    <div class="prefs-content">
+                      <div class="prefs-name" title={candidate.name}>
+                        {suggestionName(candidate.kind, candidate.name)}
+                        <span class="muted">（{suggestionKindLabel(candidate.kind)}）</span>
+                      </div>
+                      {#if grade && grade !== "normal"}
+                        <div class="grade">配方品质 · {runtime.localizedName("quality", grade)}</div>
+                      {/if}
+                      {#if candidate.note}
+                        <div class="muted catalog-note">{candidate.note}</div>
+                      {/if}
+                    </div>
                     {#if existed}
                       <span class="chip muted" title="当前工厂中已存在该机制">已存在</span>
                     {/if}
@@ -303,8 +321,16 @@
     border-color: var(--line);
   }
 
-  .prefs-name {
+  .prefs-content {
     flex: 1 1 auto;
+    min-width: 0;
+  }
+  .catalog-note, .grade {
+    font-size: 11.5px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  .prefs-name {
     min-width: 0;
     overflow: hidden;
     font-size: 11.5px;

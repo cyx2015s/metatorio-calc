@@ -633,7 +633,7 @@ fn high_project_ids_remain_distinct_across_close_undo_redo_and_reimport() {
 fn automatic_terms_and_subsequent_edits_share_the_same_safe_id_space() {
     use metatorio_runtime::{
         AppMessage, FactoryAction, FactoryId, ProjectImport, TargetExpressionAction,
-        TargetExpressionId, TargetTerm,
+        TargetExpressionId,
     };
     let mut runtime = Runtime::new();
     let input = serde_json::json!({"projects":[{"id":1,"factories":[
@@ -647,7 +647,9 @@ fn automatic_terms_and_subsequent_edits_share_the_same_safe_id_space() {
         factory: FactoryId(2),
         action: FactoryAction::TargetExpression(TargetExpressionAction::AddTerm {
             expression: TargetExpressionId(JS_MAX),
-            term: TargetTerm::default(),
+            id: None,
+            flow: Default::default(),
+            coefficient: 1.0,
         }),
     };
     let first_term = |state: &RuntimeState| {
@@ -704,9 +706,9 @@ fn allocations_skip_reserved_ids_even_when_the_cursor_reaches_the_sparse_range()
 #[test]
 fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
     use metatorio_runtime::{
-        AppMessage, ExternalInput, ExternalInputAction, ExternalInputId, FactoryAction, FactoryId,
-        FlowTarget, RuntimeError, TargetAction, TargetExpression, TargetExpressionAction,
-        TargetExpressionId, TargetId, TargetTerm, TargetTermId,
+        AppMessage, ExpressionTerm, ExternalInputAction, ExternalInputId, FactoryAction, FactoryId,
+        RuntimeError, TargetAction, TargetExpressionAction, TargetExpressionId, TargetId,
+        TargetTermId,
     };
     let mut runtime = Runtime::from_document(
         serde_json::from_str(r#"{"projects":[{"id":1,"factories":[{"id":2}]}]}"#).unwrap(),
@@ -717,17 +719,16 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
         factory: FactoryId(2),
         action,
     };
-    let term = |id| TargetTerm {
-        id: TargetTermId(id),
-        ..Default::default()
+    let term = |id| ExpressionTerm {
+        id: Some(TargetTermId(id)),
+        flow: Default::default(),
+        coefficient: 1.0,
     };
     let add = edit(FactoryAction::TargetExpression(
         TargetExpressionAction::Add {
-            expression: TargetExpression {
-                id: TargetExpressionId(3),
-                terms: [0, 4, 4, u64::MAX, JS_MAX].into_iter().map(term).collect(),
-                ..Default::default()
-            },
+            id: Some(TargetExpressionId(3)),
+            constant: 1.,
+            terms: [0, 4, 4, u64::MAX, JS_MAX].into_iter().map(term).collect(),
         },
     ));
     let created = runtime.state.dispatch(add).unwrap().created;
@@ -739,7 +740,9 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
         edit(FactoryAction::TargetExpression(
             TargetExpressionAction::AddTerm {
                 expression: TargetExpressionId(3),
-                term: term(id),
+                id: Some(TargetTermId(id)),
+                flow: Default::default(),
+                coefficient: 1.,
             },
         ))
     };
@@ -752,10 +755,9 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
         assert!(ids.insert(created.target_terms[0].0));
     }
     let target = edit(FactoryAction::Target(TargetAction::Add {
-        target: FlowTarget {
-            id: TargetId(25),
-            ..Default::default()
-        },
+        id: Some(TargetId(25)),
+        flow: Default::default(),
+        amount: 0.0,
     }));
     assert_eq!(
         runtime
@@ -773,10 +775,9 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
     ));
     assert_eq!(runtime.state, before);
     let input = edit(FactoryAction::ExternalInput(ExternalInputAction::Add {
-        input: ExternalInput {
-            id: ExternalInputId(u64::MAX),
-            ..Default::default()
-        },
+        id: Some(ExternalInputId(u64::MAX)),
+        flow: Default::default(),
+        penalty: 1.0,
     }));
     runtime.state.dispatch(input).unwrap();
     let ids = stable_ids(&runtime.state);

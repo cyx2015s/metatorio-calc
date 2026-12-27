@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tableMessage } from '../src/lib/runtime/table-message.ts';
 import { createExternalInputShortcuts, DISABLED_RESOURCE_PENALTY, displayedCost, internalCost, sourceKey } from '../src/lib/external-input-shortcuts.ts';
 
 const free = [{flow: 'Electricity', penalty: 0}, {flow: 'Heat', penalty: 0}];
@@ -61,7 +62,7 @@ test('a universe price change is atomic, guarded and bound to exactly one locati
   await assert.rejects(commands.addFreeEnergy(), /地点/);
   await commands.addFreeEnergy(location, guard);
   assert.deepEqual(h.calls, [{scope: 'universe', action: {project: 1, universe: 2, action: {
-    'set-external-prices': {prices: free.map(({flow, penalty}) => ({flow: {location, flow}, penalty}))},
+    'external-input': {'set-prices': {prices: free.map(({flow, penalty}) => ({flow: {location, flow}, penalty}))}},
   }}}]);
 });
 
@@ -107,4 +108,26 @@ test('failed dispatch or removed factory stops further writes', async () => {
   await assert.rejects(h.commands.addFreeEnergy(), /write failed/);
   h.host.getFactory = () => null;
   await assert.rejects(h.commands.addFreeEnergy(), /不存在/);
+});
+
+test('flow commands encode every supplied location exactly once and preserve scalar edits', () => {
+  const planet = {kind:'planet', name:'vulcanus'}, space = {kind:'space'};
+  const fluid = {Fluid:{name:'water', temperature:[15,100]}};
+  const add = at => ({'target-expression':{add:{constant:0, terms:[
+    {flow:at(fluid, planet), coefficient:-1}, {flow:at('Heat', space), coefficient:2},
+  ]}}});
+  for (const kind of ['factory','universe']) {
+    const scope = {project:4, factory:9, ...(kind === 'universe' ? {kind} : {})};
+    const expected = (flow, location) => kind === 'factory' ? flow : {location, flow};
+    assert.deepEqual(tableMessage(scope, add), {
+      scope:kind, action:{project:4, [kind]:9, action:add(expected)},
+    });
+    const amount = {target:{'set-amount':{target:42,amount:0}}};
+    assert.deepEqual(tableMessage(scope, amount), {
+      scope:kind, action:{project:4, [kind]:9, action:amount},
+    });
+  }
+  assert.throws(() => tableMessage({project:4,factory:9,kind:'universe'}, at => ({
+    'external-input':{add:{flow:at('Heat'),penalty:0}},
+  })), /地点/);
 });

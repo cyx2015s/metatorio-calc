@@ -181,9 +181,9 @@ fn automatic_planning_and_writeback_can_supply_net_fusion_electricity() {
         json!({"Item":{"id":"cell","quality":"normal"}}),
         json!({"Fluid":{"name":"cold","temperature":[-150,-150]}}),
     ] {
-        action(json!({"external-input":{"add":{"input":{"flow":flow,"penalty":1}}}}));
+        action(json!({"external-input":{"add":{"flow":flow,"penalty":1}}}));
     }
-    action(json!({"target":{"add":{"target":{"flow":"Electricity","amount":50000000.0}}}}));
+    action(json!({"target":{"add":{"flow":"Electricity","amount":50000000.0}}}));
     let solved = rt.auto_plan(p, f).unwrap();
     assert!(
         matches!(solved.status, SolveStatus::Solved { .. }),
@@ -261,11 +261,11 @@ fn universe_auto_plan_uses_fusion_and_inherits_project_estimates() {
         json!({"Fluid":{"name":"cold","temperature":[-150,-150]}}),
     ] {
         action(
-            json!({"add-external-input":{"flow":{"location":{"kind":"space"},"flow":flow},"penalty":1}}),
+            json!({"external-input":{"add":{"flow":{"location":{"kind":"space"},"flow":flow},"penalty":1}}}),
         );
     }
     action(
-        json!({"add-target":{"flow":{"location":{"kind":"space"},"flow":"Electricity"},"amount":50000000.0}}),
+        json!({"target":{"add":{"flow":{"location":{"kind":"space"},"flow":"Electricity"},"amount":50000000.0}}}),
     );
     let solved = rt.auto_plan_universe(p, u).unwrap();
     assert!(

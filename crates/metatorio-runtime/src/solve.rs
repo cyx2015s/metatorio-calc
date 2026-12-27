@@ -3128,8 +3128,8 @@ mod tests {
     use super::*;
     use crate::document::{MechanicKind, RecipeProductivity};
     use crate::message::{
-        FactoryAction, FlowAction, MechanicAction, MechanicListAction, ProjectAction,
-        RuntimeCommand, SolveAction,
+        ExternalInputAction, FactoryAction, MechanicAction, MechanicListAction, ProjectAction,
+        RuntimeCommand, SolveAction, TargetAction,
     };
     use crate::{analysis::AnalysisScope, settings::fields, state::read::ReadScope};
     use metatorio_core::IdWithQuality;
@@ -4225,10 +4225,10 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project: project_id,
                 factory: factory_id,
-                action: FactoryAction::Flow(FlowAction::AddToTarget {
-                    flow: DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
-                    amount: 1.0,
-                }),
+                action: FactoryAction::Target(TargetAction::add(
+                    DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
+                    1.0,
+                )),
             })
             .unwrap();
 
@@ -4316,13 +4316,13 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::Flow(FlowAction::AddToTarget {
-                    flow: DualVar::Item(metatorio_core::IdWithQuality::new(
+                action: FactoryAction::Target(TargetAction::add(
+                    DualVar::Item(metatorio_core::IdWithQuality::new(
                         "iron-gear-wheel",
                         "normal",
                     )),
-                    amount: 1.0,
-                }),
+                    1.0,
+                )),
             })
             .unwrap();
 
@@ -4405,10 +4405,10 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::Flow(FlowAction::AddToTarget {
-                    flow: DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
-                    amount: 1.0,
-                }),
+                action: FactoryAction::Target(TargetAction::add(
+                    DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
+                    1.0,
+                )),
             })
             .unwrap();
         assert!(!factory_rows(&runtime, project, factory).strict_source());
@@ -4496,10 +4496,7 @@ mod tests {
                 .dispatch(AppMessage::Factory {
                     project,
                     factory,
-                    action: FactoryAction::Flow(FlowAction::AddToExternalInput {
-                        flow,
-                        penalty: 1.0,
-                    }),
+                    action: FactoryAction::ExternalInput(ExternalInputAction::add(flow, 1.0)),
                 })
                 .unwrap();
         }
@@ -4507,10 +4504,10 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::Flow(FlowAction::AddToTarget {
-                    flow: DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
-                    amount: 1.0,
-                }),
+                action: FactoryAction::Target(TargetAction::add(
+                    DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
+                    1.0,
+                )),
             })
             .unwrap();
         assert!(
@@ -4576,10 +4573,7 @@ mod tests {
                 .dispatch(AppMessage::Factory {
                     project,
                     factory,
-                    action: FactoryAction::Flow(FlowAction::AddToExternalInput {
-                        flow,
-                        penalty: 1.0,
-                    }),
+                    action: FactoryAction::ExternalInput(ExternalInputAction::add(flow, 1.0)),
                 })
                 .unwrap();
         }
@@ -4587,10 +4581,10 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::Flow(FlowAction::AddToTarget {
-                    flow: DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
-                    amount: 1.0,
-                }),
+                action: FactoryAction::Target(TargetAction::add(
+                    DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
+                    1.0,
+                )),
             })
             .unwrap();
         let snapshot = runtime.solve_snapshot_inputs(project, factory).unwrap();
@@ -4690,10 +4684,10 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::Flow(FlowAction::AddToTarget {
-                    flow: DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
-                    amount: 1.0,
-                }),
+                action: FactoryAction::Target(TargetAction::add(
+                    DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
+                    1.0,
+                )),
             })
             .unwrap();
 
@@ -4923,10 +4917,10 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::Flow(FlowAction::AddToTarget {
-                    flow: DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
-                    amount: 1.0,
-                }),
+                action: FactoryAction::Target(TargetAction::add(
+                    DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
+                    1.0,
+                )),
             })
             .unwrap();
 

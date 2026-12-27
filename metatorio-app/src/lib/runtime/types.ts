@@ -23,10 +23,10 @@ export type MechanicKind = Wire.MechanicKind;
 export type MechanicAction = Variant<Wire.MechanicAction_Deserialize>;
 export type ModuleAction = Variant<Wire.ModuleAction_Deserialize>;
 export type PlanningAction = Variant<Wire.PlanningAction_Deserialize>;
-export type TargetAction = Variant<Wire.TargetAction_Deserialize>;
-export type TargetExpressionAction = Variant<Wire.TargetExpressionAction_Deserialize>;
-export type ExternalInputAction = Variant<Wire.ExternalInputAction_Deserialize>;
-export type FlowAction = Variant<Wire.FlowAction_Deserialize>;
+export type TableAction<F> =
+  | { target: Wire.TargetAction_Deserialize<F> }
+  | { "target-expression": Wire.TargetExpressionAction_Deserialize<F> }
+  | { "external-input": Wire.ExternalInputAction_Deserialize<F> };
 export type SolveAction = Wire.SolveAction;
 export type CleanupAction = Wire.CleanupAction;
 export type FactoryContextAction = Variant<Wire.FactoryContextAction_Deserialize>;
@@ -73,7 +73,7 @@ export type LocatedMechanicSolution = Wire.LocatedMechanicSolution_Serialize;
 export type LocatedFlow = Wire.LocatedFlow_Serialize;
 export type UniverseSolveResult = Wire.UniverseSolveResult_Serialize;
 export type FactorySettings = Wire.FactorySettings_Serialize;
-export type Suggestion = Wire.Suggestion;
+export type Suggestion = Wire.Suggestion_Serialize;
 export type BeaconConfig = Wire.BeaconConfig_Serialize;
 export type ModuleConfig = Wire.ModuleConfig_Serialize;
 export type Fuel = Wire.Fuel_Deserialize;

@@ -51,7 +51,7 @@ use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_runtime::document::AutoBeaconPlan;
 use metatorio_runtime::message::{
     AppMessage, ExternalInputAction, ExternalPrice, FactoryAction, FactoryContextAction,
-    FactoryTemplate, FlowAction, PlanningAction, ProjectAction,
+    FactoryTemplate, PlanningAction, ProjectAction, TargetAction,
 };
 use metatorio_runtime::{FactoryId, ProjectId};
 
@@ -93,7 +93,7 @@ struct DispatchParams {
     /// - `{ "scope": "settings", "action": { "project": 1, "target": { "factory": 2 }, "action": { "set": { "set-value": { "field": "mining_productivity", "value": 0.5 } } } } }`
     /// - `{ "scope": "inspection", "action": { "project": 1, "target": null, "field": "equipment.details@1", "action": { "set": { "json": "true" } } } }`
     /// - `{ "scope": "project", "action": { "project": 1, "action": { "add-factory": { "name": "…", "template": "empty" } } } }`
-    /// - `{ "scope": "factory", "action": { "project": 1, "factory": 2, "action": { "flow": { "add-to-target": { "flow": { "Item": { "id": "iron-plate", "quality": "normal" } }, "amount": 60.0 } } } } }`
+    /// - `{ "scope": "factory", "action": { "project": 1, "factory": 2, "action": { "target": { "add": { "flow": { "Item": { "id": "iron-plate", "quality": "normal" } }, "amount": 60.0 } } } } }`
     ///
     /// 清空上下文、品质上限、星球、表面或插件槽时，字段值必须显式传 `null`。
     /// `action` 与界面走 IPC 时发的是同一个值；完整消息集见 `metatorio-runtime`
@@ -1510,10 +1510,7 @@ fn auto_plan_body_messages(
         messages.push(AppMessage::Factory {
             project,
             factory,
-            action: FactoryAction::Flow(FlowAction::AddToTarget {
-                flow: flow.clone(),
-                amount: *amount,
-            }),
+            action: FactoryAction::Target(TargetAction::add(flow.clone(), *amount)),
         });
     }
     if !params.external_inputs.is_empty() {
@@ -1681,12 +1678,8 @@ fn name_candidates(outcome: &ResolvedQuery) -> Vec<String> {
 /// 手写名字必须**精确命中** `kinds` 里的某一种原型，命中则返回规范原型名，否则报错
 /// 并附候选（id / 本地化名 / 错拼都行，分隔符不敏感）。
 ///
-/// 为什么要在入口挡：`auto_plan` 的参数是**人和 AI 手打的名字**，而写错的名字不一定
-/// 会报错——实测两种情况都很危险：
-/// - `remove-enumerated-module` 对不存在的插件是**静默 no-op**（`retain` 找不到就报
-///   「无变化」），调用方以为「已排除」；
-/// - `add-to-external-input` 更直接把不存在的物品**原样写进文档**，自动规划照常
-///   「成功」，那条外部输入其实什么也没接上。
+/// 规划参数允许按本地化名查找。建表前统一校验，避免把写错的插件名当成
+/// 已排除，或把外供报价发给错误的资源。最终编辑仍按对应目录复核。
 fn require_index_entry(
     index: &CatalogIndex,
     kinds: &[&str],
@@ -2494,15 +2487,15 @@ mod tests {
         );
         // 目标是「物品 + 品质 + 每秒速率」，两个目标各一条消息。
         assert_eq!(
-            encoded[2]["action"]["action"]["flow"]["add-to-target"]["flow"]["Item"]["id"],
+            encoded[2]["action"]["action"]["target"]["add"]["flow"]["Item"]["id"],
             "iron-plate"
         );
         assert_eq!(
-            encoded[2]["action"]["action"]["flow"]["add-to-target"]["amount"],
+            encoded[2]["action"]["action"]["target"]["add"]["amount"],
             serde_json::json!(60.0)
         );
         assert_eq!(
-            encoded[3]["action"]["action"]["flow"]["add-to-target"]["flow"]["Item"]["quality"],
+            encoded[3]["action"]["action"]["target"]["add"]["flow"]["Item"]["quality"],
             "legendary"
         );
         // 外部输入：penalty 省略时默认 1.0（严格供给下靠它声明原料来源）。
@@ -2690,7 +2683,7 @@ mod tests {
 
     /// `auto_plan` 的手写名字必须在**建任何东西之前**被挡住：两类实测过的静默失败
     /// ——`remove-enumerated-module` 对不存在的插件是 no-op（`retain` 找不到就报
-    /// 「无变化」），`add-to-external-input` 更把不存在的物品**原样写进文档**、自动规划
+    /// 「无变化」），新增外供会把不存在的物品**原样写进文档**、自动规划
     /// 照常报「成功」。两者都会让调用方以为配置生效了，所以这里必须报错并给候选。
     #[test]
     fn auto_plan_rejects_unknown_names_before_creating_anything() {
@@ -3121,9 +3114,9 @@ mod tests {
             "完整 schema 应当是 30 KB 量级，实际 {} 字节",
             text.len()
         );
-        // 深层动作名必须直接可见——调用方不该为了知道 add-to-target 再查一次。
+        // 完整 schema 应直接列出可用的目标字段编辑。
         assert!(
-            text.contains("add-to-target"),
+            text.contains("set-amount") && text.contains("set-term-coefficient"),
             "动作名应当在 schema 里直接可见"
         );
         // 全部 scope 都在（schemars 派生，不存在手写清单漂移）。

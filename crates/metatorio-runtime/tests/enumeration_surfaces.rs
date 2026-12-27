@@ -513,13 +513,13 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
         .dispatch(AppMessage::Factory {
             project,
             factory,
-            action: FactoryAction::Flow(FlowAction::AddToTarget {
-                flow: metatorio_core::DualVar::Fluid {
+            action: FactoryAction::Target(TargetAction::add(
+                metatorio_core::DualVar::Fluid {
                     name: "water".into(),
                     temperature: [15, 15],
                 },
-                amount: 1.0,
-            }),
+                1.0,
+            )),
         })
         .unwrap();
     assert!(matches!(

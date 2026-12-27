@@ -819,10 +819,8 @@
   }
 
   function handleAddTargetFromDiagnostic(flow: DualVar, location?: Location) {
-    void planningInputs?.writeTarget(
-      { flow: { "add-to-target": { flow, amount: 1 } } },
-      { "add-target": { flow: { location: location ?? runtime.universeAddLocation, flow }, amount: 1 } },
-    ).then(saved => { if (saved) showNotice("已添加生产目标"); });
+    void planningInputs?.addTargetFlow(flow, location)
+      .then(saved => { if (saved) showNotice("已添加生产目标"); });
   }
 
   function handleDisableStrictSink() {

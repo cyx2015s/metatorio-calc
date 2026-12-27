@@ -47,8 +47,8 @@ use crate::id::{
 };
 use crate::message::{
     AppMessage, ApplicationAction, CleanupAction, CloseDecision, DeleteDecision,
-    ExternalInputAction, FactoryAction, FactoryContextAction, FactoryTemplate, FlowAction,
-    HistoryAction, MechanicAction, MechanicListAction, ModuleAction, PlanningAction, ProjectAction,
+    ExternalInputAction, FactoryAction, FactoryContextAction, FactoryTemplate, HistoryAction,
+    MechanicAction, MechanicListAction, ModuleAction, PlanningAction, ProjectAction,
     RuntimeCommand, SolveAction, TargetAction, TargetExpressionAction, TemperatureEdit,
 };
 
@@ -354,10 +354,7 @@ impl RuntimeState {
 
     /// 求解后清理回写：按每机制用量删减/重排机制（同样走 reducer 收尾）。
     ///
-    /// - `RemoveUnused` / `RemoveUnsolvable`：用量**恰为 0** 的机制移除。求解后端
-    ///   只给精确顶点解，未用到的变量就是精确的 0，所以不需要任何阈值——早先那个
-    ///   `1e-9` 是给内点法稠密尾值准备的，已随 clarabel 一起删掉；而"用量很小但
-    ///   必需"的上游机制（例如目标 1/s 时 ~3e-10 的链）必须原样保留；
+    /// - `RemoveUnused` 仅移除用量严格为零且不支撑温度约束的机制。微小正负荷仍可能是必需的。
     /// - `SortBySolutionRate`：按用量从大到小重排。
     pub fn apply_cleanup(
         &mut self,
@@ -805,7 +802,7 @@ impl Edit<'_> {
         action: crate::message::UniverseAction,
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
-        use crate::document::{LocatedExternalInput, UniverseMechanicEntry};
+        use crate::document::UniverseMechanicEntry;
         use crate::message::UniverseAction;
         use metatorio_core::OrbitalCargoMechanic;
 
@@ -852,24 +849,9 @@ impl Edit<'_> {
                     action,
                 }))
             }
-            UniverseAction::SetExternalPrices { prices } => tables.set_prices(prices),
-            UniverseAction::AddExternalInput { flow, penalty } => {
-                tables.add_input(LocatedExternalInput {
-                    id: ExternalInputId::default(),
-                    flow,
-                    penalty,
-                })
-            }
-            UniverseAction::RemoveExternalInput { input } => tables.remove_input(input),
-            UniverseAction::SetExternalInputFlow { input, flow } => {
-                tables.set_input_flow(input, flow)
-            }
-            UniverseAction::SetExternalInputPenalty { input, penalty } => {
-                tables.set_penalty(input, penalty)
-            }
-            UniverseAction::ReorderExternalInput { input, position } => {
-                tables.reorder_input(input, position)
-            }
+            UniverseAction::Target(action) => tables.edit_target(action),
+            UniverseAction::TargetExpression(action) => tables.edit_expression(action),
+            UniverseAction::ExternalInput(action) => tables.edit_input(action),
             UniverseAction::MechanicList(action) => {
                 self.apply_mechanic_list(project_id, scope, action, store)
             }
@@ -931,57 +913,6 @@ impl Edit<'_> {
             UniverseAction::Mechanic { mechanic, action } => {
                 self.edit_mechanic(project_id, scope, mechanic, action, store)
             }
-            UniverseAction::AddTarget { flow, amount } => tables.add_target(FlowTarget {
-                id: TargetId::default(),
-                flow,
-                amount,
-            }),
-            UniverseAction::RemoveTarget { target } => tables.remove_target(target),
-            UniverseAction::SetTargetFlow { target, flow } => tables.set_flow(target, flow),
-            UniverseAction::SetTargetAmount { target, amount } => tables.set_amount(target, amount),
-            UniverseAction::ReorderTarget { target, position } => {
-                tables.reorder_target(target, position)
-            }
-            UniverseAction::AddTargetExpression => {
-                tables.add_expression(TargetExpression::default())
-            }
-            UniverseAction::RemoveTargetExpression { expression } => {
-                tables.remove_expression(expression)
-            }
-            UniverseAction::SetTargetExpressionConstant {
-                expression,
-                constant,
-            } => tables.set_constant(expression, constant),
-            UniverseAction::AddTargetExpressionTerm { expression, flow } => tables.add_term(
-                expression,
-                TargetTerm {
-                    id: TargetTermId::default(),
-                    flow,
-                    coefficient: 1.0,
-                },
-            ),
-            UniverseAction::RemoveTargetExpressionTerm { expression, term } => {
-                tables.remove_term(expression, term)
-            }
-            UniverseAction::SetTargetExpressionTermFlow {
-                expression,
-                term,
-                flow,
-            } => tables.set_term_flow(expression, term, flow),
-            UniverseAction::SetTargetExpressionTermCoefficient {
-                expression,
-                term,
-                coefficient,
-            } => tables.set_coefficient(expression, term, coefficient),
-            UniverseAction::ReorderTargetExpression {
-                expression,
-                position,
-            } => tables.reorder_expression(expression, position),
-            UniverseAction::ReorderTargetExpressionTerm {
-                expression,
-                term,
-                position,
-            } => tables.reorder_term(expression, term, position),
         }
     }
 
@@ -1041,62 +972,9 @@ impl Edit<'_> {
                 let changed = self.change_context(project_id, factory_id, action)?;
                 Ok(Outcome::solve_if(changed, project_id, scope))
             }
-            FactoryAction::Target(action) => match action {
-                TargetAction::Add { target } => tables.add_target(target),
-                TargetAction::Remove { target } => tables.remove_target(target),
-                TargetAction::SetFlow { target, flow } => tables.set_flow(target, flow),
-                TargetAction::SetAmount { target, amount } => tables.set_amount(target, amount),
-                TargetAction::Reorder { target, position } => {
-                    tables.reorder_target(target, position)
-                }
-            },
-            FactoryAction::TargetExpression(action) => match action {
-                TargetExpressionAction::Add { expression } => tables.add_expression(expression),
-                TargetExpressionAction::Remove { expression } => {
-                    tables.remove_expression(expression)
-                }
-                TargetExpressionAction::SetConstant {
-                    expression,
-                    constant,
-                } => tables.set_constant(expression, constant),
-                TargetExpressionAction::AddTerm { expression, term } => {
-                    tables.add_term(expression, term)
-                }
-                TargetExpressionAction::RemoveTerm { expression, term } => {
-                    tables.remove_term(expression, term)
-                }
-                TargetExpressionAction::SetTermFlow {
-                    expression,
-                    term,
-                    flow,
-                } => tables.set_term_flow(expression, term, flow),
-                TargetExpressionAction::SetTermCoefficient {
-                    expression,
-                    term,
-                    coefficient,
-                } => tables.set_coefficient(expression, term, coefficient),
-                TargetExpressionAction::Reorder {
-                    expression,
-                    position,
-                } => tables.reorder_expression(expression, position),
-                TargetExpressionAction::ReorderTerm {
-                    expression,
-                    term,
-                    position,
-                } => tables.reorder_term(expression, term, position),
-            },
-            FactoryAction::ExternalInput(action) => match action {
-                ExternalInputAction::SetPrices { prices } => tables.set_prices(prices),
-                ExternalInputAction::Add { input } => tables.add_input(input),
-                ExternalInputAction::Remove { input } => tables.remove_input(input),
-                ExternalInputAction::SetFlow { input, flow } => tables.set_input_flow(input, flow),
-                ExternalInputAction::SetPenalty { input, penalty } => {
-                    tables.set_penalty(input, penalty)
-                }
-                ExternalInputAction::Reorder { input, position } => {
-                    tables.reorder_input(input, position)
-                }
-            },
+            FactoryAction::Target(action) => tables.edit_target(action),
+            FactoryAction::TargetExpression(action) => tables.edit_expression(action),
+            FactoryAction::ExternalInput(action) => tables.edit_input(action),
             FactoryAction::MechanicList(action) => {
                 self.apply_mechanic_list(project_id, scope, action, store)
             }
@@ -1106,20 +984,6 @@ impl Edit<'_> {
             FactoryAction::Mechanic { mechanic, action } => {
                 self.edit_mechanic(project_id, scope, mechanic, action, store)
             }
-            FactoryAction::Flow(action) => match action {
-                FlowAction::AddToTarget { flow, amount } => tables.add_target(FlowTarget {
-                    id: TargetId::default(),
-                    flow,
-                    amount,
-                }),
-                FlowAction::AddToExternalInput { flow, penalty } => {
-                    tables.add_input(ExternalInput {
-                        id: ExternalInputId::default(),
-                        flow,
-                        penalty,
-                    })
-                }
-            },
             FactoryAction::Cleanup(action) => Ok(Outcome::command(RuntimeCommand::Cleanup {
                 project: project_id,
                 factory: factory_id,
@@ -1606,17 +1470,6 @@ impl Outcome {
             ..Self::default()
         }
     }
-}
-
-fn apply_factory_context(
-    settings: &mut crate::document::FactorySettings,
-    action: FactoryContextAction,
-) -> Result<bool, RuntimeError> {
-    Ok(match action {
-        FactoryContextAction::SetPlanet { planet } => replace(&mut settings.planet, planet),
-        FactoryContextAction::SetSurface { surface } => replace(&mut settings.surface, surface),
-        FactoryContextAction::SetDebug { enabled } => replace(&mut settings.debug, enabled),
-    })
 }
 
 /// Validate the proposed row without exposing an intermediate tower to
@@ -2348,10 +2201,10 @@ mod tests {
                 .dispatch(AppMessage::Factory {
                     project,
                     factory,
-                    action: FactoryAction::Flow(FlowAction::AddToTarget {
-                        flow: DualVar::Item(IdWithQuality::new(name, "normal")),
-                        amount: 1.0,
-                    }),
+                    action: FactoryAction::Target(TargetAction::add(
+                        DualVar::Item(IdWithQuality::new(name, "normal")),
+                        1.0,
+                    )),
                 })
                 .unwrap();
         }
@@ -2360,10 +2213,10 @@ mod tests {
                 .dispatch(AppMessage::Factory {
                     project,
                     factory,
-                    action: FactoryAction::Flow(FlowAction::AddToExternalInput {
-                        flow: DualVar::Item(IdWithQuality::new(name, "normal")),
-                        penalty: 1.0,
-                    }),
+                    action: FactoryAction::ExternalInput(ExternalInputAction::add(
+                        DualVar::Item(IdWithQuality::new(name, "normal")),
+                        1.0,
+                    )),
                 })
                 .unwrap();
         }
@@ -2739,10 +2592,10 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::Flow(FlowAction::AddToTarget {
-                    flow: DualVar::Item(IdWithQuality::new("iron-plate", "normal")),
-                    amount: 1.0,
-                }),
+                action: FactoryAction::Target(TargetAction::add(
+                    DualVar::Item(IdWithQuality::new("iron-plate", "normal")),
+                    1.0,
+                )),
             })
             .unwrap();
         assert_eq!(outcome.created.targets.len(), 1);
@@ -2751,10 +2604,10 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::Flow(FlowAction::AddToExternalInput {
-                    flow: DualVar::Item(IdWithQuality::new("iron-ore", "normal")),
-                    penalty: 1.0,
-                }),
+                action: FactoryAction::ExternalInput(ExternalInputAction::add(
+                    DualVar::Item(IdWithQuality::new("iron-ore", "normal")),
+                    1.0,
+                )),
             })
             .unwrap();
         assert_eq!(outcome.created.external_inputs.len(), 1);
@@ -2832,10 +2685,10 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::Flow(FlowAction::AddToTarget {
-                    flow: DualVar::Item(IdWithQuality::new("iron-plate", "uncommon")),
-                    amount: 1.0,
-                }),
+                action: FactoryAction::Target(TargetAction::add(
+                    DualVar::Item(IdWithQuality::new("iron-plate", "uncommon")),
+                    1.0,
+                )),
             })
             .unwrap();
         assert_eq!(
@@ -2967,10 +2820,7 @@ mod tests {
             .dispatch(AppMessage::Factory {
                 project,
                 factory,
-                action: FactoryAction::Flow(FlowAction::AddToTarget {
-                    flow: DualVar::Electricity,
-                    amount: 100.0,
-                }),
+                action: FactoryAction::Target(TargetAction::add(DualVar::Electricity, 100.0)),
             })
             .unwrap();
         let target = factory_rows(&state, project, factory).target_id(0).unwrap();
@@ -3213,13 +3063,13 @@ mod tests {
             .dispatch(AppMessage::Universe {
                 project,
                 universe,
-                action: crate::message::UniverseAction::AddTarget {
-                    flow: metatorio_core::LocatedDualVar {
+                action: crate::message::UniverseAction::Target(TargetAction::add(
+                    metatorio_core::LocatedDualVar {
                         location: metatorio_core::Location::Planet("nauvis".to_string()),
                         flow: DualVar::Item(IdWithQuality::new("iron-plate", "normal")),
                     },
-                    amount: 10.0,
-                },
+                    10.0,
+                )),
             })
             .unwrap();
 

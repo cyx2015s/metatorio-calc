@@ -300,11 +300,9 @@ fn a_limited_warm_source_and_a_hot_source_can_split_the_same_exchanger_duty() {
     };
     rt.dispatch(message(FactoryAction::ExternalInput(
         ExternalInputAction::Add {
-            input: ExternalInput {
-                id: ExternalInputId(42),
-                flow: heat(10000.),
-                penalty: 2. / MW,
-            },
+            id: Some(ExternalInputId(42)),
+            flow: heat(10000.),
+            penalty: 2. / MW,
         },
     )))
     .unwrap();

@@ -288,10 +288,10 @@ async fn import_and_repeated_add_report_the_price_that_will_be_used() {
     let add = AppMessage::Factory {
         project: ProjectId(1),
         factory: FactoryId(2),
-        action: FactoryAction::Flow(metatorio_runtime::FlowAction::AddToExternalInput {
-            flow: metatorio_core::DualVar::Electricity,
-            penalty: 9.0,
-        }),
+        action: FactoryAction::ExternalInput(metatorio_runtime::ExternalInputAction::add(
+            metatorio_core::DualVar::Electricity,
+            9.0,
+        )),
     };
     let receipt = payload(
         mcp.dispatch(params(json!({"message":add,"expected":read["edit_guard"]})))

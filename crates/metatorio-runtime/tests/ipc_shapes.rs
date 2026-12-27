@@ -151,8 +151,8 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
                 "project": project,
                 "factory": factory,
                 "action": {
-                    "flow": {
-                        "add-to-target": {
+                    "target": {
+                        "add": {
                             "flow": { "Item": { "id": "iron-gear-wheel", "quality": "normal" } },
                             "amount": 1
                         }
@@ -473,8 +473,8 @@ fn frontend_json_supports_all_dual_var_flow_kinds() {
                 "project": project,
                 "factory": factory,
                 "action": {
-                    "flow": {
-                        "add-to-target": {
+                    "target": {
+                        "add": {
                             "flow": { "Fluid": { "name": "water", "temperature": [15, 15] } },
                             "amount": 100
                         }
@@ -493,7 +493,7 @@ fn frontend_json_supports_all_dual_var_flow_kinds() {
                 "factory": factory,
                 "action": {
                     "external-input": {
-                        "add": { "input": { "id": 0, "flow": "Electricity", "penalty": 1 } }
+                        "add": { "flow": "Electricity", "penalty": 1 }
                     }
                 }
             }
@@ -508,8 +508,8 @@ fn frontend_json_supports_all_dual_var_flow_kinds() {
                 "project": project,
                 "factory": factory,
                 "action": {
-                    "flow": {
-                        "add-to-target": {
+                    "target": {
+                        "add": {
                             "flow": "RocketWeightCapacity",
                             "amount": 10
                         }

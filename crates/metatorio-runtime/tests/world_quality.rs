@@ -315,10 +315,7 @@ fn offline_deltas_preserve_duplicate_references_across_bulk_edits_and_history() 
     let target = AppMessage::Factory {
         project: P,
         factory: F,
-        action: FactoryAction::Flow(FlowAction::AddToTarget {
-            flow: DualVar::Item(item("rare")),
-            amount: 1.,
-        }),
+        action: FactoryAction::Target(TargetAction::add(DualVar::Item(item("rare")), 1.)),
     };
     assert_state(&state, true);
     for (action, needed) in [(edit(5), true), (edit(6), false), (target, true)] {
@@ -397,19 +394,17 @@ fn scoped_flow_edits_match_the_full_quality_scan_through_history() {
         universe: U,
         action,
     };
-    let term = |n| TargetTerm {
-        id: TargetTermId(n),
+    let term = |n| ExpressionTerm {
+        id: Some(TargetTermId(n)),
         flow: rare(),
         coefficient: 0.,
     };
     let steps = [
         (
             ordinary(TargetExpressionAction::Add {
-                expression: TargetExpression {
-                    id: expr,
-                    constant: 1.,
-                    terms: vec![term(11), term(12)],
-                },
+                id: Some(expr),
+                constant: 1.,
+                terms: vec![term(11), term(12)],
             }),
             true,
         ),
@@ -426,32 +421,36 @@ fn scoped_flow_edits_match_the_full_quality_scan_through_history() {
             false,
         ),
         (
-            remote(UniverseAction::SetExternalPrices {
-                prices: vec![ExternalPrice {
-                    flow: located(rare()),
-                    penalty: 0.,
-                }],
-            }),
+            remote(UniverseAction::ExternalInput(
+                ExternalInputAction::SetPrices {
+                    prices: vec![ExternalPrice {
+                        flow: located(rare()),
+                        penalty: 0.,
+                    }],
+                },
+            )),
             true,
         ),
         (
-            remote(UniverseAction::SetExternalInputFlow {
-                input: ExternalInputId(13),
-                flow: located(DualVar::Heat),
-            }),
+            remote(UniverseAction::ExternalInput(
+                ExternalInputAction::SetFlow {
+                    input: ExternalInputId(13),
+                    flow: located(DualVar::Heat),
+                },
+            )),
             false,
         ),
         (
-            remote(UniverseAction::AddTarget {
-                flow: located(rare()),
-                amount: 0.,
-            }),
+            remote(UniverseAction::Target(TargetAction::add(
+                located(rare()),
+                0.,
+            ))),
             true,
         ),
         (
-            remote(UniverseAction::RemoveTarget {
+            remote(UniverseAction::Target(TargetAction::Remove {
                 target: TargetId(14),
-            }),
+            })),
             false,
         ),
     ];

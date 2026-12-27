@@ -229,8 +229,8 @@ function installServer({fixture, games}) {
       const list = action?.['mechanic-list'];
       if (games && message.scope === 'universe') {
         const u = project.universes.find(u => u.id === message.action.universe);
-        const move = action['reorder-external-input'];
-        const price = action['set-external-input-penalty'];
+        const move = action['external-input']?.reorder;
+        const price = action['external-input']?.['set-penalty'];
         const cargo = action['add-rocket-export'] ?? action['add-orbital-drop'];
         const receipt = {revision, history, changed:false, commands:[], created:{mechanics:[]}};
         if (price) {
@@ -634,7 +634,7 @@ async function scalarEdits(browser, url) {
   const {page, close} = await open(browser, url, 8, null, true);
   const result = await page.evaluate(async () => {
     const {runtime:r} = window.__syncProbe, s = window.__server;
-    const price = penalty => r.dispatchUniverse(1, 7, {'set-external-input-penalty':{input:71,penalty}});
+    const price = penalty => r.dispatchUniverse(1, 7, {'external-input':{'set-penalty':{input:71,penalty}}});
     await r.selectUniverse(7);
     const before = r.document.projects[0], old = r.selectedUniverse;
     const wait = s.delay('solve_universe');
@@ -664,7 +664,7 @@ async function universeEdits(browser, url) {
   const {page, close} = await open(browser, url, 8, null, true);
   const state = await page.evaluate(async () => {
     const {runtime:r} = window.__syncProbe, s = window.__server;
-    const move = input => r.dispatchUniverse(1, 7, {'reorder-external-input':{input,position:1}});
+    const move = input => r.dispatchUniverse(1, 7, {'external-input':{reorder:{input,position:1}}});
     const strict = value => r.dispatchUniverse(1, 7, {'set-strict-source':{strict:value}});
     const result = () => [r.universeSolve?.status.cost, r.universeSolving];
     // First visit. Reordering distinct sources commits a document revision

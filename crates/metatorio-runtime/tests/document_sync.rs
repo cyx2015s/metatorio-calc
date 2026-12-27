@@ -295,30 +295,34 @@ fn scalar_cells_match_full_publication_for_both_scopes_and_history() {
             target,
             amount: 2.5,
         })),
-        there(UniverseAction::SetTargetAmount {
+        there(UniverseAction::Target(TargetAction::SetAmount {
             target,
             amount: 2.5,
-        }),
+        })),
         here(FactoryAction::ExternalInput(
             ExternalInputAction::SetPenalty {
                 input,
                 penalty: 0.0,
             },
         )),
-        there(UniverseAction::SetExternalInputPenalty {
-            input,
-            penalty: 0.0,
-        }),
+        there(UniverseAction::ExternalInput(
+            ExternalInputAction::SetPenalty {
+                input,
+                penalty: 0.0,
+            },
+        )),
         here(FactoryAction::TargetExpression(
             TargetExpressionAction::SetConstant {
                 expression,
                 constant: 0.0,
             },
         )),
-        there(UniverseAction::SetTargetExpressionConstant {
-            expression,
-            constant: 0.0,
-        }),
+        there(UniverseAction::TargetExpression(
+            TargetExpressionAction::SetConstant {
+                expression,
+                constant: 0.0,
+            },
+        )),
         here(FactoryAction::TargetExpression(
             TargetExpressionAction::SetTermCoefficient {
                 expression,
@@ -326,11 +330,13 @@ fn scalar_cells_match_full_publication_for_both_scopes_and_history() {
                 coefficient: -2.0,
             },
         )),
-        there(UniverseAction::SetTargetExpressionTermCoefficient {
-            expression,
-            term,
-            coefficient: -2.0,
-        }),
+        there(UniverseAction::TargetExpression(
+            TargetExpressionAction::SetTermCoefficient {
+                expression,
+                term,
+                coefficient: -2.0,
+            },
+        )),
     ] {
         let before = s.read_snapshot();
         assert!(s.dispatch(message.clone()).unwrap().changed);
@@ -352,10 +358,10 @@ fn pinned_scalar_combines_only_the_same_address_across_missed_commits() {
     let price = |penalty| AppMessage::Universe {
         project: ProjectId(1),
         universe: UniverseId(3),
-        action: UniverseAction::SetExternalInputPenalty {
+        action: UniverseAction::ExternalInput(ExternalInputAction::SetPenalty {
             input: ExternalInputId(6),
             penalty,
-        },
+        }),
     };
     let mut r = Runtime::new();
     r.state = scalar_state();
@@ -381,10 +387,10 @@ fn pinned_scalar_combines_only_the_same_address_across_missed_commits() {
         .dispatch(AppMessage::Universe {
             project: ProjectId(1),
             universe: UniverseId(3),
-            action: UniverseAction::SetTargetAmount {
+            action: UniverseAction::Target(TargetAction::SetAmount {
                 target: TargetId(8),
                 amount: 3.0,
-            },
+            }),
         })
         .unwrap();
     verify(&r.state, &fresh, "full");
@@ -393,10 +399,10 @@ fn pinned_scalar_combines_only_the_same_address_across_missed_commits() {
         .dispatch(AppMessage::Universe {
             project: ProjectId(1),
             universe: UniverseId(3),
-            action: UniverseAction::ReorderExternalInput {
+            action: UniverseAction::ExternalInput(ExternalInputAction::Reorder {
                 input: ExternalInputId(6),
                 position: 0,
-            },
+            }),
         })
         .unwrap();
     r.state.dispatch(price(4.0)).unwrap();
@@ -952,17 +958,21 @@ fn solve_stamps_cover_both_scope_types_without_touching_unaffected_siblings() {
         none,
     );
     edit(
-        there(UniverseAction::ReorderExternalInput {
-            input: ExternalInputId(5),
-            position: 1,
-        }),
+        there(UniverseAction::ExternalInput(
+            ExternalInputAction::Reorder {
+                input: ExternalInputId(5),
+                position: 1,
+            },
+        )),
         none,
     );
     edit(
-        there(UniverseAction::SetExternalInputPenalty {
-            input: ExternalInputId(5),
-            penalty: 8.0,
-        }),
+        there(UniverseAction::ExternalInput(
+            ExternalInputAction::SetPenalty {
+                input: ExternalInputId(5),
+                penalty: 8.0,
+            },
+        )),
         remote,
     );
     edit(enabled(10, false), local);

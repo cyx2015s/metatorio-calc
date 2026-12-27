@@ -5,13 +5,16 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::document::{
-    AutoBeaconPlan, BeaconLayoutStrategy, FlowTarget, InfiniteTechLevel, MechanicKind,
-    RecipeProductivity, TargetExpression, TargetTerm, TimeScale,
+    AutoBeaconPlan, BeaconLayoutStrategy, InfiniteTechLevel, MechanicKind, RecipeProductivity,
+    TimeScale,
 };
 use crate::id::{
     ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
     UniverseId,
 };
+
+mod tables;
+pub use tables::{ExpressionTerm, ExternalInputAction, TargetAction, TargetExpressionAction};
 
 // A missing setter argument must not be interpreted as a deliberate reset.
 // deserialize_with makes the key mandatory while accepting an explicit null.
@@ -385,9 +388,21 @@ pub enum FactoryAction {
         strict: bool,
     },
     Context(FactoryContextAction),
-    Target(TargetAction),
-    TargetExpression(TargetExpressionAction),
-    ExternalInput(ExternalInputAction),
+    Target(
+        #[serde(deserialize_with = "tables::edit")]
+        #[cfg_attr(feature = "specta", specta(type = TargetAction))]
+        TargetAction,
+    ),
+    TargetExpression(
+        #[serde(deserialize_with = "tables::edit")]
+        #[cfg_attr(feature = "specta", specta(type = TargetExpressionAction))]
+        TargetExpressionAction,
+    ),
+    ExternalInput(
+        #[serde(deserialize_with = "tables::edit")]
+        #[cfg_attr(feature = "specta", specta(type = ExternalInputAction))]
+        ExternalInputAction,
+    ),
     MechanicList(MechanicListAction),
     ReplaceMechanic(
         #[serde(deserialize_with = "named_input")]
@@ -400,7 +415,6 @@ pub enum FactoryAction {
         #[cfg_attr(feature = "specta", specta(type = MechanicAction))]
         action: MechanicAction,
     },
-    Flow(FlowAction),
     Cleanup(CleanupAction),
     Solve(SolveAction),
 }
@@ -429,38 +443,21 @@ pub enum UniverseAction {
     },
     Solve(SolveAction),
     Cleanup(CleanupAction),
-    /// 一次写入同一宇宙的外供价格。只更新指定资源，包含地点。
-    SetExternalPrices {
-        prices: Vec<ExternalPrice<LocatedDualVar>>,
-    },
-    AddExternalInput {
-        flow: LocatedDualVar,
-        penalty: f64,
-    },
-    RemoveExternalInput {
-        input: ExternalInputId,
-    },
-    SetExternalInputFlow {
-        input: ExternalInputId,
-        flow: LocatedDualVar,
-    },
-    SetExternalInputPenalty {
-        input: ExternalInputId,
-        penalty: f64,
-    },
-    ReorderExternalInput {
-        input: ExternalInputId,
-        position: usize,
-    },
-    ReorderTargetExpression {
-        expression: TargetExpressionId,
-        position: usize,
-    },
-    ReorderTargetExpressionTerm {
-        expression: TargetExpressionId,
-        term: TargetTermId,
-        position: usize,
-    },
+    ExternalInput(
+        #[serde(deserialize_with = "tables::edit")]
+        #[cfg_attr(feature = "specta", specta(type = ExternalInputAction<LocatedDualVar>))]
+        ExternalInputAction<LocatedDualVar>,
+    ),
+    Target(
+        #[serde(deserialize_with = "tables::edit")]
+        #[cfg_attr(feature = "specta", specta(type = TargetAction<LocatedDualVar>))]
+        TargetAction<LocatedDualVar>,
+    ),
+    TargetExpression(
+        #[serde(deserialize_with = "tables::edit")]
+        #[cfg_attr(feature = "specta", specta(type = TargetExpressionAction<LocatedDualVar>))]
+        TargetExpressionAction<LocatedDualVar>,
+    ),
     /// 与普通工厂共用相同的行身份、排序与编辑历史。
     MechanicList(MechanicListAction),
     /// 添加一个星球 -> 太空的火箭发运。
@@ -495,51 +492,6 @@ pub enum UniverseAction {
         #[cfg_attr(feature = "specta", specta(type = MechanicAction))]
         action: MechanicAction,
     },
-    AddTarget {
-        flow: LocatedDualVar,
-        amount: f64,
-    },
-    RemoveTarget {
-        target: TargetId,
-    },
-    SetTargetFlow {
-        target: TargetId,
-        flow: LocatedDualVar,
-    },
-    SetTargetAmount {
-        target: TargetId,
-        amount: f64,
-    },
-    ReorderTarget {
-        target: TargetId,
-        position: usize,
-    },
-    AddTargetExpression,
-    RemoveTargetExpression {
-        expression: TargetExpressionId,
-    },
-    SetTargetExpressionConstant {
-        expression: TargetExpressionId,
-        constant: f64,
-    },
-    AddTargetExpressionTerm {
-        expression: TargetExpressionId,
-        flow: LocatedDualVar,
-    },
-    RemoveTargetExpressionTerm {
-        expression: TargetExpressionId,
-        term: TargetTermId,
-    },
-    SetTargetExpressionTermFlow {
-        expression: TargetExpressionId,
-        term: TargetTermId,
-        flow: LocatedDualVar,
-    },
-    SetTargetExpressionTermCoefficient {
-        expression: TargetExpressionId,
-        term: TargetTermId,
-        coefficient: f64,
-    },
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -557,113 +509,6 @@ pub enum FactoryContextAction {
         #[schemars(schema_with = "Option::<String>::json_schema")]
         #[cfg_attr(feature = "specta", specta(type = Option<String>))]
         surface: Option<String>,
-    },
-    SetDebug {
-        enabled: bool,
-    },
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub enum TargetAction {
-    Add {
-        #[serde(deserialize_with = "named_input")]
-        #[cfg_attr(feature = "specta", specta(type = FlowTarget))]
-        target: FlowTarget,
-    },
-    Remove {
-        target: TargetId,
-    },
-    SetFlow {
-        target: TargetId,
-        flow: DualVar,
-    },
-    SetAmount {
-        target: TargetId,
-        amount: f64,
-    },
-    Reorder {
-        target: TargetId,
-        position: usize,
-    },
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub enum TargetExpressionAction {
-    Add {
-        #[serde(deserialize_with = "named_input")]
-        #[cfg_attr(feature = "specta", specta(type = TargetExpression))]
-        expression: TargetExpression,
-    },
-    Remove {
-        expression: TargetExpressionId,
-    },
-    SetConstant {
-        expression: TargetExpressionId,
-        constant: f64,
-    },
-    AddTerm {
-        expression: TargetExpressionId,
-        #[serde(deserialize_with = "named_input")]
-        #[cfg_attr(feature = "specta", specta(type = TargetTerm))]
-        term: TargetTerm,
-    },
-    RemoveTerm {
-        expression: TargetExpressionId,
-        term: TargetTermId,
-    },
-    SetTermFlow {
-        expression: TargetExpressionId,
-        term: TargetTermId,
-        flow: DualVar,
-    },
-    SetTermCoefficient {
-        expression: TargetExpressionId,
-        term: TargetTermId,
-        coefficient: f64,
-    },
-    Reorder {
-        expression: TargetExpressionId,
-        position: usize,
-    },
-    ReorderTerm {
-        expression: TargetExpressionId,
-        term: TargetTermId,
-        position: usize,
-    },
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub enum ExternalInputAction {
-    /// 显式设价。更新已有行或新增，整组只写一次历史。
-    SetPrices {
-        prices: Vec<ExternalPrice<DualVar>>,
-    },
-    /// 已有相同资源时保留原价格并返回 existing_external_input。
-    Add {
-        #[serde(deserialize_with = "named_input")]
-        #[cfg_attr(feature = "specta", specta(type = crate::document::ExternalInput))]
-        input: crate::document::ExternalInput,
-    },
-    Remove {
-        input: ExternalInputId,
-    },
-    SetFlow {
-        input: ExternalInputId,
-        flow: DualVar,
-    },
-    SetPenalty {
-        input: ExternalInputId,
-        penalty: f64,
-    },
-    Reorder {
-        input: ExternalInputId,
-        position: usize,
     },
 }
 
@@ -1004,21 +849,11 @@ pub enum PlanningAction {
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub enum FlowAction {
-    AddToTarget { flow: DualVar, amount: f64 },
-    AddToExternalInput { flow: DualVar, penalty: f64 },
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum CleanupAction {
     /// 移除用量**恰为 0** 的机制（后端只给精确顶点解，未用到的就是精确 0）。
     RemoveUnused,
-    /// 历史别名，语义已与 [`Self::RemoveUnused`] 合并（同为"用量恰为 0"）。
-    RemoveUnsolvable,
     /// 按求解用量从大到小重排机制（不动机制集合）。
     SortBySolutionRate,
 }

@@ -57,7 +57,6 @@ impl std::fmt::Display for Location {
 /// 附带空间位置的流坐标。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
 pub struct LocatedDualVar {
     pub location: Location,
     pub flow: DualVar,

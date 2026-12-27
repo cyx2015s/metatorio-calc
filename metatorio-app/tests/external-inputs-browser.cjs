@@ -22,10 +22,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
           // the mock document, which sync_document later structured-clones.
           const find = flow => factory.external_inputs.find(input => JSON.stringify(input.flow) === JSON.stringify(flow));
           if (action?.add) {
-            const old = find(action.add.input.flow);
+            const old = find(action.add.flow);
             if (old) return {...value, changed: false, created: {external_inputs: []},
               existing_external_input: {id: old.id, penalty: old.penalty}};
-            factory.external_inputs.push({...JSON.parse(JSON.stringify(action.add.input)), id: nextId++});
+            factory.external_inputs.push({...JSON.parse(JSON.stringify(action.add)), id: nextId++});
           }
           for (const price of action?.['set-prices']?.prices ?? []) {
             const old = find(price.flow);
@@ -58,7 +58,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
     await page.getByText(/外部输入 #300 已存在，已保留原价 123000000（每 MW）/).waitFor();
     await waitFor(() => power.evaluate(node => document.activeElement === node));
     assert.deepEqual(await inputs(), [{id: 300, flow: 'Electricity', penalty: 123}]);
-    assert.equal((await writes()).length, 1);
+    assert.deepEqual(await writes(), [{add:{flow:'Electricity', penalty:1}}]);
     for (const value of ['', '1e-500', '1e-320', '-1']) {
       await power.fill(value);
       await power.press('Tab');

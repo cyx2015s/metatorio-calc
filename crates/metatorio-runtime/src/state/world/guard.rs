@@ -22,40 +22,30 @@ pub(in crate::state) fn ordered<T, K: Ord>(entries: &[T], key: impl Fn(&T) -> K)
     refs
 }
 
+fn expression_row(
+    w: &World,
+    scope: Entity,
+    (expression, term): (TargetExpressionId, Option<TargetTermId>),
+) -> Option<Entity> {
+    let id = lookup(w, scope, expression)?.1;
+    match term {
+        Some(term) => Some(lookup(w, id, term)?.1),
+        None => Some(id),
+    }
+}
+
 // Relative positions, bulk replacements, and operations that read
 // several rows still require a guard spanning the entire scope.
 fn factory(w: &World, scope: Entity, action: &FactoryAction) -> Option<Entity> {
-    use crate::{
-        ExternalInputAction as Price, TargetAction as Target, TargetExpressionAction as Expr,
-    };
     Some(match action {
         FactoryAction::Mechanic { mechanic, .. }
         | FactoryAction::ReplaceMechanic(crate::MechanicReplacement { mechanic, .. }) => {
             lookup(w, scope, *mechanic)?.1
         }
         FactoryAction::MechanicList(action) => lookup(w, scope, action.row()?)?.1,
-        FactoryAction::ExternalInput(
-            Price::SetPenalty { input, .. }
-            | Price::SetFlow { input, .. }
-            | Price::Remove { input },
-        ) => lookup(w, scope, *input)?.1,
-        FactoryAction::Target(
-            Target::SetAmount { target, .. }
-            | Target::SetFlow { target, .. }
-            | Target::Remove { target },
-        ) => lookup(w, scope, *target)?.1,
-        FactoryAction::TargetExpression(Expr::SetConstant { expression, .. }) => {
-            lookup(w, scope, *expression)?.1
-        }
-        FactoryAction::TargetExpression(
-            Expr::SetTermCoefficient {
-                expression, term, ..
-            }
-            | Expr::SetTermFlow {
-                expression, term, ..
-            }
-            | Expr::RemoveTerm { expression, term },
-        ) => lookup(w, lookup(w, scope, *expression)?.1, *term)?.1,
+        FactoryAction::ExternalInput(action) => lookup(w, scope, action.row()?)?.1,
+        FactoryAction::Target(action) => lookup(w, scope, action.row()?)?.1,
+        FactoryAction::TargetExpression(action) => expression_row(w, scope, action.row()?)?,
         _ => return None,
     })
 }
@@ -69,22 +59,9 @@ fn universe(w: &World, scope: Entity, action: &UniverseAction) -> Option<Entity>
             lookup(w, scope, *mechanic)?.1
         }
         U::MechanicList(action) => lookup(w, scope, action.row()?)?.1,
-        U::SetExternalInputPenalty { input, .. }
-        | U::SetExternalInputFlow { input, .. }
-        | U::RemoveExternalInput { input } => lookup(w, scope, *input)?.1,
-        U::SetTargetAmount { target, .. }
-        | U::SetTargetFlow { target, .. }
-        | U::RemoveTarget { target } => lookup(w, scope, *target)?.1,
-        U::SetTargetExpressionConstant { expression, .. } => lookup(w, scope, *expression)?.1,
-        U::SetTargetExpressionTermCoefficient {
-            expression, term, ..
-        }
-        | U::SetTargetExpressionTermFlow {
-            expression, term, ..
-        }
-        | U::RemoveTargetExpressionTerm { expression, term } => {
-            lookup(w, lookup(w, scope, *expression)?.1, *term)?.1
-        }
+        U::ExternalInput(action) => lookup(w, scope, action.row()?)?.1,
+        U::Target(action) => lookup(w, scope, action.row()?)?.1,
+        U::TargetExpression(action) => expression_row(w, scope, action.row()?)?,
         _ => return None,
     })
 }

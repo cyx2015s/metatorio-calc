@@ -135,6 +135,42 @@ pub(super) fn install<T: Node>(w: &mut World, parent: Entity, values: &[T], rev:
     set_order::<T::Id>(w, parent, order);
 }
 
+/// Resolve the entire permutation before writing. A legacy duplicate file ID
+/// cannot address two sibling positions even when the visible order is unchanged.
+pub(super) fn reorder_all<K: Key + Into<u64>>(
+    w: &mut World,
+    owner: Entity,
+    ids: Vec<K>,
+    name: &str,
+    missing: impl Fn(K) -> RuntimeError,
+) -> Result<bool, RuntimeError> {
+    let current = order::<K>(w, owner);
+    if ids.len() != current.len() {
+        return Err(RuntimeError::InvalidValue(format!(
+            "{name}排序须包含当前全部 {} 行，收到 {} 行",
+            current.len(),
+            ids.len()
+        )));
+    }
+    let mut seen = vec![false; current.len()];
+    let mut next = Vec::with_capacity(current.len());
+    for id in ids {
+        let (i, entity) = lookup(w, owner, id).ok_or_else(|| missing(id))?;
+        if std::mem::replace(&mut seen[i], true) {
+            return Err(RuntimeError::InvalidValue(format!(
+                "{name} ID {} 重复，无法确定唯一顺序",
+                id.into()
+            )));
+        }
+        next.push(entity);
+    }
+    if next.as_slice() == current {
+        return Ok(false);
+    }
+    set_order::<K>(w, owner, next);
+    Ok(true)
+}
+
 pub(super) fn set_order<K: Key>(w: &mut World, parent: Entity, order: Vec<Entity>) {
     if order.is_empty() {
         w.remove::<Links<K>>(parent);

@@ -66,9 +66,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
         await new Promise(resolve => { probe.release = resolve; });
       }
       const owner = args.message.scope === 'factory' ? f : u;
-      const amount = action.target?.['set-amount'] ?? action['set-target-amount'];
-      const price = action['external-input']?.['set-penalty'] ?? action['set-external-input-penalty'];
-      const constant = action['target-expression']?.['set-constant'] ?? action['set-target-expression-constant'];
+      const amount = action.target?.['set-amount'];
+      const price = action['external-input']?.['set-penalty'];
+      const expression = action['target-expression'];
+      const constant = expression?.['set-constant'];
       const row = amount ? owner.targets.find(t => t.id === amount.target)
         : price ? owner.external_inputs.find(i => i.id === price.input) : owner.target_expressions[0];
       // An edit of another row can succeed from the same snapshot. Never
@@ -79,7 +80,14 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       if (amount) row.amount = amount.amount;
       else if (price) row.penalty = price.penalty;
       else if (constant) row.constant = constant.constant;
-      else throw Error('Unexpected accepted change: ' + JSON.stringify(args));
+      else if (expression?.add) {
+        owner.target_expressions.push({id:5, ...JSON.parse(JSON.stringify(expression.add))});
+      } else if (expression?.['add-term']) {
+        const {expression: id, flow, coefficient} = expression['add-term'];
+        owner.target_expressions.find(e => e.id === id).terms.push({
+          id:6, flow:JSON.parse(JSON.stringify(flow)), coefficient,
+        });
+      } else throw Error('Unexpected accepted change: ' + JSON.stringify(args));
       changed.set(row, ++probe.rev);
       solves[args.message.scope] = probe.rev;
       return result(true);
@@ -110,35 +118,32 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       assert.equal(await page.evaluate(() => window.probe.runtime.lastDiagnostic?.code), 'stale-edit');
     };
     const normal = kind === 'factory';
+    const at = flow => normal ? flow : { location: { kind: 'planet', name: 'nauvis' }, flow };
     const change = { target: 1, amount: 2 };
     await stale(() => amount.fill('120'), () => amount.press('Enter'),
-      normal ? { target: { 'set-amount': change } } : { 'set-target-amount': change });
+      { target: { 'set-amount': change } });
     assert.equal(await amount.inputValue(), '60');
     const item = { Item: { id: 'iron-ore', quality: 'normal' } };
     const search = page.getByRole('dialog', { name: '更改目标流' }).getByLabel('搜索原型');
     await stale(async () => {
       await page.locator('.targets-panel .flow-ref .hover-icon').first().click();
       await search.fill('铁矿石');
-    }, () => search.press('Enter'), normal
-      ? { target: { 'set-flow': { target: 1, flow: item } } }
-      : { 'set-target-flow': { target: 1, flow: { location: { kind: 'planet', name: 'nauvis' }, flow: item } } });
+    }, () => search.press('Enter'), { target: { 'set-flow': { target: 1, flow: at(item) } } });
     await page.getByRole('button', { name: /目标表达式/ }).click();
     const coefficient = page.getByLabel('表达式系数');
     const term = { expression: 3, term: 4, coefficient: 2 };
     await stale(() => coefficient.fill('2'), () => coefficient.press('Tab'),
-      normal ? { 'target-expression': { 'set-term-coefficient': term } } : { 'set-target-expression-term-coefficient': term });
+      { 'target-expression': { 'set-term-coefficient': term } });
     assert.equal(await coefficient.inputValue(), '1');
     const low = page.locator('.expr-term').getByLabel('期望温度下限（℃）');
     const water = { Fluid: { name: 'water', temperature: [25, 100] } };
-    await stale(() => low.fill('25'), () => low.press('Tab'), normal
-      ? { 'target-expression': { 'set-term-flow': { expression: 3, term: 4, flow: water } } }
-      : { 'set-target-expression-term-flow': { expression: 3, term: 4,
-          flow: { location: { kind: 'planet', name: 'nauvis' }, flow: water } } });
+    await stale(() => low.fill('25'), () => low.press('Tab'),
+      { 'target-expression': { 'set-term-flow': { expression: 3, term: 4, flow: at(water) } } });
     assert.equal(await low.inputValue(), '15');
     if (!normal) await stale(() => page.getByLabel('目标地点').first().click(),
       () => page.locator('.location-choice:not(.selected)').click(),
-      { 'set-target-flow': { target: 1, flow: { location: { kind: 'space' },
-        flow: { Item: { id: 'iron-plate', quality: 'normal' } } } } });
+      { target: { 'set-flow': { target: 1, flow: { location: { kind: 'space' },
+        flow: { Item: { id: 'iron-plate', quality: 'normal' } } } } } });
 
     const prices = page.locator('[data-external-input-id] [aria-label^="外部输入成本"]');
     if (!await prices.first().isVisible()) await page.getByRole('button', { name: /外部输入\s+2/ }).click();
@@ -202,6 +207,30 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       assert.deepEqual(await page.evaluate(() => window.probe.plans), [42]);
       assert.equal(await page.evaluate(() => window.probe.writes.splice(0).length), 1);
     }
+
+    // Both scopes now use the same action names. The old starting constants
+    // are intentionally different. Neither insert sends placeholder IDs.
+    const inserted = async (click, edit) => {
+      const revision = await page.evaluate(() => window.probe.rev);
+      await click();
+      await page.waitForFunction(() => window.probe.writes.length && !window.probe.runtime.busy);
+      assert.deepEqual(await page.evaluate(() => window.probe.writes.splice(0)), [{
+        message:{scope:kind, action:{project:1, [kind]:normal ? 2 : 9, action:{'target-expression':edit}}},
+        expected:{session:'targets', project:1, revision, context_generation:5},
+      }]);
+    };
+    await inserted(() => page.getByRole('button', {name:'+ 添加表达式', exact:true}).click(),
+      {add:{constant:normal ? 0 : 1, terms:[]}});
+    const card = page.locator('.expr-card').nth(1);
+    assert.equal(await card.getByLabel('目标表达式常数').inputValue(), normal ? '0' : '1');
+    const location = await page.evaluate(() => window.probe.runtime.universeAddLocation);
+    await inserted(async () => {
+      await card.getByRole('button', {name:'+ 添加项', exact:true}).click();
+      const filter = page.getByRole('dialog', {name:'添加目标表达式项'}).getByLabel('搜索原型');
+      await filter.fill('铁矿石');
+      await filter.press('Enter');
+    }, {'add-term':{expression:5, flow:normal ? item : {location, flow:item}, coefficient:1}});
+    assert.equal(await card.getByLabel('表达式系数').inputValue(), '1');
   }
   assert.deepEqual(errors, []);
   console.log('Target edits passed: local units, stale drafts, flow, location, expressions, refocus, Tab across targets/prices and planning.');

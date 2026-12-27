@@ -50,11 +50,11 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
         let flow = json!({"location":{"kind":"planet","name":planet},"flow":"Electricity"});
         send(
             &mut runtime,
-            json!({"add-external-input":{"flow":flow,"penalty":penalty}}),
+            json!({"external-input":{"add":{"flow":flow,"penalty":penalty}}}),
         );
         send(
             &mut runtime,
-            json!({"add-target":{"flow":flow,"amount":3.0}}),
+            json!({"target":{"add":{"flow":flow,"amount":3.0}}}),
         );
     }
     send(&mut runtime, json!({"set-strict-source":{"strict":true}}));
@@ -72,14 +72,14 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
         .unwrap();
     send(
         &mut runtime,
-        json!({"set-external-input-penalty":{"input":id,"penalty":0}}),
+        json!({"external-input":{"set-penalty":{"input":id,"penalty":0}}}),
     );
     dispatch(&mut runtime, json!({"scope":"history","action":"undo"}));
     let before = runtime.state.read_snapshot();
     let original = before.scope(p, scope).unwrap();
     assert_eq!(original.external_input_id(0), Some(id));
     assert_eq!(original.external_input(0).2, 2.0);
-    let invalid=serde_json::from_value(json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"set-external-input-penalty":{"input":id,"penalty":-1}}}})).unwrap();
+    let invalid=serde_json::from_value(json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"external-input":{"set-penalty":{"input":id,"penalty":-1}}}}})).unwrap();
     assert!(runtime.dispatch(invalid).is_err());
     assert!(before.is_current(&runtime.state));
     assert_eq!(
@@ -88,7 +88,7 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
     );
     send(
         &mut runtime,
-        json!({"set-external-input-flow":{"input":id,"flow":{"location":{"kind":"space"},"flow":"Heat"}}}),
+        json!({"external-input":{"set-flow":{"input":id,"flow":{"location":{"kind":"space"},"flow":"Heat"}}}}),
     );
     let (location, flow, _) = runtime
         .state
@@ -120,7 +120,10 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
     let imported_id = first.external_input_id(0).unwrap();
     let wire = serde_json::to_value(imported_frame.export_document()).unwrap();
     assert!(wire["projects"][0]["universes"][0]["external_inputs"].is_array());
-    send(&mut runtime, json!({"remove-external-input":{"input":id}}));
+    send(
+        &mut runtime,
+        json!({"external-input":{"remove":{"input":id}}}),
+    );
     assert_eq!(
         runtime
             .state
@@ -260,8 +263,14 @@ fn universe_expression_reordering_uses_the_same_wire_contract_as_shared_panels()
             json!({"scope":"universe","action":{"project":p,"universe":u,"action":action}}),
         )
     };
-    send(&mut runtime, json!("add-target-expression"));
-    send(&mut runtime, json!("add-target-expression"));
+    send(
+        &mut runtime,
+        json!({"target-expression":{"add":{"constant":1.0,"terms":[]}}}),
+    );
+    send(
+        &mut runtime,
+        json!({"target-expression":{"add":{"constant":1.0,"terms":[]}}}),
+    );
     let e = runtime
         .state
         .read_scope(p, scope)
@@ -270,7 +279,7 @@ fn universe_expression_reordering_uses_the_same_wire_contract_as_shared_panels()
         .unwrap();
     send(
         &mut runtime,
-        json!({"reorder-target-expression":{"expression":e,"position":1}}),
+        json!({"target-expression":{"reorder":{"expression":e,"position":1}}}),
     );
     assert_eq!(
         runtime.state.read_scope(p, scope).unwrap().expression_id(1),
@@ -279,7 +288,7 @@ fn universe_expression_reordering_uses_the_same_wire_contract_as_shared_panels()
     for name in ["nauvis", "fulgora"] {
         send(
             &mut runtime,
-            json!({"add-target-expression-term":{"expression":e,"flow":{"location":{"kind":"planet","name":name},"flow":"Electricity"}}}),
+            json!({"target-expression":{"add-term":{"expression":e,"flow":{"location":{"kind":"planet","name":name},"flow":"Electricity"},"coefficient":1.0}}}),
         );
     }
     let term = runtime
@@ -290,7 +299,7 @@ fn universe_expression_reordering_uses_the_same_wire_contract_as_shared_panels()
         .unwrap();
     send(
         &mut runtime,
-        json!({"reorder-target-expression-term":{"expression":e,"term":term,"position":1}}),
+        json!({"target-expression":{"reorder-term":{"expression":e,"term":term,"position":1}}}),
     );
     assert_eq!(
         runtime.state.read_scope(p, scope).unwrap().term_id(1, 1),

@@ -2,8 +2,9 @@ import { createExternalInputShortcuts, displayedCost } from "./external-input-sh
 import type { MechanicFlowSelection } from "./mechanics/actions";
 import { flowSelectionInitial } from "./mechanics/flow-selection";
 import type { MechanicScope } from "./runtime/mechanic-commands";
+import { tableMessage, type TableEdit } from "./runtime/table-message.ts";
 import { runtime, type EditGuard } from "./runtime/store.svelte";
-import type { DualVar, ExternalInputId, FactoryAction, FlowTarget, Location, UniverseAction } from "./runtime/types";
+import type { DualVar, ExternalInputId, FlowTarget, Location } from "./runtime/types";
 
 type FlowPicker = (request: MechanicFlowSelection & { respectAccessibility?: boolean }) => void;
 
@@ -12,14 +13,12 @@ export function createPlanningInputs(
   scope: MechanicScope, selectFlow: FlowPicker, notice: (text: string) => void,
   reveal: (destination: MechanicScope, id: number) => void,
 ) {
-  const { project, factory, kind } = scope;
+  const { project, kind } = scope;
   const universe = kind === "universe";
   const current = () => runtime.mechanicFactory(scope);
   const shortcuts = createExternalInputShortcuts({
     getFactory: current,
-    send: (message, expected) => message.scope === "universe"
-      ? runtime.dispatchUniverse(message.action.project, message.action.universe, message.action.action, expected)
-      : runtime.send(message, expected),
+    send: (message, expected) => runtime.send(message, expected),
   }, scope);
   const here = () => universe ? runtime.universeAddLocation : undefined;
   let addingEnergy = $state(false);
@@ -35,12 +34,14 @@ export function createPlanningInputs(
 
   // Amounts, flows and expression rows all participate in flush(). A click
   // on Plan can follow a blur before the server has published the new value.
-  function writeTarget(action: FactoryAction, located: UniverseAction, expected = runtime.captureEdit(project)) {
-    const work = universe
-      ? runtime.dispatchUniverse(project, factory, located, expected)
-      : runtime.send({ scope: "factory", action: { project, factory, action } }, expected);
+  function writeTarget(edit: TableEdit, expected = runtime.captureEdit(project)) {
+    const work = runtime.send(tableMessage(scope, edit), expected);
     void save(work);
     return work.catch(() => undefined); // The runtime displays any diagnostic.
+  }
+
+  function addTargetFlow(flow: DualVar, location = runtime.universeAddLocation, expected?: EditGuard) {
+    return writeTarget(at => ({ target: { add: { flow: at(flow, location), amount: 1 } } }), expected);
   }
 
   function addTarget(onAdded: (id: number) => void) {
@@ -50,8 +51,7 @@ export function createPlanningInputs(
       title: "添加生产目标",
       onSelectFlow: async (flow) => {
         const before = new Set(current()?.targets.map((t) => t.id));
-        const saved = await writeTarget({ flow: { "add-to-target": { flow, amount: 1 } } },
-          { "add-target": { flow: { location, flow }, amount: 1 } }, expected);
+        const saved = await addTargetFlow(flow, location, expected);
         if (!saved) return;
         const created = saved.created?.targets?.[0];
         if (created != null) return onAdded(created);
@@ -69,15 +69,13 @@ export function createPlanningInputs(
       title: "更改目标流",
       ...flowSelectionInitial(target.flow),
       onSelectFlow: (flow) => {
-        void writeTarget({ target: { "set-flow": { target: id, flow } } },
-          { "set-target-flow": { target: id, flow: { location, flow } } }, expected);
+        void writeTarget(at => ({ target: { "set-flow": { target: id, flow: at(flow, location) } } }), expected);
       },
     });
   }
 
   function setAmount(target: FlowTarget, amount: number, expected: EditGuard) {
-    const change = { target: target.id, amount };
-    return writeTarget({ target: { "set-amount": change } }, { "set-target-amount": change }, expected);
+    return writeTarget({ target: { "set-amount": { target: target.id, amount } } }, expected);
   }
 
   function addInput() {
@@ -92,9 +90,7 @@ export function createPlanningInputs(
 
   // 普通添加绝不替换已有成本。是否命中同一资源以 Runtime 的回执为准。
   function addFlow(flow: DualVar, location = runtime.universeAddLocation, expected = runtime.captureEdit(project)) {
-    const work = universe
-      ? runtime.dispatchUniverse(project, factory, { "add-external-input": { flow: { location, flow }, penalty: 1 } }, expected)
-      : runtime.addExternalInputFlow(flow, 1, scope, expected);
+    const work = runtime.addExternalInputFlow(flow, 1, scope, expected, location);
     return save(work.then(({ existing_external_input: existing }) => {
       if (!existing) return notice("已添加外部输入");
       reveal(scope, existing.id);
@@ -110,19 +106,22 @@ export function createPlanningInputs(
   }
 
   function setInputPrice(input: ExternalInputId, penalty: number, expected: EditGuard) {
-    const work = universe
-      ? runtime.dispatchUniverse(project, factory, { "set-external-input-penalty": { input, penalty } }, expected)
-      : runtime.setExternalInputPenalty(input, penalty, scope, expected);
+    const work = runtime.setExternalInputPenalty(input, penalty, scope, expected);
     void save(work);
     return work; // 数字框还需要确认本次写入的修订号。
   }
 
   function setInputFlow(input: ExternalInputId, flow: DualVar, expected?: EditGuard, location?: Location) {
-    if (!universe) return save(runtime.setExternalInputFlow(input, flow, scope, expected));
-    if (!location) throw new Error("宇宙外供需要指定地点");
-    return save(runtime.dispatchUniverse(project, factory, {
-      "set-external-input-flow": { input, flow: { location, flow } },
-    }, expected));
+    return save(runtime.setExternalInputFlow(input, flow, scope, expected, location));
+  }
+
+  function startInputDrag() {
+    const expected = runtime.captureEdit(project);
+    return (order: ExternalInputId[]) => save(runtime.reorderExternalInputs(order, scope, expected));
+  }
+
+  function removeInput(input: ExternalInputId) {
+    return save(runtime.removeExternalInput(input, scope));
   }
 
   async function addFreeEnergy() {
@@ -136,7 +135,8 @@ export function createPlanningInputs(
   }
 
   return {
-    scope, writeTarget, addTarget, editTarget, setAmount, addInput, addFlow, addFreeEnergy, setCost, setInputPrice, setInputFlow,
+    scope, writeTarget, addTarget, addTargetFlow, editTarget, setAmount,
+    addInput, addFlow, addFreeEnergy, setCost, setInputPrice, setInputFlow, startInputDrag, removeInput,
     get addingEnergy() { return addingEnergy; },
     get hasFreeEnergy() { return shortcuts.hasFreeEnergy(here()); },
     async flush() {

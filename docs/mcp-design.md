@@ -79,17 +79,21 @@ const receipt = await call("dispatch", {
 - 整批价格必须有限且非负。重复的相同报价可以合并，冲突报价使整批失败。把已有行移到另一条已报价的资源上也会被拒绝。
 - [旧工程导入](../crates/metatorio-runtime/src/supply.rs)单独处理历史重复行。保留第一行的位置和 ID，采用原工程实际生效的最后一个价格。打开工程的 `diagnostics` 会给出 `merged-external-price`，随后读取项目时 `import_notices` 提供文字说明。请核对后另存。相关对照见 [external_prices](../crates/metatorio-runtime/tests/external_prices.rs)。
 
-宇宙工厂用 `scope: "universe"`，把内层动作换成 `set-external-prices`，每项需要带地点。下例仅展示与 `project`、`universe` 同级的 `action` 的值。
+普通与宇宙工厂共用 `target`、`target-expression` 和 `external-input`。宇宙工厂选 `scope: "universe"`，每一处 `flow` 都需要同时给出地点和资源。下例展示与 `project`、`universe` 同级的 `action` 值。
 
 ```json
 {
-  "set-external-prices": {
-    "prices": [
-      { "flow": { "location": { "kind": "space" }, "flow": "Electricity" }, "penalty": 0.02 }
-    ]
+  "external-input": {
+    "set-prices": {
+      "prices": [
+        { "flow": { "location": { "kind": "space" }, "flow": "Electricity" }, "penalty": 0.02 }
+      ]
+    }
   }
 }
 ```
+
+单行移动可用 `reorder`。整表排序请一次提交 `{"external-input":{"set-order":{"inputs":[14,13,12,11]}}}`，给出该作用域全部外供 ID 的唯一排列。校验失败时整批不生效。展示顺序不影响报价。
 
 ### 先检查再禁用冲突设备
 

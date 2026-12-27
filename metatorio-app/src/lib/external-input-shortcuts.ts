@@ -1,6 +1,7 @@
 import { isEnergyFlow } from './dual-var.ts';
 import { locationKey } from './mechanics/located.ts';
 import { rateFactor, rateUnit } from './target-rate.ts';
+import { tableMessage } from './runtime/table-message.ts';
 import type { MechanicScope } from './runtime/mechanic-commands';
 import type { EditGuard } from './runtime/store.svelte';
 import type { AppMessage, DualVar, ExternalInput, FactoryDocument, Location, TimeScale } from './runtime/types';
@@ -38,7 +39,7 @@ export function internalCost(flow: DualVar, value: number, scale: TimeScale): nu
 /** One atomic update per user intent. Only explicitly setting a price may replace an existing one. */
 export function createExternalInputShortcuts(host: Host, scope: MechanicScope) {
   scope = Object.freeze({...scope});
-  const { project, factory, kind } = scope;
+  const { kind } = scope;
   const priced = (inputs: ExternalInput[], flow: DualVar, penalty: number, location?: Location) => {
     const key = sourceKey(flow, location);
     return inputs.some(input => input.penalty === penalty && sourceKey(input.flow, input.location) === key);
@@ -48,15 +49,9 @@ export function createExternalInputShortcuts(host: Host, scope: MechanicScope) {
     if (!current) throw new Error('目标工厂已不存在');
     if (kind === 'universe' && !location) throw new Error('宇宙外供需要指定地点');
     if (flows.every(flow => priced(current.external_inputs, flow, penalty, location))) return;
-    if (kind === 'universe' && location) {
-      const prices = flows.map(flow => ({ flow: { location, flow }, penalty }));
-      await host.send({scope: 'universe', action: { project, universe: factory,
-        action: { 'set-external-prices': { prices } } }}, expected);
-    } else {
-      const prices = flows.map(flow => ({ flow, penalty }));
-      await host.send({scope: 'factory', action: { project, factory,
-        action: { 'external-input': { 'set-prices': { prices } } } }}, expected);
-    }
+    await host.send(tableMessage(scope, at => ({
+      'external-input': { 'set-prices': { prices: flows.map(flow => ({ flow: at(flow, location), penalty })) } },
+    })), expected);
   }
   return {
     setCost(flow: DualVar, penalty: number, location?: Location, expected?: EditGuard) {

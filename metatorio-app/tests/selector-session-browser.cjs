@@ -150,7 +150,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
     await modal.getByRole('button', {name: '添加', exact: true}).click();
     await waitFor(async () => page.evaluate(() => window.__layoutCalls.some(c => c.command === 'dispatch' && c.args.message.action?.action?.['external-input']?.add)));
     const inputAdd = await page.evaluate(() => window.__layoutCalls.find(c => c.command === 'dispatch' && c.args.message.action?.action?.['external-input']?.add).args.message);
-    assert.deepEqual(inputAdd, {scope: 'factory', action: {project: 1, factory: 99, action: {'external-input': {add: {input: {id: 0, flow: 'Heat', penalty: 1}}}}}});
+    assert.deepEqual(inputAdd, {scope: 'factory', action: {project: 1, factory: 99, action: {'external-input': {add: {flow: 'Heat', penalty: 1}}}}});
     // Full keyboard loop in Selector: Space in search box does not close modal, ArrowDown + Enter confirms selection.
     await page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');

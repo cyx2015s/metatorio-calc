@@ -16,12 +16,12 @@
 use metatorio_core::{BeaconConfig, DualVar, Fuel, IdWithQuality, Mechanic};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 
-use crate::document::{AutoBeaconPlan, ExternalInput, FlowTarget, TargetExpression};
+use crate::document::AutoBeaconPlan;
 use crate::id::MechanicId;
 use crate::message::{
-    AppMessage, ExternalInputAction, FactoryAction, FactoryContextAction, FlowAction,
-    MechanicAction, ModuleAction, PlanningAction, ProjectAction, TargetAction,
-    TargetExpressionAction, TemperatureEdit,
+    AppMessage, ExternalInputAction, FactoryAction, FactoryContextAction, MechanicAction,
+    ModuleAction, PlanningAction, ProjectAction, TargetAction, TargetExpressionAction,
+    TemperatureEdit,
 };
 use crate::state::RuntimeError;
 
@@ -175,6 +175,10 @@ fn validate_universe(
     action: &crate::message::UniverseAction,
 ) -> Result<(), RuntimeError> {
     use crate::message::UniverseAction;
+    let located = |flow: &metatorio_core::LocatedDualVar| {
+        validate_location(store, &flow.location)?;
+        require_flow(store, &flow.flow)
+    };
     match action {
         UniverseAction::SetBudgets { budgets, .. } => validate_budgets(store, budgets, true),
         UniverseAction::MechanicList(action) => validate_list(store, action, true),
@@ -189,22 +193,9 @@ fn validate_universe(
             .fields
             .iter()
             .try_for_each(|edit| validate_mechanic(store, edit)),
-        UniverseAction::SetExternalPrices { prices } => prices.iter().try_for_each(|price| {
-            validate_location(store, &price.flow.location)?;
-            require_flow(store, &price.flow.flow)
-        }),
-        UniverseAction::AddTargetExpressionTerm { flow, .. }
-        | UniverseAction::SetTargetExpressionTermFlow { flow, .. }
-        | UniverseAction::AddTarget { flow, .. }
-        | UniverseAction::AddExternalInput { flow, .. }
-        | UniverseAction::SetExternalInputFlow { flow, .. } => {
-            validate_location(store, &flow.location)?;
-            require_flow(store, &flow.flow)
-        }
-        UniverseAction::SetTargetFlow { flow, .. } => {
-            validate_location(store, &flow.location)?;
-            require_flow(store, &flow.flow)
-        }
+        UniverseAction::Target(action) => check_target(action, located),
+        UniverseAction::TargetExpression(action) => check_expression(action, located),
+        UniverseAction::ExternalInput(action) => check_input(action, located),
         _ => Ok(()),
     }
 }
@@ -516,7 +507,6 @@ fn validate_factory(store: &PrototypeStore, action: &FactoryAction) -> Result<()
                 Some(surface) => require(store, PrototypeGroup::Surface, "地表", surface),
                 None => Ok(()),
             },
-            FactoryContextAction::SetDebug { .. } => Ok(()),
         },
         FactoryAction::MechanicList(action) => validate_list(store, action, false),
         FactoryAction::Mechanic { action, .. } => validate_mechanic(store, action),
@@ -524,33 +514,14 @@ fn validate_factory(store: &PrototypeStore, action: &FactoryAction) -> Result<()
             .fields
             .iter()
             .try_for_each(|edit| validate_mechanic(store, edit)),
-        // 目标 / 目标表达式 / 外部输入里都带 `DualVar`：写错物品或流体名以前会被
-        // **原样写进文档**（实测 `add-to-external-input` 传 `not-a-real-item` 时那份
-        // 外部输入确实进了文档、自动规划还照常报成功），所以这里逐条校验。
-        FactoryAction::Target(action) => match action {
-            TargetAction::Add { target } => validate_target(store, target),
-            TargetAction::SetFlow { flow, .. } => require_flow(store, flow),
-            _ => Ok(()),
-        },
-        FactoryAction::TargetExpression(action) => match action {
-            TargetExpressionAction::Add { expression } => validate_expression(store, expression),
-            TargetExpressionAction::AddTerm { term, .. } => require_flow(store, &term.flow),
-            TargetExpressionAction::SetTermFlow { flow, .. } => require_flow(store, flow),
-            _ => Ok(()),
-        },
-        FactoryAction::ExternalInput(action) => match action {
-            ExternalInputAction::SetPrices { prices } => prices
-                .iter()
-                .try_for_each(|price| require_flow(store, &price.flow)),
-            ExternalInputAction::Add { input } => validate_external_input(store, input),
-            ExternalInputAction::SetFlow { flow, .. } => require_flow(store, flow),
-            _ => Ok(()),
-        },
-        FactoryAction::Flow(action) => match action {
-            FlowAction::AddToTarget { flow, .. } | FlowAction::AddToExternalInput { flow, .. } => {
-                require_flow(store, flow)
-            }
-        },
+        FactoryAction::Target(action) => check_target(action, |flow| require_flow(store, flow)),
+        FactoryAction::TargetExpression(action) => {
+            check_expression(action, |flow| require_flow(store, flow))
+        }
+        FactoryAction::ExternalInput(action) => {
+            check_input(action, |flow| require_flow(store, flow))
+        }
+
         _ => Ok(()),
     }
 }
@@ -558,9 +529,7 @@ fn validate_factory(store: &PrototypeStore, action: &FactoryAction) -> Result<()
 /// 流（`DualVar`）里引用的原型名必须存在于当前上下文：物品 / 实体（资源、机器）/
 /// 流体。其余变体是**虚拟流**（电、热、污染、燃料流与筛选用流），没有对应原型。
 ///
-/// `Unknown` 是 `Default` 留下的占位：`FlowTarget` / `ExternalInput` 都带
-/// `#[serde(default)]`，漏填 `flow` 的消息能反序列化成功、然后把这个占位写进文档，
-/// 所以它必须报错而不是放行。
+/// 即使在未经过 JSON 的直接调用中，也要拒绝未指定的流。
 pub(crate) fn require_flow(store: &PrototypeStore, flow: &DualVar) -> Result<(), RuntimeError> {
     let result = match flow {
         DualVar::VirtualScience(name) => require_science_pack(store, name),
@@ -584,8 +553,47 @@ pub(crate) fn require_flow(store: &PrototypeStore, flow: &DualVar) -> Result<(),
     })
 }
 
-fn validate_target(store: &PrototypeStore, target: &FlowTarget) -> Result<(), RuntimeError> {
-    require_flow(store, &target.flow)
+// A game-specific flow check is the only difference between an ordinary and
+// a located edit. Deletion, reordering and scalar edits contain no new flow.
+fn check_target<F>(
+    action: &TargetAction<F>,
+    check: impl Fn(&F) -> Result<(), RuntimeError>,
+) -> Result<(), RuntimeError> {
+    match action {
+        TargetAction::Add { flow, .. } | TargetAction::SetFlow { flow, .. } => check(flow),
+        TargetAction::Remove { .. }
+        | TargetAction::Reorder { .. }
+        | TargetAction::SetAmount { .. } => Ok(()),
+    }
+}
+
+fn check_expression<F>(
+    action: &TargetExpressionAction<F>,
+    check: impl Fn(&F) -> Result<(), RuntimeError>,
+) -> Result<(), RuntimeError> {
+    use TargetExpressionAction::*;
+    match action {
+        Add { terms, .. } => terms.iter().try_for_each(|term| check(&term.flow)),
+        AddTerm { flow, .. } | SetTermFlow { flow, .. } => check(flow),
+        Remove { .. }
+        | RemoveTerm { .. }
+        | Reorder { .. }
+        | ReorderTerm { .. }
+        | SetConstant { .. }
+        | SetTermCoefficient { .. } => Ok(()),
+    }
+}
+
+fn check_input<F>(
+    action: &ExternalInputAction<F>,
+    check: impl Fn(&F) -> Result<(), RuntimeError>,
+) -> Result<(), RuntimeError> {
+    use ExternalInputAction::*;
+    match action {
+        Add { flow, .. } | SetFlow { flow, .. } => check(flow),
+        SetPrices { prices } => prices.iter().try_for_each(|price| check(&price.flow)),
+        Remove { .. } | Reorder { .. } | SetOrder { .. } | SetPenalty { .. } => Ok(()),
+    }
 }
 
 fn require_science_pack(store: &PrototypeStore, name: &str) -> Result<(), RuntimeError> {
@@ -597,23 +605,6 @@ fn require_science_pack(store: &PrototypeStore, name: &str) -> Result<(), Runtim
             "物品 {name} 不是实验室或科技使用的科研包"
         )))
     }
-}
-
-fn validate_expression(
-    store: &PrototypeStore,
-    expression: &TargetExpression,
-) -> Result<(), RuntimeError> {
-    for term in &expression.terms {
-        require_flow(store, &term.flow)?;
-    }
-    Ok(())
-}
-
-fn validate_external_input(
-    store: &PrototypeStore,
-    input: &ExternalInput,
-) -> Result<(), RuntimeError> {
-    require_flow(store, &input.flow)
 }
 
 pub(crate) fn validate_heat_temperature(
@@ -1251,10 +1242,7 @@ mod tests {
         assert!(error.to_string().contains("not-a-real-machine"), "{error}");
     }
 
-    /// 目标 / 外部输入 / 目标表达式里带的 `DualVar` 也要校验：物品与流体必须在当前
-    /// 上下文里存在，虚拟流放行，`Unknown`（`#[serde(default)]` 漏填 `flow` 时的占位）
-    /// 必须报错。以前这些名字会被**原样写进文档**：实测 `add-to-external-input` 传
-    /// `not-a-real-item`，那条外部输入确实进了文档，自动规划还照常报成功。
+    /// 校验所有新增或修改的流，包括复合表达式中的每一项。
     #[test]
     fn flows_reference_existing_prototypes() {
         let store = store();
@@ -1268,36 +1256,16 @@ mod tests {
             name: name.to_string(),
             temperature: [15, 15],
         };
-        let target = |flow: DualVar| FlowTarget {
-            id: crate::id::TargetId(1),
-            flow,
-            amount: 1.0,
+        let target = |flow| factory(FactoryAction::Target(TargetAction::add(flow, 1.0)));
+        let input = |flow| {
+            factory(FactoryAction::ExternalInput(ExternalInputAction::add(
+                flow, 1.0,
+            )))
         };
-
-        // add-to-target：存在的物品放行，写错报错。
-        let ok = factory(FactoryAction::Flow(FlowAction::AddToTarget {
-            flow: item("coal"),
-            amount: 1.0,
-        }));
-        assert!(validate_message(&store, &ok).is_ok());
-        let bad = factory(FactoryAction::Flow(FlowAction::AddToTarget {
-            flow: item("not-a-real-item"),
-            amount: 1.0,
-        }));
-        assert!(validate_message(&store, &bad).is_err());
-
-        // add-to-external-input：流体同理。
-        let ok = factory(FactoryAction::Flow(FlowAction::AddToExternalInput {
-            flow: fluid("water"),
-            penalty: 1.0,
-        }));
-        assert!(validate_message(&store, &ok).is_ok());
-        let bad = factory(FactoryAction::Flow(FlowAction::AddToExternalInput {
-            flow: fluid("not-a-real-fluid"),
-            penalty: 1.0,
-        }));
-        assert!(validate_message(&store, &bad).is_err());
-
+        assert!(validate_message(&store, &target(item("coal"))).is_ok());
+        assert!(validate_message(&store, &target(item("not-a-real-item"))).is_err());
+        assert!(validate_message(&store, &input(fluid("water"))).is_ok());
+        assert!(validate_message(&store, &input(fluid("not-a-real-fluid"))).is_err());
         // 虚拟流没有对应原型，一律放行。
         for flow in [
             DualVar::Electricity,
@@ -1311,31 +1279,25 @@ mod tests {
                 has_burnt_result: false,
             },
         ] {
-            let message = factory(FactoryAction::Flow(FlowAction::AddToTarget {
-                flow: flow.clone(),
-                amount: 1.0,
-            }));
+            let message = target(flow.clone());
             assert!(validate_message(&store, &message).is_ok(), "{flow:?}");
         }
 
         // Unknown 是占位：任何位置出现都要报错，而不是写进文档。
-        let unknown = factory(FactoryAction::Flow(FlowAction::AddToTarget {
-            flow: DualVar::Unknown,
-            amount: 1.0,
-        }));
+        let unknown = target(DualVar::Unknown);
         let error = validate_message(&store, &unknown).unwrap_err();
         assert!(error.to_string().contains("流未指定"), "{error}");
         assert_eq!(crate::Diagnostic::from(error).flows, vec![DualVar::Unknown]);
 
-        // Target::Add / SetFlow。
-        let ok = factory(FactoryAction::Target(TargetAction::Add {
-            target: target(item("coal")),
-        }));
-        assert!(validate_message(&store, &ok).is_ok());
-        let bad = factory(FactoryAction::Target(TargetAction::Add {
-            target: target(item("not-a-real-item")),
-        }));
-        assert!(validate_message(&store, &bad).is_err());
+        // A reserved document key does not change validation.
+        for (name, ok) in [("coal", true), ("not-a-real-item", false)] {
+            let reserved = factory(FactoryAction::Target(TargetAction::Add {
+                id: Some(crate::TargetId(1)),
+                flow: item(name),
+                amount: 1.,
+            }));
+            assert_eq!(validate_message(&store, &reserved).is_ok(), ok);
+        }
         let bad = factory(FactoryAction::Target(TargetAction::SetFlow {
             target: crate::id::TargetId(1),
             flow: item("not-a-real-item"),
@@ -1343,15 +1305,7 @@ mod tests {
         assert!(validate_message(&store, &bad).is_err());
 
         // ExternalInput::Add / SetFlow。
-        let external_input = |flow: DualVar| ExternalInput {
-            id: crate::id::ExternalInputId(1),
-            flow,
-            penalty: 1.0,
-        };
-        let bad = factory(FactoryAction::ExternalInput(ExternalInputAction::Add {
-            input: external_input(item("not-a-real-item")),
-        }));
-        assert!(validate_message(&store, &bad).is_err());
+        assert!(validate_message(&store, &input(item("not-a-real-item"))).is_err());
         let bad = factory(FactoryAction::ExternalInput(ExternalInputAction::SetFlow {
             input: crate::id::ExternalInputId(1),
             flow: item("not-a-real-item"),
@@ -1359,27 +1313,28 @@ mod tests {
         assert!(validate_message(&store, &bad).is_err());
 
         // 目标表达式：**每一个 term** 的流都要查（表达式的项就是目标的一部分）。
-        let expression = |flow: DualVar| TargetExpression {
-            id: crate::id::TargetExpressionId(1),
-            constant: 0.0,
-            terms: vec![crate::document::TargetTerm {
-                id: crate::id::TargetTermId(1),
-                flow,
-                coefficient: 1.0,
-            }],
+        let expression = |flow| {
+            factory(FactoryAction::TargetExpression(
+                TargetExpressionAction::Add {
+                    id: None,
+                    constant: 0.,
+                    terms: vec![
+                        crate::ExpressionTerm {
+                            id: None,
+                            flow: item("coal"),
+                            coefficient: -1.,
+                        },
+                        crate::ExpressionTerm {
+                            id: None,
+                            flow,
+                            coefficient: 1.,
+                        },
+                    ],
+                },
+            ))
         };
-        let ok = factory(FactoryAction::TargetExpression(
-            TargetExpressionAction::Add {
-                expression: expression(item("coal")),
-            },
-        ));
-        assert!(validate_message(&store, &ok).is_ok());
-        let bad = factory(FactoryAction::TargetExpression(
-            TargetExpressionAction::Add {
-                expression: expression(item("not-a-real-item")),
-            },
-        ));
-        assert!(validate_message(&store, &bad).is_err());
+        assert!(validate_message(&store, &expression(item("coal"))).is_ok());
+        assert!(validate_message(&store, &expression(item("not-a-real-item"))).is_err());
         let bad = factory(FactoryAction::TargetExpression(
             TargetExpressionAction::SetTermFlow {
                 expression: crate::id::TargetExpressionId(1),

@@ -85,11 +85,16 @@ fn edits(n: u64) -> [AppMessage; 6] {
             target,
             amount: 2.,
         })),
-        universe(UniverseAction::SetTargetAmount { target, amount: 2. }),
+        universe(UniverseAction::Target(TargetAction::SetAmount {
+            target,
+            amount: 2.,
+        })),
         factory(FactoryAction::ExternalInput(
             ExternalInputAction::SetPenalty { input, penalty: 2. },
         )),
-        universe(UniverseAction::SetExternalInputPenalty { input, penalty: 2. }),
+        universe(UniverseAction::ExternalInput(
+            ExternalInputAction::SetPenalty { input, penalty: 2. },
+        )),
         factory(FactoryAction::TargetExpression(
             TargetExpressionAction::SetTermCoefficient {
                 expression,
@@ -97,11 +102,13 @@ fn edits(n: u64) -> [AppMessage; 6] {
                 coefficient: 2.,
             },
         )),
-        universe(UniverseAction::SetTargetExpressionTermCoefficient {
-            expression,
-            term,
-            coefficient: 2.,
-        }),
+        universe(UniverseAction::TargetExpression(
+            TargetExpressionAction::SetTermCoefficient {
+                expression,
+                term,
+                coefficient: 2.,
+            },
+        )),
     ]
 }
 
@@ -157,10 +164,9 @@ fn a_price_or_quantity_follows_its_row_across_a_move_and_rejects_a_changed_resou
         position: 1,
     })))
     .unwrap();
-    r.dispatch(universe(UniverseAction::ReorderExternalInput {
-        input,
-        position: 1,
-    }))
+    r.dispatch(universe(UniverseAction::ExternalInput(
+        ExternalInputAction::Reorder { input, position: 1 },
+    )))
     .unwrap();
     let draft = edits(10);
     r.dispatch_checked(&guard, draft[0].clone()).unwrap();
@@ -184,8 +190,10 @@ fn a_price_or_quantity_follows_its_row_across_a_move_and_rejects_a_changed_resou
         },
     })))
     .unwrap();
-    r.dispatch(universe(UniverseAction::RemoveExternalInput { input }))
-        .unwrap();
+    r.dispatch(universe(UniverseAction::ExternalInput(
+        ExternalInputAction::Remove { input },
+    )))
+    .unwrap();
     r.state.undo().unwrap();
     r.state.undo().unwrap();
     assert_eq!(r.state.child_entity(scope, target), Some(first_target));

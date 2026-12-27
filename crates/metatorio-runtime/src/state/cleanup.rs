@@ -32,9 +32,7 @@ impl Cleanup<'_> {
 
     fn changes(&self, mut ids: impl Iterator<Item = MechanicId>) -> bool {
         match self.action {
-            CleanupAction::RemoveUnused | CleanupAction::RemoveUnsolvable => {
-                ids.any(|id| !self.keep(id))
-            }
+            CleanupAction::RemoveUnused => ids.any(|id| !self.keep(id)),
             CleanupAction::SortBySolutionRate => {
                 !ids.is_sorted_by(|a, b| self.compare(*a, *b).is_le())
             }
@@ -62,9 +60,7 @@ impl RuntimeState {
         }
         let mut edit = self.transaction();
         edit.filter_rows(project, target, |entries| match action {
-            CleanupAction::RemoveUnused | CleanupAction::RemoveUnsolvable => {
-                entries.retain(|(_, id)| cleanup.keep(*id))
-            }
+            CleanupAction::RemoveUnused => entries.retain(|(_, id)| cleanup.keep(*id)),
             CleanupAction::SortBySolutionRate => entries.sort_by(|a, b| cleanup.compare(a.1, b.1)),
         })?;
         let label = match target {

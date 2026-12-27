@@ -33,13 +33,7 @@ fn located(action: UniverseAction) -> AppMessage {
 }
 
 fn add(flow: DualVar, penalty: f64) -> AppMessage {
-    ordinary(ExternalInputAction::Add {
-        input: ExternalInput {
-            id: ExternalInputId(0),
-            flow,
-            penalty,
-        },
-    })
+    ordinary(ExternalInputAction::add(flow, penalty))
 }
 
 fn price<F>(flow: F, penalty: f64) -> ExternalPrice<F> {
@@ -74,10 +68,9 @@ fn duplicate_add_reuses_id_preserves_price_and_does_not_consume_an_id_or_history
         .created
         .external_inputs[0];
     let universe = state
-        .dispatch(located(UniverseAction::AddExternalInput {
-            flow: space(DualVar::HeatSupply),
-            penalty: 8.0,
-        }))
+        .dispatch(located(UniverseAction::ExternalInput(
+            ExternalInputAction::add(space(DualVar::HeatSupply), 8.0),
+        )))
         .unwrap()
         .created
         .external_inputs[0];
@@ -86,23 +79,12 @@ fn duplicate_add_reuses_id_preserves_price_and_does_not_consume_an_id_or_history
     for (message, id, penalty) in [
         (add(DualVar::Heat, 7.0), factory, 7.0),
         (add(DualVar::HeatSupply, 2.0), factory, 7.0),
+        (add(DualVar::Heat, 9.0), factory, 7.0),
         (
-            AppMessage::Factory {
-                project: P,
-                factory: F,
-                action: FactoryAction::Flow(FlowAction::AddToExternalInput {
-                    flow: DualVar::Heat,
-                    penalty: 9.0,
-                }),
-            },
-            factory,
-            7.0,
-        ),
-        (
-            located(UniverseAction::AddExternalInput {
-                flow: space(DualVar::Heat),
-                penalty: 99.0,
-            }),
+            located(UniverseAction::ExternalInput(ExternalInputAction::add(
+                space(DualVar::Heat),
+                99.0,
+            ))),
             universe,
             8.0,
         ),
@@ -159,13 +141,15 @@ fn explicit_quotes_are_atomic_and_each_scope_undoes_in_one_step() {
     let middle = s.read_snapshot();
     let other = LocatedDualVar::new(Location::planet("nauvis"), DualVar::Heat);
     let receipt = s
-        .dispatch(located(UniverseAction::SetExternalPrices {
-            prices: vec![
-                price(space(DualVar::HeatSupply), 2.0),
-                price(other, 3.0),
-                price(space(DualVar::Heat), 2.0),
-            ],
-        }))
+        .dispatch(located(UniverseAction::ExternalInput(
+            ExternalInputAction::SetPrices {
+                prices: vec![
+                    price(space(DualVar::HeatSupply), 2.0),
+                    price(other, 3.0),
+                    price(space(DualVar::Heat), 2.0),
+                ],
+            },
+        )))
         .unwrap();
     assert!(
         receipt
@@ -192,10 +176,12 @@ fn explicit_quotes_are_atomic_and_each_scope_undoes_in_one_step() {
             input: electricity,
             flow: DualVar::HeatSupply,
         }),
-        located(UniverseAction::SetExternalInputFlow {
-            input: planet,
-            flow: space(DualVar::Heat),
-        }),
+        located(UniverseAction::ExternalInput(
+            ExternalInputAction::SetFlow {
+                input: planet,
+                flow: space(DualVar::Heat),
+            },
+        )),
     ] {
         assert!(
             s.dispatch(collision)
@@ -215,13 +201,15 @@ fn explicit_quotes_are_atomic_and_each_scope_undoes_in_one_step() {
                     price(DualVar::HeatSupply, bad),
                 ],
             }),
-            located(UniverseAction::SetExternalPrices {
-                prices: vec![
-                    price(space(DualVar::Heat), 3.0),
-                    price(space(DualVar::Electricity), 0.0),
-                    price(space(DualVar::HeatSupply), bad),
-                ],
-            }),
+            located(UniverseAction::ExternalInput(
+                ExternalInputAction::SetPrices {
+                    prices: vec![
+                        price(space(DualVar::Heat), 3.0),
+                        price(space(DualVar::Electricity), 0.0),
+                        price(space(DualVar::HeatSupply), bad),
+                    ],
+                },
+            )),
         ] {
             let reason = s.dispatch(message).unwrap_err().to_string();
             assert!(reason.contains("第 3"), "{reason}");
@@ -410,10 +398,12 @@ fn duplicate_input_ids_cannot_bypass_the_price_conflict_check() {
     // is a different entity even when a legacy file reused its stable ID.
     let local = |flow| ordinary(ExternalInputAction::SetFlow { input, flow });
     let remote = |flow| {
-        located(UniverseAction::SetExternalInputFlow {
-            input,
-            flow: space(flow),
-        })
+        located(UniverseAction::ExternalInput(
+            ExternalInputAction::SetFlow {
+                input,
+                flow: space(flow),
+            },
+        ))
     };
     for msg in [local(DualVar::HeatSupply), remote(DualVar::HeatSupply)] {
         assert!(
@@ -448,11 +438,119 @@ fn duplicate_input_ids_cannot_bypass_the_price_conflict_check() {
         ordinary(ExternalInputAction::SetPrices {
             prices: vec![price(DualVar::HeatSupply, 7.)],
         }),
-        located(UniverseAction::SetExternalPrices {
-            prices: vec![price(space(DualVar::HeatSupply), 7.)],
-        }),
+        located(UniverseAction::ExternalInput(
+            ExternalInputAction::SetPrices {
+                prices: vec![price(space(DualVar::HeatSupply), 7.)],
+            },
+        )),
     ] {
         assert!(state.dispatch(msg).unwrap().changed);
     }
     check(&state, 7.);
+}
+
+fn prices_for_order(first: u64) -> Runtime {
+    let mut doc = base();
+    let p = &mut doc.projects[0];
+    let flows = [
+        DualVar::Electricity,
+        DualVar::Heat,
+        DualVar::heat_at(165.),
+        DualVar::heat_at(500.),
+    ];
+    for (n, flow) in [first, 12, 13, 14].into_iter().zip(flows) {
+        let id = ExternalInputId(n);
+        let penalty = n as f64;
+        p.factories[0].external_inputs.push(ExternalInput {
+            id,
+            flow: flow.clone(),
+            penalty,
+        });
+        p.universes[0].external_inputs.push(LocatedExternalInput {
+            id,
+            flow: space(flow),
+            penalty: penalty + 10.,
+        });
+    }
+    Runtime::from_document(doc).unwrap()
+}
+
+fn price_order(scope: analysis::AnalysisScope, inputs: &[u64]) -> AppMessage {
+    let action = json!({"set-order":{"inputs":inputs}});
+    match scope {
+        FACTORY => ordinary(serde_json::from_value(action).unwrap()),
+        UNIVERSE => located(UniverseAction::ExternalInput(
+            serde_json::from_value(action).unwrap(),
+        )),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn price_permutation_is_one_guarded_undo_without_repricing_or_solving() {
+    for (scope, sibling) in [(FACTORY, UNIVERSE), (UNIVERSE, FACTORY)] {
+        let mut rt = prices_for_order(11);
+        let guard = rt.edit_guard(P).unwrap();
+        let before = rt.state.read_snapshot();
+        let noop = rt
+            .dispatch_checked(&guard, price_order(scope, &[11, 12, 13, 14]))
+            .unwrap();
+        assert!(!noop.changed && noop.commands.is_empty());
+        let ids = &[14, 13, 12, 11];
+        let changed = rt
+            .dispatch_checked(&guard, price_order(scope, ids))
+            .unwrap();
+        assert!(changed.changed);
+        assert_eq!(changed.revision, noop.revision + 1);
+        assert_eq!(
+            changed.commands,
+            [RuntimeCommand::Persist {
+                project: P,
+                path: None
+            }]
+        );
+        let after = rt.state.read_snapshot();
+        for target in [scope, sibling] {
+            let old = before.scope(P, target).unwrap();
+            let new = after.scope(P, target).unwrap();
+            assert_eq!(new.solve_version(), old.solve_version());
+            assert_eq!(new.external_input_count(), 4);
+            for i in 0..4 {
+                let j = if scope == target { 3 - i } else { i };
+                assert_eq!(new.external_input_id(i), old.external_input_id(j));
+                assert_eq!(new.external_input(i), old.external_input(j));
+            }
+        }
+        rt.check_edit(&guard, &price_order(sibling, ids)).unwrap();
+        let undo = rt.state.undo().unwrap();
+        assert!(!undo.history.can_undo && undo.history.can_redo);
+        assert_prices(&rt.state, &before);
+        let err = rt
+            .dispatch_checked(&guard, price_order(scope, ids))
+            .unwrap_err();
+        assert_eq!(err.code, "stale-edit");
+        rt.state.redo().unwrap();
+        assert_prices(&rt.state, &after);
+    }
+}
+
+#[test]
+fn price_permutation_requires_each_current_id_exactly_once_before_writing() {
+    for scope in [FACTORY, UNIVERSE] {
+        for (first, ids) in [
+            (11, &[14, 13, 12][..]),
+            (11, &[14, 13, 12, 99]),
+            (11, &[14, 13, 12, 12]),
+            (12, &[12, 12, 13, 14]), // Legacy ambiguous IDs, even in unchanged order.
+        ] {
+            let mut rt = prices_for_order(first);
+            let before = rt.state.clone();
+            let guard = rt.edit_guard(P).unwrap();
+            let err = rt
+                .dispatch_checked(&guard, price_order(scope, ids))
+                .unwrap_err();
+            assert_ne!(err.code, "stale-edit");
+            assert_eq!(rt.state, before);
+        }
+    }
 }

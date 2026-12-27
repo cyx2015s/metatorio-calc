@@ -76,31 +76,31 @@ fn moves(case: Case) -> [AppMessage; 2] {
                 term: TargetTermId(7),
                 position: 0,
             }),
-            UniverseAction::ReorderTargetExpressionTerm {
+            UniverseAction::TargetExpression(TargetExpressionAction::ReorderTerm {
                 expression: TargetExpressionId(15),
                 term: TargetTermId(17),
                 position: 0,
-            },
+            }),
         ),
         Case::Sum(_) => (
             FactoryAction::Target(TargetAction::Reorder {
                 target: TargetId(6),
                 position: 3,
             }),
-            UniverseAction::ReorderTarget {
+            UniverseAction::Target(TargetAction::Reorder {
                 target: TargetId(16),
                 position: 3,
-            },
+            }),
         ),
         Case::Prices => (
             FactoryAction::ExternalInput(ExternalInputAction::Reorder {
                 input: ExternalInputId(5),
                 position: 0,
             }),
-            UniverseAction::ReorderExternalInput {
+            UniverseAction::ExternalInput(ExternalInputAction::Reorder {
                 input: ExternalInputId(15),
                 position: 0,
-            },
+            }),
         ),
     };
     [

@@ -353,6 +353,37 @@ impl Default for UniverseMechanicEntry {
     }
 }
 
+// Only project records may omit part of a location. A newly issued
+// universe edit must supply both the site and its resource explicitly.
+#[derive(Deserialize)]
+#[serde(remote = "LocatedDualVar")]
+struct SavedCoordinate {
+    #[serde(default = "saved_location")]
+    location: metatorio_core::Location,
+    #[serde(default)]
+    flow: DualVar,
+}
+
+fn saved_location() -> metatorio_core::Location {
+    LocatedDualVar::default().location
+}
+
+trait SavedFlow: Sized {
+    fn read<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error>;
+}
+
+impl SavedFlow for DualVar {
+    fn read<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Self::deserialize(d)
+    }
+}
+
+impl SavedFlow for LocatedDualVar {
+    fn read<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        SavedCoordinate::deserialize(d)
+    }
+}
+
 /// 宇宙工厂目标：在流身份中保留所属空间位置。
 pub type LocatedTarget = FlowTarget<LocatedDualVar>;
 /// 目标表达式中的每一项可各自指向不同空间位置。
@@ -364,6 +395,8 @@ pub type LocatedTargetTerm = TargetTerm<LocatedDualVar>;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct LocatedExternalInput {
     pub id: ExternalInputId,
+    #[serde(deserialize_with = "SavedCoordinate::deserialize")]
+    #[cfg_attr(feature = "specta", specta(type = LocatedDualVar))]
     pub flow: LocatedDualVar,
     pub penalty: f64,
 }
@@ -423,10 +456,7 @@ pub struct FactorySettings {
     /// 新工程不再序列化该字段。
     #[serde(rename = "major_quality", default, skip_serializing)]
     pub legacy_major_quality: String,
-    /// **遗留字段**：仅在旧版 metatorio-egui 工程里被写入，迁移时原样搬运，
-    /// 当前**没有任何读取方**（求解、可达性、UI 都不用）。保留是为了工程文件
-    /// 与旧格式迁移的兼容；`FactoryContextAction::SetDebug` 是它唯一的写入口，
-    /// 前端故意不镜像该动作（见 types.ts 的 FactoryContextAction 注释）。
+    /// 仅用于往返保留旧版 metatorio-egui 工程中的值。
     pub debug: bool,
 }
 
@@ -434,8 +464,11 @@ pub struct FactorySettings {
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[schemars(bound = "F: JsonSchema + Serialize + Default")]
+#[serde(bound(deserialize = "F: SavedFlow + Default"))]
 pub struct FlowTarget<F = DualVar> {
     pub id: TargetId,
+    #[serde(deserialize_with = "SavedFlow::read")]
+    #[cfg_attr(feature = "specta", specta(type = F))]
     pub flow: F,
     pub amount: f64,
 }
@@ -444,7 +477,7 @@ pub struct FlowTarget<F = DualVar> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[schemars(bound = "F: JsonSchema + Serialize + Default")]
-#[serde(bound(deserialize = "F: Deserialize<'de> + Default"))]
+#[serde(bound(deserialize = "F: SavedFlow + Default"))]
 pub struct TargetExpression<F = DualVar> {
     pub id: TargetExpressionId,
     pub constant: f64,
@@ -465,8 +498,11 @@ impl<F> Default for TargetExpression<F> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[schemars(bound = "F: JsonSchema + Serialize + Default")]
+#[serde(bound(deserialize = "F: SavedFlow + Default"))]
 pub struct TargetTerm<F = DualVar> {
     pub id: TargetTermId,
+    #[serde(deserialize_with = "SavedFlow::read")]
+    #[cfg_attr(feature = "specta", specta(type = F))]
     pub flow: F,
     pub coefficient: f64,
 }

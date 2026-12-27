@@ -3,7 +3,8 @@
   import { SvelteMap } from "svelte/reactivity";
   import {locationKey, locationLabel} from "$lib/mechanics/located";
   import LocationIcon from "./LocationIcon.svelte";
-  import { dndzone, TRIGGERS, SOURCES, type DndEvent } from 'svelte-dnd-action';
+  import { dndzone, type DndEvent } from 'svelte-dnd-action';
+  import { dragOrigin } from './drag';
   import { runtime } from '$lib/runtime/store.svelte';
   import { mechanicPrototype } from '$lib/display-labels';
   import { compactNumber } from "$lib/format";
@@ -184,20 +185,17 @@
     const { scope } = actions.commands;
     return { scope, owner: runtime.settingsOwner, expected: runtime.captureEdit(scope.project) };
   }
-  let drag: ReturnType<typeof captureDrag> | undefined;
+  const drag = dragOrigin(() => filterActive || groupLocations ? undefined : captureDrag());
   function handleMechanicsConsider(event: CustomEvent<DndEvent<DragItem>>) {
     const { info, items } = event.detail;
-    if (info.trigger === TRIGGERS.DRAG_STOPPED) drag = undefined;
+    drag.consider(info);
     if (filterActive || groupLocations) return;
-    if (info.trigger === TRIGGERS.DRAG_STARTED) drag = captureDrag();
     if (items.some(item => !contents.has(item.key))) return;
     dragGroups = items;
   }
   function handleMechanicsFinalize(event: CustomEvent<DndEvent<DragItem>>) {
     const { info, items } = event.detail;
-    // Keyboard drags finalize each arrow press without another dragStarted.
-    const source = drag ?? (info.source === SOURCES.KEYBOARD ? captureDrag() : undefined);
-    drag = undefined;
+    const source = drag.take(info);
     if (!source || source.owner !== runtime.settingsOwner || filterActive || groupLocations
         || items.length !== committed.length || items.some(item => !contents.has(item.key))
         || items.every((item, i) => item.key === committed[i].key)) {

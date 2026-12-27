@@ -195,10 +195,10 @@ fn prepared_project_never_publishes_against_a_replaced_store() {
                 vec![AppMessage::Factory {
                     project: p,
                     factory: f,
-                    action: FactoryAction::Flow(FlowAction::AddToTarget {
-                        flow: DualVar::Item(q("part", "rare")),
-                        amount: 1.0,
-                    }),
+                    action: FactoryAction::Target(TargetAction::add(
+                        DualVar::Item(q("part", "rare")),
+                        1.0,
+                    )),
                 }]
             },
         )
