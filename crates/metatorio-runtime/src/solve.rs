@@ -255,12 +255,21 @@ pub struct RecipeProductivityView {
     pub source: String,
 }
 
+/// The catalog and reachability graph of one installation. A project
+/// snapshot only exposes a shared borrow of this pair. Even on a detached
+/// draft one cannot replace the prototypes underneath a cached graph.
+///
+/// ```compile_fail,E0594
+/// fn mix(mut a: metatorio_runtime::ProjectSnapshot, b: metatorio_runtime::ProjectSnapshot) {
+///     a.store = b.store.clone();
+/// }
+/// ```
 #[derive(Debug, Clone)]
-struct InstalledContext {
+pub struct InstalledContext {
     // One initializer for workers sharing this installation. Replacing the
     // store cannot redirect an in-flight build to the new installation.
-    graph: Arc<metatorio_core::GraphData>,
-    store: Arc<PrototypeStore>,
+    pub graph: Arc<metatorio_core::GraphData>,
+    pub store: Arc<PrototypeStore>,
     generation: u64,
 }
 
@@ -1456,8 +1465,7 @@ pub struct ProjectSnapshot {
     pub resolved_context_id: String,
     /// 当前项目实际使用的游戏数据的代次。
     pub context_generation: u64,
-    pub store: Arc<PrototypeStore>,
-    graph: Arc<metatorio_core::GraphData>,
+    installed: InstalledContext,
     /// 当可达性缓存未命中时，基于项目配置派生的计算选项。
     accessibility_options: AccessibilityOptions,
     edit_sessions: Arc<EditSessions>,
@@ -1474,6 +1482,13 @@ struct EditSessions {
     prepared: calculation::FactorySlot,
     universe_prepared: calculation::UniverseSlot,
     universe: metatorio_solver::EditSession,
+}
+
+impl std::ops::Deref for ProjectSnapshot {
+    type Target = InstalledContext;
+    fn deref(&self) -> &Self::Target {
+        &self.installed
+    }
 }
 
 impl ProjectSnapshot {
