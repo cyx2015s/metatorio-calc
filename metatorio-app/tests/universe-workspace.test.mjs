@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {locatedEntries,universeView} from '../src/lib/mechanics/located.ts';
+import {mergeDocument} from '../src/lib/runtime/snapshot.ts';
 import {buildNetwork} from '../src/lib/mechanics/network.ts';
 
 const planet=name=>({kind:'planet',name}), space={kind:'space'};
@@ -41,4 +42,61 @@ test('transfer edges bridge its own source and space; targets and compatibility 
   assert.equal(model.edges.filter(e=>e.kind==='compatibility').length,0);
   assert.deepEqual(model.nodes.filter(n=>n.target).map(n=>n.location),[space]);
   assert.equal(model.edges.filter(e=>e.source==='m:3'||e.target==='m:3').length,2);
+});
+
+test('scalar, single row and full replies retain precisely the unchanged universe views', () => {
+  const at = {location: space, flow: item};
+  const table = {
+    ...universe, external_inputs: [{id: 7, flow: at, penalty: 4}],
+    targets: [...universe.targets, {id: 8, flow: at, amount: 2}],
+    target_expressions: [{...universe.target_expressions[0], terms: [
+      ...universe.target_expressions[0].terms, {id: 9, flow: at, coefficient: 3},
+    ]}],
+  };
+  let doc = {projects: [{id: 1, factories: [], universes: [table]}]};
+  let revision = 0;
+  const project = () => universeView(doc.projects[0].universes[0]);
+  const accept = update => {
+    const base = revision++;
+    doc = mergeDocument(doc, base, {revision, update: {base, project: 1, ...update}});
+    return project();
+  };
+
+  const before = project();
+  const amount = accept({kind: 'scalar', scope: {universe: 7}, cell: {kind: 'amount', id: 4, index: 0}, value: 42});
+  assert.equal(amount.mechanics, before.mechanics);
+  assert.equal(amount.external_inputs, before.external_inputs);
+  assert.equal(amount.target_expressions, before.target_expressions);
+  assert.equal(amount.targets[1], before.targets[1]);
+  assert.equal(amount.targets[0].amount, 42);
+  assert.equal(before.targets[0].amount, 1);
+
+  const term = accept({kind: 'scalar', scope: {universe: 7},
+    cell: {kind: 'coefficient', id: 5, index: 0, term_index: 1, term: 9}, value: -2});
+  assert.equal(term.targets, amount.targets);
+  assert.equal(term.target_expressions[0].terms[0], amount.target_expressions[0].terms[0]);
+  assert.equal(term.target_expressions[0].terms[1].coefficient, -2);
+  assert.equal(amount.target_expressions[0].terms[1].coefficient, 3);
+
+  const moved = accept({kind: 'universe-row', universe: 7, index: 1, entry: local(2, space)});
+  assert.notEqual(moved.mechanics, term.mechanics);
+  assert.equal(moved.mechanics[0], term.mechanics[0]);
+  assert.equal(moved.mechanics[2], term.mechanics[2]);
+  assert.deepEqual(moved.mechanics[1].location, space);
+  assert.deepEqual(term.mechanics[1].location, planet('fulgora'));
+  assert.equal(moved.target_expressions, term.target_expressions);
+
+  const full = structuredClone(doc);
+  full.projects[0].universes[0].external_inputs[0].penalty = 0;
+  const after = accept({kind: 'full', document: full});
+  assert.equal(after.mechanics, moved.mechanics);
+  assert.equal(after.targets, moved.targets);
+  assert.equal(after.external_inputs[0].penalty, 0);
+  assert.equal(moved.external_inputs[0].penalty, 4);
+  assert.equal(project(), after);
+
+  const reopened = structuredClone(table);
+  reopened.mechanics[2].mechanic.type = 'orbital-drop';
+  assert.equal(universeView(reopened).mechanics[2].transport, 'orbital-drop');
+  assert.equal(after.mechanics[2].transport, 'rocket-export');
 });
