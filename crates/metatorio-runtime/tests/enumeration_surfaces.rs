@@ -878,7 +878,7 @@ fn relaxed_tiles_reach_dependent_machines_without_unlocking_explicit_milestones(
     };
     rt.dispatch(relax.clone()).unwrap();
     let expanded = rt
-        .project_snapshot(project)
+        .project_settings_snapshot(project)
         .unwrap()
         .resolve_accessibility();
     assert!(expanded.is_accessible(&fluid));

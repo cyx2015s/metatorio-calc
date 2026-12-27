@@ -5528,12 +5528,12 @@ mod tests {
                 ))
                 .unwrap();
             let project = runtime.state.project_rows().next().unwrap().id();
-            (project, runtime.project_snapshot(project).unwrap())
+            (project, runtime.project_settings_snapshot(project).unwrap())
         };
         let current = || {
             with_runtime(&host.state, |runtime| {
                 runtime
-                    .project_snapshot(project)
+                    .project_settings_snapshot(project)
                     .map_err(|error| error.to_string())
             })
             .unwrap()

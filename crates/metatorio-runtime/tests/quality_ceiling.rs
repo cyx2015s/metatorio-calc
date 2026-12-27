@@ -126,7 +126,7 @@ fn changed_ingredient_grade_is_seen_before_planning_and_after_replay() {
 }
 
 #[test]
-fn imported_explicit_qualities_are_used_by_full_and_lean_snapshots_without_editing_the_file() {
+fn world_quality_inputs_match_the_original_file_without_changing_it() {
     for path in [
         "preferred",
         "module",
@@ -157,17 +157,18 @@ fn imported_explicit_qualities_are_used_by_full_and_lean_snapshots_without_editi
         }
         let mut r = Runtime::from_document(doc.clone()).unwrap();
         r.install_context("game".into(), game());
-        for snap in [
-            r.project_snapshot(P).unwrap(),
-            r.project_settings_snapshot(P).unwrap(),
-        ] {
-            let g = solve::make_game_state_with_accessibility(
-                &snap.store,
-                &snap.project_doc,
-                &snap.resolve_accessibility(),
-            );
-            assert_eq!(g.max_quality, 1, "{path}");
-        }
+        // Compare independently derived file semantics with the scoped World projection.
+        let snap = r.project_settings_snapshot(P).unwrap();
+        assert!(snap.project_doc.factories.is_empty());
+        assert!(snap.project_doc.universes.is_empty());
+        let reference = solve::make_game_state(&snap.store, &doc.projects[0]);
+        let game = solve::make_game_state_with_accessibility(
+            &snap.store,
+            &snap.project_doc,
+            &snap.resolve_accessibility(),
+        );
+        assert_eq!(reference.max_quality, 1, "{path}");
+        assert_eq!(game.max_quality, reference.max_quality, "{path}");
         assert_eq!(r.state.read_snapshot().export_document(), doc);
         assert_eq!(r.state.revision, 0);
     }

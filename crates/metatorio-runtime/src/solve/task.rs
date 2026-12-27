@@ -10,7 +10,7 @@ use crate::{
 
 /// Inputs independent of a particular document projection. Lazy graph and
 /// access cache handles remain usable even if the host replaces this catalog.
-pub(super) struct Source {
+struct Source {
     version: InputVersion,
     context_id: String,
     context_generation: u64,
@@ -20,7 +20,7 @@ pub(super) struct Source {
 }
 
 impl Source {
-    pub(super) fn assemble(self, project_doc: ProjectDocument) -> ProjectSnapshot {
+    fn assemble(self, project_doc: ProjectDocument) -> ProjectSnapshot {
         let accessibility_options = project_accessibility_options(&project_doc);
         let accessibility = self
             .accessibilities
@@ -202,7 +202,7 @@ impl FixedSnapshot<AnalysisSnapshot> {
 }
 
 impl Runtime {
-    pub(super) fn source(&self, binding: Option<&str>) -> Result<Source, RuntimeError> {
+    fn source(&self, binding: Option<&str>) -> Result<Source, RuntimeError> {
         let (id, installed, context_generation) = self.installed(binding)?;
         Ok(Source {
             version: self.input_version(),

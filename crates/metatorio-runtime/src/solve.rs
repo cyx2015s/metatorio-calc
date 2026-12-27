@@ -730,14 +730,6 @@ impl Runtime {
         PlanSource::Universe(snapshot).current(self, None)
     }
 
-    /// 完整项目快照，保留工厂与宇宙工厂，供规划、求解等锁外计算使用。
-    pub fn project_snapshot(&self, project_id: ProjectId) -> Result<ProjectSnapshot, RuntimeError> {
-        let project_doc = self.state.export_project(project_id)?;
-        Ok(self
-            .source(project_doc.context_id.as_deref())?
-            .assemble(project_doc))
-    }
-
     /// The same selection as a solve, without building a graph or
     /// requiring an online catalog to inspect the document.
     pub fn effective_settings(
