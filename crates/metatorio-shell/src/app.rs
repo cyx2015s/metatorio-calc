@@ -5391,6 +5391,11 @@ mod tests {
         let catalog = get_blueprint_logistics_catalog(&host, project, factory, Some(false))
             .await
             .unwrap();
+        // The menu warms the same scoped research cache used by generation.
+        let task = flow::factory_flow_task(host.state(), project, factory, None)
+            .await
+            .unwrap();
+        assert!(task.resolve().unwrap().has_cached_accessibility());
         assert!(
             catalog
                 .belts

@@ -210,6 +210,24 @@ impl LogisticsCatalog {
         access: &Accessibility,
         manual: bool,
     ) -> Self {
+        Self::for_settings(
+            snapshot,
+            &snapshot.factory_doc.settings,
+            ports,
+            access,
+            manual,
+        )
+    }
+
+    /// The equipment menu needs the factory environment and effective research,
+    /// not its production rows. Both inputs must come from the same read frame.
+    pub fn for_settings(
+        snapshot: &metatorio_runtime::ProjectSnapshot,
+        settings: &metatorio_runtime::FactorySettings,
+        ports: &mut FluidPortRegistry,
+        access: &Accessibility,
+        manual: bool,
+    ) -> Self {
         let store = &snapshot.store;
         if manual {
             ports.restrict_logistics(store, access, true);
@@ -217,7 +235,7 @@ impl LogisticsCatalog {
         }
         let mut placeable = placeable_entities(store, Some(access));
         if !snapshot.project_doc.planning.ignore_surface_conditions
-            && let Some(surface) = crate::surface::Surface::of(store, &snapshot.factory_doc)
+            && let Some(surface) = crate::surface::Surface::of(store, settings)
         {
             placeable.retain(|name| surface.allows(name));
         }

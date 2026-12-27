@@ -1,6 +1,8 @@
 //! GUI commands and wire types for the production blueprint editor.
 use super::{AppState, FactoryId, Host, ProjectId, factory_snapshot};
 use metatorio_blueprint::schema::Direction;
+use metatorio_core::Accessibility;
+use metatorio_runtime::{FactorySettings, ProjectSnapshot};
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc};
 
@@ -521,13 +523,14 @@ fn parse_blueprint_resource(raw: &str, force_fluid: bool) -> BlueprintResourceRe
 }
 
 fn load_blueprint_logistics_context(
-    snapshot: &metatorio_runtime::SolveSnapshot,
+    snapshot: &ProjectSnapshot,
+    settings: &FactorySettings,
+    access: &Accessibility,
     dump_path: &std::path::Path,
     manual: bool,
 ) -> Result<
     (
         metatorio_blueprint::FluidPortRegistry,
-        metatorio_core::accessibility::Accessibility,
         metatorio_blueprint::LogisticsCatalog,
     ),
     String,
@@ -537,14 +540,14 @@ fn load_blueprint_logistics_context(
     let dump: serde_json::Value =
         serde_json::from_slice(&raw).map_err(|e| format!("解析上下文数据失败: {e}"))?;
     let mut fluid_ports = metatorio_blueprint::FluidPortRegistry::from_raw_dump(&dump);
-    let access = snapshot.resolve_accessibility();
-    let catalog = metatorio_blueprint::LogisticsCatalog::for_factory(
+    let catalog = metatorio_blueprint::LogisticsCatalog::for_settings(
         snapshot,
+        settings,
         &mut fluid_ports,
-        &access,
+        access,
         manual,
     );
-    Ok((fluid_ports, access, catalog))
+    Ok((fluid_ports, catalog))
 }
 
 async fn resolve_blueprint_snapshot_and_dump(
@@ -567,12 +570,19 @@ pub async fn get_blueprint_logistics_catalog(
     manual: Option<bool>,
 ) -> Result<BlueprintLogisticsCatalog, String> {
     let state = host.state();
-    let (snapshot, dump_path) =
-        resolve_blueprint_snapshot_and_dump(state, project, factory).await?;
-
-    tokio::task::spawn_blocking(move || {
-        let (fluid_ports, _access, catalog) =
-            load_blueprint_logistics_context(&snapshot, &dump_path, manual.unwrap_or_default())?;
+    let task = super::flow::factory_flow_task(state, project, factory, None).await?;
+    let worker = host.clone();
+    let menu = move |settings: FactorySettings,
+                     snapshot: &ProjectSnapshot,
+                     access: &Accessibility| {
+        let dump_path = super::context_dump_path(worker.state(), &snapshot.resolved_context_id)?;
+        let (fluid_ports, catalog) = load_blueprint_logistics_context(
+            snapshot,
+            &settings,
+            access,
+            &dump_path,
+            manual.unwrap_or_default(),
+        )?;
         let max_stack = catalog.max_achievable_belt_stack_size();
         let (default_opts, _) =
             metatorio_blueprint::LayoutOptions::from_catalog(&catalog, None, 1, None);
@@ -663,9 +673,19 @@ pub async fn get_blueprint_logistics_catalog(
             default_placement_trials: default_opts.search.placement_trials,
             default_layout_seed: default_opts.search.seed,
         })
-    })
-    .await
-    .map_err(|e| format!("读取蓝图物流目录线程异常: {e}"))?
+    };
+    super::flow::preview(
+        state,
+        task,
+        |scope| {
+            scope
+                .factory_settings()
+                .cloned()
+                .ok_or_else(|| "工厂不存在".into())
+        },
+        menu,
+    )
+    .await?
 }
 
 /// 为指定普通工厂生成 Factorio 2.1 蓝图字符串与结构化报告。
@@ -681,8 +701,14 @@ pub async fn generate_factory_blueprint(
 
     tokio::task::spawn_blocking(move || {
         let manual = opts.manual_logistics.unwrap_or_default();
-        let (fluid_ports, access, catalog) =
-            load_blueprint_logistics_context(&snapshot, &dump_path, manual)?;
+        let access = snapshot.resolve_accessibility();
+        let (fluid_ports, catalog) = load_blueprint_logistics_context(
+            &snapshot,
+            &snapshot.factory_doc.settings,
+            &access,
+            &dump_path,
+            manual,
+        )?;
 
         let (solve_res, game) = snapshot.solve_with_environment(&access)
             .map_err(|e| format!("工厂求解失败，无法生成蓝图: {e}"))?;

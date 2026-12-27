@@ -59,7 +59,7 @@ pub async fn mechanic_flow_batch(
     Ok(results.into_iter().map(Result::ok).collect())
 }
 
-async fn factory_flow_task(
+pub(super) async fn factory_flow_task(
     state: &AppState,
     project: ProjectId,
     factory: FactoryId,
@@ -251,7 +251,7 @@ pub async fn mechanic_columns(
     .await?
 }
 
-async fn preview<S, T: Send + 'static>(
+pub(super) async fn preview<S, T: Send + 'static>(
     state: &AppState,
     task: SnapshotTask<ProjectSnapshot>,
     select: impl FnOnce(ReadScope<'_>) -> Result<S, String> + Send + 'static,

@@ -75,6 +75,23 @@ fn logistics_and_actual_production_observe_the_selected_surface() {
             available.then_some("steel-chest")
         );
         assert!(c.belt_by_name("transport-belt").is_some());
+
+        let scope = metatorio_runtime::analysis::AnalysisScope::Factory(FactoryId(id));
+        let task = rt.settings_task(ProjectId(10), Some(scope)).unwrap();
+        let site = task.scope().unwrap().factory_settings().unwrap().clone();
+        let inputs = task.resolve().unwrap();
+        let mut menu_ports = ports.clone();
+        let menu = LogisticsCatalog::for_settings(
+            &inputs,
+            &site,
+            &mut menu_ports,
+            &inputs.resolve_accessibility(),
+            false,
+        );
+        assert_eq!(menu.roboports, c.roboports);
+        assert_eq!(menu.belts, c.belts);
+        assert_eq!(menu.tech_bonuses, c.tech_bonuses);
+        assert_eq!(menu_ports.output_container(), filtered.output_container());
     }
 
     // A deliberately manual choice stays exportable. Checking the actual
