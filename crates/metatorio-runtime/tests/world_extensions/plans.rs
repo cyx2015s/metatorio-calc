@@ -59,6 +59,43 @@ fn apply(state: &mut RuntimeState, target: AnalysisScope, request: &[usize]) -> 
     }
 }
 
+// Replacing raw rows doesn't carry the strict-source semantics of planning.
+#[test]
+fn an_empty_replacement_keeps_redo_but_an_empty_plan_can_still_set_strict_supply() {
+    let mut state = RuntimeState::new(
+        serde_json::from_value(json!({
+            "projects":[{"id":P,"factories":[{"id":F,"strict_source":false}]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    state
+        .dispatch(AppMessage::Factory {
+            project: P,
+            factory: F,
+            action: FactoryAction::SetName {
+                name: "redo".into(),
+            },
+        })
+        .unwrap();
+    state.undo().unwrap();
+    let history = state.history_status();
+    let saved = state.read_snapshot();
+    let dirty = state.dirty_projects.clone();
+    assert!(history.can_redo);
+    let unchanged = state.replace_factory_mechanics(P, F, vec![]).unwrap();
+    assert!(!unchanged.changed && unchanged.commands.is_empty());
+    assert_eq!(state.history_status(), history);
+    assert_eq!(state.dirty_projects, dirty);
+    assert!(saved.is_current(&state));
+    assert!(state.redo().unwrap().changed);
+    assert_eq!(state.read_scope(P, LOCAL).unwrap().name(), "redo");
+
+    assert!(state.apply_auto_plan(P, F, vec![]).unwrap().changed);
+    assert!(state.read_scope(P, LOCAL).unwrap().strict_source());
+    assert!(!state.apply_auto_plan(P, F, vec![]).unwrap().changed);
+}
+
 fn check(state: &RuntimeState, target: AnalysisScope, labels: &[Option<usize>]) {
     let rows = state.read_scope(P, target).unwrap();
     assert_eq!(rows.len(), labels.len());

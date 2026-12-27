@@ -252,17 +252,18 @@ impl Edit<'_> {
     ) -> Result<Outcome, RuntimeError> {
         let target = AnalysisScope::Factory(factory);
         let owner = self.world.owner(project, Some(target))?;
-        let mut outcome = Outcome::solve_factory(project, factory);
-        if !mechanics.is_empty() || !order::<MechanicId>(self.ecs(), owner).is_empty() {
-            let selected = vec![None; mechanics.len()];
-            outcome.created.mechanics =
-                self.replace_selected(owner, mechanics, selected, |id, mechanic| MechanicEntry {
-                    id,
-                    mechanic,
-                    enabled: true,
-                });
-            self.rows_changed(target, owner, true);
+        if mechanics.is_empty() && order::<MechanicId>(self.ecs(), owner).is_empty() {
+            return Ok(Outcome::none());
         }
+        let mut outcome = Outcome::solve_factory(project, factory);
+        let selected = vec![None; mechanics.len()];
+        outcome.created.mechanics =
+            self.replace_selected(owner, mechanics, selected, |id, mechanic| MechanicEntry {
+                id,
+                mechanic,
+                enabled: true,
+            });
+        self.rows_changed(target, owner, true);
         Ok(outcome)
     }
 }
