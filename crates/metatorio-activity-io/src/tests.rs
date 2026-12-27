@@ -89,6 +89,67 @@ fn independent_editors_require_an_unambiguous_loader() {
 }
 
 #[test]
+fn catalog_editor_commits_its_own_revision_without_changing_frozen_replay() {
+    use project::{ActivityCompatibility, pack, read};
+
+    let mut app = App::new();
+    app.provide::<Loaders>(Node::new(
+        DEFAULT_ID,
+        Loader::catalog().with_revision(&["catalog/1", "mine-price/1"]),
+    ));
+    app.provide::<Editor>(Node::new(
+        DEFAULT_ID,
+        Editor::new(|input, fields| {
+            let mut doc: Value = serde_json::from_str(input).unwrap();
+            let price = &mut doc["activities"][0]["cost"];
+            let mut n = price.as_f64().unwrap();
+            fields.number("price", "Mine price", "credits/t", &mut n)?;
+            *price = json!(n);
+            Ok(doc)
+        }),
+    ));
+    let registry = app.try_finish(Loaders::assemble).unwrap();
+    assert!(registry.descriptors()[0].editable);
+    let form = registry
+        .configure(DEFAULT_ID, WASHING.into(), vec![])
+        .unwrap();
+    assert_eq!(form.fields[0].value, "2");
+    let edit = registry
+        .configure(
+            DEFAULT_ID,
+            WASHING.into(),
+            vec![Change {
+                id: "price".into(),
+                value: "3".into(),
+            }],
+        )
+        .unwrap();
+    assert_eq!(edit.fields[0].value, "3");
+    let source = edit.document.unwrap();
+    let preview = edit.preview.unwrap();
+    let revision = preview.revision();
+    let stale = evaluate(WASHING, Mode::Preview, false).unwrap();
+    assert_eq!(
+        pack(&registry, DEFAULT_ID, &source, Some(stale.revision()))
+            .unwrap_err()
+            .code,
+        "stale-preview"
+    );
+    let file = pack(&registry, DEFAULT_ID, &source, Some(revision)).unwrap();
+    let active = read(&file, Some(&registry)).unwrap();
+    assert_eq!(active.state, ActivityCompatibility::Matching);
+    assert_eq!(active.source, source);
+    let replay = read(&file, Some(&Loaders::portable())).unwrap();
+    assert_eq!(replay.state, ActivityCompatibility::Changed);
+    assert_eq!(
+        evaluate(&replay.catalog, Mode::Preview, false)
+            .unwrap()
+            .revision(),
+        revision
+    );
+}
+
+#[test]
 fn invalid_field_declarations_and_cancellation_publish_no_form() {
     use metatorio_solver::control::CancellationToken;
     let token = CancellationToken::default();

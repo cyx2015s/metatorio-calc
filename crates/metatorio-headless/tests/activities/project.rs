@@ -215,6 +215,36 @@ fn replacing_only_the_script_blocks_native_replay_but_keeps_the_original_data() 
 }
 
 #[test]
+fn native_catalog_forms_consult_the_registry_but_portable_operations_stay_offline() {
+    // Both requests must consult the same registry as discovery, even for
+    // "catalog". The portable decoder would instead claim it has no editor.
+    for args in [
+        &["-", "--fields"][..],
+        &["-", "--loader", "catalog", "--set", "rate=3"],
+    ] {
+        assert_eq!(
+            read_failure(run_with_adapters(args, Some(INPUT), BROKEN))["code"],
+            "extension-error"
+        );
+    }
+
+    let frozen = read_success(run_with_adapters(&["-", "--freeze"], Some(INPUT), BROKEN));
+    assert_eq!(frozen, success(&["-", "--freeze"], Some(INPUT)));
+    let packed = run_with_adapters(&["-", "--pack"], Some(INPUT), BROKEN);
+    assert!(packed.status.success(), "{packed:?}");
+    let source = std::str::from_utf8(&packed.stdout).unwrap();
+    let info = success(&["-", "--unpack", "recovery"], Some(source));
+    assert_eq!(info["state"], "matching");
+    assert_eq!(info["source"], INPUT);
+    let replay = read_success(run_with_adapters(
+        &["-", "--from-project", "frozen", "--preview"],
+        Some(source),
+        BROKEN,
+    ));
+    assert_eq!(replay["revision"], info["revision"]);
+}
+
+#[test]
 fn project_replay_requires_fresh_consent_and_cannot_be_redirected() {
     let source = INPUT.replace("\"exact\"", "\"approximate\"");
     let document = success(&["-", "--pack"], Some(&source)).to_string();

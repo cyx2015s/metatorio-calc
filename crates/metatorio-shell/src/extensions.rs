@@ -130,10 +130,12 @@ impl Extensions {
         finish(app, Inspectors::assemble)
     }
 
-    /// Frozen catalogs never need to load an optional script.
+    /// Only the native registration may declare the reserved decoder
+    /// and its revision. An optional script cannot replace it or prevent
+    /// freezing an existing catalogue. Recovery uses Loaders::portable().
     pub fn for_loader(id: &str) -> Result<Loaders, String> {
         if id == loaders::DEFAULT_ID {
-            Ok(Loaders::portable())
+            Self::loaders(std::iter::empty::<PathBuf>())
         } else {
             Self::configured_loaders()
         }
@@ -172,5 +174,21 @@ impl Extensions {
                 compilers: Compilers::assemble(slots)?,
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_catalog_commands_keep_the_bundled_registration() {
+        let bundled = Extensions::bundled().unwrap().loaders;
+        let one = Extensions::for_loader(loaders::DEFAULT_ID).unwrap();
+        let descriptor =
+            |ls: &Loaders| ls.descriptors().into_iter().find(|d| d.is_default).unwrap();
+        assert_eq!(descriptor(&one), descriptor(&bundled));
+        assert!(descriptor(&one).example.is_some());
+        assert!(descriptor(&Loaders::portable()).example.is_none());
     }
 }

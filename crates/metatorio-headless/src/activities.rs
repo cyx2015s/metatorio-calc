@@ -123,7 +123,15 @@ pub(super) fn run(args: Args) -> Result<(), Value> {
         let loaders = Extensions::configured_loaders().map_err(extension_error)?;
         return write_json(&loaders.descriptors());
     }
-    let loaders = Extensions::for_loader(&args.loader).map_err(extension_error)?;
+    // An editor can be registered separately, even on the reserved
+    // catalogue decoder. Resolve forms against the same group as discovery.
+    let editing = args.fields || !args.set.is_empty();
+    let loaders = if editing {
+        Extensions::configured_loaders()
+    } else {
+        Extensions::for_loader(&args.loader)
+    }
+    .map_err(extension_error)?;
     let input = read_input(&args)?;
     if args.pack {
         let document = project::pack(
@@ -135,7 +143,7 @@ pub(super) fn run(args: Args) -> Result<(), Value> {
         .map_err(|e| json!(e))?;
         return write_document(&document);
     }
-    if args.fields || !args.set.is_empty() {
+    if editing {
         let changes = args
             .set
             .iter()
