@@ -1,166 +1,103 @@
-//! An empty cleanup is an observation, not a new transaction. Rates, row
-//! identity and order have identical semantics in ordinary and located lists.
-use metatorio_core::{LocatedMechanic, Location, Mechanic, OrbitalCargoMechanic};
-use metatorio_runtime::{analysis::AnalysisScope, *};
-use std::collections::HashMap;
+//! Use solved rates at the public boundary. Exact synthetic rates, including
+//! missing IDs and sub-tolerance values, are covered in state/cleanup/tests.rs.
+#![cfg(any(
+    feature = "highs",
+    feature = "microlp",
+    feature = "soplex",
+    feature = "clarabel"
+))]
+
+use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::{
+    CleanupAction, FactoryId, MechanicId, ProjectId, Runtime, UniverseId, analysis::AnalysisScope,
+};
+use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
-const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
+const F: AnalysisScope = AnalysisScope::Factory(FactoryId(2));
+const U: AnalysisScope = AnalysisScope::Universe(UniverseId(3));
 
-fn state() -> RuntimeState {
-    let mut factory = FactoryDocument {
-        id: F,
-        ..Default::default()
-    };
-    let mut universe = UniverseDocument {
-        id: U,
-        ..Default::default()
-    };
-    // Reuse the same three row IDs in the two distinct scope namespaces.
-    // Neither sparse component order nor ID sorting is the displayed order.
-    for id in [8, 4, 7].map(MechanicId) {
-        factory.mechanics.push(MechanicEntry {
-            id,
-            enabled: true,
-            mechanic: Mechanic::Recipe(Default::default()),
-        });
-        universe.mechanics.push(UniverseMechanicEntry {
-            id,
-            enabled: true,
-            mechanic: LocatedMechanic::OrbitalDrop(OrbitalCargoMechanic {
-                location: Location::planet("nauvis"),
-                item: "sample".into(),
-            }),
-        });
-    }
-    RuntimeState::new(AppDocument {
-        projects: vec![ProjectDocument {
-            id: P,
-            factories: vec![factory],
-            universes: vec![universe],
-            ..Default::default()
+fn setup() -> Runtime {
+    let recipe = json!({
+        "type":"recipe", "recipe":{"id":"make","quality":"normal"},
+        "machine":{"id":"assembler","quality":"normal"}
+    });
+    let location = json!({"kind":"planet","name":"nauvis"});
+    let local = json!({"type":"local","location":location,"mechanic":recipe});
+    let item = json!({"Item":{"id":"plate","quality":"normal"}});
+    // The two scopes reuse both row IDs. The only usable machine is different.
+    let document = json!({"projects":[{
+        "id":1, "settings":{"all_accessible":true},
+        "factories":[{
+            "id":2,"strict_source":true,
+            "targets":[{"id":10,"flow":item,"amount":1}],
+            "mechanics":[{"id":8,"mechanic":recipe},{"id":4,"enabled":false,"mechanic":recipe}]
         }],
-        ..Default::default()
-    })
-    .unwrap()
-}
-
-fn run(
-    s: &mut RuntimeState,
-    scope: AnalysisScope,
-    action: CleanupAction,
-    rates: [f64; 3],
-) -> DispatchResult {
-    let rates: HashMap<_, _> = [8, 4, 7].map(MechanicId).into_iter().zip(rates).collect();
-    match scope {
-        AnalysisScope::Factory(f) => s.apply_cleanup(P, f, action, &rates),
-        AnalysisScope::Universe(u) => s.apply_universe_cleanup(P, u, action, &rates),
-    }
-    .unwrap()
-}
-
-fn unchanged(s: &mut RuntimeState, scope: AnalysisScope, action: CleanupAction, rates: [f64; 3]) {
-    let before = s.read_snapshot();
-    let first = before.scope(P, scope).unwrap().row_entity(0).unwrap();
-    let enabled = before.world().get::<state::Enabled>(first).unwrap();
-    let status = s.history_status();
-    let dirty = s.dirty_projects.clone();
-    let revision = s.revision;
-    let outcome = run(s, scope, action, rates);
-    assert!(!outcome.changed, "{scope:?} {action:?}");
-    assert!(outcome.commands.is_empty());
-    assert_eq!(s.dirty_projects, dirty);
-    assert_eq!(s.revision, revision);
-    assert_eq!(s.history_status(), status);
-    assert!(before.is_current(s));
-    assert!(std::ptr::eq(
-        enabled,
-        s.world().get::<state::Enabled>(first).unwrap()
-    ));
-    assert_eq!(
-        before.export_document(),
-        s.read_snapshot().export_document()
-    );
+        "universes":[{
+            "id":3,"strict_source":true,
+            "targets":[{"id":11,"flow":{"location":location,"flow":item},"amount":1}],
+            "mechanics":[{"id":8,"enabled":false,"mechanic":local},{"id":4,"mechanic":local}]
+        }]
+    }]});
+    let mut runtime = Runtime::from_document(serde_json::from_value(document).unwrap()).unwrap();
+    let store = PrototypeStore::load(&json!({
+        "item":{"plate":{"stack_size":100}},
+        "quality":{"normal":{"level":0}},
+        "planet":{"nauvis":{}},
+        "recipe":{"make":{"category":"crafting","energy_required":1,
+            "results":[{"type":"item","name":"plate","amount":1}]}},
+        "assembling-machine":{"assembler":{"crafting_categories":["crafting"],"crafting_speed":1,
+            "energy_usage":"0W","energy_source":{"type":"void"}}}
+    }))
+    .unwrap();
+    runtime.install_context("data".into(), store);
+    runtime.set_active_context(Some("data".into()));
+    runtime
 }
 
 #[test]
-fn a_clean_document_and_a_pending_redo_survive_repeated_cleanup() {
-    for scope in [AnalysisScope::Factory(F), AnalysisScope::Universe(U)] {
-        let mut s = state();
-        for action in [
-            CleanupAction::RemoveUnused,
-            CleanupAction::SortBySolutionRate,
-        ] {
-            unchanged(&mut s, scope, action, [2., 2., 1e-12]);
-        }
-        assert!(!s.history_status().can_undo);
-        let owner = s.scope_entity(P, scope).unwrap();
-        let child = s.child_entity(owner, MechanicId(7)).unwrap();
-        let first = run(&mut s, scope, CleanupAction::RemoveUnused, [2., 0., 1e-12]);
-        assert!(first.changed);
-        assert!(first.commands.contains(&RuntimeCommand::Persist {
-            project: P,
-            path: None
-        }));
-        assert!(s.child_entity(owner, MechanicId(4)).is_none());
-        assert_eq!(s.child_entity(owner, MechanicId(7)), Some(child));
-        assert_eq!(
-            s.read_scope(P, AnalysisScope::Factory(F)).unwrap().len(),
-            if matches!(scope, AnalysisScope::Factory(_)) {
-                2
-            } else {
-                3
-            }
-        );
-        assert_eq!(
-            s.read_scope(P, AnalysisScope::Universe(U)).unwrap().len(),
-            if matches!(scope, AnalysisScope::Universe(_)) {
-                2
-            } else {
-                3
-            }
-        );
-        unchanged(&mut s, scope, CleanupAction::RemoveUnused, [2., 0., 1e-12]);
-        let after = s.read_snapshot();
-        s.undo().unwrap();
-        assert!(s.history_status().can_redo);
-        unchanged(
-            &mut s,
-            scope,
-            CleanupAction::SortBySolutionRate,
-            [2., 2., 1e-12],
-        );
-        assert!(s.redo().unwrap().changed);
-        assert_eq!(s.read_snapshot().export_document(), after.export_document());
-    }
-}
-
-#[test]
-fn order_is_scoped_stable_and_checked_against_the_published_rows() {
-    for scope in [AnalysisScope::Factory(F), AnalysisScope::Universe(U)] {
-        let mut s = state();
-        let owner = s.scope_entity(P, scope).unwrap();
-        let child = s.child_entity(owner, MechanicId(7)).unwrap();
-        let rates = [0., 0., 1.];
-        assert!(run(&mut s, scope, CleanupAction::SortBySolutionRate, rates).changed);
-        let ids: Vec<_> = s
+fn pending_cleanup_is_scoped_to_its_solved_rows_and_rejects_stale_evidence() {
+    let mut runtime = setup();
+    let prepare = |runtime: &Runtime, scope| {
+        runtime
+            .analysis_task(P, scope)
+            .unwrap()
+            .resolve()
+            .unwrap()
+            .prepare_cleanup(CleanupAction::RemoveUnused)
+            .unwrap()
+    };
+    let ids = |runtime: &Runtime, scope| {
+        runtime
+            .state
             .read_scope(P, scope)
             .unwrap()
             .rows()
-            .map(|r| r.id.0)
-            .collect();
-        assert_eq!(ids, [7, 8, 4]);
-        assert_eq!(s.child_entity(owner, MechanicId(7)), Some(child));
-        unchanged(&mut s, scope, CleanupAction::SortBySolutionRate, rates);
-        s.undo().unwrap();
-        unchanged(
-            &mut s,
-            scope,
-            CleanupAction::SortBySolutionRate,
-            [1., 1., 0.],
-        );
-        assert!(s.redo().unwrap().changed);
-        unchanged(&mut s, scope, CleanupAction::SortBySolutionRate, rates);
+            .map(|row| row.id)
+            .collect::<Vec<_>>()
+    };
+    let factory = prepare(&runtime, F);
+    let stale = prepare(&runtime, F);
+    let universe = prepare(&runtime, U);
+    let (change, protected) = factory.apply(&mut runtime).unwrap();
+    assert!(change.changed);
+    assert_eq!(protected, None);
+    assert_eq!(ids(&runtime, F), [MechanicId(8)]);
+    assert_eq!(ids(&runtime, U), [MechanicId(8), MechanicId(4)]);
+    let checkpoint = runtime.state.read_snapshot();
+    assert!(stale.apply(&mut runtime).is_err());
+    assert!(checkpoint.is_current(&runtime.state));
+
+    let (change, protected) = universe.apply(&mut runtime).unwrap();
+    assert!(change.changed);
+    assert_eq!(protected, None);
+    assert_eq!(ids(&runtime, F), [MechanicId(8)]);
+    assert_eq!(ids(&runtime, U), [MechanicId(4)]);
+    for scope in [F, U] {
+        let before = runtime.state.read_snapshot();
+        let (repeat, _) = prepare(&runtime, scope).apply(&mut runtime).unwrap();
+        assert!(!repeat.changed);
+        assert!(repeat.commands.is_empty());
+        assert!(before.is_current(&runtime.state));
     }
 }

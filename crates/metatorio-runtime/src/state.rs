@@ -352,27 +352,6 @@ impl RuntimeState {
         edit.commit_edit(outcome, "自动规划", store)
     }
 
-    /// 求解后清理回写：按每机制用量删减/重排机制（同样走 reducer 收尾）。
-    ///
-    /// - `RemoveUnused` 仅移除用量严格为零且不支撑温度约束的机制。微小正负荷仍可能是必需的。
-    /// - `SortBySolutionRate`：按用量从大到小重排。
-    pub fn apply_cleanup(
-        &mut self,
-        project: ProjectId,
-        factory: FactoryId,
-        action: CleanupAction,
-        used: &HashMap<MechanicId, f64>,
-    ) -> Result<DispatchResult, RuntimeError> {
-        self.apply_cleanup_retaining(
-            project,
-            AnalysisScope::Factory(factory),
-            action,
-            used,
-            &[],
-            None,
-        )
-    }
-
     /// 关闭（从工作区移除）一个项目（`RuntimeCommand::CloseProject` 的回写）。
     pub fn close_project(&mut self, project: ProjectId) -> Result<DispatchResult, RuntimeError> {
         let mut edit = self.transaction();
@@ -461,18 +440,7 @@ impl RuntimeState {
         edit.commit(Outcome::solve_all_if(changed, project_id), "默认里程碑")
     }
 
-    /// 整体替换「枚举插件」列表（"使用最佳插件"等批量操作）。
-    ///
-    /// 走 `finish`：枚举列表决定自动规划为每条机制枚举哪些插件组合，因此需要
-    /// 递增 revision、标记脏项目、落盘并重解项目内全部工厂。
-    pub fn replace_enumerated_modules(
-        &mut self,
-        project_id: ProjectId,
-        modules: Vec<metatorio_core::IdWithQuality>,
-    ) -> Result<DispatchResult, RuntimeError> {
-        self.replace_enumerated_modules_checked(project_id, modules, None)
-    }
-
+    /// 提交已按项目原型与品质校验的最佳插件列表。
     pub(crate) fn replace_enumerated_modules_checked(
         &mut self,
         project_id: ProjectId,
@@ -511,22 +479,6 @@ impl RuntimeState {
             Outcome::solve_if(applied.changed, project, AnalysisScope::Universe(universe));
         outcome.created.mechanics = applied.created;
         edit.commit_edit(outcome, "宇宙自动规划", store)
-    }
-    pub fn apply_universe_cleanup(
-        &mut self,
-        project: ProjectId,
-        universe: crate::UniverseId,
-        action: CleanupAction,
-        used: &HashMap<MechanicId, f64>,
-    ) -> Result<DispatchResult, RuntimeError> {
-        self.apply_cleanup_retaining(
-            project,
-            AnalysisScope::Universe(universe),
-            action,
-            used,
-            &[],
-            None,
-        )
     }
 }
 impl RuntimeState {
@@ -2532,7 +2484,14 @@ mod tests {
 
         let before = state.revision;
         let outcome = state
-            .apply_cleanup(project, factory, CleanupAction::RemoveUnused, &used)
+            .apply_cleanup_retaining(
+                project,
+                AnalysisScope::Factory(factory),
+                CleanupAction::RemoveUnused,
+                &used,
+                &[],
+                None,
+            )
             .unwrap();
         assert_eq!(state.revision, before + 1);
         let remaining = row_ids(factory_rows(&state, project, factory));
@@ -2552,7 +2511,14 @@ mod tests {
         );
 
         let outcome = state
-            .apply_cleanup(project, factory, CleanupAction::SortBySolutionRate, &used)
+            .apply_cleanup_retaining(
+                project,
+                AnalysisScope::Factory(factory),
+                CleanupAction::SortBySolutionRate,
+                &used,
+                &[],
+                None,
+            )
             .unwrap();
         assert!(outcome.changed);
         let reordered = row_ids(factory_rows(&state, project, factory));

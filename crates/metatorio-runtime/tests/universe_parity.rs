@@ -271,24 +271,38 @@ fn stale_universe_snapshot_rejects_writeback_but_ignores_unrelated_factory_chang
 }
 
 #[test]
-fn universe_cleanup_is_one_undoable_commit_and_keeps_tiny_support() {
+fn universe_cleanup_is_one_undoable_commit_with_the_solved_machine() {
+    let source = json!({"type":"local","location":location(),"mechanic":local()});
     let mut runtime = setup(
         json!({"id":2}),
-        json!({"id":3,"mechanics":[{"id":20,"mechanic":{"type":"local","location":location(),"mechanic":local()}},{"id":21,"mechanic":{"type":"local","location":location(),"mechanic":local()}}]}),
+        json!({
+            "id":3, "strict_source":true,
+            "mechanics":[{"id":20,"mechanic":source},{"id":21,"enabled":false,"mechanic":source}],
+            "targets":[{"id":22,"flow":{"location":location(),"flow":{"Item":{"id":"plate","quality":"normal"}}},"amount":1}],
+            "external_inputs":[
+                {"id":23,"flow":{"location":location(),"flow":{"Item":{"id":"ore","quality":"normal"}}},"penalty":0},
+                {"id":24,"flow":{"location":location(),"flow":"Electricity"},"penalty":0}
+            ]
+        }),
     );
     let before = runtime.state.read_snapshot();
     let revision = runtime.state.revision;
-    runtime
-        .state
-        .apply_universe_cleanup(
-            ProjectId(1),
-            UniverseId(3),
-            metatorio_runtime::message::CleanupAction::RemoveUnused,
-            &[(metatorio_runtime::MechanicId(20), 1e-12)]
-                .into_iter()
-                .collect(),
-        )
+    let plan = runtime
+        .analysis_snapshot(ProjectId(1), AnalysisScope::Universe(UniverseId(3)))
+        .unwrap()
+        .prepare_cleanup(metatorio_runtime::message::CleanupAction::RemoveUnused)
         .unwrap();
+    let (result, witnesses) = plan.apply(&mut runtime).unwrap();
+    assert!(result.changed);
+    assert_eq!(witnesses, None);
+    assert!(
+        result
+            .commands
+            .contains(&RuntimeCommand::RecomputeUniverse {
+                project: ProjectId(1),
+                universe: UniverseId(3),
+            })
+    );
     assert_eq!(runtime.state.revision, revision + 1);
     let rows = universe_rows(&runtime);
     assert_eq!(rows.len(), 1);

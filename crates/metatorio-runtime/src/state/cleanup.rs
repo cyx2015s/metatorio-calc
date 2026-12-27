@@ -5,6 +5,9 @@
 use super::*;
 use std::collections::HashSet;
 
+#[cfg(test)]
+mod tests;
+
 struct Cleanup<'a> {
     action: CleanupAction,
     used: &'a HashMap<MechanicId, f64>,
@@ -41,6 +44,8 @@ impl Cleanup<'_> {
 }
 
 impl RuntimeState {
+    /// Internal row operation for PreparedCleanup::apply. Usage alone cannot
+    /// prove deletion safe: a zero-load row may supply a temperature boundary.
     pub(crate) fn apply_cleanup_retaining(
         &mut self,
         project: ProjectId,
