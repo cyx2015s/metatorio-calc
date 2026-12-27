@@ -1,7 +1,8 @@
 //! Bounded mutations on the unpublished World. Tables own their children.
-//! Only importing a new tree visits all rows in its subtree.
+//! Detached settings write one column. Publication compares shared project
+//! defaults once, then checks ownership and effective changes in each scope.
 use super::*;
-use crate::settings::{Setting, SettingField};
+use crate::settings::{Setting, SettingField, live_changes};
 use rows::{CatalogId, Constraints};
 
 impl DocumentWorld {
@@ -225,11 +226,10 @@ impl Edit<'_> {
     pub(in crate::state) fn flush_settings(&mut self, p: ProjectId) -> Result<(), RuntimeError> {
         let old = self.state.world();
         let project = self.world.owner(p, None)?;
-        let fields = builtin_settings();
         let w = &mut self.world.w;
-        let (_, defaults) = fields.component_changes(old, w, project)?;
+        let (_, defaults) = live_changes(old, w, project, None)?;
         let mut any = !defaults.is_empty();
-        for change in defaults {
+        for change in &defaults {
             set_default_revision(w, project, change.key, self.rev);
         }
         let scopes = nodes::<FactoryId>(w, project)
@@ -240,7 +240,7 @@ impl Edit<'_> {
             if !old.contains(id) {
                 continue;
             }
-            let (stored, changes) = fields.component_changes(old, w, id)?;
+            let (stored, changes) = live_changes(old, w, id, Some((project, &defaults)))?;
             if changes.is_empty() {
                 continue;
             }

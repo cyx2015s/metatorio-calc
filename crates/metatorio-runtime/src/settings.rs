@@ -22,8 +22,8 @@ mod inspection;
 pub use inspection::{InspectionControl, InspectionRegistry, InspectionSettings};
 mod registry;
 pub(crate) mod wire;
-pub(crate) use registry::validate as validate_field;
 pub use registry::{SettingRegistry, builtin_settings};
+pub(crate) use registry::{live_changes, validate as validate_field};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ResolvedSettings {
@@ -351,9 +351,6 @@ impl LocalSettings {
             Ok(index) => self.0[index] = value,
             Err(index) => self.0.insert(index, value),
         }
-    }
-    pub(crate) fn inherit(&mut self, fields: &[SettingKey]) {
-        self.0.retain(|v| !fields.contains(&v.key()));
     }
     pub fn resolve(&self, project: &ProjectDocument) -> ResolvedSettings {
         let mut result = ResolvedSettings {

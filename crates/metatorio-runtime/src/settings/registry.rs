@@ -70,16 +70,43 @@ impl SettingRegistry {
         Ok(())
     }
 
-    pub(crate) fn capture(
-        &self,
-        key: SettingKey,
-        settings: &ResolvedSettings,
-    ) -> Result<SettingValue, RuntimeError> {
-        let field = self
-            .binding(key.name())
+    fn registered(&self, key: SettingKey) -> Result<&'static dyn Column, RuntimeError> {
+        self.binding(key.name())
             .filter(|v| v.1 == key)
-            .ok_or_else(|| unknown(key))?;
-        Ok(field.0.capture(settings))
+            .map(|v| v.0)
+            .ok_or_else(|| unknown(key))
+    }
+
+    /// Only a newly detached field needs a value. A scope already owning
+    /// the field keeps its own copy, including an explicit null or empty list.
+    pub(crate) fn inherited_snapshot(
+        &self,
+        w: &World,
+        id: Entity,
+        key: SettingKey,
+    ) -> Result<Option<SettingValue>, RuntimeError> {
+        let field = self.registered(key)?;
+        if field.owns(w, id) {
+            return Ok(None);
+        }
+        field.snapshot(w, id).map(Some)
+    }
+
+    /// A committed scope and its parent are already linked. Resetting
+    /// selected fields neither copies nor rewrites other owned lists.
+    pub(crate) fn inherit(
+        &self,
+        w: &mut World,
+        id: Entity,
+        keys: &[SettingKey],
+    ) -> Result<(), RuntimeError> {
+        let Some(Owner::Scope(parent)) = w.get::<Owner>(id).cloned() else {
+            return Err(invalid_owner());
+        };
+        for &key in keys {
+            self.registered(key)?.write_scope(w, id, parent, None);
+        }
+        Ok(())
     }
 
     pub(crate) fn validate_layer(&self, layer: &LocalSettings) -> Result<(), RuntimeError> {
@@ -269,12 +296,35 @@ impl SettingRegistry {
         b: &World,
         id: Entity,
     ) -> Result<(bool, Vec<SettingChange>), RuntimeError> {
+        self.changes(a, b, id, false, None)
+    }
+
+    fn changes(
+        &self,
+        a: &World,
+        b: &World,
+        id: Entity,
+        live: bool,
+        inherited: Option<&[SettingChange]>,
+    ) -> Result<(bool, Vec<SettingChange>), RuntimeError> {
         let mut stored = false;
         let mut changes = Vec::new();
         for &Binding(field, key) in &self.keys {
             let owns = field.owns(b, id);
             let ownership_changed = field.owns(a, id) != owns;
-            let value_changed = field.different(a, b, id)?;
+            // Both links must resolve to the very same pair of project
+            // payloads we already compared. An ownership transition may
+            // still have an equal value, so always compare it directly.
+            let value_changed = if !owns
+                && !ownership_changed
+                && let Some(defaults) = inherited
+            {
+                defaults
+                    .iter()
+                    .any(|change| change.key == key && change.value_changed)
+            } else {
+                field.different(a, b, id, live)?
+            };
             if ownership_changed || value_changed {
                 stored |= ownership_changed || owns;
                 changes.push(SettingChange {
@@ -312,6 +362,25 @@ impl SettingRegistry {
             .iter()
             .all(|Binding(field, key)| !key.impact().planning() || field.same_resolved(a, b))
     }
+}
+
+/// Only the editor's validated built-ins are immutable and reflexive.
+/// Raw Worlds and extension values (e.g. NaN or a custom PartialEq) use
+/// the public component_changes comparison, including on shared payloads.
+pub(crate) fn live_changes(
+    a: &World,
+    b: &World,
+    id: Entity,
+    defaults: Option<(Entity, &[SettingChange])>,
+) -> Result<(bool, Vec<SettingChange>), RuntimeError> {
+    // A live scope inherits every non-owned field from its one project.
+    // Only the final publication pass has computed that project's diff.
+    let inherited = defaults.and_then(|(parent, changes)| {
+        let source = Owner::Scope(parent);
+        (a.get::<Owner>(id) == Some(&source) && b.get::<Owner>(id) == Some(&source))
+            .then_some(changes)
+    });
+    builtin_settings().changes(a, b, id, true, inherited)
 }
 
 fn unknown(key: SettingKey) -> RuntimeError {
@@ -381,9 +450,9 @@ pub(super) trait Column: Sync + Send {
     ) -> Result<(), RuntimeError>;
     fn equal(&self, a: &SettingValue, b: &SettingValue) -> bool;
     fn matches_owned(&self, world: &World, entity: Entity, value: &SettingValue) -> bool;
-    fn different(&self, a: &World, b: &World, id: Entity) -> Result<bool, RuntimeError>;
+    fn different(&self, a: &World, b: &World, id: Entity, live: bool)
+    -> Result<bool, RuntimeError>;
     fn same_resolved(&self, a: &ResolvedSettings, b: &ResolvedSettings) -> bool;
-    fn capture(&self, value: &ResolvedSettings) -> SettingValue;
     fn apply(&self, v: &SettingValue, out: &mut ResolvedSettings);
     fn owns(&self, world: &World, entity: Entity) -> bool;
     fn write_default(
@@ -464,8 +533,16 @@ impl<F: SettingField> Column for Typed<F> {
         }
         check
     }
-    fn different(&self, a: &World, b: &World, id: Entity) -> Result<bool, RuntimeError> {
-        Ok(Setting::<F>::resolve(a, id)? != Setting::<F>::resolve(b, id)?)
+    fn different(
+        &self,
+        a: &World,
+        b: &World,
+        id: Entity,
+        live: bool,
+    ) -> Result<bool, RuntimeError> {
+        let before = Setting::<F>::shared(a, id)?;
+        let after = Setting::<F>::shared(b, id)?;
+        Ok(!(live && Arc::ptr_eq(before, after)) && before.as_ref() != after.as_ref())
     }
     fn equal(&self, a: &SettingValue, b: &SettingValue) -> bool {
         a.typed::<F>() == b.typed::<F>()
@@ -485,22 +562,6 @@ impl<F: SettingField> Column for Typed<F> {
                 a.extensions.get(key) == b.extensions.get(key)
             }
         }
-    }
-    fn capture(&self, v: &ResolvedSettings) -> SettingValue {
-        let value = match F::DEFINITION.origin {
-            Origin::Builtin { read, .. } => read(&v.settings, &v.planning).clone(),
-            Origin::Extension(default) => {
-                if let Some(value) = v
-                    .extensions
-                    .get(SettingKey::of::<F>())
-                    .filter(|v| v.get::<F>().is_some())
-                {
-                    return value.clone();
-                }
-                default()
-            }
-        };
-        SettingValue::new::<F>(value)
     }
     fn apply(&self, v: &SettingValue, out: &mut ResolvedSettings) {
         Self::project(v.typed::<F>(), || v.clone(), out)

@@ -59,7 +59,7 @@ impl RuntimeState {
     }
 }
 
-use crate::settings::{Setting, builtin_settings};
+use crate::settings::{Setting, builtin_settings, live_changes};
 use metatorio_ecs::{Entity, World};
 
 impl Edit<'_> {
@@ -96,28 +96,42 @@ impl Edit<'_> {
                 Site::Live(self.ecs_mut(), id).apply(&action, store)?;
             }
             SettingAction::Localize { fields: keys } => {
-                let active = self.world.resolve(project, Some(target), store)?;
-                let prior = fields.overrides(self.ecs(), id)?;
                 for key in keys {
-                    if !prior.contains(key) {
-                        let value = fields.capture(key, &active)?;
-                        fields.write_value(self.ecs_mut(), id, &value)?;
+                    let Some(mut value) = fields.inherited_snapshot(self.ecs(), id, key)? else {
+                        continue;
+                    };
+                    // An inherited ceiling may have been raised by another
+                    // scope in an old file. Detach the displayed value.
+                    if key == fields::QualityLimit::KEY
+                        && let Some(store) = store
+                        && let Some(limit) = self.shared_quality_floor(project, store)?
+                    {
+                        value = SettingValue::new::<fields::QualityLimit>(Some(limit));
                     }
+                    // Even if stored on a legacy project, the inherited
+                    // value must be valid before it can become a new override.
+                    fields.write_value(self.ecs_mut(), id, &value)?;
                 }
             }
             SettingAction::Inherit { fields: keys } => {
-                let parent = self.world.owner(project, None)?;
-                let mut layer = fields.overrides(self.ecs(), id)?;
-                layer.inherit(&keys);
-                fields.write_scope(self.ecs_mut(), id, parent, &layer)?;
+                fields.inherit(self.ecs_mut(), id, &keys)?;
             }
         }
         self.local_changes(project, id)
     }
 
+    fn shared_quality_floor(
+        &self,
+        p: ProjectId,
+        store: &PrototypeStore,
+    ) -> Result<Option<String>, RuntimeError> {
+        let order = store.quality_order();
+        let level = self.world.increases(p, order)?.shared;
+        Ok((level > 0).then(|| order[level].clone()))
+    }
+
     fn local_changes(&mut self, p: ProjectId, id: Entity) -> Result<Outcome, RuntimeError> {
-        let (_, changes) =
-            builtin_settings().component_changes(self.state.world(), self.ecs(), id)?;
+        let (_, changes) = live_changes(self.state.world(), self.ecs(), id, None)?;
         if changes.is_empty() {
             return Ok(Outcome::none());
         }
@@ -157,12 +171,8 @@ impl Edit<'_> {
         if key == fields::QualityLimit::KEY
             && let Some(store) = store
         {
-            let level = self.world.increases(p, store.quality_order())?.shared;
-            if level > 0 {
-                self.set_default::<fields::QualityLimit>(
-                    p,
-                    Some(store.quality_order()[level].clone()),
-                )?;
+            if let Some(limit) = self.shared_quality_floor(p, store)? {
+                self.set_default::<fields::QualityLimit>(p, Some(limit))?;
             }
             changed = self.setting::<fields::QualityLimit>(p, None)?
                 != self.state.setting::<fields::QualityLimit>(p, None)?;

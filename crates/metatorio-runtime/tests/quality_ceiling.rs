@@ -556,6 +556,37 @@ fn offline_row_history_tracks_only_its_effective_quality_owner() {
 }
 
 #[test]
+fn localize_freezes_only_the_visible_shared_ceiling() {
+    for target in [Scope::Factory(F), Scope::Universe(U)] {
+        for (online, local) in [(true, false), (false, false), (true, true)] {
+            // The rare machine is in another universe. Its ceiling is
+            // shared only with a loaded catalog and an inherited limit.
+            let mut r = implicit_runtime(true, local);
+            if online {
+                r.install_context("game".into(), game());
+            }
+            let key = fields::QualityLimit::KEY;
+            let receipt = r
+                .dispatch(AppMessage::Settings {
+                    project: P,
+                    target,
+                    action: SettingAction::Localize {
+                        fields: vec![fields::TimeScale::KEY, key, key],
+                    },
+                })
+                .unwrap();
+            assert!(receipt.changed);
+            let scope = r.state().read_scope(P, target).unwrap();
+            assert!(scope.local_fields().any(|k| k == key));
+            assert_eq!(
+                scope.setting::<fields::QualityLimit>().unwrap().as_deref(),
+                (online && !local).then_some("rare")
+            );
+        }
+    }
+}
+
+#[test]
 fn display_edits_do_not_persist_an_implicit_floor_in_another_scope() {
     for local in [false, true] {
         let mut r = implicit_runtime(true, local);

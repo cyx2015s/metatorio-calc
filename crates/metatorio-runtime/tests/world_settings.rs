@@ -336,6 +336,30 @@ impl SettingField for StressLimit {
 }
 
 #[test]
+fn raw_world_comparison_preserves_partial_eq_even_for_a_shared_nan() {
+    let mut registry = builtin_settings().clone();
+    registry.register::<StressLimit>().unwrap();
+    let mut w = World::default();
+    let owner = w.spawn();
+    let p = project();
+    registry
+        .write_project(&mut w, owner, &p.settings, &p.planning)
+        .unwrap();
+    // External users of component_changes can build unchecked Worlds.
+    // Both the raw built-in and the plugin retain the usual NaN != NaN.
+    w.insert_linked(owner, Setting::<StressLimit>::own(f64::NAN));
+    w.insert_linked(owner, Setting::<fields::MiningProductivity>::own(f64::NAN));
+    let (stored, changes) = registry.component_changes(&w, &w.clone(), owner).unwrap();
+    assert!(stored);
+    assert_eq!(changes.len(), 2);
+    assert!(
+        changes
+            .iter()
+            .all(|d| d.value_changed && !d.ownership_changed)
+    );
+}
+
+#[test]
 fn independent_plugin_field_requires_explicit_registration() {
     let mut r = builtin_settings().clone();
     let value = r#"[{"field":"demo.stress_limit","value":20.5}]"#;
@@ -578,6 +602,64 @@ fn foreign_settings_are_rejected_before_an_import_starts() {
         assert_eq!(state.project_rows().len(), 2);
         state.import_projects(initial.clone()).unwrap();
         assert_eq!(state.project_rows().nth(2).unwrap().id().0, 3);
+    }
+}
+
+#[test]
+fn resetting_and_detaching_fields_reject_unregistered_keys_atomically() {
+    use metatorio_runtime::{
+        AppMessage, FactoryId, ProjectId, RuntimeState, SettingAction, UniverseId,
+        analysis::AnalysisScope,
+    };
+    let mut state = RuntimeState::new(
+        serde_json::from_value(json!({"projects":[{
+            "id":1, "factories":[{"id":2}], "universes":[{"id":3}]
+        }]}))
+        .unwrap(),
+    )
+    .unwrap();
+    for target in [
+        AnalysisScope::Factory(FactoryId(2)),
+        AnalysisScope::Universe(UniverseId(3)),
+    ] {
+        let issue = |action| AppMessage::Settings {
+            project: ProjectId(1),
+            target,
+            action,
+        };
+        let keys = vec![fields::TimeScale::KEY, StressLimit::KEY];
+        let before = state.read_snapshot();
+        let error = state
+            .dispatch(issue(SettingAction::Localize {
+                fields: keys.clone(),
+            }))
+            .unwrap_err();
+        assert!(error.to_string().contains("demo.stress_limit"));
+        assert!(before.is_current(&state));
+        assert!(
+            state
+                .dispatch(issue(SettingAction::Localize {
+                    fields: vec![fields::TimeScale::KEY]
+                }))
+                .unwrap()
+                .changed
+        );
+        let after = state.read_snapshot();
+        let error = state
+            .dispatch(issue(SettingAction::Inherit { fields: keys }))
+            .unwrap_err();
+        assert!(error.to_string().contains("demo.stress_limit"));
+        assert!(after.is_current(&state));
+        state.undo().unwrap();
+        state.redo().unwrap();
+        assert!(
+            state
+                .dispatch(issue(SettingAction::Inherit {
+                    fields: vec![fields::TimeScale::KEY]
+                }))
+                .unwrap()
+                .changed
+        );
     }
 }
 

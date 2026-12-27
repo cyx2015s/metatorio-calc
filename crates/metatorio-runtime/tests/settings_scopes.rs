@@ -164,6 +164,68 @@ fn every_field_can_be_detached_and_reattached_without_invalidating_unchanged_lps
 }
 
 #[test]
+fn localizing_a_list_shares_its_snapshot_until_either_side_is_edited() {
+    use fields::InfiniteLevels;
+    let keys = [
+        InfiniteLevels::KEY,
+        fields::TimeScale::KEY,
+        InfiniteLevels::KEY,
+    ];
+    for target in [A, U] {
+        let mut r = setup();
+        r.dispatch(project(tech(7))).unwrap();
+        let before = r.state().read_snapshot();
+        let saved = before
+            .project(P)
+            .unwrap()
+            .setting::<InfiniteLevels>()
+            .unwrap();
+        let receipt = r.dispatch(localize(target, &keys)).unwrap();
+        assert!(receipt.changed && requests(&receipt).is_empty());
+        assert!(std::ptr::eq(saved, setting::<InfiniteLevels>(&r, target)));
+        assert!(!r.dispatch(localize(target, &keys)).unwrap().changed);
+
+        r.dispatch(project(tech(8))).unwrap();
+        assert!(std::ptr::eq(saved, setting::<InfiniteLevels>(&r, target)));
+        assert_eq!(saved[0].level, 7);
+        assert_eq!(setting::<InfiniteLevels>(&r, B)[0].level, 8);
+        r.dispatch(edit(target, tech(9))).unwrap();
+        assert_eq!(setting::<InfiniteLevels>(&r, target)[0].level, 9);
+        assert_eq!(saved[0].level, 7);
+        r.undo().unwrap();
+        assert!(std::ptr::eq(saved, setting::<InfiniteLevels>(&r, target)));
+        r.redo().unwrap();
+        assert_eq!(setting::<InfiniteLevels>(&r, target)[0].level, 9);
+
+        r.dispatch(inherit(target, &[InfiniteLevels::KEY])).unwrap();
+        assert!(std::ptr::eq(
+            setting::<InfiniteLevels>(&r, B),
+            setting::<InfiniteLevels>(&r, target)
+        ));
+        assert_eq!(
+            r.state()
+                .read_scope(P, target)
+                .unwrap()
+                .local_fields()
+                .collect::<Vec<_>>(),
+            [fields::TimeScale::KEY]
+        );
+    }
+}
+
+#[test]
+fn localize_still_validates_a_repairable_legacy_default_atomically() {
+    let mut doc = setup().state().read_snapshot().export_document();
+    doc.projects[0].planning.alternative_count = 0;
+    let mut r = Runtime::from_document(doc).unwrap();
+    let before = r.state().read_snapshot();
+    let keys = [fields::TimeScale::KEY, fields::AlternativeCount::KEY];
+    assert!(r.dispatch(localize(A, &keys)).is_err());
+    assert!(before.is_current(r.state()));
+    assert!(r.dispatch(localize(A, &keys[..1])).unwrap().changed);
+}
+
+#[test]
 fn local_fields_are_atomic_and_cannot_smuggle_project_commands() {
     let mut r = setup();
     let initial = r.state().clone();
@@ -328,6 +390,58 @@ fn old_commands_and_field_writes_commit_the_same_state_including_undo_and_access
             .as_deref(),
         Some("rare")
     );
+}
+
+#[test]
+fn published_scope_versions_match_full_field_comparisons() {
+    let mut r = setup();
+    let solve = fields::InfiniteLevels::KEY;
+    let plan = fields::AlternativeCount::KEY;
+    let display = fields::TimeScale::KEY;
+    for message in [
+        localize(A, &[solve, display]),
+        localize(U, &[plan]),
+        project(tech(3)),
+        project(ProjectAction::Planning(
+            PlanningAction::SetAlternativeCount { count: 23 },
+        )),
+        project(ProjectAction::SetTimeScale {
+            time_scale: TimeScale::Hours,
+        }),
+        inherit(A, &[solve]),
+        localize(B, &[solve, plan]),
+        edit(U, tech(8)),
+        project(tech(8)),           // same as the local value on U
+        inherit(U, &[solve, plan]), // one equal and one different effective value
+        project(tech(9)),
+    ] {
+        let previous = r.state().read_snapshot();
+        let result = r.dispatch(message).unwrap();
+        assert!(result.changed);
+        for scope in [A, B, U] {
+            let old = previous.scope(P, scope).unwrap();
+            let new = r.state().read_scope(P, scope).unwrap();
+            assert_eq!(old.entity(), new.entity());
+            // The public registry walks the actual links in both Worlds,
+            // without shortcuts based on the project's unpublished diff.
+            let (_, changes) = settings::builtin_settings()
+                .component_changes(previous.world(), r.state().world(), new.entity())
+                .unwrap();
+            let stamp = |prior, changed| if changed { result.revision } else { prior };
+            let solve = changes.iter().any(|v| v.value_changed && v.impact.solve());
+            let plan = changes
+                .iter()
+                .any(|v| v.value_changed && v.impact.planning());
+            assert_eq!(
+                new.inputs_version(),
+                stamp(old.inputs_version(), !changes.is_empty())
+            );
+            assert_eq!(new.solve_version(), stamp(old.solve_version(), solve));
+            assert_eq!(new.planning_version(), stamp(old.planning_version(), plan));
+            // Runtime::finish schedules changes to planning inputs too.
+            assert_eq!(requests(&result).contains(&scope), plan);
+        }
+    }
 }
 
 #[test]
