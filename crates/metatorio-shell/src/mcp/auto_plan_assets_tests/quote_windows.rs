@@ -3,11 +3,15 @@ use super::*;
 use crate::app;
 use metatorio_runtime::{
     AppDocument, RuntimeState,
-    analysis::{AnalysisRequest, AnalysisResult},
+    analysis::{AnalysisQuery, AnalysisRequest, AnalysisResult},
 };
 
 fn catalog() -> PrototypeStore {
-    let modules = (0..7)
+    press(7, 8)
+}
+
+fn press(kinds: usize, slots: usize) -> PrototypeStore {
+    let modules = (0..kinds)
         .map(|i| {
             (
                 format!("speed{i}"),
@@ -23,7 +27,7 @@ fn catalog() -> PrototypeStore {
         "planet":{"nauvis":{}},
         "module":modules,
         "assembling-machine":{"press":{"crafting_speed":1,"crafting_categories":["pressing"],
-            "module_slots":8,"allowed_effects":["speed"],"allowed_module_categories":["speed"],
+            "module_slots":slots,"allowed_effects":["speed"],"allowed_module_categories":["speed"],
             "energy_usage":"0W","energy_source":{"type":"void"}}},
         "recipe":{"stamp":{"enabled":true,"category":"pressing","energy_required":1,
             "ingredients":[],"results":[{"type":"item","name":"sample","amount":1}]}}
@@ -32,6 +36,10 @@ fn catalog() -> PrototypeStore {
 }
 
 fn fixture() -> (MetatorioMcp, AnalysisRequest) {
+    fixture_with(7, 8)
+}
+
+fn fixture_with(kinds: usize, slots: usize) -> (MetatorioMcp, AnalysisRequest) {
     let state = AppState::default();
     let item = json!({"Item":{"id":"sample","quality":"normal"}});
     let mut doc: AppDocument = serde_json::from_value(json!({
@@ -43,12 +51,12 @@ fn fixture() -> (MetatorioMcp, AnalysisRequest) {
         }]
     }))
     .unwrap();
-    doc.projects[0].planning.enumerate_modules = (0..7)
+    doc.projects[0].planning.enumerate_modules = (0..kinds)
         .map(|i| metatorio_core::IdWithQuality::new(format!("speed{i}"), "normal"))
         .collect();
     {
         let mut runtime = state.runtime.lock().unwrap();
-        runtime.install_context("quoted".into(), catalog());
+        runtime.install_context("quoted".into(), press(kinds, slots));
         runtime.set_active_context(Some("quoted".into()));
         runtime.state = RuntimeState::with_document_and_inspectors(
             doc,
@@ -70,7 +78,16 @@ fn fixture() -> (MetatorioMcp, AnalysisRequest) {
 
 #[tokio::test]
 async fn desktop_and_mcp_quote_the_same_physical_rows_and_release_the_basis() {
-    let (mcp, request) = fixture();
+    shared_windows(false).await;
+    shared_windows(true).await;
+}
+
+async fn shared_windows(candidates: bool) {
+    let (mcp, mut request) = fixture();
+    if candidates {
+        request.candidates = true;
+        request.query = AnalysisQuery::RecipeLoss;
+    }
     let host = &mcp.host;
     let initial = app::analyze_factory(host, "desktop".into(), request.clone())
         .await
@@ -79,11 +96,31 @@ async fn desktop_and_mcp_quote_the_same_physical_rows_and_release_the_basis() {
         panic!()
     };
     let w = first.quote_window.unwrap();
+    assert_eq!(first.quotes, !candidates);
     // C(15, 7). All seven module identities have exactly the same effect.
     assert_eq!(w.total, 6435);
     assert_eq!(w.offset, 0);
     assert_eq!(w.limit, first.recipes.len());
     assert!(w.limit < w.total);
+    if candidates {
+        // This small family takes the direct LP path even though its
+        // report needs two windows. The number of windows is independent.
+        assert!(initial.variables >= w.total);
+        // There is no collision box in this legacy dump. A machine costs
+        // the established 16 tiles, even though its load is just 2/9.
+        assert!((first.cost - 16. * 2. / 9.).abs() < 1e-8, "{}", first.cost);
+        let all = app::recipe_quote_window(host, "desktop".into(), 0, None, None)
+            .await
+            .unwrap();
+        let AnalysisResult::RecipeLoss(all) = all.result else {
+            panic!()
+        };
+        assert_eq!(all.recipes.len(), w.total);
+        let used: Vec<_> = all.recipes.iter().filter(|r| r.amount > 0.).collect();
+        assert_eq!(used.len(), 1);
+        assert_eq!(used[0].modules.modules.len(), 8);
+        assert!((used[0].amount - 2.0 / 9.0).abs() < 1e-8);
+    }
     let args = |offset: usize, resume: bool| {
         Parameters(
             serde_json::from_value(json!({
@@ -94,6 +131,20 @@ async fn desktop_and_mcp_quote_the_same_physical_rows_and_release_the_basis() {
         )
     };
     let top = payload(mcp.analyze_factory(args(0, false)).await.unwrap());
+    let mut switched = args(0, true);
+    switched.0.request.candidates = !candidates;
+    switched.0.request.query = if candidates {
+        AnalysisQuery::RecipeQuotes
+    } else {
+        AnalysisQuery::RecipeLoss
+    };
+    assert!(
+        mcp.analyze_factory(switched)
+            .await
+            .unwrap_err()
+            .message
+            .contains("定价方式")
+    );
     assert_eq!(top["page"]["totals"]["recipes"], w.total);
     assert_eq!(
         top["report"]["result"]["recipe-loss"]["recipes"],
@@ -143,6 +194,46 @@ async fn desktop_and_mcp_quote_the_same_physical_rows_and_release_the_basis() {
             .contains("释放")
     );
     assert!(mcp.analyze_factory(args(w.total - 2, false)).await.is_ok());
+}
+
+#[tokio::test]
+async fn packed_candidates_keep_the_physical_order_but_charge_the_load_only_once() {
+    // C(132,2) physical fills take more than 32 MiB of installed modules.
+    // Only one of the 131 equivalent full loads can carry this solution.
+    let (mcp, mut request) = fixture_with(2, 130);
+    request.candidates = true;
+    request.query = AnalysisQuery::RecipeLoss;
+    let initial = app::analyze_factory(&mcp.host, "wide".into(), request)
+        .await
+        .unwrap();
+    let AnalysisResult::RecipeLoss(first) = initial.result else {
+        panic!()
+    };
+    let w = first.quote_window.unwrap();
+    assert_eq!(w.total, 8646);
+    assert!(initial.variables < w.total);
+    assert!((first.cost - 16. * 2. / 131.).abs() < 1e-8, "{}", first.cost);
+    let mut mass = 0.;
+    let mut used = Vec::new();
+    for offset in (0..w.total).step_by(w.limit) {
+        let r = app::recipe_quote_window(&mcp.host, "wide".into(), offset, Some(w.limit), None)
+            .await
+            .unwrap();
+        let AnalysisResult::RecipeLoss(page) = r.result else {
+            panic!()
+        };
+        assert!(!page.quotes);
+        assert_eq!(page.recipes.len(), w.limit.min(w.total - offset));
+        for (n, row) in page.recipes.into_iter().enumerate() {
+            assert_eq!(row.id.0 as usize, offset + n);
+            mass += row.amount;
+            if row.amount > 0. {
+                used.push(row.modules.modules.len());
+            }
+        }
+    }
+    assert_eq!(used, [130]);
+    assert!((mass - 2. / 131.).abs() < 1e-8);
 }
 
 #[tokio::test]

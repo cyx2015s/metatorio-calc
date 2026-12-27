@@ -165,4 +165,28 @@ fn offline_quote_page_preserves_candidate_ids_without_a_host_cache() {
         none["report"]["result"]["recipe-loss"]["quote_window"]["total"],
         0
     );
+    request["candidates"] = json!(true);
+    assert!(run(&request, &flags).is_err());
+    request["query"] = json!("recipe-loss");
+    let full = run(&request, &[]).unwrap();
+    let window = run(&request, &flags).unwrap();
+    let all = &full["report"]["result"]["recipe-loss"];
+    let prices = &window["report"]["result"]["recipe-loss"];
+    assert_eq!(all["quotes"], false);
+    assert!(all.get("quote_window").is_none());
+    assert_eq!(prices["quotes"], false);
+    assert_eq!(prices["cost"], all["cost"]);
+    assert_eq!(window["report"]["variables"], full["report"]["variables"]);
+    let matching = all["recipes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["recipe"]["id"].as_str().unwrap().contains("mel"))
+        .collect::<Vec<_>>();
+    assert!(!matching.is_empty());
+    assert_eq!(
+        prices["quote_window"],
+        json!({"offset":0,"limit":1,"total":matching.len()})
+    );
+    assert_eq!(prices["recipes"], json!([matching[0]]));
 }

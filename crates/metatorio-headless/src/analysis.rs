@@ -13,7 +13,8 @@ pub(super) struct Args {
     /// 前沿请求的 budgets 完整替代本次试算使用的工程预算。
     #[arg(long)]
     request: PathBuf,
-    /// 只估价所选物理配置。仅适用于 recipe-quotes。未指定时沿用全量输出。
+    /// 分窗读取物理配置。适用于 recipe-quotes 及 candidates=true 的 recipe-loss。
+    /// 筛选和分页不影响求解范围。未指定时输出全表。
     #[arg(long)]
     quote_limit: Option<std::num::NonZeroUsize>,
     /// 从命中配置的第几项开始，第一项为 0。

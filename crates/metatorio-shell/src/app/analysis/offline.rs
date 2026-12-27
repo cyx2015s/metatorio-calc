@@ -166,10 +166,12 @@ pub fn analyze_window(
     range: Option<QuoteRange<'_>>,
 ) -> Result<Receipt<Analysis>, String> {
     let request = AnalysisRequest::parse(json).map_err(|e| e.to_string())?;
-    if range.is_some()
-        && (request.candidates || !matches!(request.query, AnalysisQuery::RecipeQuotes))
-    {
-        return Err("报价窗口需要 recipe-quotes 和 candidates=false".into());
+    let mode = super::PriceMode::for_request(&request);
+    if range.is_some() && mode.is_none() {
+        return Err(
+            "报价窗口需要 recipe-quotes 且 candidates=false，或 recipe-loss 且 candidates=true"
+                .into(),
+        );
     }
     let inspections = Extensions::configured_inspections()?;
     let project = Project::read_with(
@@ -190,11 +192,22 @@ pub fn analyze_window(
     let replaces_budgets = matches!(&request.query,
         AnalysisQuery::Frontier {budgets, ..} if budgets != saved
     );
-    let report = if let Some(range) = range {
-        snapshot
-            .recipe_quotes(|_, _| {})
-            .and_then(|book| book.page(range.offset, range.limit.get(), range.recipe))
-            .map_err(|e| e.to_string())?
+    let report = if let Some(mode) = mode {
+        // The choice of output range must not change the mathematical
+        // model or assign a different support to equivalent configurations.
+        let book = mode.open(snapshot, |_, _| {})?;
+        let (offset, limit, recipe) = range.as_ref().map_or((0, usize::MAX, None), |r| {
+            (r.offset, r.limit.get(), r.recipe)
+        });
+        let mut report = book
+            .page(offset, limit, recipe)
+            .map_err(|e| e.to_string())?;
+        if range.is_none()
+            && let super::AnalysisResult::RecipeLoss(prices) = &mut report.result
+        {
+            prices.quote_window = None;
+        }
+        report
     } else {
         super::evaluate(&snapshot, &request, Ok(&inspections), |_, _| {})?
     };

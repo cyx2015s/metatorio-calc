@@ -17,7 +17,7 @@ pub mod exchange;
 pub mod offline;
 mod quotes;
 pub use quotes::recipe_quote_window;
-pub(crate) use quotes::{Read as QuoteRead, read_quotes};
+pub(crate) use quotes::{PriceMode, Read as QuoteRead, read_quotes};
 
 struct Preview {
     request: AnalysisRequest,
@@ -294,10 +294,7 @@ pub async fn analyze_factory(
     run_id: String,
     request: AnalysisRequest,
 ) -> Result<AnalysisReport, String> {
-    if matches!(
-        request.query,
-        metatorio_runtime::analysis::AnalysisQuery::RecipeQuotes
-    ) {
+    if PriceMode::for_request(&request).is_some() {
         return read_quotes(
             host,
             run_id,

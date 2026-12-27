@@ -35,9 +35,41 @@ impl WireBudget {
     }
 }
 
+/// A physical ID is stable only within one query. Different modes can
+/// change both the optimum and the positions of non-recipe columns.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PriceMode {
+    Additional,
+    Candidates,
+}
+
+impl PriceMode {
+    pub(crate) fn for_request(request: &AnalysisRequest) -> Option<Self> {
+        match (&request.query, request.candidates) {
+            (AnalysisQuery::RecipeQuotes, false) => Some(Self::Additional),
+            (AnalysisQuery::RecipeLoss, true) => Some(Self::Candidates),
+            _ => None,
+        }
+    }
+
+    pub(super) fn open(
+        self,
+        snapshot: AnalysisSnapshot,
+        progress: impl FnMut(usize, usize),
+    ) -> Result<RecipeQuotes, String> {
+        match self {
+            Self::Additional => snapshot.recipe_quotes(progress),
+            Self::Candidates => snapshot.candidate_recipe_prices(progress),
+        }
+        .map_err(|e| e.to_string())
+    }
+}
+
+type Owner = (ProjectId, AnalysisScope, PriceMode);
+
 pub(super) struct Book {
     window: usize,
-    owner: (ProjectId, AnalysisScope),
+    owner: Owner,
     quotes: RecipeQuotes,
 }
 
@@ -72,22 +104,20 @@ pub(crate) async fn read_quotes(
     let owner = match read {
         Read::Next => None,
         Read::First(request) | Read::Tool { request, .. } => {
-            if !matches!(request.query, AnalysisQuery::RecipeQuotes) || request.candidates {
-                return Err("试算候选时须沿用当前工厂的影子价格，请关闭候选重算".into());
-            }
-            Some((request.project, request.scope))
+            let mode = PriceMode::for_request(&request).ok_or("本次分析不产生候选报价窗口")?;
+            Some((request.project, request.scope, mode))
         }
     };
     let source = if let Some(book) = cached {
         if owner.is_some_and(|expected| expected != book.owner) {
-            return Err("报价任务属于另一个工厂，请使用新的任务标识".into());
+            return Err("报价任务属于另一个工厂或采用了不同的定价方式，请使用新的任务标识".into());
         }
         if !with_runtime(state, |r| Ok(book.quotes.current(r)))? {
             return Err("报价所用的工厂或游戏数据已变化，请重新分析".into());
         }
         Source::Cached(book)
     } else {
-        let Some((project, scope)) = owner.filter(|_| !resume) else {
+        let Some((project, scope, mode)) = owner.filter(|_| !resume) else {
             return Err("报价已释放，请重新分析".into());
         };
         ensure_context_for_project_offlock(state, project).await?;
@@ -95,7 +125,7 @@ pub(crate) async fn read_quotes(
             r.analysis_snapshot(project, scope)
                 .map_err(|e| e.to_string())
         })?;
-        Source::Start((project, scope), Box::new(snapshot))
+        Source::Start((project, scope, mode), Box::new(snapshot))
     };
     let worker = host.clone();
     let token = running.token.clone();
@@ -106,19 +136,17 @@ pub(crate) async fn read_quotes(
             let book = match source {
                 Source::Cached(existing) => existing,
                 Source::Start(owner, snapshot) => {
-                    let quotes = snapshot
-                        .recipe_quotes(|step, budget| {
-                            emit(
-                                &worker,
-                                "analysis-progress",
-                                crate::events::AnalysisProgress {
-                                    run_id: id.clone(),
-                                    step,
-                                    budget,
-                                },
-                            )
-                        })
-                        .map_err(|e| e.to_string())?;
+                    let quotes = owner.2.open(*snapshot, |step, budget| {
+                        emit(
+                            &worker,
+                            "analysis-progress",
+                            crate::events::AnalysisProgress {
+                                run_id: id.clone(),
+                                step,
+                                budget,
+                            },
+                        )
+                    })?;
                     let window = INITIAL_ROWS.min(quotes.suggested_rows(32 * 1024 * 1024));
                     Arc::new(Book {
                         owner,
@@ -186,7 +214,7 @@ pub(crate) async fn read_quotes(
 
 enum Source {
     Cached(Arc<Book>),
-    Start((ProjectId, AnalysisScope), Box<AnalysisSnapshot>),
+    Start(Owner, Box<AnalysisSnapshot>),
 }
 
 pub async fn recipe_quote_window(
