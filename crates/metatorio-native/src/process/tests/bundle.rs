@@ -102,6 +102,96 @@ fn text_adapter_controls_the_working_copy_history_and_package() {
 }
 
 #[test]
+fn a_compact_adapter_preserves_its_zero_byte_defaults() {
+    use metatorio_shell::activities::{Failure, editor::Editor};
+
+    // A different source format for the same two looms. Omit the default
+    // order entirely, without changing the contract of the weaving example.
+    fn length(text: &str) -> Result<f64, Failure> {
+        match text {
+            "" => Ok(8.),
+            "short" => Ok(7.),
+            _ => Err(Failure::invalid("unknown preset")),
+        }
+    }
+
+    let sample = read(
+        include_str!("../../../../../example/extensions/weaving.mactivity"),
+        None,
+    )
+    .unwrap();
+    let loader = Loader::new("Compact", "Preset overrides", move |text| {
+        let mut catalog: serde_json::Value = serde_json::from_str(&sample.catalog).unwrap();
+        assert_eq!(catalog["rows"][0]["id"], "ribbon");
+        catalog["rows"][0]["bound"]["equal"] = length(text)?.into();
+        Ok(serde_json::from_str(&catalog.to_string()).unwrap())
+    })
+    .with_revision(&["compact/1"]);
+    let editor = Editor::with_writer(
+        |text, fields| {
+            let mut n = length(text)?;
+            fields.number("length", "Length", "m/h", &mut n)?;
+            Ok(n)
+        },
+        |n| match n {
+            8. => Ok(String::new()),
+            7. => Ok("short".into()),
+            _ => Err(Failure::invalid("unknown length")),
+        },
+    );
+    let mut app = ecs_app::App::new().add(loaders::install);
+    app.provide::<Adapter>(Adapter::new("compact", loader).with_editor(editor));
+    let providers = app.try_finish(Loaders::assemble).unwrap();
+    assert!(
+        providers
+            .evaluate(loaders::DEFAULT_ID, String::new(), Mode::Preview, false)
+            .is_err()
+    );
+    let ctx = Context::default();
+    let mut panel = ProcessPanel::from_providers(Ok(providers.clone()));
+    panel.import = Some(("compact".into(), String::new()));
+    finish(&mut panel, &ctx);
+    click(&mut panel, &ctx, "校验并载入");
+    finish(&mut panel, &ctx);
+    assert_eq!(panel.ready().unwrap().form.draft[0], "8");
+    for (n, expected) in [("7", "short"), ("8", "")] {
+        panel.document.as_mut().unwrap().form.draft[0] = n.into();
+        panel.apply();
+        finish(&mut panel, &ctx);
+        assert_eq!(panel.ready().unwrap().text.as_str(), expected);
+    }
+    for (button, expected) in [("撤销", "short"), ("重做", "")] {
+        click(&mut panel, &ctx, button);
+        finish(&mut panel, &ctx);
+        assert_eq!(panel.ready().unwrap().text.as_str(), expected);
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("defaults.mactivity");
+    panel.save_project_as(path.clone());
+    finish(&mut panel, &ctx);
+    let file = fs::read_to_string(&path).unwrap();
+    let recovered = read(&file, None).unwrap();
+    assert_eq!(recovered.source, "");
+    for (providers, button, expected) in [
+        (providers, "恢复原生工程", ""),
+        (
+            Loaders::portable(),
+            "按冻结目录打开",
+            recovered.catalog.as_str(),
+        ),
+    ] {
+        let mut reopened = ProcessPanel::from_providers(Ok(providers));
+        reopened.open_project_file(path.clone());
+        finish(&mut reopened, &ctx);
+        click(&mut reopened, &ctx, button);
+        finish(&mut reopened, &ctx);
+        let doc = reopened.ready().unwrap();
+        assert_eq!(doc.text.as_str(), expected);
+        assert_eq!(doc.preview.revision(), recovered.revision);
+    }
+}
+
+#[test]
 fn a_foreign_text_order_survives_copy_solve_and_save_as() {
     let ctx = Context::default();
     let tmp = tempfile::tempdir().unwrap();

@@ -377,7 +377,8 @@
         if (failed) repair = new ParameterDraft(result.fields);
         else editor = new ParameterDraft(result.fields);
       } else {
-        if (!result.document || !result.preview) throw new Error("缺少修改后的模型或预览");
+        // A native text codec may encode its defaults as zero bytes.
+        if (result.document == null || !result.preview) throw new Error("缺少修改后的模型或预览");
         const preview = checked(result.preview);
         if (failed) return replace({ ...failed, json: result.document }, preview, { repairedFrom: failed });
         publish(result.document, preview);
@@ -399,7 +400,7 @@
 
   function restore(index: number) {
     const json = history[index];
-    if (!json || editor || candidate) return;
+    if (json === undefined || editor || candidate) return;
     void perform("preview", async id => {
       const report = await evaluateActivityCatalog(id, json, "preview", loader, null);
       if (id === runId) publish(json, checked(report), index);

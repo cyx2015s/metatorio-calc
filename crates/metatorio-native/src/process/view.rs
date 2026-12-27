@@ -172,13 +172,13 @@ impl ProcessPanel {
             self.error = None;
         }
         ui.horizontal_wrapped(|ui| {
-            if primary(ui, "校验并载入", !id.is_empty() && !text.is_empty()) {
+            // A native format may encode default settings as zero bytes.
+            // The selected loader owns validation, including JSON syntax.
+            if primary(ui, "校验并载入", !id.is_empty()) {
                 action = Some(ImportAction::Open);
             }
             if self.providers.iter().any(|p| p.id == *id && p.editable)
-                && ui
-                    .add_enabled(!text.is_empty(), Button::new("尝试修复参数…"))
-                    .clicked()
+                && ui.button("尝试修复参数…").clicked()
             {
                 action = Some(ImportAction::ReadFields);
             }

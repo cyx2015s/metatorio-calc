@@ -1,5 +1,5 @@
 // Browser/CLI round trip for .mactivity. Only IPC, asynchronous delivery and
-// the two explicitly marked compatibility/error injections are simulated.
+// the explicitly marked compatibility/error injections and compact adapter are simulated.
 const assert = require('node:assert/strict');
 const {spawnSync} = require('node:child_process');
 const fs = require('node:fs');
@@ -56,6 +56,43 @@ function bridge(env, command, a, program = cli) {
     if (a.request.full.allow_approximate) args.push('--allow-approximate');
   }
   return call(args, a.json);
+}
+
+// Same preset grammar as the native workbench test. Only the custom
+// text loader/editor is simulated. The CLI previews, freezes and solves
+// the compiled loom catalog. It must never parse native text as JSON.
+function compactBridge(command,a) {
+  if (command === 'activity_loaders') return [
+    ...bridge(base,command,a),
+    {id:'compact',label:'Compact',description:'Preset overrides',editable:true,is_default:false},
+  ];
+  assert.equal(a.loader,'compact');
+  const text = command === 'prepare_activity_file' ? a.document : a.json;
+  assert.ok(text === '' || text === 'short', 'native source must be a string, even when empty');
+  const {catalog} = JSON.parse(fs.readFileSync(path.join(root,'example/extensions/weaving.mactivity'),'utf8'));
+  const compiled = source => {
+    catalog.rows.find(row => row.id === 'ribbon').bound.equal = source === '' ? 8 : 7;
+    return JSON.stringify(catalog);
+  };
+  if (command === 'configure_activity') {
+    const edited = a.changes.length > 0;
+    const value = edited ? a.changes[0].value : text === '' ? '8' : '7';
+    if (edited) assert.deepEqual(a.changes, [{id:'length',value}]);
+    assert.ok(value === '7' || value === '8');
+    const fields = [{id:'length',label:'Length',value,kind:{number:{unit:'m/h'}}}];
+    if (!edited) return {fields,document:null,preview:null};
+    const document = value === '8' ? '' : 'short';
+    const preview = bridge(base,'evaluate_activity_catalog',
+      {loader:'catalog',json:compiled(document),request:'preview'});
+    return {fields,document,preview};
+  }
+  if (command === 'prepare_activity_file') {
+    assert.equal(a.output,'catalog');
+    assert.ok(a.expectedRevision);
+    return runCli(cli,base,['-','--freeze','--expect-revision',a.expectedRevision],compiled(text));
+  }
+  assert.equal(command,'evaluate_activity_catalog');
+  return bridge(base,command,{...a,loader:'catalog',json:compiled(text)});
 }
 
 withBrowser({port:Number(process.env.UI_TEST_PORT || 5270)}, async (browser, url) => {
@@ -141,7 +178,9 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5270)}, async (browser, url
     fs.writeFileSync(local('adapter.json'), text('adapter.json').replace('双电网矿磨', '双电网矿磨新版'), {flag:'wx'});
     await page.exposeFunction('projectBridge', (mode, command, a) => {
       const program = mode === 'weaving' ? process.env.METATORIO_WEAVING_HEADLESS : cli;
-      try { return {value:bridge(environments[mode], command, a, program)}; }
+      try {
+        return {value:mode === 'compact' ? compactBridge(command,a) : bridge(environments[mode],command,a,program)};
+      }
       catch (e) { return {error:e.message}; }
     });
     await page.addInitScript(() => {
@@ -322,6 +361,38 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5270)}, async (browser, url
     await solve(13);
     assert.equal(await download('下载工程包原文','metatorio-original.txt'),'ribbon 8');
     assert.equal(await save(),weaving);
+
+    // A valid zero-byte source must survive both a history lookup and
+    // the writer's response. Null, in contrast, denotes no edited document.
+    await open('compact');
+    await loader.selectOption('compact');
+    await upload('','compact.txt','生产模型文件');
+    await preview.waitFor();
+    await solve(13);
+    const editPreset = async length => {
+      await button('调整参数…').click();
+      await field('length').fill(length);
+      await button('应用并预览').click();
+      await form.waitFor({state:'detached'});
+    };
+    await editPreset('7');
+    await solve(11);
+    await button('撤销参数').click();
+    await button('重做参数').and(page.locator(':enabled')).waitFor();
+    assert.equal(await download('下载副本','metatorio-model.txt'),'');
+    await solve(13);
+    await button('重做参数').click();
+    await button('撤销参数').and(page.locator(':enabled')).waitFor();
+    assert.equal(await download('下载副本','metatorio-model.txt'),'short');
+    await editPreset('8');
+    assert.equal(await download('下载副本','metatorio-model.txt'),'');
+    const frozen = await download('下载活动目录','metatorio-catalog.json');
+    assert.equal((await calls()).at(-1).args.document,'');
+    assert.equal(JSON.parse(frozen).rows.find(r => r.id === 'ribbon').bound.equal,8);
+    await open('missing');
+    await upload(frozen,'frozen.json','生产模型文件');
+    await preview.waitFor();
+    await solve(13);
 
     // Optionally pair the default binary with an independent build that
     // registers examples/weaving.rs. Exercise the same UI in both hosts.
