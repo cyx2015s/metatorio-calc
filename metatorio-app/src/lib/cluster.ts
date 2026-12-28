@@ -1,7 +1,6 @@
 import type {
   CatalogKind,
   FactoryClusterMember,
-  MechanicEntry,
 } from "./runtime/types";
 
 export interface ActiveClusterZone {
@@ -174,25 +173,4 @@ export function summarizeClusterMembers(
     splitCount,
     mechanicIds,
   };
-}
-
-/** 判断成员机制的量纲单位。 */
-export function clusterMemberUnit(entry: MechanicEntry | undefined): string {
-  if (!entry) return "台";
-  if (entry.transport) return "件/s";
-  const kind = entry.mechanic.type;
-  if (
-    kind === "recipe" ||
-    kind === "mining" ||
-    kind === "tile-extract" ||
-    kind === "generator" ||
-    kind === "fusion-generator" ||
-    kind === "boiler" ||
-    kind === "reactor" ||
-    kind === "fusion-reactor" ||
-    kind === "solar"
-  ) {
-    return "台";
-  }
-  return "系数";
 }

@@ -173,7 +173,7 @@ test('temperatures do not need a type lookup and resolve one captured scope per 
   assert.equal(messages.length, edits.length, 'non-finite drafts must not serialize as null');
 });
 
-test('field commands do not scan the document or wrap null, zero and false in objects', async () => {
+test('field commands do not scan the document or wrap null, zero and launch presets in objects', async () => {
   const {commands, host, messages} = fixture();
   host.getFactory = () => ({get mechanics() { throw new Error('unexpected type lookup'); }});
   await commands.recipeEdit(1, 'iron-plate', 'rare').apply();
@@ -185,7 +185,9 @@ test('field commands do not scan the document or wrap null, zero and false in ob
   await commands.setFluid(5, 'steam');
   await commands.setAccumulator(6, 'accumulator', 'rare');
   await commands.setNeighbours(7, 0);
-  await commands.setWeightMode(8, false);
+  await commands.setLaunch(8, 'slots');
+  await commands.setLaunch(8, {silo: 'small'});
+  await commands.setLaunch(8, 'weight');
   await commands.clearModules(1);
   await assert.rejects(commands.setNeighbours(7, NaN), /有限数值/);
   assert.deepEqual(messages.map(m => m.action.action.mechanic.action), [
@@ -198,7 +200,9 @@ test('field commands do not scan the document or wrap null, zero and false in ob
     {'set-fluid': 'steam'},
     {'set-accumulator': {id: 'accumulator', quality: 'rare'}},
     {'set-neighbours': 0},
-    {'set-weight-mode': false},
+    {'set-launch': 'slots'},
+    {'set-launch': {silo: 'small'}},
+    {'set-launch': 'weight'},
     {module: 'clear-modules'},
   ]);
 });

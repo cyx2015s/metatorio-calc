@@ -302,7 +302,22 @@ pub(crate) fn prepare_candidates<'a>(
     inputs.observe_retained(ctx);
     let mut fixed = Vec::new();
     if !enumeration.recipes_only() {
-        enumerate_simple(store, ctx, options, &environment, &mut fixed);
+        let mut batches = launch::Batches::new(
+            store,
+            options,
+            &environment,
+            inputs.disabled(),
+            enumeration.exhaustive_physical(),
+        );
+        enumerate_simple(
+            store,
+            ctx,
+            options,
+            &environment,
+            Some(&mut batches),
+            &mut fixed,
+        );
+        environment.fixed_aliases = batches.aliases;
         environment.fixed_search =
             enumerate_energy(store, ctx, options, &environment, &inputs, &mut fixed);
         enumerate_tiles(
@@ -456,7 +471,7 @@ fn enumerate_tiles(
                 }
             } else if let Some(first) = allowed.next() {
                 let skipped = disposals.len() - denied.map_or(0, |set| set.len()) - 1;
-                environment.disposal_aliases = environment.disposal_aliases.saturating_add(skipped);
+                environment.fixed_aliases = environment.fixed_aliases.saturating_add(skipped);
                 emit(first, item);
             }
         }
@@ -469,8 +484,8 @@ pub(crate) struct SurfaceEnvironment<'a> {
     fuels: fluids::FuelCatalog,
     machine_preferences: Vec<IdWithQuality>,
     pub(crate) fixed_search: CandidateCoverage,
-    /// Eligible fixed columns represented by a different disposal tile.
-    pub(crate) disposal_aliases: usize,
+    /// Equivalent physical columns represented by another tile or silo.
+    pub(crate) fixed_aliases: usize,
     pub(crate) properties: Option<std::collections::BTreeMap<String, f64>>,
     tiles: Option<Vec<TileComponent>>,
     available_tiles: Option<std::collections::HashSet<String>>,
@@ -541,7 +556,7 @@ impl<'a> SurfaceEnvironment<'a> {
             fuels: Default::default(),
             machine_preferences: Vec::new(),
             fixed_search: Default::default(),
-            disposal_aliases: 0,
+            fixed_aliases: 0,
             properties: if ignore {
                 None
             } else {
@@ -839,6 +854,7 @@ pub(crate) mod existing;
 pub(crate) mod families;
 pub(crate) mod fluids;
 mod for_solve;
+pub(crate) mod launch;
 mod quote_index;
 
 /// Declare the contracts independently of their implementations.
@@ -901,11 +917,12 @@ fn heat_converter_maximum(fluid: &FluidComponent) -> Option<i32> {
         .map(|[_, high]| high)
 }
 
-pub(crate) fn enumerate_simple(
+fn enumerate_simple(
     store: &PrototypeStore,
     ctx: &Context,
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
+    mut launches: Option<&mut launch::Batches<'_>>,
     out: &mut Vec<Mechanic>,
 ) {
     use crate::MechanicKind as Kind;
@@ -913,11 +930,6 @@ pub(crate) fn enumerate_simple(
 
     let quality_range = options.quality_limit + 1;
     let ground = environment.allows_ground();
-    // 发射产物依赖可用的发射井，不能仅凭物品存在 rocket_launch_products 就枚举。
-    let can_launch = store.group(PrototypeGroup::Entity).any(|record| {
-        record.component::<RocketSiloComponent>().is_some()
-            && entity_available(store, record, options, environment)
-    });
     // 变质 / 种植 / 物品燃料 / 火箭发射
     for record in store.group(PrototypeGroup::Item) {
         if metatorio_tasks::check_cancelled().is_err() {
@@ -934,7 +946,7 @@ pub(crate) fn enumerate_simple(
             && item.spoil_result.as_deref() != Some("");
         let has_plant = item_conversion_input(Kind::Plant, item).is_ok();
         let has_fuel = item_conversion_input(Kind::ItemFuel, item).is_ok();
-        let has_launch = !item.rocket_launch_products.is_empty();
+        let has_launch = item_conversion_input(Kind::ItemLaunch, item).is_ok();
         let has_science = conversion_input(Kind::VirtualScience, record).is_ok();
         if !has_spoil && !has_plant && !has_fuel && !has_launch && !has_science {
             continue;
@@ -976,11 +988,8 @@ pub(crate) fn enumerate_simple(
                     item: id.clone(),
                 }));
             }
-            if has_launch && can_launch {
-                out.push(Mechanic::ItemLaunch(metatorio_core::ItemLaunchMechanic {
-                    item: id.clone(),
-                    weight_mode: false,
-                }));
+            if has_launch && let Some(launches) = launches.as_deref_mut() {
+                launches.emit(store, &id, out);
             }
         }
     }

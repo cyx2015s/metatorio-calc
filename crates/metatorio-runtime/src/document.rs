@@ -25,7 +25,10 @@ pub const INSPECTION_SETTINGS_SCHEMA_VERSION: u32 = 4;
 pub const ROW_ANNOTATIONS_SCHEMA_VERSION: u32 = 5;
 /// Earlier readers could admit free imports via a zero coefficient.
 pub const ZERO_TERM_SCHEMA_VERSION: u32 = 6;
-pub const CURRENT_SCHEMA_VERSION: u32 = ZERO_TERM_SCHEMA_VERSION;
+/// Local launch rows now keep an automatic mode or name one silo.
+/// Older readers would silently reinterpret them as a slot launch.
+pub const LAUNCH_SCHEMA_VERSION: u32 = 7;
+pub const CURRENT_SCHEMA_VERSION: u32 = LAUNCH_SCHEMA_VERSION;
 
 /// 可序列化的应用文档。选中项、对话框、求解结果与文件路径**故意**不放进这个结构里。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -87,16 +90,40 @@ impl AppDocument {
     }
 
     pub fn required_schema_version(&self) -> u32 {
-        if self.projects.iter().any(ProjectDocument::has_zero_terms) {
+        if self.launch_rows().next().is_some() {
+            LAUNCH_SCHEMA_VERSION
+        } else if self.projects.iter().any(ProjectDocument::has_zero_terms) {
             ZERO_TERM_SCHEMA_VERSION
         } else {
             self.required_field_version()
         }
     }
 
+    fn launch_rows(&self) -> impl Iterator<Item = &metatorio_core::LaunchChoice> {
+        self.projects
+            .iter()
+            .flat_map(|p| {
+                p.factories
+                    .iter()
+                    .flat_map(|f| f.mechanics.iter().map(|r| &r.mechanic))
+                    .chain(p.universes.iter().flat_map(|u| {
+                        u.mechanics.iter().filter_map(|r| match &r.mechanic {
+                            LocatedMechanic::Local(local) => Some(&local.mechanic),
+                            _ => None,
+                        })
+                    }))
+            })
+            .filter_map(|row| match row {
+                Mechanic::ItemLaunch(l) => Some(&l.launch),
+                _ => None,
+            })
+    }
+
     /// Validate only the fields on input. A pre-v6 zero weight is valid
     /// legacy data and must reach migration with its terms intact.
     pub(crate) fn required_field_version(&self) -> u32 {
+        // The file reader validates the versioned launch key before
+        // normalizing it away. A typed automatic choice can come from v2.
         if self.projects.iter().any(|p| !p.row_annotations.is_empty()) {
             return ROW_ANNOTATIONS_SCHEMA_VERSION;
         }

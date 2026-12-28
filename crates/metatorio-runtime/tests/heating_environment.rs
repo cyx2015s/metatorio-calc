@@ -276,7 +276,7 @@ fn conversions_and_entities_without_heating_do_not_invent_buildings() {
         recipe("unheated"),
         Mechanic::ItemLaunch(ItemLaunchMechanic {
             item: "satellite".into(),
-            weight_mode: false,
+            launch: metatorio_core::LaunchChoice::Slots,
         }),
         Mechanic::ItemFuel(ItemFuelMechanic {
             item: "fuel".into(),

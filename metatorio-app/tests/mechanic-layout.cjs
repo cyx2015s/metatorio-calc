@@ -42,7 +42,7 @@ async function seed(page, count, withHeat = false) {
    {type:'plant',seed:q('iron-plate')},
    {type:'item-fuel',item:q('coal')},
    {type:'fluid-fuel',fluid:'steam'},
-   {type:'item-launch',item:q('iron-plate'),weight_mode:true},
+   {type:'item-launch',item:q('iron-plate'),launch:'weight'},
    {type:'tile-extract',tile:'water',machine:q('assembling-machine-2')},
    {type:'tile-dispose',tile:'lava',item:q('iron-plate')}
   ];

@@ -3,7 +3,7 @@
   import {layoutLocations} from "$lib/mechanics/location-layout";
   import {networkPngTiles} from "$lib/mechanics/network-export";
   import {createNetworkPngSnapshot} from "$lib/mechanics/network-render";
-  import {locationKey, locationLabel, transportLabel} from "$lib/mechanics/located";
+  import {locationKey, locationLabel} from "$lib/mechanics/located";
   import { onMount, untrack, tick } from 'svelte';
   import type { Core, ElementDefinition, StylesheetJson } from 'cytoscape';
   import type { ElkNode } from 'elkjs/lib/elk-api';
@@ -14,7 +14,7 @@
   import type { MechanicViewProps } from '$lib/mechanics/workspace';
   import type { DualVar, Location, MechanicEntry } from '$lib/runtime/types';
   import { mechanicPrototype } from '$lib/display-labels';
-  import { mechanicKindLabels, mechanicPrimary } from '$lib/mechanics/presentation';
+  import { mechanicKindLabels, mechanicPrimary, mechanicUnit } from '$lib/mechanics/presentation';
   import { presentFlow, isEnergyFlow } from '$lib/dual-var';
   import { compactNumber } from '$lib/format';
   import { normalizeSearch } from '$lib/rich-text';
@@ -737,15 +737,6 @@
     }
   }
 
-  function mechanicUnit(entry: MechanicEntry): string {
-    if (entry.transport) return '件/s';
-    const kind = entry.mechanic.type;
-    if (kind === 'recipe' || kind === 'mining' || kind === 'tile-extract' ||
-        ['generator', 'fusion-generator', 'boiler', 'reactor', 'fusion-reactor', 'solar'].includes(kind)) {
-      return '台';
-    }
-    return '系数';
-  }
   function machineDisplay(entry: MechanicEntry): string {
     const machineId = entry.mechanic.machine?.id;
     if (!machineId) return '';
@@ -760,7 +751,7 @@
     const qualityLabel = runtime.localizedName('quality', quality);
     const machineLabel = machineDisplay(entry);
     const sol = solutions.get(entry.id);
-    const unit = mechanicUnit(entry);
+    const unit = mechanicUnit(entry.mechanic.type);
     const amountText = solved ? `${compactNumber(entry.enabled ? (sol?.amount ?? 0) : 0)} ${unit}` : '';
     return { quality, qualityLabel, machineLabel, amountText, enabled: entry.enabled };
   }
@@ -773,7 +764,7 @@
     }
     const ref = mechanicPrototype(entry.mechanic);
     const primary = mechanicPrimary(entry.mechanic);
-    const kind = entry.transport ? transportLabel(entry.transport) : mechanicKindLabels[entry.mechanic.type] ?? entry.mechanic.type;
+    const kind = mechanicKindLabels[entry.mechanic.type] ?? entry.mechanic.type;
     const name = ref.name ? runtime.localizedName(ref.kind, ref.name) : kind;
     return {
       name,

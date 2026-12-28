@@ -666,7 +666,7 @@ pub enum MechanicAction {
         IdWithQuality,
     ),
     SetNeighbours(Option<u8>),
-    SetWeightMode(bool),
+    SetLaunch(metatorio_core::LaunchChoice),
 }
 
 /// 整组替换必须明确给出两列及每座塔的所有字段。存档里的默认值仅适用于迁移，

@@ -20,6 +20,10 @@ fn scan(input: &str, root: Node<'_>, exact_integers: bool) -> Result<(), Runtime
         pos: 0,
         keys: Vec::new(),
         exact_integers,
+        version: match root {
+            Node::Document(d) => d.schema_version,
+            _ => 0,
+        },
     };
     cursor.space();
     cursor.value(root).map_err(Issue::into_runtime)
@@ -31,6 +35,7 @@ struct Cursor<'a> {
     // All small objects share a stack. Normal field names borrow the file.
     keys: Vec<Cow<'a, str>>,
     exact_integers: bool,
+    version: u32,
 }
 
 impl<'a> Cursor<'a> {
@@ -61,7 +66,7 @@ impl<'a> Cursor<'a> {
                 self.space();
                 let mut i = 0;
                 while self.byte() != b']' {
-                    let child = node.child(Field::Index(i), self.byte() == b'n')?;
+                    let child = node.child(Field::Index(i), self.byte() == b'n', self.version)?;
                     self.value(child).map_err(|err| err.at(i))?;
                     i += 1;
                     self.separator();
@@ -124,7 +129,7 @@ impl<'a> Cursor<'a> {
             self.space();
             self.pos += 1; // colon
             self.space();
-            let child = node.child(Field::Name(&key), self.byte() == b'n')?;
+            let child = node.child(Field::Name(&key), self.byte() == b'n', self.version)?;
             self.value(child).map_err(|err| err.at(&key))?;
             if let Some(keys) = &mut large {
                 keys.insert(key);

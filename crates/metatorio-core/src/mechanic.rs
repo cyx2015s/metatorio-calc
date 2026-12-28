@@ -481,14 +481,67 @@ pub struct ItemFuelMechanic {
     pub item: IdWithQuality,
 }
 
-/// 物品发射（火箭运力）组件。
+/// One complete launch. An explicit silo determines both the load size
+/// and the capacity unit. The two automatic options preserve older plans.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum LaunchChoice {
+    #[default]
+    Slots,
+    Weight,
+    Silo(String),
+}
+
+impl LaunchChoice {
+    pub fn silo(&self) -> Option<&str> {
+        if let Self::Silo(id) = self {
+            Some(id)
+        } else {
+            None
+        }
+    }
+}
+
+/// 物品发射消耗整枚火箭的运力。发射井的建设与供能由生产运力的行承担。
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ItemLaunchMechanic {
     pub item: IdWithQuality,
-    /// true = 重量火箭（RocketWeightCapacity），false = 堆叠火箭（RocketSlotCapacity）。
-    pub weight_mode: bool,
+    pub launch: LaunchChoice,
+}
+
+// The two file layouts have distinct value types. An alias with an
+// untagged field would silently accept launch=true and weight_mode="slots".
+impl<'de> Deserialize<'de> for ItemLaunchMechanic {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged, deny_unknown_fields)]
+        enum Saved {
+            Current {
+                #[serde(default)]
+                item: IdWithQuality,
+                #[serde(default)]
+                launch: LaunchChoice,
+            },
+            Legacy {
+                #[serde(default)]
+                item: IdWithQuality,
+                weight_mode: bool,
+            },
+        }
+        Ok(match Saved::deserialize(d)? {
+            Saved::Current { item, launch } => Self { item, launch },
+            Saved::Legacy { item, weight_mode } => Self {
+                item,
+                launch: if weight_mode {
+                    LaunchChoice::Weight
+                } else {
+                    LaunchChoice::Slots
+                },
+            },
+        })
+    }
 }
 
 /// 发电机组件。

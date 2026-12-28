@@ -10,7 +10,7 @@ use crate::{
 
 pub(super) fn check(doc: &AppDocument, input: &Value) -> Result<(), RuntimeError> {
     Node::Document(doc)
-        .check(input)
+        .check(input, doc.schema_version)
         .map_err(Issue::into_runtime)
 }
 
@@ -102,7 +102,12 @@ fn setting_fields(input: &Value, saved: &Value, field: &str) -> Result<(), Issue
 
 impl Node<'_> {
     // Also visit the positional structs the reader historically accepted.
-    pub(super) fn child(self, field: Field<'_>, is_null: bool) -> Result<Self, Issue> {
+    pub(super) fn child(
+        self,
+        field: Field<'_>,
+        is_null: bool,
+        version: u32,
+    ) -> Result<Self, Issue> {
         use Field::*;
         use Node::*;
         Ok(match (self, field) {
@@ -118,6 +123,20 @@ impl Node<'_> {
             (LocatedEntries(v), Index(i)) if i < v.len() => LocatedEntry(&v[i]),
             (Entry(e), Name("mechanic") | Index(2)) => Mechanic(&e.mechanic),
             (LocatedEntry(e), Name("mechanic") | Index(2)) => Located(&e.mechanic),
+            (Fields(saved), Name(key @ ("launch" | "weight_mode")))
+                if saved.get("type").and_then(Value::as_str) == Some("item-launch") =>
+            {
+                let since = crate::document::LAUNCH_SCHEMA_VERSION;
+                match (key, version >= since) {
+                    ("weight_mode", false) => Ignore, // Strict boolean checked by the row decoder.
+                    ("launch", true) => Fields(&saved["launch"]),
+                    _ => {
+                        return Err(Issue::Invalid(format!(
+                            "发射设置 {key} 与工程格式版本 {version} 不匹配，版本 {since} 起使用 launch"
+                        )));
+                    }
+                }
+            }
             (Fields(saved), Name(key)) => {
                 if let Some(child) = saved.get(key) {
                     Fields(child)
@@ -158,7 +177,7 @@ impl Node<'_> {
         result.map(Some).map_err(|e| Issue::Invalid(e.to_string()))
     }
 
-    pub(super) fn check(self, input: &Value) -> Result<(), Issue> {
+    pub(super) fn check(self, input: &Value, version: u32) -> Result<(), Issue> {
         if matches!(self, Self::Ignore) {
             return Ok(());
         }
@@ -167,15 +186,15 @@ impl Node<'_> {
         match input {
             Value::Object(map) => {
                 for (key, value) in map {
-                    node.child(Field::Name(key), value.is_null())?
-                        .check(value)
+                    node.child(Field::Name(key), value.is_null(), version)?
+                        .check(value, version)
                         .map_err(|e| e.at(key))?;
                 }
             }
             Value::Array(values) => {
                 for (i, value) in values.iter().enumerate() {
-                    node.child(Field::Index(i), value.is_null())?
-                        .check(value)
+                    node.child(Field::Index(i), value.is_null(), version)?
+                        .check(value, version)
                         .map_err(|e| e.at(i))?;
                 }
             }

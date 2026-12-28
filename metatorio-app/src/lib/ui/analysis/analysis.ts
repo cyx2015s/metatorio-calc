@@ -1,6 +1,6 @@
 import { presentFlow, isEnergyFlow } from "../../dual-var.ts";
-import { locationLabel, transportLabel } from "../../mechanics/located.ts";
-import { mechanicPrimary } from "../../mechanics/presentation.ts";
+import { locationLabel } from "../../mechanics/located.ts";
+import { mechanicKindLabels, mechanicPrimary } from "../../mechanics/presentation.ts";
 import type { Localize } from "../../display-labels.ts";
 import type { IdWithQuality, Location, ModuleConfig } from "../../runtime/types";
 import type {
@@ -69,7 +69,7 @@ export function usageLabel(entry: Usage, name: Localize) {
   const located = entry.column.universe;
   const prefix = place(located?.location ?? null, name);
   if (located && located.type !== "local") {
-    return prefix + transportLabel(located.type) + " · " + qualityName("item", located.item, name);
+    return prefix + mechanicKindLabels[located.type] + " · " + qualityName("item", located.item, name);
   }
   const m = located ? located.mechanic : entry.column.factory!;
   const proto = mechanicPrimary(m);

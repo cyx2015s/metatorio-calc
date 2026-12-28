@@ -15,19 +15,17 @@ export function visibleRows(entries: MechanicEntry[], ids: number[] | null, loca
     (place === null || locationKey(row.location) === place));
 }
 
-/** Presentation projection only. Commands always write LocatedMechanic, never this object. */
+function isLocated(entry: MechanicEntry | UniverseMechanicEntry): entry is UniverseMechanicEntry {
+  return "location" in entry.mechanic;
+}
+
+/** 局部机制和运输共用行级地点。普通行及已投影的行直接沿用。 */
 export function mechanicView(entry: MechanicEntry | UniverseMechanicEntry): MechanicEntry {
+  if (!isLocated(entry)) return entry;
   const {id, enabled, mechanic} = entry;
-  switch (mechanic.type) {
-    case 'local':
-      return {id, enabled, location: mechanic.location, mechanic: mechanic.mechanic};
-    case 'rocket-export':
-    case 'orbital-drop':
-      return {id, enabled, location: mechanic.location, transport: mechanic.type,
-        mechanic: {type: 'item-launch', item: mechanic.item, weight_mode: true}};
-    default:
-      return {...entry, mechanic};
-  }
+  if (mechanic.type === "local") return {id, enabled, location: mechanic.location, mechanic: mechanic.mechanic};
+  const {location, ...cargo} = mechanic;
+  return {id, enabled, location, mechanic: cargo};
 }
 
 // Published rows and arrays are immutable. IPC reconciliation reuses their
@@ -76,5 +74,3 @@ export const universeView = projection((universe: UniverseDocument): FactoryDocu
   strict_sink: universe.strict_sink,
   budgets: universe.budgets,
 }));
-
-export const transportLabel = (kind: "rocket-export" | "orbital-drop") => kind === "rocket-export" ? "火箭发运" : "轨道投送";

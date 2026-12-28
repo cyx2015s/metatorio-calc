@@ -1,5 +1,4 @@
 <script lang="ts">
-  import {transportLabel} from "$lib/mechanics/located";
   import LocationPicker from "./LocationPicker.svelte";
   import { iconTypeForKind } from "./icon-types";
   // 跨普通/宇宙工作区共享的机制配置与编辑动作；不负责流展开或流量区渲染。
@@ -11,7 +10,7 @@
   import QuickMenu from "./QuickMenu.svelte";
   import { groupModules } from "./mechanic-layout";
   import ModuleEditor from "./ModuleEditor.svelte";
-  import { mechanicKindLabels as kindLabel, mechanicPrimary } from "$lib/mechanics/presentation";
+  import { isCargoKind, mechanicKindLabels, mechanicPrimary, mechanicUnit } from "$lib/mechanics/presentation";
   import { compactNumber } from "$lib/format";
   import { underflowed } from "./input";
   import { beginEdit, continueEdit, editGuard, sameEdit } from "./edit-guard";
@@ -98,6 +97,10 @@
   });
 
   let kind = $derived(entry.mechanic.type);
+  const launch = $derived(entry.mechanic.launch);
+  const chosenSilo = $derived(typeof launch === "object" ? launch.silo : null);
+  const siloLabel = (name: string) => runtime.localizedName("entity", name) || name;
+  const launchLabel = $derived(chosenSilo ? siloLabel(chosenSilo) : launch === "weight" ? "按重量" : "按槽位");
   let solarOrbit = $derived(
     kind === "solar" &&
       (entry.location ? entry.location.kind === "space" :
@@ -214,14 +217,14 @@
   let hasModules = $derived(kind === "recipe" || kind === "mining");
   const canPickFuel = $derived(!!deviceId && kind !== "generator" && (kind === "fusion-reactor" ||
     detail?.machine_energy_source === "burner" || detail?.machine_energy_source === "fluid"));
-  const hasSettings = $derived(!entry.transport && (!!fuel || canPickFuel || hasInputTemperature ||
-    kind === "reactor" || kind === "fusion-reactor" || kind === "solar" || kind === "item-launch"));
+  const hasSettings = $derived(!!fuel || canPickFuel || hasInputTemperature ||
+    kind === "reactor" || kind === "fusion-reactor" || kind === "solar" || kind === "item-launch");
   $effect(() => {
     // Clearing an inactive fuel can remove the entire menu mid-interaction.
     if (!hasSettings && menus.settings) menuChanged("settings", false);
   });
-  let amountUnit = $derived(entry.transport ? "件/s" : hasMachine || ["generator", "fusion-generator", "boiler", "reactor", "fusion-reactor", "solar"].includes(kind) ? "台" : "系数");
-  const kindText = $derived(entry.transport ? transportLabel(entry.transport) : kindLabel[kind]);
+  const amountUnit = $derived(mechanicUnit(kind));
+  const kindText = $derived(mechanicKindLabels[kind]);
   const qualitySuffix = $derived(
     primaryQuality && primaryQuality !== "normal"
       ? ` (${runtime.localizedName("quality", primaryQuality)})`
@@ -258,7 +261,7 @@
     </div>
     <div class="configuration">
       {#if entry.location}
-        <LocationPicker {project} value={entry.location} planetsOnly={!!entry.transport} label="机制地点"
+        <LocationPicker {project} value={entry.location} planetsOnly={isCargoKind(kind)} label="机制地点"
           onChange={(location, expected) => actions.setLocation(entry.id, location, expected).catch(() => {})} />
       {/if}
       <button class="icon-btn primary" aria-label={`更换${kindText}：${primaryLabel || "未设置"}`} onclick={() => onPick(primary.kind)}>
@@ -314,13 +317,13 @@
         </SecondaryMenu>
       {/if}
       {#if hasSettings}
-        <SecondaryMenu title={`${entry.transport ? transportLabel(entry.transport) : kindLabel[kind]}设置`} onOpenChange={(open) => { menuChanged("settings", open); invalidHeat = false; }}>
+        <SecondaryMenu title={`${kindText}设置`} onOpenChange={(open) => { menuChanged("settings", open); invalidHeat = false; }}>
           {#snippet trigger(toggle, open)}
             <button class="settings-button" onclick={toggle} aria-expanded={open} aria-haspopup="dialog" title="编辑机制参数">
               {#if entry.mechanic.fuel}<Icon type={entry.mechanic.fuel.kind === "fluid" ? "fluid" : "item"}
                 name={entry.mechanic.fuel.kind === "fluid" ? entry.mechanic.fuel.fluid : entry.mechanic.fuel.item.id} size={20} />
               {/if}
-              {(kind === "reactor" || kind === "fusion-reactor") ? `相邻 ${entry.mechanic.neighbours ?? neighbourEstimate}` : kind === "item-launch" ? (entry.mechanic.weight_mode ? "按重量" : "按槽位") : "参数"} ▾
+              {(kind === "reactor" || kind === "fusion-reactor") ? `相邻 ${entry.mechanic.neighbours ?? neighbourEstimate}` : kind === "item-launch" ? launchLabel : "参数"} ▾
             </button>
           {/snippet}
 
@@ -467,14 +470,27 @@
             {/if}
             {#if kind === "item-launch"}
               <div class="row2b">
-                <button
-                  class="btn"
-                  class:on={entry.mechanic.weight_mode ?? false}
-                  title="火箭运力模式：按堆叠槽位 或 按重量"
-                  onclick={() =>
-                    actions.commands.setWeightMode(entry.id, !(entry.mechanic.weight_mode ?? false)).catch(() => {})}
-                >{entry.mechanic.weight_mode ? "按重量" : "按堆叠槽位"}</button>
-                <span class="spacer"></span>
+                <span>自动选井</span>
+                {#each ["weight", "slots"] as mode}
+                  <button class="btn" class:on={launch === mode} aria-pressed={launch === mode}
+                    onclick={() => launch !== mode && actions.commands.setLaunch(entry.id, mode === "weight" ? "weight" : "slots").catch(() => {})}
+                  >{mode === "weight" ? "按重量" : "按堆叠槽位"}</button>
+                {/each}
+              </div>
+              <div class="row2b">
+                <span>指定发射井</span>
+                {#await actions.launchSilos(entry.id)}
+                  <span class="sub">正在读取发射井…</span>
+                {:then options}
+                  {#each options.names as name}
+                    <button class="btn" class:on={chosenSilo === name} aria-pressed={chosenSilo === name} title={name}
+                      onclick={() => chosenSilo !== name && options.choose(name).catch(() => {})}>{siloLabel(name)}</button>
+                  {:else}
+                    <span class="sub">没有能装载此物品的发射井</span>
+                  {/each}
+                {:catch problem}
+                  <span class="sub">无法读取发射井 · {String(problem)}</span>
+                {/await}
               </div>
             {/if}
         </SecondaryMenu>

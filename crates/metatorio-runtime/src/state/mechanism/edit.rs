@@ -210,7 +210,7 @@ impl Production<'_> {
             MechanicAction::SetTile(tile) => self.set(Tile(tile)),
             MechanicAction::SetAccumulator(value) => self.set(Accumulator(value)),
             MechanicAction::SetNeighbours(value) => self.set(Neighbours(value)),
-            MechanicAction::SetWeightMode(value) => self.set(WeightMode(value)),
+            MechanicAction::SetLaunch(choice) => self.set(Launch(choice)),
         }
     }
 }

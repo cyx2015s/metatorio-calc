@@ -1,14 +1,13 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import {
-    clusterMemberUnit,
     parseClusterKey,
     summarizeClusterMembers,
     type ActiveClusterZone,
   } from "$lib/cluster";
   import { mechanicPrototype } from "$lib/display-labels";
   import { compactNumber } from "$lib/format";
-  import { mechanicPrimary } from "$lib/mechanics/presentation";
+  import { mechanicPrimary, mechanicUnit } from "$lib/mechanics/presentation";
   import type { MechanicViewMode } from "$lib/mechanics/workspace";
   import { analyzeFactoryClusters } from "$lib/runtime/client";
   import { factorioCapability } from "$lib/runtime/games.svelte";
@@ -158,7 +157,7 @@
         iconName: ref.name,
         detailKind: ref.kind as CatalogKind,
         machineLabel,
-        unit: clusterMemberUnit(entry),
+        unit: mechanicUnit(entry.mechanic.type),
       };
     }
     const parsed = parseClusterKey(member.name, localize);

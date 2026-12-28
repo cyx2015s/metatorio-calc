@@ -95,10 +95,14 @@ export type FlowAmount = Wire.FlowAmount_Serialize;
 export type PrototypeDetail = Wire.PrototypeDetail_Serialize;
 export type EditorFacts = NonNullable<Awaited<ReturnType<typeof import("./bindings").commands.editorFacts>>>;
 export type AutoPlanProgress = Wire.AutoPlanProgressEvent_Serialize;
-export type Mechanic = { type: Wire.Mechanic_Serialize["type"] } & {
+type LocalMechanic = { type: Wire.Mechanic_Serialize["type"] } & {
   [K in Exclude<UnionKeys<Wire.Mechanic_Serialize>, "type">]?: UnionValue<Wire.Mechanic_Serialize, K>
 };
-export type MechanicEntry = Omit<Wire.FactoryDocument_Serialize["mechanics"][number], "mechanic"> & { mechanic: Mechanic } & { location?: Location; transport?: "rocket-export" | "orbital-drop" };
+// 地点统一由行持有。运输保留原种类与物品，不能带本地设备参数。
+type Cargo = Omit<Exclude<LocatedMechanic, { type: "local" }>, "location">;
+export type CargoKind = Cargo["type"];
+export type Mechanic = LocalMechanic | (Cargo & { [K in Exclude<keyof LocalMechanic, keyof Cargo>]?: never });
+export type MechanicEntry = Wire.MechanicEntry_Serialize<Mechanic> & { location?: Location };
 export type FlowTarget = Wire.FlowTarget_Serialize<DualVar> & { location?: Location };
 export type TargetTerm = Wire.TargetTerm_Serialize<DualVar> & { location?: Location };
 export type ExternalInput = Wire.FactoryDocument_Serialize["external_inputs"][number] & { location?: Location };

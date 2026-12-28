@@ -195,7 +195,6 @@ pub(super) async fn picker(
     field: metatorio_runtime::validate::MechanicPicker,
     page: Page,
 ) -> Result<Value, McpError> {
-    use metatorio_runtime::validate::{MechanicOptions as Options, ModuleOptions};
     let state = host.state();
     let (read, row) =
         PlanningRead::query(state, Some(project), Some(target), Some(mechanic), page).await?;
@@ -206,15 +205,7 @@ pub(super) async fn picker(
         .map_err(|e| McpError::invalid_params(e, None))?;
     let mut report = PageReport::default();
     if let Some(options) = &mut options {
-        let names = match options {
-            Options::Machine { names }
-            | Options::MiningMachine { names }
-            | Options::Resource { names }
-            | Options::Fluid { names }
-            | Options::Item { names }
-            | Options::Module(ModuleOptions { names, .. }) => names,
-        };
-        report.trim(names, "options.names", page);
+        report.trim(options.names_mut(), "options.names", page);
     }
     super::verify_expansion_read(host, guard)?;
     Ok(

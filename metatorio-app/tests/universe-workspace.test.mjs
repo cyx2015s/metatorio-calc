@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {locatedEntries,universeView} from '../src/lib/mechanics/located.ts';
+import {locatedEntries,mechanicView,universeView} from '../src/lib/mechanics/located.ts';
 import {mergeDocument} from '../src/lib/runtime/snapshot.ts';
 import {buildNetwork} from '../src/lib/mechanics/network.ts';
+import {isCargoKind,mechanicPrimary,mechanicUnit} from '../src/lib/mechanics/presentation.ts';
 
 const planet=name=>({kind:'planet',name}), space={kind:'space'};
 const item={Item:{id:'iron',quality:'normal'}};
@@ -12,9 +13,31 @@ const source=extra=>({entries:locatedEntries(universe),index:new Map(),visibleId
 
 test('located projection keeps IDs, location and transfer identity without mutating documents',()=>{
   const before=JSON.stringify(universe),view=universeView(universe);
-  assert.equal(view.mechanics[2].transport,"rocket-export");assert.deepEqual(view.targets[0].location,space);
+  const cargo = view.mechanics[2];
+  assert.deepEqual(cargo.mechanic,{type:'rocket-export',item:item.Item});
+  assert.deepEqual(cargo.location,planet('nauvis'));
+  assert.equal('transport' in cargo,false);
+  assert.deepEqual(view.targets[0].location,space);
   assert.deepEqual(view.target_expressions[0].terms[0].location,planet('fulgora'));
   assert.equal(JSON.stringify(universe),before);
+});
+
+test('both cargo directions retain type and quality without acquiring a local launch role',()=>{
+  const ref={id:'ore',quality:'legendary'},location=planet('fulgora');
+  for (const type of ['rocket-export','orbital-drop']) {
+    const view=mechanicView({id:2,enabled:true,mechanic:{type,location,item:ref}});
+    assert.deepEqual(view,{id:2,enabled:true,location,mechanic:{type,item:ref}});
+    assert.equal(mechanicView(view),view);
+    assert.equal(mechanicPrimary(view.mechanic).quality,'legendary');
+    assert.equal(isCargoKind(view.mechanic.type),true);
+    assert.equal(mechanicUnit(view.mechanic.type),'件/s');
+  }
+  const launch={type:'item-launch',item:ref};
+  const local=mechanicView({id:2,enabled:true,mechanic:{type:'local',location,mechanic:launch}});
+  assert.equal(local.mechanic,launch);
+  assert.equal(isCargoKind(local.mechanic.type),false);
+  assert.equal(mechanicUnit(local.mechanic.type),'系数');
+  assert.equal(mechanicUnit('recipe'),'台');
 });
 
 test('located external inputs preserve location and replace only matching implicit network sources',()=>{
@@ -97,6 +120,6 @@ test('scalar, single row and full replies retain precisely the unchanged univers
 
   const reopened = structuredClone(table);
   reopened.mechanics[2].mechanic.type = 'orbital-drop';
-  assert.equal(universeView(reopened).mechanics[2].transport, 'orbital-drop');
-  assert.equal(after.mechanics[2].transport, 'rocket-export');
+  assert.equal(universeView(reopened).mechanics[2].mechanic.type, 'orbital-drop');
+  assert.equal(after.mechanics[2].mechanic.type, 'rocket-export');
 });

@@ -1,6 +1,6 @@
 import { reorderIds } from '../reorder.ts';
 import { mechanicView } from '../mechanics/located.ts';
-import type { AnalysisScope, TemperatureEdit_Serialize as TemperatureEdit } from './bindings';
+import type { AnalysisScope, LaunchChoice, TemperatureEdit_Serialize as TemperatureEdit } from './bindings';
 import type {
   AppMessage, DispatchResult, FactoryDocument, FactoryId, Location, MechanicAction,
   MechanicId, MechanicKind, ModuleAction, ProjectId, ScopeAction, UniverseDocument,
@@ -159,8 +159,8 @@ export class MechanicCommands {
   }
 
   /** 火箭发射重量模式（true = 按重量；false = 按堆叠槽位）。 */
-  async setWeightMode(mechanic: MechanicId, weightMode: boolean): Promise<void> {
-    await this.commitMechanic(mechanic, { "set-weight-mode": weightMode });
+  async setLaunch(mechanic: MechanicId, choice: LaunchChoice): Promise<void> {
+    await this.commitMechanic(mechanic, { "set-launch": choice });
   }
 
   async setAccumulator(mechanic: MechanicId, id: string, quality = "normal"): Promise<void> {

@@ -303,7 +303,10 @@ fn every_kind_accepts_exactly_the_roles_present_on_its_native_record() {
             (SetTile("tile".into()), row.tile.is_some()),
             (SetAccumulator("cell".into()), row.accumulator.is_some()),
             (SetNeighbours(None), row.neighbours.is_some()),
-            (SetWeightMode(true), row.weight_mode.is_some()),
+            (
+                SetLaunch(metatorio_core::LaunchChoice::Weight),
+                row.launch.is_some(),
+            ),
         ] {
             for target in BOTH {
                 let mut state = base.clone();

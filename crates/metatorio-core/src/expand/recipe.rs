@@ -150,23 +150,12 @@ impl<'a> RecipeTerms<'a> {
     pub fn for_each_product(&self, mut emit: impl FnMut(RecipeProduct<'a>)) {
         if let Some(silo) = self.silo {
             let parts = silo.rocket_parts_required.max(1) as f64;
-            let (flow, capacity) = if silo.launch_to_space_platforms {
-                let weight = if silo.lift_weight > 0.0 {
-                    silo.lift_weight
-                } else {
-                    self.ctx
-                        .prototype
-                        .weight_constants()
-                        .default_rocket_lift_weight
-                };
-                (DualVar::RocketWeightCapacity, weight)
+            let flow = if silo.launch_to_space_platforms {
+                DualVar::RocketWeightCapacity
             } else {
-                (
-                    DualVar::RocketSlotCapacity,
-                    silo.to_be_inserted_to_rocket_inventory_size
-                        .unwrap_or_default() as f64,
-                )
+                DualVar::RocketSlotCapacity
             };
+            let capacity = launch_capacity(self.ctx.prototype, silo);
             emit(RecipeProduct::RocketCapacity(flow, capacity / parts));
             return;
         }

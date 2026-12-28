@@ -1,6 +1,22 @@
-import type { CatalogKind, Mechanic } from "../runtime/types";
+import type { CargoKind, CatalogKind, Mechanic } from "../runtime/types";
+
+const cargoLabels = {
+  "rocket-export": "火箭发运",
+  "orbital-drop": "轨道投送",
+} satisfies Record<CargoKind, string>;
+export const cargoKinds = Object.keys(cargoLabels) as CargoKind[];
+export function isCargoKind(kind: Mechanic["type"]): kind is CargoKind {
+  return Object.hasOwn(cargoLabels, kind);
+}
+
+export function mechanicUnit(kind: Mechanic["type"]) {
+  if (isCargoKind(kind)) return "件/s";
+  return ["recipe", "mining", "tile-extract", "generator", "fusion-generator",
+    "boiler", "reactor", "fusion-reactor", "solar"].includes(kind) ? "台" : "系数";
+}
 
 export const mechanicKindLabels: Record<string, string> = {
+    ...cargoLabels,
     recipe: "配方",
     mining: "采矿",
     spoil: "变质",
@@ -29,6 +45,8 @@ const primaryPrototypes = {
   "item-fuel": ["item", "item"],
   "virtual-science": ["item", "item"],
   "item-launch": ["item", "item"],
+  "rocket-export": ["item", "item"],
+  "orbital-drop": ["item", "item"],
   generator: ["generator", "generator", "entity"],
   "fusion-generator": ["fusion-generator", "generator", "entity"],
   boiler: ["boiler", "boiler", "entity"],

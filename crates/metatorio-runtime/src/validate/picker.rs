@@ -30,6 +30,7 @@ pub enum MechanicPicker {
     Item,
     /// Working fluid for a machine or the input of a fluid conversion.
     WorkingFluid,
+    LaunchSilo,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -51,6 +52,23 @@ pub enum MechanicOptions {
     Resource { names: Vec<String> },
     Item { names: Vec<String> },
     Fluid { names: Vec<String> },
+    LaunchSilo { names: Vec<String> },
+}
+
+impl MechanicOptions {
+    /// All pickers page their prototype IDs the same way, including pickers
+    /// carrying additional information about the receiving equipment.
+    pub fn names_mut(&mut self) -> &mut Vec<String> {
+        match self {
+            Self::Machine { names }
+            | Self::MiningMachine { names }
+            | Self::Resource { names }
+            | Self::Fluid { names }
+            | Self::Item { names }
+            | Self::LaunchSilo { names }
+            | Self::Module(ModuleOptions { names, .. }) => names,
+        }
+    }
 }
 
 fn compatible(store: &PrototypeStore, host: ModuleHost<'_>) -> Vec<String> {
@@ -212,9 +230,30 @@ impl MechanicPicker {
                 if row.kind == MechanicKind::TileDispose {
                     return Ok(None);
                 }
-                Choices::Item {
-                    names: inputs(PrototypeGroup::Item),
+                let mut names = inputs(PrototypeGroup::Item);
+                if let Some(name) = row.launch.and_then(metatorio_core::LaunchChoice::silo) {
+                    let silo = super::launch_silo(store, name)?;
+                    names.retain(|item| {
+                        metatorio_core::expand::launch_batch(store, item, silo).is_some()
+                    });
                 }
+                Choices::Item { names }
+            }
+            Self::LaunchSilo => {
+                row.launch.ok_or_else(missing)?;
+                let item = &row.item.ok_or_else(missing)?.id;
+                let mut names = store
+                    .query::<metatorio_data::RocketSiloComponent>()
+                    .filter(|(r, silo)| {
+                        r.group == PrototypeGroup::Entity
+                            && (item.is_empty()
+                                || metatorio_core::expand::launch_batch(store, item, silo)
+                                    .is_some())
+                    })
+                    .map(|(r, _)| r.name.clone())
+                    .collect::<Vec<_>>();
+                names.sort_unstable();
+                Choices::LaunchSilo { names }
             }
             Self::WorkingFluid => {
                 row.fluid.ok_or_else(missing)?;

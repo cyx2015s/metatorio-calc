@@ -17,7 +17,7 @@ fn fixture() -> Value {
             "seed": {"plant_result": "plant", "default_import_location": "nauvis"},
             "food": {"spoil_ticks": 60, "spoil_result": "ore"},
             "coal": {"fuel_value": "1MJ", "fuel_categories": ["chemical"]},
-            "satellite": {"rocket_launch_products": [{"name": "red", "amount": 1}]}
+            "satellite": {"stack_size": 1, "rocket_launch_products": [{"name": "red", "amount": 1}]}
         },
         "fluid": {"water": {"default_temperature": 15}, "steam": {"default_temperature": 15, "max_temperature": 500}},
         "quality": {"normal": {"level": 0, "order": "a", "next": "legendary"}, "legendary": {"level": 5, "order": "b"}},
@@ -37,7 +37,7 @@ fn fixture() -> Value {
         "resource": {"ore-node": {"minable": {"mining_time": 1, "result": "ore"}}},
         "recipe": {"gear": {"enabled": true, "energy_required": 1, "ingredients": [{"type": "item", "name": "ore", "amount": 1}], "results": [{"type": "item", "name": "gear", "amount": 1}]}},
         "beacon": {"beacon": {"distribution_effectivity": 1, "module_slots": 2}},
-        "rocket-silo": {"silo": {"surface_conditions": [{"property": "pressure", "min": 1}]}}
+        "rocket-silo": {"silo": {"to_be_inserted_to_rocket_inventory_size": 1, "surface_conditions": [{"property": "pressure", "min": 1}]}}
     });
     for (name, speed) in [("fast", 100), ("slow", 1)] {
         dump["assembling-machine"][name] = json!({"crafting_speed": speed, "crafting_categories": ["crafting"], "energy_usage": "0J", "energy_source": {"type": "void"}});

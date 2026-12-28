@@ -9,8 +9,8 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
   await page.addInitScript(() => {
     const p = window.__layoutDocument.projects[0], factory = p.factories[0];
     const at = name => ({kind:'planet', name}), item = id => ({id,quality:'normal'});
-    // Same scope and row numbers on purpose. The two cargo directions
-    // project to the same item-launch control and must not share coefficients.
+    // Same scope and row numbers on purpose. A local launch and the two
+    // cargo directions must not share a picker, coefficients or search terms.
     const mechanics = Array.from({length:1027}, (_,i) => ({
       id:i+1, enabled:i!==444, mechanic:{type:'local', location:at('nauvis'),
         mechanic:structuredClone(factory.mechanics[0].mechanic)},
@@ -93,6 +93,12 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
   assert.ok(batches.some(rows => rows.length>1));
   assert.equal(new Set(batches.flat().map(([,id]) => id)).size,1027);
   assert.deepEqual(batches.at(-1),[[998,999]], 'a failed row alone is retried');
+  const query=panel.getByLabel('即时搜索机制');
+  for (const [text,count] of [['item-launch',0],['发射',0],['rocket-export',1],['火箭发运',1]]) {
+    await query.fill(text);
+    await panel.getByText(`显示 ${count} / 1027 个机制`,{exact:true}).waitFor();
+  }
+  await query.fill('');
   await page.getByRole('button',{name:'筛选',exact:true}).click();
   await page.evaluate(() => window.__pages.runtime.selectFactory(2));
   await page.locator('.mech-card .flow-chip').first().waitFor();
@@ -126,6 +132,8 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
     await Promise.all([0,1,2].map(read));
     const prices=calls();
     const before=row(2);
+    const impostor={...before,mechanic:{type:'item-launch',item:before.mechanic.item}};
+    const localInstead=await failed(r.loadMechanicPreview(scope,impostor));
     s.u.mechanics[2].mechanic.type='orbital-drop';
     await refresh();
     const direction=[await failed(r.loadMechanicPreview(scope,before)),(await first(2)).amount,calls()];
@@ -178,11 +186,11 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
     sourceGate.release();
     const late=[await oldPage,await oldSources,newPage.amount,(await first(4)).amount,
       fresh[0].flow.Custom.name,fresh===await r.loadUniverseSources(1,2),calls()];
-    return {mixed,unchanged,prices,direction,movement,localSetting,masked,inherited,grade,replaced,late,invalid:s.invalid};
+    return {mixed,unchanged,prices,localInstead,direction,movement,localSetting,masked,inherited,grade,replaced,late,invalid:s.invalid};
   });
   assert.deepEqual(result,{
     mixed:[null,'nauvis',-1,42,[[0,1],[1,2],[2,3]]], unchanged:[], prices:[[2,3]],
-    direction:[true,1,[[2,3]]], movement:[true,true,'fulgora','fulgora',[[0,1],[4,1]]],
+    localInstead:true, direction:[true,1,[[2,3]]], movement:[true,true,'fulgora','fulgora',[[0,1],[4,1]]],
     localSetting:[[4,1]], masked:[], inherited:[[4,1]], grade:3,replaced:4,
     late:[true,true,22,22,'source-22',true,[[4,1],[4,1]]], invalid:0,
   });

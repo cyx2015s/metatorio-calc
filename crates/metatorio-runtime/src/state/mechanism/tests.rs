@@ -18,7 +18,7 @@ fn sample(kind: MechanicKind) -> Mechanic {
             "type" | "heat_temperature" => continue,
             "tile" | "resource" | "fluid" => json!(key),
             "neighbours" => json!(2),
-            "weight_mode" => json!(true),
+            "launch" => json!({"silo":"silo"}),
             "temperature" => json!(-4),
             "output_temperature" => json!(212),
             "fuel" => json!({"kind":"fluid","fluid":"steam","temperature":121}),

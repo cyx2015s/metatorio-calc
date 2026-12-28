@@ -9,6 +9,7 @@ import { mergeDocument } from './snapshot';
 import { mechanicFlowSettings } from './flow-settings';
 import { effectiveProject, scopeDocument, type DirectSetting } from './project-settings';
 import { locationKey, mechanicView, universeView } from "$lib/mechanics/located";
+import { isCargoKind } from "$lib/mechanics/presentation";
 import { MechanicCommands, scopeMessage, scopeTarget, type MechanicScope } from "./mechanic-commands";
 import { tableMessage } from "./table-message";
 import { IconCache } from "./icon-cache";
@@ -1193,7 +1194,7 @@ class RuntimeStore {
     const universe = kind === 'universe';
     const factory = universe ? project?.universes?.find(f => f.id === id) : project?.factories.find(f => f.id === id);
     if (!project || !factory) return '';
-    const cargo = universe && (!entry || !!entry.transport);
+    const cargo = universe && (!entry || isCargoKind(entry.mechanic.type));
     const key = (universe ? cargo ? 'cargo:' : 'local:' : 'factory:') + id;
     let settings = this.flowSettings.get(project);
     if (!settings) {
@@ -1248,10 +1249,10 @@ class RuntimeStore {
     const current = this.positionedRow(scope, entry.id);
     if (!current) return Promise.reject(Error('机制不存在'));
     const {index, row} = current;
-    // The view projects both directions of cargo to item-launch. Hash the
-    // saved row and reject callbacks from a former location or direction.
-    const visible = scope.kind === 'universe' ? mechanicView(row) : row as MechanicEntry;
-    if (visible.transport !== entry.transport || locationKey(visible.location) !== locationKey(entry.location)
+    // Hash the stored row including its location. The visible type keeps
+    // both cargo directions distinct from each other and from local launch.
+    const visible = mechanicView(row);
+    if (locationKey(visible.location) !== locationKey(entry.location)
         || (visible.mechanic !== entry.mechanic && JSON.stringify(visible.mechanic) !== JSON.stringify(entry.mechanic))) {
       return Promise.reject(Error('机制配置已改变'));
     }

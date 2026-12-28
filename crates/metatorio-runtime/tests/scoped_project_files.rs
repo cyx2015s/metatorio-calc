@@ -358,3 +358,71 @@ fn old_factory_quality_differences_migrate_once_and_never_shadow_a_v3_setting() 
     );
     assert_eq!(view.export_document().schema_version, 3);
 }
+
+#[test]
+fn launch_choice_migrates_in_the_file_reader_and_survives_world_export() {
+    let new = metatorio_runtime::document::LAUNCH_SCHEMA_VERSION;
+    let row = |old: bool| json!({"type":"item-launch","weight_mode":old,"item":{"id":"satellite","quality":"normal"}});
+    let input = json!({"schema_version":2,"projects":[{"id":1,
+            "factories":[{"id":2,"mechanics":[{"id":11,"enabled":false,"mechanic":row(true)}]}],
+            "universes":[{"id":3,"mechanics":[{"id":12,"enabled":false,"mechanic":{
+                "type":"local","location":{"kind":"planet","name":"nauvis"},"mechanic":row(false)
+            }}]}]
+    }]});
+    let factory = "/projects/0/factories/0/mechanics/0/mechanic";
+    let universe = "/projects/0/universes/0/mechanics/0/mechanic/mechanic";
+    let assert_rejected = |value: &Value| {
+        assert!(
+            ProjectImport::parse(&value.to_string()).is_err(),
+            "file parser accepted {value}"
+        );
+        assert!(
+            Runtime::new().import_document_value(value.clone()).is_err(),
+            "value parser accepted {value}"
+        );
+    };
+    for (keep, delete, choice) in [
+        (factory, "universes", "weight"),
+        (universe, "factories", "slots"),
+    ] {
+        let mut old = input.clone();
+        old["projects"][0][delete] = json!([]);
+        let loaded = parse(&old);
+        let rt = Runtime::from_document(loaded).unwrap();
+        let saved = rt.document_for_save(ProjectId(1)).unwrap();
+        let mut current = json!(saved);
+        assert_eq!(saved.schema_version, new);
+        let l = current.pointer(keep).unwrap();
+        assert_eq!(l["launch"], choice);
+        assert!(l.get("weight_mode").is_none());
+        assert_eq!(parse(&current), saved);
+        let mut by_value = Runtime::new();
+        by_value.import_document_value(old.clone()).unwrap();
+        let old_path = old.pointer_mut(keep).unwrap();
+        old_path["launch"] = json!("weight");
+        assert_rejected(&old);
+        let mut bad = current.clone();
+        bad["schema_version"] = json!(new - 1);
+        assert_rejected(&bad);
+        for val in [
+            json!(true),
+            json!(null),
+            json!({"silo":2}),
+            json!({"silo":"small","extra":true}),
+        ] {
+            bad = current.clone();
+            bad.pointer_mut(keep).unwrap()["launch"] = val;
+            assert_rejected(&bad);
+        }
+        current.pointer_mut(keep).unwrap()["launch"] = json!({"silo":"small"});
+        assert_eq!(json!(parse(&current)), current);
+        current["schema_version"] = json!(new - 1);
+        assert_rejected(&current);
+        let mut bad = input.clone();
+        bad.pointer_mut(keep).unwrap()["weight_mode"] = json!("weight");
+        assert_rejected(&bad);
+        let mut bad = input.clone();
+        bad["schema_version"] = json!(new);
+        assert_rejected(&bad);
+    }
+}

@@ -1,9 +1,9 @@
 import { mechanicOptions, previewLocalEdit } from '../runtime/client';
-import { mechanicPrimary } from './presentation';
+import { isCargoKind, mechanicKindLabels, mechanicPrimary } from './presentation';
 import type { SelectorRequest } from '../ui/Selector.svelte';
 import type { ConfirmState } from '../ui/WorkspaceDialogs.svelte';
 import { diagnosticFrom } from '../diagnostic';
-import type { CatalogKind, DualVar, Location, Mechanic, MechanicEntry, MechanicId, EditorFacts, IdWithQuality } from '../runtime/types';
+import type { CargoKind, CatalogKind, DualVar, Location, Mechanic, MechanicEntry, MechanicId, EditorFacts, IdWithQuality } from '../runtime/types';
 import type { FieldChange, MechanicScope } from '../runtime/mechanic-commands';
 import type { EditGuard, runtime as Runtime } from '../runtime/store.svelte';
 
@@ -133,12 +133,13 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
     return { commands, openSelector, ready, expected, review };
   }
 
-  function pickTransport(direction: "rocket-export" | "orbital-drop") {
+  const cargoTitle = (kind: CargoKind) => `选择${mechanicKindLabels[kind]}物品`;
+  function pickTransport(direction: CargoKind) {
     const location = { ...runtime.universeAddLocation };
     if (scope.kind !== "universe" || location.kind !== "planet") return;
     const {expected, openSelector} = beginSelection();
     const launch = direction === "rocket-export";
-    openSelector("item", launch ? "选择火箭发运物品" : "选择轨道投送物品", (id, quality) => {
+    openSelector("item", cargoTitle(direction), (id, quality) => {
       const cargo = {location, item: {id, quality}};
       return runtime.dispatchUniverse(scope.project, scope.factory,
         launch ? {"add-rocket-export": cargo} : {"add-orbital-drop": cargo}, expected);
@@ -240,7 +241,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
           };
           openSelector(
             "item",
-            titles[entry.mechanic.type] ?? "选择物品",
+            isCargoKind(entry.mechanic.type) ? cargoTitle(entry.mechanic.type) : titles[entry.mechanic.type] ?? "选择物品",
             (name, quality) => commands.setItem(mechanic, name, quality),
             { allowedNames: options?.names, initialName: primary?.name, initialQuality: primary?.quality },
           );
@@ -399,11 +400,19 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
     });
   }
 
+  // The choice of a silo sets a batch size. It has no quality picker.
+  // Bind the buttons to the revision the physical choices were computed on.
+  async function launchSilos(mechanic: MechanicId) {
+    const guarded = runtime.mechanicCommands(scope, runtime.captureEdit(scope.project));
+    const options = await mechanicOptions(runtime.previewRequest(scope), mechanic, "launch-silo");
+    if (options?.kind !== "launch-silo") throw Error("机制类型已改变，请刷新后重试");
+    return { names: options.names, choose: (silo: string) => guarded.setLaunch(mechanic, { silo }) };
+  }
   async function loadFlow(entry: MechanicEntry) {
     return (await runtime.loadMechanicPreview(scope, entry)).flows;
   }
   const setLocation = (id: MechanicId, location: Location, expected: EditGuard) =>
     runtime.dispatchUniverse(scope.project, scope.factory, {'set-mechanic-location': {mechanic: id, location}}, expected);
-  return {commands, pick, pickTransport, pickFuel, addBeacon, loadFlow, setLocation, cancelPending};
+  return {commands, pick, pickTransport, pickFuel, addBeacon, launchSilos, loadFlow, setLocation, cancelPending};
 }
 export type MechanicActions = ReturnType<typeof createMechanicActions>;

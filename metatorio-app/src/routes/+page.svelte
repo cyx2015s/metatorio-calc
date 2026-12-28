@@ -53,7 +53,7 @@
     type RenameContextState,
     type RenameTargetState,
   } from "$lib/ui/WorkspaceDialogs.svelte";
-  import { locationKey, locationLabel, transportLabel, universeView } from "$lib/mechanics/located";
+  import { locationKey, locationLabel, universeView } from "$lib/mechanics/located";
   import { mechanicLoads } from "$lib/mechanics/rates";
   import { createMechanicActions } from "$lib/mechanics/actions";
   import {
@@ -62,7 +62,7 @@
     type MechanicFocusRequest,
     type MechanicViewMode,
   } from "$lib/mechanics/workspace";
-  import { mechanicKindLabels, mechanicPrimary } from "$lib/mechanics/presentation";
+  import { cargoKinds, mechanicKindLabels, mechanicPrimary } from "$lib/mechanics/presentation";
   import { presentFlow } from "$lib/dual-var";
 
   const LEFT_RAIL_DEFAULT = 324;
@@ -72,7 +72,6 @@
   const LEFT_WIDTH_KEY = "metatorio.leftRailWidth";
   const RIGHT_WIDTH_KEY = "metatorio.rightRailWidth";
 
-  const transportKinds = ["rocket-export", "orbital-drop"] as const;
   const mechKindGroups: {
     label: string;
     items: { kind: MechanicKind; label: string }[];
@@ -1061,9 +1060,7 @@
       const primaryLabel = primary.name
         ? runtime.localizedName(primary.prototypeKind, primary.name)
         : "未设置";
-      const kindText = entry.transport
-        ? transportLabel(entry.transport)
-        : mechanicKindLabels[entry.mechanic.type] ?? entry.mechanic.type;
+      const kindText = mechanicKindLabels[entry.mechanic.type] ?? entry.mechanic.type;
       const locText = entry.location
         ? locationLabel(entry.location, (k, n) => runtime.localizedName(k, n))
         : "";
@@ -1073,7 +1070,7 @@
         label: `${primaryLabel}`,
         detail: [kindText, locText].filter(Boolean).join(" · "),
         badge: entry.enabled ? undefined : "已停用",
-        keywords: `mechanic 机制 ${primaryLabel} ${primary.name} ${kindText} ${locText}`,
+        keywords: `mechanic 机制 ${primaryLabel} ${primary.name} ${entry.mechanic.type} ${kindText} ${locText}`,
         action: () => {
           if (mechanicView === "network") {
             handleRevealInNetwork(entry.id);
@@ -1473,7 +1470,7 @@
               {/snippet}
             </SecondaryMenu>
             {#if universe}
-              {#each transportKinds as direction}
+              {#each cargoKinds as direction}
                 <button
                   class="btn"
                   disabled={runtime.universeAddLocation.kind !== "planet"}
@@ -1486,7 +1483,7 @@
                       : `从太空投送到当前所选星球；每件成本：${project?.settings.orbital_transport_costs?.orbital_drop_per_stack ?? DEFAULT_ORBITAL_TRANSPORT_COSTS.orbital_drop_per_stack} ÷ 堆叠数量；变质物品额外成本：${project?.settings.orbital_transport_costs?.orbital_drop_spoil_penalty ?? DEFAULT_ORBITAL_TRANSPORT_COSTS.orbital_drop_spoil_penalty} ÷ 有效变质时间（tick）`}
                   onclick={() => actions?.pickTransport(direction)}
                 >
-                  + {direction === "rocket-export" ? "火箭发运" : "轨道投送"}
+                  + {mechanicKindLabels[direction]}
                 </button>
               {/each}
               {#if runtime.universeAddLocation.kind !== "planet" && universeLocations.length === 0}

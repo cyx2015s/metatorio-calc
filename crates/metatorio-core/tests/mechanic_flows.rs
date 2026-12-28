@@ -523,7 +523,7 @@ fn item_launch_uses_rocket_silo_capacity() {
         }),
         Mechanic::ItemLaunch(ItemLaunchMechanic {
             item: id("satellite"),
-            weight_mode: false,
+            launch: metatorio_core::LaunchChoice::Slots,
         }),
     );
 
@@ -545,7 +545,7 @@ fn weighted_launch_uses_resolved_weight_and_whole_items_at_every_quality() {
             dump,
             Mechanic::ItemLaunch(ItemLaunchMechanic {
                 item: IdWithQuality::new("payload", quality),
-                weight_mode: true,
+                launch: metatorio_core::LaunchChoice::Weight,
             }),
         );
         // Intermediate 500 > simple 120: no rounding, only 2 whole items fit.

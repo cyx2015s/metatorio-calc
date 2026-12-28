@@ -393,7 +393,7 @@ pub(super) fn enumerate_cached(
     let mut groups = Vec::new();
     let mut recipe_seed_links = Vec::new();
     let mut conversion_keys = HashSet::new();
-    let mut raw_full_candidates = environment.disposal_aliases;
+    let mut raw_full_candidates = environment.fixed_aliases;
     let mut total_unique_candidates = 0usize;
     let mut coverage = crate::auto_plan::CandidateCoverage::default();
     let mut unavailable = probe.into_failure();

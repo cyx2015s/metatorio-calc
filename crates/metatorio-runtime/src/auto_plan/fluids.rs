@@ -373,7 +373,8 @@ pub(super) fn bind(
     // candidates must see the same local boilers and other hot outlets.
     let mut quote_basis = Vec::new();
     let basis = if !thermal.is_empty() && fixed.is_empty() {
-        enumerate_simple(store, ctx, options, environment, &mut quote_basis);
+        // Item launch conversions are never fluid or heat producers.
+        enumerate_simple(store, ctx, options, environment, None, &mut quote_basis);
         enumerate_energy(store, ctx, options, environment, inputs, &mut quote_basis);
         quote_basis.as_slice()
     } else {

@@ -1,7 +1,8 @@
-import type { BeaconConfig, CatalogKind, IdWithQuality, Location, MechanicEntry, SolarBalance } from '../runtime/types';
+import type { BeaconConfig, CargoKind, CatalogKind, IdWithQuality, Location, MechanicEntry, SolarBalance } from '../runtime/types';
 import type { MechanicSolutionMap } from './workspace';
 import { compactNumber } from '../format.ts';
 import { locationKey } from './located.ts';
+import { isCargoKind } from './presentation.ts';
 
 export type ActiveMechanic = MechanicEntry & { amount: number };
 
@@ -23,7 +24,7 @@ export interface BomModuleRow extends IdWithQuality {
 interface Building extends BomModuleRow { kind: CatalogKind; estimated: boolean }
 export interface BomTransportRow {
   id: number;
-  transport: NonNullable<MechanicEntry['transport']>;
+  transport: CargoKind;
   location?: Location;
   item: IdWithQuality;
   rate: number;
@@ -126,9 +127,9 @@ export function aggregateBomBucket(entries: readonly ActiveMechanic[], solar: Re
   const machineModules: ItemCounts = new Map(), beacons: ItemCounts = new Map(), beaconModules: ItemCounts = new Map();
   const transports: BomTransportRow[] = [];
   const groups = new Map<string, Towers>();
-  for (const {id, transport, location, mechanic: m, amount} of entries) {
-    if (transport && m.item) {
-      transports.push({id, transport, location, item: m.item, rate: amount});
+  for (const {id, location, mechanic: m, amount} of entries) {
+    if (isCargoKind(m.type) && m.item) {
+      transports.push({id, transport: m.type, location, item: m.item, rate: amount});
       continue;
     }
     if ((m.type !== 'recipe' && m.type !== 'mining') || !m.module_config) continue;

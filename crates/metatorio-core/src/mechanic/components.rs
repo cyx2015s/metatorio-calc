@@ -125,7 +125,7 @@ define_mechanics! {
         neighbours: Option<u8>,
         tile: String,
         resource: String,
-        weight_mode: bool,
+        launch: LaunchChoice,
     }
     #[default]
     Recipe(RecipeMechanic) {
@@ -137,7 +137,7 @@ define_mechanics! {
     Spoil(SpoilMechanic) { item: item },
     Plant(PlantMechanic) { seed: item },
     ItemFuel(ItemFuelMechanic) { item: item },
-    ItemLaunch(ItemLaunchMechanic) { item: item, weight_mode: weight_mode },
+    ItemLaunch(ItemLaunchMechanic) { item: item, launch: launch },
     Generator(GeneratorMechanic) { generator: machine, fluid: fluid, temperature: input },
     Boiler(BoilerMechanic) {
         boiler: machine, fluid: fluid, temperature: input,
@@ -166,6 +166,7 @@ pub struct MechanicRefs<'a> {
     pub fuel: Option<&'a Fuel>,
     pub item: Option<&'a IdWithQuality>,
     pub accumulator: Option<&'a IdWithQuality>,
+    pub silo: Option<&'a str>,
 }
 
 impl<'a> MechanicRefs<'a> {
@@ -194,6 +195,7 @@ impl<'a> MechanicComponents<'a> {
             fuel: self.fuel.and_then(Option::as_ref),
             item: self.item,
             accumulator: self.accumulator,
+            silo: self.launch.and_then(LaunchChoice::silo),
         }
     }
 

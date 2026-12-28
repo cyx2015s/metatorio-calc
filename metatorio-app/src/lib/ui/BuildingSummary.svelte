@@ -3,7 +3,8 @@
   import { runtime } from "$lib/runtime/store.svelte";
   import { signedWatts, summarizePreviews, watts, type EnergySummary } from "$lib/mechanics/energy-summary";
   import { flowName } from "$lib/display-labels";
-  import { locationLabel, transportLabel } from "$lib/mechanics/located";
+  import { locationLabel } from "$lib/mechanics/located";
+  import { mechanicKindLabels } from "$lib/mechanics/presentation";
   import type { DualVar, TimeScale } from "$lib/runtime/types";
   import type { MechanicScope } from "$lib/runtime/mechanic-commands";
   import {
@@ -334,7 +335,7 @@
               />
               <span class="bom-name">
                 <RichText text={runtime.richName("item", row.item.id)} />
-                <span class="bom-tag">{transportLabel(row.transport)}</span>
+                <span class="bom-tag">{mechanicKindLabels[row.transport]}</span>
               </span>
               <span class="bom-ceil mono">{bomQuantity(row.rate * timeFactor)} 件{timeSuffix}</span>
             </div>

@@ -139,7 +139,7 @@ columns! {
     neighbours: Neighbours(Option<u8>),
     tile: Tile(String),
     resource: Resource(String),
-    weight_mode: WeightMode(bool),
+    launch: Launch(metatorio_core::LaunchChoice),
 }
 
 #[cfg(test)]

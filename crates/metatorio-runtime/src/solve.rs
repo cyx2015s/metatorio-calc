@@ -1178,6 +1178,18 @@ impl UniverseSnapshot {
                 _ => None,
             }),
         );
+        notes.extend(crate::auto_plan::launch::notice(
+            &self.store,
+            access,
+            self.selected.planning.ignore_surface_conditions,
+            None,
+            selected.iter().filter_map(|m| match m {
+                metatorio_core::LocatedMechanic::Local(local) => {
+                    Some((Some(&local.location), &local.mechanic))
+                }
+                _ => None,
+            }),
+        ));
         notes.extend(self.module_notices(access));
         notes
     }
@@ -1827,6 +1839,13 @@ impl SolveSnapshot {
             self.frame().balance_keys().map(|e| (None, e)),
             selected.iter(),
         );
+        notes.extend(crate::auto_plan::launch::notice(
+            &self.store,
+            access,
+            self.selected.planning.ignore_surface_conditions,
+            Some(self.frame()),
+            selected.iter().map(|m| (None, m)),
+        ));
         notes.extend(self.module_notices(access));
         notes
     }
@@ -2564,7 +2583,14 @@ impl ResolvedSettings {
     }
 
     pub(crate) fn game_state(&self, store: &PrototypeStore, access: &Accessibility) -> GameState {
-        production_game(store, &self.settings, access)
+        let mut game = production_game(store, &self.settings, access);
+        crate::auto_plan::launch::preferences(
+            store,
+            &mut game,
+            access,
+            self.planning.ignore_surface_conditions,
+        );
+        game
     }
 }
 
@@ -2667,6 +2693,7 @@ pub fn apply_environment_to_game_state(
 ) {
     use metatorio_data::store::PrototypeGroup;
     use metatorio_data::{PlanetComponent, SpaceLocationComponent, SurfacePropertyComponent};
+    crate::auto_plan::launch::apply_site(store, game, planet, surface);
     game.solar_continuous_daylight = surface.is_some();
     game.entities_require_heating = surface.is_none()
         && planet

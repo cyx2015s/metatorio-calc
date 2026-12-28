@@ -257,11 +257,21 @@ withBrowser({ port: 5214 }, async (browser, url) => {
     [[...allInputs].reverse(),allInputs].map(rows=>({scope:'universe',action:{project:1,universe:7,
       action:{table:{'external-input':{'set-order':{inputs:rows.map(row=>row.id)}}}}}})));
   const rocket=page.locator('[data-mechanic-id="103"]');
+  const checkCargo=async row=>{
+    await row.locator('.metadata .amount').filter({hasText:'件/s'}).waitFor();
+    assert.equal(await row.getByRole('button',{name:/按重量|按槽位|发射设置/}).count(),0);
+    await row.getByRole('button',{name:'机制地点',exact:true}).click();
+    const choices=page.getByRole('dialog',{name:'机制地点',exact:true});
+    await choices.getByRole('button',{name:'nauvis',exact:true}).waitFor();
+    assert.equal(await choices.getByRole('button',{name:'太空',exact:true}).count(),0);
+    await choices.getByRole('button',{name:'关闭',exact:true}).click();
+  };
+  await checkCargo(rocket);
   // Existing cargo edits use the same item action as local mechanisms. The
   // transport row keeps its location and does not acquire an item-launch mode.
   for(const [id,label] of [['iron-ore','铁矿石'],['iron-plate','铁板']]){
     await rocket.getByRole('button',{name:/^更换火箭发运：/}).click();
-    const picker=page.getByRole('dialog',{name:'选择发射物品',exact:true});
+    const picker=page.getByRole('dialog',{name:'选择火箭发运物品',exact:true});
     await picker.getByLabel('搜索原型').fill(id);
     await picker.getByRole('button',{name:label,exact:true}).dblclick();
     await picker.waitFor({state:'detached'});
@@ -518,6 +528,13 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await menuItem('筛选消耗机制').click();
   await filter.getByRole('button',{name:/消耗地点.*太空/}).waitFor();
   await checkList(drops);
+  const drop=page.locator(`[data-mechanic-id="${drops[0].id}"]`);
+  await checkCargo(drop);
+  await drop.getByRole('button',{name:/^更换轨道投送：/}).click();
+  const picker=page.getByRole('dialog',{name:'选择轨道投送物品',exact:true});
+  await picker.waitFor();
+  await page.keyboard.press('Escape');
+  await picker.waitFor({state:'detached'});
   await filter.getByTitle('取消消耗地点限制').click();
   const consumers=table.filter(row=>row.mechanic.type!=='local'||row.id===102);
   await checkList(consumers);

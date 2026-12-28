@@ -38,9 +38,9 @@ pub use location::{
 pub use mechanic::{
     BeaconConfig, BoilerMechanic, FluidFuelMechanic, FluidHeatMechanic, Fuel,
     FusionGeneratorMechanic, FusionReactorMechanic, GeneratorMechanic, ItemFuelMechanic,
-    ItemLaunchMechanic, Mechanic, MiningMechanic, ModuleConfig, PlantMechanic, ReactorMechanic,
-    RecipeMechanic, SolarMechanic, SpoilMechanic, TileDisposeMechanic, TileExtractMechanic,
-    VirtualScienceMechanic,
+    ItemLaunchMechanic, LaunchChoice, Mechanic, MiningMechanic, ModuleConfig, PlantMechanic,
+    ReactorMechanic, RecipeMechanic, SolarMechanic, SpoilMechanic, TileDisposeMechanic,
+    TileExtractMechanic, VirtualScienceMechanic,
 };
 pub use prim_var::{AIndexMap, ExpandedVariable, Expansion, Flow};
 pub use productivity::{InfiniteTechLevel, ProductivityResult, compute_productivity};

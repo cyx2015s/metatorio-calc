@@ -4,7 +4,7 @@ import { FLOW_PAGE_SIZE, matchesMechanic, type ExpandedFlow, type FlowFilter } f
 import { displayIndex } from './rates';
 import type { MechanicSolutionMap } from './workspace';
 import { normalizeSearch } from '../rich-text';
-import { locationKey, locationLabel, transportLabel } from './located';
+import { locationKey, locationLabel } from './located';
 import { mechanicKindLabels, mechanicPrimary } from './presentation';
 
 export interface MechanicWorkspaceSource {
@@ -30,7 +30,6 @@ function machineKindForEntry(entry: MechanicEntry): string {
 function entrySearchParts(entry: MechanicEntry, localize: (kind: string, name: string) => string): string[] {
   const m = entry.mechanic;
   const parts: string[] = [m.type, mechanicKindLabels[m.type] ?? ''];
-  if (entry.transport) parts.push(entry.transport, transportLabel(entry.transport));
   const primary = mechanicPrimary(m);
   if (primary.name) {
     parts.push(primary.name, localize(primary.kind, primary.name));

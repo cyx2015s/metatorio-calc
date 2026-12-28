@@ -334,6 +334,36 @@ pub(crate) fn proposed_components(
     configured_components(store, id, row)
 }
 
+fn launch_silo<'a>(
+    store: &'a PrototypeStore,
+    name: &str,
+) -> Result<&'a metatorio_data::RocketSiloComponent, RuntimeError> {
+    require(store, PrototypeGroup::Entity, "火箭发射井", name)?;
+    store
+        .entity(name)
+        .and_then(|r| r.component())
+        .ok_or_else(|| RuntimeError::InvalidValue(format!("找不到火箭发射井 {name}")))
+}
+
+pub(crate) fn check_launch(
+    store: &PrototypeStore,
+    launch: &metatorio_core::LaunchChoice,
+    item: &IdWithQuality,
+) -> Result<(), RuntimeError> {
+    let Some(name) = launch.silo() else {
+        return Ok(());
+    };
+    let silo = launch_silo(store, name)?;
+    if !item.id.is_empty() && metatorio_core::expand::launch_batch(store, &item.id, silo).is_none()
+    {
+        return Err(RuntimeError::InvalidValue(format!(
+            "发射井 {name} 无法整件发射物品 {} 或该物品没有发射产物",
+            item.id
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn configured_components(
     store: &PrototypeStore,
     id: MechanicId,
@@ -341,6 +371,9 @@ pub(crate) fn configured_components(
 ) -> Result<(), RuntimeError> {
     profile::check_refs(store, id, row.references())?;
     category::check(store, id, row)?;
+    if let (Some(launch), Some(item)) = (row.launch, row.item) {
+        check_launch(store, launch, item)?;
+    }
     if let Some((group, label, name)) = conversion_selection(row)
         && let Some(record) = store.get(group, name)
         && let Err(reason) = crate::prototype::conversion_input(row.kind, record)
@@ -813,7 +846,8 @@ pub(crate) fn validate_mechanic(
         SetFluid(fluid) => require(store, PrototypeGroup::Fluid, "流体", fluid),
         SetTile(tile) => require_tile(store, tile),
         SetAccumulator(value) => require_id(store, PrototypeGroup::Entity, "蓄电器", value),
-        SetTemperature(_) | SetWeightMode(_) | SetNeighbours(_) => Ok(()),
+        SetLaunch(metatorio_core::LaunchChoice::Silo(name)) => launch_silo(store, name).map(drop),
+        SetTemperature(_) | SetLaunch(_) | SetNeighbours(_) => Ok(()),
     }
 }
 

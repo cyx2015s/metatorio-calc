@@ -1,4 +1,4 @@
-import {locationKey, locationLabel, transportLabel, visibleRows} from "./located.ts";
+import {locationKey, locationLabel, visibleRows} from "./located.ts";
 import type { Location, LocatedDualVar } from "../runtime/types";
 import type { DualVar, ExternalInput, MechanicEntry, TimeScale } from '../runtime/types';
 import { flowObjectKey, type ExpandedFlow } from '../mechanic-filter.ts';
@@ -6,7 +6,7 @@ import type { MechanicSolutionMap } from './workspace';
 import { mechanicPrototype, type Localize } from '../display-labels.ts';
 import { presentFlow, isEnergyFlow, isHeatFlow } from '../dual-var.ts';
 import { compactNumber } from '../format.ts';
-import { mechanicKindLabels } from './presentation.ts';
+import { isCargoKind, mechanicKindLabels } from './presentation.ts';
 
 export interface NetworkNode {
   location?: Location;
@@ -53,7 +53,7 @@ export function networkIconQualities(node: NetworkNode): string[] {
     const prototype = m.type === 'recipe' ? m.recipe : m.type === 'solar' ? m.solar_panel
       : (m.type === 'generator' || m.type === 'fusion-generator') ? m.generator : m.type === 'boiler' ? m.boiler
       : (m.type === 'reactor' || m.type === 'fusion-reactor') ? m.reactor : m.type === 'plant' ? m.seed
-      : ['spoil', 'item-fuel', 'item-launch', 'virtual-science'].includes(m.type) ? m.item : undefined;
+      : isCargoKind(m.type) || ['spoil', 'item-fuel', 'item-launch', 'virtual-science'].includes(m.type) ? m.item : undefined;
     return prototype ? [prototype.quality] : [];
   }))];
 }
@@ -193,10 +193,11 @@ export function buildNetwork(source: NetworkSource): NetworkModel {
   for (const node of nodes.values()) if (node.kind === 'mechanic') {
     node.disabled = node.entries.every(entry => !entry.enabled);
     node.unused = source.solved && node.entries.every(entry => !entry.enabled || !source.solutions.get(entry.id)?.amount);
-    node.search = node.entries.map(entry => `${JSON.stringify(entry.mechanic)} ${entry.id}`).join(' ') + ` ${node.label}`;
+    const type = node.entries[0].mechanic.type;
+    const label = mechanicKindLabels[type] ?? type;
+    node.search = node.entries.map(entry => `${JSON.stringify(entry.mechanic)} ${entry.id}`).join(' ') + ` ${node.label} ${label}`;
     if (node.location) node.search += ` ${locationLabel(node.location,source.localize)}`;
-    if (node.entries[0].transport) node.search += ` ${transportLabel(node.entries[0].transport)}`;
-    node.label += `\n${node.entries[0].transport ? transportLabel(node.entries[0].transport) : mechanicKindLabels[node.entries[0].mechanic.type] ?? node.entries[0].mechanic.type}`;
+    node.label += `\n${label}`;
     if (node.entries.length > 1) node.label += ` · ${node.entries.length} 个机制`;
     const qualities = networkIconQualities(node);
     if (qualities.length > 1 || qualities.some(quality => quality !== 'normal')) {

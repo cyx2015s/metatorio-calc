@@ -76,6 +76,12 @@ fn row_issue(
     {
         return Some(issue);
     }
+    if let Some(issue) = refs
+        .silo
+        .and_then(|id| retired(store, PrototypeGroup::Entity, id))
+    {
+        return Some(issue);
+    }
     for id in [refs.machine, refs.accumulator].into_iter().flatten() {
         if let Some(issue) = retired(store, PrototypeGroup::Entity, &id.id) {
             return Some(issue);

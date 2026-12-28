@@ -82,6 +82,10 @@ pub(super) fn apply_field(
     action: MechanicAction,
     store: Option<&PrototypeStore>,
 ) -> Result<bool, RuntimeError> {
+    let launch_edit = matches!(
+        action,
+        MechanicAction::SetItem(_) | MechanicAction::SetLaunch(_)
+    );
     let machine_edit = matches!(action, MechanicAction::SetMachine(_));
     let selection = matches!(
         action,
@@ -90,10 +94,20 @@ pub(super) fn apply_field(
     if !mechanism::apply(w, id, mechanic, action, store)? {
         return Ok(false);
     }
-    let Some(store) = store.filter(|_| selection || machine_edit) else {
+    let Some(store) = store.filter(|_| selection || machine_edit || launch_edit) else {
         return Ok(true);
     };
-    let current = mechanism::query(w, id).expect("edited local roles");
+    if launch_edit {
+        // An item is shared with cargo. Read only the two participating
+        // roles, without assuming the entity has a local MechanicKind.
+        if let (Some(launch), Some(item)) =
+            (w.get::<mechanism::Launch>(id), w.get::<mechanism::Item>(id))
+        {
+            crate::validate::check_launch(store, launch.value(), item.value())?;
+        }
+        return Ok(true);
+    }
+    let current = mechanism::query(w, id).expect("edited local machine or work");
     // Only changing the work can select a different machine. An explicit
     // machine choice has already passed the pair check in Production::machine.
     let selected = if selection {

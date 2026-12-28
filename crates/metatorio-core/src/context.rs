@@ -46,6 +46,18 @@ pub struct GameState {
     pub entities_require_heating: bool,
     /// 当前表面属性，供使用自定义 solar_coefficient_property 的面板查询。
     pub surface_properties: std::collections::BTreeMap<String, f64>,
+    /// Preference for legacy, unbound launch conversions. Explicitly chosen
+    /// silos bypass these hints, just like other manually installed machines.
+    pub launch_silos: std::collections::BTreeMap<String, LaunchSite>,
+}
+
+/// Only needed when different silos share a capacity mode. No entry means
+/// that the catalog was supplied without progression or surface information.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaunchSite {
+    pub unlocked: bool,
+    /// None means that surface restrictions were explicitly disabled.
+    pub local: Option<bool>,
 }
 
 impl Default for GameState {
@@ -61,6 +73,7 @@ impl Default for GameState {
             solar_continuous_daylight: false,
             entities_require_heating: false,
             surface_properties: Default::default(),
+            launch_silos: Default::default(),
         }
     }
 }

@@ -815,53 +815,20 @@ fn expand_item_fuel(mechanic: &ItemFuelMechanic, ctx: &Context) -> Option<Flow> 
     Some(temp.into_flow())
 }
 
-fn rocket_silo<'a>(ctx: &'a Context, weight_mode: bool) -> Option<&'a RocketSiloComponent> {
-    ctx.prototype
-        .group(PrototypeGroup::Entity)
-        .find_map(|record| {
-            let silo = record.component::<RocketSiloComponent>()?;
-            (silo.launch_to_space_platforms == weight_mode).then_some(silo)
-        })
-}
+mod launch;
+pub use launch::{LaunchBatch, launch_batch, launch_capacity};
 
 fn expand_item_launch(mechanic: &ItemLaunchMechanic, ctx: &Context) -> Option<Flow> {
     let item = item_record(ctx, &mechanic.item.id)?;
-    if item.rocket_launch_products.is_empty() {
-        return None;
-    }
-    let silo = rocket_silo(ctx, mechanic.weight_mode)?;
-
-    let (item_count, capacity, capacity_var) = if mechanic.weight_mode {
-        let weight = ctx
-            .prototype
-            .item_weight(&mechanic.item.id)
-            .map(|value| value.weight)
-            .unwrap_or(ctx.prototype.weight_constants().default_item_weight);
-        let lift_weight = if silo.lift_weight > 0.0 {
-            silo.lift_weight
-        } else {
-            ctx.prototype.weight_constants().default_rocket_lift_weight
-        };
-        if weight <= 0.0 || lift_weight <= 0.0 {
-            return None;
-        }
-        let item_count = (lift_weight / weight).floor();
-        if item_count < 1.0 {
-            return None;
-        }
-        (item_count, lift_weight, DualVar::RocketWeightCapacity)
+    let LaunchBatch {
+        items: item_count,
+        capacity,
+        weight_mode,
+    } = launch::resolve(ctx, mechanic)?;
+    let capacity_var = if weight_mode {
+        DualVar::RocketWeightCapacity
     } else {
-        let slots = silo
-            .to_be_inserted_to_rocket_inventory_size
-            .unwrap_or_default();
-        if slots == 0 || item.stack_size == 0 {
-            return None;
-        }
-        (
-            f64::from(slots) * f64::from(item.stack_size),
-            f64::from(slots),
-            DualVar::RocketSlotCapacity,
-        )
+        DualVar::RocketSlotCapacity
     };
 
     let mut temp = TempFlow::new();

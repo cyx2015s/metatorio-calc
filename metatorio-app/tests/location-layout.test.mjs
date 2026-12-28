@@ -2,17 +2,23 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import ELK from 'elkjs/lib/elk.bundled.js';
 import {layoutLocations} from '../src/lib/mechanics/location-layout.ts';
-import {buildNetwork} from '../src/lib/mechanics/network.ts';
+import {buildNetwork,networkIconQualities} from '../src/lib/mechanics/network.ts';
 import {locatedEntries} from '../src/lib/mechanics/located.ts';
 
 test('explicit transport nodes replace all hidden space delivery links',()=>{
  const planet={kind:'planet',name:'a'},space={kind:'space'},flow={Item:{id:'ore',quality:'rare'}};
  const universe={mechanics:[{id:1,enabled:true,mechanic:{type:'rocket-export',location:planet,item:flow.Item}},{id:2,enabled:true,mechanic:{type:'orbital-drop',location:planet,item:flow.Item}}]};
  const entries=locatedEntries(universe);
- assert.equal(entries[0].transport,'rocket-export');assert.equal(entries[1].transport,'orbital-drop');
+ assert.deepEqual(entries.map(e=>e.mechanic.type),['rocket-export','orbital-drop']);
  const model=buildNetwork({entries,index:new Map([[1,[{location:planet,flow,amount:-1},{location:space,flow,amount:1}]],[2,[{location:space,flow,amount:-1},{location:planet,flow,amount:1}]]]),visibleIds:null,solutions:new Map(),solved:false,targets:[],locatedTargets:[],externalInputs:[],implicitInputs:[],localize:(_k,n)=>n,timeScale:'seconds',mergeRecipes:true,collapse:false,showUtilities:true,onlyEnabled:false});
  assert.equal(model.edges.length,4);assert.ok(model.edges.every(e=>e.kind!=='compatibility'));
- assert.ok(model.nodes.some(n=>n.label.includes('轨道投送')));assert.ok(model.nodes.some(n=>n.label.includes('火箭发运')));
+ for(const [i,title] of ['火箭发运','轨道投送'].entries()){
+   const node=model.nodes.find(n=>n.id===`m:${i+1}`);
+   assert.ok(node.label.includes(title));
+   assert.ok(node.search.includes(title) && node.search.includes(entries[i].mechanic.type));
+   assert.doesNotMatch(node.search,/item-launch|发射|weight_mode/);
+   assert.deepEqual(networkIconQualities(node),['rare']);
+ }
 });
 
 test('real ELK clusters locations, retains cross edges and never mutates model',async()=>{

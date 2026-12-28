@@ -1,9 +1,8 @@
 <script lang="ts">
-  import {transportLabel} from "$lib/mechanics/located";
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import { untrack } from 'svelte';
   import { mechanicPrototype } from "$lib/display-labels";
-  import { mechanicKindLabels as kindLabel } from "$lib/mechanics/presentation";
+  import { isCargoKind, mechanicKindLabels as kindLabel } from "$lib/mechanics/presentation";
   import type { MechanicEntry } from "$lib/runtime/types";
   import { displayRates, type MechanicLoad } from "$lib/mechanics/rates";
   import { MechanicExpansionError, type ExpandedFlow } from "$lib/mechanic-filter";
@@ -74,7 +73,7 @@
   const scale = $derived(solution ? Math.max(0, solution.amount) : 1);
 </script>
 
-<article data-mechanic-id={entry.id} class="mech-card" class:off={!entry.enabled} aria-label={`${entry.transport ? transportLabel(entry.transport) : kindLabel[kind]}：${primaryLabel}`}>
+<article data-mechanic-id={entry.id} class="mech-card" class:off={!entry.enabled} aria-label={`${kindLabel[kind]}：${primaryLabel}`}>
   <MechanicEditor {entry} {solution} {project} {factory} {actions} {onRevealInNetwork} onInteractionChange={active => editorActive = active} />
   <div class="flow-lanes" aria-label="机制流量">
     {#if failure}
@@ -90,7 +89,7 @@
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <div class="flow-strip" tabindex="0" role="region" aria-label={`${lane.label}流量，可横向滚动`}>
           {#each lane.items as item (item.key)}
-            {#if entry.transport && item.location}<LocationIcon location={item.location} size={18} />{/if}<FlowChip flow={item.flow} amount={item.amount} {scale} solved={solution !== null} location={item.location ?? entry.location} {onTraceFlow} />
+            {#if isCargoKind(kind) && item.location}<LocationIcon location={item.location} size={18} />{/if}<FlowChip flow={item.flow} amount={item.amount} {scale} solved={solution !== null} location={item.location ?? entry.location} {onTraceFlow} />
           {:else}<span class="no-flow">{loadingFlows ? "加载中…" : "—"}</span>{/each}
         </div>
       </div>
@@ -109,7 +108,7 @@
           {#each loadingFlows ? [] : lanes as lane}
             <h4>{lane.label}（{lane.items.length}）</h4>
             {#each lane.items as item (item.key)}
-              {#if entry.transport && item.location}<LocationIcon location={item.location} size={18} />{/if}
+              {#if isCargoKind(kind) && item.location}<LocationIcon location={item.location} size={18} />{/if}
               <FlowChip flow={item.flow} amount={item.amount} {scale} solved={solution !== null}
                 showName location={item.location ?? entry.location}
                 onTraceFlow={onTraceFlow && ((flow, mode, location) => {
