@@ -7,7 +7,7 @@ use metatorio_runtime::solve::{Runtime, SolveStatus};
 use metatorio_runtime::{analysis::AnalysisScope, settings::fields};
 use serde_json::json;
 
-const DEMO_DUMP: &str = include_str!("../../../metatorio-app/src-tauri/dumps/demo_dump.json");
+const DEMO_DUMP: &str = include_str!("../../../assets/demo_dump.json");
 
 fn load_demo_runtime() -> Runtime {
     load_runtime(serde_json::from_str(DEMO_DUMP).unwrap())

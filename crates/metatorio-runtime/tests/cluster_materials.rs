@@ -192,15 +192,15 @@ fn the_heater_cannot_be_bypassed_by_pooling_cold_and_hot_water() {
 #[test]
 fn cooling_and_interval_transfers_form_one_material_route_in_either_order() {
     let water = |lo, hi| json!({"Fluid":{"name":"water","temperature":[lo,hi]}});
-    // No physical machine. Neither the hot source nor the 165 °C
-    // point is allowed to supply the requested interval directly.
+    // No physical machine. Force the two intermediate grades above the
+    // receiving interval. The last edge delivers and cools at once.
     let rt = runtime(
         json!({}),
         json!({
             "strict_sink":false,
             "external_inputs":[{"id":10,"flow":water(200,200),"penalty":1}],
             "targets":[{"id":11,"flow":water(165,165),"amount":0},
-                       {"id":12,"flow":water(15,15),"amount":0}],
+                       {"id":12,"flow":water(50,50),"amount":0}],
             "target_expressions":[{"id":13,"constant":2,"terms":[
                 {"id":14,"flow":water(15,30),"coefficient":2}
             ]}]
@@ -208,7 +208,15 @@ fn cooling_and_interval_transfers_form_one_material_route_in_either_order() {
     );
     let s = snapshot(&rt);
     let (mut result, game) = s.solve_with_environment().unwrap();
-    assert_eq!(result.report.transfers.len(), 3, "{result:?}");
+    let transfers = &result.report.transfers;
+    assert_eq!(transfers.len(), 3, "{result:?}");
+    assert!(
+        transfers
+            .iter()
+            .all(|t| t.amount == 1. && t.released_heat_watts > 0.)
+    );
+    let watts = transfers.iter().map(|t| t.released_heat_watts).sum::<f64>();
+    assert!((34_000. ..=37_000.).contains(&watts), "{transfers:?}");
     for _ in 0..2 {
         let g = extract_factory_graph(&s, &result, &game, 45.).unwrap();
         assert_eq!(g.nodes.len(), 2);

@@ -35,7 +35,7 @@ fn space(flow: DualVar) -> LocatedDualVar {
 fn game() -> PrototypeStore {
     PrototypeStore::load(&json!({
         "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":1}},
-        "item":{"mod:part":{}}, "fluid":{"water":{}}
+        "item":{"mod:part":{}}, "fluid":{"water":{"default_temperature":-80, "max_temperature":165}}
     }))
     .unwrap()
 }
@@ -209,6 +209,16 @@ fn batch_rejects_invalid_final_key_with_or_without_a_catalog() {
                 .dispatch(universe(goals(space(first.clone()), missing)))
                 .is_err()
         );
+        if mounted {
+            // A structurally valid grade still cannot bypass a mounted catalog.
+            for message in [
+                factory(goals(first.clone(), water([-90, -81]))),
+                universe(goals(space(first.clone()), space(water([166, 170])))),
+            ] {
+                let error = Diagnostic::from(runtime.dispatch(message).unwrap_err());
+                assert_eq!(error.code, "invalid-flow");
+            }
+        }
         assert!(before.is_current(runtime.state()));
         assert!(!runtime.state().history_status().can_undo);
     }

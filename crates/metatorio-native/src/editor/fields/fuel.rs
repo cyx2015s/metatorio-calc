@@ -136,8 +136,8 @@ impl FuelDraft {
             ui.colored_label(WARN, "当前设备或目录无法确认这项燃料配置。");
         }
         if let Some(Fuel::Fluid {
-            fluid,
             temperature: Some(t),
+            ..
         }) = &self.chosen
             && !self.reads_temperature
         {

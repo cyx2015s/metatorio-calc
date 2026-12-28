@@ -50,8 +50,7 @@ use requests::DispatchCache;
 pub(crate) use requests::{Claimed, RequestClaim, RequestKind, RequestSource, claim_request_id};
 
 /// 内嵌最小游戏数据 dump，保证应用开箱即可测试求解；实际使用可通过界面加载真实游戏数据。
-pub(crate) const DEMO_DUMP: &str =
-    include_str!("../../../metatorio-app/src-tauri/dumps/demo_dump.json");
+pub(crate) const DEMO_DUMP: &str = include_str!("../../../assets/demo_dump.json");
 
 // ── 受管状态 ──────────────────────────────────────────────────────
 

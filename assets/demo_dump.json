@@ -4,7 +4,7 @@
     "iron-gear-wheel": { "type": "item", "name": "iron-gear-wheel", "stack_size": 100 }
   },
   "fluid": {
-    "water": { "type": "fluid", "name": "water" }
+    "water": { "type": "fluid", "name": "water", "default_temperature": 15, "max_temperature": 100, "heat_capacity": "200J" }
   },
   "recipe": {
     "iron-gear-wheel": {
