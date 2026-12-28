@@ -8,7 +8,7 @@ pub use catalog::{CatalogPass, CatalogPasses};
 mod parameters;
 pub use parameters::{Parameter, Parameters};
 mod project;
-pub use project::{Answer, Project, Selection};
+pub use project::{Answer, Project, ScopeDraft, Selection};
 
 pub const ID: &str = "factorio";
 

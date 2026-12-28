@@ -197,8 +197,7 @@ impl Editor for Parameters {
         if change.is_empty() {
             return Ok(None);
         }
-        document.edited(|draft| {
-            let mut changed = false;
+        document.edit_scope(|draft| {
             for (key, _, field) in fields(document, provider)? {
                 let Some(value) = change.remove(&key) else {
                     continue;
@@ -206,12 +205,11 @@ impl Editor for Parameters {
                 let message = field
                     .command(document, value)
                     .map_err(|e| format!("{key} — {e}"))?;
-                let receipt = draft
+                draft
                     .dispatch(message)
                     .map_err(|e| format!("{key} — {e}"))?;
-                changed |= receipt.changed;
                 if change.is_empty() {
-                    return Ok(changed);
+                    return Ok(());
                 }
             }
             let key = change.keys().next().expect("unmatched change");

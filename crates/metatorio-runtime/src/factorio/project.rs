@@ -28,6 +28,60 @@ pub struct Project {
     notices: Arc<[Diagnostic]>,
 }
 
+/// A third-party editor can inspect its own pending changes and issue
+/// typed edits to the selected scope. It never owns the installation,
+/// workspace, file path, or undo stack.
+pub struct ScopeDraft<'a> {
+    runtime: &'a mut Runtime,
+    project: ProjectId,
+    scope: AnalysisScope,
+    failed: bool,
+}
+
+impl ScopeDraft<'_> {
+    /// Reads include all successful commands so far, including assigned IDs.
+    pub fn read(&self) -> crate::state::read::ReadScope<'_> {
+        self.runtime
+            .state()
+            .read_scope(self.project, self.scope)
+            .expect("scope edits cannot remove the selection")
+    }
+
+    /// Validate the address even for an empty patch or a no-op. Once a
+    /// command fails the whole proposal is invalid, including prior changes.
+    pub fn dispatch(
+        &mut self,
+        message: crate::AppMessage,
+    ) -> Result<crate::state::CreatedIds, crate::RuntimeError> {
+        use crate::{AppMessage::*, RuntimeError, ScopeAction};
+        if self.failed {
+            return Err(RuntimeError::InvalidOperation("本次修改已有失败操作"));
+        }
+        self.failed = true;
+        let target = match &message {
+            Edit {
+                action: ScopeAction::Solve(_) | ScopeAction::Cleanup(_),
+                ..
+            } => None,
+            Edit { target, .. } | Settings { target, .. } => Some(*target),
+            Inspection { target, .. } => *target,
+            Factory { factory, .. } => Some((*factory).into()),
+            Universe { universe, .. } => Some((*universe).into()),
+            // These are host requests or require an independently validated
+            // workspace guard. Never enqueue them on behalf of a plugin.
+            DisableIncompatible { .. } | Application(_) | Project { .. } | History(_) => None,
+        };
+        if message.project() != Some(self.project) || target != Some(self.scope) {
+            return Err(RuntimeError::InvalidOperation(
+                "文档编辑器只能修改当前选中的工厂",
+            ));
+        }
+        let receipt = self.runtime.dispatch(message)?;
+        self.failed = false;
+        Ok(receipt.created)
+    }
+}
+
 #[derive(Serialize)]
 pub struct Answer<'a, T> {
     project: ProjectId,
@@ -162,15 +216,28 @@ impl Project {
         &self.runtime
     }
 
-    /// Apply only the form's scalar commands to a private branch. No effect
-    /// from dispatch is forwarded to an application host. A late failure
-    /// drops the entire branch, including successful preceding edits.
-    pub(super) fn edited(
+    /// Apply a single atomic proposal to the selected scope. The normal
+    /// World reducer performs validation, quality adjustments and component
+    /// edits. Effects stay local. The host publishes one version on success.
+    ///
+    /// No-op proposals return None. The initial document and its provider
+    /// installation remain available even on a late failure.
+    pub fn edit_scope(
         &self,
-        apply: impl FnOnce(&mut Runtime) -> Result<bool, String>,
+        apply: impl FnOnce(&mut ScopeDraft<'_>) -> Result<(), String>,
     ) -> Result<Option<Self>, String> {
         let mut runtime = self.runtime.document_branch();
-        if !apply(&mut runtime)? {
+        let mut draft = ScopeDraft {
+            runtime: &mut runtime,
+            project: self.id,
+            scope: self.scope,
+            failed: false,
+        };
+        apply(&mut draft)?;
+        if draft.failed {
+            return Err("编辑器忽略了失败操作，已放弃整次修改".into());
+        }
+        if runtime.state().revision() == self.runtime.state().revision() {
             return Ok(None);
         }
         runtime.seal_document_branch();
@@ -229,26 +296,6 @@ impl Writable for Project {
             scope: Some(self.scope),
         }
     }
-
-    fn warnings(&self) -> Vec<String> {
-        let state = self.runtime.state();
-        let mut warnings = Vec::new();
-        for project in state.project_rows() {
-            let id = project.id();
-            let notices = if id == self.id {
-                self.notices()
-            } else {
-                state.import_notices(id)
-            };
-            for notice in notices {
-                warnings.push(format!(
-                    "项目 #{} [{}] {}",
-                    id.0, notice.code, notice.message
-                ));
-            }
-        }
-        warnings
-    }
 }
 
 #[derive(Serialize)]
@@ -271,6 +318,26 @@ impl Document for Project {
         let passes = super::CatalogPasses::for_games(games)?;
         let store = metatorio_data::dump::parse_with(raw, |b| passes.attach(b))?.store;
         Self::from_import(games.clone(), file, id, store, selection, None)
+    }
+
+    fn warnings(&self) -> Vec<String> {
+        let state = self.runtime.state();
+        let mut warnings = Vec::new();
+        for project in state.project_rows() {
+            let id = project.id();
+            let notices = if id == self.id {
+                self.notices()
+            } else {
+                state.import_notices(id)
+            };
+            for notice in notices {
+                warnings.push(format!(
+                    "项目 #{} [{}] {}",
+                    id.0, notice.code, notice.message
+                ));
+            }
+        }
+        warnings
     }
 
     fn solve(&self, _: Empty) -> Result<impl Serialize, String> {

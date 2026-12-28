@@ -181,6 +181,11 @@ fn the_writer_keeps_offline_projects_and_surfaces_their_price_repairs() {
     let pick = json!({"project":u64::MAX, "scope":{"factory":u64::MAX-1}});
     let source = open(&games, &file.to_string(), &pick.to_string());
     let saved = source.save().unwrap();
+    assert_eq!(source.warnings(), saved.warnings);
+    assert_eq!(
+        source.run(Some("parameters"), None, "{}").unwrap().warnings,
+        saved.warnings
+    );
     let selection: Value = serde_json::from_str(&saved.selection).unwrap();
     assert_ne!(selection["project"], pick["project"]);
     assert_ne!(selection["scope"], pick["scope"]);
@@ -268,4 +273,180 @@ fn a_host_can_replace_disable_or_omit_the_editor_without_losing_the_writer() {
             .unwrap()
             .is_some()
     );
+}
+
+// This capability lives outside metatorio-runtime. It neither re-parses the
+// project nor needs the built-in parameters service or a workspace.
+mod shifts {
+    use super::*;
+    use metatorio_games::{Capability, Editor, Service};
+    use metatorio_runtime::{
+        AppMessage, FactoryAction, ProjectId, RuntimeError, ScopeAction, TableAction, TargetAction,
+        UniverseAction, analysis::AnalysisScope,
+    };
+
+    struct Shift;
+    impl Capability for Shift {
+        const GAME: &'static str = factorio::ID;
+        const ID: &'static str = "shift";
+        type Provider = dyn Fn(f64) -> f64 + Send + Sync;
+    }
+    #[derive(serde::Deserialize, schemars::JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct Change {
+        name: String,
+        batches: f64,
+    }
+    impl Editor for Shift {
+        type Document = Project;
+        type Change = Change;
+        fn edit(
+            source: &Project,
+            rate: &Self::Provider,
+            change: Change,
+        ) -> Result<Option<Project>, String> {
+            source.edit_scope(|draft| {
+                let project = source.id();
+                let scope = source.scope();
+                draft
+                    .dispatch(AppMessage::edit(
+                        project,
+                        scope,
+                        ScopeAction::SetName {
+                            name: change.name.clone(),
+                        },
+                    ))
+                    .map_err(|e| e.to_string())?;
+                // Even after a successful first edit a later failure rolls
+                // back the whole proposal.
+                if draft.read().name() != change.name {
+                    return Err("unexpected pending name".into());
+                }
+                let target = draft.read().target_id(0).ok_or("no order")?;
+                let amount = rate(change.batches);
+                let action = match scope {
+                    AnalysisScope::Factory(factory) => AppMessage::Factory {
+                        project,
+                        factory,
+                        action: FactoryAction::Table(TableAction::Target(
+                            TargetAction::SetAmount { target, amount },
+                        )),
+                    },
+                    AnalysisScope::Universe(universe) => AppMessage::Universe {
+                        project,
+                        universe,
+                        action: UniverseAction::Table(TableAction::Target(
+                            TargetAction::SetAmount { target, amount },
+                        )),
+                    },
+                };
+                draft.dispatch(action).map_err(|e| e.to_string())?;
+                Ok(())
+            })
+        }
+    }
+
+    fn installation() -> Games {
+        let mut app = App::new().add(factorio::install_game);
+        app.provide::<Service>(Service::editor::<Shift>(
+            "班次",
+            "把一个班次的首个订单折算为每秒的目标",
+        ));
+        app.provide::<Provider>(
+            Provider::new::<Shift>(
+                "hour",
+                "小时",
+                "每小时一个班次",
+                Arc::new(|batches| batches / 3600.),
+            )
+            .preferred(),
+        );
+        app.try_finish(Games::assemble).unwrap()
+    }
+
+    #[test]
+    fn an_external_editor_keeps_the_catalog_and_uses_the_selected_world() {
+        let games = installation();
+        for (selection, table, peer) in [
+            ("{}", "factories", "universes"),
+            (ORBIT, "universes", "factories"),
+        ] {
+            let source = open(&games, ORDERS, selection);
+            let before = source.save().unwrap().document;
+            let state = native(&source).runtime().state().checkpoint();
+            let edit = r#"{"name":"shift A","batches":14400}"#;
+            let next = source.edited("shift", None, edit).unwrap().unwrap();
+            assert_eq!(native(&source).runtime().state().checkpoint(), state);
+            assert!(std::ptr::eq(native(&source).store(), native(&next).store()));
+            assert_eq!(source.save().unwrap().document, before);
+            assert!(next.edited("shift", None, edit).unwrap().is_none());
+            let saved = next.save().unwrap();
+            let reopened = open(&games, &saved.document, &saved.selection);
+            let file: Value = serde_json::from_str(&reopened.save().unwrap().document).unwrap();
+            let p = &file["projects"][0];
+            assert_eq!(p[table][0]["name"], "shift A");
+            assert_eq!(p[table][0]["targets"][0]["amount"], 4.);
+            let original: Value = serde_json::from_str(&before).unwrap();
+            assert_eq!(p[peer], original["projects"][0][peer]);
+            let expected = if peer == "universes" { 28. } else { 131. };
+            let answer = reopened.run(None, None, "{}").unwrap().result;
+            assert_eq!(answer["result"]["status"]["cost"].as_f64(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn a_late_or_ignored_failure_cannot_publish_a_partial_proposal() {
+        use metatorio_runtime::{
+            ApplicationAction, HistoryAction, ProjectAction, SolveAction, TargetId, UniverseId,
+        };
+        let games = installation();
+        let source = open(&games, ORDERS, "{}");
+        let doc = native(&source);
+        let (project, scope) = (doc.id(), doc.scope());
+        let before = doc.runtime().state().checkpoint();
+        let rename = |p, s| {
+            AppMessage::edit(
+                p,
+                s,
+                ScopeAction::SetName {
+                    name: "pending".into(),
+                },
+            )
+        };
+        let AnalysisScope::Factory(factory) = scope else {
+            panic!()
+        };
+        let missing = AppMessage::Factory {
+            project,
+            factory,
+            action: FactoryAction::Table(TableAction::Target(TargetAction::Remove {
+                target: TargetId(404),
+            })),
+        };
+        for bad in [
+            missing.clone(),
+            rename(ProjectId(901), scope),
+            rename(project, AnalysisScope::Universe(UniverseId(factory.0))),
+            rename(project, AnalysisScope::Universe(UniverseId(5))),
+            AppMessage::History(HistoryAction::Undo),
+            AppMessage::Project {
+                project,
+                action: ProjectAction::RemoveFactory { factory },
+            },
+            AppMessage::Application(ApplicationAction::SaveProject { project }),
+            AppMessage::edit(project, scope, ScopeAction::Solve(SolveAction::Recompute)),
+        ] {
+            let result = doc.edit_scope(|draft| {
+                draft.dispatch(rename(project, scope)).unwrap();
+                let e = draft.dispatch(bad.clone()).unwrap_err();
+                if bad == missing {
+                    assert_eq!(e, RuntimeError::TargetNotFound(TargetId(404)));
+                }
+                assert!(draft.dispatch(rename(project, scope)).is_err());
+                Ok(())
+            });
+            assert!(result.is_err());
+            assert_eq!(doc.runtime().state().checkpoint(), before);
+        }
+    }
 }
