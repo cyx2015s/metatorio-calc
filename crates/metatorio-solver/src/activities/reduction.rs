@@ -7,7 +7,7 @@
 //! reversible binary shift and Sterbenz's lemma make every subtraction exact.
 //! The proximity threshold chooses candidates, never drops a coefficient.
 
-use super::{AIndexMap, AIndexSet, Arc, Columns, Error, Flow, ItemIdent, Program, Row, Sum};
+use super::{AIndexMap, AIndexSet, Arc, Columns, Error, IndexKey, Program, Row, Sparse, Sum};
 use crate::control::check_cancelled;
 
 #[derive(Debug)]
@@ -41,7 +41,7 @@ fn difference(value: f64, pivot: f64, factor: f64) -> Option<f64> {
     (delta.abs() <= value.abs() * 1e-5).then_some(delta)
 }
 
-impl<I: ItemIdent, A: ItemIdent> Program<I, A> {
+impl<I: IndexKey, A: IndexKey> Program<I, A> {
     pub(super) fn reduce_parallel_rows(&self) -> Result<Option<Arc<Reduced>>, String> {
         if self.rows.len() < 2 || !self.rows.values().any(|r| matches!(r, Row::Equal(_))) {
             return Ok(None);
@@ -162,9 +162,9 @@ impl<I: ItemIdent, A: ItemIdent> Program<I, A> {
 }
 
 impl Reduced {
-    pub(super) fn validate<A: ItemIdent>(
+    pub(super) fn validate<A: IndexKey>(
         &self,
-        amounts: &Flow<A>,
+        amounts: &Sparse<A>,
         keys: &AIndexSet<A>,
     ) -> Result<(), Error> {
         let mut totals = vec![(Sum::default(), 0.); self.rows.len()];

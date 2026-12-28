@@ -4,7 +4,7 @@
 #![cfg(feature = "highs")]
 
 use metatorio_solver::{
-    Flow,
+    Sparse,
     activities::{Builder, GenerationLimits, Phase, Row},
 };
 use std::time::Instant;
@@ -37,7 +37,7 @@ fn million_activities() {
     let p = b.finish().unwrap();
     let build = start.elapsed();
     // This feasible dual is a lower bound 7*1000 - 2*1500 = 4000.
-    let prices = Flow::from_iter([(ORE, 2.), (PRODUCT, 7.), (STRESS, -2.), (POWER, 0.)]);
+    let prices = Sparse::from_iter([(ORE, 2.), (PRODUCT, 7.), (STRESS, -2.), (POWER, 0.)]);
     let mut timings = Vec::new();
     for _ in 0..11 {
         let start = Instant::now();

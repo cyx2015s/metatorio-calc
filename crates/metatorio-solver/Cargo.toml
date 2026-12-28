@@ -2,7 +2,7 @@
 name = "metatorio-solver"
 version = "0.1.0"
 edition = "2024"
-description = "Metatorio 求解器内核：线性规划求解与组合枚举，无 UI 依赖"
+description = "Sparse continuous linear programming, numerical validation and incremental pricing"
 license = "MIT"
 
 [features]

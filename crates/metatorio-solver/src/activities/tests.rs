@@ -71,7 +71,7 @@ fn check_declarations_and_aggregate_without_a_cutoff() {
 #[test]
 fn upper_bound_prices_and_phase_one_are_not_optional() {
     let p = plant(4.);
-    let mut prices = Flow::from_iter([("stress", -2.), ("ore", 1.), ("goods", 5.)]);
+    let mut prices = Sparse::from_iter([("stress", -2.), ("ore", 1.), ("goods", 5.)]);
     assert_eq!(p.quote(&prices, Phase::Cost).unwrap(), [0., 0., 2., 0.]);
     assert_eq!(
         p.quote(&prices, Phase::Feasibility).unwrap(),
@@ -239,7 +239,7 @@ fn cancellation_is_not_infeasibility() {
         b.row(1, Row::Equal(1.)).unwrap();
         b.activity(1, 1., [(1, 1.)]).unwrap();
         assert!(b.finish().unwrap_err().contains("cancelled"));
-        let prices = Flow::from_iter([("ore", 0.), ("goods", 0.), ("stress", 0.)]);
+        let prices = Sparse::from_iter([("ore", 0.), ("goods", 0.), ("stress", 0.)]);
         assert!(
             p.quote(&prices, Phase::Cost)
                 .unwrap_err()
@@ -321,21 +321,32 @@ fn generated_columns_obey_capacity_and_distinguish_incomplete_search() {
         })
         .unwrap_err();
     assert!(err.to_string().contains("incomplete"));
-    let model = crate::analysis::Model::new(p.seed(LpSolver::Highs, p.keys.len())).unwrap();
-    let sensitivity = model.sensitivity().unwrap();
+    // Independent direct dual oracle. Use native inequality rows, the
+    // original columns and no catalog reduction or admission policy.
+    let mut raw = highs::ColProblem::new();
+    let ore = raw.add_row(0.0..);
+    let goods = raw.add_row(3.0..=3.0);
+    let stress = raw.add_row(..=4.0);
+    raw.add_column(1., 0.0.., [(ore, -1.), (goods, 2.), (stress, 4.)]);
+    raw.add_column(2., 0.0.., [(ore, -1.), (goods, 1.), (stress, 1.)]);
+    raw.add_column(1., 0.0.., [(ore, -1.), (goods, 2.), (stress, 5.)]);
+    raw.add_column(1., 0.0.., [(ore, 1.)]);
+    let mut direct = raw.optimise(highs::Sense::Minimise);
+    direct.make_quiet();
+    let reference = direct.solve();
+    assert_eq!(reference.status(), highs::HighsModelStatus::Optimal);
+    near(plan.cost, reference.objective_value());
+    let sensitivity = reference.get_solution();
     let prices = p
         .rows()
         .keys()
-        .enumerate()
-        .map(|(i, &key)| (key, sensitivity.prices[&i]))
+        .copied()
+        .zip(sensitivity.dual_rows().iter().copied())
         .collect();
-    for (i, rc) in p
-        .quote(&prices, Phase::Cost)
-        .unwrap()
-        .into_iter()
-        .enumerate()
-    {
-        near(rc, sensitivity.reduced[&i]);
+    let quotes = p.quote(&prices, Phase::Cost).unwrap();
+    assert_eq!(quotes.len(), sensitivity.dual_columns().len());
+    for (rc, &expected) in quotes.into_iter().zip(sensitivity.dual_columns()) {
+        near(rc, expected);
     }
 }
 

@@ -1,9 +1,10 @@
 use super::*;
-use crate::{LpSolver, TargetSpec, control::CancellationToken};
+use crate::TargetSpec;
+use metatorio_solver::{LpSolver, control::CancellationToken};
 
-type Fixture = SolverData<&'static str, &'static str>;
+type Fixture = BalanceModel<&'static str, &'static str>;
 fn routes() -> Fixture {
-    SolverData::new_simple(
+    BalanceModel::new_simple(
         [("science", 1.)].into_iter().collect(),
         [
             ("slow", 1., 5.),
@@ -29,52 +30,12 @@ fn routes() -> Fixture {
 
 fn axes(m: &Model<&'static str, &'static str>) -> (Metric, Metric) {
     (
-        m.metric(|_, _| 0., |_, _| 1.),
-        m.metric(|_, s| s.cost, |_, _| 0.),
+        m.metric(|_, _| 0., |_, _| 1.).unwrap(),
+        m.metric(|_, s| s.cost, |_, _| 0.).unwrap(),
     )
 }
 fn close(a: f64, b: f64) {
     assert!((a - b).abs() < 1e-5, "{a} != {b}");
-}
-
-#[cfg(feature = "highs")]
-#[test]
-fn a_large_binding_limit_retains_the_price_of_a_real_or_paid_unit_after_retry() {
-    let required = 2f64.powi(34);
-    let trace = 2f64.powi(-22);
-    for (penalty, price) in [(None, 1.5), (Some(2.), 1.5), (Some(1.), 1.)] {
-        let data = SolverData::new_simple(
-            Flow::from_iter([("trace", trace)]),
-            [
-                ("trace", (Flow::from_iter([("trace", 1.)]), 0.)),
-                ("line", (Flow::default(), 3.)),
-            ]
-            .into_iter()
-            .collect(),
-        )
-        .with_solver(LpSolver::Highs);
-        let mut model = Model::new(data).unwrap();
-        let metric = model.metric(|key, _| if *key == "line" { 2. } else { 0. }, |_, _| 0.);
-        model.limit(&metric, true, required, penalty).unwrap();
-        let ((solution, duals), factors) = model
-            .with_balance_retry(|lp, skip| {
-                if std::ptr::eq(lp, &model.base) {
-                    return Err(Error::Other("force the same retry as a failed witness"));
-                }
-                lp.solve_highs_with_duals(skip)
-            })
-            .unwrap();
-        model.check_limits(&solution).unwrap();
-        assert_eq!(solution.cost, required * price);
-        assert_eq!(
-            metric.value(&solution),
-            if price == 1. { 0. } else { required }
-        );
-        let &(index, unit) = factors.last().unwrap();
-        assert_eq!(index, model.limits_start);
-        assert!(unit < 1.);
-        assert_eq!(duals[index] * unit, -price);
-    }
 }
 
 #[test]
@@ -100,7 +61,7 @@ fn column_offsets_do_not_survive_rebuilding_a_model() {
 #[cfg(feature = "highs")]
 #[test]
 fn soft_budget_cost_and_capacity_price_survive_unit_conversion() {
-    let data = SolverData::new_simple(
+    let data = BalanceModel::new_simple(
         [("out", 1e9)].into_iter().collect(),
         [("x", 0.), ("y", 5e-9), ("z", 1e4)]
             .into_iter()
@@ -110,7 +71,9 @@ fn soft_budget_cost_and_capacity_price_survive_unit_conversion() {
     .with_solver(LpSolver::Highs);
     for unit in [1e-12, 1e-9, 1., 1e-8] {
         let mut m = Model::new(data.clone()).unwrap();
-        let axis = m.metric(|&id, _| if id == "y" { 0. } else { unit }, |_, _| 0.);
+        let axis = m
+            .metric(|&id, _| if id == "y" { 0. } else { unit }, |_, _| 0.)
+            .unwrap();
         m.limit(&axis, false, 0., Some(1e-8 / unit)).unwrap();
         let sol = m.solve(None).unwrap();
         close(sol.cost, 5.);
@@ -125,14 +88,16 @@ fn soft_budget_cost_and_capacity_price_survive_unit_conversion() {
     // Such a row would lose the x term during loading. Even a feasible
     // primal and matching reported dual objective could then be suboptimal.
     let mut m = Model::new(data).unwrap();
-    let axis = m.metric(
-        |&id, _| match id {
-            "x" => -1e-11,
-            "y" => -1.,
-            _ => 1e12,
-        },
-        |_, _| 0.,
-    );
+    let axis = m
+        .metric(
+            |&id, _| match id {
+                "x" => -1e-11,
+                "y" => -1.,
+                _ => 1e12,
+            },
+            |_, _| 0.,
+        )
+        .unwrap();
     assert!(m.limit(&axis, false, -0.005, None).is_err());
     assert!(
         m.frontier(&axis, &m.cost(), FrontierOptions::default(), |_, _| {})
@@ -147,7 +112,7 @@ fn a_hard_limit_cannot_be_satisfied_by_a_tiny_negative_amount_or_a_unit_change()
             (1., [1e9, 1e9 - 1., 1e9], 1e9 - 1., 1., 1.),
             (0.01, [1., 0., 1e9], 0.001, 100., 0.9),
         ] {
-            let data = SolverData::new_simple(
+            let data = BalanceModel::new_simple(
                 [("out", target)].into_iter().collect(),
                 [0., premium, 1e4]
                     .into_iter()
@@ -157,7 +122,7 @@ fn a_hard_limit_cannot_be_satisfied_by_a_tiny_negative_amount_or_a_unit_change()
             )
             .with_solver(backend);
             let mut m = Model::new(data).unwrap();
-            let axis = m.metric(|&i, _| factors[i], |_, _| 0.);
+            let axis = m.metric(|&i, _| factors[i], |_, _| 0.).unwrap();
             m.limit(&axis, false, rhs, None).unwrap();
             for result in [m.solve(None), m.sensitivity().map(|s| s.solution)] {
                 match result {
@@ -236,8 +201,12 @@ fn cost_replay_keeps_large_power_balances_and_later_prices_in_original_units() {
         spec.coefficients.insert("watts", -1e9 * spec.cost);
     }
     let model = Model::new(problem).unwrap();
-    let ore = model.metric(|_, _| 0., |id, _| f64::from(*id == "ore"));
-    let power = model.metric(|_, spec| -spec.coefficients["watts"] / 1e9, |_, _| 0.);
+    let ore = model
+        .metric(|_, _| 0., |id, _| f64::from(*id == "ore"))
+        .unwrap();
+    let power = model
+        .metric(|_, spec| -spec.coefficients["watts"] / 1e9, |_, _| 0.)
+        .unwrap();
     let curve = model
         .frontier(&ore, &power, FrontierOptions::default(), |_, _| {})
         .unwrap();
@@ -255,46 +224,6 @@ fn cost_replay_keeps_large_power_balances_and_later_prices_in_original_units() {
     let prices = model.sensitivity().unwrap();
     assert!((prices.prices["watts"] - 1e-5).abs() < 1e-10);
     close(prices.solution.cost, 10013.);
-
-    // Exercise the fallback independently of which version of HiGHS rejects
-    // the unscaled basis. Prices are per watt even when the retry used MW.
-    let ((solution, duals), factors) = model
-        .with_balance_retry(|lp, skip| {
-            if std::ptr::eq(lp, &model.base) {
-                return Err(Error::Other("numerical failure"));
-            }
-            lp.solve_highs_with_duals(skip)
-        })
-        .unwrap();
-    close(solution.cost, 10013.);
-    let row = model.balances["watts"];
-    assert_eq!(factors, [(row, 1e-6)]);
-    assert!((duals[row] * factors[0].1 - prices.prices["watts"]).abs() < 1e-10);
-
-    let ((retry, retry_duals), retry_factors) = model
-        .with_balance_retry(|lp, skip| {
-            if !skip {
-                return Err(Error::Other("numerical failure after internal scaling"));
-            }
-            lp.solve_highs_with_duals(skip)
-        })
-        .unwrap();
-    assert_eq!(retry_factors, factors);
-    close(retry.cost, prices.solution.cost);
-    assert!((retry_duals[row] * factors[0].1 - prices.prices["watts"]).abs() < 1e-10);
-
-    for error in [
-        Error::Infeasible,
-        Error::Unbounded,
-        Error::UnsupportedModel("test".into()),
-    ] {
-        let result = model.with_balance_retry::<()>(|lp, skip| {
-            assert!(!skip);
-            assert!(std::ptr::eq(lp, &model.base));
-            Err(error.clone())
-        });
-        assert_eq!(result.unwrap_err(), error);
-    }
 }
 
 #[test]
@@ -357,7 +286,7 @@ fn lexicographic_ties_single_point_unbounded_infeasible_and_cancelled() {
     assert_eq!(f.points.len(), 1);
     close(f.points[0].x, 1.);
     close(f.points[0].y, 1.);
-    let negative = m.metric(|_, _| 0., |_, _| -1.);
+    let negative = m.metric(|_, _| 0., |_, _| -1.).unwrap();
     assert!(matches!(
         m.frontier(&negative, &y, Default::default(), |_, _| {}),
         Err(Error::Unbounded)
@@ -420,10 +349,12 @@ fn third_objective_removes_costly_duplicates_without_exceeding_query_budget() {
     );
     let m = Model::new(p).unwrap();
     let (x, _) = axes(&m);
-    let y = m.metric(
-        |id, s| if *id == "duplicate" { 5. } else { s.cost },
-        |_, _| 0.,
-    );
+    let y = m
+        .metric(
+            |id, s| if *id == "duplicate" { 5. } else { s.cost },
+            |_, _| 0.,
+        )
+        .unwrap();
     let mut steps = Vec::new();
     let f = m
         .frontier(
@@ -452,7 +383,7 @@ fn third_objective_removes_costly_duplicates_without_exceeding_query_budget() {
 fn a_native_dual_limit_prices_both_the_alternative_and_the_excess_column() {
     // One extra unit of cheap production avoids 3 cost units, unless
     // buying the excess is cheaper. The user quotes the cap in MW.
-    let data = SolverData::new_simple(
+    let data = BalanceModel::new_simple(
         Flow::from_iter([("out", 100.)]),
         [("cheap", 1.), ("alternative", 4.)]
             .into_iter()
@@ -463,14 +394,67 @@ fn a_native_dual_limit_prices_both_the_alternative_and_the_excess_column() {
     let mw = 1e-6;
     for (penalty, avoided_cost) in [(None, 3.), (Some(5.), 3.), (Some(2.), 2.)] {
         let mut m = Model::new(data.clone()).unwrap();
-        let power = m.metric(|&id, _| if id == "cheap" { mw } else { 0. }, |_, _| 0.);
+        let power = m
+            .metric(|&id, _| if id == "cheap" { mw } else { 0. }, |_, _| 0.)
+            .unwrap();
         m.limit(&power, false, 60. * mw, penalty.map(|p| p / mw))
             .unwrap();
-        assert_ne!(power.scale, 1.);
-        let rows = m.explicit_dual(true).unwrap();
-        close(-rows[m.limits_start] * power.scale * mw, avoided_cost);
-        let dual: f64 = m.base.rows.iter().zip(rows).map(|(r, p)| r.rhs * p).sum();
-        close(dual, 100. + 40. * avoided_cost);
-        close(m.solve(None).unwrap().cost, dual);
+        let result = m.sensitivity().unwrap();
+        close(-result.limits[0] * mw, avoided_cost);
+        close(result.dual_cost, 100. + 40. * avoided_cost);
+        close(m.solve(None).unwrap().cost, result.dual_cost);
     }
+}
+fn rays(rows: &[(&'static str, f64, f64)], target: f64) -> Model<&'static str, &'static str> {
+    Model::new(BalanceModel::new_simple(
+        [("x", target)].into_iter().collect(),
+        rows.iter()
+            .map(|&(id, a, c)| (id, ([("x", a)].into_iter().collect(), c)))
+            .collect(),
+    ))
+    .unwrap()
+}
+
+#[test]
+fn an_unbounded_relaxation_can_have_a_bounded_physical_optimum() {
+    let mut m = rays(&[("a", 1., -2.), ("b", -1., 1.)], 1.);
+    assert!(matches!(m.solve(None), Err(Error::Unbounded)));
+    let solution = m.select_face(&[["a", "b"]], None).unwrap();
+    assert_eq!(solution.cost, -2.);
+    assert_eq!(m.solve(None).unwrap().cost, -2.);
+    let mut with_other_ray = rays(&[("a", 1., -2.), ("b", -1., 1.), ("c", -1., 1.)], 1.);
+    assert!(matches!(
+        with_other_ray.select_face(&[["a", "b"]], None),
+        Err(Error::Unbounded)
+    ));
+}
+
+#[test]
+fn each_direction_preserves_existing_limits_and_local_marginals() {
+    let mut m = rays(&[("a", 1., 1.), ("b", 1., 2.), ("c", 1., 4.)], 1.);
+    for id in ["a", "b"] {
+        m.activity_row(Row::AtMost(0.6), [(id, 1.)]).unwrap();
+    }
+    let cost = m.solve(None).unwrap().cost;
+    assert!((cost - 1.4).abs() < 1e-8);
+    let solution = m.select_face(&[["a", "b"]], None).unwrap();
+    assert!((solution.cost - 2.2).abs() < 1e-8);
+    let prices = m.sensitivity().unwrap();
+    assert!((prices.dual_cost - 2.2).abs() < 1e-8);
+    assert!((prices.targets[0] - 4.).abs() < 1e-8);
+}
+
+#[test]
+fn overlapping_pairs_can_close_every_face_without_affecting_the_base() {
+    let mut m = rays(&[("a", 1., 1.), ("b", 1., 2.), ("c", 1., 4.)], 1.);
+    for id in ["a", "b", "c"] {
+        m.activity_row(Row::AtMost(0.6), [(id, 1.)]).unwrap();
+    }
+    assert!(m.select_face(&[["absent", "b"]], None).is_err());
+    assert!(m.select_face(&[["a", "a"]], None).is_err());
+    assert!(matches!(
+        m.select_face(&[["a", "b"], ["b", "c"], ["c", "a"]], None),
+        Err(Error::Infeasible)
+    ));
+    assert!((m.solve(None).unwrap().cost - 1.4).abs() < 1e-8);
 }

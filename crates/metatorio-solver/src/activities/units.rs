@@ -1,6 +1,6 @@
 //! Internal changes of units are part of the frozen program. Preview, full
 //! solve, delayed pricing and postsolve must agree on the same conversion.
-use super::{Error, ItemIdent, LpSolver, Program};
+use super::{Error, IndexKey, LpSolver, Program};
 use crate::numerics::scale_up;
 
 fn reciprocal_binade(x: f64) -> f64 {
@@ -19,7 +19,7 @@ fn row_unit(peak: f64, rhs: f64) -> f64 {
     }
 }
 
-impl<I: ItemIdent, A: ItemIdent> Program<I, A> {
+impl<I: IndexKey, A: IndexKey> Program<I, A> {
     // For y = s C^-1 x the solver sees D A C y = s D b and objective
     // k c' C y. All four changes of unit are positive powers of two.
     // Ordinary catalogs only need a linear scan to confirm identity scales.

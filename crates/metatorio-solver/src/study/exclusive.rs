@@ -1,57 +1,54 @@
-//! An optional pair of mutually exclusive nonnegative activities (SOS1).
-//! Only the caller that requests this operation pays for branching. Ordinary
-//! SolverData, LP assembly, backend implementations and pricing stay linear.
+//! Optional nonconvex search over pairs of nonnegative columns.
+//! Each pair may have at most one nonzero member. All bounds remain in force.
 use super::{
-    EditSession, Error, ItemIdent, LpSolution, Model, PreparedLp, Row, Variable, cancelled,
-    solve_primal,
+    EditSession, Error, LpSolution, PreparedLp, Row, Study, Variable, cancelled, solve_primal,
 };
 
-impl<I: ItemIdent, R: ItemIdent> Model<I, R> {
-    pub(super) fn pair_indices(&self, pairs: &[[R; 2]]) -> Result<Vec<[Variable; 2]>, Error> {
-        let index = |id: &R| {
-            self.activities
-                .get(id)
-                .copied()
-                .ok_or_else(|| Error::Str(format!("互斥约束引用了不存在的活动 {id:?}")))
-        };
-        pairs
-            .iter()
-            .map(|[a, b]| {
-                if a == b {
-                    return Err(Error::Other("互斥约束需要两个不同的活动"));
+impl Study {
+    pub(super) fn check_pairs(&self, pairs: &[[Variable; 2]]) -> Result<(), Error> {
+        for &[a, b] in pairs {
+            if a == b {
+                return Err(Error::Other("a pair requires distinct columns"));
+            }
+            for v in [a, b] {
+                if self.base.column_bounds(v)?.lower < 0. {
+                    return Err(Error::Other(
+                        "this disjunction requires nonnegative variables",
+                    ));
                 }
-                Ok([index(a)?, index(b)?])
-            })
-            .collect()
+            }
+        }
+        Ok(())
     }
-
     /// Minimize cost over the union of permitted faces. Fix a winning
     /// direction on this model so subsequent duals are local to it. Call
     /// after adding all budgets. Other objectives must select their own
     /// faces (see supported_frontier).
     pub fn select_face(
         &mut self,
-        pairs: &[[R; 2]],
+        pairs: &[[Variable; 2]],
         session: Option<&EditSession>,
     ) -> Result<LpSolution, Error> {
         if pairs.is_empty() {
             return self.solve(session);
         }
-        let indices = self.pair_indices(pairs)?;
+        self.check_pairs(pairs)?;
         let (solution, _) = self.with_balance_retry(|base, skip| {
-            let solution = minimize(base.clone(), session, skip, &indices)?;
+            let solution = minimize(base.clone(), session, skip, pairs)?;
             self.check_limits(&solution)?;
             Ok(solution)
         })?;
-        for (pair, [a, b]) in pairs.iter().zip(indices) {
+        for pair @ &[a, b] in pairs {
             let i = if solution.value(a) <= 0. {
                 0
             } else if solution.value(b) <= 0. {
                 1
             } else {
-                return Err(Error::Other("互斥活动同时非零"));
+                return Err(Error::Other(
+                    "both members of an exclusive pair are nonzero",
+                ));
             };
-            self.activity_row(Row::AtMost(0.), [(pair[i].clone(), 1.)])?;
+            self.constrain(&self.metric([(pair[i], 1.)])?, Row::AtMost(0.), None)?;
         }
         Ok(solution)
     }
@@ -97,7 +94,7 @@ fn independent_blocks(lp: &PreparedLp, pairs: &[Pair]) -> Result<Vec<Vec<Pair>>,
         parent[a.max(b)] = a.min(b);
     };
     for &[a, b] in pairs {
-        join(a.0, b.0);
+        join(a.index(), b.index());
     }
     for (i, row) in lp.rows.iter().enumerate() {
         if i.is_multiple_of(4096) {
@@ -113,7 +110,7 @@ fn independent_blocks(lp: &PreparedLp, pairs: &[Pair]) -> Result<Vec<Vec<Pair>>,
     let mut blocks = crate::AIndexMap::<usize, Vec<Pair>>::default();
     for &pair in pairs {
         blocks
-            .entry(root(&mut parent, pair[0].0))
+            .entry(root(&mut parent, pair[0].index()))
             .or_default()
             .push(pair);
     }
@@ -143,10 +140,10 @@ fn minimize_with(
         let point = search(lp, &block, optimum, &mut solve)?;
         for [a, b] in block {
             let zero = if point.value(a) <= 0. { a } else { b };
-            if point.value(zero) > 0. || lp.defs[zero.0].get_min() > 0. {
+            if point.value(zero) > 0. || lp.defs[zero.index()].get_min() > 0. {
                 return Err(Error::Other("互斥活动同时非零"));
             }
-            lp.defs[zero.0] = lp.defs[zero.0].clone().max(0.);
+            lp.defs[zero.index()] = lp.defs[zero.index()].clone().max(0.);
         }
         optimum = Ok(point);
     }
@@ -170,22 +167,23 @@ fn search(
         cancelled()?;
         let value = match step {
             Step::Restore(v, definition) => {
-                lp.defs[v.0] = definition;
+                lp.defs[v.index()] = definition;
                 continue;
             }
             Step::Block(v) => {
-                if lp.defs[v.0].get_min() > 0. {
+                if lp.defs[v.index()].get_min() > 0. {
                     continue;
                 }
-                let definition = lp.defs[v.0].clone();
-                lp.defs[v.0] = definition.clone().max(0.);
+                let definition = lp.defs[v.index()].clone();
+                lp.defs[v.index()] = definition.clone().max(0.);
                 work.push(Step::Restore(v, definition));
                 solve(lp)
             }
             Step::Root(r) => r,
         };
-        let unresolved =
-            |[a, b]: &&[Variable; 2]| lp.defs[a.0].get_max() > 0. && lp.defs[b.0].get_max() > 0.;
+        let unresolved = |[a, b]: &&[Variable; 2]| {
+            lp.defs[a.index()].get_max() > 0. && lp.defs[b.index()].get_max() > 0.
+        };
         let &[a, b] = match value {
             Ok(s) => {
                 if !s.cost.is_finite() {
@@ -213,29 +211,27 @@ fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::SolverData;
+    use crate::matrix::{Bounds, Matrix};
 
     #[test]
     fn disconnected_directions_take_two_children_each_instead_of_a_product() {
         const N: usize = 15;
-        let target = (0..N).map(|i| (i, 1.)).collect();
-        let rows = (0..N)
-            .flat_map(|i| {
-                [1., 1., 4.]
-                    .into_iter()
-                    .enumerate()
-                    .map(move |(j, c)| (3 * i + j, ([(i, 1.)].into_iter().collect(), c)))
-            })
-            .collect();
-        let mut model = Model::new(SolverData::new_simple(target, rows)).unwrap();
-        let mut pairs = Vec::new();
-        for i in 0..N {
-            for k in [3 * i, 3 * i + 1] {
-                model.activity_row(Row::AtMost(0.6), [(k, 1.)]).unwrap();
-            }
-            pairs.push([3 * i, 3 * i + 1]);
+        let mut lp = Matrix::new();
+        let mut vars = Vec::new();
+        for _ in 0..N {
+            let [a, b, c] = [1., 1., 4.].map(|cost| lp.column(Bounds::NONNEGATIVE, cost).unwrap());
+            lp.row(Bounds::fixed(1.), [(a, 1.), (b, 1.), (c, 1.)])
+                .unwrap();
+            vars.push([a, b]);
         }
-        let vars = model.pair_indices(&pairs).unwrap();
+        let mut model = Study::new(lp, crate::LpSolver::default()).unwrap();
+        for &pair in &vars {
+            for v in pair {
+                model
+                    .constrain(&model.metric([(v, 1.)]).unwrap(), Row::AtMost(0.6), None)
+                    .unwrap();
+            }
+        }
         let mut calls = 0;
         let sol = minimize_with(&mut model.base.clone(), &vars, |node| {
             calls += 1;
@@ -247,66 +243,16 @@ mod tests {
 
         // A shared budget, however, really does couple the first two.
         model
-            .activity_row(Row::AtMost(0.7), [(0, 1.), (3, 1.)])
+            .constrain(
+                &model.metric([(vars[0][0], 1.), (vars[1][0], 1.)]).unwrap(),
+                Row::AtMost(0.7),
+                None,
+            )
             .unwrap();
         let blocks = independent_blocks(&model.base, &vars).unwrap();
         assert_eq!(blocks.len(), N - 1);
         assert_eq!(blocks[0], vars[..2]);
-        let sol = model.select_face(&pairs, None).unwrap();
+        let sol = model.select_face(&vars, None).unwrap();
         assert!((sol.cost - 2.2 * N as f64).abs() < 1e-7);
-    }
-
-    fn rays(rows: &[(&'static str, f64, f64)], target: f64) -> Model<&'static str, &'static str> {
-        Model::new(SolverData::new_simple(
-            [("x", target)].into_iter().collect(),
-            rows.iter()
-                .map(|&(id, a, c)| (id, ([("x", a)].into_iter().collect(), c)))
-                .collect(),
-        ))
-        .unwrap()
-    }
-
-    #[test]
-    fn an_unbounded_relaxation_can_have_a_bounded_physical_optimum() {
-        let mut m = rays(&[("a", 1., -2.), ("b", -1., 1.)], 1.);
-        assert!(matches!(m.solve(None), Err(Error::Unbounded)));
-        let solution = m.select_face(&[["a", "b"]], None).unwrap();
-        assert_eq!(solution.cost, -2.);
-        assert_eq!(m.solve(None).unwrap().cost, -2.);
-        let mut with_other_ray = rays(&[("a", 1., -2.), ("b", -1., 1.), ("c", -1., 1.)], 1.);
-        assert!(matches!(
-            with_other_ray.select_face(&[["a", "b"]], None),
-            Err(Error::Unbounded)
-        ));
-    }
-
-    #[test]
-    fn each_direction_preserves_existing_limits_and_local_marginals() {
-        let mut m = rays(&[("a", 1., 1.), ("b", 1., 2.), ("c", 1., 4.)], 1.);
-        for id in ["a", "b"] {
-            m.activity_row(Row::AtMost(0.6), [(id, 1.)]).unwrap();
-        }
-        let cost = m.solve(None).unwrap().cost;
-        assert!((cost - 1.4).abs() < 1e-8);
-        let solution = m.select_face(&[["a", "b"]], None).unwrap();
-        assert!((solution.cost - 2.2).abs() < 1e-8);
-        let prices = m.sensitivity().unwrap();
-        assert!((prices.dual_cost - 2.2).abs() < 1e-8);
-        assert!((prices.targets[0] - 4.).abs() < 1e-8);
-    }
-
-    #[test]
-    fn overlapping_pairs_can_close_every_face_without_affecting_the_base() {
-        let mut m = rays(&[("a", 1., 1.), ("b", 1., 2.), ("c", 1., 4.)], 1.);
-        for id in ["a", "b", "c"] {
-            m.activity_row(Row::AtMost(0.6), [(id, 1.)]).unwrap();
-        }
-        assert!(m.select_face(&[["absent", "b"]], None).is_err());
-        assert!(m.select_face(&[["a", "a"]], None).is_err());
-        assert!(matches!(
-            m.select_face(&[["a", "b"], ["b", "c"], ["c", "a"]], None),
-            Err(Error::Infeasible)
-        ));
-        assert!((m.solve(None).unwrap().cost - 1.4).abs() < 1e-8);
     }
 }

@@ -1,0 +1,18 @@
+[package]
+name = "metatorio-production"
+version = "0.1.0"
+edition = "2024"
+description = "Resource balance and open-port semantics for production planners"
+license = "MIT"
+
+[features]
+default = ["highs"]
+highs = ["metatorio-solver/highs"]
+microlp = ["metatorio-solver/microlp"]
+clarabel = ["metatorio-solver/clarabel"]
+soplex = ["metatorio-solver/soplex"]
+
+[dependencies]
+metatorio-solver = { path = "../metatorio-solver", default-features = false }
+serde = { version = "1", features = ["derive"] }
+log = "0.4"

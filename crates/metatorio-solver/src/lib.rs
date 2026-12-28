@@ -1,34 +1,29 @@
-//! metatorio-solver：线性规划（LP）模型构建与多后端求解引擎。
+//! Sparse continuous optimization. Coordinates are local to one model.
 //!
-//! 本 crate 负责将 Factorio 工厂生产网络转化为规范的线性规划问题，并调度后端求解器：
-//! - **多求解后端抽象（[`LpSolver`]）**：
-//!   - `HiGHS`：工业级高性能 LP 求解器（新项目默认推荐）；
-//!   - `SoPlex`：支持严格有理数运算的高精度单纯形求解器（借助本地 Boost 补丁消除数值误差）；
-//!   - `Clarabel`：现代化内点法（Interior Point Method）二次锥规划求解器；
-//!   - `microlp`：纯 Rust 轻量级单纯形求解器；
-//! - **数据模型解耦**：
-//!   - 求解输入（[`SolverData`]）与求解产物（[`SolverSolution`]）为纯数据结构，
-//!     与前端渲染及外壳环境完全解耦，可在无头环境独立测试；
-//! - **组合搜索与行列生成**：提供模块化的模型裁剪、变量生成与增量求解基础设施。
+//! - [matrix] accepts explicit signed costs, offsets and row/column intervals.
+//! - [study] evaluates metrics, prices, disjunctions and objective frontiers.
+//! - `master` supports incremental restricted optimization and pricing (HiGHS).
+//! - [activities] specializes to finite catalogues of nonnegative columns.
+//!
+//! No resource balance, missing import, preferred machine or application
+//! diagnostic is inferred by the mathematical kernel.
 
 pub mod activities;
-pub mod analysis;
-#[cfg(feature = "highs")]
-pub mod column_gen;
-pub mod comb;
-pub mod concept;
+mod concept;
 pub mod control;
 pub mod lp;
 pub mod lp_model;
-pub mod lp_solver;
+mod lp_solver;
+#[cfg(feature = "highs")]
+pub mod master;
+pub mod matrix;
 mod numerics;
-pub mod solver;
 #[cfg(feature = "soplex")]
 mod soplex_backend;
+pub mod study;
 
-pub use comb::*;
 pub use concept::*;
 pub use lp::*;
+pub use lp_model::ResolutionError as Error;
 pub use lp_solver::LpSolver;
 pub use numerics::Sum as CompensatedSum;
-pub use solver::*;

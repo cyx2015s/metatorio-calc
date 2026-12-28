@@ -192,7 +192,7 @@ impl Service {
             })
     }
 
-    fn resolve(&self, requested: Option<&str>) -> Result<&Provider, String> {
+    fn check_enabled(&self) -> Result<(), String> {
         let Contract { game, id, .. } = self.contract;
         if self.preference == Preference::Disabled {
             return Err(format!("能力 {game}/{id} 已禁用"));
@@ -200,6 +200,12 @@ impl Service {
         if self.providers.is_empty() {
             return Err(format!("能力 {game}/{id} 未安装任何实现"));
         }
+        Ok(())
+    }
+
+    fn resolve(&self, requested: Option<&str>) -> Result<&Provider, String> {
+        self.check_enabled()?;
+        let Contract { game, id, .. } = self.contract;
         let choice = requested
             .or_else(|| self.default_id())
             .ok_or_else(|| format!("能力 {game}/{id} 没有默认实现，请明确选择"))?;
@@ -412,6 +418,16 @@ impl Games {
         let service = self.service(C::GAME, C::ID)?;
         service.contract.check(TypeId::of::<C>())?;
         Ok(service.resolve(provider)?.selected())
+    }
+
+    /// Ordered alternatives for services whose contract supports trying
+    /// more than one provider (e.g. physical layouts). A disabled service
+    /// never exposes executable objects, even to an explicit request.
+    pub fn alternatives<C: Capability>(&self) -> Result<Vec<Selected<'_, C>>, String> {
+        let service = self.service(C::GAME, C::ID)?;
+        service.contract.check(TypeId::of::<C>())?;
+        service.check_enabled()?;
+        Ok(service.providers.iter().map(Provider::selected).collect())
     }
 
     /// Probe a genuinely optional default, e.g. an acceleration path.

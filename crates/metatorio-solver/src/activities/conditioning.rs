@@ -186,7 +186,7 @@ fn nearly_parallel_constraints_are_not_redundant() {
             b.activity(1, 1., [(0, 1.), (1, scale * (1. + d))]).unwrap();
             let p = b.finish().unwrap();
             assert_eq!(p.rows()[&1], bound);
-            let prices = Flow::from_iter([(0, -1. / d), (1, 1. / (scale * d))]);
+            let prices = Sparse::from_iter([(0, -1. / d), (1, 1. / (scale * d))]);
             assert_eq!(p.quote(&prices, Phase::Cost).unwrap(), [0., 0.]);
             let check = |result: Result<Plan<usize, usize>, Error>, solver: &str| {
                 let plan = result.unwrap_or_else(|err| panic!("{solver} {e} {scale}: {err}"));

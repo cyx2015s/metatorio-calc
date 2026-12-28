@@ -11,9 +11,7 @@
 use crate::lp::{ParsedRow, PreparedLp};
 use crate::lp_model::{ResolutionError as Error, variable};
 use crate::numerics::Sum;
-use crate::{AIndexMap, AIndexSet, Flow, ItemIdent, LpSolver};
-#[cfg(feature = "highs")]
-use crate::{FlowSpec, SolverData};
+use crate::{AIndexMap, AIndexSet, IndexKey, LpSolver, Sparse};
 use std::sync::Arc;
 
 #[cfg(feature = "highs")]
@@ -23,38 +21,11 @@ pub use generation::GenerationLimits;
 mod reduction;
 mod units;
 
-/// Bounds apply to the weighted sum of the declared coefficients in this row.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Row {
-    Equal(f64),
-    AtLeast(f64),
-    AtMost(f64),
-}
+pub use crate::matrix::Row;
 
-/// Artificial-variable minimisation assigns *zero* cost to all real activities.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Phase {
-    Feasibility,
-    Cost,
-}
+pub use crate::matrix::Phase;
 
 impl Row {
-    /// The declared right-hand side in native units.
-    pub fn rhs(self) -> f64 {
-        match self {
-            Self::Equal(v) | Self::AtLeast(v) | Self::AtMost(v) => v,
-        }
-    }
-
-    /// Distance from a finite total to the permitted interval, in native units.
-    pub fn violation(self, actual: f64) -> f64 {
-        match self {
-            Self::Equal(v) => (actual - v).abs(),
-            Self::AtLeast(v) => (v - actual).max(0.),
-            Self::AtMost(v) => (actual - v).max(0.),
-        }
-    }
-
     fn accepts(self, total: f64, volume: f64) -> bool {
         // A relative tolerance on total circulation can hide a missing input
         // between two huge opposing flows. The gross volume earns only a
@@ -81,13 +52,13 @@ pub struct Builder<I, A> {
     scratch: AIndexMap<usize, Sum>,
 }
 
-impl<I: ItemIdent, A: ItemIdent> Default for Builder<I, A> {
+impl<I: IndexKey, A: IndexKey> Default for Builder<I, A> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<I: ItemIdent, A: ItemIdent> Builder<I, A> {
+impl<I: IndexKey, A: IndexKey> Builder<I, A> {
     pub fn new() -> Self {
         Self {
             rows: AIndexMap::default(),
@@ -243,9 +214,9 @@ pub struct PlanValues<I, A> {
     pub column_generation: bool,
     pub cost: f64,
     /// Nonzero activities in original units, without synthetic slack columns.
-    pub amounts: Flow<A>,
+    pub amounts: Sparse<A>,
     /// All rows, including zero totals, recomputed from real activities only.
-    pub totals: Flow<I>,
+    pub totals: Sparse<I>,
     /// Largest absolute row or nonnegativity violation in the original units.
     pub max_violation: f64,
     /// Number of real activities submitted to the backend.
@@ -263,7 +234,7 @@ pub struct Activity<'a, I, A> {
     terms: &'a [(usize, f64)],
 }
 
-impl<'a, I: ItemIdent, A> Activity<'a, I, A> {
+impl<'a, I: IndexKey, A> Activity<'a, I, A> {
     /// Sparse net terms in the insertion order of Program::rows. The index
     /// is local to this immutable program. This avoids hashing native keys a
     /// second time when streaming a complete preview or checking its version.
@@ -278,7 +249,7 @@ impl<'a, I: ItemIdent, A> Activity<'a, I, A> {
     }
 }
 
-impl<I: ItemIdent, A: ItemIdent> Program<I, A> {
+impl<I: IndexKey, A: IndexKey> Program<I, A> {
     /// Check this before joining a plan to native data in an exporter.
     /// Even a recompilation with the same public keys is a new snapshot.
     pub fn owns_plan(&self, plan: &Plan<I, A>) -> bool {
@@ -289,7 +260,7 @@ impl<I: ItemIdent, A: ItemIdent> Program<I, A> {
     /// per-row/column scales are copied, never the sparse coefficients or
     /// their preconditioned form. A new snapshot keeps exporter provenance
     /// strict even if both mappings are identities.
-    pub fn rekey<J: ItemIdent, B: ItemIdent>(
+    pub fn rekey<J: IndexKey, B: IndexKey>(
         &self,
         mut row: impl FnMut(&I) -> J,
         mut column: impl FnMut(&A) -> B,
@@ -368,18 +339,9 @@ impl<I: ItemIdent, A: ItemIdent> Program<I, A> {
             .map_or_else(|| self.rows[i], |m| m.rows[i])
     }
 
-    #[cfg(feature = "highs")]
-    fn coefficients(&self, index: usize) -> Flow<usize> {
-        self.solver_columns()
-            .terms(index)
-            .iter()
-            .map(|&(i, v)| (i, self.row_scale[i] * v * self.column_unit(index)))
-            .collect()
-    }
-
     /// Quote every activity, in declaration order, against a complete vector
     /// of row prices in native units. Missing prices are not free resources.
-    pub fn quote(&self, prices: &Flow<I>, phase: Phase) -> Result<Vec<f64>, Error> {
+    pub fn quote(&self, prices: &Sparse<I>, phase: Phase) -> Result<Vec<f64>, Error> {
         crate::control::check_cancelled().map_err(Error::Str)?;
         if prices.len() != self.rows.len() {
             return Err(Error::Other("expected one price per declared activity row"));
@@ -429,50 +391,8 @@ impl<I: ItemIdent, A: ItemIdent> Program<I, A> {
         Ok(rc)
     }
 
-    // The restricted master uses one equality per declared row. A lower
-    // bound subtracts nonnegative surplus, an upper bound adds slack.
-    #[cfg(feature = "highs")]
-    fn seed(&self, solver: LpSolver, initial: usize) -> SolverData<usize, usize> {
-        let rhs = self
-            .rows
-            .values()
-            .enumerate()
-            .map(|(i, _)| (i, self.rhs(i)))
-            .collect();
-        let mut data = SolverData::new_simple(rhs, AIndexMap::default())
-            .with_strict_source(true)
-            .with_strict_sink(true)
-            .with_solver(solver);
-        for (i, bound) in self.rows.values().enumerate() {
-            let sign = match bound {
-                Row::Equal(_) => continue,
-                Row::AtLeast(_) => -1.,
-                Row::AtMost(_) => 1.,
-            };
-            data.flows.insert(
-                self.keys.len() + i,
-                FlowSpec {
-                    cost: 0.,
-                    coefficients: Flow::from_iter([(i, sign)]),
-                    fixed: None,
-                },
-            );
-        }
-        for i in 0..initial {
-            data.flows.insert(
-                i,
-                FlowSpec {
-                    cost: self.internal_cost(i),
-                    coefficients: self.coefficients(i),
-                    fixed: None,
-                },
-            );
-        }
-        data
-    }
-
     /// Reference path. Transpose directly into the existing backend-neutral LP
-    /// without first allocating a Flow per column. No backend substitution.
+    /// without first allocating a Sparse per column. No backend substitution.
     pub fn solve(&self, solver: LpSolver) -> Result<Plan<I, A>, Error> {
         self.check_range(solver)?;
         if !solver.is_available() {
@@ -513,12 +433,16 @@ impl<I: ItemIdent, A: ItemIdent> Program<I, A> {
             }
         }
         let mut point = PreparedLp {
-            defs: vec![variable().min(0.); self.keys.len()],
-            objective: (0..self.keys.len())
-                .map(|i| (i, self.internal_cost(i)))
-                .collect(),
-            constant: 0.,
-            rows,
+            matrix: crate::matrix::Matrix {
+                space: crate::matrix::Space::new(),
+                images: Vec::new(),
+                defs: vec![variable().min(0.); self.keys.len()],
+                objective: (0..self.keys.len())
+                    .map(|i| (i, self.internal_cost(i)))
+                    .collect(),
+                constant: 0.,
+                rows,
+            },
             solver,
         }
         .solve_activities()?;
@@ -653,7 +577,7 @@ impl<I: ItemIdent, A: ItemIdent> Program<I, A> {
     ) -> Result<Plan<I, A>, Error> {
         let mut totals = vec![Sum::default(); self.rows.len()];
         let mut gross = vec![0.; self.rows.len()];
-        let mut amounts = Flow::default();
+        let mut amounts = Sparse::default();
         let mut max_violation = 0_f64;
         let mut objective = Sum::default();
         let mut gross_cost = 0.;
@@ -694,7 +618,7 @@ impl<I: ItemIdent, A: ItemIdent> Program<I, A> {
         if let Some(reduced) = &self.reduced {
             reduced.validate(&amounts, &self.keys)?;
         }
-        let mut by_key = Flow::default();
+        let mut by_key = Sparse::default();
         for (((key, bound), sum), volume) in self.rows.iter().zip(totals).zip(gross) {
             let total = sum.value();
             let violation = bound.violation(total);

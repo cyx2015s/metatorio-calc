@@ -1,24 +1,18 @@
-//! 生产规划使用的后端无关连续 LP 表达式模型。
+//! Optional algebraic notation. Compiles into the same checked sparse matrix
+//! as the direct row builder. No backend or game has its own expression AST.
 use crate::concept::AIndexMap;
+use crate::matrix::{Bounds, Matrix};
 use std::ops::{Add, AddAssign, Mul, Sub, SubAssign};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Variable(pub(crate) usize);
+pub use crate::matrix::ColumnId as Variable;
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct VariableDefinition {
-    lower: f64,
-    upper: f64,
-    name: String,
+pub type VariableDefinition = Bounds;
+
+pub fn variable() -> Bounds {
+    Bounds::FREE
 }
-pub fn variable() -> VariableDefinition {
-    VariableDefinition {
-        lower: f64::NEG_INFINITY,
-        upper: f64::INFINITY,
-        name: String::new(),
-    }
-}
-impl VariableDefinition {
+
+impl Bounds {
     pub fn min(mut self, value: impl Into<f64>) -> Self {
         self.lower = value.into();
         self
@@ -27,45 +21,63 @@ impl VariableDefinition {
         self.upper = value.into();
         self
     }
-    pub fn name(mut self, value: impl Into<String>) -> Self {
-        self.name = value.into();
-        self
-    }
     pub fn get_min(&self) -> f64 {
         self.lower
     }
     pub fn get_max(&self) -> f64 {
         self.upper
     }
-    pub fn get_name(&self) -> &str {
-        &self.name
-    }
-    pub fn is_integer(&self) -> bool {
-        false
-    }
 }
 
 #[derive(Debug, Default)]
 pub struct ProblemVariables {
-    definitions: Vec<VariableDefinition>,
+    matrix: Matrix,
 }
+
 impl ProblemVariables {
     pub fn new() -> Self {
         Self::default()
     }
-    pub fn add(&mut self, definition: VariableDefinition) -> Variable {
-        let variable = Variable(self.definitions.len());
-        self.definitions.push(definition);
-        variable
+
+    pub fn add(&mut self, definition: Bounds) -> Variable {
+        let id = self.matrix.space.column(self.matrix.defs.len());
+        self.matrix.defs.push(definition);
+        id
     }
-    pub(crate) fn into_definitions(self) -> Vec<VariableDefinition> {
-        self.definitions
-    }
-    pub fn iter_variables_with_def(&self) -> impl Iterator<Item = (Variable, &VariableDefinition)> {
-        self.definitions
+
+    pub fn iter_variables_with_def(&self) -> impl Iterator<Item = (Variable, &Bounds)> {
+        self.matrix
+            .defs
             .iter()
             .enumerate()
-            .map(|(i, d)| (Variable(i), d))
+            .map(|(i, d)| (self.matrix.space.column(i), d))
+    }
+
+    pub fn minimise(
+        self,
+        objective: Expression,
+        constraints: Vec<Constraint>,
+    ) -> Result<Matrix, ResolutionError> {
+        let mut matrix = self.matrix;
+        for bound in &matrix.defs {
+            bound.validate()?;
+        }
+        matrix.offset(objective.constant())?;
+        matrix.objective = matrix.collect_terms(objective.linear_coefficients())?;
+        for constraint in constraints {
+            let expr = constraint.expression();
+            let rhs = -expr.constant();
+            if !rhs.is_finite() {
+                return Err(ResolutionError::Other("non-finite LP right hand side"));
+            }
+            let bound = if constraint.is_equality() {
+                Bounds::fixed(rhs)
+            } else {
+                Bounds::at_most(rhs)
+            };
+            matrix.row(bound, expr.linear_coefficients())?;
+        }
+        Ok(matrix)
     }
 }
 
@@ -78,13 +90,6 @@ impl Expression {
     /// Avoid allocating a temporary one-term map for every nonzero.
     pub(crate) fn add_term(&mut self, var: Variable, coef: f64) {
         *self.terms.entry(var).or_default() += coef;
-    }
-
-    pub(crate) fn add_scaled(&mut self, scale: f64, row: &Self) {
-        self.constant += scale * row.constant;
-        for (v, a) in row.linear_coefficients() {
-            self.add_term(v, scale * a);
-        }
     }
 
     pub fn constant(&self) -> f64 {

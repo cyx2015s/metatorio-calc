@@ -1,9 +1,10 @@
 //! 复现"小目标可解、大目标不可解"的宏观行为：
 //! 构造带回收循环与大量冗余变量的链（模拟 auto_plan 大 LP），
 //! 目标常数从 1e-6 到 10 扫描，观察可解性边界。
-use metatorio_solver::{AIndexMap, SolverData, SolverSolution};
+use metatorio_production::{BalanceModel, ProductionSolution};
+use metatorio_solver::AIndexMap;
 
-fn solve_chain(target_amount: f64, redundant: usize) -> SolverSolution<String, String> {
+fn solve_chain(target_amount: f64, redundant: usize) -> ProductionSolution<String, String> {
     let mut target = AIndexMap::default();
     target.insert("out".to_string(), target_amount);
 
@@ -37,7 +38,7 @@ fn solve_chain(target_amount: f64, redundant: usize) -> SolverSolution<String, S
     let mut sources = AIndexMap::default();
     sources.insert("scrap".to_string(), 1.0);
 
-    let mut problem = SolverData::new_simple(target, flows);
+    let mut problem = BalanceModel::new_simple(target, flows);
     problem.sources = sources;
     problem.strict_source = true;
     problem.solve()
@@ -49,7 +50,7 @@ fn large_target_fails_small_succeeds() {
     let mut outcomes = Vec::new();
     for amount in [1e-6, 1e-4, 0.001, 0.01, 0.1, 1.0, 10.0] {
         let solution = solve_chain(amount, 100);
-        let ok = matches!(solution, SolverSolution::Solved { .. });
+        let ok = matches!(solution, ProductionSolution::Solved { .. });
         eprintln!("目标 {amount}: {}", if ok { "Solved" } else { "NotSolved" });
         outcomes.push((amount, ok));
     }

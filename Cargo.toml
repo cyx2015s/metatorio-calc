@@ -4,6 +4,8 @@ members = [
     "vendor/ecs",
     "vendor/ecs-app",
     "crates/metatorio-solver",
+    "crates/metatorio-production",
+    "crates/metatorio-games",
     "crates/metatorio-activity-io",
     "crates/metatorio-json",
     "crates/metatorio-lua",
@@ -26,6 +28,9 @@ members = [
 # libsoplex.lib -> soplex.lib link-name fix. See vendor/soplex-sys/README.metatorio.md.
 soplex-sys = { path = "vendor/soplex-sys" }
 
+[profile.dev.package.metatorio-production]
+opt-level = 3
+
 [profile.dev.package.metatorio-solver]
 opt-level = 3
 
@@ -36,6 +41,7 @@ opt-level = 3
 opt-level = 3
 
 [workspace.dependencies]
+metatorio-games = { path = "crates/metatorio-games" }
 metatorio-ecs = { path = "vendor/ecs" }
 ecs-app = { path = "vendor/ecs-app" }
 metatorio-json = { path = "crates/metatorio-json" }

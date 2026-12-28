@@ -11,10 +11,11 @@
 //! 求解器本身无数值问题（`src/ruiz.rs` 的 `test_ruiz` 已验证最优性）。
 //! 曾误判为数值缺陷的两个案例在此分别以"预期不可行"与
 //! "外部补给可解"的契约测试形式固化。
-use metatorio_solver::{AIndexMap, SolverData, SolverSolution};
+use metatorio_production::{BalanceModel, ProductionSolution};
+use metatorio_solver::AIndexMap;
 
 /// 构造 n 级配方链：item-0 → item-1 → ... → item-n，各级成本递增。
-fn chain_problem(stages: usize, target_amount: f64) -> SolverData<String, String> {
+fn chain_problem(stages: usize, target_amount: f64) -> BalanceModel<String, String> {
     let mut flows = AIndexMap::default();
     for i in 0..stages {
         let mut coeffs = AIndexMap::default();
@@ -24,14 +25,14 @@ fn chain_problem(stages: usize, target_amount: f64) -> SolverData<String, String
     }
     let mut target = AIndexMap::default();
     target.insert(format!("item-{stages}"), target_amount);
-    SolverData::new_simple(target, flows)
+    BalanceModel::new_simple(target, flows)
 }
 
 #[test]
 fn solve_20_stage_chain_propagates_amount() {
     let solution = chain_problem(20, 3.0).solve();
     match solution {
-        SolverSolution::Solved {
+        ProductionSolution::Solved {
             prim, sum, cost, ..
         } => {
             // 每级配方都必须运行 3 次（逐级传递目标量）
@@ -56,7 +57,7 @@ fn solve_20_stage_chain_propagates_amount() {
                 "cost: {cost} vs {expected_cost}"
             );
         }
-        SolverSolution::NotSolved { description, .. } => panic!("求解失败: {description}"),
+        ProductionSolution::NotSolved { description, .. } => panic!("求解失败: {description}"),
     }
 }
 
@@ -65,10 +66,10 @@ fn solve_50_stage_chain_does_not_timeout() {
     // 冒烟：50 级链应快速求解（线性规划规模冒烟）
     let solution = chain_problem(50, 1.0).solve();
     match solution {
-        SolverSolution::Solved { sum, .. } => {
+        ProductionSolution::Solved { sum, .. } => {
             assert!((sum["item-50"] - 1.0).abs() < 1e-4, "sum: {sum:?}");
         }
-        SolverSolution::NotSolved { description, .. } => panic!("求解失败: {description}"),
+        ProductionSolution::NotSolved { description, .. } => panic!("求解失败: {description}"),
     }
 }
 
@@ -100,9 +101,9 @@ fn solve_branching_network_with_shared_input() {
     target.insert("gear", 1.0);
     target.insert("iron-stick", 1.0);
 
-    let solution = SolverData::new_simple(target, flows).solve();
+    let solution = BalanceModel::new_simple(target, flows).solve();
     match solution {
-        SolverSolution::Solved {
+        ProductionSolution::Solved {
             prim, sum, cost, ..
         } => {
             assert!((prim["make-gear"] - 1.0).abs() < 1e-4, "prim: {prim:?}");
@@ -113,7 +114,7 @@ fn solve_branching_network_with_shared_input() {
             // 成本 = 3*smelt(1.0) + 1*gear(2.0) + 1*stick(1.0) = 6
             assert!((cost - 6.0).abs() < 1e-3, "cost: {cost}");
         }
-        SolverSolution::NotSolved { description, .. } => panic!("求解失败: {description}"),
+        ProductionSolution::NotSolved { description, .. } => panic!("求解失败: {description}"),
     }
 }
 
@@ -133,9 +134,9 @@ fn solve_recycling_loop_without_external_input_is_infeasible() {
     let mut target = AIndexMap::default();
     target.insert("b", 1.0);
 
-    let solution = SolverData::new_simple(target, flows).solve();
+    let solution = BalanceModel::new_simple(target, flows).solve();
     assert!(
-        matches!(solution, SolverSolution::NotSolved { .. }),
+        matches!(solution, ProductionSolution::NotSolved { .. }),
         "无外部输入时损耗循环净产出 b 应不可行"
     );
 }
@@ -160,11 +161,11 @@ fn solve_recycling_loop_with_external_supply() {
     let mut sources = AIndexMap::default();
     sources.insert("a", 1.0);
 
-    let solution = SolverData::new_simple(target, flows)
+    let solution = BalanceModel::new_simple(target, flows)
         .with_sources(sources)
         .solve();
     match solution {
-        SolverSolution::Solved {
+        ProductionSolution::Solved {
             prim, sum, cost, ..
         } => {
             assert!((prim["lossy"] - 1.0).abs() < 1e-5, "lossy: {prim:?}");
@@ -173,6 +174,6 @@ fn solve_recycling_loop_with_external_supply() {
             assert!((sum["b"] - 1.0).abs() < 1e-5, "sum[b]: {sum:?}");
             assert!((cost - 3.0).abs() < 1e-5, "cost: {cost}");
         }
-        SolverSolution::NotSolved { description, .. } => panic!("求解失败: {description}"),
+        ProductionSolution::NotSolved { description, .. } => panic!("求解失败: {description}"),
     }
 }

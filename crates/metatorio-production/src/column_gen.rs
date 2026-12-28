@@ -1,38 +1,19 @@
-//! 基于 HiGHS 原生增量加列的列生成主问题（RMP）封装。
+//! Production policy over the mathematical restricted master.
 //!
-//! 直接操作 `highs::Model`，支持：
-//! - 保留单纯形基热启动的 `add_col` / `add_row`；
-//! - 从 `SolvedModel::get_solution().dual_rows()` 提取每个物品/目标的有效影子价格；
-//! - 当初始种子集不可行时，自动构造 Phase I（人工松弛变量 + Farkas 对偶价格）辅助问题。
+//! Translate balances, possibly overlapping target expressions, outside
+//! transactions and independent limits once. All columns, including late
+//! arrivals, go through the same projection as the seed.
 
-use highs::{ColProblem, HighsModelStatus, Model, Row, Sense};
-
-use crate::concept::{AIndexMap, AIndexSet, Flow, ItemIdent};
-use crate::control::run_highs;
-use crate::lp_model::ResolutionError;
-use crate::numerics::LimitValue;
-use crate::solver::SolverData;
-
-const FRESH_PRESOLVE_COLS: usize = 60_000;
-
-fn check_cancelled() -> Result<(), ResolutionError> {
-    crate::control::check_cancelled().map_err(ResolutionError::Str)
-}
-
-// HiGHS can finish a degenerate basis with Unknown well before the time
-// limit. Neither outcome supplies prices. Reuse the bounded retries on the
-// very same master. A conclusive status or cancellation must propagate.
-fn retry_presolve(status: HighsModelStatus) -> bool {
-    matches!(
-        status,
-        HighsModelStatus::ReachedTimeLimit | HighsModelStatus::Unknown
-    )
-}
+use crate::balance::BalanceModel;
+use metatorio_solver::lp_model::ResolutionError;
+use metatorio_solver::master::{Restricted, RowOptions, RowUnits};
+use metatorio_solver::matrix::{Bounds, RowId};
+use metatorio_solver::{AIndexMap, AIndexSet, IndexKey, Sparse as Flow};
 
 /// An independent constraint on activities and external supplies. These rows
 /// never alias resource balances, conversion flows or target expressions.
 /// Coefficients are in the same units for the seed and all later columns.
-pub struct SideRow<I: ItemIdent, F: ItemIdent> {
+pub struct SideRow<I: IndexKey, F: IndexKey> {
     pub min: Option<f64>,
     pub max: Option<f64>,
     pub activities: Flow<F>,
@@ -43,43 +24,24 @@ fn representable(value: f64) -> bool {
     value == 0. || (value.abs() > 1e-9 && value.abs() < 1e15)
 }
 
-/// Sparse only over columns actually inserted. A tolerance on a resource
-/// balance must not authorize publishing an independently violated limit.
+// Support verification happens against the reconstructed production plan.
+// Keep an independent, unscaled residual check on hard limits here as well.
+const BALANCE: RowOptions = RowOptions {
+    unit: 1.,
+    audit: false,
+    retain_relief: false,
+};
 struct MasterLimit {
-    row: Row,
-    index: usize,
-    // Only HiGHS sees scaled coefficients. Check the original numbers.
+    row: RowId,
     unit: f64,
-    min: Option<f64>,
-    max: Option<f64>,
-    terms: Vec<(usize, f64)>,
-}
-
-impl MasterLimit {
-    fn verify(&self, primal: &[f64]) -> Result<(), ResolutionError> {
-        let mut value = LimitValue::default();
-        for &(col, weight) in &self.terms {
-            let x = primal[col];
-            value.add(weight, x, x.max(0.));
-        }
-        for (bound, direction) in [(self.min, -1.), (self.max, 1.)] {
-            if let Some(excess) = bound.and_then(|rhs| value.excess(rhs, direction)) {
-                return Err(ResolutionError::Str(format!(
-                    "cannot verify restricted master row {} (residual {excess})",
-                    self.index
-                )));
-            }
-        }
-        Ok(())
-    }
 }
 
 /// 主问题一次 Phase II 求解后的状态。
 #[derive(Debug)]
 pub enum MasterSolveState<I, F>
 where
-    I: ItemIdent,
-    F: ItemIdent,
+    I: IndexKey,
+    F: IndexKey,
 {
     Optimal {
         cost: f64,
@@ -98,7 +60,7 @@ where
 #[derive(Debug)]
 pub struct Phase1State<I>
 where
-    I: ItemIdent,
+    I: IndexKey,
 {
     /// 人工变量之和；`<= 1e-9` 表示当前列集已可行。
     pub artificial_sum: f64,
@@ -110,15 +72,11 @@ where
 /// HiGHS 增量列生成主问题（Restricted Master Problem）。
 pub struct HighsColumnGenMaster<I, F>
 where
-    I: ItemIdent,
-    F: ItemIdent,
+    I: IndexKey,
+    F: IndexKey,
 {
-    model: Option<Model>,
-    scale: crate::lp::BoundScale,
+    problem: Restricted,
     strict_sink: bool,
-    has_nonzero_target: bool,
-    has_positive_fixed: bool,
-    compact_phase_one: bool,
     repair_ids: Vec<F>,
     unconstrained: AIndexSet<I>,
     exact_balance: AIndexSet<I>,
@@ -126,37 +84,31 @@ where
     /// 都不会在任何可行列中作为消耗项出现，其正系数盈余项可安全省略以消除退化死行。
     useful_rows: Option<AIndexSet<I>>,
     targets_by_item: AIndexMap<I, Vec<(usize, f64)>>,
-    /// 定价过程中只追加行列，使热启动、预求解和 Phase I 共用相同的行号。
-    problem: ColProblem,
-    /// 物品 -> (HiGHS Row 句柄, 行在 dual_rows 中的下标)
-    item_to_row: AIndexMap<I, (Row, usize)>,
-    /// 每个目标表达式 -> (HiGHS Row 句柄, 行在 dual_rows 中的下标)
-    target_rows: Vec<(Row, usize)>,
+    item_to_row: AIndexMap<I, RowId>,
+    target_rows: Vec<RowId>,
     side_rows: Vec<MasterLimit>,
     /// 来源、汇列在前，机制流列按加入顺序紧随其后。
-    flow_ids: Vec<F>,
-    prefer_fresh_presolve: bool,
-    primal_reoptimization: bool,
-    activity_tolerances: bool,
+    flow_ids: AIndexSet<F>,
 }
 
 impl<I, F> HighsColumnGenMaster<I, F>
 where
-    I: ItemIdent,
-    F: ItemIdent,
+    I: IndexKey,
+    F: IndexKey,
 {
-    /// 从初始种子 `SolverData` 构建 HiGHS 受限主问题。
+    /// 从初始种子 `BalanceModel` 构建 HiGHS 受限主问题。
     ///
-    /// 为确保 Phase I 与延迟列生成不丢失行，本构造函数**不做** `no_providers` 行删除，
-    /// 所有非目标受约束物品均保留平衡行（`strict_sink` 决定 `== 0` 还是 `>= 0`）。
-    pub fn from_seed(data: &SolverData<I, F>) -> Result<Self, ResolutionError> {
+    /// A partial catalog cannot determine which inputs have no providers in
+    /// the full problem. Require explicit supply instead of silently changing
+    /// the missing-input policy when a column first provides a resource.
+    pub fn from_seed(data: &BalanceModel<I, F>) -> Result<Self, ResolutionError> {
         Self::from_seed_with_useful_rows(data, None)
     }
 
-    /// 从初始种子 `SolverData` 构建 HiGHS 受限主问题；
+    /// 从初始种子 `BalanceModel` 构建 HiGHS 受限主问题；
     /// 若 `!data.strict_sink` 且提供精确后向依赖锥 `useful_rows`，则跳过不在锥内的纯盈余行。
     pub fn from_seed_with_useful_rows(
-        data: &SolverData<I, F>,
+        data: &BalanceModel<I, F>,
         useful_rows: Option<AIndexSet<I>>,
     ) -> Result<Self, ResolutionError> {
         Self::compile(data, useful_rows, &[])
@@ -165,17 +117,22 @@ where
     /// Do not apply an ordinary material dependency cone when an independent
     /// lower bound or negative coefficient can require an unrelated activity.
     pub fn from_seed_with_side_rows(
-        data: &SolverData<I, F>,
+        data: &BalanceModel<I, F>,
         rows: &[SideRow<I, F>],
     ) -> Result<Self, ResolutionError> {
         Self::compile(data, None, rows)
     }
 
     fn compile(
-        data: &SolverData<I, F>,
+        data: &BalanceModel<I, F>,
         useful_rows: Option<AIndexSet<I>>,
         limits: &[SideRow<I, F>],
     ) -> Result<Self, ResolutionError> {
+        if !data.strict_source {
+            return Err(ResolutionError::UnsupportedModel(
+                "delayed production requires strict_source or a closed catalog".into(),
+            ));
+        }
         let useful_rows = if data.strict_sink { None } else { useful_rows };
         let targets_by_item = data.target_terms();
         // An indicator has no *implicit* balance. If the user explicitly
@@ -214,49 +171,47 @@ where
             }
         }
 
-        let mut pb = ColProblem::new();
-        let mut total_rows = 0usize;
-
-        // 1) 添加非目标物品平衡行
-        let mut item_to_row: AIndexMap<I, (Row, usize)> = AIndexMap::default();
-        for item in &balance_items {
-            let row = if data.strict_sink || data.exact_balance.contains(item) {
-                pb.add_row(0.0..=0.0)
+        let mut problem = Restricted::new();
+        problem.set_equality_heavy(data.strict_sink);
+        problem.set_tight_tolerances(!limits.is_empty());
+        let mut item_to_row = AIndexMap::default();
+        for item in balance_items {
+            let bounds = if data.strict_sink || data.exact_balance.contains(&item) {
+                Bounds::fixed(0.)
             } else {
-                pb.add_row(0.0..)
+                Bounds::NONNEGATIVE
             };
-            item_to_row.insert(item.clone(), (row, total_rows));
-            total_rows += 1;
+            item_to_row.insert(item, problem.add_row_with(bounds, BALANCE)?);
         }
-
-        // 2) 添加目标约束行
-        let mut target_rows: Vec<(Row, usize)> = Vec::with_capacity(data.target.len());
+        let mut target_rows = Vec::with_capacity(data.target.len());
         for target in &data.target {
-            let row = pb.add_row(target.constant..=target.constant);
-            target_rows.push((row, total_rows));
-            total_rows += 1;
+            target_rows.push(problem.add_row_with(
+                Bounds::fixed(target.constant),
+                RowOptions {
+                    retain_relief: true,
+                    ..BALANCE
+                },
+            )?);
         }
         let mut side_rows = Vec::with_capacity(limits.len());
-        let mut excludes_zero = data.target.iter().any(|t| t.constant != 0.);
-        let bounds = || {
+        let scale = RowUnits::new(
             data.target
                 .iter()
                 .map(|t| t.constant)
                 .chain(data.flows.values().filter_map(|f| f.fixed))
-        };
-        let mut scale = crate::lp::BoundScale::for_bounds(
-            bounds().chain(limits.iter().flat_map(|r| r.min.into_iter().chain(r.max))),
+                .chain(limits.iter().flat_map(|r| r.min.into_iter().chain(r.max))),
         );
         for limit in limits {
-            let lo = limit.min.unwrap_or(f64::NEG_INFINITY);
-            let hi = limit.max.unwrap_or(f64::INFINITY);
+            let bounds = Bounds::new(
+                limit.min.unwrap_or(f64::NEG_INFINITY),
+                limit.max.unwrap_or(f64::INFINITY),
+            );
             if (limit.min.is_none() && limit.max.is_none())
-                || lo > hi
                 || limit
                     .min
                     .into_iter()
                     .chain(limit.max)
-                    .any(|v| !v.is_finite() || v.abs() >= 1e20)
+                    .any(|v| !v.is_finite())
                 || limit
                     .activities
                     .iter()
@@ -270,141 +225,139 @@ where
                     "invalid side row or unrepresentable coefficient",
                 ));
             }
-            let unit = scale.limit_unit(
-                limit.min.into_iter().chain(limit.max),
+            let unit = scale.suggest(
+                bounds,
                 limit
                     .activities
                     .values()
                     .chain(limit.supplies.values())
                     .copied(),
             );
-            side_rows.push(MasterLimit {
-                row: pb.add_row(lo * unit..=hi * unit),
-                index: total_rows,
-                unit,
-                min: limit.min,
-                max: limit.max,
-                terms: Vec::new(),
-            });
-            excludes_zero |= lo > 0. || hi < 0.;
-            total_rows += 1;
+            let row = problem.add_row_with(
+                bounds,
+                RowOptions {
+                    unit,
+                    audit: true,
+                    retain_relief: true,
+                },
+            )?;
+            side_rows.push(MasterLimit { row, unit });
         }
-        if side_rows.iter().any(|r| r.unit != 1.) {
-            scale = crate::lp::BoundScale::for_bounds(
-                bounds().chain(
-                    side_rows
-                        .iter()
-                        .flat_map(|r| r.min.into_iter().chain(r.max).map(|v| v * r.unit)),
-                ),
-            );
-        }
-
-        let collect_item_factors = |item: &I, sign: f64| -> Vec<(Row, f64)> {
-            if unconstrained.contains(item) {
-                return Vec::new();
-            }
-            if let Some(terms) = targets_by_item.get(item) {
-                terms
-                    .iter()
-                    .map(|&(idx, coef)| (target_rows[idx].0, sign * coef))
-                    .collect()
-            } else if let Some(&(row, _)) = item_to_row.get(item) {
-                vec![(row, sign)]
-            } else {
-                Vec::new()
-            }
-        };
-
-        // 3) 外部源列
-        for (item, &cost) in &data.sources {
-            let mut factors = collect_item_factors(item, 1.0);
-            for (limit, side) in limits.iter().zip(&mut side_rows) {
-                if let Some(&c) = limit.supplies.get(item)
-                    && c != 0.
-                {
-                    factors.push((side.row, c * side.unit));
-                    side.terms.push((pb.num_cols(), c));
-                }
-            }
-            pb.add_column(cost, 0.0.., factors);
-        }
-
-        // 4) 外部汇列
-        for (item, &cost) in &data.sinks {
-            let factors = collect_item_factors(item, -1.0);
-            pb.add_column(cost, 0.0.., factors);
-        }
-
-        // 5) 初始种子流列
-        let mut flow_ids = Vec::with_capacity(data.flows.len());
-        for (flow_id, spec) in &data.flows {
-            let mut acc: AIndexMap<usize, (Row, f64)> = AIndexMap::default();
-            for (item, &coef) in &spec.coefficients {
-                if coef == 0.0 || unconstrained.contains(item) {
-                    continue;
-                }
-                if let Some(terms) = targets_by_item.get(item) {
-                    for &(idx, weight) in terms {
-                        let (row, r_idx) = target_rows[idx];
-                        acc.entry(r_idx).or_insert((row, 0.0)).1 += weight * coef;
-                    }
-                } else if let Some(&(row, r_idx)) = item_to_row.get(item) {
-                    let entry = acc.entry(r_idx).or_insert((row, 0.0));
-                    entry.1 += coef;
-                }
-            }
-            let mut factors: Vec<(Row, f64)> =
-                acc.into_values().filter(|(_, v)| *v != 0.0).collect();
-            for (limit, side) in limits.iter().zip(&mut side_rows) {
-                if let Some(&c) = limit.activities.get(flow_id)
-                    && c != 0.
-                {
-                    factors.push((side.row, c * side.unit));
-                    side.terms.push((pb.num_cols(), c));
-                }
-            }
-            if let Some(fixed) = spec.fixed {
-                if !fixed.is_finite() || fixed < 0.0 {
-                    return Err(ResolutionError::Other("invalid fixed flow"));
-                }
-                pb.add_column(spec.cost, fixed..=fixed, factors);
-            } else {
-                pb.add_column(spec.cost, 0.0.., factors);
-            }
-            flow_ids.push(flow_id.clone());
-        }
-
-        Ok(Self {
-            // Build once on first solve, after the caller chooses the presolve policy.
-            model: None,
-            scale,
+        let mut master = Self {
+            problem,
             strict_sink: data.strict_sink,
-            has_nonzero_target: excludes_zero,
             repair_ids: Vec::new(),
-            compact_phase_one: false,
-            has_positive_fixed: data
-                .flows
-                .values()
-                .any(|spec| spec.fixed.is_some_and(|x| x > 0.0)),
             unconstrained,
             exact_balance: data.exact_balance.clone(),
             useful_rows,
             targets_by_item,
-            problem: pb,
             item_to_row,
             target_rows,
             side_rows,
-            flow_ids,
-            prefer_fresh_presolve: false,
-            primal_reoptimization: false,
-            activity_tolerances: !limits.is_empty(),
-        })
+            flow_ids: AIndexSet::default(),
+        };
+        for (item, &cost) in &data.sources {
+            let mut terms = Vec::new();
+            master.project_item(item, 1., &mut terms);
+            for (limit, side) in limits.iter().zip(&master.side_rows) {
+                if let Some(&c) = limit.supplies.get(item) {
+                    terms.push((side.row, c));
+                }
+            }
+            master
+                .problem
+                .add_column(Bounds::NONNEGATIVE, cost, terms)?;
+        }
+        for (item, &cost) in &data.sinks {
+            let mut terms = Vec::new();
+            master.project_item(item, -1., &mut terms);
+            master
+                .problem
+                .add_column(Bounds::NONNEGATIVE, cost, terms)?;
+        }
+        master.flow_ids.reserve(data.flows.len());
+        for (flow_id, spec) in &data.flows {
+            let bounds = match spec.fixed {
+                Some(x) if x.is_finite() && x >= 0. => Bounds::fixed(x),
+                Some(_) => return Err(ResolutionError::Other("invalid fixed flow")),
+                None => Bounds::NONNEGATIVE,
+            };
+            master.append(
+                flow_id.clone(),
+                &spec.coefficients,
+                spec.cost,
+                bounds,
+                limits
+                    .iter()
+                    .map(|r| r.activities.get(flow_id).copied().unwrap_or(0.)),
+            )?;
+        }
+        Ok(master)
+    }
+
+    /// Return a required late balance if the current projection lacks it.
+    fn project_item(&self, item: &I, a: f64, terms: &mut Vec<(RowId, f64)>) -> Option<Bounds> {
+        if a == 0. || self.unconstrained.contains(item) {
+            return None;
+        }
+        if let Some(weights) = self.targets_by_item.get(item) {
+            terms.extend(
+                weights
+                    .iter()
+                    .map(|&(idx, w)| (self.target_rows[idx], w * a)),
+            );
+        } else if let Some(&row) = self.item_to_row.get(item) {
+            terms.push((row, a));
+        } else if self.strict_sink || self.exact_balance.contains(item) {
+            return Some(Bounds::fixed(0.));
+        } else if a < 0. || self.useful_rows.as_ref().is_none_or(|u| u.contains(item)) {
+            return Some(Bounds::NONNEGATIVE);
+        }
+        None
+    }
+
+    fn append(
+        &mut self,
+        id: F,
+        coefficients: &Flow<I>,
+        cost: f64,
+        bounds: Bounds,
+        side: impl Iterator<Item = f64>,
+    ) -> Result<(), ResolutionError> {
+        if self.flow_ids.contains(&id) {
+            return Err(ResolutionError::Str(format!(
+                "duplicate restricted production flow {id:?}"
+            )));
+        }
+        let mut terms = Vec::with_capacity(coefficients.len() + self.side_rows.len());
+        let mut additions = Vec::new();
+        let mut items = Vec::new();
+        for (item, &a) in coefficients {
+            if let Some(b) = self.project_item(item, a, &mut terms) {
+                additions.push((b, BALANCE, a));
+                items.push(item);
+            }
+        }
+        terms.extend(self.side_rows.iter().zip(side).map(|(l, c)| (l.row, c)));
+        let first = self.problem.num_rows();
+        self.problem
+            .add_column_with_rows(bounds, cost, terms, &additions)?;
+        for (offset, item) in items.into_iter().enumerate() {
+            self.item_to_row.insert(
+                item.clone(),
+                self.problem.row(first + offset).expect("new balance"),
+            );
+        }
+        self.flow_ids.insert(id);
+        Ok(())
     }
 
     /// Strict universe plans have two artificial columns per balance.
     /// Ordinary plans keep balance slacks to localize missing inputs.
     pub fn use_compact_phase_one(&mut self) {
-        self.compact_phase_one = self.strict_sink && !self.has_positive_fixed;
+        if self.strict_sink {
+            self.problem.use_compact_phase_one();
+        }
     }
 
     /// Alternatives from the last strict, sparse optimum. Use before adding
@@ -422,28 +375,19 @@ where
     }
 
     pub fn set_prefer_fresh_presolve(&mut self, value: bool) {
-        self.prefer_fresh_presolve = value;
+        self.problem.set_prefer_fresh_presolve(value);
     }
 
     /// 大批追加列时，从已原始可行的最优基启动原始单纯形。
     pub fn use_primal_reoptimization(&mut self) {
-        self.primal_reoptimization = true;
+        self.problem.use_primal_reoptimization();
     }
 
     /// If a compact writeback failed verification, change units once and
     /// restart from the entire restricted matrix, including priced columns.
     /// The caller must run ordinary feasibility recovery and pricing again.
     pub fn refine_bound_scale(&mut self) -> bool {
-        let changed = self.scale.refine();
-        if changed {
-            self.model = None;
-        }
-        changed
-    }
-
-    pub(crate) fn use_activity_tolerances(&mut self) {
-        self.model = None;
-        self.activity_tolerances = true;
+        self.problem.refine_bound_scale()
     }
 
     /// Add a column to a master without side rows. Use
@@ -475,113 +419,13 @@ where
                 "missing or invalid side coefficients",
             ));
         }
-        // 冷启动会批量载入整个矩阵，只有热启动才需要同步修改原生模型。
-        if self.prefer_fresh_presolve || self.num_cols() + 1 >= FRESH_PRESOLVE_COLS {
-            self.model = None;
-        }
-
-        let mut row_factors: AIndexMap<usize, (Row, f64)> = AIndexMap::default();
-
-        for (item, &coef) in &coefficients {
-            if coef == 0.0 || self.unconstrained.contains(item) {
-                continue;
-            }
-            if let Some(terms) = self.targets_by_item.get(item) {
-                for &(idx, weight) in terms {
-                    let (row, r_idx) = self.target_rows[idx];
-                    row_factors.entry(r_idx).or_insert((row, 0.0)).1 += weight * coef;
-                }
-            } else {
-                let (row, r_idx) = if let Some(&existing) = self.item_to_row.get(item) {
-                    existing
-                } else if coef > 0.0
-                    && !self.strict_sink
-                    && self.useful_rows.as_ref().is_some_and(|u| !u.contains(item))
-                    && !self.exact_balance.contains(item)
-                {
-                    continue;
-                } else {
-                    let upper = if self.strict_sink || self.exact_balance.contains(item) {
-                        0.0
-                    } else {
-                        f64::INFINITY
-                    };
-                    let idx = self.problem.num_rows();
-                    let new_row = self.problem.add_row(0.0..=upper);
-                    if let Some(model) = &mut self.model {
-                        let native = model.add_row(0.0..=upper, []);
-                        debug_assert_eq!(native, new_row);
-                    }
-                    self.item_to_row.insert(item.clone(), (new_row, idx));
-                    (new_row, idx)
-                };
-                let entry = row_factors.entry(r_idx).or_insert((row, 0.0));
-                entry.1 += coef;
-            }
-        }
-
-        let mut factors: Vec<(Row, f64)> = row_factors
-            .into_values()
-            .filter(|(_, v)| *v != 0.0)
-            .collect();
-        for (limit, &c) in self.side_rows.iter_mut().zip(side) {
-            if c != 0. {
-                factors.push((limit.row, c * limit.unit));
-                limit.terms.push((self.problem.num_cols(), c));
-            }
-        }
-
-        self.problem.add_column(cost, 0.0.., &factors);
-        if let Some(model) = &mut self.model {
-            model.add_col(cost, 0.0.., factors);
-        }
-        self.flow_ids.push(flow_id);
-        Ok(())
-    }
-
-    fn rebuild_model(&self) -> Result<Model, ResolutionError> {
-        check_cancelled()?;
-        let mut model = self
-            .problem
-            .clone()
-            .try_optimise(Sense::Minimise)
-            .map_err(|e| ResolutionError::Str(format!("HiGHS rebuild failed: {e:?}")))?;
-        model.make_quiet();
-        self.scale.apply(&mut model)?;
-        if self.activity_tolerances {
-            crate::lp::set_activity_tolerances(&mut model)?;
-        }
-        Ok(model)
-    }
-
-    fn solve_fresh_presolved(&self) -> Result<highs::SolvedModel, ResolutionError> {
-        let mut model = self.rebuild_model()?;
-        if self.strict_sink && !self.activity_tolerances {
-            let _ = model.try_set_option("simplex_scale_strategy", 1_i32);
-        }
-        let _ = model.try_set_option("time_limit", 10.0_f64);
-        let mut attempt = run_highs(model)?;
-        if retry_presolve(attempt.status()) {
-            if std::env::var_os("METATORIO_CG_TRACE").is_some() {
-                eprintln!("[RMP-P2] retry 1 after {:?}", attempt.status());
-            }
-            let mut m2 = self.rebuild_model()?;
-            let _ = m2.try_set_option("simplex_scale_strategy", 1_i32);
-            let _ = m2.try_set_option("random_seed", 42_i32);
-            let _ = m2.try_set_option("time_limit", 25.0_f64);
-            attempt = run_highs(m2)?;
-        }
-        if retry_presolve(attempt.status()) {
-            if std::env::var_os("METATORIO_CG_TRACE").is_some() {
-                eprintln!("[RMP-P2] retry 2 after {:?}", attempt.status());
-            }
-            let mut m3 = self.rebuild_model()?;
-            let _ = m3.try_set_option("simplex_dual_edge_weight_strategy", 1_i32);
-            let _ = m3.try_set_option("random_seed", 7_i32);
-            let _ = m3.try_set_option("time_limit", 45.0_f64);
-            attempt = run_highs(m3)?;
-        }
-        Ok(attempt)
+        self.append(
+            flow_id,
+            &coefficients,
+            cost,
+            Bounds::NONNEGATIVE,
+            side.iter().copied(),
+        )
     }
 
     pub fn solve_phase2(&mut self) -> Result<MasterSolveState<I, F>, ResolutionError> {
@@ -598,246 +442,62 @@ where
         &mut self,
         sparse: bool,
     ) -> Result<MasterSolveState<I, F>, ResolutionError> {
-        check_cancelled()?;
         self.repair_ids.clear();
-        // HiGHS calls a zero-column model ModelEmpty, even with 0 = b != 0.
-        // The restricted LP can start empty after dependency pruning. Enter
-        // Phase I for nonzero targets so delayed producers get a price.
-        if self.num_cols() == 0 {
-            return Ok(if self.has_nonzero_target {
-                MasterSolveState::Infeasible
-            } else {
-                MasterSolveState::Optimal {
-                    cost: 0.,
-                    primal_flows: AIndexMap::default(),
-                    effective_duals: AIndexMap::default(),
-                    side_duals: vec![0.; self.side_rows.len()],
-                    num_cols: 0,
-                    num_rows: self.num_rows(),
-                }
-            });
-        }
-        let use_fresh_presolve =
-            self.prefer_fresh_presolve || self.num_cols() >= FRESH_PRESOLVE_COLS;
-        let solved = if use_fresh_presolve {
-            self.solve_fresh_presolved()?
-        } else {
-            let mut model = match self.model.take() {
-                Some(model) => model,
-                None => self.rebuild_model()?,
-            };
-            // HiGHS accumulates time across solves on the same instance.
-            // SAFETY: model owns this live solver handle exclusively.
-            unsafe { highs_sys::Highs_zeroAllClocks(model.as_ptr()) };
-            // Long runs of degenerate pivots on equality-heavy models can
-            // cost more than restarting with presolve. This only limits
-            // the first attempt; an interrupted solution is never used.
-            let _ = model.try_set_option(
-                "time_limit",
-                if self.strict_sink { 2.0_f64 } else { 8.0_f64 },
-            );
-            match run_highs(model) {
-                Ok(s)
-                    if matches!(
-                        s.status(),
-                        HighsModelStatus::Optimal | HighsModelStatus::Infeasible
-                    ) =>
-                {
-                    s
-                }
-                _ => self.solve_fresh_presolved()?,
-            }
+        let point = match self.problem.solve_phase2() {
+            Ok(p) => p,
+            Err(ResolutionError::Infeasible) => return Ok(MasterSolveState::Infeasible),
+            Err(ResolutionError::Unbounded) => return Ok(MasterSolveState::Unbounded),
+            Err(e) => return Err(e),
         };
-        check_cancelled()?;
-        let status = solved.status();
-        if std::env::var_os("METATORIO_CG_TRACE").is_some() {
-            eprintln!(
-                "[RMP-P2] cols={} status={status:?} pivots={}",
-                self.num_cols(),
-                solved.simplex_iteration_count()
-            );
-        }
-        let result = match status {
-            HighsModelStatus::Optimal => {
-                let cost = solved.objective_value();
-                let sol = solved.get_solution();
-                let col_vals = sol.columns();
-                let row_duals = sol.dual_rows();
-                for limit in &self.side_rows {
-                    limit.verify(col_vals)?;
-                }
-
-                let first_flow = self.num_cols() - self.flow_ids.len();
-                if sparse && self.strict_sink {
-                    self.repair_ids.extend(
-                        self.flow_ids
-                            .iter()
-                            .zip(&sol.dual_columns()[first_flow..])
-                            .filter(|(_, rc)| rc.abs() <= 1e-7)
-                            .map(|(id, _)| id.clone()),
-                    );
-                }
-                let primal_flows = self
-                    .flow_ids
+        let first_flow = self.num_cols() - self.flow_ids.len();
+        if sparse && self.strict_sink {
+            self.repair_ids.extend(
+                self.flow_ids
                     .iter()
-                    .zip(col_vals[first_flow..].iter().copied())
-                    .filter(|&(_, value)| !sparse || value != 0.0)
-                    .map(|(id, value)| (id.clone(), value))
-                    .collect();
-                let effective_duals = self.extract_effective_duals(row_duals);
-                Ok(MasterSolveState::Optimal {
-                    cost,
-                    primal_flows,
-                    effective_duals,
-                    side_duals: self.side_duals(row_duals)?,
-                    num_cols: self.num_cols(),
-                    num_rows: self.num_rows(),
-                })
-            }
-            HighsModelStatus::Infeasible => Ok(MasterSolveState::Infeasible),
-            HighsModelStatus::Unbounded => Ok(MasterSolveState::Unbounded),
-            other => Err(ResolutionError::Str(format!(
-                "HiGHS returned status: {other:?}"
-            ))),
-        };
-        if !use_fresh_presolve && status == HighsModelStatus::Optimal {
-            let mut model = Model::from(solved);
-            if self.primal_reoptimization {
-                // 新列取零后旧解仍原始可行，优先用原始单纯形从旧基继续。
-                let _ = model.try_set_option("simplex_strategy", 4_i32);
-            }
-            self.model = Some(model);
-        }
-        result
-    }
-
-    /// Minimize the sum of artificial variables with zero cost on real columns.
-    pub fn solve_phase1(&self) -> Result<Phase1State<I>, ResolutionError> {
-        check_cancelled()?;
-        let mut pb = self.problem.clone();
-        // All balances have zero RHS. Unless a positive fixed flow prevents
-        // the all-zero solution, relaxing just the targets guarantees Phase I
-        // feasibility. Its optimum is zero iff the original LP is feasible.
-        if !self.compact_phase_one {
-            for (item, &(row, _)) in &self.item_to_row {
-                pb.add_column(1.0, 0.0.., [(row, 1.0)]);
-                // A fixed producer may need a consumer not yet priced in.
-                // Every equality needs relief in both directions in Phase I.
-                if self.strict_sink || self.exact_balance.contains(item) {
-                    pb.add_column(1.0, 0.0.., [(row, -1.0)]);
-                }
-            }
-        }
-        // Keep the Phase I cost per unit of *original* shortage, too.
-        for (row, unit) in self
-            .target_rows
-            .iter()
-            .map(|r| (r.0, 1.))
-            .chain(self.side_rows.iter().map(|r| (r.row, r.unit)))
-        {
-            pb.add_column(1.0, 0.0.., [(row, unit)]);
-            pb.add_column(1.0, 0.0.., [(row, -unit)]);
-        }
-
-        let mut model = pb
-            .try_optimise(Sense::Minimise)
-            .map_err(|e| ResolutionError::Str(format!("HiGHS Phase I init failed: {e:?}")))?;
-        model.make_quiet();
-        self.scale.apply(&mut model)?;
-        if self.activity_tolerances {
-            crate::lp::set_activity_tolerances(&mut model)?;
-        }
-        let real_cols = self.num_cols();
-        if real_cols > 0 {
-            let zero_costs = vec![0.0; real_cols];
-            // SAFETY: the exclusive model handle is live, both endpoints are inclusive,
-            // and zero_costs contains one value for each real (non-artificial) column.
-            let last = (real_cols - 1)
-                .try_into()
-                .map_err(|_| ResolutionError::Str("too many HiGHS columns".into()))?;
-            let status = unsafe {
-                highs_sys::Highs_changeColsCostByRange(
-                    model.as_mut_ptr(),
-                    0,
-                    last,
-                    zero_costs.as_ptr(),
-                )
-            };
-            if status != highs_sys::STATUS_OK {
-                return Err(ResolutionError::Str(format!(
-                    "HiGHS Phase I zero costs: {status}"
-                )));
-            }
-        }
-        // Use a pivot count to choose a basis for the primal fallback.
-        // A wall-clock cutoff here made the same Phase I switch at a
-        // different basis under load, occasionally adding minutes of work.
-        let trace = std::env::var_os("METATORIO_CG_TRACE").is_some();
-        let started = std::time::Instant::now();
-        model
-            .try_set_option("simplex_iteration_limit", 4096_i32)
-            .map_err(|e| ResolutionError::Str(format!("HiGHS Phase I iteration limit: {e:?}")))?;
-        check_cancelled()?;
-        let mut solved = run_highs(model)?;
-        if trace {
-            eprintln!(
-                "[RMP-P1] cols={} dual={:?} pivots={} elapsed={:?}",
-                self.num_cols(),
-                solved.status(),
-                solved.simplex_iteration_count(),
-                started.elapsed()
+                    .zip(&point.reduced_costs()[first_flow..])
+                    .filter(|(_, rc)| rc.abs() <= 1e-7)
+                    .map(|(id, _)| id.clone()),
             );
         }
-        if solved.status() == HighsModelStatus::ReachedIterationLimit {
-            check_cancelled()?;
-            let mut model = Model::from(solved);
-            let _ = model.try_set_option("simplex_strategy", 4_i32);
-            model
-                .try_set_option("simplex_iteration_limit", i32::MAX)
-                .map_err(|e| ResolutionError::Str(format!("HiGHS Phase I retry: {e:?}")))?;
-            solved = run_highs(model)?;
-            if trace {
-                eprintln!(
-                    "[RMP-P1] primal={:?} pivots={} elapsed={:?}",
-                    solved.status(),
-                    solved.simplex_iteration_count(),
-                    started.elapsed()
-                );
-            }
-        }
-        check_cancelled()?;
-        if solved.status() != HighsModelStatus::Optimal {
-            return Err(ResolutionError::Str(format!(
-                "HiGHS Phase I unexpected status: {:?}",
-                solved.status()
-            )));
-        }
-        let artificial_sum = solved.objective_value();
-        let sol = solved.get_solution();
-        Ok(Phase1State {
-            artificial_sum,
-            effective_duals: self.extract_effective_duals(sol.dual_rows()),
-            side_duals: self.side_duals(sol.dual_rows())?,
+        let primal_flows = self
+            .flow_ids
+            .iter()
+            .zip(&point.primal()[first_flow..])
+            .filter(|&(_, &value)| !sparse || value != 0.0)
+            .map(|(id, &value)| (id.clone(), value))
+            .collect();
+        let prices = point.prices().as_slice();
+        Ok(MasterSolveState::Optimal {
+            cost: point.cost,
+            primal_flows,
+            effective_duals: self.extract_effective_duals(prices),
+            side_duals: self.side_duals(prices),
+            num_cols: self.num_cols(),
+            num_rows: self.num_rows(),
         })
     }
 
-    fn side_duals(&self, prices: &[f64]) -> Result<Vec<f64>, ResolutionError> {
+    pub fn solve_phase1(&self) -> Result<Phase1State<I>, ResolutionError> {
+        let repair = self.problem.solve_phase1()?;
+        let prices = repair.prices().as_slice();
+        Ok(Phase1State {
+            artificial_sum: repair.violation,
+            effective_duals: self.extract_effective_duals(prices),
+            side_duals: self.side_duals(prices),
+        })
+    }
+
+    fn side_duals(&self, prices: &[f64]) -> Vec<f64> {
         self.side_rows
             .iter()
-            .map(|limit| {
-                prices
-                    .get(limit.index)
-                    .map(|p| p * limit.unit)
-                    .filter(|p| p.is_finite())
-                    .ok_or(ResolutionError::Other("incomplete side row prices"))
-            })
+            .map(|r| prices[r.row.index()])
             .collect()
     }
 
     fn extract_effective_duals(&self, row_duals: &[f64]) -> AIndexMap<I, f64> {
         let mut effective: AIndexMap<I, f64> = AIndexMap::default();
-        for (item, &(_, r_idx)) in &self.item_to_row {
-            let d = row_duals.get(r_idx).copied().unwrap_or(0.0);
+        for (item, &row) in &self.item_to_row {
+            let d = row_duals[row.index()];
             if d != 0.0 {
                 effective.insert(item.clone(), d);
             }
@@ -845,7 +505,7 @@ where
         for (item, terms) in &self.targets_by_item {
             let mut value = None;
             for &(idx, coef) in terms {
-                let dual = row_duals[self.target_rows[idx].1];
+                let dual = row_duals[self.target_rows[idx].index()];
                 if dual != 0.0 {
                     *value.get_or_insert(0.0) += coef * dual;
                 }
@@ -863,24 +523,74 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fresh_presolve_retries_unknown_but_keeps_definitive_outcomes() {
-        use HighsModelStatus::*;
-        assert!(retry_presolve(Unknown));
-        assert!(retry_presolve(ReachedTimeLimit));
-        for status in [Optimal, Unbounded, Infeasible] {
-            assert!(!retry_presolve(status));
+    fn delayed_columns_cannot_change_the_missing_input_policy() {
+        let problem = BalanceModel::new_simple(
+            Flow::from_iter([("B", 1.)]),
+            AIndexMap::from_iter([(7, (Flow::from_iter([("A", -1.), ("B", 1.)]), 1.))]),
+        );
+        // The closed, loose formulation waives A. A late producer of A
+        // could revoke this waiver, changing a row on existing columns.
+        assert!(matches!(
+            problem.clone().solve(),
+            crate::ProductionSolution::Solved { cost: 1., .. }
+        ));
+        assert!(matches!(
+            HighsColumnGenMaster::from_seed(&problem),
+            Err(ResolutionError::UnsupportedModel(_))
+        ));
+        let strict = problem.with_strict_source(true);
+        let mut master = HighsColumnGenMaster::from_seed(&strict).unwrap();
+        assert!(matches!(
+            master.solve_phase2().unwrap(),
+            MasterSolveState::Infeasible
+        ));
+        master
+            .add_flow(91, Flow::from_iter([("A", 1.)]), 2.)
+            .unwrap();
+        let MasterSolveState::Optimal { cost, .. } = master.solve_phase2().unwrap() else {
+            panic!("the explicit supply must satisfy A")
+        };
+        assert_eq!(cost, 3.);
+    }
+
+    #[test]
+    fn duplicate_delayed_ids_cannot_overwrite_primal_values() {
+        let data = BalanceModel::new_simple(
+            Flow::from_iter([("A", 1.), ("B", 2.)]),
+            AIndexMap::from_iter([(7, (Flow::from_iter([("A", 1.)]), 1.))]),
+        )
+        .with_strict_source(true);
+        let mut master = HighsColumnGenMaster::from_seed(&data).unwrap();
+        for id in [7, 93] {
+            let shape = (master.num_cols(), master.num_rows());
+            assert!(
+                master
+                    .add_flow(id, Flow::from_iter([("B", 1.), ("new", 1.)]), 1.)
+                    .is_err()
+            );
+            assert_eq!((master.num_cols(), master.num_rows()), shape);
+            if id == 7 {
+                master
+                    .add_flow(93, Flow::from_iter([("B", 1.)]), 1.)
+                    .unwrap();
+            }
         }
+        let MasterSolveState::Optimal { primal_flows, .. } = master.solve_phase2().unwrap() else {
+            panic!("declared producers should cover both targets")
+        };
+        assert_eq!(primal_flows, Flow::from_iter([(7, 1.), (93, 2.)]));
     }
 
     #[test]
     fn tiny_independent_requirements_cannot_pass_on_an_empty_or_balanced_row() {
-        let seed = SolverData::new_simple(
+        let seed = BalanceModel::new_simple(
             Flow::from_iter([("first", 1.), ("second", 1.)]),
             AIndexMap::from_iter([
                 (0, (Flow::from_iter([("first", 1.)]), 1.)),
                 (1, (Flow::from_iter([("second", 1.)]), 1.)),
             ]),
-        );
+        )
+        .with_strict_source(true);
         for rhs in [1e-7, 1e-8, 1e-13] {
             for sign in [1., -1.] {
                 for activities in [Flow::default(), Flow::from_iter([(0, 1.), (1, -1.)])] {
@@ -906,12 +616,13 @@ mod tests {
 
     #[test]
     fn cancelled_master_cannot_report_a_terminal_status_in_either_phase() {
-        let seed = SolverData::new_simple(
+        let seed = BalanceModel::new_simple(
             Flow::from_iter([("product", 1.)]),
             AIndexMap::<usize, _>::default(),
-        );
+        )
+        .with_strict_source(true);
         let mut master = HighsColumnGenMaster::from_seed(&seed).unwrap();
-        let token = crate::control::CancellationToken::default();
+        let token = metatorio_solver::control::CancellationToken::default();
         token.cancel();
         token.scope(|| {
             assert!(
@@ -937,7 +648,7 @@ mod tests {
 
     #[test]
     fn side_rows_price_supplies_and_all_delayed_columns_in_both_phases() {
-        let data = SolverData::new_simple(
+        let data = BalanceModel::new_simple(
             Flow::from_iter([("gear", 1.)]),
             AIndexMap::from_iter([
                 ("target", (Flow::from_iter([("gear", 1.)]), 2.)),
@@ -1001,10 +712,11 @@ mod tests {
     #[test]
     fn a_rescaled_budget_keeps_both_phase_prices_in_requested_units() {
         let required = 2f64.powi(34);
-        let seed = SolverData::new_simple(
+        let seed = BalanceModel::new_simple(
             Flow::from_iter([("trace", 2f64.powi(-22))]),
             AIndexMap::from_iter([(0, (Flow::from_iter([("trace", 1.)]), 0.))]),
-        );
+        )
+        .with_strict_source(true);
         let rows = [SideRow {
             min: Some(required),
             max: None,
@@ -1048,7 +760,8 @@ mod tests {
 
     #[test]
     fn an_empty_master_may_need_a_column_for_a_side_row_alone() {
-        let data = SolverData::new_simple(Flow::<usize>::default(), AIndexMap::default());
+        let data = BalanceModel::new_simple(Flow::<usize>::default(), AIndexMap::default())
+            .with_strict_source(true);
         let rows = [SideRow {
             min: None,
             max: Some(-2.),
@@ -1080,7 +793,7 @@ mod tests {
         let outputs = Flow::from_iter([("product", 1.), ("link", 2.), ("surplus", 3.)]);
         let use_link = Flow::from_iter([("link", -1.)]);
         let mut data =
-            SolverData::new_simple(Flow::from_iter([("product", 1.)]), AIndexMap::default())
+            BalanceModel::new_simple(Flow::from_iter([("product", 1.)]), AIndexMap::default())
                 .with_strict_source(true);
         data.exact_balance.extend(["link", "product"]);
         // Even a caller-supplied free-surplus filter cannot drop an exact row.
@@ -1108,7 +821,7 @@ mod tests {
     #[test]
     fn empty_seed_prices_the_first_delayed_producer() {
         for demand in [0., 3.] {
-            let data = SolverData::new_simple(
+            let data = BalanceModel::new_simple(
                 Flow::from_iter([("product", demand)]),
                 AIndexMap::default(),
             )
@@ -1137,7 +850,7 @@ mod tests {
     fn explicit_targets_override_the_absence_of_a_balance_row() {
         // Indicators are not balanced by default. Once explicitly targeted,
         // they must also be priced on columns entering after the first solve.
-        let mut data = SolverData::new_simple(
+        let mut data = BalanceModel::new_simple(
             Flow::from_iter([("pollution", 6.)]),
             AIndexMap::from_iter([(0, (Flow::from_iter([("pollution", 2.)]), 8.))]),
         )
@@ -1171,7 +884,7 @@ mod tests {
     #[test]
     fn explicit_indicators_can_be_supplied_and_disposed_of() {
         for target in [-2., 3.] {
-            let mut data = SolverData::<_, usize>::new_simple(
+            let mut data = BalanceModel::<_, usize>::new_simple(
                 Flow::from_iter([("emission", target)]),
                 AIndexMap::default(),
             )
@@ -1192,7 +905,7 @@ mod tests {
     fn zero_weight_members_have_the_same_semantics_as_full_assembly() {
         // Existing documents use membership, even with a zero coefficient,
         // to replace the ordinary item balance with an expression.
-        let mut data = SolverData::new_simple(
+        let mut data = BalanceModel::new_simple(
             Flow::from_iter([("product", 1.)]),
             AIndexMap::from_iter([(0, (Flow::from_iter([("product", 1.), ("input", -1.)]), 7.))]),
         )
@@ -1209,7 +922,7 @@ mod tests {
 
     #[test]
     fn phase_one_prices_a_forced_exact_coproduct_with_free_surplus_elsewhere() {
-        let mut data = SolverData::new_simple(
+        let mut data = BalanceModel::new_simple(
             AIndexMap::from_iter([("target", 1.)]),
             AIndexMap::from_iter([(
                 1,
@@ -1218,7 +931,8 @@ mod tests {
                     2.,
                 ),
             )]),
-        );
+        )
+        .with_strict_source(true);
         data.flows[&1].fixed = Some(1.);
         data.strict_sink = false;
         data.exact_balance.insert("link");
@@ -1239,10 +953,11 @@ mod tests {
 
     #[test]
     fn phase_one_can_repair_forced_imbalance() {
-        let mut data = SolverData::new_simple(
+        let mut data = BalanceModel::new_simple(
             AIndexMap::from_iter([("target", 1.0)]),
             AIndexMap::from_iter([(1, (Flow::from_iter([("target", 1.0), ("waste", 1.0)]), 1.0))]),
-        );
+        )
+        .with_strict_source(true);
         data.strict_sink = true;
         for fixed in [None, Some(1.0)] {
             data.flows[&1].fixed = fixed;
@@ -1260,14 +975,15 @@ mod tests {
 
     #[test]
     fn fixed_seed_survives_reoptimization_with_overlapping_targets() {
-        let mut data = SolverData::new_simple(
+        let mut data = BalanceModel::new_simple(
             AIndexMap::from_iter([("a", 5.0), ("b", 1.0)]),
             AIndexMap::from_iter([
                 (1, (Flow::from_iter([("a", 1.0)]), 8.0)),
                 (2, (Flow::from_iter([("b", 1.0)]), 2.0)),
                 (3, (Flow::from_iter([("a", 1.0)]), 4.0)),
             ]),
-        );
+        )
+        .with_strict_source(true);
         data.target[0].coefficients.insert("b", 1.0);
         data.flows[&1].fixed = Some(1.0);
         let mut master = HighsColumnGenMaster::from_seed(&data).unwrap();
@@ -1305,7 +1021,7 @@ mod tests {
         let mut target: Flow<&'static str> = AIndexMap::default();
         target.insert("B", 1.0);
 
-        let mut data = SolverData::new_simple(target, flows);
+        let mut data = BalanceModel::new_simple(target, flows);
         data.sources.insert("A", 1.0);
         data.strict_source = true;
 
@@ -1353,7 +1069,7 @@ mod tests {
             .into_iter()
             .collect();
         let target = [("target", 1.0)].into_iter().collect();
-        let data = SolverData::new_simple(target, flows);
+        let data = BalanceModel::new_simple(target, flows).with_strict_source(true);
         let mut master = HighsColumnGenMaster::from_seed(&data).unwrap();
         master.set_prefer_fresh_presolve(true);
         master
@@ -1401,7 +1117,7 @@ mod tests {
         let mut target: Flow<&'static str> = AIndexMap::default();
         target.insert("B", 1.0);
 
-        let mut data = SolverData::new_simple(target, flows);
+        let mut data = BalanceModel::new_simple(target, flows);
         data.sources.insert("raw", 1.0);
         data.strict_source = true;
 
@@ -1452,7 +1168,7 @@ mod tests {
                 4.0,
             ),
         );
-        let mut data = SolverData::new_simple([("target", 1.0)].into_iter().collect(), flows);
+        let mut data = BalanceModel::new_simple([("target", 1.0)].into_iter().collect(), flows);
         data.sources.insert("raw", 2.0);
         data.strict_source = true;
         data.strict_sink = false;

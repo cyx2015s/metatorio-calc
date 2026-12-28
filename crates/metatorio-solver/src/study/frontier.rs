@@ -2,7 +2,7 @@
 //! efficient vertices the image is a line segment. A normal to that segment
 //! either certifies it or exposes another efficient face.
 
-use super::{EditSession, Error, ItemIdent, LpSolution, Metric, Model, ParsedRow, cancelled};
+use super::{EditSession, Error, LpSolution, Metric, ParsedRow, Study, Variable, cancelled};
 
 #[derive(Clone, Copy, Debug)]
 pub struct FrontierOptions {
@@ -34,7 +34,7 @@ pub struct Frontier {
     pub pending: usize,
 }
 
-impl<I: ItemIdent, R: ItemIdent> Model<I, R> {
+impl Study {
     pub fn frontier(
         &self,
         x: &Metric,
@@ -55,10 +55,10 @@ impl<I: ItemIdent, R: ItemIdent> Model<I, R> {
         x: &Metric,
         y: &Metric,
         options: FrontierOptions,
-        pairs: &[[R; 2]],
+        pairs: &[[Variable; 2]],
         mut progress: impl FnMut(usize, usize),
     ) -> Result<Frontier, Error> {
-        let pairs = self.pair_indices(pairs)?;
+        self.check_pairs(pairs)?;
         self.validate(x)?;
         self.validate(y)?;
         let FrontierOptions { budget, tolerance } = options;
@@ -97,7 +97,7 @@ impl<I: ItemIdent, R: ItemIdent> Model<I, R> {
                                 });
                             }
                             let sol =
-                                super::exclusive::minimize(lp, Some(&tie_session), skip, &pairs)?;
+                                super::exclusive::minimize(lp, Some(&tie_session), skip, pairs)?;
                             self.check_limits(&sol)?;
                             Ok(sol)
                         })
@@ -161,15 +161,15 @@ impl<I: ItemIdent, R: ItemIdent> Model<I, R> {
                 });
             }
             let mut solution =
-                super::exclusive::minimize(lp, lock.is_none().then_some(&session), false, &pairs)?;
+                super::exclusive::minimize(lp, lock.is_none().then_some(&session), false, pairs)?;
             self.check_limits(&solution)?;
             cancelled()?;
-            // Downstream consumers always see the original factory cost.
+            // Downstream consumers always see the original objective.
             solution.cost = self
                 .base
                 .objective
                 .iter()
-                .map(|&(i, c)| c * solution.value(crate::lp_model::Variable(i)))
+                .map(|&(i, c)| c * solution.values[i])
                 .sum::<f64>()
                 + self.base.constant;
             let (x, y) = (x.internal_value(&solution), y.internal_value(&solution));

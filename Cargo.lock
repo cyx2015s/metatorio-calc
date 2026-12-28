@@ -3534,9 +3534,19 @@ version = "0.1.0"
 dependencies = [
  "ecs-app",
  "metatorio-activity-io",
+ "metatorio-games",
  "metatorio-solver",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "metatorio-games"
+version = "0.1.0"
+dependencies = [
+ "ecs-app",
+ "serde",
+ "specta",
 ]
 
 [[package]]
@@ -3615,13 +3625,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "metatorio-production"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "metatorio-solver",
+ "serde",
+]
+
+[[package]]
 name = "metatorio-runtime"
 version = "0.1.0"
 dependencies = [
+ "ecs-app",
  "metatorio-core",
  "metatorio-data",
  "metatorio-ecs",
+ "metatorio-games",
  "metatorio-json",
+ "metatorio-production",
  "metatorio-solver",
  "rayon",
  "schemars 1.2.3",
@@ -3646,6 +3668,7 @@ dependencies = [
  "metatorio-core",
  "metatorio-data",
  "metatorio-foundry",
+ "metatorio-games",
  "metatorio-icons",
  "metatorio-insights",
  "metatorio-json",
