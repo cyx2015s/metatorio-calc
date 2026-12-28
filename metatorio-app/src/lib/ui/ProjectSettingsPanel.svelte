@@ -109,24 +109,16 @@
     }
   }
 
-  /** 科技等级信息（catalogIndex）：base = 名字后缀最低等级，max = 有效上限
-   *  （null = 无限）。未知科技返回 null。O(1) Map 查找，避免线性扫描 entries。 */
-  const techInfoMap = $derived.by(() => {
-    const map = new Map<string, { base: number; max: number | null }>();
-    for (const candidate of runtime.catalogIndex?.entries ?? []) {
-      if (candidate.kind === "technology" && !map.has(candidate.name)) {
-        map.set(candidate.name, {
-          base: candidate.technology_base_level,
-          max: candidate.technology_max_level,
-        });
-      }
+  // 原型等级只用于提示。工程里的 level 是此科技效果的应用次数。
+  const finiteResearch = $derived.by(() => {
+    const ranges = new Map<string, { base: number; max: number }>();
+    for (const entry of runtime.catalogIndex?.entries ?? []) {
+      if (entry.kind !== "technology") continue;
+      const { technology_base_level: base, technology_max_level: max } = entry;
+      if (base > 0 && max != null && max >= base) ranges.set(entry.name, { base, max });
     }
-    return map;
+    return ranges;
   });
-
-  function techInfo(tech: string): { base: number; max: number | null } | null {
-    return techInfoMap.get(tech) ?? null;
-  }
 </script>
 
 {#if project}
@@ -301,9 +293,11 @@
     </div>
 
     <div class="field">
-      <span class="field-label">无限科技研究次数</span>
+      <span class="field-label">科技研究次数</span>
+      <p class="planning-note">每研究一次计入一次产能加成。填 0 表示无贡献，移除后恢复自动推算。</p>
       <div class="prefs-list">
-        {#each project.settings.infinite_levels as entry (entry.tech)}
+        {#each project.settings.infinite_levels as entry, i (entry.tech)}
+          {@const range = finiteResearch.get(entry.tech)}
           <div class="prefs-item user-specified">
             <HoverIcon projectDefaults={!local} type="technology" name={entry.tech} size={22} detailKind="technology" />
             <span class="prefs-name"><RichText text={runtime.richName("technology", entry.tech)} /></span>
@@ -311,40 +305,39 @@
               class="prod-input"
               type="number"
               step="1"
-              min={techInfo(entry.tech)?.base ?? 0}
+              min="0"
               title={`研究次数：${runtime.localizedName("technology", entry.tech)}`}
               aria-label={`研究次数：${runtime.localizedName("technology", entry.tech)}`}
+              aria-describedby={range ? `research-range-${i}` : undefined}
               value={String(entry.level)}
               onfocus={event => beginEdit(event.currentTarget, project!.id)}
               onchange={(event) => {
-                const raw = (event.currentTarget as HTMLInputElement).value;
-                let value = Number(raw);
-                // 钳制到科技实际范围 [base, max]（无限无上限）：
-                // 低于最低等级或无上限时按 base/自身取值。
-                const info = techInfo(entry.tech);
-                const base = info?.base ?? 0;
-                const max = info?.max ?? null;
-                if (max != null) value = Math.min(value, max);
-                value = Math.max(value, base);
-                if (Number.isInteger(value)) {
+                const value = event.currentTarget.valueAsNumber;
+                if (Number.isInteger(value) && value >= 0) {
                   void change(event.currentTarget, () => String(entry.level),
                     { "set-infinite-tech-level": { level: { tech: entry.tech, level: value } } });
                 } else {
                   event.currentTarget.value = String(entry.level);
-                  onNotice("研究次数必须是整数。", "warn");
+                  onNotice("研究次数必须是非负整数。", "warn");
                 }
               }}
             />
-            <span class="muted">级</span>
+            <span class="muted">次</span>
             <button
               class="icon-btn danger"
-              title="移除无限科技研究次数"
-              aria-label="移除无限科技研究次数"
+              title="移除研究次数"
+              aria-label={`移除研究次数：${runtime.localizedName("technology", entry.tech)}`}
               onclick={() => runtime.removeInfiniteTechLevel(entry.tech).catch(() => {})}
             >×</button>
           </div>
+          {#if range}
+            {@const count = range.max - range.base + 1}
+            <p class="planning-note" id={`research-range-${i}`}>
+              原型等级 {range.base}–{range.max}，共 {count} 次。{entry.level > count ? "当前按超出原型范围的假设值计算。" : ""}
+            </p>
+          {/if}
         {:else}
-          <span class="muted">还没有无限科技等级</span>
+          <span class="muted">还没有设置研究次数</span>
         {/each}
       </div>
       <button
@@ -354,16 +347,19 @@
           const expected = runtime.captureEdit(project!.id);
           onOpenSelector({
             kind: "technology",
-            title: "选择无限科技",
+            title: "选择多级科技",
             respectAccessibility: true,
             multiLevelTechOnly: true,
             onSelect: (name) => {
-              const info = techInfo(name);
-              void runtime.setInfiniteTechLevel(name, (info?.base ?? 0) + 1, expected).catch(() => {});
+              if (project?.settings.infinite_levels.some(t => t.tech === name)) {
+                onNotice("已设置该科技的研究次数，请在列表中修改。", "warn");
+                return;
+              }
+              void runtime.setInfiniteTechLevel(name, 1, expected).catch(() => {});
             },
           });
         }}
-      >+ 添加无限科技</button>
+      >+ 添加研究次数</button>
     </div>
   </section>
 

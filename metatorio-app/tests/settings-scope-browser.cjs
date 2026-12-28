@@ -33,6 +33,11 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
       limits: [], quality: 'legendary', game: 5 };
     const history = { can_undo: false, can_redo: false };
     const ipc = window.__TAURI_INTERNALS__, base = ipc.invoke;
+    const technologies = [
+      ['mining-productivity-3', '采矿产能 III', null],
+      ['lab-productivity-3', '实验室产能 III', 5],
+      ['single-3', '单次科技', 3],
+    ];
     const versions = () => {
       const all = window.__scopeVersions(document);
       // The productivity and accessibility edits reach the refinery and spaceport.
@@ -43,6 +48,14 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
       return all;
     };
     ipc.invoke = async (cmd, args) => {
+      if (cmd === 'catalog_index') {
+        const index = await base(cmd, args);
+        const entries = technologies.map(([name, localized_name, technology_max_level]) => ({
+          ...index.entries[0], kind: 'technology', icon_type: 'technology', name, localized_name,
+          technology_base_level: 3, technology_max_level,
+        }));
+        return { ...index, entries: [...index.entries, ...entries] };
+      }
       if (cmd === 'sync_document') return {
         session: probe.session ?? 'scope', revision: probe.revision, history: { ...history },
         inspection_catalog: probe.controls, context_generations: document.projects.map(p => [p.id, probe.game]),
@@ -64,7 +77,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
         const id = args.target?.factory ?? args.target?.universe ?? 0;
         const result = cmd === 'productivity' ? { recipes: [], auto_mining: id / 100, mining: id }
           : cmd === 'milestones_ordered' ? [{ node: { Item: 'mark-' + id }, unlocked: true }]
-            : [{ Item: 'scope-' + id }, ...(id ? [] : [{ Item: 'mark-0' }]), { Quality: 'legendary' }, { Quality: 'normal' }];
+            : [{ Item: 'scope-' + id }, ...(id ? [] : [{ Item: 'mark-0' }]), { Quality: 'legendary' }, { Quality: 'normal' },
+              ...technologies.map(([Tech]) => ({ Tech }))];
         if (probe.hold === id) await new Promise(resolve => probe.delayed.push(resolve));
         return result;
       }
@@ -342,11 +356,67 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
     assert.ok(reads.some(r => r.cmd === cmd && r.target?.factory === 2));
     assert.ok(reads.some(r => r.cmd === cmd && r.target?.universe === 9));
   }
+  await checkResearchCounts(page, button, write, settings, minutes);
   await checkQualityHint(page, button, qualityHint);
   await checkInspectionSettings(page, button, write);
   assert.deepEqual(errors, []);
-  console.log('Scoped settings passed: overrides, project edits, inheritance, access, planning, implicit quality, plugin settings, history and stale replies.');
+  console.log('Scoped settings passed: overrides, project edits, inheritance, access, research counts, planning, implicit quality, plugin settings, history and stale replies.');
 }).catch(error => { console.error(error); process.exitCode = 1; });
+
+async function checkResearchCounts(page, button, write, settings, minutes) {
+  // One research of mining-productivity-3 contributes 10%, not four applications.
+  const mining = { tech: 'mining-productivity-3', level: 1 };
+  const finite = { tech: 'lab-productivity-3', level: 1 };
+  const set = (target, level) => settings(target, { 'set-infinite-tech-level': { level } });
+  const pick = name => async () => {
+    await page.getByTitle('选择可多次研究的科技并设置研究次数').click();
+    const dialog = page.getByRole('dialog').filter({ has: page.getByLabel('搜索原型') });
+    await button(name, dialog).waitFor();
+    assert.equal(await button('单次科技', dialog).count(), 0);
+    await button(name, dialog).click();
+    await dialog.waitFor({ state: 'detached' });
+  };
+  await write({ settings: { infinite_levels: [mining] } }, pick('采矿产能 III'), set(null, mining));
+  await write({ settings: { infinite_levels: [mining, finite] } }, pick('实验室产能 III'), set(null, finite));
+  const field = name => page.getByRole('spinbutton', { name: '研究次数：' + name, exact: true });
+  const number = field('采矿产能 III');
+  assert.equal(await number.inputValue(), '1');
+  assert.equal(await field('实验室产能 III').inputValue(), '1');
+  const range = page.getByText(/原型等级 3–5，共 3 次/);
+  assert.doesNotMatch(await range.innerText(), /假设值/);
+
+  // Old saved counts can exceed the prototype's range. Render them verbatim,
+  // including after selecting the same tech again through the add control.
+  await page.evaluate(async () => {
+    const probe = window.probe;
+    window.__layoutDocument.projects[0].settings.infinite_levels[1].level = 8;
+    probe.inheritedSince = ++probe.revision;
+    await probe.runtime.refresh();
+  });
+  assert.match(await range.innerText(), /超出原型范围的假设值/);
+  await pick('实验室产能 III')();
+  assert.equal(await field('实验室产能 III').inputValue(), '8');
+  const enter = async text => { await number.fill(text); await number.blur(); };
+  for (const text of ['-1', '0.5', '']) {
+    await enter(text);
+    assert.equal(await number.inputValue(), '1');
+  }
+  assert.deepEqual(await page.evaluate(() => window.probe.writes), []);
+
+  await button('当前工厂').click();
+  const zero = { ...mining, level: 0 };
+  const universe = [...minutes, { field: 'infinite_levels', value: [zero, { ...finite, level: 8 }] }];
+  const history = { can_undo: true, can_redo: false, focus: { project: 1, universe: 9 } };
+  await write({ universe, history }, () => enter('0'), set({ universe: 9 }, zero));
+  assert.equal(await number.inputValue(), '0');
+  await button('项目默认').click();
+  assert.equal(await number.inputValue(), '1');
+  await button('当前工厂').click();
+  await write({ universe: minutes, history: { ...history, can_redo: true } },
+    () => page.evaluate(() => window.probe.runtime.undo()), { scope: 'history', action: 'undo' });
+  assert.equal(await number.inputValue(), '1');
+  await button('项目默认').click();
+}
 
 async function checkQualityHint(page, button, hint) {
   const limit = page.locator('#quality-limit');
