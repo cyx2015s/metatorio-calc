@@ -326,12 +326,11 @@ impl MetatorioMcp {
 
     /// 读取当前规划状态（共享文档快照）。它是 `dispatch` 的读取对应物：让 agent 在
     /// 动手前先看到项目 / 工厂 / 目标 / 机制以及它们分配到的 id。
-    #[tool(
-        description = "读取当前规划状态（共享文档快照）。**逐层读取**，任何一次调用都\
-        不会把上下文撑爆：  \
-        不给 `project` → 项目索引（id / 名称 / 规模计数）、共享历史 `history` 和 `history_cursor`。  \
-        给 `project` → 该项目的设置与规划偏好 + 工厂索引；  \
-        给 `project`+`factory` → 该工厂的文档（机制 / 目标 / 目标表达式 / 外部输入）；  \
+    #[tool(description = "逐层读取当前规划的共享文档快照。  \
+        不给 `project` → 项目索引（含普通与宇宙工厂的合计行数）、共享历史 `history` 和 `history_cursor`。  \
+        给 `project` → 默认设置、规划偏好及 factories 和 universes 索引。每个 target 标明工厂类型与 ID。\
+        mechanics（含停用行）、targets、target_expressions、external_inputs、budgets 都是数量。  \
+        再给 `factory` 或 `universe` → 工厂文档，含各表的行明细。  \
         项目级 inspection_catalog 是已装分析插件的设置目录，inspection_settings 保存显式设置，值为 JSON 文本。  \
         指定 factory 或 universe 时，effective 包含继承后的 settings、planning 和 inspection_settings，overrides 只记录本地字段。  \
         若有 context_error，目录不可用，effective 仅按工程合并，未验证隐式品质上限。  \
@@ -340,21 +339,20 @@ impl MetatorioMcp {
         `outputs` 是它在**系数 = 1 时每秒**的消耗与产出（已含机器速度、插件与插件塔\
         效果）。匿名物品燃料按基础排放率展示，求解后的污染量还需加上实际燃料修正。了解机制的消耗和产出时用它，\
         **不要从机制名去猜**。  \
-        每个重复集合都按 `limit`（默认 50、上限 1000）+ `offset` 分页，返回始终带\
-        `page.totals`（截断前总数）与 `page.truncated`（哪些集合被截断），绝不静默\
-        丢数据。  \
+        索引、工厂表、设置和偏好中的列表及邻居数映射按相同 `offset` 和 `limit`（默认 50、上限 1000）\
+        独立分页。查 `page.totals` 获取各集合总数，查 `page.truncated` 了解哪些集合被截断。\
+        字段名清单、单行内的配置和表达式项保持完整。  \
         `picker` 需要 project、factory 或 universe、mechanic。仅查该行当前字段的物理候选，支持未完成的行。\
         options=null 表示无需名称过滤，options.names 为空且总数为零表示没有候选。返回时的 edit_guard 用于提交。  \
         `check_machines=true` 只检查启用的设备配置，需 project 及 factory 或 universe。\
         结果 issues 分页，确认后以原 edit_guard 作为 expected 提交 disable-incompatible。  \
-        `recompute`（需 project + factory）额外同步跑一次求解并附上结果（它的\
+        `recompute`（需 project 和 factory 或 universe）额外同步跑一次求解并附上结果（它的\
         mechanics/flows 同样分页）。  \
         给 `project`+`factory` 时若该工厂有异步自动规划（`auto_plan` 工具发起），\
         返回里还会带 `auto_plan`：`{status: running|done|failed, current?, revision?, result?,\
         error?, diagnostic?}`。done 时检查 current。若 failed 且 diagnostic.code 为 \
         stale-plan，方案已应用但重解时输入已变化，可用 recompute 读取当前解。  \
-        所有流量都是「每秒」（time_scale 只影响显示）。"
-    )]
+        所有流量都是「每秒」（time_scale 只影响显示）。")]
     async fn get_planning_state(
         &self,
         Parameters(params): Parameters<PlanningStateParams>,
@@ -2091,6 +2089,39 @@ impl PageReport {
         self.record_key(object, key, path, total);
     }
 
+    /// The same setting may appear as a default, an effective value or a
+    /// sparse override (where its JSON slot is always named "value").
+    fn page_setting(
+        &mut self,
+        object: &mut serde_json::Map<String, serde_json::Value>,
+        slot: &str,
+        name: &str,
+        owner: &str,
+        page: Page,
+    ) {
+        use metatorio_runtime::settings::SettingField as _;
+        let path = format!("{owner}.{name}");
+        if name == fields::ReactorNeighbours::KEY.name() {
+            // The remaining object-valued fields are records, not dynamic maps.
+            if let Some(map) = object.get_mut(slot) {
+                self.field_map(map, &path, page);
+            }
+        } else {
+            self.page_key(object, slot, &path, page);
+        }
+    }
+
+    fn page_settings(&mut self, value: &mut serde_json::Value, prefix: &str, page: Page) {
+        for section in ["settings", "planning"] {
+            if let Some(fields) = value[section].as_object_mut() {
+                let owner = format!("{prefix}{section}");
+                for key in fields.keys().cloned().collect::<Vec<_>>() {
+                    self.page_setting(fields, &key, &key, &owner, page);
+                }
+            }
+        }
+    }
+
     /// For rows paged before serialization, retain the same totals and hints
     /// as arrays trimmed in the JSON response.
     fn record_key(
@@ -2141,14 +2172,7 @@ fn effective_page(
             page,
         );
     }
-    for section in ["settings", "planning"] {
-        if let Some(fields) = value[section].as_object_mut() {
-            let names = fields.keys().cloned().collect::<Vec<_>>();
-            for key in names {
-                report.page_key(fields, &key, &format!("effective.{section}.{key}"), page);
-            }
-        }
-    }
+    report.page_settings(&mut value, "effective.", page);
     value
 }
 
@@ -2162,10 +2186,14 @@ fn page_overrides(
         report.field_map(fields, &format!("{prefix}.inspection_settings"), page);
     }
     if let Some(entries) = document.get_mut("overrides").and_then(|v| v.as_array_mut()) {
+        let owner = format!("{prefix}.overrides");
         for entry in entries.iter_mut().filter_map(|v| v.as_object_mut()) {
-            if let Some(field) = entry.get("field").and_then(|f| f.as_str()) {
-                let path = format!("{prefix}.overrides.{field}");
-                report.page_key(entry, "value", &path, page);
+            if let Some(field) = entry
+                .get("field")
+                .and_then(|f| f.as_str())
+                .map(str::to_owned)
+            {
+                report.page_setting(entry, "value", &field, &owner, page);
             }
         }
     }
@@ -2619,12 +2647,15 @@ mod tests {
         let factories = project["factories"].as_array().unwrap();
         assert_eq!(factories.len(), 1);
         assert_eq!(factories[0]["id"], 2);
-        assert_eq!(factories[0]["targets"][0]["amount"], 60.0);
-        assert_eq!(
-            factories[0]["targets"][0]["flow"]["Item"]["id"],
-            "iron-plate"
-        );
+        assert_eq!(factories[0]["targets"], 1);
         assert!(factories[0].get("mechanics").is_some());
+        // Only a scope request includes target details. Its address comes
+        // directly from the index, even when another type shares the ID.
+        let target = serde_json::from_value(factories[0]["target"].clone()).unwrap();
+        let scope = view.scope(ProjectId(1), target).unwrap();
+        let document = planning::scope_page(scope, page, &mut PageReport::default()).unwrap();
+        assert_eq!(document["targets"][0]["amount"], 60.0);
+        assert_eq!(document["targets"][0]["flow"]["Item"]["id"], "iron-plate");
     }
 
     #[cfg(feature = "highs")]
@@ -3322,7 +3353,7 @@ mod tests {
             "工厂索引里的 mechanics 是数量，项目层不该泄漏机制明细：{}",
             value["factories"][0]
         );
-        assert!(value["factories"][0]["targets"].is_array());
+        assert_eq!(value["factories"][0]["targets"], 2);
 
         // 工厂层：给细节，但重复集合按 page 截断且如实上报（3 条机制 → 2 条）。
         let mut report = PageReport::default();

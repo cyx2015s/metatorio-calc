@@ -214,39 +214,53 @@ pub(super) async fn picker(
     )
 }
 
-fn project_summary(project: ReadProject<'_>) -> Value {
-    let (mut mechanics, mut targets) = (0, 0);
-    let factories = project.factories();
-    let count = factories.len();
-    for (_, scope) in factories {
+// Count table entries, including disabled rows. An index must never decode
+// a flow or a mechanism, even in the middle of a very large project.
+fn counts<'a>(scopes: impl IntoIterator<Item = ReadScope<'a>>) -> Value {
+    let (mut mechanics, mut targets, mut expressions, mut inputs, mut budgets) = (0, 0, 0, 0, 0);
+    for scope in scopes {
         mechanics += scope.len();
         targets += scope.target_count();
+        expressions += scope.expression_count();
+        inputs += scope.external_input_count();
+        budgets += scope.budgets().len();
     }
     json!({
-        "id": project.id(), "name": project.name(), "context_id": project.context_id(),
-        "factories": count, "universes": project.universes().len(),
-        "mechanics": mechanics, "targets": targets,
+        "mechanics": mechanics, "targets": targets, "target_expressions": expressions,
+        "external_inputs": inputs, "budgets": budgets,
     })
 }
 
-fn factory_summary((id, factory): (FactoryId, ReadScope<'_>)) -> Value {
-    let settings = factory.factory_environment().expect("ordinary factory");
-    let targets: Vec<_> = (0..factory.target_count())
-        .map(|index| {
-            let (_, flow, amount) = factory.target(index);
-            json!({"id": factory.target_id(index), "flow": flow, "amount": amount})
-        })
-        .collect();
-    json!({
-        "id": id, "name": factory.name(),
-        "planet": settings.planet, "surface": settings.surface,
-        "major_quality": factory.setting::<MajorQuality>().expect("committed setting"),
-        "local_fields": factory.local_fields().collect::<Vec<_>>(),
-        "strict_source": factory.strict_source(), "strict_sink": factory.strict_sink(),
-        "mechanics": factory.len(), "targets": targets,
-        "external_inputs": factory.external_input_count(),
-        "target_expressions": factory.expression_count(),
-    })
+fn project_summary(project: ReadProject<'_>) -> Value {
+    let factories = project.factories();
+    let universes = project.universes();
+    let (ordinary, located) = (factories.len(), universes.len());
+    let mut summary = counts(factories.map(|(_, f)| f).chain(universes.map(|(_, u)| u)));
+    summary["id"] = json!(project.id());
+    summary["name"] = json!(project.name());
+    summary["context_id"] = json!(project.context_id());
+    summary["factories"] = json!(ordinary);
+    summary["universes"] = json!(located);
+    summary
+}
+
+fn scope_summary<Id: Copy + serde::Serialize + Into<AnalysisScope>>(
+    (id, scope): (Id, ReadScope<'_>),
+) -> Value {
+    let mut summary = counts([scope]);
+    summary["id"] = json!(id);
+    let target: AnalysisScope = id.into();
+    summary["target"] = json!(target);
+    summary["name"] = json!(scope.name());
+    summary["major_quality"] = json!(scope.setting::<MajorQuality>().expect("committed setting"));
+    summary["local_fields"] = json!(scope.local_fields().collect::<Vec<_>>());
+    summary["strict_source"] = json!(scope.strict_source());
+    summary["strict_sink"] = json!(scope.strict_sink());
+    if let Some(site) = scope.factory_environment() {
+        summary["planet"] = json!(site.planet);
+        summary["surface"] = json!(site.surface);
+    }
+    summary
 }
 
 impl PageReport {
@@ -288,14 +302,9 @@ pub(super) fn project_index(
         "level":"project", "project": id, "name":project.name(), "context_id":project.context_id(),
         "settings":defaults.settings, "planning":defaults.planning,
     });
-    value["factories"] = report.index("factories", page, project.factories(), factory_summary);
-    value["universes"] = report.index("universes", page, project.universes(), |(id, u)| {
-        json!({
-            "id": id, "name": u.name(), "mechanics": u.len(), "targets":u.target_count(),
-            "external_inputs":u.external_input_count(),
-            "local_fields": u.local_fields().collect::<Vec<_>>(),
-        })
-    });
+    report.page_settings(&mut value, "", page);
+    value["factories"] = report.index("factories", page, project.factories(), scope_summary);
+    value["universes"] = report.index("universes", page, project.universes(), scope_summary);
     if !view.inspection_controls().is_empty() {
         let (items, total) = page.slice(view.inspection_controls());
         report.record("inspection_catalog", total, items.len());
@@ -354,10 +363,16 @@ pub(super) fn scope_page(
         };
         report.record_key(document, key, path, total);
     }
-    // Keep the existing contract for the two budget fields. Universe
-    // budgets are part of the header. Empty lists are omitted by serde.
-    if ordinary {
-        report.page_key(document, "budgets", "budgets", page);
+    // Budgets are still serialized with the header. Empty lists are omitted.
+    let path = if ordinary {
+        "budgets"
+    } else {
+        "universe.budgets"
+    };
+    if scope.budgets().is_empty() {
+        report.record(path, 0, 0);
+    } else {
+        report.page_key(document, "budgets", path, page);
     }
     Ok(value)
 }
