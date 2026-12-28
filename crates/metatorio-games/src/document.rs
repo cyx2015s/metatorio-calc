@@ -11,7 +11,7 @@ use std::any::{Any, TypeId};
 mod arguments;
 use arguments::arguments;
 mod editing;
-pub use editing::{Editor, SavedDocument, Writable};
+pub use editing::{EditReply, EditRequest, Editor, SavedDocument, Writable};
 
 /// Host-provided content. Requests never grant a plugin a host file path.
 /// The companion data can be large and need not be UTF-8 or JSON.
@@ -38,6 +38,11 @@ pub trait Document: Sized + Send + Sync + 'static {
 
     fn open(games: &Games, source: Source<'_>, selection: Self::Selection) -> Result<Self, String>;
     fn solve(&self, request: Self::Solve) -> Result<impl Serialize, String>;
+    /// Import repairs and approximation notices must be available without
+    /// a solver, installed editor, or a call to the native writer.
+    fn warnings(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Opt in to a read-only transport for a typed service. An implementation
@@ -58,6 +63,8 @@ pub trait Operation: Capability {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DocumentDescriptor {
     pub data: Option<String>,
+    /// A writer can save a migrated copy even with no editors installed.
+    pub writable: bool,
     pub selection_schema: Value,
     pub solve_schema: Value,
 }
@@ -69,19 +76,42 @@ pub struct Reply {
     /// Absent for a basic solve.
     pub capability: Option<String>,
     pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     pub result: Value,
 }
 
-type Native = dyn Any + Send + Sync;
+/// A session publishes immutable native content. Evaluate the document's
+/// diagnostics once, on the same worker that constructs it. Ticket creation
+/// under a host lock must never run a third-party callback.
+struct Native {
+    data: Box<dyn Any + Send + Sync>,
+    warnings: Vec<String>,
+}
+
+impl Native {
+    fn new<D: Document>(document: D) -> Self {
+        Self {
+            warnings: document.warnings(),
+            data: Box::new(document),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Reader {
     document: TypeId,
     data: Option<&'static str>,
-    pub descriptor: fn() -> DocumentDescriptor,
-    open: fn(&Games, Source<'_>, &str) -> Result<Box<Native>, String>,
+    descriptor: fn(bool) -> DocumentDescriptor,
+    open: fn(&Games, Source<'_>, &str) -> Result<Native, String>,
     solve: fn(&Native, &str) -> Result<Value, String>,
     save: Option<editing::Save>,
+}
+
+impl Reader {
+    pub(super) fn descriptor(&self) -> DocumentDescriptor {
+        (self.descriptor)(self.save.is_some())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -98,6 +128,7 @@ fn schema<T: JsonSchema>() -> Value {
 
 fn typed<D: Document>(document: &Native) -> Result<&D, String> {
     document
+        .data
         .downcast_ref::<D>()
         .ok_or_else(|| format!("游戏 {} 的文档类型不匹配", D::GAME))
 }
@@ -117,13 +148,14 @@ impl Game {
         game.reader = Some(Reader {
             document: TypeId::of::<D>(),
             data: D::DATA,
-            descriptor: || DocumentDescriptor {
+            descriptor: |writable| DocumentDescriptor {
+                writable,
                 data: D::DATA.map(str::to_owned),
                 selection_schema: schema::<D::Selection>(),
                 solve_schema: schema::<D::Solve>(),
             },
             open: |games, source, selection| {
-                Ok(Box::new(D::open(games, source, arguments(selection)?)?))
+                Ok(Native::new(D::open(games, source, arguments(selection)?)?))
             },
             solve: |document, input| output(typed::<D>(document)?.solve(arguments(input)?)?),
             save: None,
@@ -176,7 +208,7 @@ impl Service {
 pub struct Session {
     games: Games,
     game: usize,
-    document: Box<Native>,
+    document: Native,
 }
 
 /// Arguments and selection travel as JSON *text*. This preserves exact
@@ -208,11 +240,19 @@ impl Games {
     /// A single detached invocation. Resolve the requested service before
     /// giving any source bytes to the document reader.
     pub fn execute(&self, source: Source<'_>, request: &Request) -> Result<Reply, String> {
-        let index = self.game_index(&request.game)?;
-        let command =
-            self.0[index].command(request.capability.as_deref(), request.provider.as_deref())?;
-        let session = self.load(index, source, request.selection.as_deref().unwrap_or("{}"))?;
-        session.dispatch(command, request.input.as_deref().unwrap_or("{}"))
+        self.prepare_read(request)?(source)
+    }
+
+    pub(crate) fn prepare_read<'a>(
+        &'a self,
+        r: &'a Request,
+    ) -> Result<impl FnOnce(Source<'_>) -> Result<Reply, String> + 'a, String> {
+        let index = self.game_index(&r.game)?;
+        let command = self.0[index].command(r.capability.as_deref(), r.provider.as_deref())?;
+        Ok(move |source: Source<'_>| {
+            let session = self.load(index, source, r.selection.as_deref().unwrap_or("{}"))?;
+            session.dispatch(command, r.input.as_deref().unwrap_or("{}"))
+        })
     }
 
     fn game_index(&self, game: &str) -> Result<usize, String> {
@@ -288,7 +328,11 @@ impl Session {
     /// Expose native reads for embedded clients without transporting or
     /// reconstructing a second document.
     pub fn read<D: Document>(&self) -> Option<&D> {
-        self.document.downcast_ref()
+        self.document.data.downcast_ref()
+    }
+
+    pub fn warnings(&self) -> &[String] {
+        &self.document.warnings
     }
 
     /// No capability selects the game's basic LP. A specified but missing
@@ -308,7 +352,7 @@ impl Session {
     fn dispatch(&self, command: Option<Command<'_>>, input: &str) -> Result<Reply, String> {
         let game = &self.games.0[self.game];
         let (capability, provider, result) = if let Some(Command { handler, selected }) = command {
-            let result = (handler.invoke)(&*self.document, selected, input)?;
+            let result = (handler.invoke)(&self.document, selected, input)?;
             (
                 Some(selected.contract.id.to_owned()),
                 Some(selected.info.id.clone()),
@@ -316,12 +360,13 @@ impl Session {
             )
         } else {
             let reader = game.reader.expect("session pinned its reader");
-            (None, None, (reader.solve)(&*self.document, input)?)
+            (None, None, (reader.solve)(&self.document, input)?)
         };
         Ok(Reply {
             game: game.id.clone(),
             capability,
             provider,
+            warnings: self.warnings().to_vec(),
             result,
         })
     }

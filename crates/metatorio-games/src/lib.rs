@@ -37,8 +37,8 @@ pub mod cli;
 mod document;
 mod preferences;
 pub use document::{
-    Document, DocumentDescriptor, Editor, Empty, Operation, Reply, Request, SavedDocument, Session,
-    Source, Writable,
+    Document, DocumentDescriptor, EditReply, EditRequest, Editor, Empty, Operation, Reply, Request,
+    SavedDocument, Session, Source, Writable,
 };
 pub use preferences::{PROVIDERS, select_providers};
 
@@ -132,7 +132,7 @@ impl Contract {
 }
 
 type Bind = dyn Fn(&Games, &mut Slots<'_>) -> Result<(), String> + Send + Sync;
-type Prepare = fn(&mut Slots<'_>) -> Result<(), String>;
+type Prepare = dyn Fn(&mut Slots<'_>) -> Result<(), String> + Send + Sync;
 
 /// A game can be present even when none of its optional services are installed.
 #[derive(Clone)]
@@ -141,6 +141,7 @@ pub struct Game {
     label: String,
     description: String,
     services: Vec<Service>,
+    prepare_order: Vec<usize>,
     bind: Option<Arc<Bind>>,
     reader: Option<document::Reader>,
 }
@@ -160,6 +161,7 @@ impl Game {
             label: label.into(),
             description: description.into(),
             services: Vec::new(),
+            prepare_order: Vec::new(),
             bind: None,
             reader: None,
         }
@@ -196,8 +198,9 @@ impl Game {
             }
             nodes.push(node);
         }
-        for i in order(nodes).map_err(|e| format!("游戏 {} 的能力依赖无效：{e}", self.id))?
-        {
+        self.prepare_order =
+            order(nodes).map_err(|e| format!("游戏 {} 的能力依赖无效：{e}", self.id))?;
+        for &i in &self.prepare_order {
             let service = &self.services[i];
             let mut blocked = None;
             for required in &service.requires {
@@ -219,6 +222,11 @@ impl Game {
             }
             self.services[i].blocked = blocked;
         }
+        self.prepare_order.retain(|&i| {
+            let service = &self.services[i];
+            (service.prepare.is_some() || service.providers.iter().any(|p| p.prepare.is_some()))
+                && service.check_enabled().is_ok()
+        });
         Ok(())
     }
 }
@@ -234,7 +242,7 @@ pub struct Service {
     preference: Preference,
     providers: Vec<Provider>,
     operation: Option<document::Handler>,
-    prepare: Option<Prepare>,
+    prepare: Option<Arc<Prepare>>,
 }
 
 impl Slot for Service {
@@ -257,11 +265,15 @@ impl Service {
     }
 
     /// Register the native import work that every provider of this
-    /// service needs. It is skipped when the service is absent, blocked,
-    /// or explicitly disabled. The game defines and consumes these slots.
+    /// service needs. The closure can capture the installation's configuration.
+    /// It runs after required services, even for an explicit-only provider,
+    /// but never for unavailable services. The game defines the slots.
     #[must_use]
-    pub fn prepare(mut self, install: Prepare) -> Self {
-        self.prepare = Some(install);
+    pub fn prepare(
+        mut self,
+        install: impl Fn(&mut Slots<'_>) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Self {
+        self.prepare = Some(Arc::new(install));
         self
     }
 
@@ -332,6 +344,7 @@ pub struct Provider {
     contract: Contract,
     info: ProviderDescriptor,
     preferred: bool,
+    prepare: Option<Arc<Prepare>>,
     implementation: Arc<dyn Any + Send + Sync>,
 }
 
@@ -354,6 +367,7 @@ impl Provider {
                 description: description.into(),
             },
             preferred: false,
+            prepare: None,
             // Any requires a sized payload even when the provider is a trait object.
             implementation: Arc::new(implementation),
         }
@@ -365,6 +379,22 @@ impl Provider {
     #[must_use]
     pub fn preferred(mut self) -> Self {
         self.preferred = true;
+        self
+    }
+
+    /// Attach this implementation's native import step without changing the
+    /// service contract. All callable implementations run after the service,
+    /// in registration order: a session may later select any of them.
+    ///
+    /// Keep this deterministic and cheap. A setup error rejects the whole
+    /// import, even for a non-default provider. For optional metadata, store
+    /// its validation result in the game catalog and report it on invocation.
+    #[must_use]
+    pub fn prepare(
+        mut self,
+        install: impl Fn(&mut Slots<'_>) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Self {
+        self.prepare = Some(Arc::new(install));
         self
     }
 
@@ -451,14 +481,21 @@ impl Games {
     }
 
     /// Bind the enabled services of one game to the game's native import
-    /// slots. Embedded hosts can omit the game entirely.
+    /// slots in dependency order. Embedded hosts can omit the game entirely.
     pub fn prepare(&self, game: &str, slots: &mut Slots<'_>) -> Result<(), String> {
         if let Some(owner) = self.0.iter().find(|g| g.id == game) {
-            for service in &owner.services {
-                if let Some(install) = service.prepare
-                    && service.check_enabled().is_ok()
-                {
-                    install(slots).map_err(|e| format!("{game}/{} — {e}", service.contract.id))?;
+            for &i in &owner.prepare_order {
+                let service = &owner.services[i];
+                let capability = service.contract.id;
+                if let Some(install) = &service.prepare {
+                    install(slots).map_err(|e| format!("{game}/{capability} — {e}"))?;
+                }
+                for provider in &service.providers {
+                    if let Some(install) = &provider.prepare {
+                        install(slots).map_err(|e| {
+                            format!("{game}/{capability}/{} — {e}", provider.info.id)
+                        })?;
+                    }
                 }
             }
         }
@@ -624,7 +661,7 @@ impl Games {
                 id: g.id.clone(),
                 label: g.label.clone(),
                 description: g.description.clone(),
-                document: g.reader.as_ref().map(|r| (r.descriptor)()),
+                document: g.reader.as_ref().map(document::Reader::descriptor),
                 capabilities: g
                     .services
                     .iter()

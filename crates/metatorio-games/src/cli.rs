@@ -12,11 +12,26 @@
 
 pub mod files;
 
-use crate::{Games, Request, Source};
-use clap::Parser;
+use crate::{EditRequest, Games, Request, Source};
+use clap::{Args, Parser};
 use ecs_app::App;
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::{path::PathBuf, process::ExitCode};
+
+#[derive(Debug, Args)]
+pub struct DocumentArgs {
+    /// 已安装的游戏 ID，运行 games 查看。
+    pub game: String,
+    /// 原生文档路径。使用 - 从标准输入读取。
+    pub document: PathBuf,
+    /// 游戏声明需要的附加数据文件。
+    #[arg(long)]
+    pub data: Option<PathBuf>,
+    /// 选择文档中的目标范围，JSON 对象。
+    #[arg(long)]
+    pub selection: Option<String>,
+}
 
 #[derive(Debug, Parser)]
 pub enum Command {
@@ -24,17 +39,9 @@ pub enum Command {
     Games,
     /// 只读打开游戏原生工程。省略 --capability 运行基础求解。
     Game {
-        /// 已安装的游戏 ID，运行 games 查看。
-        game: String,
-        /// 原生文档路径。使用 - 从标准输入读取。
-        document: PathBuf,
-        /// 游戏声明需要的附加数据文件。
-        #[arg(long)]
-        data: Option<PathBuf>,
-        /// 选择文档中的目标范围，JSON 对象。
-        #[arg(long)]
-        selection: Option<String>,
-        /// 带 input_schema 的可选功能。
+        #[command(flatten)]
+        source: DocumentArgs,
+        /// 带 input_schema 的可选功能。指定编辑器时只返回当前表单。
         #[arg(long)]
         capability: Option<String>,
         /// 此次调用的实现 ID。省略时使用宿主选择。
@@ -44,6 +51,40 @@ pub enum Command {
         #[arg(long)]
         input: Option<String>,
     },
+    /// 编辑一次原生工程，仅向标准输出返回 changed 和 saved（文档、选择及警告），不写文件。
+    GameEdit {
+        #[command(flatten)]
+        source: DocumentArgs,
+        /// games 列出的 editor 为 true 的功能。
+        #[arg(long)]
+        capability: String,
+        /// 此次调用的实现 ID。省略时使用宿主选择。
+        #[arg(long)]
+        provider: Option<String>,
+        /// 编辑参数的原始 JSON 文本。先用 game --capability 查询当前表单。
+        #[arg(long)]
+        input: String,
+    },
+}
+
+fn game_error(message: String) -> Value {
+    json!({"code":"game-error","message":message})
+}
+
+fn invoke<T: Serialize>(
+    document: PathBuf,
+    data: Option<PathBuf>,
+    prepared: Result<impl FnOnce(Source<'_>) -> Result<T, String>, String>,
+) -> Result<(), Value> {
+    let run = prepared.map_err(game_error)?;
+    let document = files::read(&document)?;
+    let data = data.as_deref().map(files::read_bytes).transpose()?;
+    let reply = run(Source {
+        document: &document,
+        data: data.as_deref(),
+    })
+    .map_err(game_error)?;
+    files::write_json(&reply)
 }
 
 impl Command {
@@ -51,38 +92,57 @@ impl Command {
     /// discovery error envelope and game diagnostics, including when host
     /// configuration fails before opening any files or blocking on stdin.
     pub fn execute(self, installation: Result<Games, String>) -> Result<(), Value> {
-        let Self::Game {
-            game,
-            document,
-            data,
-            capability,
-            provider,
-            selection,
-            input,
-        } = self
-        else {
-            let games = installation.map_err(|error| json!({"error": error}))?;
-            return files::write_json(&json!({"games": games.descriptors()}));
-        };
-        let games = installation.map_err(|e| json!({"code":"configuration","message":e}))?;
-        let document = files::read(&document)?;
-        let data = data.as_deref().map(files::read_bytes).transpose()?;
-        let reply = games
-            .execute(
-                Source {
-                    document: &document,
-                    data: data.as_deref(),
-                },
-                &Request {
+        let games = installation.map_err(|error| match &self {
+            Self::Games => json!({"error": error}),
+            _ => json!({"code":"configuration","message":error}),
+        })?;
+        match self {
+            Self::Games => files::write_json(&json!({"games": games.descriptors()})),
+            Self::Game {
+                source:
+                    DocumentArgs {
+                        game,
+                        document,
+                        data,
+                        selection,
+                    },
+                capability,
+                provider,
+                input,
+            } => invoke(
+                document,
+                data,
+                games.prepare_read(&Request {
                     game,
+                    selection,
                     capability,
                     provider,
-                    selection,
                     input,
-                },
-            )
-            .map_err(|e| json!({"code":"game-error","message":e}))?;
-        files::write_json(&reply)
+                }),
+            ),
+            Self::GameEdit {
+                source:
+                    DocumentArgs {
+                        game,
+                        document,
+                        data,
+                        selection,
+                    },
+                capability,
+                provider,
+                input,
+            } => invoke(
+                document,
+                data,
+                games.prepare_edit(&EditRequest {
+                    game,
+                    selection,
+                    capability,
+                    provider,
+                    input,
+                }),
+            ),
+        }
     }
 }
 
@@ -110,7 +170,7 @@ pub fn run_with(build: impl FnOnce() -> Result<App, String>) -> ExitCode {
 fn assemble(app: App) -> Result<Games, String> {
     app.try_finish(|slots| {
         let games = Games::assemble(slots)?;
-        // A standalone host has no consumers for editor or UI slots. Report
+        // A standalone host has no consumers for host-specific UI slots. Report
         // the full list as a configuration error before try_finish checks it.
         let mut unused: Vec<_> = slots.unclaimed_names().collect();
         if !unused.is_empty() {

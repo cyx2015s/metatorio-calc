@@ -295,6 +295,80 @@ fn discovery_and_dispatch_agree_on_required_default_providers() {
 }
 
 #[test]
+fn preparation_obeys_dependencies_without_reordering_discovery() {
+    struct Clays;
+    impl ecs_app::Slot for Clays {
+        type Item = String;
+    }
+    struct Printed;
+    impl ecs_app::Slot for Printed {
+        type Item = String;
+    }
+
+    let prepare = |games: &Games| {
+        App::new()
+            .try_finish(|slots| {
+                games.prepare("studio", slots)?;
+                Ok::<_, String>(slots.take::<Printed>())
+            })
+            .unwrap()
+    };
+    // The consumer is installed first. Taking an empty slot seals it,
+    // so the producer must run first even after a late extension.
+    let mut app = App::new().add(game);
+    app.provide::<Service>(
+        Service::new::<Printing>("Print", "Print the clay list")
+            .requires::<Catalogue>()
+            .prepare(|slots| {
+                let clays = slots.take::<Clays>();
+                slots.provide::<Printed>(clays.join(","))
+            }),
+    );
+    app.provide::<Provider>(
+        Provider::new::<Printing>("poster", "Poster", "Poster", Arc::new(|| {}))
+            .prepare(|slots| slots.provide::<Printed>("poster".into())),
+    );
+    let blocked = app.try_finish(Games::assemble).unwrap();
+    assert!(prepare(&blocked).is_empty());
+
+    let mut later = App::new();
+    let name = "kaolin".to_owned();
+    later.provide::<Service>(service().prepare(move |slots| slots.provide::<Clays>(name.clone())));
+    later.provide::<Provider>(
+        provider("basic")
+            .preferred()
+            .prepare(|slots| slots.provide::<Clays>("red".into())),
+    );
+    later.provide::<Provider>(
+        provider("extra").prepare(|slots| slots.provide::<Clays>("grey".into())),
+    );
+    let enabled = later.try_finish(|slots| blocked.extend(slots)).unwrap();
+    assert_eq!(enabled.descriptors()[0].capabilities[0].id, "print");
+    assert!(enabled.select::<Printing>(None).is_err());
+    assert!(enabled.select::<Printing>(Some("poster")).is_ok());
+    assert_eq!(prepare(&enabled), ["kaolin,red,grey", "poster"]);
+
+    let mut disabled = enabled.clone();
+    disabled
+        .set_preference("studio", "catalogue", Preference::Disabled)
+        .unwrap();
+    assert!(prepare(&disabled).is_empty());
+    assert_eq!(prepare(&enabled), ["kaolin,red,grey", "poster"]);
+}
+
+#[test]
+fn an_import_setup_error_identifies_the_non_default_provider() {
+    let mut app = App::new().add(base);
+    app.provide::<Provider>(provider("extra").prepare(|_| Err("invalid registration".into())));
+    let games = app.try_finish(Games::assemble).unwrap();
+    let error = App::new()
+        .try_finish(|slots| games.prepare("studio", slots))
+        .unwrap_err();
+    assert!(error.contains("studio/catalogue/extra"), "{error}");
+    assert!(error.contains("invalid registration"), "{error}");
+}
+
+#[test]
 fn broken_capability_graph_is_rejected_even_if_no_providers_are_ready() {
     let mut cycle = App::new().add(game).add(printer);
     cycle.provide::<Service>(service().requires::<Printing>());

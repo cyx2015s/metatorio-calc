@@ -7,10 +7,6 @@ pub trait Writable: Document {
     fn save(&self) -> Result<String, String>;
     /// Selection to reopen the encoded content, including repaired file IDs.
     fn selection(&self) -> Self::Selection;
-    /// Surface any import repairs before a user saves a copy.
-    fn warnings(&self) -> Vec<String> {
-        Vec::new()
-    }
 }
 
 /// The ordinary read command returns the current change schema. Reading a
@@ -41,7 +37,7 @@ pub struct SavedDocument {
 }
 
 pub(super) type Save = fn(&Native) -> Result<SavedDocument, String>;
-pub(super) type Apply = fn(&Native, &Provider, &str) -> Result<Option<Box<Native>>, String>;
+pub(super) type Apply = fn(&Native, &Provider, &str) -> Result<Option<Native>, String>;
 
 impl Game {
     pub fn writable<D: Writable>(label: impl Into<String>, description: impl Into<String>) -> Self
@@ -54,7 +50,7 @@ impl Game {
             Ok(SavedDocument {
                 document: d.save()?,
                 selection: serde_json::to_string(&d.selection()).map_err(|e| e.to_string())?,
-                warnings: d.warnings(),
+                warnings: native.warnings.clone(),
             })
         });
         game
@@ -88,10 +84,84 @@ impl Service {
                     provider.selected::<C>().provider,
                     arguments(input)?,
                 )?;
-                Ok(edited.map(|value| Box::new(value) as Box<Native>))
+                Ok(edited.map(Native::new))
             }),
         });
         service
+    }
+}
+
+/// A detached native change. Input must be explicit even for an empty edit.
+/// Read the selected provider's current schema via [Games::execute].
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditRequest {
+    pub game: String,
+    pub selection: Option<String>,
+    pub capability: String,
+    pub provider: Option<String>,
+    /// JSON text matching the editor's form for this document and selection.
+    pub input: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct EditReply {
+    pub game: String,
+    pub capability: String,
+    pub provider: String,
+    pub changed: bool,
+    pub saved: SavedDocument,
+}
+
+struct EditorCall<'a> {
+    apply: Apply,
+    selected: &'a Provider,
+}
+
+impl Game {
+    fn editor(&self, capability: &str, provider: Option<&str>) -> Result<EditorCall<'_>, String> {
+        let command = self.named(capability, provider)?;
+        Ok(EditorCall {
+            apply: command
+                .handler
+                .edit
+                .ok_or_else(|| format!("能力 {}/{} 不支持编辑", self.id, capability))?,
+            selected: command.selected,
+        })
+    }
+}
+
+impl Games {
+    /// Edit an inline file and return a complete copy. This cannot mutate
+    /// another session or write to a caller's path. The result is reopenable
+    /// with the same companion data, even when import repaired the selection.
+    pub fn edit_copy(
+        &self,
+        source: Source<'_>,
+        request: &EditRequest,
+    ) -> Result<EditReply, String> {
+        self.prepare_edit(request)?(source)
+    }
+
+    /// Hosts that may block on input (notably stdin) select the actual
+    /// editor first, including the distinction between reading and editing.
+    pub(crate) fn prepare_edit<'a>(
+        &'a self,
+        r: &'a EditRequest,
+    ) -> Result<impl FnOnce(Source<'_>) -> Result<EditReply, String> + 'a, String> {
+        let index = self.game_index(&r.game)?;
+        let cmd = self.0[index].editor(&r.capability, r.provider.as_deref())?;
+        Ok(move |source: Source<'_>| {
+            let doc = self.load(index, source, r.selection.as_deref().unwrap_or("{}"))?;
+            let next = doc.apply(&cmd, &r.input)?;
+            Ok(EditReply {
+                game: r.game.clone(),
+                capability: r.capability.clone(),
+                provider: cmd.selected.info.id.clone(),
+                changed: next.is_some(),
+                saved: next.as_ref().unwrap_or(&doc).save()?,
+            })
+        })
     }
 }
 
@@ -105,13 +175,12 @@ impl Session {
         input: &str,
     ) -> Result<Option<Self>, String> {
         let game = &self.games.0[self.game];
-        let command = game.named(capability, provider)?;
-        let apply = command
-            .handler
-            .edit
-            .ok_or_else(|| format!("能力 {}/{} 不支持编辑", game.id, capability))?;
+        self.apply(&game.editor(capability, provider)?, input)
+    }
+
+    fn apply(&self, cmd: &EditorCall<'_>, input: &str) -> Result<Option<Self>, String> {
         Ok(
-            apply(&*self.document, command.selected, input)?.map(|document| Self {
+            (cmd.apply)(&self.document, cmd.selected, input)?.map(|document| Self {
                 games: self.games.clone(),
                 game: self.game,
                 document,
@@ -125,6 +194,6 @@ impl Session {
             .document_reader()?
             .save
             .ok_or_else(|| format!("游戏 {} 未安装原生文档保存入口", game.id))?;
-        save(&*self.document)
+        save(&self.document)
     }
 }
