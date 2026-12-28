@@ -155,7 +155,21 @@ fn replacement_keeps_the_selected_entities_and_consumes_ties_in_row_order() {
         assert!(next.rows().all(|row| row.enabled));
         let after = [Some(1), None, Some(2)];
         check(runtime.state(), target, &after);
-        assert_eq!(next.mechanic_version(M), Some(published.revision));
+        // The first duplicate was removed. Its structural address must
+        // never select the surviving row, even after a move to its position.
+        let retained = before.row_id(1).unwrap();
+        assert_eq!(before.row_id(0), Some(M));
+        assert_ne!(retained, M);
+        assert_eq!(next.mechanic_version(M), None);
+        assert_eq!(next.row_id(0), Some(retained));
+        assert_eq!(
+            next.mechanic_version(retained),
+            before.mechanic_version(retained)
+        );
+        assert_eq!(
+            next.mechanic_version(published.created.mechanics[0]),
+            Some(published.revision)
+        );
         runtime.undo().unwrap();
         check(
             runtime.state(),

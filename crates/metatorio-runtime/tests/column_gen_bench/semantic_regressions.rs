@@ -304,7 +304,11 @@ fn signed_expression_and_zero_member_match_in_both_scopes() {
                                 .unwrap_err(),
                         ] {
                             let diagnostic = metatorio_runtime::Diagnostic::from(error);
-                            assert_eq!(diagnostic.code, "infeasible", "{diagnostic:?}");
+                            assert_eq!(
+                                diagnostic.reason,
+                                Some(metatorio_runtime::solve::FailureReason::Infeasible),
+                                "{diagnostic:?}"
+                            );
                             assert_eq!(rt.state().checkpoint(), before);
                         }
                     }
