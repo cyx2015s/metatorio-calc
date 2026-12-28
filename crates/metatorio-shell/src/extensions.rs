@@ -55,6 +55,7 @@ pub fn bundled_catalog(app: &mut App) {
 pub fn bundled_games(app: &mut App) {
     metatorio_runtime::factorio::install(app);
     crate::app::browse::install(app);
+    metatorio_insights::review::install(app);
     #[cfg(feature = "blueprint")]
     crate::app::blueprint_plugins::install(app);
     metatorio_foundry::install(app);

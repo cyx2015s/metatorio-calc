@@ -504,8 +504,13 @@ async fn mcp_discovers_inspection_fields_and_preserves_the_wire_text_on_a_guarde
     let read = |params| mcp.get_planning_state(Parameters(serde_json::from_value(params).unwrap()));
     let before = payload(read(json!({"project":1})).await.unwrap());
     let key = "equipment.details@1";
-    assert_eq!(before["inspection_catalog"][0]["field"], key);
-    assert_eq!(before["inspection_catalog"][0]["default_json"], "false");
+    let catalog = before["inspection_catalog"].as_array().unwrap();
+    let review = "review.include-disabled@1";
+    for (k, default) in [(key, "false"), (review, "true")] {
+        let mut items = catalog.iter().filter(|item| item["field"] == k);
+        assert_eq!(items.next().unwrap()["default_json"], default);
+        assert!(items.next().is_none());
+    }
     assert!(before.get("inspection_settings").is_none());
     let initial = payload(read(json!({"project":1,"factory":2})).await.unwrap());
     assert_eq!(initial["effective"]["inspection_settings"][key], "false");
@@ -518,6 +523,8 @@ async fn mcp_discovers_inspection_fields_and_preserves_the_wire_text_on_a_guarde
     assert_eq!(project["inspection_settings"][key], "true");
     let factory = payload(read(json!({"project":1, "factory":2})).await.unwrap());
     assert_eq!(factory["effective"]["inspection_settings"][key], "true");
+    assert_eq!(factory["effective"]["inspection_settings"][review], "true");
+    assert!(project["inspection_settings"].get(review).is_none());
     assert!(
         factory["factory_document"]
             .get("inspection_settings")
@@ -528,10 +535,14 @@ async fn mcp_discovers_inspection_fields_and_preserves_the_wire_text_on_a_guarde
             .await
             .unwrap(),
     );
-    assert_eq!(next_page["inspection_catalog"], json!([]));
+    assert_eq!(next_page["inspection_catalog"], json!([catalog[1]]));
     assert_eq!(next_page["inspection_settings"], json!({}));
+    assert_eq!(
+        next_page["page"]["totals"]["inspection_catalog"],
+        catalog.len()
+    );
+    assert_eq!(next_page["page"]["totals"]["inspection_settings"], 1);
     for path in ["inspection_catalog", "inspection_settings"] {
-        assert_eq!(next_page["page"]["totals"][path], 1);
         assert!(
             next_page["page"]["truncated"]
                 .as_array()

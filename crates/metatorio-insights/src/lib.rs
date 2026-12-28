@@ -1,5 +1,5 @@
-//! Read-only analysis providers. Assembly owns the plugin registry, execution
-//! borrows only the active point of a versioned, solved frontier.
+//! Factorio inspection and review plugins. Analysis borrows the active point
+//! of a solved frontier. The optional review editor writes only display data.
 
 use ecs_app::{Slot, Slots, order::Node};
 pub use metatorio_runtime::analysis::InspectionFact;
@@ -15,6 +15,7 @@ use metatorio_runtime::{
 
 mod equipment;
 mod profile;
+pub mod review;
 use metatorio_data::store::PrototypeCatalog;
 use metatorio_games::Games;
 use metatorio_runtime::factorio::ProjectLoader;
