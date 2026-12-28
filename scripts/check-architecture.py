@@ -132,14 +132,65 @@ def self_test():
     print("Architecture parser self-test passed")
 
 
+def standalone(root):
+    """Build the game SDK without any of the product's files. Python 3.11+."""
+    import json
+    import shutil
+    import tempfile
+    import tomllib
+
+    members = ["vendor/ecs-app"] + [
+        "crates/metatorio-" + name for name in ("json", "tasks", "forms", "games", "game-mcp")
+    ]
+    # Preserve the actual inherited versions and features. Unused path
+    # entries stay unresolved. Using one would require an absent directory.
+    cargo = (root / "Cargo.toml").read_text(encoding="utf-8")
+    inherited = cargo[cargo.index("[workspace.dependencies]"):].split("\n[", 1)[0]
+    workspace = '[workspace]\nresolver = "2"\nmembers = ' + json.dumps(members) + "\n\n" + inherited
+
+    def locked(directory):
+        with (directory / "Cargo.lock").open("rb") as f:
+            return {(p["name"], p["version"], p.get("source"), p.get("checksum"))
+                    for p in tomllib.load(f)["package"]}
+
+    with tempfile.TemporaryDirectory(prefix="metatorio-sdk-") as folder:
+        target = Path(folder)
+        for member in members:
+            source, dest = root / member, target / member
+            dest.mkdir(parents=True)
+            shutil.copyfile(source / "Cargo.toml", dest / "Cargo.toml")
+            for child in ("src", "tests", "examples"):
+                if (source / child).is_dir():
+                    shutil.copytree(source / child, dest / child)
+            if (source / "build.rs").exists():
+                shutil.copyfile(source / "build.rs", dest / "build.rs")
+        (target / "Cargo.toml").write_text(workspace, encoding="utf-8")
+        shutil.copyfile(root / "Cargo.lock", target / "Cargo.lock")
+        # Cargo prunes missing workspace roots. Reject any version it did
+        # not obtain from the full workspace lock before compiling the SDK.
+        options = ["--workspace", "--all-features"]
+        subprocess.run(["cargo", "tree", *options, "--depth", "0"], cwd=target, check=True)
+        added = locked(target) - locked(root)
+        if added:
+            raise ValueError(f"isolated resolution left the workspace lock: {added}")
+        subprocess.run(["cargo", "test", *options, "--locked"], cwd=target, check=True)
+    print("Standalone game SDK passed with only six workspace packages")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true", help="test parsing without Cargo")
-    if parser.parse_args().self_test:
+    parser.add_argument("--standalone", action="store_true",
+                        help="test a detached SDK copy, without a solver or game (Python 3.11+)")
+    args = parser.parse_args()
+    if args.self_test:
         self_test()
         return 0
 
     root = next(p for p in Path(__file__).resolve().parents if (p / "Cargo.toml").is_file())
+    if args.standalone:
+        standalone(root)
+        return 0
     failed = 0
     for short, features, forbidden in CHECKS:
         name = "metatorio-" + short
