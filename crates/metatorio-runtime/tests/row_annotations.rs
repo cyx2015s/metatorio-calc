@@ -81,14 +81,10 @@ fn a_note_is_one_persistent_edit_without_a_numerical_invalidation() {
             path: None
         }]
     ));
-    assert_eq!(save(&s).schema_version, 5);
-    assert_eq!(
-        s.read_snapshot()
-            .document_for_save(ProjectId(8))
-            .unwrap()
-            .schema_version,
-        2
-    );
+    assert_eq!(save(&s).schema_version, document::CURRENT_SCHEMA_VERSION);
+    let unmarked = s.read_snapshot().document_for_save(ProjectId(8)).unwrap();
+    assert_eq!(unmarked.schema_version, document::CURRENT_SCHEMA_VERSION);
+    assert!(unmarked.projects[0].row_annotations.is_empty());
     for target in [F, U] {
         let old = start.scope(P, target).unwrap();
         let new = s.read_scope(P, target).unwrap();
@@ -142,7 +138,7 @@ fn a_note_is_one_persistent_edit_without_a_numerical_invalidation() {
     s.set_row_annotation::<Review>(&s.read_snapshot(), owner, None)
         .unwrap();
     assert!(s.world().get::<RowAnnotations>(owner).is_none());
-    assert_eq!(save(&s).schema_version, 2);
+    assert_eq!(save(&s).schema_version, document::CURRENT_SCHEMA_VERSION);
     assert!(
         serde_json::to_value(save(&s)).unwrap()["projects"][0]
             .get("row_annotations")
@@ -432,7 +428,7 @@ fn no_decoder_round_trip_duplicate_legacy_leaves_and_conflicting_import() {
     doc.schema_version = 2; // detached DTO with a stale file header
     write_document_file(&doc, &path).unwrap();
     let reloaded = ProjectImport::read(&path).unwrap().into_document().unwrap();
-    assert_eq!(reloaded.schema_version, 5);
+    assert_eq!(reloaded.schema_version, document::CURRENT_SCHEMA_VERSION);
     let stored = &reloaded.projects[0].row_annotations[0];
     assert_eq!(stored.owner.occurrence, 1);
     assert_eq!(stored.links[0].unwrap().occurrence, 1);
@@ -506,6 +502,17 @@ fn invalid_or_semantically_unknown_records_never_mount_or_replace_a_file() {
         .unwrap();
     let good = save(&state);
     let json = serde_json::to_value(&good).unwrap();
+    for version in 5..=document::CURRENT_SCHEMA_VERSION {
+        let mut compatible = good.clone();
+        compatible.schema_version = version;
+        assert_eq!(
+            ProjectImport::parse(&serde_json::to_string(&compatible).unwrap())
+                .unwrap()
+                .into_document()
+                .unwrap(),
+            compatible
+        );
+    }
     for version in 1..5 {
         let mut bad = json.clone();
         bad["schema_version"] = json!(version);

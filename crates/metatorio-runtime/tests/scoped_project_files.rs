@@ -1,4 +1,5 @@
-//! The project version is a property of what is saved, not the whole session.
+//! Keep source versions through import. Publish and save only the current format.
+use metatorio_runtime::document::CURRENT_SCHEMA_VERSION;
 use metatorio_runtime::settings::{SettingField as _, fields};
 use metatorio_runtime::{
     AppDocument, ProjectId, ProjectImport, Runtime, SettingKey, write_document_file,
@@ -15,6 +16,11 @@ fn parse(input: &Value) -> AppDocument {
         .unwrap()
         .into_document()
         .unwrap()
+}
+
+fn current(mut document: AppDocument) -> AppDocument {
+    document.schema_version = CURRENT_SCHEMA_VERSION;
+    document
 }
 
 fn mixed() -> Value {
@@ -34,14 +40,18 @@ fn mixed() -> Value {
 }
 
 #[test]
-fn save_selects_the_smallest_safe_version_for_each_project_and_for_collections() {
+fn individual_saves_and_collections_always_write_the_current_format() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("selection.metatorio");
     let mut document = parse(&mixed());
     let rt = Runtime::from_document(document.clone()).unwrap();
-    for (id, version) in [(41, 2), (51, 3), (61, 3)] {
+    assert_eq!(
+        rt.state().read_snapshot().export_document(),
+        current(document.clone())
+    );
+    for id in [41, 51, 61] {
         let saved = rt.document_for_save(ProjectId(id)).unwrap();
-        assert_eq!(saved.schema_version, version);
+        assert_eq!(saved.schema_version, CURRENT_SCHEMA_VERSION);
         write_document_file(&saved, &file).unwrap();
         let bytes = fs::read(&file).unwrap();
         assert_eq!(bytes, serde_json::to_vec_pretty(&saved).unwrap());
@@ -57,18 +67,75 @@ fn save_selects_the_smallest_safe_version_for_each_project_and_for_collections()
     // the last override after obtaining a snapshot. Do not trust stale headers.
     document.schema_version = 2;
     write_document_file(&document, &file).unwrap();
-    assert_eq!(read_json(&file)["schema_version"], 3);
-    assert_eq!(parse(&read_json(&file)), parse(&mixed()));
+    assert_eq!(read_json(&file)["schema_version"], CURRENT_SCHEMA_VERSION);
+    assert_eq!(parse(&read_json(&file)), current(parse(&mixed())));
     document.projects.truncate(1);
     document.schema_version = 3;
     write_document_file(&document, &file).unwrap();
-    assert_eq!(read_json(&file)["schema_version"], 2);
+    assert_eq!(parse(&read_json(&file)), current(document.clone()));
 
     let bytes = fs::read(&file).unwrap();
-    document.schema_version = metatorio_runtime::document::CURRENT_SCHEMA_VERSION + 1;
+    document.schema_version = CURRENT_SCHEMA_VERSION + 1;
     assert!(write_document_file(&document, &file).is_err());
     assert_eq!(fs::read(&file).unwrap(), bytes);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn v3_explicit_machine_limit_and_local_unlimited_survive_save_and_reopen() {
+    use metatorio_runtime::{
+        AppMessage, FactoryId, SettingAction, UniverseId, analysis::AnalysisScope,
+    };
+
+    let unrestricted = json!([{"field":"alternative_count","value":null}]);
+    let old = parse(&json!({"schema_version":3,"projects":[{
+        "id":1,"planning":{"alternative_count":3},
+        "factories":[{"id":2},{"id":3,"overrides":unrestricted}],
+        "universes":[{"id":4},{"id":5,"overrides":unrestricted}]
+    }]}));
+    assert_eq!(old.schema_version, 3);
+    let project = ProjectId(1);
+    let check = |rt: &Runtime, limit: usize| {
+        let value = |scope| {
+            *rt.state()
+                .setting::<fields::AlternativeCount>(project, scope)
+                .unwrap()
+        };
+        assert_eq!(value(None), Some(limit));
+        for (scope, expected) in [
+            (AnalysisScope::Factory(FactoryId(2)), Some(limit)),
+            (AnalysisScope::Factory(FactoryId(3)), None),
+            (AnalysisScope::Universe(UniverseId(4)), Some(limit)),
+            (AnalysisScope::Universe(UniverseId(5)), None),
+        ] {
+            assert_eq!(value(Some(scope)), expected, "{scope:?}");
+        }
+    };
+    let mut rt = Runtime::from_document(old.clone()).unwrap();
+    assert!(rt.state().import_notices(project).is_empty());
+    check(&rt, 3);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("limits.metatorio");
+    rt.save_document_file(project, &path).unwrap();
+    let file = read_json(&path);
+    assert_eq!(file["schema_version"], CURRENT_SCHEMA_VERSION);
+    assert_eq!(file["projects"][0]["planning"]["alternative_count"], 3);
+    for kind in ["factories", "universes"] {
+        assert_eq!(file["projects"][0][kind][1]["overrides"], unrestricted);
+    }
+    assert_eq!(parse(&file), current(old));
+    let mut reopened = Runtime::new();
+    reopened.load_document_file(&path).unwrap();
+    assert!(reopened.state().import_notices(project).is_empty());
+    check(&reopened, 3);
+    reopened
+        .dispatch(AppMessage::Settings {
+            project,
+            target: None,
+            action: SettingAction::replace::<fields::AlternativeCount>(Some(9)),
+        })
+        .unwrap();
+    check(&reopened, 9);
 }
 
 #[test]
@@ -140,7 +207,7 @@ fn every_setting_round_trips_in_an_unordered_sparse_layer() {
     write_document_file(&doc, &path).unwrap();
     assert_eq!(
         ProjectImport::read(&path).unwrap().into_document().unwrap(),
-        doc
+        current(doc)
     );
 }
 
@@ -159,8 +226,7 @@ fn reject_both(text: &str) {
 #[test]
 fn nonempty_layers_require_an_explicit_v3_for_both_kinds_of_scope() {
     for scope in ["factories", "universes"] {
-        let latest = metatorio_runtime::document::CURRENT_SCHEMA_VERSION;
-        for v in [None, Some(1), Some(2), Some(latest + 1)] {
+        for v in [None, Some(1), Some(2), Some(CURRENT_SCHEMA_VERSION + 1)] {
             // An otherwise valid first project must not be partially imported.
             let mut value = json!({"projects":[{"name":"other"},{
                 scope:[{"overrides":[{"field":"quality_limit","value":null}]}]
@@ -171,16 +237,43 @@ fn nonempty_layers_require_an_explicit_v3_for_both_kinds_of_scope() {
             reject_both(&value.to_string());
         }
     }
-    for version in 1..=metatorio_runtime::document::CURRENT_SCHEMA_VERSION {
-        let old = json!({"schema_version":version,"projects":[{"id":42,"factories":[{}],"universes":[{}]}]});
-        assert_eq!(
-            Runtime::from_document(parse(&old))
-                .unwrap()
-                .document_for_save(ProjectId(42))
-                .unwrap()
-                .schema_version,
-            2
-        );
+}
+
+#[test]
+fn only_new_documents_default_to_current_while_headerless_input_is_v2() {
+    assert_eq!(
+        AppDocument::default().schema_version,
+        CURRENT_SCHEMA_VERSION
+    );
+    let plain = json!({"projects":[{"id":42}]});
+    assert_eq!(parse(&plain).schema_version, 2);
+    assert_eq!(
+        serde_json::from_value::<AppDocument>(plain)
+            .unwrap()
+            .schema_version,
+        2
+    );
+    let id = ProjectId(42);
+    for version in 1..=CURRENT_SCHEMA_VERSION {
+        let old = json!({"schema_version":version,"projects":[{"id":id,"factories":[{"id":43}],"universes":[{"id":44}]}]});
+        let source = parse(&old);
+        assert_eq!(source.schema_version, version);
+        let detached = Runtime::from_document(source.clone()).unwrap();
+        assert!(detached.state().import_notices(id).is_empty());
+        let mut runtime = Runtime::new();
+        runtime
+            .import_project_file(ProjectImport::parse(&old.to_string()).unwrap())
+            .unwrap();
+        let notices = runtime.state().import_notices(id);
+        if version < CURRENT_SCHEMA_VERSION {
+            assert_eq!(notices.len(), 1);
+            assert_eq!(notices[0].code, "format-upgrade");
+        } else {
+            assert!(notices.is_empty());
+        }
+        let expected = current(source);
+        assert_eq!(detached.document_for_save(id).unwrap(), expected);
+        assert_eq!(runtime.document_for_save(id).unwrap(), expected);
     }
 }
 
@@ -245,8 +338,8 @@ fn checked_overrides_preserve_defaults_numbers_and_uninstalled_inspectors() {
             .unwrap()
             .document_for_save(ProjectId(1))
             .unwrap();
-        assert_eq!(saved, doc);
-        assert_eq!(parse(&json!(saved)), doc);
+        assert_eq!(saved, current(doc));
+        assert_eq!(parse(&json!(saved)), saved);
         let p = &saved.projects[0];
         let (layer, inspections) = if let Some(f) = p.factories.first() {
             (&f.overrides, &f.inspection_settings)
@@ -356,7 +449,10 @@ fn old_factory_quality_differences_migrate_once_and_never_shadow_a_v3_setting() 
         fields,
         [("rare", true), ("epic", true), ("legendary", false)]
     );
-    assert_eq!(view.export_document().schema_version, 3);
+    assert_eq!(
+        view.export_document().schema_version,
+        CURRENT_SCHEMA_VERSION
+    );
 }
 
 #[test]
@@ -391,11 +487,16 @@ fn launch_choice_migrates_in_the_file_reader_and_survives_world_export() {
         let rt = Runtime::from_document(loaded).unwrap();
         let saved = rt.document_for_save(ProjectId(1)).unwrap();
         let mut current = json!(saved);
-        assert_eq!(saved.schema_version, new);
+        assert_eq!(saved.schema_version, CURRENT_SCHEMA_VERSION);
         let l = current.pointer(keep).unwrap();
         assert_eq!(l["launch"], choice);
         assert!(l.get("weight_mode").is_none());
         assert_eq!(parse(&current), saved);
+        let mut v7 = current.clone();
+        v7["schema_version"] = json!(new);
+        let v7 = parse(&v7);
+        assert_eq!(v7.schema_version, new);
+        assert_eq!(v7.projects, saved.projects);
         let mut by_value = Runtime::new();
         by_value.import_document_value(old.clone()).unwrap();
         let old_path = old.pointer_mut(keep).unwrap();

@@ -2,6 +2,7 @@
 //! an external host. No desktop, auto-plan, file writer or background jobs.
 use ecs_app::App;
 use metatorio_games::{Games, Preference, Provider, Session, Source};
+use metatorio_runtime::document::CURRENT_SCHEMA_VERSION;
 use metatorio_runtime::factorio::{self, Parameter, Parameters, Project};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -34,13 +35,24 @@ fn native(session: &Session) -> &Project {
 #[test]
 fn both_scopes_share_one_atomic_form_and_keep_the_original_catalog() {
     let games = factorio::bundled();
+    let mut legacy: Value = serde_json::from_str(ORDERS).unwrap();
+    legacy["schema_version"] = json!(2);
+    let legacy = legacy.to_string();
     for (selection, prefix, target, input, expected) in [
         ("{}", FACTORY, 3, 4, 20.0_f64),
         (ORBIT, UNIVERSE, 6, 9, 123.0_f64),
     ] {
-        let source = open(&games, ORDERS, selection);
+        let source = open(&games, &legacy, selection);
         let original = source.save().unwrap();
-        assert!(original.warnings.is_empty());
+        assert_eq!(native(&source).notices().len(), 1);
+        assert_eq!(native(&source).notices()[0].code, "format-upgrade");
+        assert_eq!(original.warnings, source.warnings());
+        assert_eq!(original.warnings.len(), 1);
+        assert!(original.warnings[0].contains("[format-upgrade]"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&original.document).unwrap()["schema_version"],
+            CURRENT_SCHEMA_VERSION
+        );
         let old = native(&source).runtime().state().read_snapshot();
         let amount = format!("{prefix}/target/{target}/amount");
         let price = format!("{prefix}/external-input/{input}/penalty");
@@ -83,7 +95,10 @@ fn both_scopes_share_one_atomic_form_and_keep_the_original_catalog() {
         assert_eq!(after[&amount]["default"], "4");
         assert_eq!(after[&price]["default"], "5");
         let saved = next.save().unwrap();
+        assert_eq!(saved.warnings, original.warnings);
         let reopened = open(&games, &saved.document, &saved.selection);
+        assert!(reopened.warnings().is_empty());
+        assert!(reopened.save().unwrap().warnings.is_empty());
         assert_eq!(properties(&reopened), after);
         let solved = reopened.run(None, None, "{}").unwrap().result;
         let cost = solved["result"]["status"]["cost"].as_f64().unwrap();
@@ -207,6 +222,7 @@ fn the_writer_keeps_offline_projects_and_surfaces_their_price_repairs() {
     let copy = changed.save().unwrap();
     assert_eq!(saved.warnings, copy.warnings);
     let exported: Value = serde_json::from_str(&copy.document).unwrap();
+    assert_eq!(exported["schema_version"], CURRENT_SCHEMA_VERSION);
     let projects = exported["projects"].as_array().unwrap();
     assert_eq!(projects.len(), 2);
     assert_eq!(projects[0]["universes"][0]["targets"][0]["amount"], 2.);

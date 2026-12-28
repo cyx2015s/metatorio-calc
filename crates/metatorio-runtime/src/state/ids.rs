@@ -199,24 +199,24 @@ impl RuntimeState {
         if document.projects.len() != 1 {
             return Err(RuntimeError::InvalidOperation("旧版工程必须包含一个项目"));
         }
-        let index = self.world.project_ids().count();
-        self.import_projects(document)?;
-        if !notices.is_empty() {
-            let id = self.world.project_ids().nth(index).expect("legacy import");
-            self.session
-                .import_notices
-                .entry(id)
-                .or_default()
-                .extend(notices);
-        }
-        Ok(())
+        self.append(document, notices)
     }
 
     /// Append projects. Preserve valid, unoccupied addresses. Copying an
     /// already-open project gives its entire subtree new identities.
     /// Consume the decoded document so remapping IDs can mutate uniquely
     /// owned mechanic rows in place, without detaching their CoW storage.
-    pub fn import_projects(&mut self, mut imported: AppDocument) -> Result<(), RuntimeError> {
+    pub fn import_projects(&mut self, imported: AppDocument) -> Result<(), RuntimeError> {
+        self.append(imported, Vec::new())
+    }
+
+    fn append(
+        &mut self,
+        mut imported: AppDocument,
+        mut legacy_notices: Vec<crate::Diagnostic>,
+    ) -> Result<(), RuntimeError> {
+        // Only the single-project pre-document reader can supply these.
+        debug_assert!(legacy_notices.is_empty() || imported.projects.len() == 1);
         imported.check_version()?;
         let migrate = imported.check_legacy_quality()?;
         if imported.projects.is_empty() {
@@ -270,6 +270,16 @@ impl RuntimeState {
             let mut notices = super::import::normalize_flows(&mut project, imported.schema_version);
             if let Some(warning) = warning {
                 notices.insert(0, warning);
+            }
+            notices.append(&mut legacy_notices);
+            // The host protects the original whenever any migration reports
+            // an issue. Even an otherwise lossless upgrade would prevent
+            // earlier installations from opening an automatically saved file.
+            if notices.is_empty() && imported.schema_version < crate::CURRENT_SCHEMA_VERSION {
+                notices.push(crate::Diagnostic::new("format-upgrade",format!(
+                    "项目「{}」来自旧版工程。当前格式为版本 {}，旧软件无法打开。已保护原件，请另存副本。",
+                    project.name,crate::CURRENT_SCHEMA_VERSION
+                )));
             }
             if !notices.is_empty() {
                 edit.notices.push((project.id, notices));

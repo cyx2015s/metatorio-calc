@@ -48,9 +48,10 @@ fn registered() -> InspectionRegistry {
     r
 }
 fn doc() -> AppDocument {
-    serde_json::from_value(
-        json!({"projects":[{"id":1,"factories":[{"id":2}],"universes":[{"id":3}]}]}),
-    )
+    serde_json::from_value(json!({
+        "schema_version":document::CURRENT_SCHEMA_VERSION,
+        "projects":[{"id":1,"factories":[{"id":2}],"universes":[{"id":3}]}]
+    }))
     .unwrap()
 }
 fn message(target: Option<Scope>, action: Action) -> AppMessage {
@@ -103,11 +104,11 @@ fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transf
         r.dispatch_checked(&captured, message(Some(F), Action::Reset))
             .is_err()
     );
-    assert_eq!(base.export_document().schema_version, 2);
+    assert_eq!(base.export_document(), doc());
     assert_eq!(base.project(P).unwrap().setting::<Top>().unwrap(), &5);
     assert_eq!(
         r.state().read_snapshot().export_document().schema_version,
-        4
+        document::CURRENT_SCHEMA_VERSION
     );
     assert!(a.current(&r));
     assert!(u.current(&r));
@@ -130,6 +131,7 @@ fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transf
     r.save_document_file(P, &path).unwrap();
     let raw = std::fs::read_to_string(&path).unwrap();
     let wire: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(wire["schema_version"], document::CURRENT_SCHEMA_VERSION);
     assert_eq!(
         wire["projects"][0]["inspection_settings"][KEY],
         BIG.to_string()
@@ -166,14 +168,7 @@ fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transf
     again.dispatch(message(Some(F), Action::Reset)).unwrap();
     again.dispatch(message(None, Action::Reset)).unwrap();
     assert_eq!(values(&again), [5; 3]);
-    assert_eq!(
-        again
-            .state()
-            .read_snapshot()
-            .export_document()
-            .schema_version,
-        2
-    );
+    assert_eq!(again.state().read_snapshot().export_document(), doc());
     again.undo().unwrap();
     assert_eq!(values(&again), [BIG; 3]);
     again.undo().unwrap();
@@ -542,10 +537,9 @@ fn explicit_default_and_negative_zero_survive_inheritance_and_history() {
     let mut r = Runtime::with_document_and_inspectors(doc(), fields).unwrap();
     let put = |raw: &str| message(None, Action::Set { json: raw.into() });
     assert!(r.dispatch(put("0.0")).unwrap().changed);
-    assert_eq!(
-        r.state().read_snapshot().export_document().schema_version,
-        4
-    );
+    let explicit = r.state().read_snapshot().export_document();
+    assert_eq!(explicit.schema_version, document::CURRENT_SCHEMA_VERSION);
+    assert!(!explicit.projects[0].inspection_settings.is_empty());
     assert!(
         r.dispatch(message(Some(U), Action::Localize))
             .unwrap()
@@ -568,10 +562,7 @@ fn explicit_default_and_negative_zero_survive_inheritance_and_history() {
     r.dispatch(message(Some(U), Action::Reset)).unwrap();
     assert!(negative(&r, U));
     r.dispatch(message(None, Action::Reset)).unwrap();
-    assert_eq!(
-        r.state().read_snapshot().export_document().schema_version,
-        2
-    );
+    assert_eq!(r.state().read_snapshot().export_document(), doc());
     assert!(!negative(&r, U));
 }
 

@@ -484,7 +484,7 @@ fn checkpoints_observe_private_components_and_redo_without_invoking_plugin_code(
 }
 
 #[test]
-fn an_extension_does_not_upgrade_or_downgrade_file_metadata() {
+fn a_session_extension_does_not_change_the_canonical_export() {
     // A header on its own carries no state. Both an inherited value and
     // a genuine local value must survive a session-only edit and replay.
     for local in [false, true] {
@@ -495,7 +495,7 @@ fn an_extension_does_not_upgrade_or_downgrade_file_metadata() {
                 serde_json::from_value(json!([{"field":"major_quality","value":"rare"}])).unwrap();
         }
         let mut s = RuntimeState::new(d.clone()).unwrap();
-        d.schema_version = if local { 3 } else { 2 };
+        d.schema_version = document::CURRENT_SCHEMA_VERSION;
         assert_eq!(s.read_snapshot().export_document(), d);
         annotate(&mut s);
         assert_eq!(s.read_snapshot().export_document(), d);

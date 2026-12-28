@@ -36,7 +36,7 @@ fn base_document() -> AppDocument {
         node,
         unlocked: true,
     });
-    serde_json::from_value(json!({"projects":[{"id":1,"context_id":"game",
+    serde_json::from_value(json!({"schema_version":document::CURRENT_SCHEMA_VERSION,"projects":[{"id":1,"context_id":"game",
        "settings":{"quality_limit":"normal","all_accessible":false,"milestones":milestones},
        "factories":[{"id":2,"strict_source":true,
           "targets":[{"id":4,"flow":{"Item":q("part","normal")},"amount":1.0}],

@@ -8,9 +8,11 @@ const F: FactoryId = FactoryId(2);
 const U: UniverseId = UniverseId(3);
 
 fn base() -> AppDocument {
-    serde_json::from_value(json!({"projects":[{
-        "id":P, "context_id":"game", "factories":[{"id":F}], "universes":[{"id":U}]
-    }]}))
+    serde_json::from_value(
+        json!({"schema_version":document::CURRENT_SCHEMA_VERSION,"projects":[{
+            "id":P, "context_id":"game", "factories":[{"id":F}], "universes":[{"id":U}]
+        }]}),
+    )
     .unwrap()
 }
 

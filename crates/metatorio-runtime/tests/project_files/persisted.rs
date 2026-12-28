@@ -14,7 +14,8 @@ use serde_json::json;
 fn draft() -> AppDocument {
     // Keep unresolved targets, disabled rows, explicit zeroes and an unknown
     // inspector without requiring a game installation or a plugin registry.
-    let mut d: AppDocument = serde_json::from_value(json!({"projects":[{
+    let mut d: AppDocument = serde_json::from_value(json!({
+      "schema_version":metatorio_runtime::document::CURRENT_SCHEMA_VERSION,"projects":[{
         "id":1, "inspection_settings":{"missing.lab@1":" [ 9007199254740993, 0.1 ] "},
         "factories":[{"id":2,
             "targets":[{"id":4, "amount":-1.0}],
@@ -50,7 +51,6 @@ fn draft() -> AppDocument {
         ..Default::default()
     });
     p.universes[0].mechanics.push(row);
-    d.update_schema_version();
     d
 }
 

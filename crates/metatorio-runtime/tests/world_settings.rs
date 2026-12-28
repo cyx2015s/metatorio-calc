@@ -894,7 +894,8 @@ fn project_defaults_cannot_serialize_nonfinite_numbers_as_null() {
 #[test]
 fn repairable_old_defaults_can_be_preserved_and_cleaned_one_at_a_time() {
     use metatorio_runtime::{
-        AppMessage, ProjectId, ProjectImport, RuntimeState, SettingAction, write_document_file,
+        AppDocument, AppMessage, ProjectId, ProjectImport, RuntimeState, SettingAction,
+        write_document_file,
     };
     let doc=ProjectImport::parse(r#"{"schema_version":2,"projects":[{"id":1,
         "planning":{"alternative_count":0},
@@ -906,7 +907,10 @@ fn repairable_old_defaults_can_be_preserved_and_cleaned_one_at_a_time() {
     write_document_file(&state.read_snapshot().export_document(), &file).unwrap();
     assert_eq!(
         ProjectImport::read(&file).unwrap().into_document().unwrap(),
-        doc
+        AppDocument {
+            schema_version: metatorio_runtime::document::CURRENT_SCHEMA_VERSION,
+            ..doc.clone()
+        }
     );
     let project = ProjectId(1);
     for recipe in ["", "bad"] {

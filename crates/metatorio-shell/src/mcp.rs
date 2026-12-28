@@ -2638,7 +2638,7 @@ mod tests {
         };
         project.factories.push(factory);
         let document = AppDocument {
-            schema_version: metatorio_runtime::DOCUMENT_SCHEMA_VERSION,
+            schema_version: metatorio_runtime::CURRENT_SCHEMA_VERSION,
             projects: vec![project.clone()],
         };
 
@@ -3309,7 +3309,7 @@ mod tests {
     #[test]
     fn planning_state_is_level_by_level_and_paged() {
         let document: AppDocument = serde_json::from_value(serde_json::json!({
-            "schema_version": metatorio_runtime::DOCUMENT_SCHEMA_VERSION,
+            "schema_version": metatorio_runtime::CURRENT_SCHEMA_VERSION,
             "projects": [{
                 "id": 1,
                 "name": "p",

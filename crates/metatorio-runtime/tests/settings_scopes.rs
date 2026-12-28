@@ -131,7 +131,10 @@ fn every_field_can_be_detached_and_reattached_without_invalidating_unchanged_lps
         assert!(first.changed);
         assert_eq!(requests(&first), []);
         let frame = r.state().read_snapshot();
-        assert_eq!(frame.export_document().schema_version, 3);
+        assert_eq!(
+            frame.export_document().schema_version,
+            document::CURRENT_SCHEMA_VERSION
+        );
         let local: Vec<_> = frame.scope(P, scope).unwrap().local_fields().collect();
         assert_eq!(local.len(), keys.len());
         assert!(keys.iter().all(|key| local.contains(key)));

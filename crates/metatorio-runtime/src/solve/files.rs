@@ -3,8 +3,8 @@
 
 use super::{AppDocument, ProjectId, Runtime, RuntimeError};
 use crate::document::{
-    DOCUMENT_SCHEMA_VERSION, INSPECTION_SETTINGS_SCHEMA_VERSION, ROW_ANNOTATIONS_SCHEMA_VERSION,
-    SCOPED_SETTINGS_SCHEMA_VERSION, annotations::RowBindings,
+    BASE_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION, INSPECTION_SETTINGS_SCHEMA_VERSION,
+    ROW_ANNOTATIONS_SCHEMA_VERSION, SCOPED_SETTINGS_SCHEMA_VERSION, annotations::RowBindings,
 };
 use serde_json::Value;
 use std::io::{BufWriter, Write};
@@ -160,7 +160,7 @@ impl ProjectImport {
     ) -> Result<Self, RuntimeError> {
         document.check_version()?;
         let required = document.required_field_version();
-        if required > DOCUMENT_SCHEMA_VERSION && document.schema_version < required {
+        if required > BASE_SCHEMA_VERSION && document.schema_version < required {
             let feature = match required {
                 SCOPED_SETTINGS_SCHEMA_VERSION => "本地设置 overrides",
                 INSPECTION_SETTINGS_SCHEMA_VERSION => "分析插件设置",
@@ -248,8 +248,7 @@ impl Runtime {
 }
 
 impl crate::state::read::ReadSnapshot {
-    /// Only this project pays the cost of file materialization. Other projects
-    /// may require a newer schema, so determine the output version afresh.
+    /// Export only the selected project from this pinned World.
     pub fn document_for_save(&self, project: ProjectId) -> Result<AppDocument, RuntimeError> {
         Ok(AppDocument::from_projects(vec![
             self.export_project(project)?,
@@ -281,9 +280,9 @@ pub fn stage_document_file(
     document: &AppDocument,
     path: &Path,
 ) -> Result<tempfile::NamedTempFile, RuntimeError> {
-    // External tools also write whole workspaces or edit a detached snapshot
-    // after document_for_save. Compute the version from the exact payload,
-    // without cloning the potentially large collection a second time.
+    // Detached tools may have retained the source header. Only read it
+    // for validation and migration. Write today's contract by borrowing
+    // the entire payload, even for a workspace with several projects.
     #[derive(serde::Serialize)]
     struct Snapshot<'a> {
         schema_version: u32,
@@ -299,7 +298,7 @@ pub fn stage_document_file(
         project.validate_persisted()?;
     }
     let snapshot = Snapshot {
-        schema_version: document.required_schema_version(),
+        schema_version: CURRENT_SCHEMA_VERSION,
         projects,
     };
     let parent = path
@@ -357,7 +356,8 @@ mod tests {
         let reopened: AppDocument = serde_json::from_slice(&saved).unwrap();
         let mut migrated = decoded.clone();
         migrated.migrate_legacy_major_quality();
-        assert_eq!(reopened.schema_version, SCOPED_SETTINGS_SCHEMA_VERSION);
+        migrated.schema_version = CURRENT_SCHEMA_VERSION;
+        assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(reopened.projects[0].settings.major_quality, "rare");
         assert_eq!(reopened, migrated);
         ProjectImport::read(&path).unwrap();

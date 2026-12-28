@@ -128,7 +128,10 @@ fn a_note_and_one_link_survive_an_unaware_writer_in_both_directions() {
             file,
             serde_json::from_str::<Value>(&saved.document).unwrap()
         );
-        assert_eq!(file["schema_version"], 5);
+        assert_eq!(
+            file["schema_version"],
+            metatorio_runtime::CURRENT_SCHEMA_VERSION
+        );
         assert_eq!(
             file["projects"][0]["row_annotations"][0]["key"],
             "review.status@1"

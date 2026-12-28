@@ -182,22 +182,9 @@ impl Project {
             runtime
                 .import_project_file(file)
                 .map_err(|e| e.to_string())?;
-            notices.push(Diagnostic::new(
-                "legacy-project",
-                "已按当前原型数据迁移旧版工程，请保留原件并另存副本。",
-            ));
             None
         } else {
             let doc = file.into_document().map_err(|e| e.to_string())?;
-            if doc.schema_version < crate::DOCUMENT_SCHEMA_VERSION {
-                notices.push(Diagnostic::new(
-                    "legacy-project",
-                    format!(
-                        "已迁移版本 {} 的工程，请保留原件并另存副本。",
-                        doc.schema_version
-                    ),
-                ));
-            }
             let i = unique(doc.projects.iter().map(|p| p.id.0), project, "project")?;
             let p = &doc.projects[i];
             let (j, file_scope) = if universe {

@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::{RuntimeCommand, dispatch, execute_command};
+use metatorio_runtime::document::CURRENT_SCHEMA_VERSION;
 use metatorio_runtime::message::{AppMessage, ApplicationAction, CloseDecision, ProjectAction};
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Mutex, task::Poll};
 use tokio::sync::oneshot;
@@ -799,7 +800,12 @@ async fn bound_file_replaced_with_a_collection_while_saving_is_not_lost() {
     let path = file.dir.path().join("switched.metatorio");
     std::fs::write(
         &path,
-        "\u{feff}{\"projects\":[{\"id\":20,\"name\":\"base\"}]}",
+        format!(
+            "\u{feff}{}",
+            serde_json::json!({
+                "schema_version":CURRENT_SCHEMA_VERSION, "projects":[{"id":20,"name":"base"}]
+            })
+        ),
     )
     .unwrap();
     let p = open_project_file(&host, path.to_str().unwrap().to_owned())
@@ -1051,7 +1057,12 @@ async fn bound_file_tracks_the_opened_bytes_and_can_be_recreated_after_deletion(
     // re-serialized snapshot to disk would falsely report a conflict.
     std::fs::write(
         &path,
-        "\u{feff}{\"projects\":[{\"id\":1,\"name\":\"original\"}]}",
+        format!(
+            "\u{feff}{}",
+            serde_json::json!({
+                "schema_version":CURRENT_SCHEMA_VERSION, "projects":[{"id":1,"name":"original"}]
+            })
+        ),
     )
     .unwrap();
     let p = open_project_file(&host, path.to_str().unwrap().to_owned())
@@ -1376,10 +1387,12 @@ async fn legacy_zero_term_is_kept_but_requires_review_before_overwriting() {
     let (_, factory) = saved.factories().next().unwrap();
     assert_eq!(factory.term_count(0), Some(2));
     assert_eq!(factory.terms(0).next().unwrap().2, 0.);
-    assert_eq!(
-        fresh.document_for_save(saved.id()).unwrap().schema_version,
-        6
-    );
+    let copied = metatorio_runtime::ProjectImport::read(&output)
+        .unwrap()
+        .into_document()
+        .unwrap();
+    assert_eq!(copied.schema_version, CURRENT_SCHEMA_VERSION);
+    assert_eq!(fresh.document_for_save(saved.id()).unwrap(), copied);
 }
 
 #[tokio::test]
@@ -1535,8 +1548,74 @@ async fn queued_guarded_close_cannot_save_intervening_edits_or_close_the_project
     assert_eq!(file.errors.lock().unwrap().len(), 1);
 }
 
+fn scoped_project(version: u32) -> String {
+    serde_json::json!({"schema_version":version,"projects":[{
+        "id":40,"settings":{"quality_limit":"rare"},
+        "universes":[{"id":41,"overrides":[{"field":"quality_limit","value":null}]}]
+    }]})
+    .to_string()
+}
+
 #[tokio::test]
-async fn automatic_saves_use_the_bound_projects_own_settings_version_after_undo() {
+async fn upgrade_alone_protects_an_older_file_until_save_as() {
+    let (host, file, _) = fixture();
+    let old = file.dir.path().join("v3.metatorio");
+    let copy = file.dir.path().join("current.metatorio");
+    let original = scoped_project(3);
+    fs::write(&old, &original).unwrap();
+    let opened = open_project_file(&host, old.to_string_lossy().into_owned())
+        .await
+        .unwrap();
+    let project = opened.projects[0];
+    assert_eq!(opened.notices.len(), 1);
+    assert_eq!(opened.notices[0].code, "format-upgrade");
+    assert_eq!(project_save_path(&file.state, project), None);
+    rename(&file.state, project, "new copy");
+    persist_project(&host, project, SaveTo::Automatic)
+        .await
+        .unwrap();
+    assert!(dirty(&file.state, project));
+    assert_eq!(fs::read_to_string(&old).unwrap(), original);
+    assert!(
+        persist_project(&host, project, save_as(&old))
+            .await
+            .unwrap_err()
+            .contains("另存")
+    );
+
+    persist_project(&host, project, save_as(&copy))
+        .await
+        .unwrap();
+    assert!(!dirty(&file.state, project));
+    assert_eq!(
+        project_save_path(&file.state, project).unwrap(),
+        canonical_destination(&copy).unwrap()
+    );
+    assert_eq!(disk_name(&copy), "new copy");
+    rename(&file.state, project, "next edit");
+    persist_project(&host, project, SaveTo::Automatic)
+        .await
+        .unwrap();
+    let mut expected = metatorio_runtime::ProjectImport::parse(&original)
+        .unwrap()
+        .into_document()
+        .unwrap();
+    expected.schema_version = CURRENT_SCHEMA_VERSION;
+    expected.projects[0].name = "next edit".into();
+    let saved = metatorio_runtime::ProjectImport::read(&copy)
+        .unwrap()
+        .into_document()
+        .unwrap();
+    assert_eq!(saved, expected);
+    let mut fresh = Runtime::new();
+    fresh.load_document_file(&copy).unwrap();
+    assert!(fresh.state().import_notices(project).is_empty());
+    assert_eq!(fresh.state().read_snapshot().export_document(), expected);
+    assert_eq!(fs::read_to_string(&old).unwrap(), original);
+}
+
+#[tokio::test]
+async fn automatic_saves_keep_each_bound_projects_own_settings_after_undo() {
     use metatorio_runtime::{
         ScopeAction,
         analysis::AnalysisScope,
@@ -1544,18 +1623,16 @@ async fn automatic_saves_use_the_bound_projects_own_settings_version_after_undo(
     };
 
     let (host, file, plain) = fixture();
-    let v2 = file.dir.path().join("plain.metatorio");
+    let plain_path = file.dir.path().join("plain.metatorio");
     let local = file.dir.path().join("local.metatorio");
-    persist_project(&host, plain, save_as(&v2)).await.unwrap();
-    fs::write(
-        &local,
-        r#"{"schema_version":3,"projects":[{"id":40,"settings":{"quality_limit":"rare"},
-          "universes":[{"id":41,"overrides":[{"field":"quality_limit","value":null}]}]}]}"#,
-    )
-    .unwrap();
+    persist_project(&host, plain, save_as(&plain_path))
+        .await
+        .unwrap();
+    fs::write(&local, scoped_project(CURRENT_SCHEMA_VERSION)).unwrap();
     let opened = open_project_file(&host, local.to_string_lossy().into_owned())
         .await
         .unwrap();
+    assert!(opened.notices.is_empty());
     let project = opened.projects[0];
     let on_disk = |path: &Path| {
         metatorio_runtime::ProjectImport::read(path)
@@ -1567,7 +1644,10 @@ async fn automatic_saves_use_the_bound_projects_own_settings_version_after_undo(
     persist_project(&host, plain, SaveTo::Automatic)
         .await
         .unwrap();
-    assert_eq!(on_disk(&v2).schema_version, 2);
+    let untouched = on_disk(&plain_path);
+    assert_eq!(untouched.schema_version, CURRENT_SCHEMA_VERSION);
+    assert_eq!(untouched.projects.len(), 1);
+    assert_eq!(untouched.projects[0].id, plain);
 
     let universe = on_disk(&local).projects[0].universes[0].id;
     file.state
@@ -1586,7 +1666,7 @@ async fn automatic_saves_use_the_bound_projects_own_settings_version_after_undo(
         .await
         .unwrap();
     let inherited = on_disk(&local);
-    assert_eq!(inherited.schema_version, 2);
+    assert_eq!(inherited.schema_version, CURRENT_SCHEMA_VERSION);
     assert!(inherited.projects[0].universes[0].overrides.is_empty());
 
     file.state.runtime.lock().unwrap().undo().unwrap();
@@ -1594,7 +1674,7 @@ async fn automatic_saves_use_the_bound_projects_own_settings_version_after_undo(
         .await
         .unwrap();
     let restored = on_disk(&local);
-    assert_eq!(restored.schema_version, 3);
+    assert_eq!(restored.schema_version, CURRENT_SCHEMA_VERSION);
     let scoped = &restored.projects[0];
     assert_eq!(scoped.settings.quality_limit.as_deref(), Some("rare"));
     let layer = &scoped.universes[0].overrides;
@@ -1605,7 +1685,7 @@ async fn automatic_saves_use_the_bound_projects_own_settings_version_after_undo(
         .resolved_settings(scoped.id, Some(scoped.universes[0].id.into()))
         .unwrap();
     assert_eq!(settings.settings.quality_limit, None);
-    assert_eq!(on_disk(&v2).schema_version, 2);
+    assert_eq!(on_disk(&plain_path), untouched);
 }
 
 #[tokio::test]

@@ -1767,7 +1767,7 @@ mod tests {
     fn import_is_undoable() {
         let mut state = RuntimeState::default();
         let imported = AppDocument {
-            schema_version: crate::document::DOCUMENT_SCHEMA_VERSION,
+            schema_version: crate::document::CURRENT_SCHEMA_VERSION,
             projects: vec![ProjectDocument {
                 id: ProjectId(1),
                 name: "imported".to_string(),
@@ -1878,7 +1878,7 @@ mod tests {
         let (mut state, _project, _factory) = state_with_factory();
         state.session.ids.next = 11;
         let imported = AppDocument {
-            schema_version: crate::document::DOCUMENT_SCHEMA_VERSION,
+            schema_version: crate::document::CURRENT_SCHEMA_VERSION,
             projects: vec![ProjectDocument {
                 id: ProjectId(100),
                 name: "imported".to_string(),

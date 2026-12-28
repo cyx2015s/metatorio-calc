@@ -23,7 +23,7 @@ fn project(from: &str, to: &str, enabled: &[LocatedMechanic]) -> AppDocument {
     let ore = DualVar::Item(IdWithQuality::new("ore", "rare"));
     let target = LocatedDualVar::new(Location::planet(to), ore.clone());
     let mut doc: AppDocument = serde_json::from_value(json!({
-        "schema_version": 3,
+        "schema_version": metatorio_runtime::document::CURRENT_SCHEMA_VERSION,
         "projects": [{
             "id":1, "context_id":"bench",
             "settings":{

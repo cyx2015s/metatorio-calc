@@ -37,12 +37,10 @@ fn document(mut factory: FactoryDocument, mut universe: UniverseDocument) -> App
     };
     p.settings.all_accessible = false;
     p.settings.quality_limit = Some("normal".into());
-    let mut doc = AppDocument {
+    AppDocument {
         projects: vec![p],
         ..Default::default()
-    };
-    doc.update_schema_version();
-    doc
+    }
 }
 
 fn check(state: &RuntimeState, store: &PrototypeStore, expected: [Option<&str>; 3]) {

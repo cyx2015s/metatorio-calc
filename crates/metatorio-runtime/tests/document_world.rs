@@ -650,14 +650,15 @@ fn inheriting_a_project_setting_updates_inputs_without_stealing_focus() {
 }
 
 #[test]
-fn an_overspecified_file_header_never_becomes_editable_history() {
+fn a_source_file_header_never_becomes_editable_history() {
     let mut doc = session().read_snapshot().export_document();
     doc.schema_version = 3;
     let mut state = RuntimeState::new(doc.clone()).unwrap();
-    doc.schema_version = 2;
+    doc.schema_version = document::CURRENT_SCHEMA_VERSION;
     assert_eq!(state.read_snapshot().export_document(), doc);
     let changed = state.dispatch(toggle(false)).unwrap();
-    assert_eq!(state.read_snapshot().export_document().schema_version, 2);
+    let edited = state.read_snapshot().export_document();
+    assert_eq!(edited.schema_version, document::CURRENT_SCHEMA_VERSION);
     assert!(!matches!(
         state.sync_document(Some(0)).update,
         DocumentUpdate::Full { .. }
@@ -669,7 +670,7 @@ fn an_overspecified_file_header_never_becomes_editable_history() {
         DocumentUpdate::Full { .. }
     ));
     state.redo().unwrap();
-    assert_eq!(state.read_snapshot().export_document().schema_version, 2);
+    assert_eq!(state.read_snapshot().export_document(), edited);
 }
 
 #[test]

@@ -283,7 +283,21 @@ async fn native_copy_preserves_exact_input_and_keeps_the_desktop_out_of_band() {
     assert_eq!(result["changed"], true);
     assert!(result["provider"].is_string());
     let saved = &result["saved"];
-    assert_eq!(saved["warnings"], json!([]));
+    let warnings = saved["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].as_str().unwrap().contains("format-upgrade"));
+    let copy = payload(
+        mcp.copy_game_document(native_call(
+            saved["document"].as_str().unwrap(),
+            Some(dump),
+            json!({"game":"factorio","selection":saved["selection"]}),
+        ))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(copy["warnings"], json!([]));
+    assert_eq!(copy["selection"], saved["selection"]);
+    assert_eq!(copy["document"], saved["document"]);
     let solved = payload(
         mcp.evaluate_game(native_call(
             saved["document"].as_str().unwrap(),

@@ -366,8 +366,14 @@ async fn two_native_formats_can_edit_undo_redo_and_reopen_without_a_workspace() 
         let copy = save_game_document(state.documents(), "save".into(), redone.session)
             .await
             .unwrap();
-        assert!(copy.warnings.is_empty());
+        if game == "factorio" {
+            assert_eq!(copy.warnings.len(), 1);
+            assert!(copy.warnings[0].contains("format-upgrade"));
+        } else {
+            assert!(copy.warnings.is_empty());
+        }
         let opened = load(copy.document, copy.selection).await.unwrap().unwrap();
+        assert!(opened.warnings.is_empty());
         assert!(!opened.modified && !opened.can_undo);
         assert_eq!(form(opened.session.clone()).await, after);
         if game == "factorio" {

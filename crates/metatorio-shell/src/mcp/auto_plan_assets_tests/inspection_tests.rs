@@ -17,6 +17,7 @@ fn prototype() -> PrototypeStore {
 fn fixture(state: AppState) -> (MetatorioMcp, AnalysisRequest, AppDocument) {
     let item = json!({"Item":{"id":"se-arcosphere","quality":"normal"}});
     let doc: AppDocument = serde_json::from_value(json!({
+        "schema_version":metatorio_runtime::CURRENT_SCHEMA_VERSION,
         "projects":[{"id":1,"context_id":"asset","settings":{"all_accessible":true},
             "factories":[{"id":2,"settings":{"planet":"nauvis"},"strict_source":true,
                 "targets":[{"id":3,"flow":item,"amount":2.}],
