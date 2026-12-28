@@ -89,8 +89,26 @@ impl Command {
 /// Standalone process entry point. Only reads the explicitly selected files,
 /// standard input and [crate::PROVIDERS]. No home directory or server.
 pub fn run(app: App) -> ExitCode {
+    run_with(|| Ok(app))
+}
+
+/// Build the installation only after parsing the command. A host reading
+/// trusted plugins can use `?` here. Startup errors use the same diagnostic
+/// envelope as registry errors and never cause the input file to be read.
+pub fn run_with(build: impl FnOnce() -> Result<App, String>) -> ExitCode {
     let command = Command::parse();
-    let installation = app.try_finish(|slots| {
+    let installation = build().and_then(assemble);
+    match command.execute(installation) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn assemble(app: App) -> Result<Games, String> {
+    app.try_finish(|slots| {
         let games = Games::assemble(slots)?;
         // A standalone host has no consumers for editor or UI slots. Report
         // the full list as a configuration error before try_finish checks it.
@@ -100,12 +118,5 @@ pub fn run(app: App) -> ExitCode {
             return Err(format!("以下扩展没有对应的宿主入口：{}", unused.join("、")));
         }
         games.with_provider_env()
-    });
-    match command.execute(installation) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("{error}");
-            ExitCode::FAILURE
-        }
-    }
+    })
 }

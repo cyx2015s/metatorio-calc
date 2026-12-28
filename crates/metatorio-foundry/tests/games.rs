@@ -230,6 +230,10 @@ mod candidates;
 #[path = "games/pricing.rs"]
 mod pricing;
 
+#[cfg(feature = "workshop-lua")]
+#[path = "games/reviews.rs"]
+mod reviews;
+
 #[test]
 fn an_independent_command_is_callable_through_the_same_open_document() {
     let mut games = games();

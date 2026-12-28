@@ -3536,6 +3536,7 @@ dependencies = [
  "ecs-app",
  "metatorio-activity-io",
  "metatorio-games",
+ "metatorio-lua",
  "metatorio-solver",
  "schemars 1.2.3",
  "serde",

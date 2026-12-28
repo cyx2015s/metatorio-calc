@@ -32,10 +32,11 @@ pub struct Solve {
     pub solver: Option<String>,
 }
 
+/// The native answer and the assumptions under which it was computed.
 #[derive(serde::Serialize)]
-struct Estimate<T> {
-    model: metatorio_activity_io::Model,
-    answer: T,
+pub struct Estimate<T> {
+    pub model: metatorio_activity_io::Model,
+    pub answer: T,
 }
 
 impl Project {
@@ -75,6 +76,18 @@ impl Document {
     pub fn project(&self) -> &Project {
         &self.project
     }
+
+    /// Run the same authorized solve as the basic game command. A game
+    /// extension can inspect its typed result without a transport round trip.
+    pub fn evaluate(&self, input: Solve) -> Result<Estimate<Report<'_>>, String> {
+        let model = self.project.authorized(input.allow_approximate)?;
+        let answer = self
+            .project
+            .compile()?
+            .solve(input.backend()?)
+            .map_err(|e| e.to_string())?;
+        Ok(Estimate { model, answer })
+    }
 }
 
 impl metatorio_games::Document for Document {
@@ -101,13 +114,7 @@ impl metatorio_games::Document for Document {
     }
 
     fn solve(&self, input: Solve) -> Result<impl serde::Serialize, String> {
-        let model = self.project.authorized(input.allow_approximate)?;
-        let answer = self
-            .project
-            .compile()?
-            .solve(input.backend()?)
-            .map_err(|e| e.to_string())?;
-        Ok(Estimate { model, answer })
+        self.evaluate(input)
     }
 }
 

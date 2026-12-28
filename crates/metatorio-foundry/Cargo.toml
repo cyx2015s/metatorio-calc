@@ -12,6 +12,7 @@ microlp = ["metatorio-solver/microlp"]
 highs = ["metatorio-solver/highs", "metatorio-activity-io/highs"]
 clarabel = ["metatorio-solver/clarabel"]
 soplex = ["metatorio-solver/soplex"]
+workshop-lua = ["dep:metatorio-lua"]
 
 [dependencies]
 ecs-app.workspace = true
@@ -21,6 +22,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 schemars = "1"
 metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false }
+metatorio-lua = { path = "../metatorio-lua", default-features = false, optional = true }
 
 [dev-dependencies]
 metatorio-games = { workspace = true, features = ["cli"] }

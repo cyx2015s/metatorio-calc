@@ -35,6 +35,28 @@ METATORIO_PROVIDERS=foundry/candidates=frontier cargo run --locked -p metatorio-
 - [定价契约](src/game/pricing.rs) 仅查看保留下来的设备。`scan` 按声明顺序装满批次，`best` 每轮提交一项。游戏检查提交列和最终停止条件。候选与定价都能接触当前求解的原生数据，不能自行改写系数。原生按需路径无需为每台机器展开稀疏列。`frontier` 按网络、速度、成本和应力排序，需要与设备数成正比的额外索引。
 - 原生调用可在打开工程前使用 `games.set_preference("foundry", "candidates", Preference::Provider("frontier".into()))`。会话内用 `session.read::<game::Document>().unwrap().project()` 借用原订单。更换偏好会作用于新会话和重新绑定的加载器。候选缺少默认实现或已禁用时，按需规划明确失败，基础 LP、导出和冻结仍可用。通用活动编辑器保留完整预览，按需求解时也要对照完整目录复核结果。候选偏好不写入存档。
 
+## 用作者自己的 Lua 脚本审阅负荷
+
+普通构建不需要 Lua。给独立宿主加上 `workshop-lua` 后，可在进程启动时指定可信的本地[审阅清单](examples/workshop/headroom.json)。在工作区根目录的 Bash 中运行以下命令。
+
+```sh
+WORKSHOP_REVIEWS="$PWD/crates/metatorio-foundry/examples/workshop/headroom.json" \
+  cargo run --locked -p metatorio-foundry --features workshop-lua --example workshop -- \
+  game foundry crates/metatorio-foundry/fixtures/brass-oriented.json \
+  --capability review --provider headroom --input '{"allow_approximate":true}'
+cargo test --locked -p metatorio-foundry --features workshop-lua --test games -- reviews::
+```
+
+结果中 `result.solution.answer.cost` 仍为 625。[检修策略](examples/workshop/headroom.lua)希望为每张网预留 10% 容量。`mill` 已用满 1000 SU，`result.review` 报告最小余量约为 −100 SU，并提示涉及两种混料机。手选 `mixer@1` 后只用 750 SU，余量约为 150 SU。审阅不改变最优解。要让检修储备约束实际生产，应直接降低工程中相应的容量。
+
+[审阅扩展](examples/workshop/review.rs)与基础命令共用 `Document::evaluate`。一次请求只授权并求解一次，脚本在求解结束后收到以下只读视图。它不能追加候选或改动订单。脚本执行失败时该次审阅报错，不提交部分统计。
+
+- 本宿主约定 `kind` 为 `foundry/loads/v1`。参数依次为本次负荷、输出接口和清单可选的同目录 `data` 文件内容。脚本用 `out.fact(标签, 数值, 单位)` 和 `out.note(说明)` 提交结果。
+- `order.cost`、`order.target_per_second` 为本次成本和目标。`order.load(i)` 返回网络及已用应力，`order.mixer(i)` 返回有负荷的设备配置及等效台数。行号从 1 起，到各自的 `load_count`、`mixer_count` 为止。仅读取的行会转成 Lua 数据。
+- `WORKSHOP_REVIEWS` 用系统路径列表分隔符分开多个绝对路径，Windows 使用 `;`。只安装自己审阅过的脚本。进程在注册时读取文件，工程和命令参数都不能传入脚本路径。用 `games` 查看已装的实现，或用 `METATORIO_PROVIDERS=foundry/review=headroom` 为此宿主选默认实现。新脚本只需加入清单列表。
+
+其他游戏可通过 `metatorio-lua` 的 `default-features = false` 使用 `inspection::Script::load_for` 和 `form::Program`。游戏作者自行定义协议名、表、元数据和按需查询，不必先构造活动目录。此处的 `review` 能力只由独立示例注册。
+
 ## 把同一模型交给通用命令
 
 在工作区根目录构建后，可以直接选择 `foundry` 加载器读取原生工程。未指定加载器时，宿主默认接收[版本 1 活动目录](../../example/extensions/ore-washing/README.md)。后两条命令先用 `catalog` 导出已编译的稀疏模型，再交给通用目录加载器，适合没有注册黄铜适配器的宿主。
