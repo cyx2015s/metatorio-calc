@@ -127,6 +127,7 @@ async function seed(page, count, withHeat = false) {
      const source=table?.mechanics.find(row=>row.id===args.mechanic)?.mechanic;
      const row=source?.type==='local'?source.mechanic:source;
      if(!row) throw Error('missing picker row');
+     if(args.field==='item'&&row.type==='item-fuel') return {kind:'item',names:['coal']};
      if(args.field==='item'&&['tile-dispose','rocket-export','orbital-drop'].includes(row.type)) return null;
      if(args.field==='machine') {
        const kind=row.type==='mining'?'mining-machine':'machine';

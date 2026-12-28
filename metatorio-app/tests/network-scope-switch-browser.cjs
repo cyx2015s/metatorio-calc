@@ -22,7 +22,7 @@ withBrowser({ port: 5224 }, async (browser, url) => {
      const table=a.table;
      const created={mechanics:[],universes:[],targets:[],external_inputs:[]};
      if(a['add-universe']) {const id=next++;project.universes.push({id,name:a['add-universe'].name,mechanics:[],targets:[],external_inputs:[],target_expressions:[],strict_source:true,strict_sink:false});created.universes.push(id);}
-     else if(a['add-mechanic']){const id=next++;factory.mechanics.push({id,enabled:true,mechanic:{type:a['add-mechanic'].kind,item:{id:'iron-plate',quality:'normal'}}});created.mechanics.push(id);}
+     else if(a['add-mechanic']){const id=next++;factory.mechanics.push({id,enabled:true,mechanic:{type:a['add-mechanic'].kind,item:{id:'coal',quality:'normal'}}});created.mechanics.push(id);}
      else if(table?.target?.add){const id=next++;factory.targets.push({id,...table.target.add});created.targets.push(id);}
      else if(table?.['external-input']?.add){const id=next++;factory.external_inputs.push({...table['external-input'].add,id});created.external_inputs.push(id);}
      else if(table?.target?.['set-amount']){const v=table.target['set-amount'];factory.targets.find(t=>t.id===v.target).amount=v.amount;}
@@ -50,7 +50,10 @@ withBrowser({ port: 5224 }, async (browser, url) => {
   await page.getByLabel('搜索网络节点').fill('ordinary marker');
   await page.getByRole('button',{name:/添加机制/}).click();
   await page.getByRole('button',{name:'物品燃料',exact:true}).click();
-  await page.locator('.backdrop [aria-modal="true"]').waitFor();
+  const picker=page.locator('.backdrop [aria-modal="true"]');
+  await picker.getByText('选择燃料',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(() => window.__layoutCalls.filter(c =>
+    c.command === 'mechanic_options' && c.args.field === 'item').length),1);
   await page.keyboard.press('Escape');
   await page.locator('.backdrop [aria-modal="true"]').waitFor({state:'detached'});
   await waitFor(async()=>page.evaluate(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.selectedFactory.mechanics.length===1}));

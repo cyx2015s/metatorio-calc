@@ -46,6 +46,8 @@ async function verifyGameTools(browser, url) {
   const opened = [], requests = [], released = [], canceled = [], edits = [];
   // Model only the in-memory host stack. The reader, editor, writer, schema
   // and solve are real registered providers, invoked through the binary.
+  const companion = game => game === 'factorio'
+    ? ['--data', path.join(root, 'example/extensions/purchases/dump.json')] : [];
   let history, session, cursor, serial = 0;
   function receipt(advance) {
     if (advance) session = String(++serial);
@@ -57,7 +59,12 @@ async function verifyGameTools(browser, url) {
     if (cmd === 'game_capabilities') return games;
     if (cmd === 'open_game_document') {
       opened.push(args);
-      history = [args];
+      // The real host shows reader notices before an edit. Ask the actual
+      // reader for them without substituting a migrated copy for its input.
+      const warnings = args.game === 'factorio'
+        ? JSON.parse(run(['game-copy',args.game,'-','--selection',args.selection,...companion(args.game)],args.document)).warnings
+        : [];
+      history = [{...args,warnings}];
       cursor = 0;
       return receipt(true);
     }
@@ -65,8 +72,7 @@ async function verifyGameTools(browser, url) {
     if (cmd === 'cancel_analysis') { canceled.push(args.runId); return null; }
     assert.equal(args.session,session);
     const doc = history[cursor];
-    const data = doc.game === 'factorio'
-      ? ['--data', path.join(root, 'example/extensions/purchases/dump.json')] : [];
+    const data = companion(doc.game);
     if (cmd === 'edit_game_document') {
       const edit = args.edit;
       edits.push(edit);
@@ -281,6 +287,8 @@ async function verifyGameTools(browser, url) {
   await file.setInputFiles({name:'review.metatorio',mimeType:'text/plain',buffer:Buffer.from(source)});
   await dialog.getByText('review.metatorio',{exact:true}).waitFor();
   await button('选择配套数据并打开…').click();
+  const upgrade = dialog.getByRole('alert').filter({hasText:'format-upgrade'});
+  await upgrade.waitFor();
   await operation.selectOption('review');
   const row = fields.locator('[data-field="row"] select');
   const status = fields.locator('[data-field="status"] select');
@@ -317,7 +325,16 @@ async function verifyGameTools(browser, url) {
   await button('重做').click();
   await dialog.getByText('已重做',{exact:true}).waitFor();
   assert.match(await title(),/待复核.*复核卸货点/);
-  const [marked] = await Promise.all([page.waitForEvent('download'), download.click()]);
+  // The legacy source stays protected across edits and history jumps.
+  // Even a download to a fresh filename requires explicit acknowledgement.
+  await upgrade.waitFor();
+  const downloads = [];
+  page.on('download', file => downloads.push(file.suggestedFilename()));
+  await download.click();
+  const acknowledge = button('了解变更并下载副本');
+  await acknowledge.waitFor();
+  assert.deepEqual(downloads,[]);
+  const [marked] = await Promise.all([page.waitForEvent('download'), acknowledge.click()]);
   assert.equal(marked.suggestedFilename(),'review-copy.metatorio');
   const project = JSON.parse(await fs.readFile(await marked.path(),'utf8')).projects[0];
   const mark = project.row_annotations.find(item => item.key === 'review.status@1');
@@ -339,7 +356,7 @@ async function verifyGameTools(browser, url) {
   await fields.locator('textarea').fill('{"status":"reviewed","row":');
   assert.ok(await button('返回表单草稿').isDisabled());
   await apply.click();
-  await dialog.getByRole('alert').waitFor();
+  await dialog.getByRole('alert').filter({hasText:/EOF while parsing/}).waitFor();
   assert.equal(await fields.locator('textarea').inputValue(),'{"status":"reviewed","row":');
   await button('还原 JSON 草稿').click();
   await button('返回表单草稿').click();
@@ -363,6 +380,7 @@ async function verifyGameTools(browser, url) {
   await button('放弃修改').click();
   await dialog.waitFor({state:'detached'});
   await waitFor(()=>released.length===4);
+  assert.deepEqual(downloads,['review-copy.metatorio']);
   assert.deepEqual(released,[editedSession,weighSession,metersSession,session]);
   assert.deepEqual(await page.evaluate(() => window.gameWindow.events), ['listen','unlisten','listen','unlisten','listen','unlisten']);
   assert.deepEqual(errors,[]);
