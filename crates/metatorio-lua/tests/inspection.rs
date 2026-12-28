@@ -1,5 +1,5 @@
 use metatorio_lua::inspection::{Rows, Script};
-use metatorio_solver::control::CancellationToken;
+use metatorio_tasks::CancellationToken;
 use serde_json::{Value, json};
 use std::{cell::Cell, fs};
 

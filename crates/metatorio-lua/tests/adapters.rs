@@ -326,7 +326,7 @@ fn finite_budgets_and_cancellation_end_requests_without_publishing_partial_resul
         .unwrap_err();
     assert_eq!(error.code, "adapter-error");
     assert!(error.message.contains("指令预算"), "{error}");
-    let token = metatorio_solver::control::CancellationToken::default();
+    let token = metatorio_tasks::CancellationToken::default();
     token.cancel();
     let error = token
         .scope(|| loaders.evaluate(ID, "{}".into(), Mode::Preview, false))

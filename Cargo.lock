@@ -3610,6 +3610,7 @@ dependencies = [
  "metatorio-activity-io",
  "metatorio-json",
  "metatorio-solver",
+ "metatorio-tasks",
  "mlua",
  "serde",
  "serde_json",

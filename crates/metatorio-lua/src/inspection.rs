@@ -7,7 +7,7 @@ use crate::{
     read, sibling,
     vm::{self, Args},
 };
-use metatorio_solver::control::check_cancelled;
+use metatorio_tasks::check_cancelled;
 use mlua::{Error, MultiValue, Result, Value, chunk::ChunkMode};
 use std::{cell::RefCell, path::Path};
 

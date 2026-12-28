@@ -8,7 +8,7 @@ use crate::{
 };
 #[cfg(feature = "activities")]
 use metatorio_activity_io::{Failure, editor::Fields};
-use metatorio_solver::control::check_cancelled;
+use metatorio_tasks::check_cancelled;
 use mlua::{MultiValue, Value, chunk::ChunkMode};
 use serde_json::Value as Json;
 use std::path::Path;

@@ -208,8 +208,7 @@ impl Parameter {
             ),
         };
         for (key, item) in items {
-            metatorio_solver::control::check_cancelled()
-                .map_err(|e| Failure::new("cancelled", e))?;
+            metatorio_tasks::check_cancelled().map_err(|e| Failure::new("cancelled", e))?;
             if let Some(choices) = &choices {
                 if !item.as_str().is_some_and(|s| choices.contains(s)) {
                     return Err(Failure::invalid(format!(

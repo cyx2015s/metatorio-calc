@@ -1,7 +1,7 @@
 //! Shared VM limits and strict argument checks for explicitly installed scripts.
 
 use crate::bridge::charge;
-use metatorio_solver::control::check_cancelled;
+use metatorio_tasks::check_cancelled;
 use mlua::{
     Error, HookTriggers, Lua, LuaOptions, MultiValue, Result, StdLib, Table, Value, VmState,
     chunk::ChunkMode,
