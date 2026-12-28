@@ -45,6 +45,10 @@ pub fn install(app: &mut App) {
 /// export service leaves the editor, preview, freeze and solve available.
 pub fn install_with_games(app: &mut App, games: &Games) {
     let exporter = games.select::<game::Export>(None).map(|s| s.shared());
+    #[cfg(feature = "highs")]
+    let pricing = games
+        .select::<game::pricing::Pricer>(None)
+        .map(|s| s.shared());
     app.provide::<Loaders>(Node::new(
         LOADER_ID,
         Loader::native(
@@ -53,14 +57,33 @@ pub fn install_with_games(app: &mut App, games: &Games) {
             move |input, evaluation| {
                 let project = parse_project(input)?;
                 let compiled = project.compile().map_err(Failure::invalid)?;
-                evaluation.native_with_export(&compiled, |plan| {
-                    Some(match &exporter {
-                        Ok(render) => compiled.export_with(plan, render.as_ref()),
-                        Err(reason) => NativeExport::Unavailable {
-                            reason: reason.clone(),
-                        },
-                    })
-                })
+                evaluation.native_with(
+                    &compiled,
+                    || {
+                        #[cfg(feature = "highs")]
+                        {
+                            let selected = pricing
+                                .as_ref()
+                                .map_err(|reason| Failure::new("service-unavailable", reason))?;
+                            compiled
+                                .generate_with(selected.as_ref(), Default::default())
+                                .map_err(Failure::solve)
+                        }
+                        #[cfg(not(feature = "highs"))]
+                        Err(Failure::new(
+                            "service-unavailable",
+                            "当前混料插件没有编译列定价服务",
+                        ))
+                    },
+                    |plan| {
+                        Some(match &exporter {
+                            Ok(render) => compiled.export_with(plan, render.as_ref()),
+                            Err(reason) => NativeExport::Unavailable {
+                                reason: reason.clone(),
+                            },
+                        })
+                    },
+                )
             },
         )
         .with_revision(&["foundry/1", "oriented-ports/1"])

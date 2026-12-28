@@ -222,3 +222,112 @@ fn bad_input_or_disabled_pricing_does_not_switch_to_another_method() {
     project.machines[3].footprint.north_inputs = vec![0, 0];
     reject(&project);
 }
+
+#[test]
+fn native_loader_uses_the_frozen_pricer_only_after_consent_and_revision_checks() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let mut app = App::new().add(game::install);
+    app.provide::<Provider>(Provider::new::<Pricer>(
+        "one",
+        "One",
+        "One improvement per reoptimization",
+        Arc::new(move |round| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            for (key, _) in round.omitted() {
+                if round.reduced_cost(key)? < 0. {
+                    return Ok(vec![key]);
+                }
+            }
+            Ok(vec![])
+        }),
+    ));
+    let mut games = app.try_finish(Games::assemble).unwrap();
+    games
+        .set_preference(LOADER_ID, Pricer::ID, Preference::Provider("one".into()))
+        .unwrap();
+    let enabled = loaders(&games);
+    games
+        .set_preference(LOADER_ID, Pricer::ID, Preference::Disabled)
+        .unwrap();
+    let disabled = loaders(&games);
+
+    let reviewed = enabled
+        .evaluate(LOADER_ID, ORDER.into(), Mode::Preview, false)
+        .unwrap();
+    let revision = Some(reviewed.revision());
+    enabled
+        .compile(LOADER_ID, ORDER.into(), revision, true)
+        .unwrap();
+    let full = enabled
+        .evaluate(LOADER_ID, ORDER.into(), Mode::Full(None), true)
+        .unwrap();
+    assert_eq!(
+        enabled
+            .evaluate(LOADER_ID, ORDER.into(), Mode::ColumnGeneration, false)
+            .unwrap_err()
+            .code,
+        "approximation-not-authorized"
+    );
+    let changed = ORDER.replace("target_per_second\": 100", "target_per_second\": 10000");
+    let request = Evaluation::new(Mode::ColumnGeneration)
+        .allow_approximate(true)
+        .expect_revision(revision);
+    assert_eq!(
+        enabled.run(LOADER_ID, changed, request).unwrap_err().code,
+        "stale-preview"
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    let optimized = enabled
+        .evaluate_with_export(LOADER_ID, ORDER.into(), Mode::ColumnGeneration, true)
+        .unwrap();
+    assert!(
+        calls.load(Ordering::Relaxed) > 0,
+        "native loader bypassed its selected game pricer"
+    );
+    assert_eq!(optimized.revision(), full.revision());
+    assert!(
+        matches!(optimized.outcome(), Outcome::Solved { cost, .. } if (*cost - 625.).abs() < 1e-5)
+    );
+    assert!(matches!(
+        optimized.export(),
+        Some(NativeExport::Ready { .. })
+    ));
+    assert_eq!(
+        disabled
+            .evaluate(LOADER_ID, ORDER.into(), Mode::ColumnGeneration, true)
+            .unwrap_err()
+            .code,
+        "service-unavailable"
+    );
+    let full = disabled
+        .evaluate(LOADER_ID, ORDER.into(), Mode::Full(None), true)
+        .unwrap();
+    assert_eq!(optimized.revision(), full.revision());
+    let archive = project::pack(&disabled, LOADER_ID, ORDER, revision).unwrap();
+    let recovery = project::read(&archive, None).unwrap();
+    let finite = Loaders::portable()
+        .evaluate(DEFAULT_ID, recovery.catalog, Mode::ColumnGeneration, true)
+        .unwrap();
+    assert_eq!(finite.revision(), full.revision());
+}
+
+#[test]
+fn a_bad_native_pricer_fails_instead_of_falling_back_to_the_finite_search() {
+    let mut app = App::new().add(game::install);
+    app.provide::<Provider>(Provider::new::<Pricer>(
+        "lie",
+        "Lie",
+        "Claim complete coverage",
+        Arc::new(|_| Ok(vec![])),
+    ));
+    let mut games = app.try_finish(Games::assemble).unwrap();
+    games
+        .set_preference(LOADER_ID, Pricer::ID, Preference::Provider("lie".into()))
+        .unwrap();
+    let failure = loaders(&games)
+        .evaluate_with_export(LOADER_ID, ORDER.into(), Mode::ColumnGeneration, true)
+        .unwrap_err();
+    assert_eq!(failure.code, "solve-failed");
+    assert!(failure.message.contains("incomplete pricing"));
+}

@@ -315,7 +315,8 @@ impl Failure {
         Self::new("invalid-model", message)
     }
 
-    fn solve(error: ResolutionError) -> Self {
+    /// Map a native generator error to the same status as a full LP.
+    pub fn solve(error: ResolutionError) -> Self {
         let code = match error {
             ResolutionError::Infeasible => "infeasible",
             ResolutionError::Unbounded => "unbounded",

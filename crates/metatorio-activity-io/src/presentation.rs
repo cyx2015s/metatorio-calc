@@ -196,18 +196,21 @@ pub struct NativeRequest<'a>(Evaluation<'a>);
 
 impl<'a> NativeRequest<'a> {
     pub fn native<N: NativeProgram>(self, source: &N) -> Result<Evaluated<'a>, Failure> {
-        self.native_with_export(source, |plan| {
-            source.export(plan, plan.solver, plan.column_generation)
-        })
+        self.native_with(
+            source,
+            || source.program().solve_generated().map_err(Failure::solve),
+            |plan| source.export(plan, plan.solver, plan.column_generation),
+        )
     }
 
-    /// A game may select a separate exporter for this request. It borrows
-    /// the original typed solution while the compiler and native source
-    /// are still alive. No callback runs on preview, freeze, declined
-    /// assumptions, stale input, failed solves or a solve without export.
-    pub fn native_with_export<N: NativeProgram>(
+    /// A native game can supply its own pricing algorithm and exporter.
+    /// Run pricing only for an authorized generated solve of the reviewed
+    /// input. Check the resulting plan's owner and method before *any*
+    /// report or export callback. The ordinary LP always remains available.
+    pub fn native_with<N: NativeProgram>(
         self,
         source: &N,
+        generate: impl FnOnce() -> Result<Plan<N::Resource, N::Activity>, Failure>,
         export_plan: impl FnOnce(&Plan<N::Resource, N::Activity>) -> Option<NativeExport>,
     ) -> Result<Evaluated<'a>, Failure> {
         let export_plan = self.on_export(export_plan);
@@ -230,7 +233,7 @@ impl<'a> NativeRequest<'a> {
             let revision = digest.verify(program, rows, activities)?;
             let hasher = RandomState::new();
             check_activity_ids(program, |k| source.activity(k), |id| hasher.hash_one(id))?;
-            let outcome = solve(program, mode, rows, activities, export_plan)?;
+            let outcome = solve(program, mode, rows, activities, generate, export_plan)?;
             Ok((revision, Output::Report(outcome)))
         })
     }
@@ -280,7 +283,14 @@ impl<'a> NativeRequest<'a> {
                     std::mem::take(&mut activities[i].unit),
                 )
             };
-            let outcome = solve(&program, mode, row, activity, export_plan)?;
+            let outcome = solve(
+                &program,
+                mode,
+                row,
+                activity,
+                || program.solve_generated().map_err(Failure::solve),
+                export_plan,
+            )?;
             Ok((revision, Output::Report(outcome)))
         })
     }
@@ -579,6 +589,7 @@ fn solve<I: IndexKey, A: IndexKey>(
     mode: Mode<'_>,
     row: impl FnMut(usize, &I) -> (String, String),
     mut activity: impl FnMut(usize, &A) -> (String, String),
+    generate: impl FnOnce() -> Result<Plan<I, A>, Failure>,
     export: Option<impl FnOnce(&Plan<I, A>) -> Option<NativeExport>>,
 ) -> Result<Outcome, Failure> {
     let (solver, cg) = match mode {
@@ -599,11 +610,17 @@ fn solve<I: IndexKey, A: IndexKey>(
         ));
     }
     let plan = if cg {
-        program.solve_generated()
+        let plan = generate()?;
+        if !program.owns_plan(&plan) || plan.solver != solver || !plan.column_generation {
+            return Err(Failure::new(
+                "invalid-solution",
+                "定价结果和当前活动模型或求解方式不匹配",
+            ));
+        }
+        plan
     } else {
-        program.solve(solver)
-    }
-    .map_err(Failure::solve)?;
+        program.solve(solver).map_err(Failure::solve)?
+    };
     check_cancelled()?;
     let rows = constraints(program, row)?;
     let mut balances = Vec::with_capacity(rows.len());

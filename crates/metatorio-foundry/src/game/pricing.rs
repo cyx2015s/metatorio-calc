@@ -9,10 +9,13 @@ use ecs_app::App;
 use metatorio_games::{Capability, Games, Provider};
 use metatorio_solver::{
     CompensatedSum, Error, LpSolver,
-    activities::{PlanValues, Row},
+    activities::{Plan, PlanValues, Row},
     control::check_cancelled,
-    master::{Coverage, Generation, GenerationLimits, Offers, Phase, Prices, Pricing, Restricted},
-    matrix::{Bounds, RowId},
+    master::{
+        Coverage, FamilyId, Generated, Generation, GenerationLimits, Offers, Phase, Prices,
+        Pricing, Restricted,
+    },
+    matrix::{Bounds, ColumnId, RowId},
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -58,6 +61,17 @@ struct Rows {
 }
 
 impl Rows {
+    fn keys(&self) -> impl Iterator<Item = (Resource, RowId)> + '_ {
+        self.materials
+            .iter()
+            .map(|(item, &id)| (Resource::Material(item.clone()), id))
+            .chain(
+                self.networks
+                    .iter()
+                    .map(|(name, &id)| (Resource::Stress(name.clone()), id)),
+            )
+    }
+
     fn terms(&self, mix: Mixer<'_>) -> impl Iterator<Item = (RowId, f64)> {
         mix.terms(
             |item| self.materials[item],
@@ -194,6 +208,41 @@ impl Allocation<'_> {
     }
 }
 
+struct Run<'a> {
+    project: &'a Project,
+    result: Generated,
+    family: FamilyId,
+    imports: Vec<ColumnId>,
+    rows: Rows,
+    mixers: Vec<Mixer<'a>>,
+    excluded: Vec<Exclusion<'a>>,
+}
+
+impl crate::Compiled<'_> {
+    /// The native editor promises a specific, reviewed finite LP. Reuse
+    /// native search but verify its witness against precisely that LP
+    /// before publishing anything under the preview's revision.
+    pub fn generate_with(
+        &self,
+        pricer: &<Pricer as Capability>::Provider,
+        limits: GenerationLimits,
+    ) -> Result<Plan<Resource, Activity>, Error> {
+        let run = self.project.optimize(pricer, limits)?;
+        let imports = self
+            .project
+            .supplies
+            .iter()
+            .zip(run.imports)
+            .map(|(s, col)| (Activity::Import(s.item.clone()), col));
+        let mixes = run
+            .result
+            .columns(run.family)?
+            .map(|(key, col)| (Activity::Mix(run.mixers[key].machine.id.clone()), col));
+        self.program
+            .verify_generated(&run.result, run.rows.keys(), imports.chain(mixes))
+    }
+}
+
 impl Project {
     /// Explicit native optimization under the same steady-state assumptions as
     /// [Project::compile]. The portable editor and archive still use all columns.
@@ -204,6 +253,14 @@ impl Project {
         limits: GenerationLimits,
     ) -> Result<Allocation<'_>, Error> {
         let selected = games.select::<Pricer>(provider).map_err(Error::Str)?;
+        self.optimize(selected.provider, limits)?.allocation()
+    }
+
+    fn optimize(
+        &self,
+        provider: &<Pricer as Capability>::Provider,
+        limits: GenerationLimits,
+    ) -> Result<Run<'_>, Error> {
         let mut lp = Restricted::new();
         let mut rows = Rows::default();
         let networks = self
@@ -243,10 +300,33 @@ impl Project {
         let family = generation.register(Family {
             rows: &rows,
             mixers: &mixers,
-            provider: selected.provider,
+            provider,
             submitted: 0,
         });
         let result = generation.solve_with(limits)?;
+        Ok(Run {
+            project: self,
+            result,
+            family,
+            imports,
+            rows,
+            mixers,
+            excluded,
+        })
+    }
+}
+
+impl<'a> Run<'a> {
+    fn allocation(self) -> Result<Allocation<'a>, Error> {
+        let Self {
+            project,
+            result,
+            family,
+            imports,
+            rows,
+            mixers,
+            excluded,
+        } = self;
         let mut plan = PlanValues {
             solver: LpSolver::Highs,
             column_generation: true,
@@ -260,7 +340,7 @@ impl Project {
         // The master checked all native bounds. Reconstruct balances only
         // from used activities to report load and residuals in game units.
         let mut totals = vec![CompensatedSum::default(); rows.bounds.len()];
-        for (supply, column) in self.supplies.iter().zip(imports) {
+        for (supply, column) in project.supplies.iter().zip(imports) {
             let x = result.point.value(column)?;
             if x != 0. {
                 totals[rows.materials[&supply.item].index()].add(x);
@@ -282,15 +362,7 @@ impl Project {
         if plan.amounts.values().any(|&x| x < 0.) {
             return Err(Error::Other("negative foundry activity in master solution"));
         }
-        let materials = rows
-            .materials
-            .into_iter()
-            .map(|(item, i)| (Resource::Material(item), i));
-        let networks = rows
-            .networks
-            .into_iter()
-            .map(|(id, i)| (Resource::Stress(id), i));
-        for (key, row) in materials.chain(networks) {
+        for (key, row) in rows.keys() {
             let i = row.index();
             let total = totals[i].value();
             if !total.is_finite() {
@@ -300,7 +372,7 @@ impl Project {
             plan.totals.insert(key, total);
         }
         Ok(Allocation {
-            project: self,
+            project,
             plan,
             excluded,
         })

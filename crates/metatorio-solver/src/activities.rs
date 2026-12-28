@@ -17,6 +17,8 @@ use std::sync::Arc;
 #[cfg(feature = "highs")]
 mod generation;
 #[cfg(feature = "highs")]
+mod witness;
+#[cfg(feature = "highs")]
 pub use generation::GenerationLimits;
 mod reduction;
 mod units;
@@ -515,6 +517,16 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
     /// Re-evaluate the dual inequalities on all columns, in the same row
     /// basis as the duals. The independent primal check uses both bases.
     fn verify_prices(&self, prices: &[f64], cost: f64) -> Result<(), Error> {
+        self.verify_dual(prices, cost, self.reduced.as_deref())
+    }
+
+    fn verify_dual(
+        &self,
+        prices: &[f64],
+        cost: f64,
+        basis: Option<&reduction::Reduced>,
+    ) -> Result<(), Error> {
+        let columns = basis.map_or(&*self.columns, |reduced| &reduced.columns);
         if prices.len() != self.rows.len() {
             return Err(Error::Other("incomplete activity dual"));
         }
@@ -528,7 +540,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
             {
                 return Err(Error::Other("invalid activity row dual"));
             }
-            let rhs = self.solver_row(i).rhs();
+            let rhs = basis.map_or(*bound, |reduced| reduced.rows[i]).rhs();
             dual.add(price * rhs);
             gross += (price * rhs).abs();
         }
@@ -544,11 +556,10 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
             if i % 4096 == 0 {
                 crate::control::check_cancelled().map_err(Error::Str)?;
             }
-            let rc = self.reduced_cost(i, self.solver_columns(), prices, Phase::Cost)?;
+            let rc = self.reduced_cost(i, columns, prices, Phase::Cost)?;
             let tol = 1e-9 / self.cost_scale / self.column_unit(i);
             if rc < -tol {
-                let volume = self
-                    .solver_columns()
+                let volume = columns
                     .terms(i)
                     .iter()
                     .map(|&(j, a)| (a * prices[j]).abs())
@@ -575,25 +586,47 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
         solver: LpSolver,
         column_generation: bool,
     ) -> Result<Plan<I, A>, Error> {
+        self.verify_primal(
+            cost / self.quantity_scale / self.cost_scale,
+            values.into_iter().map(|(i, raw)| {
+                if raw < -1e-7 {
+                    return Err(Error::Other("negative activity amount"));
+                }
+                Ok((i, raw * self.column_unit(i) / self.quantity_scale))
+            }),
+            submitted,
+            pricing_passes,
+            solver,
+            column_generation,
+        )
+    }
+
+    /// Check the real variables in original units against both the declared
+    /// rows and any equivalent, better conditioned basis used internally.
+    fn verify_primal(
+        &self,
+        cost: f64,
+        values: impl IntoIterator<Item = Result<(usize, f64), Error>>,
+        submitted: usize,
+        pricing_passes: usize,
+        solver: LpSolver,
+        column_generation: bool,
+    ) -> Result<Plan<I, A>, Error> {
         let mut totals = vec![Sum::default(); self.rows.len()];
         let mut gross = vec![0.; self.rows.len()];
         let mut amounts = Sparse::default();
         let mut max_violation = 0_f64;
         let mut objective = Sum::default();
         let mut gross_cost = 0.;
-        let cost = cost / self.quantity_scale / self.cost_scale;
-        for (n, (i, raw)) in values.into_iter().enumerate() {
+        for (n, value) in values.into_iter().enumerate() {
             if n.is_multiple_of(4096) {
                 crate::control::check_cancelled().map_err(Error::Str)?;
             }
-            let x = raw * self.column_unit(i) / self.quantity_scale;
+            let (i, x) = value?;
             if !x.is_finite() {
                 return Err(Error::Other("non-finite activity amount"));
             }
             max_violation = max_violation.max(-x);
-            if raw < -1e-7 {
-                return Err(Error::Other("negative activity amount"));
-            }
             // Some interior-point backends return tiny negative values at a
             // bound. Revalidate rows and cost with these values projected to 0.
             if x <= 0. || i >= self.keys.len() {
