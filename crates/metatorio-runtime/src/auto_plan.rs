@@ -297,6 +297,7 @@ pub(crate) fn prepare_candidates<'a>(
         mut inputs,
     } = source;
     let mut environment = SurfaceEnvironment::new(store, options, generator);
+    environment.exclusions = inputs.exclusions.clone();
     // A pinned user outlet may have no corresponding prototype temperature.
     // It must be visible before building the fixed columns or quoting recipes.
     inputs.observe_retained(ctx);
@@ -414,9 +415,11 @@ fn enumerate_tiles(
             environment,
             store.group(PrototypeGroup::Entity),
             |machine| {
-                rate(machine).is_some() && entity_available(store, machine, options, environment)
+                let speed = rate(machine)?;
+                entity_available(store, machine, options, environment).then_some(speed)
             },
-            |machine| rate(machine).unwrap_or_default(),
+            // A pump has exactly one configuration per tile and grade.
+            |_| false,
         );
         environment.fixed_search.record(&record.name, omitted);
         for machine in machines {
@@ -481,6 +484,7 @@ fn enumerate_tiles(
 /// 同一次枚举共享地形闭包，避免为每个机器/配方重复计算铺地可达性。
 pub(crate) struct SurfaceEnvironment<'a> {
     generator: &'a dyn candidates::Generator,
+    exclusions: existing::Exclusions<'a>,
     fuels: fluids::FuelCatalog,
     machine_preferences: Vec<IdWithQuality>,
     pub(crate) fixed_search: CandidateCoverage,
@@ -553,6 +557,7 @@ impl<'a> SurfaceEnvironment<'a> {
             });
         Self {
             generator: &candidates::Ranked,
+            exclusions: Default::default(),
             fuels: Default::default(),
             machine_preferences: Vec::new(),
             fixed_search: Default::default(),
@@ -719,27 +724,47 @@ fn pick_machines<'a>(
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
     records: impl Iterator<Item = PrototypeRecord<'a>>,
-    matches: impl Fn(PrototypeRecord<'a>) -> bool,
-    score: impl Fn(PrototypeRecord<'a>) -> f64,
+    score: impl Fn(PrototypeRecord<'a>) -> Option<f64>,
+    has_other_configuration: impl Fn(IdWithQuality) -> bool,
 ) -> (Vec<IdWithQuality>, Option<OmittedMachine<'a>>) {
     let mut candidates: Vec<_> = records
-        .filter(|&record| matches(record))
-        .map(|record| candidates::Machine {
-            record,
-            score: score(record),
+        .filter_map(|record| {
+            Some(candidates::Machine {
+                record,
+                score: score(record)?,
+            })
         })
         .collect();
+    let blocked = |id: &str, quality: &str| environment.exclusions.affects(operation, id, quality);
     let mut out: Vec<IdWithQuality> = Vec::new();
-    let available = candidates.len();
+    let before = candidates.len();
     for pref in &environment.machine_preferences {
-        if let Some(index) = candidates.iter().position(|m| m.record.name == pref.id) {
-            candidates.remove(index);
-        } else if !out.iter().any(|m| m.id == pref.id) {
+        let index = candidates.iter().position(|m| m.record.name == pref.id);
+        if index.is_none() && !out.iter().any(|m| m.id == pref.id) {
             continue;
+        }
+        if blocked(&pref.id, &pref.quality) && !has_other_configuration(pref.clone()) {
+            continue;
+        }
+        if let Some(index) = index {
+            candidates.remove(index);
         }
         out.push(pref.clone());
     }
-    let preferred = available - candidates.len();
+    let preferred = before - candidates.len();
+    let major = quality_name(context, options.major_quality);
+    // An excluded physical family cannot occupy a preferred or ranked slot.
+    // A rejected preference of a different grade must not disqualify this one.
+    candidates.retain(|m| {
+        let id = &m.record.name;
+        !blocked(id, &major)
+            || (!environment
+                .machine_preferences
+                .iter()
+                .any(|p| p.id == *id && p.quality == major)
+                && has_other_configuration(IdWithQuality::new(id.clone(), major.clone())))
+    });
+    let available = preferred + candidates.len();
     let remaining = options
         .alternative_count
         .max(1)
@@ -762,12 +787,12 @@ fn pick_machines<'a>(
         selected: preferred + remaining,
         available,
     });
-    out.extend(candidates.into_iter().take(remaining).map(|m| {
-        IdWithQuality::new(
-            m.record.name.clone(),
-            quality_name(context, options.major_quality),
-        )
-    }));
+    out.extend(
+        candidates
+            .into_iter()
+            .take(remaining)
+            .map(|m| IdWithQuality::new(m.record.name.clone(), major.clone())),
+    );
     (out, omitted)
 }
 

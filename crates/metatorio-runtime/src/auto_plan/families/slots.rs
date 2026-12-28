@@ -73,6 +73,18 @@ impl Load<'_> {
         self.runs.last().map(|run| (self.filled, run.index))
     }
 
+    /// A legacy module list can repeat an ID. For existence checks take
+    /// the earliest admissible index of each physical module. All suffixes
+    /// possible at a later equal ID are also possible at that first index.
+    /// The caller has already pruned noncanonical parents.
+    pub(super) fn first_extension(self, allowed: &[IdWithQuality]) -> bool {
+        let Some((last, prefix)) = self.runs.split_last() else {
+            return true;
+        };
+        let start = prefix.last().map_or(0, |run| run.index);
+        last.copies > 1 || !allowed[start..last.index].contains(&allowed[last.index])
+    }
+
     pub fn may_contain(self, allowed: &[IdWithQuality], disabled: &[IdWithQuality]) -> bool {
         disabled.len() >= self.filled && self.matches(allowed, &disabled[..self.filled])
     }
@@ -251,6 +263,27 @@ mod tests {
 
     fn catalogue(n: usize) -> Vec<IdWithQuality> {
         (0..n).map(|i| IdWithQuality::from(i.to_string())).collect()
+    }
+
+    #[test]
+    fn availability_visits_every_physical_load_once_even_with_repeated_module_ids() {
+        // A legacy duplicate cannot simply be removed from the catalogue:
+        // both [a,b] and [b,a] are physical layouts with independent exclusions.
+        let allowed = ["a", "b", "a", "b", "b", "c", "a"].map(IdWithQuality::from);
+        let slots = Slots::new(allowed.len(), 5);
+        let mut expected = HashSet::new();
+        slots.visit(&[], |_, load| {
+            expected.insert(load.materialize(&allowed));
+            true
+        });
+        slots.walk(&[], |_, load| {
+            if !load.first_extension(&allowed) {
+                return Walk::SkipExtensions;
+            }
+            assert!(expected.remove(&load.materialize(&allowed)));
+            Walk::Continue
+        });
+        assert!(expected.is_empty());
     }
 
     #[test]

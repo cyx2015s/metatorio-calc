@@ -21,6 +21,8 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+#[path = "pricing_extensions/machine_rank.rs"]
+mod machine_rank;
 #[path = "pricing_extensions/planning.rs"]
 mod planning;
 

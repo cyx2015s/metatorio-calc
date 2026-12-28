@@ -85,18 +85,39 @@ impl Family<'_> {
     }
 
     /// Stop early once all the requested thermal outputs are witnessed.
-    pub(crate) fn visit_candidates(&self, ctx: &Context, mut next: impl FnMut(Mechanic) -> bool) {
+    pub(crate) fn visit_candidates(&self, ctx: &Context, next: impl FnMut(Mechanic) -> bool) {
+        self.walk_candidates(ctx, false, next);
+    }
+
+    /// Inspect at most the matching disabled physical rows and one witness,
+    /// even when the whole product is too large to count or index. No
+    /// equality of effects is sufficient here: the actual module IDs matter.
+    fn available(&self, ctx: &Context, exclusions: &existing::Exclusions<'_>) -> bool {
+        let mut found = false;
+        self.walk_candidates(ctx, true, |row| {
+            found = exclusions.find(&row).is_none();
+            !found
+        });
+        found
+    }
+
+    fn walk_candidates(&self, ctx: &Context, unique: bool, mut next: impl FnMut(Mechanic) -> bool) {
         // Keep enumeration order stable: modules, quality, beacons.
-        self.slots.visit(&[], |i, choice| {
-            if i % 256 == 0 && metatorio_tasks::check_cancelled().is_err() {
-                return false;
+        let mut visited = 0usize;
+        self.slots.walk(&[], |_, choice| {
+            if visited.is_multiple_of(256) && metatorio_tasks::check_cancelled().is_err() {
+                return Walk::Stop;
+            }
+            visited += 1;
+            if unique && !choice.first_extension(&self.allowed_modules) {
+                return Walk::SkipExtensions;
             }
             let modules = choice.materialize(&self.allowed_modules);
             for q in 0..self.qualities {
                 for beacons in &self.beacons {
                     for (i, fuel) in self.fuels.iter().enumerate() {
                         if i > 0 && i % 256 == 0 && metatorio_tasks::check_cancelled().is_err() {
-                            return false;
+                            return Walk::Stop;
                         }
                         let module_config = ModuleConfig {
                             modules: modules.clone(),
@@ -108,23 +129,23 @@ impl Family<'_> {
                             fuel.as_deref().cloned(),
                         );
                         if !next(mechanic) {
-                            return false;
+                            return Walk::Stop;
                         }
                     }
                 }
             }
-            true
+            Walk::Continue
         });
     }
 }
 
 /// Apply all availability/compatibility checks before multiplying by slot
 /// combinations. Both planning paths check unlocks once per buildable recipe.
-pub(crate) fn visit_families(
-    store: &PrototypeStore,
+pub(crate) fn visit_families<'a>(
+    store: &'a PrototypeStore,
     ctx: &Context,
     options: &EnumerateOptions,
-    environment: &SurfaceEnvironment,
+    environment: &'a SurfaceEnvironment,
     accessibility: Option<&Accessibility>,
     mut visit: impl FnMut(Family<'_>),
 ) -> usize {
@@ -140,11 +161,7 @@ pub(crate) fn visit_families(
         .filter(|id| equipment.is_none_or(|a| !a.module_locked(&id.id)))
         .filter_map(|id| Some((id, store.item(&id.id)?.component::<ModuleComponent>()?)))
         .collect();
-    let mut emit = |name: &str,
-                    machine: IdWithQuality,
-                    operation: Operation<'_>,
-                    qualities,
-                    omitted: Option<OmittedMachine<'_>>| {
+    let family = |name: &'a str, machine: IdWithQuality, operation: Operation<'a>, qualities| {
         use metatorio_core::modules::ModuleHost;
         let (host, recipe) = match operation {
             Operation::Recipe { recipe, machine } => {
@@ -170,7 +187,7 @@ pub(crate) fn visit_families(
             recipe,
             receiver.is_none_or(|r| r.uses_beacon_effects),
         );
-        visit(Family {
+        Family {
             name,
             fuels: environment.fuels.choices(&machine.id),
             machine,
@@ -179,8 +196,8 @@ pub(crate) fn visit_families(
             allowed_modules,
             beacons,
             slots,
-            omitted,
-        });
+            omitted: None,
+        }
     };
     let crafters: Vec<_> = store
         .group(PrototypeGroup::Entity)
@@ -226,45 +243,50 @@ pub(crate) fn visit_families(
             }
             continue;
         }
+        let craft = |id: IdWithQuality| {
+            let machine = store
+                .entity(&id.id)?
+                .component::<CraftingMachineComponent>()?;
+            Some(family(
+                &record.identity().name,
+                id,
+                Operation::Recipe { recipe, machine },
+                qualities,
+            ))
+        };
         let (machines, mut omitted) = pick_machines(
             ctx,
             record,
             options,
             environment,
             crafters.iter().copied(),
-            |r| r.candidate_for_recipe(&record.name, recipe).is_some(),
             |r| {
-                r.component::<CraftingMachineComponent>()
-                    .zip(r.component::<EntityComponent>())
-                    .map(|(m, e)| {
-                        let slots = crate::prototype::effective_module_slots(
-                            store,
-                            &r.name,
-                            &major_quality,
-                        );
-                        crafter_score(
-                            m,
-                            Some(e),
-                            slots,
-                            recipe,
-                            store.scripted_beacon_effect(&r.name),
-                        )
-                    })
-                    .unwrap_or(0.)
+                let m = r.candidate_for_recipe(&record.name, recipe)?;
+                Some(
+                    r.component::<EntityComponent>()
+                        .map(|e| {
+                            let slots = crate::prototype::effective_module_slots(
+                                store,
+                                &r.name,
+                                &major_quality,
+                            );
+                            crafter_score(
+                                m,
+                                Some(e),
+                                slots,
+                                recipe,
+                                store.scripted_beacon_effect(&r.name),
+                            )
+                        })
+                        .unwrap_or(0.),
+                )
             },
+            |id| craft(id).is_some_and(|f| f.available(ctx, &environment.exclusions)),
         );
         for id in machines {
-            if let Some(machine) = store
-                .entity(&id.id)
-                .and_then(|r| r.component::<CraftingMachineComponent>())
-            {
-                emit(
-                    &record.name,
-                    id,
-                    Operation::Recipe { recipe, machine },
-                    qualities,
-                    omitted.take(),
-                );
+            if let Some(mut f) = craft(id) {
+                f.omitted = omitted.take();
+                visit(f);
             }
         }
     }
@@ -283,6 +305,15 @@ pub(crate) fn visit_families(
         let Some(resource) = record.component::<ResourceEntityComponent>() else {
             continue;
         };
+        let drill = |id: IdWithQuality| {
+            let machine = store.entity(&id.id)?.component::<MiningDrillComponent>()?;
+            Some(family(
+                &record.identity().name,
+                id,
+                Operation::Mining(machine),
+                1,
+            ))
+        };
         let (machines, mut omitted) = pick_machines(
             ctx,
             record,
@@ -290,37 +321,32 @@ pub(crate) fn visit_families(
             environment,
             store.group(PrototypeGroup::Entity),
             |r| {
-                r.component::<MiningDrillComponent>()
-                    .is_some_and(|m| m.supports_resource(resource) == Some(true))
-                    && entity_available(store, r, options, environment)
-                    && !environment.fuels.choices(&r.name).is_empty()
+                let m = r.component::<MiningDrillComponent>()?;
+                if m.supports_resource(resource) != Some(true)
+                    || !entity_available(store, r, options, environment)
+                    || environment.fuels.choices(&r.name).is_empty()
+                {
+                    return None;
+                }
+                Some(
+                    r.component::<EntityComponent>()
+                        .map(|e| {
+                            let slots = crate::prototype::effective_module_slots(
+                                store,
+                                &r.name,
+                                &major_quality,
+                            );
+                            miner_score(m, Some(e), slots)
+                        })
+                        .unwrap_or(0.),
+                )
             },
-            |r| {
-                r.component::<MiningDrillComponent>()
-                    .zip(r.component::<EntityComponent>())
-                    .map(|(m, e)| {
-                        let slots = crate::prototype::effective_module_slots(
-                            store,
-                            &r.name,
-                            &major_quality,
-                        );
-                        miner_score(m, Some(e), slots)
-                    })
-                    .unwrap_or(0.)
-            },
+            |id| drill(id).is_some_and(|f| f.available(ctx, &environment.exclusions)),
         );
         for id in machines {
-            if let Some(machine) = store
-                .entity(&id.id)
-                .and_then(|r| r.component::<MiningDrillComponent>())
-            {
-                emit(
-                    &record.name,
-                    id,
-                    Operation::Mining(machine),
-                    1,
-                    omitted.take(),
-                );
+            if let Some(mut f) = drill(id) {
+                f.omitted = omitted.take();
+                visit(f);
             }
         }
     }

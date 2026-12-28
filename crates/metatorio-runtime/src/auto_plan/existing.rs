@@ -6,6 +6,61 @@ use metatorio_core::mechanic::{MechanicComponents, MechanicKind};
 use std::collections::HashMap;
 
 use metatorio_core::{IdWithQuality, LocatedMechanic, Location, Mechanic};
+use metatorio_data::store::{PrototypeGroup, PrototypeRecord};
+
+// Ranking and fuel discovery can run while the site's thermal grades are
+// growing. Share only the immutable membership index, not the mutable grades.
+#[derive(Clone, Default)]
+pub(super) struct Exclusions<'a>(Option<std::sync::Arc<Blocked<'a>>>);
+
+struct Blocked<'a> {
+    rows: Index<'a, Mechanic>,
+    families: std::collections::HashSet<(PrototypeGroup, &'a str, &'a str, &'a str)>,
+}
+
+impl<'a> Exclusions<'a> {
+    pub(super) fn new(rows: Index<'a, Mechanic>, disabled: &[&'a Mechanic]) -> Self {
+        if disabled.is_empty() {
+            return Self::default();
+        }
+        let families = disabled
+            .iter()
+            .filter_map(|&row| {
+                // A family always admits empty slots and no beacons. Without a
+                // disabled bare variant it cannot possibly be fully excluded.
+                let (group, operation, machine) = match row {
+                    Mechanic::Recipe(r) if r.module_config == Default::default() => {
+                        (PrototypeGroup::Recipe, &r.recipe.id, &r.machine)
+                    }
+                    Mechanic::Mining(m) if m.module_config == Default::default() => {
+                        (PrototypeGroup::Entity, &m.resource, &m.machine)
+                    }
+                    Mechanic::TileExtract(t) => (PrototypeGroup::Tile, &t.tile, &t.machine),
+                    _ => return None,
+                };
+                Some((
+                    group,
+                    operation.as_str(),
+                    machine.id.as_str(),
+                    machine.quality.as_str(),
+                ))
+            })
+            .collect();
+        Self(Some(std::sync::Arc::new(Blocked { rows, families })))
+    }
+
+    pub(super) fn find(&self, row: &Mechanic) -> Option<usize> {
+        self.0.as_ref()?.rows.find(row)
+    }
+
+    pub(super) fn affects(&self, op: PrototypeRecord<'_>, machine: &str, quality: &str) -> bool {
+        self.0.as_ref().is_some_and(|blocked| {
+            blocked
+                .families
+                .contains(&(op.group, op.name.as_str(), machine, quality))
+        })
+    }
+}
 
 #[derive(PartialEq, Eq, Hash)]
 pub(crate) enum Bucket<'a> {

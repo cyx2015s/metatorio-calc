@@ -32,7 +32,7 @@ pub(crate) struct LocalInputs<'a> {
     disabled: Vec<&'a Mechanic>,
     // Exact membership for physical enumeration. The ordered slice above
     // also feeds the inverse mapping to compact effect classes.
-    exclusions: super::existing::Index<'a, Mechanic>,
+    pub(super) exclusions: super::existing::Exclusions<'a>,
 }
 
 impl<'a> LocalInputs<'a> {
@@ -94,13 +94,15 @@ impl<'a> LocalInputs<'a> {
         rows: impl Iterator<Item = (bool, &'a Mechanic)>,
     ) -> Self {
         let mut local = Self::new(balances, std::iter::empty());
+        let mut excluded = super::existing::Index::new();
         for (enabled, mechanic) in rows {
             if enabled {
                 local.retained.push(mechanic);
-            } else if local.exclusions.insert(mechanic) == local.disabled.len() {
+            } else if excluded.insert(mechanic) == local.disabled.len() {
                 local.disabled.push(mechanic);
             }
         }
+        local.exclusions = super::existing::Exclusions::new(excluded, &local.disabled);
         local
     }
 
