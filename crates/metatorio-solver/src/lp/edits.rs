@@ -1,7 +1,7 @@
 //! Reuse a HiGHS model only for numerically identical constraint matrices and bounds.
 //! A native Model is !Send. Keep it on one worker even when successive edit
 //! snapshots run on different blocking threads.
-use super::{ParsedRow, ResolutionError, VariableDefinition, good_lp_backend};
+use super::{ParsedRow, ResolutionError, VariableDefinition, backend, native};
 use crate::control::{CancellationToken, check_cancelled, current_token};
 use highs::Model;
 use std::sync::{Mutex, mpsc};
@@ -32,7 +32,7 @@ impl Matrix {
     fn build(&self) -> Result<Model, ResolutionError> {
         // Empty rows are handled on the ordinary path, so native indices match.
         debug_assert!(self.rows.iter().all(|r| !r.terms.is_empty()));
-        good_lp_backend::highs_model(&self.defs, &self.objective, &self.rows)
+        backend::highs_model(&self.defs, &self.objective, &self.rows)
     }
 
     fn update(&self, old: &Self, mut model: Model) -> Option<Model> {
@@ -53,6 +53,7 @@ impl Matrix {
             } else {
                 f64::NEG_INFINITY
             };
+            native::bounds("row", index, VariableDefinition::new(lower, b.rhs)).ok()?;
             let row = index.try_into().ok()?;
             // SAFETY: exclusive, live model; row counts and order were checked
             // above. A failed partial update discards this entire model.
@@ -66,6 +67,7 @@ impl Matrix {
             if cost == previous {
                 continue;
             }
+            native::cost(column, cost).ok()?;
             let column = column.try_into().ok()?;
             // SAFETY: variable indices were validated before dispatch. The
             // matching definitions preserve the native column numbering.
@@ -84,7 +86,7 @@ impl Matrix {
     }
 
     fn cold(&self) -> Result<Output, ResolutionError> {
-        let values = good_lp_backend::solve(
+        let values = backend::solve(
             super::LpSolver::Highs,
             &self.defs,
             &self.objective,
@@ -114,7 +116,7 @@ impl EditSession {
         check_cancelled().map_err(ResolutionError::Str)?;
         // SAFETY: this worker exclusively owns the idle model.
         unsafe { highs_sys::Highs_zeroAllClocks(model.as_ptr()) };
-        let solved = good_lp_backend::highs_optimum(model)?;
+        let solved = backend::highs_optimum(model)?;
         let values = solved.get_solution().columns().to_vec();
         Ok((values, Model::from(solved)))
     }
@@ -154,7 +156,10 @@ impl EditSession {
                 *cached = Some((next, model));
                 Ok(out)
             }
-            // Confirm failed warm solves with independent presolve.
+            // Reconfirm failed warm solves independently. A cold matrix
+            // that needs a change of column units must not enter the cache:
+            // its basis and update coordinates differ from this edit.
+            Err(ResolutionError::UnsupportedModel(_)) => next.cold(),
             Err(_) if reused => next.cold(),
             Err(error) => Err(error),
         }

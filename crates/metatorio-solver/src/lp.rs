@@ -1,10 +1,10 @@
 //! Backend adapters for the canonical sparse matrix.
 //!
-//! 保留所选后端的不可行、无界和中断状态。HiGHS 的最优点在交付前复核原始约束。
-//! 仅当最优点缺少可用的生产见证时，尝试按同一 LP 的新单位复算并重新检查。
-use crate::lp_model::{
-    Constraint, Expression, ProblemVariables, ResolutionError, Variable, VariableDefinition,
-};
+//! 保留所选后端的不可行、无界和中断状态。HiGHS 装载时检查可表示性，
+//! 交付最优点前再按调用者的单位复核约束。
+#[cfg(any(feature = "clarabel", feature = "highs", feature = "microlp"))]
+use crate::lp_model::VariableDefinition;
+use crate::lp_model::{Constraint, Expression, ProblemVariables, ResolutionError, Variable};
 use crate::lp_solver::LpSolver;
 use crate::matrix::{Matrix, Space};
 
@@ -12,6 +12,8 @@ use crate::matrix::{Matrix, Space};
 mod bound_scale;
 #[cfg(feature = "clarabel")]
 mod closed;
+#[cfg(feature = "highs")]
+pub(crate) mod native;
 #[cfg(any(feature = "highs", feature = "microlp"))]
 mod witness;
 #[cfg(feature = "highs")]
@@ -71,18 +73,18 @@ pub(crate) struct ParsedRow {
 }
 
 #[cfg(any(feature = "clarabel", feature = "highs", feature = "microlp"))]
-mod good_lp_backend {
+mod backend {
     use super::*;
     #[cfg(feature = "microlp")]
     use good_lp::Solution;
+    #[cfg(any(feature = "microlp", feature = "clarabel"))]
     use good_lp::SolverModel;
     #[cfg(feature = "clarabel")]
     use good_lp::solvers::clarabel::clarabel;
-    #[cfg(feature = "highs")]
-    use good_lp::solvers::highs::highs;
     #[cfg(feature = "microlp")]
     use good_lp::solvers::microlp::microlp;
 
+    #[cfg(any(feature = "microlp", feature = "clarabel"))]
     /// 由解析后的 LP 构建出的 good_lp 问题。
     pub(super) struct BuiltProblem {
         pub(super) variables: good_lp::ProblemVariables,
@@ -95,32 +97,21 @@ mod good_lp_backend {
         pub(super) trivially_infeasible: bool,
     }
 
+    #[cfg(any(feature = "microlp", feature = "clarabel"))]
     pub(super) fn build_problem(
         defs: &[VariableDefinition],
         objective: &[(usize, f64)],
         rows: &[ParsedRow],
-        units: Option<&[f64]>,
-        block_factors: Option<&[f64]>,
     ) -> BuiltProblem {
-        let factor = |i: usize| block_factors.map_or(1., |f| f[i]);
         let mut variables = good_lp::ProblemVariables::new();
         let vars_in_order: Vec<_> = defs
             .iter()
-            .enumerate()
-            .map(|(i, d)| {
-                variables.add(
-                    good_lp::variable()
-                        .min(d.get_min() * factor(i))
-                        .max(d.get_max() * factor(i)),
-                )
-            })
+            .map(|d| variables.add(good_lp::variable().min(d.get_min()).max(d.get_max())))
             .collect();
         let fold = |terms: &[(usize, f64)]| -> good_lp::Expression {
             terms
                 .iter()
-                .map(|&(index, coeff)| {
-                    vars_in_order[index] * (coeff * units.map_or(1., |u| u[index]))
-                })
+                .map(|&(index, coeff)| vars_in_order[index] * coeff)
                 .fold(good_lp::Expression::from(0.0), |acc, term| acc + term)
         };
         let objective_expr = fold(objective);
@@ -134,7 +125,7 @@ mod good_lp_backend {
                 continue;
             }
             let expr = fold(&row.terms);
-            let rhs = row.rhs * factor(row.terms[0].0);
+            let rhs = row.rhs;
             let constraint = if row.is_equality {
                 expr.eq(rhs)
             } else {
@@ -177,18 +168,7 @@ mod good_lp_backend {
         scale: BoundScale,
         block_factors: Option<&[f64]>,
     ) -> Result<highs::Model, ResolutionError> {
-        let full = build_problem(defs, objective, rows, units, block_factors);
-        if full.trivially_infeasible {
-            return Err(ResolutionError::Infeasible);
-        }
-        let mut model = full
-            .variables
-            .minimise(full.objective)
-            .using(highs)
-            .with_all(full.constraints)
-            .try_into_inner()
-            .map_err(map_error)?;
-        model.make_quiet();
+        let mut model = native::model(defs, objective, rows, units, block_factors)?;
         scale.apply(&mut model)?;
         if block_factors.is_some() && scale.exponent() == 0 {
             model
@@ -200,26 +180,53 @@ mod good_lp_backend {
         Ok(model)
     }
 
-    /// Only a reported optimum with an invalid physical witness is
-    /// retried. An infeasible, unbounded or interrupted LP stays so.
+    /// Adapt the units of an otherwise unrepresentable column before
+    /// solving. Never reinterpret an infeasible, unbounded or interrupted
+    /// solve as a request for different units.
     #[cfg(feature = "highs")]
     pub(super) fn checked_highs(
         defs: &[VariableDefinition],
         objective: &[(usize, f64)],
         rows: &[ParsedRow],
-        units: Option<&[f64]>,
         manual_scaling: bool,
         activity: bool,
     ) -> Result<(Vec<f64>, highs::Solution), ResolutionError> {
+        let mut units =
+            manual_scaling.then(|| bound_scale::manual_column_units(defs, rows, objective));
+        let mut adapted = false;
         let mut scale = BoundScale::for_lp(defs, rows);
         let mut invalid = None;
         let mut skip_presolve = manual_scaling;
         let mut blocks: Option<Vec<f64>> = None;
         loop {
             crate::control::check_cancelled().map_err(ResolutionError::Str)?;
-            let mut model =
-                highs_model_in_units(defs, objective, rows, units, scale, blocks.as_deref())?;
-            if activity {
+            let mut model = match highs_model_in_units(
+                defs,
+                objective,
+                rows,
+                units.as_deref(),
+                scale,
+                blocks.as_deref(),
+            ) {
+                Err(reason @ ResolutionError::UnsupportedModel(_)) if !adapted && !activity => {
+                    let Some(u) = native::larger_units(defs.len(), objective, rows)? else {
+                        return Err(reason);
+                    };
+                    scale = BoundScale::for_bounds(
+                        rows.iter().map(|r| r.rhs).chain(
+                            defs.iter()
+                                .zip(&u)
+                                .flat_map(|(b, &k)| [b.lower / k, b.upper / k]),
+                        ),
+                    );
+                    units = Some(u);
+                    blocks = None;
+                    adapted = true;
+                    continue;
+                }
+                other => other?,
+            };
+            if activity || adapted {
                 set_activity_tolerances(&mut model)?;
             }
             if manual_scaling {
@@ -252,7 +259,8 @@ mod good_lp_backend {
             // Activity programs have their own validation in native units
             // including reduced costs and the dual gap.
             if !activity
-                && let Err(error) = witness::certify(defs, rows, &mut values, units, objective)
+                && let Err(error) =
+                    witness::certify(defs, rows, &mut values, units.as_deref(), objective)
             {
                 if invalid.is_some() {
                     return Err(error);
@@ -270,6 +278,11 @@ mod good_lp_backend {
                 }
                 invalid = Some(error);
                 continue;
+            }
+            if let Some(units) = units {
+                for (v, u) in values.iter_mut().zip(units) {
+                    *v *= u;
+                }
             }
             return Ok((values, point));
         }
@@ -299,7 +312,7 @@ mod good_lp_backend {
         objective: &[(usize, f64)],
         rows: &[ParsedRow],
     ) -> Result<Vec<f64>, ResolutionError> {
-        let full = build_problem(defs, objective, rows, None, None);
+        let full = build_problem(defs, objective, rows);
         if full.trivially_infeasible {
             return Err(ResolutionError::Infeasible);
         }
@@ -327,7 +340,7 @@ mod good_lp_backend {
         prices: Option<&mut Vec<f64>>,
     ) -> Result<Vec<f64>, ResolutionError> {
         use ::clarabel::solver::SolverStatus;
-        let full = build_problem(defs, objective, rows, None, None);
+        let full = build_problem(defs, objective, rows);
         if full.trivially_infeasible {
             return Err(ResolutionError::Infeasible);
         }
@@ -432,6 +445,7 @@ mod good_lp_backend {
         }
     }
 
+    #[cfg(any(feature = "microlp", feature = "clarabel"))]
     pub(super) fn map_error(error: good_lp::ResolutionError) -> ResolutionError {
         match error {
             good_lp::ResolutionError::Infeasible => ResolutionError::Infeasible,
@@ -456,7 +470,7 @@ mod good_lp_backend {
             }
             LpSolver::Highs => {
                 #[cfg(feature = "highs")]
-                return Ok(checked_highs(defs, objective, rows, None, false, false)?.0);
+                return Ok(checked_highs(defs, objective, rows, false, false)?.0);
                 #[cfg(not(feature = "highs"))]
                 return Err(ResolutionError::Str(solver.unavailable_reason()));
             }
@@ -551,8 +565,8 @@ pub(crate) struct ActivityPoint {
     pub prices: Option<Vec<f64>>,
 }
 
-/// Only for compiled finite activity sets, whose row units we control.
-/// Keep existing Factorio numerical settings and warm starts independent.
+/// Applied after model creation. This cannot rescue coefficients lost at
+/// import. Use only for conditioned matrices, not ordinary warm starts.
 #[cfg(feature = "highs")]
 pub(crate) fn set_activity_tolerances(model: &mut highs::Model) -> Result<(), ResolutionError> {
     model
@@ -577,7 +591,7 @@ impl PreparedLp {
         #[cfg(feature = "clarabel")]
         if self.solver == LpSolver::Clarabel {
             let mut prices = Vec::with_capacity(self.rows.len());
-            let values = good_lp_backend::solve_clarabel(
+            let values = backend::solve_clarabel(
                 &self.defs,
                 &self.objective,
                 &self.rows,
@@ -614,7 +628,7 @@ impl PreparedLp {
         })
     }
     /// Keep the primal and dual of the same optimal basis, with the original
-    /// row numbering (good_lp omits trivially satisfied empty rows).
+    /// row numbering (native loading omits satisfied empty rows).
     #[cfg(feature = "highs")]
     pub(crate) fn solve_highs_with_duals(
         &self,
@@ -631,13 +645,10 @@ impl PreparedLp {
         if self.defs.is_empty() {
             return Ok((self.clone().solve(None)?, vec![0.; self.rows.len()]));
         }
-        let units = manual_scaling
-            .then(|| bound_scale::manual_column_units(&self.defs, &self.rows, &self.objective));
-        let (mut values, point) = good_lp_backend::checked_highs(
+        let (values, point) = backend::checked_highs(
             &self.defs,
             &self.objective,
             &self.rows,
-            units.as_deref(),
             manual_scaling,
             activity,
         )?;
@@ -656,11 +667,6 @@ impl PreparedLp {
                 }
             })
             .collect::<Result<Vec<_>, _>>()?;
-        if let Some(units) = units {
-            for (x, unit) in values.iter_mut().zip(units) {
-                *x *= unit;
-            }
-        }
         let cost = self
             .objective
             .iter()
@@ -743,7 +749,7 @@ impl PreparedLp {
                         #[cfg(feature = "soplex")]
                         LpSolver::Soplex => crate::soplex_backend::solve(&defs, &objective, &rows)?,
                         #[cfg(any(feature = "clarabel", feature = "highs", feature = "microlp"))]
-                        _ => good_lp_backend::solve(solver, &defs, &objective, &rows)?,
+                        _ => backend::solve(solver, &defs, &objective, &rows)?,
                         #[cfg(not(any(
                             feature = "clarabel",
                             feature = "highs",

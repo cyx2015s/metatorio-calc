@@ -9,7 +9,10 @@
 //! any number of [`Pricing`] implementations against the same dual vector.
 
 use crate::Error;
-use crate::lp::BoundScale;
+use crate::lp::{
+    BoundScale,
+    native::{self, check_native_size, coefficient as native_coefficient},
+};
 use crate::matrix::{Bounds, ColumnId, RowId, Space};
 use crate::numerics::{LimitValue, Sum};
 use highs::{ColProblem, Model};
@@ -440,12 +443,8 @@ impl Restricted {
         if j.is_multiple_of(4096) {
             check_cancelled()?;
         }
-        validate_bounds(bounds)?;
-        if !cost.is_finite() || cost.abs() >= 1e20 {
-            return Err(Error::UnsupportedModel(format!(
-                "invalid native LP cost {cost} for column {j}"
-            )));
-        }
+        native::bounds("column", j, bounds)?;
+        native::cost(j, cost)?;
         accumulate(&mut self.sums, terms, self.space, first)?;
         self.factors.clear();
         for (&i, sum) in &self.sums {
@@ -542,32 +541,10 @@ impl Restricted {
     }
 }
 
-fn check_native_size(existing: usize, added: usize) -> Result<(), Error> {
-    if existing.saturating_add(added) > i32::MAX as usize {
-        return Err(Error::UnsupportedModel(
-            "LP exceeds native HiGHS index range".into(),
-        ));
-    }
-    Ok(())
-}
-
-fn validate_bounds(bounds: Bounds) -> Result<(), Error> {
-    bounds.validate()?;
-    if [bounds.lower, bounds.upper]
-        .iter()
-        .any(|v| v.is_finite() && v.abs() >= 1e20)
-    {
-        return Err(Error::UnsupportedModel(format!(
-            "finite bound would become infinite in HiGHS: {bounds:?}"
-        )));
-    }
-    Ok(())
-}
-
 fn row_bounds(i: usize, bounds: Bounds, unit: f64) -> Result<Bounds, Error> {
     bounds.validate()?;
     // The artificial variable also uses this multiplier.
-    if !(unit > 1e-9 && unit < 1e15 && unit.to_bits() & ((1_u64 << 52) - 1) == 0) {
+    if !(unit > 0. && native::retained(unit) && unit.to_bits() & ((1_u64 << 52) - 1) == 0) {
         return Err(Error::UnsupportedModel(format!(
             "invalid binary scale {unit} for row {i}"
         )));
@@ -578,18 +555,6 @@ fn row_bounds(i: usize, bounds: Bounds, unit: f64) -> Result<Bounds, Error> {
             "lossy bound scale {unit} for row {i}: {bounds:?}"
         )));
     }
-    validate_bounds(scaled)?;
+    native::bounds("row", i, scaled)?;
     Ok(scaled)
-}
-
-fn native_coefficient(i: usize, j: usize, a: f64, unit: f64) -> Result<f64, Error> {
-    let value = a * unit;
-    // The cold path passes the sparse matrix to HiGHS *before* tuning its
-    // options. Apply that same envelope on warm starts and in Phase I.
-    if a != 0. && !(value.abs() > 1e-9 && value.abs() < 1e15) {
-        return Err(Error::UnsupportedModel(format!(
-            "LP coefficient {a} at row {i}, column {j} is outside the HiGHS range after scaling by {unit}"
-        )));
-    }
-    Ok(value)
 }
