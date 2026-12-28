@@ -24,6 +24,7 @@
 
   function defaults() {
     const values = {
+      planner: "",
       manual_logistics: false,
       output_side: "any" as NonNullable<BlueprintGenerateOptions["output_side"]>,
       boxed_outputs: [] as NonNullable<BlueprintGenerateOptions["boxed_outputs"]>,
@@ -124,9 +125,8 @@
   ) * draft.stack_size);
   const missing = $derived.by(() => {
     if (!catalog) return "";
-    if (!catalog.belts.length) return "未找到可用的传送带组合。";
-    if (!catalog.poles.length) return "未找到可用的电线杆。";
-    if (!catalog.inserters.some(i => i.reach === 1)) return "未找到可用的短机械臂。";
+    if (!catalog.planners.length) return "没有启用蓝图规划器。";
+    if (draft.planner && !catalog.planners.some(p => p.id === draft.planner)) return "选定的规划器已不可用，请重新选择。";
     return "";
   });
 
@@ -150,7 +150,9 @@
     clearCopy();
     error = "";
     try {
-      const answer = await runtime.generateSelectedFactoryBlueprint($state.snapshot(draft));
+      const answer = await runtime.generateSelectedFactoryBlueprint({
+        ...$state.snapshot(draft), planner: draft.planner || undefined,
+      });
       if (!current(id) || signature !== next) return;
       const items = new Map<string, Product>();
       for (const {resource, rate} of answer.ports.target_outputs) {
@@ -268,8 +270,9 @@
         {#if busy}
           <span class="chip" role="status">{busy === "catalog" ? "读取物流目录…" : "搜索并校验布局…"}</span>
         {:else if result}
-          <span class="chip" class:ok={!dirty && result.verification_passed} class:warn={dirty || !result.verification_passed}>
-            {dirty ? "参数已修改" : result.verification_passed ? "静态校验通过" : "校验未通过"}
+          <span class="chip" class:ok={!dirty && result.verification_passed && !result.offsite.length}
+            class:warn={dirty || !result.verification_passed || !!result.offsite.length}>
+            {dirty ? "参数已修改" : !result.verification_passed ? "含未验证条件" : result.offsite.length ? "部分布置 · 含场外负载" : "静态校验通过"}
           </span>
         {/if}
         <button type="button" class="btn ghost" onclick={() => (open = false)}>关闭</button>
@@ -284,6 +287,19 @@
               <button class="reset" type="button" onclick={reset}>恢复默认</button>
             </div>
             <div class="fields">
+              {#if catalog}
+                <label class="wide">蓝图规划器
+                  <select bind:value={draft.planner}>
+                    <option value="">自动选择</option>
+                    {#if draft.planner && !catalog.planners.some(p => p.id === draft.planner)}
+                      <option disabled value={draft.planner}>{draft.planner}（未启用）</option>
+                    {/if}
+                    {#each catalog.planners as planner (planner.id)}
+                      <option value={planner.id} title={planner.id}>{planner.label}</option>
+                    {/each}
+                  </select>
+                </label>
+              {/if}
               {#each ["input_side", "output_side"] as key}
                 {@const side = key as "input_side" | "output_side"}
                 <label>{side === "input_side" ? "输入侧" : "输出侧（传送带）"}
@@ -473,9 +489,8 @@
         <section class="output" aria-label="蓝图结果" aria-busy={!!busy}>
           {#if error || missing}
             <div class="notice" role="alert">
-              <strong>{missing ? "物流设备不可用" : catalog ? "生成未完成" : "物流目录读取失败"}</strong>
+              <strong>{missing ? "蓝图规划器不可用" : catalog ? "生成未完成" : "物流目录读取失败"}</strong>
               <p>{error || missing}</p>
-              {#if missing && !draft.manual_logistics}<p>模组自定义表面可尝试手动指定可用设备。</p>{/if}
               {#if !catalog}<button type="button" class="btn" onclick={() => load(true)}>重新读取</button>{/if}
             </div>
           {:else if result}

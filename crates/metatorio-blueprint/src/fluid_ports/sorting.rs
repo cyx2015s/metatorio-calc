@@ -152,6 +152,11 @@ impl FluidPortRegistry {
             .map(|(k, _)| k.as_str())
     }
 
+    /// Accessible, visible 1×1 storage, independent of any circuit capability.
+    pub fn storage_slots(&self, name: &str) -> Option<usize> {
+        self.sorting.storage.get(name).copied()
+    }
+
     pub(crate) fn buffer_slots(&self, name: &str) -> Option<usize> {
         self.sorting.boxes.get(name).copied()
     }

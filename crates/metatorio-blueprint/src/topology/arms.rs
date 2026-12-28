@@ -48,7 +48,7 @@ impl<'a> Access<'a> {
         let mut branches = BTreeMap::new();
         for ((id, output), row) in self.by_machine {
             let branch = machines[&id];
-            if branch.is_spoil_buffer || (output && branch.is_direct_drop) {
+            if output && branch.is_direct_drop {
                 continue;
             }
             // machines::bind checks that each index denotes exactly one row.

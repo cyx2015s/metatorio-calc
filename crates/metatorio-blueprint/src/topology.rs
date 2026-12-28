@@ -25,6 +25,7 @@ pub(crate) fn oriented_size((w, h): Tile, chute: bool, facing: Direction) -> Til
 
 pub(crate) struct Geometry<'a> {
     sizes: HashMap<&'a str, (Tile, bool)>,
+    devices: HashMap<&'a str, Tile>,
     inventories: Option<&'a BTreeMap<u32, crate::extract::TransferInventory>>,
     splitter: String,
     roboport: Option<(String, Tile)>,
@@ -37,7 +38,13 @@ impl<'a> Geometry<'a> {
 
     pub(crate) fn new_opt(plan: Option<&'a FactoryPlan>, options: &LayoutOptions) -> Self {
         let mut sizes = HashMap::new();
+        let mut devices = HashMap::new();
         if let Some(plan) = plan {
+            for device in plan.installations.iter().flat_map(|a| &a.devices) {
+                if let Some(size) = device.footprint {
+                    devices.insert(device.entity.id.as_str(), size);
+                }
+            }
             for b in &plan.branches {
                 sizes.insert(b.machine.as_str(), (b.footprint, b.is_direct_drop));
                 if let Some(t) = &b.beacon
@@ -49,6 +56,7 @@ impl<'a> Geometry<'a> {
         }
         Self {
             sizes,
+            devices,
             inventories: plan.map(|p| &p.transfer_inventories),
             splitter: options.effective_belt_spec().splitter_name,
             roboport: options
@@ -59,6 +67,13 @@ impl<'a> Geometry<'a> {
         }
     }
     pub(crate) fn rect(&self, e: &BlueprintEntity) -> (i32, i32, i32, i32) {
+        if let Some(&(w, h)) = self.devices.get(e.name.as_str()) {
+            let size = match dir(e) {
+                Direction::North | Direction::South => (w, h),
+                Direction::East | Direction::West => (h, w),
+            };
+            return crate::verify::top_left(e, size);
+        }
         if let Some(buffer) = self.inventories.and_then(|m| m.get(&e.entity_number)) {
             return crate::verify::top_left(e, buffer.footprint);
         }

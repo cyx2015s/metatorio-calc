@@ -552,8 +552,6 @@ mod tests {
         mechanics.push(MechanicSolution {
             mechanic: fuel.id,
             amount,
-            rate: amount,
-            scale: 1.,
             cost: 0.,
             is_virtual: false,
             fuel_draws: None,

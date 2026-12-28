@@ -1,23 +1,24 @@
 //! Translate the router's material-balance witness into changes of continuous
 //! duty. Receiver counts alone would round away the constraints being checked.
-use super::Candidate;
+use crate::{FactoryPlan, LayoutReport};
 use metatorio_core::IdWithQuality;
 use metatorio_runtime::analysis::{EquipmentDelta, SolvedLoads};
 use metatorio_solver::CompensatedSum;
 
-pub(super) fn check(loads: &SolvedLoads<'_>, candidate: &Candidate) -> Result<(), String> {
-    let audits = &candidate.layout.beacon_adjustments;
+pub(crate) fn check(
+    demand: &crate::ProductionDemand<'_>,
+    loads: &SolvedLoads<'_>,
+    plan: &FactoryPlan,
+    layout: &LayoutReport,
+) -> Result<(), String> {
+    let audits = &layout.beacon_adjustments;
     let mut changes = Vec::with_capacity(audits.len());
     for change in audits {
         let mut original = CompensatedSum::default();
         let mut revised = CompensatedSum::default();
         let mut identity = None;
         for load in &change.receivers {
-            let bank = candidate
-                .plan
-                .branches
-                .get(load.branch)
-                .ok_or("缺少接收机器")?;
+            let bank = plan.branches.get(load.branch).ok_or("缺少接收机器")?;
             let keys = (&bank.machine, &bank.machine_quality, &bank.recipe_quality);
             if bank.recipe != change.recipe || identity.replace(keys).is_some_and(|old| old != keys)
             {
@@ -41,7 +42,7 @@ pub(super) fn check(loads: &SolvedLoads<'_>, candidate: &Candidate) -> Result<()
             amount: revised.value() - change.required,
         });
     }
-    candidate.plan.check_loads(loads, &changes)
+    plan.check_loads(demand, loads, &changes)
 }
 
 #[cfg(all(test, feature = "highs"))]

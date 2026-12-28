@@ -57,8 +57,8 @@ impl Lanes {
         from != to
             && machines
                 .get(&from.0)
-                .is_some_and(|b| !b.is_direct_drop && !b.is_spoil_buffer)
-            && (machines.get(&to.0).is_some_and(|b| !b.is_spoil_buffer)
+                .is_some_and(|b| !b.is_direct_drop)
+            && (machines.contains_key(&to.0)
                 || deliveries.iter().any(|d| d.entity == to.0))
     }
 

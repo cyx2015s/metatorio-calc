@@ -191,7 +191,6 @@ pub(in crate::dense) fn search(
 ) {
     if b.machine_count < 2
         || b.is_direct_drop
-        || b.is_spoil_buffer
         || !b.catalyst_items.is_empty()
         || !b.furnace_modes.is_empty()
         || !b.fluid_inputs.is_empty()

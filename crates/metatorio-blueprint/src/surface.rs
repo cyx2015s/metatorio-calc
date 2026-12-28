@@ -46,10 +46,8 @@ impl<'a> Surface<'a> {
         }
         // Automatic furnaces can have several modes and no blueprint recipe.
         for branch in &plan.branches {
-            if !branch.is_spoil_buffer {
-                recipes.insert(branch.recipe.as_str());
-                recipes.extend(branch.furnace_modes.iter().map(|m| m.recipe.as_str()));
-            }
+            recipes.insert(branch.recipe.as_str());
+            recipes.extend(branch.furnace_modes.iter().map(|m| m.recipe.as_str()));
         }
         for name in buildings {
             if !self.allows(name) {

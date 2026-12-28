@@ -218,7 +218,7 @@ fn restore(c: &Cell, data: &Extracted) -> Option<BranchSpec> {
         return None;
     }
     let mut b = c.a.plan.branches.first()?.clone();
-    if b.item_outputs.len() != 1 || b.is_direct_drop || b.is_spoil_buffer {
+    if b.item_outputs.len() != 1 || b.is_direct_drop {
         return None;
     }
     b.beacon = data.plan.branches[c.sources[0]].beacon.clone();

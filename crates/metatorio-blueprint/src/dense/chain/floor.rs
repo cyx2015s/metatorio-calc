@@ -431,7 +431,6 @@ impl<'a> Problem<'a> {
         }
         for b in &base.branches {
             if b.beacon.as_ref().is_some_and(|v| v.geometry.is_none())
-                || b.is_spoil_buffer
                 || !b.catalyst_items.is_empty()
                 || !(1..=16).contains(&b.footprint.0)
                 || !(1..=16).contains(&b.footprint.1)

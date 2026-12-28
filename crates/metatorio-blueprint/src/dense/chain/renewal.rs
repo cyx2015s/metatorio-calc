@@ -43,8 +43,7 @@ impl<'a> Cycle<'a> {
             || !plan.overflow_fluids.is_empty()
             || !plan.terrain_demand_fluids.is_empty()
             || bs.iter().any(|b| {
-                b.is_spoil_buffer
-                    || b.beacon.is_some()
+                b.beacon.is_some()
                     || b.machine_count == 0
                     || b.machine_count > 64
                     || !b.fluid_outputs.is_empty()

@@ -8,18 +8,12 @@ pub(super) use fluid::restore_fluid_inputs;
 use std::collections::{BTreeMap, VecDeque};
 
 use metatorio_core::{Context, DualVar, Flow, Mechanic};
-use metatorio_runtime::{
-    document::FactoryDocument,
-    solve::{FlowBalance, MechanicSolution},
-};
+use metatorio_runtime::{document::FactoryDocument, solve::FlowBalance};
 
 use super::ExtractError;
 
-pub(crate) struct ActiveRow<'a> {
-    pub sol: &'a MechanicSolution,
-    pub mechanic: &'a Mechanic,
-    pub flows: Vec<Flow>,
-}
+use crate::{FuelAssignment, ProductionRow as ActiveRow};
+use metatorio_solver::CompensatedSum;
 
 #[derive(Debug)]
 enum Source {
@@ -75,7 +69,7 @@ fn allocate(
     let mut draw = vec![vec![0.0; supply.len()]; demand.len()];
     for (sink, d) in demand.iter().enumerate() {
         let mut need = d.available();
-        while need > (d.watts * 1e-8).max(1e-6) {
+        while need > d.watts * 1e-8 {
             // Search backwards, from the unsatisfied demand to any free fuel.
             let mut todo = VecDeque::from([sink]);
             let mut via_supply = vec![None; demand.len()];
@@ -90,12 +84,12 @@ fn allocate(
                         continue;
                     }
                     via_demand[j] = Some(i);
-                    if free[j] > 1e-9 {
+                    if free[j] > 0. {
                         found = Some(j);
                         break 'search;
                     }
                     for k in 0..sink {
-                        if via_supply[k].is_none() && draw[k][j] > 1e-9 {
+                        if via_supply[k].is_none() && draw[k][j] > 0. {
                             via_supply[k] = Some(j);
                             todo.push_back(k);
                         }
@@ -174,6 +168,7 @@ pub(super) fn assign(
     factory: &FactoryDocument,
     balances: &[FlowBalance],
     ctx: &Context<'_>,
+    assignments: &mut Vec<FuelAssignment>,
 ) -> Result<Vec<(String, f64)>, ExtractError> {
     let mut supplies = Vec::new();
     let mut demands = Vec::new();
@@ -181,6 +176,16 @@ pub(super) fn assign(
         let before = demands.len();
         for (key, value) in active.flows.iter().flatten() {
             let watts = value.abs() * active.sol.amount;
+            if matches!(
+                key,
+                DualVar::ItemFuelSupply { .. } | DualVar::ItemFuel { .. }
+            ) && !watts.is_finite()
+            {
+                return Err(ExtractError::Fuel(format!(
+                    "机制 #{} 燃料功率溢出",
+                    active.sol.mechanic.0
+                )));
+            }
             match key {
                 DualVar::ItemFuelSupply {
                     category,
@@ -246,17 +251,33 @@ pub(super) fn assign(
     }
     let mut inferred = BTreeMap::new();
     let mut extra = Vec::new();
+    let mut used = vec![CompensatedSum::default(); supplies.len()];
     for (d, draw) in demands.iter().zip(draws) {
-        for (s, watts) in supplies.iter().zip(draw) {
+        let consumer = rows[d.row].sol.mechanic;
+        if !d.watts.is_finite() || d.watts <= 0. {
+            return Err(ExtractError::Fuel(format!(
+                "机制 #{} 燃料功率无效",
+                consumer.0
+            )));
+        }
+        for ((s, used), watts) in supplies.iter().zip(&mut used).zip(draw) {
             if watts <= 0.0 {
                 continue;
             }
             // Keep both sides of the conversion, including the quality of
             // the spent fuel, even when one is also a recipe ingredient.
+            used.add(watts);
             let source = match &s.row {
                 Source::Row(i) => &rows[*i],
                 Source::Import { fuel, .. } => {
                     let rate = watts / fuel.joules;
+                    assignments.push(FuelAssignment {
+                        source: None,
+                        consumer,
+                        fuel: DualVar::Item(fuel.item.clone()),
+                        watts,
+                        rate,
+                    });
                     *inferred.entry(super::item_key(&fuel.item)).or_insert(0.0) += rate;
                     let mut flow = Flow::default();
                     flow.insert(
@@ -267,7 +288,21 @@ pub(super) fn assign(
                     continue;
                 }
             };
-            let scale = watts / s.watts * source.sol.amount / rows[d.row].sol.amount;
+            let Mechanic::ItemFuel(fuel) = source.mechanic else {
+                return Err(ExtractError::Fuel(format!(
+                    "无法还原燃料来源 #{}",
+                    source.sol.mechanic.0
+                )));
+            };
+            let rate = watts / s.watts * source.sol.amount;
+            assignments.push(FuelAssignment {
+                source: Some(source.sol.mechanic),
+                consumer,
+                fuel: DualVar::Item(fuel.item.clone()),
+                watts,
+                rate,
+            });
+            let scale = rate / rows[d.row].sol.amount;
             for flow in &source.flows {
                 let items: Flow = flow
                     .iter()
@@ -279,6 +314,35 @@ pub(super) fn assign(
                 }
             }
         }
+    }
+    // A direct abstract target can share the converter with a burner. A
+    // partial draw cannot silently retire the *whole* source row. Keep the
+    // residual fuel and burnt products outside the allocated consumer.
+    let mut remaining = Vec::new();
+    for (supply, used) in supplies.iter().zip(used) {
+        let Source::Row(i) = supply.row else { continue };
+        let residual = supply.watts - used.value();
+        if !residual.is_finite() || supply.watts <= 0. || residual < -supply.watts * 1e-8 {
+            return Err(ExtractError::Fuel(format!(
+                "燃料来源 #{} 超额分配或功率无效",
+                rows[i].sol.mechanic.0
+            )));
+        }
+        let amount = if residual <= 32. * f64::EPSILON * supply.watts {
+            0.
+        } else {
+            rows[i].sol.amount * (residual / supply.watts)
+        };
+        remaining.push((i, amount));
+    }
+    if assignments
+        .iter()
+        .any(|a| a.rate <= 0. || !a.rate.is_finite() || !a.watts.is_finite())
+    {
+        return Err(ExtractError::Fuel("无法还原实际燃料分配。".into()));
+    }
+    for (i, amount) in remaining {
+        rows[i].remaining = amount;
     }
     for (i, items) in extra {
         rows[i].flows.push(items);

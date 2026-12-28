@@ -684,7 +684,6 @@ pub(super) fn search(
                 multi(b) && (b.machine_count > 1 ||
                     sorting::partition(b, parts, 1., b.machine_count).is_ok_and(|(_, n)| n > 1))
             }))
-        || plan.branches.iter().any(|b| b.is_spoil_buffer)
         // Admit pure imports without a solid spoil result on ordinary
         // pickup rows. ordered_rows also rejects ageing intermediates.
         || plan.branches.iter().any(|b| {

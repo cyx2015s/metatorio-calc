@@ -38,9 +38,7 @@ fn solved(recipes: &[(&str, &str, f64)]) -> (FactoryDocument, SolveStatus) {
         mechanics.push(MechanicSolution {
             mechanic: entry.id,
             amount,
-            rate: amount,
             cost: 0.0,
-            scale: 1.0,
             is_virtual: false,
             fuel_draws: None,
         });
@@ -99,7 +97,7 @@ fn equivalent_goals_use_the_same_export_even_in_strict_mode() {
 }
 
 #[test]
-fn expression_exports_are_realized_net_flows_not_rhs_or_ruiz_rates() {
+fn expression_exports_are_realized_net_flows_in_physical_units() {
     let (store, ports) = data();
     let (mut factory, mut status) = solved(&[
         ("iron-gear-wheel", "assembling-machine-3", 1.0),
@@ -112,8 +110,6 @@ fn expression_exports_are_realized_net_flows_not_rhs_or_ruiz_rates() {
             .map(|&(name, amount)| FlowBalance {
                 flow: item(name),
                 amount,
-                scale: 0.25,
-                rate: amount / 0.25,
             })
             .collect();
     }
@@ -399,8 +395,6 @@ fn sandbox_respects_solved_water_temperature_and_rejects_disjoint_inputs() {
         flows.push(FlowBalance {
             flow: water(90),
             amount: -30.,
-            rate: -30.,
-            scale: 1.,
         });
     }
     let opts = LayoutOptions {
@@ -621,9 +615,7 @@ fn unpowered_burner_is_rejected_and_solved_fuel_preserves_quality() {
     mechanics.push(MechanicSolution {
         mechanic: fuel.id,
         amount: 0.0225,
-        rate: 0.0225,
         cost: 0.,
-        scale: 1.,
         is_virtual: false,
         fuel_draws: None,
     });
@@ -651,8 +643,6 @@ fn imported_fuel_is_limited_to_the_solved_class_and_energy() {
     let balance = |flow, amount| FlowBalance {
         flow,
         amount,
-        rate: 1.,
-        scale: 1.,
     };
     let get = |doc: &FactoryDocument, status: &SolveStatus| {
         crate::extract::unsplit_plan(
@@ -735,8 +725,6 @@ fn burner_never_invents_fuel_for_a_real_provider_or_uses_a_target_product() {
             has_burnt_result: false,
         },
         amount: -90_000.,
-        rate: -90_000.,
-        scale: 1.,
     });
     let get = |doc: &FactoryDocument| {
         crate::extract::unsplit_plan(

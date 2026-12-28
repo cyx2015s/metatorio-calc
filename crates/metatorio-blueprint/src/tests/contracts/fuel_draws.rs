@@ -65,9 +65,7 @@ fn two_burners() -> (FactoryDocument, SolveStatus) {
         rows(&mut s).push(MechanicSolution {
             mechanic: id,
             amount,
-            rate: amount / 2.,
             cost: 0.,
-            scale: 2.,
             is_virtual: false,
             fuel_draws: None,
         });
@@ -207,8 +205,6 @@ fn inferred_material_stays_neutral_only_for_metered_classes() {
         flows.push(FlowBalance {
             flow: flow.clone(),
             amount: -600.,
-            rate: -600.,
-            scale: 1.,
         });
         f.external_inputs.push(ExternalInput {
             flow,
@@ -255,7 +251,6 @@ fn augmenting_paths_move_free_watts_only() {
     let (f, mut s) = two_burners();
     let r = rows(&mut s);
     r[1].amount = 1.;
-    r[1].rate = 1.;
     r[0].fuel_draws = None;
     r[1].fuel_draws = Some(vec![]);
     r.swap(2, 4); // present neutral first, then light and dirty

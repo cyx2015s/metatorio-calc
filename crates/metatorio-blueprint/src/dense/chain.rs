@@ -13,7 +13,6 @@ use crate::{
         build_module_insert_plans,
     },
 };
-use metatorio_data::store::PrototypeStore;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod balance;
@@ -427,19 +426,16 @@ fn ordered_rows(plan: &FactoryPlan, parts: &Parts<'_>) -> Result<Vec<BranchSpec>
         }
         // A perishable going straight to a customer does not need another
         // pickup or a stock limiter inside the factory.
-        if b.is_spoil_buffer
-            || b.item_inputs.iter().any(|(key, _)| {
-                parts.ports.spoil_ticks(key).is_some()
-                    && !plan.external_items.iter().any(|(k, _)| k == key)
-            })
-            || b.item_outputs.iter().any(|(key, _)| {
-                parts.ports.spoil_ticks(key).is_some()
-                    && plan
-                        .branches
-                        .iter()
-                        .any(|c| c.item_inputs.iter().any(|(k, _)| k == key))
-            })
-        {
+        if b.item_inputs.iter().any(|(key, _)| {
+            parts.ports.spoil_ticks(key).is_some()
+                && !plan.external_items.iter().any(|(k, _)| k == key)
+        }) || b.item_outputs.iter().any(|(key, _)| {
+            parts.ports.spoil_ticks(key).is_some()
+                && plan
+                    .branches
+                    .iter()
+                    .any(|c| c.item_inputs.iter().any(|(k, _)| k == key))
+        }) {
             return Err("暂不拼接易腐中间产物".into());
         }
         ordered.push(b);
@@ -2081,27 +2077,13 @@ fn finish(
     Ok(c)
 }
 
-pub(super) fn accepts(
-    factory: &metatorio_runtime::document::FactoryDocument,
-    status: &metatorio_runtime::solve::SolveStatus,
-    store: &PrototypeStore,
-) -> bool {
+pub(super) fn accepts(source: &crate::ProductionDemand<'_>) -> bool {
     use metatorio_data::{RecipeComponent, store::PrototypeGroup, types::Product};
-    let metatorio_runtime::solve::SolveStatus::Solved { mechanics, .. } = status else {
-        return false;
-    };
-    let active: BTreeSet<_> = mechanics
-        .iter()
-        .filter(|s| !s.is_virtual && s.amount > 1e-9)
-        .map(|s| s.mechanic)
-        .collect();
+    let store = source.store;
     let mut multi = false;
     let mut count = 0;
-    for entry in &factory.mechanics {
-        if !active.contains(&entry.id) {
-            continue;
-        }
-        if let metatorio_core::Mechanic::Recipe(r) = &entry.mechanic {
+    for row in source.activities() {
+        if let metatorio_core::Mechanic::Recipe(r) = row.mechanic {
             // Beacon banks have their own structured packer. They remain
             // available when the free placement budget is zero.
             if r.module_config
@@ -2262,24 +2244,15 @@ pub(super) struct Search<'a> {
 }
 
 pub(super) fn search(
-    factory: &metatorio_runtime::document::FactoryDocument,
-    status: &metatorio_runtime::solve::SolveStatus,
-    store: &PrototypeStore,
+    demand: &crate::ProductionDemand<'_>,
     parts: &Parts<'_>,
-    game: &metatorio_core::GameState,
     search: Search<'_>,
     consider: &mut impl FnMut(Result<Candidate>),
 ) {
     // Reuse material accounting (including terrain conversion, stochastic
     // reserves and relief ports) before choosing the physical routes.
-    let data = match crate::extract::unsplit_plan(
-        factory,
-        status,
-        store,
-        parts.ports,
-        game,
-        parts.options,
-    ) {
+    let store = demand.store;
+    let data = match crate::extract::material_plan(demand, parts.options) {
         Ok(d) => d,
         Err(e) => return consider(Err(e.to_string())),
     };

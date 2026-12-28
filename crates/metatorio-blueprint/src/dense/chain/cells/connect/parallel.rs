@@ -51,7 +51,6 @@ pub(super) fn upstream(
             || !b.fluid_outputs.is_empty()
             || !b.catalyst_items.is_empty()
             || !b.furnace_modes.is_empty()
-            || b.is_spoil_buffer
             || raw == made
             || made != &output.item
             || ports.spoil_ticks(raw).is_some()

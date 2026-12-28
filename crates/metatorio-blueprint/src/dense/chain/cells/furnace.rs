@@ -13,7 +13,6 @@ fn input<'a>(b: &'a BranchSpec, parts: &Parts<'_>) -> Option<&'a str> {
         && b.fluid_outputs.is_empty()
         && b.furnace_modes.is_empty()
         && b.catalyst_items.is_empty()
-        && !b.is_spoil_buffer
         && b.footprint.1 >= 2
         && b.item_outputs.len() > 1
         && b.machine_count == 1
@@ -65,12 +64,14 @@ pub(super) fn combine(
         return None;
     }
     let mut out = a.clone();
+    out.activity = None;
     let mut yields = BTreeMap::new();
     let mut overlap = 0;
     for src in [a, b] {
         let (name, rate) = &src.item_inputs[0];
         hand(parts, name, *rate)?;
         out.furnace_modes.push(FurnaceMode {
+            activity: src.activity,
             source: src.index,
             recipe: src.recipe.clone(),
             exact_machines: src.exact_machines,

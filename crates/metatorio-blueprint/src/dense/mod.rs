@@ -21,11 +21,11 @@ pub(crate) mod feedback;
 mod header;
 mod inset;
 mod manifold;
-mod operating_point;
+pub(crate) mod operating_point;
 mod pack;
 mod pipes;
 mod placements;
-mod power;
+pub(crate) mod power;
 mod recovery;
 mod repeat;
 mod rim;
@@ -36,10 +36,8 @@ mod transfer;
 mod weave;
 
 use crate::{
-    Blueprint, FactoryPlan, FluidPortRegistry, GeneratedBlueprint, LayoutOptions, LayoutReport,
-    LogisticsCatalog, encode_blueprint_string,
+    Blueprint, FactoryPlan, LayoutOptions, LayoutReport,
     layout::{BranchLayoutSummary, GridBuilder, ProductionPort, target_icons},
-    sandbox_io,
     schema::{
         Direction, INVENTORY_ASSEMBLING_MACHINE_MODULES, INVENTORY_FURNACE_MODULES,
         build_module_insert_plans,
@@ -47,9 +45,8 @@ use crate::{
     verify_generated,
 };
 use demand::Demand;
+#[cfg(test)]
 use metatorio_core::GameState;
-use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{document::FactoryDocument, solve::SolveStatus};
 use pack::{Design, Parts};
 
 #[derive(Clone)]
@@ -111,7 +108,9 @@ impl Assembly {
             overflow_fluids: vec![],
             terrain_demand_items: vec![],
             terrain_demand_fluids: vec![],
-            converted_terrain_mechanics: vec![],
+            offsite: vec![],
+            installations: vec![],
+            circuits: vec![],
             cold_start_loops: vec![],
         };
         let report = LayoutReport {
@@ -368,45 +367,20 @@ fn emit(
     assembly.finish(demand, parts, width, design.height)
 }
 
-/// Construct a compact blueprint subject to the selected site and equipment limits.
-pub fn build(
-    factory: &FactoryDocument,
-    status: &SolveStatus,
-    store: &PrototypeStore,
-    ports: &FluidPortRegistry,
-    game: &GameState,
-    options: &LayoutOptions,
-) -> Result<GeneratedBlueprint, String> {
-    build_with_budget(
-        factory,
-        status,
-        store,
-        ports,
-        game,
-        options,
-        options.search.placement_trials,
-    )
-}
+// Retain the public convenience entry points without making the material
+// search the owner of proposal acceptance or export.
+pub use crate::planner::{build, build_with_budget};
 
-/// Limit the number of independent floorplans proposed before route
-/// refinement. Zero runs the structured packers alone, useful as a fast
-/// baseline and for testing the fallback on small factories.
-pub fn build_with_budget(
-    factory: &FactoryDocument,
-    status: &SolveStatus,
-    store: &PrototypeStore,
-    ports: &FluidPortRegistry,
-    game: &GameState,
+pub(crate) fn search<'a>(
+    source: &'a crate::ProductionDemand<'_>,
     options: &LayoutOptions,
-    placement_trials: usize,
-) -> Result<GeneratedBlueprint, String> {
-    crate::extract::check_profile_recipes(factory, store, ports).map_err(|e| e.to_string())?;
-    options.check_qualities(store)?;
-    if let Some(r) = &options.roboport
-        && !ports.roboports.contains(r)
-    {
-        return Err(format!("无效的机器人指令平台或建筑范围参数「{}」", r.name));
-    }
+) -> Result<crate::Proposal<'a>, String> {
+    let factory = source.factory;
+    let store = source.store;
+    let ports = source.registry;
+    let game = source.game;
+    let status = source.status;
+    let placement_trials = options.search.placement_trials;
     let registry = ports.at_inserter_speed(options.inserter_multiplier());
     let ports = registry.as_ref();
     let loads = metatorio_runtime::analysis::SolvedLoads::new(
@@ -414,8 +388,8 @@ pub fn build_with_budget(
         status,
         metatorio_core::Context::new(store, game),
     );
-    let assembly = demand::extract(factory, status, store, ports, game);
-    let cross = chain::accepts(factory, status, store);
+    let assembly = demand::project(source);
+    let cross = chain::accepts(source);
     let demand = match &assembly {
         Ok(d) => Some(d),
         Err(e) if !cross && placement_trials == 0 => return Err(e.clone()),
@@ -622,7 +596,7 @@ pub fn build_with_budget(
                 reason = format!("紧凑布局未通过校验 {v:?}");
                 return;
             }
-            if operating_point::check(&loads, &c).is_err() {
+            if operating_point::check(source, &loads, &c.plan, &c.layout).is_err() {
                 if !outside
                     && partial.as_ref().is_none_or(|(old, _)| {
                         c.layout.compact_score() < old.layout.compact_score()
@@ -753,7 +727,7 @@ pub fn build_with_budget(
                 placement_trials: if allow_guides { placement_trials } else { 0 },
                 structured,
             };
-            chain::search(factory, status, store, &parts, game, search, &mut consider);
+            chain::search(source, &parts, search, &mut consider);
         }
         // Keep the regular search path intact. A feasible repeated layout
         // must not pre-empt a smaller single-machine route.
@@ -801,11 +775,10 @@ pub fn build_with_budget(
             if let [node] = demand.nodes.as_slice()
                 && node.is_direct_drop
                 && node.outputs.len() > 1
-                && let Ok(plan) =
-                    crate::extract::production_plan(factory, status, store, ports, game, &clean)
+                && let Ok(plan) = crate::extract::material_plan(source, &clean)
             {
                 let mut base = Assembly::new(&factory.name, demand).plan;
-                base.branches = plan.branches;
+                base.branches = plan.plan.branches;
                 chain::through(&base, &parts, node.machine_count, &bound, &mut consider);
             }
         }
@@ -836,7 +809,7 @@ pub fn build_with_budget(
             "当前搜索未在限制内找到可用布局。最接近限制的布线占 {w} × {h} 格，额外机器 {extra} 台。"
         ));
     }
-    let (mut c, mut v) = best.ok_or(reason)?;
+    let (mut c, _) = best.ok_or(reason)?;
     if site::enabled(options) {
         for key in &options.boxed_outputs {
             if key.starts_with("fluid:")
@@ -855,7 +828,7 @@ pub fn build_with_budget(
             );
         }
         alternatives.record(&c, options);
-        (c, v) = alternatives.finish(options, store, ports)?;
+        c = alternatives.finish(options, store, ports)?.0;
     }
     let installed = LayoutOptions {
         include_sandbox_io: false,
@@ -869,109 +842,17 @@ pub fn build_with_budget(
         if verified.routing_passed() {
             c.blueprint = blueprint;
             c.layout = layout;
-            v = verified;
         }
     }
     c.layout.routed_candidates = routed;
     c.layout.rejected_by_limits = excluded;
-    c.plan.record_heating(game, store, Some(&c.blueprint));
-    if let Some(surface) = crate::surface::Surface::of(store, &factory.settings) {
-        surface.check(&c.blueprint, &mut c.plan);
-    }
-    if let Err(reason) = operating_point::check(&loads, &c) {
-        c.plan
-            .unverified_production
-            .push(if c.layout.beacon_adjustments.is_empty() {
-                reason
-            } else {
-                format!("信标覆盖已调整，{reason}。请核对负载或固定原覆盖。")
-            });
-    }
-    export(c, v, store, ports, options)
-}
-
-fn export(
-    c: Candidate,
-    mut verification: crate::VerificationReport,
-    store: &PrototypeStore,
-    ports: &FluidPortRegistry,
-    options: &LayoutOptions,
-) -> Result<GeneratedBlueprint, String> {
-    let Candidate {
-        mut blueprint,
-        plan,
-        mut layout,
-        ..
-    } = c;
-    if !plan.transfer_inventories.is_empty() {
-        let mut notes = std::collections::BTreeSet::new();
-        for entity in &blueprint.entities {
-            if let Some(transfer) = plan.transfer_inventories.get(&entity.entity_number) {
-                let name = &entity.name;
-                let streams = transfer.items.len();
-                let mut note = format!(
-                    "{name} 用作 {streams} 路产物的分拣库存。请从空库存启动，保持各出口畅通。"
-                );
-                if let Some(recipe) = &entity.recipe {
-                    let tier = entity.recipe_quality.as_deref().unwrap_or("normal");
-                    note.push_str(&format!(
-                        "保留配方 {recipe}@{tier}，关闭自动请求，不要混入计划外的物品或品质。"
-                    ));
-                }
-                notes.insert(note);
-            }
-        }
-        blueprint.description = Some(notes.into_iter().collect::<Vec<_>>().join("\n"));
-    }
-    if !layout.spoilage_risks.is_empty() {
-        let note = format!(
-            "{} 的在途库存可能超过保质期，请就近供应新鲜原料并保持出口畅通。",
-            layout.spoilage_risks.join("、")
-        );
-        blueprint.description = Some(match blueprint.description.take() {
-            Some(text) if !text.is_empty() => format!("{text}\n{note}"),
-            _ => note,
-        });
-    }
-    let production = crate::ProductionFootprint {
-        bounds: layout.bounding_box,
-        entities: layout.total_entities,
-        poles: layout.total_poles,
-        wires: layout.total_wires,
-    };
-    if options.include_port_labels || options.include_sandbox_io {
-        let catalog = LogisticsCatalog::from_store(store, ports, None);
-        sandbox_io::attach_port_helpers(
-            &mut blueprint,
-            &mut layout,
-            &plan,
-            store,
-            Some(&catalog),
-            options,
-        );
-        verification = verify_generated(&blueprint, options, &plan, &layout, store, ports);
-        if !verification.routing_passed() {
-            return Err(format!("紧凑布局接驳校验失败 {verification:?}"));
-        }
-    }
-    verification.include_plan(&plan);
-    if !verification.unverified.is_empty() {
-        verification.passed = false;
-        let notes = verification.unverified.join("\n");
-        blueprint.description = Some(match blueprint.description.take() {
-            Some(text) if !text.is_empty() => format!("{text}\n{notes}"),
-            _ => notes,
-        });
-    }
-    let blueprint_string = encode_blueprint_string(&blueprint).map_err(|e| e.to_string())?;
-    Ok(GeneratedBlueprint {
-        production,
-        blueprint,
-        blueprint_string,
-        layout_report: layout,
-        plan,
-        verification,
-    })
+    Ok(crate::Proposal::capture(
+        source,
+        c.blueprint,
+        c.plan,
+        c.layout,
+        &loads,
+    ))
 }
 
 #[cfg(test)]
@@ -1095,6 +976,7 @@ mod tests {
             fluids: vec![],
             temperatures: Default::default(),
             nodes: vec![demand::Node {
+                activity: None,
                 recipe: "automation-science-pack".into(),
                 recipe_quality: "normal".into(),
                 machine: "assembling-machine-3".into(),
@@ -1116,7 +998,7 @@ mod tests {
         let options = LayoutOptions::default();
         let parts = Parts {
             options: &options,
-            ports: &FluidPortRegistry::default(),
+            ports: &crate::FluidPortRegistry::default(),
             speed: options.effective_belt_spec().items_per_sec,
         };
         let mut found = false;

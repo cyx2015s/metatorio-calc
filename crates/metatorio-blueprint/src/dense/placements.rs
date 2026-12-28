@@ -465,6 +465,7 @@ mod tests {
             nodes: counts
                 .iter()
                 .map(|&count| Node {
+                    activity: None,
                     machine_count: count,
                     exact_machines: count as f64,
                     footprint: (3, 3),

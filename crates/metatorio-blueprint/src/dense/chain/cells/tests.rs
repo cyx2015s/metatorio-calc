@@ -6,6 +6,7 @@ use metatorio_runtime::beacon_strategy::ResolvedBeaconGeometry;
 
 fn branch(i: usize, height: i32) -> BranchSpec {
     BranchSpec {
+        activity: None,
         index: i,
         recipe: format!("process-{i}"),
         recipe_quality: "normal".into(),
@@ -16,7 +17,6 @@ fn branch(i: usize, height: i32) -> BranchSpec {
         footprint: (3, 3),
         is_direct_drop: false,
         can_mirror: false,
-        is_spoil_buffer: false,
         furnace_modes: vec![],
         machine_modules: vec![],
         catalyst_items: vec![],

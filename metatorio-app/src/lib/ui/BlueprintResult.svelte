@@ -1,7 +1,10 @@
 <script lang="ts">
   import { compactNumber } from "$lib/format";
+  import { presentFlow } from "$lib/dual-var";
+  import { networkRate } from "$lib/mechanics/network";
+  import { mechanicKindLabels } from "$lib/mechanics/presentation";
   import { runtime } from "$lib/runtime/store.svelte";
-  import type { BlueprintExportResult, BlueprintPortFlow, BlueprintResourceRef, TimeScale } from "$lib/runtime/types";
+  import type { BlueprintExportResult, BlueprintPortFlow, BlueprintResourceRef, DualVar, TimeScale } from "$lib/runtime/types";
   import BlueprintMap from "./BlueprintMap.svelte";
   import { assignedCapacity, cardinal, percent, receiverCenter, type Connection, type MapFocus } from "./blueprint-map";
   import Icon from "./Icon.svelte";
@@ -14,6 +17,8 @@
   const options = $derived(data.effective_options);
   const ports = $derived(data.ports);
   const verification = $derived(data.verification);
+  const independent = $derived(data.installations.length > 0);
+  const cut = $derived(data.boundary);
   const inbound = $derived(data.connections.filter(p => !p.output).length);
   const intake = $derived(options.input_side && options.input_side !== "any"
     ? data.connections.find(p => !p.output)?.side : null);
@@ -49,6 +54,10 @@
     return label + "　" + (port.x - box.min_x) + ", " + (port.y - box.min_y);
   }
   const entity = (key: string) => runtime.localizedName("entity", key);
+  function name(flow: DualVar) {
+    const p = presentFlow(flow, (kind, key) => runtime.localizedName(kind, key));
+    return [p.label, ...p.qualifiers].join(" · ");
+  }
 </script>
 
 {#snippet material(flow: BlueprintPortFlow)}
@@ -77,9 +86,13 @@
     <div><span>占地</span><strong>{box.area.toLocaleString()} 格</strong></div>
     <div><span>机器占地率</span><strong>{(100 * data.machine_area / box.area).toFixed(1)}%</strong></div>
     <div><span>机器 / 信标</span><strong>{data.total_machines} / {data.total_beacons}</strong></div>
-    <div title="按物料、品质和进出方向分别向上取整，不含流体管和零流量溢流口">
-      <span>计划带数 / 下限</span><strong>{data.actual_belts} / {data.minimum_belts}</strong>
-    </div>
+    {#if independent}
+      <div><span>设备组 / 回路</span><strong>{data.installations.length} / {data.circuits.length}</strong></div>
+    {:else}
+      <div title="按物料、品质和进出方向分别向上取整，不含流体管和零流量溢流口">
+        <span>计划带数 / 下限</span><strong>{data.actual_belts} / {data.minimum_belts}</strong>
+      </div>
+    {/if}
   </div>
   <nav aria-label="查看生成结果">
     <button type="button" aria-pressed={section === "map"} onclick={() => (section = "map")}>
@@ -90,6 +103,11 @@
     </button>
   </nav>
   {#if section === "map"}
+    {#if data.offsite.length}
+      <button type="button" class="seed" onclick={() => (section = "report")}>
+        已布置 {cut.onsite.length} 项生产活动，另有 {data.offsite.length} 项场外负载　查看边界 →
+      </button>
+    {/if}
     {#if data.cold_start_loops.length}
       <button type="button" class="seed" onclick={() => (section = "report")}>
         检测到 {data.cold_start_loops.length} 组回供环，启动前需投放物料　查看用量 →
@@ -122,13 +140,15 @@
                 {location(port)}
               </small>
             </button>
-          {:else}<p>没有匹配的接口。</p>{/each}
+          {:else}
+            <p>{independent && !query ? "此区没有带或管道接驳。可在「启动与校验」中查看设备和负载。" : "没有匹配的接口。"}</p>
+          {/each}
         </div>
       </div>
     </div>
     <div class="footnote">
       <span>生产区 {data.production_entities.toLocaleString()} 实体 · {data.production_poles} 电杆 · {data.production_wires} 接线{#if data.total_roboports} · {data.total_roboports} 座机器人指令平台{/if}</span>
-      {#if options.include_port_labels || options.include_sandbox_io}
+      {#if data.total_entities > data.production_entities}
         <span>含附加设施导出 {data.bounding_box.width} × {data.bounding_box.height} 格</span>
       {/if}
     </div>
@@ -186,8 +206,12 @@
       <section>
         <h3>生成记录</h3>
         <dl>
-          <dt>搜索</dt><dd>摆位预算 {options.placement_trials} 次，种子 {options.layout_seed}，完成布线 {data.routed_candidates} 个，超限 {data.rejected_by_limits} 个</dd>
-          <dt>设备</dt><dd>{data.total_machines} 台生产设备，较求解量逐项取整增加 {data.additional_machines} 台</dd>
+          <dt>规划器</dt><dd title={data.planner.id}>{data.planner.label}</dd>
+          {#if cut.planet || cut.surface}<dt>位置</dt><dd>{[cut.planet, cut.surface].filter(Boolean).join(" · ")}</dd>{/if}
+          {#if !independent}
+            <dt>搜索</dt><dd>摆位预算 {options.placement_trials} 次，种子 {options.layout_seed}，完成布线 {data.routed_candidates} 个，超限 {data.rejected_by_limits} 个</dd>
+            <dt>设备</dt><dd>{data.total_machines} 台生产设备，较求解量逐项取整增加 {data.additional_machines} 台</dd>
+          {/if}
           {#if intake}
             <dt>输入侧</dt><dd>全部 {inbound} 个输入位于{cardinal[intake]}侧{options.input_side === "same" ? "（自动选边）" : ""}</dd>
           {/if}
@@ -203,10 +227,13 @@
           {#if data.total_beacons > 0 || data.beacon_adjustments?.length}
             <dt>信标</dt><dd>{data.total_beacons} 座 · {options.fixed_beacons ? "固定覆盖" : data.beacon_adjustments?.length ? "已按产能调整覆盖" : "保持原覆盖"}</dd>
           {/if}
-          <dt>带速</dt><dd>{entity(options.belt_name)} · {options.stack_size} 层 · {compactNumber(options.belt_items_per_sec)} 件/s</dd>
-          <dt>输送</dt><dd>{entity(options.underground_name)} · {entity(options.splitter_name)} · {entity(options.pole_name)}{#if options.pole_quality}（{runtime.localizedName("quality", options.pole_quality)}）{/if}</dd>
-          <dt>机械臂</dt><dd>{#if options.inserter_quality}{runtime.localizedName("quality", options.inserter_quality)} · {/if}{entity(options.inserter_name)} · {entity(options.long_inserter_name)}
-            {#if options.output_inserter_name} · 出料 {entity(options.output_inserter_name)}{/if}</dd>
+          {#if !independent}
+            <dt>带速</dt><dd>{entity(options.belt_name)} · {options.stack_size} 层 · {compactNumber(options.belt_items_per_sec)} 件/s</dd>
+            <dt>输送</dt><dd>{entity(options.underground_name)} · {entity(options.splitter_name)}</dd>
+            <dt>机械臂</dt><dd>{#if options.inserter_quality}{runtime.localizedName("quality", options.inserter_quality)} · {/if}{entity(options.inserter_name)} · {entity(options.long_inserter_name)}
+              {#if options.output_inserter_name} · 出料 {entity(options.output_inserter_name)}{/if}</dd>
+          {/if}
+          {#if data.total_poles}<dt>电杆</dt><dd>{entity(options.pole_name)}{#if options.pole_quality}（{runtime.localizedName("quality", options.pole_quality)}）{/if}</dd>{/if}
           <dt>导出</dt><dd>{data.bounding_box.width} × {data.bounding_box.height} 格 · {data.total_entities} 实体 · {data.total_poles} 电杆 · {data.total_wires} 接线</dd>
           <dt>静态校验</dt><dd>电网 {verification.power_grid_components} 个，最长管网 {verification.max_pipe_extent} / {verification.pipeline_limit} 格，蓝图回读{verification.roundtrip_ok ? "通过" : "失败"}</dd>
         </dl>
@@ -218,20 +245,98 @@
           <p class="warn">{warning}</p>
         {/each}
       </section>
-      <section>
-        <h3>计划流量</h3>
+      {#if data.effects?.recipes.length}
+        <section>
+          <h3>实际部署负载</h3>
+          <p>原解与布局均按满载台数折算。组数包含拆分或分时共用的机器组。</p>
+          {#each data.effects.recipes as row}
+            <p>#{row.mechanic} · {runtime.localizedName("recipe", row.recipe.id)}
+              ({runtime.localizedName("quality", row.recipe.quality || "normal")}) ·
+              {entity(row.machine.id)} ({runtime.localizedName("quality", row.machine.quality || "normal")}) ·
+              {row.groups} 组 · 原解 {compactNumber(row.solved)} 台 → 布局 {compactNumber(row.duty)} 台</p>
+          {/each}
+          {#if data.effects.changes.length}
+            <h4>相对原解的净产出变化</h4>
+            <p>按实际安装的机器与信标持续通电估算，负值表示净产出减少。未计物流和控制设备的功耗。</p>
+            {#each data.effects.changes as change}
+              {#if change.rate != null}
+                <p>{name(change.flow)} · {change.rate < 0 ? "−" : "+"}{networkRate(change.flow, change.rate, timeScale)}</p>
+              {/if}
+            {/each}
+          {/if}
+        </section>
+      {/if}
+      {#if !independent}
+        <section>
+        <h3>接驳计划</h3>
         <div class="flows">
-          {@render totals("外部供应", [...ports.external_items, ...ports.external_fluids])}
+          {@render totals("生产区进料", [...ports.external_items, ...ports.external_fluids])}
           {@render totals("目标", ports.target_outputs)}
           {@render totals("溢流", [...ports.overflow_items, ...ports.overflow_fluids])}
-          {@render totals("地形需求", [...ports.terrain_demand_items, ...ports.terrain_demand_fluids])}
+          {@render totals("送往场外", [...ports.terrain_demand_items, ...ports.terrain_demand_fluids])}
         </div>
-        {#each data.converted_terrain_mechanics as entry}
-          <p>{entry.description} × {compactNumber(entry.amount)}</p>
-          <div class="flows">
-            {@render totals("转换为输入", entry.converted_outputs)}
-            {@render totals("转换为输出", entry.converted_inputs)}
-          </div>
+        </section>
+      {/if}
+      {#each [data.installations, data.offsite] as group, index}
+        {#if group.length}
+          <section>
+            <h3>{index ? "场外负载 · 未布置" : "独立设备"}</h3>
+            {#if !index}
+              <p>台数按连续负载或库存容量核对。静态校验不保证逐帧调度、批次同步或启动时的储能。</p>
+            {/if}
+            {#each group as entry}
+              <details open={group.length <= 4}>
+                <summary>#{entry.mechanic} · {mechanicKindLabels[entry.kind] ?? entry.kind}
+                  · {entry.kind === "spoil" ? "待腐库存" : "求解用量"} {compactNumber(entry.amount)}</summary>
+                {#each entry.devices as d}
+                  <p>{entity(d.entity.id)} · {runtime.localizedName("quality", d.entity.quality || "normal")}
+                    · 需求 {compactNumber(d.equivalents)} 台{#if d.placements.length} · 布置 {d.placements.length} 台{/if}</p>
+                {/each}
+                {#each entry.ports as p}
+                  {#if p.rate == null}
+                    <p class="warn">{name(p.flow)} · 速率无效</p>
+                  {:else}
+                    <p>{p.rate < 0 ? "输入" : "输出"} · {name(p.flow)}　{networkRate(p.flow, p.rate, timeScale)}</p>
+                  {/if}
+                {/each}
+              </details>
+            {/each}
+          </section>
+        {/if}
+      {/each}
+      {#if data.circuits.length}
+        <section>
+          <h3>独立流体回路</h3>
+          {#each data.circuits as c}
+            <p>{name(c.flow)}　{c.entities.length} 台 · {c.links.length} 处直连 ·
+              {#if c.rate == null}
+                <span class="warn">回路速率无效</span>
+              {:else if c.access}
+                {c.rate > 0 ? "排出" : "供入"} {networkRate(c.flow, c.rate, timeScale)}，
+                接管格 {c.access.tile[0] - box.min_x}, {c.access.tile[1] - box.min_y}
+              {:else}内部平衡{/if}
+            </p>
+          {/each}
+        </section>
+      {/if}
+      <section>
+        <h3>求解边界</h3>
+        <p>表中是原求解的毛流量，含内部循环。场外净产出为正，净需求为负。</p>
+        {#if cut.allocated.length}<p>{cut.allocated.length} 项燃料转换已计入消耗设备。</p>{/if}
+        {#each cut.fuel_assignments as fuel}
+          <p>{fuel.source == null ? "外供能量折算" : "#" + fuel.source} → #{fuel.consumer} · {name(fuel.fuel)}
+            {#if fuel.rate != null && fuel.watts != null}
+              {networkRate(fuel.fuel, fuel.rate, timeScale)} · {networkRate("Electricity", fuel.watts, timeScale)}
+            {/if}
+          </p>
+        {/each}
+        {#each cut.flows as flow}
+          <p>{name(flow.flow)}
+            {#if flow.input} · 入 {networkRate(flow.flow, flow.input, timeScale)}{/if}
+            {#if flow.output} · 出 {networkRate(flow.flow, flow.output, timeScale)}{/if}
+            {#if flow.offsite} · 场外 {flow.offsite > 0 ? "+" : "−"}{networkRate(flow.flow, flow.offsite, timeScale)}{/if}
+            {#if flow.goal != null} · 目标 {flow.goal < 0 ? "−" : ""}{networkRate(flow.flow, flow.goal, timeScale)}{/if}
+          </p>
         {/each}
       </section>
     </div>

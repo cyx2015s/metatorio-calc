@@ -38,7 +38,7 @@ pub(super) fn can_repeat(plan: &FactoryPlan, speed: f64) -> bool {
         && plan.overflow_fluids.is_empty()
         && plan.terrain_demand_items.is_empty()
         && plan.terrain_demand_fluids.is_empty()
-        && plan.converted_terrain_mechanics.is_empty()
+        && plan.offsite.is_empty()
         && plan.inferred_fuels.is_empty()
         && plan
             .target_outputs

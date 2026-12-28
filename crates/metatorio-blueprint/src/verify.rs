@@ -877,7 +877,6 @@ pub(crate) fn verify_layout(
             };
             if let Some(b) = plan.branches.get(i)
                 && b.machine == m.name
-                && !b.is_spoil_buffer
             {
                 if let Some(max) = prototypes.and_then(crate::FluidPortRegistry::receiver_limit)
                     && actual > max
@@ -1001,13 +1000,18 @@ pub(crate) fn verify_layout(
             "max pipeline extent {max_pipe_extent} exceeds Factorio limit {limit} (insert pump)"
         )
     });
-    let site_errors = crate::dense::site::verify(
+    let mut site_errors = crate::dense::site::verify(
         bp,
         options,
         generated.map(|(_, l)| l),
         prototypes,
         entity_top_left,
     );
+    if let (Some((plan, _)), Some(store), Some(ports)) = (generated, store, prototypes)
+        && let Err(issue) = crate::planner::equipment::check(bp, plan, store, ports, options)
+    {
+        site_errors.push(issue);
+    }
     let mut report = VerificationReport {
         passed: false,
         unverified: prototypes

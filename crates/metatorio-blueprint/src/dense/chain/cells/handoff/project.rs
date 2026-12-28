@@ -53,7 +53,6 @@ impl Planner<'_, '_> {
 
 pub(super) fn eligible(b: &BranchSpec) -> bool {
     !b.is_direct_drop
-        && !b.is_spoil_buffer
         && b.furnace_modes.is_empty()
         && b.catalyst_items.is_empty()
         && b.item_outputs.len() == 1

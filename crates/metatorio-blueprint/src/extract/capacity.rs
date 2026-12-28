@@ -9,7 +9,7 @@ pub(crate) struct Curve {
     pub ratios: Vec<Option<f64>>,
 }
 
-fn material_ratios(original: [&Flow; 2], changed: [&Flow; 2]) -> Option<f64> {
+pub(crate) fn material_ratios(original: [&Flow; 2], changed: [&Flow; 2]) -> Option<f64> {
     let mut ratio: Option<f64> = None;
     for (old, new) in original.into_iter().zip(changed) {
         for key in old.keys().chain(new.keys()) {

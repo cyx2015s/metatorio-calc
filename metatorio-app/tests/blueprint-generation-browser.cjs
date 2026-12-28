@@ -34,9 +34,11 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5257)}, async (browser, url
           throw Error('旧目录错误');
         }
         return {
-          belts:[{belt_name:'belt', base_items_per_sec:15}], default_belt_name:'belt',
-          poles:[{name:'pole', supply_radius:2, wire_reach:6}], default_pole_name:'pole',
-          inserters:[{name:'arm', reach:1, estimated_items_per_sec:1}], default_inserter_name:'arm',
+          // No belt family, arm or pole is needed to place a passive bank.
+          planners:[{ id:'test.storage', label:'库存区' }],
+          belts:[], default_belt_name:null,
+          poles:[], default_pole_name:'pole',
+          inserters:[], default_inserter_name:'arm',
           undergrounds:[], splitters:[], roboports:[], qualities:[], max_achievable_belt_stack_size:1,
         };
       }
@@ -47,6 +49,13 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5257)}, async (browser, url
           await new Promise(resolve => state.release = resolve);
         }
         return {
+          planner: {id:'test.storage', label:'库存区'},
+          boundary:{factory:args.factory, onsite:[5], offsite:[], allocated:[], fuel_assignments:[], flows:[]},
+          effects:{recipes:[], changes:[], unverified:[]},
+          offsite:[], circuits:[],
+          installations:[{mechanic:5,kind:'spoil',amount:20,ports:[],devices:[
+            {entity:{id:'steel-chest',quality:'normal'},equivalents:0.01,placements:[1]},
+          ]}],
           blueprint_string:'layout-' + number, ports:{target_outputs:[]}, verification_passed:true,
           production_bounds:{min_x:0, min_y:0, max_x:1, max_y:1, width:2, height:2, area:4},
           production_entities:1, machine_area:1, connections:[], glyphs:[], effective_options:{},

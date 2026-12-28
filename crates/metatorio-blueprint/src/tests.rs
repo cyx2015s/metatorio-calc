@@ -52,6 +52,7 @@ pub(crate) fn many_plan(count: usize, machines: usize) -> FactoryPlan {
         external_fluids: vec![],
         target_outputs: vec![("out".into(), 1.0)],
         branches: vec![BranchSpec {
+            activity: None,
             index: 0,
             recipe: "five-input-recipe".to_string(),
             recipe_quality: "normal".to_string(),
@@ -62,7 +63,6 @@ pub(crate) fn many_plan(count: usize, machines: usize) -> FactoryPlan {
             exact_machines: machines as f64,
             is_direct_drop: false,
             can_mirror: false,
-            is_spoil_buffer: false,
             furnace_modes: vec![],
             machine_modules: vec![],
             beacon: None,
@@ -257,6 +257,7 @@ fn test_mirrorable_fluid_machine_ports() {
 fn test_cold_start_scc_detection_gleba_and_kovarex() {
     use std::collections::BTreeMap;
     let mk = |idx: usize, recipe: &str, ins: Vec<(&str, f64)>, outs: Vec<(&str, f64)>| BranchSpec {
+        activity: None,
         index: idx,
         recipe: recipe.to_string(),
         recipe_quality: "normal".to_string(),
@@ -270,7 +271,6 @@ fn test_cold_start_scc_detection_gleba_and_kovarex() {
         machine_modules: Vec::new(),
         catalyst_items: Vec::new(),
         beacon: None,
-        is_spoil_buffer: false,
         furnace_modes: vec![],
         item_inputs: ins.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
         item_outputs: outs.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
@@ -418,9 +418,7 @@ fn stress_matrix_belts_stacks_and_sandbox_io() {
             .map(|(e, n)| MechanicSolution {
                 mechanic: e.id,
                 amount: n,
-                rate: n,
                 cost: 0.0,
-                scale: 1.0,
                 is_virtual: false,
                 fuel_draws: None,
             })
@@ -594,9 +592,7 @@ fn minimal_single_mechanic_suite() {
             mechanics: vec![MechanicSolution {
                 mechanic: entry.id,
                 amount: c.amount,
-                rate: c.amount,
                 cost: 0.0,
-                scale: 1.0,
                 is_virtual: false,
                 fuel_draws: None,
             }],

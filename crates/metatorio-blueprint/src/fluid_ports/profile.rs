@@ -218,11 +218,9 @@ impl FluidPortRegistry {
             }
             for branch in &plan.branches {
                 // Automatic furnaces need not encode a recipe on the entity.
-                if !branch.is_spoil_buffer {
-                    p.recipe(&branch.recipe)?;
-                    for mode in &branch.furnace_modes {
-                        p.recipe(&mode.recipe)?;
-                    }
+                p.recipe(&branch.recipe)?;
+                for mode in &branch.furnace_modes {
+                    p.recipe(&mode.recipe)?;
                 }
                 p.entity(&branch.machine)?;
                 if check_materials {

@@ -8,9 +8,9 @@ use metatorio_core::accessibility::{Accessibility, Accessible};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::types::{EnergySource, Modifier};
 use metatorio_data::{
-    BeaconComponent, ContainerComponent, CraftingMachineComponent, ElectricPoleComponent,
-    EntityComponent, InserterComponent, ItemComponent, PipeComponent, PipeToGroundComponent,
-    PumpComponent, SplitterComponent, TechnologyComponent, TransportBeltComponent,
+    BeaconComponent, CraftingMachineComponent, ElectricPoleComponent, EntityComponent,
+    InserterComponent, ItemComponent, PipeComponent, PipeToGroundComponent, PumpComponent,
+    SplitterComponent, TechnologyComponent, TransportBeltComponent,
     TransportBeltConnectableComponent, UndergroundBeltComponent,
 };
 use serde::{Deserialize, Serialize};
@@ -197,8 +197,6 @@ pub struct LogisticsCatalog {
     pub poles: Vec<PoleSpec>,
     /// Accessible electric inserters sorted by `(reach, estimated_items_per_sec)`.
     pub inserters: Vec<InserterSpec>,
-    /// Default container entity for spoilage aging buffers (e.g. `steel-chest` or best accessible 1x1 chest).
-    pub buffer_container: String,
 }
 
 impl LogisticsCatalog {
@@ -296,7 +294,6 @@ impl LogisticsCatalog {
             .collect();
         let poles = resolve_poles(store, &is_avail);
         let inserters = resolve_inserters(store, tech_bonuses, &is_avail);
-        let buffer_container = resolve_buffer_container(store, &is_avail);
         let qualities = store
             .quality_order()
             .iter()
@@ -316,7 +313,6 @@ impl LogisticsCatalog {
             poles,
             inserters,
             qualities,
-            buffer_container,
         }
     }
 
@@ -422,6 +418,51 @@ impl LogisticsCatalog {
         self.poles.first().cloned().unwrap_or_default()
     }
 
+    /// An automatically selected fallback name is not evidence that the
+    /// player can build it. Conversely an independent stock bank should
+    /// not require a belt family just to open the layout editor.
+    pub fn check_logistics(
+        &self,
+        generated: &crate::GeneratedBlueprint,
+        options: &crate::LayoutOptions,
+    ) -> Result<(), String> {
+        let belt = options.effective_belt_spec();
+        let mut checked = HashSet::new();
+        for e in generated
+            .blueprint
+            .entities
+            .iter()
+            .take(generated.production.entities)
+        {
+            let name = e.name.as_str();
+            if !checked.insert(name) {
+                continue;
+            }
+            let available = if name == options.pole_name {
+                self.pole_by_name(name).is_some()
+            } else if name == belt.belt_name {
+                self.belt_by_name(name).is_some()
+            } else if name == belt.underground_name {
+                self.undergrounds.iter().any(|p| p.name == name)
+            } else if name == belt.splitter_name {
+                self.splitters.iter().any(|p| p.name == name)
+            } else if name == options.inserter_name
+                || name == options.long_inserter_name
+                || options.output_inserter_name.as_deref() == Some(name)
+            {
+                self.inserters.iter().any(|p| p.name == name)
+            } else {
+                continue;
+            };
+            if !available {
+                return Err(format!(
+                    "蓝图使用的「{name}」在当前工程不可用。请核对里程碑或手动指定物流设备。"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Find an electric pole by prototype name.
     pub fn pole_by_name(&self, name: &str) -> Option<&PoleSpec> {
         self.poles.iter().find(|p| p.name == name)
@@ -520,8 +561,27 @@ pub fn entity_footprint_from_store(
 /// Determine whether an entity prototype consumes electricity directly from `PrototypeStore`.
 pub fn is_electric_entity(store: &PrototypeStore, entity_name: &str) -> Option<bool> {
     let rec = store.entity(entity_name)?;
+    // A power link is just as important for producers and storage.
+    if rec
+        .component::<metatorio_data::SolarPanelComponent>()
+        .is_some()
+        || rec
+            .component::<metatorio_data::AccumulatorComponent>()
+            .is_some()
+        || rec
+            .component::<metatorio_data::GeneratorComponent>()
+            .is_some()
+        || rec
+            .component::<metatorio_data::BurnerGeneratorComponent>()
+            .is_some()
+    {
+        return Some(true);
+    }
     if let Some(cm) = rec.component::<CraftingMachineComponent>() {
         return Some(matches!(cm.energy_source, EnergySource::Electric(_)));
+    }
+    if let Some(b) = rec.component::<metatorio_data::BoilerComponent>() {
+        return Some(matches!(b.energy_source, EnergySource::Electric(_)));
     }
     if let Some(ins) = rec.component::<InserterComponent>() {
         return Some(matches!(ins.energy_source, EnergySource::Electric(_)));
@@ -856,29 +916,6 @@ fn resolve_inserters(
             .then_with(|| a.name.cmp(&b.name))
     });
     out
-}
-
-fn resolve_buffer_container(store: &PrototypeStore, is_avail: &impl Fn(&str) -> bool) -> String {
-    let mut best: Option<(String, u16)> = None;
-    for rec in store.group(PrototypeGroup::Entity) {
-        if !is_avail(&rec.name) {
-            continue;
-        }
-        let Some(c) = rec.component::<ContainerComponent>() else {
-            continue;
-        };
-        if entity_footprint_from_store(store, &rec.name) != Some((1, 1)) {
-            continue;
-        }
-        let slots = c.inventory_size;
-        if best.as_ref().is_none_or(|(bn, bs)| {
-            slots > *bs || (slots == *bs && rec.name == "steel-chest" && bn != "steel-chest")
-        }) {
-            best = Some((rec.name.clone(), slots));
-        }
-    }
-    best.map(|(n, _)| n)
-        .unwrap_or_else(|| "steel-chest".to_string())
 }
 
 #[cfg(test)]

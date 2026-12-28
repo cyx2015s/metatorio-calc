@@ -22,7 +22,6 @@ pub(super) fn reserve(
             if b.item_outputs
                 .iter()
                 .any(|(k, _)| proto_meta.spoil_result(k).is_some() && raw_dem.contains_key(k))
-                && !b.is_spoil_buffer
                 && !b.is_direct_drop
                 && b.beacon.is_none()
                 && b.item_inputs.len() <= 4

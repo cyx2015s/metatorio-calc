@@ -18,7 +18,6 @@ fn cell<'a>(b: &'a BranchSpec, parts: &Parts<'a>, count: usize) -> Option<rim::P
 
 fn crowded(b: &BranchSpec, parts: &Parts<'_>) -> bool {
     if b.is_direct_drop
-        || b.is_spoil_buffer
         || b.beacon.is_some()
         || b.item_outputs.len() != 1
         || !b.fluid_inputs.is_empty()

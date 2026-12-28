@@ -4,10 +4,20 @@ pub mod belt_lanes;
 mod belt_routing;
 pub mod boundary;
 pub mod catalog;
+mod demand;
 pub mod dense;
+pub use demand::{
+    BoundaryFlow, FuelAssignment, ProductionBoundary, ProductionDemand, ProductionRow,
+};
 pub mod extract;
 pub mod fluid_ports;
 pub mod layout;
+mod planner;
+pub use planner::{
+    ActivityPort, AgingBank, BlueprintActivity, Dense, DeviceLoad, DevicePlacement, FluidCircuit,
+    FluidContact, FluidPower, LayoutEffects, Planner, PlannerInfo, Proposal, RecipeAllocation,
+    SolarArray, build_with_planners, standard_planners,
+};
 mod logistics_quality;
 pub use logistics_quality::LogisticsQuality;
 pub mod sandbox_io;
@@ -17,15 +27,13 @@ pub mod topology;
 pub mod verify;
 
 pub use catalog::RoboportSpec;
-pub use dense::build as build_factory_blueprint;
-pub use extract::{
-    ColdStartLoop, ColdStartSeed, ConvertedTerrainMechanic, ExtractError, FactoryPlan,
-};
+pub use extract::{ColdStartLoop, ColdStartSeed, ExtractError, FactoryPlan};
 pub use fluid_ports::{FluidPortDef, FluidPortKind, FluidPortRegistry};
 pub use layout::{
     BeltSpec, BeltTier, InputSide, LayoutError, LayoutOptions, LayoutReport, OutputChest,
     ProductionPort, SearchLimits,
 };
+pub use planner::build as build_factory_blueprint;
 pub use schema::{
     Blueprint, CodecError, FACTORIO_2_1_VERSION, decode_blueprint_string, encode_blueprint_string,
 };
@@ -36,6 +44,9 @@ pub use verify::{
 
 #[derive(Debug, Clone)]
 pub struct GeneratedBlueprint {
+    pub planner: PlannerInfo,
+    pub boundary: ProductionBoundary,
+    pub effects: LayoutEffects,
     /// Measured before adding optional port labels and test fixtures.
     pub production: ProductionFootprint,
     pub plan: FactoryPlan,
@@ -54,6 +65,14 @@ pub struct ProductionFootprint {
 }
 
 impl GeneratedBlueprint {
+    /// Static acceptance of this particular layout *and* coverage of
+    /// every solved activity. Does not assert measured in-game throughput.
+    pub fn covers_all_activities(&self) -> bool {
+        self.verification.passed
+            && self.boundary.offsite.is_empty()
+            && self.effects.unverified.is_empty()
+    }
+
     /// Only factory entities, each with (left, top, width, height) in tiles.
     /// Optional test equipment is appended after the production area is finalized.
     pub fn production_entities<'a>(

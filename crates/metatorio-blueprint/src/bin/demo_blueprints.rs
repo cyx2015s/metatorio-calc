@@ -148,6 +148,7 @@ fn build_doc(cfg: &StageConfig) -> AppDocument {
 
     AppDocument {
         projects: vec![ProjectDocument {
+            row_annotations: Default::default(),
             inspection_settings: Default::default(),
             id: project_id,
             name: cfg.name.to_string(),
@@ -373,10 +374,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 generated.plan.overflow_fluids.len()
             );
         }
-        for conv in &generated.plan.converted_terrain_mechanics {
+        for conv in &generated.plan.offsite {
             println!(
-                "    [Terrain] kind={}, amount={:.2}, factory_inputs={:?}, factory_outputs={:?}",
-                conv.kind, conv.amount, conv.converted_outputs, conv.converted_inputs
+                "    [Off-site] #{} kind={}, amount={:.2}, signed_rates={:?}",
+                conv.mechanic.0, conv.kind, conv.amount, conv.ports
             );
         }
         for b in &generated.plan.branches {

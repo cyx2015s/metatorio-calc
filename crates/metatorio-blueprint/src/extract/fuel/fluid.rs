@@ -1,12 +1,11 @@
 //! Rebind solved physical conversions to their energy inlets. Re-expanding
 //! the actual receiver detects temperature limits, capacity caps, emissions
 //! and spent-fluid effects that an abstract power balance cannot establish.
-use super::{ActiveRow, Context, DualVar, ExtractError, Flow, Mechanic};
+use super::{ActiveRow, Context, DualVar, ExtractError, Flow, FuelAssignment, Mechanic};
 use crate::FluidPortRegistry;
 use metatorio_core::{Fuel, expand::recipe_port_flows};
 use metatorio_runtime::id::MechanicId;
 use metatorio_solver::CompensatedSum;
-use std::collections::HashSet;
 
 struct Source {
     energy: DualVar,
@@ -14,7 +13,8 @@ struct Source {
     joules: f64,
     available: CompensatedSum,
     used: CompensatedSum,
-    rows: Vec<MechanicId>,
+    rows: Vec<usize>,
+    demand: Vec<(MechanicId, f64)>,
 }
 
 fn energy(k: &DualVar) -> bool {
@@ -42,14 +42,16 @@ fn same(a: &Flow, b: &Flow) -> bool {
 }
 
 pub(crate) fn restore_fluid_inputs(
-    rows: &mut Vec<ActiveRow<'_>>,
+    rows: &mut [ActiveRow<'_>],
     ports: &FluidPortRegistry,
     ctx: &Context<'_>,
+    assignments: &mut Vec<FuelAssignment>,
 ) -> Result<(), ExtractError> {
     let mut sources: Vec<Source> = Vec::new();
-    for row in rows
+    for (idx, row) in rows
         .iter()
-        .filter(|r| matches!(r.mechanic, Mechanic::FluidHeat(_) | Mechanic::FluidFuel(_)))
+        .enumerate()
+        .filter(|(_, r)| matches!(r.mechanic, Mechanic::FluidHeat(_) | Mechanic::FluidFuel(_)))
     {
         let [flow] = row.flows.as_slice() else {
             continue;
@@ -77,11 +79,12 @@ pub(crate) fn restore_fluid_inputs(
                     available: CompensatedSum::default(),
                     used: CompensatedSum::default(),
                     rows: Vec::new(),
+                    demand: Vec::new(),
                 });
                 sources.len() - 1
             });
         sources[index].available.add(row.sol.amount);
-        sources[index].rows.push(row.sol.mechanic);
+        sources[index].rows.push(idx);
     }
     if sources.is_empty() {
         return Ok(());
@@ -129,25 +132,52 @@ pub(crate) fn restore_fluid_inputs(
         if !same(&expected, &actual) || !same(output, &products) {
             return Err(problem("与实际燃料展开不一致，无法确认速率、温区或副产物"));
         }
-        source.used.add(row.sol.amount * units);
+        let amount = row.sol.amount * units;
+        if !amount.is_finite() || amount <= 0. {
+            return Err(problem("的转换量无效"));
+        }
+        source.used.add(amount);
+        source.demand.push((row.sol.mechanic, amount));
         row.flows = vec![actual, products];
     }
-    // A virtual cooling edge, external power or another consumer may account
-    // for part of the solution. Never absorb a partially attributed source.
-    let mut absorbed = HashSet::new();
+    // All supplies in a group have the same liquid, interval, heat per
+    // unit and destination class. Split only the covered amount in source
+    // order. A residual quantity may serve a separate energy target.
     for source in sources {
-        if source.used.value() == 0. {
-            continue;
-        }
-        if !close(source.used.value(), source.available.value()) {
+        let used = source.used.value();
+        let available = source.available.value();
+        if !available.is_finite()
+            || !used.is_finite()
+            || used > available && !close(used, available)
+        {
             return Err(ExtractError::Fuel(format!(
-                "流体供能 {:?} 的已解转换量与配方需求量不符。请核对降温、外部供给和其他耗能设备，或在机器上指定实际燃料。",
+                "流体供能 {:?} 的已解转换量不足。请核对降温、外部供给和其他耗能设备，或在机器上指定实际燃料。",
                 source.liquid
             )));
         }
-        absorbed.extend(source.rows);
+        let mut supply = source.rows.into_iter().peekable();
+        for (consumer, mut need) in source.demand {
+            while need > 0. {
+                // Any shortfall beyond roundoff was rejected above.
+                let Some(&idx) = supply.peek() else { break };
+                let row = &mut rows[idx];
+                let rate = need.min(row.remaining);
+                assignments.push(FuelAssignment {
+                    source: Some(row.sol.mechanic),
+                    consumer,
+                    fuel: source.liquid.clone(),
+                    rate,
+                    watts: rate * source.joules,
+                });
+                row.remaining -= rate;
+                need -= rate;
+                if row.remaining <= 32. * f64::EPSILON * row.sol.amount {
+                    row.remaining = 0.;
+                    supply.next();
+                }
+            }
+        }
     }
-    rows.retain(|r| !absorbed.contains(&r.sol.mechanic));
     Ok(())
 }
 

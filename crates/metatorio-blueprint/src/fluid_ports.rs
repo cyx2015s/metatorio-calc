@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use crate::schema::Direction;
 
 mod assignment;
+mod direct;
+pub use direct::DeviceBox;
 mod energy;
 mod profile;
 mod reclamation;
@@ -193,6 +195,7 @@ fn construction_sites_ignore_helpers_and_relay_only_chargers() {
 // for a factory or a speed override shares all these potentially large maps.
 #[derive(Debug, Clone, Default)]
 struct PhysicalTables {
+    direct: HashMap<String, Vec<DeviceBox>>,
     crafting: HashMap<String, CraftingEntity>,
     ports: HashMap<String, Vec<FluidPortDef>>,
     // A modded fluid box may have more than one physical connection. Recipe
@@ -603,6 +606,7 @@ impl FluidPortRegistry {
         }
         Self {
             physical: Arc::new(PhysicalTables {
+                direct: direct::load(dump),
                 crafting,
                 ports,
                 port_boxes,
@@ -777,7 +781,7 @@ impl FluidPortRegistry {
         // even with manual equipment or a dump that omits inserters.
         self.reclamation
             .restrict(|name| access.is_accessible(&Accessible::Recipe(name.to_owned())));
-        if !manual_equipment && let Some(catalog) = &mut self.inserters {
+        if !manual_equipment {
             self.sorting.restrict(available);
             self.pulse_counter &= ["constant-combinator", "decider-combinator"]
                 .into_iter()
@@ -788,7 +792,9 @@ impl FluidPortRegistry {
             if !available("arithmetic-combinator") {
                 self.clock_lane_rates.clear();
             }
-            catalog.retain(|name, _| available(name));
+            if let Some(catalog) = &mut self.inserters {
+                catalog.retain(|name, _| available(name));
+            }
         }
     }
 

@@ -10,12 +10,11 @@ use super::{ExtractError, item_key};
 /// Ordinary targets add. Expression terms constrain the SAME balance however
 /// many equations mention it. A negative balance is a required input, already
 /// accounted for in supply minus demand, and must not cancel its own import.
-pub(crate) fn exports(
-    factory: &FactoryDocument,
+pub(crate) fn resolve<'a>(
+    factory: &'a FactoryDocument,
     solved: &[FlowBalance],
-    temperatures: &mut super::temperatures::Temperatures,
     physical_net: impl Fn(&DualVar) -> Option<f64>,
-) -> Result<Vec<(String, f64)>, ExtractError> {
+) -> Result<Vec<(&'a DualVar, f64)>, ExtractError> {
     let mut values = HashMap::<&DualVar, f64>::new();
     let mut order = Vec::new();
     for target in &factory.targets {
@@ -72,7 +71,7 @@ pub(crate) fn exports(
             }
         }
     }
-    let mut outputs = Vec::<(String, f64)>::new();
+    let mut resolved = Vec::with_capacity(order.len());
     for flow in order {
         let amount = values[flow];
         if !amount.is_finite() {
@@ -80,6 +79,19 @@ pub(crate) fn exports(
                 "目标 {flow:?} 的速率无效"
             )));
         }
+        resolved.push((flow, amount));
+    }
+    Ok(resolved)
+}
+
+/// The single-pipe material router is one projection of the typed goals.
+/// It cannot implement cooling edges or disjoint networks for one fluid.
+pub(crate) fn exports(
+    resolved: &[(&DualVar, f64)],
+    temperatures: &mut super::temperatures::Temperatures,
+) -> Result<Vec<(String, f64)>, ExtractError> {
+    let mut outputs = Vec::<(String, f64)>::new();
+    for &(flow, amount) in resolved {
         if amount.abs() > 1e-9
             && let DualVar::Fluid { name, temperature } = flow
         {

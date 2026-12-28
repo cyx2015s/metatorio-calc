@@ -7,7 +7,6 @@ use crate::schema::INVENTORY_BEACON_MODULES;
 
 pub(in crate::dense::chain) fn applies(b: &BranchSpec) -> bool {
     !b.is_direct_drop
-        && !b.is_spoil_buffer
         && b.fluid_inputs.is_empty()
         && b.fluid_outputs.is_empty()
         && b.item_outputs.len() == 1

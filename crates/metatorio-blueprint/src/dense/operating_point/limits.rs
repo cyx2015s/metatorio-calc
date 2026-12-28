@@ -1,5 +1,6 @@
 //! Real LP columns and the material boundary of a physical plan are
 //! deliberately different quantities. Exercise the complete hand-off.
+mod physical;
 use crate::dense::demand::tests::{DATA, scenario};
 use crate::{
     LayoutOptions, build_factory_blueprint, decode_blueprint_string, extract::production_plan,
@@ -350,10 +351,11 @@ fn off_site_water_is_an_inlet_but_only_the_remainder_is_a_supply_column() {
             .any(|(key, rate)| key == "water" && (rate - 30.).abs() < 1e-8)
     );
     assert!(
-        plan.converted_terrain_mechanics
+        plan.offsite
             .iter()
-            .flat_map(|m| &m.converted_outputs)
-            .any(|(key, rate)| key == "fluid:water" && (rate - 20.).abs() < 1e-8)
+            .flat_map(|m| &m.ports)
+            .any(|port| matches!(&port.flow, DualVar::Fluid { name, temperature: [15, 15] } if name == "water")
+                && (port.rate - 20.).abs() < 1e-8)
     );
     assert!(plan.unverified_production.is_empty(), "{plan:?}");
 }
@@ -453,6 +455,18 @@ fn a_closed_power_balance_cannot_follow_a_material_only_substitution() {
     let bp = build_factory_blueprint(&f, &solved.status, store, ports, &game, &opts).unwrap();
     assert!(bp.verification.passed, "{:?}", bp.verification);
     assert!(bp.layout_report.beacon_adjustments.is_empty());
+    assert!(!bp.covers_all_activities());
+    assert_eq!(bp.boundary.offsite, [MechanicId(6)]);
+    let electricity = bp
+        .boundary
+        .flows
+        .iter()
+        .find(|p| p.flow == DualVar::Electricity)
+        .unwrap();
+    assert!(electricity.input > 0.);
+    assert!((electricity.input - electricity.offsite).abs() < 1e-6);
+    assert_eq!(bp.plan.offsite[0].devices[1].entity, id("accumulator"));
+    assert!(bp.blueprint.description.as_ref().unwrap().contains("场外"));
     // With an open sink and unbounded external power the smaller layout is
     // allowed. Closing the sink must keep checking the on-site generator,
     // even if a grid connection can still cover a shortfall.

@@ -48,9 +48,9 @@ impl Sites {
     }
 }
 
-pub(super) struct Network {
-    pub(super) poles: Vec<Point>,
-    pub(super) wires: Vec<[u32; 4]>,
+pub(crate) struct Network {
+    pub(crate) poles: Vec<Point>,
+    pub(crate) wires: Vec<[u32; 4]>,
 }
 
 // A short-wire pole can cover all consumers but leave a disconnected
@@ -130,7 +130,7 @@ pub(super) fn accessible(a: &super::Assembly, options: &LayoutOptions) -> bool {
             .all(|e| possible(top_left(e, (1, 1))))
 }
 
-fn cover(
+pub(crate) fn cover(
     bounds: Rect,
     obstacles: &[Rect],
     loads: &[Rect],

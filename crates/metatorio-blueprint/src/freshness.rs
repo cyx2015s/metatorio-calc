@@ -82,7 +82,6 @@ pub(crate) fn shared_input_buffer<'a>(
         return None;
     };
     if b.is_direct_drop
-        || b.is_spoil_buffer
         || b.fluid_inputs.is_empty()
         || !b.catalyst_items.is_empty()
         || !b.fluid_outputs.is_empty()

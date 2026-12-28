@@ -420,7 +420,7 @@ fn solve_and_route_explicit_steam_and_report_unverified_heat_supply() {
         assert_eq!(fluid, expected);
         if name == "steam-auto" {
             assert!((rate - 6.).abs() < 1e-9, "{rate}");
-            assert!(g.plan.converted_terrain_mechanics.is_empty());
+            assert!(g.plan.offsite.is_empty());
             assert_eq!(g.plan.branches.len(), 2);
             for b in &g.plan.branches {
                 assert!((b.fluid_inputs[0].1 - 4. * b.exact_machines).abs() < 1e-9);

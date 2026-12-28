@@ -186,7 +186,7 @@ fn splitter_filter<S: serde::Serializer>(
 }
 
 impl BlueprintEntity {
-    pub(crate) fn new(entity_number: u32, name: &str, x: f64, y: f64) -> Self {
+    pub fn new(entity_number: u32, name: &str, x: f64, y: f64) -> Self {
         Self {
             entity_number,
             name: name.to_owned(),

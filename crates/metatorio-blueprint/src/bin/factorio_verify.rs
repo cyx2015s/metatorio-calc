@@ -1254,6 +1254,7 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
     }
     AppDocument {
         projects: vec![ProjectDocument {
+            row_annotations: Default::default(),
             inspection_settings: Default::default(),
             id: project_id,
             name: cfg.name.to_string(),
@@ -3177,7 +3178,6 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                             .plan
                             .branches
                             .iter()
-                            .filter(|b| !b.is_spoil_buffer)
                             .map(|b| b.machine_count)
                             .sum::<usize>()
                             + recovery_units.len(),

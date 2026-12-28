@@ -28,7 +28,6 @@ pub(super) fn project(
             continue;
         };
         if a.is_direct_drop
-            || a.is_spoil_buffer
             || !a.fluid_inputs.is_empty()
             || !a.fluid_outputs.is_empty()
             || !(2..=a.footprint.1 as usize).contains(&a.item_inputs.len())

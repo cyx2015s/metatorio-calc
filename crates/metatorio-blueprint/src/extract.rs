@@ -6,6 +6,7 @@ pub use absorption::Absorption;
 pub(crate) mod capacity;
 pub(crate) mod cold_start;
 pub(crate) mod fuel;
+pub(crate) mod handoff;
 mod recycling;
 pub(crate) use recycling::RECOVERY_RESERVE;
 pub use recycling::RecoveryInput;
@@ -26,12 +27,15 @@ use metatorio_runtime::document::FactoryDocument;
 use metatorio_runtime::solve::SolveStatus;
 use serde::{Deserialize, Serialize};
 
-use crate::fluid_ports::FluidPortRegistry;
+use crate::{ProductionDemand, fluid_ports::FluidPortRegistry};
 
 /// One independent input stream on a furnace with automatic recipe selection.
 /// Rates are for the whole physical bank. Each mode has a separate LP origin.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FurnaceMode {
+    /// Solver identity, independent of the sort order during packing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<metatorio_runtime::MechanicId>,
     pub source: usize,
     pub recipe: String,
     pub exact_machines: f64,
@@ -43,6 +47,11 @@ pub struct FurnaceMode {
 /// furnace retains all modes, including the representative recipe.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BranchSpec {
+    /// The physical slice retains its solved source through cuts, sorting
+    /// and retuning. Shared furnaces have one source per mode instead.
+    /// Older, standalone layout fixtures may have no attributed origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<metatorio_runtime::MechanicId>,
     pub index: usize,
     pub recipe: String,
     pub recipe_quality: String,
@@ -62,9 +71,6 @@ pub struct BranchSpec {
     /// True if the machine prototype supports horizontal mirroring (`use_mirroring == Some(true)`).
     #[serde(default)]
     pub can_mirror: bool,
-    /// True for dedicated spoilage aging buffer (`steel-chest` bank with filtered output inserters).
-    #[serde(default)]
-    pub is_spoil_buffer: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub furnace_modes: Vec<FurnaceMode>,
     /// Modules inserted into each machine: `(module_name, quality)`.
@@ -99,16 +105,6 @@ pub struct BranchBeaconSpec {
 
 fn default_beacon_share() -> f64 {
     1.0
-}
-
-/// Record of an off-site mechanic converted into external material flows.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ConvertedTerrainMechanic {
-    pub kind: String,
-    pub description: String,
-    pub amount: f64,
-    pub converted_outputs: Vec<(String, f64)>,
-    pub converted_inputs: Vec<(String, f64)>,
 }
 
 /// A one-time starting quantity for each machine running a particular recipe.
@@ -179,12 +175,21 @@ pub struct FactoryPlan {
     pub overflow_items: Vec<(String, f64)>,
     /// Non-strict-sink overflow fluids.
     pub overflow_fluids: Vec<(String, f64)>,
-    /// External inputs required by converted terrain mechanics (e.g. seeds for agricultural towers,
-    /// sulfuric-acid catalyst for uranium mining).
+    /// Net deliveries from this block to off-site production, excluding
+    /// materials supplied or transferred entirely outside the block.
     pub terrain_demand_items: Vec<(String, f64)>,
     pub terrain_demand_fluids: Vec<(String, f64)>,
-    /// Terrain-dependent / power mechanics automatically converted to implicit external inputs.
-    pub converted_terrain_mechanics: Vec<ConvertedTerrainMechanic>,
+    /// Unplaced activities required beyond this block. Their signed ports
+    /// retain the original identities, including non-transported obligations.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offsite: Vec<crate::BlueprintActivity>,
+    /// Independently placed equipment with its solved activity and load.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub installations: Vec<crate::BlueprintActivity>,
+    /// Connected fluid boxes of independent equipment. Distinct circuits
+    /// can carry the same fluid at different temperatures.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub circuits: Vec<crate::FluidCircuit>,
     /// Strongly-connected feedback/catalyst/fuel loops requiring an initial player seed to cold-start.
     #[serde(default)]
     pub cold_start_loops: Vec<ColdStartLoop>,
@@ -233,29 +238,6 @@ pub fn item_key(id: &IdWithQuality) -> String {
     }
 }
 
-fn mechanic_kind_label(m: &Mechanic) -> &'static str {
-    match m {
-        Mechanic::Recipe(_) => "recipe",
-        Mechanic::Mining(_) => "mining",
-        Mechanic::TileExtract(_) => "tile-extract",
-        Mechanic::TileDispose(_) => "tile-dispose",
-        Mechanic::Plant(_) => "plant",
-        Mechanic::Solar(_) => "solar",
-        Mechanic::Generator(_) => "generator",
-        Mechanic::Boiler(_) => "boiler",
-        Mechanic::Reactor(_) => "reactor",
-        Mechanic::FusionReactor(_) => "fusion-reactor",
-        Mechanic::FusionGenerator(_) => "fusion-generator",
-        Mechanic::ItemFuel(_) => "item-fuel",
-        Mechanic::FluidFuel(_) => "fluid-fuel",
-        Mechanic::FluidHeat(_) => "fluid-heat",
-        Mechanic::ItemLaunch(_) => "item-launch",
-        Mechanic::Spoil(_) => "spoil",
-        Mechanic::VirtualScience(_) => "virtual-science",
-        _ => "other",
-    }
-}
-
 // Keep the LP and every port on the same scale. For a non-divisible
 // machine count use integer-sized groups where the largest still fits
 // its belts. Equal fractional cuts can otherwise round up every column.
@@ -263,6 +245,13 @@ pub(crate) fn scaled_branch(b: &BranchSpec, share: f64, machine_count: usize) ->
     let mut part = b.clone();
     part.machine_count = machine_count;
     part.exact_machines *= share;
+    for mode in &mut part.furnace_modes {
+        mode.exact_machines *= share;
+        mode.input.1 *= share;
+        for (_, rate) in &mut mode.outputs {
+            *rate *= share;
+        }
+    }
     for (_, rate) in part
         .item_inputs
         .iter_mut()
@@ -299,11 +288,18 @@ pub fn production_plan(
     game: &GameState,
     options: &crate::LayoutOptions,
 ) -> Result<FactoryPlan, ExtractError> {
-    check_profile_recipes(factory, store, proto_meta)?;
-    let mut plan = unsplit_plan(factory, status, store, proto_meta, game, options)?.plan;
+    let demand = ProductionDemand::extract(factory, status, store, proto_meta, game)?;
+    let mut plan = if !demand
+        .activities()
+        .any(|row| matches!(row.mechanic, Mechanic::Recipe(_)))
+    {
+        demand.equipment_plan(proto_meta.output_container())?
+    } else {
+        demand.material_plan(options)?
+    };
     plan.record_heating(game, store, None);
     let loads = SolvedLoads::new(factory, status, Context::new(store, game));
-    if let Err(reason) = plan.check_loads(&loads, &[]) {
+    if let Err(reason) = plan.check_loads(&demand, &loads, &[]) {
         plan.unverified_production.push(reason);
     }
     Ok(plan)
@@ -318,8 +314,7 @@ pub(crate) struct Extracted {
     pub exposures: std::sync::Arc<[Option<capacity::Exposure>]>,
 }
 
-/// Preserve unsplit rows until the physical search chooses its own
-/// grouping, order and material connections.
+#[cfg(test)]
 pub(crate) fn unsplit_plan(
     factory: &FactoryDocument,
     status: &SolveStatus,
@@ -328,31 +323,31 @@ pub(crate) fn unsplit_plan(
     game: &GameState,
     options: &crate::LayoutOptions,
 ) -> Result<Extracted, ExtractError> {
-    let belt_speed = options.effective_belt_spec().items_per_sec;
-    let SolveStatus::Solved {
-        mechanics,
-        flows: balances,
-        ..
-    } = status
-    else {
-        return Err(ExtractError::NotSolved(format!("{status:?}")));
-    };
+    let demand = ProductionDemand::extract(factory, status, store, proto_meta, game)?;
+    material_plan(&demand, options)
+}
 
+/// Preserve unsplit rows until the physical search chooses its own
+/// grouping, order and material connections.
+pub(crate) fn material_plan(
+    demand: &ProductionDemand<'_>,
+    options: &crate::LayoutOptions,
+) -> Result<Extracted, ExtractError> {
+    let factory = demand.factory;
+    let store = demand.store;
+    let proto_meta = demand.registry;
+    let game = demand.game;
+    handoff::check_names(demand)?;
+    let belt_speed = options.effective_belt_spec().items_per_sec;
     if !belt_speed.is_finite() || belt_speed <= 0.0 {
         return Err(ExtractError::InvalidBeltSpeed);
     }
-    let ctx = Context::new(store, game);
-    let PhysicalRows {
-        rows: active,
-        inferred_fuels,
-    } = physical_rows(factory, mechanics, balances, &ctx, proto_meta)?;
-
-    let mut temperatures = temperatures::Temperatures::default();
+    let ctx = demand.context();
     let mut raw_branches: Vec<BranchSpec> = Vec::new();
     let mut curves = BTreeMap::new();
     let mut exposures = BTreeMap::new();
     // Only borrow a loadout that is already used by a solved column.
-    let nearby = active.iter().find_map(|row| match row.mechanic {
+    let nearby = demand.activities().find_map(|row| match row.mechanic {
         Mechanic::Recipe(r) => r
             .module_config
             .placed_beacons(store, &r.machine.id)
@@ -360,219 +355,138 @@ pub(crate) fn unsplit_plan(
             .cloned(),
         _ => None,
     });
-    let mut converted_terrain: Vec<ConvertedTerrainMechanic> = Vec::new();
-    let mut implicit_external_items: BTreeMap<String, f64> = BTreeMap::new();
-    let mut implicit_external_fluids: BTreeMap<String, f64> = BTreeMap::new();
-    let mut terrain_demand_items_map: BTreeMap<String, f64> = BTreeMap::new();
-    let mut terrain_demand_fluids_map: BTreeMap<String, f64> = BTreeMap::new();
-
-    for fuel::ActiveRow {
-        sol,
-        mechanic,
-        flows,
-    } in active
-    {
+    let mut offsite = Vec::new();
+    let mut onsite = Vec::new();
+    for row in demand.activities() {
+        let sol = row.sol;
+        let Mechanic::Recipe(rm) = row.mechanic else {
+            offsite.push(crate::BlueprintActivity::from_row(row, demand)?);
+            continue;
+        };
+        onsite.push(sol.mechanic);
         let mut item_inputs = Vec::new();
         let mut item_outputs = Vec::new();
         let mut fluid_inputs = Vec::new();
         let mut fluid_outputs = Vec::new();
 
-        for flow in &flows {
-            for (dual, &rate_per_machine) in flow {
-                let total_rate = rate_per_machine * sol.amount;
-                if total_rate.abs() <= 1e-12 {
-                    continue;
-                }
-                match dual {
-                    DualVar::Item(id) => {
-                        let key = item_key(id);
-                        if total_rate < 0.0 {
-                            if let Some((_, ex)) = item_inputs.iter_mut().find(|(k, _)| k == &key) {
-                                *ex += -total_rate;
-                            } else {
-                                item_inputs.push((key, -total_rate));
-                            }
-                        } else if let Some((_, ex)) =
-                            item_outputs.iter_mut().find(|(k, _)| k == &key)
-                        {
-                            *ex += total_rate;
+        for (dual, total_rate) in row.ports() {
+            match dual {
+                DualVar::Item(id) => {
+                    let key = item_key(id);
+                    if total_rate < 0.0 {
+                        if let Some((_, ex)) = item_inputs.iter_mut().find(|(k, _)| k == &key) {
+                            *ex += -total_rate;
                         } else {
-                            item_outputs.push((key, total_rate));
+                            item_inputs.push((key, -total_rate));
                         }
+                    } else if let Some((_, ex)) = item_outputs.iter_mut().find(|(k, _)| k == &key) {
+                        *ex += total_rate;
+                    } else {
+                        item_outputs.push((key, total_rate));
                     }
-                    DualVar::Fluid { name, temperature } => {
-                        temperatures.require(name, *temperature)?;
-                        if total_rate < 0.0 {
-                            fluid_inputs.push((name.clone(), -total_rate));
-                        } else {
-                            fluid_outputs.push((name.clone(), total_rate));
-                        }
-                    }
-                    _ => {}
                 }
+                DualVar::Fluid { name, .. } => {
+                    if total_rate < 0.0 {
+                        fluid_inputs.push((name.clone(), -total_rate));
+                    } else {
+                        fluid_outputs.push((name.clone(), total_rate));
+                    }
+                }
+                _ => {}
             }
         }
 
-        match mechanic {
-            Mechanic::Recipe(rm) => {
-                let is_direct_drop = crate::catalog::is_direct_drop_machine(store, &rm.machine.id);
-                let can_mirror = crate::catalog::can_mirror_machine(store, &rm.machine.id);
-                let raw_fp = entity_tile_footprint(store, &rm.machine.id);
-                // Recycler faces East (4), rotating its 2x4 North footprint to 4x2 so its chute drops East!
-                let footprint = if is_direct_drop {
-                    (raw_fp.1, raw_fp.0)
-                } else {
-                    raw_fp
-                };
-                let machine_count = (sol.amount - 1e-9).ceil().max(1.0) as usize;
-                let machine_modules: Vec<(String, String)> = rm
-                    .module_config
-                    .placed_modules(store, &rm.machine.id)
-                    .iter()
-                    .map(|m| (m.id.clone(), m.quality.clone()))
-                    .collect();
+        let is_direct_drop = crate::catalog::is_direct_drop_machine(store, &rm.machine.id);
+        let can_mirror = crate::catalog::can_mirror_machine(store, &rm.machine.id);
+        let raw_fp = entity_tile_footprint(store, &rm.machine.id);
+        // Recycler faces East (4), rotating its 2x4 North footprint to 4x2 so its chute drops East!
+        let footprint = if is_direct_drop {
+            (raw_fp.1, raw_fp.0)
+        } else {
+            raw_fp
+        };
+        let machine_count = (sol.amount - 1e-9).ceil().max(1.0) as usize;
+        let machine_modules: Vec<(String, String)> = rm
+            .module_config
+            .placed_modules(store, &rm.machine.id)
+            .iter()
+            .map(|m| (m.id.clone(), m.quality.clone()))
+            .collect();
 
-                let mut towers = rm.module_config.placed_beacons(store, &rm.machine.id);
-                let local = towers.next();
-                let beacon = if let Some(bc) = local {
-                    let unsupported = || ExtractError::UnsupportedBeacon(rm.recipe.id.clone());
-                    if towers.next().is_some() {
-                        return Err(unsupported());
-                    }
-                    let recipe = store
-                        .get(metatorio_data::store::PrototypeGroup::Recipe, &rm.recipe.id)
-                        .and_then(|r| r.component::<metatorio_data::RecipeComponent>());
-                    let geometry = BeaconRow::for_recipe(store, &rm.machine.id, &bc.beacon, recipe)
-                        .for_config(bc.count, bc.share)
-                        .ok_or_else(unsupported)?;
-                    let slots = effective_beacon_module_slots(store, &bc.beacon);
-                    let mut modules_per_beacon = Vec::new();
-                    for (module, count) in &bc.modules {
-                        let per_tower = count / bc.count;
-                        if count % bc.count != 0 || per_tower > slots - modules_per_beacon.len() {
-                            return Err(unsupported());
-                        }
-                        modules_per_beacon.extend(std::iter::repeat_n(
-                            (module.id.clone(), module.quality.clone()),
-                            per_tower,
-                        ));
-                    }
-                    Some(BranchBeaconSpec {
-                        beacon: bc.beacon.id.clone(),
-                        quality: bc.beacon.quality.clone(),
-                        count_per_machine: bc.count,
-                        share: bc.share,
-                        geometry: Some(geometry),
-                        modules_per_beacon,
-                    })
-                } else {
-                    None
-                };
+        let mut towers = rm.module_config.placed_beacons(store, &rm.machine.id);
+        let local = towers.next();
+        let beacon = if let Some(bc) = local {
+            let unsupported = || ExtractError::UnsupportedBeacon(rm.recipe.id.clone());
+            if towers.next().is_some() {
+                return Err(unsupported());
+            }
+            let recipe = store
+                .get(metatorio_data::store::PrototypeGroup::Recipe, &rm.recipe.id)
+                .and_then(|r| r.component::<metatorio_data::RecipeComponent>());
+            let geometry = BeaconRow::for_recipe(store, &rm.machine.id, &bc.beacon, recipe)
+                .for_config(bc.count, bc.share)
+                .ok_or_else(unsupported)?;
+            let slots = effective_beacon_module_slots(store, &bc.beacon);
+            let mut modules_per_beacon = Vec::new();
+            for (module, count) in &bc.modules {
+                let per_tower = count / bc.count;
+                if count % bc.count != 0 || per_tower > slots - modules_per_beacon.len() {
+                    return Err(unsupported());
+                }
+                modules_per_beacon.extend(std::iter::repeat_n(
+                    (module.id.clone(), module.quality.clone()),
+                    per_tower,
+                ));
+            }
+            Some(BranchBeaconSpec {
+                beacon: bc.beacon.id.clone(),
+                quality: bc.beacon.quality.clone(),
+                count_per_machine: bc.count,
+                share: bc.share,
+                geometry: Some(geometry),
+                modules_per_beacon,
+            })
+        } else {
+            None
+        };
 
-                if !options.search.fixed_beacons
-                    && let Some(field) = local.or(nearby.as_ref())
-                    && let Some(mut profile) = capacity::Exposure::new(rm, &flows, &ctx, field)
-                {
-                    if let Some(max) =
-                        proto_meta.receiver_limit_for(&rm.machine.id, &field.beacon.id)
-                    {
-                        profile.limit_receivers(max);
-                    }
-                    // With one receiver and a single transmitter there is
-                    // no smaller powered footprint to trade a machine for.
-                    // Keep the sparse cover's full placement budget.
-                    if beacon.is_some() && (field.count > 1 || machine_count > 1) {
-                        curves.insert(raw_branches.len(), profile.curve());
-                    }
-                    exposures.insert(raw_branches.len(), profile);
-                }
-                item_inputs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-                raw_branches.push(BranchSpec {
-                    index: raw_branches.len(),
-                    recipe: rm.recipe.id.clone(),
-                    recipe_quality: rm.recipe.quality.clone(),
-                    machine: rm.machine.id.clone(),
-                    machine_quality: rm.machine.quality.clone(),
-                    exact_machines: sol.amount,
-                    machine_count,
-                    footprint,
-                    is_direct_drop,
-                    can_mirror,
-                    is_spoil_buffer: false,
-                    furnace_modes: vec![],
-                    machine_modules,
-                    beacon,
-                    item_inputs,
-                    item_outputs,
-                    catalyst_items: proto_meta.recipe_catalysts(&rm.recipe.id).to_vec(),
-                    fluid_inputs,
-                    fluid_outputs,
-                });
+        if !options.search.fixed_beacons
+            && let Some(field) = local.or(nearby.as_ref())
+            && let Some(mut profile) = capacity::Exposure::new(rm, &row.flows, &ctx, field)
+        {
+            if let Some(max) = proto_meta.receiver_limit_for(&rm.machine.id, &field.beacon.id) {
+                profile.limit_receivers(max);
             }
-            Mechanic::ItemFuel(_) => {
-                // Already resolved directly into each burner/biochamber branch's solid fuel input belt!
+            // With one receiver and a single transmitter there is
+            // no smaller powered footprint to trade a machine for.
+            // Keep the sparse cover's full placement budget.
+            if beacon.is_some() && (field.count > 1 || machine_count > 1) {
+                curves.insert(raw_branches.len(), profile.curve());
             }
-            Mechanic::Spoil(sp) => {
-                // Dedicated physical Spoilage Aging Buffer (`steel-chest` bank with filtered output inserters)!
-                let base_name = sp.item.id.as_str();
-                let spoil_sec = proto_meta.spoil_ticks(base_name).unwrap_or(18_000) as f64 / 60.0;
-                let rate = item_inputs.first().map(|(_, r)| *r).unwrap_or(sol.amount);
-                // 48-slot steel chest * 50 items/slot = 2400 capacity; keep >= 2 chests for smooth buffering.
-                let chests = ((rate * spoil_sec) / 2400.0).ceil().max(2.0) as usize;
-                raw_branches.push(BranchSpec {
-                    index: raw_branches.len(),
-                    recipe: format!("spoil-buffer:{}", sp.item.id),
-                    recipe_quality: sp.item.quality.clone(),
-                    machine: "steel-chest".to_string(),
-                    machine_quality: "normal".to_string(),
-                    exact_machines: chests as f64,
-                    machine_count: chests,
-                    footprint: (1, 1),
-                    is_direct_drop: false,
-                    can_mirror: false,
-                    is_spoil_buffer: true,
-                    furnace_modes: vec![],
-                    machine_modules: Vec::new(),
-                    beacon: None,
-                    item_inputs,
-                    item_outputs,
-                    catalyst_items: Vec::new(),
-                    fluid_inputs: Vec::new(),
-                    fluid_outputs: Vec::new(),
-                });
-            }
-            other => {
-                // Bidirectional terrain mechanic conversion:
-                // - Outputs (ore/fruit/water) -> implicit external inputs
-                // - Inputs (mining fluid catalyst like sulfuric-acid, seeds for agricultural towers) ->
-                //   external demand exports
-                let mut conv_outputs = Vec::new();
-                let mut conv_inputs = Vec::new();
-                for (k, r) in &item_outputs {
-                    *implicit_external_items.entry(k.clone()).or_insert(0.0) += *r;
-                    conv_outputs.push((format!("item:{k}"), *r));
-                }
-                for (k, r) in &fluid_outputs {
-                    *implicit_external_fluids.entry(k.clone()).or_insert(0.0) += *r;
-                    conv_outputs.push((format!("fluid:{k}"), *r));
-                }
-                for (k, r) in &item_inputs {
-                    *terrain_demand_items_map.entry(k.clone()).or_insert(0.0) += *r;
-                    conv_inputs.push((format!("item:{k}"), *r));
-                }
-                for (k, r) in &fluid_inputs {
-                    *terrain_demand_fluids_map.entry(k.clone()).or_insert(0.0) += *r;
-                    conv_inputs.push((format!("fluid:{k}"), *r));
-                }
-                converted_terrain.push(ConvertedTerrainMechanic {
-                    kind: mechanic_kind_label(other).to_string(),
-                    description: format!("{other:?}"),
-                    amount: sol.amount,
-                    converted_outputs: conv_outputs,
-                    converted_inputs: conv_inputs,
-                });
-            }
+            exposures.insert(raw_branches.len(), profile);
         }
+        item_inputs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        raw_branches.push(BranchSpec {
+            activity: Some(sol.mechanic),
+            index: raw_branches.len(),
+            recipe: rm.recipe.id.clone(),
+            recipe_quality: rm.recipe.quality.clone(),
+            machine: rm.machine.id.clone(),
+            machine_quality: rm.machine.quality.clone(),
+            exact_machines: sol.amount,
+            machine_count,
+            footprint,
+            is_direct_drop,
+            can_mirror,
+            furnace_modes: vec![],
+            machine_modules,
+            beacon,
+            item_inputs,
+            item_outputs,
+            catalyst_items: proto_meta.recipe_catalysts(&rm.recipe.id).to_vec(),
+            fluid_inputs,
+            fluid_outputs,
+        });
     }
 
     if raw_branches.is_empty() {
@@ -602,115 +516,22 @@ pub(crate) fn unsplit_plan(
         recycling::reserve(&mut units, &variable, &ext_names, belt_speed);
     }
 
-    // Aggregate external inputs and final target outputs before optimizing branch order.
-    let mut item_supply: BTreeMap<String, f64> = BTreeMap::new();
-    let mut item_demand: BTreeMap<String, f64> = BTreeMap::new();
-    let mut fluid_supply: BTreeMap<String, f64> = BTreeMap::new();
-    let mut fluid_demand: BTreeMap<String, f64> = BTreeMap::new();
-
-    for b in &units {
-        for (k, r) in &b.item_inputs {
-            *item_demand.entry(k.clone()).or_insert(0.0) += *r;
-        }
-        for (k, r) in &b.item_outputs {
-            *item_supply.entry(k.clone()).or_insert(0.0) += *r;
-        }
-        for (k, r) in &b.fluid_inputs {
-            *fluid_demand.entry(k.clone()).or_insert(0.0) += *r;
-        }
-        for (k, r) in &b.fluid_outputs {
-            *fluid_supply.entry(k.clone()).or_insert(0.0) += *r;
+    let cut = demand.boundary(onsite)?;
+    let routing = handoff::Routing::project(demand, &cut)?;
+    let target_outputs = routing.targets;
+    let external_items_map = routing.items.incoming;
+    let terrain_demand_items_map = routing.items.outgoing;
+    let mut overflow_items_map = routing.items.overflow;
+    let external_fluids_map = routing.fluids.incoming;
+    let terrain_demand_fluids_map = routing.fluids.outgoing;
+    let overflow_fluids_map = routing.fluids.overflow;
+    let fluid_temperatures = routing.temperatures;
+    let mut target_items_map = terrain_demand_items_map.clone();
+    for (k, rate) in &target_outputs {
+        if !k.starts_with("fluid:") {
+            *target_items_map.entry(k.clone()).or_default() += rate;
         }
     }
-
-    let mut target_items_map: BTreeMap<String, f64> = terrain_demand_items_map.clone();
-    for (k, r) in &terrain_demand_items_map {
-        *item_demand.entry(k.clone()).or_insert(0.0) += *r;
-    }
-    for (k, r) in &terrain_demand_fluids_map {
-        *fluid_demand.entry(k.clone()).or_insert(0.0) += *r;
-    }
-    let target_outputs = targets::exports(factory, balances, &mut temperatures, |flow| {
-        let net = |k: &str,
-                   supply: &BTreeMap<String, f64>,
-                   implicit: &BTreeMap<String, f64>,
-                   demand: &BTreeMap<String, f64>| {
-            supply.get(k).copied().unwrap_or_default()
-                + implicit.get(k).copied().unwrap_or_default()
-                - demand.get(k).copied().unwrap_or_default()
-        };
-        match flow {
-            DualVar::Item(id) => Some(net(
-                &item_key(id),
-                &item_supply,
-                &implicit_external_items,
-                &item_demand,
-            )),
-            DualVar::Fluid { name, .. } => Some(net(
-                name,
-                &fluid_supply,
-                &implicit_external_fluids,
-                &fluid_demand,
-            )),
-            _ => None,
-        }
-    })?;
-    for (key, amount) in &target_outputs {
-        if let Some(name) = key.strip_prefix("fluid:") {
-            *fluid_demand.entry(name.to_owned()).or_default() += amount;
-        } else {
-            *item_demand.entry(key.clone()).or_default() += amount;
-            *target_items_map.entry(key.clone()).or_default() += amount;
-        }
-    }
-
-    let mut external_items_map: BTreeMap<String, f64> = BTreeMap::new();
-    let mut overflow_items_map: BTreeMap<String, f64> = BTreeMap::new();
-    let all_items: BTreeSet<String> = item_supply
-        .keys()
-        .chain(item_demand.keys())
-        .chain(implicit_external_items.keys())
-        .cloned()
-        .collect();
-    for item in &all_items {
-        let sup = item_supply.get(item).copied().unwrap_or(0.0);
-        let dem = item_demand.get(item).copied().unwrap_or(0.0);
-        let ext = (dem - sup)
-            .max(0.0)
-            .max(implicit_external_items.get(item).copied().unwrap_or(0.0));
-        if ext > 1e-6 {
-            external_items_map.insert(item.clone(), ext);
-        }
-        let surplus = (sup + ext) - dem;
-        if !factory.strict_sink && surplus > 1e-5 {
-            overflow_items_map.insert(item.clone(), surplus);
-        }
-    }
-
-    let mut external_fluids_map: BTreeMap<String, f64> = BTreeMap::new();
-    let mut overflow_fluids_map: BTreeMap<String, f64> = BTreeMap::new();
-    let all_fluids: BTreeSet<String> = fluid_supply
-        .keys()
-        .chain(fluid_demand.keys())
-        .chain(implicit_external_fluids.keys())
-        .cloned()
-        .collect();
-    for fluid in &all_fluids {
-        let sup = fluid_supply.get(fluid).copied().unwrap_or(0.0);
-        let dem = fluid_demand.get(fluid).copied().unwrap_or(0.0);
-        let ext = (dem - sup)
-            .max(0.0)
-            .max(implicit_external_fluids.get(fluid).copied().unwrap_or(0.0));
-        if ext > 1e-6 {
-            external_fluids_map.insert(fluid.clone(), ext);
-        }
-        let surplus = (sup + ext) - dem;
-        if !factory.strict_sink && surplus > 1e-5 {
-            overflow_fluids_map.insert(fluid.clone(), surplus);
-        }
-    }
-
-    let fluid_temperatures = temperatures.finish(factory, balances, &external_fluids_map)?;
     let best_order = recycling::upstream_first(&units, (0..units.len()).collect());
     // Carry the solved-row identity through both sorts. Two identical
     // recipes may have different modules, quality or productivity.
@@ -750,19 +571,21 @@ pub(crate) fn unsplit_plan(
     let plan = FactoryPlan {
         name: factory.name.clone(),
         profile_id: store.profile_id(),
-        unverified_production: vec![],
+        unverified_production: routing.notes,
         branches,
         transfer_inventories: BTreeMap::new(),
         fluid_temperatures,
         external_items: external_items_map.into_iter().collect(),
-        inferred_fuels,
+        inferred_fuels: demand.inferred_fuels.clone(),
         external_fluids: external_fluids_map.into_iter().collect(),
         target_outputs,
         overflow_items: overflow_items_map.into_iter().collect(),
         overflow_fluids: overflow_fluids_map.into_iter().collect(),
         terrain_demand_items: terrain_demand_items_map.into_iter().collect(),
         terrain_demand_fluids: terrain_demand_fluids_map.into_iter().collect(),
-        converted_terrain_mechanics: converted_terrain,
+        offsite,
+        installations: vec![],
+        circuits: vec![],
         cold_start_loops,
     };
     let mut standby = BTreeMap::new();
@@ -796,40 +619,61 @@ pub(crate) fn unsplit_plan(
 impl FactoryPlan {
     pub(crate) fn check_loads(
         &self,
+        demand: &ProductionDemand<'_>,
         loads: &SolvedLoads<'_>,
         changes: &[EquipmentDelta],
     ) -> Result<(), String> {
         let mut rates = None;
         loads.check(changes, |flow| {
+            let key = |flow: &DualVar| match flow {
+                DualVar::Item(id) => Some(("item", item_key(id))),
+                DualVar::Fluid { name, .. } => Some(("fluid", name.clone())),
+                _ => None,
+            };
             let rates = rates.get_or_insert_with(|| {
-                let mut inputs = BTreeMap::new();
-                for (kind, ports) in [
-                    ("item", &self.external_items),
-                    ("fluid", &self.external_fluids),
-                ] {
-                    for (name, rate) in ports {
-                        inputs.insert((kind, name.as_str()), (*rate, 0.));
+                // Physical supply for the entire scope, before any credit
+                // for a negative target (handled by SolvedLoads). A shipment
+                // through the site cancels its corresponding obligation.
+                let mut inputs = BTreeMap::<_, metatorio_solver::CompensatedSum>::new();
+                for &(flow, goal) in demand.goals() {
+                    if goal > 0.
+                        && let Some(k) = key(flow)
+                    {
+                        inputs.entry(k).or_default().add(goal);
                     }
                 }
-                // Off-site outputs enter through the same physical ports,
-                // but are already counted in the LP's activity columns.
-                for (key, rate) in self
-                    .converted_terrain_mechanics
+                for (k, rate) in &self.target_outputs {
+                    let material = k
+                        .strip_prefix("fluid:")
+                        .map_or(("item", k.clone()), |name| ("fluid", name.to_owned()));
+                    inputs.entry(material).or_default().add(-rate);
+                }
+                for (kind, incoming, outgoing) in [
+                    ("item", &self.external_items, &self.terrain_demand_items),
+                    ("fluid", &self.external_fluids, &self.terrain_demand_fluids),
+                ] {
+                    for (name, rate) in incoming {
+                        inputs.entry((kind, name.clone())).or_default().add(*rate);
+                    }
+                    for (name, rate) in outgoing {
+                        inputs.entry((kind, name.clone())).or_default().add(-rate);
+                    }
+                }
+                // Independent installations (no outsourced logistics) carry
+                // their gross inputs/outputs directly, without a recipe adapter.
+                for port in self
+                    .offsite
                     .iter()
-                    .flat_map(|m| &m.converted_outputs)
+                    .chain(&self.installations)
+                    .flat_map(|m| &m.ports)
                 {
-                    if let Some(parts) = key.split_once(':') {
-                        inputs.entry(parts).or_default().1 += rate;
+                    if let Some(key) = key(&port.flow) {
+                        inputs.entry(key).or_default().add(-port.rate);
                     }
                 }
                 inputs
             });
-            let pair = match flow {
-                DualVar::Item(id) => rates.get(&("item", item_key(id).as_str())).copied(),
-                DualVar::Fluid { name, .. } => rates.get(&("fluid", name.as_str())).copied(),
-                _ => return None,
-            };
-            Some(pair.map_or(0., |(inlet, produced)| inlet - produced))
+            Some(rates.get(&key(flow)?).map_or(0., |s| s.value().max(0.)))
         })
     }
 
@@ -971,9 +815,6 @@ pub fn detect_cold_start_loops(
     let mut rec_out_fluids: Vec<BTreeSet<String>> = Vec::new();
 
     for b in branches {
-        if b.is_spoil_buffer {
-            continue;
-        }
         let idx = *recipe_idx
             .entry((&b.recipe, &b.recipe_quality, &b.machine, &b.machine_quality))
             .or_insert_with(|| {
@@ -1101,8 +942,9 @@ pub fn detect_cold_start_loops(
 }
 
 pub(crate) struct PhysicalRows<'a> {
-    pub rows: Vec<fuel::ActiveRow<'a>>,
+    pub rows: Vec<crate::ProductionRow<'a>>,
     pub inferred_fuels: Vec<(String, f64)>,
+    pub fuel_assignments: Vec<crate::FuelAssignment>,
 }
 
 // Empty and normal serialize as the default. Any other grade is a
@@ -1159,12 +1001,11 @@ pub(crate) fn physical_rows<'a>(
     ctx: &Context<'_>,
     ports: &FluidPortRegistry,
 ) -> Result<PhysicalRows<'a>, ExtractError> {
-    let replay = mechanics.iter().any(|row| row.fuel_draws.is_some());
     let mut entry_by_id = BTreeMap::new();
     for entry in factory.mechanics.iter().filter(|e| e.enabled) {
-        if entry_by_id.insert(entry.id, &entry.mechanic).is_some() && replay {
+        if entry_by_id.insert(entry.id, &entry.mechanic).is_some() {
             return Err(ExtractError::Fuel(format!(
-                "已启用的机制 #{} 重复，无法回放燃料分配",
+                "已启用的机制 #{} 重复，无法确定对应的物理负载",
                 entry.id.0
             )));
         }
@@ -1175,13 +1016,9 @@ pub(crate) fn physical_rows<'a>(
     let mut active = Vec::new();
     let mut solved = BTreeSet::new();
     for sol in mechanics {
-        // A tiny number of high-energy items may still supply significant
-        // watts. Preserve both ends of a solved fuel allocation.
-        let keep = replay
-            && sol.amount > 0.
-            && (sol.fuel_draws.is_some()
-                || matches!(entry_by_id.get(&sol.mechanic), Some(Mechanic::ItemFuel(_))));
-        if sol.is_virtual || (!keep && sol.amount.abs() <= 1e-9) {
+        // No positive duty threshold: a tiny fraction of a high-power
+        // device or a high-energy fuel may carry a material obligation.
+        if sol.is_virtual || sol.amount == 0. {
             if sol.fuel_draws.as_ref().is_some_and(|v| !v.is_empty()) {
                 return Err(ExtractError::Fuel(format!(
                     "机制 #{} 没有实际用量，不能分配燃料",
@@ -1190,9 +1027,9 @@ pub(crate) fn physical_rows<'a>(
             }
             continue;
         }
-        if replay && !solved.insert(sol.mechanic) {
+        if !solved.insert(sol.mechanic) {
             return Err(ExtractError::Fuel(format!(
-                "已求解的机制 #{} 重复，无法回放燃料分配",
+                "已求解的机制 #{} 重复，无法确定对应的物理负载",
                 sol.mechanic.0
             )));
         }
@@ -1262,16 +1099,20 @@ pub(crate) fn physical_rows<'a>(
                 sol.mechanic
             )));
         }
-        active.push(fuel::ActiveRow {
+        active.push(crate::ProductionRow {
             sol,
             mechanic,
             flows,
+            remaining: sol.amount,
+            supplemental: Default::default(),
         });
     }
-    fuel::restore_fluid_inputs(&mut active, ports, ctx)?;
-    let inferred_fuels = fuel::assign(&mut active, factory, balances, ctx)?;
+    let mut fuel_assignments = Vec::new();
+    fuel::restore_fluid_inputs(&mut active, ports, ctx, &mut fuel_assignments)?;
+    let inferred_fuels = fuel::assign(&mut active, factory, balances, ctx, &mut fuel_assignments)?;
     Ok(PhysicalRows {
         rows: active,
         inferred_fuels,
+        fuel_assignments,
     })
 }

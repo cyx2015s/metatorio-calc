@@ -521,7 +521,7 @@ fn line(c: &Cell, spec: &BeltSpec, edge: Edge) -> Option<i32> {
         || !c.a.report.metered_inputs.is_empty()
         || match edge {
             Edge::Intake => b.item_inputs.len() != 1,
-            Edge::Discharge => b.is_spoil_buffer || b.item_outputs.len() != 1,
+            Edge::Discharge => b.item_outputs.len() != 1,
         }
         || !b.catalyst_items.is_empty()
     {

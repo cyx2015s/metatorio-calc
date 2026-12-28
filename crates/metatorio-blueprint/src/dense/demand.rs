@@ -3,14 +3,17 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use metatorio_core::{Context, DualVar, Flow, GameState, Mechanic};
-use metatorio_data::{
-    RecipeComponent, store::PrototypeGroup, store::PrototypeStore, types::Product,
-};
+#[cfg(test)]
+use metatorio_core::GameState;
+use metatorio_core::{DualVar, Flow, Mechanic};
+#[cfg(test)]
+use metatorio_data::store::PrototypeStore;
+use metatorio_data::{RecipeComponent, store::PrototypeGroup, types::Product};
+#[cfg(test)]
 use metatorio_runtime::{document::FactoryDocument, solve::SolveStatus};
 
 use crate::{
-    FluidPortRegistry, catalog,
+    FluidPortRegistry, ProductionDemand, catalog,
     extract::{BranchSpec, item_key, targets, temperatures::Temperatures},
 };
 
@@ -32,6 +35,7 @@ pub(super) struct Demand {
 
 #[derive(Debug, Clone)]
 pub(super) struct Node {
+    pub activity: Option<metatorio_runtime::MechanicId>,
     pub recipe: String,
     pub recipe_quality: String,
     pub machine: String,
@@ -66,6 +70,7 @@ impl Node {
     /// Compatibility with the existing export report, after layout selection.
     pub(super) fn branch(&self, index: usize) -> BranchSpec {
         BranchSpec {
+            activity: self.activity,
             index,
             recipe: self.recipe.clone(),
             recipe_quality: self.recipe_quality.clone(),
@@ -79,7 +84,6 @@ impl Node {
             item_outputs: self.outputs.clone(),
             is_direct_drop: self.is_direct_drop,
             can_mirror: false,
-            is_spoil_buffer: false,
             furnace_modes: vec![],
             beacon: None,
             catalyst_items: self.catalyst_items.clone(),
@@ -90,13 +94,13 @@ impl Node {
 }
 
 fn ports(
-    flow: Flow,
+    flow: &Flow,
     factor: f64,
     temperatures: &mut Temperatures,
 ) -> Result<(Ports, Ports), String> {
     let mut items = Vec::new();
     let mut fluids = Vec::new();
-    for (var, rate) in flow {
+    for (var, &rate) in flow {
         if rate == 0.0 {
             continue;
         }
@@ -107,7 +111,7 @@ fn ports(
                 if !amount.is_finite() || amount <= 0.0 {
                     return Err(format!("物料 {} 速率无效", id.id));
                 }
-                items.push((item_key(&id), amount));
+                items.push((item_key(id), amount));
             }
             DualVar::Fluid { name, temperature } if factor < 0. => {
                 let amount = rate * factor;
@@ -115,9 +119,9 @@ fn ports(
                     return Err(format!("流体 {name} 的输入速率无效"));
                 }
                 temperatures
-                    .require(&name, temperature)
+                    .require(name, *temperature)
                     .map_err(|e| e.to_string())?;
-                fluids.push((name, amount));
+                fluids.push((name.clone(), amount));
             }
             _ => return Err(format!("暂不支持非物品接口 {var:?}")),
         }
@@ -197,6 +201,7 @@ fn arrange(nodes: Vec<Node>) -> Result<(Vec<Node>, BTreeMap<String, Balance>), S
     Ok((sorted, balances))
 }
 
+#[cfg(test)]
 pub(super) fn extract(
     factory: &FactoryDocument,
     status: &SolveStatus,
@@ -204,23 +209,24 @@ pub(super) fn extract(
     meta: &FluidPortRegistry,
     game: &GameState,
 ) -> Result<Demand, String> {
-    let SolveStatus::Solved {
-        mechanics, flows, ..
-    } = status
-    else {
-        return Err("工厂尚未求解".into());
-    };
-    let ctx = Context::new(store, game);
-    let active = crate::extract::physical_rows(factory, mechanics, flows, &ctx, meta)
-        .map_err(|e| e.to_string())?;
+    let demand =
+        ProductionDemand::extract(factory, status, store, meta, game).map_err(|e| e.to_string())?;
+    project(&demand)
+}
+
+/// Compact item layouts only handle a subset of the physical problem.
+/// Other strategies still see the complete, unchanged obligations.
+pub(super) fn project(active: &ProductionDemand<'_>) -> Result<Demand, String> {
+    crate::extract::handoff::check_names(active).map_err(|e| e.to_string())?;
+    let factory = active.factory;
+    let store = active.store;
+    let meta = active.registry;
+    let flows = active.balances;
     let mut nodes = Vec::new();
     let mut fluids = BTreeMap::<String, f64>::new();
     let mut temperatures = Temperatures::default();
-    for row in active.rows {
+    for row in active.activities() {
         let sol = row.sol;
-        if matches!(row.mechanic, Mechanic::ItemFuel(_)) {
-            continue;
-        }
         if sol.amount >= usize::MAX as f64 {
             return Err("无效的设备数量".into());
         }
@@ -254,21 +260,23 @@ pub(super) fn extract(
         if !proto.results.iter().all(|p| matches!(p, Product::Item(_))) {
             return Err(format!("配方 {recipe} 含流体产物"));
         }
-        let mut gross = row.flows.into_iter();
-        let mut ingredients = gross.next().unwrap();
-        let mut products = gross.next().unwrap();
+        let [ingredients, products, additional @ ..] = row.flows.as_slice() else {
+            return Err(format!("缺少配方 {recipe} 的物理端口"));
+        };
+        let mut ingredients = std::borrow::Cow::Borrowed(ingredients);
+        let mut products = std::borrow::Cow::Borrowed(products);
         // The allocator appends separate material flows. In particular
         // nutrients are both a recipe ingredient and biochamber fuel.
-        for (key, rate) in gross.flatten() {
+        for (key, &rate) in additional.iter().flatten() {
             let port = if rate < 0. {
                 &mut ingredients
             } else {
                 &mut products
             };
-            *port.entry(key).or_default() += rate;
+            *port.to_mut().entry(key.clone()).or_default() += rate;
         }
-        let (inputs, fluid_inputs) = ports(ingredients, -sol.amount, &mut temperatures)?;
-        let (outputs, _) = ports(products, sol.amount, &mut temperatures)?;
+        let (inputs, fluid_inputs) = ports(&ingredients, -sol.amount, &mut temperatures)?;
+        let (outputs, _) = ports(&products, sol.amount, &mut temperatures)?;
         if (inputs.is_empty() && fluid_inputs.is_empty()) || outputs.is_empty() {
             return Err(format!("配方 {recipe} 缺少物料端口"));
         }
@@ -290,6 +298,7 @@ pub(super) fn extract(
             }
         }
         nodes.push(Node {
+            activity: Some(sol.mechanic),
             recipe: recipe.clone(),
             recipe_quality: rm.recipe.quality.clone(),
             machine: machine.clone(),
@@ -339,12 +348,8 @@ pub(super) fn extract(
     // Keep the same boundary semantics for explicit and expression targets.
     let mut surplus = Vec::new();
     if !factory.targets.is_empty() || !factory.target_expressions.is_empty() {
-        let expected = targets::exports(factory, flows, &mut temperatures, |var| match var {
-            DualVar::Item(id) => balances.get(&item_key(id)).map(Balance::net),
-            DualVar::Fluid { name, .. } => fluids.get(name).map(|rate| -rate),
-            _ => None,
-        })
-        .map_err(|e| e.to_string())?;
+        let expected =
+            targets::exports(&active.goals, &mut temperatures).map_err(|e| e.to_string())?;
         if expected.iter().any(|(key, rate)| {
             balances
                 .get(key)
@@ -370,7 +375,7 @@ pub(super) fn extract(
         nodes,
         surplus,
         inputs,
-        inferred_fuels: active.inferred_fuels,
+        inferred_fuels: active.inferred_fuels.clone(),
         fluids: fluids.into_iter().collect(),
         temperatures,
         outputs,
@@ -413,9 +418,7 @@ pub(in crate::dense) mod tests {
             mechanics.push(MechanicSolution {
                 mechanic: entry.id,
                 amount: count,
-                rate: count,
                 cost: 0.,
-                scale: 1.,
                 is_virtual: false,
                 fuel_draws: None,
             });

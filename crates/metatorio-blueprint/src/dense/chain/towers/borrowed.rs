@@ -50,7 +50,6 @@ pub(in super::super) fn borrow(
         return None;
     };
     if b.is_direct_drop
-        || b.is_spoil_buffer
         || block.channels.is_empty()
         || !b.fluid_inputs.is_empty()
         || !b.fluid_outputs.is_empty()

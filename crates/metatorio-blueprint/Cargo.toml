@@ -6,7 +6,7 @@ description = "Compact Factorio 2.1 production blueprints from solved Metatorio 
 license = "MIT"
 
 [features]
-specta = ["dep:specta"]
+specta = ["dep:specta", "metatorio-runtime/specta"]
 default = ["highs"]
 highs = ["metatorio-runtime/highs", "metatorio-solver/highs"]
 

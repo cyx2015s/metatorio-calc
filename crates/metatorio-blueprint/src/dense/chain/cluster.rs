@@ -510,6 +510,7 @@ mod tests {
                         inlet: 0,
                         channels: Default::default(),
                         branch: BranchSpec {
+                            activity: None,
                             index,
                             recipe: format!("sift-{index}"),
                             machine: "sifter".into(),
@@ -520,7 +521,6 @@ mod tests {
                             footprint: (2, 3),
                             is_direct_drop: true,
                             can_mirror: false,
-                            is_spoil_buffer: false,
                             furnace_modes: vec![],
                             machine_modules: vec![],
                             beacon: None,

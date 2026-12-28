@@ -398,7 +398,6 @@ fn eligible(b: &BranchSpec, parts: &Parts<'_>) -> bool {
         && b.furnace_modes.is_empty()
         && b.fluid_inputs.is_empty()
         && b.fluid_outputs.is_empty()
-        && !b.is_spoil_buffer
         && !b
             .item_inputs
             .iter()

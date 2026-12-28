@@ -224,7 +224,6 @@ fn restore(c: &Cell, data: &Extracted, parts: &Parts<'_>) -> Option<BranchSpec> 
     };
     let mut b = c.a.plan.branches.first()?.clone();
     if b.is_direct_drop
-        || b.is_spoil_buffer
         || !b.catalyst_items.is_empty()
         || !b.furnace_modes.is_empty()
         || !c.wires.is_empty()

@@ -70,8 +70,7 @@ pub(super) fn bind<'a>(
         // With no prototype registry preserve the original chute convention.
         let furnace = ports.is_furnace(&e.name).unwrap_or(branch.is_direct_drop);
         let automatic = furnace && (branch.is_direct_drop || e.recipe.is_none());
-        let expected_recipe =
-            (!automatic && !branch.is_spoil_buffer).then_some(branch.recipe.as_str());
+        let expected_recipe = (!automatic).then_some(branch.recipe.as_str());
         if e.recipe.as_deref() != expected_recipe
             || (expected_recipe.is_none() && e.recipe_quality.is_some())
             || (expected_recipe.is_some()

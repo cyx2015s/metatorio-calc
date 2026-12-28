@@ -82,6 +82,7 @@ mod tests {
 
     fn node(width: i32) -> Node {
         Node {
+            activity: None,
             recipe: String::new(),
             recipe_quality: String::new(),
             machine: String::new(),
