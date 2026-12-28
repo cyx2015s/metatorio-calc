@@ -298,3 +298,41 @@ async fn native_copy_preserves_exact_input_and_keeps_the_desktop_out_of_band() {
     assert_eq!(solved["result"]["result"]["status"]["cost"], 5.0);
     assert_eq!(mark(), before);
 }
+
+#[tokio::test]
+async fn native_game_receives_exact_companion_bytes_and_rejects_paths() {
+    let mcp = configured("factorio/recommend=quiet");
+    fn read(data: serde_json::Value) -> serde_json::Result<crate::app::GameRun> {
+        serde_json::from_value(json!({
+            "run_id":"binary-test", "document":"sample",
+            "data":data, "request":{"game":"third-party"}
+        }))
+    }
+    for (data, expected) in [
+        (json!("✓"), "✓".as_bytes().to_vec()),
+        (json!({"base64":"AP+A"}), vec![0, 255, 128]),
+        (json!({"base64":""}), vec![]),
+    ] {
+        let result = mcp
+            .native_game(read(data).unwrap(), |_, source, _| {
+                Ok(json!({"bytes":source.data}))
+            })
+            .await
+            .unwrap();
+        assert_eq!(payload(result)["bytes"], json!(expected));
+    }
+    for rejected in [
+        json!({"path":"hidden"}),
+        json!({"base64":"AA==","path":"hidden"}),
+        json!([1, 2, 3]),
+    ] {
+        assert!(read(rejected).is_err());
+    }
+    let err = mcp
+        .native_game::<_, ()>(read(json!({"base64":"AB=="})).unwrap(), |_, _, _| {
+            panic!("a noncanonical encoding cannot reach a loader")
+        })
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("Base64"), "{err:?}");
+}

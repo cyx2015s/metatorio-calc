@@ -963,7 +963,7 @@ impl MetatorioMcp {
     }
 
     #[tool(
-        description = "只读运行一个游戏原生文档。用 game_capabilities 发现参数。document 和 data 只收原文，selection 和 input 传 JSON 字符串。不填 capability 时执行基础求解。任务可以用 cancel_analysis 取消。"
+        description = "只读运行一个游戏原生文档。用 game_capabilities 发现参数。document 传原文，data 传原文或含 base64 字段的对象，selection 和 input 传 JSON 字符串。不填 capability 时执行基础求解。任务可以用 cancel_analysis 取消。"
     )]
     async fn evaluate_game(
         &self,
@@ -973,7 +973,7 @@ impl MetatorioMcp {
     }
 
     #[tool(
-        description = "在提交的原生文档副本上执行一次编辑。仅用于 game_capabilities 中 editor 为 true 的功能。先用 evaluate_game 读取当前表单，再传入 input JSON 字符串。返回 changed、saved.document、saved.selection 和 saved.warnings。请先核对警告。不会写入磁盘或更改桌面工程。"
+        description = "在提交的原生文档副本上执行一次编辑。仅用于 game_capabilities 中 editor 为 true 的功能。先用 evaluate_game 读取当前表单，再传入 input JSON 字符串。配套数据可用原文或含 base64 字段的对象。返回 changed、saved.document、saved.selection 和 saved.warnings。请先核对警告。不会写入磁盘或更改桌面工程。"
     )]
     async fn edit_game_copy(
         &self,
