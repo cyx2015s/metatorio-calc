@@ -4,7 +4,8 @@
 //! transactions and independent limits once. All columns, including late
 //! arrivals, go through the same projection as the seed.
 
-use crate::balance::{BalanceModel, TargetTerms};
+use crate::balance::BalanceModel;
+use crate::ports::{Port, Ports};
 use metatorio_solver::lp_model::ResolutionError;
 use metatorio_solver::master::{Restricted, RowOptions, RowUnits};
 use metatorio_solver::matrix::{Bounds, RowId};
@@ -71,6 +72,17 @@ where
     pub side_duals: Vec<f64>,
 }
 
+// A surplus-only row may be omitted *only* if it can never restrict any
+// column. Remember actual omissions, not every missing item in the cone.
+fn surplus_only<I: IndexKey>(useful: Option<&AIndexSet<I>>, key: &I, bounds: Bounds) -> bool {
+    bounds == Bounds::NONNEGATIVE && useful.is_some_and(|keys| !keys.contains(key))
+}
+
+enum Pending {
+    Balance(Bounds),
+    Surplus,
+}
+
 /// HiGHS 增量列生成主问题（Restricted Master Problem）。
 pub struct HighsColumnGenMaster<I, F>
 where
@@ -78,14 +90,10 @@ where
     F: IndexKey,
 {
     problem: Restricted,
-    strict_sink: bool,
+    ports: Ports<'static, I>,
     repair_ids: Vec<F>,
-    unconstrained: AIndexSet<I>,
-    exact_balance: AIndexSet<I>,
-    /// 当 `!strict_sink` 时，若给定精确后向依赖锥 `useful_rows`，任何不在其中的物品
-    /// 都不会在任何可行列中作为消耗项出现，其正系数盈余项可安全省略以消除退化死行。
     useful_rows: Option<AIndexSet<I>>,
-    targets_by_item: TargetTerms<I>,
+    omitted: AIndexSet<I>,
     item_to_row: AIndexMap<I, RowId>,
     target_rows: Vec<RowId>,
     side_rows: Vec<MasterLimit>,
@@ -107,8 +115,9 @@ where
         Self::from_seed_with_useful_rows(data, None)
     }
 
-    /// 从初始种子 `BalanceModel` 构建 HiGHS 受限主问题；
-    /// 若 `!data.strict_sink` 且提供精确后向依赖锥 `useful_rows`，则跳过不在锥内的纯盈余行。
+    /// A complete backward cone may omit surplus-only balances when
+    /// surplus is allowed. Adding a later consumer of an omitted supply
+    /// fails explicitly. Rebuild without the cone in that case.
     pub fn from_seed_with_useful_rows(
         data: &BalanceModel<I, F>,
         useful_rows: Option<AIndexSet<I>>,
@@ -136,54 +145,28 @@ where
             ));
         }
         let useful_rows = if data.strict_sink { None } else { useful_rows };
-        let targets_by_item = data.target_terms()?;
-        // An indicator has no *implicit* balance. If the user explicitly
-        // targets it, its coefficients still belong to the target expression.
-        let mut unconstrained = data.unconstrained.clone();
-        unconstrained.retain(|item| !targets_by_item.contains_key(item));
-
-        let keep_positive_item = |item: &I| {
-            useful_rows.as_ref().is_none_or(|u| u.contains(item))
-                || data.exact_balance.contains(item)
-        };
-
-        let mut balance_items: AIndexSet<I> = AIndexSet::default();
-        for spec in data.flows.values() {
-            for (item, &coef) in &spec.coefficients {
-                if coef != 0.0
-                    && !unconstrained.contains(item)
-                    && !targets_by_item.contains_key(item)
-                    && (coef < 0.0 || keep_positive_item(item))
-                {
-                    balance_items.insert(item.clone());
-                }
-            }
-        }
-        for item in data.sources.keys() {
-            if !unconstrained.contains(item)
-                && !targets_by_item.contains_key(item)
-                && keep_positive_item(item)
-            {
-                balance_items.insert(item.clone());
-            }
-        }
-        for item in data.sinks.keys() {
-            if !unconstrained.contains(item) && !targets_by_item.contains_key(item) {
-                balance_items.insert(item.clone());
-            }
-        }
-
+        let ports = Ports::new(data)?.into_owned();
         let mut problem = Restricted::new();
-        problem.set_equality_heavy(data.strict_sink);
+        problem.set_equality_heavy(ports.strict_sink);
         problem.set_tight_tolerances(!limits.is_empty());
+
+        // Register all seed material rows before emitting even the first
+        // supply. A later seed consumer can make an earlier surplus relevant.
         let mut item_to_row = AIndexMap::default();
-        for item in balance_items {
-            let bounds = if data.strict_sink || data.exact_balance.contains(&item) {
-                Bounds::fixed(0.)
-            } else {
-                Bounds::NONNEGATIVE
-            };
-            item_to_row.insert(item, problem.add_row_with(bounds, BALANCE)?);
+        let seed = data
+            .flows
+            .values()
+            .flat_map(|f| f.coefficients.iter().map(|(item, &a)| (item, a)))
+            .chain(data.sources.keys().map(|item| (item, 1.)))
+            .chain(data.sinks.keys().map(|item| (item, -1.)));
+        for (item, a) in seed {
+            if a != 0.
+                && !item_to_row.contains_key(item)
+                && let Port::Material(bounds) = ports.classify(item)
+                && (a < 0. || !surplus_only(useful_rows.as_ref(), item, bounds))
+            {
+                item_to_row.insert(item.clone(), problem.add_row_with(bounds, BALANCE)?);
+            }
         }
         let mut target_rows = Vec::with_capacity(data.target.len());
         for target in &data.target {
@@ -247,48 +230,42 @@ where
         }
         let mut master = Self {
             problem,
-            strict_sink: data.strict_sink,
+            ports,
             repair_ids: Vec::new(),
-            unconstrained,
-            exact_balance: data.exact_balance.clone(),
             useful_rows,
-            targets_by_item,
+            omitted: AIndexSet::default(),
             item_to_row,
             target_rows,
             side_rows,
             flow_ids: AIndexSet::default(),
         };
         for (item, &cost) in &data.sources {
-            let mut terms = Vec::new();
-            master.project_item(item, 1., &mut terms)?;
-            for (limit, side) in limits.iter().zip(&master.side_rows) {
-                if let Some(&c) = limit.supplies.get(item) {
-                    terms.push((side.row, c));
-                }
-            }
-            master
-                .problem
-                .add_column(Bounds::NONNEGATIVE, cost, terms)?;
+            master.append(
+                None,
+                std::iter::once((item, 1.)),
+                cost,
+                Bounds::NONNEGATIVE,
+                limits
+                    .iter()
+                    .map(|r| r.supplies.get(item).copied().unwrap_or(0.)),
+            )?;
         }
         for (item, &cost) in &data.sinks {
-            let mut terms = Vec::new();
-            master.project_item(item, -1., &mut terms)?;
-            master
-                .problem
-                .add_column(Bounds::NONNEGATIVE, cost, terms)?;
+            master.append(
+                None,
+                std::iter::once((item, -1.)),
+                cost,
+                Bounds::NONNEGATIVE,
+                std::iter::empty(),
+            )?;
         }
         master.flow_ids.reserve(data.flows.len());
         for (flow_id, spec) in &data.flows {
-            let bounds = match spec.fixed {
-                Some(x) if x.is_finite() && x >= 0. => Bounds::fixed(x),
-                Some(_) => return Err(ResolutionError::Other("invalid fixed flow")),
-                None => Bounds::NONNEGATIVE,
-            };
             master.append(
-                flow_id.clone(),
-                &spec.coefficients,
+                Some(flow_id.clone()),
+                spec.coefficients.iter().map(|(k, &v)| (k, v)),
                 spec.cost,
-                bounds,
+                spec.bounds()?,
                 limits
                     .iter()
                     .map(|r| r.activities.get(flow_id).copied().unwrap_or(0.)),
@@ -297,81 +274,110 @@ where
         Ok(master)
     }
 
-    /// Return a required late balance if the current projection lacks it.
+    /// Project one coefficient. The index already contains every admitted
+    /// material row, so later occurrences need no policy lookup.
     fn project_item(
         &self,
         item: &I,
         a: f64,
         terms: &mut Vec<(RowId, f64)>,
-    ) -> Result<Option<Bounds>, ResolutionError> {
+    ) -> Result<Option<Pending>, ResolutionError> {
         if !a.is_finite() {
             return Err(ResolutionError::Other("non-finite production coefficient"));
         }
-        if a == 0. || self.unconstrained.contains(item) {
+        if a == 0. {
             return Ok(None);
         }
-        if let Some(weights) = self.targets_by_item.get(item) {
-            for &(idx, w) in weights {
-                let coefficient = w * a;
-                // Both factors are nonzero. Match SparseRow::add_scaled
-                // before the model can mistake an underflow for a true zero.
-                if !coefficient.is_finite() || coefficient == 0. {
-                    return Err(ResolutionError::Str(format!(
-                        "target {idx}: {w} × {a} outside floating point range"
-                    )));
-                }
-                terms.push((self.target_rows[idx], coefficient));
-            }
-        } else if let Some(&row) = self.item_to_row.get(item) {
+        if let Some(&row) = self.item_to_row.get(item) {
             terms.push((row, a));
-        } else if self.strict_sink || self.exact_balance.contains(item) {
-            return Ok(Some(Bounds::fixed(0.)));
-        } else if a < 0. || self.useful_rows.as_ref().is_none_or(|u| u.contains(item)) {
-            return Ok(Some(Bounds::NONNEGATIVE));
+            return Ok(None);
+        }
+        match self.ports.classify(item) {
+            Port::Target(weights) => {
+                for &(idx, w) in weights {
+                    let coefficient = w * a;
+                    // Both factors are nonzero. Match SparseRow::add_scaled
+                    // before the model can mistake an underflow for a true zero.
+                    if !coefficient.is_finite() || coefficient == 0. {
+                        return Err(ResolutionError::Str(format!(
+                            "target {idx}: {w} × {a} outside floating point range"
+                        )));
+                    }
+                    terms.push((self.target_rows[idx], coefficient));
+                }
+            }
+            Port::Indicator => {}
+            Port::Material(bounds) => {
+                if surplus_only(self.useful_rows.as_ref(), item, bounds) {
+                    if a > 0. {
+                        return Ok((!self.omitted.contains(item)).then_some(Pending::Surplus));
+                    }
+                    if self.omitted.contains(item) {
+                        return Err(ResolutionError::UnsupportedModel(format!(
+                            "a delayed column consumes omitted supply {item:?}; rebuild without the surplus filter"
+                        )));
+                    }
+                }
+                return Ok(Some(Pending::Balance(bounds)));
+            }
         }
         Ok(None)
     }
 
-    fn append(
+    /// Supplies, sinks and production all use the same physical projection.
+    /// Only production columns, appended last, carry public flow IDs.
+    fn append<'a>(
         &mut self,
-        id: F,
-        coefficients: &Flow<I>,
+        id: Option<F>,
+        coefficients: impl Iterator<Item = (&'a I, f64)>,
         cost: f64,
         bounds: Bounds,
         side: impl Iterator<Item = f64>,
     ) -> Result<(), ResolutionError> {
-        if self.flow_ids.contains(&id) {
+        if let Some(id) = &id
+            && self.flow_ids.contains(id)
+        {
             return Err(ResolutionError::Str(format!(
                 "duplicate restricted production flow {id:?}"
             )));
         }
-        let mut terms = Vec::with_capacity(coefficients.len() + self.side_rows.len());
+        let mut terms = Vec::with_capacity(coefficients.size_hint().0 + self.side_rows.len());
         let mut additions = Vec::new();
         let mut items = Vec::new();
-        for (item, &a) in coefficients {
-            if let Some(b) = self.project_item(item, a, &mut terms)? {
-                additions.push((b, BALANCE, a));
-                items.push(item);
+        let mut surplus = Vec::new();
+        for (item, a) in coefficients {
+            match self.project_item(item, a, &mut terms)? {
+                Some(Pending::Balance(b)) => {
+                    additions.push((b, BALANCE, a));
+                    items.push(item);
+                }
+                Some(Pending::Surplus) if bounds.upper > 0. => surplus.push(item),
+                _ => {}
             }
         }
         terms.extend(self.side_rows.iter().zip(side).map(|(l, c)| (l.row, c)));
         let first = self.problem.num_rows();
         self.problem
             .add_column_with_rows(bounds, cost, terms, &additions)?;
+        // The master accepted the entire column. Only now publish the IDs
+        // and the evidence needed to validate the next cone projection.
         for (offset, item) in items.into_iter().enumerate() {
             self.item_to_row.insert(
                 item.clone(),
                 self.problem.row(first + offset).expect("new balance"),
             );
         }
-        self.flow_ids.insert(id);
+        self.omitted.extend(surplus.into_iter().cloned());
+        if let Some(id) = id {
+            self.flow_ids.insert(id);
+        }
         Ok(())
     }
 
     /// Strict universe plans have two artificial columns per balance.
     /// Ordinary plans keep balance slacks to localize missing inputs.
     pub fn use_compact_phase_one(&mut self) {
-        if self.strict_sink {
+        if self.ports.strict_sink {
             self.problem.use_compact_phase_one();
         }
     }
@@ -441,8 +447,8 @@ where
             ));
         }
         self.append(
-            flow_id,
-            &coefficients,
+            Some(flow_id),
+            coefficients.iter().map(|(k, &v)| (k, v)),
             cost,
             Bounds::NONNEGATIVE,
             side.iter().copied(),
@@ -471,7 +477,7 @@ where
             Err(e) => return Err(e),
         };
         let first_flow = self.num_cols() - self.flow_ids.len();
-        if sparse && self.strict_sink {
+        if sparse && self.ports.strict_sink {
             self.repair_ids.extend(
                 self.flow_ids
                     .iter()
@@ -527,7 +533,7 @@ where
                 effective.insert(item.clone(), d);
             }
         }
-        for (item, terms) in &self.targets_by_item {
+        for (item, terms) in &self.ports.targets {
             let mut value = None;
             for &(idx, coef) in terms {
                 let dual = row_duals[self.target_rows[idx].index()];

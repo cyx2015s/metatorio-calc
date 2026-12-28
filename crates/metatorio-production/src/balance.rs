@@ -1,5 +1,6 @@
 //! Production balances, target membership and external supplies.
 //! This adapter makes all boundary decisions before the numerical kernel runs.
+use crate::ports::{Port, Ports};
 use metatorio_solver::matrix::{
     Bounds, ColumnId, ColumnRange, Matrix, Parameters, RowId, SparseRow,
 };
@@ -12,8 +13,6 @@ pub struct TargetSpec<I: IndexKey> {
     pub constant: f64,
     pub coefficients: Flow<I>,
 }
-
-pub(crate) type TargetTerms<I> = AIndexMap<I, Vec<(usize, f64)>>;
 
 #[derive(Debug, Clone)]
 pub struct FlowSpec<I: IndexKey> {
@@ -108,19 +107,25 @@ where
     I: IndexKey,
     R: IndexKey,
 {
+    /// Each expression is an equality. Explicit membership, including
+    /// weight zero, replaces the ordinary balance for that item.
     pub target: Vec<TargetSpec<I>>,
     pub flows: AIndexMap<R, FlowSpec<I>>,
-    pub sources: Flow<I>, //  输入特定物品消耗的价值
-    pub sinks: Flow<I>,   //  产生额外物品的惩罚
-    // 是否严格源模式：仅允许使用外部显式声明的输入
+    /// Nonnegative purchase quantities, each contributing +1 at its unit cost.
+    pub sources: Flow<I>,
+    /// Nonnegative disposal quantities, each contributing −1 at its unit
+    /// cost. A negative cost represents sale revenue. Simultaneous purchase
+    /// and sale are allowed. Free surplus disposal, when enabled, remains
+    /// available in addition to these explicit transactions.
+    pub sinks: Flow<I>,
+    /// When false, omit ordinary material balances with no declared
+    /// provider. A positive coefficient on a fixed-zero flow still counts
+    /// as a declaration. Delayed catalogues require strict supply.
     pub strict_source: bool,
-    // 是否严格汇模式：未出现在目标中的流必须精确配平
+    /// Require equality for every material balance that is present.
     pub strict_sink: bool,
-    /// **不受配平约束**的坐标：污染这类量是「指标」而不是「物质」——它既不参与
-    /// 守恒，被吸收也不构成需求（没有污染时，吸收污染的建筑照样正常工作）。
-    ///
-    /// 由**调用方按类型语义**填（`DualVar::Pollution`），求解器不猜：`I` 是泛型，
-    /// 内核不认识具体变体。这是「平衡规则来自语义、不来自系数符号」的第一步。
+    /// Indicators do not have ordinary material balances. Explicit target
+    /// expressions can still constrain them.
     pub unconstrained: AIndexSet<I>,
     /// Rows which cannot discard surplus even when ordinary co-products can.
     /// Explicit targets still own their rows. This does not invent providers
@@ -135,13 +140,17 @@ where
 #[allow(clippy::large_enum_variant)]
 pub enum ProductionSolution<I, R> {
     Solved {
+        /// Quantities in the declaration order of the production activities.
         prim: Flow<R>,
+        /// Net production by those activities, before outside transactions.
         sum: Flow<I>,
         cost: f64,
         /// 本次求解的剪枝/后端记录（见 [`SolveReport`]）。
         report: SolveReport,
     },
     NotSolved {
+        /// Structural missing directions, including disconnected single-item
+        /// demands. An unused alternative may contribute a hint too.
         no_provider: Vec<I>,
         no_consumer: Vec<I>,
         description: String,
@@ -209,6 +218,9 @@ pub(crate) struct Assembly<I> {
 
 struct Balance {
     row: SparseRow,
+    // A declared producer prevents a free import even at fixed load zero.
+    // Only a column capable of running is evidence for either direction.
+    declared_supply: bool,
     supply: bool,
     consumption: bool,
 }
@@ -217,14 +229,16 @@ impl Balance {
     fn new(matrix: &Matrix) -> Self {
         Self {
             row: matrix.sparse_row(),
+            declared_supply: false,
             supply: false,
             consumption: false,
         }
     }
-    fn add(&mut self, column: ColumnId, weight: f64) -> Result<(), Error> {
+    fn add(&mut self, column: ColumnId, weight: f64, active: bool) -> Result<(), Error> {
         self.row.add(column, weight)?;
-        self.supply |= weight > 0.;
-        self.consumption |= weight < 0.;
+        self.declared_supply |= weight > 0.;
+        self.supply |= active && weight > 0.;
+        self.consumption |= active && weight < 0.;
         Ok(())
     }
 }
@@ -291,52 +305,31 @@ where
         self
     }
 
-    /// Target-only items never enter the balance map. Include them in the
-    /// diagnostic sets only when the equation requires one specific flow.
+    /// A nonzero, single-item expression requires a particular direction.
+    /// A weighted basket in general does not require any one member.
     fn disconnected_targets(
         &self,
-        present: impl Fn(&I) -> bool,
+        rows: &AIndexMap<I, Balance>,
         missing: &mut AIndexSet<I>,
         excess: &mut AIndexSet<I>,
     ) {
         for target in &self.target {
             let mut terms = target.coefficients.iter().filter(|(_, c)| **c != 0.);
             if target.constant != 0.
-                && target.constant.is_finite()
                 && let Some((item, &coef)) = terms.next()
-                && coef.is_finite()
                 && terms.next().is_none()
-                && !present(item)
             {
+                let row = rows.get(item);
                 // Use signs directly. A ratio of unlike units could overflow.
                 if coef.is_sign_positive() == target.constant.is_sign_positive() {
-                    missing.insert(item.clone());
-                } else {
+                    if !row.is_some_and(|r| r.supply) {
+                        missing.insert(item.clone());
+                    }
+                } else if !row.is_some_and(|r| r.consumption) {
                     excess.insert(item.clone());
                 }
             }
         }
-    }
-
-    /// A target replaces the ordinary balance for each named item, including
-    /// zero-weight members. Both LP assemblers must use the same membership.
-    pub(crate) fn target_terms(&self) -> Result<TargetTerms<I>, Error> {
-        let mut targets_by_item = TargetTerms::default();
-        for (index, target) in self.target.iter().enumerate() {
-            if !target.constant.is_finite() {
-                return Err(Error::Other("目标常量必须是有限数"));
-            }
-            for (item, &coef) in &target.coefficients {
-                if !coef.is_finite() {
-                    return Err(Error::Other("目标权重必须是有限数"));
-                }
-                let terms = targets_by_item.entry(item.clone()).or_default();
-                if coef != 0.0 {
-                    terms.push((index, coef));
-                }
-            }
-        }
-        Ok(targets_by_item)
     }
 
     /// Project the production boundary into an ordinary sparse LP. Target
@@ -344,7 +337,7 @@ where
     /// An indicator has no implicit balance. Unpriced missing inputs are a
     /// policy of the closed manual catalogue, never an LP presolve rule.
     pub(crate) fn assemble(&self, phase: impl Fn(&str, usize)) -> Result<Assembly<I>, Error> {
-        let targets_by_item = self.target_terms()?;
+        let ports = Ports::new(self)?;
         let mut matrix = Matrix::new();
         let mut rows = AIndexMap::<I, Balance>::default();
         // Each immutable input map already owns the key → position index.
@@ -354,21 +347,17 @@ where
             if i.is_multiple_of(4096) {
                 metatorio_solver::control::check_cancelled().map_err(Error::Str)?;
             }
-            let bounds = match spec.fixed {
-                None => Bounds::NONNEGATIVE,
-                Some(v) if v >= 0. && v.is_finite() => Bounds::fixed(v),
-                Some(v) => return Err(Error::Str(format!("无效的固定流值: {v}"))),
-            };
+            let bounds = spec.bounds()?;
             let column = matrix.column(bounds, spec.cost)?;
             for (item, &weight) in &spec.coefficients {
                 if weight == 0. {
                     continue;
                 }
                 if let Some(r) = rows.get_mut(item) {
-                    r.add(column, weight)?;
+                    r.add(column, weight, bounds.upper > 0.)?;
                 } else {
                     let mut balance = Balance::new(&matrix);
-                    balance.add(column, weight)?;
+                    balance.add(column, weight, bounds.upper > 0.)?;
                     rows.insert(item.clone(), balance);
                 }
             }
@@ -379,14 +368,14 @@ where
             let id = matrix.column(Bounds::NONNEGATIVE, cost)?;
             rows.entry(item.clone())
                 .or_insert_with(|| Balance::new(&matrix))
-                .add(id, 1.)?;
+                .add(id, 1., true)?;
         }
         let source_vars = matrix.column_range(flow_vars.len()..matrix.num_columns())?;
         for (item, &cost) in &self.sinks {
             let id = matrix.column(Bounds::NONNEGATIVE, cost)?;
             rows.entry(item.clone())
                 .or_insert_with(|| Balance::new(&matrix))
-                .add(id, -1.)?;
+                .add(id, -1., true)?;
         }
         phase("balances-ready", rows.len());
         let mut no_providers = AIndexSet::default();
@@ -394,39 +383,32 @@ where
         let mut targets = Vec::with_capacity(self.target.len());
         let mut expressions: Vec<_> = self.target.iter().map(|_| matrix.sparse_row()).collect();
         let mut balances = AIndexMap::default();
-        for (item, row) in &rows {
-            if !row.supply {
-                no_providers.insert(item.clone());
-            }
-            if !row.consumption {
-                no_consumers.insert(item.clone());
-            }
-        }
-        self.disconnected_targets(
-            |item| rows.contains_key(item),
-            &mut no_providers,
-            &mut no_consumers,
-        );
+        self.disconnected_targets(&rows, &mut no_providers, &mut no_consumers);
         for (key, balance) in rows {
-            if let Some(terms) = targets_by_item.get(&key) {
-                if let [(index, 1.)] = terms.as_slice()
-                    && self.target[*index].coefficients.len() == 1
-                {
-                    // A simple target is the balance itself. Only composite
-                    // or overlapping targets need an additional weighted row.
-                    expressions[*index] = balance.row;
-                    continue;
+            match ports.classify(&key) {
+                Port::Target(terms) => {
+                    if let [(index, 1.)] = terms
+                        && self.target[*index].coefficients.len() == 1
+                    {
+                        // A simple target is the balance itself. Only composite
+                        // or overlapping targets need an additional weighted row.
+                        expressions[*index] = balance.row;
+                        continue;
+                    }
+                    for &(index, weight) in terms {
+                        expressions[index].add_scaled(&balance.row, weight)?;
+                    }
                 }
-                for &(index, weight) in terms {
-                    expressions[index].add_scaled(&balance.row, weight)?;
+                Port::Material(bound) if self.strict_source || balance.declared_supply => {
+                    if balance.consumption && !balance.supply {
+                        no_providers.insert(key.clone());
+                    }
+                    if bound.upper == 0. && balance.supply && !balance.consumption {
+                        no_consumers.insert(key.clone());
+                    }
+                    balances.insert(key, matrix.submit(bound, balance.row)?);
                 }
-            } else if !self.unconstrained.contains(&key) && (self.strict_source || balance.supply) {
-                let bound = if self.strict_sink || self.exact_balance.contains(&key) {
-                    Bounds::fixed(0.)
-                } else {
-                    Bounds::NONNEGATIVE
-                };
-                balances.insert(key, matrix.submit(bound, balance.row)?);
+                Port::Indicator | Port::Material(_) => {}
             }
         }
         for (expr, t) in expressions.into_iter().zip(&self.target) {

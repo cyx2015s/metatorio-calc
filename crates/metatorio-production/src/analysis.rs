@@ -22,6 +22,8 @@ pub struct Sensitivity<I, R> {
     /// Marginal costs in original resource units, accounting for overlap.
     pub prices: Flow<I>,
     pub targets: Vec<f64>,
+    /// One price per added constraint. Lower bounds are encoded as
+    /// −usage ≤ −min. For a range, the net marginal is upper minus lower.
     pub limits: Vec<f64>,
     pub reduced: Flow<R>,
     pub dual_cost: f64,
@@ -60,8 +62,9 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
         self.activities.get(self.data.flows.get_index_of(key)?)
     }
 
-    /// Both kinds of columns are visited exactly once. The callback can
-    /// cancel or reject an unknown unit before publishing a partial metric.
+    /// Visit each activity and each purchase once. This excludes disposals,
+    /// even at the same port. Use [`Self::cost`] to include all objective
+    /// terms. Either callback can cancel or reject a unit.
     pub fn try_metric<E>(
         &self,
         mut activity: impl FnMut(&R, &FlowSpec<I>) -> Result<f64, E>,

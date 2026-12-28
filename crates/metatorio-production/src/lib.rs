@@ -8,5 +8,6 @@ pub mod analysis;
 mod balance;
 #[cfg(feature = "highs")]
 pub mod column_gen;
+mod ports;
 
 pub use balance::*;
