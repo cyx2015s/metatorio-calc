@@ -236,8 +236,10 @@
           {#if data.total_poles}<dt>电杆</dt><dd>{entity(options.pole_name)}{#if options.pole_quality}（{runtime.localizedName("quality", options.pole_quality)}）{/if}</dd>{/if}
           <dt>导出</dt><dd>{data.bounding_box.width} × {data.bounding_box.height} 格 · {data.total_entities} 实体 · {data.total_poles} 电杆 · {data.total_wires} 接线</dd>
           <dt>静态校验</dt><dd>电网 {verification.power_grid_components} 个，最长管网 {verification.max_pipe_extent} / {verification.pipeline_limit} 格，蓝图回读{verification.roundtrip_ok ? "通过" : "失败"}</dd>
+          <dt>活动覆盖</dt><dd>{data.covers_all_activities ? "全部活动已布置并通过静态校验" : data.offsite.length ? `尚有 ${data.offsite.length} 项场外活动` : "尚未通过全部静态校验"}</dd>
         </dl>
         <p>{data.verification_summary}</p>
+        {#each data.assumptions as assumption}<p>{assumption}</p>{/each}
         {#if verification.pipeline_extent_exceeded}<p class="warn">{verification.pipeline_extent_exceeded}</p>{/if}
         {#each [verification.site_errors ?? [], verification.tile_collisions, verification.unpowered_entities, verification.invalid_wires,
           verification.invalid_inserters, verification.unpaired_undergrounds, verification.item_transport_errors,
@@ -308,7 +310,7 @@
         <section>
           <h3>独立流体回路</h3>
           {#each data.circuits as c}
-            <p>{name(c.flow)}　{c.entities.length} 台 · {c.links.length} 处直连 ·
+            <p>{name(c.flow)}　{c.entities.length} 台 · {c.links.length} 处直连 · 跨 {c.extent} 格 ·
               {#if c.rate == null}
                 <span class="warn">回路速率无效</span>
               {:else if c.access}

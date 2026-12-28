@@ -182,11 +182,15 @@ pub(super) fn blueprint_ports(
         ports.check_profile(Some(store))?;
         Ok(ports)
     };
-    // Only the decode is shared. Disk failures and changed bytes are checked on every call.
-    let ports = if slot.source.is_some() {
-        slot.ports.get_or_init(build).clone()?
-    } else {
+    // Only use an attachment when the actual bytes still match this exact
+    // store. Preloaded stores without the pass retain the disk decoder.
+    let ports = if slot.source.is_none() {
         build()?
+    } else if let Some(ports) = store.resource::<metatorio_blueprint::FluidPortRegistry>() {
+        ports.check_profile(Some(store))?;
+        ports.clone()
+    } else {
+        slot.ports.get_or_init(build).clone()?
     };
     with_runtime(state, |runtime| check_store(runtime, id, store))?;
     Ok(ports)

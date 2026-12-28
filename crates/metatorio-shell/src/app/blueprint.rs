@@ -1,8 +1,8 @@
-//! GUI commands and wire types for the production blueprint editor.
-use super::{AppState, FactoryId, Host, ProjectId, factory_snapshot};
+//! Physical generation and reports shared by live and detached documents.
+use super::{FactoryId, Host, ProjectId, factory_snapshot};
 use metatorio_blueprint::schema::Direction;
 use metatorio_core::Accessibility;
-use metatorio_runtime::{FactorySettings, ProjectSnapshot};
+use metatorio_runtime::{FactorySettings, ProjectSnapshot, SolveSnapshot};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -86,10 +86,12 @@ pub struct BlueprintLogisticsCatalog {
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct BlueprintGenerateOptions {
     /// Omit for automatic selection. An explicit value is binding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)] // The game command selects the provider before reading these options.
     pub planner: Option<String>,
     pub manual_logistics: Option<bool>,
     pub output_side: Option<metatorio_blueprint::InputSide>,
@@ -494,6 +496,8 @@ pub struct BlueprintExportResult {
     pub verification: BlueprintVerificationDetail,
     pub effective_options: BlueprintEffectiveOptions,
     pub verification_passed: bool,
+    pub covers_all_activities: bool,
+    pub assumptions: Vec<String>,
     pub verification_summary: String,
     pub warnings: Vec<String>,
 }
@@ -531,21 +535,13 @@ fn parse_blueprint_resource(raw: &str, force_fluid: bool) -> BlueprintResourceRe
     }
 }
 
-fn load_blueprint_logistics_context(
+fn logistics(
     snapshot: &ProjectSnapshot,
     settings: &FactorySettings,
     access: &Accessibility,
-    state: &AppState,
+    mut fluid_ports: metatorio_blueprint::FluidPortRegistry,
     manual: bool,
-) -> Result<
-    (
-        metatorio_blueprint::FluidPortRegistry,
-        metatorio_blueprint::LogisticsCatalog,
-    ),
-    String,
-> {
-    let mut fluid_ports =
-        super::catalog::blueprint_ports(state, &snapshot.resolved_context_id, &snapshot.store)?;
+) -> (metatorio_blueprint::FluidPortRegistry, metatorio_blueprint::LogisticsCatalog) {
     let catalog = metatorio_blueprint::LogisticsCatalog::for_settings(
         snapshot,
         settings,
@@ -553,7 +549,7 @@ fn load_blueprint_logistics_context(
         access,
         manual,
     );
-    Ok((fluid_ports, catalog))
+    (fluid_ports, catalog)
 }
 
 /// 查询当前工程与科技树下可用于蓝图生成的传送带、电线杆、机械臂与堆叠上限目录。
@@ -569,13 +565,16 @@ pub async fn get_blueprint_logistics_catalog(
     let menu =
         move |settings: FactorySettings, snapshot: &ProjectSnapshot, access: &Accessibility| {
             let planners = super::blueprint_plugins::available(&snapshot.games)?;
-            let (fluid_ports, catalog) = load_blueprint_logistics_context(
+            let ports = super::catalog::blueprint_ports(
+                worker.state(), &snapshot.resolved_context_id, &snapshot.store,
+            )?;
+            let (fluid_ports, catalog) = logistics(
                 snapshot,
                 &settings,
                 access,
-                worker.state(),
+                ports,
                 manual.unwrap_or_default(),
-            )?;
+            );
             let max_stack = catalog.max_achievable_belt_stack_size();
             let (default_opts, _) =
                 metatorio_blueprint::LayoutOptions::from_catalog(&catalog, None, 1, None);
@@ -695,15 +694,37 @@ pub async fn generate_factory_blueprint(
     let worker = host.clone();
 
     tokio::task::spawn_blocking(move || {
+        let ports = super::catalog::blueprint_ports(
+            worker.state(), &snapshot.resolved_context_id, &snapshot.store,
+        )?;
+        opts.generate(snapshot, ports, |demand, options| {
+            metatorio_blueprint::build_with_planners(demand, options, &planners, selected.as_deref())
+        })
+    })
+    .await
+    .map_err(|e| format!("蓝图生成线程异常: {e}"))?
+}
+
+impl BlueprintGenerateOptions {
+    pub(super) fn generate(
+        self,
+        snapshot: SolveSnapshot,
+        ports: metatorio_blueprint::FluidPortRegistry,
+        build: impl FnOnce(
+            &metatorio_blueprint::ProductionDemand<'_>,
+            &metatorio_blueprint::LayoutOptions,
+        ) -> Result<metatorio_blueprint::GeneratedBlueprint, String>,
+    ) -> Result<BlueprintExportResult, String> {
+        let opts = self;
         let manual = opts.manual_logistics.unwrap_or_default();
         let access = snapshot.resolve_accessibility();
-        let (fluid_ports, catalog) = load_blueprint_logistics_context(
+        let (fluid_ports, catalog) = logistics(
             &snapshot,
             &snapshot.factory_doc.settings,
             &access,
-            worker.state(),
+            ports,
             manual,
-        )?;
+        );
 
         let (solve_res, game) = snapshot.solve_with_environment(&access)
             .map_err(|e| format!("工厂求解失败，无法生成蓝图: {e}"))?;
@@ -840,9 +861,7 @@ pub async fn generate_factory_blueprint(
         let demand = metatorio_blueprint::ProductionDemand::extract(
             &snapshot.factory_doc, &solve_res.status, &snapshot.store, &fluid_ports, &game,
         ).map_err(|e| format!("无法还原蓝图生产需求。{e}"))?;
-        let generated = metatorio_blueprint::build_with_planners(
-            &demand, &options, &planners, selected.as_deref(),
-        ).map_err(|e| format!("蓝图生成失败。{e}"))?;
+        let generated = build(&demand, &options).map_err(|e| format!("蓝图生成失败。{e}"))?;
         catalog.check_logistics(&generated, &options)?;
         let glyphs = preview(&generated, &options, &catalog);
         let v = &generated.verification;
@@ -861,14 +880,18 @@ pub async fn generate_factory_blueprint(
         let mut warnings = catalog_warnings;
         warnings.extend(v.unverified.iter().cloned());
         warnings.extend(generated.effects.unverified.iter().cloned());
+        let port_labels = options.include_port_labels && generated.plan.installations.is_empty();
+        if options.include_port_labels && !port_labels {
+            warnings.push("独立设备区不放置接驳标注组合器，接入要求请查看边界与设备清单。".into());
+        }
         for (item, rate) in &generated.plan.inferred_fuels {
             warnings.push(format!(
                 "工程中有未指定物品的燃料需求。蓝图按 {item} 每秒 {rate:.6} 个安排进料。要改用其他燃料，请在机器上指定后重新求解。"
             ));
         }
-            let budget = metatorio_blueprint::boundary::measure(
-                &generated.plan, &generated.layout_report, &options,
-            );
+        let budget = metatorio_blueprint::boundary::measure(
+            &generated.plan, &generated.layout_report, &options,
+        );
         if manual {
             warnings.push("物流设备按原型目录手动选取。请确认这些设备在目标表面可用，堆叠与抓取容量仍按工程科技计算。".into());
         }
@@ -1051,11 +1074,16 @@ pub async fn generate_factory_blueprint(
             max_height: options.search.max_height,
             max_extra_machines: options.search.max_extra_machines,
             pace_recovery: options.pace_recovery,
-            include_port_labels: options.include_port_labels,
+            include_port_labels: port_labels,
             include_sandbox_io: options.include_sandbox_io,
         };
 
         Ok(BlueprintExportResult {
+            covers_all_activities: generated.covers_all_activities(),
+            assumptions: vec![
+                "按求解的平均速率交接，外购和场外生产需要另行落实。".into(),
+                "静态校验不能保证冷启动、逐周期调度、存量波动和脚本运行时的实测产量。".into(),
+            ],
             machine_area: generated.plan.branches.iter().map(|branch| {
                 let (w, h) = branch.footprint;
                 branch.machine_count * w as usize * h as usize
@@ -1165,7 +1193,5 @@ pub async fn generate_factory_blueprint(
             verification_summary,
             warnings,
         })
-    })
-    .await
-    .map_err(|e| format!("蓝图生成线程异常: {e}"))?
+    }
 }

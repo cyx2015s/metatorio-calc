@@ -1,0 +1,197 @@
+use super::*;
+use metatorio_core::{
+    DualVar, IdWithQuality, Mechanic,
+    mechanic::{SolarMechanic, SpoilMechanic},
+};
+use metatorio_games::{Document, Preference, Source};
+use metatorio_runtime::{
+    AppDocument, ExternalInput, ExternalInputId, FactoryDocument, FactoryId, FlowTarget, LpSolver,
+    MechanicEntry, MechanicId, ProjectDocument, ProjectId, TargetId, UniverseDocument, UniverseId,
+    factorio::{ID, Selection},
+};
+use serde_json::json;
+
+fn mixed() -> String {
+    let bacteria = IdWithQuality::new("iron-bacteria", "legendary");
+    let mut factory = FactoryDocument {
+        id: FactoryId(2),
+        strict_source: true,
+        strict_sink: true,
+        mechanics: vec![
+            MechanicEntry {
+                id: MechanicId(3),
+                enabled: true,
+                mechanic: Mechanic::Solar(SolarMechanic {
+                    solar_panel: IdWithQuality::new("solar-panel", "normal"),
+                    accumulator: IdWithQuality::new("accumulator", "normal"),
+                }),
+            },
+            MechanicEntry {
+                id: MechanicId(4),
+                enabled: true,
+                mechanic: Mechanic::Spoil(SpoilMechanic {
+                    item: bacteria.clone(),
+                }),
+            },
+        ]
+        .into(),
+        external_inputs: vec![ExternalInput {
+            id: ExternalInputId(5),
+            flow: DualVar::Item(bacteria),
+            penalty: 1.,
+        }],
+        targets: vec![
+            FlowTarget {
+                id: TargetId(6),
+                flow: DualVar::Electricity,
+                amount: 423_000.,
+            },
+            FlowTarget {
+                id: TargetId(7),
+                flow: DualVar::Item(IdWithQuality::new("iron-ore", "legendary")),
+                amount: 50.,
+            },
+        ],
+        ..Default::default()
+    };
+    factory.settings.planet = Some("nauvis".into());
+    let mut project = ProjectDocument {
+        id: ProjectId(1),
+        factories: vec![factory],
+        universes: vec![UniverseDocument {
+            id: UniverseId(8),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    project.settings.all_accessible = true;
+    project.settings.solver = LpSolver::Highs;
+    serde_json::to_string(&AppDocument {
+        projects: vec![project],
+        ..Default::default()
+    })
+    .unwrap()
+}
+
+#[test]
+fn detached_commands_select_different_cuts_of_one_solved_non_recipe_plant() {
+    let games = App::new()
+        .add(crate::extensions::bundled_games)
+        .try_finish(Games::assemble)
+        .unwrap();
+    let descriptors = games.descriptors();
+    let capability = descriptors
+        .iter()
+        .find(|g| g.id == ID)
+        .unwrap()
+        .capabilities
+        .iter()
+        .find(|c| c.id == Layout::ID)
+        .unwrap();
+    let schema = &capability.input_schema.as_ref().unwrap()["properties"];
+    assert!(schema.get("placement_trials").is_some());
+    assert!(schema.get("planner").is_none());
+    let dump = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json"),
+    )
+    .unwrap();
+    let document = mixed();
+    let source = Source {
+        document: &document,
+        data: Some(&dump),
+    };
+    let session = games.open(ID, source, "{}").unwrap();
+    let before = session.run(None, None, "{}").unwrap().result;
+    let layout = |name, input| session.run(Some(Layout::ID), Some(name), input);
+    let solar = layout("factorio.solar-array", r#"{"include_port_labels":true}"#).unwrap();
+    let result = &solar.result["result"];
+    assert_eq!(solar.provider.as_deref(), Some("factorio.solar-array"));
+    assert_eq!(result["planner"]["id"], "factorio.solar-array");
+    assert_eq!(result["boundary"]["factory"], 2);
+    assert_eq!(result["boundary"]["onsite"], json!([3]));
+    assert_eq!(result["boundary"]["offsite"], json!([4]));
+    assert_eq!(result["effective_options"]["include_port_labels"], false);
+    assert_eq!(
+        result["verification_passed"], true,
+        "{}",
+        result["warnings"]
+    );
+    assert_eq!(result["covers_all_activities"], false);
+    assert!(!result["assumptions"].as_array().unwrap().is_empty());
+    let devices =
+        metatorio_blueprint::decode_blueprint_string(result["blueprint_string"].as_str().unwrap())
+            .unwrap()
+            .entities;
+    assert!(devices.iter().any(|e| e.name == "solar-panel"));
+    assert!(devices.iter().any(|e| e.name == "accumulator"));
+    let aging = layout("factorio.aging-bank", "{}").unwrap();
+    let result = &aging.result["result"];
+    assert_eq!(result["boundary"]["onsite"], json!([4]));
+    assert_eq!(result["boundary"]["offsite"], json!([3]));
+    assert_eq!(result["verification_passed"], false);
+    assert_eq!(result["covers_all_activities"], false);
+    let stock = result["installations"][0]["amount"].as_f64().unwrap();
+    assert!((stock - 7500.).abs() < 1e-8);
+    assert!(
+        result["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.to_string().contains("待腐"))
+    );
+    assert!(
+        layout("factorio.dense", "{}")
+            .unwrap_err()
+            .contains("不适用")
+    );
+    assert!(
+        layout("factorio.solar-array", r#"{"planner":"factorio.dense"}"#)
+            .unwrap_err()
+            .contains("provider")
+    );
+    assert!(layout("factorio.solar-array", r#"{"max_width":1}"#).is_err());
+    assert_eq!(session.run(None, None, "{}").unwrap().result, before);
+}
+
+#[test]
+fn catalog_attachment_follows_service_and_universe_is_not_an_implicit_local_factory() {
+    let mut games = App::new()
+        .add(crate::extensions::bundled_games)
+        .try_finish(Games::assemble)
+        .unwrap();
+    let document = mixed();
+    let source = Source {
+        document: &document,
+        data: Some(crate::app::DEMO_DUMP.as_bytes()),
+    };
+    let project = |games: &Games| {
+        Project::open(
+            games,
+            source,
+            Selection {
+                project: None,
+                scope: None,
+            },
+        )
+        .unwrap()
+    };
+    let loaded = project(&games);
+    assert!(loaded.store().resource::<FluidPortRegistry>().is_some());
+    let u = games
+        .open(ID, source, r#"{"scope":{"universe":8}}"#)
+        .unwrap();
+    let error = u
+        .run(Some(Layout::ID), Some("factorio.solar-array"), "{}")
+        .unwrap_err();
+    assert!(error.contains("仅支持普通工厂"), "{error}");
+    games
+        .set_preference(ID, Layout::ID, Preference::Disabled)
+        .unwrap();
+    assert!(
+        project(&games)
+            .store()
+            .resource::<FluidPortRegistry>()
+            .is_none()
+    );
+    assert!(loaded.store().resource::<FluidPortRegistry>().is_some());
+}

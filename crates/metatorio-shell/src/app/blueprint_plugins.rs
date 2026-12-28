@@ -1,9 +1,15 @@
 //! The Factorio layout SDK. An unpinned host offers all strategies in
 //! installation order. Both a user choice and a configured default are
 //! strict: an inapplicable strategy may not fall through to another one.
-use ecs_app::App;
-use metatorio_blueprint::Planner;
-use metatorio_games::{Capability, Games, Provider, Service};
+use super::BlueprintGenerateOptions;
+use ecs_app::{App, Slots, order::Node};
+use metatorio_blueprint::{FluidPortRegistry, Planner};
+use metatorio_data::store::{CatalogBuilder, PrototypeCatalog};
+use metatorio_games::{Capability, Games, Operation, Provider, Service};
+use metatorio_runtime::{
+    analysis::AnalysisScope,
+    factorio::{CatalogPass, Project},
+};
 use std::sync::Arc;
 
 pub struct Layout;
@@ -13,11 +19,64 @@ impl Capability for Layout {
     type Provider = dyn Planner;
 }
 
+struct PortPass;
+
+impl CatalogPass for PortPass {
+    fn attach(&self, builder: &mut CatalogBuilder<'_>) -> Result<(), String> {
+        let ports = FluidPortRegistry::from_raw_dump(builder.source());
+        builder.attach_resource(ports)
+    }
+
+    // A desktop host can decode a verified original dump on demand. Other
+    // operations (solve, browse) do not depend on physical layout data.
+    fn accepts_preloaded(&self, _catalog: &PrototypeCatalog) -> bool {
+        true
+    }
+}
+
+fn install_catalog(slots: &mut Slots<'_>) -> Result<(), String> {
+    slots.provide::<dyn CatalogPass>(Node::new("blueprint-ports", Box::new(PortPass)))
+}
+
+impl Operation for Layout {
+    type Document = Project;
+    type Input = BlueprintGenerateOptions;
+
+    fn invoke<'a>(
+        document: &'a Project,
+        planner: &'a Self::Provider,
+        input: Self::Input,
+    ) -> Result<impl serde::Serialize + 'a, String> {
+        if input.planner.is_some() {
+            return Err("布局策略请用 provider 指定，命令参数不能再次指定 planner。".into());
+        }
+        let AnalysisScope::Factory(factory) = document.scope() else {
+            return Err("蓝图生成仅支持普通工厂。".into());
+        };
+        let ports = document
+            .store()
+            .resource::<FluidPortRegistry>()
+            .ok_or("当前目录缺少蓝图设备数据。请启用蓝图服务后重新载入原型。")?;
+        ports.check_profile(Some(document.store()))?;
+        let snapshot = document
+            .runtime()
+            .solve_snapshot_inputs(document.id(), factory)
+            .map_err(|e| e.to_string())?;
+        let result = input.generate(snapshot, ports.clone(), |demand, options| {
+            metatorio_blueprint::build_with_planner(demand, options, planner)
+        })?;
+        Ok(document.answer(result))
+    }
+}
+
 pub fn install_service(app: &mut App) {
-    app.provide::<Service>(Service::new::<Layout>(
-        "蓝图生成",
-        "根据生产需求提议布局，交由独立的物理检查验证",
-    ));
+    app.provide::<Service>(
+        Service::command::<Layout>(
+            "蓝图生成",
+            "求解普通工厂并按所选策略布置，返回蓝图、场外交接、假设与静态校验结果",
+        )
+        .prepare(install_catalog),
+    );
 }
 
 pub fn register(app: &mut App, planner: Arc<dyn Planner>) {
@@ -56,3 +115,6 @@ pub(super) fn choose(games: &Games, requested: Option<&str>) -> Result<Option<St
     };
     Ok(selected.map(|p| p.id().to_owned()))
 }
+
+#[cfg(all(test, feature = "highs"))]
+mod tests;

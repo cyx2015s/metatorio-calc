@@ -689,6 +689,28 @@ impl FactoryPlan {
         demand: &ProductionDemand<'_>,
         blueprint: Option<&crate::Blueprint>,
     ) {
+        if let Some(&(_, goal)) = demand
+            .goals()
+            .iter()
+            .find(|(key, rate)| matches!(key, DualVar::Electricity) && *rate > 0.)
+        {
+            // A bill for purchased watts is not installed generating
+            // capacity. An isolated generation site reports its own
+            // delivery. A material-only site supplies no electricity.
+            let mut watts = metatorio_solver::CompensatedSum::default();
+            for p in self.installations.iter().flat_map(|a| &a.ports) {
+                if p.flow == DualVar::Electricity {
+                    watts.add(p.rate);
+                }
+            }
+            let delivered = watts.value().max(0.);
+            let gap = goal - delivered;
+            if gap > goal * 1e-8 {
+                self.unverified_production.push(format!(
+                    "电力目标 {goal} W，此区净交付 {delivered:.3} W，另需场外发电或外供 {gap:.3} W。"
+                ));
+            }
+        }
         if let Some(watts) = demand.unplaced_heat {
             self.unverified_production.push(format!(
                 "求解与设备的流体热量相差 {watts:+} W。蓝图尚未实现虚拟降温及显热转移，须另行核对实际供液温度与热量去向。"

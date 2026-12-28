@@ -942,7 +942,7 @@ pub(crate) fn verify_layout(
         items: mut item_transport_errors,
         fluids: mut fluid_transport_errors,
         arm_rate_gaps,
-        max_pipe_extent,
+        mut max_pipe_extent,
     } = prototypes
         .map(|ports| crate::topology::verify_transport(bp, generated, ports, options))
         .unwrap_or_default();
@@ -1007,10 +1007,17 @@ pub(crate) fn verify_layout(
         prototypes,
         entity_top_left,
     );
-    if let (Some((plan, _)), Some(store), Some(ports)) = (generated, store, prototypes)
-        && let Err(issue) = crate::planner::equipment::check(bp, plan, store, ports, options)
-    {
-        site_errors.push(issue);
+    if let (Some((plan, _)), Some(store), Some(ports)) = (generated, store, prototypes) {
+        match crate::planner::equipment::check(bp, plan, store, ports, options) {
+            Err(issue) => site_errors.push(issue),
+            Ok(()) => {
+                // Direct connections have no pipe entities. They were
+                // checked above against the individual fluid-box limits.
+                for c in &plan.circuits {
+                    max_pipe_extent = max_pipe_extent.max(c.extent);
+                }
+            }
+        }
     }
     let mut report = VerificationReport {
         passed: false,

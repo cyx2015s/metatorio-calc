@@ -87,7 +87,7 @@ fn aging_uses_stock_lifetime_and_actual_capacity_not_an_invented_recipe() {
     assert!(bp.plan.branches.is_empty() && bp.plan.offsite.is_empty());
     assert_eq!(bp.plan.installations[0].mechanic, MechanicId(5));
     assert_eq!(bp.production.entities, 4); // ceil(7500 / (48 slots × 50 items))
-    let stored = decode_blueprint_string(&bp.blueprint_string).unwrap();
+    let mut stored = decode_blueprint_string(&bp.blueprint_string).unwrap();
     assert!(
         stored
             .entities
@@ -97,7 +97,14 @@ fn aging_uses_stock_lifetime_and_actual_capacity_not_an_invented_recipe() {
     assert!(bp.verification.routing_passed());
     assert!(!bp.verification.passed);
     assert_eq!(bp.verification.unverified.len(), 1, "{:?}", bp.verification);
-    assert!(stored.description.unwrap().contains("待腐库存"));
+    assert!(stored.description.as_deref().unwrap().contains("待腐库存"));
+    stored.entities[0].filters.push(crate::schema::ItemFilter {
+        index: 1,
+        name: "coal".into(),
+        quality: None,
+    });
+    let report = verify_generated(&stored, &opts, &bp.plan, &bp.layout_report, store, ports);
+    assert!(!report.routing_passed(), "{report:?}");
 }
 
 /// An independently supplied implementation chooses another container
@@ -219,6 +226,88 @@ fn solar_is_a_complete_electrical_layout_and_needs_its_night_storage() {
     );
     let report = verify_generated(&bad, &opts, &bp.plan, &bp.layout_report, store, ports);
     assert!(!report.routing_passed(), "{report:?}");
+}
+
+#[test]
+fn a_purchase_can_cover_part_of_an_electricity_goal_without_inventing_more_panels() {
+    let (store, ports) = &*DATA;
+    let mut f = sunny();
+    f.external_inputs.push(ExternalInput {
+        id: ExternalInputId(4),
+        flow: DualVar::Electricity,
+        penalty: 0.,
+    });
+    // The energy Supply indicator is in MW, the actual boundary in W.
+    f.budgets.push(Budget {
+        max: Some(0.381),
+        ..floor(source(DualVar::Electricity), 0.381)
+    });
+    let (game, solved) = solve(&f);
+    let d = ProductionDemand::extract(&f, &solved.status, store, ports, &game).unwrap();
+    let opts = LayoutOptions::default();
+    let generated = build_with_planners(&d, &opts, &standard_planners(), None).unwrap();
+    let grid = generated
+        .boundary
+        .flows
+        .iter()
+        .find(|p| p.flow == DualVar::Electricity)
+        .unwrap();
+    assert_eq!(grid.goal, Some(423_000.));
+    assert!((grid.output - 42_000.).abs() < 1e-6);
+    assert!(generated.verification.routing_passed());
+    assert!(!generated.covers_all_activities());
+    assert!(
+        generated
+            .verification
+            .unverified
+            .iter()
+            .any(|s| s.contains("外供") && s.contains("381000"))
+    );
+    assert!(
+        generated
+            .verification
+            .unverified
+            .iter()
+            .all(|s| !s.contains("预算"))
+    );
+}
+
+#[test]
+fn storage_capacity_alone_does_not_prove_the_peak_discharge_rate() {
+    // Minimize the fixture: retain the actual vanilla cycle and devices,
+    // changing only the accumulator's discharge rate.
+    let dump =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
+    let mut base: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dump).unwrap()).unwrap();
+    let mut raw = serde_json::json!({});
+    for kind in [
+        "quality",
+        "planet",
+        "surface-property",
+        "solar-panel",
+        "accumulator",
+        "electric-pole",
+    ] {
+        raw[kind] = base[kind].take();
+    }
+    drop(base);
+    raw["accumulator"]["accumulator"]["energy_source"]["output_flow_limit"] = "1W".into();
+    let store = metatorio_data::store::PrototypeStore::load(&raw).unwrap();
+    let ports = crate::FluidPortRegistry::from_raw_dump(&raw);
+    let f = sunny();
+    let (game, solved) = solve_using(&f, &store);
+    let site = ProductionDemand::extract(&f, &solved.status, &store, &ports, &game).unwrap();
+    let bp =
+        build_with_planners(&site, &LayoutOptions::default(), &standard_planners(), None).unwrap();
+    assert!(bp.verification.routing_passed());
+    assert!(!bp.covers_all_activities());
+    assert!(
+        bp.verification
+            .unverified
+            .iter()
+            .any(|s| s.contains("限流") && s.contains("accumulator"))
+    );
 }
 
 #[test]
@@ -575,6 +664,8 @@ fn facing_boxes_carry_one_boiler_and_two_engines_without_a_recipe() {
     assert!(steam.rate == 0. && steam.access.is_none());
     assert_eq!(steam.entities.len(), 3);
     assert_eq!(steam.links.len(), 2);
+    assert_eq!(steam.extent, 2 + 5 + 5);
+    assert_eq!(bp.verification.max_pipe_extent, steam.extent);
     let water = bp
         .plan
         .circuits
@@ -582,6 +673,7 @@ fn facing_boxes_carry_one_boiler_and_two_engines_without_a_recipe() {
         .find(|c| c.flow == fluid("water", 15))
         .unwrap();
     assert!((water.rate + 5.4).abs() < 1e-8, "{water:?}");
+    assert_eq!(water.extent, 3 + 1);
     assert!(matches!(water.access.as_ref().unwrap().direction, 4 | 12));
     let steam_balance = bp
         .boundary

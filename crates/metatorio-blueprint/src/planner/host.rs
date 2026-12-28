@@ -62,8 +62,32 @@ pub fn build_with_planners(
     planners: &[Arc<dyn Planner>],
     selected: Option<&str>,
 ) -> Result<GeneratedBlueprint, String> {
+    build_enabled(demand, options, planners.iter().map(Arc::as_ref), selected)
+}
+
+/// Run the provider already selected by a host. No lookup, defaults or
+/// fallback are needed to apply the same acceptance checks as a planner list.
+pub fn build_with_planner(
+    demand: &ProductionDemand<'_>,
+    options: &LayoutOptions,
+    planner: &dyn Planner,
+) -> Result<GeneratedBlueprint, String> {
+    build_enabled(
+        demand,
+        options,
+        std::iter::once(planner),
+        Some(planner.id()),
+    )
+}
+
+fn build_enabled<'a>(
+    demand: &ProductionDemand<'_>,
+    options: &LayoutOptions,
+    planners: impl Iterator<Item = &'a dyn Planner> + Clone,
+    selected: Option<&str>,
+) -> Result<GeneratedBlueprint, String> {
     let mut ids = HashSet::new();
-    for p in planners {
+    for p in planners.clone() {
         if p.id().trim().is_empty() || !ids.insert(p.id()) {
             return Err(format!("蓝图规划器标识为空或重复「{}」", p.id()));
         }
@@ -89,7 +113,7 @@ pub fn build_with_planners(
         if !std::ptr::eq(demand, proposal.source) {
             return Err("蓝图布局与当前求解不属于同一输入快照。".into());
         }
-        return accept(demand, options, planner.as_ref().into(), proposal);
+        return accept(demand, options, planner.into(), proposal);
     }
     let subject = selected.map_or_else(
         || "已启用的蓝图规划器".into(),
@@ -117,6 +141,9 @@ fn accept(
     let ports = demand.registry;
     if c.blueprint.entities.is_empty() {
         return Err("蓝图没有实体。".into());
+    }
+    if options.search.fixed_beacons && !c.layout.beacon_adjustments.is_empty() {
+        return Err("当前要求固定信标覆盖，布局不能更改各台接收机的覆盖数量。".into());
     }
     let mut effects = crate::LayoutEffects::default();
     let boundary = if !c.plan.installations.is_empty() {

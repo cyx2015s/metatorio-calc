@@ -29,6 +29,9 @@ pub struct FluidCircuit {
     /// Signed external requirement of this connected component. Zero
     /// means its members can balance each other at the proposed loads.
     pub rate: f64,
+    /// Longest side in tiles, including the attached equipment and the
+    /// single reserved contact tile (if a hand-off is needed).
+    pub extent: i32,
     pub entities: Vec<u32>,
     pub links: Vec<(u32, u32)>,
     pub access: Option<FluidContact>,

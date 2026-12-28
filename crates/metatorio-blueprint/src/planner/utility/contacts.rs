@@ -263,7 +263,8 @@ fn trace(
                 direction: face.dir.as_u8(),
             })
         };
-        if limits.2 - limits.0 >= limit || limits.3 - limits.1 >= limit {
+        let extent = (limits.2 - limits.0).max(limits.3 - limits.1) + 1;
+        if extent > limit {
             return Err(format!(
                 "设备 #{} 的回路超过管线范围 {limit}。",
                 start.entity
@@ -272,6 +273,7 @@ fn trace(
         circuits.push(FluidCircuit {
             flow: start.flow.clone(),
             rate,
+            extent,
             entities: members,
             links: edges,
             access,

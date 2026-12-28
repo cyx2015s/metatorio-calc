@@ -16,7 +16,7 @@ mod planner;
 pub use planner::{
     ActivityPort, AgingBank, BlueprintActivity, Dense, DeviceLoad, DevicePlacement, FluidCircuit,
     FluidContact, FluidPower, LayoutEffects, Planner, PlannerInfo, Proposal, RecipeAllocation,
-    SolarArray, build_with_planners, standard_planners,
+    SolarArray, build_with_planner, build_with_planners, standard_planners,
 };
 mod logistics_quality;
 pub use logistics_quality::LogisticsQuality;

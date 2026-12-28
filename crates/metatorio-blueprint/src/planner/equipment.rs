@@ -593,7 +593,13 @@ pub(crate) fn check(
                 if entity.name != name
                     || entity.quality.as_deref().unwrap_or(NORMAL_QUALITY) != grade
                     || entity.recipe.is_some()
+                    || entity.recipe_quality.is_some()
                     || !entity.items.is_empty()
+                    // Capacity was proved for empty, unrestricted slots.
+                    || entity.filter.is_some()
+                    || entity.use_filters == Some(true)
+                    || !entity.filters.is_empty()
+                    || entity.infinity_settings.is_some()
                     || entity.control_behavior.is_some()
                     || entity.mirror == Some(true)
                     || crate::schema::Direction::from_u8(entity.direction.unwrap_or(0)).is_none()

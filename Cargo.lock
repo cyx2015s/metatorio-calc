@@ -3482,6 +3482,7 @@ dependencies = [
  "metatorio-runtime",
  "metatorio-solver",
  "rayon",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
  "specta",

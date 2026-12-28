@@ -239,7 +239,7 @@ async fn blueprint_source_for_a_legacy_alias_is_bound_to_the_installed_store() {
 
 #[cfg(feature = "blueprint")]
 #[tokio::test]
-async fn blueprint_readers_share_physics_until_slot_eviction() {
+async fn blueprint_readers_share_their_physical_tables_even_after_slot_eviction() {
     let dir = tempfile::tempdir().unwrap();
     let state = AppState::default();
     state.contexts.lock().unwrap().dir = dir.path().join("contexts");
@@ -267,6 +267,10 @@ async fn blueprint_readers_share_physics_until_slot_eviction() {
     });
     let first = a.recipe_catalysts("cycle");
     assert_eq!(first, ["part"]);
+    let mounted = store
+        .resource::<metatorio_blueprint::FluidPortRegistry>()
+        .unwrap();
+    assert!(std::ptr::eq(first, mounted.recipe_catalysts("cycle")));
     assert!(std::ptr::eq(first, b.recipe_catalysts("cycle")));
     assert!(std::ptr::eq(first, read().recipe_catalysts("cycle")));
 
@@ -275,10 +279,18 @@ async fn blueprint_readers_share_physics_until_slot_eviction() {
     let next = context_store_arc(&state, &other).await.unwrap();
     blueprint_ports(&state, &other, &next).unwrap();
     assert!(slot.upgrade().is_none());
-    // A pinned solve can still read its own geometry after the default switches.
+    // The pinned store owns the immutable geometry, even after the *slot*
+    // has disappeared. No second cache should be populated in the new slot.
     let fresh = read();
     assert_eq!(fresh.recipe_catalysts("cycle"), first);
-    assert!(!std::ptr::eq(first, fresh.recipe_catalysts("cycle")));
+    assert!(std::ptr::eq(first, fresh.recipe_catalysts("cycle")));
+    assert!(
+        Slot::for_store(&state, &id, &store)
+            .unwrap()
+            .ports
+            .get()
+            .is_none()
+    );
 }
 
 #[cfg(feature = "blueprint")]

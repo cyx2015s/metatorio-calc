@@ -47,6 +47,10 @@
 
 [流体回路检查](../crates/metatorio-blueprint/src/planner/utility/contacts.rs) 从实际坐标、朝向和原型管口重建连通分量。直连需要位置相邻、对向且符合供需方向。按实体负荷求和后，回路正值要有出口，负值要有入口，平衡时无需外接。展示的接管点是设备旁的空格，方向从设备朝外，尚未铺管。相同流体的多个温度可以分处不同回路。当前直连检查要求回路内流体标识精确相同，拒绝混温或无法证明的单向转送。
 
+流体回路的 `extent` 以格为单位，包含连接设备和需要预留的接管点。独立设备区的接管信息在报告中提供，避免在需要接管的格子放置标注组合器。
+
+太阳能布局按工厂的昼夜条件和平均电力负荷分配面板与蓄电器。除容量外还核对瞬时充放电限制。例如把供给预算上下限都设为 0.381 MW，目标设为 423,000 W。发电区只需承担剩余的 42,000 W。报告会列明其余 381,000 W 需要场外供给。发电机需要不同负载率时，报告会提示尚未验证电网能否实现这种调度。
+
 ## 布局改变生产条件时
 
 配方、机器、品质和插件绑定在求解行上。同名配方可以属于不同配置。一行可拆到多个机组，同一炉子也可由多个模式共用。验收会按来源汇总各组当量，逐组检查物料毛投入、毛产出和实际设备。共享炉子的模式占用合计不能超过物理容量。
@@ -54,6 +58,26 @@
 如果改变信标覆盖，需要额外提供每台接收机的实际覆盖数、相对产能和负荷。验收按实际配置重新展开，检查物耗和各产物倍率一致。相同配置、相同覆盖不能靠两个错误倍率取平均通过。覆盖不变时也要核对设备和装载。机器待机耗电按已安装整数台数计，信标按实际摆放数量计。结果中的 `effects.changes` 是布局相对原求解的带符号净流量差，电力为负表示多耗电。
 
 例如连续解需要 1.6 台机器，装两台后即使工作量没变，每台待机功率为 5 kW 时仍会多用 2 kW。闭电工厂、带电力目标或相关预算的工厂需要重新检查这部分功率以及机械臂等辅助设备耗电。结果不会自动从场外补电、修改优化目标或改写工程。对不能证明仍满足的约束会列出未验证项。
+
+## 通过游戏命令只读生成
+
+桌面和离线调用都为所选普通工厂构造快照，随后共用求解、布局和验收入口。宿主启用 Factorio 的 `blueprint` 服务时，[原型导入步骤](../crates/metatorio-shell/src/app/blueprint_plugins.rs)从当前 dump 附加设备接口与库存等物理表。项目的星球、地表、科技范围和物流选项只在本次调用生效。桌面缓存命中时仍会检查磁盘数据与已装载目录的身份。离线调用只使用本次提供的工程和原型，不补读桌面活动目录。
+
+无头程序默认不带蓝图服务。编译启用 `blueprint` 后，可用 `games` 查看当前安装的实现和输入参数。下例选择普通工厂 2 的太阳能阵列，要求工程使用同一份原型数据，且解中确实有太阳能负荷。
+
+```sh
+cargo run -p metatorio-headless --features blueprint -- game factorio factory.metatorio \
+  --data assets/data-raw-dump.json --selection '{"scope":{"factory":2}}' \
+  --capability blueprint --provider factorio.solar-array --input '{"max_width":64}'
+```
+
+多个项目时，在 `--selection` 中加 `project` 数字 ID。省略 `--provider` 时采用宿主为命令指定的默认实现，多个实现没有默认值时需明确选择。不要在 `--input` 中再次传入 `planner`。命令会按当前工程和已启用的行重新求解，不自动规划、不写回。
+
+响应的第一层 `result` 给出实际项目、作用域、上下文及可能的导入提示。`result.result` 包含蓝图报告。
+
+- `blueprint_string` 可导入游戏。`boundary` 列出本地、场外和已分摊负荷的来源与流量，`installations` 列出本次独立设备分配。
+- `verification_passed` 说明本次布置的静态核验结论。`covers_all_activities` 还要求没有待交接的场外生产活动。外购供给仍需自行落实。
+- `warnings` 和 `assumptions` 说明未验证项与使用条件。例如同一工厂的太阳能区和待腐区各自布置时，两个结果都留有场外活动。[离线命令回归](../crates/metatorio-shell/src/app/blueprint_plugins/tests.rs)展示了如何从同一只读会话取这两张图。
 
 ## 开发入口
 
@@ -69,7 +93,7 @@ let result = build_with_planners(
 )?;
 ```
 
-自定义策略实现 `Planner`，以稳定 ID 和名称注册。返回 `Ok(None)` 表示不适用，返回 `Err` 表示布置失败。可以向上述调用传入自己的 `Arc<dyn Planner>` 列表。使用共享宿主时，在应用装配阶段调用 [blueprint_plugins::register](../crates/metatorio-shell/src/app/blueprint_plugins.rs)，宿主负责筛选已启用的实现。
+自定义策略实现 `Planner`，以稳定 ID 和名称注册。返回 `Ok(None)` 表示不适用，返回 `Err` 表示布置失败。可以向上述调用传入自己的 `Arc<dyn Planner>` 列表。已选定的单个规划器可直接交给 `build_with_planner`，沿用同一验收。使用共享宿主时，在应用装配阶段调用 [blueprint_plugins::register](../crates/metatorio-shell/src/app/blueprint_plugins.rs)，宿主负责筛选已启用的实现。
 
 - `Proposal::material` 接受原物料计划的另一种布局。公开接口要求保留原覆盖。改变覆盖需要内置搜索器提供的额外复核信息。
 - `Proposal::equipment` 接收独立设备的实体与来源配对，按同种设备均摊。`Proposal::assigned` 允许明确选择布置范围和逐台负荷。两者都由宿主重新核对数量、原型、位置、连接和场外剩余。
@@ -79,4 +103,5 @@ let result = build_with_planners(
 
 ```sh
 cargo test --offline -p metatorio-blueprint --no-default-features --features highs,specta --lib physical::
+cargo test --offline -p metatorio-shell --no-default-features --features highs,specta,blueprint --lib -- app::blueprint_plugins::tests app::catalog::tests::blueprint
 ```

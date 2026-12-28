@@ -243,6 +243,10 @@ pub struct FluidPortRegistry {
     pub(crate) pulse_counter: bool,
 }
 
+// The catalog owns the unfiltered physical tables. Restricting equipment to
+// a project's surface or research progress operates on a working copy.
+impl metatorio_data::store::Annotation for FluidPortRegistry {}
+
 // Each shared interval tests the same uniform random draw. Intersecting
 // intervals can covary. The extra item is a separate Bernoulli trial even
 // when the main roll fails, as in ItemProduct::normalized_output.

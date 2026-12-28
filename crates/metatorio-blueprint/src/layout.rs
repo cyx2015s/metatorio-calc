@@ -133,7 +133,7 @@ impl Default for SearchLimits {
 /// A perimeter selection for an independent group of ports. `Same`
 /// searches all four edges and keeps this group on one of them.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum InputSide {
     #[default]
