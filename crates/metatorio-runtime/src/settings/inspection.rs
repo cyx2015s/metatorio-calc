@@ -481,9 +481,6 @@ impl InspectionRegistry {
 }
 
 impl InspectionSettings {
-    pub(crate) fn present(world: &World) -> bool {
-        world.iter::<Layout>().next().is_some()
-    }
     pub(crate) fn read(w: &World, id: Entity) -> Self {
         let Some(layout) = w.get::<Layout>(id) else {
             return Self::default();

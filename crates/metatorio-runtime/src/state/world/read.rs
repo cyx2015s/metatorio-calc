@@ -48,10 +48,6 @@ impl ReadSnapshot {
         self.0.export_project(project)
     }
 
-    pub fn schema_version(&self) -> u32 {
-        part::<Schema>(&self.0.w, self.0.root).version
-    }
-
     pub fn projects(&self) -> impl ExactSizeIterator<Item = (ProjectId, &str)> {
         self.project_rows().map(|p| (p.id(), p.name()))
     }

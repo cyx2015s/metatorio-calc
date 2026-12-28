@@ -325,15 +325,26 @@ fn restoring_a_deleted_subtree_rebinds_extension_links_in_every_snapshot() {
 
 #[test]
 fn an_extension_does_not_upgrade_or_downgrade_file_metadata() {
-    let mut d = session().read_snapshot().export_document();
-    d.schema_version = 3;
-    let mut s = RuntimeState::new(d.clone()).unwrap();
-    annotate(&mut s);
-    assert_eq!(s.read_snapshot().export_document(), d);
-    s.undo().unwrap();
-    s.redo().unwrap();
-    assert_eq!(s.read_snapshot().export_document(), d);
-    verify(&s);
+    // A header on its own carries no state. Both an inherited value and
+    // a genuine local value must survive a session-only edit and replay.
+    for local in [false, true] {
+        let mut d = session().read_snapshot().export_document();
+        d.schema_version = 3;
+        if local {
+            d.projects[0].factories[0].overrides =
+                serde_json::from_value(json!([{"field":"major_quality","value":"rare"}])).unwrap();
+        }
+        let mut s = RuntimeState::new(d.clone()).unwrap();
+        d.schema_version = if local { 3 } else { 2 };
+        assert_eq!(s.read_snapshot().export_document(), d);
+        annotate(&mut s);
+        assert_eq!(s.read_snapshot().export_document(), d);
+        s.undo().unwrap();
+        assert_eq!(s.read_snapshot().export_document(), d);
+        s.redo().unwrap();
+        assert_eq!(s.read_snapshot().export_document(), d);
+        verify(&s);
+    }
 }
 
 #[test]

@@ -43,6 +43,27 @@ impl Default for AppDocument {
 }
 
 impl AppDocument {
+    /// Determine the wire format only for the projects in this export.
+    /// An input file's header never becomes editable document state.
+    pub(crate) fn from_projects(projects: Vec<ProjectDocument>) -> Self {
+        let mut result = Self {
+            projects,
+            ..Self::default()
+        };
+        result.update_schema_version();
+        result
+    }
+
+    pub(crate) fn check_version(&self) -> Result<(), crate::RuntimeError> {
+        let version = self.schema_version;
+        if version > ROW_ANNOTATIONS_SCHEMA_VERSION {
+            return Err(crate::RuntimeError::DataLoad(format!(
+                "工程格式版本 {version} 高于当前支持的版本 {ROW_ANNOTATIONS_SCHEMA_VERSION}，请更新软件"
+            )));
+        }
+        Ok(())
+    }
+
     pub fn required_schema_version(&self) -> u32 {
         if self.projects.iter().any(|p| !p.row_annotations.is_empty()) {
             return ROW_ANNOTATIONS_SCHEMA_VERSION;

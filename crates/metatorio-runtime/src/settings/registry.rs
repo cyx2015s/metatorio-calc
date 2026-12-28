@@ -262,12 +262,6 @@ impl SettingRegistry {
             .map(|key| key.1)
     }
 
-    pub(crate) fn has_overrides(&self, w: &World) -> bool {
-        w.iter::<Owner>().any(|(id, role)| {
-            matches!(role, Owner::Scope(_)) && self.keys.iter().any(|k| k.0.owns(w, id))
-        })
-    }
-
     pub(crate) fn write_value(
         &self,
         w: &mut World,

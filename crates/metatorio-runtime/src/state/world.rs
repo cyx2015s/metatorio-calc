@@ -33,17 +33,6 @@ impl EntityLinks for ChildOf {
 }
 
 #[derive(Clone)]
-struct Schema {
-    version: u32,
-}
-impl From<&AppDocument> for Schema {
-    fn from(doc: &AppDocument) -> Self {
-        Self {
-            version: doc.schema_version,
-        }
-    }
-}
-#[derive(Clone)]
 struct Title(String);
 
 /// The last revision of the actual value, independent of its position.
@@ -120,18 +109,22 @@ impl DocumentWorld {
             .expect("document instance exhausted")
     }
 
-    pub(super) fn with_inspectors(doc: &AppDocument, registry: Arc<InspectionRegistry>) -> Self {
+    pub(super) fn empty(registry: Arc<InspectionRegistry>) -> Self {
         let mut w = World::default();
         let root = w.spawn();
         w.insert(root, registry);
-        w.insert(root, Schema::from(doc));
-        install(&mut w, root, &doc.projects, 0);
         Self {
             w,
             root,
             instance: Self::next_instance(),
-            issued: Arc::new(doc.projects.iter().map(|p| p.id).collect()),
+            issued: Arc::default(),
         }
+    }
+
+    /// Install the initial, validated file before the first checkpoint.
+    pub(super) fn mount(&mut self, projects: &[ProjectDocument]) {
+        install(&mut self.w, self.root, projects, 0);
+        self.issued = Arc::new(projects.iter().map(|p| p.id).collect());
     }
     pub(super) fn inspectors(&self) -> &Arc<InspectionRegistry> {
         part(&self.w, self.root)
@@ -140,10 +133,7 @@ impl DocumentWorld {
         Ok(ProjectDocument::read(&self.w, self.owner(project, None)?))
     }
     pub(super) fn export(&self) -> AppDocument {
-        AppDocument {
-            schema_version: part::<Schema>(&self.w, self.root).version,
-            projects: materialize(&self.w, self.root),
-        }
+        AppDocument::from_projects(materialize(&self.w, self.root))
     }
 
     pub(super) fn issued(&self, id: ProjectId) -> bool {

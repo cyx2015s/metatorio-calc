@@ -35,17 +35,13 @@ impl RuntimeState {
 }
 
 impl<'a> Edit<'a> {
-    pub(super) fn record(mut self, label: &'static str) -> &'a mut RuntimeState {
-        let delta = if self.world.finish_edit() {
-            Delta::Full
-        } else {
-            self.row.map_or(Delta::Full, Delta::Row)
-        };
+    pub(super) fn record(self, label: &'static str) -> &'a mut RuntimeState {
+        // Only value edits within a single row can emit a delta. Structural
+        // and settings edits already require a complete boundary projection.
+        let delta = self.row.map_or(Delta::Full, Delta::Row);
         self.publish(label, delta)
     }
 
-    // Components outside the file schema can publish a frame without
-    // normalizing old file versions or invalidating numerical caches.
     pub(super) fn publish(self, label: &'static str, delta: Delta) -> &'a mut RuntimeState {
         let state = self.state;
         state

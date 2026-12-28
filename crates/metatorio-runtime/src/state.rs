@@ -95,7 +95,7 @@ impl Clone for RuntimeState {
 
 impl Default for RuntimeState {
     fn default() -> Self {
-        Self::from_validated(AppDocument::default(), Arc::default())
+        Self::with_inspectors(Default::default())
     }
 }
 
@@ -108,21 +108,12 @@ impl RuntimeState {
         mut document: AppDocument,
         registry: crate::settings::InspectionRegistry,
     ) -> Result<Self, RuntimeError> {
+        document.check_version()?;
         for p in &mut document.projects {
             p.validate_persisted()?;
             registry.bind_project(p)?;
         }
-        Ok(Self::from_validated(document, Arc::new(registry)))
-    }
-
-    fn from_validated(
-        mut document: AppDocument,
-        registry: Arc<crate::settings::InspectionRegistry>,
-    ) -> Self {
         document.migrate_legacy_major_quality();
-        if document.required_schema_version() > document.schema_version {
-            document.update_schema_version();
-        }
         let ids = ids::IdSpace::for_document(&mut document);
         let mut import_notices = HashMap::new();
         for project in &mut document.projects {
@@ -131,7 +122,16 @@ impl RuntimeState {
                 import_notices.insert(project.id, notices);
             }
         }
-        let world = DocumentWorld::with_inspectors(&document, registry);
+        let mut world = DocumentWorld::empty(Arc::new(registry));
+        world.mount(&document.projects);
+        Ok(Self::from_world(world, ids, import_notices))
+    }
+
+    fn from_world(
+        world: DocumentWorld,
+        ids: ids::IdSpace,
+        import_notices: HashMap<ProjectId, Vec<crate::Diagnostic>>,
+    ) -> Self {
         Self {
             import_notices,
             history: History::new(&world),

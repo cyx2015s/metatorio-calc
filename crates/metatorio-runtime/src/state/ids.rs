@@ -170,6 +170,7 @@ impl RuntimeState {
     /// Consume the decoded document so remapping IDs can mutate uniquely
     /// owned mechanic rows in place, without detaching their CoW storage.
     pub fn import_projects(&mut self, mut imported: AppDocument) -> Result<(), RuntimeError> {
+        imported.check_version()?;
         if imported.projects.is_empty() {
             return Ok(());
         }

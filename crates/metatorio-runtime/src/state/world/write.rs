@@ -6,23 +6,6 @@ use crate::settings::{Setting, SettingField, live_changes};
 use rows::{CatalogId, Constraints};
 
 impl DocumentWorld {
-    pub(in crate::state) fn finish_edit(&mut self) -> bool {
-        let version = if annotations::present(&self.w) {
-            crate::document::ROW_ANNOTATIONS_SCHEMA_VERSION
-        } else if InspectionSettings::present(&self.w) {
-            crate::document::INSPECTION_SETTINGS_SCHEMA_VERSION
-        } else if builtin_settings().has_overrides(&self.w) {
-            crate::document::SCOPED_SETTINGS_SCHEMA_VERSION
-        } else {
-            crate::document::DOCUMENT_SCHEMA_VERSION
-        };
-        if part::<Schema>(&self.w, self.root).version == version {
-            return false;
-        }
-        self.w.insert(self.root, Schema { version });
-        true
-    }
-
     pub(in crate::state) fn stable_ids(&self) -> impl Iterator<Item = u64> + '_ {
         let w = &self.w;
         w.iter::<ProjectId>()

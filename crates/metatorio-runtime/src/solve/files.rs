@@ -105,15 +105,6 @@ fn needs_quality_migration(document: &AppDocument) -> Result<bool, RuntimeError>
     Ok(legacy)
 }
 
-fn supported_version(version: u32) -> Result<(), RuntimeError> {
-    if version > ROW_ANNOTATIONS_SCHEMA_VERSION {
-        return Err(RuntimeError::DataLoad(format!(
-            "工程格式版本 {version} 高于当前支持的版本 {ROW_ANNOTATIONS_SCHEMA_VERSION}，请更新软件"
-        )));
-    }
-    Ok(())
-}
-
 impl ProjectImport {
     pub fn read(path: &Path) -> Result<Self, RuntimeError> {
         let raw = read_json(path)?;
@@ -168,7 +159,7 @@ impl ProjectImport {
         unused: Option<String>,
         check_input: impl FnOnce(&AppDocument) -> Result<(), RuntimeError>,
     ) -> Result<Self, RuntimeError> {
-        supported_version(document.schema_version)?;
+        document.check_version()?;
         let required = document.required_schema_version();
         if required > DOCUMENT_SCHEMA_VERSION && document.schema_version < required {
             let feature = match required {
@@ -261,13 +252,9 @@ impl crate::state::read::ReadSnapshot {
     /// Only this project pays the cost of file materialization. Other projects
     /// may require a newer schema, so determine the output version afresh.
     pub fn document_for_save(&self, project: ProjectId) -> Result<AppDocument, RuntimeError> {
-        supported_version(self.schema_version())?;
-        let mut document = AppDocument {
-            schema_version: DOCUMENT_SCHEMA_VERSION,
-            projects: vec![self.export_project(project)?],
-        };
-        document.update_schema_version();
-        Ok(document)
+        Ok(AppDocument::from_projects(vec![
+            self.export_project(project)?,
+        ]))
     }
 }
 
@@ -303,7 +290,7 @@ pub fn stage_document_file(
         schema_version: u32,
         projects: &'a [crate::ProjectDocument],
     }
-    supported_version(document.schema_version)?;
+    document.check_version()?;
     let mut document = std::borrow::Cow::Borrowed(document);
     if needs_quality_migration(&document)? {
         document.to_mut().migrate_legacy_major_quality();

@@ -5,6 +5,7 @@
 //! Use 10000 128 --settings to fill the undo log while editing defaults and overrides.
 //! Use 10000 127 --world to measure pinned native edits and history after deleting a subtree.
 //! Use 10000 127 --batch to undo scalar edits after a single bulk disable.
+//! Use 1024 100 --scopes to measure one row edit among unrelated inherited scopes.
 //! The only output is JSON. Compare "signature" exactly, "ns" per operation.
 //! Default mode retains a full file projection for pinned/frame/first_read.
 //! repeat_read reuses that export while the revision is unchanged. Each reader
@@ -726,6 +727,47 @@ fn batch_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     Ok(json!({"signature":sig,"ns":ns}))
 }
 
+/// Change one physical value in a fixed small factory. The other scopes
+/// inherit every setting. File headers are needed only on full exports.
+fn many_scopes(scopes: usize, edits: usize) -> Result<Value, RuntimeError> {
+    let mut doc = fixture(8);
+    for id in 0..scopes as u64 {
+        let p = &mut doc.projects[0];
+        if id % 2 == 0 {
+            p.factories.push(FactoryDocument {
+                id: FactoryId(1_000 + id),
+                ..Default::default()
+            });
+        } else {
+            p.universes.push(UniverseDocument {
+                id: UniverseId(1_000 + id),
+                ..Default::default()
+            });
+        }
+    }
+    let mut state = RuntimeState::new(doc)?;
+    let row = MechanicId(107);
+    let scope = Scope::Factory(F);
+    let pin = state.read_snapshot();
+    let start = Instant::now();
+    for i in 0..edits {
+        let receipt = state.dispatch(temperature(row, 180 + (i % 20) as i32))?;
+        assert!(receipt.changed);
+        black_box(receipt);
+    }
+    let ns = start.elapsed().as_nanos() / edits as u128;
+    assert_eq!(pin.scope(P, scope).unwrap().mechanic_version(row), Some(0));
+    let current = state.read_snapshot();
+    assert_eq!(
+        current.scope(P, scope).unwrap().mechanic_version(row),
+        Some(edits as u64)
+    );
+    Ok(
+        json!({"signature": {"siblings":scopes,"edits":edits,"document":checksum(&current.export_document())},
+              "ns": {"edit":ns}}),
+    )
+}
+
 fn main() -> Result<(), RuntimeError> {
     let mut args = std::env::args().skip(1);
     let rows = args
@@ -736,6 +778,7 @@ fn main() -> Result<(), RuntimeError> {
     let dump = args.next();
     assert!(rows >= 8 && (2..=512).contains(&edits) && args.next().is_none());
     let result = match dump {
+        Some(mode) if mode == "--scopes" => many_scopes(rows, edits)?,
         Some(mode) if mode == "--inspection" => inspection_pages(rows, edits)?,
         Some(mode) if mode == "--settings" => settings_history(rows, edits)?,
         Some(mode) if mode == "--world" => world_history(rows, edits)?,

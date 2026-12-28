@@ -624,16 +624,37 @@ fn inheriting_a_project_setting_updates_inputs_without_stealing_focus() {
 }
 
 #[test]
-fn first_row_edit_normalizes_an_overspecified_schema_once() {
+fn an_overspecified_file_header_never_becomes_editable_history() {
     let mut doc = session().read_snapshot().export_document();
     doc.schema_version = 3;
     let mut state = RuntimeState::new(doc.clone()).unwrap();
-    state.dispatch(toggle(false)).unwrap();
-    assert_eq!(state.read_snapshot().schema_version(), 2);
+    doc.schema_version = 2;
+    assert_eq!(state.read_snapshot().export_document(), doc);
+    let changed = state.dispatch(toggle(false)).unwrap();
+    assert_eq!(state.read_snapshot().export_document().schema_version, 2);
+    assert!(!matches!(
+        state.sync_document(Some(0)).update,
+        DocumentUpdate::Full { .. }
+    ));
     state.undo().unwrap();
     assert_eq!(state.read_snapshot().export_document(), doc);
+    assert!(!matches!(
+        state.sync_document(Some(changed.revision)).update,
+        DocumentUpdate::Full { .. }
+    ));
     state.redo().unwrap();
-    assert_eq!(state.read_snapshot().schema_version(), 2);
+    assert_eq!(state.read_snapshot().export_document().schema_version, 2);
+}
+
+#[test]
+fn an_unknown_schema_cannot_enter_a_world_from_an_already_decoded_file() {
+    let mut state = session();
+    let mut doc = state.read_snapshot().export_document();
+    doc.schema_version = metatorio_runtime::document::ROW_ANNOTATIONS_SCHEMA_VERSION + 1;
+    let before = state.clone();
+    assert!(RuntimeState::new(doc.clone()).is_err());
+    assert!(state.import_projects(doc).is_err());
+    assert_eq!(state, before);
 }
 
 #[test]

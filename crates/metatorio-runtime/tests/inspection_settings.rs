@@ -80,9 +80,12 @@ fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transf
         r.dispatch_checked(&captured, message(Some(F), Action::Reset))
             .is_err()
     );
-    assert_eq!(base.schema_version(), 2);
+    assert_eq!(base.export_document().schema_version, 2);
     assert_eq!(base.project(P).unwrap().setting::<Top>().unwrap(), &5);
-    assert_eq!(r.state().read_snapshot().schema_version(), 4);
+    assert_eq!(
+        r.state().read_snapshot().export_document().schema_version,
+        4
+    );
     assert!(a.current(&r));
     assert!(u.current(&r));
     for s in [F, U] {
@@ -140,7 +143,14 @@ fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transf
     again.dispatch(message(Some(F), Action::Reset)).unwrap();
     again.dispatch(message(None, Action::Reset)).unwrap();
     assert_eq!(values(&again), [5; 3]);
-    assert_eq!(again.state().read_snapshot().schema_version(), 2);
+    assert_eq!(
+        again
+            .state()
+            .read_snapshot()
+            .export_document()
+            .schema_version,
+        2
+    );
     again.undo().unwrap();
     assert_eq!(values(&again), [BIG; 3]);
     again.undo().unwrap();
@@ -507,7 +517,10 @@ fn explicit_default_and_negative_zero_survive_inheritance_and_history() {
     let mut r = Runtime::with_document_and_inspectors(doc(), fields).unwrap();
     let put = |raw: &str| message(None, Action::Set { json: raw.into() });
     assert!(r.dispatch(put("0.0")).unwrap().changed);
-    assert_eq!(r.state().read_snapshot().schema_version(), 4);
+    assert_eq!(
+        r.state().read_snapshot().export_document().schema_version,
+        4
+    );
     assert!(
         r.dispatch(message(Some(U), Action::Localize))
             .unwrap()
@@ -530,7 +543,10 @@ fn explicit_default_and_negative_zero_survive_inheritance_and_history() {
     r.dispatch(message(Some(U), Action::Reset)).unwrap();
     assert!(negative(&r, U));
     r.dispatch(message(None, Action::Reset)).unwrap();
-    assert_eq!(r.state().read_snapshot().schema_version(), 2);
+    assert_eq!(
+        r.state().read_snapshot().export_document().schema_version,
+        2
+    );
     assert!(!negative(&r, U));
 }
 

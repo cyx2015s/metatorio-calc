@@ -10,7 +10,11 @@ impl RuntimeState {
     /// Freeze the registry before the first import. An uninstalled inspector
     /// can neither write fields nor change the meaning of calculations.
     pub fn with_inspectors(registry: crate::settings::InspectionRegistry) -> Self {
-        Self::from_validated(AppDocument::default(), Arc::new(registry))
+        Self::from_world(
+            DocumentWorld::empty(Arc::new(registry)),
+            Default::default(),
+            HashMap::new(),
+        )
     }
 
     pub fn inspection_registry(&self) -> &Arc<crate::settings::InspectionRegistry> {

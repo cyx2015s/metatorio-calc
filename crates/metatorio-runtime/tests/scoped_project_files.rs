@@ -356,5 +356,5 @@ fn old_factory_quality_differences_migrate_once_and_never_shadow_a_v3_setting() 
         fields,
         [("rare", true), ("epic", true), ("legendary", false)]
     );
-    assert_eq!(view.schema_version(), 3);
+    assert_eq!(view.export_document().schema_version, 3);
 }

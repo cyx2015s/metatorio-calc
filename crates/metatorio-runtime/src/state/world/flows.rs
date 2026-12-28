@@ -217,7 +217,7 @@ where
         Outcome::solve(self.project, self.scope)
     }
 
-    // Schema and quality changes clear both scalar and table hints at commit.
+    // Changes to effective quality clear both scalar and table hints.
     fn scalar(&mut self, cell: DocumentCell) {
         self.edit.row = Some((self.project, self.scope, row::Row::Scalar(cell)));
     }
