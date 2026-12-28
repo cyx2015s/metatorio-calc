@@ -1,17 +1,15 @@
-//! reducer 之前的原型名校验。
+//! 编辑消息的原型名校验。
 //!
 //! `set-recipe: "not-a-real-recipe"` 这类输入应在查找编辑目标前拒绝。旧行为是**静默写入
 //! 垃圾**并返回 `changed: true`。对 LLM agent 尤其危险：它会把幻觉出的名字
 //! 当成成功。
 //!
-//! 这里在 [`crate::solve::Runtime::dispatch`] 进入 reducer 之前，用项目当前
+//! [`crate::solve::Runtime::dispatch`] 用项目当前
 //! 上下文校验消息里引用的原型名（配方 / 机器 / 资源 / 物品 / 流体 / 科技 /
 //! 星球 / 品质）。未绑定游戏时只检查流表新写入的键，允许先填写 Mod 名称。
 //!
-//! **删除类动作只校验「原型是否存在」，不校验「是否真的在列表里」**：后者是 GUI
-//! 重复操作时的正常幂等（`retain` 找不到就报「无变化」，不算错误），但一个**不存在
-//! 的名字**必须报错——同样因为 `retain` 是静默 no-op，调用方（尤其 LLM）会以为删掉
-//! 了，而那条设置/条目依旧生效。
+//! 按名删除设置时，World 中当前生效的完整键优先。更换 Mod 后仍可清理旧条目。
+//! 未命中时再查目录，已知键允许重复删除，拼错名称或品质则报错。
 
 use metatorio_core::{BeaconConfig, DualVar, Fuel, IdWithQuality, Mechanic};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
@@ -41,11 +39,12 @@ pub use profile::{check_profile_factory, check_profile_row};
 
 /// 校验一条消息里引用的原型名。只校验**本次要写入的字段**——文档里已有的
 /// 其它引用（可能来自别的上下文/旧 modpack）不受影响。
+/// 本函数只有目录，按名删除设置时按未命中处理。实际编辑请调用 [`crate::Runtime::dispatch`]。
 pub fn validate_message(store: &PrototypeStore, message: &AppMessage) -> Result<(), RuntimeError> {
     match message {
         // 撤销/重做不改写任何带原型名的字段，无需校验。
         AppMessage::Application(_) | AppMessage::History(_) => Ok(()),
-        AppMessage::Settings { action, .. } => validate_setting(store, action),
+        AppMessage::Settings { action, .. } => validate_setting(store, action, false),
         AppMessage::Project { .. }
         | AppMessage::Inspection { .. }
         | AppMessage::DisableIncompatible { .. } => Ok(()),
@@ -507,7 +506,11 @@ pub(crate) fn burner_choice(
     })
 }
 
-fn validate_setting(store: &PrototypeStore, action: &SettingAction) -> Result<(), RuntimeError> {
+pub(crate) fn validate_setting(
+    store: &PrototypeStore,
+    action: &SettingAction,
+    changed: bool,
+) -> Result<(), RuntimeError> {
     match action {
         SettingAction::SetValue(value) => {
             use crate::settings::fields;
@@ -544,20 +547,25 @@ fn validate_setting(store: &PrototypeStore, action: &SettingAction) -> Result<()
         }
         // 退役配方仍是已知名称，允许清理旧存档的手工覆盖。
         SettingAction::RemoveRecipeProductivity { recipe } => {
-            if store.recipe_retired(recipe) {
+            if changed || store.recipe_retired(recipe) {
                 return Ok(());
             }
             require(store, PrototypeGroup::Recipe, "配方", recipe)
         }
-        SettingAction::RemoveInfiniteTechLevel { tech } => {
+        SettingAction::RemoveInfiniteTechLevel { tech } if !changed => {
             require(store, PrototypeGroup::Technology, "科技", tech)
         }
-        SettingAction::Planning(planning) => validate_planning(store, planning),
+        SettingAction::RemoveInfiniteTechLevel { .. } => Ok(()),
+        SettingAction::Planning(planning) => validate_planning(store, planning, changed),
         SettingAction::RemoveMilestone { .. } | SettingAction::SetDefaultMilestones => Ok(()),
     }
 }
 
-fn validate_planning(store: &PrototypeStore, action: &PlanningAction) -> Result<(), RuntimeError> {
+fn validate_planning(
+    store: &PrototypeStore,
+    action: &PlanningAction,
+    changed: bool,
+) -> Result<(), RuntimeError> {
     match action {
         PlanningAction::AddMachinePreference { machine } => {
             require_id(store, PrototypeGroup::Entity, "机器", machine)
@@ -566,12 +574,10 @@ fn validate_planning(store: &PrototypeStore, action: &PlanningAction) -> Result<
         PlanningAction::AddEnumeratedBeaconWithPrototype { beacon } => {
             module_edit::tower(store, beacon).map(|_| ())
         }
-        // 删除只查「原型是否存在」，不查「是否在列表里」（理由见模块文档）。
-        // 实测踩到过：`remove-enumerated-module` 传 `speed-module-99` 时静默「成功」，
-        // 调用方以为已排除，而计划里那条插件依旧生效。
-        PlanningAction::RemoveMachinePreference { machine } => {
+        // 未命中列表时，退役原型仍是已知名称，品质也必须能识别。
+        PlanningAction::RemoveMachinePreference { machine } if !changed => {
             if profile::retired(store, PrototypeGroup::Entity, &machine.id).is_some() {
-                return Ok(());
+                return require_quality(store, &machine.quality);
             }
             require_id(store, PrototypeGroup::Entity, "机器", machine)
         }
@@ -581,9 +587,9 @@ fn validate_planning(store: &PrototypeStore, action: &PlanningAction) -> Result<
         PlanningAction::ReorderMachinePreference { machine, .. } => {
             require_id(store, PrototypeGroup::Entity, "机器", machine)
         }
-        PlanningAction::RemoveEnumeratedModule { module } => {
+        PlanningAction::RemoveEnumeratedModule { module } if !changed => {
             if profile::retired(store, PrototypeGroup::Item, &module.id).is_some() {
-                return Ok(());
+                return require_quality(store, &module.quality);
             }
             require_id(store, PrototypeGroup::Item, "插件", module)
         }

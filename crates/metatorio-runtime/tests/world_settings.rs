@@ -1,4 +1,4 @@
-//! These checks exercise the public registration API without a game or host.
+//! Public registration and edit APIs, including catalog changes after import.
 use metatorio_ecs::World;
 use metatorio_runtime::{
     LocalSettings, ProjectDocument, SettingKey,
@@ -926,4 +926,225 @@ fn repairable_old_defaults_can_be_preserved_and_cleaned_one_at_a_time() {
     state.undo().unwrap();
     state.undo().unwrap();
     assert_eq!(state.export_project(project).unwrap(), doc.projects[0]);
+
+    // The same file on an installed game must be no harder to repair than
+    // the offline copy, even while another malformed default remains.
+    let mut runtime = mounted(doc.clone());
+    for recipe in ["", "bad"] {
+        let action = SettingAction::RemoveRecipeProductivity {
+            recipe: recipe.into(),
+        };
+        assert!(
+            runtime
+                .dispatch(AppMessage::Settings {
+                    project,
+                    target: None,
+                    action
+                })
+                .unwrap()
+                .changed
+        );
+    }
+    assert!(
+        runtime
+            .state()
+            .setting::<fields::RecipeProductivity>(project, None)
+            .unwrap()
+            .is_empty()
+    );
+    runtime.undo().unwrap();
+    runtime.undo().unwrap();
+    assert_eq!(
+        runtime.state().export_project(project).unwrap(),
+        doc.projects[0]
+    );
+}
+
+fn mounted(document: metatorio_runtime::AppDocument) -> metatorio_runtime::Runtime {
+    use metatorio_data::store::PrototypeStore;
+    let store = PrototypeStore::load(&json!({
+        "quality":{"normal":{"level":0}},
+        "assembling-machine":{"press":{"crafting_categories":["crafting"],"crafting_speed":1.0}},
+        "module":{"speed":{"category":"speed","tier":1,"effect":{"speed":0.5}}},
+        "technology":{"current":{"enabled":true}}
+    }))
+    .unwrap();
+    let mut runtime = metatorio_runtime::Runtime::from_document(document).unwrap();
+    runtime
+        .install_context("replacement".into(), store)
+        .unwrap();
+    runtime.set_active_context(Some("replacement".into()));
+    runtime
+}
+
+#[test]
+fn mounted_cleanup_matches_the_visible_key_even_after_a_mod_or_quality_disappears() {
+    use metatorio_core::IdWithQuality;
+    use metatorio_runtime::{
+        AppMessage, FactoryId, InfiniteTechLevel, PlanningAction::*, ProjectId, RecipeProductivity,
+        SettingAction::*, UniverseId, analysis::AnalysisScope,
+    };
+    let project = ProjectId(1);
+    let machine = IdWithQuality::new("press", "lost");
+    let module = IdWithQuality::new("speed", "lost");
+    let factory = AnalysisScope::Factory(FactoryId(2));
+    let universe = AnalysisScope::Universe(UniverseId(3));
+    for target in [None, Some(factory), Some(universe)] {
+        let mut r = mounted(serde_json::from_value(json!({"projects":[{
+            "id":1, "context_id":"replacement", "factories":[{"id":2}], "universes":[{"id":3}],
+            "settings":{
+                "infinite_levels":[{"tech":"old-tech","level":3}],
+                "recipe_productivity":[{"recipe":"old-recipe","productivity":0.5}]
+            },
+            "planning":{
+                "machine_preferences":[machine,{"id":"press","quality":"normal"}],
+                "enumerate_modules":[module,{"id":"speed","quality":"normal"},{"id":"old","quality":"normal"}]
+            }
+        }]})).unwrap());
+        let edit = |action| AppMessage::Settings {
+            project,
+            target,
+            action,
+        };
+        let remove_module = |id, quality| {
+            Planning(RemoveEnumeratedModule {
+                module: IdWithQuality::new(id, quality),
+            })
+        };
+        let before = r.state().read_snapshot();
+        for action in [
+            RemoveRecipeProductivity {
+                recipe: "old-recpe".into(),
+            },
+            RemoveInfiniteTechLevel {
+                tech: "old-tec".into(),
+            },
+            Planning(RemoveMachinePreference {
+                machine: IdWithQuality::new("press", "lost-typo"),
+            }),
+            remove_module("speed", "lost-typo"),
+            remove_module("old", "lost"),
+            SetRecipeProductivity {
+                productivity: RecipeProductivity {
+                    recipe: "old-recipe".into(),
+                    productivity: 0.9,
+                },
+            },
+            SetInfiniteTechLevel {
+                level: InfiniteTechLevel {
+                    tech: "old-tech".into(),
+                    level: 9,
+                },
+            },
+            Planning(AddMachinePreference {
+                machine: machine.clone(),
+            }),
+            Planning(ReorderMachinePreference {
+                machine: machine.clone(),
+                position: 1,
+            }),
+            Planning(AddEnumeratedModule {
+                module: module.clone(),
+            }),
+        ] {
+            assert!(r.dispatch(edit(action)).is_err());
+            assert!(before.is_current(r.state()));
+        }
+        // The current catalog knows this name, so removal is idempotent.
+        assert!(
+            !r.dispatch(edit(RemoveInfiniteTechLevel {
+                tech: "current".into()
+            }))
+            .unwrap()
+            .changed
+        );
+        assert!(before.is_current(r.state()));
+
+        let removals = [
+            RemoveRecipeProductivity {
+                recipe: "old-recipe".into(),
+            },
+            RemoveInfiniteTechLevel {
+                tech: "old-tech".into(),
+            },
+            Planning(RemoveMachinePreference {
+                machine: machine.clone(),
+            }),
+            remove_module("speed", "lost"),
+            // This second removal must see the detached list.
+            remove_module("old", "normal"),
+        ];
+        for action in &removals {
+            assert!(r.dispatch(edit(action.clone())).unwrap().changed);
+            let after = r.state().read_snapshot();
+            // The old key is now absent, even if the parent still contains it.
+            assert!(r.dispatch(edit(action.clone())).is_err());
+            assert!(after.is_current(r.state()));
+        }
+        for view in [None, Some(factory), Some(universe)] {
+            let repaired = target.is_none() || target == view;
+            let state = r.state();
+            assert_eq!(
+                state
+                    .setting::<fields::RecipeProductivity>(project, view)
+                    .unwrap()
+                    .is_empty(),
+                repaired
+            );
+            assert_eq!(
+                state
+                    .setting::<fields::InfiniteLevels>(project, view)
+                    .unwrap()
+                    .is_empty(),
+                repaired
+            );
+            let machines = state
+                .setting::<fields::MachinePreferences>(project, view)
+                .unwrap();
+            let modules = state
+                .setting::<fields::EnumerateModules>(project, view)
+                .unwrap();
+            if repaired {
+                assert_eq!(machines, &[IdWithQuality::new("press", "normal")]);
+                assert_eq!(modules, &[IdWithQuality::new("speed", "normal")]);
+            } else {
+                assert_eq!(machines[0], machine);
+                assert_eq!(modules[0], module);
+                assert_eq!(modules.len(), 3);
+            }
+        }
+        for _ in &removals {
+            r.undo().unwrap();
+        }
+        for child in [factory, universe] {
+            assert_eq!(
+                r.state()
+                    .read_scope(project, child)
+                    .unwrap()
+                    .local_fields()
+                    .count(),
+                0
+            );
+        }
+        assert_eq!(
+            r.state()
+                .setting::<fields::EnumerateModules>(project, target)
+                .unwrap()
+                .len(),
+            3
+        );
+        assert!(
+            r.dispatch(edit(remove_module("speed", "lost-typo")))
+                .is_err()
+        );
+        for _ in &removals {
+            r.redo().unwrap();
+        }
+        assert_eq!(
+            r.state()
+                .setting::<fields::EnumerateModules>(project, target)
+                .unwrap(),
+            &[IdWithQuality::new("speed", "normal")]
+        );
+    }
 }

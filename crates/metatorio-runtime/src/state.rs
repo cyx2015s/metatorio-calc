@@ -248,7 +248,8 @@ impl RuntimeState {
             };
         }
 
-        // Runtime has already checked mounted edits against their catalog.
+        // Settings validate against the mounted catalog in apply_setting.
+        // Runtime has already checked other mounted edits.
         // An offline edit still needs a structurally usable flow key.
         if store.is_none() {
             crate::validate::offline_tables(&message)?;

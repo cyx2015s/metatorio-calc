@@ -181,7 +181,14 @@ impl Edit<'_> {
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
         let owner = self.world.owner(p, target)?;
-        let (key, mut changed) = Site::Live(self.ecs_mut(), owner).apply(&action, store)?;
+        // The speculative edit already knows whether this exact key was
+        // present, including inherited rows. A successful removal is valid
+        // even after changing mods. On a miss the catalog can diagnose typos.
+        let applied = Site::Live(self.ecs_mut(), owner).apply(&action, store);
+        if let Some(store) = store {
+            crate::validate::validate_setting(store, &action, matches!(applied, Ok((_, true))))?;
+        }
+        let (key, mut changed) = applied?;
         if target.is_none()
             && key == fields::QualityLimit::KEY
             && let Some(store) = store

@@ -518,8 +518,8 @@ impl Runtime {
         if let Some(task) = self.best_modules_task(&message) {
             return task?.resolve()?.commit(self);
         }
-        // 进入 reducer 之前先校验消息引用的原型名（配方/机器/物品/品质/…）。
-        // 同一份原型也供 reducer 在找到编辑目标后检查该设备实际支持的字段。
+        // 设置编辑在 World 里区分删除旧引用和写入新引用，使用同一份原型校验。
+        // 其它编辑先校验原型名，找到目标后再检查该设备实际支持的字段。
         // 项目还没绑定/载入上下文时跳过（此时无从校验，也不应阻塞）。
         let store = match &message {
             AppMessage::Project {
@@ -533,7 +533,9 @@ impl Runtime {
                 .project()
                 .and_then(|project| self.context_arc(project).ok()),
         };
-        if let Some(store) = store.as_deref() {
+        if let Some(store) = store.as_deref()
+            && !matches!(&message, AppMessage::Settings { .. })
+        {
             crate::validate::validate_message(store, &message)?;
         }
         self.state
