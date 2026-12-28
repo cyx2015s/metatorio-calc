@@ -1,12 +1,11 @@
 //! Post-optimal analysis of a production catalogue. Only this adapter knows
 //! that a signed row price can be a material value, a demand, or a budget.
 use crate::balance::{
-    BalanceModel, FailureReason, FlowSpec, ProductionSolution, decode_solution, missing_directions,
-    totals,
+    BalanceModel, Columns, FailureReason, FlowSpec, ProductionSolution, missing_directions, totals,
 };
 use metatorio_solver::lp::{EditSession, LpSolution};
 use metatorio_solver::matrix::Row;
-use metatorio_solver::matrix::{ColumnId, ColumnRange, RowId};
+use metatorio_solver::matrix::{ColumnId, RowId};
 use metatorio_solver::study::Study;
 pub use metatorio_solver::study::{Frontier, FrontierOptions, FrontierPoint, Metric, metric_scale};
 use metatorio_solver::{AIndexMap, AIndexSet, Error, IndexKey, Sparse as Flow};
@@ -14,8 +13,7 @@ use metatorio_solver::{AIndexMap, AIndexSet, Error, IndexKey, Sparse as Flow};
 pub struct Model<I: IndexKey, R: IndexKey> {
     study: Study,
     data: BalanceModel<I, R>,
-    activities: ColumnRange,
-    supplies: ColumnRange,
+    columns: Columns,
     balances: AIndexMap<I, RowId>,
     targets: Vec<RowId>,
     no_providers: AIndexSet<I>,
@@ -42,8 +40,7 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
         let built = data.assemble(|_, _| {})?;
         Ok(Self {
             study: Study::new(built.matrix, data.solver)?,
-            activities: built.flow_vars,
-            supplies: built.source_vars,
+            columns: built.columns,
             balances: built.balances,
             targets: built.targets,
             no_providers: built.no_providers,
@@ -74,7 +71,9 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
     }
 
     fn activity_id(&self, key: &R) -> Option<ColumnId> {
-        self.activities.get(self.data.flows.get_index_of(key)?)
+        self.columns
+            .activities
+            .get(self.data.flows.get_index_of(key)?)
     }
 
     /// Visit each activity and each purchase once. This excludes disposals,
@@ -91,13 +90,13 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
             .data
             .flows
             .iter()
-            .zip(self.activities.iter())
+            .zip(self.columns.activities.iter())
             .map(|((key, spec), id)| (id, activity(key, spec)));
         let ports = self
             .data
             .sources
             .iter()
-            .zip(self.supplies.iter())
+            .zip(self.columns.supplies.iter())
             .map(|((key, &price), id)| (id, supply(key, price)));
         for (column, weight) in flows.chain(ports) {
             if let Err(error) = row.add(column, weight?) {
@@ -141,6 +140,7 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
 
     pub fn activities<'a>(&'a self, sol: &'a LpSolution) -> impl Iterator<Item = (&'a R, f64)> {
         let values = self
+            .columns
             .activities
             .values(sol)
             .expect("foreign production point");
@@ -148,7 +148,11 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
     }
 
     pub fn supplies<'a>(&'a self, sol: &'a LpSolution) -> impl Iterator<Item = (&'a I, f64)> {
-        let values = self.supplies.values(sol).expect("foreign production point");
+        let values = self
+            .columns
+            .supplies
+            .values(sol)
+            .expect("foreign production point");
         self.data.sources.keys().zip(values.iter().copied())
     }
 
@@ -162,14 +166,14 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
     }
 
     pub fn decode(&self, sol: LpSolution) -> ProductionSolution<I, R> {
-        decode_solution(sol, self.activities, &self.data.flows).unwrap_or_else(|error| {
-            ProductionSolution::NotSolved {
+        self.columns
+            .decode(sol, &self.data)
+            .unwrap_or_else(|error| ProductionSolution::NotSolved {
                 reason: FailureReason::from(&error),
                 no_provider: Vec::new(),
                 no_consumer: Vec::new(),
                 description: error.to_string(),
-            }
-        })
+            })
     }
     pub fn limit(
         &mut self,
@@ -259,7 +263,7 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
             .data
             .flows
             .keys()
-            .zip(self.activities.iter())
+            .zip(self.columns.activities.iter())
             .map(|(key, id)| (key.clone(), s.reduced(id).unwrap()))
             .collect();
         let (solution, limits, dual_cost) = s.into_parts();

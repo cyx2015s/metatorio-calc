@@ -1,6 +1,8 @@
 //! Production balances, target membership and external supplies.
 //! This adapter makes all boundary decisions before the numerical kernel runs.
 mod readout;
+#[cfg(test)]
+mod trade_tests;
 use readout::Output;
 pub use readout::PreparedTargets;
 
@@ -55,40 +57,102 @@ pub(crate) fn totals<'a, I: IndexKey>(
     Ok(out)
 }
 
-pub(crate) fn decode_solution<I: IndexKey, R: IndexKey>(
-    sol: metatorio_solver::LpSolution,
-    flow_vars: ColumnRange,
-    flows: &AIndexMap<R, FlowSpec<I>>,
-) -> Result<ProductionSolution<I, R>, Error> {
-    project(sol, flow_vars, flows.keys(), |_, quantities| {
-        totals(flows.values().zip(quantities).flat_map(|(flow, &x)| {
-            flow.coefficients
-                .iter()
-                .map(move |(item, &c)| (item, c * x))
-        }))
-    })
+/// A positive amount on one explicit purchase or disposal column.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Trade<I> {
+    pub resource: I,
+    pub amount: f64,
+    /// Signed total at this port's declared unit cost, including zero or revenue.
+    pub cost: f64,
 }
 
-fn project<'a, I: IndexKey, R: IndexKey + 'a>(
-    sol: metatorio_solver::LpSolution,
-    flow_vars: ColumnRange,
-    keys: impl ExactSizeIterator<Item = &'a R>,
-    read: impl FnOnce(&metatorio_solver::LpSolution, &[f64]) -> Result<Flow<I>, Error>,
-) -> Result<ProductionSolution<I, R>, Error> {
-    let quantities = flow_vars
-        .values(&sol)
-        .filter(|values| values.len() == keys.len())
-        .ok_or(Error::Other(
-            "point does not belong to this production model",
-        ))?;
-    let prim = keys.cloned().zip(quantities.iter().copied()).collect();
-    let sum = read(&sol, quantities)?;
-    Ok(ProductionSolution::Solved {
-        prim,
-        sum,
-        cost: sol.cost,
-        report: sol.report,
-    })
+/// Capture all three blocks at assembly time. Study variables appended later
+/// (e.g. a soft budget) are outside the disposal block.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Columns {
+    pub activities: ColumnRange,
+    pub supplies: ColumnRange,
+    disposals: ColumnRange,
+}
+
+impl Columns {
+    pub(crate) fn decode<I: IndexKey, R: IndexKey>(
+        self,
+        sol: metatorio_solver::LpSolution,
+        data: &BalanceModel<I, R>,
+    ) -> Result<ProductionSolution<I, R>, Error> {
+        self.project(
+            sol,
+            data.flows.keys(),
+            |i| data.sources.get_index(i),
+            |i| data.sinks.get_index(i),
+            |_, quantities| {
+                totals(data.flows.values().zip(quantities).flat_map(|(flow, &x)| {
+                    flow.coefficients
+                        .iter()
+                        .map(move |(item, &c)| (item, c * x))
+                }))
+            },
+        )
+    }
+
+    fn project<'a, I: IndexKey, R: IndexKey>(
+        self,
+        sol: metatorio_solver::LpSolution,
+        keys: impl ExactSizeIterator<Item = &'a R>,
+        source: impl Fn(usize) -> Option<(&'a I, &'a f64)>,
+        sink: impl Fn(usize) -> Option<(&'a I, &'a f64)>,
+        read: impl FnOnce(&metatorio_solver::LpSolution, &[f64]) -> Result<Flow<I>, Error>,
+    ) -> Result<ProductionSolution<I, R>, Error> {
+        let values = |range: ColumnRange| {
+            range.values(&sol).ok_or(Error::Other(
+                "point does not belong to this production model",
+            ))
+        };
+        let quantities = values(self.activities)?;
+        if quantities.len() != keys.len() {
+            return Err(Error::Other("production activity count mismatch"));
+        }
+        let purchases = trades(values(self.supplies)?, source)?;
+        let disposals = trades(values(self.disposals)?, sink)?;
+        let prim = keys.cloned().zip(quantities.iter().copied()).collect();
+        let sum = read(&sol, quantities)?;
+        Ok(ProductionSolution::Solved {
+            prim,
+            sum,
+            purchases,
+            disposals,
+            cost: sol.cost,
+            report: sol.report,
+        })
+    }
+}
+
+/// Scan a contiguous slice of primal values. Only active ports need their
+/// resource and price, so a warm read never copies the entire supply table.
+fn trades<'a, I: IndexKey>(
+    values: &[f64],
+    port: impl Fn(usize) -> Option<(&'a I, &'a f64)>,
+) -> Result<Vec<Trade<I>>, Error> {
+    let mut active = Vec::new();
+    for (i, &amount) in values.iter().enumerate() {
+        if amount <= 0. {
+            continue;
+        }
+        let (resource, &unit) = port(i).ok_or(Error::Other("missing production port"))?;
+        let cost = amount * unit;
+        if !cost.is_finite() {
+            return Err(Error::Str(format!(
+                "non-finite trade cost for {resource:?}"
+            )));
+        }
+        active.push(Trade {
+            resource: resource.clone(),
+            amount,
+            cost,
+        });
+    }
+    Ok(active)
 }
 
 #[derive(Debug, Clone)]
@@ -177,6 +241,11 @@ pub enum ProductionSolution<I, R> {
         prim: Flow<R>,
         /// Net production by those activities, before outside transactions.
         sum: Flow<I>,
+        /// Positive purchases in declaration order, including zero-price inputs.
+        purchases: Vec<Trade<I>>,
+        /// Positive explicit disposals in declaration order. Free surplus from
+        /// an inequality is not a transaction.
+        disposals: Vec<Trade<I>>,
         cost: f64,
         /// 本次求解的剪枝/后端记录（见 [`SolveReport`]）。
         report: SolveReport,
@@ -243,8 +312,7 @@ where
 /// Application projection and the model compiled in one pass over the flows.
 pub(crate) struct Assembly<I> {
     pub matrix: Matrix,
-    pub flow_vars: ColumnRange,
-    pub source_vars: ColumnRange,
+    pub columns: Columns,
     pub balances: AIndexMap<I, RowId>,
     pub targets: Vec<RowId>,
     pub no_providers: AIndexSet<I>,
@@ -510,12 +578,14 @@ where
                 .add(id, 1., true)?;
         }
         let source_vars = matrix.column_range(flow_vars.len()..matrix.num_columns())?;
+        let first_sink = matrix.num_columns();
         for (item, &cost) in &self.sinks {
             let id = matrix.column(Bounds::NONNEGATIVE, cost)?;
             rows.entry(item.clone())
                 .or_insert_with(|| Balance::new(&matrix))
                 .add(id, -1., true)?;
         }
+        let sink_vars = matrix.column_range(first_sink..matrix.num_columns())?;
         phase("balances-ready", rows.len());
         let mut no_providers = AIndexSet::default();
         let mut no_consumers = AIndexSet::default();
@@ -576,8 +646,11 @@ where
         }
         Ok(Assembly {
             matrix,
-            flow_vars,
-            source_vars,
+            columns: Columns {
+                activities: flow_vars,
+                supplies: source_vars,
+                disposals: sink_vars,
+            },
             balances,
             targets,
             no_providers,
@@ -638,7 +711,7 @@ where
         let mut outputs = prepared.is_some().then(Vec::new);
         let Assembly {
             matrix,
-            flow_vars,
+            columns,
             targets,
             no_providers,
             no_consumers,
@@ -659,18 +732,18 @@ where
             variables: matrix.num_columns(),
             constraints: matrix.num_rows(),
         });
+        let strict_source = self.strict_source;
         let result = if let (Some(slot), Some(outputs)) = (prepared, outputs) {
             let rhs = self.target.iter().map(|t| t.constant).collect::<Vec<_>>();
-            PreparedTargets::new(matrix, targets, self.solver, flow_vars, self.flows, outputs)
-                .and_then(|template| {
-                    let result = template.solve(&rhs, session)?;
-                    *slot = Some(template);
-                    Ok(result)
-                })
+            PreparedTargets::new(matrix, targets, columns, self, outputs).and_then(|template| {
+                let result = template.solve(&rhs, session)?;
+                *slot = Some(template);
+                Ok(result)
+            })
         } else {
             matrix
                 .solve_for_edit(self.solver, session)
-                .and_then(|sol| decode_solution(sol, flow_vars, &self.flows))
+                .and_then(|sol| columns.decode(sol, &self))
         };
         match result {
             Ok(result) => result,
@@ -693,7 +766,7 @@ where
                         format!("求解器内部错误（不代表问题无可行解）：{s}")
                     }
                 };
-                if self.strict_source && !no_provider.is_empty() {
+                if strict_source && !no_provider.is_empty() {
                     description.push_str(&format!("，有 {} 个流缺少供给", no_provider.len()));
                 }
                 ProductionSolution::NotSolved {
@@ -1257,14 +1330,15 @@ mod tests {
         let built = data.assemble(|_, _| {}).unwrap();
         assert_eq!(
             built
-                .flow_vars
+                .columns
+                .activities
                 .iter()
                 .zip(data.flows.keys())
                 .map(|(column, &key)| (column.index(), key))
                 .collect::<Vec<_>>(),
             [(0, "smelt"), (1, "miner"), (2, "react")]
         );
-        assert_eq!(built.source_vars.get(0).unwrap().index(), 3);
+        assert_eq!(built.columns.supplies.get(0).unwrap().index(), 3);
         assert_eq!(
             built.no_providers.into_iter().collect::<Vec<_>>(),
             ["uranium"]
@@ -1293,7 +1367,7 @@ mod tests {
         let built = data.assemble(|_, _| {}).unwrap();
         assert!(!built.balances.contains_key("uranium"));
         assert!(built.balances.contains_key("ash"));
-        assert_eq!(built.flow_vars.len(), 2);
+        assert_eq!(built.columns.activities.len(), 2);
         assert!((data.solve().get_prim_of(&"react").unwrap() - 1.).abs() < 1e-6);
     }
 
@@ -1322,7 +1396,7 @@ mod tests {
             built.no_providers.into_iter().collect::<Vec<_>>(),
             ["missing"]
         );
-        assert_eq!(built.flow_vars.len(), 513);
+        assert_eq!(built.columns.activities.len(), 513);
         assert_eq!(data.flows.len(), 513);
         assert_eq!(data.flows[&0].coefficients["missing"], -1.0);
     }

@@ -1,8 +1,8 @@
-//! Calculate physical totals before any purchases or sales. Keep only the
-//! original ID order and references into the frozen LP where possible.
-use super::{FlowSpec, ProductionSolution, project};
-use metatorio_solver::matrix::{ColumnRange, Matrix, Parameters, RowId, RowReadout, SparseRow};
-use metatorio_solver::{AIndexMap, EditSession, Error, IndexKey, LpSolver, Sparse};
+//! Project physical totals and the external transactions separately. Keep
+//! only the original order and references into the frozen LP where possible.
+use super::{BalanceModel, Columns, ProductionSolution};
+use metatorio_solver::matrix::{Matrix, Parameters, RowId, RowReadout, SparseRow};
+use metatorio_solver::{AIndexMap, EditSession, Error, IndexKey, Sparse};
 
 pub(super) enum Output {
     Zero,
@@ -39,8 +39,10 @@ pub(super) fn insert_zeros<I: IndexKey>(
 #[derive(Debug)]
 pub struct PreparedTargets<I: IndexKey, R: IndexKey> {
     parameters: Parameters,
-    flow_vars: ColumnRange,
+    columns: Columns,
     activities: Vec<R>,
+    sources: Vec<(I, f64)>,
+    sinks: Vec<(I, f64)>,
     totals: Vec<(I, RowReadout)>,
 }
 
@@ -48,9 +50,8 @@ impl<I: IndexKey, R: IndexKey> PreparedTargets<I, R> {
     pub(super) fn new(
         matrix: Matrix,
         targets: Vec<RowId>,
-        solver: LpSolver,
-        flow_vars: ColumnRange,
-        flows: AIndexMap<R, FlowSpec<I>>,
+        columns: Columns,
+        data: BalanceModel<I, R>,
         outputs: Vec<(I, Output)>,
     ) -> Result<Self, Error> {
         let mut totals = Vec::with_capacity(outputs.len());
@@ -65,12 +66,15 @@ impl<I: IndexKey, R: IndexKey> PreparedTargets<I, R> {
         }
         // An in-place collect is allowed to keep the original, much wider
         // (key, FlowSpec) allocation. Reserve space for only the IDs.
-        let mut activities = Vec::with_capacity(flows.len());
-        activities.extend(flows.into_keys());
+        let mut activities = Vec::with_capacity(data.flows.len());
+        activities.extend(data.flows.into_keys());
         Ok(Self {
-            parameters: matrix.parameters(solver, targets)?,
-            flow_vars,
+            parameters: matrix.parameters(data.solver, targets)?,
+            columns,
             activities,
+            // Move keys and prices once. Neither hash index survives into the template.
+            sources: data.sources.into_iter().collect(),
+            sinks: data.sinks.into_iter().collect(),
             totals,
         })
     }
@@ -81,17 +85,23 @@ impl<I: IndexKey, R: IndexKey> PreparedTargets<I, R> {
         session: Option<&EditSession>,
     ) -> Result<ProductionSolution<I, R>, Error> {
         let point = self.parameters.solve(targets, session)?;
-        project(point, self.flow_vars, self.activities.iter(), |point, _| {
-            let mut values =
-                Sparse::with_capacity_and_hasher(self.totals.len(), Default::default());
-            for (key, readout) in &self.totals {
-                let value = self
-                    .parameters
-                    .contribution(readout, self.flow_vars, point)?;
-                values.insert(key.clone(), value);
-            }
-            Ok(values)
-        })
+        self.columns.project(
+            point,
+            self.activities.iter(),
+            |i| self.sources.get(i).map(|(key, price)| (key, price)),
+            |i| self.sinks.get(i).map(|(key, price)| (key, price)),
+            |point, _| {
+                let mut values =
+                    Sparse::with_capacity_and_hasher(self.totals.len(), Default::default());
+                for (key, readout) in &self.totals {
+                    let value =
+                        self.parameters
+                            .contribution(readout, self.columns.activities, point)?;
+                    values.insert(key.clone(), value);
+                }
+                Ok(values)
+            },
+        )
     }
 
     /// A miss asks the application to rebuild for full diagnostics.
