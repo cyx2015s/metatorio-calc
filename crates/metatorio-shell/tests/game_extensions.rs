@@ -98,6 +98,7 @@ async fn no_extra_service_is_required_for_manual_edits_or_solving() {
         Extensions::assemble(App::new().add(loaders::install).add(factorio::install_game)).unwrap();
     let host = local(minimal);
     let games = host.state().games().unwrap();
+    assert!(games.contains_document::<factorio::Project>());
     assert_eq!(games.descriptors().len(), 1);
     assert!(games.descriptors()[0].capabilities.is_empty());
     assert!(
@@ -115,6 +116,100 @@ async fn no_extra_service_is_required_for_manual_edits_or_solving() {
         .is_err()
     );
     check_editor(&host).await;
+}
+
+#[test]
+fn independent_reader_with_the_same_game_id_does_not_mount_the_editor() {
+    use metatorio_games::{Document, Empty, Game, Source};
+
+    struct Viewer(usize);
+    impl Document for Viewer {
+        const GAME: &'static str = factorio::ID;
+        type Selection = Empty;
+        type Solve = Empty;
+
+        fn open(_: &Games, source: Source<'_>, _: Empty) -> Result<Self, String> {
+            Ok(Self(source.document.len()))
+        }
+        fn solve(&self, _: Empty) -> Result<impl serde::Serialize, String> {
+            Ok(self.0)
+        }
+    }
+
+    let mut app = App::new().add(loaders::install);
+    app.provide::<Game>(Game::document::<Viewer>("Viewer", "Read-only byte count"));
+    let state = AppState::with_extensions(Extensions::assemble(app).unwrap());
+    assert!(!state.has_workspace());
+    let games = state.games().unwrap();
+    assert!(games.contains_document::<Viewer>());
+    assert!(!games.contains_document::<factorio::Project>());
+    let source = Source {
+        document: "sample",
+        data: None,
+    };
+    let document = games.open(factorio::ID, source, "{}").unwrap();
+    assert_eq!(document.run(None, None, "{}").unwrap().result, 6);
+}
+
+#[tokio::test]
+async fn foundry_only_host_neither_restores_nor_accepts_factorio_edits() {
+    let only_foundry = || {
+        AppState::with_extensions(
+            Extensions::assemble(
+                App::new()
+                    .add(loaders::install)
+                    .add(metatorio_foundry::install),
+            )
+            .unwrap(),
+        )
+    };
+    let host: Arc<dyn Host> = Arc::new(Local(only_foundry()));
+    // Local::app_data_dir panics if startup touches a previous GUI session.
+    app::start_host(&host, None);
+    let state = host.state();
+    assert!(!state.has_workspace());
+    assert!(state.try_read(|_| ()).is_err());
+    assert!(only_foundry().with_workspace(Runtime::new()).is_err());
+    assert!(app::load_bundled_dump(&host).await.is_err());
+    let error = app::open_project_file(&host, "unused.metatorio".into())
+        .await
+        .err()
+        .unwrap();
+    assert!(error.contains("未挂载"), "{error}");
+    let new_project = metatorio_runtime::AppMessage::Application(
+        metatorio_runtime::message::ApplicationAction::NewProject { name: "A".into() },
+    );
+    assert_eq!(
+        app::dispatch(&host, new_project).await.unwrap_err().code,
+        "workspace-unavailable"
+    );
+    assert_eq!(state.games().unwrap().descriptors()[0].id, "foundry");
+    let handle = app::open_game_document(
+        state,
+        "read".into(),
+        "foundry".into(),
+        include_str!("../../metatorio-foundry/fixtures/brass-oriented.json").into(),
+        "{}".into(),
+        |_| panic!("no companion file for Foundry"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let reply = app::query_game_document(
+        state,
+        "solve".into(),
+        handle.session.clone(),
+        None,
+        None,
+        r#"{"allow_approximate":true}"#.into(),
+    )
+    .await
+    .unwrap();
+    let reply: Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(reply["game"], "foundry");
+    let cost = reply["result"]["answer"]["cost"].as_f64().unwrap();
+    assert!((cost - 625.).abs() < 1e-6, "{reply}");
+    app::close_game_document(state, &handle.session).unwrap();
 }
 
 #[tokio::test]

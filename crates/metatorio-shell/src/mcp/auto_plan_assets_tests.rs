@@ -71,9 +71,7 @@ fn handler(asset: &str) -> MetatorioMcp {
         runtime.install_context("asset".into(), store(asset).clone());
         runtime.set_active_context(Some("asset".into()));
     }
-    MetatorioMcp {
-        host: Arc::new(TestHost { state }),
-    }
+    MetatorioMcp::for_tests(Arc::new(TestHost { state }))
 }
 
 fn payload(result: CallToolResult) -> Value {
@@ -844,11 +842,9 @@ async fn nonfinite_target_rates_are_rejected_before_mutation() {
 #[cfg(feature = "highs")]
 #[tokio::test]
 async fn missing_active_context_rejects_without_creating_documents() {
-    let mcp = MetatorioMcp {
-        host: Arc::new(TestHost {
-            state: AppState::default(),
-        }),
-    };
+    let mcp = MetatorioMcp::for_tests(Arc::new(TestHost {
+        state: AppState::default(),
+    }));
     let params =
         serde_json::from_value(json!({"targets":[{"item":"iron-plate","amount":1.0}]})).unwrap();
     assert!(mcp.auto_plan(Parameters(params)).await.is_err());

@@ -25,9 +25,7 @@ impl Host for MemoryHost {
 }
 
 fn handler(extensions: Extensions) -> MetatorioMcp {
-    MetatorioMcp {
-        host: Arc::new(MemoryHost(AppState::with_extensions(extensions))),
-    }
+    MetatorioMcp::for_tests(Arc::new(MemoryHost(AppState::with_extensions(extensions))))
 }
 
 fn mill() -> MetatorioMcp {
@@ -435,11 +433,9 @@ async fn package_replays_all_columns_even_from_a_paged_preview_without_the_loade
         assert_eq!(replay["report"]["revision"], *rev);
         assert!(replay["report"]["activities"].as_array().unwrap().len() > 1);
     }
-    let broken = MetatorioMcp {
-        host: Arc::new(MemoryHost(AppState::from_assembly(Err(
-            "broken plugin".into()
-        )))),
-    };
+    let broken = MetatorioMcp::for_tests(Arc::new(MemoryHost(AppState::from_assembly(Err(
+        "broken plugin".into(),
+    )))));
     let contents = payload(
         broken
             .inspect_activity_project(args(json!({

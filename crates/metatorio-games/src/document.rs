@@ -183,6 +183,14 @@ pub struct Request {
 }
 
 impl Games {
+    /// An embedded editor may rely on a concrete document contract. An
+    /// independent reader using the same wire ID does not satisfy it.
+    pub fn contains_document<D: Document>(&self) -> bool {
+        self.0.iter().any(|game| {
+            game.id == D::GAME && game.reader.is_some_and(|r| r.document == TypeId::of::<D>())
+        })
+    }
+
     /// A single detached invocation. Resolve the requested service before
     /// giving any source bytes to the document reader.
     pub fn execute(&self, source: Source<'_>, request: &Request) -> Result<Reply, String> {

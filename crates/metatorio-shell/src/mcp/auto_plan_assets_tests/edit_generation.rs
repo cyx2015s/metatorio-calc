@@ -149,9 +149,7 @@ async fn mcp_history_cursor_pins_the_shared_stack_even_without_an_open_project()
         runtime.install_context("fixture".into(), store);
         runtime.set_active_context(Some("fixture".into()));
     }
-    let mcp = MetatorioMcp {
-        host: Arc::new(TestHost { state }),
-    };
+    let mcp = MetatorioMcp::for_tests(Arc::new(TestHost { state }));
     let index = || mcp.get_planning_state(params(json!({})));
     let send = |args| mcp.dispatch(params(args));
     let add =
@@ -434,7 +432,7 @@ async fn recompute_cannot_lend_a_guard_from_a_replacement_world() {
             state: AppState::default().with_workspace(r).unwrap(),
             replaced: AtomicBool::new(false),
         });
-        let mcp = MetatorioMcp { host: host.clone() };
+        let mcp = MetatorioMcp::for_tests(host.clone());
         let request = json!({"project":1, (target):2, "recompute":true});
         let answer = mcp.get_planning_state(params(request.clone())).await;
         assert!(host.replaced.load(Ordering::SeqCst));

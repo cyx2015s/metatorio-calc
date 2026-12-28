@@ -43,7 +43,7 @@ async fn setup(name: &str, dump: &[u8]) -> (tempfile::TempDir, MetatorioMcp, Str
         .await
         .unwrap()
         .id;
-    (temp, MetatorioMcp { host }, base)
+    (temp, MetatorioMcp::for_tests(host), base)
 }
 
 fn document_with_pinned_game(id: &str) -> metatorio_runtime::RuntimeState {
@@ -64,7 +64,7 @@ fn local_mcp(dir: &std::path::Path) -> MetatorioMcp {
         dir.to_owned(),
     ));
     app::restore_contexts(&host);
-    MetatorioMcp { host }
+    MetatorioMcp::for_tests(host)
 }
 
 #[tokio::test]

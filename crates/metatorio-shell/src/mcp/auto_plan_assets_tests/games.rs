@@ -28,9 +28,7 @@ fn configured(selection: &str) -> MetatorioMcp {
         rt.install_context("workshop".into(), store);
         rt.set_active_context(Some("workshop".into()));
     }
-    MetatorioMcp {
-        host: Arc::new(TestHost { state }),
-    }
+    MetatorioMcp::for_tests(Arc::new(TestHost { state }))
 }
 
 #[tokio::test]
@@ -176,6 +174,11 @@ async fn detached_game_commands_cannot_write_or_consult_the_active_workspace() {
 
 #[tokio::test]
 async fn native_commands_use_the_same_cancellation_keys_as_other_mcp_reads() {
+    check_native_cancellation(true).await;
+    check_native_cancellation(false).await;
+}
+
+async fn check_native_cancellation(mounted: bool) {
     let ready = Arc::new(tokio::sync::Notify::new());
     let (release, wait) = std::sync::mpsc::channel();
     let wait = std::sync::Mutex::new(wait);
@@ -195,12 +198,14 @@ async fn native_commands_use_the_same_cancellation_keys_as_other_mcp_reads() {
         }),
     ));
     let games = app.try_finish(Games::assemble).unwrap();
-    let state = AppState::with_extensions(
-        Extensions::with_games(games, Vec::<std::path::PathBuf>::new()).unwrap(),
-    );
-    let mcp = MetatorioMcp {
-        host: Arc::new(TestHost { state }),
+    let extensions = Extensions::with_games(games, Vec::<std::path::PathBuf>::new()).unwrap();
+    let state = if mounted {
+        AppState::with_extensions(extensions)
+    } else {
+        AppState::without_workspace(extensions)
     };
+    assert_eq!(state.has_workspace(), mounted);
+    let mcp = MetatorioMcp::for_tests(Arc::new(TestHost { state }));
     let make = || {
         native_call(
             include_str!("../../../../../example/extensions/purchases/sample.metatorio"),
@@ -215,7 +220,7 @@ async fn native_commands_use_the_same_cancellation_keys_as_other_mcp_reads() {
         tokio::time::timeout(std::time::Duration::from_secs(15), ready.notified())
             .await
             .unwrap();
-        assert!(mcp.host.state().runtime.try_lock().is_ok());
+        assert_eq!(mcp.host.state().runtime.try_lock().is_ok(), mounted);
         let duplicate = mcp.evaluate_game(make()).await.unwrap_err();
         assert!(duplicate.message.contains("标识"), "{duplicate:?}");
         mcp.cancel_analysis(Parameters(AnalysisCancellation {

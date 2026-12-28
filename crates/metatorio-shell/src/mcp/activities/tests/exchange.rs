@@ -86,11 +86,9 @@ async fn port_paging_keeps_units_and_costs_and_freezing_removes_the_script_depen
     frozen.loader = "catalog".into();
     frozen.json = serde_json::to_string(&preview.frozen_catalog().unwrap()).unwrap();
     frozen.expected_revision = Some(direct.revision.clone());
-    let broken = with_factory(MetatorioMcp {
-        host: Arc::new(MemoryHost(AppState::from_assembly(Err(
-            "missing manifest".into()
-        )))),
-    });
+    let broken = with_factory(MetatorioMcp::for_tests(Arc::new(MemoryHost(
+        AppState::from_assembly(Err("missing manifest".into())),
+    ))));
     let err = analyze(
         broken.host.state(),
         "unavailable".into(),
@@ -190,7 +188,9 @@ async fn edited_then_restored_data_cannot_publish_a_late_joint_report() {
     };
     use ecs_app::{App, order::Node};
     use std::{sync::Mutex, time::Duration};
-    let mut plugins = App::new().add(loaders::install);
+    let mut plugins = App::new()
+        .add(loaders::install)
+        .add(metatorio_runtime::factorio::install_game);
     let (begin, mut waiting) = tokio::sync::mpsc::unbounded_channel();
     let (continue_tx, release) = std::sync::mpsc::channel();
     let release = Mutex::new(release);

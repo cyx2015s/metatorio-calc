@@ -67,9 +67,7 @@ fn fixture_with(kinds: usize, slots: usize) -> (MetatorioMcp, AnalysisRequest) {
     }))
     .unwrap();
     (
-        MetatorioMcp {
-            host: Arc::new(TestHost { state }),
-        },
+        MetatorioMcp::for_tests(Arc::new(TestHost { state })),
         request,
     )
 }

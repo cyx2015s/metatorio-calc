@@ -236,14 +236,15 @@ struct AnalysisCancellation {
     run_id: String,
 }
 
-/// MCP 服务端 handler。无状态：只持有取 [`AppState`] 需要的 [`Arc<dyn Host>`]，
-/// 因此 rmcp 可以为每个请求新建一个。
+/// Each server pins its own routes. Stateless HTTP requests share only
+/// this installation and its host, never a process-wide selection.
 #[derive(Clone)]
 pub struct MetatorioMcp {
     host: Arc<dyn Host>,
+    tools: Arc<ToolRouter<Self>>,
 }
 
-#[tool_router(router = base_tool_router)]
+#[tool_router(router = project_tools)]
 impl MetatorioMcp {
     #[tool(
         description = "只读试算一次本地生产行字段修改，普通和宇宙工厂通用。传 get_planning_state 的 edit_guard 作为 expected。返回换用的机器、移除的机内插件数量、清空的字段和保留配置的首个冲突。不会修改工程或运行 LP。核对后用原凭据和同一字段动作调用 dispatch（scope=edit）。"
@@ -752,7 +753,7 @@ impl MetatorioMcp {
             .unwrap_or(0);
         // 轮询提示要跟着**本次启动实际启用的工具**走：如果 get_planning_state 被
         // `--mcp-tools` 关掉了，还让 agent 去调它就是把它指向一个不存在的工具。
-        let poll = if tool_router().get("get_planning_state").is_some() {
+        let poll = if self.tools.get("get_planning_state").is_some() {
             serde_json::json!({
                 "tool": "get_planning_state",
                 "arguments": { "project": project.0, "factory": factory.0 },
@@ -910,7 +911,12 @@ impl MetatorioMcp {
             "revision":result.revision,"changed":result.changed,"history":result.history
         })))
     }
+}
 
+// These commands operate on caller-supplied data. They are also available
+// before a desktop workspace has finished restoring its default context.
+#[tool_router(router = game_tools)]
+impl MetatorioMcp {
     #[tool(
         description = "列出当前宿主的游戏、文档结构、可选功能及实现。只可调用带 input_schema 的功能。"
     )]
@@ -943,6 +949,21 @@ impl MetatorioMcp {
         ))
     }
 
+    #[tool(description = "按 run_id 取消运行中的游戏文档、活动模型或工厂分析，或释放前沿预览。")]
+    async fn cancel_analysis(
+        &self,
+        Parameters(params): Parameters<AnalysisCancellation>,
+    ) -> Result<CallToolResult, McpError> {
+        crate::app::cancel_analysis(self.host.state(), &analysis_job(&params.run_id)?)
+            .map_err(|e| McpError::internal_error(e, None))?;
+        Ok(CallToolResult::structured(
+            serde_json::json!({"run_id":params.run_id}),
+        ))
+    }
+}
+
+#[tool_router(router = activity_tools)]
+impl MetatorioMcp {
     #[tool(
         description = "列出已安装的独立活动模型加载器。仅指定 loader 时返回该加载器的样例原文（如有）。"
     )]
@@ -992,7 +1013,12 @@ impl MetatorioMcp {
     ) -> Result<CallToolResult, McpError> {
         activities::inspect(self.host.state(), params).await
     }
+}
 
+// Exchange is a live factory calculation, even though it accepts an
+// independent catalog as one of its inputs.
+#[tool_router(router = context_tools)]
+impl MetatorioMcp {
     #[tool(
         description = "联合试算严格供给的普通工厂与外部模型。仅使用已启用机制和外部完整有限目录，不写回。先用 evaluate_activity_catalog 预览假设，关联 item/s 或 W 的单向零平衡行。总成本含工厂外供和预算罚值。"
     )]
@@ -1001,18 +1027,6 @@ impl MetatorioMcp {
         Parameters(params): Parameters<activities::Exchange>,
     ) -> Result<CallToolResult, McpError> {
         activities::exchange(self.host.state(), params).await
-    }
-
-    #[tool(description = "按 run_id 取消运行中的活动模型操作、工厂分析或释放前沿预览。")]
-    async fn cancel_analysis(
-        &self,
-        Parameters(params): Parameters<AnalysisCancellation>,
-    ) -> Result<CallToolResult, McpError> {
-        crate::app::cancel_analysis(self.host.state(), &analysis_job(&params.run_id)?)
-            .map_err(|e| McpError::internal_error(e, None))?;
-        Ok(CallToolResult::structured(
-            serde_json::json!({"run_id":params.run_id}),
-        ))
     }
 
     #[tool(
@@ -1247,27 +1261,47 @@ impl MetatorioMcp {
     }
 }
 
-/// 本次启动启用的工具集（`--mcp-tools` 没给 = 全部）。`serve` 在开始服务前设置。
-static ENABLED_TOOLS: std::sync::OnceLock<Option<std::collections::HashSet<String>>> =
-    std::sync::OnceLock::new();
+impl MetatorioMcp {
+    /// Cache only the declarations. No host or configuration is captured.
+    fn independent_tools() -> &'static ToolRouter<Self> {
+        static ROUTES: std::sync::OnceLock<ToolRouter<MetatorioMcp>> = std::sync::OnceLock::new();
+        ROUTES.get_or_init(|| Self::game_tools() + Self::activity_tools())
+    }
 
-/// 过滤后的工具路由：进程内只建一次，未启用的工具用 rmcp 内置的 `disabled` 集合关掉
-/// （`tools/list` 不列出、调用被拒）。处理启动时序时也必须使用该路由。
-fn tool_router() -> ToolRouter<MetatorioMcp> {
-    static ROUTER: std::sync::OnceLock<ToolRouter<MetatorioMcp>> = std::sync::OnceLock::new();
-    ROUTER
-        .get_or_init(|| {
-            let mut router = MetatorioMcp::base_tool_router();
-            if let Some(Some(enabled)) = ENABLED_TOOLS.get() {
-                for tool in router.list_all() {
-                    if !enabled.contains(tool.name.as_ref()) {
-                        router.disable_route(tool.name.clone());
-                    }
+    fn base_tool_router() -> &'static ToolRouter<Self> {
+        static ROUTES: std::sync::OnceLock<ToolRouter<MetatorioMcp>> = std::sync::OnceLock::new();
+        ROUTES.get_or_init(|| {
+            Self::independent_tools().clone() + Self::project_tools() + Self::context_tools()
+        })
+    }
+
+    fn configured(host: Arc<dyn Host>, requested: &[String]) -> Result<Self, String> {
+        let mut tools = if host.state().has_workspace() {
+            Self::base_tool_router().clone()
+        } else {
+            Self::independent_tools().clone()
+        };
+        let names = resolve_tools(requested)?;
+        if !names.is_empty() {
+            if let Some(name) = names.iter().find(|n| tools.get(n).is_none()) {
+                return Err(format!("工具 {name} 需要挂载 Factorio 编辑工作区"));
+            }
+            for tool in tools.list_all() {
+                if !names.iter().any(|name| name == tool.name.as_ref()) {
+                    tools.disable_route(tool.name);
                 }
             }
-            router
+        }
+        Ok(Self {
+            host,
+            tools: Arc::new(tools),
         })
-        .clone()
+    }
+
+    #[cfg(test)]
+    fn for_tests(host: Arc<dyn Host>) -> Self {
+        Self::configured(host, &[]).unwrap()
+    }
 }
 
 /// 全部工具名（用于 `--mcp-tools` 的校验与报错提示）。名字来自宏生成的路由，
@@ -1286,25 +1320,27 @@ pub fn all_tool_names() -> Vec<String> {
 /// 后两者都会让调用方以为某个工具在，实际却不在。
 pub fn resolve_tools(requested: &[String]) -> Result<Vec<String>, String> {
     let mut wanted: Vec<String> = Vec::new();
+    let mut all = false;
     for name in requested {
         let name = name.trim();
         if name.is_empty() {
             continue;
         }
         if name.eq_ignore_ascii_case("all") {
-            return Ok(Vec::new());
+            all = true;
+            continue;
         }
         if !wanted.iter().any(|existing| existing == name) {
             wanted.push(name.to_string());
         }
     }
-    if wanted.is_empty() {
-        return Ok(Vec::new());
-    }
-    let known = all_tool_names();
+    // Keep the full Factorio dispatch schema out of standalone processes.
     let unknown: Vec<&String> = wanted
         .iter()
-        .filter(|name| !known.iter().any(|known| known == *name))
+        .filter(|name| {
+            !MetatorioMcp::independent_tools().has_route(name)
+                && !MetatorioMcp::base_tool_router().has_route(name)
+        })
         .collect();
     if !unknown.is_empty() {
         return Err(format!(
@@ -1314,23 +1350,27 @@ pub fn resolve_tools(requested: &[String]) -> Result<Vec<String>, String> {
                 .map(|name| name.as_str())
                 .collect::<Vec<_>>()
                 .join("、"),
-            known.join("、")
+            all_tool_names().join("、")
         ));
     }
-    Ok(wanted)
+    Ok(if all { Vec::new() } else { wanted })
 }
 
-/// 列表和工具查询沿用宏生成的实现。调用在目录就绪后走同一个过滤路由。
-#[tool_handler(router = tool_router())]
+/// 列表、查询和执行都使用本服务器的路由。只让工作区工具等待目录就绪。
+#[tool_handler(router = self.tools)]
 impl ServerHandler for MetatorioMcp {
     async fn call_tool(
         &self,
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, McpError> {
-        self.host.state().wait_for_startup().await;
+        if self.tools.has_route(&request.name)
+            && !Self::independent_tools().has_route(&request.name)
+        {
+            self.host.state().wait_for_startup().await;
+        }
         let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        tool_router().call(call).await
+        self.tools.call(call).await
     }
 }
 
@@ -1385,10 +1425,7 @@ async fn execute_dispatch(
     };
     let (pending, expected) = tokio::task::spawn_blocking(move || {
         let state = reduce_app.state();
-        let mut runtime = state
-            .runtime
-            .lock()
-            .map_err(|_| "runtime 锁已损坏（poisoned）".to_string())?;
+        let mut runtime = state.runtime.lock()?;
         writes::require_workspace(workspace, &runtime)?;
         crate::app::commit_dispatch(&mut runtime, expected, message)
     })
@@ -2237,6 +2274,36 @@ pub struct ServerConfig {
     pub tools: Vec<String>,
 }
 
+impl ServerConfig {
+    /// A standalone MCP process needs a live editor only if one of the
+    /// requested tools uses it. A desktop server always shares its GUI's
+    /// existing state, regardless of this server's tool selection.
+    pub fn headless_state(&self) -> Result<AppState, String> {
+        use crate::{activities::loaders::Loaders, extensions::Extensions};
+
+        let names = resolve_tools(&self.tools)?;
+        if names.is_empty()
+            || names
+                .iter()
+                .any(|n| !MetatorioMcp::independent_tools().has_route(n))
+        {
+            return Ok(AppState::default());
+        }
+        let games = Extensions::configured_games();
+        let game_tools = MetatorioMcp::game_tools();
+        let loaders = if names.iter().all(|n| game_tools.has_route(n)) {
+            // No activity tool will execute. Do not read adapter manifests.
+            Ok(Loaders::portable())
+        } else {
+            games
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(Extensions::loaders_for_installation)
+        };
+        Ok(AppState::independent(games, loaders))
+    }
+}
+
 /// 把 `--mcp-bind` 解析成「监听地址 + Host 白名单」。
 ///
 /// 白名单来自 rmcp 的 DNS-rebinding 防护（默认只认回环 Host）：绑到具体 IP 时把该 IP
@@ -2328,55 +2395,31 @@ async fn serve(host: Arc<dyn Host>, config: ServerConfig) {
         None => server_config.disable_allowed_hosts(),
     };
 
-    // 先按 `--mcp-tools` 定下要启用的工具（必须在处理任何请求之前设置）。
-    match resolve_tools(&config.tools) {
-        Ok(names) if names.is_empty() => {
-            ENABLED_TOOLS.set(None).ok();
-        }
-        Ok(names) => {
-            let all = all_tool_names();
-            let chosen: Vec<&String> = all
-                .iter()
-                .filter(|name| names.iter().any(|wanted| wanted == *name))
-                .collect();
-            eprintln!(
-                "  --mcp-tools 只启用 {} 个工具：{}（其余 {} 个对客户端不可见）",
-                chosen.len(),
-                chosen
-                    .iter()
-                    .map(|name| name.as_str())
-                    .collect::<Vec<_>>()
-                    .join("、"),
-                all.len() - chosen.len()
-            );
-            // 配置自相矛盾时点名提醒：auto_plan 的返回里带 get_planning_state 的轮询
-            // 提示，而异步结果只有它能读到。
-            if chosen.iter().any(|name| name.as_str() == "auto_plan")
-                && !chosen
-                    .iter()
-                    .any(|name| name.as_str() == "get_planning_state")
-            {
-                eprintln!(
-                    "  注意：启用了 auto_plan 却没有 get_planning_state——异步规划的结果\
-                     没有查询入口，agent 只能另开一次求解或重跑规划"
-                );
-            }
-            ENABLED_TOOLS
-                .set(Some(
-                    names
-                        .into_iter()
-                        .collect::<std::collections::HashSet<String>>(),
-                ))
-                .ok();
-        }
+    let handler = match MetatorioMcp::configured(host, &config.tools) {
+        Ok(handler) => handler,
         Err(error) => {
             eprintln!("metatorio MCP server 未启动：{error}");
             return;
         }
+    };
+    if !config.tools.is_empty() {
+        let tools = handler.tools.list_all();
+        let chosen: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
+        eprintln!(
+            "  --mcp-tools 启用 {} 个工具：{}",
+            chosen.len(),
+            chosen.join("、")
+        );
+        if chosen.contains(&"auto_plan") && !chosen.contains(&"get_planning_state") {
+            eprintln!(
+                "  注意：启用了 auto_plan 却没有 get_planning_state——异步规划的结果\
+                 没有查询入口，agent 只能另开一次求解或重跑规划"
+            );
+        }
     }
 
     let service = StreamableHttpService::new(
-        move || Ok(MetatorioMcp { host: host.clone() }),
+        move || Ok(handler.clone()),
         LocalSessionManager::default().into(),
         server_config,
     );
@@ -2455,6 +2498,9 @@ async fn require_token(
 
 #[cfg(test)]
 mod auto_plan_assets_tests;
+
+#[cfg(test)]
+mod startup_tests;
 
 #[cfg(test)]
 mod tests {

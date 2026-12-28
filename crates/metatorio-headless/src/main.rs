@@ -224,9 +224,6 @@ fn main() {
         std::process::exit(code);
     }
 
-    let state = Arc::new(AppState::default());
-    let host: Arc<dyn Host> = Arc::new(HeadlessHost { state });
-
     let config = ServerConfig {
         bind: cli.mcp_bind.clone(),
         port: cli.mcp_port,
@@ -234,6 +231,13 @@ fn main() {
         allow_hosts: cli.mcp_allow_hosts.clone(),
         tools: cli.mcp_tools.clone(),
     };
+    let state = config.headless_state().unwrap_or_else(|error| {
+        eprintln!("metatorio MCP server 未启动：{error}");
+        std::process::exit(1);
+    });
+    let host: Arc<dyn Host> = Arc::new(HeadlessHost {
+        state: Arc::new(state),
+    });
     println!(
         "切向量化 headless（无 GUI）：MCP 端点在 http://{}:{}{}",
         cli.mcp_bind,

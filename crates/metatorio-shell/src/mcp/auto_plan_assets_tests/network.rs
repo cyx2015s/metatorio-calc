@@ -51,9 +51,7 @@ fn setup() -> MetatorioMcp {
             .replace_workspace(RuntimeState::new(doc).unwrap())
             .unwrap();
     }
-    MetatorioMcp {
-        host: Arc::new(TestHost { state }),
-    }
+    MetatorioMcp::for_tests(Arc::new(TestHost { state }))
 }
 
 fn request(args: Value) -> Parameters<crate::mcp::network::Request> {
@@ -178,7 +176,9 @@ async fn replacement_and_disabled_networks_do_not_silently_restore_the_stock_alg
     assert_eq!(result["zones"], 1);
     assert_eq!(result["page"]["totals"]["members"], 3);
     assert!(read(Some("fafp-ns")).await.is_err());
-    let mut disabled = mcp.host.state().games().unwrap();
+    // This test deliberately reinstalls providers in the editor only.
+    // The server's detached installation stays pinned to its original set.
+    let mut disabled = mcp.host.state().runtime.lock().unwrap().games().clone();
     disabled
         .set_preference("factorio", "network", Preference::Disabled)
         .unwrap();

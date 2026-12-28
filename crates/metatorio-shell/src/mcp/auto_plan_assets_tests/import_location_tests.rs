@@ -605,12 +605,20 @@ async fn legendary_machines_do_not_supply_missing_product_quality() {
                 state["auto_plan"]["status"], "failed",
                 "machines upgraded product quality without a quality source: {name}/{quality}"
             );
-            assert!(
-                state["auto_plan"]["error"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("自动规划未求解：无可行解"),
+            let failure = &state["auto_plan"];
+            assert_eq!(failure["changed"], false);
+            let diagnostic = &failure["diagnostic"];
+            assert_eq!(diagnostic["code"], "auto-plan-not-solved");
+            assert_eq!(
+                diagnostic["reason"], "infeasible",
                 "expected infeasibility, not an internal error: {state}"
+            );
+            assert_eq!(failure["error"], diagnostic["message"]);
+            assert!(
+                failure["error"]
+                    .as_str()
+                    .is_some_and(|e| e.contains("无可行解")),
+                "expected an actionable infeasibility message: {state}"
             );
         }
     }

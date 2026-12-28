@@ -37,9 +37,7 @@ fn fixture(state: AppState) -> (MetatorioMcp, AnalysisRequest, AppDocument) {
         "query":{"frontier":{"x":{"supply":{"flow":item}},"y":"cost","budget":12,"tolerance":1e-6,"budgets":[]}}
     })).unwrap();
     (
-        MetatorioMcp {
-            host: Arc::new(TestHost { state }),
-        },
+        MetatorioMcp::for_tests(Arc::new(TestHost { state })),
         request,
         doc,
     )
@@ -157,7 +155,9 @@ async fn a_slow_inspector_holds_no_host_lock_and_cannot_publish_stale_or_cancell
             entered: Mutex::new(Some(send)),
             resume: Mutex::new(rx),
         };
-        let mut plugins = App::new().add(loaders::install);
+        let mut plugins = App::new()
+            .add(loaders::install)
+            .add(metatorio_runtime::factorio::install_game);
         plugins.provide::<dyn Inspector>(Node::new("test:gate", Box::new(gate)));
         let (mcp, request, before) = fixture(AppState::with_extensions(
             Extensions::assemble(plugins).unwrap(),
@@ -239,9 +239,7 @@ async fn installed_se_script_deliveries_match_budgets_and_paginated_mcp() {
             tolerance: 1e-6,
         },
     };
-    let mcp = MetatorioMcp {
-        host: Arc::new(TestHost { state }),
-    };
+    let mcp = MetatorioMcp::for_tests(Arc::new(TestHost { state }));
     let desktop = app::analyze_factory(&mcp.host, "direct".into(), request.clone())
         .await
         .unwrap();

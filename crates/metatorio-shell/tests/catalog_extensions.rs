@@ -157,7 +157,9 @@ fn configured(rating: u64) -> Extensions {
             b.attach(id, Adjusted(self.0))
         }
     }
-    let mut app = App::new().add(loaders::install);
+    let mut app = App::new()
+        .add(loaders::install)
+        .add(metatorio_runtime::factorio::install_game);
     app.provide::<dyn CatalogPass>(Node::new("factorio:rule-targets", Box::new(Adjust(rating))));
     app.provide::<dyn Inspector>(Node::new("community.adjust", Box::new(Derived)));
     Extensions::assemble(app).unwrap()
@@ -258,7 +260,12 @@ fn detached_profiles_require_a_real_trace_only_when_requested() {
     let file = dir.path().join("profile.json");
     fs::write(&file, &projected).unwrap();
     let bare = PrototypeStore::load(&serde_json::from_slice(&projected).unwrap()).unwrap();
-    let no_passes = Extensions::assemble(App::new().add(loaders::install)).unwrap();
+    let no_passes = Extensions::assemble(
+        App::new()
+            .add(loaders::install)
+            .add(metatorio_runtime::factorio::install_game),
+    )
+    .unwrap();
     AppState::with_extensions(no_passes)
         .with_workspace(preloaded(bare.clone()))
         .unwrap();

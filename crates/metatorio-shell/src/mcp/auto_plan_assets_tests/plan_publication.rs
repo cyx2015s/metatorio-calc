@@ -36,7 +36,7 @@ async fn after_write(edit: AppMessage) -> (Value, metatorio_runtime::SolveResult
 
 async fn run_with_edit(edit: AppMessage, direct: bool) -> (Value, metatorio_runtime::SolveResult) {
     let host = Arc::new(Recorder::default());
-    let mcp = MetatorioMcp { host: host.clone() };
+    let mcp = MetatorioMcp::for_tests(host.clone());
     let doc = serde_json::from_value(json!({"projects":[{"id":1,"context_id":"game",
         "settings":{"all_accessible":true},"factories":[{"id":2,"strict_source":false,
             "targets":[{"id":3,"flow":{"Item":IdWithQuality::from("iron-gear-wheel")},"amount":1}],

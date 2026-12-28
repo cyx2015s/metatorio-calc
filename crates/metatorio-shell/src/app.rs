@@ -55,16 +55,18 @@ pub(crate) const DEMO_DUMP: &str =
 
 // ── 受管状态 ──────────────────────────────────────────────────────
 
+mod workspace;
+
 pub struct AppState {
-    /// Invalid startup policy disables optional game operations. Manual
-    /// editing, saved projects and the portable reader remain usable.
-    game_error: Option<String>,
+    /// Immutable installation, shared with adapters and any live editor.
+    /// Opening a detached game never needs the editor's write lock.
+    games: Result<metatorio_games::Games, String>,
     loaders: Result<crate::activities::loaders::Loaders, String>,
     inspections: Result<Arc<metatorio_insights::Inspectors>, String>,
     compilers: Result<crate::profiles::Compilers, String>,
     analyses: Mutex<analysis::AnalysisJobs>,
-    pub(crate) runtime: Mutex<Runtime>,
-    // No tool may read or write between registry scan and activation.
+    pub(crate) runtime: workspace::Workspace,
+    // Workspace tools wait for the complete scan and activation.
     restoring: tokio::sync::RwLock<()>,
     /// 求解调度器：长求解在锁外跑，按 (project, factory) 单飞 + latest-wins。
     pub(crate) solve_jobs: solve_jobs::SolveJobs<
@@ -158,18 +160,19 @@ impl AppState {
         }
     }
 
-    /// Obtain immutable providers and release the runtime lock before calling any of them.
+    /// Clone the host's immutable provider handle without touching any document.
     pub fn games(&self) -> Result<metatorio_games::Games, String> {
-        if let Some(error) = &self.game_error {
-            return Err(error.clone());
-        }
-        with_runtime(self, |runtime| Ok(runtime.games().clone()))
+        self.games.clone()
+    }
+
+    pub fn has_workspace(&self) -> bool {
+        self.runtime.mounted().is_ok()
     }
 
     /// Mount an existing workspace in this host. Its provider set is authoritative:
     /// catalogs, task snapshots and loader exports must agree about the installation.
     pub fn with_workspace(mut self, mut runtime: Runtime) -> Result<Self, String> {
-        let host = self.runtime.get_mut().map_err(|_| "runtime 锁已损坏")?;
+        let host = self.runtime.get_mut()?;
         runtime.install_games(host.games().clone());
         if let Ok(providers) = &self.inspections {
             // An inactive context can become active without being reloaded.
@@ -184,7 +187,7 @@ impl AppState {
                 .attach_inspectors(providers.settings())
                 .map_err(|e| e.to_string())?;
         }
-        self.runtime = Mutex::new(runtime);
+        *host = runtime;
         Ok(self)
     }
 
@@ -198,9 +201,10 @@ impl AppState {
         expected: Option<&str>,
         project: Option<&Path>,
     ) -> Result<Self, String> {
+        self.runtime.mounted()?;
         let (id, store) = load_context_dump_with(dump, expected, &self.catalog_passes()?)
             .map_err(|e| format!("{} · {e}", dump.display()))?;
-        let runtime = self.runtime.get_mut().map_err(|_| "runtime 锁已损坏")?;
+        let runtime = self.runtime.get_mut()?;
         runtime.install_context(id.clone(), store);
         runtime.set_active_context(Some(id));
         if let Some(path) = project {
@@ -215,7 +219,7 @@ impl AppState {
     /// Render, search and submit edits only after returning from this closure.
     /// A busy writer returns None. The native host can reuse its last frame.
     pub fn try_read<T>(&self, read: impl FnOnce(&Runtime) -> T) -> Result<Option<T>, String> {
-        match self.runtime.try_lock() {
+        match self.runtime.mounted()?.try_lock() {
             Ok(runtime) => Ok(Some(read(&runtime))),
             Err(std::sync::TryLockError::WouldBlock) => Ok(None),
             Err(std::sync::TryLockError::Poisoned(_)) => Err("runtime 锁已损坏".into()),
@@ -224,6 +228,12 @@ impl AppState {
 
     pub fn with_extensions(extensions: crate::extensions::Extensions) -> Self {
         Self::from_assembly(Ok(extensions))
+    }
+
+    /// Run installed games and activity adapters from explicit documents only,
+    /// even if the installation also includes the Factorio document reader.
+    pub fn without_workspace(extensions: crate::extensions::Extensions) -> Self {
+        Self::independent(Ok(extensions.games), Ok(extensions.loaders))
     }
 
     pub(crate) fn from_assembly(assembly: Result<crate::extensions::Extensions, String>) -> Self {
@@ -258,20 +268,36 @@ impl AppState {
         loaders: Result<crate::activities::loaders::Loaders, String>,
         inspections: Result<metatorio_insights::Inspectors, String>,
     ) -> Self {
-        let game_error = games.as_ref().err().cloned();
-        let mut runtime = Runtime::with_games(games.unwrap_or_default());
+        let mut state = Self::independent(games, loaders);
+        // A broken startup preference must not lock the desktop user out
+        // of manual editing. An intentionally omitted game is different.
+        if let Ok(games) = &state.games
+            && !games.contains_document::<metatorio_runtime::factorio::Project>()
+        {
+            return state;
+        }
+        let mut runtime = Runtime::with_games(state.games.clone().unwrap_or_default());
         if let Ok(p) = &inspections {
             runtime
                 .attach_inspectors(p.settings())
                 .expect("fresh workspace has no installed settings");
         }
+        state.runtime = workspace::Workspace::new(runtime);
+        state.inspections = inspections.map(Arc::new);
+        state
+    }
+
+    pub(crate) fn independent(
+        games: Result<metatorio_games::Games, String>,
+        loaders: Result<crate::activities::loaders::Loaders, String>,
+    ) -> Self {
         Self {
-            game_error,
+            games,
             loaders,
-            inspections: inspections.map(Arc::new),
+            inspections: Err(workspace::NOT_MOUNTED.into()),
             compilers: Ok(Default::default()),
             analyses: Mutex::default(),
-            runtime: Mutex::new(runtime),
+            runtime: workspace::Workspace::default(),
             restoring: Default::default(),
             solve_jobs: solve_jobs::SolveJobs::default(),
             universe_jobs: solve_jobs::SolveJobs::default(),
@@ -851,7 +877,7 @@ fn with_loaded_context<R>(
     read: impl FnOnce(&mut Runtime) -> Result<R, String>,
 ) -> Result<R, String> {
     {
-        let mut runtime = state.runtime.lock().map_err(|_| "runtime 锁已损坏")?;
+        let mut runtime = state.runtime.lock()?;
         if runtime.context_store_by_id(id).is_some() {
             return read(&mut runtime);
         }
@@ -944,6 +970,7 @@ fn register_context_files(
     locale_raw: Option<&[u8]>,
     icon: &IconSource,
 ) -> Result<(ContextInfo, bool), String> {
+    state.runtime.mounted()?;
     let id = context_id_of(raw);
     let job = cache::Registration::begin(state, id.clone())?;
     let crate::profiles::Parsed {
@@ -1369,6 +1396,7 @@ pub(crate) async fn load_game_context_and_activate(
     executable_path: &str,
     mod_dir: Option<&str>,
 ) -> Result<ContextInfo, String> {
+    host.state().runtime.mounted()?;
     let worker = host.clone();
     let executable = executable_path.to_string();
     let mods = mod_dir.map(str::to_string);
@@ -1431,6 +1459,7 @@ pub(crate) async fn rename_registered_context(
     id: String,
     name: String,
 ) -> Result<ContextList, String> {
+    host.state().runtime.mounted()?;
     let host = host.clone();
     tokio::task::spawn_blocking(move || {
         let state = host.state();
@@ -1465,10 +1494,7 @@ pub(crate) async fn delete_registered_context(
         let _retired;
         // Same lock order as dispatch. A project cannot bind in the gap
         // between checking references and removing the in-memory store.
-        let mut runtime = state
-            .runtime
-            .lock()
-            .map_err(|_| "runtime 锁已损坏（poisoned）")?;
+        let mut runtime = state.runtime.lock()?;
         if context_referenced(runtime.state(), &id) {
             return Err("有项目正在引用该上下文，请先解除关联".to_string());
         }
@@ -2266,10 +2292,7 @@ pub(crate) async fn run_blocking<T: Send + 'static>(
     let host = host.clone();
     tokio::task::spawn_blocking(move || {
         let state = host.state();
-        let mut runtime = state
-            .runtime
-            .lock()
-            .map_err(|_| "runtime 锁已损坏（poisoned）".to_string())?;
+        let mut runtime = state.runtime.lock()?;
         f(&mut runtime)
     })
     .await
@@ -2286,10 +2309,7 @@ pub(crate) fn with_runtime<T>(
     state: &AppState,
     f: impl FnOnce(&mut Runtime) -> Result<T, String>,
 ) -> Result<T, String> {
-    let mut runtime = state
-        .runtime
-        .lock()
-        .map_err(|_| "runtime 锁已损坏（poisoned）".to_string())?;
+    let mut runtime = state.runtime.lock()?;
     f(&mut runtime)
 }
 
@@ -3057,6 +3077,7 @@ pub async fn load_game_context(
 }
 
 pub async fn load_dump(host: &Arc<dyn Host>, path: String) -> Result<ContextInfo, String> {
+    host.state().runtime.mounted()?;
     // 读盘 + 目录探测放在阻塞线程池（dump 可能几十 MB）。
     let worker = host.clone();
     let info = tokio::task::spawn_blocking(move || {
@@ -3276,6 +3297,10 @@ pub(crate) async fn prepare_edit_context(
     message: &AppMessage,
 ) -> Result<(), metatorio_runtime::Diagnostic> {
     use metatorio_runtime::ProjectAction;
+    state
+        .runtime
+        .mounted()
+        .map_err(|e| metatorio_runtime::Diagnostic::new("workspace-unavailable", e))?;
     if let AppMessage::Project {
         action: ProjectAction::SetContext { context },
         ..
@@ -3317,10 +3342,7 @@ impl PendingEdit {
         let prepared = tokio::task::spawn_blocking(move || task.resolve())
             .await
             .map_err(|e| format!("最佳插件计算线程异常：{e}"))??;
-        let mut runtime = state
-            .runtime
-            .lock()
-            .map_err(|_| "runtime 锁已损坏".to_string())?;
+        let mut runtime = state.runtime.lock()?;
         prepared.publish(&mut runtime)
     }
 }
@@ -3457,11 +3479,7 @@ async fn dispatch_guarded(
     };
     prepare_edit_context(host.state(), &message).await?;
     let (outcome, edit) = {
-        let mut runtime = host
-            .state()
-            .runtime
-            .lock()
-            .map_err(|_| "runtime 锁已损坏（poisoned）".to_string())?;
+        let mut runtime = host.state().runtime.lock()?;
         commit_dispatch(&mut runtime, Some(expected), message)?
     };
     let outcome = outcome.finish(host.state()).await?;
@@ -3478,10 +3496,7 @@ pub async fn dispatch_at(
     prepare_edit_context(host.state(), &message).await?;
     let outcome = {
         let state = host.state();
-        let mut runtime = state
-            .runtime
-            .lock()
-            .map_err(|_| "runtime 锁已损坏（poisoned）".to_string())?;
+        let mut runtime = state.runtime.lock()?;
         if expected.is_some_and(|version| runtime.input_version() != version) {
             return Err(metatorio_runtime::Diagnostic::new(
                 "stale-document",
@@ -3620,9 +3635,8 @@ pub async fn productivity(
     read_project_accessibility(host, project, target, metatorio_runtime::productivity_view).await
 }
 
-/// Start a fresh desktop or headless host. Restore the default catalog
-/// before admitting tool calls. The handshake and tool list stay available
-/// while the disk read and catalog passes run off the runtime lock.
+/// Start a fresh desktop or headless host. Only tools that use the live
+/// workspace wait for its catalog. Detached tools can run during startup.
 pub fn start_host(host: &Arc<dyn Host>, server: Option<crate::mcp::ServerConfig>) {
     let _startup = host
         .state()
@@ -3638,6 +3652,9 @@ pub fn start_host(host: &Arc<dyn Host>, server: Option<crate::mcp::ServerConfig>
 /// 启动时恢复上下文注册表并激活最近使用的上下文（Tauri setup 与 headless 共用）。
 pub fn restore_contexts(host: &Arc<dyn Host>) {
     let state = host.state();
+    if !state.has_workspace() {
+        return;
+    }
     let dir = host.app_data_dir().join("contexts");
     {
         let mut registry = state.contexts.lock().expect("contexts 锁");

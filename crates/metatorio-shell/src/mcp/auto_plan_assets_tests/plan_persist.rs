@@ -36,9 +36,7 @@ fn fixture(supply_plate: bool) -> MetatorioMcp {
     runtime.install_context("game".into(), PrototypeStore::load(&dump).unwrap());
     let state = AppState::default();
     *state.runtime.lock().unwrap() = runtime;
-    MetatorioMcp {
-        host: Arc::new(TestHost { state }),
-    }
+    MetatorioMcp::for_tests(Arc::new(TestHost { state }))
 }
 
 // No edit guard here. A stale guard must not mask an accidentally repeated write.
