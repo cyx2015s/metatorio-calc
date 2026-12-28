@@ -369,7 +369,7 @@ fn enumerate_tiles(
     use crate::planet::TileDisposal;
     let mut disposals = metatorio_solver::AIndexSet::default();
     for record in store.group(PrototypeGroup::Tile) {
-        if metatorio_solver::control::check_cancelled().is_err() {
+        if metatorio_tasks::check_cancelled().is_err() {
             return;
         }
         if generated.is_some_and(|tiles| !tiles.contains(&record.name)) {
@@ -420,7 +420,7 @@ fn enumerate_tiles(
     // probe below consumes one distinct (item, quality, tile) exclusion.
     let mut blocked = std::collections::HashMap::<_, std::collections::HashSet<_>>::new();
     for (index, &row) in disabled.iter().enumerate() {
-        if index.is_multiple_of(256) && metatorio_solver::control::check_cancelled().is_err() {
+        if index.is_multiple_of(256) && metatorio_tasks::check_cancelled().is_err() {
             return;
         }
         if let Mechanic::TileDispose(d) = row
@@ -436,7 +436,7 @@ fn enumerate_tiles(
         }));
     };
     for record in store.group(PrototypeGroup::Item) {
-        if metatorio_solver::control::check_cancelled().is_err() {
+        if metatorio_tasks::check_cancelled().is_err() {
             return;
         }
         // 机器主品质不能代替配方或采矿产生的副产品品质。
@@ -449,9 +449,7 @@ fn enumerate_tiles(
                 .filter(|tile| denied.is_none_or(|set| !set.contains(*tile)));
             if exhaustive && disposals.len() > 1 {
                 for (index, tile) in allowed.enumerate() {
-                    if index.is_multiple_of(256)
-                        && metatorio_solver::control::check_cancelled().is_err()
-                    {
+                    if index.is_multiple_of(256) && metatorio_tasks::check_cancelled().is_err() {
                         return;
                     }
                     emit(tile, item.clone());
@@ -911,7 +909,7 @@ pub(crate) fn enumerate_simple(
     });
     // 变质 / 种植 / 物品燃料 / 火箭发射
     for record in store.group(PrototypeGroup::Item) {
-        if metatorio_solver::control::check_cancelled().is_err() {
+        if metatorio_tasks::check_cancelled().is_err() {
             return;
         }
         let Some(item) = record.component::<ItemComponent>() else {
@@ -1010,7 +1008,7 @@ pub(crate) fn enumerate_energy(
     let quality_range = options.quality_limit + 1;
     // 能量设备同样受表面条件约束（如只能建在特定星球的发电机/锅炉）。
     for record in store.group(PrototypeGroup::Entity) {
-        if metatorio_solver::control::check_cancelled().is_err() {
+        if metatorio_tasks::check_cancelled().is_err() {
             return CandidateCoverage::default();
         }
         // 能量机器（发电机/锅炉/反应堆）可达性过滤：当前项目科技未解锁的机器不枚举。

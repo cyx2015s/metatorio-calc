@@ -39,6 +39,7 @@ microlp = ["workspace", "metatorio-shell/microlp"]
 desktop = ["dep:eframe", "dep:rfd"]
 
 [dependencies]
+metatorio-tasks.workspace = true
 metatorio-games = { workspace = true, features = ["host"] }
 metatorio-foundry = { path = "../metatorio-foundry", optional = true, default-features = false, features = ["microlp"] }
 egui = "0.31.1"

@@ -679,7 +679,7 @@ mod tests {
         )
         .with_strict_source(true);
         let mut master = HighsColumnGenMaster::from_seed(&seed).unwrap();
-        let token = metatorio_solver::control::CancellationToken::default();
+        let token = metatorio_tasks::CancellationToken::default();
         token.cancel();
         token.scope(|| {
             assert!(

@@ -6,7 +6,7 @@ use super::Document;
 use crate::{Exclusion, LOADER_ID, Mixer, Project};
 use ecs_app::App;
 use metatorio_games::{Capability, Operation, Provider, Selected};
-use metatorio_solver::control::check_cancelled;
+use metatorio_tasks::check_cancelled;
 use serde::Serialize;
 use std::{collections::BTreeSet, sync::Arc};
 

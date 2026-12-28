@@ -24,7 +24,7 @@ use metatorio_runtime::{
     analysis::AnalysisScope,
     solve::{InputVersion, SnapshotTask, WorkspaceId},
 };
-use metatorio_solver::control::CancellationToken;
+use metatorio_tasks::CancellationToken;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 /// 求解的调度键：一个工厂的求解彼此无关，因此按工厂并行。
@@ -802,7 +802,7 @@ mod tests {
                 .run_once(key, move || {
                     let _ = started.send(());
                     let _ = blocked.recv();
-                    let _ = finished.send(metatorio_solver::control::check_cancelled().is_err());
+                    let _ = finished.send(metatorio_tasks::check_cancelled().is_err());
                     Ok(())
                 })
                 .await
@@ -1189,7 +1189,7 @@ mod tests {
                 task_fn(&runtime, project, factory),
                 move |_| {
                     let deadline = std::time::Instant::now() + Duration::from_secs(2);
-                    while metatorio_solver::control::check_cancelled().is_ok() {
+                    while metatorio_tasks::check_cancelled().is_ok() {
                         assert!(
                             std::time::Instant::now() < deadline,
                             "worker did not observe cancellation"
@@ -1250,7 +1250,7 @@ mod tests {
                 move |_| {
                     let _ = started_tx.lock().unwrap().take().unwrap().send(());
                     let deadline = std::time::Instant::now() + Duration::from_secs(2);
-                    while metatorio_solver::control::check_cancelled().is_ok() {
+                    while metatorio_tasks::check_cancelled().is_ok() {
                         assert!(
                             std::time::Instant::now() < deadline,
                             "worker did not observe cancellation"

@@ -60,7 +60,7 @@ fn frontier(mixers: &[Mixer<'_>]) -> Result<Selection, String> {
     let mut map = vec![0; order.len()];
     let mut best: Option<usize> = None;
     for i in order {
-        metatorio_solver::control::check_cancelled()?;
+        metatorio_tasks::check_cancelled()?;
         let j = best
             .filter(|&j| mixers[j].can_replace(&mixers[i]))
             .unwrap_or(i);

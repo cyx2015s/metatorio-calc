@@ -9,7 +9,8 @@ use metatorio_shell::{
     },
     extensions::Extensions,
 };
-use metatorio_solver::{LpSolver, activities::Row, control::CancellationToken};
+use metatorio_solver::{LpSolver, activities::Row};
+use metatorio_tasks::CancellationToken;
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -137,7 +138,7 @@ impl Document {
         let mut limits = vec![];
         for (i, row) in rows.iter().enumerate() {
             if i % 4096 == 0 {
-                metatorio_solver::control::check_cancelled()?;
+                metatorio_tasks::check_cancelled()?;
             }
             if matches!(row.bound, Row::AtMost(_)) {
                 limits.push(i);

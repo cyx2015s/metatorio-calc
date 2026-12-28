@@ -97,7 +97,7 @@ impl Inspector for Trace {
         let mut hits = 0usize;
         for (i, row) in point.mechanics.iter().enumerate() {
             if i.is_multiple_of(4096) {
-                metatorio_solver::control::check_cancelled()?;
+                metatorio_tasks::check_cancelled()?;
             }
             if row.amount <= 0. {
                 continue;

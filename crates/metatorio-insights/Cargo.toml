@@ -6,6 +6,7 @@ publish = false
 description = "Optional analysis and review plugins for Factorio plans"
 
 [dependencies]
+metatorio-tasks.workspace = true
 ecs-app.workspace = true
 metatorio-data = { path = "../metatorio-data" }
 metatorio-core = { path = "../metatorio-core" }

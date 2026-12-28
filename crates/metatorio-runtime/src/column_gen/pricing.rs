@@ -20,7 +20,8 @@ use metatorio_core::{
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_data::types::{Effect, EnergySource};
-use metatorio_solver::{AIndexMap, AIndexSet, control};
+use metatorio_solver::{AIndexMap, AIndexSet};
+use metatorio_tasks as control;
 
 mod loadouts;
 use crate::auto_plan::families::effects::exclusions;

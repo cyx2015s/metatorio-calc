@@ -338,7 +338,7 @@ fn cancelled_universe_planning_never_mutates_document() {
     let snapshot = runtime
         .universe_snapshot_inputs(ProjectId(1), UniverseId(3))
         .unwrap();
-    let cancellation = metatorio_solver::control::CancellationToken::default();
+    let cancellation = metatorio_tasks::CancellationToken::default();
     cancellation.cancel();
     let result = cancellation.scope(|| snapshot.plan(|_| panic!("cancelled work must not start")));
     assert!(result.is_err());

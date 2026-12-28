@@ -10,7 +10,7 @@
 
 pub mod activities;
 mod concept;
-pub mod control;
+mod control;
 pub mod lp;
 pub mod lp_model;
 mod lp_solver;

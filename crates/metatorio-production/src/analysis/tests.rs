@@ -1,6 +1,7 @@
 use super::*;
 use crate::TargetSpec;
-use metatorio_solver::{LpSolver, control::CancellationToken};
+use metatorio_solver::LpSolver;
+use metatorio_tasks::CancellationToken;
 
 type Fixture = BalanceModel<&'static str, &'static str>;
 fn routes() -> Fixture {

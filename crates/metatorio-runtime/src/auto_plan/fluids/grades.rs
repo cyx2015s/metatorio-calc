@@ -124,7 +124,7 @@ impl LocalInputs<'_> {
         // A disabled duplicate cannot erase an enabled manual outlet.
         // Visit these once, not on each pass over the generated fuels.
         for m in &self.retained {
-            if metatorio_solver::control::check_cancelled().is_err() {
+            if metatorio_tasks::check_cancelled().is_err() {
                 return;
             }
             outputs(ctx, &mut self.grades, m);
@@ -136,7 +136,7 @@ impl LocalInputs<'_> {
             .iter()
             .filter(|m| is_producer(m) && self.exclusions.find(m).is_none())
         {
-            if metatorio_solver::control::check_cancelled().is_err() {
+            if metatorio_tasks::check_cancelled().is_err() {
                 return;
             }
             outputs(ctx, &mut self.grades, m);

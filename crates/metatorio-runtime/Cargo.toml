@@ -15,6 +15,7 @@ microlp = ["metatorio-production/microlp"]
 soplex = ["metatorio-production/soplex"]
 
 [dependencies]
+metatorio-tasks.workspace = true
 metatorio-production = { path = "../metatorio-production", default-features = false }
 metatorio-ecs.workspace = true
 metatorio-games.workspace = true

@@ -88,17 +88,14 @@ impl Family<'_> {
     pub(crate) fn visit_candidates(&self, ctx: &Context, mut next: impl FnMut(Mechanic) -> bool) {
         // Keep enumeration order stable: modules, quality, beacons.
         self.slots.visit(&[], |i, choice| {
-            if i % 256 == 0 && metatorio_solver::control::check_cancelled().is_err() {
+            if i % 256 == 0 && metatorio_tasks::check_cancelled().is_err() {
                 return false;
             }
             let modules = choice.materialize(&self.allowed_modules);
             for q in 0..self.qualities {
                 for beacons in &self.beacons {
                     for (i, fuel) in self.fuels.iter().enumerate() {
-                        if i > 0
-                            && i % 256 == 0
-                            && metatorio_solver::control::check_cancelled().is_err()
-                        {
+                        if i > 0 && i % 256 == 0 && metatorio_tasks::check_cancelled().is_err() {
                             return false;
                         }
                         let module_config = ModuleConfig {
@@ -194,7 +191,7 @@ pub(crate) fn visit_families(
         })
         .collect();
     for record in store.group(PrototypeGroup::Recipe) {
-        if metatorio_solver::control::check_cancelled().is_err() {
+        if metatorio_tasks::check_cancelled().is_err() {
             return skipped;
         }
         let Some(recipe) = record.component::<RecipeComponent>() else {
@@ -277,7 +274,7 @@ pub(crate) fn visit_families(
         return skipped;
     }
     for record in store.group(PrototypeGroup::Entity) {
-        if metatorio_solver::control::check_cancelled().is_err() {
+        if metatorio_tasks::check_cancelled().is_err() {
             return skipped;
         }
         if record.type_ != "resource" || !buildable_on_surface(store, record, environment) {

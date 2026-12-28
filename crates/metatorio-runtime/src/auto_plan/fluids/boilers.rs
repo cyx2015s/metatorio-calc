@@ -151,7 +151,7 @@ impl LocalInputs<'_> {
                 // but not the same intermediate-flow budget. Keep direct
                 // columns as well as the previously available adjacent ones.
                 for (i, &t) in points.iter().enumerate() {
-                    if metatorio_solver::control::check_cancelled().is_err() {
+                    if metatorio_tasks::check_cancelled().is_err() {
                         return;
                     }
                     unit.temperature = Some(t);

@@ -14,7 +14,7 @@ pub(crate) fn planning_notices<'a>(
     inlet_limits::candidate_limits(store, access, ignore_surface, factory, &mut notes);
     let mut checked = std::collections::HashSet::new();
     for (location, supply) in balances {
-        if metatorio_solver::control::check_cancelled().is_err() {
+        if metatorio_tasks::check_cancelled().is_err() {
             return notes;
         }
         let (kind, filter) = match supply {
@@ -76,7 +76,7 @@ pub(crate) fn planning_notices<'a>(
     let mut inferred = BTreeSet::new();
     let mut anonymous = BTreeSet::new();
     for m in selected {
-        if metatorio_solver::control::check_cancelled().is_err() {
+        if metatorio_tasks::check_cancelled().is_err() {
             return notes;
         }
         let refs = m.references();

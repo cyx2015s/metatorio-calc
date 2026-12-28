@@ -50,7 +50,7 @@ impl Inspector for SupplyBreakdown {
         let mut total = CompensatedSum::default();
         for (i, supply) in point.supplies.iter().enumerate() {
             if i.is_multiple_of(4096) {
-                metatorio_solver::control::check_cancelled()?;
+                metatorio_tasks::check_cancelled()?;
             }
             if let DualVar::Item(id) = &supply.resource.flow
                 && let Some(&slot) = self.indices.get(id)

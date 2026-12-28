@@ -184,7 +184,7 @@ fn invalid_numbers_are_visible_failures_and_cancellation_discards_work() {
         .try_finish(Inspectors::assemble)
         .unwrap();
     let mut input = report();
-    let token = metatorio_solver::control::CancellationToken::default();
+    let token = metatorio_tasks::CancellationToken::default();
     token.cancel();
     assert!(
         token

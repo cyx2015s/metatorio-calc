@@ -135,7 +135,7 @@ impl CargoRoutes {
         };
         for (i, (name, data)) in self.items.iter().enumerate() {
             if i % 1024 == 0 {
-                metatorio_solver::control::check_cancelled()?;
+                metatorio_tasks::check_cancelled()?;
             }
             let export = check(data.export_cost(&self.costs));
             for (quality, mult) in &self.qualities {

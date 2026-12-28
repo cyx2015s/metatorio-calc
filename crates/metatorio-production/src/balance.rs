@@ -224,9 +224,7 @@ impl FailureReason {
     /// Cancellation cannot establish that the input model is invalid.
     pub fn during_assembly(error: &Error) -> Self {
         match Self::from(error) {
-            Self::Backend if metatorio_solver::control::check_cancelled().is_ok() => {
-                Self::InvalidModel
-            }
+            Self::Backend if metatorio_tasks::check_cancelled().is_ok() => Self::InvalidModel,
             reason => reason,
         }
     }
@@ -486,7 +484,7 @@ where
         let mut directions = vec![Directions::default(); prices.len()];
         for (i, spec) in self.flows.values().enumerate() {
             if i.is_multiple_of(4096) {
-                metatorio_solver::control::check_cancelled().map_err(Error::Str)?;
+                metatorio_tasks::check_cancelled().map_err(Error::Str)?;
             }
             let active = spec.bounds()?.upper > 0.;
             for (key, &weight) in &spec.coefficients {
@@ -544,7 +542,7 @@ where
         // fixed and zero-coefficient columns.
         for (i, spec) in self.flows.values().enumerate() {
             if i.is_multiple_of(4096) {
-                metatorio_solver::control::check_cancelled().map_err(Error::Str)?;
+                metatorio_tasks::check_cancelled().map_err(Error::Str)?;
             }
             let bounds = spec.bounds()?;
             let column = matrix.column(bounds, spec.cost)?;
@@ -1033,7 +1031,7 @@ mod tests {
 
     #[test]
     fn cancellation_during_assembly_is_not_invalid_input() {
-        let token = metatorio_solver::control::CancellationToken::default();
+        let token = metatorio_tasks::CancellationToken::default();
         token.cancel();
         let solution = token.scope(|| smelting_problem().solve());
         assert!(matches!(

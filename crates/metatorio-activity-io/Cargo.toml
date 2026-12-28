@@ -14,6 +14,7 @@ microlp = ["metatorio-solver/microlp"]
 soplex = ["metatorio-solver/soplex"]
 
 [dependencies]
+metatorio-tasks.workspace = true
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 metatorio-json.workspace = true
 ecs-app.workspace = true

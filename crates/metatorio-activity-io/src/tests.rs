@@ -151,7 +151,7 @@ fn catalog_editor_commits_its_own_revision_without_changing_frozen_replay() {
 
 #[test]
 fn invalid_field_declarations_and_cancellation_publish_no_form() {
-    use metatorio_solver::control::CancellationToken;
+    use metatorio_tasks::CancellationToken;
     let token = CancellationToken::default();
     let signal = token.clone();
     let mut app = App::new().add(install);
@@ -270,7 +270,7 @@ fn loader_slot_validates_metadata_and_preserves_declared_order() {
 
 #[test]
 fn cancellation_surrounds_the_loader_even_if_it_returns_an_error() {
-    use metatorio_solver::control::CancellationToken;
+    use metatorio_tasks::CancellationToken;
     let token = CancellationToken::default();
     let signal = token.clone();
     let mut app = App::new().add(install);

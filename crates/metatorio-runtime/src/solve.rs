@@ -1509,7 +1509,7 @@ pub fn ordered_milestones(snapshot: &ProjectSnapshot) -> Vec<crate::document::Mi
 }
 
 pub(crate) fn check_solve_cancelled() -> Result<(), RuntimeError> {
-    metatorio_solver::control::check_cancelled()
+    metatorio_tasks::check_cancelled()
         .map_err(|_| RuntimeError::InvalidOperation("求解已取消，计算未完成"))
 }
 
@@ -4203,7 +4203,7 @@ mod tests {
             .unwrap();
         let factory = first_factory(&runtime, project);
         let snapshot = runtime.solve_snapshot_inputs(project, factory).unwrap();
-        let token = metatorio_solver::control::CancellationToken::default();
+        let token = metatorio_tasks::CancellationToken::default();
         token.cancel();
         token.scope(|| {
             assert!(matches!(

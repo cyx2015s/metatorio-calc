@@ -21,7 +21,7 @@ use super::fluids::LocalInputs;
 use crate::id::MechanicId;
 use metatorio_core::mechanic::{ModuleEffectKey, module_effect};
 use metatorio_core::{Context, IdWithQuality, LocatedMechanic, Location, Mechanic, ModuleConfig};
-use metatorio_solver::control;
+use metatorio_tasks as control;
 use std::{borrow::Cow, ops::Range, sync::Arc};
 
 pub(crate) enum Enumeration {

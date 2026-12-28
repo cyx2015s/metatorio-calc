@@ -120,7 +120,7 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
         let mut seen = AIndexSet::default();
         for (n, (key, w)) in coefficients.into_iter().enumerate() {
             if n.is_multiple_of(4096) {
-                metatorio_solver::control::check_cancelled().map_err(Error::Str)?;
+                metatorio_tasks::check_cancelled().map_err(Error::Str)?;
             }
             let id = self
                 .activity_id(&key)

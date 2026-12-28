@@ -287,7 +287,7 @@ fn stale_or_cancelled_cleanup_cannot_remove_later_edits() {
     let pending = snapshot(&rt)
         .prepare_cleanup(CleanupAction::RemoveUnused)
         .unwrap();
-    let token = metatorio_solver::control::CancellationToken::default();
+    let token = metatorio_tasks::CancellationToken::default();
     token.cancel();
     assert!(token.scope(|| pending.apply(&mut rt)).is_err());
     assert!(

@@ -385,7 +385,7 @@ pub(super) fn bind(
     // the finite set of local, declared outlets. Stop at the least fixed point.
     let mut grew = !thermal.is_empty();
     while grew {
-        if metatorio_solver::control::check_cancelled().is_err() {
+        if metatorio_tasks::check_cancelled().is_err() {
             return;
         }
         let mut producers: Vec<_> = basis.iter().filter(|m| is_producer(m)).cloned().collect();

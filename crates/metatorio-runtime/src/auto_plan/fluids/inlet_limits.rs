@@ -104,7 +104,7 @@ pub(super) fn candidate_limits(
 ) {
     let mut environments = Vec::new();
     for r in store.group(PrototypeGroup::Entity) {
-        if metatorio_solver::control::check_cancelled().is_err() {
+        if metatorio_tasks::check_cancelled().is_err() {
             return;
         }
         inspect(store, r, None, |issue| {
@@ -152,7 +152,7 @@ pub(crate) fn explain_inlets<'a>(
 ) {
     let mut issues = BTreeSet::new();
     for m in active {
-        if metatorio_solver::control::check_cancelled().is_err() {
+        if metatorio_tasks::check_cancelled().is_err() {
             return;
         }
         if let Some(id) = m.references().machine

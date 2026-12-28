@@ -13,13 +13,13 @@ use metatorio_games::{Capability, Games, Provider, Selected};
 use metatorio_solver::{
     CompensatedSum, Error, LpSolver,
     activities::{Plan, PlanValues, Row},
-    control::check_cancelled,
     master::{
         Coverage, FamilyId, Generated, Generation, GenerationLimits, Offers, Phase, Prices,
         Pricing, Restricted,
     },
     matrix::{Bounds, ColumnId, RowId},
 };
+use metatorio_tasks::check_cancelled;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

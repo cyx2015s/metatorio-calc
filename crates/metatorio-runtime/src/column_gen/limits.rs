@@ -79,7 +79,7 @@ impl<'b> GroupRows<'b> {
         ];
         let mut rows = Vec::with_capacity(width);
         for (i, budget) in budgets.iter().enumerate() {
-            metatorio_solver::control::check_cancelled()?;
+            metatorio_tasks::check_cancelled()?;
             budget
                 .metric
                 .check_supplies(&seed.sources)

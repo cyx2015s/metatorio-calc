@@ -347,7 +347,7 @@ fn parse_catalog(input: &str) -> Result<Catalog, Failure> {
 }
 
 fn check_cancelled() -> Result<(), Failure> {
-    metatorio_solver::control::check_cancelled().map_err(|e| Failure::new("cancelled", e))
+    metatorio_tasks::check_cancelled().map_err(|e| Failure::new("cancelled", e))
 }
 
 // A loader owns decoding and native rules only. Authorization, version

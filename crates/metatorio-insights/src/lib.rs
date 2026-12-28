@@ -168,7 +168,7 @@ impl Inspectors {
                 settings,
             })?;
         }
-        metatorio_solver::control::check_cancelled()
+        metatorio_tasks::check_cancelled()
     }
 
     /// Live annotations can read only the actual source and values of each point.
@@ -200,13 +200,13 @@ impl Inspectors {
                 settings: snapshot.inspection_settings(),
             })
         })?;
-        metatorio_solver::control::check_cancelled()
+        metatorio_tasks::check_cancelled()
     }
 
     fn inspect_point(&self, view: PointViewV1<'_>) -> Result<Vec<PlanInspection>, String> {
         let mut results = Vec::new();
         for NamedInspector { id, inspector } in &self.providers {
-            metatorio_solver::control::check_cancelled()?;
+            metatorio_tasks::check_cancelled()?;
             let output = inspector.inspect(&view).and_then(|output| {
                 if let Some(f) = &output
                     && (f.title.trim().is_empty()

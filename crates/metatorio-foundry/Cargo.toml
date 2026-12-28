@@ -15,6 +15,7 @@ soplex = ["metatorio-solver/soplex"]
 workshop-lua = ["dep:metatorio-lua"]
 
 [dependencies]
+metatorio-tasks.workspace = true
 ecs-app.workspace = true
 metatorio-games.workspace = true
 metatorio-solver = { path = "../metatorio-solver", default-features = false }

@@ -150,7 +150,7 @@ fn prune<I: IndexKey, R: IndexKey, O: IntoIterator<Item = I>>(
     let mut producers = AIndexMap::<I, Vec<usize>>::default();
     let mut inputs = Vec::with_capacity(problem.flows.len() + groups.size_hint().0);
     for spec in problem.flows.values() {
-        if inputs.len() % 1024 == 0 && metatorio_solver::control::check_cancelled().is_err() {
+        if inputs.len() % 1024 == 0 && metatorio_tasks::check_cancelled().is_err() {
             return None;
         }
         let mut consumed = Vec::new();
@@ -169,7 +169,7 @@ fn prune<I: IndexKey, R: IndexKey, O: IntoIterator<Item = I>>(
         inputs.push(consumed);
     }
     for (mut consumed, produced) in groups {
-        if inputs.len() % 1024 == 0 && metatorio_solver::control::check_cancelled().is_err() {
+        if inputs.len() % 1024 == 0 && metatorio_tasks::check_cancelled().is_err() {
             return None;
         }
         for key in &consumed {

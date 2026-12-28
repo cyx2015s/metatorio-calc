@@ -6,7 +6,7 @@ use super::{Activity, Family, Load, Unranked, Walk};
 use metatorio_core::mechanic::{ModuleEffectKey, ModuleEffects};
 use metatorio_core::{BeaconConfig, Fuel, IdWithQuality, Mechanic};
 use metatorio_data::types::Effect;
-use metatorio_solver::control;
+use metatorio_tasks as control;
 use std::collections::HashSet;
 use std::sync::Arc;
 
