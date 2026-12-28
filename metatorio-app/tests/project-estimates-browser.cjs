@@ -30,7 +30,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5221) }, async (browser, 
       if (command === 'sync_document') return {
         ...await invoke(command, args), session: 'browser', revision, context_generations: [[1, generation], [10, generation]],
       };
-      const edit = args.message?.action?.action?.['set-value'];
+      const edit = window.__projectSetting(args.message)?.['set-value'];
       if (command === 'accessibility') return ['normal', 'rare', 'legendary'].map(Quality => ({Quality}));
       if (command === 'dispatch' && edit?.field === 'major_quality') {
         window.__majorEdits.push(structuredClone(args));
@@ -247,6 +247,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5221) }, async (browser, 
   assert.equal(await limit.inputValue(), 'legendary', 'removing a reference does not itself lower the cap');
   await limit.selectOption('');
   await waitFor(async () => await limit.inputValue() === 'rare');
+  assert.deepEqual(await page.evaluate(() => window.__qualityEdits.at(-1).message), {
+    scope: 'settings', action: {project: 10, target: null, action: {'set-value': {field: 'quality_limit', value: null}}},
+  });
   await page.getByText(/实际品质上限为「稀有」/).waitFor();
   await page.evaluate(() => window.__holdQuality = true);
   await limit.selectOption('normal');

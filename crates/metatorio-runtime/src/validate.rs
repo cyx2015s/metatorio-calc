@@ -20,7 +20,7 @@ use crate::document::AutoBeaconPlan;
 use crate::id::MechanicId;
 use crate::message::{
     AppMessage, ExternalInputAction, FactoryAction, FactoryContextAction, MechanicAction,
-    ModuleAction, PlanningAction, ProjectAction, TargetAction, TargetExpressionAction,
+    ModuleAction, PlanningAction, SettingAction, TargetAction, TargetExpressionAction,
     TemperatureEdit,
 };
 use crate::state::RuntimeError;
@@ -45,15 +45,8 @@ pub fn validate_message(store: &PrototypeStore, message: &AppMessage) -> Result<
     match message {
         // 撤销/重做不改写任何带原型名的字段，无需校验。
         AppMessage::Application(_) | AppMessage::History(_) => Ok(()),
-        AppMessage::Project { action, .. } => validate_project(store, action),
-        AppMessage::Settings {
-            action: crate::SettingAction::Set(action),
-            ..
-        } => {
-            crate::SettingKey::for_edit(action)?;
-            validate_project(store, action)
-        }
-        AppMessage::Settings { .. }
+        AppMessage::Settings { action, .. } => validate_setting(store, action),
+        AppMessage::Project { .. }
         | AppMessage::Inspection { .. }
         | AppMessage::DisableIncompatible { .. } => Ok(()),
         AppMessage::Edit { target, action, .. } => match action {
@@ -67,7 +60,9 @@ pub fn validate_message(store: &PrototypeStore, message: &AppMessage) -> Result<
                 .fields
                 .iter()
                 .try_for_each(|edit| validate_mechanic(store, edit)),
-            ScopeAction::MechanicList(_)
+            ScopeAction::InheritSettings { .. }
+            | ScopeAction::LocalizeSettings { .. }
+            | ScopeAction::MechanicList(_)
             | ScopeAction::Solve(_)
             | ScopeAction::Cleanup(_)
             | ScopeAction::SetStrictSource { .. }
@@ -398,53 +393,53 @@ pub(crate) fn burner_choice(
     })
 }
 
-fn validate_project(store: &PrototypeStore, action: &ProjectAction) -> Result<(), RuntimeError> {
-    if let Some(value) = action.replacement() {
-        use crate::settings::fields;
-        value.direct()?;
-        if let Some(estimates) = value.get::<fields::ReactorNeighbours>() {
-            for name in estimates.keys() {
-                require(store, PrototypeGroup::Entity, "反应堆", name)?;
-                let entity = store.entity(name).unwrap();
-                if !entity.has("ReactorComponent") && !entity.has("FusionReactorComponent") {
-                    return Err(RuntimeError::InvalidValue(format!("{name} 不是反应堆")));
+fn validate_setting(store: &PrototypeStore, action: &SettingAction) -> Result<(), RuntimeError> {
+    match action {
+        SettingAction::SetValue(value) => {
+            use crate::settings::fields;
+            value.direct()?;
+            if let Some(estimates) = value.get::<fields::ReactorNeighbours>() {
+                for name in estimates.keys() {
+                    require(store, PrototypeGroup::Entity, "反应堆", name)?;
+                    let entity = store.entity(name).unwrap();
+                    if !entity.has("ReactorComponent") && !entity.has("FusionReactorComponent") {
+                        return Err(RuntimeError::InvalidValue(format!("{name} 不是反应堆")));
+                    }
                 }
             }
+            if let Some(quality) = value
+                .get::<fields::MajorQuality>()
+                .or_else(|| value.get::<fields::QualityLimit>()?.as_ref())
+            {
+                require_quality(store, quality)?;
+            }
+            if let Some(solver) = value.get::<fields::Solver>()
+                && !solver.is_available()
+            {
+                return Err(RuntimeError::InvalidValue(solver.unavailable_reason()));
+            }
+            Ok(())
         }
-        if let Some(quality) = value
-            .get::<fields::MajorQuality>()
-            .or_else(|| value.get::<fields::QualityLimit>()?.as_ref())
-        {
-            require_quality(store, quality)?;
-        }
-        if let Some(solver) = value.get::<fields::Solver>()
-            && !solver.is_available()
-        {
-            return Err(RuntimeError::InvalidValue(solver.unavailable_reason()));
-        }
-        return Ok(());
-    }
-    match action {
-        ProjectAction::AddMilestone { node, .. }
-        | ProjectAction::SetMilestoneUnlocked { node, .. } => profile::check_milestone(store, node),
-        ProjectAction::SetRecipeProductivity { productivity } => {
+        SettingAction::AddMilestone { node, .. }
+        | SettingAction::SetMilestoneUnlocked { node, .. } => profile::check_milestone(store, node),
+        SettingAction::SetRecipeProductivity { productivity } => {
             require(store, PrototypeGroup::Recipe, "配方", &productivity.recipe)
         }
-        ProjectAction::SetInfiniteTechLevel { level } => {
+        SettingAction::SetInfiniteTechLevel { level } => {
             require(store, PrototypeGroup::Technology, "科技", &level.tech)
         }
         // 退役配方仍是已知名称，允许清理旧存档的手工覆盖。
-        ProjectAction::RemoveRecipeProductivity { recipe } => {
+        SettingAction::RemoveRecipeProductivity { recipe } => {
             if store.recipe_retired(recipe) {
                 return Ok(());
             }
             require(store, PrototypeGroup::Recipe, "配方", recipe)
         }
-        ProjectAction::RemoveInfiniteTechLevel { tech } => {
+        SettingAction::RemoveInfiniteTechLevel { tech } => {
             require(store, PrototypeGroup::Technology, "科技", tech)
         }
-        ProjectAction::Planning(planning) => validate_planning(store, planning),
-        _ => Ok(()),
+        SettingAction::Planning(planning) => validate_planning(store, planning),
+        SettingAction::RemoveMilestone { .. } | SettingAction::SetDefaultMilestones => Ok(()),
     }
 }
 
@@ -1215,9 +1210,10 @@ mod tests {
     #[test]
     fn project_settings_are_validated() {
         let store = store();
-        let bad_tech = AppMessage::Project {
+        let bad_tech = AppMessage::Settings {
+            target: None,
             project: crate::id::ProjectId(1),
-            action: ProjectAction::SetInfiniteTechLevel {
+            action: SettingAction::SetInfiniteTechLevel {
                 level: crate::document::InfiniteTechLevel {
                     tech: "not-a-real-tech".to_string(),
                     level: 1,
@@ -1226,9 +1222,10 @@ mod tests {
         };
         assert!(validate_message(&store, &bad_tech).is_err());
 
-        let bad_recipe = AppMessage::Project {
+        let bad_recipe = AppMessage::Settings {
+            target: None,
             project: crate::id::ProjectId(1),
-            action: ProjectAction::SetRecipeProductivity {
+            action: SettingAction::SetRecipeProductivity {
                 productivity: crate::document::RecipeProductivity {
                     recipe: "not-a-real-recipe".to_string(),
                     productivity: 0.1,
@@ -1253,9 +1250,10 @@ mod tests {
     #[test]
     fn removing_enumerated_module_checks_existence_only() {
         let store = store();
-        let remove = |name: &str| AppMessage::Project {
+        let remove = |name: &str| AppMessage::Settings {
+            target: None,
             project: crate::id::ProjectId(1),
-            action: ProjectAction::Planning(PlanningAction::RemoveEnumeratedModule {
+            action: SettingAction::Planning(PlanningAction::RemoveEnumeratedModule {
                 module: IdWithQuality::new(name, "normal"),
             }),
         };
@@ -1272,37 +1270,38 @@ mod tests {
     #[test]
     fn removing_settings_checks_existence_only() {
         let store = store();
-        let project = |action: ProjectAction| AppMessage::Project {
+        let project = |action: SettingAction| AppMessage::Settings {
+            target: None,
             project: crate::id::ProjectId(1),
             action,
         };
 
         // 配了配方产能 / 无限科技等级 / 机器偏好之后，再删掉它们。
-        let ok_recipe = project(ProjectAction::RemoveRecipeProductivity {
+        let ok_recipe = project(SettingAction::RemoveRecipeProductivity {
             recipe: "gear".to_string(),
         });
         assert!(validate_message(&store, &ok_recipe).is_ok());
-        let bad_recipe = project(ProjectAction::RemoveRecipeProductivity {
+        let bad_recipe = project(SettingAction::RemoveRecipeProductivity {
             recipe: "not-a-real-recipe".to_string(),
         });
         assert!(validate_message(&store, &bad_recipe).is_err());
 
-        let ok_tech = project(ProjectAction::RemoveInfiniteTechLevel {
+        let ok_tech = project(SettingAction::RemoveInfiniteTechLevel {
             tech: "tech".to_string(),
         });
         assert!(validate_message(&store, &ok_tech).is_ok());
-        let bad_tech = project(ProjectAction::RemoveInfiniteTechLevel {
+        let bad_tech = project(SettingAction::RemoveInfiniteTechLevel {
             tech: "not-a-real-tech".to_string(),
         });
         assert!(validate_message(&store, &bad_tech).is_err());
 
-        let ok_machine = project(ProjectAction::Planning(
+        let ok_machine = project(SettingAction::Planning(
             PlanningAction::RemoveMachinePreference {
                 machine: IdWithQuality::new("assembler", "normal"),
             },
         ));
         assert!(validate_message(&store, &ok_machine).is_ok());
-        let bad_machine = project(ProjectAction::Planning(
+        let bad_machine = project(SettingAction::Planning(
             PlanningAction::RemoveMachinePreference {
                 machine: IdWithQuality::new("not-a-real-machine", "normal"),
             },
@@ -1311,14 +1310,14 @@ mod tests {
 
         // 排序同族：名字写错时按「不存在于当前上下文」报错，而不是等 reducer 报
         // 「machine preference was not found」（那会被读成「不在列表里」）。
-        let ok_reorder = project(ProjectAction::Planning(
+        let ok_reorder = project(SettingAction::Planning(
             PlanningAction::ReorderMachinePreference {
                 machine: IdWithQuality::new("assembler", "normal"),
                 position: 0,
             },
         ));
         assert!(validate_message(&store, &ok_reorder).is_ok());
-        let bad_reorder = project(ProjectAction::Planning(
+        let bad_reorder = project(SettingAction::Planning(
             PlanningAction::ReorderMachinePreference {
                 machine: IdWithQuality::new("not-a-real-machine", "normal"),
                 position: 0,

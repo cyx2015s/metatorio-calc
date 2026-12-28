@@ -600,12 +600,10 @@ fn stress_universe_file() {
             // including a pre-existing universe-local backend.
             rt.dispatch(metatorio_runtime::AppMessage::Settings {
                 project: id,
-                target,
-                action: metatorio_runtime::SettingAction::Set(Box::new(
-                    metatorio_runtime::ProjectAction::SetSolver {
-                        solver: LpSolver::Highs,
-                    },
-                )),
+                target: Some(target),
+                action: metatorio_runtime::SettingAction::replace::<
+                    metatorio_runtime::settings::fields::Solver,
+                >(LpSolver::Highs),
             })
             .unwrap();
         }

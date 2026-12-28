@@ -11,10 +11,10 @@ use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
 use metatorio_core::{LocatedMechanic, Mechanic};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    AppMessage, FactoryAction, FactoryId, ProjectAction, ProjectId, ProjectImport,
-    RecipeProductivity, Runtime, SettingAction, SolveStatus, TableAction, TargetAction, TargetId,
-    UniverseAction, UniverseId, UniverseSolveResult, UniverseSolveStatus, analysis::AnalysisScope,
-    cluster::extract_factory_graph, solve::UniverseSnapshot,
+    AppMessage, FactoryAction, FactoryId, ProjectId, ProjectImport, RecipeProductivity, Runtime,
+    SettingAction, SolveStatus, TableAction, TargetAction, TargetId, UniverseAction, UniverseId,
+    UniverseSolveResult, UniverseSolveStatus, analysis::AnalysisScope,
+    cluster::extract_factory_graph, settings::fields, solve::UniverseSnapshot,
 };
 use serde_json::json;
 
@@ -75,12 +75,12 @@ fn load(result: UniverseSolveResult) -> f64 {
     mechanics[0].amount
 }
 
-fn local(runtime: &mut Runtime, target: AnalysisScope, action: ProjectAction) {
+fn local(runtime: &mut Runtime, target: AnalysisScope, action: SettingAction) {
     let change = runtime
         .dispatch(AppMessage::Settings {
             project: P,
-            target,
-            action: SettingAction::Set(Box::new(action)),
+            target: Some(target),
+            action,
         })
         .unwrap();
     assert!(change.changed);
@@ -90,7 +90,7 @@ fn boost(runtime: &mut Runtime, target: AnalysisScope) {
     local(
         runtime,
         target,
-        ProjectAction::SetRecipeProductivity {
+        SettingAction::SetRecipeProductivity {
             productivity: RecipeProductivity {
                 recipe: "part".into(),
                 productivity: 3.,
@@ -198,7 +198,7 @@ fn snapshot_quality_uses_its_own_rows_and_only_shared_siblings() {
     local(
         &mut r,
         AnalysisScope::Universe(U),
-        ProjectAction::SetQualityLimit { quality: None },
+        SettingAction::replace::<fields::QualityLimit>(None),
     );
     assert_eq!(output(&current(&r), "rare"), 0.);
     r.dispatch(local_target).unwrap();
@@ -242,9 +242,7 @@ fn public_column_generation_uses_the_captured_scopes_reachability() {
         local(
             &mut runtime,
             AnalysisScope::Universe(U),
-            ProjectAction::SetAllAccessible {
-                enabled: !inherited,
-            },
+            SettingAction::replace::<fields::AllAccessible>(!inherited),
         );
         check(
             &runtime.universe_snapshot_inputs(P, U).unwrap(),

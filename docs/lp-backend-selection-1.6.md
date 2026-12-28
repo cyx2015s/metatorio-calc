@@ -1,5 +1,7 @@
 # 项目级 LP 后端选择
 
+> 本文记录 1.6 版的行为与构建方式。现行版本通过 `scope: "settings"` 的 `set-value` 设置 `solver`。项目默认值显式传 `target: null`，普通工厂和宇宙工厂可单独覆盖。见[当前设置与继承规则](settings-scopes.md)。
+
 ## 行为
 
 每个项目在 `ProjectSettings.solver` 中选择一个后端：

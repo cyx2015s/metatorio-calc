@@ -199,7 +199,7 @@ impl SettingRegistry {
         Ok(())
     }
 
-    /// A typed write can be used by a plugin that has no ProjectAction.
+    /// A typed write can be used by a plugin without a built-in IPC command.
     /// Validation completes before updating the existing project or scope.
     pub fn set<F: SettingField>(
         &self,
@@ -386,6 +386,10 @@ impl<F: SettingField> metatorio_ecs::EntityLinks for Setting<F> {
             Self::Inherit(parent) => map.get(*parent).map(Self::Inherit),
         }
     }
+}
+
+pub(crate) fn is_scope(world: &World, entity: Entity) -> bool {
+    matches!(world.get::<Owner>(entity), Some(Owner::Scope(_)))
 }
 
 fn check_owner(world: &World, entity: Entity) -> Result<(), RuntimeError> {

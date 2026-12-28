@@ -1,14 +1,14 @@
 # 聚变机制与邻居数估计
 
-项目设置 `reactor_neighbours` 是建筑原型名到邻居数的映射，核反应堆和聚变反应堆共用。
-没有覆盖时使用 3，不根据端口数、反应堆种类或布局猜测。暂不提供项目设置编辑界面。
-可通过 dispatch 写入整张映射（空映射清除覆盖），参与撤销、重做、保存和求解缓存失效：
+`reactor_neighbours` 是建筑原型名到邻居数的映射，核反应堆和聚变反应堆共用。未列出的原型按 3 计算。可在「项目」面板的「反应堆与轨道运输」中切换项目默认值和当前工厂并编辑。
+
+下面的 `dispatch.message` 替换项目默认映射。传 `{"factory":2}` 或 `{"universe":4}` 作为 `target` 时会替换该厂的整张映射。传空映射表示所有原型使用 3。要让工厂重新跟随项目，需[恢复继承](settings-scopes.md)。
 
 ```json
-{"scope":"project","action":{"project":1,"action":{"set-reactor-neighbours":{"estimates":{"nuclear-reactor":3,"fusion-reactor":5}}}}}
+{"scope":"settings","action":{"project":1,"target":null,"action":{"set-value":{"field":"reactor_neighbours","value":{"nuclear-reactor":3,"fusion-reactor":5}}}}}
 ```
 
-机制 `neighbours: null`（或缺省）继承项目估计；显式数字优先，0 表示无邻居。
+机制 `neighbours: null`（或缺省）采用所在工厂的有效估计。显式数字优先，0 表示无邻居。
 旧工程已写入的数字继续作为显式值读取。现有机制卡的邻居数输入框可清空以恢复继承。
 暂不推导真实邻居布局、不根据反应堆数量扣除边界损失，也不模拟邻居负载的动态反馈。
 

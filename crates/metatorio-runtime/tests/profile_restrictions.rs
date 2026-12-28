@@ -77,8 +77,12 @@ fn universe(action: ScopeAction) -> AppMessage {
     AppMessage::edit(P, U, action)
 }
 
-fn project(action: ProjectAction) -> AppMessage {
-    AppMessage::Project { project: P, action }
+fn project(action: SettingAction) -> AppMessage {
+    AppMessage::Settings {
+        project: P,
+        target: None,
+        action,
+    }
 }
 
 fn reject<T>(outcome: Result<T, RuntimeError>, name: &str) {
@@ -255,7 +259,7 @@ fn old_references_can_be_removed_without_unlocking_or_aliasing_them() {
         ("script-module", Accessible::Item("script-module".into())),
     ] {
         reject(
-            rt.dispatch(project(ProjectAction::AddMilestone {
+            rt.dispatch(project(SettingAction::AddMilestone {
                 node,
                 unlocked: true,
             })),
@@ -263,13 +267,13 @@ fn old_references_can_be_removed_without_unlocking_or_aliasing_them() {
         );
     }
     for action in [
-        ProjectAction::Planning(PlanningAction::RemoveMachinePreference {
+        SettingAction::Planning(PlanningAction::RemoveMachinePreference {
             machine: "press".into(),
         }),
-        ProjectAction::Planning(PlanningAction::RemoveEnumeratedModule {
+        SettingAction::Planning(PlanningAction::RemoveEnumeratedModule {
             module: "script-module".into(),
         }),
-        ProjectAction::RemoveRecipeProductivity {
+        SettingAction::RemoveRecipeProductivity {
             recipe: "locked".into(),
         },
     ] {

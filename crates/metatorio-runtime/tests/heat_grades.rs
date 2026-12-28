@@ -542,9 +542,10 @@ fn check_ungraded_input(solver: metatorio_solver::LpSolver) {
         &[DualVar::Heat],
         false,
     );
-    rt.dispatch(AppMessage::Project {
+    rt.dispatch(AppMessage::Settings {
         project: P,
-        action: ProjectAction::SetSolver { solver },
+        target: None,
+        action: SettingAction::replace::<settings::fields::Solver>(solver),
     })
     .unwrap();
     let metric = Indicator::Supply(Resource {

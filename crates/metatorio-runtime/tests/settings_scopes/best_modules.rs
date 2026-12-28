@@ -2,13 +2,10 @@
 use super::*;
 
 fn best(target: Option<Scope>) -> AppMessage {
-    let action = ProjectAction::Planning(PlanningAction::UseBestModules {
+    let action = SettingAction::Planning(PlanningAction::UseBestModules {
         quality: "rare".into(),
     });
-    match target {
-        Some(scope) => edit(scope, action),
-        None => project(action),
-    }
+    message(target, action)
 }
 
 fn task(r: &Runtime, target: Option<Scope>) -> solve::BestModulesTask {
@@ -25,11 +22,10 @@ fn reject(r: &mut Runtime, prepared: solve::PreparedBestModules) {
 fn async_selection_matches_the_synchronous_transaction_across_sibling_edits() {
     for target in [None, Some(A), Some(U)] {
         let mut r = setup();
-        let accessible = ProjectAction::SetAllAccessible { enabled: true };
-        r.dispatch(match target {
-            None => project(accessible),
-            Some(scope) => edit(scope, accessible),
-        })
+        r.dispatch(message(
+            target,
+            SettingAction::replace::<fields::AllAccessible>(true),
+        ))
         .unwrap();
         let notification = best(target);
         let work = task(&r, target);
@@ -87,8 +83,10 @@ fn rejects_accessibility_and_destination_aba_including_equal_ownership_changes()
     for target in [None, Some(A), Some(U)] {
         let mut r = setup();
         let work = task(&r, target);
-        r.dispatch(project(ProjectAction::SetAllAccessible { enabled: true }))
-            .unwrap();
+        r.dispatch(project(SettingAction::replace::<fields::AllAccessible>(
+            true,
+        )))
+        .unwrap();
         r.dispatch(AppMessage::History(HistoryAction::Undo))
             .unwrap();
         reject(&mut r, work.resolve().unwrap());
@@ -102,7 +100,7 @@ fn rejects_accessibility_and_destination_aba_including_equal_ownership_changes()
             let add = PlanningAction::AddEnumeratedModule {
                 module: IdWithQuality::from("boost"),
             };
-            r.dispatch(project(ProjectAction::Planning(add))).unwrap();
+            r.dispatch(project(SettingAction::Planning(add))).unwrap();
             r.dispatch(AppMessage::History(HistoryAction::Undo))
                 .unwrap();
         }
@@ -116,12 +114,14 @@ fn masked_defaults_do_not_invalidate_the_scoped_selection() {
         let mut r = setup();
         r.dispatch(edit(
             scope,
-            ProjectAction::SetAllAccessible { enabled: true },
+            SettingAction::replace::<fields::AllAccessible>(true),
         ))
         .unwrap();
         let work = task(&r, Some(scope));
-        r.dispatch(project(ProjectAction::SetAllAccessible { enabled: true }))
-            .unwrap();
+        r.dispatch(project(SettingAction::replace::<fields::AllAccessible>(
+            true,
+        )))
+        .unwrap();
         let result = work.resolve().unwrap().publish(&mut r).unwrap();
         assert!(result.changed);
         assert_eq!(
@@ -147,8 +147,11 @@ fn rejects_replaced_world_and_catalog_and_rebinding_to_the_same_game() {
         // Same installation and same generation, different binding.
         let generation = r.context_generation(P);
         let work = task(&r, target);
-        r.dispatch(project(ProjectAction::SetContext { context: None }))
-            .unwrap();
+        r.dispatch(AppMessage::Project {
+            project: P,
+            action: ProjectAction::SetContext { context: None },
+        })
+        .unwrap();
         assert_eq!(r.context_generation(P), generation);
         reject(&mut r, work.resolve().unwrap());
     }

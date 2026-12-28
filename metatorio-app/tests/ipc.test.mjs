@@ -50,6 +50,17 @@ test('generated commands preserve wire names, argument casing and UI adapters', 
   assert.deepEqual(JSON.parse(JSON.stringify(calls[4][1])), {message});
 });
 
+test('generated dispatch preserves both nulls when clearing the project quality limit', async () => {
+  const calls = [];
+  mockIPC((command, args) => { calls.push([command, JSON.parse(JSON.stringify(args))]); });
+  const expected = {session: 'browser', project: 1, revision: 12, context_generation: 9};
+  const message = {scope: 'settings', action: {project: 1, target: null, action: {
+    'set-value': {field: 'quality_limit', value: null},
+  }}};
+  await client.dispatch(message, expected);
+  assert.deepEqual(calls, [['dispatch', {message, expected}]]);
+});
+
 test('a local edit trial sends the exact guarded command and propagates stale rejection', async () => {
   const calls = [];
   const expected = {session:'browser', project:1, revision:12, context_generation:9};

@@ -41,18 +41,15 @@ fn model() -> Runtime {
     .unwrap();
     rt.install_context("ctx".into(), store);
     for action in [
-        ProjectAction::SetSolver {
-            solver: LpSolver::Highs,
-        },
-        ProjectAction::SetOrbitalTransportCosts {
-            costs: OrbitalTransportCosts {
-                item_flow_penalty_per_sec: 0.5,
-                ..Default::default()
-            },
-        },
+        SettingAction::replace::<settings::fields::Solver>(LpSolver::Highs),
+        SettingAction::replace::<settings::fields::OrbitalTransportCosts>(OrbitalTransportCosts {
+            item_flow_penalty_per_sec: 0.5,
+            ..Default::default()
+        }),
     ] {
-        rt.dispatch(AppMessage::Project {
+        rt.dispatch(AppMessage::Settings {
             project: PROJECT,
+            target: None,
             action,
         })
         .unwrap();

@@ -495,9 +495,10 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
     let project = created.projects[0];
     let factory = created.factories[0];
     runtime
-        .dispatch(AppMessage::Project {
+        .dispatch(AppMessage::Settings {
             project,
-            action: ProjectAction::SetAllAccessible { enabled: true },
+            target: None,
+            action: SettingAction::replace::<settings::fields::AllAccessible>(true),
         })
         .unwrap();
     runtime
@@ -541,11 +542,10 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
     );
     let before = runtime.state().read_snapshot().export_document();
     runtime
-        .dispatch(AppMessage::Project {
+        .dispatch(AppMessage::Settings {
             project,
-            action: ProjectAction::Planning(PlanningAction::SetIgnoreSurfaceConditions {
-                ignore: true,
-            }),
+            target: None,
+            action: SettingAction::replace::<settings::fields::IgnoreSurfaceConditions>(true),
         })
         .unwrap();
     let snapshot = runtime.solve_snapshot_inputs(project, factory).unwrap();
@@ -561,11 +561,10 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
     assert_eq!(runtime.state().read_snapshot().export_document(), before);
     assert!(!snapshot.current(&runtime));
     runtime
-        .dispatch(AppMessage::Project {
+        .dispatch(AppMessage::Settings {
             project,
-            action: ProjectAction::Planning(PlanningAction::SetPreserveExistingMechanics {
-                preserve: true,
-            }),
+            target: None,
+            action: SettingAction::replace::<settings::fields::PreserveExistingMechanics>(true),
         })
         .unwrap();
     assert!(
@@ -868,11 +867,10 @@ fn relaxed_tiles_reach_dependent_machines_without_unlocking_explicit_milestones(
     let original = rt.project_accessibility(project).unwrap();
     assert!(!original.is_accessible(&fluid));
     assert!(!original.is_accessible(&machine));
-    let relax = AppMessage::Project {
+    let relax = AppMessage::Settings {
         project,
-        action: ProjectAction::Planning(PlanningAction::SetIgnoreSurfaceConditions {
-            ignore: true,
-        }),
+        target: None,
+        action: SettingAction::replace::<settings::fields::IgnoreSurfaceConditions>(true),
     };
     rt.dispatch(relax.clone()).unwrap();
     let expanded = rt
@@ -963,11 +961,14 @@ fn fourth_machine_restores_feasibility_without_an_electricity_source() {
     let error = runtime.auto_plan(project, factory).unwrap_err().to_string();
     assert!(error.contains("3/4") && error.contains("manual"), "{error}");
     assert!(!error.contains("1 至 3"), "{error}");
-    let action = serde_json::from_value(json!({"set-alternative-count":{"count":4}})).unwrap();
+    let action =
+        serde_json::from_value(json!({"set-value":{"field":"alternative_count","value":4}}))
+            .unwrap();
     runtime
-        .dispatch(AppMessage::Project {
+        .dispatch(AppMessage::Settings {
             project,
-            action: ProjectAction::Planning(action),
+            target: None,
+            action,
         })
         .unwrap();
     let solved = runtime.auto_plan(project, factory).unwrap();
@@ -984,13 +985,17 @@ fn fourth_machine_restores_feasibility_without_an_electricity_source() {
 
 #[test]
 fn planning_wire_schema_advertises_a_positive_count_without_a_three_machine_cap() {
-    let schema = serde_json::to_value(schemars::schema_for!(PlanningAction)).unwrap();
-    let count = schema["oneOf"]
+    let schema = serde_json::to_value(schemars::schema_for!(SettingAction)).unwrap();
+    let entries = schema["oneOf"]
         .as_array()
         .unwrap()
         .iter()
-        .find_map(|v| v.pointer("/properties/set-alternative-count/properties/count"))
+        .find_map(|v| v["properties"]["set-value"]["oneOf"].as_array())
         .unwrap();
+    let count = &entries
+        .iter()
+        .find(|v| v["properties"]["field"]["const"] == "alternative_count")
+        .unwrap()["properties"]["value"];
     assert_eq!(count["minimum"].as_f64(), Some(1.0), "{count}");
     assert!(count["maximum"].as_u64().is_none_or(|n| n > 3), "{count}");
 }
@@ -1098,9 +1103,10 @@ fn explicitly_selected_second_grade_is_available_to_a_hard_machine_budget() {
     runtime.install_context("test".into(), store);
     let project = ProjectId(1);
     let factory = FactoryId(2);
-    let prefer = |quality: &str| AppMessage::Project {
+    let prefer = |quality: &str| AppMessage::Settings {
         project,
-        action: ProjectAction::Planning(PlanningAction::AddMachinePreference {
+        target: None,
+        action: SettingAction::Planning(PlanningAction::AddMachinePreference {
             machine: IdWithQuality::new("mill", quality),
         }),
     };

@@ -2,9 +2,8 @@
 //! backend solve or UI. All timed messages are prebuilt, including both
 //! values for the last-key update, so the incoming map is shared by Arc.
 use metatorio_runtime::{
-    AppDocument, AppMessage, FactoryDocument, FactoryId, ProjectAction, ProjectDocument, ProjectId,
-    RuntimeState, SettingAction, SettingKey, UniverseDocument, UniverseId,
-    analysis::AnalysisScope,
+    AppDocument, AppMessage, FactoryDocument, FactoryId, ProjectDocument, ProjectId, RuntimeState,
+    ScopeAction, SettingAction, SettingKey, UniverseDocument, UniverseId,
     settings::{SettingField, fields},
 };
 use std::{collections::BTreeMap, time::Instant};
@@ -32,16 +31,12 @@ fn settings_publication_cost() {
     let roundtrip = |key: SettingKey| {
         let fields = vec![key];
         [
-            SettingAction::Localize {
+            ScopeAction::LocalizeSettings {
                 fields: fields.clone(),
             },
-            SettingAction::Inherit { fields },
+            ScopeAction::InheritSettings { fields },
         ]
-        .map(|action| AppMessage::Settings {
-            project: P,
-            target: AnalysisScope::Factory(FactoryId(2)),
-            action,
-        })
+        .map(|action| AppMessage::edit(P, FactoryId(2), action))
     };
     for count in [1, 16_384] {
         for scopes in [1, 64] {
@@ -67,9 +62,10 @@ fn settings_publication_cost() {
             p.settings.reactor_neighbours = original.clone();
             let mut changed = original.clone();
             *changed.last_entry().unwrap().get_mut() = 2;
-            let update = [changed, original].map(|values| AppMessage::Project {
+            let update = [changed, original].map(|values| AppMessage::Settings {
                 project: P,
-                action: ProjectAction::replace::<fields::ReactorNeighbours>(values),
+                target: None,
+                action: SettingAction::replace::<fields::ReactorNeighbours>(values),
             });
             let mut state = RuntimeState::new(AppDocument {
                 projects: vec![p],

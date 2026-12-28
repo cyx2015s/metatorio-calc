@@ -43,11 +43,10 @@ fn draft(rt: &Runtime) -> PreparedProject {
                     action,
                 };
                 vec![
-                    AppMessage::Project {
+                    AppMessage::Settings {
                         project,
-                        action: ProjectAction::SetTimeScale {
-                            time_scale: TimeScale::Hours,
-                        },
+                        target: None,
+                        action: SettingAction::replace::<fields::TimeScale>(TimeScale::Hours),
                     },
                     row(FactoryAction::AddMechanic(NewMechanic::new(
                         MechanicKind::Boiler,
@@ -69,13 +68,13 @@ fn draft(rt: &Runtime) -> PreparedProject {
                             }],
                         },
                     ))),
-                    AppMessage::Settings {
+                    AppMessage::edit(
                         project,
-                        target: factory.into(),
-                        action: SettingAction::Localize {
+                        factory,
+                        ScopeAction::LocalizeSettings {
                             fields: vec![fields::Solver::KEY],
                         },
-                    },
+                    ),
                 ]
             },
         )
@@ -180,6 +179,83 @@ fn publishing_a_staged_graph_rekeys_only_that_graph_and_replays_once() {
     );
     rt.redo().unwrap();
     assert_ne!(check(&rt), inserted);
+}
+
+#[test]
+fn new_project_commands_cannot_escape_the_draft_or_schedule_host_work() {
+    let mut rt = host();
+    let before = rt.state().checkpoint();
+    let reject = |bad: fn(ProjectId, FactoryId) -> AppMessage| {
+        let mut attempted = None;
+        let result = rt.new_project_task("test").unwrap().build(
+            "detached".into(),
+            "staged".into(),
+            FactoryTemplate::Empty,
+            |project, factory| {
+                // Allocate one valid provisional row before the failing message.
+                let add = AppMessage::Factory {
+                    project,
+                    factory,
+                    action: FactoryAction::AddMechanic(NewMechanic::new(MechanicKind::Boiler)),
+                };
+                let message = bad(project, factory);
+                attempted = Some(message.clone());
+                vec![add, message]
+            },
+        );
+        // Reject at the draft boundary, even when the reducer could instead
+        // return a missing-ID error, perform a no-op or enqueue a recompute.
+        assert!(
+            matches!(result, Err(RuntimeError::InvalidOperation(_))),
+            "{attempted:?}"
+        );
+        assert_eq!(rt.state().checkpoint(), before);
+    };
+
+    reject(|project, _| AppMessage::Project {
+        project,
+        action: ProjectAction::AddUniverse {
+            name: "unexpected".into(),
+        },
+    });
+    reject(|project, factory| AppMessage::Project {
+        project,
+        action: ProjectAction::CloneFactory { factory },
+    });
+    reject(|project, _| AppMessage::Settings {
+        project: ProjectId(project.0 + 1),
+        target: None,
+        action: SettingAction::replace::<fields::TimeScale>(TimeScale::Minutes),
+    });
+    reject(|project, factory| AppMessage::Settings {
+        project,
+        target: Some(FactoryId(factory.0 + 1).into()),
+        action: SettingAction::replace::<fields::TimeScale>(TimeScale::Minutes),
+    });
+    reject(|project, factory| {
+        AppMessage::edit(
+            project,
+            UniverseId(factory.0),
+            ScopeAction::InheritSettings { fields: vec![] },
+        )
+    });
+    reject(|project, factory| {
+        AppMessage::edit(project, factory, ScopeAction::Solve(SolveAction::Recompute))
+    });
+    reject(|project, factory| {
+        AppMessage::edit(
+            project,
+            factory,
+            ScopeAction::Cleanup(CleanupAction::RemoveUnused),
+        )
+    });
+
+    // A rejected batch consumes neither live IDs nor a history position.
+    let mut control = host();
+    let expected = draft(&control).publish(&mut control).unwrap();
+    let actual = draft(&rt).publish(&mut rt).unwrap();
+    assert_eq!(actual.created, expected.created);
+    assert_eq!(actual.revision, expected.revision);
 }
 
 #[test]

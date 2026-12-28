@@ -418,17 +418,39 @@ impl Runtime {
                 contexts.get(id).map(|installed| installed.store.as_ref())
             });
         }
-        // 「默认里程碑」要从原型仓库（实验室 LabComponent.inputs）推导集合，
-        // 而 reducer 不持有 store，因此在进入 reducer 之前就地解析并改文档。
-        // 这样它和普通消息共享同一条管线：finish 的 revision/dirty/Persist/
-        // Recompute，以及 app 层的命令执行与广播。（历史上它是 Tauri 命令的
-        // 直接方法调用，既不落盘也不重解。）
-        if let AppMessage::Project {
+        if let AppMessage::Settings {
             project,
-            action: ProjectAction::SetDefaultMilestones,
+            target,
+            action: crate::SettingAction::SetDefaultMilestones,
         } = &message
         {
-            return self.set_default_milestones(*project);
+            let store = self.context_arc(*project)?;
+            // Research ingredients, invisible labs and visible lab inputs
+            // have distinct meanings. Only the last group seeds progression.
+            let packs: std::collections::BTreeSet<_> = store
+                .query::<LabComponent>()
+                .filter(|(lab, _)| {
+                    !lab.component::<PrototypeBaseComponent>()
+                        .is_some_and(|base| base.hidden)
+                })
+                .flat_map(|(_, lab)| &lab.inputs)
+                .collect();
+            let milestones = packs
+                .into_iter()
+                .map(|name| crate::Milestone {
+                    node: Accessible::Item(name.clone()),
+                    unlocked: true,
+                })
+                .collect();
+            return self
+                .state
+                .assign_prepared::<crate::settings::fields::Milestones>(
+                    *project,
+                    *target,
+                    milestones,
+                    &store,
+                    "默认里程碑",
+                );
         }
         if let Some(task) = self.best_modules_task(&message) {
             return task?.resolve()?.commit(self);
@@ -450,25 +472,6 @@ impl Runtime {
         };
         if let Some(store) = store.as_deref() {
             crate::validate::validate_message(store, &message)?;
-        }
-        if let AppMessage::Settings {
-            project,
-            target,
-            action: crate::SettingAction::Set(edit),
-        } = &message
-        {
-            let prepared = match &**edit {
-                ProjectAction::SetDefaultMilestones => {
-                    Some(crate::SettingValue::new::<
-                        crate::settings::fields::Milestones,
-                    >(self.default_milestones(*project)?))
-                }
-                _ => None,
-            };
-            if let Some(value) = prepared {
-                let store = self.context_arc(*project)?;
-                return self.state.set_local_value(*project, *target, value, &store);
-            }
         }
         self.state
             .dispatch_in(message, store.as_deref(), self.active_context.as_deref())
@@ -687,82 +690,6 @@ impl Runtime {
     ) -> Result<Vec<crate::document::Milestone>, RuntimeError> {
         let snapshot = self.project_settings_snapshot(project_id)?;
         Ok(ordered_milestones(&snapshot))
-    }
-
-    /// 默认里程碑：把**科技瓶物品**（出现在实验室 LabComponent.inputs 的
-    /// 物品，即 lab 消耗的科技瓶）设为里程碑，unlocked=true。
-    ///
-    /// 只提取**未被 hidden 标记**的 lab（mod 里不可见的实验室不参与默认
-    /// 里程碑）；hidden 实验室的输入（如特殊科技瓶）不进入默认集合。
-    ///
-    /// 里程碑是可达性节点级（不限于科技）：锁定某个科技瓶（unlocked=false）
-    /// 即剪枝该节点并阻断依赖它的对象，模拟"还没到这个科技阶段"。
-    ///
-    /// 走完整 dispatch 语义：改文档后由 `finish` 递增 revision、标记脏项目、
-    /// 落盘并重解项目内全部工厂。也由
-    /// [`ProjectAction::SetDefaultMilestones`]
-    /// 消息触发（reducer 无 store，故在 `dispatch` 内拦截）。
-    pub fn set_default_milestones(
-        &mut self,
-        project_id: ProjectId,
-    ) -> Result<DispatchResult, RuntimeError> {
-        let milestones = self.default_milestones(project_id)?;
-        self.state.replace_milestones(project_id, milestones)
-    }
-
-    fn default_milestones(
-        &self,
-        project_id: ProjectId,
-    ) -> Result<Vec<crate::Milestone>, RuntimeError> {
-        let store = self.context_store(project_id)?;
-        let mut science_packs: Vec<String> = Vec::new();
-        for record in store.group(PrototypeGroup::Entity) {
-            let Some(lab) = record.component::<LabComponent>() else {
-                continue;
-            };
-            // 过滤隐藏实验室（不可见原型不参与默认里程碑）。
-            if record
-                .component::<PrototypeBaseComponent>()
-                .map(|base| base.hidden)
-                .unwrap_or(false)
-            {
-                continue;
-            }
-            for name in &lab.inputs {
-                if !science_packs.contains(name) {
-                    science_packs.push(name.clone());
-                }
-            }
-        }
-        science_packs.sort();
-        let milestones = science_packs
-            .into_iter()
-            .map(|name| crate::document::Milestone {
-                node: Accessible::Item(name),
-                unlocked: true,
-            })
-            .collect();
-        Ok(milestones)
-    }
-
-    /// 用「每个插件类别中 tier 最高的插件」整体替换项目的枚举插件列表。
-    ///
-    /// 与 [`Self::set_default_milestones`] 同属「需要 store 才能算出来的项目级
-    /// 批量操作」，因此同样在 `dispatch` 里拦截：改文档后由 `finish` 统一递增
-    /// revision、标记脏项目、落盘并重解全部工厂（枚举列表决定自动规划为每条机制
-    /// 枚举哪些插件组合）。
-    ///
-    /// `quality` 由调用方显式给出，运行时**不做推断**：解锁某品质 ≠ 能大规模
-    /// 量产该品质的插件，所以不能拿项目品质上限之类的东西当默认；GUI 传当前
-    /// 工厂的主品质。候选按当前可达性过滤，见 [`crate::auto_plan::best_modules`]。
-    pub fn use_best_modules(
-        &mut self,
-        project_id: ProjectId,
-        quality: String,
-    ) -> Result<DispatchResult, RuntimeError> {
-        self.capture_best_modules(project_id, None, quality)?
-            .resolve()?
-            .commit(self)
     }
 
     /// 同步构造完整输入。持有宿主锁时用 [Runtime::factory_task]，解锁后再解析。
@@ -2278,20 +2205,17 @@ pub fn mechanic_usage(result: &SolveResult) -> Option<HashMap<MechanicId, f64>> 
 fn message_affects_accessibility(message: &AppMessage) -> bool {
     match message {
         AppMessage::Settings { action, .. } => {
-            use crate::{SettingAction, SettingKey};
-            let relevant = |k: &SettingKey| k.impact().accessibility();
-            match action {
-                SettingAction::Localize { .. } => false,
-                SettingAction::Inherit { fields } => fields.iter().any(relevant),
-                SettingAction::Set(edit) => SettingKey::for_edit(edit).as_ref().is_ok_and(relevant),
-            }
+            crate::SettingKey::for_edit(action).is_ok_and(|key| key.impact().accessibility())
         }
-        // 撤销/重做也会恢复里程碑、上下文和无视可达性设置。
-        AppMessage::History(_) => true,
-        AppMessage::Project { action, .. } => {
-            matches!(action, ProjectAction::SetContext { .. })
-                || crate::SettingKey::for_edit(action).is_ok_and(|key| key.impact().accessibility())
-        }
+        AppMessage::Edit {
+            action: crate::ScopeAction::InheritSettings { fields },
+            ..
+        } => fields.iter().any(|key| key.impact().accessibility()),
+        AppMessage::History(_)
+        | AppMessage::Project {
+            action: ProjectAction::SetContext { .. },
+            ..
+        } => true,
         AppMessage::Application(action) => matches!(
             action,
             ApplicationAction::LoadGameContext { .. }
@@ -3067,6 +2991,16 @@ mod tests {
         runtime.state.project_rows().last().unwrap().id()
     }
 
+    fn dispatch_setting(runtime: &mut Runtime, project: ProjectId, action: crate::SettingAction) {
+        runtime
+            .dispatch(AppMessage::Settings {
+                project,
+                target: None,
+                action,
+            })
+            .unwrap();
+    }
+
     fn dispatch_project(runtime: &mut Runtime, project: ProjectId, action: ProjectAction) {
         runtime
             .dispatch(AppMessage::Project { project, action })
@@ -3125,10 +3059,10 @@ mod tests {
 
         // 强制可达：magic-item 无任何来源，里程碑 unlocked=true → 强制可达，
         // 自动解析（无来源应不可达）被覆盖。
-        dispatch_project(
+        dispatch_setting(
             &mut runtime,
             project,
-            ProjectAction::AddMilestone {
+            crate::SettingAction::AddMilestone {
                 node: Accessible::Item("magic-item".to_string()),
                 unlocked: true,
             },
@@ -3143,10 +3077,10 @@ mod tests {
 
         // 强制不可达：iron-plate 自动解析可达，但里程碑 unlocked=false 强制不可达，
         // 自动解析被覆盖，且阻断依赖它的对象（steel-plate）。
-        dispatch_project(
+        dispatch_setting(
             &mut runtime,
             project,
-            ProjectAction::AddMilestone {
+            crate::SettingAction::AddMilestone {
                 node: Accessible::Item("iron-plate".to_string()),
                 unlocked: false,
             },
@@ -3162,10 +3096,10 @@ mod tests {
         );
 
         // 移除里程碑 → 恢复自动状态（iron-plate 重新可达）。
-        dispatch_project(
+        dispatch_setting(
             &mut runtime,
             project,
-            ProjectAction::RemoveMilestone {
+            crate::SettingAction::RemoveMilestone {
                 node: Accessible::Item("iron-plate".to_string()),
             },
         );
@@ -3177,10 +3111,10 @@ mod tests {
         );
 
         // 科技里程碑 unlocked=false 剪枝科技子树。
-        dispatch_project(
+        dispatch_setting(
             &mut runtime,
             project,
-            ProjectAction::AddMilestone {
+            crate::SettingAction::AddMilestone {
                 node: Accessible::Tech("tech-base".to_string()),
                 unlocked: false,
             },
@@ -3193,10 +3127,10 @@ mod tests {
         );
 
         // 无视可达性：全可达。
-        dispatch_project(
+        dispatch_setting(
             &mut runtime,
             project,
-            ProjectAction::SetAllAccessible { enabled: true },
+            crate::SettingAction::replace::<crate::settings::fields::AllAccessible>(true),
         );
         let result = runtime.project_accessibility(project).unwrap();
         assert!(result.is_item_accessible("magic-item"));
@@ -3210,10 +3144,10 @@ mod tests {
         let first = Accessible::Item("iron-plate".into());
         let second = Accessible::Item("steel-plate".into());
         let add = |runtime: &mut Runtime, node: &Accessible| {
-            dispatch_project(
+            dispatch_setting(
                 runtime,
                 project,
-                ProjectAction::AddMilestone {
+                crate::SettingAction::AddMilestone {
                     node: node.clone(),
                     unlocked: true,
                 },
@@ -3232,10 +3166,10 @@ mod tests {
         add(&mut runtime, &first);
         add(&mut runtime, &second);
         assert_eq!(&trace(&runtime)[..2], &[first.clone(), second.clone()]);
-        dispatch_project(
+        dispatch_setting(
             &mut runtime,
             project,
-            ProjectAction::RemoveMilestone {
+            crate::SettingAction::RemoveMilestone {
                 node: first.clone(),
             },
         );
@@ -3256,18 +3190,18 @@ mod tests {
     fn milestone_settings_persist_in_document() {
         let mut runtime = load_accessibility_runtime();
         let project = new_project(&mut runtime);
-        dispatch_project(
+        dispatch_setting(
             &mut runtime,
             project,
-            ProjectAction::AddMilestone {
+            crate::SettingAction::AddMilestone {
                 node: Accessible::Item("magic-item".to_string()),
                 unlocked: true,
             },
         );
-        dispatch_project(
+        dispatch_setting(
             &mut runtime,
             project,
-            ProjectAction::AddMilestone {
+            crate::SettingAction::AddMilestone {
                 node: Accessible::Recipe("steel-plate".to_string()),
                 unlocked: false,
             },
@@ -3339,7 +3273,16 @@ mod tests {
         runtime.set_active_context(Some("test-context".to_string()));
         let project = new_project(&mut runtime);
 
-        assert!(runtime.set_default_milestones(project).unwrap().changed);
+        assert!(
+            runtime
+                .dispatch(AppMessage::Settings {
+                    project,
+                    target: None,
+                    action: crate::SettingAction::SetDefaultMilestones
+                })
+                .unwrap()
+                .changed
+        );
         let owner = runtime.state.read_project(project).unwrap();
         let milestones = owner.setting::<fields::Milestones>().unwrap();
         let nodes: Vec<Accessible> = milestones
@@ -3361,10 +3304,10 @@ mod tests {
         assert!(milestones.iter().all(|m| m.unlocked));
 
         // 锁定科技瓶里程碑 → 该物品剪枝（不可达）。
-        dispatch_project(
+        dispatch_setting(
             &mut runtime,
             project,
-            ProjectAction::SetMilestoneUnlocked {
+            crate::SettingAction::SetMilestoneUnlocked {
                 node: Accessible::Item("automation-science-pack".to_string()),
                 unlocked: false,
             },
@@ -3374,10 +3317,10 @@ mod tests {
         assert!(result.is_item_accessible("chemical-science-pack"));
 
         // 移除里程碑 → 列表恢复。
-        dispatch_project(
+        dispatch_setting(
             &mut runtime,
             project,
-            ProjectAction::RemoveMilestone {
+            crate::SettingAction::RemoveMilestone {
                 node: Accessible::Item("automation-science-pack".to_string()),
             },
         );
@@ -3388,9 +3331,6 @@ mod tests {
     /// 默认里程碑必须走完整 dispatch 管线：revision 递增 + 标记脏 + 落盘 +
     /// 重解项目内全部工厂（里程碑是可达性级别的设置）。
     ///
-    /// 历史缺陷：该操作曾是 Tauri 命令直接调用 `RuntimeState::replace_milestones`，
-    /// 只改内存、不递增 revision、不落盘、不重解——前端只能手写补偿逻辑
-    /// （清可达性缓存 + 重取里程碑），求解结果仍是陈旧的。
     #[test]
     fn default_milestones_message_persists_and_recomputes() {
         let mut runtime = Runtime::new();
@@ -3429,9 +3369,10 @@ mod tests {
         let revision = runtime.state.revision();
 
         let result = runtime
-            .dispatch(AppMessage::Project {
+            .dispatch(AppMessage::Settings {
+                target: None,
                 project,
-                action: ProjectAction::SetDefaultMilestones,
+                action: crate::SettingAction::SetDefaultMilestones,
             })
             .unwrap();
 
@@ -3456,9 +3397,10 @@ mod tests {
 
         // 幂等：同样的默认集合再发一次 → 无变化、无副作用命令。
         let again = runtime
-            .dispatch(AppMessage::Project {
+            .dispatch(AppMessage::Settings {
+                target: None,
                 project,
-                action: ProjectAction::SetDefaultMilestones,
+                action: crate::SettingAction::SetDefaultMilestones,
             })
             .unwrap();
         assert!(!again.changed, "集合未变不应报 changed");
@@ -3468,26 +3410,28 @@ mod tests {
         let mut bare = Runtime::new();
         let bare_project = new_project(&mut bare);
         assert!(matches!(
-            bare.dispatch(AppMessage::Project {
+            bare.dispatch(AppMessage::Settings {
+                target: None,
                 project: bare_project,
-                action: ProjectAction::SetDefaultMilestones,
+                action: crate::SettingAction::SetDefaultMilestones,
             }),
             Err(RuntimeError::DataNotLoaded)
         ));
 
         // 绕过 Runtime 直接喂 reducer 时应报错，而不是静默成功。
         assert!(matches!(
-            bare.state().clone().dispatch(AppMessage::Project {
+            bare.state().clone().dispatch(AppMessage::Settings {
+                target: None,
                 project: bare_project,
-                action: ProjectAction::SetDefaultMilestones,
+                action: crate::SettingAction::SetDefaultMilestones,
             }),
             Err(RuntimeError::InvalidOperation(_))
         ));
     }
 
-    /// 「使用最佳插件」是**项目级**批量操作：每个插件类别取 tier 最高的插件
+    /// 「使用最佳插件」的项目默认值：每个插件类别取 tier 最高的插件
     /// （并列取名字最小者，保证确定性），按当前可达性过滤，整体替换
-    /// `planning.enumerate_modules`，并走 finish（revision/落盘/重解全部工厂）。
+    /// `planning.enumerate_modules`，并推进规划版本与持久化，不触发无关的手工重解。
     ///
     /// 品质语义：显式 quality 优先；`None` = 项目品质上限（未设置时 normal），
     /// 而不是某个工厂的主品质——旧签名把 factory/mechanic 塞进项目级设置里。
@@ -3541,10 +3485,10 @@ mod tests {
             "speed-module-3-zeta",
             "prod-module-1",
         ] {
-            dispatch_project(
+            dispatch_setting(
                 &mut runtime,
                 project,
-                ProjectAction::AddMilestone {
+                crate::SettingAction::AddMilestone {
                     node: Accessible::Item(name.to_string()),
                     unlocked: true,
                 },
@@ -3556,9 +3500,10 @@ mod tests {
             let owner = runtime.state.read_project(project).unwrap();
             owner.setting::<fields::MajorQuality>().unwrap().clone()
         };
-        let use_best = |quality: String| AppMessage::Project {
+        let use_best = |quality: String| AppMessage::Settings {
+            target: None,
             project,
-            action: ProjectAction::Planning(PlanningAction::UseBestModules { quality }),
+            action: crate::SettingAction::Planning(PlanningAction::UseBestModules { quality }),
         };
 
         let result = runtime
@@ -3593,13 +3538,17 @@ mod tests {
             result.commands
         );
         assert!(
-            result.commands.contains(&RuntimeCommand::Recompute {
-                project,
-                target: factory.into()
-            }),
-            "枚举列表变化必须重解：{:?}",
+            !result
+                .commands
+                .iter()
+                .any(|op| matches!(op, RuntimeCommand::Recompute { .. })),
+            "只改枚举列表不应触发手工重解：{:?}",
             result.commands
         );
+
+        let view = runtime.state().read_scope(project, factory.into()).unwrap();
+        assert_eq!(view.planning_version(), result.revision);
+        assert!(view.solve_version() < result.revision);
 
         // 幂等：同一仓库 + 同一品质 → 集合不变 → 无变化、无副作用命令。
         let again = runtime
@@ -3610,11 +3559,12 @@ mod tests {
 
         // 换工厂主品质（GUI 的品质来源）→ 枚举列表按新品质重写。
         runtime
-            .dispatch(AppMessage::Project {
+            .dispatch(AppMessage::Settings {
+                target: None,
                 project,
-                action: crate::message::ProjectAction::SetMajorQuality {
-                    quality: "rare".to_string(),
-                },
+                action: crate::SettingAction::replace::<crate::settings::fields::MajorQuality>(
+                    "rare".to_string(),
+                ),
             })
             .unwrap();
         assert_eq!(project_quality(&runtime), "rare");
@@ -3631,12 +3581,12 @@ mod tests {
 
         // **不做品质推断**：项目品质上限只在别处使用，不得影响本操作
         // （品质解锁 ≠ 可大规模量产，所以不能拿「上限」当默认）。
-        dispatch_project(
+        dispatch_setting(
             &mut runtime,
             project,
-            ProjectAction::SetQualityLimit {
-                quality: Some("epic".to_string()),
-            },
+            crate::SettingAction::replace::<crate::settings::fields::QualityLimit>(Some(
+                "epic".to_string(),
+            )),
         );
         runtime
             .dispatch(use_best(project_quality(&runtime)))
@@ -3663,9 +3613,10 @@ mod tests {
         let mut bare = Runtime::new();
         let bare_project = new_project(&mut bare);
         assert!(matches!(
-            bare.dispatch(AppMessage::Project {
+            bare.dispatch(AppMessage::Settings {
+                target: None,
                 project: bare_project,
-                action: ProjectAction::Planning(PlanningAction::UseBestModules {
+                action: crate::SettingAction::Planning(PlanningAction::UseBestModules {
                     quality: "normal".to_string(),
                 }),
             }),
@@ -3673,9 +3624,10 @@ mod tests {
         ));
         // 绕过 Runtime 直接喂 reducer 时报错（reducer 拿不到 store）。
         assert!(matches!(
-            bare.state().clone().dispatch(AppMessage::Project {
+            bare.state().clone().dispatch(AppMessage::Settings {
+                target: None,
                 project: bare_project,
-                action: ProjectAction::Planning(PlanningAction::UseBestModules {
+                action: crate::SettingAction::Planning(PlanningAction::UseBestModules {
                     quality: "normal".to_string(),
                 }),
             }),
@@ -3710,18 +3662,19 @@ mod tests {
         );
         runtime.set_active_context(Some("test-context".to_string()));
         let project = new_project(&mut runtime);
-        dispatch_project(
+        dispatch_setting(
             &mut runtime,
             project,
-            ProjectAction::AddMilestone {
+            crate::SettingAction::AddMilestone {
                 node: Accessible::Item("speed-module-1".to_string()),
                 unlocked: true,
             },
         );
 
-        let use_best = |quality: &str| AppMessage::Project {
+        let use_best = |quality: &str| AppMessage::Settings {
+            target: None,
             project,
-            action: ProjectAction::Planning(PlanningAction::UseBestModules {
+            action: crate::SettingAction::Planning(PlanningAction::UseBestModules {
                 quality: quality.to_string(),
             }),
         };
@@ -3748,12 +3701,12 @@ mod tests {
         );
 
         // 项目品质上限与本操作无关：即使上限更高也不改变结果。
-        dispatch_project(
+        dispatch_setting(
             &mut runtime,
             project,
-            ProjectAction::SetQualityLimit {
-                quality: Some("rare".to_string()),
-            },
+            crate::SettingAction::replace::<crate::settings::fields::QualityLimit>(Some(
+                "rare".to_string(),
+            )),
         );
         runtime.dispatch(use_best("normal")).unwrap();
         assert_eq!(
@@ -3961,10 +3914,10 @@ mod tests {
         let mut runtime = load_runtime();
         let project = new_project(&mut runtime);
         // 此测试只验证供给语义，显式解锁合成仓库中没有制造来源的机器。
-        dispatch_project(
+        dispatch_setting(
             &mut runtime,
             project,
-            ProjectAction::AddMilestone {
+            crate::SettingAction::AddMilestone {
                 node: Accessible::Entity("assembling-machine-1".to_string()),
                 unlocked: true,
             },
@@ -4069,10 +4022,10 @@ mod tests {
     fn auto_plan_command_forces_strict_source_end_to_end() {
         let mut runtime = load_runtime();
         let project = new_project(&mut runtime);
-        dispatch_project(
+        dispatch_setting(
             &mut runtime,
             project,
-            ProjectAction::AddMilestone {
+            crate::SettingAction::AddMilestone {
                 node: Accessible::Entity("assembling-machine-1".to_string()),
                 unlocked: true,
             },
@@ -4151,10 +4104,10 @@ mod tests {
     fn auto_plan_progress_covers_full_model_and_writeback_verification() {
         let mut runtime = load_runtime();
         let project = new_project(&mut runtime);
-        dispatch_project(
+        dispatch_setting(
             &mut runtime,
             project,
-            ProjectAction::AddMilestone {
+            crate::SettingAction::AddMilestone {
                 node: Accessible::Entity("assembling-machine-1".into()),
                 unlocked: true,
             },
@@ -4451,10 +4404,11 @@ mod tests {
 
         // 项目规划偏好变化：参与自动规划枚举 → 不匹配。
         runtime
-            .dispatch(AppMessage::Project {
+            .dispatch(AppMessage::Settings {
+                target: None,
                 project,
-                action: ProjectAction::Planning(
-                    crate::message::PlanningAction::SetAlternativeCount { count: 9 },
+                action: crate::SettingAction::replace::<crate::settings::fields::AlternativeCount>(
+                    9,
                 ),
             })
             .unwrap();
@@ -4627,10 +4581,10 @@ mod tests {
         let mut runtime = load_productivity_runtime();
         let project = new_project(&mut runtime);
         // 全可达，让两个无限产能科技都可达（等级 1）。
-        dispatch_project(
+        dispatch_setting(
             &mut runtime,
             project,
-            ProjectAction::SetAllAccessible { enabled: true },
+            crate::SettingAction::replace::<crate::settings::fields::AllAccessible>(true),
         );
 
         let view = runtime.project_productivity(project).unwrap();
@@ -4649,10 +4603,10 @@ mod tests {
         assert_eq!(steel.source, "auto");
 
         // 2.b：用户把 mining-prod 研究到 50 级 → 最终采矿 = 0.1×50 = 5.0。
-        dispatch_project(
+        dispatch_setting(
             &mut runtime,
             project,
-            ProjectAction::SetInfiniteTechLevel {
+            crate::SettingAction::SetInfiniteTechLevel {
                 level: InfiniteTechLevel {
                     tech: "mining-prod".to_string(),
                     level: 50,
@@ -4669,10 +4623,10 @@ mod tests {
         );
 
         // 2.a：用户把 steel-plate 的产能固定为 0.5 → source=user，替换自动 0.1。
-        dispatch_project(
+        dispatch_setting(
             &mut runtime,
             project,
-            ProjectAction::SetRecipeProductivity {
+            crate::SettingAction::SetRecipeProductivity {
                 productivity: RecipeProductivity {
                     recipe: "steel-plate".to_string(),
                     productivity: 0.5,
@@ -4689,10 +4643,10 @@ mod tests {
         assert_eq!(steel.source, "user");
 
         // 2.c：忽略产能 → 自动采矿 0；但用户 2.b 等级仍生效（采矿 5.0）。
-        dispatch_project(
+        dispatch_setting(
             &mut runtime,
             project,
-            ProjectAction::SetIgnoreProductivity { ignore: true },
+            crate::SettingAction::replace::<crate::settings::fields::IgnoreProductivity>(true),
         );
         let view = runtime.project_productivity(project).unwrap();
         assert!((view.auto_mining - 0.0).abs() < 1e-9, "忽略时自动采矿应 0");
@@ -4974,42 +4928,47 @@ mod tests {
     fn message_accessibility_guard_targets_only_relevant_actions() {
         use crate::message::ApplicationAction;
         let project = ProjectId(1);
-        let proj = |action| AppMessage::Project { project, action };
+        let proj = |action| AppMessage::Settings {
+            project,
+            target: None,
+            action,
+        };
         // 相关 → true
         assert!(message_affects_accessibility(&proj(
-            ProjectAction::SetAllAccessible { enabled: true }
+            crate::SettingAction::replace::<crate::settings::fields::AllAccessible>(true)
         )));
         assert!(message_affects_accessibility(&proj(
-            ProjectAction::AddMilestone {
+            crate::SettingAction::AddMilestone {
                 node: Accessible::Item("x".to_string()),
                 unlocked: true,
             }
         )));
         assert!(message_affects_accessibility(&proj(
-            ProjectAction::SetMilestoneUnlocked {
+            crate::SettingAction::SetMilestoneUnlocked {
                 node: Accessible::Item("x".to_string()),
                 unlocked: false,
             }
         )));
         assert!(message_affects_accessibility(&proj(
-            ProjectAction::RemoveMilestone {
+            crate::SettingAction::RemoveMilestone {
                 node: Accessible::Item("x".to_string()),
             }
         )));
-        assert!(message_affects_accessibility(&proj(
-            ProjectAction::SetContext {
-                context: Some("c".to_string()),
+        assert!(message_affects_accessibility(&AppMessage::Project {
+            project,
+            action: ProjectAction::SetContext {
+                context: Some("c".to_string())
             }
-        )));
+        }));
         assert!(message_affects_accessibility(&AppMessage::Application(
             ApplicationAction::LoadCachedContext
         )));
         // 无关 → false
         assert!(!message_affects_accessibility(&proj(
-            ProjectAction::SetMiningProductivity { productivity: 1.0 }
+            crate::SettingAction::replace::<crate::settings::fields::MiningProductivity>(1.0)
         )));
         assert!(!message_affects_accessibility(&proj(
-            ProjectAction::SetRecipeProductivity {
+            crate::SettingAction::SetRecipeProductivity {
                 productivity: RecipeProductivity {
                     recipe: "iron-plate".to_string(),
                     productivity: 0.1,
@@ -5062,7 +5021,13 @@ mod tests {
 
         let now = std::time::Instant::now;
         let t = now();
-        runtime.set_default_milestones(project).unwrap();
+        runtime
+            .dispatch(AppMessage::Settings {
+                project,
+                target: None,
+                action: crate::SettingAction::SetDefaultMilestones,
+            })
+            .unwrap();
         eprintln!(
             "[py] set_default_milestones: {} ms",
             t.elapsed().as_millis()

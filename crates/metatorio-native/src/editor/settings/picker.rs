@@ -1,6 +1,6 @@
 use super::super::catalog::Search;
 use super::{
-    Key, ProjectAction as Edit, ResolvedSettings, Ui,
+    Key, ResolvedSettings, SettingAction as Edit, Ui,
     controls::{Amount, Number, title},
 };
 use metatorio_core::{Accessible, IdWithQuality};

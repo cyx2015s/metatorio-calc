@@ -2,7 +2,7 @@
 //! of a recipe. Only one name is live for this force.
 use metatorio_data::profile::{context_id, prepare};
 use metatorio_runtime::{
-    AppMessage, FactoryId, ProjectAction, ProjectId, Runtime, UniverseId,
+    AppMessage, FactoryId, ProjectId, Runtime, SettingAction, UniverseId,
     analysis::AnalysisScope::{Factory, Universe},
     productivity_view,
 };
@@ -45,9 +45,10 @@ fn inferred_productivity_tracks_live_variants_but_saved_overrides_remain_removab
             (historical.source.as_str(), historical.value),
             ("user", 2.0)
         );
-        rt.dispatch(AppMessage::Project {
+        rt.dispatch(AppMessage::Settings {
             project,
-            action: ProjectAction::RemoveRecipeProductivity {
+            target: None,
+            action: SettingAction::RemoveRecipeProductivity {
                 recipe: old.to_owned(),
             },
         })

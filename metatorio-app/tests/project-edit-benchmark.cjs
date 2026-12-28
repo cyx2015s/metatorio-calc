@@ -14,9 +14,9 @@ withBrowser({port:5223},async(browser,url)=>{
     window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
       if(command==='dispatch'){
         const action=args.message.action.action;
-        const edit=action['set-value'];
+        const edit=window.__projectSetting(args.message)?.['set-value'];
         if(edit)p.settings[edit.field]=edit.value;
-        if(action['set-name'])p.name=action['set-name'].name;
+        if(args.message.scope==='project' && action['set-name'])p.name=action['set-name'].name;
         return {revision:++revision,changed:true,created:{},commands:[],history:{can_undo:true,can_redo:false}};
       }
       return invoke(command,args);

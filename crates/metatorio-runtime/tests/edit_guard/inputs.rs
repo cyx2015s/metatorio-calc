@@ -134,11 +134,9 @@ fn rapid_edits_are_independent_but_do_not_cross_an_undo_or_a_unit_change() {
         stale(&mut r, &guard, msg.clone());
     }
     let guard = r.edit_guard(P).unwrap();
-    r.dispatch(project(
+    r.dispatch(defaults(
         P,
-        ProjectAction::SetTimeScale {
-            time_scale: TimeScale::Minutes,
-        },
+        SettingAction::replace::<settings::fields::TimeScale>(TimeScale::Minutes),
     ))
     .unwrap();
     r.undo().unwrap();

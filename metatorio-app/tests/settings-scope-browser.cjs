@@ -73,7 +73,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
         status: {status: 'solved', cost: 0, mechanics: [], flows: [] },
       };
       const message = args?.message;
-      if (cmd !== 'dispatch' || !['project', 'settings', 'inspection', 'history'].includes(message?.scope)) return base(cmd, args);
+      if (cmd !== 'dispatch') return base(cmd, args);
+      const action = message.action?.action;
+      const ownership = message.scope === 'edit' && (action['localize-settings'] || action['inherit-settings']);
+      if (!ownership && !['settings', 'inspection', 'history'].includes(message.scope)) return base(cmd, args);
       probe.writes.push(structuredClone(args));
       const next = probe.next;
       probe.next = null;
@@ -104,6 +107,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   const active = () => page.locator('.scale-btn[aria-pressed=true]').innerText();
   const settings = (target, action) => ({ scope: 'settings', action: { project: 1, target, action } });
   const factory = action => settings({ factory: 2 }, action);
+  const ownership = (target, action) => ({ scope: 'edit', action: { project: 1, target, action } });
   // Let the composition key bubble through the dialog, backdrop and global shortcuts.
   const compose = async (input, key, modifiers = {}) => {
     const unhandled = await input.evaluate((el, init) => el.dispatchEvent(new KeyboardEvent('keydown', {
@@ -157,7 +161,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
     assert.notEqual(after.keys[scope][1], before.keys[scope][1]);
   }
   await write({ settings: { time_scale: 'seconds' } }, () => scale.selectOption('seconds'),
-    { scope: 'project', action: { project: 1, action: { 'set-value': { field: 'time_scale', value: 'seconds' } } } });
+    settings(null, { 'set-value': { field: 'time_scale', value: 'seconds' } }));
   assert.equal(await active(), '/h');
   assert.equal(await scale.inputValue(), 'seconds');
   assert.equal(await page.locator('#quality-limit').inputValue(), 'legendary');
@@ -210,24 +214,26 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   await choose('机器偏好');
   const fields = ['solver', 'machine_preferences'];
   const copied = [...local, { field: 'solver', value: 'highs' }, { field: 'machine_preferences', value: [] }];
-  await write({ local: copied }, () => button('复制当前值 (2)').click(), factory({ localize: { fields } }));
+  await write({ local: copied }, () => button('复制当前值 (2)').click(),
+    ownership({ factory: 2 }, { 'localize-settings': { fields } }));
   await choose('线性规划后端');
   await choose('机器偏好');
-  await write({ local }, () => button('恢复继承 (2)').click(), factory({ inherit: { fields } }));
+  await write({ local }, () => button('恢复继承 (2)').click(),
+    ownership({ factory: 2 }, { 'inherit-settings': { fields } }));
   await page.setViewportSize({ width: 1420, height: 880 });
   await page.locator('summary').filter({ hasText: '管理继承' }).click();
 
   const edited = local.map(o => o.field === 'time_scale' ? { ...o, value: 'minutes' } : o);
   await write({ local: edited }, () => scale.selectOption('minutes'),
-    factory({ set: { 'set-value': { field: 'time_scale', value: 'minutes' } } }));
+    factory({ 'set-value': { field: 'time_scale', value: 'minutes' } }));
   assert.equal(await active(), '/m');
   const marks = [...edited, { field: 'milestones', value: [] }];
-  await write({ local: marks }, () => button('设置默认里程碑').click(), factory({ set: 'set-default-milestones' }));
+  await write({ local: marks }, () => button('设置默认里程碑').click(), factory('set-default-milestones'));
   await button('编辑规划偏好…').click();
   const prefs = page.locator('.prefs-modal');
   const preserve = prefs.getByLabel('保留已有机制', { exact: true });
   await write({ reject: '拒绝保存该工厂的偏好' }, () => preserve.click(),
-    factory({ set: { 'set-value': { field: 'preserve_existing_mechanics', value: true } } }));
+    factory({ 'set-value': { field: 'preserve_existing_mechanics', value: true } }));
   assert.equal(await preserve.isChecked(), false);
   const setCount = async value => {
     const local = [...marks, { field: 'alternative_count', value }];
@@ -235,7 +241,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
       const count = prefs.locator('#alt-count');
       await count.fill(String(value));
       await count.blur();
-    }, factory({ set: { 'set-value': { field: 'alternative_count', value } } }));
+    }, factory({ 'set-value': { field: 'alternative_count', value } }));
     return local;
   };
   await setCount(2);
@@ -245,7 +251,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   assert.equal(await scale.inputValue(), 'seconds');
   // A production shortcut showing an override must never rewrite the default.
   await write({ local: [...local, ...prefsLocal.slice(local.length)] }, () => button('/h').click(),
-    factory({ set: { 'set-value': { field: 'time_scale', value: 'hours' } } }));
+    factory({ 'set-value': { field: 'time_scale', value: 'hours' } }));
   assert.equal(await scale.inputValue(), 'seconds');
 
   await button('当前工厂').click();
@@ -294,7 +300,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   }), ['scope-9', 'mark-9', 9]);
   assert.equal(await scale.inputValue(), 'minutes');
   await write({ universe: [{ field: 'time_scale', value: 'hours' }] }, () => scale.selectOption('hours'),
-    settings({ universe: 9 }, { set: { 'set-value': { field: 'time_scale', value: 'hours' } } }));
+    settings({ universe: 9 }, { 'set-value': { field: 'time_scale', value: 'hours' } }));
   assert.equal(await active(), '/h');
 
   // Selecting a word must not execute the highlighted universe setting.
@@ -310,8 +316,23 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   assert.deepEqual(await page.evaluate(() => window.probe.writes), []);
   assert.equal(await active(), '/h');
   await write({ universe: [{ field: 'time_scale', value: 'minutes' }] }, () => query.press('Enter'),
-    settings({ universe: 9 }, { set: { 'set-value': { field: 'time_scale', value: 'minutes' } } }));
+    settings({ universe: 9 }, { 'set-value': { field: 'time_scale', value: 'minutes' } }));
   await palette.waitFor({ state: 'detached' });
+  assert.equal(await active(), '/m');
+  // An edit creates a local list. Dropping that list is an operation on the
+  // universe itself, and must leave the separate time-scale override alone.
+  const module = { id: 'speed-module-3', quality: 'rare' };
+  const minutes = [{ field: 'time_scale', value: 'minutes' }];
+  await write({ universe: [...minutes, { field: 'enumerate_modules', value: [module] }] },
+    () => page.evaluate(m => window.probe.runtime.addEnumeratedModule(m.id, m.quality), module),
+    settings({ universe: 9 }, { planning: { 'add-enumerated-module': { module } } }));
+  const modules = () => page.evaluate(() => window.probe.runtime.selectedProject.planning.enumerate_modules);
+  assert.deepEqual(await modules(), [module]);
+  await page.locator('summary').filter({ hasText: '管理继承' }).click();
+  await choose('枚举插件');
+  await write({ universe: minutes }, () => button('恢复继承 (1)').click(),
+    ownership({ universe: 9 }, { 'inherit-settings': { fields: ['enumerate_modules'] } }));
+  assert.deepEqual(await modules(), []);
   assert.equal(await active(), '/m');
   await button('项目默认').click();
   assert.equal(await scale.inputValue(), 'seconds');

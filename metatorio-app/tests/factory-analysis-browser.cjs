@@ -93,8 +93,9 @@ withBrowser({
           callbacks.get(args.handler)({payload:advance()});
         };
       }
-      if (cmd === 'dispatch' && args.message.action.action?.['set-value']?.field === 'ignore_surface_conditions') {
-        project.planning.ignore_surface_conditions = args.message.action.action['set-value'].value;
+      const setting = cmd === 'dispatch' && window.__projectSetting(args.message)?.['set-value'];
+      if (setting?.field === 'ignore_surface_conditions') {
+        project.planning.ignore_surface_conditions = setting.value;
         return committed();
       }
       if (cmd === 'dispatch' && args.message.action.action?.['set-budgets']) {

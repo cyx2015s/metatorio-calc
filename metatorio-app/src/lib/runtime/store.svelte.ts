@@ -101,6 +101,7 @@ import type {
   ProjectId,
   ProjectDocument,
   ProjectAction,
+  SettingAction,
   SolveAction,
   SolveResult,
   RuntimeDiagnostic,
@@ -1370,7 +1371,7 @@ class RuntimeStore {
       return;
     }
     const { project, action } = message.action;
-    if (project !== owner.project || typeof action === "string") return;
+    if (project !== owner.project) return;
     if ("add-factory" in action || "clone-factory" in action) {
       const id = result.created.factories[0];
       if (this.selectedProject?.factories.some(f => f.id === id)) await this.selectFactory(id);
@@ -1578,29 +1579,27 @@ class RuntimeStore {
     this.reloadEditorReads();
   }
 
-  /** Shortcuts on the production line follow the displayed field's source.
-   * A setting control in the project editor always edits the project. */
+  /** A production shortcut follows an existing override even in project mode.
+   * Otherwise, both shortcuts and the settings editor use the selected owner. */
   shortcutTarget(field: SettingKey) {
     return this.selectedScope?.overrides?.some(o => o.field === field)
       ? this.selectedTarget : this.settingsOwner.target;
   }
 
-  setSetting(action: ProjectAction, expected = this.captureEdit(this.requireProject()),
+  setSetting(action: SettingAction, expected = this.captureEdit(this.requireProject()),
              target = this.settingsOwner.target): Promise<DispatchResult> {
     const project = expected.project;
-    return this.send(target
-      ? { scope: "settings", action: { project, target, action: { set: action } } }
-      : { scope: "project", action: { project, action } }, expected);
+    return this.send({ scope: "settings", action: { project, target, action } }, expected);
   }
 
   async changeInheritance(fields: SettingKey[], inherit: boolean, expected: EditGuard, owner: typeof this.settingsOwner) {
     const { target, project } = this.settingsOwner;
     if (!target || owner !== this.settingsOwner || project !== expected.project) throw Error("工厂已切换，请重新选择设置。");
-    const action = inherit ? { inherit: { fields } } : { localize: { fields } };
-    return this.send({ scope: "settings", action: { project, target, action } }, expected);
+    const action = inherit ? { "inherit-settings": { fields } } : { "localize-settings": { fields } };
+    return this.send({ scope: "edit", action: { project, target, action } }, expected);
   }
 
-  private async sendSetting(action: ProjectAction, expected?: EditGuard): Promise<void> {
+  private async sendSetting(action: SettingAction, expected?: EditGuard): Promise<void> {
     await this.setSetting(action, expected);
   }
 
@@ -1787,7 +1786,7 @@ class RuntimeStore {
     }, scope);
   }
 
-  // ── 自动规划偏好（项目级全局） ──────────────────────────────────
+  // ── 自动规划偏好（项目默认或本厂覆盖） ───────────────────────────
 
   private planningMessage(action: PlanningAction): Promise<void> {
     return this.sendSetting({ planning: action });
@@ -1825,12 +1824,8 @@ class RuntimeStore {
   /**
    * 使用最佳插件：用「每个插件类别中 tier 最高的插件」整体替换枚举插件列表。
    *
-   * 走一条项目级消息而不是前端编排（旧实现是 `best_modules` 只读命令 +
-   * 可达性过滤 + 逐条 add/remove 消息，N 次 dispatch）：后端解析最佳集合、
-   * 按可达性过滤并统一 finish（递增 revision、落盘、重解全部工厂）。
-   *
-   * `quality` 必须由调用方给出，后端不做推断——品质是特殊维度，「解锁某品质」
-   * 不等于「能大规模量产该品质的插件」。界面按钮传当前工厂的主品质。
+   * 一次设置编辑替换所选范围内的列表。后端根据该范围的可达性筛选并统一提交。
+   * 调用方需明确指定品质，解锁某个品质不代表已经能量产相应插件。
    */
   async applyBestModules(quality: string): Promise<void> {
     await this.planningMessage({ "use-best-modules": { quality } });

@@ -170,11 +170,12 @@ fn pinned_plans_tolerate_sibling_edits_but_keep_the_full_source_check() {
     let mut r = runtime();
     // Persist the legacy shared limit first. The first numerical edit of
     // that old document legitimately writes the shared setting.
-    r.dispatch(AppMessage::Project {
+    r.dispatch(AppMessage::Settings {
+        target: None,
         project: P,
-        action: ProjectAction::SetQualityLimit {
-            quality: Some("rare".into()),
-        },
+        action: crate::SettingAction::replace::<crate::settings::fields::QualityLimit>(Some(
+            "rare".into(),
+        )),
     })
     .unwrap();
     let factory = r.factory_task(P, F).unwrap().resolve().unwrap();

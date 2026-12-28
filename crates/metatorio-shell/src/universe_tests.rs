@@ -257,6 +257,7 @@ async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_l
 }
 #[test]
 fn quality_limit_covers_ordinary_expressions_and_universe_sources() {
+    use metatorio_runtime::{AppMessage, SettingAction, settings::fields};
     for universe in [false, true] {
         let mut doc = scenario();
         let project = &mut doc.projects[0];
@@ -271,9 +272,10 @@ fn quality_limit_covers_ordinary_expressions_and_universe_sources() {
         let mut runtime = concrete.state.runtime.lock().unwrap();
         // The quality check runs in the edit itself, without host commands.
         runtime
-            .dispatch(metatorio_runtime::AppMessage::Project {
+            .dispatch(AppMessage::Settings {
                 project: ProjectId(1),
-                action: metatorio_runtime::ProjectAction::SetQualityLimit { quality: None },
+                target: None,
+                action: SettingAction::replace::<fields::QualityLimit>(None),
             })
             .unwrap();
         assert_eq!(
@@ -281,7 +283,7 @@ fn quality_limit_covers_ordinary_expressions_and_universe_sources() {
                 .state()
                 .read_project(ProjectId(1))
                 .unwrap()
-                .setting::<metatorio_runtime::settings::fields::QualityLimit>()
+                .setting::<fields::QualityLimit>()
                 .unwrap()
                 .as_deref(),
             Some("rare")

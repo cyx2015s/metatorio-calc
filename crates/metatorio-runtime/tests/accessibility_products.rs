@@ -42,9 +42,10 @@ fn cached_accessibility_tracks_product_dependencies_after_milestone_changes_and_
     };
     check(&runtime, true, true, true);
     runtime
-        .dispatch(AppMessage::Project {
+        .dispatch(AppMessage::Settings {
             project,
-            action: ProjectAction::AddMilestone {
+            target: None,
+            action: SettingAction::AddMilestone {
                 node: Accessible::Item("fuel".into()),
                 unlocked: false,
             },
@@ -60,17 +61,19 @@ fn cached_accessibility_tracks_product_dependencies_after_milestone_changes_and_
         .unwrap();
     check(&runtime, false, true, false);
     runtime
-        .dispatch(AppMessage::Project {
+        .dispatch(AppMessage::Settings {
             project,
-            action: ProjectAction::RemoveMilestone {
+            target: None,
+            action: SettingAction::RemoveMilestone {
                 node: Accessible::Item("fuel".into()),
             },
         })
         .unwrap();
     runtime
-        .dispatch(AppMessage::Project {
+        .dispatch(AppMessage::Settings {
             project,
-            action: ProjectAction::AddMilestone {
+            target: None,
+            action: SettingAction::AddMilestone {
                 node: Accessible::Planet("nauvis".into()),
                 unlocked: false,
             },

@@ -51,27 +51,28 @@ fn setup() -> Runtime {
     let mut r = Runtime::from_document(doc).unwrap();
     r.install_context("game".into(), game());
     for Milestone { node, unlocked } in milestones {
-        r.dispatch(AppMessage::Project {
+        r.dispatch(AppMessage::Settings {
             project: P,
-            action: ProjectAction::AddMilestone { node, unlocked },
+            target: None,
+            action: SettingAction::AddMilestone { node, unlocked },
         })
         .unwrap();
     }
     r
 }
 fn major() -> AppMessage {
-    AppMessage::Project {
+    AppMessage::Settings {
         project: P,
-        action: ProjectAction::SetMajorQuality {
-            quality: "rare".into(),
-        },
+        target: None,
+        action: SettingAction::replace::<fields::MajorQuality>("rare".into()),
     }
 }
 #[cfg(feature = "highs")]
 fn prefer() -> AppMessage {
-    AppMessage::Project {
+    AppMessage::Settings {
         project: P,
-        action: ProjectAction::Planning(PlanningAction::AddMachinePreference {
+        target: None,
+        action: SettingAction::Planning(PlanningAction::AddMachinePreference {
             machine: q("assembler", "rare"),
         }),
     }
@@ -122,9 +123,10 @@ fn changed_ingredient_grade_is_seen_before_planning_and_after_replay() {
             panic!("rare ore must work")
         };
         assert!((cost - 13.307692307692307).abs() < 1e-8, "{cost}");
-        r.dispatch(AppMessage::Project {
+        r.dispatch(AppMessage::Settings {
             project: P,
-            action: ProjectAction::SetIgnoreProductivity { ignore: true },
+            target: None,
+            action: SettingAction::replace::<fields::IgnoreProductivity>(true),
         })
         .unwrap();
         let SolveStatus::Solved { cost: replay, .. } = r.solve_factory(P, F).unwrap().status else {
@@ -453,13 +455,13 @@ fn deleting_the_only_implicit_floor_invalidates_inheriting_peers_and_pending_pla
             assert_peers(&r, &redo, None, true);
             assert!(!a.current(&r));
             assert!(!b.current(&r));
-            let inherit = AppMessage::Settings {
-                project: P,
-                target: Scope::Factory(DETACHED),
-                action: SettingAction::Inherit {
+            let inherit = AppMessage::edit(
+                P,
+                DETACHED,
+                ScopeAction::InheritSettings {
                     fields: vec![fields::QualityLimit::KEY],
                 },
-            };
+            );
             assert_eq!(
                 r.check_edit(&guard, &inherit).unwrap_err().code,
                 "stale-edit"
@@ -534,13 +536,13 @@ fn offline_row_history_tracks_only_its_effective_quality_owner() {
                 original.export_document()
             );
             assert_peers(&r, &undo, (!local).then_some("rare"), !local);
-            let localize = AppMessage::Settings {
-                project: P,
-                target: Scope::Factory(F),
-                action: SettingAction::Localize {
+            let localize = AppMessage::edit(
+                P,
+                F,
+                ScopeAction::LocalizeSettings {
                     fields: vec![fields::QualityLimit::KEY],
                 },
-            };
+            );
             assert_eq!(r.check_edit(&guard, &localize).is_ok(), local);
             let redo = r
                 .dispatch(AppMessage::History(HistoryAction::Redo))
@@ -576,13 +578,13 @@ fn localize_freezes_only_the_visible_shared_ceiling() {
             }
             let key = fields::QualityLimit::KEY;
             let receipt = r
-                .dispatch(AppMessage::Settings {
-                    project: P,
+                .dispatch(AppMessage::edit(
+                    P,
                     target,
-                    action: SettingAction::Localize {
+                    ScopeAction::LocalizeSettings {
                         fields: vec![fields::TimeScale::KEY, key, key],
                     },
-                })
+                ))
                 .unwrap();
             assert!(receipt.changed);
             let scope = r.state().read_scope(P, target).unwrap();
@@ -604,18 +606,15 @@ fn display_edits_do_not_persist_an_implicit_floor_in_another_scope() {
         let original = &before.projects[0];
         let source = r.universe_snapshot_inputs(P, UniverseId(5)).unwrap();
         let key = fields::TimeScale::KEY;
-        for action in [
-            SettingAction::Localize { fields: vec![key] },
-            SettingAction::Set(Box::new(ProjectAction::SetTimeScale {
-                time_scale: TimeScale::Hours,
-            })),
-            SettingAction::Inherit { fields: vec![key] },
-        ] {
-            let edit = AppMessage::Settings {
+        for edit in [
+            AppMessage::edit(P, F, ScopeAction::LocalizeSettings { fields: vec![key] }),
+            AppMessage::Settings {
                 project: P,
-                target: Scope::Factory(F),
-                action,
-            };
+                target: Some(Scope::Factory(F)),
+                action: SettingAction::replace::<fields::TimeScale>(TimeScale::Hours),
+            },
+            AppMessage::edit(P, F, ScopeAction::InheritSettings { fields: vec![key] }),
+        ] {
             let guard = r.edit_guard(P).unwrap();
             let receipt = r.dispatch_checked(&guard, edit.clone()).unwrap();
             assert!(receipt.changed);
@@ -658,9 +657,10 @@ fn inspecting_an_old_quality_limit_matches_the_solve_and_never_repairs_the_file(
             }
         }
         assert_eq!(r.state().checkpoint(), before);
-        r.dispatch(AppMessage::Project {
+        r.dispatch(AppMessage::Settings {
             project: P,
-            action: ProjectAction::SetAllAccessible { enabled: true },
+            target: None,
+            action: SettingAction::replace::<fields::AllAccessible>(true),
         })
         .unwrap();
         assert_eq!(
@@ -709,10 +709,8 @@ fn comparing_quality_orders_uses_the_entire_chain() {
     };
     r.dispatch(AppMessage::Settings {
         project: P,
-        target,
-        action: SettingAction::Set(Box::new(ProjectAction::SetQualityLimit {
-            quality: Some("epic".into()),
-        })),
+        target: Some(target),
+        action: SettingAction::replace::<fields::QualityLimit>(Some("epic".into())),
     })
     .unwrap();
     let order = |a: &str, b: &str| {

@@ -105,15 +105,11 @@ fn list(edit: MechanicListAction) -> AppMessage {
     AppMessage::edit(P, F, ScopeAction::MechanicList(edit))
 }
 
-fn planning(count: usize) -> ProjectAction {
-    ProjectAction::Planning(PlanningAction::SetAlternativeCount { count })
-}
-
-fn settings(target: Scope, action: SettingAction) -> AppMessage {
+fn planning(target: Option<Scope>, count: usize) -> AppMessage {
     AppMessage::Settings {
         project: P,
         target,
-        action,
+        action: SettingAction::replace::<fields::AlternativeCount>(count),
     }
 }
 
@@ -211,31 +207,13 @@ fn trace() -> Result<Value, RuntimeError> {
     let fields = || vec![fields::AlternativeCount::KEY];
     step(
         "detach",
-        settings(
-            Scope::Factory(F),
-            SettingAction::Localize { fields: fields() },
-        ),
+        AppMessage::edit(P, F, ScopeAction::LocalizeSettings { fields: fields() }),
     );
-    step(
-        "default",
-        AppMessage::Project {
-            project: P,
-            action: planning(7),
-        },
-    );
-    step(
-        "local",
-        settings(
-            Scope::Universe(U),
-            SettingAction::Set(Box::new(planning(8))),
-        ),
-    );
+    step("default", planning(None, 7));
+    step("local", planning(Some(Scope::Universe(U)), 8));
     step(
         "inherit",
-        settings(
-            Scope::Factory(F),
-            SettingAction::Inherit { fields: fields() },
-        ),
+        AppMessage::edit(P, F, ScopeAction::InheritSettings { fields: fields() }),
     );
     step("undo-inherit", undo());
     step("redo-inherit", redo());
@@ -365,23 +343,19 @@ fn run(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
         s.dispatch(match i {
             0 => temperature(LOCAL, 219),
             1 => temperature(OTHER, 213),
-            2 => settings(
+            2 => AppMessage::edit(
+                P,
                 target,
-                SettingAction::Localize {
+                ScopeAction::LocalizeSettings {
                     fields: vec![fields::AlternativeCount::KEY],
                 },
             ),
-            3 => AppMessage::Project {
-                project: P,
-                action: planning(6),
-            },
-            4 => settings(
-                Scope::Universe(U),
-                SettingAction::Set(Box::new(planning(9))),
-            ),
-            _ => settings(
+            3 => planning(None, 6),
+            4 => planning(Some(Scope::Universe(U)), 9),
+            _ => AppMessage::edit(
+                P,
                 target,
-                SettingAction::Inherit {
+                ScopeAction::InheritSettings {
                     fields: vec![fields::AlternativeCount::KEY],
                 },
             ),
@@ -542,12 +516,8 @@ fn settings_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
         });
     };
     measure("set", edits, &|i| {
-        let action = planning(5 + i);
-        match i % 3 {
-            0 => AppMessage::Project { project: P, action },
-            1 => settings(Scope::Factory(F), SettingAction::Set(Box::new(action))),
-            _ => settings(Scope::Universe(U), SettingAction::Set(Box::new(action))),
-        }
+        let target = [None, Some(Scope::Factory(F)), Some(Scope::Universe(U))][i % 3];
+        planning(target, 5 + i)
     });
     // The log includes the current document in its 128 slots.
     let steps = edits.min(127);

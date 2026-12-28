@@ -3,8 +3,8 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     FactoryId, MechanicKind, ProjectId, UniverseId,
     analysis::AnalysisScope,
-    message::{AppMessage, ProjectAction},
-    settings::fields::ReactorNeighbours,
+    message::{AppMessage, SettingAction},
+    settings::fields::{self, ReactorNeighbours},
     solve::Runtime,
     state::read::{ReadContent, ReadScope},
 };
@@ -68,9 +68,10 @@ fn setup() -> (Runtime, ProjectId, FactoryId) {
     let (AnalysisScope::Factory(factory), _) = frame.scopes(project).next().unwrap() else {
         panic!("expected a starter factory");
     };
-    rt.dispatch(AppMessage::Project {
+    rt.dispatch(AppMessage::Settings {
         project,
-        action: ProjectAction::SetAllAccessible { enabled: true },
+        target: None,
+        action: SettingAction::replace::<fields::AllAccessible>(true),
     })
     .unwrap();
     (rt, project, factory)
@@ -101,7 +102,7 @@ fn hidden_neighbour_estimates_validate_persist_undo_and_invalidate_snapshots() {
     let snapshot = rt.solve_snapshot_inputs(p, f).unwrap();
     send(
         &mut rt,
-        json!({"scope":"project","action":{"project":p,"action":{"set-reactor-neighbours":{"estimates":{"r":5,"n":1}}}}}),
+        json!({"scope":"settings","action":{"project":p,"target":null,"action":{"set-value":{"field":"reactor_neighbours","value":{"r":5,"n":1}}}}}),
     );
     assert!(!snapshot.current(&rt));
     assert_eq!(
@@ -123,7 +124,9 @@ fn hidden_neighbour_estimates_validate_persist_undo_and_invalidate_snapshots() {
         rt.state().setting::<ReactorNeighbours>(p, None).unwrap()["r"],
         5
     );
-    let bad=serde_json::from_value(json!({"scope":"project","action":{"project":p,"action":{"set-reactor-neighbours":{"estimates":{"g":7}}}}})).unwrap();
+    let bad=serde_json::from_value(json!({"scope":"settings","action":{
+        "project":p,"target":null,"action":{"set-value":{"field":"reactor_neighbours","value":{"g":7}}}
+    }})).unwrap();
     assert!(rt.dispatch(bad).is_err());
     assert_eq!(
         rt.state().setting::<ReactorNeighbours>(p, None).unwrap()["r"],
@@ -134,11 +137,10 @@ fn hidden_neighbour_estimates_validate_persist_undo_and_invalidate_snapshots() {
 #[test]
 fn enumeration_uses_overridden_temperatures_and_major_quality() {
     let (mut rt, project, _) = setup();
-    rt.dispatch(AppMessage::Project {
+    rt.dispatch(AppMessage::Settings {
         project,
-        action: ProjectAction::SetReactorNeighbours {
-            estimates: [("r".into(), 5)].into(),
-        },
+        target: None,
+        action: SettingAction::replace::<ReactorNeighbours>([("r".into(), 5)].into()),
     })
     .unwrap();
 
@@ -245,7 +247,7 @@ fn universe_auto_plan_uses_fusion_and_inherits_project_estimates() {
     let (mut rt, p, _) = setup();
     send(
         &mut rt,
-        json!({"scope":"project","action":{"project":p,"action":{"set-reactor-neighbours":{"estimates":{"r":5}}}}}),
+        json!({"scope":"settings","action":{"project":p,"target":null,"action":{"set-value":{"field":"reactor_neighbours","value":{"r":5}}}}}),
     );
     send(
         &mut rt,

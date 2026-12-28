@@ -775,11 +775,10 @@ fn planned_support_replays_without_cutting_small_positive_amounts() {
         // as well. Selection above always uses the HiGHS planner.
         #[cfg(feature = "clarabel")]
         {
-            rt.dispatch(AppMessage::Project {
+            rt.dispatch(AppMessage::Settings {
                 project: PROJECT,
-                action: ProjectAction::SetSolver {
-                    solver: LpSolver::Clarabel,
-                },
+                target: None,
+                action: SettingAction::replace::<settings::fields::Solver>(LpSolver::Clarabel),
             })
             .unwrap();
             close(cost(&mut rt), 1.);

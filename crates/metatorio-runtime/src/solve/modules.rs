@@ -2,7 +2,7 @@
 //! Capture immutable inputs before a worker starts. Only the final assignment
 //! may hold the editor lock, and only while its dependencies still match.
 use super::*;
-use crate::{Diagnostic, SettingAction, SettingValue, analysis::AnalysisScope};
+use crate::{Diagnostic, SettingAction, analysis::AnalysisScope};
 
 pub struct BestModulesTask {
     inputs: SnapshotTask<ProjectSnapshot>,
@@ -23,20 +23,16 @@ impl Runtime {
         &self,
         message: &AppMessage,
     ) -> Option<Result<BestModulesTask, RuntimeError>> {
-        let (project, target, action) = match message {
-            AppMessage::Project { project, action } => (*project, None, action),
-            AppMessage::Settings {
-                project,
-                target,
-                action: SettingAction::Set(action),
-            } => (*project, Some(*target), action.as_ref()),
-            _ => return None,
-        };
-        let ProjectAction::Planning(PlanningAction::UseBestModules { quality }) = action else {
+        let AppMessage::Settings {
+            project,
+            target,
+            action: SettingAction::Planning(PlanningAction::UseBestModules { quality }),
+        } = message
+        else {
             return None;
         };
         Some(
-            self.capture_best_modules(project, target, quality.clone())
+            self.capture_best_modules(*project, *target, quality.clone())
                 .and_then(|task| {
                     crate::validate::validate_message(task.inputs.store(), message)?;
                     Ok(task)
@@ -44,7 +40,7 @@ impl Runtime {
         )
     }
 
-    pub(super) fn capture_best_modules(
+    fn capture_best_modules(
         &self,
         project: ProjectId,
         target: Option<AnalysisScope>,
@@ -101,20 +97,14 @@ impl PreparedBestModules {
         runtime.cache_accessibility_if_current(&self.inputs);
         let project = self.inputs.project;
         let store = &self.inputs.store;
-        match self.target {
-            Some(scope) => runtime.state.set_local_value(
+        runtime
+            .state
+            .assign_prepared::<crate::settings::fields::EnumerateModules>(
                 project,
-                scope,
-                SettingValue::new::<crate::settings::fields::EnumerateModules>(
-                    self.modules.clone(),
-                ),
-                store,
-            ),
-            None => runtime.state.replace_enumerated_modules_checked(
-                project,
+                self.target,
                 self.modules.clone(),
-                Some(store),
-            ),
-        }
+                store,
+                "使用最佳插件",
+            )
     }
 }

@@ -275,11 +275,10 @@ fn another_source(rt: &mut Runtime, key: DualVar) {
 }
 
 fn preserve_existing(rt: &mut Runtime) {
-    rt.dispatch(AppMessage::Project {
+    rt.dispatch(AppMessage::Settings {
         project: P,
-        action: ProjectAction::Planning(PlanningAction::SetPreserveExistingMechanics {
-            preserve: true,
-        }),
+        target: None,
+        action: SettingAction::replace::<settings::fields::PreserveExistingMechanics>(true),
     })
     .unwrap();
 }

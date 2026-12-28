@@ -136,9 +136,10 @@ fn replace(row: u64, config: ModuleConfig) -> AppMessage {
 }
 
 fn plan(index: usize, config: ModuleConfig) -> AppMessage {
-    AppMessage::Project {
+    AppMessage::Settings {
         project: ProjectId(1),
-        action: ProjectAction::Planning(PlanningAction::EnumeratedBeaconModule {
+        target: None,
+        action: SettingAction::Planning(PlanningAction::EnumeratedBeaconModule {
             beacon: index,
             action: ModuleAction::ReplaceConfig {
                 config: config.into(),
@@ -398,9 +399,10 @@ fn automatic_templates_have_one_tower_of_slots_even_for_scalar_edits() {
     towers.modules.clear();
     towers.beacons.truncate(1);
     towers.beacons[0].modules.truncate(1);
-    let change = |beacon| AppMessage::Project {
+    let change = |beacon| AppMessage::Settings {
         project: ProjectId(1),
-        action: ProjectAction::Planning(PlanningAction::EnumeratedBeaconModule {
+        target: None,
+        action: SettingAction::Planning(PlanningAction::EnumeratedBeaconModule {
             beacon,
             action: ModuleAction::SetBeaconModuleCount {
                 beacon: 0,
@@ -418,9 +420,10 @@ fn automatic_templates_have_one_tower_of_slots_even_for_scalar_edits() {
 #[test]
 fn legacy_plan_commands_observe_the_resolvers_actual_input_shape() {
     use BeaconLayoutStrategy::*;
-    let set = |strategy, module_config| AppMessage::Project {
+    let set = |strategy, module_config| AppMessage::Settings {
         project: ProjectId(1),
-        action: ProjectAction::Planning(PlanningAction::SetEnumeratedBeacon {
+        target: None,
+        action: SettingAction::Planning(PlanningAction::SetEnumeratedBeacon {
             beacon: 1,
             plan: AutoBeaconPlan {
                 strategy,
@@ -428,9 +431,10 @@ fn legacy_plan_commands_observe_the_resolvers_actual_input_shape() {
             },
         }),
     };
-    let change = |action| AppMessage::Project {
+    let change = |action| AppMessage::Settings {
         project: ProjectId(1),
-        action: ProjectAction::Planning(PlanningAction::EnumeratedBeaconModule {
+        target: None,
+        action: SettingAction::Planning(PlanningAction::EnumeratedBeaconModule {
             beacon: 1,
             action,
         }),
@@ -527,9 +531,10 @@ fn planning_templates_have_towers_but_no_machine_or_recipe() {
 #[test]
 fn switching_to_automatic_layout_must_not_discard_custom_towers_or_extra_modules() {
     use BeaconLayoutStrategy::*;
-    let switch = |strategy| AppMessage::Project {
+    let switch = |strategy| AppMessage::Settings {
         project: ProjectId(1),
-        action: ProjectAction::Planning(PlanningAction::SetEnumeratedBeaconStrategy {
+        target: None,
+        action: SettingAction::Planning(PlanningAction::SetEnumeratedBeaconStrategy {
             beacon: 0,
             strategy,
         }),

@@ -177,7 +177,7 @@
   let loadGameOpen = $state(false);
   /** 字体设置弹窗（纯前端偏好，存 localStorage）。 */
   let fontSettingsOpen = $state(false);
-  /** 左栏编辑范围：工厂（目标/输入/环境）或项目（全局设置）。 */
+  /** 左栏编辑范围：工厂（目标、输入、环境）或项目（默认值和工厂覆盖）。 */
   let leftTab = $state<"factory" | "project">("factory");
   let newProjectOpen = $state(false);
   let newFactory = $state.raw<NewFactoryState | null>(null);

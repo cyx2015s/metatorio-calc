@@ -226,15 +226,22 @@ fn unchanged_effective_values_only_move_in_the_document() {
 
 #[test]
 fn undo_and_redo_project_inputs_recompute_even_when_scope_documents_match() {
-    for action in [
-        ProjectAction::Planning(PlanningAction::SetIgnoreSurfaceConditions { ignore: true }),
-        ProjectAction::SetContext {
-            context: Some("other-game".into()),
+    for message in [
+        AppMessage::Settings {
+            project: P,
+            target: None,
+            action: SettingAction::replace::<settings::fields::IgnoreSurfaceConditions>(true),
+        },
+        AppMessage::Project {
+            project: P,
+            action: ProjectAction::SetContext {
+                context: Some("other-game".into()),
+            },
         },
     ] {
         let mut r = runtime(Case::Sum(10.0));
         for message in [
-            AppMessage::Project { project: P, action },
+            message,
             AppMessage::History(HistoryAction::Undo),
             AppMessage::History(HistoryAction::Redo),
         ] {

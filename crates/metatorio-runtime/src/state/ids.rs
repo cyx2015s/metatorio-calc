@@ -423,10 +423,8 @@ mod tests {
             |project, f| {
                 vec![crate::AppMessage::Settings {
                     project,
-                    target: f.into(),
-                    action: crate::SettingAction::Set(Box::new(crate::ProjectAction::replace::<
-                        Other,
-                    >(true))),
+                    target: Some(f.into()),
+                    action: crate::SettingAction::replace::<Other>(true),
                 }]
             },
         );

@@ -47,7 +47,11 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5225)}, async (browser, ur
     return {messages: window.__beaconRequests.map(r => r.message), projects: runtime.document.projects, selected: runtime.selectedProjectId, busy: runtime.busy};
   });
   assert.equal(result.messages.length, 2, 'one dispatch per complete beacon plan');
-  assert.ok(result.messages.every(m => m.scope === 'project' && m.action.project === 1));
+  assert.deepEqual(result.messages, ['rare', 'legendary'].map(quality => ({
+    scope: 'settings', action: {project: 1, target: null, action: {
+      planning: {'add-enumerated-beacon-with-prototype': {beacon: {id: 'beacon', quality}}},
+    }},
+  })));
   assert.deepEqual(result.projects[0].planning.enumerate_beacons.map(p => p.module_config.beacons[0].beacon.quality), ['legendary', 'rare']);
   assert.equal(result.projects[1].planning.enumerate_beacons.length, 0);
   assert.equal(result.selected, 50);

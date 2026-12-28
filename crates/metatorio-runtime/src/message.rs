@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::AnalysisScope;
 use crate::document::{
     AutoBeaconPlan, BeaconLayoutStrategy, InfiniteTechLevel, MechanicKind, RecipeProductivity,
-    TimeScale,
 };
 use crate::id::{
     ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
@@ -49,11 +48,14 @@ pub enum AppMessage {
         factory: FactoryId,
         action: FactoryAction,
     },
-    /// 普通工厂和宇宙工厂共用的局部设置。未覆盖的属性跟随项目。
+    /// target 必填。null 写项目默认值，指定工厂仅写该工厂的本地值。
     Settings {
         project: ProjectId,
-        target: crate::analysis::AnalysisScope,
-        action: crate::SettingAction,
+        #[serde(deserialize_with = "Option::deserialize")]
+        #[schemars(schema_with = "Option::<crate::analysis::AnalysisScope>::json_schema")]
+        #[cfg_attr(feature = "specta", specta(type = Option<crate::analysis::AnalysisScope>))]
+        target: Option<crate::analysis::AnalysisScope>,
+        action: SettingAction,
     },
     /// 只读分析的显示参数。编辑项目默认值时需明确传 target: null。
     Inspection {
@@ -89,6 +91,29 @@ impl AppMessage {
             target: target.into(),
             action,
         }
+    }
+
+    /// A private draft accepts only edits to its own rows and settings.
+    /// Dispatches that need a host, history or a separate guard stay outside.
+    pub(crate) fn edits_scope(&self, project: ProjectId, scope: AnalysisScope) -> bool {
+        if self.project() != Some(project) {
+            return false;
+        }
+        let selected = match self {
+            Self::Edit {
+                action: ScopeAction::Solve(_) | ScopeAction::Cleanup(_),
+                ..
+            }
+            | Self::Application(_)
+            | Self::History(_)
+            | Self::DisableIncompatible { .. }
+            | Self::Project { .. } => return false,
+            Self::Edit { target, .. } => Some(*target),
+            Self::Settings { target, .. } | Self::Inspection { target, .. } => *target,
+            Self::Factory { factory, .. } => Some((*factory).into()),
+            Self::Universe { universe, .. } => Some((*universe).into()),
+        };
+        selected == Some(scope)
     }
 
     /// The existing project addressed by this message. A save, close or
@@ -248,7 +273,7 @@ pub enum DeleteDecision {
     Confirm,
 }
 
-/// 项目级的持久改动（原先由 ProjectContext 承担）。
+/// 项目身份、结构与原型上下文。字段值使用 [SettingAction]。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -283,18 +308,26 @@ pub enum ProjectAction {
         universe: UniverseId,
         position: usize,
     },
+    /// 把项目绑定到某个游戏上下文（缓存 id）；`None` 表示用当前激活上下文。
+    SetContext {
+        #[serde(deserialize_with = "Option::deserialize")]
+        #[schemars(schema_with = "Option::<String>::json_schema")]
+        #[cfg_attr(feature = "specta", specta(type = Option<String>))]
+        context: Option<String>,
+    },
+}
+
+/// 项目和两类工厂共用一套字段操作。集合的增量操作以当前可见值为起点。
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum SettingAction {
     SetValue(
         #[serde(deserialize_with = "crate::settings::wire::deserialize_edit")]
         #[schemars(schema_with = "crate::settings::wire::edit_schema")]
         #[cfg_attr(feature = "specta", specta(type = crate::settings::wire::Values<true>))]
         crate::SettingValue,
     ),
-    SetTimeScale {
-        time_scale: TimeScale,
-    },
-    SetAllAccessible {
-        enabled: bool,
-    },
     /// 添加里程碑（默认解锁；`unlocked=false` 的节点剪枝——自身不可达并
     /// 阻断依赖它的对象，模拟科技树不同分支）。
     AddMilestone {
@@ -314,12 +347,6 @@ pub enum ProjectAction {
     /// [`crate::Runtime::dispatch`] 进入 reducer 之前被拦截解析；reducer 层
     /// 的同名分支只兜底报错（见 `RuntimeState::dispatch`）。
     SetDefaultMilestones,
-    SetMiningProductivity {
-        productivity: f64,
-    },
-    SetIgnoreProductivity {
-        ignore: bool,
-    },
     SetRecipeProductivity {
         #[serde(deserialize_with = "named_input")]
         #[cfg_attr(feature = "specta", specta(type = RecipeProductivity))]
@@ -335,35 +362,6 @@ pub enum ProjectAction {
     },
     RemoveInfiniteTechLevel {
         tech: String,
-    },
-    SetQualityLimit {
-        #[serde(deserialize_with = "Option::deserialize")]
-        #[schemars(schema_with = "Option::<String>::json_schema")]
-        #[cfg_attr(feature = "specta", specta(type = Option<String>))]
-        quality: Option<String>,
-    },
-    /// 主品质。项目默认值可以在单个工厂中单独覆盖。
-    SetMajorQuality {
-        quality: String,
-    },
-    /// 选择该项目使用的 LP 后端。
-    SetSolver {
-        solver: metatorio_solver::LpSolver,
-    },
-    SetReactorNeighbours {
-        estimates: std::collections::BTreeMap<String, u8>,
-    },
-    SetOrbitalTransportCosts {
-        #[serde(deserialize_with = "named_input")]
-        #[cfg_attr(feature = "specta", specta(type = crate::document::OrbitalTransportCosts))]
-        costs: crate::document::OrbitalTransportCosts,
-    },
-    /// 把项目绑定到某个游戏上下文（缓存 id）；`None` 表示用当前激活上下文。
-    SetContext {
-        #[serde(deserialize_with = "Option::deserialize")]
-        #[schemars(schema_with = "Option::<String>::json_schema")]
-        #[cfg_attr(feature = "specta", specta(type = Option<String>))]
-        context: Option<String>,
     },
     Planning(PlanningAction),
 }
@@ -399,6 +397,14 @@ pub struct BudgetEdit {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ScopeAction {
+    /// 一次性复制仍在继承的可见值。已有本地值保持不变。
+    LocalizeSettings {
+        fields: Vec<crate::SettingKey>,
+    },
+    /// 放弃本地值（包括显式 null 和空列表），重新跟随项目。
+    InheritSettings {
+        fields: Vec<crate::SettingKey>,
+    },
     SetBudgets(
         #[serde(deserialize_with = "named_input")]
         #[cfg_attr(feature = "specta", specta(type = BudgetEdit))]
@@ -773,24 +779,11 @@ pub enum ModuleAction {
     },
 }
 
-/// 项目级的自动规划偏好：描述规划器如何枚举备选方案，**故意**不绑定任何单个机制。
+/// 自动规划使用的机型、插件和插件塔候选集合。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum PlanningAction {
-    SetIgnoreSurfaceConditions {
-        ignore: bool,
-    },
-    SetPreserveExistingMechanics {
-        preserve: bool,
-    },
-    SetAlternativeCount {
-        #[schemars(
-            range(min = 1),
-            description = "自动规划按每项操作补选至指定的机型数。符合条件的机器偏好全部保留并计入该数量。同机型不同品质各自参选，只占一个名额。"
-        )]
-        count: usize,
-    },
     AddMachinePreference {
         machine: IdWithQuality,
     },
@@ -807,23 +800,9 @@ pub enum PlanningAction {
     RemoveEnumeratedModule {
         module: IdWithQuality,
     },
-    /// 用「每个插件类别中 tier 最高的插件」整体替换**项目级**枚举插件列表
-    /// （`planning.enumerate_modules`，自动规划参与组合的插件集合）。
-    ///
-    /// 语义要点：
-    /// - 这是**项目级**偏好，所以不接收 factory / mechanic——旧版
-    ///   `UseBestModules { factory, mechanic }` 把 factory/mechanic 塞进一个项目级
-    ///   设置里，语义错位，且 app 层从未实现；
-    /// - **品质必须由调用方显式给出**，运行时不做任何推断。品质是特殊维度：
-    ///   「解锁了某个品质」不等于「能大规模量产该品质的插件」（产能、废料、
-    ///   配方链都可能卡住），所以不能拿「项目品质上限」之类的东西当默认值。
-    ///   GUI 的「使用最佳插件」传项目主品质（`project.settings.major_quality`），
-    ///   与品质无关的调用方应传 `normal`；
-    /// - 候选按**当前可达性**过滤（不可达插件不进枚举列表）；
-    /// - 同类别 tier 并列时取名字最小者，保证确定性与幂等。
-    ///
-    /// 需要原型仓库（reducer 不持有），因此在 [`crate::Runtime::dispatch`] 进入
-    /// reducer 之前拦截解析；reducer 分支只兜底报错。
+    /// 用当前作用域可达的各类别最高 tier 插件替换枚举列表。同 tier 按名称取最小者。
+    /// 品质由调用方显式提供，解锁品质并不保证能量产该品质的插件。
+    /// 计算依赖原型和可达性，由 [crate::Runtime] 准备并在提交前校验输入代次。
     UseBestModules {
         quality: String,
     },

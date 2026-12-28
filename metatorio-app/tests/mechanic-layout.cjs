@@ -62,6 +62,13 @@ async function seed(page, count, withHeat = false) {
     factories:document.projects.flatMap(p=>(p.factories??[]).map(f=>[p.id,f.id,stamp])),
     universes:document.projects.flatMap(p=>(p.universes??[]).map(u=>[p.id,u.id,stamp])),
   });
+  // These mocks update project defaults only. A missing target must not be
+  // treated as null, nor should a local change be applied to the project.
+  window.__projectSetting=message=>{
+    if(message?.scope!=='settings') return;
+    if(message.action.target!==null) throw Error('Expected a project setting with target: null');
+    return message.action.action;
+  };
   // Logical per-row fixture. Invocations below are counted separately
   // from this helper so tests can distinguish row work from IPC batches.
   window.__expandRow=async args=>{

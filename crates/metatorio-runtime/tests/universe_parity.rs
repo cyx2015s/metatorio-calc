@@ -1,6 +1,6 @@
 use metatorio_data::store::PrototypeStore;
 #[cfg(feature = "highs")]
-use metatorio_runtime::message::{PlanningAction, ProjectAction};
+use metatorio_runtime::{SettingAction, settings::fields};
 use metatorio_runtime::{
     analysis::AnalysisScope,
     document::AppDocument,
@@ -228,11 +228,10 @@ fn rare_transfer_candidate_parity() {
     let universe = json!({"id":3,"strict_source":true,"mechanics":[{"id":20,"mechanic":{"type":"rocket-export","location":location(),"item":{"id":"plate","quality":"rare"}}}],"targets":[{"id":30,"flow":{"location":{"kind":"space"},"flow":plate},"amount":1}],"external_inputs":[{"id":31,"flow":{"location":location(),"flow":plate},"penalty":0},{"id":32,"flow":{"location":location(),"flow":"RocketWeightCapacity"},"penalty":0}]});
     let mut r = setup(json!({"id":2}), universe);
     let before = r.solve_universe(ProjectId(1), UniverseId(3)).unwrap();
-    r.dispatch(AppMessage::Project {
+    r.dispatch(AppMessage::Settings {
         project: ProjectId(1),
-        action: ProjectAction::Planning(PlanningAction::SetPreserveExistingMechanics {
-            preserve: false,
-        }),
+        target: None,
+        action: SettingAction::replace::<fields::PreserveExistingMechanics>(false),
     })
     .unwrap();
     r.dispatch(AppMessage::edit(
@@ -385,11 +384,10 @@ fn unsupported_backend_is_not_relabelled_as_infeasible() {
     );
     let before = runtime.state().read_snapshot();
     let refused = runtime
-        .dispatch(AppMessage::Project {
+        .dispatch(AppMessage::Settings {
             project: ProjectId(1),
-            action: ProjectAction::SetSolver {
-                solver: metatorio_solver::LpSolver::Clarabel,
-            },
+            target: None,
+            action: SettingAction::replace::<fields::Solver>(metatorio_solver::LpSolver::Clarabel),
         })
         .unwrap_err();
     assert!(refused.to_string().contains("unavailable"));

@@ -140,11 +140,10 @@ fn direct_and_expression_supply_reach_rated_and_part_load_boilers_in_both_planne
         for mode in [PlanMode::Physical, PlanMode::Optimized] {
             let mut rt = exchanger(t);
             mode.install(&mut rt);
-            rt.dispatch(AppMessage::Project {
+            rt.dispatch(AppMessage::Settings {
                 project: P,
-                action: ProjectAction::SetSolver {
-                    solver: LpSolver::Highs,
-                },
+                target: None,
+                action: SettingAction::replace::<settings::fields::Solver>(LpSolver::Highs),
             })
             .unwrap();
             // Keep only water as a purchase. In the universe, -2 H = 120 MW

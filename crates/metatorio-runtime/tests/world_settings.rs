@@ -29,8 +29,7 @@ fn project() -> ProjectDocument {
 #[test]
 fn native_and_generated_controls_use_the_same_actions_and_backend_fields() {
     use metatorio_runtime::{
-        AppMessage, FactoryId, ProjectAction, ProjectId, Runtime, SettingAction,
-        analysis::AnalysisScope,
+        AppMessage, FactoryId, ProjectId, Runtime, SettingAction, analysis::AnalysisScope,
     };
     let p = ProjectId(1);
     let target = AnalysisScope::Factory(FactoryId(2));
@@ -66,15 +65,15 @@ fn native_and_generated_controls_use_the_same_actions_and_backend_fields() {
         )
         .unwrap();
         for on in [true, false] {
-            let action: ProjectAction = serde_json::from_value(json!({
+            let action: SettingAction = serde_json::from_value(json!({
                 "set-value":{"field":name,"value":on}
             }))
             .unwrap();
             assert_eq!(action, (toggle.edit)(on));
             r.dispatch(AppMessage::Settings {
                 project: p,
-                target,
-                action: SettingAction::Set(Box::new(action)),
+                target: Some(target),
+                action,
             })
             .unwrap();
             let scope = r.state().read_scope(p, target).unwrap();
@@ -97,8 +96,8 @@ fn native_and_generated_controls_use_the_same_actions_and_backend_fields() {
 
 #[test]
 fn direct_edit_schema_and_decoder_accept_the_same_fields_and_demand_named_values() {
-    use metatorio_runtime::ProjectAction;
-    let schema = json!(schemars::schema_for!(ProjectAction));
+    use metatorio_runtime::SettingAction;
+    let schema = json!(schemars::schema_for!(SettingAction));
     let alternatives = schema["oneOf"].as_array().unwrap();
     let offered = alternatives
         .iter()
@@ -115,7 +114,7 @@ fn direct_edit_schema_and_decoder_accept_the_same_fields_and_demand_named_values
         let field = entry.field.name();
         let value = planning.get(field).or_else(|| settings.get(field)).unwrap();
         let wire = json!({"set-value":{"field":field,"value":value}});
-        let action = serde_json::from_value::<ProjectAction>(wire.clone());
+        let action = serde_json::from_value::<SettingAction>(wire.clone());
         assert_eq!(action.is_ok(), names.contains(field), "{field}");
         if let Ok(action) = action {
             assert!(
@@ -138,7 +137,7 @@ fn direct_edit_schema_and_decoder_accept_the_same_fields_and_demand_named_values
         json!({"field":"unsupported","value":1}),
     ] {
         assert!(
-            serde_json::from_value::<ProjectAction>(json!({"set-value":payload})).is_err(),
+            serde_json::from_value::<SettingAction>(json!({"set-value":payload})).is_err(),
             "{payload}"
         );
     }
@@ -625,7 +624,7 @@ fn foreign_settings_are_rejected_before_an_import_starts() {
 #[test]
 fn resetting_and_detaching_fields_reject_unregistered_keys_atomically() {
     use metatorio_runtime::{
-        AppMessage, FactoryId, ProjectId, RuntimeState, SettingAction, UniverseId,
+        AppMessage, FactoryId, ProjectId, RuntimeState, ScopeAction, UniverseId,
         analysis::AnalysisScope,
     };
     let mut state = RuntimeState::new(
@@ -639,15 +638,11 @@ fn resetting_and_detaching_fields_reject_unregistered_keys_atomically() {
         AnalysisScope::Factory(FactoryId(2)),
         AnalysisScope::Universe(UniverseId(3)),
     ] {
-        let issue = |action| AppMessage::Settings {
-            project: ProjectId(1),
-            target,
-            action,
-        };
+        let issue = |action| AppMessage::edit(ProjectId(1), target, action);
         let keys = vec![fields::TimeScale::KEY, StressLimit::KEY];
         let before = state.read_snapshot();
         let error = state
-            .dispatch(issue(SettingAction::Localize {
+            .dispatch(issue(ScopeAction::LocalizeSettings {
                 fields: keys.clone(),
             }))
             .unwrap_err();
@@ -655,7 +650,7 @@ fn resetting_and_detaching_fields_reject_unregistered_keys_atomically() {
         assert!(before.is_current(&state));
         assert!(
             state
-                .dispatch(issue(SettingAction::Localize {
+                .dispatch(issue(ScopeAction::LocalizeSettings {
                     fields: vec![fields::TimeScale::KEY]
                 }))
                 .unwrap()
@@ -663,7 +658,7 @@ fn resetting_and_detaching_fields_reject_unregistered_keys_atomically() {
         );
         let after = state.read_snapshot();
         let error = state
-            .dispatch(issue(SettingAction::Inherit { fields: keys }))
+            .dispatch(issue(ScopeAction::InheritSettings { fields: keys }))
             .unwrap_err();
         assert!(error.to_string().contains("demo.stress_limit"));
         assert!(after.is_current(&state));
@@ -671,7 +666,7 @@ fn resetting_and_detaching_fields_reject_unregistered_keys_atomically() {
         state.redo().unwrap();
         assert!(
             state
-                .dispatch(issue(SettingAction::Inherit {
+                .dispatch(issue(ScopeAction::InheritSettings {
                     fields: vec![fields::TimeScale::KEY]
                 }))
                 .unwrap()
@@ -681,24 +676,98 @@ fn resetting_and_detaching_fields_reject_unregistered_keys_atomically() {
 }
 
 #[test]
+fn offline_noop_preserves_the_link_but_explicit_equal_writes_pin_it() {
+    use metatorio_runtime::{
+        AppMessage, FactoryId, PlanningAction, ProjectId, RuntimeState, ScopeAction, SettingAction,
+        UniverseId, analysis::AnalysisScope,
+    };
+    let project = ProjectId(1);
+    for target in [
+        AnalysisScope::Factory(FactoryId(2)),
+        AnalysisScope::Universe(UniverseId(3)),
+    ] {
+        let doc = serde_json::from_value(json!({"projects":[{
+            "id":1, "factories":[{"id":2}], "universes":[{"id":3}],
+            "settings":{"mining_productivity":0.25},
+            "planning":{"enumerate_modules":[{"id":"speed","quality":"rare"}]}
+        }]}))
+        .unwrap();
+        let mut state = RuntimeState::new(doc).unwrap();
+        let owner = state.project_entity(project).unwrap();
+        let child = state.scope_entity(project, target).unwrap();
+        let local = |action| AppMessage::Settings {
+            project,
+            target: Some(target),
+            action,
+        };
+        let remove = |grade| {
+            local(SettingAction::Planning(
+                PlanningAction::RemoveEnumeratedModule {
+                    module: metatorio_core::IdWithQuality::new("speed", grade),
+                },
+            ))
+        };
+        let before = state.checkpoint();
+        assert!(!state.dispatch(remove("normal")).unwrap().changed);
+        assert_eq!(state.checkpoint(), before);
+        assert!(matches!(
+            state.world().get::<Setting<fields::EnumerateModules>>(child),
+            Some(Setting::Inherit(parent)) if *parent == owner
+        ));
+
+        // A real incremental removal can intentionally mask the parent with an empty list.
+        assert!(state.dispatch(remove("rare")).unwrap().changed);
+        assert!(matches!(
+            state.world().get::<Setting<fields::EnumerateModules>>(child),
+            Some(Setting::Own(items)) if items.is_empty()
+        ));
+        state.undo().unwrap();
+        for command in [
+            local(SettingAction::replace::<fields::MiningProductivity>(0.25)),
+            AppMessage::edit(
+                project,
+                target,
+                ScopeAction::LocalizeSettings {
+                    fields: vec![fields::EnumerateModules::KEY],
+                },
+            ),
+        ] {
+            assert!(state.dispatch(command.clone()).unwrap().changed);
+            assert!(!state.dispatch(command).unwrap().changed);
+        }
+        let scope = state.read_scope(project, target).unwrap();
+        assert_eq!(scope.local_fields().count(), 2);
+        assert_eq!(
+            *scope.setting::<fields::MiningProductivity>().unwrap(),
+            0.25
+        );
+        assert_eq!(
+            scope.setting::<fields::EnumerateModules>().unwrap()[0].quality,
+            "rare"
+        );
+    }
+}
+
+#[test]
 fn offline_list_commands_obey_the_same_checks_before_changing_history() {
     use metatorio_runtime::{
-        AppMessage, FactoryId, PlanningAction, ProjectAction, ProjectId, RuntimeState,
-        SettingAction, UniverseId, analysis::AnalysisScope,
+        AppMessage, FactoryId, PlanningAction, ProjectId, RuntimeState, ScopeAction, SettingAction,
+        UniverseId, analysis::AnalysisScope,
     };
     let project = ProjectId(1);
     let mut state = RuntimeState::new(serde_json::from_value(json!({"projects":[{
         "id":1, "factories":[{"id":2}], "universes":[{"id":3}], "planning":{"enumerate_beacons":[{}]}
     }]})).unwrap()).unwrap();
-    let set = |name: &str| ProjectAction::SetInfiniteTechLevel {
+    let set = |name: &str| SettingAction::SetInfiniteTechLevel {
         level: metatorio_runtime::InfiniteTechLevel {
             tech: name.to_owned(),
             level: 3,
         },
     };
     state
-        .dispatch(AppMessage::Project {
+        .dispatch(AppMessage::Settings {
             project,
+            target: None,
             action: set("drill"),
         })
         .unwrap();
@@ -715,30 +784,26 @@ fn offline_list_commands_obey_the_same_checks_before_changing_history() {
         });
     for action in [
         set(""),
-        ProjectAction::SetRecipeProductivity {
+        SettingAction::SetRecipeProductivity {
             productivity: Default::default(),
         },
-        ProjectAction::Planning(PlanningAction::SetEnumeratedBeacon { beacon: 0, plan }),
+        SettingAction::Planning(PlanningAction::SetEnumeratedBeacon { beacon: 0, plan }),
     ] {
         for target in [
-            AnalysisScope::Factory(FactoryId(2)),
-            AnalysisScope::Universe(UniverseId(3)),
+            None,
+            Some(AnalysisScope::Factory(FactoryId(2))),
+            Some(AnalysisScope::Universe(UniverseId(3))),
         ] {
             assert!(
                 state
                     .dispatch(AppMessage::Settings {
                         project,
                         target,
-                        action: SettingAction::Set(Box::new(action.clone()))
+                        action: action.clone()
                     })
                     .is_err()
             );
         }
-        assert!(
-            state
-                .dispatch(AppMessage::Project { project, action })
-                .is_err()
-        );
     }
     assert_eq!(state.checkpoint(), before);
     assert!(view.is_current(&state));
@@ -756,13 +821,13 @@ fn offline_list_commands_obey_the_same_checks_before_changing_history() {
     state.redo().unwrap();
     let target = AnalysisScope::Factory(FactoryId(2));
     state
-        .dispatch(AppMessage::Settings {
+        .dispatch(AppMessage::edit(
             project,
             target,
-            action: SettingAction::Localize {
+            ScopeAction::LocalizeSettings {
                 fields: vec![fields::InfiniteLevels::KEY],
             },
-        })
+        ))
         .unwrap();
     assert_eq!(
         state
@@ -826,7 +891,7 @@ fn project_defaults_cannot_serialize_nonfinite_numbers_as_null() {
 #[test]
 fn repairable_old_defaults_can_be_preserved_and_cleaned_one_at_a_time() {
     use metatorio_runtime::{
-        AppMessage, ProjectAction, ProjectId, ProjectImport, RuntimeState, write_document_file,
+        AppMessage, ProjectId, ProjectImport, RuntimeState, SettingAction, write_document_file,
     };
     let doc=ProjectImport::parse(r#"{"schema_version":2,"projects":[{"id":1,
         "planning":{"alternative_count":0},
@@ -843,9 +908,10 @@ fn repairable_old_defaults_can_be_preserved_and_cleaned_one_at_a_time() {
     let project = ProjectId(1);
     for recipe in ["", "bad"] {
         state
-            .dispatch(AppMessage::Project {
+            .dispatch(AppMessage::Settings {
                 project,
-                action: ProjectAction::RemoveRecipeProductivity {
+                target: None,
+                action: SettingAction::RemoveRecipeProductivity {
                     recipe: recipe.into(),
                 },
             })

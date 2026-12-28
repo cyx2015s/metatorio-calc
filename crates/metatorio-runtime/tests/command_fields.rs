@@ -1,7 +1,7 @@
 //! Commands are edits, not partial save documents. A reset is always explicit.
 use metatorio_runtime::{
     AppMessage, ApplicationAction, FactoryContextAction, ModuleAction, ProjectAction, ScopeAction,
-    TableAction,
+    SettingAction, TableAction, settings::fields,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -30,7 +30,10 @@ fn nullable<T: DeserializeOwned>(mut wire: Value, field: &str) {
 fn reset_requires_a_present_nullable_field() {
     nullable::<ApplicationAction>(json!({"set-active-context":{"context":"A"}}), "context");
     nullable::<ProjectAction>(json!({"set-context":{"context":"A"}}), "context");
-    nullable::<ProjectAction>(json!({"set-quality-limit":{"quality":"rare"}}), "quality");
+    nullable::<SettingAction>(
+        json!({"set-value":{"field":"quality_limit","value":"rare"}}),
+        "value",
+    );
     nullable::<FactoryContextAction>(json!({"set-planet":{"planet":"nauvis"}}), "planet");
     nullable::<FactoryContextAction>(json!({"set-surface":{"surface":"orbit"}}), "surface");
     nullable::<ModuleAction>(
@@ -63,6 +66,85 @@ fn inspection_scope_cannot_be_implicitly_widened_to_project_defaults() {
     }
     message["action"]["factory"] = json!(2);
     assert!(serde_json::from_value::<AppMessage>(message).is_err());
+}
+
+#[test]
+fn settings_require_an_explicit_destination_and_inheritance_requires_a_scope() {
+    let update = json!({"set-value":{"field":"quality_limit","value":null}});
+    let mut wire = json!({"scope":"settings","action":{"project":1,"action":update}});
+    assert!(serde_json::from_value::<AppMessage>(wire.clone()).is_err());
+    for target in [Value::Null, json!({"factory":2}), json!({"universe":3})] {
+        wire["action"]["target"] = target;
+        let parsed: AppMessage = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(json!(parsed), wire);
+    }
+    wire["action"]["factory"] = json!(2);
+    assert!(serde_json::from_value::<AppMessage>(wire).is_err());
+
+    for action in [
+        json!({"localize-settings":{"fields":["quality_limit"]}}),
+        json!({"inherit-settings":{"fields":["quality_limit"]}}),
+    ] {
+        assert!(common(json!({"factory":2}), action.clone()).is_ok());
+        assert!(common(json!({"universe":3}), action.clone()).is_ok());
+        assert!(common(Value::Null, action.clone()).is_err());
+        assert!(
+            serde_json::from_value::<AppMessage>(json!({
+                "scope":"edit","action":{"project":1,"action":action}
+            }))
+            .is_err()
+        );
+        assert!(serde_json::from_value::<SettingAction>(action.clone()).is_err());
+        assert!(serde_json::from_value::<ProjectAction>(action).is_err());
+    }
+}
+
+#[test]
+fn obsolete_setting_routes_and_scalar_aliases_are_rejected() {
+    let set = json!({"set-value":{"field":"quality_limit","value":null}});
+    for action in [
+        json!({"set-time-scale":{"time_scale":"hours"}}),
+        json!({"set-all-accessible":{"enabled":true}}),
+        json!({"set-quality-limit":{"quality":null}}),
+        json!({"set-major-quality":{"quality":"rare"}}),
+        json!({"set-solver":{"solver":"highs"}}),
+        json!({"set-mining-productivity":{"productivity":0.1}}),
+        json!({"set-ignore-productivity":{"ignore":true}}),
+        json!({"set-reactor-neighbours":{"estimates":{"r":2}}}),
+        json!({"set-orbital-transport-costs":{"costs":{"rocket_export_per_kg":3}}}),
+        json!({"planning":{"set-ignore-surface-conditions":{"ignore":true}}}),
+        json!({"planning":{"set-preserve-existing-mechanics":{"preserve":true}}}),
+        json!({"planning":{"set-alternative-count":{"count":8}}}),
+        json!({"localize":{"fields":["quality_limit"]}}),
+        json!({"inherit":{"fields":["quality_limit"]}}),
+        json!({"set":set}),
+    ] {
+        assert!(
+            serde_json::from_value::<SettingAction>(action.clone()).is_err(),
+            "{action}"
+        );
+        assert!(
+            serde_json::from_value::<ProjectAction>(action.clone()).is_err(),
+            "{action}"
+        );
+    }
+    for action in [
+        set,
+        json!({"planning":{"use-best-modules":{"quality":"normal"}}}),
+        json!({"remove-milestone":{"node":{"Item":"ore"}}}),
+    ] {
+        assert!(
+            serde_json::from_value::<SettingAction>(action.clone()).is_ok(),
+            "{action}"
+        );
+        assert!(
+            serde_json::from_value::<AppMessage>(json!({
+                "scope":"project","action":{"project":1,"action":action}
+            }))
+            .is_err(),
+            "{action}"
+        );
+    }
 }
 
 #[test]
@@ -106,15 +188,15 @@ fn misspelled_record_fields_cannot_reset_known_values() {
         json!({"set-enumerated-beacon":{"beacon":0,"plan":{"module_config":{"beacons":[{"shares":2}]}}}}),
         "shares",
     );
-    rejects_field::<ProjectAction>(
-        json!({"set-orbital-transport-costs":{"costs":{"rocket_export_per_ton":3}}}),
+    rejects_field::<SettingAction>(
+        json!({"set-value":{"field":"orbital_transport_costs","value":{"rocket_export_per_ton":3}}}),
         "rocket_export_per_ton",
     );
-    rejects_field::<ProjectAction>(
+    rejects_field::<SettingAction>(
         json!({"set-infinite-tech-level":{"level":{"tech":"efficiency","levels":10}}}),
         "levels",
     );
-    rejects_field::<ProjectAction>(
+    rejects_field::<SettingAction>(
         json!({"set-recipe-productivity":{"productivity":{"recipe":"plate","bonus":0.1}}}),
         "bonus",
     );
@@ -132,19 +214,20 @@ fn misspelled_record_fields_cannot_reset_known_values() {
 
 #[test]
 fn legacy_field_defaults_stay_available_on_named_edits() {
-    let input = json!({"set-orbital-transport-costs":{"costs":{"rocket_export_per_kg":3}}});
-    let ProjectAction::SetOrbitalTransportCosts { costs } = serde_json::from_value(input).unwrap()
-    else {
+    let input =
+        json!({"set-value":{"field":"orbital_transport_costs","value":{"rocket_export_per_kg":3}}});
+    let SettingAction::SetValue(setting) = serde_json::from_value(input).unwrap() else {
         unreachable!();
     };
+    let costs = setting.get::<fields::OrbitalTransportCosts>().unwrap();
     assert_eq!(costs.rocket_export_per_kg, 3.);
     assert_eq!(costs.orbital_drop_per_stack, 64.);
     let add = json!({"add":{"flow":"Electricity","amount":6}});
     assert!(serde_json::from_value::<metatorio_runtime::TargetAction>(add).is_ok());
-    let positional = json!({"set-orbital-transport-costs":{"costs":[3,4,5,6]}});
-    assert!(serde_json::from_value::<ProjectAction>(positional).is_err());
-    let duplicate = r#"{"set-orbital-transport-costs":{"costs":{"rocket_export_per_kg":3,"rocket_export_per_kg":4}}}"#;
-    assert!(serde_json::from_str::<ProjectAction>(duplicate).is_err());
+    let positional = json!({"set-value":{"field":"orbital_transport_costs","value":[3,4,5,6]}});
+    assert!(serde_json::from_value::<SettingAction>(positional).is_err());
+    let duplicate = r#"{"set-value":{"field":"orbital_transport_costs","value":{"rocket_export_per_kg":3,"rocket_export_per_kg":4}}}"#;
+    assert!(serde_json::from_str::<SettingAction>(duplicate).is_err());
 }
 
 fn rejects_field<T: DeserializeOwned>(value: Value, field: &str) {

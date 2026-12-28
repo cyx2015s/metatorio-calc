@@ -193,9 +193,10 @@ fn a_cheaper_delayed_press_is_not_hidden_by_a_successful_seed_replay() {
             .unwrap();
         [f.plan.objective, u.plan.objective]
     };
-    rt.dispatch(AppMessage::Project {
+    rt.dispatch(AppMessage::Settings {
         project: P,
-        action: ProjectAction::Planning(PlanningAction::RemoveEnumeratedModule {
+        target: None,
+        action: SettingAction::Planning(PlanningAction::RemoveEnumeratedModule {
             module: "speed".into(),
         }),
     })
@@ -247,14 +248,15 @@ fn a_cheaper_delayed_press_is_not_hidden_by_a_successful_seed_replay() {
 fn explicit_columns_pin_seed_prices_delayed_prices_and_replay_in_both_scopes() {
     let counter = Arc::new(First::default());
     let mut rt = fixture(custom(counter.clone()), false, false);
-    rt.dispatch(AppMessage::Project {
+    rt.dispatch(AppMessage::Settings {
         project: P,
-        action: ProjectAction::SetOrbitalTransportCosts {
-            costs: document::OrbitalTransportCosts {
+        target: None,
+        action: SettingAction::replace::<settings::fields::OrbitalTransportCosts>(
+            document::OrbitalTransportCosts {
                 item_flow_penalty_per_sec: 0.25,
                 ..Default::default()
             },
-        },
+        ),
     })
     .unwrap();
     let factory = rt.solve_snapshot_inputs(P, F).unwrap();
@@ -280,11 +282,12 @@ fn explicit_columns_pin_seed_prices_delayed_prices_and_replay_in_both_scopes() {
     assert_eq!(counter.cost.load(Ordering::SeqCst), 0);
     // Changing both the live objective and the host must not affect either
     // side of the frozen column-generation run.
-    rt.dispatch(AppMessage::Project {
+    rt.dispatch(AppMessage::Settings {
         project: P,
-        action: ProjectAction::SetOrbitalTransportCosts {
-            costs: Default::default(),
-        },
+        target: None,
+        action: SettingAction::replace::<settings::fields::OrbitalTransportCosts>(
+            Default::default(),
+        ),
     })
     .unwrap();
     rt.install_games(factorio::bundled());
@@ -334,11 +337,10 @@ fn explicit_columns_never_revive_disabled_services_or_change_backends() {
     #[cfg(feature = "microlp")]
     {
         let mut rt = fixture(factorio::bundled(), false, false);
-        rt.dispatch(AppMessage::Project {
+        rt.dispatch(AppMessage::Settings {
             project: P,
-            action: ProjectAction::SetSolver {
-                solver: LpSolver::Microlp,
-            },
+            target: None,
+            action: SettingAction::replace::<settings::fields::Solver>(LpSolver::Microlp),
         })
         .unwrap();
         rejected_before_master(&rt, "HiGHS");

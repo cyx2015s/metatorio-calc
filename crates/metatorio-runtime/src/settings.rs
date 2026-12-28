@@ -6,7 +6,7 @@
 //! and invalidation policy. Entity handles are never serialized. Solver input
 //! and legacy project files use the typed projections below, not dynamic JSON.
 use crate::document::{PlanningPreferences, ProjectDocument, ProjectSettings};
-use crate::{ProjectAction, RuntimeError};
+use crate::{RuntimeError, SettingAction};
 use metatorio_ecs::{Entity, World};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,7 @@ pub use inspection::{
 mod registry;
 pub(crate) mod wire;
 pub use registry::{SettingRegistry, builtin_settings};
-pub(crate) use registry::{live_changes, validate as validate_field};
+pub(crate) use registry::{is_scope, live_changes, validate as validate_field};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ResolvedSettings {
@@ -298,7 +298,7 @@ impl SettingValue {
     }
 }
 
-impl ProjectAction {
+impl SettingAction {
     pub fn replace<F: SettingField>(value: F::Value) -> Self {
         Self::SetValue(SettingValue::new::<F>(value))
     }
@@ -361,16 +361,4 @@ impl ProjectDocument {
         self.factories.iter().any(|f| !f.overrides.is_empty())
             || self.universes.iter().any(|u| !u.overrides.is_empty())
     }
-}
-
-/// Local edits never modify the defaults. Switching to local snapshots the
-/// current value once. Following the project drops it, including a null or
-/// an empty list. A single command is a single undoable transaction.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub enum SettingAction {
-    Localize { fields: Vec<SettingKey> },
-    Inherit { fields: Vec<SettingKey> },
-    Set(Box<ProjectAction>),
 }

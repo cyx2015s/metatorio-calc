@@ -1,5 +1,11 @@
 # 项目默认值与工厂覆盖
 
+## 等值写入与计算失效
+
+用本地值覆盖整个字段，即使值和项目当前一致，也表示要独立保存。选择本地化同样如此。增量操作只在内容真正变化时才让工厂接管该列表。比如重复添加已有的机型、删除不在列表里的机型，或把机型移到原位，均保留继承关系，也不占一条撤销记录。
+
+规划偏好会使旧的自动规划任务失效。只改备选数量或候选列表时，已有设备与订单的手工解仍然有效。若选择高品质设备导致继承者的实际品质上限提高，受影响的工厂会一起重新计算。正向编辑、撤销和重做使用相同的求解代次规则。
+
 ## 在一个项目里比较两个科技阶段
 
 在同一个项目中沿用相同的游戏数据和里程碑，比较当前产线与研究完成后的宇宙工厂。为便于比较，请分别为两座工厂设好外供价格。
@@ -63,46 +69,62 @@ fn saved_limit(scope: ReadScope<'_>) -> Result<(Option<String>, bool), RuntimeEr
 
 普通工厂离线时只能按文档合并，无法推断隐含的最低品质。宇宙工厂查询需要加载已绑定的数据，绑定失效时可能先返回错误。
 
-以下代码块给出 `AppMessage` 及其片段。调用 `dispatch` 时将整条消息放在 `message`，把读取时的 `edit_guard` 原样放在同级 `expected`。项目 1、工厂 2 和科技 ID 仅用于举例。
+以下示例都是完整的 `AppMessage`。调用 `dispatch` 时把消息放在 `message`，把读到的 `edit_guard` 原样放在同级 `expected`。每次提交后重新读取，再准备下一次编辑。文中的编号和科技 ID 只作示例。
+
+### 修改设置值
+
+项目默认值和工厂覆盖共用 `scope: "settings"`。`target` 必须明确填写。项目默认值用 `null`，普通工厂用 `{"factory":2}`，宇宙工厂用 `{"universe":4}`。两种工厂的编号可以相同。
+
+下面清空项目默认品质上限。第一个 `null` 指向项目，第二个 `null` 清空上限，省略任何一个都会被拒绝。已有品质引用可能抬高实际生效的上限。
 
 ```json
 {
   "scope": "settings",
   "action": {
     "project": 1,
-    "target": { "factory": 2 },
-    "action": { "localize": { "fields": ["quality_limit", "infinite_levels"] } }
-  }
-}
-```
-
-可以把最内层动作换成以下任意一项。给宇宙工厂写入时，把 `target` 换成 `{"universe":4}`。每次完成后通过新快照取得下一次编辑的凭据。
-
-```json
-{ "set": { "set-infinite-tech-level": { "level": { "tech": "efficiency", "level": 5 } } } }
-```
-
-```json
-{ "inherit": { "fields": ["quality_limit", "infinite_levels"] } }
-```
-
-```json
-{ "set": { "set-value": { "field": "mining_productivity", "value": 0.5 } } }
-```
-
-编辑项目默认值时直接发 `project` 消息。下面的示例请求清空项目上限。已有品质引用可能再次抬高该值，独立工厂的上限保持不变。
-
-```json
-{
-  "scope": "project",
-  "action": {
-    "project": 1,
+    "target": null,
     "action": { "set-value": { "field": "quality_limit", "value": null } }
   }
 }
 ```
 
-`set-value` 适用于内置目录中允许直接替换的字段，Rust 侧可用 `ProjectAction::replace::<F>(value)` 构造。旧的 `set-quality-limit`、`set-mining-productivity` 等专用消息仍走同一套校验。清空品质上限时旧消息必须带 `{"set-quality-limit":{"quality":null}}`。有序列表按对应的里程碑、科技或规划编辑动作修改，避免用另一份列表的下标。
+若把 `target` 改成 `{"factory":2}`，本厂就会独立保存空上限。要改回跟随项目，使用下文的 `inherit-settings`。
+
+`set-value` 只接受内置目录中允许直接替换的字段。Rust 可用 `metatorio_runtime::SettingAction::replace::<metatorio_runtime::settings::fields::MiningProductivity>(0.5)` 设置采矿产能加成 50%。规划开关和备选机器数量也直接用 `set-value`，例如 `{"set-value":{"field":"alternative_count","value":2}}`。
+
+里程碑、科技、配方产能和规划列表使用集合操作。下面只改宇宙工厂的一项科技等级。若它还在继承，运行时先复制当前列表再编辑这一项。
+
+```json
+{
+  "scope": "settings",
+  "action": {
+    "project": 1,
+    "target": { "universe": 4 },
+    "action": { "set-infinite-tech-level": { "level": { "tech": "mining-productivity-3", "level": 5 } } }
+  }
+}
+```
+
+最内层动作也可用 `"set-default-milestones"` 恢复默认里程碑，或用 `{"planning":{"use-best-modules":{"quality":"normal"}}}` 按选定范围的可达性重选普通品质插件。涉及列表下标时，先读取同一范围的有效列表。
+
+### 复制当前值或恢复继承
+
+继承关系属于具体工厂，使用 `scope: "edit"`，`target` 必须指向一个普通或宇宙工厂。下面把两个字段一起独立到工厂 2。已经独立的字段保留原值。
+
+```json
+{
+  "scope": "edit",
+  "action": {
+    "project": 1,
+    "target": { "factory": 2 },
+    "action": { "localize-settings": { "fields": ["quality_limit", "infinite_levels"] } }
+  }
+}
+```
+
+恢复继承时，将最内层动作换成 `{"inherit-settings":{"fields":["quality_limit","infinite_levels"]}}`。整组字段一起提交，也能一起撤销。
+
+`scope: "project"` 只用于结构操作，包括项目改名、游戏数据绑定和工厂增删、克隆、排序。旧版工程继续通过文件导入迁移。旧版编辑消息、额外的 `set` 包装和专用标量动作均不再接受。
 
 工厂的 `set` 只接受映射到单一设置的动作。删除工厂、重命名项目等操作会在变更前失败。恢复继承时还要检查相应项目值的版本。若收到 `stale-edit`，应重新读取并让使用者核对变化，再决定是否重试。即使编辑后又撤销到同一个值，旧凭据也可能已经过期。
 

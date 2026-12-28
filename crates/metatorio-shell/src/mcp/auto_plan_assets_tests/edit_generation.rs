@@ -706,7 +706,7 @@ async fn per_factory_settings_and_effective_reads_share_the_same_document_and_gu
     let set = |target, amount: f64, guard: &Value| {
         mcp.dispatch(params(json!({
             "message":{"scope":"settings","action":{"project":1,"target":target,
-               "action":{"set":{"set-mining-productivity":{"productivity":amount}}}}},
+               "action":{"set-value":{"field":"mining_productivity","value":amount}}}},
             "expected":guard
         })))
     };

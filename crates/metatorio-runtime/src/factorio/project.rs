@@ -53,25 +53,12 @@ impl ScopeDraft<'_> {
         &mut self,
         message: crate::AppMessage,
     ) -> Result<crate::state::CreatedIds, crate::RuntimeError> {
-        use crate::{AppMessage::*, RuntimeError, ScopeAction};
+        use crate::RuntimeError;
         if self.failed {
             return Err(RuntimeError::InvalidOperation("本次修改已有失败操作"));
         }
         self.failed = true;
-        let target = match &message {
-            Edit {
-                action: ScopeAction::Solve(_) | ScopeAction::Cleanup(_),
-                ..
-            } => None,
-            Edit { target, .. } | Settings { target, .. } => Some(*target),
-            Inspection { target, .. } => *target,
-            Factory { factory, .. } => Some((*factory).into()),
-            Universe { universe, .. } => Some((*universe).into()),
-            // These are host requests or require an independently validated
-            // workspace guard. Never enqueue them on behalf of a plugin.
-            DisableIncompatible { .. } | Application(_) | Project { .. } | History(_) => None,
-        };
-        if message.project() != Some(self.project) || target != Some(self.scope) {
+        if !message.edits_scope(self.project, self.scope) {
             return Err(RuntimeError::InvalidOperation(
                 "文档编辑器只能修改当前选中的工厂",
             ));

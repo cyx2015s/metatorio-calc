@@ -1,5 +1,5 @@
 use super::{
-    ACCENT, Button, Color32, Key, Label, ProjectAction as Edit, ResolvedSettings, RichText, Ui,
+    ACCENT, Button, Color32, Key, Label, ResolvedSettings, RichText, SettingAction as Edit, Ui,
     WARN, picker::Picker,
 };
 use metatorio_data::store::PrototypeStore;

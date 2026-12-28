@@ -48,18 +48,26 @@ impl RuntimeState {
         Ok(())
     }
 
-    pub(crate) fn set_local_value(
+    /// Only derived list operations bypass the direct-value allowlist.
+    /// This is crate-private. The caller has already resolved the catalog
+    /// and (for long-running computations) checked the captured inputs.
+    pub(crate) fn assign_prepared<F: SettingField>(
         &mut self,
         project: ProjectId,
-        target: AnalysisScope,
-        value: SettingValue,
+        target: Option<AnalysisScope>,
+        value: F::Value,
         store: &PrototypeStore,
+        label: &'static str,
     ) -> Result<DispatchResult, RuntimeError> {
         let mut edit = self.transaction();
-        let id = edit.world.owner(project, Some(target))?;
-        builtin_settings().write_value(edit.ecs_mut(), id, &value)?;
-        let change = edit.local_changes(project, id)?;
-        edit.commit_edit(change, "工厂设置", Some(store))
+        let owner = edit.world.owner(project, target)?;
+        let changed = builtin_settings().write_value(
+            edit.ecs_mut(),
+            owner,
+            &SettingValue::new::<F>(value),
+        )?;
+        let outcome = edit.setting_change(project, F::KEY, changed);
+        edit.commit_edit(outcome, label, Some(store))
     }
 }
 
@@ -86,41 +94,42 @@ impl Edit<'_> {
         Ok(Outcome::meta_if(changed, project))
     }
 
-    pub(super) fn apply_local_settings(
+    pub(super) fn localize(
         &mut self,
         project: ProjectId,
         target: AnalysisScope,
-        action: SettingAction,
+        keys: Vec<SettingKey>,
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
         let id = self.world.owner(project, Some(target))?;
         let fields = builtin_settings();
-        match action {
-            SettingAction::Set(action) => {
-                Site::Live(self.ecs_mut(), id).apply(&action, store)?;
+        for key in keys {
+            let Some(mut value) = fields.inherited_snapshot(self.ecs(), id, key)? else {
+                continue;
+            };
+            // An inherited ceiling may have been raised by another
+            // scope in an old file. Detach the displayed value.
+            if key == fields::QualityLimit::KEY
+                && let Some(store) = store
+                && let Some(limit) = self.shared_quality_floor(project, store)?
+            {
+                value = SettingValue::new::<fields::QualityLimit>(Some(limit));
             }
-            SettingAction::Localize { fields: keys } => {
-                for key in keys {
-                    let Some(mut value) = fields.inherited_snapshot(self.ecs(), id, key)? else {
-                        continue;
-                    };
-                    // An inherited ceiling may have been raised by another
-                    // scope in an old file. Detach the displayed value.
-                    if key == fields::QualityLimit::KEY
-                        && let Some(store) = store
-                        && let Some(limit) = self.shared_quality_floor(project, store)?
-                    {
-                        value = SettingValue::new::<fields::QualityLimit>(Some(limit));
-                    }
-                    // Even if stored on a legacy project, the inherited
-                    // value must be valid before it can become a new override.
-                    fields.write_value(self.ecs_mut(), id, &value)?;
-                }
-            }
-            SettingAction::Inherit { fields: keys } => {
-                fields.inherit(self.ecs_mut(), id, &keys)?;
-            }
+            // Even if stored on a legacy project, the inherited
+            // value must be valid before it can become a new override.
+            fields.write_value(self.ecs_mut(), id, &value)?;
         }
+        self.local_changes(project, id)
+    }
+
+    pub(super) fn inherit(
+        &mut self,
+        project: ProjectId,
+        target: AnalysisScope,
+        keys: Vec<SettingKey>,
+    ) -> Result<Outcome, RuntimeError> {
+        let id = self.world.owner(project, Some(target))?;
+        builtin_settings().inherit(self.ecs_mut(), id, &keys)?;
         self.local_changes(project, id)
     }
 
@@ -167,12 +176,14 @@ impl Edit<'_> {
     pub(super) fn apply_setting(
         &mut self,
         p: ProjectId,
-        action: ProjectAction,
+        target: Option<AnalysisScope>,
+        action: SettingAction,
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
-        let owner = self.world.owner(p, None)?;
+        let owner = self.world.owner(p, target)?;
         let (key, mut changed) = Site::Live(self.ecs_mut(), owner).apply(&action, store)?;
-        if key == fields::QualityLimit::KEY
+        if target.is_none()
+            && key == fields::QualityLimit::KEY
             && let Some(store) = store
         {
             if let Some(limit) = self.shared_quality_floor(p, store)? {
@@ -181,14 +192,19 @@ impl Edit<'_> {
             changed = self.setting::<fields::QualityLimit>(p, None)?
                 != self.state.setting::<fields::QualityLimit>(p, None)?;
         }
-        if changed {
-            self.settings_changed = Some(p);
+        Ok(self.setting_change(p, key, changed))
+    }
+
+    fn setting_change(&mut self, p: ProjectId, key: SettingKey, changed: bool) -> Outcome {
+        if !changed {
+            return Outcome::none();
         }
-        Ok(if key.impact() == SettingImpact::Display {
-            Outcome::meta_if(changed, p)
+        self.settings_changed = Some(p);
+        if key.impact() == SettingImpact::Display {
+            Outcome::meta(p)
         } else {
-            Outcome::solve_all_if(changed, p)
-        })
+            Outcome::solve_all(p)
+        }
     }
 }
 
@@ -199,45 +215,8 @@ enum Site<'a> {
 type Applied = Result<(SettingKey, bool), RuntimeError>;
 
 impl SettingKey {
-    pub(crate) fn for_edit(action: &ProjectAction) -> Result<Self, RuntimeError> {
+    pub(crate) fn for_edit(action: &SettingAction) -> Result<Self, RuntimeError> {
         Site::Inspect.apply(action, None).map(|(key, _)| key)
-    }
-}
-
-impl ProjectAction {
-    /// Older MCP clients address a setting by a specific command. Only
-    /// translate the payload here. Validation and mutation are shared.
-    pub(crate) fn replacement(&self) -> Option<SettingValue> {
-        use PlanningAction as P;
-        use SettingValue as V;
-        Some(match self {
-            Self::SetValue(v) => v.clone(),
-            Self::SetTimeScale { time_scale } => V::new::<fields::TimeScale>(*time_scale),
-            Self::SetAllAccessible { enabled } => V::new::<fields::AllAccessible>(*enabled),
-            Self::SetIgnoreProductivity { ignore } => V::new::<fields::IgnoreProductivity>(*ignore),
-            Self::SetSolver { solver } => V::new::<fields::Solver>(*solver),
-            Self::SetReactorNeighbours { estimates } => {
-                V::new::<fields::ReactorNeighbours>(estimates.clone())
-            }
-            Self::SetQualityLimit { quality } => V::new::<fields::QualityLimit>(quality.clone()),
-            Self::SetMajorQuality { quality } => V::new::<fields::MajorQuality>(quality.clone()),
-            Self::SetOrbitalTransportCosts { costs } => {
-                V::new::<fields::OrbitalTransportCosts>(*costs)
-            }
-            Self::SetMiningProductivity { productivity } => {
-                V::new::<fields::MiningProductivity>(*productivity)
-            }
-            Self::Planning(P::SetIgnoreSurfaceConditions { ignore }) => {
-                V::new::<fields::IgnoreSurfaceConditions>(*ignore)
-            }
-            Self::Planning(P::SetPreserveExistingMechanics { preserve }) => {
-                V::new::<fields::PreserveExistingMechanics>(*preserve)
-            }
-            Self::Planning(P::SetAlternativeCount { count }) => {
-                V::new::<fields::AlternativeCount>(*count)
-            }
-            _ => return None,
-        })
     }
 }
 
@@ -273,39 +252,35 @@ impl Site<'_> {
         let changed = match self {
             Self::Inspect => false,
             Self::Live(w, id) => {
-                let mut value = Setting::<F>::resolve(w, id)?.clone();
-                apply(&mut value)?;
-                let local = matches!(w.get::<Setting<F>>(id), Some(Setting::Inherit(_)));
-                if local
-                    || w.get::<FactoryId>(id).is_some()
-                    || w.get::<crate::UniverseId>(id).is_some()
-                {
+                // An incremental command that didn't change the collection
+                // must not detach an inherited value. Explicit whole-field
+                // assignment and LocalizeSettings can still pin equal values.
+                let previous = Setting::<F>::resolve(w, id)?;
+                let mut value = previous.clone();
+                if !apply(&mut value)? || *previous == value {
+                    return Ok((F::KEY, false));
+                }
+                if crate::settings::is_scope(w, id) {
                     crate::settings::validate_field::<F>(&value)?;
                 }
-                if matches!(w.get::<Setting<F>>(id), Some(Setting::Own(previous)) if **previous == value)
-                {
-                    false
-                } else {
-                    w.insert_linked(id, Setting::<F>::own(value));
-                    true
-                }
+                w.insert_linked(id, Setting::<F>::own(value));
+                true
             }
         };
         Ok((F::KEY, changed))
     }
 
-    fn apply(self, edit: &ProjectAction, store: Option<&PrototypeStore>) -> Applied {
-        use ProjectAction as E;
-        if let Some(value) = edit.replacement() {
-            let key = value.key();
-            value.direct()?;
-            let changed = match self {
-                Self::Inspect => false,
-                Self::Live(w, id) => builtin_settings().write_value(w, id, &value)?,
-            };
-            return Ok((key, changed));
-        }
+    fn apply(self, edit: &SettingAction, store: Option<&PrototypeStore>) -> Applied {
+        use SettingAction as E;
         match edit {
+            E::SetValue(value) => {
+                value.direct()?;
+                let changed = match self {
+                    Self::Inspect => false,
+                    Self::Live(w, id) => builtin_settings().write_value(w, id, value)?,
+                };
+                Ok((value.key(), changed))
+            }
             E::AddMilestone { node, unlocked } => self.field::<fields::Milestones>(|list| {
                 let m = crate::document::Milestone {
                     node: node.clone(),
@@ -345,9 +320,6 @@ impl Site<'_> {
                 })
             }
             E::Planning(plan) => self.plan(plan, store),
-            _ => Err(RuntimeError::InvalidOperation(
-                "此操作不是可单独覆盖的工厂设置",
-            )),
         }
     }
 
@@ -463,9 +435,6 @@ impl Site<'_> {
                     )
                 })
             }
-            P::SetIgnoreSurfaceConditions { .. }
-            | P::SetPreserveExistingMechanics { .. }
-            | P::SetAlternativeCount { .. } => unreachable!("translated by replacement"),
         }
     }
 }

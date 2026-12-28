@@ -41,7 +41,7 @@ fn toggle(enabled: bool) -> AppMessage {
 fn local(action: SettingAction) -> AppMessage {
     AppMessage::Settings {
         project: P,
-        target: HERE,
+        target: Some(HERE),
         action,
     }
 }
@@ -62,20 +62,11 @@ fn setting_checkpoints_share_tables_but_a_real_edit_detaches_only_the_changed_sc
         )
     };
     let original = tables(&pinned);
-    let action = |n| ProjectAction::Planning(PlanningAction::SetAlternativeCount { count: n });
     for i in 0..128 {
-        let n = i + 5;
-        let change = match i % 3 {
-            0 => AppMessage::Project {
-                project: P,
-                action: action(n),
-            },
-            1 => local(SettingAction::Set(Box::new(action(n)))),
-            _ => AppMessage::Settings {
-                project: P,
-                target: THERE,
-                action: SettingAction::Set(Box::new(action(n))),
-            },
+        let change = AppMessage::Settings {
+            project: P,
+            target: [None, Some(HERE), Some(THERE)][i % 3],
+            action: SettingAction::replace::<settings::fields::AlternativeCount>(i + 5),
         };
         assert!(s.dispatch(change).unwrap().changed);
         let snapshot = s.read_snapshot();
@@ -288,17 +279,20 @@ fn owner_switches_and_copies_rebind_even_with_equal_payloads() {
     type Limit = Setting<QualityLimit>;
     assert!(matches!(s.world().get::<Limit>(a),Some(Setting::Inherit(parent)) if *parent==p));
     let key = SettingKey::of::<QualityLimit>();
-    s.dispatch(local(SettingAction::Localize { fields: vec![key] }))
-        .unwrap();
+    s.dispatch(AppMessage::edit(
+        P,
+        HERE,
+        ScopeAction::LocalizeSettings { fields: vec![key] },
+    ))
+    .unwrap();
     assert!(
         matches!(s.world().get::<Limit>(a),Some(Setting::Own(v)) if v.as_deref()==Some("rare"))
     );
     assert_eq!(s.read_scope(P, HERE).map(|r| r.solve_version()), Some(0));
-    s.dispatch(AppMessage::Project {
+    s.dispatch(AppMessage::Settings {
         project: P,
-        action: ProjectAction::SetQualityLimit {
-            quality: Some("epic".into()),
-        },
+        target: None,
+        action: SettingAction::replace::<QualityLimit>(Some("epic".into())),
     })
     .unwrap();
     assert_eq!(
@@ -324,8 +318,12 @@ fn owner_switches_and_copies_rebind_even_with_equal_payloads() {
     assert!(
         matches!(reopened.world().get::<Limit>(new_child),Some(Setting::Inherit(owner)) if *owner==new_project)
     );
-    s.dispatch(local(SettingAction::Inherit { fields: vec![key] }))
-        .unwrap();
+    s.dispatch(AppMessage::edit(
+        P,
+        HERE,
+        ScopeAction::InheritSettings { fields: vec![key] },
+    ))
+    .unwrap();
     assert_eq!(
         Limit::resolve(s.world(), a).unwrap().as_deref(),
         Some("epic")
@@ -346,10 +344,10 @@ fn owner_switches_and_copies_rebind_even_with_equal_payloads() {
 fn ordered_world_windows_match_slicing_the_boundary_value() {
     let mut s = session();
     s.dispatch(toggle(false)).unwrap();
-    s.dispatch(local(SettingAction::Set(Box::new(
-        ProjectAction::SetIgnoreProductivity { ignore: true },
-    ))))
-    .unwrap();
+    s.dispatch(local(SettingAction::replace::<
+        settings::fields::IgnoreProductivity,
+    >(true)))
+        .unwrap();
     let view = s.read_snapshot();
     let expected = view.export_project(P).unwrap();
     let project = view.project_rows().next().unwrap();
@@ -452,9 +450,7 @@ fn duplicated_scope_ids_in_a_dto_keep_all_owners_and_guard_the_first() {
     fresh.sort_unstable();
     assert!(fresh[0] > 8 && fresh[0] < fresh[1] && fresh[1] < fresh[2]);
     let guard = r.edit_guard(P).unwrap();
-    let set = SettingAction::Set(Box::new(ProjectAction::SetIgnoreProductivity {
-        ignore: true,
-    }));
+    let set = SettingAction::replace::<settings::fields::IgnoreProductivity>(true);
     let changed = r.dispatch(local(set)).unwrap();
     assert!(changed.changed);
     assert_eq!(
@@ -630,11 +626,10 @@ fn removing_then_restoring_a_repaired_key_invalidates_pending_edits() {
 #[test]
 fn inheriting_a_project_setting_updates_inputs_without_stealing_focus() {
     let mut s = session();
-    s.dispatch(AppMessage::Project {
+    s.dispatch(AppMessage::Settings {
         project: P,
-        action: ProjectAction::SetQualityLimit {
-            quality: Some("epic".into()),
-        },
+        target: None,
+        action: SettingAction::replace::<QualityLimit>(Some("epic".into())),
     })
     .unwrap();
     for action in [HistoryAction::Undo, HistoryAction::Redo] {
@@ -707,13 +702,14 @@ fn mixed_history_branches_keep_the_world_and_read_model_identical() {
                 mechanic: row.id,
                 position: (random >> 40) as usize % rows.len(),
             }),
-            6 => local(SettingAction::Localize { fields }),
-            7 => local(SettingAction::Inherit { fields }),
-            8 => AppMessage::Project {
+            6 => AppMessage::edit(P, HERE, ScopeAction::LocalizeSettings { fields }),
+            7 => AppMessage::edit(P, HERE, ScopeAction::InheritSettings { fields }),
+            8 => AppMessage::Settings {
                 project: P,
-                action: ProjectAction::SetQualityLimit {
-                    quality: Some(if random & 128 == 0 { "epic" } else { "rare" }.into()),
-                },
+                target: None,
+                action: SettingAction::replace::<QualityLimit>(Some(
+                    if random & 128 == 0 { "epic" } else { "rare" }.into(),
+                )),
             },
             9 => AppMessage::edit(
                 P,
@@ -789,9 +785,13 @@ fn mixed_history_branches_keep_the_world_and_read_model_identical() {
 fn backtracking_past_a_deletion_keeps_the_new_incarnation_and_its_links() {
     let mut r = Runtime::from_document(session().read_snapshot().export_document()).unwrap();
     r.dispatch(toggle(false)).unwrap();
-    r.dispatch(local(SettingAction::Localize {
-        fields: vec![SettingKey::of::<QualityLimit>()],
-    }))
+    r.dispatch(AppMessage::edit(
+        P,
+        HERE,
+        ScopeAction::LocalizeSettings {
+            fields: vec![SettingKey::of::<QualityLimit>()],
+        },
+    ))
     .unwrap();
     let draft = r.edit_guard(P).unwrap();
     let held = r.state().read_snapshot();

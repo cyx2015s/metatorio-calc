@@ -1200,8 +1200,9 @@ fn solve_stamps_cover_both_scope_types_without_touching_unaffected_siblings() {
         });
         assert_eq!(versions(&state), expected, "{label}");
     };
-    let project = |action| AppMessage::Project {
+    let defaults = |action| AppMessage::Settings {
         project: ProjectId(1),
+        target: None,
         action,
     };
     let here = |action| AppMessage::Factory {
@@ -1234,9 +1235,9 @@ fn solve_stamps_cover_both_scope_types_without_touching_unaffected_siblings() {
         none,
     );
     edit(
-        project(ProjectAction::SetTimeScale {
-            time_scale: TimeScale::Minutes,
-        }),
+        defaults(SettingAction::replace::<settings::fields::TimeScale>(
+            TimeScale::Minutes,
+        )),
         none,
     );
     edit(
@@ -1304,21 +1305,26 @@ fn solve_stamps_cover_both_scope_types_without_touching_unaffected_siblings() {
         remote,
     );
     edit(
-        project(ProjectAction::SetReactorNeighbours {
-            estimates: [("reactor".into(), 2)].into(),
-        }),
+        defaults(
+            SettingAction::replace::<settings::fields::ReactorNeighbours>(
+                [("reactor".into(), 2)].into(),
+            ),
+        ),
         all,
     );
     edit(
-        project(ProjectAction::SetContext {
-            context: Some("other".into()),
-        }),
+        AppMessage::Project {
+            project: ProjectId(1),
+            action: ProjectAction::SetContext {
+                context: Some("other".into()),
+            },
+        },
         all,
     );
     edit(
-        project(ProjectAction::Planning(
-            PlanningAction::SetIgnoreSurfaceConditions { ignore: true },
-        )),
+        defaults(SettingAction::replace::<
+            settings::fields::IgnoreSurfaceConditions,
+        >(true)),
         all,
     );
     let solver = if LpSolver::default() == LpSolver::Highs {
@@ -1326,7 +1332,10 @@ fn solve_stamps_cover_both_scope_types_without_touching_unaffected_siblings() {
     } else {
         LpSolver::Highs
     };
-    edit(project(ProjectAction::SetSolver { solver }), all);
+    edit(
+        defaults(SettingAction::replace::<settings::fields::Solver>(solver)),
+        all,
+    );
 }
 
 #[test]
@@ -1352,22 +1361,28 @@ fn project_setting_stamps_follow_only_the_scopes_that_inherit_the_field() {
             assert_eq!(v.universes, [(project, UniverseId(9), since)]);
         }
     };
-    let edit = |action| AppMessage::Project { project, action };
+    let edit = |action| AppMessage::Settings {
+        project,
+        target: None,
+        action,
+    };
     expected(&s, 0);
     let receipt = s
-        .dispatch(edit(ProjectAction::SetMiningProductivity {
-            productivity: 0.6,
-        }))
+        .dispatch(edit(SettingAction::replace::<
+            settings::fields::MiningProductivity,
+        >(0.6)))
         .unwrap();
     assert!(receipt.changed);
     expected(&s, receipt.revision);
-    s.dispatch(edit(ProjectAction::SetTimeScale {
-        time_scale: TimeScale::Seconds,
-    }))
+    s.dispatch(edit(SettingAction::replace::<settings::fields::TimeScale>(
+        TimeScale::Seconds,
+    )))
     .unwrap();
     expected(&s, receipt.revision);
     let access = s
-        .dispatch(edit(ProjectAction::SetAllAccessible { enabled: false }))
+        .dispatch(edit(SettingAction::replace::<
+            settings::fields::AllAccessible,
+        >(false)))
         .unwrap();
     assert!(access.changed);
     expected(&s, access.revision);

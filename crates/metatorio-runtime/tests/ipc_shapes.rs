@@ -403,12 +403,8 @@ fn frontend_json_external_price_shortcut_sets_explicit_prices() {
     );
 }
 
-/// 「使用最佳插件」的线上形状：前端按钮发的是
-/// `{scope:"project", action:{project, action:{planning:{"use-best-modules":{quality}}}}}`，
-/// 品质由调用方显式给出（GUI 传当前工厂主品质）——运行时不做任何品质推断。
-///
-/// demo dump 里没有插件原型，所以最佳集合为空——这里断言的是**形状被接受**且不会
-/// 凭空产生变更；替换结果与品质语义由 `solve::tests::use_best_modules_*` 覆盖。
+/// 使用最佳插件时，由 GUI 明确传入当前工厂的主品质和目标作用域。
+/// demo 目录没有插件原型，编辑项目默认值时最佳集合为空，命令不产生变更。
 #[test]
 fn frontend_json_use_best_modules_shape() {
     let mut runtime = load_demo_runtime();
@@ -421,9 +417,10 @@ fn frontend_json_use_best_modules_shape() {
     let result = dispatch(
         &mut runtime,
         json!({
-            "scope": "project",
+            "scope": "settings",
             "action": {
                 "project": project,
+                "target": null,
                 "action": { "planning": { "use-best-modules": { "quality": "normal" } } }
             }
         }),
@@ -439,9 +436,10 @@ fn frontend_json_use_best_modules_shape() {
 
     // quality 是必填参数：缺了应当反序列化失败（而不是静默用一个推断值）。
     let missing = serde_json::from_value::<AppMessage>(json!({
-        "scope": "project",
+        "scope": "settings",
         "action": {
             "project": project,
+            "target": null,
             "action": { "planning": { "use-best-modules": {} } }
         }
     }));
@@ -573,7 +571,7 @@ fn frontend_json_add_beacon_plan_is_atomic_and_matches_legacy_defaults() {
     let before = runtime.state().checkpoint();
     let message = |beacon: serde_json::Value| {
         serde_json::from_value::<AppMessage>(json!({
-            "scope":"project", "action":{"project":project,"action":{"planning":{
+            "scope":"settings", "action":{"project":project,"target":null,"action":{"planning":{
                 "add-enumerated-beacon-with-prototype":{"beacon":beacon}
             }}}
         }))
@@ -611,7 +609,7 @@ fn frontend_json_add_beacon_plan_is_atomic_and_matches_legacy_defaults() {
         legacy
             .dispatch(
                 serde_json::from_value(json!({
-                    "scope":"project","action":{"project":project,"action":{"planning":planning}}
+                    "scope":"settings","action":{"project":project,"target":null,"action":{"planning":planning}}
                 }))
                 .unwrap(),
             )
@@ -665,25 +663,25 @@ fn frontend_settings_keep_explicit_null_distinct_from_following_the_project() {
     let project = ProjectId(1);
     let factory = AnalysisScope::Factory(FactoryId(2));
     let universe = AnalysisScope::Universe(UniverseId(3));
-    let setting = |target, action: serde_json::Value| {
+    let message = |scope: &str, target, action: serde_json::Value| {
         json!({
-            "scope":"settings","action":{"project":1,"target":target,"action":action}
+            "scope":scope,"action":{"project":1,"target":target,"action":action}
         })
     };
     let project_value = json!({"field":"quality_limit","value":"normal"});
     let explicit_null = json!({"field":"quality_limit","value":null});
-    let set = json!({"scope":"project","action":{
-        "project":1, "action":{"set-value":project_value}
-    }});
+    let set = message("settings", json!(null), json!({"set-value":project_value}));
     dispatch(&mut runtime, set);
-    let local = setting(
+    let local = message(
+        "settings",
         json!({"factory":2}),
-        json!({"set":{"set-value":explicit_null}}),
+        json!({"set-value":explicit_null}),
     );
     dispatch(&mut runtime, local);
-    let copy = setting(
+    let copy = message(
+        "edit",
         json!({"universe":3}),
-        json!({"localize":{"fields":["quality_limit"]}}),
+        json!({"localize-settings":{"fields":["quality_limit"]}}),
     );
     dispatch(&mut runtime, copy);
     let pinned = runtime.state().read_snapshot();
@@ -704,14 +702,16 @@ fn frontend_settings_keep_explicit_null_distinct_from_following_the_project() {
     assert_eq!(wire["factories"][0]["overrides"], json!([explicit_null]));
     assert_eq!(wire["universes"][0]["overrides"], json!([project_value]));
     // A missing payload must never become a request to clear this field.
-    let absent = setting(
+    let absent = message(
+        "settings",
         json!({"factory":2}),
-        json!({"set":{"set-value":{"field":"quality_limit"}}}),
+        json!({"set-value":{"field":"quality_limit"}}),
     );
     assert!(serde_json::from_value::<AppMessage>(absent).is_err());
-    let reset = setting(
+    let reset = message(
+        "edit",
         json!({"factory":2}),
-        json!({"inherit":{"fields":["quality_limit"]}}),
+        json!({"inherit-settings":{"fields":["quality_limit"]}}),
     );
     dispatch(&mut runtime, reset);
     let inherited = runtime.state().read_scope(project, factory).unwrap();

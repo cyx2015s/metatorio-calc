@@ -896,8 +896,9 @@ mod tests {
         use crate::message::AppMessage;
         let change = |id: &str| {
             serde_json::from_value::<AppMessage>(serde_json::json!({
-                "scope":"project",
-                "action":{"project":1, "action":{"set-solver":{"solver":id}}}
+                "scope":"settings",
+                "action":{"project":1, "target":null,
+                    "action":{"set-value":{"field":"solver","value":id}}}
             }))
         };
         assert!(change("highs").is_ok());

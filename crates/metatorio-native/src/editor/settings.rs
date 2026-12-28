@@ -3,7 +3,7 @@
 use super::{ACCENT, Intent, Scope, View, WARN};
 use egui::{Align, Button, Color32, Context, Label, Layout, RichText, ScrollArea, Ui, vec2};
 use metatorio_runtime::{
-    AppMessage, Diagnostic, EditGuard, ProjectAction, ResolvedSettings, Runtime, SettingAction,
+    AppMessage, Diagnostic, EditGuard, ResolvedSettings, Runtime, ScopeAction, SettingAction,
     SettingKey as Key,
     analysis::AnalysisScope,
     settings::{SettingField as _, fields},
@@ -128,22 +128,15 @@ impl Panel {
         }
     }
 
-    fn local(&self, action: SettingAction) -> AppMessage {
-        AppMessage::Settings {
-            project: self.scope.project,
-            target: self.scope.target,
-            action,
-        }
+    fn local(&self, action: ScopeAction) -> AppMessage {
+        AppMessage::edit(self.scope.project, self.scope.target, action)
     }
 
-    fn edit(&self, action: ProjectAction) -> AppMessage {
-        if self.defaults {
-            AppMessage::Project {
-                project: self.scope.project,
-                action,
-            }
-        } else {
-            self.local(SettingAction::Set(Box::new(action)))
+    fn edit(&self, action: SettingAction) -> AppMessage {
+        AppMessage::Settings {
+            project: self.scope.project,
+            target: (!self.defaults).then_some(self.scope.target),
+            action,
         }
     }
 
@@ -364,7 +357,7 @@ impl Panel {
                         .add_enabled(!self.dirty(), Button::new("复制为本地"))
                         .clicked()
                     {
-                        command = Some(self.local(SettingAction::Localize {
+                        command = Some(self.local(ScopeAction::LocalizeSettings {
                             fields: vec![self.key],
                         }));
                     }
@@ -404,7 +397,7 @@ impl Panel {
             ui.weak("本厂跟随项目品质上限。使用更高品质可能提升共享上限，如需独立限制，请先复制品质上限。");
         }
         if let Some(action) = self.form.show(ui, self.key, &self.active, store) {
-            if let ProjectAction::SetValue(value) = &action
+            if let SettingAction::SetValue(value) = &action
                 && let Some(quality) = value.get::<fields::QualityLimit>()
             {
                 self.requested_limit = Some(quality.clone());
@@ -515,7 +508,7 @@ impl Panel {
             let count = fields.len();
             ui.colored_label(WARN, format!("将移除 {count} 项本地值，并恢复跟随项目。"));
             if ui.button("确认恢复").clicked() {
-                return Some(self.local(SettingAction::Inherit { fields }));
+                return Some(self.local(ScopeAction::InheritSettings { fields }));
             }
             if !ui.button("取消").clicked() {
                 self.confirm = Some(fields);
@@ -528,7 +521,7 @@ impl Panel {
                 .on_hover_text("保留现有本地值，只复制仍在跟随的项目值。")
                 .clicked()
             {
-                return Some(self.local(SettingAction::Localize {
+                return Some(self.local(ScopeAction::LocalizeSettings {
                     fields: Key::ALL.to_vec(),
                 }));
             }

@@ -184,10 +184,8 @@ async fn changed_target_cannot_replace_the_requested_plan() {
 async fn planning_only_edit_also_supersedes_the_report() {
     let (status, _) = after_write(AppMessage::Settings {
         project: P,
-        target: AnalysisScope::Factory(F),
-        action: SettingAction::Set(Box::new(ProjectAction::Planning(
-            PlanningAction::SetAlternativeCount { count: 7 },
-        ))),
+        target: Some(AnalysisScope::Factory(F)),
+        action: SettingAction::replace::<fields::AlternativeCount>(7),
     })
     .await;
     assert_stale(&status);

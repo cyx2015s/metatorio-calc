@@ -47,7 +47,7 @@ pub use id::{
 };
 pub use message::*;
 pub use metatorio_solver::LpSolver;
-pub use settings::{LocalSettings, ResolvedSettings, SettingAction, SettingKey, SettingValue};
+pub use settings::{LocalSettings, ResolvedSettings, SettingKey, SettingValue};
 pub use solve::{
     CommandEffect, EditGuard, ExpandedVarId, FactoryEnvironment, FactoryFrame, FlowBalance,
     InputVersion, MechanicSolution, ProductivityView, ProjectImport, ProjectSnapshot,

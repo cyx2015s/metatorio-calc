@@ -97,11 +97,10 @@ fn check_error(rt: &mut Runtime, problem: &str) {
 
 #[cfg(feature = "highs")]
 fn preserve_existing(rt: &mut Runtime) {
-    rt.dispatch(AppMessage::Project {
+    rt.dispatch(AppMessage::Settings {
         project: P,
-        action: ProjectAction::Planning(PlanningAction::SetPreserveExistingMechanics {
-            preserve: true,
-        }),
+        target: None,
+        action: SettingAction::replace::<settings::fields::PreserveExistingMechanics>(true),
     })
     .unwrap();
 }

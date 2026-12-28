@@ -27,6 +27,16 @@ node --test tests/ipc.test.mjs tests/snapshot.test.mjs
 3. **带原凭据提交。** `runtime.send(message, expected)` 经生成的 `dispatch(message, expected)` 进入 [dispatch_desktop](../crates/metatorio-shell/src/app.rs)。已有项目的桌面编辑、保存、另存和关闭都要求凭据，缺少时返回 `stale-edit`。只读重算可在队首取最新输入。立即点击使用发送入口捕获的当前版本。输入框、文件选择器、地点和行操作菜单沿用打开时的版本，`disable-incompatible` 保留检查结果中的版本。Rust 按动作检查相关行或范围，允许无关行发生变化。遇到冲突，刷新并让用户核对。见[目标](../metatorio-app/tests/target-edit-browser.cjs)与[宇宙工厂菜单](../metatorio-app/tests/universe-workspace-browser.cjs)回归。
 4. **区分提交、求解和写盘。** `changed=false` 也可能是有效回应。例如重复添加外供会返回 `existing_external_input` 并保留旧价。文档提交后，求解和自动保存仍可能失败。保留 `command-error` 和求解错误的处理，勿把 Promise 成功直接显示为保存成功。
 
+### 项目结构、设置与继承
+
+写入项目名称、绑定游戏数据或增删工厂用 `scope: "project"`。内置设置统一用 `scope: "settings"`。`target` 必填，项目默认值显式传 `null`，局部设置传 `{factory: id}` 或 `{universe: id}`。最内层 `action` 直接传 `SettingAction`。在[前端类型投影](../metatorio-app/src/lib/runtime/types.ts)中，结构操作和设置操作分别从生成的 `AppMessage` 对应分支读出。
+
+```json
+{"scope":"settings","action":{"project":1,"target":null,"action":{"set-value":{"field":"quality_limit","value":null}}}}
+```
+
+`value: null` 清空指定范围的品质上限，不能省略。复制项目设置或恢复继承时，使用 `scope: "edit"` 的 `localize-settings` 或 `inherit-settings`，传具体工厂和 `fields`。多字段合为一次操作。只读分析插件的 `inspection` 另有协议。见[设置作用域与消息示例](settings-scopes.md)。
+
 ### 撤销与重做
 
 桌面端的历史操作保护整个工作区。`dispatch({scope: "history", action: "undo"}, cursor)` 和 `redo` 必须携带 `DocumentCursor`，只含 `session` 与当前显示的 `revision`，无需选中项目。`expected` 的两种对象都拒绝未知字段。历史操作传项目凭据、漏传游标或使用过期的栈顶会被拒绝。

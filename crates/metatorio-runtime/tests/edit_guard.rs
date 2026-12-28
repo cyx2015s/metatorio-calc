@@ -47,6 +47,13 @@ fn assert_rows(scope: ReadScope<'_>, saved: ReadScope<'_>) {
 fn project(project: ProjectId, action: ProjectAction) -> AppMessage {
     AppMessage::Project { project, action }
 }
+fn defaults(project: ProjectId, action: SettingAction) -> AppMessage {
+    AppMessage::Settings {
+        project,
+        target: None,
+        action,
+    }
+}
 
 fn factory(action: FactoryAction) -> AppMessage {
     AppMessage::Factory {
@@ -299,9 +306,9 @@ fn close_and_game_replacement_are_checked_even_on_equal_bytes() {
     stale(
         &mut r,
         &other,
-        project(
+        defaults(
             ProjectId(8),
-            ProjectAction::SetAllAccessible { enabled: true },
+            SettingAction::replace::<settings::fields::AllAccessible>(true),
         ),
     );
     r.check_edit(&pinned, &close).unwrap();
@@ -335,11 +342,9 @@ fn numerical_generations_ignore_display_edits_and_follow_actual_changes() {
         },
     ))
     .unwrap();
-    r.dispatch(project(
+    r.dispatch(defaults(
         P,
-        ProjectAction::SetTimeScale {
-            time_scale: TimeScale::Minutes,
-        },
+        SettingAction::replace::<settings::fields::TimeScale>(TimeScale::Minutes),
     ))
     .unwrap();
     r.dispatch(AppMessage::edit(
@@ -361,9 +366,9 @@ fn numerical_generations_ignore_display_edits_and_follow_actual_changes() {
     assert_eq!(stamps(&r), (5, 0, 0));
     stale(&mut r, &guard, enabled(3, false));
     let updated = r.edit_guard(P).unwrap();
-    r.dispatch(project(
+    r.dispatch(defaults(
         P,
-        ProjectAction::SetMiningProductivity { productivity: 0.1 },
+        SettingAction::replace::<settings::fields::MiningProductivity>(0.1),
     ))
     .unwrap();
     assert_eq!(stamps(&r), (6, 6, 6));
@@ -533,11 +538,10 @@ fn restored_planning_preferences_retire_both_plans_without_expiring_numeric_resu
         .setting::<PreserveExistingMechanics>()
         .unwrap();
     for preserve in [!original, original] {
-        r.dispatch(AppMessage::Project {
+        r.dispatch(AppMessage::Settings {
             project: P,
-            action: ProjectAction::Planning(PlanningAction::SetPreserveExistingMechanics {
-                preserve,
-            }),
+            target: None,
+            action: SettingAction::replace::<settings::fields::PreserveExistingMechanics>(preserve),
         })
         .unwrap();
         assert!(!f.current(&r));

@@ -53,37 +53,39 @@ fn setup() -> Runtime {
     r
 }
 
-fn message(target: Scope, action: SettingAction) -> AppMessage {
+fn message(target: Option<Scope>, action: SettingAction) -> AppMessage {
     AppMessage::Settings {
         project: P,
         target,
         action,
     }
 }
-fn edit(target: Scope, action: ProjectAction) -> AppMessage {
-    message(target, SettingAction::Set(Box::new(action)))
+fn edit(target: Scope, action: SettingAction) -> AppMessage {
+    message(Some(target), action)
 }
-fn project(action: ProjectAction) -> AppMessage {
-    AppMessage::Project { project: P, action }
+fn project(action: SettingAction) -> AppMessage {
+    message(None, action)
 }
 fn localize(target: Scope, fields: &[SettingKey]) -> AppMessage {
-    message(
+    AppMessage::edit(
+        P,
         target,
-        SettingAction::Localize {
+        ScopeAction::LocalizeSettings {
             fields: fields.to_vec(),
         },
     )
 }
 fn inherit(target: Scope, fields: &[SettingKey]) -> AppMessage {
-    message(
+    AppMessage::edit(
+        P,
         target,
-        SettingAction::Inherit {
+        ScopeAction::InheritSettings {
             fields: fields.to_vec(),
         },
     )
 }
-fn tech(level: u32) -> ProjectAction {
-    ProjectAction::SetInfiniteTechLevel {
+fn tech(level: u32) -> SettingAction {
+    SettingAction::SetInfiniteTechLevel {
         level: InfiniteTechLevel {
             tech: "efficiency".into(),
             level,
@@ -231,6 +233,59 @@ fn localizing_a_list_shares_its_snapshot_until_either_side_is_edited() {
 }
 
 #[test]
+fn incremental_noops_preserve_inheritance_history_and_later_project_edits() {
+    use PlanningAction::*;
+    use SettingAction::Planning;
+
+    let add = |id: &str| Planning(AddMachinePreference { machine: id.into() });
+    for target in [A, U] {
+        let mut r = setup();
+        r.dispatch(project(add("slow"))).unwrap();
+        r.dispatch(project(tech(7))).unwrap();
+        r.dispatch(project(add("fast"))).unwrap();
+        r.undo().unwrap();
+        let before = r.state().checkpoint();
+        let guard = r.edit_guard(P).unwrap();
+        // "fast" and "part" are valid prototypes, absent only from these lists.
+        for action in [
+            Planning(RemoveMachinePreference {
+                machine: "fast".into(),
+            }),
+            add("slow"),
+            Planning(ReorderMachinePreference {
+                machine: "slow".into(),
+                position: 0,
+            }),
+            tech(7),
+            SettingAction::RemoveRecipeProductivity {
+                recipe: "part".into(),
+            },
+        ] {
+            let receipt = r.dispatch_checked(&guard, edit(target, action)).unwrap();
+            assert!(!receipt.changed && receipt.commands.is_empty());
+            assert_eq!(r.state().checkpoint(), before);
+        }
+        assert!(
+            r.state()
+                .read_scope(P, target)
+                .unwrap()
+                .local_fields()
+                .next()
+                .is_none()
+        );
+
+        r.redo().unwrap();
+        r.dispatch(project(tech(8))).unwrap();
+        assert_eq!(
+            setting::<fields::MachinePreferences>(&r, target),
+            setting::<fields::MachinePreferences>(&r, B)
+        );
+        assert_eq!(setting::<fields::MachinePreferences>(&r, target).len(), 2);
+        assert_eq!(setting::<fields::InfiniteLevels>(&r, target)[0].level, 8);
+    }
+}
+
+#[test]
 fn localize_still_validates_a_repairable_legacy_default_atomically() {
     let mut doc = setup().state().read_snapshot().export_document();
     doc.projects[0].planning.alternative_count = 0;
@@ -246,33 +301,32 @@ fn localize_still_validates_a_repairable_legacy_default_atomically() {
 fn local_fields_are_atomic_and_cannot_smuggle_project_commands() {
     let mut r = setup();
     let initial = r.state().checkpoint();
+    // Project-only operations are unrepresentable in the typed command.
+    // A caller sending either the direct or the old nested shape must fail.
+    for command in [
+        json!({"set-context":{"context":null}}),
+        json!({"remove-factory":{"factory":3}}),
+    ] {
+        for action in [command.clone(), json!({"set":command})] {
+            let wire = json!({"scope":"settings","action":{
+                "project":P,"target":A,"action":action
+            }});
+            assert!(serde_json::from_value::<AppMessage>(wire).is_err());
+        }
+    }
     for failure in [
-        edit(A, ProjectAction::SetContext { context: None }),
+        edit(
+            U,
+            SettingAction::replace::<fields::MiningProductivity>(-0.25),
+        ),
+        edit(A, SettingAction::replace::<fields::AlternativeCount>(0)),
         edit(
             A,
-            ProjectAction::RemoveFactory {
-                factory: FactoryId(3),
-            },
+            SettingAction::Planning(PlanningAction::RemoveEnumeratedBeacon { beacon: 44 }),
         ),
         edit(
             U,
-            ProjectAction::SetMiningProductivity {
-                productivity: -0.25,
-            },
-        ),
-        edit(
-            A,
-            ProjectAction::Planning(PlanningAction::SetAlternativeCount { count: 0 }),
-        ),
-        edit(
-            A,
-            ProjectAction::Planning(PlanningAction::RemoveEnumeratedBeacon { beacon: 44 }),
-        ),
-        edit(
-            U,
-            ProjectAction::SetMajorQuality {
-                quality: "no-such-quality".into(),
-            },
+            SettingAction::replace::<fields::MajorQuality>("no-such-quality".into()),
         ),
         edit(Scope::Factory(FactoryId(4)), tech(10)),
         edit(Scope::Universe(UniverseId(2)), tech(10)),
@@ -302,15 +356,15 @@ fn direct_writes_preserve_scope_validation_and_cannot_bypass_list_commands() {
     let mut r = setup();
     let before = r.state().checkpoint();
     for bad in [
-        ProjectAction::replace::<fields::QualityLimit>(Some("unknown".into())),
-        ProjectAction::replace::<fields::MajorQuality>("unknown".into()),
-        ProjectAction::replace::<fields::ReactorNeighbours>([("fast".into(), 1)].into()),
-        ProjectAction::replace::<fields::AlternativeCount>(0),
-        ProjectAction::replace::<fields::MiningProductivity>(f64::NAN),
-        ProjectAction::replace::<fields::MachinePreferences>(vec![IdWithQuality::from("slow")]),
-        ProjectAction::replace::<fields::EnumerateBeacons>(vec![]),
-        ProjectAction::replace::<fields::Milestones>(vec![]),
-        ProjectAction::replace::<Impostor>(true),
+        SettingAction::replace::<fields::QualityLimit>(Some("unknown".into())),
+        SettingAction::replace::<fields::MajorQuality>("unknown".into()),
+        SettingAction::replace::<fields::ReactorNeighbours>([("fast".into(), 1)].into()),
+        SettingAction::replace::<fields::AlternativeCount>(0),
+        SettingAction::replace::<fields::MiningProductivity>(f64::NAN),
+        SettingAction::replace::<fields::MachinePreferences>(vec![IdWithQuality::from("slow")]),
+        SettingAction::replace::<fields::EnumerateBeacons>(vec![]),
+        SettingAction::replace::<fields::Milestones>(vec![]),
+        SettingAction::replace::<Impostor>(true),
     ] {
         for msg in [project(bad.clone()), edit(A, bad.clone()), edit(U, bad)] {
             assert!(r.dispatch(msg).is_err());
@@ -320,12 +374,12 @@ fn direct_writes_preserve_scope_validation_and_cannot_bypass_list_commands() {
 }
 
 #[test]
-fn old_commands_and_field_writes_commit_the_same_state_including_undo_and_accessibility() {
-    let mut old = setup();
-    let mut new = setup();
-    let compare = |old: &Runtime, new: &Runtime| {
-        let a = old.state();
-        let b = new.state();
+fn typed_and_wire_settings_commit_the_same_state_including_undo_and_accessibility() {
+    let mut native = setup();
+    let mut ipc = setup();
+    let compare = |native: &Runtime, ipc: &Runtime| {
+        let a = native.state();
+        let b = ipc.state();
         assert_eq!(
             a.read_snapshot().export_document(),
             b.read_snapshot().export_document()
@@ -347,82 +401,87 @@ fn old_commands_and_field_writes_commit_the_same_state_including_undo_and_access
         }
     };
     let ore = Accessible::Item("ore".into());
-    for r in [&mut old, &mut new] {
-        r.dispatch(project(ProjectAction::AddMilestone {
+    for r in [&mut native, &mut ipc] {
+        r.dispatch(project(SettingAction::AddMilestone {
             node: ore.clone(),
             unlocked: false,
         }))
         .unwrap();
         assert!(!r.project_accessibility(P).unwrap().is_accessible(&ore));
     }
-    for (target, legacy, change) in [
+    for (target, action, change) in [
         (
             None,
-            json!({"set-all-accessible":{"enabled":true}}),
+            SettingAction::replace::<fields::AllAccessible>(true),
             json!({"field":"all_accessible","value":true}),
         ),
         (
             Some(A),
-            json!({"set-all-accessible":{"enabled":false}}),
+            SettingAction::replace::<fields::AllAccessible>(false),
             json!({"field":"all_accessible","value":false}),
         ),
         (
             Some(U),
-            json!({"set-quality-limit":{"quality":null}}),
+            SettingAction::replace::<fields::QualityLimit>(None),
             json!({"field":"quality_limit","value":null}),
         ),
         (
             Some(U),
-            json!({"planning":{"set-alternative-count":{"count":8}}}),
+            SettingAction::replace::<fields::AlternativeCount>(8),
             json!({"field":"alternative_count","value":8}),
         ),
         (
             Some(U),
-            json!({"planning":{"set-ignore-surface-conditions":{"ignore":true}}}),
+            SettingAction::replace::<fields::IgnoreSurfaceConditions>(true),
             json!({"field":"ignore_surface_conditions","value":true}),
         ),
         (
             None,
-            json!({"set-major-quality":{"quality":"rare"}}),
+            SettingAction::replace::<fields::MajorQuality>("rare".into()),
             json!({"field":"major_quality","value":"rare"}),
         ),
         (
             None,
-            json!({"set-quality-limit":{"quality":"normal"}}),
+            SettingAction::replace::<fields::QualityLimit>(Some("normal".into())),
             json!({"field":"quality_limit","value":"normal"}),
         ),
     ] {
-        let run = |r: &mut Runtime, wire| {
-            let action = serde_json::from_value(wire).unwrap();
-            let msg = match target {
-                Some(scope) => edit(scope, action),
-                None => project(action),
-            };
-            r.dispatch_checked(&r.edit_guard(P).unwrap(), msg).unwrap()
-        };
-        let expected = run(&mut old, legacy);
-        assert_eq!(run(&mut new, json!({"set-value":change})), expected);
-        compare(&old, &new);
-        assert!(new.project_accessibility(P).unwrap().is_accessible(&ore));
+        let wire = json!({"scope":"settings","action":{
+            "project":P, "target":target, "action":{"set-value":change}
+        }});
+        let typed = message(target, action);
+        assert_eq!(json!(typed), wire);
+        let decoded = serde_json::from_value::<AppMessage>(wire).unwrap();
+        assert_eq!(typed, decoded);
+        let expected = native
+            .dispatch_checked(&native.edit_guard(P).unwrap(), typed)
+            .unwrap();
+        assert_eq!(
+            ipc.dispatch_checked(&ipc.edit_guard(P).unwrap(), decoded)
+                .unwrap(),
+            expected
+        );
+        compare(&native, &ipc);
+        assert!(ipc.project_accessibility(P).unwrap().is_accessible(&ore));
         if expected.changed {
-            assert_eq!(old.undo().unwrap(), new.undo().unwrap());
-            compare(&old, &new);
-            assert_eq!(old.redo().unwrap(), new.redo().unwrap());
-            compare(&old, &new);
+            assert_eq!(native.undo().unwrap(), ipc.undo().unwrap());
+            compare(&native, &ipc);
+            assert_eq!(native.redo().unwrap(), ipc.redo().unwrap());
+            compare(&native, &ipc);
         }
     }
     assert!(
-        !effective(&new, A)
+        !effective(&ipc, A)
             .resolve_accessibility()
             .is_accessible(&ore)
     );
     assert!(
-        effective(&new, U)
+        effective(&ipc, U)
             .resolve_accessibility()
             .is_accessible(&ore)
     );
     assert_eq!(
-        new.state()
+        ipc.state()
             .read_project(P)
             .unwrap()
             .setting::<fields::QualityLimit>()
@@ -442,12 +501,10 @@ fn published_scope_versions_match_full_field_comparisons() {
         localize(A, &[solve, display]),
         localize(U, &[plan]),
         project(tech(3)),
-        project(ProjectAction::Planning(
-            PlanningAction::SetAlternativeCount { count: 23 },
+        project(SettingAction::replace::<fields::AlternativeCount>(23)),
+        project(SettingAction::replace::<fields::TimeScale>(
+            TimeScale::Hours,
         )),
-        project(ProjectAction::SetTimeScale {
-            time_scale: TimeScale::Hours,
-        }),
         inherit(A, &[solve]),
         localize(B, &[solve, plan]),
         edit(U, tech(8)),
@@ -478,10 +535,73 @@ fn published_scope_versions_match_full_field_comparisons() {
             );
             assert_eq!(new.solve_version(), stamp(old.solve_version(), solve));
             assert_eq!(new.planning_version(), stamp(old.planning_version(), plan));
-            // Runtime::finish schedules changes to planning inputs too.
-            assert_eq!(requests(&result).contains(&scope), plan);
+            assert_eq!(requests(&result).contains(&scope), solve);
         }
     }
+}
+
+#[test]
+fn inherited_planning_changes_expire_plans_but_only_changed_lps_are_scheduled() {
+    let mut r = setup();
+    // All three scopes inherit candidate policy. Only B pins its own quality limit.
+    r.dispatch(localize(B, &[fields::QualityLimit::KEY]))
+        .unwrap();
+    let alternative_count = SettingAction::replace::<fields::AlternativeCount>(9);
+    let prefer_rare = SettingAction::Planning(PlanningAction::AddMachinePreference {
+        machine: IdWithQuality::new("fast", "rare"),
+    });
+    // Keep the rare preference local to A. U sees only the rise in the
+    // shared ceiling. A project-wide preference would raise B's own limit too.
+    for (message, raises_limit) in [
+        (project(alternative_count), false),
+        (edit(A, prefer_rare), true),
+    ] {
+        for change in [
+            message,
+            AppMessage::History(HistoryAction::Undo),
+            AppMessage::History(HistoryAction::Redo),
+        ] {
+            let previous = r.state().read_snapshot();
+            let plans = [A, B, U].map(|s| r.analysis_snapshot(P, s).unwrap());
+            let result = r.dispatch(change).unwrap();
+            assert!(result.changed);
+            assert!(result.commands.contains(&RuntimeCommand::Persist {
+                project: P,
+                path: None
+            }));
+            assert_eq!(
+                requests(&result),
+                if raises_limit { vec![A, U] } else { vec![] }
+            );
+            for (target, plan) in [A, B, U].into_iter().zip(plans) {
+                let live = r.state().read_scope(P, target).unwrap();
+                let prior = previous.scope(P, target).unwrap();
+                let affected = !raises_limit || target != B;
+                assert_eq!(plan.current(&r), !affected);
+                assert_eq!(
+                    live.planning_version(),
+                    if affected {
+                        result.revision
+                    } else {
+                        prior.planning_version()
+                    }
+                );
+                let solve = if raises_limit && target != B {
+                    result.revision
+                } else {
+                    prior.solve_version()
+                };
+                assert_eq!(live.solve_version(), solve);
+            }
+        }
+    }
+    for target in [A, U] {
+        assert_eq!(
+            setting::<fields::QualityLimit>(&r, target).as_deref(),
+            Some("rare")
+        );
+    }
+    assert_eq!(setting::<fields::QualityLimit>(&r, B), &None);
 }
 
 #[test]
@@ -567,18 +687,21 @@ fn different_levels_in_one_project_are_visible_in_productivity_and_both_lps() {
 fn interleaved_catalog_queries_match_a_cold_start_even_for_the_same_project_id() {
     let mut r = setup();
     let ore = Accessible::Item("ore".into());
-    let force = |unlocked| ProjectAction::AddMilestone {
+    let force = |unlocked| SettingAction::AddMilestone {
         node: ore.clone(),
         unlocked,
     };
-    let unlock = ProjectAction::SetMilestoneUnlocked {
+    let unlock = SettingAction::SetMilestoneUnlocked {
         node: ore.clone(),
         unlocked: true,
     };
     r.dispatch(project(force(false))).unwrap();
     r.dispatch(edit(A, unlock)).unwrap();
-    r.dispatch(edit(U, ProjectAction::SetAllAccessible { enabled: true }))
-        .unwrap();
+    r.dispatch(edit(
+        U,
+        SettingAction::replace::<fields::AllAccessible>(true),
+    ))
+    .unwrap();
     let source = r.state().read_snapshot().export_document();
     for targets in [[U, B, A], [A, B, U], [B, U, A]] {
         for target in targets {
@@ -603,14 +726,14 @@ fn interleaved_catalog_queries_match_a_cold_start_even_for_the_same_project_id()
     let stale = effective(&r, A);
     r.dispatch(edit(
         A,
-        ProjectAction::RemoveMilestone { node: ore.clone() },
+        SettingAction::RemoveMilestone { node: ore.clone() },
     ))
     .unwrap();
     assert!(setting::<fields::Milestones>(&r, A).is_empty());
     stale.resolve_accessibility();
     assert!(!r.cache_accessibility_if_current(&stale));
     assert_eq!(setting::<fields::Milestones>(&r, B)[0].node, ore);
-    r.dispatch(edit(A, ProjectAction::SetDefaultMilestones))
+    r.dispatch(edit(A, SettingAction::SetDefaultMilestones))
         .unwrap();
     assert_eq!(
         setting::<fields::Milestones>(&r, A)[0].node,
@@ -631,10 +754,8 @@ fn interleaved_catalog_queries_match_a_cold_start_even_for_the_same_project_id()
 #[test]
 fn detached_quality_limits_bound_only_their_own_requirements() {
     let mut r = setup();
-    let major = |q: &str| ProjectAction::SetMajorQuality { quality: q.into() };
-    let limit = |q: &str| ProjectAction::SetQualityLimit {
-        quality: Some(q.into()),
-    };
+    let major = |q: &str| SettingAction::replace::<fields::MajorQuality>(q.into());
+    let limit = |q: &str| SettingAction::replace::<fields::QualityLimit>(Some(q.into()));
     let ceiling = |r: &Runtime| {
         [A, B, U].map(|t| {
             let input = effective(r, t);
@@ -646,8 +767,11 @@ fn detached_quality_limits_bound_only_their_own_requirements() {
     r.dispatch(project(limit("rare"))).unwrap();
     r.dispatch(localize(A, &[fields::QualityLimit::KEY]))
         .unwrap();
-    r.dispatch(edit(U, ProjectAction::SetQualityLimit { quality: None }))
-        .unwrap();
+    r.dispatch(edit(
+        U,
+        SettingAction::replace::<fields::QualityLimit>(None),
+    ))
+    .unwrap();
     assert_eq!(ceiling(&r), [1, 1, 0]);
     let receipt = r.dispatch(edit(A, major("legendary"))).unwrap();
     assert_eq!(requests(&receipt), [A]);
@@ -658,8 +782,11 @@ fn detached_quality_limits_bound_only_their_own_requirements() {
     assert_eq!(r.state().checkpoint(), unchanged);
     r.dispatch(project(major("rare"))).unwrap();
     assert_eq!(ceiling(&r), [2, 1, 1]);
-    r.dispatch(edit(U, ProjectAction::SetAllAccessible { enabled: true }))
-        .unwrap();
+    r.dispatch(edit(
+        U,
+        SettingAction::replace::<fields::AllAccessible>(true),
+    ))
+    .unwrap();
     assert_eq!(ceiling(&r), [2, 1, 2]);
     r.undo().unwrap();
     r.undo().unwrap();
@@ -686,9 +813,7 @@ fn detached_quality_limits_bound_only_their_own_requirements() {
 fn local_preservation_and_candidate_settings_are_used_by_both_publication_paths() {
     for s in [A, U] {
         let mut r = setup();
-        let preserve = |flag| {
-            ProjectAction::Planning(PlanningAction::SetPreserveExistingMechanics { preserve: flag })
-        };
+        let preserve = |flag| SettingAction::replace::<fields::PreserveExistingMechanics>(flag);
         let snapshot = r.analysis_snapshot(P, s).unwrap();
         r.dispatch(edit(s, preserve(true))).unwrap();
         assert!(!snapshot.current(&r));
@@ -725,11 +850,14 @@ fn local_preservation_and_candidate_settings_are_used_by_both_publication_paths(
         .unwrap();
         assert!(replaced.changed);
         assert_eq!(requests(&replaced), [s]);
-        r.dispatch(edit(s, ProjectAction::SetAllAccessible { enabled: true }))
-            .unwrap();
         r.dispatch(edit(
             s,
-            ProjectAction::Planning(PlanningAction::UseBestModules {
+            SettingAction::replace::<fields::AllAccessible>(true),
+        ))
+        .unwrap();
+        r.dispatch(edit(
+            s,
+            SettingAction::Planning(PlanningAction::UseBestModules {
                 quality: "normal".into(),
             }),
         ))
@@ -742,7 +870,7 @@ fn local_preservation_and_candidate_settings_are_used_by_both_publication_paths(
         let a = r.solve_snapshot_inputs(P, FactoryId(3)).unwrap();
         r.dispatch(edit(
             s,
-            ProjectAction::Planning(PlanningAction::SetAlternativeCount { count: 1 }),
+            SettingAction::replace::<fields::AlternativeCount>(1),
         ))
         .unwrap();
         assert_eq!(*setting::<fields::AlternativeCount>(&r, s), 1);
@@ -788,9 +916,9 @@ fn external_editors_can_use_the_same_field_address_for_a_single_write_and_a_batc
         Scope::Factory(f) => f.0,
         _ => unreachable!(),
     };
-    let send = |r: &mut Runtime, action: serde_json::Value| {
-        let message = serde_json::from_value::<AppMessage>(serde_json::json!({
-            "scope":"settings","action":{"project":P.0,"target":{"factory":factory},"action":action}
+    let send = |r: &mut Runtime, scope: &str, action: serde_json::Value| {
+        let message = serde_json::from_value::<AppMessage>(json!({
+            "scope":scope,"action":{"project":P.0,"target":{"factory":factory},"action":action}
         }))
         .unwrap();
         let guard = r.edit_guard(P).unwrap();
@@ -798,16 +926,19 @@ fn external_editors_can_use_the_same_field_address_for_a_single_write_and_a_batc
     };
     send(
         &mut r,
-        serde_json::json!({"localize":{"fields":["quality_limit","infinite_levels"]}}),
+        "edit",
+        json!({"localize-settings":{"fields":["quality_limit","infinite_levels"]}}),
     );
     send(
         &mut r,
-        serde_json::json!({"set":{"set-infinite-tech-level":{"level":{"tech":"efficiency","level":5}}}}),
+        "settings",
+        json!({"set-infinite-tech-level":{"level":{"tech":"efficiency","level":5}}}),
     );
     assert_eq!(setting::<fields::InfiniteLevels>(&r, A)[0].level, 5);
     send(
         &mut r,
-        serde_json::json!({"inherit":{"fields":["quality_limit","infinite_levels"]}}),
+        "edit",
+        json!({"inherit-settings":{"fields":["quality_limit","infinite_levels"]}}),
     );
     let owner = r.state().read_project(P).unwrap();
     assert!(
@@ -827,7 +958,7 @@ fn display_units_are_independent_of_an_in_flight_plan() {
     let mut r = setup();
     let a = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
     let u = r.universe_snapshot_inputs(P, UniverseId(4)).unwrap();
-    let set = |time_scale| ProjectAction::SetTimeScale { time_scale };
+    let set = |time_scale| SettingAction::replace::<fields::TimeScale>(time_scale);
     let old = stamps(&r);
     r.dispatch(project(set(TimeScale::Minutes))).unwrap();
     assert_eq!(old, stamps(&r));
@@ -854,14 +985,14 @@ mod best_modules;
 fn only_a_resolved_result_from_the_same_snapshot_can_be_published() {
     let mut r = setup();
     let ore = Accessible::Item("ore".to_owned());
-    r.dispatch(project(ProjectAction::AddMilestone {
+    r.dispatch(project(SettingAction::AddMilestone {
         node: ore.clone(),
         unlocked: false,
     }))
     .unwrap();
     r.dispatch(edit(
         A,
-        ProjectAction::SetMilestoneUnlocked {
+        SettingAction::SetMilestoneUnlocked {
             node: ore.clone(),
             unlocked: true,
         },

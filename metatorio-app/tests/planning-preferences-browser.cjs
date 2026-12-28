@@ -31,7 +31,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5366) }, async (browser, 
         solve_generations: window.__scopeVersions(doc),
         update: { kind: 'full', document: structuredClone(doc) },
       };
-      const setting = args?.message?.action?.action;
+      const setting = window.__projectSetting(args?.message);
       const direct = setting?.['set-value'];
       const action = setting?.planning ?? (direct?.field === 'ignore_surface_conditions' ? direct : null);
       if (command !== 'dispatch' || !action) return invoke(command, args);

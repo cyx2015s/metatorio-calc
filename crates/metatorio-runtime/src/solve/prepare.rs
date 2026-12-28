@@ -4,7 +4,7 @@ use super::{
     Arc, DispatchResult, InstalledContext, PrototypeStore, Runtime, RuntimeError, WorkspaceId,
 };
 use crate::{
-    AppMessage, FactoryId, FactoryTemplate, ProjectAction, ProjectId, RuntimeCommand, ScopeAction,
+    AppMessage, FactoryId, FactoryTemplate, ProjectAction, ProjectId, RuntimeCommand,
     analysis::AnalysisScope,
 };
 
@@ -71,32 +71,27 @@ impl NewProjectTask {
             draft.active_context.as_deref(),
         );
         for message in configure(project, factory) {
-            match &message {
+            // Unlike an editor of an existing scope, a new project can
+            // establish its own defaults. It cannot swap or replace the
+            // factory whose temporary keys we are about to publish.
+            let allowed = match &message {
                 AppMessage::Project {
-                    action: ProjectAction::SetContext { .. },
+                    project: id,
+                    action: ProjectAction::SetName { .. },
+                }
+                | AppMessage::Settings {
+                    project: id,
+                    target: None,
                     ..
-                }
-                | AppMessage::Edit {
-                    target: AnalysisScope::Universe(_),
-                    ..
-                }
-                | AppMessage::Edit {
-                    action: ScopeAction::Cleanup(_) | ScopeAction::Solve(_),
-                    ..
-                }
-                | AppMessage::Application(_)
-                | AppMessage::History(_)
-                | AppMessage::DisableIncompatible { .. }
-                | AppMessage::Universe { .. }
-                | AppMessage::Inspection { .. } => {
-                    return Err(RuntimeError::InvalidOperation(
-                        "新项目草稿只接受当前项目及工厂的配置",
-                    ));
-                }
-                AppMessage::Project { .. }
-                | AppMessage::Settings { .. }
-                | AppMessage::Edit { .. }
-                | AppMessage::Factory { .. } => {}
+                } => *id == project,
+                // A private draft has no host inspection registry.
+                AppMessage::Inspection { .. } => false,
+                _ => message.edits_scope(project, factory.into()),
+            };
+            if !allowed {
+                return Err(RuntimeError::InvalidOperation(
+                    "新项目草稿只接受当前项目及工厂的配置",
+                ));
             }
             let receipt = draft.dispatch(message)?;
             for command in &receipt.commands {

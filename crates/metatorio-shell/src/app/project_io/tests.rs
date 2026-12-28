@@ -1538,7 +1538,7 @@ async fn queued_guarded_close_cannot_save_intervening_edits_or_close_the_project
 #[tokio::test]
 async fn automatic_saves_use_the_bound_projects_own_settings_version_after_undo() {
     use metatorio_runtime::{
-        SettingAction,
+        ScopeAction,
         analysis::AnalysisScope,
         settings::{SettingField as _, fields},
     };
@@ -1574,13 +1574,13 @@ async fn automatic_saves_use_the_bound_projects_own_settings_version_after_undo(
         .runtime
         .lock()
         .unwrap()
-        .dispatch(AppMessage::Settings {
+        .dispatch(AppMessage::edit(
             project,
-            target: AnalysisScope::Universe(universe),
-            action: SettingAction::Inherit {
+            AnalysisScope::Universe(universe),
+            ScopeAction::InheritSettings {
                 fields: vec![fields::QualityLimit::KEY],
             },
-        })
+        ))
         .unwrap();
     persist_project(&host, project, SaveTo::Automatic)
         .await

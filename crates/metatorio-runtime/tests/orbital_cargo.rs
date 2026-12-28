@@ -242,7 +242,7 @@ fn default_prices_match_50kg_and_50_item_stack_examples() {
 #[cfg(feature = "highs")]
 #[test]
 fn project_price_overrides_roundtrip_and_reach_joint_planning() {
-    use metatorio_runtime::document::OrbitalTransportCosts;
+    use metatorio_runtime::{SettingAction, document::OrbitalTransportCosts};
     let default: OrbitalTransportCosts = serde_json::from_value(json!({})).unwrap();
     assert_eq!(default, OrbitalTransportCosts::default());
     assert_eq!(default.rocket_export_per_kg, 262_144.0);
@@ -261,7 +261,15 @@ fn project_price_overrides_roundtrip_and_reach_joint_planning() {
     assert_eq!(partial.orbital_drop_per_stack, 64.0);
     assert_eq!(partial.orbital_drop_spoil_penalty, 262_144.0);
     let mut r = runtime();
-    let reply = r.dispatch(serde_json::from_value(json!({"scope":"project","action":{"project":1,"action":{"set-orbital-transport-costs":{"costs":{"rocket_export_per_kg":3,"orbital_drop_per_stack":100}}}}})).unwrap()).unwrap();
+    let prices = |value| {
+        serde_json::from_value::<AppMessage>(json!({
+            "scope":"settings","action":{"project":1,"target":null,
+                "action":{"set-value":{"field":"orbital_transport_costs","value":value}}}
+        }))
+    };
+    let reply = r
+        .dispatch(prices(json!({"rocket_export_per_kg":3,"orbital_drop_per_stack":100})).unwrap())
+        .unwrap();
     assert!(reply.changed);
     assert!(reply.commands.iter().any(|c| matches!(
         c,
@@ -287,7 +295,16 @@ fn project_price_overrides_roundtrip_and_reach_joint_planning() {
     };
     assert!((cost - 800.0).abs() < 1e-8);
     let document = r.state().read_snapshot().export_document();
-    assert!(r.dispatch(serde_json::from_value(json!({"scope":"project","action":{"project":1,"action":{"set-orbital-transport-costs":{"costs":{"orbital_drop_spoil_penalty":-1}}}}})).unwrap()).is_err());
+    assert!(prices(json!({"orbital_drop_spoil_penalty":-1})).is_err());
+    let invalid = AppMessage::Settings {
+        project: ProjectId(1),
+        target: None,
+        action: SettingAction::replace::<fields::OrbitalTransportCosts>(OrbitalTransportCosts {
+            orbital_drop_spoil_penalty: -1.,
+            ..default
+        }),
+    };
+    assert!(r.dispatch(invalid).is_err());
     assert_eq!(r.state().read_snapshot().export_document(), document);
     // Undo planning, then the price edit; coefficients use the normal history path.
     for _ in 0..2 {

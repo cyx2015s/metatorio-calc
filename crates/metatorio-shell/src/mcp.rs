@@ -51,8 +51,9 @@ use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_runtime::document::AutoBeaconPlan;
 use metatorio_runtime::message::{
     AppMessage, ExternalInputAction, ExternalPrice, FactoryAction, FactoryContextAction,
-    FactoryTemplate, NewTarget, PlanningAction, ProjectAction, TableAction, TargetAction,
+    FactoryTemplate, NewTarget, PlanningAction, SettingAction, TableAction, TargetAction,
 };
+use metatorio_runtime::settings::fields;
 use metatorio_runtime::{FactoryId, ProjectId};
 
 /// 端点常量已抽到 `metatorio-shell`（GUI 无关），这里再导出一次给 bin 用。
@@ -100,9 +101,14 @@ struct LocalEditParams {
 struct DispatchParams {
     /// 相邻标签的 AppMessage。用 edit 修改两种工厂的共用字段、编辑机制或求解。
     /// 用 factory / universe 新建机制或编辑表格。项目和工厂编号均位于 action 内。
+    /// settings 修改默认值和规划偏好，必须显式提供 target。传 null 修改项目默认值，
+    /// 传具体工厂写入本地覆盖。用 edit 复制当前值或恢复继承，可同时处理多项。
     ///
     /// - `{ "scope": "application", "action": { "new-project": { "name": "…" } } }`
-    /// - `{ "scope": "settings", "action": { "project": 1, "target": { "factory": 2 }, "action": { "set": { "set-value": { "field": "mining_productivity", "value": 0.5 } } } } }`
+    /// - `{ "scope": "settings", "action": { "project": 1, "target": null, "action": { "set-value": { "field": "quality_limit", "value": null } } } }`
+    /// - `{ "scope": "settings", "action": { "project": 1, "target": { "factory": 2 }, "action": { "set-value": { "field": "mining_productivity", "value": 0.5 } } } }`
+    /// - `{ "scope": "edit", "action": { "project": 1, "target": { "universe": 3 }, "action": { "localize-settings": { "fields": ["major_quality", "quality_limit"] } } } }`
+    /// - `{ "scope": "edit", "action": { "project": 1, "target": { "factory": 2 }, "action": { "inherit-settings": { "fields": ["mining_productivity"] } } } }`
     /// - `{ "scope": "inspection", "action": { "project": 1, "target": null, "field": "equipment.details@1", "action": { "set": { "json": "true" } } } }`
     /// - `{ "scope": "project", "action": { "project": 1, "action": { "add-factory": { "name": "…", "template": "empty" } } } }`
     /// - `{ "scope": "edit", "action": { "project": 1, "target": { "universe": 3 }, "action": { "set-name": { "name": "Orbit" } } } }`
@@ -115,7 +121,7 @@ struct DispatchParams {
     /// 的 `AppMessage`。文档一有变化，GUI 会通过 `document-changed` 广播自动刷新。
     ///
     /// **单位**：所有流量（目标 amount、外部输入、求解结果 flows）都是
-    /// **每秒**；项目的 `time-scale`（seconds/minutes/hours）只影响界面显示，
+    /// **每秒**。项目或工厂的 `time_scale`（seconds/minutes/hours）只影响界面显示，
     /// 不改变数值。
     message: AppMessage,
     /// 编辑项目内容时传回读取时的 edit_guard。撤销或重做时可传回
@@ -289,7 +295,8 @@ impl MetatorioMcp {
         返回里 `created` 是本次调用新建对象的 id。普通与宇宙工厂的结果分别见 `solve` 和\
         `universe_solve`。`errors` 非空时 `isError` 为真。  \
         `new-project` 同时创建一个默认空工厂，id 分别位于 `created.projects` 与 `created.factories`。  \
-        **所有流量都是「每秒」**；项目的 time-scale 只影响界面显示。  \
+        用 scope=settings 修改默认值或规划偏好，target 传 null 表示项目默认值，传工厂地址表示本地覆盖。  \
+        **所有流量都是「每秒」**。项目或工厂的 time_scale 只影响界面显示。  \
         传 `request_id` 让重试幂等（同一个 id 只应用一次，重复调用回放上次的载荷）。  \
         撤销或重做用 scope=history、action=undo/redo。建议先读项目索引，核对动作后\
         把 `history_cursor` 原样传给 `expected`。省略凭据会操作最新共享记录。返回里的 `history` \
@@ -346,7 +353,7 @@ impl MetatorioMcp {
         返回里还会带 `auto_plan`：`{status: running|done|failed, current?, revision?, result?,\
         error?, diagnostic?}`。done 时检查 current。若 failed 且 diagnostic.code 为 \
         stale-plan，方案已应用但重解时输入已变化，可用 recompute 读取当前解。  \
-        所有流量都是「每秒」（time-scale 只影响显示）。"
+        所有流量都是「每秒」（time_scale 只影响显示）。"
     )]
     async fn get_planning_state(
         &self,
@@ -1569,7 +1576,7 @@ metatorio_json::json_record! {
         /// 的全部整数，无可用整数时报错。显式区间属于流的身份，`[500, 500]` 只接受 500°C。
         #[serde(default)]
         temperature: Option<[i32; 2]>,
-        /// 目标速率（每秒；项目 time-scale 只影响显示）。
+        /// 目标速率（每秒，time_scale 只影响显示）。
         amount: f64,
     }
 }
@@ -1582,7 +1589,7 @@ metatorio_json::json_record! {
         /// 用「每类别 tier 最高的插件」填充枚举列表（需要 `quality`）。
         #[serde(default)]
         best: bool,
-        /// `best` 使用的品质；省略 = 工厂主品质。
+        /// `best` 使用的品质，省略时沿用新项目主品质。
         #[serde(default)]
         quality: Option<String>,
         /// 从枚举列表里剔除的插件（在 `best` 之后应用，例如排除效率 3）。
@@ -1656,13 +1663,13 @@ struct AutoPlanParams {
     /// 星球（工厂设置，如 `nauvis` / `vulcanus`）；省略 = 保持新工厂默认（nauvis）。
     #[serde(default)]
     planet: Option<String>,
-    /// 主品质（工厂设置）；省略 = `normal`。
+    /// 新项目的默认主品质，省略时为 `normal`。
     #[serde(default)]
     major_quality: Option<String>,
-    /// 插件策略（最佳 / 剔除）。
+    /// 新项目默认的插件策略（最佳 / 剔除）。
     #[serde(default)]
     modules: Option<AutoPlanModules>,
-    /// 枚举插件塔方案。
+    /// 新项目默认的枚举插件塔方案。
     #[serde(default)]
     beacons: Vec<AutoPlanBeacon>,
     /// 外部输入（手动指定原料来源）。
@@ -1704,13 +1711,15 @@ fn auto_plan_body_messages(
             }),
         });
     }
+    let defaults = |action| AppMessage::Settings {
+        project,
+        target: None,
+        action,
+    };
     if let Some(quality) = &params.major_quality {
-        messages.push(AppMessage::Project {
-            project,
-            action: ProjectAction::SetMajorQuality {
-                quality: quality.clone(),
-            },
-        });
+        messages.push(defaults(SettingAction::replace::<fields::MajorQuality>(
+            quality.clone(),
+        )));
     }
     let mut table = |action| {
         messages.push(AppMessage::Factory {
@@ -1743,6 +1752,7 @@ fn auto_plan_body_messages(
             prices,
         }));
     }
+    let planning = |action| defaults(SettingAction::Planning(action));
     if let Some(modules) = &params.modules {
         if modules.best {
             let quality = modules
@@ -1750,26 +1760,17 @@ fn auto_plan_body_messages(
                 .clone()
                 .or_else(|| params.major_quality.clone())
                 .unwrap_or_else(|| "normal".to_string());
-            messages.push(AppMessage::Project {
-                project,
-                action: ProjectAction::Planning(PlanningAction::UseBestModules { quality }),
-            });
+            messages.push(planning(PlanningAction::UseBestModules { quality }));
         }
         for module in &modules.exclude {
-            messages.push(AppMessage::Project {
-                project,
-                action: ProjectAction::Planning(PlanningAction::RemoveEnumeratedModule {
-                    module: module.clone(),
-                }),
-            });
+            messages.push(planning(PlanningAction::RemoveEnumeratedModule {
+                module: module.clone(),
+            }));
         }
     }
     for (index, beacon) in params.beacons.iter().enumerate() {
         // 新项目的枚举插件塔列表从空开始，因此这里逐个 append，index 即序号。
-        messages.push(AppMessage::Project {
-            project,
-            action: ProjectAction::Planning(PlanningAction::AddEnumeratedBeacon),
-        });
+        messages.push(planning(PlanningAction::AddEnumeratedBeacon));
         let plan = AutoBeaconPlan {
             strategy: Default::default(),
             module_config: ModuleConfig {
@@ -1786,13 +1787,10 @@ fn auto_plan_body_messages(
                 }],
             },
         };
-        messages.push(AppMessage::Project {
-            project,
-            action: ProjectAction::Planning(PlanningAction::SetEnumeratedBeacon {
-                beacon: index,
-                plan,
-            }),
-        });
+        messages.push(planning(PlanningAction::SetEnumeratedBeacon {
+            beacon: index,
+            plan,
+        }));
     }
     messages
 }
@@ -2747,9 +2745,22 @@ mod tests {
             encoded[0]["action"]["action"]["context"]["set-planet"]["planet"],
             "vulcanus"
         );
+        for index in [1, 4, 5, 6, 7] {
+            let message = &encoded[index];
+            assert_eq!(message["scope"], "settings");
+            assert_eq!(message["action"]["project"], 7);
+            assert_eq!(
+                serde_json::from_value::<AppMessage>(message.clone()).unwrap(),
+                messages[index]
+            );
+            assert_eq!(
+                message["action"].get("target"),
+                Some(&serde_json::Value::Null)
+            );
+        }
         assert_eq!(
-            encoded[1]["action"]["action"]["set-major-quality"]["quality"],
-            "legendary"
+            encoded[1]["action"]["action"],
+            serde_json::json!({"set-value":{"field":"major_quality","value":"legendary"}})
         );
         // 目标批次保留顺序、品质和每秒速率，用发布回执的同序 ID 逐项对应。
         assert_eq!(
@@ -2764,7 +2775,7 @@ mod tests {
             encoded[3]["action"]["action"]["table"]["external-input"]["set-prices"]["prices"][0]["penalty"],
             serde_json::json!(1.0)
         );
-        // best 用工厂主品质（modules.quality 省略），且在剔除之前。
+        // best 用新项目主品质（modules.quality 省略），且在剔除之前。
         assert_eq!(
             encoded[4]["action"]["action"]["planning"]["use-best-modules"]["quality"],
             "legendary"
@@ -3382,6 +3393,9 @@ mod tests {
             "add-mechanic",
             "table",
             "set-order",
+            "set-value",
+            "inherit-settings",
+            "localize-settings",
         ] {
             assert!(
                 text.contains(&format!(r#""{operation}""#)),
@@ -3403,7 +3417,7 @@ mod tests {
             assert_eq!(serde_json::to_value(parsed.message).unwrap(), value);
             examples.insert(value["scope"].as_str().unwrap().to_owned());
         }
-        for scope in ["edit", "factory", "universe"] {
+        for scope in ["edit", "settings", "factory", "universe"] {
             assert!(
                 examples.contains(scope),
                 "missing dispatch example for {scope}"
@@ -3458,6 +3472,32 @@ mod tests {
         .unwrap();
         assert!(checked.expected.is_some());
         assert_eq!(checked.request_id.as_deref(), Some("retry"));
+    }
+
+    #[test]
+    fn dispatch_rejects_ambiguous_settings_addresses_and_legacy_wrappers() {
+        use serde_json::json;
+        let limit = json!({"set-value":{"field":"quality_limit","value":null}});
+        let factory = json!({"factory":2});
+        for message in [
+            json!({"scope":"settings","action":{"project":1,"action":limit}}),
+            json!({"scope":"settings","action":{"project":1,"target":null,
+                "action":{"set-value":{"field":"quality_limit"}}}}),
+            json!({"scope":"project","action":{"project":1,"action":limit}}),
+            json!({"scope":"project","action":{"project":1,"action":{"set-major-quality":{"quality":"normal"}}}}),
+            json!({"scope":"settings","action":{"project":1,"target":factory,"action":{"set":limit}}}),
+            json!({"scope":"settings","action":{"project":1,"target":null,
+                "action":{"planning":{"set-alternative-count":{"count":3}}}}}),
+            json!({"scope":"settings","action":{"project":1,"target":factory,
+                "action":{"inherit":{"fields":["quality_limit"]}}}}),
+            json!({"scope":"edit","action":{"project":1,"target":null,
+                "action":{"inherit-settings":{"fields":["quality_limit"]}}}}),
+            json!({"scope":"settings","action":{"project":1,"target":factory,
+                "action":{"set-name":{"name":"not a setting"}}}}),
+        ] {
+            let result = serde_json::from_value::<DispatchParams>(json!({"message":message}));
+            assert!(result.is_err(), "unexpectedly accepted {message}");
+        }
     }
 
     #[test]

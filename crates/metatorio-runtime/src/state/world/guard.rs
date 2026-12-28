@@ -34,6 +34,8 @@ fn edit_row(w: &World, scope: Entity, action: &ScopeAction) -> Option<Entity> {
         | ScopeAction::ReplaceMechanic(crate::MechanicReplacement { mechanic, .. }) => *mechanic,
         ScopeAction::MechanicList(action) => action.row()?,
         ScopeAction::SetName { .. }
+        | ScopeAction::LocalizeSettings { .. }
+        | ScopeAction::InheritSettings { .. }
         | ScopeAction::SetStrictSource { .. }
         | ScopeAction::SetStrictSink { .. }
         | ScopeAction::SetBudgets(_)
@@ -117,7 +119,10 @@ impl DocumentWorld {
             AppMessage::Application(ApplicationAction::ReorderProject { .. }) => {
                 return Some(changed(w, project).max(changed(w, self.root)));
             }
-            AppMessage::Settings { target, .. }
+            AppMessage::Settings {
+                target: Some(target),
+                ..
+            }
             | AppMessage::DisableIncompatible { target, .. } => {
                 (scope_id(w, project, *target)?, None)
             }
@@ -156,8 +161,8 @@ impl DocumentWorld {
             .dependencies(project, scope)
             .inputs
             .max(changed(w, row.unwrap_or(scope)));
-        if let AppMessage::Settings {
-            action: crate::SettingAction::Inherit { fields },
+        if let AppMessage::Edit {
+            action: ScopeAction::InheritSettings { fields },
             ..
         } = message
             && let Some(defaults) = w.get::<Defaults>(project)

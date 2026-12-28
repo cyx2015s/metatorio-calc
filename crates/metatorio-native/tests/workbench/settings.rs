@@ -165,13 +165,13 @@ fn both_scopes_can_copy_every_field_and_rejoin_without_touching_their_sibling() 
         ui.click("全部复制为本地");
         assert_eq!(
             submit(&mut ui, &mut runtime),
-            AppMessage::Settings {
-                project: scope.project,
-                target: scope.target,
-                action: SettingAction::Localize {
+            AppMessage::edit(
+                scope.project,
+                scope.target,
+                ScopeAction::LocalizeSettings {
                     fields: SettingKey::ALL.to_vec()
                 },
-            }
+            )
         );
         let p = runtime.state().read_project(scope.project).unwrap();
         let assert_localized = |owner: ReadScope<'_>| {
@@ -211,7 +211,14 @@ fn local_and_project_settings_use_real_prototypes_and_distinct_commands() {
     let [factory, universe] = scopes();
     let mut ui = opened(&runtime, universe);
     ui.click("rare");
-    submit(&mut ui, &mut runtime);
+    assert_eq!(
+        submit(&mut ui, &mut runtime),
+        AppMessage::Settings {
+            project: universe.project,
+            target: Some(universe.target),
+            action: SettingAction::replace::<fields::MajorQuality>("rare".into()),
+        }
+    );
     ui.click("品质上限");
     ui.click("epic");
     submit(&mut ui, &mut runtime);
@@ -265,10 +272,11 @@ fn local_and_project_settings_use_real_prototypes_and_distinct_commands() {
     ui.click("uncommon");
     assert!(matches!(
         submit(&mut ui, &mut runtime),
-        AppMessage::Project {
-            action: ProjectAction::SetValue(value),
-            ..
-        } if value.get::<metatorio_runtime::settings::fields::MajorQuality>().map(String::as_str) == Some("uncommon")
+        AppMessage::Settings {
+            project,
+            target: None,
+            action: SettingAction::SetValue(value),
+        } if project == universe.project && value.get::<fields::MajorQuality>().map(String::as_str) == Some("uncommon")
     ));
     let p = runtime.state().read_project(factory.project).unwrap();
     let ordinary = p.scope(factory.target).unwrap();
@@ -286,7 +294,16 @@ fn local_and_project_settings_use_real_prototypes_and_distinct_commands() {
     ui.click("当前工厂");
     ui.click("恢复跟随");
     ui.click("确认恢复");
-    submit(&mut ui, &mut runtime);
+    assert_eq!(
+        submit(&mut ui, &mut runtime),
+        AppMessage::edit(
+            universe.project,
+            universe.target,
+            ScopeAction::InheritSettings {
+                fields: vec![fields::MajorQuality::KEY],
+            },
+        )
+    );
     let p = runtime.state().read_project(factory.project).unwrap();
     let located = p.scope(universe.target).unwrap();
     assert_eq!(
@@ -329,9 +346,10 @@ fn settings_and_rows_cannot_replace_each_others_drafts_or_follow_stale_guards() 
             );
             r.set_active_context(Some("new".into()));
         } else {
-            r.dispatch(AppMessage::Project {
+            r.dispatch(AppMessage::Settings {
                 project: factory.project,
-                action: ProjectAction::Planning(PlanningAction::SetAlternativeCount { count: 5 }),
+                target: None,
+                action: SettingAction::replace::<fields::AlternativeCount>(5),
             })
             .unwrap();
             r.undo().unwrap();
@@ -455,10 +473,8 @@ fn a_peer_writing_before_or_after_the_worker_cannot_be_implicitly_accepted() {
         let scope = scopes()[0];
         let peer = AppMessage::Settings {
             project: scope.project,
-            target: scope.target,
-            action: SettingAction::Set(Box::new(ProjectAction::Planning(
-                PlanningAction::SetAlternativeCount { count: 9 },
-            ))),
+            target: Some(scope.target),
+            action: SettingAction::replace::<fields::AlternativeCount>(9),
         };
         // No UI frame between queuing the local write and publishing the competing write.
         workers.block_on(app::dispatch(&host, peer)).unwrap();
@@ -574,9 +590,10 @@ fn a_local_list_starts_from_the_project_then_owns_even_an_empty_value() {
     let mut runtime = loaded();
     let scope = scopes()[0];
     runtime
-        .dispatch(AppMessage::Project {
+        .dispatch(AppMessage::Settings {
             project: scope.project,
-            action: ProjectAction::Planning(PlanningAction::AddMachinePreference {
+            target: None,
+            action: SettingAction::Planning(PlanningAction::AddMachinePreference {
                 machine: metatorio_core::IdWithQuality::new("electric-furnace", "normal"),
             }),
         })

@@ -2,7 +2,7 @@
 //! This is intentionally an external client. There is no Py-specific host API.
 use metatorio_core::Accessible;
 use metatorio_data::profile;
-use metatorio_runtime::{AppMessage, ApplicationAction, ProjectAction, Runtime};
+use metatorio_runtime::{AppMessage, ApplicationAction, Runtime, SettingAction, settings::fields};
 use metatorio_shell::{
     activities::editor::Change, extensions::Extensions, profiles::ProfileSource,
 };
@@ -49,7 +49,12 @@ fn a_project_can_research_an_independent_route_but_cannot_reopen_a_retired_grant
         .unwrap();
     let project = runtime.state().project_rows().last().unwrap().id();
     let edit = |r: &mut Runtime, action| {
-        r.dispatch(AppMessage::Project { project, action }).unwrap();
+        r.dispatch(AppMessage::Settings {
+            project,
+            target: None,
+            action,
+        })
+        .unwrap();
     };
     let unlocked = |r: &Runtime, recipe: &str| {
         r.project_accessibility(project)
@@ -65,16 +70,16 @@ fn a_project_can_research_an_independent_route_but_cannot_reopen_a_retired_grant
     // reintroduce an excluded production route into the frozen catalog.
     edit(
         &mut runtime,
-        ProjectAction::SetAllAccessible { enabled: true },
+        SettingAction::replace::<fields::AllAccessible>(true),
     );
     assert!(!unlocked(&runtime, SHARED));
     edit(
         &mut runtime,
-        ProjectAction::SetAllAccessible { enabled: false },
+        SettingAction::replace::<fields::AllAccessible>(false),
     );
     edit(
         &mut runtime,
-        ProjectAction::AddMilestone {
+        SettingAction::AddMilestone {
             node: xeno.clone(),
             unlocked: true,
         },
@@ -90,14 +95,14 @@ fn a_project_can_research_an_independent_route_but_cannot_reopen_a_retired_grant
     assert!(!runtime.cache_accessibility_if_current(&observed));
     edit(
         &mut runtime,
-        ProjectAction::SetMilestoneUnlocked {
+        SettingAction::SetMilestoneUnlocked {
             node: xeno,
             unlocked: false,
         },
     );
     edit(
         &mut runtime,
-        ProjectAction::AddMilestone {
+        SettingAction::AddMilestone {
             node: Accessible::Tech("desulfurization".into()),
             unlocked: false,
         },

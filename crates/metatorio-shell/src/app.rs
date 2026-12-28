@@ -3697,8 +3697,9 @@ mod tests {
     use metatorio_runtime::message::TableAction;
     use metatorio_runtime::message::{
         ApplicationAction, FactoryAction, FactoryTemplate, MechanicAction, NewMechanic,
-        ProjectAction,
+        ProjectAction, SettingAction,
     };
+    use metatorio_runtime::settings::fields;
     use metatorio_runtime::{AppDocument, SolveStatus, analysis::AnalysisScope};
 
     use super::*;
@@ -3907,9 +3908,10 @@ mod tests {
         });
         *file.state.runtime.lock().unwrap() = runtime;
         let host: Arc<dyn Host> = file.clone();
-        let message = || AppMessage::Project {
+        let message = || AppMessage::Settings {
             project,
-            action: ProjectAction::Planning(metatorio_runtime::PlanningAction::UseBestModules {
+            target: None,
+            action: SettingAction::Planning(metatorio_runtime::PlanningAction::UseBestModules {
                 quality: "normal".into(),
             }),
         };
@@ -3970,7 +3972,7 @@ mod tests {
                 .state()
                 .read_project(project)
                 .unwrap()
-                .setting::<metatorio_runtime::settings::fields::EnumerateModules>()
+                .setting::<fields::EnumerateModules>()
                 .unwrap()
                 .as_slice(),
             [IdWithQuality::from("boost")],
@@ -3979,9 +3981,7 @@ mod tests {
 
     #[test]
     fn planning_report_can_cross_metadata_but_not_another_context_or_preference_aba() {
-        use metatorio_runtime::{
-            FactoryDocument, PlanningAction, ProjectDocument, UniverseDocument, UniverseId,
-        };
+        use metatorio_runtime::{FactoryDocument, ProjectDocument, UniverseDocument, UniverseId};
 
         let project = ProjectId(1);
         let factory = FactoryId(2);
@@ -4007,14 +4007,7 @@ mod tests {
             context_generation: Some(7),
             ..SolveOrigin::capture(&state.runtime.lock().unwrap(), project)
         };
-        let edit = |action| {
-            state
-                .runtime
-                .lock()
-                .unwrap()
-                .dispatch(AppMessage::Project { project, action })
-                .unwrap()
-        };
+        let edit = |message| state.runtime.lock().unwrap().dispatch(message).unwrap();
         let accepts = |revision, context, expected| {
             for scope in [
                 AnalysisScope::Factory(factory),
@@ -4031,8 +4024,11 @@ mod tests {
         };
         accepts(publication.revision, 7, true);
         accepts(publication.revision, 8, false);
-        let renamed = edit(ProjectAction::SetName {
-            name: "metadata".into(),
+        let renamed = edit(AppMessage::Project {
+            project,
+            action: ProjectAction::SetName {
+                name: "metadata".into(),
+            },
         });
         assert!(renamed.changed);
         accepts(renamed.revision, 7, true);
@@ -4043,13 +4039,17 @@ mod tests {
             .state()
             .read_project(project)
             .unwrap()
-            .setting::<metatorio_runtime::settings::fields::AlternativeCount>()
+            .setting::<fields::AlternativeCount>()
             .unwrap();
-        let changed = edit(ProjectAction::Planning(
-            PlanningAction::SetAlternativeCount {
-                count: if count == 1 { 2 } else { 1 },
-            },
-        ));
+        let changed = edit(AppMessage::Settings {
+            project,
+            target: None,
+            action: SettingAction::replace::<fields::AlternativeCount>(if count == 1 {
+                2
+            } else {
+                1
+            }),
+        });
         assert!(changed.changed);
         accepts(changed.revision, 7, false);
         let restored = state.runtime.lock().unwrap().undo().unwrap();
@@ -4295,8 +4295,7 @@ mod tests {
             AnalysisQuery, AnalysisRequest, AnalysisScope, Indicator,
         };
         use metatorio_runtime::{
-            ExternalInput, ExternalInputId, FactoryDocument, FlowTarget, PlanningAction,
-            ProjectDocument, TargetId,
+            ExternalInput, ExternalInputId, FactoryDocument, FlowTarget, ProjectDocument, TargetId,
         };
 
         let file = file_host();
@@ -4358,11 +4357,10 @@ mod tests {
             .runtime
             .lock()
             .unwrap()
-            .dispatch(AppMessage::Project {
+            .dispatch(AppMessage::Settings {
                 project,
-                action: ProjectAction::Planning(PlanningAction::SetIgnoreSurfaceConditions {
-                    ignore: true,
-                }),
+                target: None,
+                action: SettingAction::replace::<fields::IgnoreSurfaceConditions>(true),
             })
             .unwrap();
         assert!(
@@ -5086,9 +5084,10 @@ mod tests {
                     .next()
                     .unwrap();
                 runtime
-                    .dispatch(AppMessage::Project {
+                    .dispatch(AppMessage::Settings {
                         project,
-                        action: ProjectAction::SetAllAccessible { enabled: true },
+                        target: None,
+                        action: SettingAction::replace::<fields::AllAccessible>(true),
                     })
                     .unwrap();
                 let universe=runtime.dispatch(serde_json::from_value(serde_json::json!({"scope":"project","action":{"project":project,"action":{"add-universe":{"name":"test"}}}})).unwrap()).unwrap().created.universes[0];
@@ -6229,9 +6228,10 @@ mod tests {
             let project = owner.id();
             let (factory, _) = owner.factories().next().unwrap();
             runtime
-                .dispatch(AppMessage::Project {
+                .dispatch(AppMessage::Settings {
                     project,
-                    action: ProjectAction::SetAllAccessible { enabled: true },
+                    target: None,
+                    action: SettingAction::replace::<fields::AllAccessible>(true),
                 })
                 .unwrap();
             runtime
@@ -6554,11 +6554,10 @@ mod tests {
             })
             .unwrap();
         runtime
-            .dispatch(AppMessage::Project {
+            .dispatch(AppMessage::Settings {
                 project,
-                action: ProjectAction::SetMajorQuality {
-                    quality: "legendary".to_string(),
-                },
+                target: None,
+                action: SettingAction::replace::<fields::MajorQuality>("legendary".to_string()),
             })
             .unwrap();
 
@@ -6571,9 +6570,10 @@ mod tests {
             "quality-module-3",
         ] {
             runtime
-                .dispatch(AppMessage::Project {
+                .dispatch(AppMessage::Settings {
                     project,
-                    action: ProjectAction::Planning(PlanningAction::AddEnumeratedModule {
+                    target: None,
+                    action: SettingAction::Planning(PlanningAction::AddEnumeratedModule {
                         module: IdWithQuality::new(name, "legendary"),
                     }),
                 })
@@ -6590,11 +6590,12 @@ mod tests {
 
         // 7. 品质上限提升到 legendary（UI 设传奇目标时"超出会自动提升"）。
         runtime
-            .dispatch(AppMessage::Project {
+            .dispatch(AppMessage::Settings {
                 project,
-                action: metatorio_runtime::message::ProjectAction::SetQualityLimit {
-                    quality: Some("legendary".to_string()),
-                },
+                target: None,
+                action: SettingAction::replace::<fields::QualityLimit>(Some(
+                    "legendary".to_string(),
+                )),
             })
             .unwrap();
 
@@ -6667,11 +6668,10 @@ mod tests {
                 })
                 .unwrap();
             runtime
-                .dispatch(AppMessage::Project {
+                .dispatch(AppMessage::Settings {
                     project,
-                    action: ProjectAction::SetMajorQuality {
-                        quality: "legendary".to_string(),
-                    },
+                    target: None,
+                    action: SettingAction::replace::<fields::MajorQuality>("legendary".to_string()),
                 })
                 .unwrap();
             runtime

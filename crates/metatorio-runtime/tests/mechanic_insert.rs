@@ -137,8 +137,8 @@ fn initial_machine_preserves_effective_preference_quality_on_a_blank_row() {
         ] {
             rt.dispatch(AppMessage::Settings {
                 project: P,
-                target: owner,
-                action: SettingAction::Set(Box::new(ProjectAction::Planning(action))),
+                target: Some(owner),
+                action: SettingAction::Planning(action),
             })
             .unwrap();
         }

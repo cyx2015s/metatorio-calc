@@ -274,19 +274,10 @@ fn stale_zero_count_cannot_bypass_the_tower_when_reactivated() {
 fn planning_names_and_scalar_templates_use_typed_prototypes() {
     let mut r = runtime();
     for target in [None, Some(analysis::AnalysisScope::Universe(UniverseId(4)))] {
-        let plan = |p| {
-            let action = ProjectAction::Planning(p);
-            match target {
-                Some(target) => AppMessage::Settings {
-                    project: ProjectId(1),
-                    target,
-                    action: SettingAction::Set(Box::new(action)),
-                },
-                None => AppMessage::Project {
-                    project: ProjectId(1),
-                    action,
-                },
-            }
+        let plan = |action| AppMessage::Settings {
+            project: ProjectId(1),
+            target,
+            action: SettingAction::Planning(action),
         };
         reject(
             &mut r,

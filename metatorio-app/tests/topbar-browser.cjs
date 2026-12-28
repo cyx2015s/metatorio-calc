@@ -20,7 +20,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5298) }, async (browser, 
     const api = window.__TAURI_INTERNALS__, raw = api.invoke;
     api.invoke = async (command, args) => {
       if (command === 'milestones_ordered') return structuredClone(p.settings.milestones);
-      const change = args?.message?.action?.action?.['set-milestone-unlocked'];
+      const change = window.__projectSetting(args?.message)?.['set-milestone-unlocked'];
       if (command === 'dispatch' && change) p.settings.milestones[0].unlocked = change.unlocked;
       return raw(command, args);
     };
@@ -60,6 +60,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5298) }, async (browser, 
   if (process.env.SITE_TEST_DIR) await editor.screenshot({ path: process.env.SITE_TEST_DIR + '/milestones.png' });
   await editor.locator('.milestone input').uncheck();
   await waitFor(async () => (await lastMessage())?.action.action['set-milestone-unlocked']?.unlocked === false);
+  assert.deepEqual(await lastMessage(), {scope: 'settings', action: {
+    project: 1, target: null, action: {'set-milestone-unlocked': {node: {Item: 'iron-plate'}, unlocked: false}},
+  }});
   await editor.getByText('+ 添加里程碑').click();
   await page.getByText('选择里程碑', { exact: true }).first().waitFor();
   await page.keyboard.press('Escape');

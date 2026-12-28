@@ -5,7 +5,8 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     ProjectId, UniverseId,
     analysis::AnalysisScope,
-    message::{AppMessage, ProjectAction},
+    message::{AppMessage, SettingAction},
+    settings::fields,
     solve::Runtime,
     state::read::ReadContent,
     universe::UniverseSolveStatus,
@@ -42,11 +43,15 @@ fn setup(
     )
     .created
     .projects[0];
-    let action = |action| AppMessage::Project { project: p, action };
+    let action = |action| AppMessage::Settings {
+        project: p,
+        target: None,
+        action,
+    };
     runtime
-        .dispatch(action(ProjectAction::SetAllAccessible {
-            enabled: all_accessible,
-        }))
+        .dispatch(action(SettingAction::replace::<fields::AllAccessible>(
+            all_accessible,
+        )))
         .unwrap();
     for (node, unlocked) in [
         (Accessible::Tech("survey-other-world".into()), unlocked),
@@ -55,7 +60,7 @@ fn setup(
         (Accessible::Recipe("plate".into()), local_production),
     ] {
         runtime
-            .dispatch(action(ProjectAction::AddMilestone { node, unlocked }))
+            .dispatch(action(SettingAction::AddMilestone { node, unlocked }))
             .unwrap();
     }
     let u = send(

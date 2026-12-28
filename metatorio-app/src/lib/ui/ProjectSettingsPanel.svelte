@@ -4,8 +4,8 @@
   import { effectiveQualityLimit } from "$lib/runtime/client";
   import {
     type LpSolver,
-    type ProjectAction,
     type ProjectDocument,
+    type SettingAction,
     type TimeScale,
   } from "$lib/runtime/types";
   import ProjectMilestones from "./ProjectMilestones.svelte";
@@ -60,7 +60,7 @@
   const mining = $derived(project?.settings.mining_productivity);
   const miningPercent = $derived(100 * (mining !== 0 ? (mining ?? NaN) : (runtime.productivityInfo?.auto_mining ?? 0)));
 
-  async function change(field: HTMLInputElement | HTMLSelectElement, read: () => string, action: ProjectAction) {
+  async function change(field: HTMLInputElement | HTMLSelectElement, read: () => string, action: SettingAction) {
     if (!project || !field.isConnected) return;
     const raw = field.value;
     if (field instanceof HTMLInputElement && (!Number.isFinite(field.valueAsNumber) || underflowed(field))) {

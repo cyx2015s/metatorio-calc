@@ -376,7 +376,7 @@
           </svg>
           {#if textActions || compactActions}新建宇宙工厂{/if}
         </button>
-        <button class="quick-action" data-guide="milestones" title="科技里程碑 · 对整个项目生效" aria-label="科技里程碑"
+        <button class="quick-action" data-guide="milestones" title={runtime.settingsOwner.target ? "科技里程碑 · 当前工厂" : "科技里程碑 · 项目默认"} aria-label="科技里程碑"
           onclick={() => { closeMenus(); onMilestones(); }}>
           <svg width="18" height="18" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" fill="none" aria-hidden="true">
             <path d="M4 18V3c4-4 7 3 13 0v9c-6 3-9-4-13 0" stroke-linecap="round" />

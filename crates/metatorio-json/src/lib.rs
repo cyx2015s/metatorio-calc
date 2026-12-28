@@ -66,9 +66,8 @@ fn value(raw: &RawValue, depth: usize, integers: Integers) -> serde_json::Result
     }
     let token = raw.get();
     match token.as_bytes()[0] {
-        b'{' | b'[' => {
-            serde_json::Deserializer::from_str(token).deserialize_any(Container(depth, integers))
-        }
+        b'{' | b'[' => serde_json::Deserializer::from_str(token)
+            .deserialize_any(Children::Tokens(depth, integers)),
         b'-' | b'0'..=b'9' if token.contains(['.', 'e', 'E']) => parse_number(token)
             .map(Value::from)
             .map_err(serde_json::Error::custom),
@@ -84,12 +83,60 @@ fn value(raw: &RawValue, depth: usize, integers: Integers) -> serde_json::Result
     }
 }
 
-struct Container(usize, Integers);
+/// Decode an open payload inside a Serde command. Adjacent tagging may
+/// buffer the payload before we see it. Reject duplicate keys while the
+/// map still contains every entry, including in nested arrays. Original
+/// numeric spellings are only available to [parse_native] at ingress.
+pub fn unique_value<'de, D: Deserializer<'de>>(d: D) -> Result<Value, D::Error> {
+    d.deserialize_any(Children::Buffered)
+}
 
-impl<'de> de::Visitor<'de> for Container {
+#[derive(Clone, Copy)]
+enum Children {
+    Tokens(usize, Integers),
+    Buffered,
+}
+
+impl<'de> de::DeserializeSeed<'de> for Children {
+    type Value = Value;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
+        match self {
+            Self::Tokens(depth, mode) => {
+                let raw: &RawValue = serde::Deserialize::deserialize(d)?;
+                value(raw, depth + 1, mode).map_err(D::Error::custom)
+            }
+            Self::Buffered => unique_value(d),
+        }
+    }
+}
+
+impl<'de> de::Visitor<'de> for Children {
     type Value = Value;
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("JSON array or object")
+        f.write_str("a JSON value with distinct object keys")
+    }
+    fn visit_unit<E: Error>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_bool<E: Error>(self, b: bool) -> Result<Value, E> {
+        Ok(b.into())
+    }
+    fn visit_i64<E: Error>(self, i: i64) -> Result<Value, E> {
+        Ok(i.into())
+    }
+    fn visit_u64<E: Error>(self, u: u64) -> Result<Value, E> {
+        Ok(u.into())
+    }
+    fn visit_f64<E: Error>(self, n: f64) -> Result<Value, E> {
+        serde_json::Number::from_f64(n)
+            .map(Value::Number)
+            .ok_or_else(|| E::custom("数字超出有限 f64 范围"))
+    }
+    fn visit_str<E: Error>(self, s: &str) -> Result<Value, E> {
+        Ok(s.into())
+    }
+    fn visit_string<E: Error>(self, s: String) -> Result<Value, E> {
+        Ok(s.into())
     }
     fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Value, M::Error> {
         let mut values = Map::new();
@@ -97,18 +144,14 @@ impl<'de> de::Visitor<'de> for Container {
             if values.contains_key(&key) {
                 return Err(M::Error::custom(format!("重复字段 {key:?}")));
             }
-            let raw = map.next_value::<&RawValue>()?;
-            values.insert(
-                key,
-                value(raw, self.0 + 1, self.1).map_err(M::Error::custom)?,
-            );
+            values.insert(key, map.next_value_seed(self)?);
         }
         Ok(Value::Object(values))
     }
     fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<Value, S::Error> {
         let mut values = Vec::new();
-        while let Some(raw) = seq.next_element::<&RawValue>()? {
-            values.push(value(raw, self.0 + 1, self.1).map_err(S::Error::custom)?);
+        while let Some(element) = seq.next_element_seed(self)? {
+            values.push(element);
         }
         Ok(Value::Array(values))
     }
@@ -117,6 +160,32 @@ impl<'de> de::Visitor<'de> for Container {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tagged_commands_keep_duplicate_evidence_regardless_of_key_order() {
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        #[serde(tag = "scope", content = "action")]
+        enum Request {
+            Edit(#[serde(deserialize_with = "unique_value")] Value),
+        }
+        for bad in [
+            r#"{"scope":"Edit","action":[{"a":null,"\u0061":3}]}"#,
+            r#"{"action":[{"a":null,"a":null}],"scope":"Edit"}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<Request>(bad)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("重复字段")
+            );
+        }
+        let good =
+            r#"{"action":[null,true,-2,18446744073709551615,"💧",{"a":2.5}],"scope":"Edit"}"#;
+        let wire: Value = serde_json::from_str(good).unwrap();
+        let expected = Request::Edit(wire["action"].clone());
+        assert_eq!(serde_json::from_str::<Request>(good).unwrap(), expected);
+        assert_eq!(serde_json::from_value::<Request>(wire).unwrap(), expected);
+    }
 
     #[test]
     fn native_and_script_inputs_only_differ_on_large_unsigned_integers() {

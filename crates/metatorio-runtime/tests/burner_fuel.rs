@@ -183,11 +183,10 @@ fn disabled_rows_and_unfinished_cards_do_not_turn_into_global_fuel_errors() {
 fn preserving_an_invalid_burner_must_fail_before_writing_any_plan() {
     for located in [false, true] {
         let mut r = fixture(true, true);
-        let preserve = |preserve| AppMessage::Project {
+        let preserve = |preserve| AppMessage::Settings {
             project: P,
-            action: ProjectAction::Planning(PlanningAction::SetPreserveExistingMechanics {
-                preserve,
-            }),
+            target: None,
+            action: SettingAction::replace::<settings::fields::PreserveExistingMechanics>(preserve),
         };
         r.dispatch(preserve(true)).unwrap();
         r.install_context("game".into(), context());

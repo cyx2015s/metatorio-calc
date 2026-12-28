@@ -30,6 +30,7 @@ impl JsonSchema for SettingKey {
 metatorio_json::json_record! {
     struct Record {
         field: String,
+        #[serde(deserialize_with = "metatorio_json::unique_value")]
         value: serde_json::Value,
     }
 }

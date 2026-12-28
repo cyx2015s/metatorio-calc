@@ -269,9 +269,10 @@ fn invalid_machine_cannot_change_quality_or_trim_to_a_preference() {
         for prefer_small in [false, true] {
             let mut rt = runtime();
             if prefer_small {
-                rt.dispatch(AppMessage::Project {
+                rt.dispatch(AppMessage::Settings {
                     project: P,
-                    action: ProjectAction::Planning(PlanningAction::AddMachinePreference {
+                    target: None,
+                    action: SettingAction::Planning(PlanningAction::AddMachinePreference {
                         machine: "small".into(),
                     }),
                 })
@@ -326,11 +327,10 @@ fn unchanged_or_rejected_machine_and_unchanged_limit_do_not_erase_redo() {
     r.redo().unwrap();
     let before = r.state().checkpoint();
     let receipt = r
-        .dispatch(AppMessage::Project {
+        .dispatch(AppMessage::Settings {
             project: P,
-            action: ProjectAction::SetQualityLimit {
-                quality: Some("normal".into()),
-            },
+            target: None,
+            action: SettingAction::replace::<QualityLimit>(Some("normal".into())),
         })
         .unwrap();
     assert!(!receipt.changed);

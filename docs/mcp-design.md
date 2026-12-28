@@ -64,11 +64,12 @@ cargo run --locked -p metatorio-headless -- --mcp-port 8765 --mcp-tools list_con
 
 | 要做的事 | `scope` | `action` 中的地址和动作 |
 | --- | --- | --- |
-| 两类工厂共有的改名、严格供给或消耗、预算、机制编辑和排序、清理、求解 | `edit` | `project`、`target`、`action`。`target` 只能是 `{"factory":2}` 或 `{"universe":3}` 之一 |
+| 两类工厂共有的改名、严格供给或消耗、预算、机制编辑和排序、设置继承、清理、求解 | `edit` | `project`、`target`、`action`。`target` 只能是 `{"factory":2}` 或 `{"universe":3}` 之一 |
 | 普通工厂的环境、新建机制、流表 | `factory` | `project`、`factory`、`action`。动作是 `context`、`add-mechanic` 或 `table` |
 | 宇宙工厂的新建本地机制、运输和地点、流表 | `universe` | `project`、`universe`、`action`。动作是 `add-mechanic`、`add-rocket-export`、`add-orbital-drop`、`set-mechanic-location` 或 `table` |
-| 修改项目默认值、创建或移除工厂 | `project` | `project`、`action` |
-| 局部设置、只读分析的显示参数、禁用检查发现的冲突设备 | `settings`、`inspection`、`disable-incompatible` | 按各自的输入结构传 `project` 和 `target`。`inspection` 修改项目默认值时显式传 `target: null` |
+| 项目改名、绑定游戏数据、创建、克隆、排序或移除工厂 | `project` | `project`、`action` |
+| 修改内置设置的项目默认值或工厂覆盖 | `settings` | `project`、`target`、`action`。`target` 必填，项目传 `null`，工厂传 `{"factory":2}` 或 `{"universe":3}`。最内层直接传设置动作 |
+| 只读分析的显示参数、禁用检查发现的冲突设备 | `inspection`、`disable-incompatible` | 按各自的输入结构传 `project` 和 `target`。`inspection` 修改项目默认值时显式传 `target: null` |
 
 **编辑已有对象时，把读取时的 `edit_guard` 原样放在与 `message` 同级的 `expected`。** 下文独立 JSON 示例省略了可选的 `expected` 和 `request_id`，实际编辑时建议按以下代码补齐。假定 `call` 返回工具的结构化结果，`requestId` 是本次写入的唯一字符串。
 
@@ -168,7 +169,7 @@ await call("dispatch", {
 
 - 改名用 `{"set-name":{"name":"轨道加工"}}`，启停机制用 `{"mechanic-list":{"set-enabled":{"mechanic":7,"enabled":false}}}`，都放入 `edit` 的内层 `action`。
 - 合并拖动若干行时，用 `{"mechanic-list":{"set-order":{"mechanics":[9,7,8]}}}` 一次提交包含所有机制（含停用行）的唯一 ID 排列。遗漏、重复、外来或歧义 ID 都会使整次编辑失败。纯重排不触发求解，顺序有变化时可一次撤销。单行移动仍可用 `reorder`。
-- 修改继承和覆盖关系时使用 `settings`，见[项目默认值与工厂覆盖](settings-scopes.md)。
+- 批量复制设置或恢复继承用 `edit`，最内层动作是 `localize-settings` 或 `inherit-settings`，只接受具体工厂。修改设置值用 `settings`，例如 `{"set-value":{"field":"time_scale","value":"minutes"}}`。见[项目默认值与工厂覆盖](settings-scopes.md)。
 
 ### 目标和表达式
 

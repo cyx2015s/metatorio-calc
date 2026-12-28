@@ -397,7 +397,8 @@ mod shifts {
     #[test]
     fn a_late_or_ignored_failure_cannot_publish_a_partial_proposal() {
         use metatorio_runtime::{
-            ApplicationAction, HistoryAction, ProjectAction, SolveAction, TargetId, UniverseId,
+            ApplicationAction, CleanupAction, HistoryAction, ProjectAction, SettingAction,
+            SolveAction, TargetId, TimeScale, UniverseId, settings::fields,
         };
         let games = installation();
         let source = open(&games, ORDERS, "{}");
@@ -423,8 +424,16 @@ mod shifts {
                 target: TargetId(404),
             })),
         };
+        let setting = |target| AppMessage::Settings {
+            project,
+            target,
+            action: SettingAction::replace::<fields::TimeScale>(TimeScale::Hours),
+        };
         for bad in [
             missing.clone(),
+            setting(None),
+            setting(Some(AnalysisScope::Universe(UniverseId(factory.0)))),
+            setting(Some(AnalysisScope::Universe(UniverseId(5)))),
             rename(ProjectId(901), scope),
             rename(project, AnalysisScope::Universe(UniverseId(factory.0))),
             rename(project, AnalysisScope::Universe(UniverseId(5))),
@@ -435,9 +444,19 @@ mod shifts {
             },
             AppMessage::Application(ApplicationAction::SaveProject { project }),
             AppMessage::edit(project, scope, ScopeAction::Solve(SolveAction::Recompute)),
+            AppMessage::edit(
+                project,
+                scope,
+                ScopeAction::Cleanup(CleanupAction::RemoveUnused),
+            ),
         ] {
             let result = doc.edit_scope(|draft| {
                 draft.dispatch(rename(project, scope)).unwrap();
+                draft.dispatch(setting(Some(scope))).unwrap();
+                assert_eq!(
+                    draft.read().setting::<fields::TimeScale>().unwrap(),
+                    &TimeScale::Hours
+                );
                 let e = draft.dispatch(bad.clone()).unwrap_err();
                 if bad == missing {
                     assert_eq!(e, RuntimeError::TargetNotFound(TargetId(404)));

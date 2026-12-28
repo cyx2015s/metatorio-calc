@@ -262,14 +262,12 @@ impl RuntimeState {
                 ));
             }
             AppMessage::Application(action) => edit.apply_application(action, active)?,
-            AppMessage::Project { project, action } => {
-                edit.apply_project(project, action, store)?
-            }
+            AppMessage::Project { project, action } => edit.apply_project(project, action)?,
             AppMessage::Settings {
                 project,
                 target,
                 action,
-            } => edit.apply_local_settings(project, target, action, store)?,
+            } => edit.apply_setting(project, target, action, store)?,
             AppMessage::Inspection {
                 project,
                 target,
@@ -407,12 +405,6 @@ impl RuntimeState {
             .is_none_or(|r| r == self.session.revision)
     }
 
-    fn calculation_inputs_changed(&self, project: ProjectId, scope: AnalysisScope) -> bool {
-        self.world
-            .planning(project, scope)
-            .is_none_or(|r| r == self.session.revision)
-    }
-
     /// 收尾：按 [`Outcome`] 的分类追加副作用命令。
     ///
     /// 元数据变更只落盘。目标重排在发布后复用求解输入的比较结果。
@@ -439,9 +431,12 @@ impl RuntimeState {
                     });
                 }
                 if outcome.recompute_all {
+                    // The planning stamp also covers candidate preferences,
+                    // annotations and other changes irrelevant to a fixed LP.
+                    // Any induced quality raise has already advanced solve.
                     for scope in self.world.scope_ids(project) {
                         if Some(scope) != outcome.primary
-                            && self.calculation_inputs_changed(project, scope)
+                            && self.solve_inputs_changed(project, scope)
                         {
                             outcome.commands.push(RuntimeCommand::Recompute {
                                 project,
@@ -464,41 +459,6 @@ impl RuntimeState {
         })
     }
 
-    /// 整体替换里程碑（"默认里程碑"等批量操作）。
-    ///
-    /// 走 `finish`：里程碑改变可达性，因此需要递增 revision、标记脏项目、
-    /// 落盘并重解项目内全部工厂（`solve_all`）。早期版本只改内存并返回
-    /// `bool`，导致前端必须手写「刷新可达性/重取里程碑」的补偿逻辑，
-    /// 且求解结果保持陈旧。
-    pub fn replace_milestones(
-        &mut self,
-        project_id: ProjectId,
-        milestones: Vec<crate::document::Milestone>,
-    ) -> Result<DispatchResult, RuntimeError> {
-        let mut edit = self.transaction();
-        let changed =
-            edit.set_default::<crate::settings::fields::Milestones>(project_id, milestones)?;
-        edit.commit(Outcome::solve_all_if(changed, project_id), "默认里程碑")
-    }
-
-    /// 提交已按项目原型与品质校验的最佳插件列表。
-    pub(crate) fn replace_enumerated_modules_checked(
-        &mut self,
-        project_id: ProjectId,
-        modules: Vec<metatorio_core::IdWithQuality>,
-        store: Option<&PrototypeStore>,
-    ) -> Result<DispatchResult, RuntimeError> {
-        let mut edit = self.transaction();
-        let changed =
-            edit.set_default::<crate::settings::fields::EnumerateModules>(project_id, modules)?;
-        edit.commit_edit(
-            Outcome::solve_all_if(changed, project_id),
-            "使用最佳插件",
-            store,
-        )
-    }
-}
-impl RuntimeState {
     pub(crate) fn create_project(
         &mut self,
         name: String,
@@ -684,7 +644,6 @@ impl Edit<'_> {
         &mut self,
         project_id: ProjectId,
         action: ProjectAction,
-        store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
         self.world.owner(project_id, None)?;
 
@@ -750,7 +709,6 @@ impl Edit<'_> {
                 let changed = self.set_context(project_id, context)?;
                 Ok(Outcome::solve_all_if(changed, project_id))
             }
-            action => self.apply_setting(project_id, action, store),
         }
     }
 
@@ -762,6 +720,10 @@ impl Edit<'_> {
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
         match action {
+            ScopeAction::LocalizeSettings { fields } => {
+                self.localize(project_id, scope, fields, store)
+            }
+            ScopeAction::InheritSettings { fields } => self.inherit(project_id, scope, fields),
             ScopeAction::SetBudgets(edit) => Ok(Outcome::solve_if(
                 self.set_budgets(project_id, scope, edit)?,
                 project_id,
@@ -1012,7 +974,22 @@ fn message_label(message: &AppMessage) -> &'static str {
             _ => "应用操作",
         },
         AppMessage::DisableIncompatible { .. } => "禁用不兼容设备",
-        AppMessage::Settings { .. } => "工厂设置",
+        AppMessage::Settings {
+            target: Some(_), ..
+        } => "工厂设置",
+        AppMessage::Settings {
+            action: crate::SettingAction::Planning(_),
+            ..
+        } => "规划偏好",
+        AppMessage::Settings { .. } => "项目设置",
+        AppMessage::Edit {
+            action: ScopeAction::LocalizeSettings { .. },
+            ..
+        } => "使用本地设置",
+        AppMessage::Edit {
+            action: ScopeAction::InheritSettings { .. },
+            ..
+        } => "继承项目设置",
         AppMessage::Inspection { .. } => "分析插件设置",
         AppMessage::Project { action, .. } => match action {
             ProjectAction::SetName { .. } => "重命名项目",
@@ -1020,8 +997,11 @@ fn message_label(message: &AppMessage) -> &'static str {
             ProjectAction::CloneFactory { .. } => "克隆工厂",
             ProjectAction::RemoveFactory { .. } => "删除工厂",
             ProjectAction::ReorderFactory { .. } => "重排工厂",
-            ProjectAction::Planning(_) => "规划偏好",
-            _ => "项目设置",
+            ProjectAction::AddUniverse { .. } => "新建宇宙工厂",
+            ProjectAction::CloneUniverse { .. } => "克隆宇宙工厂",
+            ProjectAction::RemoveUniverse { .. } => "删除宇宙工厂",
+            ProjectAction::ReorderUniverse { .. } => "重排宇宙工厂",
+            ProjectAction::SetContext { .. } => "切换项目原型",
         },
         AppMessage::Edit {
             action: ScopeAction::SetBudgets(_),
@@ -2106,11 +2086,12 @@ mod tests {
         assert_meta_only(outcome, "改名");
 
         let outcome = state
-            .dispatch(AppMessage::Project {
+            .dispatch(AppMessage::Settings {
+                target: None,
                 project,
-                action: ProjectAction::SetTimeScale {
-                    time_scale: crate::document::TimeScale::Minutes,
-                },
+                action: crate::SettingAction::replace::<crate::settings::fields::TimeScale>(
+                    crate::document::TimeScale::Minutes,
+                ),
             })
             .unwrap();
         assert_meta_only(outcome, "显示时间单位");
@@ -2265,11 +2246,12 @@ mod tests {
             .scope(project, AnalysisScope::Factory(factory))
             .unwrap();
         let toggled = state
-            .dispatch(AppMessage::Project {
+            .dispatch(AppMessage::Settings {
+                target: None,
                 project,
-                action: ProjectAction::Planning(PlanningAction::SetPreserveExistingMechanics {
-                    preserve: true,
-                }),
+                action: crate::SettingAction::replace::<
+                    crate::settings::fields::PreserveExistingMechanics,
+                >(true),
             })
             .unwrap();
         assert!(toggled.changed);
@@ -2600,9 +2582,10 @@ mod tests {
         let normal = IdWithQuality::new("efficiency-module-3", "normal");
         let planning = |state: &mut RuntimeState, action| {
             state
-                .dispatch(AppMessage::Project {
+                .dispatch(AppMessage::Settings {
+                    target: None,
                     project,
-                    action: ProjectAction::Planning(action),
+                    action: crate::SettingAction::Planning(action),
                 })
                 .unwrap()
         };

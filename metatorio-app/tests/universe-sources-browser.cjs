@@ -24,9 +24,9 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5228)}, async (browser, ur
       if (command === 'solve_universe') return {project: 1, universe: 9, status: {status: 'solved', cost: 0, mechanics: [], flows: []}};
       if (command === 'dispatch') {
         const a = args.message.action.action;
-        const edit = a['set-value'];
+        const edit = window.__projectSetting(args.message)?.['set-value'];
         if (edit) p.settings[edit.field] = edit.value;
-        if (a['set-name']) p.name = a['set-name'].name;
+        if (args.message.scope === 'project' && a['set-name']) p.name = a['set-name'].name;
         return {revision: 1, changed: true, commands: [], created: {}, history: {can_undo: true, can_redo: false}};
       }
       return invoke(command, args);

@@ -1,7 +1,7 @@
 //! Opt-in fixture bridge: load a saved project inside test code, expand/solve it
 //! with real prototypes, then let the browser test render that exact topology.
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{AppMessage, LpSolver, ProjectAction, Runtime};
+use metatorio_runtime::{AppMessage, LpSolver, Runtime, SettingAction, settings::fields};
 use serde_json::json;
 
 #[test]
@@ -53,14 +53,13 @@ fn prepare(override_for_soplex: bool) {
                 .unwrap();
             costs.orbital_drop_spoil_penalty = 216000.0;
             for action in [
-                ProjectAction::SetSolver {
-                    solver: LpSolver::Soplex,
-                },
-                ProjectAction::SetOrbitalTransportCosts { costs },
+                SettingAction::replace::<fields::Solver>(LpSolver::Soplex),
+                SettingAction::replace::<fields::OrbitalTransportCosts>(costs),
             ] {
                 runtime
-                    .dispatch(AppMessage::Project {
+                    .dispatch(AppMessage::Settings {
                         project: project.id(),
+                        target: None,
                         action,
                     })
                     .unwrap();

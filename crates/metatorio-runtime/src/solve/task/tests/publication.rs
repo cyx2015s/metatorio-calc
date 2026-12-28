@@ -5,7 +5,7 @@ use crate::{
     analysis::{AnalysisQuery, Budget, Indicator},
 };
 use crate::{
-    ExternalInputAction, ExternalInputId, HistoryAction, SettingAction, TimeScale,
+    ExternalInputAction, ExternalInputId, HistoryAction, TimeScale,
     settings::{Definition, InspectionRegistry, SettingField, SettingImpact, fields},
 };
 use std::{cell::Cell, sync::Mutex};
@@ -293,25 +293,22 @@ fn sync_and_worker_captures_agree_for_reorders_and_inheritance() {
         Some(ExternalInputId(12))
     );
     check(&rt, true);
-    rt.dispatch(AppMessage::Project {
+    rt.dispatch(AppMessage::Settings {
+        target: None,
         project: P,
-        action: ProjectAction::SetTimeScale {
-            time_scale: TimeScale::Hours,
-        },
+        action: crate::SettingAction::replace::<crate::settings::fields::TimeScale>(
+            TimeScale::Hours,
+        ),
     })
     .unwrap();
     check(&rt, true);
-    let local = |action| AppMessage::Settings {
-        project: P,
-        target,
-        action,
-    };
-    rt.dispatch(local(SettingAction::Localize {
+    let local = |action| AppMessage::edit(P, target, action);
+    rt.dispatch(local(crate::ScopeAction::LocalizeSettings {
         fields: vec![fields::Solver::KEY],
     }))
     .unwrap();
     check(&rt, false);
-    rt.dispatch(local(SettingAction::Inherit {
+    rt.dispatch(local(crate::ScopeAction::InheritSettings {
         fields: vec![fields::Solver::KEY],
     }))
     .unwrap();
@@ -497,9 +494,10 @@ fn both_price_books_hold_the_worker_origin_across_sibling_edits() {
     for target in TARGETS {
         let mut rt = tables();
         rt.install_context("game".into(), press_catalog());
-        rt.dispatch(AppMessage::Project {
+        rt.dispatch(AppMessage::Settings {
+            target: None,
             project: P,
-            action: ProjectAction::SetAllAccessible { enabled: true },
+            action: crate::SettingAction::replace::<crate::settings::fields::AllAccessible>(true),
         })
         .unwrap();
         let snapshot = || rt.analysis_task(P, target).unwrap().resolve().unwrap();

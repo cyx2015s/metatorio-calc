@@ -290,7 +290,7 @@ pub struct Toggle {
     #[serde(skip)]
     pub read: fn(&super::ResolvedSettings) -> bool,
     #[serde(skip)]
-    pub edit: fn(bool) -> crate::ProjectAction,
+    pub edit: fn(bool) -> crate::SettingAction,
 }
 
 /// Whole-value editors are opt-in. Lists with element-level validation
@@ -349,10 +349,15 @@ impl Field {
 }
 
 const fn direct<F: SettingField<Value: schemars::JsonSchema>>(group: Group) -> Field {
+    editable::<F>(group, |g| g.subschema_for::<F::Value>())
+}
+
+const fn editable<F: SettingField>(
+    group: Group,
+    schema: fn(&mut schemars::SchemaGenerator) -> schemars::Schema,
+) -> Field {
     let mut entry = field::<F>(group);
-    entry.direct = Some(Direct {
-        schema: |g| g.subschema_for::<F::Value>(),
-    });
+    entry.direct = Some(Direct { schema });
     entry
 }
 
@@ -365,7 +370,7 @@ const fn toggle<F: SettingField<Value = bool>>(
     entry.toggle = Some(Toggle {
         title,
         help,
-        edit: crate::ProjectAction::replace::<F>,
+        edit: crate::SettingAction::replace::<F>,
         read: |v| match F::DEFINITION.origin {
             super::Origin::Builtin { read, .. } => *read(&v.settings, &v.planning),
             super::Origin::Extension(default) => {
@@ -395,7 +400,7 @@ pub const CATALOG: &[Field] = &[
         "忽略自动推算的产能加成",
         "手动设置的配方产能、采矿产能与无限科技研究次数仍然生效。",
     ),
-    direct::<MiningProductivity>(PROGRESS),
+    editable::<MiningProductivity>(PROGRESS, |_| schemars::json_schema!({"type": "number", "minimum": 0})),
     field::<RecipeProductivity>(PROGRESS),
     toggle::<PreserveExistingMechanics>(
         PLANNING,
@@ -407,7 +412,10 @@ pub const CATALOG: &[Field] = &[
         "放宽地表条件和地格限制",
         "放宽表面属性、地砖、种植和抽水限制。地砖流体和植物也会参与可达性推算。保留当地矿藏、供暖、日照、科技依赖和机器兼容性。结果可能无法在当地建造。",
     ),
-    direct::<AlternativeCount>(PLANNING).compact("候选机器数量"),
+    editable::<AlternativeCount>(PLANNING, |_| schemars::json_schema!({
+         "type": "integer", "minimum": 1,
+         "description": "自动规划按每项操作补选至指定的机型数。合格的机器偏好全部保留，同一机型的多个品质只占一个名额。"
+    })).compact("候选机器数量"),
     field::<MachinePreferences>(PLANNING),
     field::<EnumerateModules>(PLANNING),
     field::<EnumerateBeacons>(PLANNING),

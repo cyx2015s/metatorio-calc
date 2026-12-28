@@ -291,26 +291,30 @@ fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
             .unwrap()
             .publish(&mut rt, vec![located]),
     );
-    let project = |action| AppMessage::Project { project: P, action };
+    let project = |action| AppMessage::Settings {
+        project: P,
+        target: None,
+        action,
+    };
     let node = Accessible::Recipe("basic".into());
-    rejected(rt.dispatch(project(ProjectAction::AddMilestone {
+    rejected(rt.dispatch(project(SettingAction::AddMilestone {
         node: node.clone(),
         unlocked: true,
     })));
-    rejected(rt.dispatch(project(ProjectAction::SetMilestoneUnlocked {
+    rejected(rt.dispatch(project(SettingAction::SetMilestoneUnlocked {
         node: node.clone(),
         unlocked: true,
     })));
-    rejected(rt.dispatch(project(ProjectAction::SetRecipeProductivity {
+    rejected(rt.dispatch(project(SettingAction::SetRecipeProductivity {
         productivity: RecipeProductivity {
             recipe: "basic".into(),
             productivity: 0.5,
         },
     })));
     assert_eq!(rt.state().checkpoint(), before);
-    rt.dispatch(project(ProjectAction::RemoveMilestone { node }))
+    rt.dispatch(project(SettingAction::RemoveMilestone { node }))
         .unwrap();
-    rt.dispatch(project(ProjectAction::RemoveRecipeProductivity {
+    rt.dispatch(project(SettingAction::RemoveRecipeProductivity {
         recipe: "basic".into(),
     }))
     .unwrap();

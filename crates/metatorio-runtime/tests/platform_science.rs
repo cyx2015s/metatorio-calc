@@ -28,9 +28,10 @@ fn setup() -> (Runtime, ProjectId, FactoryId) {
     let project = created.projects[0];
     let factory = created.factories[0];
     runtime
-        .dispatch(AppMessage::Project {
+        .dispatch(AppMessage::Settings {
             project,
-            action: ProjectAction::SetAllAccessible { enabled: true },
+            target: None,
+            action: SettingAction::replace::<settings::fields::AllAccessible>(true),
         })
         .unwrap();
     runtime
@@ -173,11 +174,12 @@ fn implicit_source_promotion_overrides_zero_cost_and_supports_history_and_reload
 fn auto_plan_converts_legendary_science_and_writes_back_zero_cost_mechanism() {
     let (mut runtime, project, factory) = setup();
     runtime
-        .dispatch(AppMessage::Project {
+        .dispatch(AppMessage::Settings {
             project,
-            action: ProjectAction::SetQualityLimit {
-                quality: Some("legendary".into()),
-            },
+            target: None,
+            action: SettingAction::replace::<settings::fields::QualityLimit>(Some(
+                "legendary".into(),
+            )),
         })
         .unwrap();
     send(

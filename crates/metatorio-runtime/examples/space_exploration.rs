@@ -5,9 +5,10 @@ use metatorio_core::{DualVar, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     AppDocument, AppMessage, ExternalInput, ExternalInputId, FactoryDocument, FactoryId,
-    FactorySettings, FlowTarget, HistoryAction, PlanningAction, ProjectAction, ProjectDocument,
-    ProjectId, ProjectSettings, Runtime, SolveStatus, TargetId,
+    FactorySettings, FlowTarget, HistoryAction, ProjectDocument, ProjectId, ProjectSettings,
+    Runtime, SettingAction, SolveStatus, TargetId,
     analysis::{AnalysisQuery, AnalysisResult, AnalysisScope, Indicator, RecipeStatus, Resource},
+    settings::fields,
     write_document_file,
 };
 use serde_json::Value;
@@ -151,11 +152,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .factories
         .retain(|f| f.id == FactoryId(6));
     write_document_file(&ground, &output.join("ground.metatorio"))?;
-    runtime.dispatch(AppMessage::Project {
+    runtime.dispatch(AppMessage::Settings {
         project: ProjectId(1),
-        action: ProjectAction::Planning(PlanningAction::SetIgnoreSurfaceConditions {
-            ignore: true,
-        }),
+        target: None,
+        action: SettingAction::replace::<fields::IgnoreSurfaceConditions>(true),
     })?;
     write_document_file(
         &runtime.document_for_save(ProjectId(1))?,
@@ -367,15 +367,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     verify_script_inputs(&mut runtime, full, &output)?;
     // Compare a fresh project's native technology inference with the
     // all-accessible survey. The surface toggle must not grant missing tech.
-    runtime.dispatch(AppMessage::Project {
+    runtime.dispatch(AppMessage::Settings {
         project: ProjectId(1),
-        action: ProjectAction::SetAllAccessible { enabled: false },
+        target: None,
+        action: SettingAction::replace::<fields::AllAccessible>(false),
     })?;
     let mut controls = vec![];
     for (tag, ignore) in [("default", false), ("default-relaxed", true)] {
-        runtime.dispatch(AppMessage::Project {
+        runtime.dispatch(AppMessage::Settings {
             project: ProjectId(1),
-            action: ProjectAction::Planning(PlanningAction::SetIgnoreSurfaceConditions { ignore }),
+            target: None,
+            action: SettingAction::replace::<fields::IgnoreSurfaceConditions>(ignore),
         })?;
         let factory = FactoryId(6); // Four science packs without imports.
         let snapshot = runtime.factory_task(ProjectId(1), factory)?.resolve()?;

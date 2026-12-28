@@ -27,9 +27,10 @@ withBrowser({ port: 5224 }, async (browser, url) => {
       if (command === 'universe_sources') return new Promise((resolve, reject) => window.__previewRequests.push({ resolve, reject }));
       if (command === 'dispatch') {
         const action = args.message.action.action;
-        if (action['set-name']) p.name = action['set-name'].name;
-        if (action['set-value']) {
-          const { field, value } = action['set-value'];
+        if (args.message.scope === 'project' && action['set-name']) p.name = action['set-name'].name;
+        const edit = window.__projectSetting(args.message)?.['set-value'];
+        if (edit) {
+          const { field, value } = edit;
           if (!['time_scale', 'mining_productivity'].includes(field)) throw Error(field);
           p.settings[field] = value;
           if (field === 'mining_productivity') generation = revision + 1;
