@@ -88,7 +88,7 @@
 
 自动规划另有定价与列生成流程。普通和宇宙工厂都能把部分硬预算作为独立约束加入主问题，包括机器数、外供量、外供成本和只依赖机器、配方、外供的线性指标。宇宙工厂按地点计算系数。软预算、总成本预算、依赖实际流量的指标或不适合增量计算的数值情形走完整模型。具体判定见 [column_gen/limits.rs](../crates/metatorio-runtime/src/column_gen/limits.rs)。基准应确认实际分支，仅选择 HiGHS 不能证明使用了列生成。
 
-在仓库根目录用 nightly 和真实 Space Age 数据运行以下 PowerShell 命令。保持 `METATORIO_FULL_ENUM_AUTOPLAN` 未设置。首项轮换测量冷求解、仅复用 HiGHS 模型和额外复用 LP 模板，排除快照、可达性计算和界面开销。第二项对照全量枚举。第三项输出规划中枚举、主问题与定价的分段耗时。
+在仓库根目录用 nightly 和真实 Space Age 数据运行以下 PowerShell 命令。首项轮换测量冷求解、仅复用 HiGHS 模型和额外复用 LP 模板，排除快照、可达性计算和界面开销。第二项在各自的宿主中选择 `factorio/plan` 的 `optimize` 与 `physical` 实现，独立对照全量枚举。第三项输出规划中枚举、主问题与定价的分段耗时。
 
 ```powershell
 cargo test --release -p metatorio-runtime --no-default-features --features highs --lib target_edit_timings -- --ignored --nocapture

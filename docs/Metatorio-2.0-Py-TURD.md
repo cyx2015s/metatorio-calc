@@ -99,9 +99,6 @@ python -B tests/factorio/turd_host.py --headless $cli --existing $out --package 
 $env:METATORIO_TURD_DUMPS = (Resolve-Path target/py-forces).Path
 $env:METATORIO_TURD_BASE = Join-Path $out data-raw-dump.json
 cargo test --release --locked -p metatorio-runtime --test real_turd -- --ignored --nocapture --test-threads=1
-$env:METATORIO_FULL_ENUM_AUTOPLAN = "1"
-cargo test --release --locked -p metatorio-runtime --test real_turd force_exports -- --ignored --nocapture
-Remove-Item Env:METATORIO_FULL_ENUM_AUTOPLAN
 cargo test --locked -p metatorio-runtime --test column_gen_bench moss:: -- --include-ignored
 $env:METATORIO_TURD_BLUEPRINT_OUT = Join-Path $PWD target/py-prints
 cargo test --locked -p metatorio-blueprint --test real_turd -- --ignored

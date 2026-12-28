@@ -13,9 +13,9 @@ use std::time::Instant;
 // Keep protocol and standalone validation tests on every backend.
 // Calls through auto_plan, including rejected requests, require HiGHS in tests.
 mod edit_generation;
+mod games;
 mod import_location_tests;
 mod inspection_tests;
-mod games;
 mod network;
 #[cfg(feature = "highs")]
 mod plan_persist;

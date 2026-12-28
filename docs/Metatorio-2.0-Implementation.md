@@ -531,11 +531,12 @@ pnpm --dir metatorio-app check
 pnpm --dir metatorio-app test:desktop
 ```
 
-当前自动规划回归需要 `highs`。仅启用 `microlp` 时仍可检查固定产线和通用分析，但 `auto_fluid_energy` 整组不会编入。要区分列生成与完整模型，可在未设置 `METATORIO_FULL_ENUM_AUTOPLAN` 的终端运行以下两项。第一项比较普通工厂的预算模型，第二项比较宇宙工厂的跨星球运输。含预算的宇宙和带软预算的普通工厂仍需完整模型。
+当前自动规划回归需要 `highs`。仅启用 `microlp` 时仍可检查固定产线和通用分析，但 `auto_fluid_energy` 整组不会编入。以下用例在任务捕获前通过 `factorio/plan` 分别选择优化器与全量物理枚举。首项核对普通工厂预算，第二项覆盖跨星球运输，第三项检查宇宙工厂硬预算下的主问题与定价。两种工厂都可对支持的硬预算使用列生成，软预算等情形仍使用完整模型。详见[第三方候选生成与列定价](Metatorio-2.0-Pricing.md)。
 
 ```powershell
 cargo test --locked -p metatorio-runtime --no-default-features --features highs --test column_gen_bench budgets::
 cargo test --locked -p metatorio-runtime --no-default-features --features highs --test column_gen_bench preserved_universe::
+cargo test --locked -p metatorio-runtime --no-default-features --features highs --test column_gen_bench universe_hard_budget::
 ```
 
 要检验第二个游戏和一份纯脚本扩展，不需要启动主窗口或连接 MCP。下面四种计算路径使用同一套黄铜订单。`generated` 是 HiGHS 列生成。

@@ -588,10 +588,7 @@ pub async fn get_blueprint_logistics_catalog(
             };
 
             Ok(BlueprintLogisticsCatalog {
-                planners: planners
-                    .iter()
-                    .map(|p| p.as_ref().into())
-                    .collect(),
+                planners: planners.iter().map(|p| p.as_ref().into()).collect(),
                 output_container: fluid_ports.output_container().map(str::to_owned),
                 roboports: catalog.roboports.clone(),
                 qualities: catalog
