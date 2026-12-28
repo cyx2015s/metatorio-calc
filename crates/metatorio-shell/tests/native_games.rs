@@ -323,7 +323,8 @@ fn community_recommendations_import_recipe_notes_without_replacing_the_service()
     use ecs_app::order::Node;
     use metatorio_data::store::{Annotation, CatalogBuilder, PrototypeGroup};
     use metatorio_games::{Preference, Provider, Session};
-    use metatorio_runtime::suggestion::{Recommendations, suggest_for_flow};
+    use metatorio_recommend::suggest_for_flow;
+    use metatorio_runtime::suggestion::Recommendations;
     use std::sync::Arc;
 
     struct Note(Result<String, String>);
@@ -348,7 +349,9 @@ fn community_recommendations_import_recipe_notes_without_replacing_the_service()
         }
     }
 
-    let mut app = App::new().add(factorio::install);
+    let mut app = App::new()
+        .add(factorio::install)
+        .add(metatorio_recommend::install);
     let recipe = "smelt".to_owned();
     app.provide::<Provider>(
         Provider::new::<Recommendations>(

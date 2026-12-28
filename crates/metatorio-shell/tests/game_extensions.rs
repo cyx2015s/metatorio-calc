@@ -118,6 +118,40 @@ async fn no_extra_service_is_required_for_manual_edits_or_solving() {
     check_editor(&host).await;
 }
 
+#[tokio::test]
+async fn unavailable_recommendations_and_an_empty_catalog_match_are_distinct() {
+    let base = || App::new().add(loaders::install).add(factorio::install);
+    let bare = local(Extensions::assemble(base()).unwrap());
+    for context in ["press", ""] {
+        let error = app::suggest(&bare, context.into(), DualVar::Electricity)
+            .await
+            .unwrap_err();
+        assert!(error.contains("factorio/recommend"), "{error}");
+    }
+    let contract = local(
+        Extensions::assemble(base().add(metatorio_runtime::suggestion::install_service)).unwrap(),
+    );
+    let error = app::suggest(&contract, "press".into(), DualVar::Electricity)
+        .await
+        .unwrap_err();
+    assert!(error.contains("未安装任何实现"), "{error}");
+
+    let installed = local(Extensions::assemble(base().add(metatorio_recommend::install)).unwrap());
+    assert!(
+        app::suggest(&installed, String::new(), DualVar::Electricity)
+            .await
+            .is_err()
+    );
+    let none = app::suggest(&installed, "press".into(), DualVar::Electricity)
+        .await
+        .unwrap();
+    assert!(none.is_empty());
+    let hits = app::suggest(&installed, "press".into(), DualVar::Item("plate".into()))
+        .await
+        .unwrap();
+    assert_eq!(hits[0].name, "stamp");
+}
+
 #[test]
 fn independent_reader_with_the_same_game_id_does_not_mount_the_editor() {
     use metatorio_games::{Document, Empty, Game, Source};
@@ -282,7 +316,7 @@ async fn displayed_facts_cannot_override_editor_facts_or_physics() {
         "Filter catalog",
         Arc::new(move |store, flow| {
             unlocked2();
-            let mut rows = metatorio_runtime::suggestion::suggest_for_flow(store, flow);
+            let mut rows = metatorio_recommend::suggest_for_flow(store, flow);
             assert!(rows.iter().any(|r| r.name == "stamp"));
             rows.retain(|r| r.role == "consumer");
             Ok(rows)

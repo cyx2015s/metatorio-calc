@@ -26,14 +26,12 @@ pub fn install_game(app: &mut App) {
 pub fn install_services(app: &mut App) {
     parameters::install_service(app);
     crate::auto_plan::install_services(app);
-    crate::suggestion::install_services(app);
     crate::solve::planning::install_service(app);
 }
 
 pub fn install_providers(app: &mut App) {
     parameters::install_provider(app);
     crate::auto_plan::install_providers(app);
-    crate::suggestion::install_providers(app);
     crate::solve::planning::install_providers(app);
 }
 

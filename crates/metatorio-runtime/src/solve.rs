@@ -2551,7 +2551,10 @@ fn max_quality_index(order: &[String], all_accessible: bool, limit: Option<&str>
     }
 }
 
-pub(crate) fn catalog_game(store: &PrototypeStore) -> GameState {
+/// Build a neutral expansion state in catalog quality order. A catalog
+/// without quality prototypes retains the single normal grade. No project
+/// settings, research progress or surface assumptions are applied.
+pub fn catalog_game(store: &PrototypeStore) -> GameState {
     let mut game = GameState::default();
     let qualities = store.quality_order();
     if !qualities.is_empty() {

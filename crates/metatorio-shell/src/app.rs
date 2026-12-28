@@ -1803,9 +1803,6 @@ pub(crate) async fn suggest_for(
     flow: DualVar,
     provider: Option<&str>,
 ) -> Result<Vec<Suggestion>, String> {
-    if context_id.is_empty() {
-        return Ok(Vec::new());
-    }
     let provider = state
         .games()?
         .select::<metatorio_runtime::suggestion::Recommendations>(provider)?
@@ -1817,8 +1814,6 @@ pub(crate) async fn suggest_for(
 }
 
 pub use metatorio_runtime::suggestion::Suggestion;
-#[cfg(test)]
-use metatorio_runtime::suggestion::suggest_for_flow;
 
 mod flow;
 #[cfg(test)]
@@ -3481,8 +3476,8 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn suggestions_for_a_quality_item_are_not_normal_recipe_rows() {
+    #[tokio::test]
+    async fn suggestions_for_a_quality_item_are_not_normal_recipe_rows() {
         let store = PrototypeStore::load(&serde_json::json!({
             "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":1}},
             "item":{"gear":{"stack_size":10}},
@@ -3494,9 +3489,22 @@ mod tests {
             }
         }))
         .unwrap();
+        let state = AppState::default();
+        state
+            .runtime
+            .lock()
+            .unwrap()
+            .install_context("gears".into(), store)
+            .unwrap();
         for quality in ["normal", "rare"] {
-            let suggestions =
-                suggest_for_flow(&store, DualVar::Item(IdWithQuality::new("gear", quality)));
+            let suggestions = suggest_for(
+                &state,
+                "gears",
+                DualVar::Item(IdWithQuality::new("gear", quality)),
+                None,
+            )
+            .await
+            .unwrap();
             for (name, role) in [("stamp", "producer"), ("use", "consumer")] {
                 let choice = suggestions
                     .iter()
@@ -6601,8 +6609,8 @@ mod tests {
 #[cfg(test)]
 mod fusion_tests {
     use super::*;
-    #[test]
-    fn fusion_catalog_details_suggestions_and_quality_facts() {
+    #[tokio::test]
+    async fn fusion_catalog_details_suggestions_and_quality_facts() {
         let dump = serde_json::json!({
             "quality":{"normal":{"level":0,"next":"rare","order":"a"},"rare":{"level":2,"default_multiplier":1.6,"order":"b"}},
             "fluid":{"cold":{"default_temperature":-150},"hot":{"default_temperature":180},"plasma":{"default_temperature":1000000,"max_temperature":10000000,"heat_capacity":"25J"}},
@@ -6621,8 +6629,17 @@ mod fusion_tests {
                 .iter()
                 .any(|e| e.kind == "fusion-generator" && e.name == "g")
         );
+        let state = AppState::default();
+        state
+            .runtime
+            .lock()
+            .unwrap()
+            .install_context("fusion".into(), store)
+            .unwrap();
         assert!(
-            suggest_for_flow(&store, DualVar::Electricity)
+            suggest_for(&state, "fusion", DualVar::Electricity, None)
+                .await
+                .unwrap()
                 .iter()
                 .any(
                     |s| s.kind == metatorio_runtime::MechanicKind::FusionGenerator
@@ -6632,13 +6649,6 @@ mod fusion_tests {
                             )
                 )
         );
-        let state = AppState::default();
-        state
-            .runtime
-            .lock()
-            .unwrap()
-            .install_context("fusion".into(), store)
-            .unwrap();
         let reactor =
             prototype_detail(&state, "fusion".into(), "fusion-reactor".into(), "r".into())
                 .unwrap()

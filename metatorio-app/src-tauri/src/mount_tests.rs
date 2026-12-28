@@ -53,11 +53,11 @@ fn project_editor_and_mcp_keep_the_same_provider_and_prepare_once() {
         for installed in [documents, workspace] {
             assert!(installed.same_instance(&games));
             assert_eq!(installed.select::<Network>(None).unwrap().id(), "mill");
-            assert!(
-                installed
-                    .select::<Recommendations>(Some("catalog"))
-                    .is_err()
-            );
+            let error = installed
+                .select::<Recommendations>(Some("catalog"))
+                .err()
+                .unwrap();
+            assert!(error.contains("已禁用"), "{error}");
         }
         assert_eq!(calls.load(Ordering::Relaxed), before + 1);
         if cfg!(not(mobile)) {

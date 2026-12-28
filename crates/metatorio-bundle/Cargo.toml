@@ -17,6 +17,7 @@ metatorio-activity-io = { path = "../metatorio-activity-io", default-features = 
 metatorio-extensions.workspace = true
 metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
 metatorio-browser = { workspace = true, features = ["details"] }
+metatorio-recommend.workspace = true
 metatorio-blueprint = { path = "../metatorio-blueprint", default-features = false, optional = true }
 metatorio-insights = { path = "../metatorio-insights" }
 metatorio-foundry = { path = "../metatorio-foundry", default-features = false }

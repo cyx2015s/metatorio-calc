@@ -1,7 +1,7 @@
 use super::*;
-use crate::solve::add_conversion_flows;
 use metatorio_core::{Flow, ItemFuelMechanic, Mechanic, expand::expand};
 use metatorio_games::{Games, Preference, Provider};
+use metatorio_runtime::solve::add_conversion_flows;
 use serde_json::json;
 use std::sync::Arc;
 
@@ -264,9 +264,9 @@ fn a_fusion_temperature_depends_on_the_actual_neighbour_choice() {
 #[test]
 fn a_host_can_select_only_stocked_fuels_without_replacing_the_catalog() {
     let mut app = ecs_app::App::new()
-        .add(crate::factorio::install_game)
-        .add(install_services)
-        .add(install_providers);
+        .add(metatorio_runtime::factorio::install_game)
+        .add(install_service)
+        .add(install_provider);
     app.provide::<Provider>(Provider::new::<Recommendations>(
         "stock",
         "库存",
@@ -304,4 +304,36 @@ fn a_host_can_select_only_stocked_fuels_without_replacing_the_catalog() {
         .set_preference("factorio", "recommend", Preference::Disabled)
         .unwrap();
     assert!(games.select::<Recommendations>(Some("stock")).is_err());
+}
+
+#[test]
+fn an_impossible_catalog_inlet_hides_both_item_and_fluid_suggestions() {
+    // An invalid catalyst inlet invalidates the whole operation, including
+    // its unrelated item output. Use the same fractions as auto_fluid_energy.
+    let item = DualVar::Item("product".into());
+    let returned = DualVar::Fluid {
+        name: "f".into(),
+        temperature: metatorio_core::Temperature::new(0.125).unwrap().point(),
+    };
+    for (inlet, valid) in [(0.875, true), (1.0001, false)] {
+        let store = PrototypeStore::load(&json!({
+            "quality":{"normal":{"level":0}},
+            "fluid":{"f":{"default_temperature":0,"max_temperature":1,"heat_capacity":"1kJ"}},
+            "item":{"product":{"stack_size":1}},
+            "recipe":{"cycle":{
+                "enabled":true,"category":"crafting","energy_required":1,
+                "ingredients":[{"type":"fluid","name":"f","amount":1,"temperature":inlet}],
+                "results":[{"type":"fluid","name":"f","amount":1,"temperature":0.125},
+                           {"type":"item","name":"product","amount":1}]
+            }}
+        }))
+        .unwrap();
+        for key in [&item, &returned] {
+            let rows = suggest_for_flow(&store, key.clone());
+            assert_eq!(rows.iter().any(|s| s.name == "cycle"), valid, "{key:?}");
+            if valid {
+                assert!(pick(&rows, "cycle", "producer").is_some());
+            }
+        }
+    }
 }

@@ -74,13 +74,15 @@ fn an_impossible_catalog_inlet_invalidates_the_operation_not_just_the_fluid_leg(
         problem.contains("cycle") && problem.contains("温区"),
         "{problem}"
     );
-    for key in [product(), fluid("f", 0.125)] {
-        assert!(
-            !metatorio_runtime::suggestion::suggest_for_flow(store, key)
-                .iter()
-                .any(|s| s.name == "cycle")
-        );
-    }
+    // The recommendation plugin checks both item and fluid hits against
+    // this same inlet validation in its independent port tests.
+    assert!(
+        store
+            .get(metatorio_data::store::PrototypeGroup::Recipe, "cycle")
+            .unwrap()
+            .recipe_inlets()
+            .is_err()
+    );
     let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     assert!(!candidates.contains(&press()));
 }

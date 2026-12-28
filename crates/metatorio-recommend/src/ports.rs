@@ -118,7 +118,7 @@ impl Ports {
 
 pub(super) fn suggest(store: &PrototypeStore, wanted: &DualVar) -> Vec<Suggestion> {
     let mut out = Vec::new();
-    let game = crate::solve::catalog_game(store);
+    let game = catalog_game(store);
     let ctx = Context::new(store, &game);
     let fluid = match wanted {
         DualVar::Fluid { name, temperature } => Some((name.as_str(), *temperature)),
