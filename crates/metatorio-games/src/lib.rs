@@ -519,6 +519,11 @@ impl<'a, C: Capability> Selected<'a, C> {
         &self.binding.provider.info.id
     }
 
+    /// The display name at registration, including for aliased implementations.
+    pub fn label(&self) -> &'a str {
+        &self.binding.provider.info.label
+    }
+
     /// Obtain a direct dependency declared by [Service::requires] with
     /// this exact command's choices, including across edits and host
     /// reconfiguration. An ID alias or transitive dependency is not enough.

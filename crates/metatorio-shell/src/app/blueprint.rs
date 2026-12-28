@@ -583,7 +583,7 @@ pub async fn get_blueprint_logistics_catalog(
         };
 
         Ok(BlueprintLogisticsCatalog {
-            planners: planners.iter().map(|p| p.as_ref().into()).collect(),
+            planners,
             output_container: fluid_ports.output_container().map(str::to_owned),
             roboports: catalog.roboports.clone(),
             qualities: catalog
@@ -685,24 +685,16 @@ pub async fn generate_factory_blueprint(
     opts: BlueprintGenerateOptions,
 ) -> Result<BlueprintExportResult, String> {
     let snapshot = factory_snapshot(host.state(), project, factory).await?;
-    let planners = super::blueprint_plugins::available(&snapshot.games)?;
-    let selected = super::blueprint_plugins::choose(&snapshot.games, opts.planner.as_deref())?;
     let worker = host.clone();
 
     tokio::task::spawn_blocking(move || {
+        let selected = super::blueprint_plugins::choose(&snapshot.games, opts.planner.as_deref())?;
         let ports = super::catalog::blueprint_ports(
             worker.state(),
             &snapshot.resolved_context_id,
             &snapshot.store,
         )?;
-        opts.generate(snapshot, ports, |demand, options| {
-            metatorio_blueprint::build_with_planners(
-                demand,
-                options,
-                &planners,
-                selected.as_deref(),
-            )
-        })
+        opts.generate(&snapshot, ports, &selected)
     })
     .await
     .map_err(|e| format!("蓝图生成线程异常: {e}"))?
@@ -711,17 +703,14 @@ pub async fn generate_factory_blueprint(
 impl BlueprintGenerateOptions {
     pub(super) fn generate(
         self,
-        snapshot: SolveSnapshot,
+        snapshot: &SolveSnapshot,
         ports: metatorio_blueprint::FluidPortRegistry,
-        build: impl FnOnce(
-            &metatorio_blueprint::ProductionDemand<'_>,
-            &metatorio_blueprint::LayoutOptions,
-        ) -> Result<metatorio_blueprint::GeneratedBlueprint, String>,
+        planners: &[super::blueprint_plugins::Binding<'_>],
     ) -> Result<BlueprintExportResult, String> {
         let opts = self;
         let manual = opts.manual_logistics.unwrap_or_default();
         let (fluid_ports, catalog) =
-            logistics(&snapshot, &snapshot.frame().environment, ports, manual);
+            logistics(snapshot, &snapshot.frame().environment, ports, manual);
 
         let (solve_res, game) = snapshot
             .solve_with_environment()
@@ -887,13 +876,15 @@ impl BlueprintGenerateOptions {
         options.include_sandbox_io = opts.include_sandbox_io.unwrap_or(false);
 
         let demand = metatorio_blueprint::ProductionDemand::from_snapshot(
-            &snapshot,
+            snapshot,
             &solve_res,
             &fluid_ports,
             &game,
         )
         .map_err(|e| format!("无法还原蓝图生产需求。{e}"))?;
-        let generated = build(&demand, &options).map_err(|e| format!("蓝图生成失败。{e}"))?;
+        let generated = demand
+            .build_with_providers(&options, planners)
+            .map_err(|e| format!("蓝图生成失败。{e}"))?;
         catalog.check_logistics(&generated, &options)?;
         let glyphs = preview(&generated, &options, &catalog);
         let v = &generated.verification;

@@ -54,10 +54,23 @@ pub fn build_with_budget(
 }
 
 impl ProductionDemand<'_> {
-    /// Use the crate's standard planners. Hosts with a custom selection
-    /// should instead pass their own installed providers to [build_with_planners].
+    /// Use the crate's standard planners. Hosts with an external registry
+    /// pass resolved implementations to [Self::build_with_providers].
     pub fn build(&self, options: &LayoutOptions) -> Result<GeneratedBlueprint, String> {
         build_with_planners(self, options, &crate::standard_planners(), None)
+    }
+
+    /// Run a host's resolved providers in order. The host's registration supplies
+    /// the reported identity, even when two configurations share an implementation.
+    /// Pass one binding for an explicit choice. Only an inapplicable proposal
+    /// (`Ok(None)`) advances to another binding. All proposals use the same audit.
+    pub fn build_with_providers(
+        &self,
+        options: &LayoutOptions,
+        providers: &[(PlannerInfo, &dyn Planner)],
+    ) -> Result<GeneratedBlueprint, String> {
+        check_ids(providers)?;
+        run(self, options, providers)
     }
 }
 
@@ -69,63 +82,69 @@ pub fn build_with_planners(
     planners: &[Arc<dyn Planner>],
     selected: Option<&str>,
 ) -> Result<GeneratedBlueprint, String> {
-    build_enabled(demand, options, planners.iter().map(Arc::as_ref), selected)
+    // Standalone callers have no external registry. Bind each object's
+    // own metadata once, then resolve a requested ID before execution.
+    let providers: Vec<_> = planners
+        .iter()
+        .map(|p| (PlannerInfo::from(p.as_ref()), p.as_ref()))
+        .collect();
+    check_ids(&providers)?;
+    let chosen = match selected {
+        Some(id) => std::slice::from_ref(
+            providers
+                .iter()
+                .find(|(info, _)| info.id == id)
+                .ok_or_else(|| format!("未安装或未启用蓝图规划器「{id}」"))?,
+        ),
+        None => providers.as_slice(),
+    };
+    run(demand, options, chosen)
 }
 
-/// Run the provider already selected by a host. No lookup, defaults or
-/// fallback are needed to apply the same acceptance checks as a planner list.
+/// Run a standalone planner with its native ID and label.
+/// External registrations use [ProductionDemand::build_with_providers].
 pub fn build_with_planner(
     demand: &ProductionDemand<'_>,
     options: &LayoutOptions,
     planner: &dyn Planner,
 ) -> Result<GeneratedBlueprint, String> {
-    build_enabled(
-        demand,
-        options,
-        std::iter::once(planner),
-        Some(planner.id()),
-    )
+    demand.build_with_providers(options, &[(planner.into(), planner)])
 }
 
-fn build_enabled<'a>(
-    demand: &ProductionDemand<'_>,
-    options: &LayoutOptions,
-    planners: impl Iterator<Item = &'a dyn Planner> + Clone,
-    selected: Option<&str>,
-) -> Result<GeneratedBlueprint, String> {
+fn check_ids(providers: &[(PlannerInfo, &dyn Planner)]) -> Result<(), String> {
     let mut ids = HashSet::new();
-    for p in planners.clone() {
-        if p.id().trim().is_empty() || !ids.insert(p.id()) {
-            return Err(format!("蓝图规划器标识为空或重复「{}」", p.id()));
+    for (info, _) in providers {
+        if info.id.trim().is_empty() || !ids.insert(&info.id) {
+            return Err(format!("蓝图规划器标识为空或重复「{}」", info.id));
         }
     }
-    if let Some(id) = selected
-        && !ids.contains(id)
-    {
-        return Err(format!("未安装或未启用蓝图规划器「{id}」"));
-    }
+    Ok(())
+}
+
+fn run(
+    demand: &ProductionDemand<'_>,
+    options: &LayoutOptions,
+    providers: &[(PlannerInfo, &dyn Planner)],
+) -> Result<GeneratedBlueprint, String> {
     options.check_qualities(demand.store)?;
     if let Some(r) = &options.roboport
         && !demand.registry.roboports.contains(r)
     {
         return Err(format!("无效的机器人指令平台或建筑范围参数「{}」", r.name));
     }
-    for planner in planners {
-        if selected.is_some_and(|id| id != planner.id()) {
-            continue;
-        }
+    for (info, planner) in providers {
         let Some(proposal) = planner.propose(demand, options)? else {
             continue;
         };
         if !std::ptr::eq(demand, proposal.source) {
             return Err("蓝图布局与当前求解不属于同一输入快照。".into());
         }
-        return accept(demand, options, planner.into(), proposal);
+        return accept(demand, options, info.clone(), proposal);
     }
-    let subject = selected.map_or_else(
-        || "已启用的蓝图规划器".into(),
-        |id| format!("蓝图规划器「{id}」"),
-    );
+    let subject = match providers {
+        [(info, _)] => format!("蓝图规划器「{}」", info.id),
+        _ => "已启用的蓝图规划器".into(),
+    };
     let kinds = demand
         .activities()
         .map(|r| format!("{:?}", r.mechanic.components().kind))

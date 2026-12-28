@@ -11,7 +11,7 @@ use metatorio_runtime::{
 };
 use serde_json::json;
 
-fn mixed() -> String {
+pub(super) fn mixed() -> String {
     let bacteria = IdWithQuality::new("iron-bacteria", "legendary");
     let mut factory = FactoryDocument {
         id: FactoryId(2),

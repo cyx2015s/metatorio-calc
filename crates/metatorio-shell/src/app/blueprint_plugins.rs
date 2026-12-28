@@ -3,9 +3,9 @@
 //! strict: an inapplicable strategy may not fall through to another one.
 use super::BlueprintGenerateOptions;
 use ecs_app::{App, Slots, order::Node};
-use metatorio_blueprint::{FluidPortRegistry, Planner};
+use metatorio_blueprint::{FluidPortRegistry, Planner, PlannerInfo};
 use metatorio_data::store::{CatalogBuilder, PrototypeCatalog};
-use metatorio_games::{Capability, Games, Operation, Provider, Service};
+use metatorio_games::{Capability, Games, Operation, Provider, Selected, Service};
 use metatorio_runtime::{
     analysis::AnalysisScope,
     factorio::{CatalogPass, Project},
@@ -44,7 +44,7 @@ impl Operation for Layout {
 
     fn invoke<'a>(
         document: &'a Project,
-        planner: metatorio_games::Selected<'a, Self>,
+        planner: Selected<'a, Self>,
         input: Self::Input,
     ) -> Result<impl serde::Serialize + 'a, String> {
         if input.planner.is_some() {
@@ -62,9 +62,7 @@ impl Operation for Layout {
             .runtime()
             .solve_snapshot_inputs(document.id(), factory)
             .map_err(|e| e.to_string())?;
-        let result = input.generate(snapshot, ports.clone(), |demand, options| {
-            metatorio_blueprint::build_with_planner(demand, options, planner.provider)
-        })?;
+        let result = input.generate(&snapshot, ports.clone(), &[bind(planner)])?;
         Ok(document.answer(result))
     }
 }
@@ -95,26 +93,46 @@ pub fn install(app: &mut App) {
     }
 }
 
-pub(super) fn available(games: &Games) -> Result<Vec<Arc<dyn Planner>>, String> {
-    games
-        .alternatives::<Layout>()?
-        .into_iter()
-        .map(|selected| {
-            if selected.id() != selected.provider.id() {
-                return Err(format!("蓝图策略标识与注册信息不符：{}", selected.id()));
-            }
-            Ok(selected.shared())
-        })
-        .collect()
+pub(super) type Binding<'a> = (PlannerInfo, &'a dyn Planner);
+
+fn bind(selected: Selected<'_, Layout>) -> Binding<'_> {
+    let info = PlannerInfo {
+        id: selected.id().to_owned(),
+        label: selected.label().to_owned(),
+    };
+    (info, selected.provider)
 }
 
-pub(super) fn choose(games: &Games, requested: Option<&str>) -> Result<Option<String>, String> {
-    let selected = match requested {
-        Some(id) => Some(games.select::<Layout>(Some(id))?),
-        None => games.optional::<Layout>()?,
-    };
-    Ok(selected.map(|p| p.id().to_owned()))
+pub(super) fn available(games: &Games) -> Result<Vec<PlannerInfo>, String> {
+    Ok(games
+        .alternatives::<Layout>()?
+        .into_iter()
+        .map(|p| bind(p).0)
+        .collect())
 }
+
+/// Only the workspace's automatic layout mode tries applicable providers
+/// in installation order. A pinned provider or an explicit user choice
+/// always runs alone. Disabled and empty installations remain errors.
+pub(super) fn choose<'a>(
+    games: &'a Games,
+    requested: Option<&str>,
+) -> Result<Vec<Binding<'a>>, String> {
+    if let Some(id) = requested {
+        return Ok(vec![bind(games.select::<Layout>(Some(id))?)]);
+    }
+    if let Some(selected) = games.optional::<Layout>()? {
+        return Ok(vec![bind(selected)]);
+    }
+    Ok(games
+        .alternatives::<Layout>()?
+        .into_iter()
+        .map(bind)
+        .collect())
+}
+
+#[cfg(test)]
+mod identity;
 
 #[cfg(all(test, feature = "highs"))]
 mod tests;
