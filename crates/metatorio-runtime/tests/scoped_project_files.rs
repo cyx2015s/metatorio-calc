@@ -65,7 +65,7 @@ fn save_selects_the_smallest_safe_version_for_each_project_and_for_collections()
     assert_eq!(read_json(&file)["schema_version"], 2);
 
     let bytes = fs::read(&file).unwrap();
-    document.schema_version = metatorio_runtime::document::INSPECTION_SETTINGS_SCHEMA_VERSION + 1;
+    document.schema_version = metatorio_runtime::document::ROW_ANNOTATIONS_SCHEMA_VERSION + 1;
     assert!(write_document_file(&document, &file).is_err());
     assert_eq!(fs::read(&file).unwrap(), bytes);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
@@ -156,7 +156,7 @@ fn reject_both(text: &str) {
 #[test]
 fn nonempty_layers_require_an_explicit_v3_for_both_kinds_of_scope() {
     for scope in ["factories", "universes"] {
-        let latest = metatorio_runtime::document::INSPECTION_SETTINGS_SCHEMA_VERSION;
+        let latest = metatorio_runtime::document::ROW_ANNOTATIONS_SCHEMA_VERSION;
         for v in [None, Some(1), Some(2), Some(latest + 1)] {
             // An otherwise valid first project must not be partially imported.
             let mut value = json!({"projects":[{"name":"other"},{
@@ -168,7 +168,7 @@ fn nonempty_layers_require_an_explicit_v3_for_both_kinds_of_scope() {
             reject_both(&value.to_string());
         }
     }
-    for version in 1..=metatorio_runtime::document::INSPECTION_SETTINGS_SCHEMA_VERSION {
+    for version in 1..=metatorio_runtime::document::ROW_ANNOTATIONS_SCHEMA_VERSION {
         let old = json!({"schema_version":version,"projects":[{"id":42,"factories":[{}],"universes":[{}]}]});
         assert_eq!(
             Runtime::from_document(parse(&old))

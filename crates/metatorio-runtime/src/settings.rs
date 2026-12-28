@@ -19,6 +19,7 @@ use std::{
 
 pub mod fields;
 mod inspection;
+pub(crate) use inspection::versioned_name;
 pub use inspection::{
     InspectionControl, InspectionEditor, InspectionPreset, InspectionRegistry, InspectionSettings,
 };

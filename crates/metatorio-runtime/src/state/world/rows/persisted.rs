@@ -4,12 +4,13 @@
 use super::*;
 use crate::{
     analysis::{Budget, metrics::Key as FlowKey},
+    document::annotations::RowBindings,
     supply::Entry,
     validate::persisted_flow,
 };
 
 impl ProjectDocument {
-    pub(crate) fn validate_persisted(&self) -> Result<(), RuntimeError> {
+    pub(crate) fn validate_persisted(&self) -> Result<RowBindings, RuntimeError> {
         builtin_settings().check_persisted_defaults(self)?;
         for f in &self.factories {
             f.table_data()
@@ -31,7 +32,7 @@ impl ProjectDocument {
                     ))
                 })?;
         }
-        Ok(())
+        RowBindings::check(self)
     }
 }
 

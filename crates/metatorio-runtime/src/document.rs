@@ -6,6 +6,8 @@ use metatorio_solver::LpSolver;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod annotations;
+pub use annotations::{AnnotationRow, RowAnnotationKind, SavedRowAnnotation};
 mod rows;
 pub(crate) use rows::FrozenRows;
 pub use rows::MechanicRows;
@@ -15,10 +17,12 @@ use crate::id::{
     UniverseId,
 };
 
-/// Projects without local overrides remain readable by v2 clients.
+/// The writer keeps v2 for projects without overrides, inspection settings
+/// or equipment annotations.
 pub const DOCUMENT_SCHEMA_VERSION: u32 = 2;
 pub const SCOPED_SETTINGS_SCHEMA_VERSION: u32 = 3;
 pub const INSPECTION_SETTINGS_SCHEMA_VERSION: u32 = 4;
+pub const ROW_ANNOTATIONS_SCHEMA_VERSION: u32 = 5;
 
 /// 可序列化的应用文档。选中项、对话框、求解结果与文件路径**故意**不放进这个结构里。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -40,6 +44,9 @@ impl Default for AppDocument {
 
 impl AppDocument {
     pub fn required_schema_version(&self) -> u32 {
+        if self.projects.iter().any(|p| !p.row_annotations.is_empty()) {
+            return ROW_ANNOTATIONS_SCHEMA_VERSION;
+        }
         if self.projects.iter().any(|p| {
             !p.inspection_settings.is_empty()
                 || p.factories
@@ -120,6 +127,9 @@ pub struct ProjectDocument {
     pub factories: Vec<FactoryDocument>,
     /// 宇宙工厂与普通工厂并列。每座工厂逐项继承项目默认值。
     pub universes: Vec<UniverseDocument>,
+    /// Display-only extensions. Addresses are local to this file's project.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub row_annotations: Vec<SavedRowAnnotation>,
     #[serde(
         default,
         skip_serializing_if = "crate::settings::InspectionSettings::is_empty"
@@ -132,6 +142,7 @@ impl Default for ProjectDocument {
         Self {
             id: ProjectId::default(),
             name: "Unnamed project".to_string(),
+            row_annotations: Vec::new(),
             settings: ProjectSettings::default(),
             planning: PlanningPreferences::default(),
             inspection_settings: Default::default(),

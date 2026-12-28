@@ -166,6 +166,7 @@ fn build_nauvis_doc(name: &str, targets: Vec<(DualVar, f64)>) -> AppDocument {
     AppDocument {
         schema_version: 1,
         projects: vec![ProjectDocument {
+            row_annotations: Default::default(),
             inspection_settings: Default::default(),
             id: project_id,
             name: "fp-exp".to_string(),

@@ -615,6 +615,7 @@ impl Node for ProjectDocument {
         inspectors(w, id).write(w, id, None, &self.inspection_settings);
         install(w, id, &self.factories, rev);
         install(w, id, &self.universes, rev);
+        annotations::load(w, id, &self.row_annotations);
     }
 
     fn read(w: &World, id: Entity) -> Self {
@@ -625,6 +626,7 @@ impl Node for ProjectDocument {
             context_id: part::<CatalogId>(w, id).0.clone(),
             settings: settings.settings,
             planning: settings.planning,
+            row_annotations: annotations::save(w, id),
             inspection_settings: InspectionSettings::read(w, id),
             factories: materialize(w, id),
             universes: materialize(w, id),

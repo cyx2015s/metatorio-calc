@@ -126,6 +126,7 @@ fn build_nauvis_doc(
     AppDocument {
         schema_version: 1,
         projects: vec![ProjectDocument {
+            row_annotations: Default::default(),
             inspection_settings: Default::default(),
             id: project_id,
             name: "cluster-exp".to_string(),
@@ -193,6 +194,7 @@ fn build_fulgora_doc(name: &str, amount: f64) -> AppDocument {
     AppDocument {
         schema_version: 1,
         projects: vec![ProjectDocument {
+            row_annotations: Default::default(),
             inspection_settings: Default::default(),
             id: project_id,
             name: "cluster-fulgora".to_string(),

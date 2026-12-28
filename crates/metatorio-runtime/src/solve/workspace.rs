@@ -6,7 +6,7 @@ use super::{
 use crate::{
     message::HistoryAction,
     settings::InspectionRegistry,
-    state::{ComponentEdit, read::ReadSnapshot},
+    state::{ComponentEdit, DisplayAnnotation, Entity, RowAnnotation, read::ReadSnapshot},
 };
 
 impl Runtime {
@@ -81,5 +81,15 @@ impl Runtime {
         apply: impl FnOnce(&mut ComponentEdit<'_>) -> Result<(), RuntimeError>,
     ) -> Result<DispatchResult, RuntimeError> {
         self.state.edit_components(base, label, apply)
+    }
+
+    /// Persist a display annotation on one mechanic in the mounted project.
+    pub fn set_row_annotation<T: DisplayAnnotation>(
+        &mut self,
+        base: &ReadSnapshot,
+        row: Entity,
+        next: Option<RowAnnotation<T>>,
+    ) -> Result<DispatchResult, RuntimeError> {
+        self.state.set_row_annotation(base, row, next)
     }
 }

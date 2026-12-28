@@ -7,6 +7,8 @@ use crate::{UniverseDocument, UniverseId, settings::builtin_settings};
 use metatorio_ecs::{Entity, EntityLinks, EntityMap, World};
 use std::collections::BTreeMap;
 
+mod annotations;
+pub use annotations::{DisplayAnnotation, RowAnnotation, RowAnnotations};
 pub(super) mod flows;
 mod plan;
 mod production;

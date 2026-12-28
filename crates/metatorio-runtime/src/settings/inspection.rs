@@ -65,8 +65,8 @@ fn invalid(name: &str, reason: impl std::fmt::Display) -> RuntimeError {
     RuntimeError::InvalidValue(format!("分析设置 {name}：{reason}"))
 }
 
-fn check_id(name: &str) -> Result<(), RuntimeError> {
-    let valid = name.rsplit_once('@').is_some_and(|(key, version)| {
+pub(crate) fn versioned_name(name: &str) -> bool {
+    name.rsplit_once('@').is_some_and(|(key, version)| {
         key.contains('.')
             && key.split('.').all(|part| {
                 !part.is_empty()
@@ -77,8 +77,11 @@ fn check_id(name: &str) -> Result<(), RuntimeError> {
             && !version.starts_with('0')
             && version.bytes().all(|b| b.is_ascii_digit())
             && version.parse::<u32>().is_ok()
-    });
-    if !valid {
+    })
+}
+
+fn check_id(name: &str) -> Result<(), RuntimeError> {
+    if !versioned_name(name) {
         return Err(invalid(
             name,
             "标识应包含命名空间、字段名和正整数版本，如 equipment.details@1",

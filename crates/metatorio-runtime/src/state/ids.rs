@@ -173,8 +173,9 @@ impl RuntimeState {
         if imported.projects.is_empty() {
             return Ok(());
         }
+        let mut annotations = Vec::with_capacity(imported.projects.len());
         for p in &mut imported.projects {
-            p.validate_persisted()?;
+            annotations.push(p.validate_persisted()?);
             self.inspection_registry().bind_project(p)?;
         }
         let mut edit = self.transaction();
@@ -182,7 +183,7 @@ impl RuntimeState {
         let mut live: HashSet<_> = edit.world.project_ids().collect();
         // File bindings and legacy unguarded commands can outlive even
         // a discarded history branch. Never reissue its project address.
-        for mut project in imported.projects {
+        for (mut project, bindings) in imported.projects.into_iter().zip(annotations) {
             let copy = live.contains(&project.id);
             if copy || edit.world.issued(project.id) || !available.remove(&project.id.0) {
                 project.id = edit.allocate_id();
@@ -203,6 +204,7 @@ impl RuntimeState {
                     *id = edit.allocate_id();
                 }
             }
+            bindings.rebase(&mut project);
             project.migrate_major_quality();
             let notices = super::import::normalize_flows(&mut project);
             if !notices.is_empty() {
@@ -220,7 +222,7 @@ impl RuntimeState {
         &mut self,
         mut project: ProjectDocument,
     ) -> Result<super::DispatchResult, RuntimeError> {
-        project.validate_persisted()?;
+        let bindings = project.validate_persisted()?;
         self.inspection_registry().bind_project(&mut project)?;
         let mut edit = self.transaction();
         project.id = edit.allocate_id();
@@ -245,6 +247,7 @@ impl RuntimeState {
             ids.external_inputs
                 .extend(f.external_inputs.iter().map(|i| i.id));
         }
+        bindings.rebase(&mut project);
         edit.add_project(project);
         edit.commit(outcome, "新建规划项目")
     }

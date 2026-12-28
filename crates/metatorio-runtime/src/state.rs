@@ -35,7 +35,10 @@ mod settings;
 use history::History;
 mod sync;
 pub use sync::{DocumentCell, DocumentSync, DocumentTable, DocumentUpdate};
-pub use world::{Changed, ChildOf, Enabled, SolveGenerations, read};
+pub use world::{
+    Changed, ChildOf, DisplayAnnotation, Enabled, RowAnnotation, RowAnnotations, SolveGenerations,
+    read,
+};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

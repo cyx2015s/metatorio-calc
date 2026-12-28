@@ -7,7 +7,9 @@ use rows::{CatalogId, Constraints};
 
 impl DocumentWorld {
     pub(in crate::state) fn finish_edit(&mut self) -> bool {
-        let version = if InspectionSettings::present(&self.w) {
+        let version = if annotations::present(&self.w) {
+            crate::document::ROW_ANNOTATIONS_SCHEMA_VERSION
+        } else if InspectionSettings::present(&self.w) {
             crate::document::INSPECTION_SETTINGS_SCHEMA_VERSION
         } else if builtin_settings().has_overrides(&self.w) {
             crate::document::SCOPED_SETTINGS_SCHEMA_VERSION

@@ -3,7 +3,8 @@
 
 use super::{AppDocument, ProjectId, Runtime, RuntimeError};
 use crate::document::{
-    DOCUMENT_SCHEMA_VERSION, INSPECTION_SETTINGS_SCHEMA_VERSION, SCOPED_SETTINGS_SCHEMA_VERSION,
+    DOCUMENT_SCHEMA_VERSION, INSPECTION_SETTINGS_SCHEMA_VERSION, ROW_ANNOTATIONS_SCHEMA_VERSION,
+    SCOPED_SETTINGS_SCHEMA_VERSION, annotations::RowBindings,
 };
 use serde_json::Value;
 use std::io::{BufWriter, Write};
@@ -105,9 +106,9 @@ fn needs_quality_migration(document: &AppDocument) -> Result<bool, RuntimeError>
 }
 
 fn supported_version(version: u32) -> Result<(), RuntimeError> {
-    if version > INSPECTION_SETTINGS_SCHEMA_VERSION {
+    if version > ROW_ANNOTATIONS_SCHEMA_VERSION {
         return Err(RuntimeError::DataLoad(format!(
-            "工程格式版本 {version} 高于当前支持的版本 {INSPECTION_SETTINGS_SCHEMA_VERSION}，请更新软件"
+            "工程格式版本 {version} 高于当前支持的版本 {ROW_ANNOTATIONS_SCHEMA_VERSION}，请更新软件"
         )));
     }
     Ok(())
@@ -168,18 +169,16 @@ impl ProjectImport {
         check_input: impl FnOnce(&AppDocument) -> Result<(), RuntimeError>,
     ) -> Result<Self, RuntimeError> {
         supported_version(document.schema_version)?;
-        if document.schema_version < INSPECTION_SETTINGS_SCHEMA_VERSION
-            && document.required_schema_version() == INSPECTION_SETTINGS_SCHEMA_VERSION
-        {
+        let required = document.required_schema_version();
+        if required > DOCUMENT_SCHEMA_VERSION && document.schema_version < required {
+            let feature = match required {
+                SCOPED_SETTINGS_SCHEMA_VERSION => "本地设置 overrides",
+                INSPECTION_SETTINGS_SCHEMA_VERSION => "分析插件设置",
+                ROW_ANNOTATIONS_SCHEMA_VERSION => "设备行标记 row_annotations",
+                _ => "新格式字段",
+            };
             return Err(RuntimeError::DataLoad(format!(
-                "工程包含分析插件设置，必须声明 schema_version 为 {INSPECTION_SETTINGS_SCHEMA_VERSION}"
-            )));
-        }
-        if document.schema_version < SCOPED_SETTINGS_SCHEMA_VERSION
-            && document.required_schema_version() == SCOPED_SETTINGS_SCHEMA_VERSION
-        {
-            return Err(RuntimeError::DataLoad(format!(
-                "工程包含本地设置 overrides，必须显式声明 schema_version 为 {SCOPED_SETTINGS_SCHEMA_VERSION}"
+                "工程包含{feature}，必须显式声明 schema_version 为 {required} 或更高"
             )));
         }
         if let Some(path) = unused {
@@ -193,6 +192,7 @@ impl ProjectImport {
         // A prototype store may be offline. Validate the structural
         // contract here and recheck prototype identities on first use.
         for project in &document.projects {
+            RowBindings::check(project)?;
             let scopes = project
                 .factories
                 .iter()
