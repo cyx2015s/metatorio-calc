@@ -2,6 +2,7 @@
 //! as the direct row builder. No backend or game has its own expression AST.
 use crate::concept::AIndexMap;
 use crate::matrix::{Bounds, Matrix};
+use crate::numerics::Sum;
 use std::ops::{Add, AddAssign, Mul, Sub, SubAssign};
 
 pub use crate::matrix::ColumnId as Variable;
@@ -63,7 +64,7 @@ impl ProblemVariables {
             bound.validate()?;
         }
         matrix.offset(objective.constant())?;
-        matrix.objective = matrix.collect_terms(objective.linear_coefficients())?;
+        matrix.objective = matrix.collect_terms(objective.terms())?;
         for constraint in constraints {
             let expr = constraint.expression();
             let rhs = -expr.constant();
@@ -75,7 +76,7 @@ impl ProblemVariables {
             } else {
                 Bounds::at_most(rhs)
             };
-            matrix.row(bound, expr.linear_coefficients())?;
+            matrix.row(bound, expr.terms())?;
         }
         Ok(matrix)
     }
@@ -83,20 +84,32 @@ impl ProblemVariables {
 
 #[derive(Debug, Clone, Default)]
 pub struct Expression {
-    terms: AIndexMap<Variable, f64>,
-    constant: f64,
+    // Keep a single c*x inline. Append terms without rounding a coordinate
+    // before the rest of the expression (possibly grouped) has been seen.
+    first: Option<(Variable, f64)>,
+    more: Vec<(Variable, f64)>,
+    constants: Vec<f64>,
 }
 impl Expression {
-    /// Avoid allocating a temporary one-term map for every nonzero.
-    pub(crate) fn add_term(&mut self, var: Variable, coef: f64) {
-        *self.terms.entry(var).or_default() += coef;
+    fn terms(&self) -> impl Iterator<Item = (Variable, f64)> + '_ {
+        self.first.iter().chain(&self.more).copied()
+    }
+
+    fn terms_mut(&mut self) -> impl Iterator<Item = &mut (Variable, f64)> {
+        self.first.iter_mut().chain(&mut self.more)
     }
 
     pub fn constant(&self) -> f64 {
-        self.constant
+        self.constants.iter().copied().sum::<Sum>().value()
     }
+    /// Inspect the coefficient of each variable in first-appearance order.
+    /// Compilation skips this map and uses the matrix's ordinary row builder.
     pub fn linear_coefficients(&self) -> impl Iterator<Item = (Variable, f64)> + '_ {
-        self.terms.iter().map(|(v, a)| (*v, *a))
+        let mut grouped = AIndexMap::<Variable, Sum>::default();
+        for (v, a) in self.terms() {
+            grouped.entry(v).or_default().add(a);
+        }
+        grouped.into_iter().map(|(v, total)| (v, total.value()))
     }
     pub fn eq(self, rhs: f64) -> Constraint {
         Constraint {
@@ -117,7 +130,7 @@ impl Expression {
 impl From<f64> for Expression {
     fn from(constant: f64) -> Self {
         Self {
-            constant,
+            constants: vec![constant],
             ..Self::default()
         }
     }
@@ -142,10 +155,18 @@ impl IntoAffineExpression for &Variable {
 }
 impl<T: Into<Expression>> AddAssign<T> for Expression {
     fn add_assign(&mut self, rhs: T) {
-        let rhs = rhs.into();
-        self.constant += rhs.constant;
-        for (v, a) in rhs.terms {
-            self.add_term(v, a);
+        let mut rhs = rhs.into();
+        if self.first.is_none() {
+            self.first = rhs.first;
+            self.more = rhs.more;
+        } else {
+            self.more.extend(rhs.first);
+            self.more.append(&mut rhs.more);
+        }
+        if self.constants.is_empty() {
+            self.constants = rhs.constants;
+        } else {
+            self.constants.append(&mut rhs.constants);
         }
     }
 }
@@ -184,18 +205,53 @@ impl Mul<Variable> for f64 {
     type Output = Expression;
     fn mul(self, variable: Variable) -> Expression {
         Expression {
-            terms: [(variable, self)].into_iter().collect(),
-            constant: 0.0,
+            first: Some((variable, self)),
+            ..Expression::default()
         }
     }
 }
 impl Mul<Expression> for f64 {
     type Output = Expression;
     fn mul(self, mut expression: Expression) -> Expression {
-        for a in expression.terms.values_mut() {
-            *a *= self;
+        if !self.is_finite() {
+            expression.constants.push(f64::NAN);
+            return expression;
         }
-        expression.constant *= self;
+        let lost = |x: f64| self != 0. && x != 0. && x * self == 0.;
+        // Two subnormal contributions may be representable together. Only
+        // fold affected coordinates so others retain their low-order terms.
+        if self.abs() != 1. {
+            let at_risk = |x| lost(x) || !(x * self).is_finite();
+            if expression.constants.iter().copied().any(at_risk) {
+                expression.constants = vec![expression.constant()];
+            }
+            let mut grouped = AIndexMap::<Variable, Sum>::default();
+            for (v, x) in expression.terms() {
+                if at_risk(x) {
+                    grouped.entry(v).or_default();
+                }
+            }
+            if !grouped.is_empty() {
+                for (v, x) in expression.terms() {
+                    if let Some(sum) = grouped.get_mut(&v) {
+                        sum.add(x);
+                    }
+                }
+                for (v, x) in expression.terms_mut() {
+                    if let Some(sum) = grouped.get_mut(v) {
+                        *x = std::mem::take(sum).value();
+                    }
+                }
+            }
+        }
+        // This infallible notation is checked when compiling into Matrix.
+        let scale = |x| if lost(x) { f64::NAN } else { x * self };
+        for (_, x) in expression.terms_mut() {
+            *x = scale(*x);
+        }
+        for x in &mut expression.constants {
+            *x = scale(*x);
+        }
         expression
     }
 }

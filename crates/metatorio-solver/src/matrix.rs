@@ -38,6 +38,7 @@ impl Row {
         }
     }
 }
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Closed interval. Only an absent lower (upper) endpoint may be −∞ (+∞).
@@ -213,6 +214,22 @@ impl Matrix {
         }
         self.constant = value;
         Ok(())
+    }
+
+    /// Evaluate in caller units on every path, including an edit or a
+    /// frontier point solved under a different objective. Fold the offset
+    /// before rounding, since it can cancel a much larger linear cost.
+    pub(crate) fn objective_value(&self, values: &[f64]) -> Result<f64, Error> {
+        let mut cost = Sum::default();
+        cost.add(self.constant);
+        for &(j, c) in &self.objective {
+            cost.add(c * values[j]);
+        }
+        let value = cost.value();
+        if !value.is_finite() {
+            return Err(Error::Other("non-finite LP objective value"));
+        }
+        Ok(value)
     }
 
     pub fn column(&mut self, bounds: Bounds, cost: f64) -> Result<ColumnId, Error> {
@@ -461,8 +478,14 @@ impl Matrix {
                 return Err(Error::Other("foreign, repeated or non-equality parameter"));
             }
         }
+        let mut base = self.prepare(solver)?;
+        // All public row handles have been resolved. A parameter solve
+        // never projects prices back through the original row images.
+        base.images = Vec::new();
         Ok(Parameters {
-            base: self.prepare(solver)?,
+            #[cfg(feature = "highs")]
+            editable: base.editable(),
+            base: Arc::new(base),
             selected: selected.into_iter().collect(),
         })
     }
@@ -472,21 +495,31 @@ impl Matrix {
 /// trial cannot modify a later trial or the original right-hand sides.
 #[derive(Debug)]
 pub struct Parameters {
-    base: PreparedLp,
+    base: Arc<PreparedLp>,
     selected: Vec<usize>,
+    #[cfg(feature = "highs")]
+    editable: bool,
 }
 
 impl Parameters {
-    pub fn solve(&self, rhs: &[f64], session: Option<&EditSession>) -> Result<LpSolution, Error> {
+    pub fn solve(&self, rhs: &[f64], _session: Option<&EditSession>) -> Result<LpSolution, Error> {
         if rhs.len() != self.selected.len() || rhs.iter().any(|v| !v.is_finite()) {
             return Err(Error::Other(
                 "wrong number of parameters or non-finite right-hand side",
             ));
         }
-        let mut lp = self.base.clone();
-        for (&index, &value) in self.selected.iter().zip(rhs) {
-            lp.rows[index].rhs = value;
+        #[cfg(feature = "highs")]
+        if self.editable
+            && let Some(session) = _session
+        {
+            return session.solve_parameters(&self.base, &self.selected, rhs);
         }
-        lp.solve(session)
+        let mut lp = std::borrow::Cow::Borrowed(self.base.as_ref());
+        for (&index, &value) in self.selected.iter().zip(rhs) {
+            if lp.rows[index].rhs != value {
+                lp.to_mut().rows[index].rhs = value;
+            }
+        }
+        lp.solve_cold()
     }
 }

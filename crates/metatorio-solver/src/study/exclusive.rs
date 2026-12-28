@@ -3,6 +3,7 @@
 use super::{
     EditSession, Error, LpSolution, PreparedLp, Row, Study, Variable, cancelled, solve_primal,
 };
+use std::borrow::Cow;
 
 impl Study {
     pub(super) fn check_pairs(&self, pairs: &[[Variable; 2]]) -> Result<(), Error> {
@@ -64,10 +65,10 @@ pub(super) fn minimize(
     pairs: &[[Variable; 2]],
 ) -> Result<LpSolution, Error> {
     if pairs.is_empty() {
-        return solve_primal(lp, session, skip);
+        return solve_primal(Cow::Owned(lp), session, skip);
     }
     minimize_with(&mut lp, pairs, |node| {
-        solve_primal(node.clone(), session, skip)
+        solve_primal(Cow::Borrowed(node), session, skip)
     })
 }
 
@@ -235,7 +236,7 @@ mod tests {
         let mut calls = 0;
         let sol = minimize_with(&mut model.base.clone(), &vars, |node| {
             calls += 1;
-            solve_primal(node.clone(), None, false)
+            solve_primal(Cow::Borrowed(node), None, false)
         })
         .unwrap();
         assert!((sol.cost - 2.2 * N as f64).abs() < 1e-7);

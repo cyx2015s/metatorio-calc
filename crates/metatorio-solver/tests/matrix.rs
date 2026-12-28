@@ -32,8 +32,8 @@ fn same_width_is_not_the_same_coordinate_system() {
     near(result.price(r).unwrap(), 2.);
     assert_eq!(result.price(s), None);
     assert_eq!(result.reduced(y), None);
-    assert_eq!(result.solution.get(y), None);
-    assert_eq!(p.binding(s, &result.solution), None);
+    assert_eq!(result.solution().get(y), None);
+    assert_eq!(p.binding(s, result.solution()), None);
 }
 
 #[test]
@@ -44,10 +44,10 @@ fn bounded_column_price_includes_its_upper_endpoint() {
         let y = m.column(B::NONNEGATIVE, 4.).unwrap();
         let row = m.row(B::fixed(3.), [(x, 1.), (y, 1.)]).unwrap();
         let point = Study::new(m, solver).unwrap().sensitivity().unwrap();
-        near(point.solution.value(x), 1.);
-        near(point.solution.value(y), 2.);
-        near(point.solution.cost, 9.);
-        near(point.dual_cost, 9.);
+        near(point.solution().value(x), 1.);
+        near(point.solution().value(y), 2.);
+        near(point.solution().cost, 9.);
+        near(point.dual_cost(), 9.);
         near(point.price(row).unwrap(), 4.);
         near(point.reduced(x).unwrap(), -3.);
         near(point.reduced(y).unwrap(), 0.);
@@ -71,17 +71,17 @@ fn both_sides_of_bands_and_free_and_shifted_columns_have_one_signed_price() {
             let result = Study::new(m, solver).unwrap().sensitivity().unwrap();
             let value = if sign > 0. { -4. } else { 2. };
             for (id, want) in [(x, value), (y, -2.), (z, -3.), (q, -4.), (p, -2.)] {
-                near(result.solution.value(id), want);
+                near(result.solution().value(id), want);
             }
             near(result.price(band).unwrap(), 3. * sign);
             near(result.price(free).unwrap(), 0.);
             near(result.price(inactive).unwrap(), 0.);
             near(result.reduced(z).unwrap(), -5. - 3. * sign);
             near(
-                result.dual_cost,
+                result.dual_cost(),
                 7. + 3. * value * sign + 8. + 15. - 8. - 2.,
             );
-            near(result.solution.cost, result.dual_cost);
+            near(result.solution().cost, result.dual_cost());
         }
     }
 }
@@ -106,7 +106,7 @@ fn duplicate_terms_use_compensated_sums_and_bad_rows_are_atomic() {
         .unwrap()
         .sensitivity()
         .unwrap();
-    near(point.solution.value(x), 2.);
+    near(point.solution().value(x), 2.);
     near(point.price(r).unwrap(), 1.);
 }
 

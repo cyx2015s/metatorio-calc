@@ -46,11 +46,11 @@ fn changing_units_preserves_signed_endpoints_parameters_and_original_prices() {
     }
     let (m, x, y, row) = setup();
     let quote = Study::new(m, H).unwrap().sensitivity().unwrap();
-    near(quote.solution.value(x), 0.5 / A);
+    near(quote.solution().value(x), 0.5 / A);
     near(quote.price(row).unwrap(), 0.01);
     near(quote.reduced(x).unwrap(), 0.);
     near(quote.reduced(y).unwrap(), 0.99);
-    near(quote.dual_cost, 0.005);
+    near(quote.dual_cost(), 0.005);
 }
 
 #[test]

@@ -165,13 +165,7 @@ impl Study {
             self.check_limits(&solution)?;
             cancelled()?;
             // Downstream consumers always see the original objective.
-            solution.cost = self
-                .base
-                .objective
-                .iter()
-                .map(|&(i, c)| c * solution.values[i])
-                .sum::<f64>()
-                + self.base.constant;
+            solution.cost = self.base.objective_value(&solution.values)?;
             let (x, y) = (x.internal_value(&solution), y.internal_value(&solution));
             if !x.is_finite() || !y.is_finite() || !solution.cost.is_finite() {
                 return Err(Error::Other("前沿指标非有限数"));

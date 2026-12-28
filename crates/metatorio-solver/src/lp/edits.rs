@@ -1,18 +1,25 @@
 //! Reuse a HiGHS model only for numerically identical constraint matrices and bounds.
 //! A native Model is !Send. Keep it on one worker even when successive edit
 //! snapshots run on different blocking threads.
-use super::{ParsedRow, ResolutionError, VariableDefinition, backend, native};
+use super::{LpSolution, PreparedLp, ResolutionError, VariableDefinition, backend, native};
 use crate::control::{CancellationToken, check_cancelled, current_token};
 use highs::Model;
-use std::sync::{Mutex, mpsc};
+use std::sync::{Arc, Mutex, Weak, mpsc};
 
-pub(super) struct Matrix {
-    pub defs: Vec<VariableDefinition>,
-    pub objective: Vec<(usize, f64)>,
-    pub rows: Vec<ParsedRow>,
+fn change_rhs(model: &mut Model, index: usize, equality: bool, rhs: f64) -> Option<()> {
+    let lower = if equality { rhs } else { f64::NEG_INFINITY };
+    native::bounds("row", index, VariableDefinition::new(lower, rhs)).ok()?;
+    let row = index.try_into().ok()?;
+    // SAFETY: exclusive live model. A verified structure or a binding in the
+    // same frozen matrix supplies this index. Discard any partial update.
+    let status = unsafe { highs_sys::Highs_changeRowBounds(model.as_mut_ptr(), row, lower, rhs) };
+    (status == highs_sys::STATUS_OK).then_some(())
 }
 
-impl Matrix {
+impl PreparedLp {
+    fn bound_exponent(&self) -> i32 {
+        super::BoundScale::for_lp(&self.defs, &self.rows).exponent()
+    }
     fn compatible(&self, next: &Self) -> bool {
         self.defs == next.defs
             && self.objective.len() == next.objective.len()
@@ -38,30 +45,14 @@ impl Matrix {
     fn update(&self, old: &Self, mut model: Model) -> Option<Model> {
         // A warm model retains its solver options. Do not carry a basis
         // across a change of units or apply yesterday's scale to a new RHS.
-        if !old.compatible(self)
-            || super::BoundScale::for_lp(&self.defs, &self.rows).exponent()
-                != super::BoundScale::for_lp(&old.defs, &old.rows).exponent()
-        {
+        if !old.compatible(self) || self.bound_exponent() != old.bound_exponent() {
             return None;
         }
         for (index, (a, b)) in old.rows.iter().zip(&self.rows).enumerate() {
             if a.rhs == b.rhs {
                 continue;
             }
-            let lower = if b.is_equality {
-                b.rhs
-            } else {
-                f64::NEG_INFINITY
-            };
-            native::bounds("row", index, VariableDefinition::new(lower, b.rhs)).ok()?;
-            let row = index.try_into().ok()?;
-            // SAFETY: exclusive, live model; row counts and order were checked
-            // above. A failed partial update discards this entire model.
-            let status =
-                unsafe { highs_sys::Highs_changeRowBounds(model.as_mut_ptr(), row, lower, b.rhs) };
-            if status != highs_sys::STATUS_OK {
-                return None;
-            }
+            change_rhs(&mut model, index, b.is_equality, b.rhs)?;
         }
         for (&(column, cost), &(_, previous)) in self.objective.iter().zip(&old.objective) {
             if cost == previous {
@@ -79,28 +70,70 @@ impl Matrix {
         }
         Some(model)
     }
+}
 
-    fn finish(&self, values: Vec<f64>) -> (Vec<f64>, f64) {
-        let cost = self.objective.iter().map(|&(i, c)| c * values[i]).sum();
-        (values, cost)
+/// A complete edit can change any coefficients. Parameters holds an
+/// immutable problem, so a repeat can only change the specified equalities.
+struct Trial {
+    base: Arc<PreparedLp>,
+    rhs: Vec<(usize, f64)>,
+}
+
+struct Cached {
+    // Keep the identity, but do not keep an extra full base alive after a
+    // caller drops its template. A matching coordinate Space is insufficient:
+    // a branch or a frontier probe can change a matrix without reindexing it.
+    origin: Weak<PreparedLp>,
+    current: Arc<PreparedLp>,
+    model: Model,
+}
+
+impl Trial {
+    fn prepare(
+        mut self,
+        previous: Option<Cached>,
+    ) -> (Arc<PreparedLp>, Weak<PreparedLp>, Option<Model>) {
+        let origin = Arc::downgrade(&self.base);
+        let (mut current, other, mut warm) = match previous {
+            Some(old) if old.origin.ptr_eq(&origin) => (old.current, None, Some(old.model)),
+            other => (self.base, other, None),
+        };
+
+        // Compare to the last *solved* RHS, not the frozen original. A
+        // return to the original is an edit too. On first use with the
+        // original RHS, share even the coefficients with the cached model.
+        self.rhs.retain(|&(i, x)| current.rows[i].rhs != x);
+        if !self.rhs.is_empty() {
+            let before = warm.as_ref().map(|_| current.bound_exponent());
+            let lp = Arc::make_mut(&mut current);
+            for &(i, value) in &self.rhs {
+                lp.rows[i].rhs = value;
+            }
+            warm = warm.and_then(|mut model| {
+                if before != Some(lp.bound_exponent()) {
+                    return None;
+                }
+                for (i, value) in self.rhs {
+                    change_rhs(&mut model, i, true, value)?;
+                }
+                Some(model)
+            });
+        }
+        if let Some(old) = other {
+            warm = current.update(&old.current, old.model);
+        }
+        (current, origin, warm)
     }
 
-    fn cold(&self) -> Result<Output, ResolutionError> {
-        let values = backend::solve(
-            super::LpSolver::Highs,
-            &self.defs,
-            &self.objective,
-            &self.rows,
-        )?;
-        Ok(self.finish(values))
+    fn cold(self) -> Result<LpSolution, ResolutionError> {
+        self.prepare(None).0.solve_cold()
     }
 }
 
-type Output = (Vec<f64>, f64);
 type Request = (
-    Matrix,
+    Trial,
     Option<CancellationToken>,
-    mpsc::Sender<Result<Output, ResolutionError>>,
+    mpsc::Sender<Result<LpSolution, ResolutionError>>,
 );
 
 /// One bounded native model slot shared by consecutive interactive snapshots.
@@ -122,14 +155,12 @@ impl EditSession {
     }
 
     fn run(
-        cached: &mut Option<(Matrix, Model)>,
-        next: Matrix,
+        cached: &mut Option<Cached>,
+        trial: Trial,
         #[cfg(test)] hits: &std::sync::atomic::AtomicUsize,
-    ) -> Result<Output, ResolutionError> {
+    ) -> Result<LpSolution, ResolutionError> {
         check_cancelled().map_err(ResolutionError::Str)?;
-        let warm = cached
-            .take()
-            .and_then(|(old, model)| next.update(&old, model));
+        let (next, origin, warm) = trial.prepare(cached.take());
         let reused = warm.is_some();
         let result = warm
             .map_or_else(|| next.build(), Ok)
@@ -146,30 +177,60 @@ impl EditSession {
                 )
                 .is_err()
                 {
-                    return next.cold();
+                    return next.solve_cold();
                 }
                 #[cfg(test)]
                 if reused {
                     hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
-                let out = next.finish(values);
-                *cached = Some((next, model));
+                let out = next.finish(values)?;
+                *cached = Some(Cached {
+                    origin,
+                    current: next,
+                    model,
+                });
                 Ok(out)
             }
             // Reconfirm failed warm solves independently. A cold matrix
             // that needs a change of column units must not enter the cache:
             // its basis and update coordinates differ from this edit.
-            Err(ResolutionError::UnsupportedModel(_)) => next.cold(),
-            Err(_) if reused => next.cold(),
+            Err(ResolutionError::UnsupportedModel(_)) => next.solve_cold(),
+            Err(_) if reused => next.solve_cold(),
             Err(error) => Err(error),
         }
     }
 
-    pub(super) fn solve(&self, matrix: Matrix) -> Result<Output, ResolutionError> {
+    pub(super) fn solve(&self, lp: PreparedLp) -> Result<LpSolution, ResolutionError> {
+        self.submit(Trial {
+            base: Arc::new(lp),
+            rhs: Vec::new(),
+        })
+    }
+
+    pub(crate) fn solve_parameters(
+        &self,
+        base: &Arc<PreparedLp>,
+        selected: &[usize],
+        values: &[f64],
+    ) -> Result<LpSolution, ResolutionError> {
+        // Bindings and vector width were checked by Matrix::parameters and
+        // Parameters::solve. The list order is the caller's, not row order.
+        self.submit(Trial {
+            base: base.clone(),
+            rhs: selected
+                .iter()
+                .copied()
+                .zip(values.iter().copied())
+                .collect(),
+        })
+    }
+
+    fn submit(&self, trial: Trial) -> Result<LpSolution, ResolutionError> {
+        check_cancelled().map_err(ResolutionError::Str)?;
         // Concurrent factories must not queue behind a slow solve. At most one
         // model is retained per session; dropping the runtime closes the channel.
         let Ok(mut worker) = self.worker.try_lock() else {
-            return matrix.cold();
+            return trial.cold();
         };
         let (reply, answer) = mpsc::channel();
         if worker.is_none() {
@@ -179,7 +240,7 @@ impl EditSession {
             let started = std::thread::Builder::new()
                 .name("highs-edits".into())
                 .spawn(move || {
-                    let mut cached: Option<(Matrix, Model)> = None;
+                    let mut cached = None;
                     while let Ok((next, token, reply)) = rx.recv() {
                         let solve = || {
                             Self::run(
@@ -197,18 +258,18 @@ impl EditSession {
                     }
                 });
             if started.is_err() {
-                return matrix.cold();
+                return trial.cold();
             }
             *worker = Some(tx);
         }
-        if let Err(mpsc::SendError((matrix, _, _))) =
+        if let Err(mpsc::SendError((trial, _, _))) =
             worker
                 .as_ref()
                 .unwrap()
-                .send((matrix, current_token(), reply))
+                .send((trial, current_token(), reply))
         {
             *worker = None;
-            return matrix.cold();
+            return trial.cold();
         }
         answer.recv().unwrap_or_else(|_| {
             *worker = None;
@@ -223,6 +284,48 @@ mod tests {
     use crate::lp::{LpSolver, solve_for_edit};
     use crate::lp_model::{Expression, ProblemVariables, variable};
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn a_frozen_matrix_detaches_once_and_never_rebinds_to_a_foreign_trial() {
+        let mut vars = ProblemVariables::new();
+        let x = vars.add(variable().min(0));
+        let base = Arc::new(
+            PreparedLp::parse(x.into(), vec![(1. * x).eq(1.)], vars, LpSolver::Highs).unwrap(),
+        );
+        let run = |cached: &mut Option<Cached>, template: &Arc<PreparedLp>, rhs| {
+            EditSession::run(
+                cached,
+                Trial {
+                    base: template.clone(),
+                    rhs: vec![(0, rhs)],
+                },
+                &Default::default(),
+            )
+            .unwrap()
+        };
+        let mut cache = None;
+        assert_eq!(run(&mut cache, &base, 1.).cost, 1.);
+        assert!(Arc::ptr_eq(&cache.as_ref().unwrap().current, &base));
+        assert_eq!(run(&mut cache, &base, 3.).cost, 3.);
+        let detached = &cache.as_ref().unwrap().current;
+        assert!(!Arc::ptr_eq(detached, &base));
+        let terms = detached.rows[0].terms.as_ptr();
+        for rhs in [5., 1., 1e-12, 2.] {
+            let solution = run(&mut cache, &base, rhs);
+            assert_eq!(solution.value(x), rhs);
+            assert_eq!(
+                cache.as_ref().unwrap().current.rows[0].terms.as_ptr(),
+                terms
+            );
+            assert_eq!(base.rows[0].rhs, 1.);
+        }
+        // An internal search can use the same Space for a different LP.
+        // Scope IDs alone would incorrectly retain the previous coefficient.
+        let mut other = base.as_ref().clone();
+        other.rows[0].terms[0].1 = 2.;
+        assert_eq!(run(&mut cache, &Arc::new(other), 2.).cost, 1.);
+        assert_eq!(run(&mut cache, &base, 2.).cost, 2.);
+    }
 
     #[test]
     fn edits_match_cold_solves_across_threads_failures_and_structural_changes() {
@@ -287,14 +390,18 @@ mod tests {
     #[test]
     fn worker_observes_cancellation_and_restores_its_scope() {
         let session = EditSession::default();
-        let problem = || Matrix {
-            defs: vec![variable().min(0)],
-            objective: vec![(0, 1.0)],
-            rows: vec![ParsedRow {
-                terms: vec![(0, 1.0)],
-                is_equality: true,
-                rhs: 2.0,
-            }],
+        let problem = || PreparedLp {
+            solver: LpSolver::Highs,
+            matrix: crate::matrix::Matrix {
+                defs: vec![variable().min(0)],
+                objective: vec![(0, 1.0)],
+                rows: vec![super::super::ParsedRow {
+                    terms: vec![(0, 1.0)],
+                    is_equality: true,
+                    rhs: 2.0,
+                }],
+                ..crate::matrix::Matrix::new()
+            },
         };
         let token = CancellationToken::default();
         token.cancel();
@@ -302,7 +409,7 @@ mod tests {
         assert!(
             matches!(cancelled, Err(ResolutionError::Str(message)) if message.contains("cancelled"))
         );
-        assert_eq!(session.solve(problem()).unwrap().1, 2.0);
+        assert_eq!(session.solve(problem()).unwrap().cost, 2.0);
     }
 
     #[test]

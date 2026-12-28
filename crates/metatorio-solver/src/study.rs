@@ -10,6 +10,7 @@ use crate::lp_model::{ResolutionError as Error, Variable};
 use crate::matrix::Row;
 use crate::matrix::{Bounds, ColumnId, Matrix, RowId, Space};
 use crate::numerics::{LimitValue, Sum, scale_up};
+use std::borrow::Cow;
 /// A linear observable with the model's column numbering. Only the LP sees
 /// internal units. Public values, penalties and shadow prices are native.
 #[derive(Clone, Debug)]
@@ -35,9 +36,25 @@ pub fn metric_scale(coefficients: impl IntoIterator<Item = f64>) -> f64 {
 }
 
 impl Metric {
-    /// Evaluate on a solution of the same model that produced this metric.
+    /// A point from an earlier solve may predate a new penalty column.
+    /// Do not read a missing column as zero, even within the same study.
+    pub fn get(&self, solution: &LpSolution) -> Option<f64> {
+        if self.owner != solution.space
+            || self
+                .terms
+                .last()
+                .is_some_and(|&(i, _)| i >= solution.values.len())
+        {
+            return None;
+        }
+        Some(self.internal_value(solution) / self.scale)
+    }
+
+    /// Evaluate on a known point. Use [Self::get] for an external point.
+    #[track_caller]
     pub fn value(&self, solution: &LpSolution) -> f64 {
-        self.internal_value(solution) / self.scale
+        self.get(solution)
+            .expect("metric does not belong to this solution")
     }
 
     fn internal_value(&self, solution: &LpSolution) -> f64 {
@@ -75,17 +92,44 @@ pub struct Study {
     limit_scales: Vec<f64>,
 }
 
+/// A primal point and its own duals, in the original model's coordinates.
+/// The point cannot be swapped to rebind the prices to a different model.
+///
+/// ```compile_fail
+/// use metatorio_solver::{LpSolution, study::Sensitivity};
+/// fn relabel(mut s: Sensitivity, unrelated: LpSolution) {
+///     s.solution = unrelated;
+/// }
+/// ```
 #[derive(Debug)]
 pub struct Sensitivity {
-    pub solution: LpSolution,
+    solution: LpSolution,
     prices: Vec<f64>,
     reduced: Vec<f64>,
-    /// Signed shadow prices of the extra ≤ constraints, in insertion order.
-    pub limits: Vec<f64>,
-    pub dual_cost: f64,
+    limits: Vec<f64>,
+    dual_cost: f64,
 }
 
 impl Sensitivity {
+    pub fn solution(&self) -> &LpSolution {
+        &self.solution
+    }
+
+    /// Signed shadow prices of the extra canonical rows in insertion order.
+    pub fn limits(&self) -> &[f64] {
+        &self.limits
+    }
+
+    pub fn dual_cost(&self) -> f64 {
+        self.dual_cost
+    }
+
+    /// After inspecting row and column prices, take the point, prices of
+    /// additional constraints and dual objective without cloning them.
+    pub fn into_parts(self) -> (LpSolution, Vec<f64>, f64) {
+        (self.solution, self.limits, self.dual_cost)
+    }
+
     /// The sign is positive for a binding lower bound, negative for an
     /// upper bound. A nonbinding row can have a zero marginal.
     pub fn price(&self, id: RowId) -> Option<f64> {
@@ -153,32 +197,36 @@ fn cost_units(terms: &[(usize, f64)]) -> f64 {
 }
 
 fn scale_objective(lp: &mut PreparedLp, factor: f64) {
-    if factor != 1. {
-        for (_, c) in &mut lp.objective {
-            *c *= factor;
-        }
-        lp.constant *= factor;
+    for (_, c) in &mut lp.objective {
+        *c *= factor;
     }
+    // The offset is not part of optimization. Scaling it may overflow
+    // even when the original cost and every native price are finite.
+    lp.constant = 0.;
 }
 
 fn solve_primal(
-    mut lp: PreparedLp,
+    lp: Cow<'_, PreparedLp>,
     session: Option<&EditSession>,
     manual_scaling: bool,
 ) -> Result<LpSolution, Error> {
-    let factor = cost_units(&lp.objective);
-    scale_objective(&mut lp, factor);
-    let mut solution = if manual_scaling {
-        #[cfg(feature = "highs")]
-        {
-            lp.solve_highs_with_duals(true)?.0
+    let solve = |trial: Cow<'_, PreparedLp>| {
+        if manual_scaling {
+            #[cfg(feature = "highs")]
+            return trial.solve_highs_with_duals(true).map(|(point, _)| point);
+            #[cfg(not(feature = "highs"))]
+            unreachable!("manual scaling is only used with HiGHS")
         }
-        #[cfg(not(feature = "highs"))]
-        unreachable!("manual scaling is only used with HiGHS")
-    } else {
-        lp.solve(session)?
+        PreparedLp::solve_trial(trial, session)
     };
-    solution.cost /= factor;
+    let factor = cost_units(&lp.objective);
+    if factor == 1. {
+        return solve(lp);
+    }
+    let mut scaled = lp.as_ref().clone();
+    scale_objective(&mut scaled, factor);
+    let mut solution = solve(Cow::Owned(scaled))?;
+    solution.cost = lp.objective_value(&solution.values)?;
     Ok(solution)
 }
 
@@ -382,7 +430,7 @@ impl Study {
 
     pub fn solve(&self, session: Option<&EditSession>) -> Result<LpSolution, Error> {
         self.with_balance_retry(|lp, skip| {
-            let solution = solve_primal(lp.clone(), session, skip)?;
+            let solution = solve_primal(Cow::Borrowed(lp), session, skip)?;
             self.check_limits(&solution)?;
             Ok(solution)
         })
@@ -494,12 +542,14 @@ impl Study {
             crate::LpSolver::Highs => {
                 let ((solution, mut rows), factors) = self.with_balance_retry(|lp, skip| {
                     let factor = cost_units(&lp.objective);
-                    let mut scaled = std::borrow::Cow::Borrowed(lp);
+                    let mut scaled = Cow::Borrowed(lp);
                     if factor != 1. {
                         scale_objective(scaled.to_mut(), factor);
                     }
                     let mut result = scaled.solve_highs_with_duals(skip)?;
-                    result.0.cost /= factor;
+                    if factor != 1. {
+                        result.0.cost = lp.objective_value(&result.0.values)?;
+                    }
                     for p in &mut result.1 {
                         *p /= factor;
                     }
@@ -691,7 +741,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(retry_factors, factors);
-        close(retry.cost, prices.solution.cost);
+        close(retry.cost, prices.solution().cost);
         assert!((retry_duals[row] * factors[0].1 - original).abs() < 1e-10);
 
         for error in [

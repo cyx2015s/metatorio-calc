@@ -7,7 +7,7 @@
 
 use super::{ParsedRow, VariableDefinition};
 use crate::{Error, matrix::Bounds};
-use highs::{Model, RowProblem, Sense};
+use highs::{ColProblem, Model};
 
 const SMALL: f64 = 1e-9;
 const LARGE: f64 = 1e15;
@@ -122,14 +122,21 @@ pub(super) fn model(
     check_native_size(0, rows.len())?;
     let unit = |i: usize| units.map_or(1., |u| u[i]);
     let factor = |i: usize| blocks.map_or(1., |b| b[i]);
-    let mut problem = RowProblem::new();
+    // highs 2.4.0 RowProblem::add_column allocates a pair of Vecs per
+    // column, then flattens them into CSC. We already own complete rows.
+    // Hand the same HiGHS API one compressed row matrix in row order.
+    let nnz = rows.iter().try_fold(0usize, |count, row| {
+        check_native_size(count, row.terms.len())?;
+        Ok::<_, Error>(count + row.terms.len())
+    })?;
     let mut costs = vec![0.; defs.len()];
     for &(j, c) in objective {
         costs[j] = c * unit(j);
         cost(j, costs[j])?;
     }
-    let mut columns = Vec::with_capacity(defs.len());
-    for (j, (&d, c)) in defs.iter().zip(costs).enumerate() {
+    let mut col_lower = Vec::with_capacity(defs.len());
+    let mut col_upper = Vec::with_capacity(defs.len());
+    for (j, &d) in defs.iter().enumerate() {
         if j.is_multiple_of(4096) {
             crate::control::check_cancelled().map_err(Error::Str)?;
         }
@@ -143,10 +150,14 @@ pub(super) fn model(
             )));
         }
         bounds("column", j, native)?;
-        columns.push(problem.add_column(c, native.lower..=native.upper));
+        col_lower.push(native.lower);
+        col_upper.push(native.upper);
     }
-    let mut nnz = 0;
-    let mut factors = Vec::new();
+    let mut row_lower = Vec::with_capacity(rows.len());
+    let mut row_upper = Vec::with_capacity(rows.len());
+    let mut start = Vec::with_capacity(rows.len() + 1);
+    let mut indices = Vec::with_capacity(nnz);
+    let mut values = Vec::with_capacity(nnz);
     for (i, row) in rows.iter().enumerate() {
         if i.is_multiple_of(4096) {
             crate::control::check_cancelled().map_err(Error::Str)?;
@@ -169,17 +180,64 @@ pub(super) fn model(
             Bounds::at_most(rhs)
         };
         bounds("row", i, range)?;
-        check_native_size(nnz, row.terms.len())?;
-        nnz += row.terms.len();
-        factors.clear();
+        row_lower.push(range.lower);
+        row_upper.push(range.upper);
+        start.push(values.len() as highs_sys::HighsInt);
         for &(j, a) in &row.terms {
             if a != 0. {
-                factors.push((columns[j], coefficient(i, j, a, unit(j))?));
+                if j >= defs.len() {
+                    return Err(Error::Other("unknown native column"));
+                }
+                indices.push(j as highs_sys::HighsInt);
+                values.push(coefficient(i, j, a, unit(j))?);
             }
         }
-        problem.add_row(range.lower..=range.upper, &factors);
     }
-    problem
-        .try_optimise(Sense::Minimise)
-        .map_err(|e| Error::Str(format!("HiGHS error while building model: {e:?}")))
+    start.push(values.len() as highs_sys::HighsInt);
+    crate::control::check_cancelled().map_err(Error::Str)?;
+    let mut model = Model::try_new(ColProblem::new())
+        .map_err(|e| Error::Str(format!("HiGHS error while creating model: {e:?}")))?;
+    // SAFETY: this model is exclusively owned. Column/row counts and
+    // nnz fit the native index type. Each emitted row has two bounds and
+    // a start offset. Every nonzero has a validated index and a value.
+    // Highs_passLp copies these arrays during the call (highs-sys 1.15).
+    let status = unsafe {
+        highs_sys::Highs_passLp(
+            model.as_mut_ptr(),
+            costs.len() as _,
+            row_lower.len() as _,
+            values.len() as _,
+            highs_sys::MATRIX_FORMAT_ROW_WISE,
+            highs_sys::OBJECTIVE_SENSE_MINIMIZE,
+            0.,
+            costs.as_ptr(),
+            col_lower.as_ptr(),
+            col_upper.as_ptr(),
+            row_lower.as_ptr(),
+            row_upper.as_ptr(),
+            start.as_ptr(),
+            indices.as_ptr(),
+            values.as_ptr(),
+        )
+    };
+    match status {
+        highs_sys::STATUS_OK => {}
+        highs_sys::STATUS_WARNING => log::warn!("HiGHS emitted a warning: Highs_passLp"),
+        _ => {
+            return Err(Error::Str(format!(
+                "HiGHS error while loading matrix: {status}"
+            )));
+        }
+    }
+    // SAFETY: read-only query on the live model after a successful upload.
+    let loaded = unsafe { highs_sys::Highs_getNumNz(model.as_ptr()) };
+    if model.num_cols() != costs.len()
+        || model.num_rows() != row_lower.len()
+        || loaded as usize != values.len()
+    {
+        return Err(Error::UnsupportedModel(
+            "HiGHS changed the sparse matrix dimensions on import".into(),
+        ));
+    }
+    Ok(model)
 }

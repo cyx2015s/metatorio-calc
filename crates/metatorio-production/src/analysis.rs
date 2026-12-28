@@ -218,13 +218,14 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
             .iter()
             .map(|(key, &id)| (key.clone(), s.reduced(id).unwrap()))
             .collect();
+        let (solution, limits, dual_cost) = s.into_parts();
         Ok(Sensitivity {
-            solution: s.solution,
+            solution,
             prices,
             targets,
-            limits: s.limits,
+            limits,
             reduced,
-            dual_cost: s.dual_cost,
+            dual_cost,
         })
     }
 }

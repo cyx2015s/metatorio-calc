@@ -598,13 +598,7 @@ impl PreparedLp {
                 Some(&mut prices),
             )?;
             crate::control::check_cancelled().map_err(ResolutionError::Str)?;
-            let cost = self
-                .objective
-                .iter()
-                .map(|&(i, c)| c * values[i])
-                .sum::<crate::numerics::Sum>()
-                .value()
-                + self.constant;
+            let cost = self.objective_value(&values)?;
             return Ok(ActivityPoint {
                 cost,
                 values,
@@ -643,7 +637,7 @@ impl PreparedLp {
         activity: bool,
     ) -> Result<(LpSolution, Vec<f64>), ResolutionError> {
         if self.defs.is_empty() {
-            return Ok((self.clone().solve(None)?, vec![0.; self.rows.len()]));
+            return Ok((self.solve_cold()?, vec![0.; self.rows.len()]));
         }
         let (values, point) = backend::checked_highs(
             &self.defs,
@@ -667,19 +661,7 @@ impl PreparedLp {
                 }
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let cost = self
-            .objective
-            .iter()
-            .map(|&(i, c)| c * values[i])
-            .sum::<crate::numerics::Sum>()
-            .value()
-            + self.constant;
-        let report = SolveReport {
-            variables_before: values.len(),
-            variables_after: values.iter().filter(|v| **v != 0.).count(),
-            solver: self.solver,
-        };
-        Ok((assemble(self.space, values, cost, report)?, rows))
+        Ok((self.finish(values)?, rows))
     }
 
     pub(crate) fn parse(
@@ -694,95 +676,82 @@ impl PreparedLp {
         }
         variables.minimise(minimise, constraints)?.prepare(solver)
     }
+    #[cfg(feature = "highs")]
+    pub(crate) fn editable(&self) -> bool {
+        // Native row indices are only stable if no row will be omitted.
+        self.solver == LpSolver::Highs
+            && !self.defs.is_empty()
+            && self.rows.iter().all(|r| !r.terms.is_empty())
+    }
+
     pub(crate) fn solve(
         self,
+        session: Option<&EditSession>,
+    ) -> Result<LpSolution, ResolutionError> {
+        Self::solve_trial(std::borrow::Cow::Owned(self), session)
+    }
+
+    pub(crate) fn solve_trial(
+        lp: std::borrow::Cow<'_, Self>,
         _session: Option<&EditSession>,
     ) -> Result<LpSolution, ResolutionError> {
+        #[cfg(feature = "highs")]
+        if let Some(session) = _session
+            && lp.editable()
+        {
+            return session.solve(lp.into_owned());
+        }
+        lp.solve_cold()
+    }
+
+    fn finish(&self, values: Vec<f64>) -> Result<LpSolution, ResolutionError> {
         crate::control::check_cancelled().map_err(ResolutionError::Str)?;
-        let Self {
-            matrix:
-                Matrix {
-                    space,
-                    defs,
-                    objective,
-                    rows,
-                    constant,
-                    ..
-                },
-            solver,
-        } = self;
-        if defs.is_empty() {
-            for row in &rows {
-                if (row.is_equality && row.rhs != 0.) || (!row.is_equality && row.rhs < 0.0) {
+        let cost = self.objective_value(&values)?;
+        let report = SolveReport {
+            variables_before: values.len(),
+            variables_after: values.iter().filter(|value| **value != 0.).count(),
+            solver: self.solver,
+        };
+        assemble(self.space, values, cost, report)
+    }
+
+    /// A read-only solve need not create a second copy of the matrix.
+    pub(crate) fn solve_cold(&self) -> Result<LpSolution, ResolutionError> {
+        crate::control::check_cancelled().map_err(ResolutionError::Str)?;
+        if self.defs.is_empty() {
+            for row in &self.rows {
+                if (row.is_equality && row.rhs != 0.) || (!row.is_equality && row.rhs < 0.) {
                     return Err(ResolutionError::Infeasible);
                 }
             }
-            return assemble(
-                space,
-                Vec::new(),
-                constant,
-                SolveReport {
-                    solver,
-                    ..SolveReport::default()
-                },
-            );
+            return self.finish(Vec::new());
         }
-
         #[cfg(any(
-            feature = "clarabel",
             feature = "highs",
             feature = "microlp",
+            feature = "clarabel",
             feature = "soplex"
         ))]
         {
-            let (values, linear_cost) = match (solver, _session) {
-                #[cfg(feature = "highs")]
-                (LpSolver::Highs, Some(session)) if rows.iter().all(|r| !r.terms.is_empty()) => {
-                    session.solve(edits::Matrix {
-                        defs,
-                        objective,
-                        rows,
-                    })?
+            let values = match self.solver {
+                #[cfg(feature = "soplex")]
+                LpSolver::Soplex => {
+                    crate::soplex_backend::solve(&self.defs, &self.objective, &self.rows)?
                 }
-                _ => {
-                    let values = match solver {
-                        #[cfg(feature = "soplex")]
-                        LpSolver::Soplex => crate::soplex_backend::solve(&defs, &objective, &rows)?,
-                        #[cfg(any(feature = "clarabel", feature = "highs", feature = "microlp"))]
-                        _ => backend::solve(solver, &defs, &objective, &rows)?,
-                        #[cfg(not(any(
-                            feature = "clarabel",
-                            feature = "highs",
-                            feature = "microlp"
-                        )))]
-                        _ => return Err(ResolutionError::Str(solver.unavailable_reason())),
-                    };
-                    let cost = objective
-                        .iter()
-                        .map(|&(i, c)| c * values[i])
-                        .sum::<crate::numerics::Sum>()
-                        .value();
-                    (values, cost)
-                }
+                #[cfg(any(feature = "clarabel", feature = "highs", feature = "microlp"))]
+                _ => backend::solve(self.solver, &self.defs, &self.objective, &self.rows)?,
+                #[cfg(not(any(feature = "clarabel", feature = "highs", feature = "microlp")))]
+                _ => return Err(ResolutionError::Str(self.solver.unavailable_reason())),
             };
-            crate::control::check_cancelled().map_err(ResolutionError::Str)?;
-            let report = SolveReport {
-                variables_before: values.len(),
-                variables_after: values.iter().filter(|value| **value != 0.0).count(),
-                solver,
-            };
-            assemble(space, values, linear_cost + constant, report)
+            self.finish(values)
         }
         #[cfg(not(any(
-            feature = "clarabel",
             feature = "highs",
             feature = "microlp",
+            feature = "clarabel",
             feature = "soplex"
         )))]
-        {
-            let _ = objective;
-            Err(ResolutionError::Str(solver.unavailable_reason()))
-        }
+        Err(ResolutionError::Str(self.solver.unavailable_reason()))
     }
 }
 #[cfg(test)]
