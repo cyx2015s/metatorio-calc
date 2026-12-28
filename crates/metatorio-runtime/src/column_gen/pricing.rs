@@ -375,7 +375,7 @@ pub(super) fn enumerate_cached(
     let mut groups = Vec::new();
     let mut recipe_seed_links = Vec::new();
     let mut conversion_keys = HashSet::new();
-    let mut raw_full_candidates = 0usize;
+    let mut raw_full_candidates = environment.disposal_aliases;
     let mut total_unique_candidates = 0usize;
     let mut coverage = crate::auto_plan::CandidateCoverage::default();
     let mut unavailable = probe.into_failure();
@@ -398,7 +398,7 @@ pub(super) fn enumerate_cached(
         }
     }
     let mut metered = HashMap::new();
-    raw_full_candidates += seeds.len();
+    raw_full_candidates = raw_full_candidates.saturating_add(seeds.len());
     total_unique_candidates += seeds.len();
 
     coverage.skipped_locked_recipes = visit_families(

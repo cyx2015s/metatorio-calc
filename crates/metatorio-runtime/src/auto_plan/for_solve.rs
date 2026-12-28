@@ -82,6 +82,12 @@ impl Enumeration {
         })
     }
 
+    /// Consumers selecting individual equipment may distinguish different
+    /// physical tiles even when every current linear coefficient is identical.
+    pub(super) fn exhaustive_physical(&self) -> bool {
+        matches!(self, Self::ForSolve(packed) if packed.force_physical)
+    }
+
     pub fn for_solve() -> Self {
         Self::ForSolve(Packed::default())
     }

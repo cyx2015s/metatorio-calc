@@ -195,7 +195,8 @@ pub struct CandidateSet {
     pub coverage: CandidateCoverage,
 }
 
-/// Raw candidates, including locked recipes. Use [enumerate_with_coverage] to
+/// Raw candidates, including locked recipes. Identical disposal channels
+/// share one representative. Use [enumerate_with_coverage] to
 /// inspect machine shortlists or select only unlocked recipes before materialization.
 pub fn enumerate_all(
     store: &PrototypeStore,
@@ -304,7 +305,15 @@ pub(crate) fn prepare_candidates<'a>(
         enumerate_simple(store, ctx, options, &environment, &mut fixed);
         environment.fixed_search =
             enumerate_energy(store, ctx, options, &environment, &inputs, &mut fixed);
-        enumerate_tiles(store, ctx, options, &mut environment, &mut fixed);
+        enumerate_tiles(
+            store,
+            ctx,
+            options,
+            &mut environment,
+            inputs.disabled(),
+            enumeration.exhaustive_physical(),
+            &mut fixed,
+        );
     }
     fluids::bind(
         ctx,
@@ -329,14 +338,15 @@ pub(crate) fn prepare_candidates<'a>(
 /// 水从此由机制显式产出、出现在机制面板上，并作为真实候选参与成本优化（mod 里可能
 /// 有别的产同种流体的方式，显式更利于解读）。
 ///
-/// **销毁**（`TileDispose`）也在同一趟里枚举：当前环境只取**一个**
-/// `destroys_dropped_items` 的地格，再对每个物品及其各档品质展开——只需一个地格就能
-/// 代表该环境的销毁途径，按地格展开只会让候选数乘上地格数。
-pub(crate) fn enumerate_tiles(
+/// 当前环境的销毁地格有相同的成本和物理流。求解时为每种物品、品质选一个
+/// 未禁用的地格代表。显式物理枚举和第三方选择器需要区分地格身份。
+fn enumerate_tiles(
     store: &PrototypeStore,
     ctx: &Context,
     options: &EnumerateOptions,
     environment: &mut SurfaceEnvironment,
+    disabled: &[&Mechanic],
+    exhaustive: bool,
     out: &mut Vec<Mechanic>,
 ) {
     let major_quality = quality_name(ctx, options.major_quality);
@@ -356,7 +366,7 @@ pub(crate) fn enumerate_tiles(
             .ok()
             .map(|v| v.rate)
     };
-    let mut disposal_tile: Option<String> = None;
+    let mut disposals = metatorio_solver::AIndexSet::default();
     for record in store.group(PrototypeGroup::Tile) {
         if metatorio_solver::control::check_cancelled().is_err() {
             return;
@@ -368,10 +378,10 @@ pub(crate) fn enumerate_tiles(
             continue;
         };
         // 平台优先使用真实存在的背景地格。精简原型可能只含启动包可铺出的销毁地格。
-        if (environment.is_space_platform && record.name == "empty-space")
-            || (tile.destroys_dropped_items && disposal_tile.is_none())
-        {
-            disposal_tile = Some(record.name.clone());
+        if environment.is_space_platform && record.name == "empty-space" {
+            disposals.shift_insert(0, record.identity().name.as_str());
+        } else if tile.destroys_dropped_items {
+            disposals.insert(record.identity().name.as_str());
         }
         if tile.fluid.is_none() {
             continue;
@@ -396,17 +406,54 @@ pub(crate) fn enumerate_tiles(
         }
     }
 
-    if let Some(tile) = disposal_tile {
-        for record in store.group(PrototypeGroup::Item) {
-            if metatorio_solver::control::check_cancelled().is_err() {
-                return;
-            }
-            // 销毁消耗精确的物品品质。机器主品质不能代替配方或采矿产生的副产品品质。
-            for quality in 0..=options.quality_limit {
-                out.push(Mechanic::TileDispose(metatorio_core::TileDisposeMechanic {
-                    tile: tile.clone(),
-                    item: IdWithQuality::new(record.name.clone(), quality_name(ctx, quality)),
-                }));
+    if disposals.is_empty() {
+        return;
+    }
+
+    // Only blocked destinations at this site need storage. Each rejected
+    // probe below consumes one distinct (item, quality, tile) exclusion.
+    let mut blocked = std::collections::HashMap::<_, std::collections::HashSet<_>>::new();
+    for (index, &row) in disabled.iter().enumerate() {
+        if index.is_multiple_of(256) && metatorio_solver::control::check_cancelled().is_err() {
+            return;
+        }
+        if let Mechanic::TileDispose(d) = row
+            && disposals.contains(d.tile.as_str())
+        {
+            blocked.entry(&d.item).or_default().insert(d.tile.as_str());
+        }
+    }
+    let mut emit = |tile: &str, item| {
+        out.push(Mechanic::TileDispose(metatorio_core::TileDisposeMechanic {
+            tile: tile.to_owned(),
+            item,
+        }));
+    };
+    for record in store.group(PrototypeGroup::Item) {
+        if metatorio_solver::control::check_cancelled().is_err() {
+            return;
+        }
+        // 机器主品质不能代替配方或采矿产生的副产品品质。
+        for quality in 0..=options.quality_limit {
+            let item = IdWithQuality::new(record.name.clone(), quality_name(ctx, quality));
+            let denied = blocked.get(&item);
+            let mut allowed = disposals
+                .iter()
+                .copied()
+                .filter(|tile| denied.is_none_or(|set| !set.contains(*tile)));
+            if exhaustive && disposals.len() > 1 {
+                for (index, tile) in allowed.enumerate() {
+                    if index.is_multiple_of(256)
+                        && metatorio_solver::control::check_cancelled().is_err()
+                    {
+                        return;
+                    }
+                    emit(tile, item.clone());
+                }
+            } else if let Some(first) = allowed.next() {
+                let skipped = disposals.len() - denied.map_or(0, |set| set.len()) - 1;
+                environment.disposal_aliases = environment.disposal_aliases.saturating_add(skipped);
+                emit(first, item);
             }
         }
     }
@@ -418,6 +465,8 @@ pub(crate) struct SurfaceEnvironment<'a> {
     fuels: fluids::FuelCatalog,
     machine_preferences: Vec<IdWithQuality>,
     pub(crate) fixed_search: CandidateCoverage,
+    /// Eligible fixed columns represented by a different disposal tile.
+    pub(crate) disposal_aliases: usize,
     pub(crate) properties: Option<std::collections::BTreeMap<String, f64>>,
     tiles: Option<Vec<TileComponent>>,
     available_tiles: Option<std::collections::HashSet<String>>,
@@ -488,6 +537,7 @@ impl<'a> SurfaceEnvironment<'a> {
             fuels: Default::default(),
             machine_preferences: Vec::new(),
             fixed_search: Default::default(),
+            disposal_aliases: 0,
             properties: if ignore {
                 None
             } else {

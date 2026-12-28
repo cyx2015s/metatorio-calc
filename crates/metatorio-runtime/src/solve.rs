@@ -1722,7 +1722,8 @@ pub(crate) fn enumerate_factory_candidates(
     Ok(candidates)
 }
 
-/// Materialise the very same full candidate set used by a frontier or price query.
+/// Materialise all eligible physical candidates, including equivalent
+/// disposal tiles which an optimized model can represent with one column.
 /// Useful when exporting a reproducible factory for inspection in the desktop app.
 pub fn factory_candidates(snapshot: &SolveSnapshot) -> Result<Vec<Mechanic>, RuntimeError> {
     Ok(factory_candidates_with_coverage(snapshot)?.mechanics)
@@ -1741,7 +1742,7 @@ pub fn factory_candidates_with_coverage(
         &access,
         &options,
         MeasuredGrades::saved(&snapshot.frame().budgets),
-        &mut Enumeration::Physical,
+        &mut Enumeration::exhaustive(),
         |_, _| {},
     )
 }
