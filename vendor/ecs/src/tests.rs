@@ -441,12 +441,96 @@ fn duplicate_a_group_preserves_external_links_and_closes_cycles_locally() {
 }
 
 #[test]
+fn group_transfer_rebinds_foreign_columns_cycles_and_later_copies() {
+    for (mut src, mut dst) in [
+        (World::default(), World::packed()),
+        (World::packed(), World::default()),
+    ] {
+        let (a, b, c, external, empty) = (
+            src.spawn(),
+            src.spawn(),
+            src.spawn(),
+            src.spawn(),
+            src.spawn(),
+        );
+        src.insert(a, String::from("carried"));
+        src.insert_linked(a, Link(b));
+        src.insert_linked(b, Link(a));
+        src.insert_linked(c, Link(external));
+        src.insert(c, 11u16);
+        let root = dst.spawn();
+        dst.insert(root, 5u16); // reverse the registration order
+        dst.insert(root, 9u8);
+        dst.insert_linked(root, Link(root));
+        let before = dst.clone();
+        let map = dst.copy_group_from(&src, &[c, b, empty, a]).unwrap();
+        let (x, y, z) = (map.resolve(a), map.resolve(b), map.resolve(c));
+        assert!(dst.contains(map.resolve(empty)));
+        assert_eq!(dst.get::<String>(x).map(String::as_str), Some("carried"));
+        dst.get_mut::<String>(x).unwrap().clear();
+        assert_eq!(src.get::<String>(a).map(String::as_str), Some("carried"));
+        assert!(!before.contains(x));
+        assert_eq!(dst.get::<Link>(x), Some(&Link(y)));
+        assert_eq!(dst.get::<Link>(y), Some(&Link(x)));
+        assert_eq!(dst.get::<Link>(z), Some(&Link(external)));
+        assert!(!dst.contains(external));
+        assert_eq!(dst.get::<Link>(root), Some(&Link(root)));
+        assert_eq!(dst.get::<u16>(z), Some(&11));
+        assert_eq!(dst.get::<u16>(root), Some(&5));
+        let again = dst.duplicate_group(&[x, y]).unwrap();
+        assert_eq!(
+            dst.get::<Link>(again.resolve(y)),
+            Some(&Link(again.resolve(x)))
+        );
+        let mut blank = World::default();
+        let imported = blank.copy_group_from(&src, &[a, b]).unwrap();
+        let (x, y) = (imported.resolve(a), imported.resolve(b));
+        let copies = blank.duplicate_group(&[x, y]).unwrap();
+        assert_eq!(
+            blank.get::<Link>(copies.resolve(x)),
+            Some(&Link(copies.resolve(y)))
+        );
+    }
+}
+
+#[test]
+fn transfer_aborts_on_invalid_sources_or_conflicting_link_registration() {
+    for source_mapped in [false, true] {
+        let (mut src, mut dst) = (World::default(), World::default());
+        let (a, b, stale) = (src.spawn(), src.spawn(), src.spawn());
+        assert!(src.despawn(stale));
+        src.insert(a, String::from("only in donor"));
+        let old = dst.spawn();
+        for (w, e, mapped) in [
+            (&mut src, b, source_mapped),
+            (&mut dst, old, !source_mapped),
+        ] {
+            if mapped {
+                w.insert_linked(e, Link(e));
+            } else {
+                w.insert(e, Link(e));
+            }
+        }
+        for other in [a, stale, old, b] {
+            assert!(dst.copy_group_from(&src, &[a, other]).is_none());
+            assert_eq!(dst.get::<Link>(old), Some(&Link(old)));
+            assert!(dst.try_reader::<String>().is_none());
+        }
+        assert_eq!(dst.spawn().index(), 1);
+    }
+}
+
+#[test]
 fn a_failing_copy_mapper_cannot_expose_half_a_group() {
     let mut w = World::default();
     let a = w.spawn();
     let b = w.spawn();
     w.insert(a, 11u32);
     w.insert_mapped(b, 12u32, |_, _| panic!("cancel duplication"));
+    let mut dst = World::default();
+    assert!(catch_unwind(AssertUnwindSafe(|| dst.copy_group_from(&w, &[a, b]))).is_err());
+    assert_eq!(dst.spawn().index(), 0);
+    assert!(dst.try_reader::<u32>().is_none());
     assert!(catch_unwind(AssertUnwindSafe(|| w.duplicate_group(&[a, b]))).is_err());
     assert_eq!(w.iter::<u32>().count(), 2);
     assert!(w.contains(a) && w.contains(b));

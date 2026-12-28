@@ -31,7 +31,8 @@ trait Column: Any + Send + Sync {
     fn replay(&self, from: &dyn Column, to: &dyn Column) -> Option<Arc<dyn Column>>;
     fn has_links(&self) -> bool;
     fn relink(&mut self, map: &EntityMap);
-    fn copy_row(&mut self, from: Entity, to: Entity, links: &EntityMap);
+    fn register_in(&self, target: &mut World) -> Option<usize>;
+    fn copy_row(&self, from: Entity, target: &mut dyn Column, to: Entity, links: &EntityMap);
     fn erase(&mut self, entity: Entity);
 }
 
@@ -73,13 +74,20 @@ impl<T: Clone + Send + Sync + 'static> Column for SparseSet<T> {
     fn relink(&mut self, map: &EntityMap) {
         SparseSet::relink(self, map);
     }
-    fn copy_row(&mut self, from: Entity, to: Entity, links: &EntityMap) {
+    fn register_in(&self, target: &mut World) -> Option<usize> {
+        let id = target.register::<T>(self.remap);
+        // Switching a column from plain to linked (or vice versa) would
+        // reinterpret values that were already present in the receiver.
+        (target.columns[id].has_links() == self.has_links()).then_some(id)
+    }
+    fn copy_row(&self, from: Entity, target: &mut dyn Column, to: Entity, links: &EntityMap) {
+        let set = target.set_mut::<T>();
         let value = self.get(from).expect("member column");
-        let copy = self
+        let copy = set
             .remap
             .and_then(|f| f(value, links))
             .unwrap_or_else(|| value.clone());
-        let previous = self.insert(to, copy, || {});
+        let previous = set.insert(to, copy, || {});
         debug_assert!(previous.is_none());
     }
 
@@ -257,13 +265,29 @@ impl World {
     /// Returns None on a repeated, stale or foreign handle. A component
     /// clone or mapper which unwinds leaves the original world unchanged.
     pub fn duplicate_group(&mut self, entities: &[Entity]) -> Option<EntityMap> {
+        self.copy_group_from(&self.clone(), entities)
+    }
+
+    /// Copy entities between snapshots or independent worlds, allocating fresh
+    /// handles in the receiver. This is atomic, including on mapper failure.
+    /// All components participate, including types unknown to the receiver.
+    ///
+    /// Linked references within the group follow the new entities. Others keep
+    /// their exact handle and may therefore be foreign in the receiver. The
+    /// caller is responsible for rebinding external parents when needed.
+    /// A component type must use the same link convention in both worlds.
+    /// An existing receiver mapper takes precedence for that type.
+    ///
+    /// Returns None for a stale, foreign or repeated source entity, or if a
+    /// component is plain in one world but registered with links in the other.
+    pub fn copy_group_from(&mut self, source: &Self, entities: &[Entity]) -> Option<EntityMap> {
         if entities.is_empty() {
             return Some(EntityMap::default());
         }
         let mut draft = self.clone();
         let mut pairs = Vec::with_capacity(entities.len());
         for &from in entities {
-            if !self.contains(from) {
+            if !source.contains(from) {
                 return None;
             }
             pairs.push((from, draft.spawn()));
@@ -273,11 +297,29 @@ impl World {
             return None;
         }
         let links = EntityMap(pairs);
-        let columns = Arc::make_mut(&mut draft.columns);
+        // The common in-world case already shares the column numbering.
+        // Otherwise resolve only encountered types, once per group.
+        let same = Arc::ptr_eq(&source.columns, &self.columns);
+        let mut ids = if same {
+            Vec::new()
+        } else {
+            vec![None; source.columns.len()]
+        };
         for (from, to) in links.iter() {
-            for id in self.members.columns(from) {
-                writable(&mut columns[id]).copy_row(from, to, &links);
-                draft.members.insert(to, id);
+            for id in source.members.columns(from) {
+                let column = &source.columns[id];
+                let dest = if same {
+                    id
+                } else if let Some(known) = ids[id] {
+                    known
+                } else {
+                    let known = column.register_in(&mut draft)?;
+                    ids[id] = Some(known);
+                    known
+                };
+                let target = writable(&mut Arc::make_mut(&mut draft.columns)[dest]);
+                column.copy_row(from, target, to, &links);
+                draft.members.insert(to, dest);
             }
         }
         *self = draft;
@@ -384,21 +426,29 @@ impl World {
         if !self.contains(entity) {
             return Err(value);
         }
-        let key = TypeId::of::<T>();
-        let columns = Arc::make_mut(&mut self.columns);
-        let id = if let Some(&id) = self.indices.get(&key) {
-            id
-        } else {
-            let id = columns.len();
-            columns.push(Arc::new(SparseSet::<T>::new(self.packed)));
-            Arc::make_mut(&mut self.indices).insert(key, id);
-            id
-        };
-        let set = writable(&mut columns[id]).set_mut::<T>();
+
+        let id = self.register::<T>(remap);
+        let set = writable(&mut Arc::make_mut(&mut self.columns)[id]).set_mut::<T>();
         if remap.is_some() {
             set.remap = remap;
         }
         Ok(set.insert(entity, value, || self.members.insert(entity, id)))
+    }
+
+    fn register<T: Clone + Send + Sync + 'static>(
+        &mut self,
+        remap: Option<sparse::Remap<T>>,
+    ) -> usize {
+        let key = TypeId::of::<T>();
+        if let Some(&id) = self.indices.get(&key) {
+            return id;
+        }
+        let mut set = SparseSet::<T>::new(self.packed);
+        set.remap = remap;
+        let id = self.columns.len();
+        Arc::make_mut(&mut self.columns).push(Arc::new(set));
+        Arc::make_mut(&mut self.indices).insert(key, id);
+        id
     }
 
     fn column<T: 'static>(&self) -> Option<&SparseSet<T>> {
