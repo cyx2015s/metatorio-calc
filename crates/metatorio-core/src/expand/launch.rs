@@ -2,6 +2,28 @@
 //! This is a different operation from shipping cargo to another location.
 use super::*;
 
+struct Lift;
+struct Slots;
+
+/// Two silo models with the same whole capacity and unit can produce the
+/// exact same launch batch. The grade is *before* dividing by rocket parts.
+pub fn batch_port(weight: bool, capacity: f64) -> DualVar {
+    if weight {
+        DualVar::private::<Lift>(capacity.to_bits())
+    } else {
+        DualVar::private::<Slots>(capacity.to_bits())
+    }
+}
+
+pub fn batch_capacity(flow: &DualVar) -> Option<(bool, f64)> {
+    if let Some(bits) = flow.private_key::<Lift>() {
+        Some((true, f64::from_bits(bits)))
+    } else {
+        flow.private_key::<Slots>()
+            .map(|bits| (false, f64::from_bits(bits)))
+    }
+}
+
 /// Capacity produced by one completed rocket, before dividing by parts.
 pub fn launch_capacity(store: &PrototypeStore, silo: &RocketSiloComponent) -> f64 {
     if !silo.launch_to_space_platforms {

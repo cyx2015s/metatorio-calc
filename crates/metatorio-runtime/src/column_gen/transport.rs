@@ -3,6 +3,7 @@
 //! Visit only those directions. A negative launch-capacity dual is special:
 //! even an item absent from all rows could improve the objective.
 
+use crate::solve::rockets::freight_capacity;
 use crate::universe::cargo::{CargoRoutes, Route};
 use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, LocatedMechanic, Location};
 use metatorio_solver::AIndexMap;
@@ -25,6 +26,10 @@ impl CargoRoutes {
         self.items.get(name).is_some_and(|item| item.weight > 0.0)
     }
 
+    pub(crate) fn freight_class(&self, item: &IdWithQuality) -> Option<f64> {
+        self.items.get(&item.id)?.freight_class
+    }
+
     /// A pending route can both propagate a feasibility price and disprove
     /// a missing-direction hint. Keep the signed trigger rules together.
     pub(super) fn visit_direction(
@@ -44,11 +49,31 @@ impl CargoRoutes {
                 let route = if supplies { Route::Drop } else { Route::Export };
                 offer(planet, item, route)?;
             }
-            (planet, DualVar::RocketWeightCapacity)
-                if !supplies && self.planets.contains(planet) =>
-            {
-                for name in self.items.keys() {
+            (planet, flow) if !supplies => {
+                let class = freight_capacity(flow);
+                if (class.is_none() && !matches!(flow, DualVar::RocketWeightCapacity))
+                    || !self.planets.contains(planet)
+                {
+                    return Ok(());
+                }
+                // Oversize debits the public balance directly. Ordinary
+                // freight is priced only at the class it debits.
+                if let Some(useful) = &self.useful_exports {
+                    if let Some(items) = useful.get(planet) {
+                        for item in items {
+                            crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
+                            if class == self.freight_class(item) {
+                                offer(planet, item, Route::Export)?;
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
+                for (name, data) in &self.items {
                     crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
+                    if class != data.freight_class {
+                        continue;
+                    }
                     for quality in self.qualities.keys() {
                         offer(planet, &IdWithQuality::new(name, quality), Route::Export)?;
                     }
@@ -148,15 +173,10 @@ fn signed_sparse_pricing_matches_every_route_exactly_once() {
                 LocatedMechanic::OrbitalDrop(cargo.clone()),
                 LocatedMechanic::RocketExport(cargo),
             ] {
-                let (flow, cost) = crate::universe::expand_located_mechanic_with_costs(
-                    &store,
-                    &Default::default(),
-                    &mechanic,
-                    &costs,
-                )
-                .unwrap()
-                .pop()
-                .unwrap();
+                let (flow, cost) = crate::universe::expand_model_cargo(&store, &mechanic, &costs)
+                    .unwrap()
+                    .pop()
+                    .unwrap();
                 columns.push((mechanic, flow, cost));
             }
         }
@@ -173,9 +193,113 @@ fn signed_sparse_pricing_matches_every_route_exactly_once() {
         LocatedDualVar::new(planets[1].clone(), DualVar::RocketWeightCapacity),
     ];
     // 3^5 assignments. Missing rows (including every rare item) have zero dual.
+    check_sparse_prices(&pool, &columns, &rows);
+}
+
+#[test]
+fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
+    use crate::solve::rockets::freight;
+    use metatorio_data::store::PrototypeStore;
+
+    let store = PrototypeStore::load(&serde_json::json!({
+        "item":{
+            "light":{"weight":1000,"stack_size":50},
+            "heavy":{"weight":1250,"stack_size":50},
+            "oversize":{"weight":3000,"stack_size":50}
+        },
+        "quality":{"normal":{"level":0},"rare":{"level":2}},
+        "rocket-silo":{
+            "big":{"launch_to_space_platforms":true,"lift_weight":2500,
+                   "surface_conditions":[{"property":"pressure","min":8000}]},
+            "slots":{"launch_to_space_platforms":false,"lift_weight":1500,
+                     "to_be_inserted_to_rocket_inventory_size":1},
+            "small":{"launch_to_space_platforms":true,"lift_weight":1000}
+        }
+    }))
+    .unwrap();
+    let costs = crate::document::OrbitalTransportCosts {
+        rocket_export_per_kg: 1.7,
+        ..Default::default()
+    };
+    let a = Location::planet("a");
+    let b = Location::planet("b");
+    let qualities = ["normal".to_owned(), "rare".to_owned()];
+    let mut pool = CargoRoutes::new(&store, vec![a.clone(), b.clone()], &qualities, costs);
+    let heavy = IdWithQuality::new("heavy", "normal");
+    let disabled = Route::Export.mechanic(&a, IdWithQuality::new("heavy", "rare"));
+    assert!(pool.remove(&disabled));
+
+    // Independently check the accounting rows, including the public-only
+    // debit on cargo beyond every installed class and a class boundary.
+    let mut columns = Vec::new();
+    for planet in [&a, &b] {
+        let key = |flow| LocatedDualVar::new(planet.clone(), flow);
+        for (name, weight, class) in [
+            ("light", 1000., Some(1000.)),
+            ("heavy", 1250., Some(2500.)),
+            ("oversize", 3000., None),
+        ] {
+            for quality in &qualities {
+                let item = IdWithQuality::new(name, quality);
+                assert_eq!(pool.freight_class(&item), class);
+                for route in [Route::Export, Route::Drop] {
+                    let mechanic = route.mechanic(planet, item.clone());
+                    if mechanic == disabled {
+                        continue;
+                    }
+                    let (flow, cost) =
+                        crate::universe::expand_model_cargo(&store, &mechanic, &costs)
+                            .unwrap()
+                            .pop()
+                            .unwrap();
+                    match route {
+                        Route::Drop => assert_eq!(flow.len(), 2),
+                        Route::Export => {
+                            assert_eq!(flow.len(), 3);
+                            let entry = class.map_or(DualVar::RocketWeightCapacity, freight);
+                            assert_eq!(flow[&key(entry)], -weight);
+                        }
+                    }
+                    columns.push((mechanic, flow, cost));
+                }
+            }
+        }
+    }
+
+    // Neither the public capacity nor any item needs a nonzero dual.
+    let big_a = LocatedDualVar::new(a.clone(), freight(2500.));
+    let prices = [(big_a.clone(), -0.005)].into_iter().collect();
+    for phase_one in [true, false] {
+        let winners = pool.price_candidates(&prices, phase_one).unwrap();
+        assert_eq!(winners.len(), 1);
+        assert_eq!(winners[0].0, Route::Export.mechanic(&a, heavy.clone()));
+    }
+    // 3^6 assignments exercise combined favorable triggers, exact
+    // cancellation, both weight coordinates and the other planet.
+    let rows = [
+        big_a,
+        LocatedDualVar::new(a.clone(), freight(1000.)),
+        LocatedDualVar::new(b, freight(2500.)),
+        LocatedDualVar::new(a.clone(), DualVar::RocketWeightCapacity),
+        LocatedDualVar::new(a, DualVar::Item(heavy.clone())),
+        LocatedDualVar::new(Location::Space, DualVar::Item(heavy)),
+    ];
+    check_sparse_prices(&pool, &columns, &rows);
+}
+
+#[cfg(test)]
+fn check_sparse_prices(
+    pool: &CargoRoutes,
+    columns: &[(
+        LocatedMechanic,
+        metatorio_solver::Sparse<LocatedDualVar>,
+        f64,
+    )],
+    rows: &[LocatedDualVar],
+) {
     for mut sample in 0..3usize.pow(rows.len() as u32) {
         let mut duals = AIndexMap::default();
-        for row in &rows {
+        for row in rows {
             let scale = if matches!(row.flow, DualVar::Item(_)) {
                 3.5
             } else {
@@ -189,7 +313,7 @@ fn signed_sparse_pricing_matches_every_route_exactly_once() {
         }
         for phase_one in [false, true] {
             let mut quotes = pool.price_candidates(&duals, phase_one).unwrap();
-            for (mechanic, flow, cost) in &columns {
+            for (mechanic, flow, cost) in columns {
                 let cost = if phase_one { 0. } else { *cost };
                 let mut scale = 1. + cost.abs();
                 let mut rc = cost;

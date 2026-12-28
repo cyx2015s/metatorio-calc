@@ -124,13 +124,7 @@ fn replay(rt: &Runtime, expected: f64) {
     near(cost, expected);
 }
 
-fn check(
-    store: &PrototypeStore,
-    project: &ProjectDocument,
-    site: &str,
-    capacity: f64,
-    mixed: bool,
-) {
+fn check(store: &PrototypeStore, project: &ProjectDocument, site: &str, capacity: f64) {
     let price = project.factories[0].external_inputs[1].penalty;
     let port = &project.factories[0].external_inputs[1].flow;
     let by_weight = *port == DualVar::RocketWeightCapacity;
@@ -173,7 +167,7 @@ fn check(
                     .iter()
                     .filter(|s| s.contains("发射井") && s.contains("近似"))
                     .count(),
-                usize::from(mixed),
+                0,
                 "{report:?}"
             );
             let paid = report
@@ -203,7 +197,7 @@ fn the_supported_weight_launch_is_not_a_slot_launch() {
     let mut manual = project.clone();
     row(&mut manual, true, None, true);
     replay(&installed(&catalog, manual, PlanMode::Physical), 34.);
-    check(&catalog, &project, "heavy", 1200., false);
+    check(&catalog, &project, "heavy", 1200.);
 }
 
 #[test]
@@ -216,21 +210,18 @@ fn capacity_price_changes_the_best_launch_batch_in_both_scopes() {
         &project(DualVar::RocketWeightCapacity, 0.),
         "large",
         1600.,
-        true,
     );
     check(
         &catalog,
         &project(DualVar::RocketWeightCapacity, 1.),
         "full",
         1000.,
-        true,
     );
     check(
         &catalog,
         &project(DualVar::RocketSlotCapacity, 1.),
         "slots",
         2.,
-        false,
     );
 }
 
@@ -276,7 +267,7 @@ fn no_catalog_first_shortcut_for_legacy_rows_or_new_offers() {
     let mut manual = project.clone();
     row(&mut manual, false, None, true);
     replay(&installed(&catalog, manual, PlanMode::Physical), 24.);
-    check(&catalog, &project, "c-local", 2., false);
+    check(&catalog, &project, "c-local", 2.);
 }
 
 #[test]
@@ -292,7 +283,7 @@ fn exclusions_precede_alias_selection_and_legacy_rows_block_the_whole_mode() {
         3
     );
     row(&mut by_name, false, Some("a"), false);
-    check(&catalog, &by_name, "b", 2., false);
+    check(&catalog, &by_name, "b", 2.);
     let mut legacy = project(DualVar::RocketSlotCapacity, 1.);
     row(&mut legacy, false, None, false);
     for mode in MODES {
@@ -302,7 +293,7 @@ fn exclusions_precede_alias_selection_and_legacy_rows_block_the_whole_mode() {
     }
     let mut other_mode = project(DualVar::RocketWeightCapacity, 0.);
     row(&mut other_mode, false, None, false);
-    check(&catalog, &other_mode, "weight", 1000., false);
+    check(&catalog, &other_mode, "weight", 1000.);
 }
 
 #[test]

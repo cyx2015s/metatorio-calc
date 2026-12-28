@@ -51,7 +51,7 @@ struct RecipeItemOut {
 struct ScalableRecipe {
     recipe_quality: usize,
     returned_items: bool,
-    returned_fluids: bool,
+    returned_fixed: bool,
     fixed_cost: f64,
     heating_watts: f64,
     fixed_watts: f64,
@@ -59,8 +59,7 @@ struct ScalableRecipe {
     base_rate: f64,
     ingredients: Vec<(DualVar, f64)>,
     item_outputs: Vec<RecipeItemOut>,
-    fluid_outputs: Vec<(DualVar, f64, f64)>,
-    rocket_silo_output: Option<(DualVar, f64)>,
+    fixed_quality_outputs: Vec<(DualVar, f64, f64)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -198,7 +197,7 @@ impl PricingGroup {
         // A nearly cancelling catalyst can have enormous gross throughput
         // relative to its net row. Using gross terms would also inflate the
         // numerical tolerance and hide improving columns, even in Phase I.
-        (!fast.returned_items && !fast.returned_fluids).then_some(fast)
+        (!fast.returned_items && !fast.returned_fixed).then_some(fast)
     }
 
     /// Auxiliary conversions are constructed once, before pricing starts.
@@ -218,7 +217,7 @@ impl PricingGroup {
             }
             // Only a same-temperature fluid return could cancel in the seed
             // and become nonzero after productivity changes.
-            if !fast.returned_fluids {
+            if !fast.returned_fixed {
                 return;
             }
         }
@@ -316,8 +315,7 @@ fn compile_recipe(
     }
 
     let mut item_outputs = Vec::new();
-    let mut fluid_outputs = Vec::new();
-    let mut rocket_silo_output = None;
+    let mut fixed_quality_outputs = Vec::new();
     terms.for_each_product(|product| match product {
         RecipeProduct::Item(item, output) => {
             let dual_vars = if item.affected_by_quality {
@@ -335,16 +333,16 @@ fn compile_recipe(
             });
         }
         RecipeProduct::Fluid(flow, output) => {
-            fluid_outputs.push((flow, output.base, output.productivity));
+            fixed_quality_outputs.push((flow, output.base, output.productivity));
         }
         RecipeProduct::RocketCapacity(flow, capacity) => {
-            rocket_silo_output = Some((flow, capacity))
+            fixed_quality_outputs.push((flow, capacity, capacity));
         }
     });
 
     let ingredients: Vec<_> = terms.ingredients().collect();
     let returned_items = !separate_item_flows(&ingredients, &item_outputs);
-    let returned_fluids = fluid_outputs
+    let returned_fixed = fixed_quality_outputs
         .iter()
         .any(|(v, _, _)| ingredients.iter().any(|(i, _)| i == v));
     let base_rate = terms.base_rate;
@@ -353,7 +351,7 @@ fn compile_recipe(
     Some(ScalableRecipe {
         recipe_quality,
         returned_items,
-        returned_fluids,
+        returned_fixed,
         fixed_cost: instance_cost(ctx.prototype, &base),
         heating_watts: mechanic_heating(ctx, &base).max(0.0),
         fixed_watts,
@@ -361,8 +359,7 @@ fn compile_recipe(
         base_rate,
         ingredients,
         item_outputs,
-        fluid_outputs,
-        rocket_silo_output,
+        fixed_quality_outputs,
     })
 }
 
@@ -748,23 +745,17 @@ fn scan_recipe_prices(
 
     let mut base_out = Dot::default();
     let mut prod_out = Dot::default();
-    for (var, base, prod) in &fast.fluid_outputs {
+    for (var, base, prod) in &fast.fixed_quality_outputs {
         let price = pi(var);
         base_out.add(price * base);
         prod_out.add(price * prod);
     }
-    if let Some((var, per_craft)) = &fast.rocket_silo_output {
-        let price = pi(var) * per_craft;
-        base_out.add(price);
-        prod_out.add(price);
-    }
-
     // This margin decides whether to re-evaluate, never whether to drop a
     // negative quote. Cover both the per-component operations and the width
     // of a recipe. Do not introduce a floor in the units of any one game.
     let width = fast.ingredients.len()
         + fast.item_outputs.len()
-        + fast.fluid_outputs.len()
+        + fast.fixed_quality_outputs.len()
         + fast.energy.len()
         + quality_count(ctx);
     let guard = (64. + 4. * width as f64) * f64::EPSILON;
@@ -993,7 +984,7 @@ pub(super) fn pricing_group_io(
         inputs.push(DualVar::Heat);
     }
     let mut outputs =
-        Vec::with_capacity(fast.item_outputs.len() * 2 + fast.fluid_outputs.len() + 1);
+        Vec::with_capacity(fast.item_outputs.len() * 2 + fast.fixed_quality_outputs.len() + 1);
     // The receiver can allow negative quality. Include every reachable
     // direction before pruning, even when other loadouts only upgrade.
     let ceiling = quality_limit(ctx);
@@ -1023,10 +1014,11 @@ pub(super) fn pricing_group_io(
             outputs.extend_from_slice(&out.dual_vars[first.min(end)..=end]);
         }
     }
-    outputs.extend(fast.fluid_outputs.iter().map(|(var, _, _)| var.clone()));
-    if let Some((var, _)) = &fast.rocket_silo_output {
-        outputs.push(var.clone());
-    }
+    outputs.extend(
+        fast.fixed_quality_outputs
+            .iter()
+            .map(|(var, _, _)| var.clone()),
+    );
     for (var, rate) in &fast.energy {
         if *rate < 0. {
             if fast.fixed_watts <= 0. || !matches!(var, DualVar::Electricity) {

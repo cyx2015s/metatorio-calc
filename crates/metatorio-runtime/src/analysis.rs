@@ -500,7 +500,7 @@ impl AnalysisSnapshot {
 fn analyze<K: Key, R: IndexKey>(
     revision: u64,
     mut model: Model<K, R>,
-    (columns, routing): (Columns<R>, crate::solve::combustion::Routing<K, R>),
+    (columns, routing): (Columns<R>, crate::solve::routing::Routing<K, R>),
     mut search: AnalysisSearch<'_>,
     current: &[Budget],
     query: &AnalysisQuery,
@@ -522,14 +522,14 @@ fn analyze<K: Key, R: IndexKey>(
                     .select_face(&routing.exclusive, None)
                     .map_err(|e| search.error(e))?;
                 search.planning_notices.push(
-                    "混合目标中的燃料可以净输入或净输出。影子价格只适用于当前最优解的流向。".into(),
+                    "混合目标中的燃料或火箭运力可以净输入或净输出。影子价格只适用于当前最优解的流向。".into(),
                 );
             }
             let s = model.sensitivity().map_err(|e| search.error(e))?;
             AnalysisResult::RecipeLoss(pricing::price(
                 &model,
                 &columns,
-                &routing,
+                &routing.fuel,
                 s,
                 current,
                 &metrics,
@@ -547,7 +547,7 @@ fn analyze<K: Key, R: IndexKey>(
             let x = columns.metric(&model, x)?;
             let y = columns.metric(&model, y)?;
             if routing.ambiguous() {
-                search.planning_notices.push("混合目标中的燃料可以净输入或净输出。只展示加权优化找到的可行点，两点之间不保证可行。每次优化可能需要分别求解多个流向。".into());
+                search.planning_notices.push("混合目标中的燃料或火箭运力可以净输入或净输出。只展示加权优化找到的可行点，两点之间不保证可行。每次优化可能需要分别求解多个流向。".into());
             }
             let frontier = model
                 .supported_frontier(

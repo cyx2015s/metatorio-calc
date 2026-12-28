@@ -122,8 +122,8 @@ fn invalid_values_do_not_replace_a_file_or_install_part_of_an_import() {
                 m.heat_temperature = Some(f64::NAN);
             }
             8 => u.external_inputs[0].penalty = f64::NAN,
-            9 => f.targets[0].flow = DualVar::Internal(1),
-            10 => u.target_expressions[0].terms[0].flow.flow = DualVar::Internal(1),
+            9 => f.targets[0].flow = DualVar::private::<()>(1),
+            10 => u.target_expressions[0].terms[0].flow.flow = DualVar::private::<()>(1),
             11 => {
                 u.external_inputs[0].flow.flow = DualVar::HeatAt {
                     temperature: HeatTemperature(f64::INFINITY),
@@ -143,7 +143,7 @@ fn invalid_values_do_not_replace_a_file_or_install_part_of_an_import() {
             13 => {
                 u.budgets[0].metric = Indicator::Supply(Resource {
                     location: Some(Location::Space),
-                    flow: DualVar::Internal(2),
+                    flow: DualVar::private::<()>(2),
                 });
             }
             _ => unreachable!(),
@@ -178,7 +178,7 @@ fn private_balance_rows_cannot_enter_through_offline_supply_budgets() {
             budgets: vec![Budget {
                 metric: Indicator::Supply(Resource {
                     location,
-                    flow: DualVar::Internal(1),
+                    flow: DualVar::private::<()>(1),
                 }),
                 min: None,
                 max: Some(4.0),

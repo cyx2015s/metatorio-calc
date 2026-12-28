@@ -11,6 +11,8 @@ pub use frame::{
 };
 pub(crate) mod combustion;
 pub(crate) mod conversion;
+pub(crate) mod rockets;
+pub(crate) mod routing;
 use crate::ResolvedSettings;
 use calculation::solve_frame;
 pub use calculation::{FactoryCalculation, UniverseCalculation};
@@ -1185,18 +1187,6 @@ impl UniverseSnapshot {
                 _ => None,
             }),
         );
-        notes.extend(crate::auto_plan::launch::notice(
-            &self.store,
-            access,
-            self.selected.planning.ignore_surface_conditions,
-            None,
-            selected.iter().filter_map(|m| match m {
-                metatorio_core::LocatedMechanic::Local(local) => {
-                    Some((Some(&local.location), &local.mechanic))
-                }
-                _ => None,
-            }),
-        ));
         notes.extend(self.module_notices());
         notes
     }
@@ -1850,13 +1840,6 @@ impl SolveSnapshot {
             self.frame().balance_keys().map(|e| (None, e)),
             selected.iter(),
         );
-        notes.extend(crate::auto_plan::launch::notice(
-            &self.store,
-            access,
-            self.selected.planning.ignore_surface_conditions,
-            Some(self.frame()),
-            selected.iter().map(|m| (None, m)),
-        ));
         notes.extend(self.module_notices());
         notes
     }
@@ -1906,7 +1889,7 @@ impl<'a> FactoryPlan<'a> {
     }
 
     pub(crate) fn context(&self) -> Context<'_> {
-        Context::new(&self.snapshot.store, &self.game)
+        Context::new(&self.snapshot.store, &self.game).for_balance()
     }
 
     fn indexed(rows: &[Mechanic]) -> impl Iterator<Item = (MechanicId, &Mechanic)> + Clone {
@@ -2045,7 +2028,7 @@ fn plan_factory(
     });
     let expansion = enumeration.expand(FactoryPlan::indexed(&candidates), &context, false)?;
     let mut problem = plan.build(&candidates, expansion);
-    let routing = combustion::candidates(store, &candidates, &mut problem)?;
+    let routing = routing::candidates(store, &candidates, true, &mut problem)?;
     let conversions =
         support::ConversionSupport::collect(&problem, &routing, |id| id.mechanic().is_some())?;
     phase("expanded", problem.flows.len());
@@ -2155,10 +2138,10 @@ pub(crate) fn unconstrained_flow(flow: &DualVar) -> bool {
 }
 /// Both factory scopes share the same physical policy. Classify before
 /// building the pricing cone, and preserve the location of every balance.
-pub(crate) fn classify_balances<I: IndexKey, R: IndexKey>(
+fn classify_balances<I: crate::flow::FlowKey, R: IndexKey>(
     problem: &mut BalanceModel<I, R>,
-    key: impl Fn(&I) -> &DualVar,
-) {
+) -> metatorio_solver::AIndexSet<I> {
+    let mut rocket_ports = metatorio_solver::AIndexSet::default();
     for item in problem
         .flows
         .values()
@@ -2166,13 +2149,22 @@ pub(crate) fn classify_balances<I: IndexKey, R: IndexKey>(
         .chain(problem.sources.keys())
         .chain(problem.target.iter().flat_map(|t| t.coefficients.keys()))
     {
-        let flow = key(item);
-        if unconstrained_flow(flow) {
+        let flow = item.flow();
+        if matches!(
+            flow,
+            DualVar::RocketWeightCapacity | DualVar::RocketSlotCapacity
+        ) {
+            rocket_ports.insert(item.clone());
+        } else if rockets::freight_capacity(flow).is_some() {
+            rocket_ports.insert(item.at_site(DualVar::RocketWeightCapacity));
+            problem.exact_balance.insert(item.clone());
+        } else if unconstrained_flow(flow) {
             problem.unconstrained.insert(item.clone());
         } else if flow.internal() || flow.requires_energy_use() {
             problem.exact_balance.insert(item.clone());
         }
     }
+    rocket_ports
 }
 
 /// 显式保留模式：将已启用的手动机制与自动生成候选一并纳入；追加写回时保持停用条目原状态不变。
@@ -2288,7 +2280,6 @@ fn build_autoplan_problem(
     problem.strict_source = true;
     problem.strict_sink = factory_doc.strict_sink;
     problem.target.extend_from_slice(&targets.expressions);
-    classify_balances(&mut problem, |i| i);
     problem
 }
 
@@ -2374,7 +2365,7 @@ pub fn factory_source_prices(
 
 type FactoryProblem = (
     BalanceModel<DualVar, ExpandedVarId>,
-    combustion::Routing<DualVar, ExpandedVarId>,
+    routing::Routing<DualVar, ExpandedVarId>,
 );
 
 pub(crate) fn build_factory_problem(
@@ -2411,7 +2402,7 @@ pub(crate) fn visit_factory_columns(
         rows.iter()
             .filter(|row| row.enabled)
             .map(|row| (row.id, &row.mechanic)),
-        ctx,
+        &ctx.for_balance(),
         true,
     )?;
     for variable in expansion.variables {
@@ -2472,10 +2463,9 @@ pub(crate) fn build_enumerated_factory_problem(
     problem.strict_sink = factory.strict_sink;
     problem.solver = project.settings.solver;
     problem.target.extend(targets.expressions);
-    let routing = fuel.lower(&mut problem, || {
+    let routing = routing::lower(prototype, &mut problem, fuel, std::iter::empty(), || {
         ExpandedVarId::Conversion(next.next().unwrap())
     })?;
-    classify_balances(&mut problem, |i| i);
 
     Ok((problem, routing))
 }

@@ -14,11 +14,26 @@ pub struct Context<'a> {
     pub prototype: &'a PrototypeStore,
     /// 游戏进程状态（会话级、可变）。
     pub game: &'a GameState,
+    pub(crate) batch_balances: bool,
 }
 
 impl Context<'_> {
     pub fn new<'a>(prototype: &'a PrototypeStore, game: &'a GameState) -> Context<'a> {
-        Context { prototype, game }
+        Context {
+            prototype,
+            game,
+            batch_balances: false,
+        }
+    }
+
+    /// Include the additional conservation coordinates used in optimization.
+    /// Previews and physical reports expose only the public resource flows.
+    pub fn for_balance(&self) -> Self {
+        Context {
+            prototype: self.prototype,
+            game: self.game,
+            batch_balances: true,
+        }
     }
 }
 

@@ -14,6 +14,7 @@ use crate::{
     MechanicId,
     auto_plan::{RecipeIndex, RecipeValues},
 };
+use metatorio_core::expand::launch::batch_capacity;
 use metatorio_core::{DualVar, IdWithQuality, Location, Mechanic, ModuleConfig};
 use metatorio_production::analysis::{Model, Sensitivity};
 use metatorio_solver::{CompensatedSum, IndexKey};
@@ -27,6 +28,11 @@ pub struct PriceReport {
     #[serde(skip)]
     #[cfg_attr(feature = "specta", specta(skip))]
     fuels: std::sync::Arc<[FuelPrice]>,
+    // A public lift/slot price cannot identify the shadow price of one
+    // complete launch. Keep each local batch dual for subsequent pages.
+    #[serde(skip)]
+    #[cfg_attr(feature = "specta", specta(skip))]
+    batches: std::sync::Arc<[ShadowPrice]>,
     /// True when only additional columns are priced, keeping the original LP fixed.
     pub quotes: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -115,7 +121,8 @@ pub enum RecipeStatus {
 pub struct ValueTerm {
     pub resource: Resource,
     pub amount: f64,
-    /// No balance/target row means this flow does not participate in valuation.
+    /// For silo outputs this combines the generic and batch-specific prices
+    /// per physical unit. An absent balance/target row carries no price.
     pub price: Option<f64>,
     /// Absent balance on a new column, distinct from an unconstrained indicator.
     pub missing: bool,
@@ -253,23 +260,37 @@ pub(super) fn price<K: Key, R: IndexKey>(
             max_price: r.max.map(|i| s.limits[i]),
         })
         .collect();
+    let mut batches = Vec::new();
+    let prices = s
+        .prices
+        .into_iter()
+        .filter_map(|(key, price)| {
+            if key.flow().internal() {
+                if batch_capacity(key.flow()).is_some() {
+                    batches.push(ShadowPrice {
+                        resource: key.resource(),
+                        price,
+                    });
+                }
+                None
+            } else {
+                Some(ShadowPrice {
+                    resource: key.resource(),
+                    price,
+                })
+            }
+        })
+        .collect();
     Ok(PriceReport {
         fuels,
+        batches: batches.into(),
         quotes: false,
         quote_window: None,
         cost: s.solution.cost,
         dual_cost: s.dual_cost,
         target_prices,
         budgets,
-        prices: s
-            .prices
-            .into_iter()
-            .filter(|(k, _)| !k.flow().internal())
-            .map(|(key, price)| ShadowPrice {
-                resource: key.resource(),
-                price,
-            })
-            .collect(),
+        prices,
         recipes,
         max_complementarity,
         max_dual_violation,
@@ -402,7 +423,7 @@ fn price_recipe<K: Key>(
             budget_cost: budget_cost(budgets, origin, spec)?,
         },
     };
-    Ok(value_recipe(
+    value_recipe(
         id,
         origin,
         spec,
@@ -412,7 +433,7 @@ fn price_recipe<K: Key>(
             _ => lookup(flow),
         },
         valuation,
-    ))
+    )
 }
 
 fn emission_cost<K: Key>(
@@ -448,9 +469,9 @@ fn value_recipe<K: Key>(
     spec: &metatorio_production::FlowSpec<K>,
     lookup: impl Fn(&K) -> (Option<f64>, bool),
     valuation: Valuation,
-) -> Option<RecipePrice> {
+) -> Result<Option<RecipePrice>, RuntimeError> {
     let Some((Mechanic::Recipe(recipe), location)) = origin.local() else {
-        return None;
+        return Ok(None);
     };
     let mut incomplete = false;
     let mut inputs = 0.;
@@ -458,11 +479,44 @@ fn value_recipe<K: Key>(
     let mut burden = spec.cost.max(0.);
     let mut credit = (-spec.cost).max(0.);
     let mut terms = Vec::new();
+    let (mut hidden, mut paired) = (0, 0);
     for (flow, &qty) in &spec.coefficients {
         if qty == 0. {
             continue;
         }
-        let (price, missing) = lookup(flow);
+        if flow.flow().internal() {
+            hidden += 1;
+            continue;
+        }
+        let (mut price, mut missing) = lookup(flow);
+        if matches!(
+            flow.flow(),
+            DualVar::RocketWeightCapacity | DualVar::RocketSlotCapacity
+        ) {
+            // One physical output, two constraints. The batch size is
+            // encoded in its key and is not the per-second output rate.
+            let weight = matches!(flow.flow(), DualVar::RocketWeightCapacity);
+            let Some((batch, _)) = spec.coefficients.iter().find(|(k, v)| {
+                **v == qty
+                    && k.location() == flow.location()
+                    && batch_capacity(k.flow()).is_some_and(|(w, _)| w == weight)
+            }) else {
+                return Err(RuntimeError::InvalidOperation("发射井运力与批次约束不匹配"));
+            };
+            paired += 1;
+            let (extra, absent) = lookup(batch);
+            missing |= absent;
+            price = match (price, extra) {
+                _ if missing => None,
+                (Some(a), Some(b)) => Some(a + b),
+                (a, b) => a.or(b),
+            };
+            if price.is_some_and(|p| !(p * qty).is_finite()) {
+                return Err(RuntimeError::InvalidValue(
+                    "发射井运力定价溢出，请调整单位".into(),
+                ));
+            }
+        }
         incomplete |= missing;
         let value = price.unwrap_or_default() * qty;
         if qty < 0. {
@@ -480,6 +534,11 @@ fn value_recipe<K: Key>(
             price,
             missing,
         });
+    }
+    if hidden != paired {
+        return Err(RuntimeError::InvalidOperation(
+            "配方定价存在未还原的内部约束",
+        ));
     }
     let net = spec.cost + inputs - outputs;
     let (amount, rc, budget_cost, quote) = match valuation {
@@ -513,7 +572,7 @@ fn value_recipe<K: Key>(
         RecipeStatus::Used | RecipeStatus::Marginal if burden > eps => Some(0.),
         _ => None,
     };
-    Some(RecipePrice {
+    Ok(Some(RecipePrice {
         id: mechanic,
         location: location.cloned(),
         recipe: recipe.recipe.clone(),
@@ -530,7 +589,7 @@ fn value_recipe<K: Key>(
         loss,
         status,
         terms,
-    })
+    }))
 }
 
 /// Evaluate only *new* columns under the current optimum, never solve the
@@ -592,6 +651,7 @@ impl<'a> QuoteValues<'a> {
         let lookup = prices
             .prices
             .iter()
+            .chain(prices.batches.iter())
             .map(|p| (&p.resource, p.price))
             .collect();
         let budgets = prices
@@ -668,5 +728,82 @@ impl<'a> QuoteValues<'a> {
             &self.budgets,
             valuation,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use metatorio_core::expand::launch::batch_port;
+
+    #[test]
+    fn batch_quotes_keep_one_physical_value_and_the_selected_fuel() {
+        let recipe = Mechanic::Recipe(Default::default());
+        let slots = DualVar::RocketSlotCapacity;
+        let batch = batch_port(false, 4.);
+        let demand = DualVar::ItemFuel {
+            category: vec!["chemical".into()],
+            has_burnt_result: false,
+        };
+        let air = DualVar::Pollution {
+            name: "smoke".into(),
+        };
+        let mut spec = metatorio_production::FlowSpec {
+            coefficients: [
+                (batch.clone(), 2.),
+                (demand.clone(), -2.),
+                (slots.clone(), 2.),
+                (air.clone(), 1.),
+            ]
+            .into_iter()
+            .collect(),
+            cost: 4.,
+            fixed: None,
+        };
+        let bids = [FuelPrice {
+            supply: demand.resource(),
+            multiplier: 2.,
+            per_watt: fuel::Bid::Price(1.),
+        }];
+        let prices = [
+            (slots.resource(), 4.),
+            (batch.resource(), -1.),
+            (demand.resource(), 5.),
+            (air.resource(), -1.),
+            (batch_port(true, 4.).resource(), 100.),
+            (batch_port(false, 2.).resource(), 100.),
+            (
+                Resource {
+                    location: Some(Location::planet("other")),
+                    flow: batch.clone(),
+                },
+                100.,
+            ),
+        ];
+        let mut values = QuoteValues {
+            lookup: prices.iter().map(|(k, p)| (k, *p)).collect(),
+            fuels: &bids,
+            budgets: vec![],
+            current: None,
+        };
+        let origin = Origin::Factory(&recipe);
+        let row = values.price(MechanicId(1), origin, &spec).unwrap().unwrap();
+        // Two slots at (4 - 1), two units of fuel at 1, doubled smoke at -1.
+        // Opposite dual signs on a single output must not inflate the burden.
+        assert_eq!(row.terms.len(), 3);
+        assert_eq!((row.inputs, row.outputs, row.burden), (2., 4., 8.));
+        assert_eq!(row.reduced_cost, Some(2.));
+        serde_json::to_string(&row).unwrap();
+
+        assert_eq!(values.lookup.remove(&batch.resource()), Some(-1.));
+        let row = values.price(MechanicId(1), origin, &spec).unwrap().unwrap();
+        let term = row.terms.iter().find(|t| t.resource.flow == slots).unwrap();
+        assert!(term.missing && term.price.is_none());
+        assert_eq!(row.status, RecipeStatus::MissingPrice);
+        assert_eq!((row.reduced_cost, row.loss), (None, None));
+
+        // A broken expansion is distinct from a properly paired but unpriced offer.
+        spec.coefficients.insert(batch, 3.);
+        assert!(values.price(MechanicId(1), origin, &spec).is_err());
     }
 }

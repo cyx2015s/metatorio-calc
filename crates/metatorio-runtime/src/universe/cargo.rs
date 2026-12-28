@@ -3,7 +3,7 @@
 //! planets is traversed only for a negative shadow price of launch capacity.
 
 mod routes;
-use crate::document::OrbitalTransportCosts;
+use crate::{document::OrbitalTransportCosts, solve::rockets};
 use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 pub(crate) use routes::CargoRoutes;
@@ -18,6 +18,9 @@ pub(crate) enum Route {
 pub(crate) struct CargoItem {
     pub weight: f64,
     pub stack_size: u32,
+    /// Smallest catalog lift that can take one unit. Site availability is
+    /// determined by the model's suppliers, never by the cargo itself.
+    pub freight_class: Option<f64>,
     spoil_ticks: Option<u32>,
 }
 
@@ -30,15 +33,19 @@ pub(crate) fn spoil_multiplier(store: &PrototypeStore, quality: &str) -> f64 {
 }
 
 impl CargoItem {
-    pub fn new(store: &PrototypeStore, name: &str) -> Self {
+    pub fn with_lifts(store: &PrototypeStore, name: &str, lifts: &[f64]) -> Self {
         let item = store
             .get(PrototypeGroup::Item, name)
             .and_then(|record| record.component::<metatorio_data::ItemComponent>());
+        let weight = store
+            .item_weight(name)
+            .map(|w| w.weight)
+            .unwrap_or(store.weight_constants().default_item_weight);
         Self {
-            weight: store
-                .item_weight(name)
-                .map(|w| w.weight)
-                .unwrap_or(store.weight_constants().default_item_weight),
+            weight,
+            freight_class: lifts
+                .get(lifts.partition_point(|&lift| lift < weight))
+                .copied(),
             stack_size: item.map_or(0, |item| item.stack_size),
             spoil_ticks: item
                 .and_then(|item| item.spoil_ticks)
@@ -86,11 +93,18 @@ impl CargoItem {
                 if self.weight <= 0.0 {
                     return Err(format!("火箭发运物品 {} 的重量必须大于 0", item.id));
                 }
-                let capacity = LocatedDualVar::new(planet.clone(), DualVar::RocketWeightCapacity);
+                // Oversize cargo still consumes public weight. It cannot
+                // draw on a private class and thus needs external capacity.
+                // Charge eligible cargo once. The transfer into the freight
+                // chain accounts for exactly the same weight on the public
+                // balance. This keeps both the LP and reduced costs sparse.
+                let port = self
+                    .freight_class
+                    .map_or(DualVar::RocketWeightCapacity, rockets::freight);
                 (
                     planet.clone(),
                     Location::Space,
-                    Some((capacity, -self.weight)),
+                    Some((LocatedDualVar::new(planet.clone(), port), -self.weight)),
                     self.export_cost(costs),
                 )
             }

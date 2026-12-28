@@ -33,6 +33,15 @@ impl std::hash::Hash for HeatTemperature {
     }
 }
 
+/// Transient balance owned by a physics rule. A local serial number alone
+/// is insufficient when independently registered rules lower the same site.
+/// The role is a Rust marker type and never crosses a file or IPC boundary.
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+pub struct PrivatePort {
+    role: std::any::TypeId,
+    key: u64,
+}
+
 /// 流标识。
 ///
 /// `Flow<DualVar>` 中每个键代表一种流，值为流量。
@@ -111,10 +120,28 @@ pub enum DualVar {
     #[serde(skip)]
     #[schemars(skip)]
     #[cfg_attr(feature = "specta", specta(skip))]
-    Internal(u32),
+    Internal(PrivatePort),
 }
 
 impl DualVar {
+    /// Distinct roles may allocate the same key without coordinating IDs.
+    pub fn private<Role: 'static>(key: u64) -> Self {
+        Self::Internal(PrivatePort {
+            role: std::any::TypeId::of::<Role>(),
+            key,
+        })
+    }
+
+    pub fn private_key<Role: 'static>(&self) -> Option<u64> {
+        if let Self::Internal(port) = self
+            && port.role == std::any::TypeId::of::<Role>()
+        {
+            Some(port.key)
+        } else {
+            None
+        }
+    }
+
     pub fn internal(&self) -> bool {
         matches!(self, Self::Internal(_))
     }
@@ -175,5 +202,23 @@ impl DualVar {
                 | DualVar::ItemFuel { .. }
                 | DualVar::ItemFuelSupply { .. }
         )
+    }
+}
+
+#[cfg(test)]
+mod tests_private {
+    use super::*;
+    #[test]
+    fn private_roles_share_no_ids_and_never_go_on_the_wire() {
+        struct Heat;
+        struct Lift;
+        let a = DualVar::private::<Heat>(7);
+        let b = DualVar::private::<Lift>(7);
+        assert_ne!(a, b);
+        assert_eq!(a.private_key::<Heat>(), Some(7));
+        assert_eq!(a.private_key::<Lift>(), None);
+        assert!(a.internal());
+        assert!(serde_json::to_string(&b).is_err());
+        assert!(serde_json::from_str::<DualVar>(r#"{"Internal":7}"#).is_err());
     }
 }

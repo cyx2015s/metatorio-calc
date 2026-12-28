@@ -1,9 +1,9 @@
 //! The local launch conversion is distinct from interplanetary cargo.
 //! The former spends a whole batch and yields launch products. Capacity
-//! remains a site-wide resource, independently of the silo identity here.
+//! is matched by site, unit and whole rocket size, independently of silo name.
 use super::*;
 use metatorio_core::{
-    GameState, LaunchChoice, Location,
+    GameState, LaunchChoice,
     context::LaunchSite,
     expand::{launch_batch, launch_capacity},
 };
@@ -179,49 +179,4 @@ impl<'a> Batches<'a> {
             }
         }
     }
-}
-
-/// The solver tracks each launch batch exactly. Capacity *production*
-/// is still pooled, so it cannot verify matching rockets one for one.
-pub(crate) fn notice<'a>(
-    store: &PrototypeStore,
-    access: &Accessibility,
-    ignore_surface: bool,
-    factory: Option<&crate::FactoryFrame>,
-    selected: impl Iterator<Item = (Option<&'a Location>, &'a Mechanic)>,
-) -> Option<String> {
-    let mut checked = HashSet::new();
-    for (location, row) in selected {
-        let Mechanic::ItemLaunch(m) = row else {
-            continue;
-        };
-        let Some(weight) = uses_weight(store, &m.launch) else {
-            continue;
-        };
-        if !checked.insert((location, weight)) {
-            continue;
-        }
-        let (planet, surface) = if let Some(here) = location {
-            crate::universe::environment_for(here)
-        } else if let Some(f) = factory {
-            (
-                f.environment.planet.as_deref(),
-                f.environment.surface.as_deref(),
-            )
-        } else {
-            (None, None)
-        };
-        let env = SurfaceEnvironment::at(store, planet, surface, ignore_surface);
-        let count = groups(store, &env, Some(access))
-            .into_iter()
-            .filter(|g| g.silo.launch_to_space_platforms == weight)
-            .count();
-        if count > 1 {
-            let here = location.map(|l| format!("{l} · ")).unwrap_or_default();
-            return Some(format!(
-                "{here}同一地点有不同容量的发射井。发射按所选井的整批载量计算，运力按同一模式合并，未逐井匹配供需，混合发射井时是近似结果。"
-            ));
-        }
-    }
-    None
 }

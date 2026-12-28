@@ -157,6 +157,12 @@ impl<'a> RecipeTerms<'a> {
             };
             let capacity = launch_capacity(self.ctx.prototype, silo);
             emit(RecipeProduct::RocketCapacity(flow, capacity / parts));
+            if self.ctx.batch_balances {
+                emit(RecipeProduct::RocketCapacity(
+                    super::launch::batch_port(silo.launch_to_space_platforms, capacity),
+                    capacity / parts,
+                ));
+            }
             return;
         }
         for product in &self.recipe.results {

@@ -815,7 +815,7 @@ fn expand_item_fuel(mechanic: &ItemFuelMechanic, ctx: &Context) -> Option<Flow> 
     Some(temp.into_flow())
 }
 
-mod launch;
+pub mod launch;
 pub use launch::{LaunchBatch, launch_batch, launch_capacity};
 
 fn expand_item_launch(mechanic: &ItemLaunchMechanic, ctx: &Context) -> Option<Flow> {
@@ -834,6 +834,9 @@ fn expand_item_launch(mechanic: &ItemLaunchMechanic, ctx: &Context) -> Option<Fl
     let mut temp = TempFlow::new();
     temp.add(DualVar::Item(mechanic.item.clone()), -item_count);
     temp.add(capacity_var, -capacity);
+    if ctx.batch_balances {
+        temp.add(launch::batch_port(weight_mode, capacity), -capacity);
+    }
     for product in &item.rocket_launch_products {
         temp.add(
             DualVar::Item(IdWithQuality::new(

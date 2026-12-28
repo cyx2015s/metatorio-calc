@@ -34,7 +34,7 @@ pub(super) fn prune_single_factory_backward_cone(
 pub(super) fn prune_universe_backward_cone(
     problem: &mut BalanceModel<LocatedDualVar, UniverseVarId>,
     locations: &mut [LocationPricing],
-    transport: &CargoRoutes,
+    transport: &mut CargoRoutes,
     store: &PrototypeStore,
 ) -> Option<AIndexSet<LocatedDualVar>> {
     // Consuming a capacity target can require *any* item on that planet.
@@ -48,7 +48,7 @@ pub(super) fn prune_universe_backward_cone(
         return None;
     }
     let supports = locations.iter().flat_map(|local| {
-        let ctx = Context::new(store, &local.game);
+        let ctx = Context::new(store, &local.game).for_balance();
         local.groups.iter().map(move |group| {
             let locate = move |v| LocatedDualVar::new(local.location.clone(), v);
             let (inputs, outputs) = pricing_group_io(group, &ctx);
@@ -58,13 +58,33 @@ pub(super) fn prune_universe_backward_cone(
             )
         })
     });
+    // With free surplus and no capacity target, an export outside this
+    // closure can be deleted: remove its draw from the freight chain and
+    // discard the same batch weight at the source. This also relieves W.
+    // Keep every possible export producing a useful orbital item or
+    // consuming a planet target, even if its output has no use.
+    let mut exports = std::collections::HashMap::<_, AIndexSet<_>>::new();
     let (rows, mut keep) = prune(problem, supports, |row, target, push| {
         let DualVar::Item(item) = &row.flow else {
             // A transport column can also consume launch capacity.
-            return matches!(
-                row.flow,
-                DualVar::RocketWeightCapacity | DualVar::RocketSlotCapacity
-            );
+            return matches!(row.flow, DualVar::RocketWeightCapacity)
+                || crate::solve::rockets::freight_capacity(&row.flow).is_some();
+        };
+        let mut capacity = |location: &Location, push: &mut dyn FnMut(LocatedDualVar)| {
+            exports
+                .entry(location.clone())
+                .or_default()
+                .insert(item.clone());
+            push(LocatedDualVar::new(
+                location.clone(),
+                DualVar::RocketWeightCapacity,
+            ));
+            if let Some(class) = transport.freight_class(item) {
+                push(LocatedDualVar::new(
+                    location.clone(),
+                    crate::solve::rockets::freight(class),
+                ));
+            }
         };
         match &row.location {
             Location::Planet(_) => {
@@ -72,10 +92,7 @@ pub(super) fn prune_universe_backward_cone(
                     push(LocatedDualVar::new(Location::Space, row.flow.clone()));
                 }
                 if target && transport.can_offer(Route::Export, &row.location, item) {
-                    push(LocatedDualVar::new(
-                        row.location.clone(),
-                        DualVar::RocketWeightCapacity,
-                    ));
+                    capacity(&row.location, push);
                 }
             }
             Location::Space => {
@@ -84,10 +101,7 @@ pub(super) fn prune_universe_backward_cone(
                         continue;
                     }
                     push(LocatedDualVar::new(planet.clone(), row.flow.clone()));
-                    push(LocatedDualVar::new(
-                        planet.clone(),
-                        DualVar::RocketWeightCapacity,
-                    ));
+                    capacity(planet, push);
                 }
             }
         }
@@ -95,6 +109,7 @@ pub(super) fn prune_universe_backward_cone(
         // purchase in orbit with no local recipe may supply a later drop.
         true
     })?;
+    transport.useful_exports = Some(exports);
     for local in locations {
         local.groups.retain(|_| keep.next().unwrap());
     }
@@ -111,7 +126,7 @@ pub(super) fn prune_universe_backward_cone(
 fn prune<I: IndexKey, R: IndexKey, O: IntoIterator<Item = I>>(
     problem: &mut BalanceModel<I, R>,
     groups: impl Iterator<Item = (Vec<I>, O)>,
-    extra_inputs: impl Fn(&I, bool, &mut dyn FnMut(I)) -> bool,
+    mut extra_inputs: impl FnMut(&I, bool, &mut dyn FnMut(I)) -> bool,
 ) -> Option<(AIndexSet<I>, std::vec::IntoIter<bool>)> {
     if problem.strict_sink
         || problem.target.is_empty()

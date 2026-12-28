@@ -22,7 +22,7 @@ pub(crate) struct ConversionSupport<K, R> {
 impl<K: Key, R: IndexKey> ConversionSupport<K, R> {
     pub(crate) fn collect<'a>(
         problem: &'a BalanceModel<K, R>,
-        routing: &'a super::combustion::Routing<K, R>,
+        routing: &'a super::routing::Routing<K, R>,
         real: impl Fn(&R) -> bool,
     ) -> Result<Self, RuntimeError> {
         // Both native builders append conversions as a contiguous suffix.
@@ -49,7 +49,7 @@ impl<K: Key, R: IndexKey> ConversionSupport<K, R> {
         };
         // A metered surplus is subtracted before crossing the public
         // bridge. Its real discharge coordinate lives only on the receipt.
-        for (id, key) in &routing.vent {
+        for (id, key, _) in &routing.vent {
             if matches!(key.flow(), DualVar::ItemFuel { .. }) {
                 record(id, key);
             }
@@ -253,7 +253,7 @@ pub(crate) fn factory<'a>(
         expected.verify_support || !budgets.is_empty(),
         |entries| {
             let mut probe = build(entries);
-            let routing = super::combustion::candidates(store, entries, &mut probe)?;
+            let routing = super::routing::candidates(store, entries, true, &mut probe)?;
             let result = if budgets.is_empty() && !routing.ambiguous() {
                 probe.solve()
             } else {

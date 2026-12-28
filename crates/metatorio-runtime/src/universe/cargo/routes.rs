@@ -36,6 +36,12 @@ pub(crate) struct CargoRoutes {
     pub(crate) costs: OrbitalTransportCosts,
     pub(crate) items: AIndexMap<String, CargoItem>,
     pub(crate) qualities: AIndexMap<String, f64>,
+    // A negative lift price can reach exports that are otherwise outside
+    // the material closure. When pruning is enabled, price only the routes
+    // retained by that same proof, including Phase I.
+    #[cfg(feature = "highs")]
+    pub(crate) useful_exports:
+        Option<HashMap<Location, metatorio_solver::AIndexSet<IdWithQuality>>>,
     drops: ByPlanet,
     exports: ByPlanet,
 }
@@ -76,9 +82,15 @@ impl CargoRoutes {
         qualities: &[String],
         costs: OrbitalTransportCosts,
     ) -> Self {
+        let lifts = crate::solve::rockets::lift_classes(store);
         let items = store
             .group(PrototypeGroup::Item)
-            .map(|r| (r.name.clone(), CargoItem::new(store, &r.name)))
+            .map(|r| {
+                (
+                    r.name.clone(),
+                    CargoItem::with_lifts(store, &r.name, &lifts),
+                )
+            })
             .collect();
         let qualities = qualities
             .iter()
@@ -89,6 +101,8 @@ impl CargoRoutes {
             items,
             qualities,
             costs,
+            #[cfg(feature = "highs")]
+            useful_exports: None,
             drops: ByPlanet::new(),
             exports: ByPlanet::new(),
         }
@@ -164,6 +178,13 @@ impl CargoRoutes {
         item: &IdWithQuality,
         data: CargoItem,
     ) -> bool {
+        #[cfg(feature = "highs")]
+        if matches!(route, Route::Export)
+            && let Some(useful) = &self.useful_exports
+            && !useful.get(planet).is_some_and(|items| items.contains(item))
+        {
+            return false;
+        }
         let omitted = match route {
             Route::Drop => &self.drops,
             Route::Export => &self.exports,

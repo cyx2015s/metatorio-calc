@@ -409,7 +409,7 @@ fn defer_single_factory_back_edges(
 /// with the unsupplied resources in the same location domain.
 pub type ColumnPlan<M, I> = Result<(Vec<M>, f64, ColumnGenStats), (String, Vec<I>)>;
 
-const DIRECTIONAL_MODEL: &str = "燃料净出口方向取决于混合目标，需使用完整定向模型";
+const DIRECTIONAL_MODEL: &str = "燃料或火箭运力的净出口方向取决于混合目标，需使用完整定向模型";
 
 /// The backend, saved budgets and providers must belong to the same
 /// captured scope, even when a caller bypasses the automatic planner.
@@ -612,12 +612,8 @@ pub(crate) fn solve_factory_columns(
 
     let columns = |rows: &[Mechanic]| {
         let mut problem = plan.problem(rows);
-        let routing = if price_emissions {
-            crate::solve::combustion::candidates(store, rows, &mut problem)
-                .map_err(Failure::invalid)?
-        } else {
-            Default::default()
-        };
+        let routing = crate::solve::routing::candidates(store, rows, price_emissions, &mut problem)
+            .map_err(Failure::invalid)?;
         Ok::<_, Failure<DualVar>>((problem, routing))
     };
     let (mut seed_problem, routing) = columns(&active_mechanics)?;
@@ -1251,7 +1247,6 @@ pub(crate) fn plan_universe_selected(
         .sites(crate::analysis::metrics::MeasuredGrades::saved(budgets))
         .map_err(|e| Failure::Pricing(e.to_string()))?;
     let locations = sites.locations();
-    let base_game = inputs.base();
     let mut transport_pool = CargoRoutes::for_sites(inputs, &locations);
     transport_pool
         .check_prices(|cost| {
@@ -1287,7 +1282,7 @@ pub(crate) fn plan_universe_selected(
             total_unique_candidates: loc_unique,
             coverage: loc_search,
         } = {
-            let ctx = Context::new(store, &game);
+            let ctx = Context::new(store, &game).for_balance();
             pricing::enumerate_cached(
                 store,
                 &ctx,
@@ -1399,7 +1394,12 @@ pub(crate) fn plan_universe_selected(
     let seed_candidates = seed_problem.flows.len();
     let before_groups: usize = loc_pricings.iter().map(|lp| lp.groups.len()).sum();
     let useful_rows = if budgets.is_empty() {
-        prune_universe_backward_cone(&mut seed_problem, &mut loc_pricings, &transport_pool, store)
+        prune_universe_backward_cone(
+            &mut seed_problem,
+            &mut loc_pricings,
+            &mut transport_pool,
+            store,
+        )
     } else {
         let mut next = 0;
         for site in &mut loc_pricings {
@@ -1513,7 +1513,7 @@ pub(crate) fn plan_universe_selected(
                         price_using(
                             pricing,
                             &lp.groups,
-                            &Context::new(store, &lp.game),
+                            &Context::new(store, &lp.game).for_balance(),
                             &effective.settings.orbital_transport_costs,
                             prices,
                             phase1_zero_cost,
@@ -1543,7 +1543,7 @@ pub(crate) fn plan_universe_selected(
             for (loc_idx, g_idx, c_idx, _rc) in winners {
                 let lp = &mut loc_pricings[loc_idx];
                 let group = &mut lp.groups[g_idx];
-                let ctx = Context::new(store, &lp.game);
+                let ctx = Context::new(store, &lp.game).for_balance();
                 let (mech, flow, cost) = group
                     .admit(c_idx, &ctx, &effective.settings.orbital_transport_costs)
                     .map_err(Failure::Pricing)?;
@@ -1598,9 +1598,8 @@ pub(crate) fn plan_universe_selected(
                         "定价未完成：重复提交已进入主问题的航线".into(),
                     ));
                 }
-                let variants = crate::universe::expand_located_mechanic_with_costs(
+                let variants = crate::universe::expand_model_cargo(
                     store,
-                    base_game,
                     &located,
                     &effective.settings.orbital_transport_costs,
                 )
@@ -1667,7 +1666,7 @@ pub(crate) fn plan_universe_selected(
                         let problem = columns(&temp, &transport_pool, emission_sites())?.0;
                         let mut gaps = failure::Gaps::of(problem, &p1.effective_duals)?;
                         for site in &loc_pricings {
-                            let ctx = Context::new(store, &site.game);
+                            let ctx = Context::new(store, &site.game).for_balance();
                             gaps.exclude_groups(&ctx, &site.groups, |v| {
                                 LocatedDualVar::new(site.location.clone(), v)
                             })?;

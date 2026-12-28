@@ -119,15 +119,17 @@ impl<R: IndexKey + Copy> Inputs<R> {
         self,
         problem: &mut BalanceModel<K, R>,
         mut next: impl FnMut() -> R,
+        routing: &mut super::routing::Routing<K, R>,
     ) -> Result<Routing<K, R>, RuntimeError> {
         let mut result = Routing::default();
         if self.suppliers.is_empty() {
             return Ok(result);
         }
+        struct Burner;
         let mut serial = 0;
         let mut internal = |site: &K| {
             serial += 1;
-            site.at_site(DualVar::Internal(serial))
+            site.at_site(DualVar::private::<Burner>(serial))
         };
         // Distinct quality or fuel rows may share exactly the same supply
         // key and multiplier. Keep the original rows for physical replay.
@@ -327,7 +329,7 @@ impl<R: IndexKey + Copy> Inputs<R> {
         };
         for (s, private, d) in surplus {
             let flow = [(s, -MW), (private, -1.)].into_iter().collect();
-            result.vent.push((emit(flow), d));
+            routing.vent.push((emit(flow), d, MW));
         }
         // A target can also consume energy directly without burning it.
         // Such terminals have no emissions. Their shared capacity is the
@@ -344,58 +346,24 @@ impl<R: IndexKey + Copy> Inputs<R> {
             }
         }
         for dest in destinations {
-            let exact = dest.flow().requires_energy_use() || problem.strict_sink;
-            let mut mentioned = false;
-            let mut exporting = None;
-            for t in &problem.target {
-                if let Some(&c) = t.coefficients.get(&dest) {
-                    mentioned = true;
-                    if c != 0. && t.coefficients.values().filter(|&&v| v != 0.).count() == 1 {
-                        exporting = Some(
-                            t.constant != 0.
-                                && t.constant.is_sign_positive() == c.is_sign_positive(),
-                        );
-                        break;
-                    }
-                }
-            }
-            if (!mentioned && exact) || exporting == Some(false) {
+            use super::routing::Exit;
+            let terminal = routing.terminal(
+                &mut problem.target,
+                &dest,
+                MW,
+                dest.flow().requires_energy_use() || problem.strict_sink,
+                &mut emit,
+            );
+            if matches!(terminal, Exit::Closed) {
                 continue;
             }
-            // B/MW = z + u - v. Only real net exports can absorb z
-            // metered MW. Exclude z*v > 0, otherwise a high-emission
-            // fuel could be "exported" and immediately reimported at
-            // 1x in the same anonymous category. Single-key equalities
-            // already determine the sign and need no discrete choice.
-            let terminal = mentioned.then(|| {
-                let balance = internal(&dest);
-                problem.target.push(metatorio_production::TargetSpec {
-                    constant: 0.,
-                    coefficients: [(dest.clone(), 1. / MW), (balance.clone(), -1.)]
-                        .into_iter()
-                        .collect(),
-                });
-                emit([(balance.clone(), 1.)].into_iter().collect()); // u
-                if exporting.is_some() {
-                    return balance;
-                }
-                let metered = internal(&dest);
-                let z = emit(
-                    [(metered.clone(), -1.), (balance.clone(), 1.)]
-                        .into_iter()
-                        .collect(),
-                );
-                let v = emit([(balance, -1.)].into_iter().collect());
-                result.exclusive.push([z, v]);
-                metered
-            });
             for (s, _, private) in &grades {
                 if s != &dest && !accepts(s, &dest) {
                     continue;
                 }
                 let mut flow = Flow::default();
                 flow.insert(private.clone(), -1.);
-                if let Some(terminal) = &terminal {
+                if let Exit::Target(terminal) = &terminal {
                     flow.insert(terminal.clone(), 1.);
                     if s != &dest {
                         flow.insert(s.clone(), -MW);
@@ -406,7 +374,7 @@ impl<R: IndexKey + Copy> Inputs<R> {
                     // A regular non-spent surplus can be discarded. Consume
                     // both the physical MW and its meter, never the meter alone.
                     flow.insert(s.clone(), -MW);
-                    result.vent.push((emit(flow), s.clone()));
+                    routing.vent.push((emit(flow), s.clone(), MW));
                 }
             }
         }
@@ -445,9 +413,7 @@ pub(crate) struct Routing<K, R> {
     loads: Vec<Vec<(R, f64)>>,
     draws: Vec<(R, usize, usize)>,
     rates: Vec<Vec<(String, f64, f64)>>,
-    pub(super) vent: Vec<(R, K)>,
     pub grades: Vec<(K, f64, K)>,
-    pub exclusive: Vec<[R; 2]>,
     neutral: HashMap<K, R>,
 }
 
@@ -459,19 +425,13 @@ impl<K, R> Default for Routing<K, R> {
             loads: vec![],
             draws: vec![],
             rates: vec![],
-            vent: vec![],
             grades: vec![],
-            exclusive: vec![],
             neutral: HashMap::new(),
         }
     }
 }
 
 impl<K: Key, R: IndexKey> Routing<K, R> {
-    pub fn ambiguous(&self) -> bool {
-        !self.exclusive.is_empty()
-    }
-
     /// Reconstruct the unbound physical recipe for pricing. This is the
     /// same row delivered by the independent paged expansion.
     pub fn nominal(&self, spec: &FlowSpec<K>, data: &BalanceModel<K, R>) -> Option<FlowSpec<K>> {
@@ -481,7 +441,7 @@ impl<K: Key, R: IndexKey> Routing<K, R> {
         let (slot, &mw) = spec
             .coefficients
             .iter()
-            .find(|(k, v)| k.flow().internal() && **v < 0.)?;
+            .find(|(k, v)| k.flow().internal() && **v < 0. && self.neutral.contains_key(*k))?;
         let id = self.neutral.get(slot)?;
         let mut out = spec.clone();
         out.coefficients.shift_remove(slot);
@@ -494,7 +454,7 @@ impl<K: Key, R: IndexKey> Routing<K, R> {
     }
 }
 
-type Receipts = HashMap<MechanicId, Vec<FuelDraw>>;
+pub(super) type Receipts = HashMap<MechanicId, Vec<FuelDraw>>;
 impl<K: Key, R: IndexKey + Copy> Routing<K, R> {
     pub fn active(&self) -> bool {
         !self.draws.is_empty()
@@ -509,22 +469,9 @@ impl<K: Key, R: IndexKey + Copy> Routing<K, R> {
         if !self.active() {
             return Ok(receipts);
         }
-        let ProductionSolution::Solved { prim, sum, .. } = result else {
-            if let ProductionSolution::NotSolved {
-                no_provider,
-                no_consumer,
-                ..
-            } = result
-            {
-                no_provider.retain(|k| !k.flow().internal());
-                no_consumer.retain(|k| !k.flow().internal());
-            }
+        let ProductionSolution::Solved { prim, .. } = result else {
             return Ok(receipts);
         };
-        sum.retain(|k, _| !k.flow().internal());
-        for (id, key) in &self.vent {
-            *sum.entry(key.clone()).or_default() += MW * prim.get(id).copied().unwrap_or_default();
-        }
         let remaining = |groups: &[Vec<(R, f64)>]| {
             groups
                 .iter()
@@ -586,33 +533,6 @@ impl<K: Key, R: IndexKey + Copy> Routing<K, R> {
         }
         Ok(receipts)
     }
-}
-
-/// Full candidate matrices and the writeback certificate must compile
-/// the same conservation law, even when the latter contains just two rows.
-pub(crate) fn candidates(
-    store: &PrototypeStore,
-    entries: &[Mechanic],
-    problem: &mut BalanceModel<DualVar, super::ExpandedVarId>,
-) -> Result<Routing<DualVar, super::ExpandedVarId>, RuntimeError> {
-    use super::ExpandedVarId;
-    let mut fuel = Inputs::default();
-    for (i, mechanism) in entries.iter().enumerate() {
-        let id = ExpandedVarId::Mechanic(MechanicId(i as u64));
-        if matches!(
-            mechanism,
-            Mechanic::ItemFuel(_) | Mechanic::FusionReactor(_)
-        ) && problem.flows.contains_key(&id)
-        {
-            fuel.note(store, id, mechanism);
-        }
-    }
-    let mut next = problem.flows.len()..;
-    let routing = fuel.lower(problem, || ExpandedVarId::Conversion(next.next().unwrap()))?;
-    if routing.active() {
-        super::classify_balances(problem, |i| i);
-    }
-    Ok(routing)
 }
 
 // The restricted master can eliminate all fuel-assignment rows when
