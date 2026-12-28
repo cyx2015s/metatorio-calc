@@ -162,6 +162,8 @@ pub struct Game {
     id: String,
     label: String,
     description: String,
+    // Retained when extending a registry, independent of the other games.
+    origin: Arc<()>,
     services: Vec<Service>,
     prepare_order: Vec<usize>,
     bind: Option<Arc<Bind>>,
@@ -182,6 +184,7 @@ impl Game {
             id: id.into(),
             label: label.into(),
             description: description.into(),
+            origin: Arc::new(()),
             services: Vec::new(),
             prepare_order: Vec::new(),
             bind: None,
@@ -454,20 +457,42 @@ impl<'a> Binding<'a> {
 }
 
 impl Game {
+    // Compare exactly what we execute. A new provider can add an import
+    // to an already prepared service without changing prepare_order.
+    fn imports(&self) -> impl Iterator<Item = (&'static str, Option<&str>, &Arc<Prepare>)> {
+        self.prepare_order.iter().flat_map(move |&i| {
+            let service = &self.services[i];
+            let id = service.contract.id;
+            let first = service.prepare.iter().map(move |hook| (id, None, hook));
+            first.chain(service.providers.iter().filter_map(move |provider| {
+                Some((
+                    id,
+                    Some(provider.info.id.as_str()),
+                    provider.prepare.as_ref()?,
+                ))
+            }))
+        })
+    }
+
+    fn same_imports(&self, other: &Self) -> bool {
+        if !Arc::ptr_eq(&self.origin, &other.origin) {
+            return false;
+        }
+        let mut theirs = other.imports();
+        self.imports().all(|(id, provider, hook)| {
+            theirs.next().is_some_and(|(key, name, other)| {
+                id == key && provider == name && Arc::ptr_eq(hook, other)
+            })
+        }) && theirs.next().is_none()
+    }
+
     fn prepare(&self, slots: &mut Slots<'_>) -> Result<(), String> {
         let game = &self.id;
-        for &i in &self.prepare_order {
-            let service = &self.services[i];
-            let capability = service.contract.id;
-            if let Some(install) = &service.prepare {
-                install(slots).map_err(|e| format!("{game}/{capability} — {e}"))?;
-            }
-            for provider in &service.providers {
-                if let Some(install) = &provider.prepare {
-                    install(slots)
-                        .map_err(|e| format!("{game}/{capability}/{} — {e}", provider.info.id))?;
-                }
-            }
+        for (capability, provider, install) in self.imports() {
+            install(slots).map_err(|e| match provider {
+                Some(id) => format!("{game}/{capability}/{id} — {e}"),
+                None => format!("{game}/{capability} — {e}"),
+            })?;
         }
         Ok(())
     }
@@ -576,9 +601,6 @@ fn validate(id: &str, label: &str, description: &str) -> Result<(), String> {
 #[derive(Clone, Default)]
 pub struct Games {
     entries: Arc<Vec<Game>>,
-    /// Shared across changes of preference only. A new set of services
-    /// may use the same IDs with completely different host imports.
-    installation: Arc<()>,
 }
 
 impl fmt::Debug for Games {
@@ -612,10 +634,7 @@ impl Games {
         if games.is_empty() && services.is_empty() && providers.is_empty() {
             return Ok(self.clone());
         }
-        let mut next = Self {
-            entries: self.entries.clone(),
-            installation: Arc::new(()),
-        };
+        let mut next = self.clone();
         let entries = Arc::make_mut(&mut next.entries);
         for game in games {
             validate(&game.id, &game.label, &game.description)?;

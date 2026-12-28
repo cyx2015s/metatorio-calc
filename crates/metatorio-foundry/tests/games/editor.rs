@@ -300,6 +300,88 @@ fn a_community_picker_binds_the_same_candidates_for_read_and_edit() {
 }
 
 #[test]
+fn a_batch_cannot_reveal_or_hide_its_own_control_in_either_client() {
+    const SOURCE: &str = include_str!("../../fixtures/brass.json");
+    const LIMIT: &str = "capacity/mill";
+    for target_first in [false, true] {
+        let mut app = App::new().add(game::install);
+        app.provide::<Provider>(Provider::new::<Parameters>(
+            "conditional",
+            "Conditional limits",
+            "Edit the mill only in one throughput range",
+            Arc::new(move |project, fields| {
+                // Starting at 100, writing 50 either reveals the limit before
+                // it is declared, or hides it after its edit has been read.
+                if target_first {
+                    fields.number("target", "Rate", "item/s", &mut project.target_per_second)?;
+                }
+                if (project.target_per_second < 100.) == target_first {
+                    fields.number(LIMIT, "Mill", "SU", &mut project.networks[0].capacity)?;
+                }
+                if !target_first {
+                    fields.number("target", "Rate", "item/s", &mut project.target_per_second)?;
+                }
+                Ok(())
+            }),
+        ));
+        let mut games = app.try_finish(Games::assemble).unwrap();
+        games
+            .set_preference(
+                LOADER_ID,
+                Parameters::ID,
+                Preference::Provider("conditional".into()),
+            )
+            .unwrap();
+        let session = open(&games, SOURCE);
+        let adapters = loaders(&games);
+        let visible = |s: &Session| {
+            let schema = s.run(Some(Parameters::ID), None, "{}").unwrap().result;
+            schema["properties"].get(LIMIT).is_some()
+        };
+        assert_eq!(visible(&session), !target_first);
+        let native = |s: &Session, target: &str| {
+            let changes = json!({"target":target, (LIMIT):"321"});
+            s.edited(Parameters::ID, None, &changes.to_string())
+        };
+        let activity = |s: &Session, target: &str| {
+            let changes = [("target", target), (LIMIT, "321")]
+                .into_iter()
+                .map(|(id, value)| Change {
+                    id: id.into(),
+                    value: value.into(),
+                })
+                .collect();
+            adapters.configure(LOADER_ID, s.save().unwrap().document, changes)
+        };
+        let error = native(&session, "50").err().expect("cross-mode batch");
+        assert!(error.contains(LIMIT), "{error}");
+        assert_eq!(activity(&session, "50").unwrap_err().code, "invalid-change");
+        assert_eq!(order(&session).networks[0].capacity, 1000.);
+        assert_eq!(order(&session).target_per_second, 100.);
+
+        // Changing the selector alone is legal. An ordinary two-field
+        // batch inside the visible range must still round-trip identically.
+        let switched = session
+            .edited(Parameters::ID, None, r#"{"target":"50"}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(visible(&switched), target_first);
+        let (start, target) = if target_first {
+            (&switched, "60")
+        } else {
+            (&session, "110")
+        };
+        let edited = native(start, target).unwrap().unwrap();
+        assert_eq!(order(&edited).networks[0].capacity, 321.);
+        assert_eq!(
+            edited.save().unwrap().document,
+            activity(start, target).unwrap().document.unwrap()
+        );
+        assert!(native(&edited, target).unwrap().is_none());
+    }
+}
+
+#[test]
 fn both_clients_use_the_selected_provider_and_never_restore_a_disabled_one() {
     let mut app = App::new().add(game::install);
     app.provide::<Provider>(Provider::new::<Parameters>(

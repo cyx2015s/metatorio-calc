@@ -43,9 +43,7 @@ fn resolve(
         .into_iter()
         .map(|(id, value)| Change { id, value })
         .collect();
-    Fields::resolve(changes, |fields| declare(project, fields))
-        .map(|(fields, ())| fields)
-        .map_err(|e| e.to_string())
+    Fields::edit_draft(changes, |fields| declare(project, fields)).map_err(|e| e.to_string())
 }
 
 impl Editor for Parameters {

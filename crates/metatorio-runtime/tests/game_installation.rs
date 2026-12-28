@@ -2,7 +2,7 @@
 //! and its consumer deliberately have the same names in every configuration.
 use ecs_app::{App, order::Node};
 use metatorio_data::store::{Annotation, CatalogBuilder, PrototypeStore};
-use metatorio_games::{Capability, Games, Preference, Provider, Service};
+use metatorio_games::{Capability, Game, Games, Preference, Provider, Service};
 use metatorio_runtime::{
     AppDocument, FactoryId, ProjectId, Runtime, UniverseId,
     factorio::{self, CatalogPass, CatalogPasses, ProjectLoader},
@@ -33,26 +33,88 @@ impl SettingField for Limit {
             .validate(|n| *n > 0);
 }
 
+fn local(rating: u32) -> Provider {
+    Provider::new::<Audit>(
+        "local",
+        "Local",
+        "Per-host rating",
+        Arc::new(move |store| store.resource::<Rating>().is_some_and(|r| r.0 == rating)),
+    )
+    .preferred()
+    .prepare(move |slots| {
+        slots.provide::<dyn CatalogPass>(Node::new("rating", Box::new(Audit(rating))))?;
+        if rating == 0 {
+            return Err("rating unavailable".into());
+        }
+        InspectionRegistry::declare::<Limit>(slots)
+    })
+}
+
 fn configured(rating: u32) -> Games {
     let mut app = App::new().add(factorio::install);
     app.provide::<Service>(Service::new::<Audit>("Audit", "Check import"));
-    app.provide::<Provider>(
-        Provider::new::<Audit>(
-            "local",
-            "Local",
-            "Per-host rating",
-            Arc::new(move |store| store.resource::<Rating>().is_some_and(|r| r.0 == rating)),
-        )
-        .preferred()
-        .prepare(move |slots| {
-            slots.provide::<dyn CatalogPass>(Node::new("rating", Box::new(Audit(rating))))?;
-            if rating == 0 {
-                return Err("rating unavailable".into());
-            }
-            InspectionRegistry::declare::<Limit>(slots)
-        }),
-    );
+    app.provide::<Provider>(local(rating));
     app.try_finish(Games::assemble).unwrap()
+}
+
+#[test]
+fn extending_other_games_or_adding_pure_algorithms_keeps_the_loaded_catalog() {
+    let original = configured(17);
+    let mut runtime = Runtime::from_document(doc()).unwrap();
+    runtime.install_games(original.clone()).unwrap();
+    let store = catalog(runtime.catalog_passes());
+    runtime.install_context("main".into(), store).unwrap();
+    let installed = runtime.context_arc(P).unwrap();
+
+    let mut app = App::new();
+    app.provide::<Game>(Game::new("loom", "Loom", "Weaving"));
+    let more = app.try_finish(|slots| original.extend(slots)).unwrap();
+    let mut app = App::new();
+    app.provide::<Provider>(Provider::new::<Audit>(
+        "second",
+        "Second",
+        "Read the original rating",
+        Arc::new(|store| store.resource::<Rating>().is_some_and(|r| r.0 == 17)),
+    ));
+    let both = app.try_finish(|slots| more.extend(slots)).unwrap();
+
+    for next in [more, both] {
+        let before = runtime.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
+        assert!(!runtime.games().same_instance(&next));
+        runtime.install_games(next).unwrap();
+        assert!(!before.current(&runtime));
+        assert!(Arc::ptr_eq(&installed, &runtime.context_arc(P).unwrap()));
+    }
+    let selected = runtime.games().select::<Audit>(Some("second")).unwrap();
+    assert!((selected.provider)(&installed));
+}
+
+#[test]
+fn sibling_extensions_with_identical_ids_do_not_share_configured_imports() {
+    let mut app = App::new().add(factorio::install_game);
+    app.provide::<Service>(Service::new::<Audit>("Audit", "Check import"));
+    let base = app.try_finish(Games::assemble).unwrap();
+    let branch = |rating| {
+        let mut extension = App::new();
+        extension.provide::<Provider>(local(rating));
+        extension.try_finish(|slots| base.extend(slots)).unwrap()
+    };
+    let first = branch(17);
+    let second = branch(18);
+    assert_eq!(first.descriptors(), second.descriptors());
+    assert!(!first.same_imports::<factorio::Project>(&second));
+    let mut runtime = Runtime::with_games(first.clone()).unwrap();
+    let store = catalog(runtime.catalog_passes());
+    runtime.install_context("main".into(), store).unwrap();
+    let version = runtime.input_version();
+    let error = runtime.install_games(second).unwrap_err().to_string();
+    assert!(error.contains("rating"), "{error}");
+    assert_eq!(runtime.input_version(), version);
+    assert!(runtime.games().same_instance(&first));
+    let original = runtime.context_store_by_id("main").unwrap();
+    assert!((runtime.games().select::<Audit>(None).unwrap().provider)(
+        original
+    ));
 }
 
 fn catalog(passes: &CatalogPasses) -> PrototypeStore {

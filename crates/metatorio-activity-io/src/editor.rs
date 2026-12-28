@@ -89,9 +89,7 @@ impl Editor {
     ) -> Self {
         Self(Arc::new(move |input, fields| {
             let project = edit(input, fields)?;
-            if let Some(id) = fields.pending.keys().next() {
-                return Err(invalid_change(format!("未知字段 {id:?}")));
-            }
+            fields.check_consumed()?;
             check_cancelled()?;
             if fields.pass != Pass::Apply {
                 return Ok(None);
@@ -121,26 +119,10 @@ impl Editor {
                 preview: None,
             });
         }
-        let mut fields = Fields::new(Pass::Apply);
-        for Change { id, value } in changes {
-            if fields.pending.insert(id.clone(), value).is_some() {
-                return Err(invalid_change(format!("重复修改字段 {id:?}")));
-            }
-        }
-        let ids: Vec<_> = fields.pending.keys().cloned().collect();
-        // A previous assignment in the same batch can expose a new field
-        // or change its unit or options. A single edit has no predecessor.
-        let original = (ids.len() > 1)
-            .then(|| self.describe(text, Pass::Original))
-            .transpose()?;
-        let result = (self.0)(text, &mut fields);
+        let (fields, ids, result) = Fields::apply(changes, |fields| (self.0)(text, fields))?;
         drop(input);
-        check_cancelled()?;
         let document =
-            result?.ok_or_else(|| Failure::new("invalid-editor", "未返回修改后的文档"))?;
-        if let Some(original) = original {
-            original.check_targets(&ids, &fields)?;
-        }
+            result.ok_or_else(|| Failure::new("invalid-editor", "未返回修改后的文档"))?;
         let preview = preview(&document)?;
         // Even a field declared before a mode selector can depend on that
         // selector. Publish what a fresh read of the saved bytes would see.
@@ -192,6 +174,26 @@ pub struct Fields {
 }
 
 impl Fields {
+    /// Declare a form on a private native draft. Only pending inputs may
+    /// change the draft. Declarations run again without pending inputs to
+    /// check dynamic controls. Discard the entire draft on any failure.
+    pub fn edit_draft(
+        changes: Vec<Change>,
+        mut declare: impl FnMut(&mut Self) -> Result<(), Failure>,
+    ) -> Result<Vec<Field>, Failure> {
+        check_cancelled()?;
+        if changes.is_empty() {
+            let mut fields = Self::new(Pass::Read);
+            declare(&mut fields)?;
+            return Ok(fields.output);
+        }
+        let (fields, ids, ()) = Self::apply(changes, &mut declare)?;
+        let mut updated = Self::new(Pass::Refresh);
+        declare(&mut updated)?;
+        updated.check_targets(&ids, &fields)?;
+        Ok(updated.output)
+    }
+
     /// Resolve a form whose declarations come from an immutable external
     /// document. The callback can only consume changes to fields it actually
     /// declares. Unlike Editor::configure there is no editable source text
@@ -200,6 +202,13 @@ impl Fields {
         changes: Vec<Change>,
         declare: impl FnOnce(&mut Self) -> Result<T, Failure>,
     ) -> Result<(Vec<Field>, T), Failure> {
+        let mut fields = Self::with_changes(changes)?;
+        let result = declare(&mut fields)?;
+        fields.check_consumed()?;
+        Ok((fields.output, result))
+    }
+
+    fn with_changes(changes: Vec<Change>) -> Result<Self, Failure> {
         let mut fields = Self::new(Pass::Apply);
         for Change { id, value } in changes {
             if fields.pending.insert(id.clone(), value).is_some() {
@@ -207,11 +216,36 @@ impl Fields {
             }
         }
         check_cancelled()?;
-        let result = declare(&mut fields)?;
-        if let Some(id) = fields.pending.keys().next() {
+        Ok(fields)
+    }
+
+    fn check_consumed(&self) -> Result<(), Failure> {
+        if let Some(id) = self.pending.keys().next() {
             return Err(invalid_change(format!("未知字段 {id:?}")));
         }
-        Ok((fields.output, result))
+        Ok(())
+    }
+
+    fn apply<T>(
+        changes: Vec<Change>,
+        mut declare: impl FnMut(&mut Self) -> Result<T, Failure>,
+    ) -> Result<(Self, Vec<String>, T), Failure> {
+        let mut fields = Self::with_changes(changes)?;
+        let ids: Vec<_> = fields.pending.keys().cloned().collect();
+        // A previous assignment in the same batch can expose a new field
+        // or change its unit or options. A single edit has no predecessor.
+        let mut original = Self::new(Pass::Original);
+        if ids.len() > 1 {
+            declare(&mut original)?;
+        }
+        let result = declare(&mut fields);
+        check_cancelled()?;
+        let result = result?;
+        fields.check_consumed()?;
+        if ids.len() > 1 {
+            original.check_targets(&ids, &fields)?;
+        }
+        Ok((fields, ids, result))
     }
 
     fn new(pass: Pass) -> Self {

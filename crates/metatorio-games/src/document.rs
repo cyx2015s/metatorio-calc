@@ -255,14 +255,13 @@ impl Games {
 
     /// Can an existing typed workspace retain its prepared fields and
     /// catalog passes? All providers of an enabled service are prepared.
-    /// A different default is harmless. A newly blocked dependency can
-    /// remove an import even if the choice was for another capability.
+    /// Adding an unrelated game or a pure algorithm preserves the reader
+    /// and its ordered import hooks. A newly blocked dependency may remove
+    /// an import even if the choice was for another capability.
     pub fn same_imports<D: Document>(&self, other: &Self) -> bool {
-        std::sync::Arc::ptr_eq(&self.installation, &other.installation)
-            && self
-                .document_game::<D>()
-                .zip(other.document_game::<D>())
-                .is_some_and(|(a, b)| a.prepare_order == b.prepare_order)
+        self.document_game::<D>()
+            .zip(other.document_game::<D>())
+            .is_some_and(|(a, b)| a.same_imports(b))
     }
 
     /// Embedded workspaces build their own catalog outside [Games::open].
