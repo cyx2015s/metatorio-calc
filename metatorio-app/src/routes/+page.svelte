@@ -17,7 +17,7 @@
   } from "$lib/runtime/types";
   import HoverIcon from "$lib/ui/HoverIcon.svelte";
   import LocationIcon from "$lib/ui/LocationIcon.svelte";
-  import Selector from "$lib/ui/Selector.svelte";
+  import Selector, { type OpenSelectorFn, type SelectorRequest } from "$lib/ui/Selector.svelte";
   import SecondaryMenu from "$lib/ui/SecondaryMenu.svelte";
   import { isEmptyPlan } from "$lib/diagnostic";
   import { createPlanningInputs } from "$lib/planning-inputs.svelte";
@@ -43,10 +43,7 @@
   import ProjectSettingsPanel from "$lib/ui/ProjectSettingsPanel.svelte";
   import GameDataModal from "$lib/ui/GameDataModal.svelte";
   import CommandPalette, { type PaletteCommand } from "$lib/ui/CommandPalette.svelte";
-  import PlanningPreferencesModal, {
-    type OpenSelectorFn,
-    type SelectorRequest,
-  } from "$lib/ui/PlanningPreferencesModal.svelte";
+  import PlanningPreferencesModal from "$lib/ui/PlanningPreferencesModal.svelte";
   import SuggestionsModal, { type SuggestionsState } from "$lib/ui/SuggestionsModal.svelte";
   import WorkspaceDialogs, {
     type CloseProjectState,
@@ -1821,7 +1818,6 @@
       kind={selector.kind}
       title={selector.title}
       kindOptions={selector.kinds}
-      categoryFilter={selector.categoryFilter}
       tilePurpose={selector.tilePurpose}
       allowedNames={selector.allowedNames}
       initialName={selector.initialName}

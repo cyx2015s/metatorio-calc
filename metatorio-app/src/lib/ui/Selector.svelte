@@ -1,4 +1,25 @@
 <script module lang="ts">
+  import type { CatalogKind } from "$lib/runtime/types";
+
+  export type SelectorRequest = {
+    kind: CatalogKind;
+    title: string;
+    kinds: { kind: CatalogKind; label: string }[];
+    tilePurpose?: "extract" | "dispose";
+    allowedNames?: string[];
+    initialName?: string;
+    initialQuality?: string;
+    onSelect: (name: string, quality: string) => void;
+    onPickKind?: (kind: CatalogKind, name: string, quality: string) => void;
+    respectAccessibility?: boolean;
+    projectDefaults?: boolean;
+    multiLevelTechOnly?: boolean;
+  };
+
+  export type OpenSelectorFn = (
+    request: Omit<SelectorRequest, "kinds"> & { kinds?: SelectorRequest["kinds"] },
+  ) => void;
+
   // 只在本次运行中记住最近选择的原型名。每次展示仍使用当前目录与可达性过滤。
   const recentFlows = new Map<string, string[]>();
 </script>
@@ -27,7 +48,7 @@
   import RichText from "./RichText.svelte";
   import FlowRef from "./FlowRef.svelte";
   import { normalizeSearch, richTextPlain } from "$lib/rich-text";
-  import type { CatalogKind, DualVar, IndexEntry } from "$lib/runtime/types";
+  import type { DualVar, IndexEntry } from "$lib/runtime/types";
   import {
     accessibleKind,
     accessibleKindFor as catalogAccessibleKindFor,
@@ -39,7 +60,6 @@
     title,
     kindOptions = [],
     flowMode = false,
-    categoryFilter,
     tilePurpose,
     allowedNames,
     respectAccessibility = true,
@@ -57,10 +77,8 @@
     title: string;
     kindOptions?: { kind: CatalogKind; label: string }[];
     flowMode?: boolean;
-    /** 机器/资源类目录的类别过滤（如配方 categories）；空数组=不过滤。 */
-    categoryFilter?: string[];
     tilePurpose?: "extract" | "dispose";
-    /** 精确名称过滤（如发电机/锅炉的流体箱过滤）；空数组=不过滤。 */
+    /** 来自当前行的物理选择范围。省略时不过滤，空数组没有候选。 */
     allowedNames?: string[];
     /** 按项目可达性过滤（不可达条目隐藏）；项目"无视可达性"时自动跳过。
      *  需要完全不受可达性约束的调用方置 false。 */
@@ -194,7 +212,6 @@
   const accessibleKindFor = catalogAccessibleKindFor;
 
   let allowedNameSet = $derived(allowedNames != null ? new Set(allowedNames) : null);
-  let categoryFilterSet = $derived(categoryFilter && categoryFilter.length > 0 ? new Set(categoryFilter) : null);
 
   let visible = $derived(
     (searching
@@ -220,9 +237,7 @@
         const mapped = accessibleKindFor(entry.kind);
         if (mapped != null && !accessibleKeys.has(`${mapped}/${entry.name}`)) return false;
       }
-      if (!categoryFilterSet || !catalogKind) return true;
-      // 与后端 categories_overlap 一致：空类别条目在过滤时视为不匹配
-      return entry.categories.some((category) => categoryFilterSet.has(category));
+      return true;
     }),
   );
   let bySubgroup = $derived(groupBySubgroup(visible));
@@ -783,8 +798,8 @@
         <div class="empty">
           {loading
             ? "加载中…"
-            : categoryFilter && categoryFilter.length > 0 && entries.length > 0
-              ? "没有适配当前配方/资源的选项"
+            : allowedNameSet?.size === 0
+              ? "当前行没有可用的原型"
               : "没有匹配的原型"}
         </div>
       {:else if searching || catalogKind === "tile"}

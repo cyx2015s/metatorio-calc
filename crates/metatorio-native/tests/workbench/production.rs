@@ -10,6 +10,9 @@ const M: MechanicId = MechanicId(7);
 fn game() -> PrototypeStore {
     PrototypeStore::load(&json!({
         "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
+        "item":{"plain":{},"first-seed":{"plant_result":"tree"},"second-seed":{"plant_result":"tree"}},
+        "plant":{"tree":{"growth_ticks":90}},
+        "fluid":{"water":{"default_temperature":15},"oil":{"default_temperature":25,"fuel_value":"8MJ"}},
         "recipe":{"plate":{"categories":["pressing"]},"rivet":{"categories":["pressing"]},"wire":{"categories":["drawing"]}},
         "assembling-machine":{
             "press":{"crafting_categories":["pressing"],"crafting_speed":1,"module_slots":3},
@@ -49,6 +52,52 @@ fn apply(frame: &mut Frame, rt: &mut Runtime, expected: AppMessage) {
 
 fn visible(frame: &mut Frame, label: &str) -> bool {
     text(&frame.events(vec![]), label).is_some()
+}
+
+#[test]
+fn conversion_inputs_use_world_roles_and_preserve_the_selected_seed_grade() {
+    for scope in [Scope::new(P, FactoryId(2)), Scope::new(P, UniverseId(2))] {
+        for (row, open, rejected, choice, confirm, edit) in [
+            (
+                json!({"type":"plant","seed":IdWithQuality::new("first-seed","rare")}),
+                "更换物品",
+                "plain",
+                "second-seed",
+                "应用物品",
+                MechanicAction::SetItem(IdWithQuality::new("second-seed", "rare")),
+            ),
+            (
+                json!({"type":"fluid-fuel","fluid":""}),
+                "更换流体",
+                "water",
+                "oil",
+                "应用流体",
+                MechanicAction::SetFluid("oil".into()),
+            ),
+        ] {
+            let mut rt = paired(row);
+            let before = rt.state().read_snapshot();
+            let mut f = Frame::new(&rt);
+            f.editor.select(scope);
+            f.events(vec![]);
+            f.click(open);
+            assert!(!visible(&mut f, rejected));
+            f.click(choice);
+            assert!(f.action.is_none());
+            assert!(before.is_current(rt.state()));
+            f.click(confirm);
+            apply(&mut f, &mut rt, scope.edit(M, edit));
+            rt.undo().unwrap();
+            assert_eq!(
+                rt.state()
+                    .read_scope(P, scope.target)
+                    .unwrap()
+                    .row(0)
+                    .local(),
+                before.scope(P, scope.target).unwrap().row(0).local()
+            );
+        }
+    }
 }
 
 #[test]

@@ -1,22 +1,16 @@
 import { mechanicOptions, previewLocalEdit } from '../runtime/client';
+import { mechanicPrimary } from './presentation';
+import type { SelectorRequest } from '../ui/Selector.svelte';
 import type { ConfirmState } from '../ui/WorkspaceDialogs.svelte';
 import { diagnosticFrom } from '../diagnostic';
-import type { CatalogKind, DualVar, Location, Mechanic, MechanicEntry, MechanicId, EditorFacts } from '../runtime/types';
+import type { CatalogKind, DualVar, Location, Mechanic, MechanicEntry, MechanicId, EditorFacts, IdWithQuality } from '../runtime/types';
 import type { FieldChange, MechanicScope } from '../runtime/mechanic-commands';
 import type { EditGuard, runtime as Runtime } from '../runtime/store.svelte';
 
 export type MechanicPickKind = CatalogKind | 'beacon-module';
-export interface MechanicSelection {
-  kind: CatalogKind;
-  title: string;
-  kinds: {kind: CatalogKind; label: string}[];
-  categoryFilter?: string[];
-  tilePurpose?: 'extract' | 'dispose';
-  allowedNames?: string[];
-  initialName?: string;
-  initialQuality?: string;
-  onSelect: (name: string, quality: string) => void;
-}
+type PickerOptions = Partial<Pick<SelectorRequest, 'kinds' | 'allowedNames' | 'tilePurpose' | 'initialName' | 'initialQuality'>>;
+const preset = (value?: IdWithQuality) => ({ initialName: value?.id, initialQuality: value?.quality });
+
 export interface MechanicFlowSelection {
   title: string;
   initialTab?: string;
@@ -26,7 +20,7 @@ export interface MechanicFlowSelection {
   onSelectFlow: (flow: DualVar) => void;
 }
 export interface MechanicEditorHost {
-  select(request: MechanicSelection): void;
+  select(request: SelectorRequest): void;
   confirm(request: ConfirmState): void;
   notice(message: string): void;
 }
@@ -92,11 +86,10 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
     }
 
     function openSelector(kind: CatalogKind, title: string, onSelect: (name: string, quality: string) => void,
-      kinds: {kind: CatalogKind; label: string}[] = [], categoryFilter?: string[], allowedNames?: string[],
-      initialName?: string, initialQuality?: string, tilePurpose?: 'extract' | 'dispose') {
+      options: PickerOptions = {}) {
       if (!ready()) return;
       pending = null;
-      ui.select({kind, title, kinds, categoryFilter, allowedNames, initialName, initialQuality, tilePurpose,
+      ui.select({kind, title, kinds: [], ...options,
         async onSelect(name, quality) {
           if (!sameProject()) return showNotice("项目或游戏数据已更换，请重新选择");
           try {
@@ -159,6 +152,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
     b?: number,
   ) {
     const entry = getEntry(mechanic);
+    const primary = entry && mechanicPrimary(entry.mechanic);
     const workTitle = (label: string) => {
       if (!entry?.mechanic.machine?.id) return label;
       return entry.mechanic.module_config?.modules?.length
@@ -173,11 +167,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
             "recipe",
             workTitle("选择配方"),
             (name, quality) => review(commands.recipeEdit(mechanic, name, quality)),
-            [],
-            [],
-            undefined,
-            entry?.mechanic.recipe?.id,
-            entry?.mechanic.recipe?.quality,
+            preset(entry?.mechanic.recipe),
           );
           break;
         case "machine":
@@ -196,11 +186,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
             kind,
             mining ? "选择采矿机" : "选择机器",
             (name, quality) => review(commands.machineEdit(mechanic, name, quality)),
-            [{ kind, label: mining ? "采矿机" : "制造机" }],
-            undefined,
-            allowedNames,
-            entry?.mechanic.machine?.id,
-            entry?.mechanic.machine?.quality,
+            { kinds: [{ kind, label: mining ? "采矿机" : "制造机" }], allowedNames, ...preset(entry?.mechanic.machine) },
           );
           break;
         }
@@ -209,11 +195,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
             "offshore-pump",
             "选择抽水机",
             (name, quality) => review(commands.machineEdit(mechanic, name, quality)),
-            [{ kind: "offshore-pump", label: "抽水机" }],
-            undefined,
-            undefined,
-            entry?.mechanic.machine?.id,
-            entry?.mechanic.machine?.quality,
+            { kinds: [{ kind, label: "抽水机" }], ...preset(entry?.mechanic.machine) },
           );
           break;
         }
@@ -224,12 +206,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
             "tile",
             isDispose ? "选择可销毁物品的地格" : "选择地格（决定产出哪种流体）",
             (name) => commands.setTile(mechanic, name),
-            [{ kind: "tile", label: "地格" }],
-            undefined,
-            undefined,
-            entry?.mechanic.tile,
-            undefined,
-            isDispose ? "dispose" : "extract",
+            { kinds: [{ kind, label: "地格" }], initialName: entry?.mechanic.tile, tilePurpose: isDispose ? "dispose" : "extract" },
           );
           break;
         }
@@ -239,69 +216,33 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
             "resource",
             workTitle("选择资源"),
             (name) => review(commands.resourceEdit(mechanic, name)),
-            [{ kind: "resource", label: "资源" }],
-            undefined,
-            options?.names,
-            entry?.mechanic.resource,
+            { kinds: [{ kind, label: "资源" }], allowedNames: options?.names, initialName: entry?.mechanic.resource },
           );
           break;
         }
         case "fluid": {
-          // 按机制类型过滤：流体燃料/流体热有专用标签；发电机/锅炉按流体箱过滤
           const mechKind = entry?.mechanic.type;
-          if (mechKind === "fluid-fuel" || mechKind === "fluid-heat") {
-            openSelector(
-              "fluid",
-              mechKind === "fluid-fuel" ? "选择热值流体（燃料）" : "选择提热流体",
-              (name) => commands.setFluid(mechanic, name),
-              [],
-              [mechKind],
-            );
-            break;
-          }
           const options = await mechanicOptions(runtime.previewRequest(scope), mechanic, "working-fluid");
           openSelector(
             "fluid",
-            "选择流体",
+            mechKind === "fluid-fuel" ? "选择热值流体（燃料）" : mechKind === "fluid-heat" ? "选择提热流体" : "选择流体",
             (name) => commands.setFluid(mechanic, name),
-            [],
-            undefined,
-            options?.names,
+            { allowedNames: options?.names, initialName: entry?.mechanic.fluid },
           );
           break;
         }
         case "item": {
-          // 按机制类型过滤物品：变质/种植/燃料/发射
-          const mechKind = entry?.mechanic.type;
-          const filter =
-            entry?.transport ? [] : mechKind === "virtual-science" ? ["science-pack"] : mechKind === "spoil"
-              ? ["spoilable"]
-              : mechKind === "plant"
-                ? ["plantable"]
-                : mechKind === "item-fuel"
-                  ? ["fuel"]
-                  : mechKind === "item-launch"
-                    ? ["launchable"]
-                    : [];
-          const title =
-            mechKind === "virtual-science" ? "选择科研包" : mechKind === "spoil"
-              ? "选择会变质的物品"
-              : mechKind === "plant"
-                ? "选择种子"
-                : mechKind === "item-fuel"
-                  ? "选择燃料"
-                  : mechKind === "item-launch"
-                    ? "选择发射物品"
-                    : "选择物品";
+          if (!entry) return;
+          const options = await mechanicOptions(runtime.previewRequest(scope), mechanic, "item");
+          const titles: Partial<Record<Mechanic["type"], string>> = {
+            "virtual-science": "选择科研包", spoil: "选择会变质的物品", plant: "选择种子",
+            "item-fuel": "选择燃料", "item-launch": "选择发射物品",
+          };
           openSelector(
             "item",
-            title,
+            titles[entry.mechanic.type] ?? "选择物品",
             (name, quality) => commands.setItem(mechanic, name, quality),
-            [],
-            filter,
-            undefined,
-            entry?.mechanic.item?.id,
-            entry?.mechanic.item?.quality,
+            { allowedNames: options?.names, initialName: primary?.name, initialQuality: primary?.quality },
           );
           break;
         }
@@ -311,24 +252,15 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
         case "reactor":
         case "fusion-reactor":
         case "solar-panel": {
-          const [title, field] = ({
-            generator: ["选择发电机", "generator"],
-            "fusion-generator": ["选择聚变发电机", "generator"],
-            boiler: ["选择锅炉", "boiler"],
-            reactor: ["选择反应堆", "reactor"],
-            "fusion-reactor": ["选择聚变反应堆", "reactor"],
-            "solar-panel": ["选择太阳能板", "solar_panel"],
+          const title = ({
+            generator: "选择发电机", "fusion-generator": "选择聚变发电机", boiler: "选择锅炉",
+            reactor: "选择反应堆", "fusion-reactor": "选择聚变反应堆", "solar-panel": "选择太阳能板",
           } as const)[kind];
-          const initial = entry?.mechanic[field];
           openSelector(
             kind,
             title,
             (name, quality) => review(commands.machineEdit(mechanic, name, quality)),
-            [],
-            [],
-            undefined,
-            initial?.id,
-            initial?.quality,
+            { initialName: primary?.name, initialQuality: primary?.quality },
           );
           break;
         }
@@ -337,6 +269,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
             "accumulator",
             "选择蓄电器",
             (name, quality) => commands.setAccumulator(mechanic, name, quality),
+            preset(entry?.mechanic.accumulator),
           );
           break;
         case "module": {
@@ -352,11 +285,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
             "module",
             options ? "选择插件" : "选择插件（先选择机器）",
             (name, quality) => commands.setModuleSlot(mechanic, a ?? 0, name, quality),
-            [],
-            [],
-            options?.names,
-            currentModule?.id,
-            currentModule?.quality,
+            { allowedNames: options?.names, ...preset(currentModule) },
           );
           break;
         }
@@ -369,11 +298,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
                 "set-beacon": { beacon, value: { id: name, quality } },
               })
               .catch(() => {}),
-            [],
-            undefined,
-            undefined,
-            current?.id,
-            current?.quality,
+            preset(current),
           );
           break;
         }
@@ -406,11 +331,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
                   .catch(() => {});
               }
             },
-            [],
-            [],
-            options.names,
-            current?.id,
-            current?.quality,
+            { allowedNames: options.names, ...preset(current) },
           );
           break;
         }
@@ -452,7 +373,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
         if (kind === "item") return commands.setFuel(mechanic, {kind, item: {id, quality}});
         // Re-selecting the same fluid must keep a manual heat setting.
         if (fluid !== id) return commands.setFuel(mechanic, {kind, fluid: id});
-      }, [], undefined, names, initial && names.includes(initial) ? initial : undefined, quality);
+      }, { allowedNames: names, initialName: initial && names.includes(initial) ? initial : undefined, initialQuality: quality });
     } catch (error) {
       if (ready()) showNotice(diagnosticFrom(error).message);
     }

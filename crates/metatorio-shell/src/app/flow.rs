@@ -245,9 +245,8 @@ pub(crate) async fn read_options(
     tokio::task::spawn_blocking(move || {
         let scope = task.scope().ok_or(STALE_VIEW)?;
         let index = scope.index(mechanic).ok_or("机制不存在")?;
-        let row = scope.row(index).local().ok_or("运输机制没有此字段")?;
         field
-            .options(task.store(), row)
+            .for_content(task.store(), scope.row(index).content)
             .map_err(|error| error.to_string())
     })
     .await

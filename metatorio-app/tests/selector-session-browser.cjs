@@ -213,6 +213,15 @@ async function checkMechanicEdits(browser, url) {
       if (command === 'editor_facts' && args.kind === 'machine') {
         return {...await invoke(command, args), machine_energy_source: 'burner', burner_fuel_categories: ['chemical']};
       }
+      if (command === 'mechanic_options' && ['item','working-fluid'].includes(args.field) && game.conversions) {
+        const {request, mechanic, field} = args;
+        if (request.scope.factory !== 2 || request.project !== 1 || request.context_generation !== 20 ||
+            request.session !== 'browser' || request.revision !== game.revision)
+          throw Error('conversion picker queried the wrong frame');
+        if (field === 'item' && mechanic === 1) return {kind:'item', names:['iron-plate','steel-plate']};
+        if (field === 'working-fluid' && mechanic === 2) return {kind:'fluid', names:['steam']};
+        throw Error('wrong conversion role');
+      }
       if (command === 'mechanic_options' && args.field === 'fuel') {
         if (args.mechanic !== 1 || args.request.scope.factory !== 2 || args.request.project !== 1 ||
             args.request.context_generation !== 20 || args.request.revision !== game.revision ||
@@ -246,6 +255,8 @@ async function checkMechanicEdits(browser, url) {
       if ('set-machine' in edit.action) row.machine = edit.action['set-machine'];
       if ('set-recipe' in edit.action) row.recipe = edit.action['set-recipe'];
       if ('set-fuel' in edit.action) row.fuel = edit.action['set-fuel'];
+      if (row.type === 'plant' && 'set-item' in edit.action) row.seed = edit.action['set-item'];
+      if ('set-fluid' in edit.action) row.fluid = edit.action['set-fluid'];
       return {revision: ++game.revision, changed: true, history: {}, commands: [], created: []};
     };
   });
@@ -462,5 +473,40 @@ async function checkMechanicEdits(browser, url) {
   await modal.waitFor();
   assert.equal(await modal.locator('.q-chip').count(), 0, 'valid single-quality selections stay one-click');
   await page.keyboard.press('Escape');
+  await modal.waitFor({state:'detached'});
+
+  // The fixture labels these two items as plates, with no seed tags. A mod
+  // may plant them anyway. Use the active World, not catalog category labels.
+  const conversionRevision = await page.evaluate(async () => {
+    const game = window.game;
+    game.conversions = true;
+    game.rows[0].mechanic = {type:'plant', seed:{id:'iron-plate',quality:'rare'}};
+    game.rows[1].mechanic = {type:'fluid-fuel', fluid:''};
+    game.runtime.catalogIndex = {...game.runtime.catalogIndex, qualities:['normal','rare']};
+    game.revision++;
+    await game.runtime.refresh();
+    return game.revision;
+  });
+  await card(1).locator('.primary').click();
+  await modal.waitFor();
+  const offered = () => modal.locator('.sg-items > button').evaluateAll(
+    entries => entries.map(button => button.getAttribute('aria-label')).sort());
+  assert.deepEqual(await offered(), ['铁板','钢材'].sort());
+  assert.equal(await modal.locator('.sg-items > button.active').getAttribute('aria-label'), '铁板');
+  assert.equal(await modal.locator('.q-chip.active').getAttribute('aria-label'), '稀有');
+  await modal.getByRole('button', {name:'钢材',exact:true}).click();
+  await confirm.click();
+  await committed(9);
+  assert.deepEqual((await writes())[8], {
+    edit:{mechanic:1,action:{'set-item':{id:'steel-plate',quality:'rare'}}},expected:guard(conversionRevision),
+  });
+  await card(2).locator('.primary').click();
+  await modal.waitFor();
+  assert.deepEqual(await offered(), ['蒸汽']);
+  await modal.getByRole('button',{name:'蒸汽',exact:true}).click();
+  await committed(10);
+  assert.deepEqual((await writes())[9], {
+    edit:{mechanic:2,action:{'set-fluid':'steam'}},expected:guard(conversionRevision + 1),
+  });
   assert.deepEqual(errors, []);
 }

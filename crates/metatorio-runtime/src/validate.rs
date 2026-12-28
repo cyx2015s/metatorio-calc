@@ -748,6 +748,11 @@ pub(crate) fn validate_mechanic_site(
 ) -> Result<(), RuntimeError> {
     use MechanicAction::*;
     use metatorio_core::mechanic::MechanicKind as Kind;
+    let conversion = |group, label, name: &str| {
+        let record = store.get(group, name).ok_or_else(|| missing(label, name))?;
+        crate::prototype::conversion_input(kind, record)
+            .map_err(|e| RuntimeError::InvalidValue(format!("{label} {name} {e}")))
+    };
     match (kind, action) {
         (Kind::Recipe, SetMachine(m)) => {
             if let Some(issue) = profile::retired_fixed_recipe(store, &m.id) {
@@ -780,7 +785,10 @@ pub(crate) fn validate_mechanic_site(
         (Kind::Solar, SetAccumulator(m)) => {
             require_component::<metatorio_data::AccumulatorComponent>(store, m, "蓄电器")
         }
-        (Kind::VirtualScience, SetItem(item)) => require_science_pack(store, &item.id),
+        (_, SetItem(item)) => conversion(PrototypeGroup::Item, "物品", &item.id),
+        (Kind::FluidFuel | Kind::FluidHeat, SetFluid(fluid)) => {
+            conversion(PrototypeGroup::Fluid, "流体", fluid)
+        }
         (Kind::TileExtract, SetTile(tile)) => {
             if metatorio_core::planet::tile_capabilities(store, tile)
                 .is_some_and(|tile| tile.fluid.is_some())

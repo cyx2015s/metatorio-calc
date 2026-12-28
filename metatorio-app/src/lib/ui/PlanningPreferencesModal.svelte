@@ -1,28 +1,5 @@
-<script module lang="ts">
-  import type { CatalogKind } from "$lib/runtime/types";
-
-  export type SelectorRequest = {
-    kind: CatalogKind;
-    title: string;
-    kinds: { kind: CatalogKind; label: string }[];
-    categoryFilter?: string[];
-    tilePurpose?: "extract" | "dispose";
-    allowedNames?: string[];
-    initialName?: string;
-    initialQuality?: string;
-    onSelect: (name: string, quality: string) => void;
-    onPickKind?: (kind: CatalogKind, name: string, quality: string) => void;
-    respectAccessibility?: boolean;
-    projectDefaults?: boolean;
-    multiLevelTechOnly?: boolean;
-  };
-
-  export type OpenSelectorFn = (
-    request: Omit<SelectorRequest, "kinds"> & { kinds?: { kind: CatalogKind; label: string }[] },
-  ) => void;
-</script>
-
 <script lang="ts">
+  import type { OpenSelectorFn } from "./Selector.svelte";
   import { untrack } from "svelte";
   import { planningToggles, toggleSetting, type DirectSetting } from "$lib/runtime/project-settings";
   import { runtime } from "$lib/runtime/store.svelte.ts";

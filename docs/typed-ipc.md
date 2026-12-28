@@ -73,6 +73,10 @@ node --test tests/ipc.test.mjs tests/snapshot.test.mjs
 {"mechanic":{"mechanic":7,"action":{"set-item":{"id":"iron-plate","quality":"normal"}}}}
 ```
 
+`commands.mechanicOptions(request, id, "item")` 查询当前行可选物品。种植行用 `seed` 初始化名称和品质，提交也用 `set-item`。货运行允许运输铁板等没有发射产物的物品。`working-fluid` 对应 `set-fluid`，机器供能口的 `fuel` 对应 `set-fuel`。返回 `null` 时不附加名称限制，`names: []` 表示没有可选项。仅在当前请求仍有效时显示结果。选择器可以增加搜索和里程碑筛选，不能用标签替代[行角色校验](../crates/metatorio-runtime/src/validate/picker.rs)。
+
+有原型时，新选物品燃料需同时具有热值和类别，变质物品需有正变质时间，允许没有具名产物。流体提热要求正比热容。零比热的旧行若指定了高温，原有展开可能只消耗流体，无法供热。导入保留原行，旧模型和自动枚举逻辑不变。无目录时仍可先填写草稿。[普通和宇宙工厂回归](../crates/metatorio-runtime/tests/machine_categories/inputs.rs)核对同一份输入在选择、试改、正式编辑和整行替换中的判定。
+
 使用 `factory.add-mechanic` 或 `universe.add-mechanic` 提交 `NewMechanic`，可带 `initial`。创建和首次选择在同一事务中完成。宇宙本地行还需 `location`。拖动合并组时用 `mechanic-list.set-order` 提交全排列。[拖动回归](../metatorio-app/tests/reorder-browser.cjs)覆盖迟到的动画与操作回执。只传顺序，不能用拖动开始时的行值覆盖已提交的新值。
 
 `replace-mechanic` 只替换本地生产内容，保留行 ID、位置、启用状态和第三方组件。机器最多指定一次，先选定设备，再按序应用其余字段。空 `fields` 显式请求空白草稿。货运行不能转成生产行。任何一步失败都不发布工作副本。

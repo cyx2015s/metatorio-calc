@@ -810,6 +810,73 @@ async fn machine_review_can_page_and_repair_unsolvable_projects_without_trusting
 }
 
 #[tokio::test]
+async fn conversion_and_cargo_pickers_follow_the_world_role_even_at_the_same_number() {
+    let _permit = GATE.acquire().await.unwrap();
+    let mcp = handler(BASE);
+    // Installing a workspace preserves separate address domains. Appending
+    // an imported project would deliberately renumber the colliding IDs.
+    let doc = serde_json::from_value(json!({"projects":[{
+        "id":1,"context_id":"asset",
+        "factories":[{"id":2,"mechanics":[
+            {"id":7,"enabled":false,"mechanic":{"type":"plant"}},
+            {"id":8,"mechanic":{"type":"spoil"}}
+        ]}],
+        "universes":[{"id":2,"mechanics":[
+            {"id":7,"mechanic":{"type":"orbital-drop","location":{"kind":"planet","name":"nauvis"}}},
+            {"id":8,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":{"type":"fluid-fuel"}}}
+        ]}]
+    }]})).unwrap();
+    mcp.host
+        .state()
+        .runtime
+        .lock()
+        .unwrap()
+        .replace_workspace(metatorio_runtime::RuntimeState::new(doc).unwrap())
+        .unwrap();
+    let read = |request| mcp.get_planning_state(params(request));
+    let plants = payload(
+        read(json!({"project":1,"factory":2,"mechanic":7,"picker":"item"}))
+            .await
+            .unwrap(),
+    );
+    let seeds = plants["options"]["names"].as_array().unwrap();
+    assert!(seeds.contains(&json!("yumako-seed")));
+    assert!(!seeds.contains(&json!("yumako")));
+    let cargo = payload(
+        read(json!({"project":1,"universe":2,"mechanic":7,"picker":"item"}))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(cargo.get("options"), Some(&Value::Null));
+    assert_eq!(plants["edit_guard"], cargo["edit_guard"]);
+    let spoil = payload(
+        read(json!({"project":1,"factory":2,"mechanic":8,"picker":"item"}))
+            .await
+            .unwrap(),
+    );
+    // This item expires on a timer but has no named spoil product.
+    assert!(
+        spoil["options"]["names"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("biter-egg"))
+    );
+    let fuel = payload(
+        read(json!({"project":1,"universe":2,"mechanic":8,"picker":"working-fluid"}))
+            .await
+            .unwrap(),
+    );
+    let names = fuel["options"]["names"].as_array().unwrap();
+    assert!(names.contains(&json!("thruster-fuel")));
+    assert!(!names.contains(&json!("water")));
+    assert!(
+        read(json!({"project":1,"universe":2,"mechanic":8,"picker":"item"}))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn field_choices_share_the_world_even_before_expansion_and_page_before_delivery() {
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);

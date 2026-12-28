@@ -282,7 +282,7 @@ impl Draft {
                 .map(|edit| self.scope.edit(self.id, edit));
         }
         if let Some((store, _, row)) =
-            source.filter(|(_, _, m)| m.recipe.is_some() || m.resource.is_some())
+            source.filter(|(s, _, m)| production::Picker::available(s, *m))
         {
             self.picker = ui
                 .add_enabled_ui(!self.dirty(), |ui| production::Picker::open(ui, store, row))

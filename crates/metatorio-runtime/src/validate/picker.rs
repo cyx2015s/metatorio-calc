@@ -2,7 +2,8 @@
 //! World and the prototype store together. Picking never expands a row,
 //! enumerates loadouts or relaxes a constraint in the eventual edit.
 use super::{ModuleSite, RuntimeError, allowed_machines, category, module_edit};
-use crate::prototype::{AllowedFuels, allowed_fuels};
+use crate::prototype::{AllowedFuels, allowed_fuels, conversion_input};
+use crate::state::read::ReadContent;
 use metatorio_core::{
     mechanic::{MechanicComponents, MechanicKind},
     modules::ModuleHost,
@@ -21,8 +22,13 @@ pub enum MechanicPicker {
     Machine,
     Resource,
     Module,
-    BeaconModule { beacon: usize },
+    BeaconModule {
+        beacon: usize,
+    },
     Fuel,
+    /// The row's item (including seeds and cargo), never a machine's fuel.
+    Item,
+    /// Working fluid for a machine or the input of a fluid conversion.
     WorkingFluid,
 }
 
@@ -112,6 +118,21 @@ pub fn module_options(
 }
 
 impl MechanicPicker {
+    /// Cargo has an unrestricted item slot, not a launch-product conversion.
+    pub fn for_content(
+        self,
+        store: &PrototypeStore,
+        content: ReadContent<'_>,
+    ) -> Result<Option<MechanicOptions>, RuntimeError> {
+        match content {
+            ReadContent::Local(row) => self.options(store, row),
+            ReadContent::RocketExport(_) | ReadContent::OrbitalDrop(_) => match self {
+                Self::Item => Ok(None),
+                _ => Err(RuntimeError::InvalidOperation("运输机制没有此字段")),
+            },
+        }
+    }
+
     /// Some(empty) excludes every entry. None means no name filter is
     /// required (for example, a boiler without a working-fluid filter).
     pub fn options(
@@ -122,6 +143,15 @@ impl MechanicPicker {
         use MechanicOptions as Choices;
         let missing = || RuntimeError::InvalidOperation("该机制没有此选择字段");
         let machine = || row.machine.map(|m| m.id.as_str()).ok_or_else(missing);
+        let inputs = |group| {
+            let mut names: Vec<_> = store
+                .group(group)
+                .filter(|r| conversion_input(row.kind, *r).is_ok())
+                .map(|r| r.name.clone())
+                .collect();
+            names.sort_unstable();
+            names
+        };
         Ok(Some(match self {
             Self::Machine => match row.kind {
                 MechanicKind::Recipe => Choices::Machine {
@@ -177,8 +207,22 @@ impl MechanicPicker {
                     AllowedFuels::Fluid(names) => Choices::Fluid { names },
                 }
             }
+            Self::Item => {
+                row.item.ok_or_else(missing)?;
+                if row.kind == MechanicKind::TileDispose {
+                    return Ok(None);
+                }
+                Choices::Item {
+                    names: inputs(PrototypeGroup::Item),
+                }
+            }
             Self::WorkingFluid => {
                 row.fluid.ok_or_else(missing)?;
+                if matches!(row.kind, MechanicKind::FluidFuel | MechanicKind::FluidHeat) {
+                    return Ok(Some(Choices::Fluid {
+                        names: inputs(PrototypeGroup::Fluid),
+                    }));
+                }
                 let name = machine()?;
                 let filter = match row.kind {
                     MechanicKind::Generator => {

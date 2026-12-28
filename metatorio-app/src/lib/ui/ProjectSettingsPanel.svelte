@@ -15,7 +15,7 @@
   import SettingsScope from "./SettingsScope.svelte";
   import InspectionSettings from "./InspectionSettings.svelte";
   import { underflowed } from "./input";
-  import type { OpenSelectorFn } from "$lib/ui/PlanningPreferencesModal.svelte";
+  import type { OpenSelectorFn } from "$lib/ui/Selector.svelte";
   import { beginEdit, commitToggle, continueEdit, editGuard, sameEdit } from "./edit-guard";
 
   let {
@@ -355,7 +355,6 @@
           onOpenSelector({
             kind: "technology",
             title: "选择无限科技",
-            categoryFilter: [],
             respectAccessibility: true,
             multiLevelTechOnly: true,
             onSelect: (name) => {

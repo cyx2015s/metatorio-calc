@@ -64,6 +64,108 @@ fn replace(target: AnalysisScope, kind: MechanicKind, fields: Vec<MechanicAction
     }
 }
 
+#[test]
+fn a_conversion_offer_and_a_manual_commit_share_the_same_intrinsic_inputs() {
+    use MechanicAction::SetItem;
+    use MechanicKind as Kind;
+    use validate::{MechanicOptions as Choices, MechanicPicker as Pick};
+    let store = PrototypeStore::load(&json!({
+        "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
+        "item":{
+            "part":{}, "seed":{"plant_result":"tree"}, "egg":{"spoil_ticks":60},
+            "bad-time":{"spoil_ticks":0,"spoil_result":"part"},
+            "no-energy":{"fuel_categories":["chemical"]}, "no-category":{"fuel_value":"4MJ"},
+            "coal":{"fuel_value":"8MJ","fuel_categories":["chemical"]},
+            "capsule":{"rocket_launch_products":[{"type":"item","name":"part","amount":1}]}
+        },
+        "plant":{"tree":{"growth_ticks":60}},
+        "fluid":{
+            "water":{"default_temperature":15,"max_temperature":100},
+            "oil":{"default_temperature":25,"fuel_value":"4MJ","heat_capacity":"0J"}
+        }
+    }))
+    .unwrap();
+    let item = |id: &str| SetItem(IdWithQuality::new(id, "rare"));
+    for (kind, label, allowed, bad) in [
+        (Kind::Plant, "plantable", "seed", "part"),
+        (Kind::Spoil, "spoilable", "egg", "bad-time"),
+        (Kind::ItemFuel, "fuel", "coal", "no-category"),
+        (Kind::ItemLaunch, "launchable", "capsule", "seed"),
+        (Kind::FluidFuel, "fluid-fuel", "oil", "water"),
+        (Kind::FluidHeat, "fluid-heat", "water", "oil"),
+    ] {
+        let fluid = matches!(kind, Kind::FluidFuel | Kind::FluidHeat);
+        let (field, options, select) = if fluid {
+            (
+                Pick::WorkingFluid,
+                Choices::Fluid {
+                    names: vec![allowed.into()],
+                },
+                SetFluid(allowed.into()),
+            )
+        } else {
+            (
+                Pick::Item,
+                Choices::Item {
+                    names: vec![allowed.into()],
+                },
+                item(allowed),
+            )
+        };
+        let tags = if fluid {
+            prototype::fluid_tags
+        } else {
+            prototype::item_tags
+        };
+        assert!(tags(&store, allowed).iter().any(|t| t == label));
+        assert!(!tags(&store, bad).iter().any(|t| t == label));
+        let wrong = if fluid {
+            SetFluid(bad.into())
+        } else {
+            item(bad)
+        };
+        // No selected input, launch silo or computed flows are required.
+        let blank = serde_json::to_value(kind.default_mechanic().unwrap()).unwrap();
+        let mut rt = Runtime::from_document(document(blank, false)).unwrap();
+        rt.install_context("game".into(), store.clone());
+        for target in [Factory(F), Universe(U)] {
+            let before = rt.state().read_snapshot();
+            let scope = before.scope(P, target).unwrap();
+            let row = scope.row(0);
+            assert!(!row.enabled);
+            assert_eq!(
+                field.for_content(&store, row.content).unwrap().as_ref(),
+                Some(&options)
+            );
+            assert!(
+                scope
+                    .preview_local_edit(&store, row.id, wrong.clone())
+                    .is_err()
+            );
+            for msg in [
+                edit(target, wrong.clone()),
+                replace(target, kind, vec![wrong.clone()]),
+            ] {
+                let error = rt.dispatch(msg).unwrap_err().to_string();
+                assert!(error.contains(bad), "{error}");
+                assert!(before.is_current(rt.state()));
+            }
+            assert!(
+                scope
+                    .preview_local_edit(&store, row.id, select.clone())
+                    .is_ok()
+            );
+            assert!(rt.dispatch(edit(target, select.clone())).unwrap().changed);
+            assert!(!rt.state().read_scope(P, target).unwrap().row(0).enabled);
+            rt.undo().unwrap();
+            assert_eq!(
+                rt.state().read_scope(P, target).unwrap().row(0).local(),
+                row.local()
+            );
+        }
+    }
+}
+
 fn rejected(
     rt: &mut Runtime,
     target: AnalysisScope,

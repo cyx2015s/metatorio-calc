@@ -8,7 +8,7 @@
   import { settingLabels, toggles, toggleSetting } from "$lib/runtime/project-settings";
   import { commitToggle } from "./edit-guard";
   import { createBackdropClose } from "./modal-backdrop";
-  import type { OpenSelectorFn } from "./PlanningPreferencesModal.svelte";
+  import type { OpenSelectorFn } from "./Selector.svelte";
 
   let { project, onOpenSelector, close }: {
     project: ProjectDocument;
