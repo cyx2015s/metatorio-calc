@@ -191,6 +191,122 @@ fn a_decoder_cannot_replace_an_incompatible_record_under_the_same_version() {
 }
 
 #[test]
+fn a_decoder_cannot_round_a_saved_ticket_while_editing_another_field() {
+    #[derive(Debug, Serialize, Deserialize, PartialEq)]
+    struct FloatingReview {
+        ticket: f64,
+        loss: Option<f64>,
+    }
+    impl DisplayAnnotation for FloatingReview {
+        const KEY: &'static str = Review::KEY;
+    }
+
+    let mut source = RuntimeState::new(fixture(4)).unwrap();
+    let mut original = note(vec![Some(row(&source, U, 1))]);
+    original.value.ticket = (1 << 53) + 1;
+    let owner = row(&source, F, 0);
+    source
+        .set_row_annotation(&source.read_snapshot(), owner, Some(original))
+        .unwrap();
+    let file = save(&source);
+    let mut s = RuntimeState::new(file.clone()).unwrap();
+    let owner = row(&s, F, 0);
+    let pinned = s.read_snapshot();
+    let decoded = pinned.row_annotation::<FloatingReview>(owner);
+    let mut change = read(&s, owner).unwrap();
+    let ticket = change.value.ticket;
+    let result = s.set_row_annotation(
+        &pinned,
+        owner,
+        Some(RowAnnotation {
+            value: FloatingReview {
+                ticket: ticket as f64,
+                loss: Some(0.5),
+            },
+            links: change.links.clone(),
+        }),
+    );
+    assert!(
+        result.is_err(),
+        "a change to loss silently replaced ticket {ticket}: {:?}",
+        save(&s).projects[0].row_annotations[0].json
+    );
+    assert!(decoded.is_err(), "{decoded:?}");
+    assert!(
+        s.set_row_annotation::<FloatingReview>(&pinned, owner, None)
+            .is_err()
+    );
+    assert!(pinned.is_current(&s));
+    assert!(!s.history_status().can_undo && s.dirty_projects().is_empty());
+    assert_eq!(save(&s), file);
+
+    // The original reader can still edit the record. A representable
+    // integer may also be read as a float without changing the stored JSON.
+    change.value.ticket = 1 << 53;
+    s.set_row_annotation(&pinned, owner, Some(change)).unwrap();
+    let exact = s.read_snapshot();
+    let value = exact
+        .row_annotation::<FloatingReview>(owner)
+        .unwrap()
+        .unwrap();
+    assert_eq!(value.value.ticket, (1u64 << 53) as f64);
+    assert!(
+        !s.set_row_annotation(&exact, owner, Some(value))
+            .unwrap()
+            .changed
+    );
+    s.undo().unwrap();
+    assert_eq!(save(&s), file);
+
+    // A raw payload can contain even wider identifiers. The ordinary
+    // serde_json::Value reader would itself round this one through f64.
+    let mut wide = file;
+    wide.projects[0].row_annotations[0].json =
+        r#"{"ticket":18446744073709551617,"loss":0.1}"#.into();
+    let s = RuntimeState::new(wide.clone()).unwrap();
+    assert!(
+        s.read_snapshot()
+            .row_annotation::<FloatingReview>(row(&s, F, 0))
+            .is_err()
+    );
+    assert_eq!(save(&s), wide);
+}
+
+#[test]
+fn a_tagged_annotation_cannot_drop_an_unknown_nested_field() {
+    #[derive(Serialize, Deserialize, PartialEq)]
+    #[serde(tag = "kind")]
+    enum Badge {
+        Issue { label: String },
+    }
+    #[derive(Serialize, Deserialize, PartialEq)]
+    struct ReviewWithBadge {
+        badge: Badge,
+    }
+    impl DisplayAnnotation for ReviewWithBadge {
+        const KEY: &'static str = Review::KEY;
+    }
+    let mut source = RuntimeState::new(fixture(4)).unwrap();
+    let owner = row(&source, U, 0);
+    source
+        .set_row_annotation(&source.read_snapshot(), owner, Some(note(vec![])))
+        .unwrap();
+    let mut file = save(&source);
+    file.projects[0].row_annotations[0].json =
+        r#"{"badge":{"kind":"Issue","label":"待核对","priority":3}}"#.into();
+    let mut s = RuntimeState::new(file.clone()).unwrap();
+    let owner = row(&s, U, 0);
+    let pinned = s.read_snapshot();
+    assert!(pinned.row_annotation::<ReviewWithBadge>(owner).is_err());
+    assert!(
+        s.set_row_annotation::<ReviewWithBadge>(&pinned, owner, None)
+            .is_err()
+    );
+    assert!(pinned.is_current(&s));
+    assert_eq!(save(&s), file);
+}
+
+#[test]
 fn failed_writes_do_not_consume_history_or_project_addresses() {
     let mut s = RuntimeState::new(fixture(4)).unwrap();
     let owner = row(&s, F, 0);
@@ -302,7 +418,17 @@ fn no_decoder_round_trip_duplicate_legacy_leaves_and_conflicting_import() {
     .unwrap();
     let mut doc = save(&s);
     let raw = r#"{ "loss": 0.10, "ticket" : 101 }"#;
-    doc.projects[0].row_annotations[0].json = raw.into();
+    // A live World now always has unique sibling keys. Recreate the actual
+    // legacy file, including links to *both* occurrences of the old key.
+    let project = &mut doc.projects[0];
+    project.factories[0].mechanics[1].id = MechanicId(3);
+    project.universes[0].mechanics[1].id = MechanicId(3);
+    let annotation = &mut project.row_annotations[0];
+    annotation.json = raw.into();
+    for r in [&mut annotation.owner, annotation.links[0].as_mut().unwrap()] {
+        r.mechanic = MechanicId(3);
+        r.occurrence = 1;
+    }
     doc.schema_version = 2; // detached DTO with a stale file header
     write_document_file(&doc, &path).unwrap();
     let reloaded = ProjectImport::read(&path).unwrap().into_document().unwrap();
@@ -312,8 +438,26 @@ fn no_decoder_round_trip_duplicate_legacy_leaves_and_conflicting_import() {
     assert_eq!(stored.links[0].unwrap().occurrence, 1);
     assert_eq!(stored.links[1].unwrap().occurrence, 0);
 
-    // No type registration or reads between opening and saving again.
+    // Import into an open workspace rekeys an even wider set of addresses.
+    let mut fresh = RuntimeState::default();
+    fresh.import_projects(reloaded.clone()).unwrap();
+    let project = fresh.read_project(P).unwrap();
+    let local = project.factories().next().unwrap().1;
+    let remote = project.universes().next().unwrap().1;
+    assert_eq!(fresh.import_notices(P)[0].code, "remapped-duplicate-id");
+    assert_eq!(read(&fresh, local.row_entity(0).unwrap()), None);
+    assert_eq!(
+        read(&fresh, local.row_entity(1).unwrap()),
+        Some(note(vec![remote.row_entity(1), local.row_entity(0)]))
+    );
+
+    // No type registration or annotation reads between opening and saving again.
     let mut other = RuntimeState::new(reloaded).unwrap();
+    assert_eq!(other.import_notices(P)[0].code, "remapped-duplicate-id");
+    let repaired_owner = other.read_scope(P, F).unwrap().row_id(1).unwrap();
+    let repaired_link = other.read_scope(P, U).unwrap().row_id(1).unwrap();
+    assert_ne!(repaired_owner, MechanicId(3));
+    assert_ne!(repaired_link, MechanicId(3));
     other
         .dispatch(list(
             F,
@@ -325,6 +469,9 @@ fn no_decoder_round_trip_duplicate_legacy_leaves_and_conflicting_import() {
     let saved = save(&other);
     let stored = &saved.projects[0].row_annotations[0];
     assert_eq!(stored.owner.occurrence, 0);
+    assert_eq!(stored.owner.mechanic, repaired_owner);
+    assert_eq!(stored.links[0].unwrap().mechanic, repaired_link);
+    assert_eq!(stored.links[0].unwrap().occurrence, 0);
     assert_eq!(stored.links[1], None);
     assert_eq!(stored.json, raw);
     write_document_file(&saved, &path).unwrap();
@@ -572,6 +719,8 @@ fn plan_publication_guards_both_ends_and_retains_only_the_selected_occurrence() 
     let pinned = rt.state().read_snapshot();
     let owner = row(rt.state(), F, 1);
     let linked = row(rt.state(), U, 1);
+    let key = rt.state().read_scope(P, F).unwrap().row_id(1).unwrap();
+    assert_ne!(key, MechanicId(3));
     rt.set_row_annotation(&pinned, owner, Some(note(vec![Some(linked)])))
         .unwrap();
     assert!(first.publish(&mut rt, vec![]).is_err());
@@ -580,12 +729,9 @@ fn plan_publication_guards_both_ends_and_retains_only_the_selected_occurrence() 
     next.publish(&mut rt, vec![next.frame().mechanics[1].mechanic.clone()])
         .unwrap();
     assert_eq!(row(rt.state(), F, 0), owner);
-    assert_eq!(
-        save(rt.state()).projects[0].row_annotations[0]
-            .owner
-            .occurrence,
-        0
-    );
+    let stored = save(rt.state()).projects[0].row_annotations[0].owner;
+    assert_eq!(stored.mechanic, key);
+    assert_eq!(stored.occurrence, 0);
     let after = rt.universe_task(P, universe).unwrap().resolve().unwrap();
     after
         .publish(&mut rt, vec![after.frame().mechanics[0].mechanic.clone()])

@@ -4,8 +4,7 @@ use super::*;
 use crate::document::{
     AnnotationRow, RowAnnotationKind, SavedRowAnnotation, annotations::check_key,
 };
-use crate::solve::strict_input;
-use std::cell::OnceCell;
+use crate::solve::{check_setting_fields, strict_input};
 
 /// Presentation metadata owned by a tool. Use a namespace and a permanent
 /// schema version (e.g. `quality.review@1`). References to rows belong in
@@ -68,7 +67,7 @@ impl read::ReadSnapshot {
             return Ok(None);
         };
         Ok(Some(RowAnnotation {
-            value: strict_input(&item.json)?,
+            value: decode(&item.json)?,
             links: item
                 .links
                 .iter()
@@ -78,9 +77,33 @@ impl read::ReadSnapshot {
     }
 }
 
+fn serialize<T: DisplayAnnotation>(value: &T) -> Result<String, RuntimeError> {
+    serde_json::to_string(value)
+        .map_err(|err| RuntimeError::InvalidValue(format!("行标记 {}：{err}", T::KEY)))
+}
+
+fn decode<T: DisplayAnnotation>(json: &str) -> Result<T, RuntimeError> {
+    let value = strict_input::<T>(json)?;
+    let saved = serialize(&value)?;
+    // The decoder may silently round an integer ID or drop a field inside
+    // a tagged enum. Check the original data before allowing even removal.
+    // Canonical notes need no second parse. Allow formatting and defaults.
+    if saved != json {
+        // The standard Value reader itself rounds integer literals outside
+        // i64/u64. Keep the same exact-number boundary as native commands.
+        let parse = |text: &str| {
+            metatorio_json::parse_native(text.strip_prefix('\u{feff}').unwrap_or(text))
+                .map_err(|e| RuntimeError::InvalidValue(format!("行标记 {}：{e}", T::KEY)))
+        };
+        check_setting_fields(&parse(json)?, &parse(&saved)?, T::KEY).map_err(|_| {
+            RuntimeError::InvalidValue(format!("行标记 {} 无法无损读取，请核对插件版本", T::KEY))
+        })?;
+    }
+    Ok(value)
+}
+
 fn encode<T: DisplayAnnotation>(value: &T) -> Result<String, RuntimeError> {
-    let json = serde_json::to_string(value)
-        .map_err(|err| RuntimeError::InvalidValue(format!("行标记 {}：{err}", T::KEY)))?;
+    let json = serialize(value)?;
     // In particular, serde_json can convert Some(NaN) to null, which a
     // decoder of Option<f64> would silently read back as None.
     if strict_input::<T>(&json)? != *value {
@@ -200,40 +223,12 @@ fn target(w: &World, scope: Entity) -> AnalysisScope {
     }
 }
 
-// The first occurrence has an O(1) lookup. Build an index only if an
-// annotation refers to a repeated leaf. Even a legacy file in which every
-// row has the same ID requires only one extra pass per project.
-fn repeated(w: &World, project: Entity) -> impl Iterator<Item = (Entity, AnnotationRow)> {
-    scopes(w, project).flat_map(move |scope| {
-        let mut counts = HashMap::new();
-        let target = target(w, scope);
-        nodes::<MechanicId>(w, scope).filter_map(move |row| {
-            let mechanic = *part::<MechanicId>(w, row);
-            if lookup(w, scope, mechanic).expect("row in scope").1 == row {
-                return None;
-            }
-            let occurrence = counts.entry(mechanic).or_insert(0);
-            *occurrence += 1;
-            Some((
-                row,
-                AnnotationRow {
-                    target,
-                    mechanic,
-                    occurrence: *occurrence,
-                },
-            ))
-        })
-    })
-}
-
 pub(super) fn load(w: &mut World, project: Entity, annotations: &[SavedRowAnnotation]) {
-    let others = OnceCell::<HashMap<AnnotationRow, Entity>>::new();
     let entity = |w: &World, row: AnnotationRow| {
+        // Occurrences are resolved at the file boundary, before mounting.
+        debug_assert_eq!(row.occurrence, 0);
         let scope = scope_id(w, project, row.target).expect("validated annotation scope");
-        if row.occurrence == 0 {
-            return lookup(w, scope, row.mechanic).expect("validated owner").1;
-        }
-        others.get_or_init(|| repeated(w, project).map(|(id, a)| (a, id)).collect())[&row]
+        lookup(w, scope, row.mechanic).expect("validated owner").1
     };
     for note in annotations {
         let row = entity(w, note.owner);
@@ -257,19 +252,13 @@ pub(super) fn save(w: &World, project: Entity) -> Vec<SavedRowAnnotation> {
     if !present(w) {
         return out;
     }
-    let others = OnceCell::<HashMap<Entity, AnnotationRow>>::new();
     let address = |row: Entity| {
         let mechanic = *w.get::<MechanicId>(row)?;
         let scope = part::<ChildOf>(w, row).0;
-        let first = lookup(w, scope, mechanic).expect("row in scope").1;
-        Some(if first == row {
-            AnnotationRow {
-                target: target(w, scope),
-                mechanic,
-                occurrence: 0,
-            }
-        } else {
-            others.get_or_init(|| repeated(w, project).collect())[&row]
+        Some(AnnotationRow {
+            target: target(w, scope),
+            mechanic,
+            occurrence: 0,
         })
     };
     let notes = w.reader::<RowAnnotations>();
