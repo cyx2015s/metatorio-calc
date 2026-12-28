@@ -1,9 +1,11 @@
 //! Production balances, target membership and external supplies.
 //! This adapter makes all boundary decisions before the numerical kernel runs.
+mod readout;
+use readout::Output;
+pub use readout::PreparedTargets;
+
 use crate::ports::{Port, Ports};
-use metatorio_solver::matrix::{
-    Bounds, ColumnId, ColumnRange, Matrix, Parameters, RowId, SparseRow,
-};
+use metatorio_solver::matrix::{Bounds, ColumnId, ColumnRange, Matrix, RowId, SparseRow};
 use metatorio_solver::{AIndexMap, AIndexSet, CompensatedSum, IndexKey, Sparse as Flow};
 use metatorio_solver::{Error, SolveReport};
 use std::time::Instant;
@@ -26,25 +28,6 @@ pub struct FlowSpec<I: IndexKey> {
 pub struct ProblemSize {
     pub variables: usize,
     pub constraints: usize,
-}
-
-/// Immutable matrix and result mapping for repeated target edits.
-#[derive(Debug)]
-pub struct PreparedTargets<I: IndexKey, R: IndexKey> {
-    parameters: Parameters,
-    flow_vars: ColumnRange,
-    flows: AIndexMap<R, FlowSpec<I>>,
-}
-impl<I: IndexKey, R: IndexKey> PreparedTargets<I, R> {
-    /// A miss asks the application to rebuild for full diagnostics.
-    pub fn resolve(
-        &self,
-        targets: &[f64],
-        session: &metatorio_solver::EditSession,
-    ) -> Option<ProductionSolution<I, R>> {
-        let point = self.parameters.solve(targets, Some(session)).ok()?;
-        decode_solution(point, self.flow_vars, &self.flows).ok()
-    }
 }
 
 /// Both primal flows and projected target prices may involve cancellation.
@@ -77,22 +60,29 @@ pub(crate) fn decode_solution<I: IndexKey, R: IndexKey>(
     flow_vars: ColumnRange,
     flows: &AIndexMap<R, FlowSpec<I>>,
 ) -> Result<ProductionSolution<I, R>, Error> {
+    project(sol, flow_vars, flows.keys(), |_, quantities| {
+        totals(flows.values().zip(quantities).flat_map(|(flow, &x)| {
+            flow.coefficients
+                .iter()
+                .map(move |(item, &c)| (item, c * x))
+        }))
+    })
+}
+
+fn project<'a, I: IndexKey, R: IndexKey + 'a>(
+    sol: metatorio_solver::LpSolution,
+    flow_vars: ColumnRange,
+    keys: impl ExactSizeIterator<Item = &'a R>,
+    read: impl FnOnce(&metatorio_solver::LpSolution, &[f64]) -> Result<Flow<I>, Error>,
+) -> Result<ProductionSolution<I, R>, Error> {
     let quantities = flow_vars
         .values(&sol)
-        .filter(|values| values.len() == flows.len())
+        .filter(|values| values.len() == keys.len())
         .ok_or(Error::Other(
             "point does not belong to this production model",
         ))?;
-    let prim = flows
-        .keys()
-        .cloned()
-        .zip(quantities.iter().copied())
-        .collect();
-    let sum = totals(flows.values().zip(quantities).flat_map(|(flow, &x)| {
-        flow.coefficients
-            .iter()
-            .map(move |(item, &c)| (item, c * x))
-    }))?;
+    let prim = keys.cloned().zip(quantities.iter().copied()).collect();
+    let sum = read(&sol, quantities)?;
     Ok(ProductionSolution::Solved {
         prim,
         sum,
@@ -468,9 +458,18 @@ where
     /// An indicator has no implicit balance. Unpriced missing inputs are a
     /// policy of the closed manual catalogue, never an LP presolve rule.
     pub(crate) fn assemble(&self, phase: impl Fn(&str, usize)) -> Result<Assembly<I>, Error> {
+        self.compile(phase, None)
+    }
+
+    fn compile(
+        &self,
+        phase: impl Fn(&str, usize),
+        mut outputs: Option<&mut Vec<(I, Output)>>,
+    ) -> Result<Assembly<I>, Error> {
         let ports = Ports::new(self)?;
         let mut matrix = Matrix::new();
         let mut rows = AIndexMap::<I, Balance>::default();
+        let mut early_zeros = AIndexMap::default();
         // Each immutable input map already owns the key → position index.
         // Build complete contiguous blocks in that same order, including
         // fixed and zero-coefficient columns.
@@ -482,6 +481,11 @@ where
             let column = matrix.column(bounds, spec.cost)?;
             for (item, &weight) in &spec.coefficients {
                 if weight == 0. {
+                    if outputs.is_some() && !rows.contains_key(item) {
+                        // It appears in the report before the next physical
+                        // row but must not create or reorder an LP constraint.
+                        early_zeros.entry(item).or_insert(rows.len());
+                    }
                     continue;
                 }
                 if let Some(r) = rows.get_mut(item) {
@@ -494,6 +498,10 @@ where
             }
         }
         let flow_vars = matrix.column_range(0..matrix.num_columns())?;
+        let physical_rows = rows.len();
+        if let Some(outputs) = &mut outputs {
+            outputs.reserve_exact(physical_rows);
+        }
         phase("variables-ready", flow_vars.len());
         for (item, &cost) in &self.sources {
             let id = matrix.column(Bounds::NONNEGATIVE, cost)?;
@@ -519,8 +527,8 @@ where
             &mut no_providers,
             &mut no_consumers,
         );
-        for (key, balance) in rows {
-            match ports.classify(&key) {
+        for (index, (key, balance)) in rows.into_iter().enumerate() {
+            let output = match ports.classify(&key) {
                 Port::Target(terms) => {
                     if let [(index, 1.)] = terms
                         && self.target[*index].coefficients.len() == 1
@@ -528,10 +536,12 @@ where
                         // A simple target is the balance itself. Only composite
                         // or overlapping targets need an additional weighted row.
                         expressions[*index] = balance.row;
-                        continue;
-                    }
-                    for &(index, weight) in terms {
-                        expressions[index].add_scaled(&balance.row, weight)?;
+                        Output::Target(*index)
+                    } else {
+                        for &(index, weight) in terms {
+                            expressions[index].add_scaled(&balance.row, weight)?;
+                        }
+                        Output::Other(balance.row)
                     }
                 }
                 Port::Material(bound)
@@ -540,10 +550,26 @@ where
                     balance
                         .directions
                         .check(&key, bound, &mut no_providers, &mut no_consumers);
-                    balances.insert(key, matrix.submit(bound, balance.row)?);
+                    let id = matrix.submit(bound, balance.row)?;
+                    if outputs.is_none() {
+                        balances.insert(key, id);
+                        continue;
+                    }
+                    Output::Stored(id)
                 }
-                Port::Indicator | Port::Material(_) => {}
+                Port::Indicator | Port::Material(_) => Output::Other(balance.row),
+            };
+            // A source-only or sink-only port has no physical flow to report.
+            if index < physical_rows
+                && let Some(outputs) = &mut outputs
+            {
+                outputs.push((key, output));
             }
+        }
+        if !early_zeros.is_empty()
+            && let Some(outputs) = outputs
+        {
+            readout::insert_zeros(outputs, early_zeros);
         }
         for (expr, t) in expressions.into_iter().zip(&self.target) {
             targets.push(matrix.submit(Bounds::fixed(t.constant), expr)?);
@@ -609,6 +635,7 @@ where
                 );
             }
         };
+        let mut outputs = prepared.is_some().then(Vec::new);
         let Assembly {
             matrix,
             flow_vars,
@@ -616,7 +643,7 @@ where
             no_providers,
             no_consumers,
             ..
-        } = match self.assemble(phase) {
+        } = match self.compile(phase, outputs.as_mut()) {
             Ok(model) => model,
             Err(error) => {
                 return ProductionSolution::NotSolved {
@@ -632,28 +659,21 @@ where
             variables: matrix.num_columns(),
             constraints: matrix.num_rows(),
         });
-        let mut template = None;
-        let solution = if prepared.is_some() {
-            matrix.parameters(self.solver, targets).and_then(|params| {
-                let rhs = self.target.iter().map(|t| t.constant).collect::<Vec<_>>();
-                let point = params.solve(&rhs, session)?;
-                template = Some(params);
-                Ok(point)
-            })
+        let result = if let (Some(slot), Some(outputs)) = (prepared, outputs) {
+            let rhs = self.target.iter().map(|t| t.constant).collect::<Vec<_>>();
+            PreparedTargets::new(matrix, targets, self.solver, flow_vars, self.flows, outputs)
+                .and_then(|template| {
+                    let result = template.solve(&rhs, session)?;
+                    *slot = Some(template);
+                    Ok(result)
+                })
         } else {
-            matrix.solve_for_edit(self.solver, session)
+            matrix
+                .solve_for_edit(self.solver, session)
+                .and_then(|sol| decode_solution(sol, flow_vars, &self.flows))
         };
-        match solution.and_then(|sol| decode_solution(sol, flow_vars, &self.flows)) {
-            Ok(result) => {
-                if let (Some(slot), Some(parameters)) = (prepared, template) {
-                    *slot = Some(PreparedTargets {
-                        parameters,
-                        flow_vars,
-                        flows: self.flows,
-                    });
-                }
-                result
-            }
+        match result {
+            Ok(result) => result,
             Err(err) => {
                 log::error!("求解器：求解失败，错误信息: {:?}", err);
                 let reason = FailureReason::from(&err);

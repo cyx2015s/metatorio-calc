@@ -78,6 +78,53 @@ fn captured_column_ranges_keep_their_origin_and_extent_when_the_table_grows() {
 }
 
 #[test]
+fn parameter_readouts_bind_original_row_signs_and_column_blocks() {
+    for solver in backends() {
+        let mut m = Matrix::new();
+        let a = m.column(B::fixed(1.), 0.).unwrap();
+        let x = m.column(B::NONNEGATIVE, 1.).unwrap();
+        let y = m.column(B::fixed(2.), 0.).unwrap();
+        let middle = m.column_range(1..2).unwrap();
+        let all = m.column_range(0..3).unwrap();
+        let empty = m.column_range(1..1).unwrap();
+        let target = m.row(B::fixed(2.), [(x, 1.)]).unwrap();
+        let mut forms = Vec::new();
+        for bound in [B::at_least(1.), B::at_most(9.), B::new(1., 9.)] {
+            let row = m.row(bound, [(y, 1.), (x, 2.), (a, -1.)]).unwrap();
+            forms.push(m.readout(row).unwrap());
+        }
+        let mut expr = m.sparse_row();
+        for (id, value) in [(x, 5.), (y, 1.), (x, -3.), (a, -1.)] {
+            expr.add(id, value).unwrap();
+        }
+        forms.push(m.readout_from_row(expr).unwrap());
+        let discarded = m.row(B::FREE, [(x, 1.)]).unwrap();
+        assert!(m.readout(discarded).is_err());
+
+        let mut other = Matrix::new();
+        let key = other.column(B::fixed(1.), 1.).unwrap();
+        let row = other.row(B::fixed(1.), [(key, 1.)]).unwrap();
+        let alien = other.readout(row).unwrap();
+        let wrong_empty = other.column_range(0..0).unwrap();
+        assert!(m.readout(row).is_err());
+        assert!(m.readout_from_row(other.sparse_row()).is_err());
+        let foreign = other.solve(solver).unwrap();
+        let p = m.parameters(solver, [target]).unwrap();
+        for rhs in [2., 3., 2.] {
+            let point = p.solve(&[rhs], None).unwrap();
+            for form in &forms {
+                near(p.contribution(form, middle, &point).unwrap(), 2. * rhs);
+                near(p.contribution(form, all, &point).unwrap(), 2. * rhs + 1.);
+                assert_eq!(p.contribution(form, empty, &point).unwrap(), 0.);
+                assert!(p.contribution(form, wrong_empty, &point).is_err());
+                assert!(p.contribution(form, empty, &foreign).is_err());
+            }
+            assert!(p.contribution(&alien, all, &point).is_err());
+        }
+    }
+}
+
+#[test]
 fn bounded_column_price_includes_its_upper_endpoint() {
     for solver in backends() {
         let mut m = Matrix::new();

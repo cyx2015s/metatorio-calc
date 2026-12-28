@@ -456,6 +456,21 @@ pub struct SparseRow {
     terms: Vec<(usize, f64)>,
 }
 
+/// A linear form for repeated observation on one parameterized matrix.
+/// A submitted row needs just its canonical position and sign. Separate
+/// terms are owned only for forms that are not individual constraints.
+#[derive(Debug)]
+pub struct RowReadout {
+    space: Space,
+    terms: ReadoutTerms,
+}
+
+#[derive(Debug)]
+enum ReadoutTerms {
+    Submitted { index: usize, negated: bool },
+    Independent(Vec<(usize, f64)>),
+}
+
 impl SparseRow {
     pub fn add(&mut self, column: ColumnId, weight: f64) -> Result<(), Error> {
         if self.space != column.space() {
@@ -514,6 +529,32 @@ impl Matrix {
         Ok(self.push_row(bounds, self.coalesce_row(row)?))
     }
 
+    /// Bind the original linear form, before any lower-bound negation.
+    /// Free rows are discarded on submission. Use [Self::readout_from_row]
+    /// instead if only a measurement, rather than a constraint, is needed.
+    pub fn readout(&self, id: RowId) -> Result<RowReadout, Error> {
+        if id.space() != self.space {
+            return Err(Error::Other("cannot observe a foreign LP row"));
+        }
+        let (index, negated) = match self.images[id.index()] {
+            Image::Same(i) | Image::Band(i) => (i, false),
+            Image::Negated(i) => (i, true),
+            Image::Free => return Err(Error::Other("free LP row was not retained")),
+        };
+        Ok(RowReadout {
+            space: self.space,
+            terms: ReadoutTerms::Submitted { index, negated },
+        })
+    }
+
+    /// Keep a sparse expression for observation without adding a constraint.
+    pub fn readout_from_row(&self, row: SparseRow) -> Result<RowReadout, Error> {
+        Ok(RowReadout {
+            space: self.space,
+            terms: ReadoutTerms::Independent(self.coalesce_row(row)?),
+        })
+    }
+
     /// Freeze a closed problem and select the exact equalities to vary.
     /// The order is caller-defined. It need not match the matrix order.
     pub fn parameters(
@@ -554,6 +595,43 @@ pub struct Parameters {
 }
 
 impl Parameters {
+    /// Evaluate only the terms in a selected block of columns, in original
+    /// row units. Neither external columns nor the RHS are implicitly added.
+    pub fn contribution(
+        &self,
+        form: &RowReadout,
+        columns: ColumnRange,
+        point: &LpSolution,
+    ) -> Result<f64, Error> {
+        if self.base.space != form.space
+            || self.base.space != columns.space
+            || columns.values(point).is_none()
+        {
+            return Err(Error::Other(
+                "row, block and point must belong to this matrix",
+            ));
+        }
+        let (terms, negated) = match &form.terms {
+            ReadoutTerms::Submitted { index, negated } => (&self.base.rows[*index].terms, *negated),
+            ReadoutTerms::Independent(terms) => (terms, false),
+        };
+        let mut sum = Sum::default();
+        for &(j, c) in terms {
+            // Both forms have been coalesced in ascending column order.
+            if j >= columns.end {
+                break;
+            }
+            if j >= columns.start {
+                sum.add((if negated { -c } else { c }) * point.values[j]);
+            }
+        }
+        let value = sum.value();
+        if !value.is_finite() {
+            return Err(Error::Other("non-finite LP row contribution"));
+        }
+        Ok(value)
+    }
+
     pub fn solve(&self, rhs: &[f64], _session: Option<&EditSession>) -> Result<LpSolution, Error> {
         if rhs.len() != self.selected.len() || rhs.iter().any(|v| !v.is_finite()) {
             return Err(Error::Other(

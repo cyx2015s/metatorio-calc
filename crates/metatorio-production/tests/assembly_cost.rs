@@ -2,7 +2,9 @@
 //!
 //! The counter belongs to this benchmark executable only. It measures Rust
 //! allocation requests, including the edit worker, counting each realloc at
-//! its requested size. It does not measure peak memory or native HiGHS heaps.
+//! its requested size. The template release measurement counts just the
+//! layouts freed during its drop, after the worker has edited its own copy.
+//! Neither measures peak memory or native HiGHS heaps.
 #![cfg(feature = "highs")]
 
 use metatorio_production::{BalanceModel, FlowSpec, TargetSpec, analysis::Model};
@@ -20,6 +22,7 @@ use std::{
 
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 static BYTES: AtomicUsize = AtomicUsize::new(0);
+static RELEASED: AtomicUsize = AtomicUsize::new(0);
 
 struct Counter;
 #[global_allocator]
@@ -34,6 +37,7 @@ unsafe impl GlobalAlloc for Counter {
         unsafe { System.alloc(layout) }
     }
     unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
+        RELEASED.fetch_add(layout.size(), Relaxed);
         unsafe { System.dealloc(p, layout) }
     }
     unsafe fn realloc(&self, p: *mut u8, layout: Layout, size: usize) -> *mut u8 {
@@ -144,6 +148,7 @@ fn repeated_target_edits() {
             },
         );
     }
+    let for_edits = data.clone();
     let model = measure("production", || Model::new(data).unwrap());
     let size = model.size();
     assert_eq!((size.variables, size.constraints), (N, PRODUCTS + 4));
@@ -153,4 +158,28 @@ fn repeated_target_edits() {
     let point = model.solve(None).unwrap();
     assert_eq!(metric.value(&point), PRODUCTS as f64);
     assert_eq!(point.cost, PRODUCTS as f64);
+    drop(model);
+
+    let session = EditSession::default();
+    let mut prepared = None;
+    let point = measure("production template", || {
+        for_edits.solve_and_prepare(Some(&session), |_| {}, Some(&mut prepared))
+    });
+    assert_eq!(point.get_cost(), Some(PRODUCTS as f64));
+    drop(point);
+    let prepared = prepared.unwrap();
+    let mut rhs = vec![1.; PRODUCTS];
+    for (i, amount) in [2., 3., 4., 1.].into_iter().enumerate() {
+        rhs[0] = amount;
+        let label = if i == 0 { "detach RHS" } else { "reuse RHS" };
+        let point = measure(label, || prepared.resolve(&rhs, &session).unwrap());
+        let expected = PRODUCTS as f64 + amount - 1.;
+        assert_eq!(point.get_cost(), Some(expected));
+        assert_eq!(point.get_sum_of(&0), Some(amount));
+        assert_eq!(point.get_sum_of(&(PRODUCTS + 4)), Some(4. * expected));
+    }
+    let before = RELEASED.load(Relaxed);
+    drop(prepared);
+    let freed = RELEASED.load(Relaxed) - before;
+    println!("drop production template: released_bytes={freed}");
 }

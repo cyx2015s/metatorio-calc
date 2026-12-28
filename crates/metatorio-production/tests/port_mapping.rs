@@ -326,6 +326,131 @@ fn mixed_ports_and_later_penalties_preserve_sparse_application_ids() {
             [(u64::MAX, 0.), (42, 1.), (0, target - 1.)],
         );
         near(sum["deliver"], target);
+        // These are physical quantities before the external transactions.
+        // Readback from a balanced row must not include the purchases/sale.
+        near(sum["ore"], -2.);
+        near(sum["fuel"], -3.);
+        near(sum["waste"], 1.);
         near(cost, 13. + 20. * (target - 1.));
+    }
+}
+
+#[test]
+fn warm_totals_keep_physical_order_zero_entries_and_unsubmitted_ports() {
+    let large = 2f64.powi(40);
+    let trace = 2f64.powi(-16);
+    let mut data = BalanceModel::new_simple(
+        [("a", 1.), ("b", 1.), ("c", 1.)].into_iter().collect(),
+        [
+            (
+                u64::MAX,
+                (
+                    [
+                        ("later", -0.),
+                        ("a", 1.),
+                        ("implicit", -3.),
+                        ("indicator", large),
+                        ("nil", 0.),
+                        ("ordinary", large),
+                    ]
+                    .into_iter()
+                    .collect(),
+                    1.,
+                ),
+            ),
+            (
+                0,
+                (
+                    [
+                        ("b", 1.),
+                        ("later", 5.),
+                        ("nil", -0.),
+                        ("indicator", trace),
+                        ("ordinary", trace),
+                    ]
+                    .into_iter()
+                    .collect(),
+                    2.,
+                ),
+            ),
+            (
+                42,
+                (
+                    [
+                        ("c", 1.),
+                        ("indicator", -large),
+                        ("ordinary", -large),
+                        ("grain", 1e-18),
+                        ("tail", 0.),
+                        ("tail-with-sale", -0.),
+                    ]
+                    .into_iter()
+                    .collect(),
+                    3.,
+                ),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    )
+    .with_solver(SOLVER)
+    .with_strict_source(false);
+    data.unconstrained.insert("indicator");
+    data.unconstrained.insert("grain");
+    // A single row may contain a zero weight, an overlap and a non-unit
+    // weight. Those equations cannot stand in for an individual item.
+    data.target[0].coefficients.insert("b", -0.5);
+    data.target[0].coefficients.insert("later", 0.);
+    data.target[0].constant = 0.5;
+    data.target[1].coefficients.insert("b", 2.);
+    data.target[1].constant = 2.;
+    data.sources.insert("outside-only", 3.);
+    data.sinks.insert("tail-with-sale", 3.);
+    data.sources.insert("a", 9.);
+    let session = EditSession::default();
+    let mut prepared = None;
+    let first = data
+        .clone()
+        .solve_and_prepare(Some(&session), |_| {}, Some(&mut prepared));
+    let template = prepared.unwrap();
+    let mut first = Some(first);
+    for q in [1., 2., 4., 1.] {
+        let rhs = [0.5 * q, 2. * q, q];
+        for (target, b) in data.target.iter_mut().zip(rhs) {
+            target.constant = b;
+        }
+        let warm = template.resolve(&rhs, &session).unwrap();
+        let cold = data.clone().solve();
+        for point in [cold, warm].into_iter().chain(first.take()) {
+            let ProductionSolution::Solved {
+                prim, sum, cost, ..
+            } = point
+            else {
+                panic!("{point:?}")
+            };
+            assert_eq!(cost, 6. * q);
+            assert_eq!(
+                prim.into_iter().collect::<Vec<_>>(),
+                [(u64::MAX, q), (0, q), (42, q)]
+            );
+            let entries: Vec<_> = sum.into_iter().map(|(k, v)| (k, v.to_bits())).collect();
+            assert_eq!(
+                entries,
+                [
+                    ("later", 5. * q),
+                    ("a", q),
+                    ("implicit", -3. * q),
+                    ("indicator", trace * q),
+                    ("nil", 0.),
+                    ("ordinary", trace * q),
+                    ("b", q),
+                    ("c", q),
+                    ("grain", 1e-18 * q),
+                    ("tail", 0.),
+                    ("tail-with-sale", 0.),
+                ]
+                .map(|(k, v)| (k, v.to_bits()))
+            );
+        }
     }
 }
