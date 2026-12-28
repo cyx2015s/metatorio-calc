@@ -87,10 +87,10 @@ impl CargoRoutes {
     }
 
     /// No mutation until the caller has applied its batch limit.
-    pub fn price_candidates(
+    pub(super) fn price_candidates(
         &self,
         duals: &AIndexMap<LocatedDualVar, f64>,
-        phase_one: bool,
+        objective: super::limits::Objective,
     ) -> Result<Vec<(LocatedMechanic, f64)>, String> {
         let mut winners = Vec::new();
         for (trigger, &pi) in duals {
@@ -110,10 +110,10 @@ impl CargoRoutes {
                         return Ok(());
                     }
                     let (terms, cost) = data.column(route, planet, item, mult, &self.costs)?;
-                    let cost = if phase_one { 0.0 } else { cost };
-                    let mut scale = 1.0 + cost.abs();
+                    let weighted = objective.factor * cost;
+                    let mut scale = 1.0 + weighted.abs();
                     let mut reduced = metatorio_solver::CompensatedSum::default();
-                    reduced.add(cost);
+                    reduced.add(weighted);
                     let mut owner = false;
                     for (key, coefficient) in terms {
                         let value = duals.get(&key).copied().unwrap_or(0.0) * coefficient;
@@ -132,7 +132,7 @@ impl CargoRoutes {
                     if !scale.is_finite() || !rc.is_finite() {
                         return Err("运输检验数溢出".into());
                     }
-                    if super::improves(rc, cost) {
+                    if super::improves(rc, objective.direct(cost)) {
                         let mechanic = route.mechanic(planet, item.clone());
                         winners.push((mechanic, rc / scale));
                     }
@@ -281,7 +281,9 @@ fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
     let big_a = LocatedDualVar::new(a.clone(), freight(2500.));
     let prices = [(big_a.clone(), -0.005)].into_iter().collect();
     for phase_one in [true, false] {
-        let winners = pool.price_candidates(&prices, phase_one).unwrap();
+        let winners = pool
+            .price_candidates(&prices, super::limits::Objective::uncapped(phase_one))
+            .unwrap();
         assert_eq!(winners.len(), 1);
         assert_eq!(winners[0].0, Route::Export.mechanic(&a, heavy.clone()));
     }
@@ -322,10 +324,12 @@ fn check_sparse_prices(
                 duals.insert(row.clone(), price * scale);
             }
         }
-        for phase_one in [false, true] {
-            let mut quotes = pool.price_candidates(&duals, phase_one).unwrap();
+        for (phase_one, shadow) in [(false, 0.), (true, 0.), (false, 0.25), (true, 2.)] {
+            let mut objective = super::limits::Objective::uncapped(phase_one);
+            objective.factor += shadow;
+            let mut quotes = pool.price_candidates(&duals, objective).unwrap();
             for (mechanic, flow, cost) in columns {
-                let cost = if phase_one { 0. } else { *cost };
+                let cost = if phase_one { 0. } else { *cost } + shadow * cost;
                 let mut scale = 1. + cost.abs();
                 let mut rc = cost;
                 for (row, &amount) in flow {

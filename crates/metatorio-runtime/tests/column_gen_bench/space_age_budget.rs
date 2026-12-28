@@ -44,6 +44,7 @@ fn document(n_caps: usize) -> AppDocument {
     let caps = [
         json!({"metric":"machines", "max":2}),
         json!({"metric":{"supply":orbit()}, "max":0.25}),
+        json!({"metric":"cost","max":60.35}),
     ];
     serde_json::from_value(json!({
         "projects":[{"id":P, "context_id":"space-age",
@@ -113,7 +114,7 @@ fn verify(rt: &Runtime, result: &UniverseSolveResult, n_caps: usize) -> f64 {
     let (plants, export, dropped, from_space, local_buy, optimum) = match n_caps {
         0 => (2.5 / 1.05, 2.5, 2.5, 0., 0., 940. / 21.),
         1 => (2., 2.1, 2.5, 0.4, 0., 50.),
-        2 => (2., 2.1, 2.35, 0.25, 0.15, 60.35),
+        2 | 3 => (2., 2.1, 2.35, 0.25, 0.15, 60.35),
         _ => unreachable!(),
     };
     let UniverseSolveStatus::Solved {
@@ -135,7 +136,7 @@ fn verify(rt: &Runtime, result: &UniverseSolveResult, n_caps: usize) -> f64 {
         document(n_caps).projects[0].universes[0].budgets.as_slice()
     );
     assert_eq!(result.report.budgets.len(), n_caps);
-    for (usage, cap) in result.report.budgets.iter().zip([2., 0.25]) {
+    for (usage, cap) in result.report.budgets.iter().zip([2., 0.25, 60.35]) {
         near(usage.value, cap);
         near(usage.charge, 0.);
         near(usage.excess, 0.);
@@ -319,6 +320,31 @@ fn compare_plans() {
             );
         }
     }
+    // All three prices have to be present during feasibility repair:
+    // the two trade legs, the machine load and external purchases are
+    // different classes of delayed or seed columns. Test both sides.
+    let mut tight = installed(&store, document(3));
+    let plan = tight.auto_plan_universe(P, U).unwrap();
+    near(verify(&tight, &plan, 3), previous);
+    assert!(
+        matches!(
+            plan.report.plan.as_ref().unwrap().method,
+            metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+        ),
+        "{:?}",
+        plan.report
+    );
+    let mut low = document(3);
+    low.projects[0].universes[0].budgets[2].max = Some(60.34);
+    let mut rt = installed(&store, low);
+    let rev = rt.state().revision();
+    let error = metatorio_runtime::Diagnostic::from(rt.auto_plan_universe(P, U).unwrap_err());
+    assert_eq!(
+        error.reason,
+        Some(metatorio_runtime::solve::FailureReason::Infeasible),
+        "{error:?}"
+    );
+    assert_eq!(rt.state().revision(), rev);
     // The flag alone cannot make a zero-load recycling plant necessary.
     // No active hand-built configuration is present in this empty table.
     let mut preserve = document(0);

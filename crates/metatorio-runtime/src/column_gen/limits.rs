@@ -4,7 +4,7 @@
 
 use super::{Activity, BalanceModel, Failure, HighsColumnGenMaster, PricingGroup};
 use crate::analysis::{
-    Budget,
+    Budget, Indicator,
     metrics::{Evaluator, Origin},
 };
 use crate::flow::FlowKey as Key;
@@ -16,7 +16,15 @@ use std::borrow::Cow;
 
 pub(super) fn check(budgets: &[Budget]) -> Result<(), &'static str> {
     for budget in budgets {
-        Evaluator::new(&budget.metric).needs_power_price()?;
+        // A floor can make an expensive route profitable with no
+        // material price to trigger it. The lazy route index is one-sided.
+        if budget.metric == Indicator::Cost {
+            if budget.min.is_some() {
+                return Err("成本下限预算需要完整候选模型");
+            }
+        } else {
+            Evaluator::new(&budget.metric).needs_power_price()?;
+        }
     }
     Ok(())
 }
@@ -36,6 +44,7 @@ pub(super) struct GroupRows<'a> {
     width: usize,
     coefficients: Vec<f64>,
     meters: Vec<Meter<'a>>,
+    ceilings: Vec<usize>,
 }
 
 struct Meter<'a> {
@@ -51,7 +60,57 @@ pub(super) struct Quote<'a, K> {
     pub phase: Phase,
 }
 
+/// In Phase I only the direct cost vanishes. The complete original
+/// cost still occurs in each active ceiling. Never let its shadow charge
+/// increase the tolerance used to certify a partial search.
+#[derive(Clone, Copy)]
+pub(super) struct Objective {
+    pub phase: Phase,
+    pub factor: f64,
+}
+
+impl Objective {
+    pub fn direct(&self, cost: f64) -> f64 {
+        if self.phase == Phase::Cost { cost } else { 0. }
+    }
+
+    #[cfg(test)]
+    pub fn uncapped(feasibility: bool) -> Self {
+        if feasibility {
+            Self {
+                phase: Phase::Feasibility,
+                factor: 0.,
+            }
+        } else {
+            Self {
+                phase: Phase::Cost,
+                factor: 1.,
+            }
+        }
+    }
+}
+
 impl<'b> GroupRows<'b> {
+    pub fn objective(&self, phase: Phase, duals: &[f64]) -> Result<Objective, String> {
+        if self.width != duals.len() {
+            return Err("预算对偶价格不完整".into());
+        }
+        let mut sum = CompensatedSum::default();
+        if phase == Phase::Cost {
+            sum.add(1.);
+        }
+        for &i in &self.ceilings {
+            sum.add(-duals[i]);
+        }
+        let factor = sum.value();
+        // A hard upper bound has nonpositive dual. A negative factor
+        // invalidates sparse route discovery, including zero-priced sites.
+        if !factor.is_finite() || factor < 0. {
+            return Err("成本上限的边际价格无法用于稀疏运输定价".into());
+        }
+        Ok(Objective { phase, factor })
+    }
+
     /// Bind only the family-constant part up front. The same evaluator
     /// supplies the true coefficients for seeds and admitted loadouts.
     pub fn compile<'a, K: Key, V: IndexKey + Copy>(
@@ -64,9 +123,11 @@ impl<'b> GroupRows<'b> {
             return Ok((vec![], Self::default()));
         }
         let mut meters = Vec::new();
+        let mut ceilings = Vec::new();
         Budget::validate_all(budgets).map_err(|e| e.to_string())?;
         seed.sources
             .values()
+            .chain(seed.sinks.values())
             .chain(seed.flows.values().map(|s| &s.cost))
             .copied()
             .try_for_each(check_price)?;
@@ -84,6 +145,24 @@ impl<'b> GroupRows<'b> {
                 .metric
                 .check_supplies(&seed.sources)
                 .map_err(|e| e.to_string())?;
+            // A ceiling is one copy of the original objective in
+            // native units. The master also includes every paid slack
+            // and delayed column. No dense copies of those costs here.
+            if budget.metric == Indicator::Cost {
+                if budget.min.is_some() {
+                    return Err("成本下限预算需要完整候选模型".into());
+                }
+                if let Some(max) = budget.max {
+                    check_price(max)?;
+                }
+                ceilings.push(i);
+                rows.push(SideRow {
+                    max: budget.max,
+                    cost_weight: 1.,
+                    ..Default::default()
+                });
+                continue;
+            }
             let evaluator = Evaluator::new(&budget.metric);
             let metered = evaluator.needs_power_price()?;
             let mut activities = Flow::default();
@@ -165,6 +244,7 @@ impl<'b> GroupRows<'b> {
                 penalty,
                 activities,
                 supplies,
+                cost_weight: 0.,
             });
         }
         Ok((
@@ -173,6 +253,7 @@ impl<'b> GroupRows<'b> {
                 width,
                 coefficients,
                 meters,
+                ceilings,
             },
         ))
     }
@@ -237,7 +318,7 @@ impl<'b> GroupRows<'b> {
     ) -> Result<(), Failure<K>> {
         let mut side =
             Cow::Borrowed(&self.coefficients[group * self.width..(group + 1) * self.width]);
-        if !self.meters.is_empty() {
+        if !self.meters.is_empty() || !self.ceilings.is_empty() {
             for meter in &self.meters {
                 side.to_mut()[meter.row] = meter.scale
                     * meter
@@ -252,6 +333,9 @@ impl<'b> GroupRows<'b> {
             };
             let mut rc = CompensatedSum::default();
             rc.add(cost);
+            for &i in &self.ceilings {
+                rc.add(-quote.side[i] * spec.cost);
+            }
             for (key, &value) in &spec.coefficients {
                 if let Some(&price) = quote.material.get(key) {
                     rc.add(-value * price);
@@ -265,7 +349,7 @@ impl<'b> GroupRows<'b> {
             // the *full* cost could incorrectly reject a real improvement.
             if !rc.value().is_finite() || rc.value() >= 0. {
                 return Err(Failure::unsupported(
-                    "用电预算检验数在实际生产列上未通过复核".into(),
+                    "预算检验数在实际生产列上未通过复核".into(),
                 ));
             }
         }

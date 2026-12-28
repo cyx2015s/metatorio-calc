@@ -22,6 +22,24 @@ pub struct SideRow<I: IndexKey, F: IndexKey> {
     pub penalty: Option<f64>,
     pub activities: Flow<F>,
     pub supplies: Flow<I>,
+    /// Add this multiple of the complete Phase II objective to the explicit
+    /// coefficients. Includes disposals, subsequent activities and every paid
+    /// shortfall or excess, including this row's own if it is soft. The row
+    /// also constrains Phase I, whose artificial variables are not trades.
+    pub cost_weight: f64,
+}
+
+impl<I: IndexKey, F: IndexKey> Default for SideRow<I, F> {
+    fn default() -> Self {
+        Self {
+            min: None,
+            max: None,
+            penalty: None,
+            activities: Flow::default(),
+            supplies: Flow::default(),
+            cost_weight: 0.,
+        }
+    }
 }
 
 fn representable(value: f64) -> bool {
@@ -38,6 +56,45 @@ const BALANCE: RowOptions = RowOptions {
 struct MasterLimit {
     row: RowId,
     unit: f64,
+}
+
+/// Emit each slack once. Declare all rows before these columns so even
+/// the first constraint can include penalties from the last one.
+fn slacks<I: IndexKey, F: IndexKey>(
+    limits: &[SideRow<I, F>],
+) -> impl Iterator<Item = (usize, f64, f64)> + '_ {
+    limits.iter().enumerate().flat_map(|(i, limit)| {
+        limit.penalty.into_iter().flat_map(move |price| {
+            limit
+                .min
+                .map(|_| (i, price, 1.))
+                .into_iter()
+                .chain(limit.max.map(|_| (i, price, -1.)))
+        })
+    })
+}
+
+/// The restricted matrix coalesces repeated row IDs in original units.
+/// Keep the projection sparse: an unrelated soft row must not visit every
+/// other limit to add its two slack columns.
+fn include_cost(
+    terms: &mut Vec<(RowId, f64)>,
+    weights: &[(RowId, f64)],
+    cost: f64,
+) -> Result<(), ResolutionError> {
+    if cost != 0. {
+        for &(row, weight) in weights {
+            let coefficient = weight * cost;
+            if !coefficient.is_finite() || coefficient == 0. {
+                return Err(ResolutionError::Str(format!(
+                    "row {}: objective coefficient {weight} × {cost} outside floating point range",
+                    row.index(),
+                )));
+            }
+            terms.push((row, coefficient));
+        }
+    }
+    Ok(())
 }
 
 /// 主问题一次 Phase II 求解后的状态。
@@ -100,6 +157,7 @@ where
     item_to_row: AIndexMap<I, RowId>,
     target_rows: Vec<RowId>,
     side_rows: Vec<MasterLimit>,
+    cost_rows: Vec<(RowId, f64)>,
     /// 超额、来源和汇列在前，机制流列按加入顺序紧随其后。
     flow_ids: AIndexSet<F>,
 }
@@ -182,6 +240,7 @@ where
             )?);
         }
         let mut side_rows = Vec::with_capacity(limits.len());
+        let mut cost_rows = Vec::new();
         let scale = RowUnits::new(
             data.target
                 .iter()
@@ -189,12 +248,13 @@ where
                 .chain(data.flows.values().filter_map(|f| f.fixed))
                 .chain(limits.iter().flat_map(|r| r.min.into_iter().chain(r.max))),
         );
-        for limit in limits {
+        for (i, limit) in limits.iter().enumerate() {
             let bounds = Bounds::new(
                 limit.min.unwrap_or(f64::NEG_INFINITY),
                 limit.max.unwrap_or(f64::INFINITY),
             );
             if (limit.min.is_none() && limit.max.is_none())
+                || !limit.cost_weight.is_finite()
                 || limit.penalty.is_some_and(|p| !p.is_finite() || p <= 0.)
                 || limit
                     .min
@@ -214,15 +274,35 @@ where
                     "invalid side row or unrepresentable coefficient",
                 ));
             }
-            let unit = scale.suggest(
-                bounds,
-                limit
-                    .activities
-                    .values()
-                    .chain(limit.supplies.values())
-                    .copied()
-                    .chain(limit.penalty.map(|_| 1.)),
-            );
+            let weight = limit.cost_weight;
+            let unit = if weight == 0. {
+                scale.suggest(
+                    bounds,
+                    limit
+                        .activities
+                        .values()
+                        .chain(limit.supplies.values())
+                        .copied()
+                        .chain(limit.penalty.map(|_| 1.)),
+                )
+            } else {
+                // Only visited if the endpoints require binary rescaling.
+                // Use the combined coefficients, including near cancellations.
+                let activities = data.flows.iter().map(|(k, f)| {
+                    limit.activities.get(k).copied().unwrap_or_default() + weight * f.cost
+                });
+                let purchases = data
+                    .sources
+                    .iter()
+                    .map(|(k, &p)| limit.supplies.get(k).copied().unwrap_or_default() + weight * p);
+                let disposals = data.sinks.values().map(|&p| weight * p);
+                let paid =
+                    slacks(limits).map(|(j, p, sign)| weight * p + if i == j { sign } else { 0. });
+                scale.suggest(
+                    bounds,
+                    activities.chain(purchases).chain(disposals).chain(paid),
+                )
+            };
             let row = problem.add_row_with(
                 bounds,
                 RowOptions {
@@ -231,19 +311,19 @@ where
                     retain_relief: true,
                 },
             )?;
-            if let Some(price) = limit.penalty {
-                // lo <= activity + shortfall - excess <= hi. At positive
-                // prices the two nonnegative variables never need to coexist.
-                // They are ordinary columns (free in Phase I), so they bound
-                // the signed row price without owning production IDs.
-                if limit.min.is_some() {
-                    problem.add_column(Bounds::NONNEGATIVE, price, [(row, 1.)])?;
-                }
-                if limit.max.is_some() {
-                    problem.add_column(Bounds::NONNEGATIVE, price, [(row, -1.)])?;
-                }
+            if weight != 0. {
+                cost_rows.push((row, weight));
             }
             side_rows.push(MasterLimit { row, unit });
+        }
+        // lo <= activity + shortfall - excess <= hi. They are ordinary
+        // columns (free in Phase I) without production IDs.
+        let mut terms = Vec::new();
+        for (i, price, sign) in slacks(limits) {
+            terms.clear();
+            terms.push((side_rows[i].row, sign));
+            include_cost(&mut terms, &cost_rows, price)?;
+            problem.add_column(Bounds::NONNEGATIVE, price, terms.iter().copied())?;
         }
         let mut master = Self {
             problem,
@@ -254,6 +334,7 @@ where
             item_to_row,
             target_rows,
             side_rows,
+            cost_rows,
             flow_ids: AIndexSet::default(),
         };
         for (item, &cost) in &data.sources {
@@ -358,7 +439,9 @@ where
                 "duplicate restricted production flow {id:?}"
             )));
         }
-        let mut terms = Vec::with_capacity(coefficients.size_hint().0 + self.side_rows.len());
+        let mut terms = Vec::with_capacity(
+            coefficients.size_hint().0 + self.side_rows.len() + self.cost_rows.len(),
+        );
         let mut additions = Vec::new();
         let mut items = Vec::new();
         let mut surplus = Vec::new();
@@ -373,6 +456,7 @@ where
             }
         }
         terms.extend(self.side_rows.iter().zip(side).map(|(l, c)| (l.row, c)));
+        include_cost(&mut terms, &self.cost_rows, cost)?;
         let first = self.problem.num_rows();
         self.problem
             .add_column_with_rows(bounds, cost, terms, &additions)?;
@@ -445,7 +529,8 @@ where
         self.add_flow_with_side_rows(flow_id, coefficients, cost, &[])
     }
 
-    /// Validate the entire row vector before changing the restricted master.
+    /// Supply only the explicit part of each independent row in declaration
+    /// order. The master adds `cost_weight * cost` before admitting the column.
     pub fn add_flow_with_side_rows(
         &mut self,
         flow_id: F,
@@ -651,6 +736,7 @@ mod tests {
             for sign in [1., -1.] {
                 for activities in [Flow::default(), Flow::from_iter([(0, 1.), (1, -1.)])] {
                     let row = SideRow {
+                        cost_weight: 0.,
                         min: (sign > 0.).then_some(rhs),
                         max: (sign < 0.).then_some(-rhs),
                         penalty: None,
@@ -716,6 +802,7 @@ mod tests {
         .with_sources(Flow::from_iter([("ore", 1.)]));
         let rows = [
             SideRow {
+                cost_weight: 0.,
                 min: Some(1.),
                 max: None,
                 penalty: None,
@@ -723,6 +810,7 @@ mod tests {
                 supplies: Flow::default(),
             },
             SideRow {
+                cost_weight: 0.,
                 min: None,
                 max: Some(1.5),
                 penalty: None,
@@ -777,6 +865,7 @@ mod tests {
         .with_strict_source(true);
         for sign in [1., -1.] {
             let row = SideRow {
+                cost_weight: 0.,
                 min: Some(sign),
                 max: Some(sign),
                 penalty: Some(3.),
@@ -832,6 +921,7 @@ mod tests {
             .with_strict_source(true);
         for price in [0., -1., f64::NAN, f64::INFINITY] {
             let row = SideRow {
+                cost_weight: 0.,
                 min: None,
                 max: Some(1.),
                 penalty: Some(price),
@@ -851,6 +941,7 @@ mod tests {
         )
         .with_strict_source(true);
         let rows = [SideRow {
+            cost_weight: 0.,
             min: Some(required),
             max: None,
             penalty: None,
@@ -897,6 +988,7 @@ mod tests {
         let data = BalanceModel::new_simple(Flow::<usize>::default(), AIndexMap::default())
             .with_strict_source(true);
         let rows = [SideRow {
+            cost_weight: 0.,
             min: None,
             max: Some(-2.),
             penalty: None,

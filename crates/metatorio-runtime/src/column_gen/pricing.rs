@@ -639,11 +639,12 @@ fn separate_item_flows(inputs: &[(DualVar, f64)], outputs: &[RecipeItemOut]) -> 
 
 // Capture cancellation on the initiating thread. Rayon workers have their
 // own thread-local scopes and must never interpret a partial scan as optimal.
+use super::limits::Objective;
 struct Prices<'a> {
     ctx: &'a Context<'a>,
     costs: &'a crate::document::OrbitalTransportCosts,
     duals: &'a AIndexMap<DualVar, f64>,
-    phase_one: bool,
+    objective: Objective,
     cancellation: Option<control::CancellationToken>,
 }
 
@@ -652,13 +653,13 @@ impl<'a> Prices<'a> {
         ctx: &'a Context<'a>,
         costs: &'a crate::document::OrbitalTransportCosts,
         duals: &'a AIndexMap<DualVar, f64>,
-        phase_one: bool,
+        objective: Objective,
     ) -> Self {
         Self {
             ctx,
             costs,
             duals,
-            phase_one,
+            objective,
             cancellation: control::current_token(),
         }
     }
@@ -725,13 +726,9 @@ fn scan_recipe_prices(
             power.add(term);
         }
     }
-    let base_cost = if prices.phase_one {
-        0.
-    } else {
-        fast.fixed_cost
-    };
+    let base_cost = prices.objective.direct(fast.fixed_cost);
     let mut fixed = Dot::default();
-    fixed.add(base_cost);
+    fixed.add(prices.objective.factor * fast.fixed_cost);
     fixed.add(adjustment);
     fixed.add(pi(&DualVar::Heat) * fast.heating_watts);
     fixed.add(pi(&DualVar::Electricity) * fast.fixed_watts);
@@ -940,10 +937,11 @@ fn price_expanded(
     let Some((flow, full_cost)) = column else {
         return;
     };
-    let base_cost = if prices.phase_one { 0.0 } else { *full_cost };
-    let cost = base_cost + adjustment;
+    let base_cost = prices.objective.direct(*full_cost);
+    let weighted = prices.objective.factor * *full_cost;
+    let cost = weighted + adjustment;
     let mut reduced = metatorio_solver::CompensatedSum::default();
-    reduced.add(base_cost);
+    reduced.add(weighted);
     reduced.add(adjustment);
     let mut abs_dot = 0.0;
     for (k, &v) in flow {
@@ -1043,11 +1041,7 @@ fn scan_prices(
     // For disjoint item inputs/outputs, sum |net flow| is linear. Charge
     // inputs and discount outputs, including qualities with zero dual.
     // Catalysts and other returns need the exact net flow after expansion.
-    let penalty = if prices.phase_one {
-        0.0
-    } else {
-        prices.costs.item_flow_penalty_per_sec.max(0.0)
-    };
+    let penalty = prices.objective.factor * prices.costs.item_flow_penalty_per_sec.max(0.0);
     match group.scalable_recipe() {
         Some(fast) => scan_recipe_prices(group, fast, prices, penalty, adjustment, consider),
         None => scan_expanded_prices(group, prices, adjustment, consider),
@@ -1069,7 +1063,7 @@ pub(super) fn price_all_groups(
         ctx,
         costs,
         duals,
-        phase1_zero_cost,
+        Objective::uncapped(phase1_zero_cost),
         adjustments,
     )
 }

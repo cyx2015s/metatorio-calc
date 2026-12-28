@@ -11,10 +11,19 @@ use metatorio_runtime::{
 };
 use serde_json::json;
 
+/// Exercise the assembled LP with exact effect compression. An upper
+/// bound on cost no longer forces this path, so pin it independently.
+pub(super) fn disable_pricing(rt: &mut Runtime) {
+    let mut games = rt.games().clone();
+    games
+        .set_preference("factorio", "pricing", metatorio_games::Preference::Disabled)
+        .unwrap();
+    rt.install_games(games).unwrap();
+}
+
 pub(super) fn with_cap_and_universe(doc: &mut AppDocument, cap: f64) {
     let p = &mut doc.projects[0];
     let f = &mut p.factories[0];
-    // Neither CG implementation currently handles a total cost row.
     f.budgets = vec![Budget {
         metric: Indicator::Cost,
         min: None,
@@ -131,6 +140,7 @@ fn exact_aliases_survive_disabled_rows_budgets_and_frontier_witnesses() {
         let factory = |mode: PlanMode| {
             let mut rt = Runtime::from_document(d.clone()).unwrap();
             mode.install(&mut rt);
+            disable_pricing(&mut rt);
             rt.install_context("bench".into(), store.clone()).unwrap();
             let result = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
             let SolveStatus::Solved { cost, .. } = result.status else {
@@ -142,7 +152,16 @@ fn exact_aliases_survive_disabled_rows_budgets_and_frontier_witnesses() {
             let m = row.local().unwrap().modules.unwrap();
             assert_eq!(m.modules.len(), S);
             assert!(m.modules.iter().any(|v| v.id == "a"));
-            (cost, result.report.plan.as_ref().unwrap().candidates)
+            let plan = result.report.plan.as_ref().unwrap();
+            use metatorio_runtime::solve::PlanMethod;
+            assert_eq!(
+                plan.method,
+                match mode {
+                    PlanMode::Optimized => PlanMethod::Compact,
+                    PlanMode::Physical => PlanMethod::Enumerated,
+                }
+            );
+            (cost, plan.candidates)
         };
         let (cost, compressed) = factory(PlanMode::Optimized);
         let (raw, physical) = factory(PlanMode::Physical);
@@ -150,6 +169,7 @@ fn exact_aliases_survive_disabled_rows_budgets_and_frontier_witnesses() {
         assert_eq!(physical - compressed, (S + 1) * (S + 2) / 2 - 1 - (S + 1));
 
         let mut rt = Runtime::from_document(d).unwrap();
+        disable_pricing(&mut rt);
         rt.install_context("bench".into(), store).unwrap();
         frontier(&rt, AnalysisScope::Factory(FactoryId(2)), 1., S);
         frontier(&rt, AnalysisScope::Universe(UniverseId(3)), 1., S);
@@ -197,6 +217,7 @@ fn lazy_ranges_keep_the_interior_optimum_and_manual_ids() {
         .into();
         with_cap_and_universe(&mut d, 1.01);
         let mut rt = Runtime::from_document(d).unwrap();
+        disable_pricing(&mut rt);
         rt.install_context("bench".into(), PrototypeStore::load(&data).unwrap())
             .unwrap();
         let result = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
@@ -300,6 +321,7 @@ fn zero_load_temperature_witness_has_the_actual_modules_after_apply() {
                 );
                 run.apply(&mut rt, 0).unwrap();
             } else {
+                disable_pricing(&mut rt);
                 let result = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
                 assert_eq!(result.report.conversion_witnesses, Some(1));
             }
@@ -380,6 +402,9 @@ fn more_than_usize_loads_can_still_have_a_small_exact_solution() {
                 doc.projects[0].universes[0].budgets.clear();
             }
             let mut rt = Runtime::from_document(doc).unwrap();
+            if budget {
+                disable_pricing(&mut rt);
+            }
             rt.install_context("bench".into(), store.clone()).unwrap();
             let result = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
             assert!(matches!(result.status,SolveStatus::Solved{cost,..} if (cost-1.).abs()<1e-8));

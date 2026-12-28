@@ -82,7 +82,12 @@ fn no_cache_has_the_same_physical_columns_and_prices_in_both_phases() {
             replay.added.clear();
         }
         for phase in [false, true] {
-            let prices = Prices::new(&ctx, &costs, &duals, phase);
+            let prices = Prices::new(
+                &ctx,
+                &costs,
+                &duals,
+                crate::column_gen::limits::Objective::uncapped(phase),
+            );
             let mut actual = Vec::new();
             scan_prices(group, &prices, -1., |idx, price, _, _| {
                 actual.push((idx, price))
@@ -245,7 +250,14 @@ fn million_loadouts_price_the_last_mixed_fill_and_cancel_promptly() {
     assert_eq!(winner_config.module_config.modules[29].id, "m1");
     group.mark_added(*winner);
     let token = control::CancellationToken::default();
-    let prices = token.scope(|| Prices::new(&ctx, &costs, &duals, true));
+    let prices = token.scope(|| {
+        Prices::new(
+            &ctx,
+            &costs,
+            &duals,
+            crate::column_gen::limits::Objective::uncapped(true),
+        )
+    });
     let mut visits = 0;
     scan_prices(&group, &prices, 0., |_, _, _, _| {
         visits += 1;
@@ -322,7 +334,12 @@ fn rounded_prefix_aliases_cannot_erase_an_upgrade_after_cancellation() {
         assert_eq!(g.replay.is_some(), cache == 0);
         g.defer_seed();
         for phase_one in [true, false] {
-            let prices = Prices::new(&ctx, &costs, &duals, phase_one);
+            let prices = Prices::new(
+                &ctx,
+                &costs,
+                &duals,
+                crate::column_gen::limits::Objective::uncapped(phase_one),
+            );
             let mut fast = vec![];
             let mut full = vec![];
             scan_prices(&g, &prices, 0., |i, rc, _, _| fast.push((i, rc)));

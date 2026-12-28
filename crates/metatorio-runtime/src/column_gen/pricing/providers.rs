@@ -29,7 +29,8 @@ pub struct Proposal<'a> {
     /// Combined effect when available. In particular, replayed mining
     /// configurations can require the full mechanic instead.
     pub effect: Option<Effect>,
-    /// Add this signed, family-constant contribution to cost - price · production.
+    /// Add this family-constant term to
+    /// [Round::cost_factor] × physical cost − [Round::prices] · production.
     /// The load-dependent portion is already included in [Round::prices].
     /// It applies in both phases, even if all local material prices are zero.
     pub budget_adjustment: f64,
@@ -98,11 +99,14 @@ pub enum Scan {
 
 impl Round<'_> {
     pub fn phase(&self) -> Phase {
-        if self.prices.phase_one {
-            Phase::Feasibility
-        } else {
-            Phase::Cost
-        }
+        self.prices.objective.phase
+    }
+
+    /// Multiply the entire native price (including any item throughput
+    /// charge) by this factor. A hard cost cap can charge a column even
+    /// when searching for feasibility. scan() already includes the factor.
+    pub fn cost_factor(&self) -> f64 {
+        self.prices.objective.factor
     }
 
     pub fn context(&self) -> &Context<'_> {
@@ -285,7 +289,7 @@ pub(in crate::column_gen) fn price_using(
     ctx: &Context,
     costs: &OrbitalTransportCosts,
     duals: &AIndexMap<DualVar, f64>,
-    phase1_zero_cost: bool,
+    objective: super::Objective,
     adjustments: &[f64],
 ) -> Result<Vec<(usize, usize, f64)>, String> {
     if !adjustments.is_empty() && adjustments.len() != groups.len() {
@@ -293,7 +297,7 @@ pub(in crate::column_gen) fn price_using(
     }
     let round = Round {
         groups,
-        prices: Prices::new(ctx, costs, duals, phase1_zero_cost),
+        prices: Prices::new(ctx, costs, duals, objective),
         adjustments,
         coverage: (0..groups.len()).map(|_| AtomicU8::new(0)).collect(),
     };

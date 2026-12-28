@@ -21,6 +21,8 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+#[path = "pricing_extensions/budget_proof.rs"]
+mod budget_proof;
 #[path = "pricing_extensions/machine_rank.rs"]
 mod machine_rank;
 #[path = "pricing_extensions/planning.rs"]
@@ -76,11 +78,15 @@ impl Algorithm for First {
 }
 
 fn custom(pricer: Arc<dyn Algorithm>) -> Games {
+    custom_with(Arc::new(Compact), pricer)
+}
+
+fn custom_with(candidates: Arc<dyn Generator>, pricer: Arc<dyn Algorithm>) -> Games {
     let mut app = App::new();
     // Providers can be installed before contracts. Neither standard
     // implementation is installed in this host.
     app.provide::<Provider>(
-        Provider::new::<Candidates>("mini", "Mini", "Compact", Arc::new(Compact)).preferred(),
+        Provider::new::<Candidates>("mini", "Mini", "Compact", candidates).preferred(),
     );
     app.provide::<Provider>(Provider::new::<Pricing>("other", "Other", "Test", pricer).preferred());
     factorio::install_game(&mut app);
@@ -500,7 +506,7 @@ fn third_party_can_propose_only_the_full_speed_load_from_an_independent_formula(
                 .get(&DualVar::Item("plate".into()))
                 .copied()
                 .unwrap_or_default();
-            let cost = if round.phase() == Phase::Cost { 1. } else { 0. };
+            let cost = round.cost_factor();
             let mut selected = Vec::new();
             for family in 0..round.family_count() {
                 let mut predicted = None;

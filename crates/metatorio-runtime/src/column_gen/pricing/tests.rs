@@ -136,7 +136,12 @@ fn ranged_catalyst_gross_ports_net_column_and_pricing_match_hand_calculation() {
         }
         let costs = OrbitalTransportCosts::default();
         let duals = [(extract, 1.)].into_iter().collect();
-        let prices = Prices::new(&ctx, &costs, &duals, true);
+        let prices = Prices::new(
+            &ctx,
+            &costs,
+            &duals,
+            crate::column_gen::limits::Objective::uncapped(true),
+        );
         let mut quotes = vec![];
         scan_prices(group, &prices, 0., |i, rc, _, _| quotes.push((i, rc)));
         assert_eq!(quotes.len(), 1);
@@ -204,7 +209,12 @@ fn cancellations_must_not_hide_the_only_improving_column() {
         .into_iter()
         .collect();
         for phase_one in [false, true] {
-            let prices = Prices::new(&ctx, &costs, &duals, phase_one);
+            let prices = Prices::new(
+                &ctx,
+                &costs,
+                &duals,
+                crate::column_gen::limits::Objective::uncapped(phase_one),
+            );
             let expected = if phase_one { -2. } else { -1. };
             let mut oracle = vec![];
             scan_expanded_prices(&group, &prices, 0., |i, rc, _, _| oracle.push((i, rc)));
@@ -231,7 +241,12 @@ fn cancellations_must_not_hide_the_only_improving_column() {
     let credit = -2048. * big;
     for (price, expected) in [(-0.75, -0.5), (-0.25, 0.5)] {
         let duals = [(a.clone(), big), (b.clone(), price)].into_iter().collect();
-        let prices = Prices::new(&ctx, &costs, &duals, false);
+        let prices = Prices::new(
+            &ctx,
+            &costs,
+            &duals,
+            crate::column_gen::limits::Objective::uncapped(false),
+        );
         let mut quotes = vec![];
         scan_prices(&group, &prices, credit, |i, rc, _, _| quotes.push((i, rc)));
         assert_eq!(quotes, [(1, expected)]);
@@ -411,7 +426,12 @@ fn a_downgraded_output_can_be_the_only_priced_provider() {
     let upper = DualVar::Item(IdWithQuality::new("plate", "epic"));
     let costs = OrbitalTransportCosts::default();
     let duals = [(target.clone(), 1000.)].into_iter().collect();
-    let prices = Prices::new(&ctx, &costs, &duals, true);
+    let prices = Prices::new(
+        &ctx,
+        &costs,
+        &duals,
+        crate::column_gen::limits::Objective::uncapped(true),
+    );
     let mut quoted = vec![None; group.combos.len()];
     scan_prices(&group, &prices, 0., |i, rc, _, _| quoted[i] = Some(rc));
     let mut downgrades = false;
@@ -484,7 +504,12 @@ fn fuels_share_module_templates_but_never_column_identity_or_prices() {
         let duals = [(spent.clone(), 13.), (mist.clone(), 4.), (fuel, -1.)]
             .into_iter()
             .collect();
-        let prices = Prices::new(&ctx, &costs, &duals, true);
+        let prices = Prices::new(
+            &ctx,
+            &costs,
+            &duals,
+            crate::column_gen::limits::Objective::uncapped(true),
+        );
         let mut empty = None;
         scan_prices(group, &prices, 0., |i, rc, _, _| {
             if i == 0 {
@@ -584,7 +609,14 @@ fn worker_observes_cancellation_and_no_partial_scan_is_accepted() {
     let costs = OrbitalTransportCosts::default();
     let duals = [(item_var("plate"), 1e6)].into_iter().collect();
     let token = control::CancellationToken::default();
-    let prices = token.scope(|| Prices::new(&ctx, &costs, &duals, false));
+    let prices = token.scope(|| {
+        Prices::new(
+            &ctx,
+            &costs,
+            &duals,
+            crate::column_gen::limits::Objective::uncapped(false),
+        )
+    });
     let group = groups.iter_mut().find(|g| g.machine.id == "grid").unwrap();
     group.combos = vec![group.combos[0].clone(); 4096].into();
     group.added = vec![false; group.combos.len()];
@@ -651,12 +683,17 @@ fn reduced_costs_match_direct_matrix_products_in_both_phases() {
                             _ => ((index * 43 + sample * 7) % 17) as f64 - 8.,
                         };
                 }
-                for (phase_one, adjustment) in [true, false]
-                    .into_iter()
-                    .flat_map(|phase| [0., -7., 3.].map(|delta| (phase, delta)))
+                for (phase_one, shadow, adjustment) in
+                    [(true, 0.), (false, 0.), (true, 1.75), (false, 0.25)]
+                        .into_iter()
+                        .flat_map(|(phase, shadow)| {
+                            [0., -7., 3.].map(|delta| (phase, shadow, delta))
+                        })
                 {
                     let mut quotes = vec![None; vars.len()];
-                    let prices = Prices::new(&ctx, &costs, &duals, phase_one);
+                    let mut objective = Objective::uncapped(phase_one);
+                    objective.factor += shadow;
+                    let prices = Prices::new(&ctx, &costs, &duals, objective);
                     scan_prices(group, &prices, adjustment, |i, rc, _, _| {
                         assert!(quotes[i].replace(rc).is_none());
                         if group.scalable_recipe().is_some() {
@@ -666,18 +703,20 @@ fn reduced_costs_match_direct_matrix_products_in_both_phases() {
                         }
                     });
                     for (i, var) in vars.iter().enumerate() {
-                        let mut expected = if phase_one { 0. } else { var.cost } + adjustment;
+                        let mut expected =
+                            if phase_one { 0. } else { var.cost } + adjustment + shadow * var.cost;
                         let mut scale = 1. + expected.abs();
                         for (key, &rate) in &var.flow {
                             let pi = duals[key];
                             expected -= pi * rate;
                             scale += (pi * rate).abs();
-                            if !phase_one
-                                && matches!(key, DualVar::Item(_))
+                            if matches!(key, DualVar::Item(_))
                                 && matches!(mechanics[i], Mechanic::Recipe(_))
                             {
-                                expected += rate.abs() * penalty;
-                                scale += rate.abs() * penalty;
+                                let extra = rate.abs() * penalty;
+                                let charge = if phase_one { 0. } else { extra } + shadow * extra;
+                                expected += charge;
+                                scale += charge;
                             }
                         }
                         let close = quotes[i].map_or(expected >= -1e-11 * scale, |rc| {
@@ -685,7 +724,7 @@ fn reduced_costs_match_direct_matrix_products_in_both_phases() {
                         });
                         assert!(
                             close,
-                            "phase_one {phase_one} adjustment {adjustment} expected {expected}, quote {:?}, mechanic {:?}",
+                            "phase_one {phase_one} shadow {shadow} adjustment {adjustment} expected {expected}, quote {:?}, mechanic {:?}",
                             quotes[i], mechanics[i]
                         );
                     }

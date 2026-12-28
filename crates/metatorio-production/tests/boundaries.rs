@@ -147,6 +147,7 @@ fn a_positive_repair_price_on_a_capped_purchase_is_not_a_missing_supply() {
         .with_strict_source(true);
     plan.sources.insert("T", 2.);
     let row = SideRow {
+        cost_weight: 0.,
         min: None,
         max: Some(1.),
         penalty: None,
@@ -360,6 +361,7 @@ fn independent_hard_budgets_count_purchases_once_even_when_surplus_is_sold() {
     assert_eq!(closed.targets, [4.]);
     assert_eq!(closed.limits, [-2., 0., -5.]);
     let row = SideRow {
+        cost_weight: 0.,
         min: Some(2.),
         max: Some(3.),
         penalty: None,
@@ -367,6 +369,7 @@ fn independent_hard_budgets_count_purchases_once_even_when_surplus_is_sold() {
         activities: Default::default(),
     };
     let required = SideRow {
+        cost_weight: 0.,
         min: Some(0.25),
         max: None,
         penalty: None,

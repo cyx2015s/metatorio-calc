@@ -489,18 +489,19 @@ fn kmauts_demand(store: &PrototypeStore, rate: f64) -> AppDocument {
 }
 
 /// The projected dump is unchanged. Milestones isolate the relevant recipe
-/// and machine. Asking for a cost row forces the non-CG path. Do not use the
+/// and machine. Disable pricing to test the assembled LP. Do not use the
 /// 70 million physical rows as a baseline here, see the small alias test.
 #[test]
 #[ignore = "requires METATORIO_TURD_DUMPS including the current path2.json"]
 fn kmauts_enumerated_budget_and_frontier() {
-    use super::enumerated::{frontier, with_cap_and_universe};
+    use super::enumerated::{disable_pricing, frontier, with_cap_and_universe};
     use metatorio_runtime::{UniverseId, analysis::AnalysisScope};
     column_generation_session(|| {
         let store = kmauts_store();
         let mut doc = kmauts_demand(&store, 200. * 0.068 / 150.);
         with_cap_and_universe(&mut doc, 110.);
         let mut rt = Runtime::from_document(doc).unwrap();
+        disable_pricing(&mut rt);
         rt.install_context("bench".into(), store).unwrap();
         let now = Instant::now();
         let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();

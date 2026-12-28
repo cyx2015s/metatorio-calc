@@ -400,8 +400,8 @@ impl<'a> Evaluator<'a> {
     pub(crate) fn needs_power_price(&self) -> Result<bool, &'static str> {
         use Indicator::*;
         match self.kind {
-            Cost | Pollution(_) => Err("成本或污染预算需要完整候选模型"),
-            ExternalCost | Supply(_) | Machines | Machine(_) => Ok(false),
+            Pollution(_) => Err("污染预算需要完整候选模型"),
+            Cost | ExternalCost | Supply(_) | Machines | Machine(_) => Ok(false),
             Power => Ok(true),
             Linear(_) => self.weights.as_ref().unwrap().needs_power_price(),
         }

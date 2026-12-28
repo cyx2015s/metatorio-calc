@@ -100,7 +100,7 @@ fn repair_step<I: IndexKey, F: IndexKey>(
 ) -> Result<Option<Phase1State<I>>, Failure<I>> {
     crate::solve::check_solve_cancelled().map_err(Failure::backend)?;
     if *recovered_at == Some(master.num_cols()) {
-        return Err(Failure::model(
+        return Err(Failure::unresolved(
             FailureReason::Incomplete,
             "同一主问题在 Phase I 恢复可行后仍被 Phase II 判为不可行，无法确认结果",
         ));
@@ -477,19 +477,22 @@ pub(crate) fn automatic<M, I>(
         Ok(Some(solution)) => return Ok(Some(solution)),
         Ok(None) => notices.push(format!("列生成不适用，{DIRECTIONAL_MODEL}。")),
         Err(Failure::Pricing(e)) => return Err(crate::RuntimeError::InvalidValue(e)),
-        Err(Failure::Model {
-            reason,
-            description,
-            ..
-        }) if !budgets.is_empty() => {
-            // Coverage notices are regenerated once by the complete model.
-            let detail = match reason {
-                FailureReason::Infeasible => "未找到满足预算的可行解",
-                _ => description.lines().next().unwrap_or_default(),
-            };
+        Err(Failure::Unresolved { description, .. }) if !budgets.is_empty() => {
+            let detail = description.lines().next().unwrap_or_default();
             notices.push(format!(
                 "列生成阶段报告「{detail}」，改用完整候选模型复核预算。"
             ));
+        }
+        Err(Failure::Unresolved {
+            reason,
+            description,
+        }) => {
+            return Err(crate::RuntimeError::Diagnostic(Box::new(diagnostic(
+                reason,
+                description,
+                Vec::new(),
+                Vec::new(),
+            ))));
         }
         Err(Failure::Model {
             reason,
@@ -519,7 +522,9 @@ fn columns_only<M, I>(
                 no_provider,
                 ..
             } => (description, no_provider),
-            Failure::Pricing(description) => (description, Vec::new()),
+            Failure::Pricing(description) | Failure::Unresolved { description, .. } => {
+                (description, Vec::new())
+            }
         })?
         .ok_or_else(|| (DIRECTIONAL_MODEL.into(), Vec::new()))?;
     stats.planning_notices.extend(notices(&rows));
@@ -679,18 +684,13 @@ pub(crate) fn solve_factory_columns(
                          side: &[f64],
                          phase: Phase|
      -> Result<Vec<(usize, usize, f64)>, Failure<DualVar>> {
+        let objective = group_rows
+            .objective(phase, side)
+            .map_err(Failure::unsupported)?;
         let adjustments = group_rows.adjustments(side).map_err(Failure::backend)?;
         group_rows
             .with_local_prices(None, duals, side, |prices| {
-                price_using(
-                    pricing,
-                    groups,
-                    ctx,
-                    costs,
-                    prices,
-                    phase == Phase::Feasibility,
-                    &adjustments,
-                )
+                price_using(pricing, groups, ctx, costs, prices, objective, &adjustments)
             })
             .map_err(Failure::unsupported)?
             .map_err(Failure::Pricing)
@@ -1490,7 +1490,7 @@ pub(crate) fn plan_universe_selected(
         |loc_pricings: &[LocationPricing],
          duals: &AIndexMap<LocatedDualVar, f64>,
          side_duals: &[f64],
-         phase1_zero_cost: bool|
+         objective: limits::Objective|
          -> Result<Vec<(usize, usize, usize, f64)>, Failure<LocatedDualVar>> {
             let mut by_loc = partition_duals(duals);
             let adjustments = group_rows
@@ -1518,7 +1518,7 @@ pub(crate) fn plan_universe_selected(
                             &lifts.context(store, &lp.game),
                             &effective.settings.orbital_transport_costs,
                             prices,
-                            phase1_zero_cost,
+                            objective,
                             local_prices,
                         )
                     })
@@ -1582,6 +1582,7 @@ pub(crate) fn plan_universe_selected(
 
     // Cargo exchanges items and rocket capacity only. Electricity to
     // create that capacity is on the local silo, never a second route charge.
+    // The master projects any cost ceilings from the route's true cost.
     let transport_side = vec![0.; budgets.len()];
     let add_transport_winners =
         |transports: Vec<(LocatedMechanic, f64)>,
@@ -1648,14 +1649,17 @@ pub(crate) fn plan_universe_selected(
             MasterSolveState::Infeasible => {
                 while let Some(p1) = repair_step(&master, &mut stats, &mut recovered_at)? {
                     let t_price = Instant::now();
+                    let objective = group_rows
+                        .objective(Phase::Feasibility, &p1.side_duals)
+                        .map_err(Failure::unsupported)?;
                     let mut local_w = price_universe_local(
                         &loc_pricings,
                         &p1.effective_duals,
                         &p1.side_duals,
-                        true,
+                        objective,
                     )?;
                     let mut routes = transport_pool
-                        .price_candidates(&p1.effective_duals, true)
+                        .price_candidates(&p1.effective_duals, objective)
                         .map_err(Failure::backend)?;
                     if stats.phase1_rounds <= SMALL_FEASIBILITY_BATCHES {
                         select_feasibility_columns(&mut local_w, &mut routes, master.num_rows());
@@ -1746,10 +1750,13 @@ pub(crate) fn plan_universe_selected(
                 prev_cost = Some(cost);
 
                 let t_price = Instant::now();
+                let objective = group_rows
+                    .objective(Phase::Cost, &side_duals)
+                    .map_err(Failure::unsupported)?;
                 let mut local_w =
-                    price_universe_local(&loc_pricings, &effective_duals, &side_duals, false)?;
+                    price_universe_local(&loc_pricings, &effective_duals, &side_duals, objective)?;
                 let mut routes = transport_pool
-                    .price_candidates(&effective_duals, false)
+                    .price_candidates(&effective_duals, objective)
                     .map_err(Failure::backend)?;
                 // 按非零列数控制每批大小；若目标已停滞则迅速放宽批次，避免几十轮空转。
                 let throttle = stats.phase2_rounds <= SMALL_COST_BATCHES && stagnant_rounds < 2;
@@ -1897,6 +1904,50 @@ mod tests {
     }
 
     #[test]
+    fn verified_outcomes_do_not_restart_a_budget_search() {
+        let run = |failure| {
+            let budget = Budget {
+                metric: crate::analysis::Indicator::Machines,
+                min: None,
+                max: Some(1.),
+                penalty: None,
+            };
+            let mut notes = Vec::new();
+            let value = automatic::<(), DualVar>(
+                Err(failure),
+                &[budget],
+                &mut notes,
+                |why, message, _, _| {
+                    let mut diagnostic = crate::Diagnostic::new("planning", message);
+                    diagnostic.reason = Some(why);
+                    diagnostic
+                },
+            );
+            (value, notes)
+        };
+        // A ray of a feasible restricted master survives the addition
+        // of nonnegative columns. There is no countervailing new row.
+        let (result, notes) = run(Failure::model(FailureReason::Unbounded, "ray"));
+        assert!(
+            matches!(result,Err(crate::RuntimeError::Diagnostic(d)) if d.reason==Some(FailureReason::Unbounded))
+        );
+        assert!(notes.is_empty());
+        // By contrast a backend reporting infeasibility for a partial
+        // matrix is not a completed Phase I proof.
+        let (result, notes) = run(Failure::master(
+            "partial",
+            metatorio_solver::Error::Infeasible,
+        ));
+        assert!(matches!(result, Ok(None)));
+        assert_eq!(notes.len(), 1);
+        let (result, notes) = run(Failure::invalid("invalid objective"));
+        assert!(
+            matches!(result,Err(crate::RuntimeError::Diagnostic(d)) if d.reason==Some(FailureReason::InvalidModel))
+        );
+        assert!(notes.is_empty());
+    }
+
+    #[test]
     fn recovery_cannot_cycle_on_an_unchanged_restricted_master() {
         let model = BalanceModel::<usize, usize>::new_simple(
             [(0, 1.)].into_iter().collect(),
@@ -1924,7 +1975,7 @@ mod tests {
         // zero-artificial-sum retry on the exact same columns.
         assert!(matches!(
             repair_step(&master, &mut stats, &mut recovered_at),
-            Err(Failure::Model {
+            Err(Failure::Unresolved {
                 reason: FailureReason::Incomplete,
                 ..
             })

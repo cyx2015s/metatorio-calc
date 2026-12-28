@@ -9,6 +9,13 @@ use metatorio_solver::{AIndexSet, Error, IndexKey, Sparse};
 #[derive(Debug)]
 pub(crate) enum Failure<I> {
     Pricing(String),
+    /// A restricted matrix was not built or not verified. Only this
+    /// variant may trigger a full budget replay. Backend status alone
+    /// never certifies that every pending loadout and route was priced.
+    Unresolved {
+        reason: FailureReason,
+        description: String,
+    },
     Model {
         reason: FailureReason,
         description: String,
@@ -27,8 +34,15 @@ impl<I> Failure<I> {
         }
     }
 
+    pub(super) fn unresolved(reason: FailureReason, description: impl Into<String>) -> Self {
+        Self::Unresolved {
+            reason,
+            description: description.into(),
+        }
+    }
+
     pub(super) fn backend(error: impl std::fmt::Display) -> Self {
-        Self::model(FailureReason::Backend, error.to_string())
+        Self::unresolved(FailureReason::Backend, error.to_string())
     }
 
     pub(super) fn invalid(error: impl std::fmt::Display) -> Self {
@@ -36,15 +50,15 @@ impl<I> Failure<I> {
     }
 
     pub(super) fn unsupported(error: String) -> Self {
-        Self::model(FailureReason::UnsupportedModel, error)
+        Self::unresolved(FailureReason::UnsupportedModel, error)
     }
 
     pub(super) fn master(context: &str, error: Error) -> Self {
-        Self::model((&error).into(), format!("{context}: {error}"))
+        Self::unresolved((&error).into(), format!("{context}: {error}"))
     }
 
     pub(super) fn assembly(context: &str, error: Error) -> Self {
-        Self::model(
+        Self::unresolved(
             FailureReason::during_assembly(&error),
             format!("{context}: {error}"),
         )

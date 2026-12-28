@@ -397,22 +397,10 @@ fn an_imported_unavailable_backend_cannot_pass_as_a_trivial_solution() {
 }
 
 #[test]
-fn soft_machine_caps_use_the_selected_pricer_but_total_cost_still_needs_the_full_model() {
+fn soft_machine_caps_use_the_selected_pricer_but_a_cost_floor_needs_the_full_model() {
     let provider = Arc::new(First::default());
     let mut rt = fixture(custom(provider.clone()), false, false);
-    let install = |rt: &mut Runtime, budgets: Vec<Budget>| {
-        for target in [F.into(), U.into()] {
-            rt.dispatch(AppMessage::Edit {
-                project: P,
-                target,
-                action: ScopeAction::SetBudgets(BudgetEdit {
-                    expected: None,
-                    budgets: budgets.clone(),
-                }),
-            })
-            .unwrap();
-        }
-    };
+    use super::budget_proof::install;
     let soft = Budget {
         metric: Indicator::Machines,
         min: None,
@@ -445,7 +433,8 @@ fn soft_machine_caps_use_the_selected_pricer_but_total_cost_still_needs_the_full
                     .unwrap()
                     .1,
             ] {
-                // Four compact machines + 2 per machine above three.
+                // Four compact machines + 2 per machine above three,
+                // or the hard lower bound on the unpenalized cost.
                 assert_eq!(report.plan.objective, 6.);
                 assert_eq!(
                     matches!(
@@ -468,8 +457,7 @@ fn soft_machine_caps_use_the_selected_pricer_but_total_cost_still_needs_the_full
         }
     };
     check(&mut rt, true);
-    // A total-cost cap includes the paid excess itself, unlike a machine
-    // count. Neither explicit call may silently substitute another model.
+    // A cap is a test on the *minimum* penalized cost.
     install(
         &mut rt,
         vec![
@@ -481,6 +469,18 @@ fn soft_machine_caps_use_the_selected_pricer_but_total_cost_still_needs_the_full
                 penalty: None,
             },
         ],
+    );
+    check(&mut rt, true);
+    // A floor changes that minimum (four would be feasible without it).
+    // Neither explicit call may silently substitute another model.
+    install(
+        &mut rt,
+        vec![Budget {
+            metric: Indicator::Cost,
+            min: Some(6.),
+            max: None,
+            penalty: None,
+        }],
     );
     rejected_before_master(&rt, "成本");
     check(&mut rt, false);

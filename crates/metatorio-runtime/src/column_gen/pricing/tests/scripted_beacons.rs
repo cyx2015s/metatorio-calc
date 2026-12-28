@@ -84,7 +84,12 @@ fn scripted_beacon_precedes_deduplication_and_prices_both_phases() {
         assert_eq!(group.combos.len(), 2);
         group.added.fill(false);
         for phase_one in [true, false] {
-            let prices = Prices::new(&ctx, &costs, &duals, phase_one);
+            let prices = Prices::new(
+                &ctx,
+                &costs,
+                &duals,
+                crate::column_gen::limits::Objective::uncapped(phase_one),
+            );
             let mut fast = Vec::new();
             let mut expanded = Vec::new();
             scan_prices(&group, &prices, 0., |i, rc, _, _| fast.push((i, rc)));
