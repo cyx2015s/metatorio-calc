@@ -345,7 +345,7 @@ impl InspectionRegistry {
 
 fn decode(field: Binding, raw: &str) -> Result<SettingValue, RuntimeError> {
     let name = field.1.name();
-    let json: serde_json::Value = crate::solve::strict_input(raw).map_err(|e| invalid(name, e))?;
+    let json: serde_json::Value = crate::solve::setting_input(raw).map_err(|e| invalid(name, e))?;
     let read = |source| {
         let value = field.0.decode(source).map_err(|e| invalid(name, e))?;
         field.0.validate(&value)?;

@@ -66,6 +66,13 @@ fn decode<'de, T: serde::Deserialize<'de>>(
 /// A fresh request must not silently lose numerical bounds or predicates.
 /// Keep numeric IDs as u64. Only scan after serde has checked the syntax.
 pub(crate) fn strict_input<T: serde::de::DeserializeOwned>(json: &str) -> Result<T, RuntimeError> {
+    checked_input(json, |s| tokens::check(s, None))
+}
+
+fn checked_input<T: serde::de::DeserializeOwned>(
+    json: &str,
+    check: impl FnOnce(&str) -> Result<(), RuntimeError>,
+) -> Result<T, RuntimeError> {
     let json = json.strip_prefix('\u{feff}').unwrap_or(json);
     let mut de = serde_json::Deserializer::from_str(json);
     let (value, unused) = decode(&mut de).map_err(data_error)?;
@@ -73,8 +80,15 @@ pub(crate) fn strict_input<T: serde::de::DeserializeOwned>(json: &str) -> Result
     if let Some(path) = unused {
         return Err(RuntimeError::InvalidValue(format!("输入含未知字段 {path}")));
     }
-    tokens::check(json, None)?;
+    check(json)?;
     Ok(value)
+}
+
+/// An installed setting or a layer of named setting records uses Value
+/// before the registered decoder runs. Opaque settings keep their original
+/// text and direct typed readers may accept integers wider than u64.
+pub(crate) fn setting_input<T: serde::de::DeserializeOwned>(json: &str) -> Result<T, RuntimeError> {
+    checked_input(json, tokens::check_value)
 }
 
 fn unknown(path: &str) -> RuntimeError {

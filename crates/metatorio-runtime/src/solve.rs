@@ -38,7 +38,7 @@ pub(crate) mod support;
 
 pub use cleanup::PreparedCleanup;
 pub use files::{ProjectImport, parse_document_file, stage_document_file, write_document_file};
-pub(crate) use files::{check_setting_fields, strict_input};
+pub(crate) use files::{check_setting_fields, setting_input, strict_input};
 
 use metatorio_core::{
     Accessibility, AccessibilityOptions, Accessible, Context, DualVar, Flow, GameState,

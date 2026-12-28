@@ -99,7 +99,7 @@ impl SettingRegistry {
     /// A host may round-trip an extension layer apart from the v3 envelope.
     /// Refuse duplicate JSON keys and unknown providers, even in offline mode.
     pub fn parse_layer(&self, input: &str) -> Result<LocalSettings, RuntimeError> {
-        let records: Vec<Record> = crate::solve::strict_input(input)?;
+        let records: Vec<Record> = crate::solve::setting_input(input)?;
         let mut entries = Vec::with_capacity(records.len());
         for record in records {
             entries.push(record.checked(self)?);

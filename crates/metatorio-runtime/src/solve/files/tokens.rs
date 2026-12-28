@@ -7,15 +7,22 @@ use super::{AppDocument, RuntimeError};
 use std::{borrow::Cow, collections::HashSet};
 
 pub(super) fn check(input: &str, document: Option<&AppDocument>) -> Result<(), RuntimeError> {
+    scan(input, document.map_or(Node::Ignore, Node::Document), false)
+}
+
+pub(super) fn check_value(input: &str) -> Result<(), RuntimeError> {
+    scan(input, Node::Ignore, true)
+}
+
+fn scan(input: &str, root: Node<'_>, exact_integers: bool) -> Result<(), RuntimeError> {
     let mut cursor = Cursor {
         input,
         pos: 0,
         keys: Vec::new(),
+        exact_integers,
     };
     cursor.space();
-    cursor
-        .value(document.map_or(Node::Ignore, Node::Document))
-        .map_err(Issue::into_runtime)
+    cursor.value(root).map_err(Issue::into_runtime)
 }
 
 struct Cursor<'a> {
@@ -23,6 +30,7 @@ struct Cursor<'a> {
     pos: usize,
     // All small objects share a stack. Normal field names borrow the file.
     keys: Vec<Cow<'a, str>>,
+    exact_integers: bool,
 }
 
 impl<'a> Cursor<'a> {
@@ -162,6 +170,12 @@ impl<'a> Cursor<'a> {
             self.pos += 1;
         }
         let token = &self.input[start..self.pos];
+        // Value falls back to f64 on integer overflow. Both the first
+        // positive and the first negative overflow need at least 20 bytes.
+        // Check just these tokens with the same policy as row annotations.
+        if self.exact_integers && token.len() >= 20 && !token.contains(['.', 'e', 'E']) {
+            metatorio_json::parse_native(token).map_err(|e| Issue::Invalid(e.to_string()))?;
+        }
         if (token.len() > 320 || token.contains(['e', 'E']))
             && token.parse::<f64>() == Ok(0.)
             && token
