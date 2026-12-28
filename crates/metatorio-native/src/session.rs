@@ -116,12 +116,18 @@ pub struct Session {
 }
 
 impl Session {
+    /// Embed an existing runtime without rediscovering (or overwriting)
+    /// its providers. Use from_state for a fully configured desktop host.
     pub fn new(
         runtime: Runtime,
         ctx: &Context,
         workers: tokio::runtime::Handle,
     ) -> Result<Self, String> {
-        Self::from_state(AppState::default().with_workspace(runtime)?, ctx, workers)
+        let extensions = metatorio_shell::extensions::Extensions::with_games(
+            runtime.games().clone(),
+            std::iter::empty::<PathBuf>(),
+        )?;
+        Self::with_extensions(runtime, ctx, workers, extensions)
     }
 
     /// Embed a private game/editor configuration without setting global

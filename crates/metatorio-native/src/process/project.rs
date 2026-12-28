@@ -1,16 +1,13 @@
 //! Opening a file only inspects it. The current workspace stays live until
 //! the user selects a representation and that exact preview is reproduced.
 use super::{Document, ProcessPanel, Transition, Update};
+use crate::write_new;
 use egui::{Label, Ui};
 use metatorio_shell::activities::{
     loaders::DEFAULT_ID,
     project::{self, ActivityCompatibility, ActivityRecovery},
 };
-use std::{
-    io::Write,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{path::PathBuf, sync::Arc};
 
 #[derive(Clone, Copy)]
 pub(super) enum Choice {
@@ -40,18 +37,6 @@ impl Review {
             frozen: matches!(choice, Choice::Frozen).then_some(self.raw),
         }
     }
-}
-
-fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    temp.write_all(text.as_bytes())?;
-    temp.as_file().sync_all()?;
-    temp.persist_noclobber(path).map_err(|e| e.error)?;
-    Ok(())
 }
 
 #[cfg(feature = "desktop")]

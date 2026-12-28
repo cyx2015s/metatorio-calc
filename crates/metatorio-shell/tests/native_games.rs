@@ -191,14 +191,16 @@ fn service_import_passes_follow_availability_and_are_pinned_to_the_open_document
     use ecs_app::order::Node;
     use metatorio_data::store::{Annotation, CatalogBuilder};
     use metatorio_games::{Capability, Operation, Preference, Provider, Service};
+    use metatorio_shell::{app::AppState, extensions::Extensions};
+    use std::path::Path;
     use std::sync::Arc;
 
-    struct Receipt;
+    struct Receipt(u32);
     impl Annotation for Receipt {}
-    struct Audit;
+    struct Audit(u32);
     impl factorio::CatalogPass for Audit {
         fn attach(&self, builder: &mut CatalogBuilder<'_>) -> Result<(), String> {
-            builder.attach_resource(Receipt)
+            builder.attach_resource(Receipt(self.0))
         }
     }
     impl Capability for Audit {
@@ -217,10 +219,27 @@ fn service_import_passes_follow_availability_and_are_pinned_to_the_open_document
             Ok(*check && doc.store().resource::<Receipt>().is_some())
         }
     }
+    let workspace_receipt = |games: &Games| {
+        let plugins = Extensions::with_games(games.clone(), std::iter::empty::<&Path>()).unwrap();
+        let dump = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../example/extensions/purchases/dump.json");
+        let host = AppState::with_extensions(plugins)
+            .with_local_dump(&dump, None, None)
+            .unwrap();
+        host.try_read(|runtime| {
+            let id = runtime.active_context().unwrap();
+            let store = runtime.context_store_by_id(id).unwrap();
+            store.resource::<Receipt>().map(|r| r.0)
+        })
+        .unwrap()
+        .unwrap()
+    };
+    let rating = 17;
     let mut app = App::new().add(factorio::install_game);
     app.provide::<Service>(
-        Service::command::<Audit>("Audit", "Factory checks").prepare(|slots| {
-            slots.provide::<dyn factorio::CatalogPass>(Node::new("receipt", Box::new(Audit)))
+        Service::command::<Audit>("Audit", "Factory checks").prepare(move |slots| {
+            slots
+                .provide::<dyn factorio::CatalogPass>(Node::new("receipt", Box::new(Audit(rating))))
         }),
     );
     let games = app.try_finish(Games::assemble).unwrap();
@@ -234,6 +253,7 @@ fn service_import_passes_follow_availability_and_are_pinned_to_the_open_document
                 .is_none()
         );
         assert!(doc.run(Some("audit"), Some("first"), "{}").is_err());
+        assert_eq!(workspace_receipt(games), None);
     };
     absent(&games);
     let mut implementations = App::new();
@@ -248,7 +268,21 @@ fn service_import_passes_follow_availability_and_are_pinned_to_the_open_document
     let mut games = implementations
         .try_finish(|slots| games.extend(slots))
         .unwrap();
-    let doc = games.open("factorio", input(ORDERS), "{}").unwrap();
+    let detached = AppState::games_only(games.clone());
+    assert!(!detached.has_workspace());
+    let doc = detached
+        .games()
+        .unwrap()
+        .open("factorio", input(ORDERS), "{}")
+        .unwrap();
+    let receipt = doc
+        .read::<factorio::Project>()
+        .unwrap()
+        .store()
+        .resource::<Receipt>()
+        .map(|r| r.0);
+    assert_eq!(receipt, Some(rating));
+    assert_eq!(workspace_receipt(&games), receipt);
     games
         .set_preference(factorio::ID, "audit", Preference::Disabled)
         .unwrap();
@@ -257,6 +291,133 @@ fn service_import_passes_follow_availability_and_are_pinned_to_the_open_document
     for id in ["first", "second"] {
         assert_eq!(doc.run(Some("audit"), Some(id), "{}").unwrap().result, true);
     }
+}
+
+#[test]
+fn community_recommendations_import_recipe_notes_without_replacing_the_service() {
+    use ecs_app::order::Node;
+    use metatorio_data::store::{Annotation, CatalogBuilder, PrototypeGroup};
+    use metatorio_games::{Preference, Provider, Session};
+    use metatorio_runtime::suggestion::{Recommendations, suggest_for_flow};
+    use std::sync::Arc;
+
+    struct Note(Result<String, String>);
+    impl Annotation for Note {}
+    struct RecipeGuide(String);
+    impl factorio::CatalogPass for RecipeGuide {
+        fn attach(&self, builder: &mut CatalogBuilder<'_>) -> Result<(), String> {
+            let Some(recipe) = builder.catalog().get(PrototypeGroup::Recipe, &self.0) else {
+                return Ok(());
+            };
+            let Some(note) = builder.source()["recipe"][self.0.as_str()].get("operator_note")
+            else {
+                return Ok(());
+            };
+            // A bad optional note concerns this recommendation alone. A duplicate
+            // component is instead a structural error and must reject the import.
+            let value = note
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("{}.operator_note must be text", self.0));
+            builder.attach(recipe.id(), Note(value))
+        }
+    }
+
+    let mut app = App::new().add(factorio::install);
+    let recipe = "smelt".to_owned();
+    app.provide::<Provider>(
+        Provider::new::<Recommendations>(
+            "community",
+            "Community",
+            "Add operator notes to the catalog suggestions",
+            Arc::new(|store, flow| {
+                let mut rows = suggest_for_flow(store, flow);
+                for row in &mut rows {
+                    if let metatorio_runtime::MechanicAction::SetRecipe(id) = &row.initial
+                        && let Some(recipe) = store.get(PrototypeGroup::Recipe, &id.id)
+                        && let Some(note) = recipe.component::<Note>()
+                    {
+                        let text = note.0.clone()?;
+                        row.note = Some(match row.note.take() {
+                            Some(original) => format!("{original}\n{text}"),
+                            None => text,
+                        });
+                    }
+                }
+                Ok(rows)
+            }),
+        )
+        .prepare(move |slots| {
+            slots.provide::<dyn factorio::CatalogPass>(Node::new(
+                "community.notes",
+                Box::new(RecipeGuide(recipe.clone())),
+            ))
+        }),
+    );
+    let mut games = app.try_finish(Games::assemble).unwrap();
+    let open = |games: &Games, note: Value| {
+        let mut data: Value = serde_json::from_str(include_str!(
+            "../../../example/extensions/line-exchange/dump.json"
+        ))
+        .unwrap();
+        data["recipe"]["smelt"]["operator_note"] = note;
+        let raw = serde_json::to_vec(&data).unwrap();
+        let source = Source {
+            document: include_str!("../../../example/extensions/line-exchange/factory.metatorio"),
+            data: Some(&raw),
+        };
+        games.open("factorio", source, "{}").unwrap()
+    };
+    let flow = serde_json::to_string(&DualVar::Item("iron-plate".into())).unwrap();
+    let note = |doc: &Session, provider: Option<&str>| {
+        let reply = doc.run(Some("recommend"), provider, &flow).unwrap();
+        let first = &reply.result["result"][0];
+        assert_eq!(first["name"], "smelt");
+        first["note"].clone()
+    };
+    let explicit = open(&games, json!("night shift"));
+    assert!(note(&explicit, None).is_null());
+    assert_eq!(note(&explicit, Some("community")), "night shift");
+
+    let malformed = open(&games, json!(42));
+    assert!(note(&malformed, None).is_null());
+    assert_eq!(
+        malformed.run(None, None, "{}").unwrap().result["result"]["status"]["status"],
+        "solved"
+    );
+    let error = malformed
+        .run(Some("recommend"), Some("community"), &flow)
+        .unwrap_err();
+    assert!(error.contains("smelt.operator_note"), "{error}");
+
+    games
+        .set_preference(
+            "factorio",
+            "recommend",
+            Preference::Provider("community".into()),
+        )
+        .unwrap();
+    let preferred = open(&games, json!("day shift"));
+    assert_eq!(note(&preferred, None), "day shift");
+    assert!(note(&preferred, Some("catalog")).is_null());
+
+    games
+        .set_preference("factorio", "recommend", Preference::Disabled)
+        .unwrap();
+    let disabled = open(&games, json!("off"));
+    let recipe = disabled
+        .read::<factorio::Project>()
+        .unwrap()
+        .store()
+        .get(PrototypeGroup::Recipe, "smelt")
+        .unwrap();
+    assert!(recipe.component::<Note>().is_none());
+    assert!(
+        disabled
+            .run(Some("recommend"), Some("community"), &flow)
+            .is_err()
+    );
+    assert_eq!(note(&explicit, Some("community")), "night shift");
 }
 
 #[cfg(feature = "highs")]

@@ -257,6 +257,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn offline_edits_require_an_explicit_editor_and_one_change() {
+        let base = ["headless", "game-edit", "foundry", "-"];
+        let editor = ["--capability", "parameters"];
+        let change = ["--input", "{}"];
+        for incomplete in [editor, change] {
+            assert!(Cli::try_parse_from(base.into_iter().chain(incomplete)).is_err());
+        }
+        let edit = base.into_iter().chain(editor).chain(change);
+        assert!(Cli::try_parse_from(edit.clone()).is_ok());
+        assert!(Cli::try_parse_from(edit.clone().chain(change)).is_err());
+        assert!(Cli::try_parse_from(edit.chain(["--self-update"])).is_err());
+    }
+
+    #[test]
     fn old_modes_stay_independent_of_offline_commands() {
         let server = Cli::try_parse_from(["headless", "--mcp-port", "9123"]).unwrap();
         assert!(server.command.is_none());

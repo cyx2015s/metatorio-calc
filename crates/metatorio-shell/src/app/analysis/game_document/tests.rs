@@ -1,9 +1,11 @@
 //! Exercise the public host calls with a lightweight third-party reader.
 //! No LP, game data, file system or shared test state.
 use super::*;
-use crate::{activities::loaders, app::cancel_analysis, extensions::Extensions};
+use crate::app::cancel_analysis;
 use ecs_app::App;
-use metatorio_games::{Document, Empty, Game, Games};
+use metatorio_games::{
+    Capability, Document, Editor, Empty, Game, Games, Provider, Service, Writable,
+};
 use std::sync::{Mutex, mpsc};
 use tokio::sync::oneshot;
 
@@ -50,9 +52,13 @@ impl Document for Note {
 }
 
 fn host() -> AppState {
-    let mut app = App::new().add(loaders::install);
-    app.provide::<Game>(Game::document::<Note>("Notes", "Test reader"));
-    AppState::without_workspace(Extensions::assemble(app).unwrap())
+    let mut app = App::new();
+    app.provide::<Game>(Game::writable::<Note>("Notes", "Test reader"));
+    app.provide::<Service>(Service::editor::<Rename>("Edit", "Change text"));
+    app.provide::<Provider>(
+        Provider::new::<Rename>("rename", "Rename", "Edit note text", Arc::new(())).preferred(),
+    );
+    AppState::games_only(app.try_finish(Games::assemble).unwrap())
 }
 
 fn attachment() -> Option<Companion> {
@@ -151,8 +157,8 @@ async fn late_open_never_revives_a_closed_ticket_or_replaces_the_last_good_reade
                     assert!(open(&state, "").await.unwrap_err().contains("empty note"));
                 }
                 Close => {
+                    // Closing the old document by itself is sufficient.
                     close_game_document(&state, &old).unwrap();
-                    cancel_analysis(&state, "slow").unwrap();
                 }
             }
             release.send(()).unwrap();
@@ -189,4 +195,192 @@ async fn in_flight_reply_expires_only_after_a_successful_replacement() {
             assert_eq!(reply.unwrap(), "A");
         }
     }
+}
+
+impl Writable for Note {
+    fn save(&self) -> Result<String, String> {
+        Ok(self.text.clone())
+    }
+    fn selection(&self) -> Empty {
+        Empty {}
+    }
+}
+struct Rename;
+impl Capability for Rename {
+    const GAME: &'static str = Note::GAME;
+    const ID: &'static str = "rename";
+    type Provider = ();
+}
+impl Editor for Rename {
+    type Document = Note;
+    type Change = String;
+    fn edit(d: &Note, _: &(), new: String) -> Result<Option<Note>, String> {
+        let wait = d.before_reply.lock().unwrap().take();
+        if let Some(wait) = wait {
+            wait();
+        }
+        if new.is_empty() {
+            return Err("empty note".into());
+        }
+        Ok((d.text != new).then(|| Note {
+            text: new,
+            before_reply: Mutex::new(None),
+        }))
+    }
+}
+
+fn rename(value: &str) -> GameDocumentEdit {
+    GameDocumentEdit::Apply {
+        capability: "rename".into(),
+        provider: None,
+        input: serde_json::to_string(value).unwrap(),
+    }
+}
+async fn change(
+    state: &AppState,
+    id: &str,
+    edit: GameDocumentEdit,
+) -> Result<GameDocumentTicket, String> {
+    edit_game_document(state, "write".into(), id.to_string(), edit).await
+}
+
+#[tokio::test]
+async fn undo_reissues_authority_while_rejected_edits_preserve_redo() {
+    let state = host();
+    let old = open(&state, "A").await.unwrap();
+    let initial = current(&state, &old).unwrap();
+    let b = change(&state, &old, rename("B")).await.unwrap();
+    assert!(b.can_undo && !b.can_redo && b.modified);
+    assert_eq!(b.data_name.as_deref(), Some("attachment"));
+    let a = change(&state, &b.session, GameDocumentEdit::Undo {})
+        .await
+        .unwrap();
+    assert!(!a.can_undo && a.can_redo && !a.modified);
+    assert_ne!(a.session, old);
+    assert!(Arc::ptr_eq(&initial, &current(&state, &a.session).unwrap()));
+    for expired in [&old, &b.session] {
+        assert!(change(&state, expired, rename("C")).await.is_err());
+        assert!(
+            save_game_document(&state, "save".into(), expired.to_owned())
+                .await
+                .is_err()
+        );
+        close_game_document(&state, expired).unwrap();
+    }
+    assert!(change(&state, &a.session, rename("")).await.is_err());
+    assert!(
+        change(&state, &a.session, GameDocumentEdit::Undo {})
+            .await
+            .is_err()
+    );
+    let same = change(&state, &a.session, rename("A")).await.unwrap();
+    assert_eq!(same.session, a.session);
+    assert!(same.can_redo);
+    let redo = change(&state, &a.session, GameDocumentEdit::Redo {})
+        .await
+        .unwrap();
+    assert_ne!(redo.session, b.session);
+    assert_eq!(
+        save_game_document(&state, "save".into(), redo.session.clone())
+            .await
+            .unwrap()
+            .document,
+        "B"
+    );
+    let a = change(&state, &redo.session, GameDocumentEdit::Undo {})
+        .await
+        .unwrap();
+    let fork = change(&state, &a.session, rename("branch")).await.unwrap();
+    assert!(!fork.can_redo && fork.modified && fork.can_undo);
+    assert_eq!(read(&state, &fork.session).await.unwrap(), "branch");
+}
+
+#[tokio::test]
+async fn stale_or_cancelled_writers_cannot_replace_a_newer_version_or_its_redo() {
+    let state = host();
+    let mut live = open(&state, "A").await.unwrap();
+    for cancel in [true, false] {
+        let (pause, started, release) = gate();
+        let reader = current(&state, &live).unwrap();
+        *reader.read::<Note>().unwrap().before_reply.lock().unwrap() = Some(pause);
+        let slow = edit_game_document(&state, "slow".into(), live.clone(), rename("late"));
+        let race = async {
+            started.await.unwrap();
+            let current = if cancel {
+                cancel_analysis(&state, "slow").unwrap();
+                live.clone()
+            } else {
+                let b = change(&state, &live, rename("B")).await.unwrap();
+                change(&state, &b.session, GameDocumentEdit::Undo {})
+                    .await
+                    .unwrap()
+                    .session
+            };
+            release.send(()).unwrap();
+            current
+        };
+        let (result, after) = tokio::join!(slow, race);
+        assert!(result.is_err());
+        assert_eq!(read(&state, &after).await.unwrap(), "A");
+        live = after;
+    }
+    assert!(
+        change(&state, &live, GameDocumentEdit::Redo {})
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn a_picking_dialog_does_not_authorize_losing_a_concurrent_edit() {
+    let state = host();
+    let old = open(&state, "A").await.unwrap();
+    let (pause, started, release) = gate();
+    let opening = open_game_document(
+        &state,
+        "open".into(),
+        Note::GAME.into(),
+        "other".into(),
+        "{}".into(),
+        move |_| {
+            pause();
+            Ok(attachment())
+        },
+    );
+    let race = async {
+        started.await.unwrap();
+        let newer = change(&state, &old, rename("B")).await.unwrap();
+        release.send(()).unwrap();
+        newer
+    };
+    let (result, newer) = tokio::join!(opening, race);
+    assert!(result.is_err());
+    assert_eq!(read(&state, &newer.session).await.unwrap(), "B");
+}
+
+#[tokio::test]
+async fn history_eviction_releases_payloads_and_does_not_forget_changes() {
+    let state = host();
+    let mut live = open(&state, "A").await.unwrap();
+    let initial = Arc::downgrade(&current(&state, &live).unwrap());
+    for i in 0..MAX_VERSIONS {
+        live = change(&state, &live, rename(&i.to_string()))
+            .await
+            .unwrap()
+            .session;
+    }
+    assert!(initial.upgrade().is_none());
+    for _ in 1..MAX_VERSIONS {
+        let previous = change(&state, &live, GameDocumentEdit::Undo {})
+            .await
+            .unwrap();
+        assert!(previous.modified);
+        live = previous.session;
+    }
+    assert!(
+        change(&state, &live, GameDocumentEdit::Undo {})
+            .await
+            .is_err()
+    );
+    assert_eq!(read(&state, &live).await.unwrap(), "0");
 }

@@ -2,14 +2,41 @@
 //! Its native source and provider registry are read once. The main editor,
 //! history, selected factory and game data stay independent of this session.
 use super::{AppState, Running, run_read_task};
-use metatorio_games::{Session, Source};
-use std::sync::Arc;
+use metatorio_games::{SavedDocument, Session, Source};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Weak},
+};
 
 /// The last successfully published document. A pending import has a separate
 /// cancellation key and never owns the previous reader or its ticket.
 pub(super) struct OpenGame {
     ticket: String,
-    document: Arc<Session>,
+    data_name: Option<String>,
+    versions: VecDeque<Arc<Session>>,
+    cursor: usize,
+    initial: Weak<Session>,
+}
+
+// Count native snapshots, not changes to a solver model. The original
+// reader can be evicted even though we still know it was the opened file.
+const MAX_VERSIONS: usize = 128;
+
+impl OpenGame {
+    fn document(&self) -> &Arc<Session> {
+        &self.versions[self.cursor]
+    }
+
+    fn receipt(&self) -> GameDocumentTicket {
+        GameDocumentTicket {
+            session: self.ticket.clone(),
+            warnings: self.document().warnings().to_vec(),
+            data_name: self.data_name.clone(),
+            can_undo: self.cursor > 0,
+            can_redo: self.cursor + 1 < self.versions.len(),
+            modified: self.initial.as_ptr() != Arc::as_ptr(self.document()),
+        }
+    }
 }
 
 // Tickets are assigned by the host, independent of a caller's reusable
@@ -35,7 +62,12 @@ pub struct Companion {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct GameDocumentTicket {
     pub session: String,
+    pub warnings: Vec<String>,
     pub data_name: Option<String>,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    /// Relative to the original document. A download does not confirm a save.
+    pub modified: bool,
 }
 
 /// The host supplies the picker, including cancellation (None). Never hold
@@ -51,7 +83,7 @@ pub async fn open_game_document(
     let games = state.games()?;
     let data = games.companion(&game)?;
     let running = Running::begin(state, &run_id)?;
-    {
+    let base = {
         let mut jobs = state.analyses.lock().map_err(|_| "分析任务锁已损坏")?;
         if running.token.is_cancelled() {
             return Err(STALE.into());
@@ -61,7 +93,8 @@ pub async fn open_game_document(
         {
             token.cancel();
         }
-    }
+        jobs.game.as_ref().map(|g| g.ticket.clone())
+    };
     let token = running.token.clone();
     let opened = running
         .compute(move || {
@@ -87,28 +120,32 @@ pub async fn open_game_document(
         return Ok(None);
     };
     let mut jobs = state.analyses.lock().map_err(|_| "分析任务锁已损坏")?;
-    if running.token.is_cancelled() || jobs.opening_game.as_deref() != Some(run_id.as_str()) {
+    if running.token.is_cancelled()
+        || jobs.opening_game.as_deref() != Some(run_id.as_str())
+        || jobs.game.as_ref().map(|g| &g.ticket) != base.as_ref()
+    {
         return Err(STALE.into());
     }
-    let ticket = next_ticket()?;
+    let live = OpenGame {
+        ticket: next_ticket()?,
+        data_name,
+        initial: Arc::downgrade(&session),
+        versions: VecDeque::from([session]),
+        cursor: 0,
+    };
+    let receipt = live.receipt();
     jobs.opening_game = None;
-    let previous = jobs.game.replace(OpenGame {
-        ticket: ticket.clone(),
-        document: session,
-    });
+    let previous = jobs.game.replace(live);
     // A plugin may perform its own cleanup when its final reader is released.
     drop(jobs);
     drop(previous);
-    Ok(Some(GameDocumentTicket {
-        session: ticket,
-        data_name,
-    }))
+    Ok(Some(receipt))
 }
 
 fn current(state: &AppState, id: &str) -> Result<Arc<Session>, String> {
     let jobs = state.analyses.lock().map_err(|_| "分析任务锁已损坏")?;
     match &jobs.game {
-        Some(OpenGame { ticket, document }) if ticket == id => Ok(document.clone()),
+        Some(game) if game.ticket == id => Ok(game.document().clone()),
         _ => Err(STALE.into()),
     }
 }
@@ -134,16 +171,119 @@ pub async fn query_game_document(
     provider: Option<String>,
     input: String,
 ) -> Result<String, String> {
-    let opened = current(state, &session)?;
-    let reader = opened.clone();
-    let reply = run_read_task(state, &run_id, move || {
+    read_current(state, &run_id, &session, move |reader| {
         let reply = reader.run(capability.as_deref(), provider.as_deref(), &input)?;
         serde_json::to_string_pretty(&reply).map_err(|e| e.to_string())
     })
-    .await?;
-    if !Arc::ptr_eq(&current(state, &session)?, &opened) {
-        return Err(STALE.into());
+    .await
+}
+
+async fn read_current<T: Send + 'static>(
+    state: &AppState,
+    run_id: &str,
+    session: &str,
+    read: impl FnOnce(&Session) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let reader = current(state, session)?;
+    let reply = run_read_task(state, run_id, move || read(&reader)).await?;
+    // Even if undo restored the same Arc, this reply belongs to an
+    // expired publication. Tickets are never recycled.
+    current(state, session)?;
+    Ok(reply)
+}
+
+/// Returns the complete native file to the caller. No path or authority
+/// to overwrite an imported file is given to the game or a webview.
+pub async fn save_game_document(
+    state: &AppState,
+    run_id: String,
+    session: String,
+) -> Result<SavedDocument, String> {
+    read_current(state, &run_id, &session, Session::save).await
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum GameDocumentEdit {
+    Apply {
+        capability: String,
+        provider: Option<String>,
+        input: String,
+    },
+    Undo {},
+    Redo {},
+}
+
+enum Change {
+    Edit(Option<Arc<Session>>),
+    Undo,
+    Redo,
+}
+
+/// No plugin code runs under the publication lock, including destruction
+/// of snapshots retired when a new branch replaces a redo tail.
+pub async fn edit_game_document(
+    state: &AppState,
+    run_id: String,
+    session: String,
+    edit: GameDocumentEdit,
+) -> Result<GameDocumentTicket, String> {
+    let reader = current(state, &session)?;
+    let running = Running::begin(state, &run_id)?;
+    let change = match edit {
+        GameDocumentEdit::Undo {} => Change::Undo,
+        GameDocumentEdit::Redo {} => Change::Redo,
+        GameDocumentEdit::Apply {
+            capability,
+            provider,
+            input,
+        } => {
+            let result = running
+                .compute(move || reader.edited(&capability, provider.as_deref(), &input))
+                .await?;
+            Change::Edit(result.map(Arc::new))
+        }
+    };
+    let mut jobs = state.analyses.lock().map_err(|_| "分析任务锁已损坏")?;
+    if running.token.is_cancelled() {
+        return Err("文档修改已取消".into());
     }
+    let live = jobs
+        .game
+        .as_mut()
+        .filter(|d| d.ticket == session)
+        .ok_or(STALE)?;
+    let mut retired = VecDeque::new();
+    if let Change::Edit(None) = &change {
+        return Ok(live.receipt());
+    }
+    let ticket = next_ticket()?;
+    match change {
+        Change::Edit(None) => unreachable!(),
+        Change::Edit(Some(document)) => {
+            retired = live.versions.split_off(live.cursor + 1);
+            live.versions.push_back(document);
+            if live.versions.len() > MAX_VERSIONS {
+                retired.push_back(live.versions.pop_front().unwrap());
+            }
+            live.cursor = live.versions.len() - 1;
+            live.ticket = ticket;
+        }
+        Change::Undo if live.cursor > 0 => {
+            live.ticket = ticket;
+            live.cursor -= 1;
+        }
+        Change::Redo if live.cursor + 1 < live.versions.len() => {
+            live.ticket = ticket;
+            live.cursor += 1;
+        }
+        Change::Undo => return Err("没有可撤销的文档修改".into()),
+        Change::Redo => return Err("没有可重做的文档修改".into()),
+    }
+    let reply = live.receipt();
+    drop(jobs);
+    drop(retired);
     Ok(reply)
 }
 

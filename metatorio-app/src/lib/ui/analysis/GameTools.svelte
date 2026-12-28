@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
-  import { cancelAnalysis, closeGameDocument, openGameDocument, queryGameDocument } from "$lib/runtime/client";
+  import type { UnlistenFn } from "@tauri-apps/api/event";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
+  import type { GameDocumentEdit, Value } from "$lib/runtime/bindings";
+  import { cancelAnalysis, closeGameDocument, openGameDocument, queryGameDocument, editGameDocument, saveGameDocument } from "$lib/runtime/client";
   import { nativeGames } from "$lib/runtime/games.svelte";
   import { createBackdropClose } from "../modal-backdrop";
   import { downloadFile } from "../download";
@@ -8,7 +11,7 @@
   import GameArguments from "./GameArguments.svelte";
 
   let { close }: { close: () => void } = $props();
-  const backdrop = createBackdropClose(() => close());
+  const backdrop = createBackdropClose(() => leave(close));
   const games = nativeGames();
   let gameId = $state(games[0]?.id ?? "");
   const game = $derived(games.find(item => item.id === gameId));
@@ -26,7 +29,22 @@
   let filename = $state("");
   let ticket = $state.raw<Awaited<ReturnType<typeof openGameDocument>>>(null);
   let job = $state("");
-  let phase = $state<"reading" | "opening" | "running" | null>(null);
+  let phase = $state<"reading" | "opening" | "running" | "writing" | "saving" | null>(null);
+  let editor = $state<GameArguments>();
+  let form = $state.raw<Value>();
+  let pending = $state(false);
+  let proposal = $state.raw<(() => void) | null>(null);
+  let proposalText = $state("");
+  let closeGuard: Promise<UnlistenFn> | undefined;
+  let exiting = $state(false);
+  const exitProposal = $derived(proposal === exitWindow);
+  let feedback = $state("");
+  let copy = $state.raw<Awaited<ReturnType<typeof saveGameDocument>> | null>(null);
+  let cancelling = $state(false);
+  const writable = $derived(!!game?.document?.writable);
+  const editable = $derived(operations.some(item => item.editor && !item.unavailable));
+  const showHistory = $derived(editable || ticket?.can_undo || ticket?.can_redo);
+  const writing = $derived(phase === "writing");
   let error = $state("");
   let response = $state("");
   const previewLimit = 80_000;
@@ -37,21 +55,93 @@
   }
 
   function clearResult() {
-    response = error = "";
+    response = error = feedback = "";
+    copy = null;
   }
 
   function stop() {
     const id = job;
-    job = "";
     if (id && phase !== "reading") void cancelAnalysis(id).catch(() => {});
+    // The commit may have won the race. Always consume the receipt so
+    // the next interaction has the actual ticket.
+    if (writing) { cancelling = true; return; }
+    job = "";
     phase = null;
+  }
+
+  function leave(action: () => void, dropDocument = true) {
+    if (writing || exiting || proposal) return;
+    if (pending || (dropDocument && ticket?.modified)) {
+      proposalText = dropDocument && ticket?.modified
+        ? "修改只保留在这个窗口。离开会丢弃当前副本和历史，请先下载需要保留的内容。"
+        : "这份表单有尚未应用的修改。";
+      proposal = action;
+    } else action();
+  }
+
+  function forgetForm() {
+    form = undefined;
+    pending = false;
   }
 
   function release() {
     stop();
+    void unprotectWindow().catch(() => {});
     if (ticket) void closeGameDocument(ticket.session).catch(() => {});
     ticket = null;
+    forgetForm();
     clearResult();
+  }
+
+  // Protect the first editable field before exposing it. A read-only
+  // document and the workspace outside this dialog keep their normal close.
+  async function protectWindow() {
+    const guard: Promise<UnlistenFn> = closeGuard ??= getCurrentWindow().onCloseRequested(event => {
+      // Tauri would otherwise call destroy(), bypassing normal close handlers.
+      event.preventDefault();
+      if (closeGuard === guard) leave(exitWindow);
+    });
+    try {
+      await guard;
+    } catch (e) {
+      if (closeGuard === guard) closeGuard = undefined;
+      throw new Error("无法启用窗口关闭保护，请重新读取编辑表单。" + String(e));
+    }
+  }
+
+  async function unprotectWindow() {
+    const guard = closeGuard;
+    closeGuard = undefined;
+    if (guard) {
+      const unlisten = await guard;
+      await unlisten();
+    }
+  }
+
+  async function exitWindow() {
+    exiting = true;
+    // A late schema read must not subscribe again during the close replay.
+    stop();
+    try {
+      // Replay the normal system request only after our own listener is gone.
+      await unprotectWindow();
+      await getCurrentWindow().close();
+      close();
+    } catch (e) {
+      error = "无法关闭窗口。" + String(e);
+      try { await protectWindow(); }
+      catch (failure) { error += " " + String(failure); }
+    } finally {
+      exiting = false;
+    }
+  }
+
+  function acceptLeave() {
+    const action = proposal;
+    proposal = null;
+    // A rejected window request must leave even the unapplied draft intact.
+    if (action !== exitWindow) forgetForm();
+    action?.();
   }
 
   onDestroy(release);
@@ -59,7 +149,14 @@
   function chooseOperation(id: string) {
     clearResult();
     operation = id;
-    provider = "";
+    chooseProvider("");
+  }
+
+  function chooseProvider(id: string) {
+    clearResult();
+    forgetForm();
+    provider = id;
+    if (ticket && service?.editor && !unavailable) void run("running", loadForm);
   }
 
   function chooseGame(id: string) {
@@ -73,6 +170,7 @@
     clearResult();
     const id = job = crypto.randomUUID();
     phase = kind;
+    cancelling = false;
     try { await task(id); }
     catch (e) { if (job === id) error = String(e); }
     finally {
@@ -98,9 +196,73 @@
     void run("opening", async id => {
       if (!selection) throw new Error("读取范围尚未就绪");
       const current = await openGameDocument(id, gameId, source, selection.argumentText());
-      if (job === id) ticket = current;
-      else if (current) await closeGameDocument(current.session);
+      if (job === id) {
+        ticket = current;
+        if (ticket && service?.editor && !unavailable) await loadForm(id);
+      } else if (current) await closeGameDocument(current.session);
     });
+  }
+
+  async function loadForm(id: string) {
+    if (!ticket || !service?.editor || unavailable) return;
+    const session = ticket.session;
+    const reply = await queryGameDocument(id, session, service.id, provider || null, "{}");
+    if (job !== id || ticket?.session !== session) return;
+    await protectWindow();
+    if (job === id && ticket?.session === session) {
+      // Only the form schema enters JS. Native documents and actual edits
+      // stay text, including decimal strings and file identifiers.
+      form = JSON.parse(reply).result;
+    }
+  }
+
+  function write(edit: GameDocumentEdit) {
+    if (!ticket) return;
+    const session = ticket.session;
+    void run("writing", async id => {
+      const next = await editGameDocument(id, session, edit);
+      if (ticket?.session !== session) {
+        await closeGameDocument(next.session);
+        return;
+      }
+      ticket = next;
+      feedback = next.session === session ? "参数没有变化" :
+        edit.kind === "undo" ? "已撤销" : edit.kind === "redo" ? "已重做" : "已应用修改";
+      forgetForm();
+      await loadForm(id);
+    });
+  }
+
+  function apply() {
+    if (!editor || unavailable || !service?.editor) return;
+    try { write({ kind: "apply", capability: service.id, provider: provider || null, input: editor.argumentText() }); }
+    catch (e) { error = String(e); }
+  }
+
+  function prepareCopy() {
+    if (!ticket || !writable) return;
+    const session = ticket.session;
+    void run("saving", async id => {
+      const result = await saveGameDocument(id, session);
+      if (job !== id || ticket?.session !== session) return;
+      copy = result;
+      if (!copy.warnings.length) downloadCopy();
+    });
+  }
+
+  function downloadCopy() {
+    if (!copy || !writable) return;
+    const suffix = filename.lastIndexOf(".");
+    const name = suffix > 0 ? filename.slice(0, suffix) + "-copy" + filename.slice(suffix) : (filename || gameId) + "-copy.txt";
+    downloadFile(copy.document, name, "application/octet-stream");
+    feedback = "已请求下载 " + name;
+  }
+
+  function selectValue(menu: HTMLSelectElement, current: string, action: (value: string) => void) {
+    const next = menu.value;
+    if (!pending) { action(next); return; }
+    menu.value = current;
+    leave(() => action(next), false);
   }
 
   function evaluate() {
@@ -114,12 +276,12 @@
   }
 </script>
 
-<dialog aria-label="游戏工具" use:show {...backdrop} oncancel={e => { e.preventDefault(); close(); }}>
-  <div class="tools">
+<dialog aria-label="游戏工具" use:show {...backdrop} oncancel={e => { e.preventDefault(); leave(close); }}>
+  <div class="tools" inert={exiting}>
     <header>
       <h2>游戏工具</h2>
-      <span>独立文档 · 只读</span>
-      <button class="btn ghost" aria-label="关闭游戏工具" onclick={close}>×</button>
+      <span>独立文档{ticket?.modified ? " · 已修改" : editable ? " · 编辑副本" : writable ? " · 可下载副本" : " · 只读"}</span>
+      <button class="btn ghost" aria-label="关闭游戏工具" disabled={writing} onclick={() => leave(close)}>×</button>
     </header>
     {#if game?.document}
       <div class="columns">
@@ -161,10 +323,36 @@
           {:else}
             <div class="bar files">
               <strong>{filename || "粘贴的文档"}{ticket.data_name ? " + " + ticket.data_name : ""}</strong>
-              <button class="btn" onclick={release}>更换文档或范围</button>
+              <button class="btn" disabled={writing} onclick={() => leave(release)}>更换文档或范围</button>
             </div>
+            {#if ticket.warnings.length}
+              <div class="notice" role="alert">{ticket.warnings.join("\n")}</div>
+            {/if}
+            {#if showHistory || writable}
+              <div class="bar edits">
+                {#if showHistory}
+                  <button class="btn" disabled={!!phase || !ticket.can_undo}
+                    onclick={() => leave(() => write({kind: "undo"}), false)}>撤销</button>
+                  <button class="btn" disabled={!!phase || !ticket.can_redo}
+                    onclick={() => leave(() => write({kind: "redo"}), false)}>重做</button>
+                {/if}
+                {#if writable}
+                  <button class="btn" disabled={!!phase || pending} onclick={prepareCopy}>下载文档副本</button>
+                {/if}
+              </div>
+            {/if}
+            {#if writable && pending}<p>请先应用修改，再下载文档。</p>{/if}
+            {#if writable && copy}
+              {#if copy.warnings.length}
+                <button class="btn" onclick={downloadCopy}>了解变更并下载副本</button>
+              {/if}
+              {#if copy.selection !== "{}"}
+                <details><summary>重新打开副本时的读取范围</summary><code>{copy.selection}</code></details>
+              {/if}
+            {/if}
+            {#if feedback}<p role="status">{feedback}</p>{/if}
             <label>运行功能
-              <select value={operation} disabled={!!phase} onchange={e => chooseOperation(e.currentTarget.value)}>
+              <select value={operation} disabled={!!phase} onchange={e => selectValue(e.currentTarget, operation, chooseOperation)}>
                 <option value="">基础求解</option>
                 {#each operations as item (item.id)}
                   <option value={item.id}>{item.label + (item.unavailable ? "（未启用）" : "")}</option>
@@ -175,7 +363,7 @@
               <p>{service.description}</p>
               {#if !service.unavailable}
                 <label>功能实现
-                  <select value={provider} disabled={!!phase} onchange={e => { provider = e.currentTarget.value; clearResult(); }}>
+                  <select value={provider} disabled={!!phase} onchange={e => selectValue(e.currentTarget, provider, chooseProvider)}>
                     <option value="">{service.default_provider ? "默认 · " + service.default_provider : "请选择…"}</option>
                     {#each service.providers as item (item.id)}
                       <option value={item.id}>{item.label} · {item.id}</option>
@@ -187,34 +375,51 @@
             {/if}
             {#if unavailable}
               <p class="notice">{unavailable}</p>
+              {#if service && !service.editor}
+                <button class="btn primary" disabled>运行{service.label}</button>
+              {/if}
+            {:else if service?.editor}
+              <p>修改只应用于当前副本。切换到基础求解或其他功能即可检查修改后的结果。</p>
+              {#if form === undefined && !phase}
+                <button class="btn" onclick={() => run("running", loadForm)}>读取编辑表单</button>
+              {/if}
             {:else}
               {#key operation}
                 <GameArguments bind:this={argumentsForm} schema={service?.input_schema ?? game.document.solve_schema}
                   label="运行参数" changed={clearResult} disabled={!!phase} />
               {/key}
+              <button class="btn primary" disabled={!!phase} onclick={evaluate}>
+                运行{service?.label ?? "基础求解"}
+              </button>
             {/if}
-            <button class="btn primary" disabled={!!phase || !!unavailable} onclick={evaluate}>
-              运行{service?.label ?? "基础求解"}
-            </button>
           {/if}
           {#if phase}
             <div class="bar">
-              <span role="status">{phase === "reading" ? "正在读取文件…" : phase === "opening" ? "正在打开文档…" : "正在计算…"}</span>
-              <button class="btn" onclick={stop}>取消任务</button>
+              <span role="status">{phase === "reading" ? "正在读取文件…" : phase === "opening" ? "正在打开文档…" :
+                phase === "writing" ? "正在应用修改…" : phase === "saving" ? "正在生成文档…" : "正在计算…"}</span>
+              <button class="btn" disabled={cancelling} onclick={stop}>{cancelling ? "正在取消…" : "取消任务"}</button>
             </div>
           {/if}
           {#if error}<div role="alert">{error}</div>{/if}
         </div>
         <div class="output">
           <div class="bar">
-            <h3>{ticket ? "运行结果" : "可用功能"}</h3>
+            <h3>{ticket ? service?.editor ? "文档参数" : "运行结果" : "可用功能"}</h3>
             {#if response}
               <button class="btn" onclick={() => downloadFile(response, gameId + "-" + (operation || "solve") + ".json")}>
                 下载完整 JSON
               </button>
             {/if}
           </div>
-          {#if response}
+          {#if ticket && service?.editor}
+            {#if form !== undefined}
+              {#key form}
+                <GameArguments edit bind:this={editor} schema={form} label={service.label}
+                  disabled={!!phase} changed={() => { clearResult(); pending = true; }} />
+              {/key}
+              <button class="btn primary" disabled={!!phase || !!unavailable} onclick={apply}>应用修改</button>
+            {/if}
+          {:else if response}
             {#if response.length > previewLimit}<p>这里只显示开头部分，下载可查看完整结果。</p>{/if}
             <textarea aria-label="原始运行结果" spellcheck="false" readonly value={response.slice(0, previewLimit)}></textarea>
           {:else if ticket}
@@ -242,6 +447,16 @@
       <p>没有可用的游戏文档加载器。</p>
     {/if}
   </div>
+  {#if proposal}
+    <dialog class="confirm" use:show aria-label={exitProposal ? "确认退出" : "放弃修改"} oncancel={e => { e.preventDefault(); e.stopPropagation(); proposal = null; }}>
+      <h3>{exitProposal ? "放弃修改并关闭窗口？" : "放弃修改？"}</h3>
+      <p>{proposalText}</p>
+      <div class="bar">
+        <button class="btn primary" onclick={() => { proposal = null; }}>继续编辑</button>
+        <button class="btn" onclick={acceptLeave}>{exitProposal ? "放弃并退出" : "放弃修改"}</button>
+      </div>
+    </dialog>
+  {/if}
 </dialog>
 
 <style>
@@ -264,6 +479,11 @@
   .setup { border-right: 1px solid var(--line); }
   .output { background: var(--panel-elev); }
   .bar { flex-wrap: wrap; justify-content: space-between; }
+  .edits { justify-content: flex-start; gap: 6px; }
+  .edits button:last-child { margin-left: auto; }
+  dialog.confirm { width: min(410px, 84vw); padding: 20px; }
+  .confirm p { margin: 10px 0 16px; color: var(--text); }
+  .confirm .bar { justify-content: end; }
   .bar h3 { margin: 0; }
   label { display: grid; gap: 5px; font-weight: 500; font-size: 13px; }
   textarea, select { width: 100%; min-width: 0; box-sizing: border-box; }

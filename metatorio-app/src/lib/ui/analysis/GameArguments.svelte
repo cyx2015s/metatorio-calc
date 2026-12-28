@@ -1,11 +1,12 @@
 <script lang="ts">
   import type { Value } from "$lib/runtime/bindings";
 
-  let { schema, label, changed, disabled = false }: {
+  let { schema, label, changed, disabled = false, edit = false }: {
     schema: Value;
     label: string;
     changed: () => void;
     disabled?: boolean;
+    edit?: boolean;
   } = $props();
 
   // A convenience editor for named scalar fields. Keep unknown documents,
@@ -18,6 +19,24 @@
     const simple = Array.isArray(type) ? type.filter(t => t !== "null") : [type];
     return simple.length === 1 ? simple[0] : undefined;
   }
+  // String constants are transported exactly, including the empty string.
+  // Unknown unions and numeric enums remain available in the raw editor.
+  function choices(field: ReturnType<typeof object>) {
+    if (kind(field) !== "string") return null;
+    if (Array.isArray(field?.oneOf) && field.oneOf.length) {
+      const result: Array<{ value: string; label: string }> = [];
+      for (const variant of field.oneOf) {
+        const choice = object(variant);
+        if (typeof choice?.const !== "string") return null;
+        result.push({ value: choice.const, label: typeof choice.title === "string" ? choice.title : choice.const });
+      }
+      return result;
+    }
+    if (Array.isArray(field?.enum) && field.enum.length && field.enum.every(v => typeof v === "string")) {
+      return field.enum.map(value => ({ value, label: value }));
+    }
+    return null;
+  }
   const root = $derived(object(schema));
   const fields = $derived.by(() => {
     const names = object(root?.properties);
@@ -29,6 +48,9 @@
         label: typeof field?.title === "string" ? field.title : key,
         note: typeof field?.description === "string" ? field.description : "",
         required: Array.isArray(root?.required) && root.required.includes(key),
+        choices: choices(field),
+        initial: edit && (typeof field?.default === "string" || typeof field?.default === "boolean")
+          ? String(field.default) : undefined,
         defaultFalse: field?.default === false,
       };
     });
@@ -42,8 +64,10 @@
   function build() {
     const entries: string[] = [];
     for (const [index, field] of (fields ?? []).entries()) {
-      const value = values[index] ?? "";
-      if (value === "") continue;
+      const value = values[index] ?? field.initial;
+      if (value === undefined || (edit && !field.required && value === field.initial)) continue;
+      // Changing a choice to the empty string may restore automatic selection.
+      if (value === "" && !(field.kind === "string" && (edit || field.choices))) continue;
       const text = field.kind === "string" ? JSON.stringify(value) : value;
       // Check just the boundaries of each token, so one field cannot set
       // another. Never convert a number to a JS Number for transmission.
@@ -84,18 +108,27 @@
         oninput={e => { raw = e.currentTarget.value; changed(); }}></textarea>
     {:else}
       {#each fields as field, i (field.key)}
-        <label>
-          {#if field.kind === "boolean" && field.defaultFalse}
-            <span><input type="checkbox" checked={values[i] === "true"}
+        <label data-field={field.key}>
+          {#if field.kind === "boolean" && (field.defaultFalse || field.initial !== undefined)}
+            <span><input type="checkbox" checked={(values[i] ?? field.initial) === "true"}
               onchange={e => set(i, String(e.currentTarget.checked))} /> {field.label}</span>
           {:else}
             <span>{field.label}{field.required ? " *" : ""}</span>
-            {#if field.kind === "boolean"}
+            {#if field.choices}
+              <select value={values[i] ?? field.initial} onchange={e => set(i, e.currentTarget.value)}>
+                {#if field.initial === undefined && values[i] === undefined}
+                  <option disabled value={undefined}>请选择…</option>
+                {/if}
+                {#each field.choices as choice}
+                  <option value={choice.value}>{choice.label}</option>
+                {/each}
+              </select>
+            {:else if field.kind === "boolean"}
               <select value={values[i] ?? ""} onchange={e => set(i, e.currentTarget.value)}>
                 <option value="">未指定</option><option value="true">是</option><option value="false">否</option>
               </select>
             {:else}
-              <input type="text" value={values[i] ?? ""} spellcheck="false"
+              <input type="text" value={values[i] ?? field.initial ?? ""} spellcheck="false"
                 placeholder={field.kind === "string" ? "文本" : field.kind === "integer" ? "整数" :
                   field.kind === "number" ? "数值" : "JSON"}
                 oninput={e => set(i, e.currentTarget.value)} />

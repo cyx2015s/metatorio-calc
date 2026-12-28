@@ -104,11 +104,11 @@ async fn no_draft_project_or_job_for_an_unavailable_planner() {
     }
 }
 
-fn native_call(
+fn native_call<T: serde::de::DeserializeOwned>(
     document: &str,
     data: Option<&str>,
     request: serde_json::Value,
-) -> Parameters<crate::app::GameRun> {
+) -> Parameters<crate::app::GameRun<T>> {
     Parameters(
         serde_json::from_value(json!({
             "run_id":"native-test",
@@ -233,4 +233,68 @@ async fn check_native_cancellation(mounted: bool) {
     let (out, ()) = tokio::join!(mcp.evaluate_game(make()), stop);
     let error = out.unwrap_err();
     assert!(error.message.contains("已取消"), "{error:?}");
+}
+
+#[tokio::test]
+async fn native_copy_preserves_exact_input_and_keeps_the_desktop_out_of_band() {
+    let mcp = configured("factorio/recommend=quiet");
+    let mark = || {
+        mcp.host
+            .state()
+            .runtime
+            .lock()
+            .unwrap()
+            .state()
+            .checkpoint()
+    };
+    let before = mark();
+    let project = include_str!("../../../../../example/extensions/purchases/sample.metatorio");
+    let dump = include_str!("../../../../../example/extensions/purchases/dump.json");
+    let price = "project/1/factory/2/external-input/4/penalty";
+    let change = |input: &str| {
+        native_call(
+            project,
+            Some(dump),
+            json!({
+                "game":"factorio","capability":"parameters","input":input
+            }),
+        )
+    };
+    let duplicate = format!(r#"{{"{price}":"2","{price}":"3"}}"#);
+    assert!(mcp.edit_game_copy(change(&duplicate)).await.is_err());
+    assert!(
+        mcp.edit_game_copy(native_call(
+            "malformed",
+            None,
+            json!({
+                "game":"foundry","capability":"export","input":"{}"
+            })
+        ))
+        .await
+        .unwrap_err()
+        .message
+        .contains("不支持编辑")
+    );
+    let result = payload(
+        mcp.edit_game_copy(change(&json!({(price):"2.5"}).to_string()))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(result["changed"], true);
+    assert!(result["provider"].is_string());
+    let saved = &result["saved"];
+    assert_eq!(saved["warnings"], json!([]));
+    let solved = payload(
+        mcp.evaluate_game(native_call(
+            saved["document"].as_str().unwrap(),
+            Some(dump),
+            json!({
+                "game":"factorio","selection":saved["selection"]
+            }),
+        ))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(solved["result"]["result"]["status"]["cost"], 5.0);
+    assert_eq!(mark(), before);
 }

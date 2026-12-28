@@ -16,6 +16,21 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
     f.targets = [];
     f.strict_sink = false;
     window.__layoutDocument.projects[0].factories.push({...structuredClone(f), id: 3, name: '另一条生产线'});
+    // 2A + B = 6, prices 1 and 3. Buying 3 A needs no machines or net production.
+    const item = id => ({Item: {id, quality: 'normal'}});
+    const a = item('iron-plate'), b = item('iron-ore');
+    window.__layoutDocument.projects[0].factories.push({
+      ...structuredClone(f), id: 4, name: '表达式外供',
+      external_inputs: [{id: 5, flow: a, penalty: 1}, {id: 6, flow: b, penalty: 3}],
+      target_expressions: [{id: 7, constant: 6, terms: [
+        {id: 8, flow: a, coefficient: 2}, {id: 9, flow: b, coefficient: 1},
+      ]}],
+    }, {
+      ...structuredClone(f), id: 10, name: '保留停用行',
+      external_inputs: [{id: 11, flow: a, penalty: 1}],
+      targets: [{id: 12, flow: a, amount: 3}],
+      mechanics: structuredClone(machines).map((m, i) => ({...m, id: 13 + i, enabled: false})),
+    });
     let solve, nextId = 20;
     window.plans = [];
     api.transformCallback = fn => {
@@ -25,7 +40,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
     };
     api.invoke = async (command, args) => {
       if (command === 'plugin:event|listen' && args.event === 'solve-result') {
-        solve = (status, report) => callbacks.get(args.handler)({payload: {session: 'browser', revision: 0, project: 1, factory: 2, status, report}});
+        solve = (status, report, factory = 2) => callbacks.get(args.handler)({payload: {session: 'browser', revision: 0, project: 1, factory, status, report}});
         window.publishSolve = solve;
         return 900;
       }
@@ -325,6 +340,38 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
   await picker.selectOption({label: '另一条生产线'});
   await start.getByText('+ 选择物品或流体').waitFor();
   assert.equal(await picker.inputValue(), 'factory:3');
+  await picker.selectOption({label: '表达式外供'});
+  const publishPurchase = id => page.evaluate(id => {
+    const f = window.__layoutDocument.projects[0].factories.find(f => f.id === id);
+    window.publishSolve({status: 'solved', cost: 3, mechanics: [], flows: []}, {
+      supplies: [{resource: {flow: f.external_inputs[0].flow, location: null}, amount: 3, cost: 3}],
+    }, f.id);
+  }, id);
+  await publishPurchase(4);
+  await nav.getByText('生产结果').click();
+  const supplies = results.locator('.transactions');
+  await supplies.getByText('实际外供 · 1 项').waitFor();
+  await supplies.getByText('铁板', {exact: true}).waitFor();
+  await supplies.getByText('180/min', {exact: true}).waitFor();
+  await supplies.getByText('费用 3', {exact: true}).waitFor();
+  assert.equal(await results.locator('.transaction').count(), 1);
+  assert.equal(await results.locator('.result-row, .target-result').count(), 0);
+  assert.doesNotMatch(await results.innerText(), /完全配平|实际处置/);
+  await picker.selectOption({label: '保留停用行'});
+  await publishPurchase(10);
+  await nav.getByText('生产结果').click();
+  await supplies.getByText('180/min', {exact: true}).waitFor();
+  await results.locator('.target-result').getByText('目标 180/min').waitFor();
+  assert.equal(await results.locator('.target-result').getByText(/净产出/).count(), 0);
+  await nav.getByText('生产线').click();
+  await firstCard.getByText('已停用 · 单位流量').waitFor();
+  await details.click();
+  await page.locator('.full-flow-list').getByText('已停用，以下为单位机制流量').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('.mech-group-toggle').click();
+  await page.locator('.mech-group-toggle').getByText('全部已停用').waitFor();
+  await picker.selectOption({label: '另一条生产线'});
+  await supplies.waitFor({state: 'detached'});
   assert.deepEqual(errors, []);
   console.log('Planning start passed: target focus, rates, quality, supply, delayed writes, diagnostics, result overview and narrow navigation.');
 }).catch(error => { console.error(error); process.exitCode = 1; });

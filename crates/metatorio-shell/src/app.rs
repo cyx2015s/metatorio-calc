@@ -61,7 +61,7 @@ pub struct AppState {
     /// Immutable installation, shared with adapters and any live editor.
     /// Opening a detached game never needs the editor's write lock.
     games: Result<metatorio_games::Games, String>,
-    loaders: Result<crate::activities::loaders::Loaders, String>,
+    loaders: Option<Result<crate::activities::loaders::Loaders, String>>,
     inspections: Result<Arc<metatorio_insights::Inspectors>, String>,
     compilers: Result<crate::profiles::Compilers, String>,
     analyses: Mutex<analysis::AnalysisJobs>,
@@ -146,17 +146,25 @@ impl AppState {
 
     /// Share the same frozen provider set with in-process views.
     pub fn activity_providers(&self) -> Result<&crate::activities::loaders::Loaders, String> {
-        self.loaders.as_ref().map_err(Clone::clone)
+        self.loaders
+            .as_ref()
+            .ok_or("未安装活动目录加载器")?
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    pub(crate) fn has_activity_tools(&self) -> bool {
+        self.loaders.is_some()
     }
 
     /// A broken plugin group still fails discovery and all native requests.
     /// Only the reserved portable decoder can operate independently.
     fn activity_request(&self, id: &str) -> Result<crate::activities::loaders::Loaders, String> {
         use crate::activities::loaders::{DEFAULT_ID, Loaders};
-        match &self.loaders {
+        match self.activity_providers() {
             Ok(loaders) => Ok(loaders.clone()),
-            Err(_) if id == DEFAULT_ID => Ok(Loaders::portable()),
-            Err(error) => Err(error.clone()),
+            Err(_) if self.has_activity_tools() && id == DEFAULT_ID => Ok(Loaders::portable()),
+            Err(error) => Err(error),
         }
     }
 
@@ -230,10 +238,16 @@ impl AppState {
         Self::from_assembly(Ok(extensions))
     }
 
+    /// Host only native document sessions. No Factorio workspace, filesystem
+    /// discovery, Lua interpreters, or activity adapters are required.
+    pub fn games_only(games: metatorio_games::Games) -> Self {
+        Self::independent(Ok(games), None)
+    }
+
     /// Run installed games and activity adapters from explicit documents only,
     /// even if the installation also includes the Factorio document reader.
     pub fn without_workspace(extensions: crate::extensions::Extensions) -> Self {
-        Self::independent(Ok(extensions.games), Ok(extensions.loaders))
+        Self::independent(Ok(extensions.games), Some(Ok(extensions.loaders)))
     }
 
     pub(crate) fn from_assembly(assembly: Result<crate::extensions::Extensions, String>) -> Self {
@@ -268,7 +282,7 @@ impl AppState {
         loaders: Result<crate::activities::loaders::Loaders, String>,
         inspections: Result<metatorio_insights::Inspectors, String>,
     ) -> Self {
-        let mut state = Self::independent(games, loaders);
+        let mut state = Self::independent(games, Some(loaders));
         // A broken startup preference must not lock the desktop user out
         // of manual editing. An intentionally omitted game is different.
         if let Ok(games) = &state.games
@@ -287,9 +301,11 @@ impl AppState {
         state
     }
 
+    /// No adapters and a failed adapter installation have different semantics.
+    /// Only a requested group may publish routes and use the built-in decoder.
     pub(crate) fn independent(
         games: Result<metatorio_games::Games, String>,
-        loaders: Result<crate::activities::loaders::Loaders, String>,
+        loaders: Option<Result<crate::activities::loaders::Loaders, String>>,
     ) -> Self {
         Self {
             games,
@@ -310,16 +326,19 @@ impl AppState {
             auto_plans: Mutex::new(HashMap::new()),
         }
     }
-    /// 按启动选项构造（目前只有求解等待上限需要覆盖）。
     pub fn with_options(options: &Options) -> Self {
-        let mut state = Self::default();
-        if let Some(ms) = options.solve_timeout_ms {
+        Self::default().with_solve_timeout(options.solve_timeout_ms)
+    }
+
+    /// Configure a fresh host before it is shared with any background job.
+    pub fn with_solve_timeout(mut self, timeout_ms: Option<u64>) -> Self {
+        if let Some(ms) = timeout_ms {
             let timeout = std::time::Duration::from_millis(ms);
-            state.universe_jobs = solve_jobs::SolveJobs::default().with_timeout(timeout);
-            state.solve_jobs = solve_jobs::SolveJobs::default().with_timeout(timeout);
-            state.autoplan_jobs = solve_jobs::SolveJobs::default().with_timeout(timeout);
+            self.universe_jobs = self.universe_jobs.with_timeout(timeout);
+            self.solve_jobs = self.solve_jobs.with_timeout(timeout);
+            self.autoplan_jobs = self.autoplan_jobs.with_timeout(timeout);
         }
-        state
+        self
     }
 }
 

@@ -239,6 +239,12 @@ fn parse_linear_indicator(
 
 #[tauri::command]
 #[specta::specta]
+fn workspace_mounted(host: HostState<'_>) -> bool {
+    host.state().has_workspace()
+}
+
+#[tauri::command]
+#[specta::specta]
 fn game_capabilities(
     host: HostState<'_>,
 ) -> Result<Vec<metatorio_shell::games::GameDescriptor>, String> {
@@ -281,6 +287,27 @@ async fn open_game_document(
         },
     )
     .await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn edit_game_document(
+    host: HostState<'_>,
+    run_id: String,
+    session: String,
+    edit: metatorio_shell::app::GameDocumentEdit,
+) -> Result<metatorio_shell::app::GameDocumentTicket, String> {
+    metatorio_shell::app::edit_game_document(host.state(), run_id, session, edit).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn save_game_document(
+    host: HostState<'_>,
+    run_id: String,
+    session: String,
+) -> Result<metatorio_shell::games::SavedDocument, String> {
+    metatorio_shell::app::save_game_document(host.state(), run_id, session).await
 }
 
 #[tauri::command]
@@ -777,8 +804,23 @@ pub fn run(options: Options) {
 }
 
 pub fn run_with_project_files(options: Options, files: Vec<PathBuf>) {
-    // 无头模式：在 build 之前清空窗口配置——setup 照常跑（注册表扫描、恢复最近
-    // 上下文、启动 MCP），但一个窗口都不建。
+    launch_host(options, files, None)
+}
+
+/// A third-party composition root can provide just its registered games.
+/// Do not start a Factorio editor or forward native documents to another
+/// single-instance process that expects a list of Factorio projects.
+pub fn run_games(options: Options, games: metatorio_shell::games::Games) {
+    launch_host(options, Vec::new(), Some(games))
+}
+
+fn launch_host(
+    options: Options,
+    files: Vec<PathBuf>,
+    games: Option<metatorio_shell::games::Games>,
+) {
+    let project_window = !options.headless && games.is_none();
+    // The headless mode still starts MCP, but creates no windows.
     let mut context = tauri::generate_context!();
     if options.headless {
         context.config_mut().app.windows.clear();
@@ -817,7 +859,7 @@ pub fn run_with_project_files(options: Options, files: Vec<PathBuf>) {
         .manage(requests)
         .manage(metatorio_shell::network_png::NetworkPngExports::default());
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-    if !options.headless {
+    if project_window {
         // 首要注册单实例插件：再次启动 GUI 时只把文件路径转交给已有窗口。
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             match launch::requested_paths(args, std::path::Path::new(&cwd)) {
@@ -838,14 +880,26 @@ pub fn run_with_project_files(options: Options, files: Vec<PathBuf>) {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+        .on_window_event(move |window, event| {
+            if project_window
+                && let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) =
+                    event
+            {
                 project_files::request(window.app_handle(), paths.clone());
             }
         })
         .setup(move |app| {
             setup_ipc.mount_events(app);
-            let state = Arc::new(AppState::with_options(&builder_options));
+            let state = Arc::new(if let Some(games) = games {
+                AppState::games_only(games)
+            } else if builder_options.headless {
+                mcp_config
+                    .headless_state()
+                    .map_err(std::io::Error::other)?
+                    .with_solve_timeout(builder_options.solve_timeout_ms)
+            } else {
+                AppState::with_options(&builder_options)
+            });
             let host: Arc<TauriHost> =
                 Arc::new(TauriHost::new(app.handle().clone(), state.clone()));
             app.manage(host.clone());

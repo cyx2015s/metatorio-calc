@@ -41,6 +41,7 @@
   import FactoryClusterSummary from "./FactoryClusterSummary.svelte";
   import FlowRef from "./FlowRef.svelte";
   import LocationIcon from "./LocationIcon.svelte";
+  import ResourceTransactions from "./ResourceTransactions.svelte";
   import ResourceTransfers from "./ResourceTransfers.svelte";
   import QuickMenu from "./QuickMenu.svelte";
 
@@ -307,7 +308,7 @@
     [
       {
         id: "inputs" as const,
-        label: "净外部输入（消耗/缺口）",
+        label: "净消耗与缺口",
         summary: "",
         rows: partitionedRows.inputs,
       },
@@ -488,6 +489,14 @@
           {/each}
         </details>
       {/if}
+      {#if solve?.report && !error && !busy && !planning}
+        {#if solve.report.supplies?.length}
+          <ResourceTransactions label="实际外供" entries={solve.report.supplies} {timeScale} />
+        {/if}
+        {#if solve.report.disposals?.length}
+          <ResourceTransactions label="实际处置" entries={solve.report.disposals} {timeScale} />
+        {/if}
+      {/if}
       <ResourceTransfers transfers={!error && !busy && !planning ? solve?.report?.transfers : undefined} {timeScale} />
       {#if targetRows.length && !error && !busy && !planning}
         <div class="target-report">
@@ -505,8 +514,8 @@
           {/each}
         </div>
       {/if}
-      <div class="cost-note" title="机制与外部输入成本之和">
-        总成本 <span class="mono cost-value">{cost.toFixed(3)}</span>
+      <div class="cost-note" title="包括机制、外供、处置和软预算费用。负费用表示收益。">
+        总成本 <span class="mono cost-value">{cost !== 0 && Math.abs(cost) < 0.0005 ? fmt(cost) : cost.toFixed(3)}</span>
       </div>
     </div>
 
@@ -621,7 +630,7 @@
           <div class="empty-hint">
             {partitionedRows.residuals.length > 0
               ? `无显著净流（已折叠 ${partitionedRows.residuals.length} 条浮点极微残差）`
-              : "所有流已完全配平（无净流入或盈余）。"}
+              : "没有显著的机制净流量。"}
           </div>
         {/each}
 

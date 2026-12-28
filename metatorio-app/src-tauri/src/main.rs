@@ -30,20 +30,27 @@ fn main() {
         eprintln!("参数错误：{message}");
         std::process::exit(2);
     }
-    metatorio_app_lib::run_with_project_files(
-        Options {
-            mcp_bind: cli.mcp_bind.clone(),
-            mcp_port: cli.mcp_port,
-            mcp_allow_hosts: cli.mcp_allow_hosts.clone(),
-            mcp_tools: cli.mcp_tools.clone(),
-            // 空串等于没给：与原来「env 存在但为空 → 不鉴权」的行为一致。
-            mcp_token: cli.mcp_token.filter(|token| !token.trim().is_empty()),
-            solve_timeout_ms: cli.solve_timeout_ms,
-            headless: cli.headless,
-            mcp: !cli.no_mcp,
-        },
-        cli.files,
-    );
+    let options = Options {
+        mcp_bind: cli.mcp_bind.clone(),
+        mcp_port: cli.mcp_port,
+        mcp_allow_hosts: cli.mcp_allow_hosts.clone(),
+        mcp_tools: cli.mcp_tools.clone(),
+        // 空串等于没给：与原来「env 存在但为空 → 不鉴权」的行为一致。
+        mcp_token: cli.mcp_token.filter(|token| !token.trim().is_empty()),
+        solve_timeout_ms: cli.solve_timeout_ms,
+        headless: cli.headless,
+        mcp: !cli.no_mcp,
+    };
+    if cli.games {
+        let games =
+            metatorio_shell::extensions::Extensions::configured_games().unwrap_or_else(|error| {
+                eprintln!("无法安装游戏加载器：{error}");
+                std::process::exit(2)
+            });
+        metatorio_app_lib::run_games(options, games)
+    } else {
+        metatorio_app_lib::run_with_project_files(options, cli.files)
+    }
 }
 
 #[cfg(test)]
@@ -64,6 +71,7 @@ mod tests {
     fn mcp_tools_selection_is_validated() {
         let cli = |tools: Vec<&str>| Cli {
             files: Vec::new(),
+            games: false,
             headless: true,
             mcp_bind: mcp::DEFAULT_MCP_BIND.to_string(),
             mcp_port: mcp::DEFAULT_MCP_PORT,
@@ -95,6 +103,7 @@ mod tests {
     fn headless_without_mcp_is_rejected() {
         let cli = |headless, no_mcp| Cli {
             files: Vec::new(),
+            games: false,
             headless,
             mcp_bind: mcp::DEFAULT_MCP_BIND.to_string(),
             mcp_port: mcp::DEFAULT_MCP_PORT,
@@ -122,6 +131,7 @@ mod tests {
     fn non_loopback_bind_requires_a_token() {
         let cli = |bind: &str, token: Option<&str>, no_mcp| Cli {
             files: Vec::new(),
+            games: false,
             headless: false,
             mcp_bind: bind.to_string(),
             mcp_port: mcp::DEFAULT_MCP_PORT,

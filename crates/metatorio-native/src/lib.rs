@@ -1,12 +1,27 @@
 //! Native project editor with a headless egui frame driver for regression tests.
 
 pub mod editor;
+pub mod games;
 pub mod process;
 pub mod profiles;
 pub mod project;
 pub mod scenario;
 pub mod session;
 mod solution;
+
+/// A standalone workbench can publish a new file, never overwrite an input.
+fn write_new(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    use std::{io::Write, path::Path};
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(text.as_bytes())?;
+    temp.as_file().sync_all()?;
+    temp.persist_noclobber(path).map_err(|e| e.error)?;
+    Ok(())
+}
 
 /// The benchmark and the real desktop use the same fonts and spacing.
 pub fn configure(ctx: &egui::Context) {

@@ -84,6 +84,149 @@ fn a_positional_boolean_is_not_authorization() {
     }
 }
 
+#[test]
+fn game_edit_returns_a_reopenable_native_copy_even_for_a_no_op() {
+    let off = "foundry/export=-";
+    let form = ["game", "foundry", ORDER, "--capability", "parameters"];
+    let orientation = "orientation/mixer@1";
+    let schema = configured(&form, off).unwrap();
+    assert_eq!(
+        schema["result"]["properties"][orientation]["default"],
+        "north"
+    );
+    let turn = r#"{"orientation/mixer@1":"mirror-east"}"#;
+    let mut args = form.to_vec();
+    args.extend(["--input", turn]);
+    // Reading an editor schema never interprets its input as an edit.
+    assert_eq!(configured(&args, off).unwrap_err()["code"], "game-error");
+
+    // Rotation changes the native order without changing any LP coefficient.
+    // Use a private copy so a write regression can't overwrite the fixture.
+    let dir = std::env::temp_dir().join(format!("metatorio-edit-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join(ORDER);
+    let original = include_bytes!("../../metatorio-foundry/fixtures/brass-oriented.json");
+    std::fs::write(&path, original).unwrap();
+    args[0] = "game-edit";
+    let result = offline::run_configured(dir.to_str().unwrap(), &args, None, |command| {
+        command.env(metatorio_games::PROVIDERS, off);
+    });
+    assert_eq!(std::fs::read(&path).unwrap().as_slice(), original);
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    let reply = result.unwrap();
+    assert_eq!(reply["game"], "foundry");
+    assert_eq!(reply["capability"], "parameters");
+    assert_eq!(reply["provider"], "standard");
+    assert_eq!(reply["changed"], true);
+    let saved = &reply["saved"];
+    assert_eq!(saved["warnings"], serde_json::json!([]));
+    assert_eq!(saved["selection"], "{}");
+    let text = saved["document"].as_str().unwrap();
+    let project: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(
+        project["machines"][0]["footprint"]["orientation"],
+        "mirror-east"
+    );
+    assert_eq!(project["machines"][1]["footprint"]["orientation"], "east");
+
+    let second = offline::run(
+        DIR,
+        &[
+            "game-edit",
+            "foundry",
+            "-",
+            "--capability",
+            "parameters",
+            "--provider",
+            "standard",
+            "--selection",
+            saved["selection"].as_str().unwrap(),
+            "--input",
+            r#"{"target":"100.0","orientation/mixer@1":"mirror-east"}"#,
+        ],
+        Some(text),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(second["provider"], "standard");
+    assert_eq!(second["changed"], false);
+    assert_eq!(second["saved"], *saved);
+}
+
+#[test]
+fn game_edit_checks_the_installed_editor_before_reading_input() {
+    let args = |game, provider| {
+        [
+            "game-edit",
+            game,
+            "missing-order.json",
+            "--capability",
+            "parameters",
+            "--provider",
+            provider,
+            "--input",
+            "{}",
+        ]
+    };
+    let read_only = [
+        "game-edit",
+        "foundry",
+        "missing.json",
+        "--capability",
+        "export",
+        "--input",
+        "{}",
+    ];
+    let error = configured(&read_only, "").unwrap_err();
+    assert!(error["message"].as_str().unwrap().contains("不支持编辑"));
+    let valid = args("foundry", "standard");
+    let disabled = configured(&valid, "foundry/parameters=-").unwrap_err();
+    assert_eq!(disabled["code"], "game-error");
+    assert!(disabled["message"].as_str().unwrap().contains("已禁用"));
+    for invalid in [args("unknown", "standard"), args("foundry", "unknown")] {
+        assert_eq!(configured(&invalid, "").unwrap_err()["code"], "game-error");
+    }
+    assert_eq!(configured(&valid, "").unwrap_err()["code"], "input-error");
+    assert_eq!(
+        configured(&valid, "foundry/parameters=unknown").unwrap_err()["code"],
+        "configuration"
+    );
+}
+
+#[test]
+fn game_edit_rejects_read_only_services_and_invalid_changes_without_partial_output() {
+    let args = |capability, input| {
+        [
+            "game-edit",
+            "foundry",
+            ORDER,
+            "--capability",
+            capability,
+            "--input",
+            input,
+        ]
+    };
+    let error = configured(&args("export", "{}"), "").unwrap_err();
+    assert_eq!(error["code"], "game-error");
+    assert!(error["message"].as_str().unwrap().contains("不支持编辑"));
+    for input in [
+        r#"{"target":"80","target":"100"}"#,
+        r#"{"target":"80","machine":"cold"}"#,
+        r#"{"target":"80","unknown":"2"}"#,
+        r#"{"target":100}"#,
+        r#"{"target":"1e-400"}"#,
+    ] {
+        let error = configured(&args("parameters", input), "").unwrap_err();
+        assert_eq!(error["code"], "game-error", "{input}");
+    }
+    for extra in [["--selection", "[]"], ["--data", ORDER]] {
+        let mut invalid = args("parameters", "{}").to_vec();
+        invalid.extend(extra);
+        assert_eq!(configured(&invalid, "").unwrap_err()["code"], "game-error");
+    }
+}
+
 #[cfg(any(
     feature = "highs",
     feature = "microlp",

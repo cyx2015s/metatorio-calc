@@ -25,8 +25,8 @@ export function reconcileSnapshot<T>(previous: T | null, next: T): T {
 type Scalar = Extract<DocumentSync['update'], {kind: 'scalar'}>;
 const validIndex = (n: number) => Number.isSafeInteger(n) && n >= 0;
 
-// IDs alone cannot address duplicate legacy entries. Check both coordinates
-// before copying the changed list. Never copy or walk the production rows.
+// Require the stable ID to still occupy the transmitted position. Never
+// copy or walk the production rows for a scalar update.
 function writeScalar<T extends FactoryDocument | UniverseDocument>(
   before: T, { cell, value }: Scalar
 ): T | undefined {
@@ -83,49 +83,64 @@ function hasFlow(value: DualVar | LocatedDualVar, located: boolean): boolean {
 type Lists = Pick<FactoryDocument | UniverseDocument, 'targets' | 'external_inputs' | 'target_expressions'>;
 type ListRow = Lists[keyof Lists][number];
 
-// Use stable IDs as a fast path for moved rows. Fall back to positional
-// matching on duplicates or new IDs, never dropping the multiplicity check.
-function align(before: ListRow[], rows: ListRow[]): ListRow[] {
-  const moved = new Map<number, ListRow>();
-  for (let i = 0; i < before.length; i++) {
-    const row = before[i];
-    if (row.id === rows[i].id) continue;
-    if (moved.has(row.id)) return before;
-    moved.set(row.id, row);
+type Sibling = { id: number; terms?: Sibling[] };
+
+// The Runtime repairs ambiguous file IDs before publication. Validate the
+// wire reply per parent and per table. Never remap IDs locally: commands
+// and guards must address exactly the World that produced this snapshot.
+function uniqueIds(rows: readonly Sibling[]): boolean {
+  if (!Array.isArray(rows)) return false;
+  const seen = rows.length > 1 ? new Set<number>() : null;
+  for (const row of rows) {
+    if (!row || !validIndex(row.id) || seen?.has(row.id)) return false;
+    seen?.add(row.id);
+    if (row.terms !== undefined && !uniqueIds(row.terms)) return false;
   }
-  if (!moved.size) return before;
-  const ordered = before.slice();
-  for (let i = 0; i < rows.length; i++) {
-    const id = rows[i].id;
-    if (id === before[i].id) continue;
-    const old = moved.get(id);
-    if (!old) return before;
-    moved.delete(id);
-    ordered[i] = old;
-  }
-  return ordered;
+  return true;
 }
 
-// A table may keep a solve stamp only for a permutation. Compare changed
-// positions as a multiset (legacy IDs repeat). A term can move within its
-// expression, never between expressions. JSON here is the received wire
-// representation, not a second interpretation of prototype identities.
-function sameMembers(before: readonly object[], after: readonly object[]): boolean {
-  const delta = new Map<string, number>();
-  function count(row: object, n: number) {
-    const key = 'terms' in row && Array.isArray(row.terms)
-      ? JSON.stringify({...row, terms: row.terms.map(t => JSON.stringify(t)).sort()})
-      : JSON.stringify(row);
-    const total = (delta.get(key) ?? 0) + n;
-    if (total === 0) delta.delete(key);
-    else delta.set(key, total);
-  }
+type Owner = FactoryDocument | UniverseDocument;
+
+function validScopes(scopes?: Owner[], previous?: Owner[]): boolean {
+  if (scopes === previous || scopes === undefined) return true;
+  if (!uniqueIds(scopes)) return false;
+  return scopes.every((scope, i) => {
+    const prior = previous?.[i];
+    return scope === prior ||
+      (scope.mechanics === prior?.mechanics || uniqueIds(scope.mechanics)) &&
+      (scope.targets === prior?.targets || uniqueIds(scope.targets)) &&
+      (scope.external_inputs === prior?.external_inputs || uniqueIds(scope.external_inputs)) &&
+      (scope.target_expressions === prior?.target_expressions || uniqueIds(scope.target_expressions));
+  });
+}
+
+// Match the incoming order with the original objects, only within the same
+// parent. Reconciliation can then verify every field by reference, without
+// serializing whole expressions or sorting their terms.
+function align<T extends Sibling>(before: T[], rows: T[]): T[] | undefined {
+  if (before.length !== rows.length) return;
+  let moved: Map<number, T> | undefined;
   for (let i = 0; i < before.length; i++) {
-    if (before[i] === after[i]) continue;
-    count(before[i], 1);
-    count(after[i], -1);
+    const old = before[i];
+    if (old.id !== rows[i].id) (moved ??= new Map()).set(old.id, old);
   }
-  return delta.size === 0;
+  let ordered = before;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const old = row.id === before[i].id ? before[i] : moved?.get(row.id);
+    if (!old) return;
+    let member = old;
+    if (old.terms && row.terms) {
+      const terms = align(old.terms, row.terms);
+      if (!terms) return;
+      if (terms !== old.terms) member = {...old, terms};
+    }
+    if (member !== before[i]) {
+      if (ordered === before) ordered = before.slice();
+      ordered[i] = member;
+    }
+  }
+  return ordered;
 }
 
 function writeTable<T extends FactoryDocument | UniverseDocument>(
@@ -141,22 +156,23 @@ function writeTable<T extends FactoryDocument | UniverseDocument>(
   const orderOnly = stamp <= update.base;
   function install<K extends keyof Lists>(key: K, list: Lists[K]) {
     const old = before[key];
-    if (orderOnly && old.length !== list.length) return;
-    const aligned = orderOnly ? align(old, list) : old;
+    if (!uniqueIds(list)) return;
+    const aligned = orderOnly ? align<ListRow>(old, list) : old;
+    if (!aligned) return;
     const replacement = reconcileSnapshot<ListRow[]>(aligned, list);
+    if (orderOnly && replacement !== aligned) return;
     if (old === replacement) return before;
-    if (orderOnly && replacement !== aligned && !sameMembers(aligned, replacement)) return;
     return { ...before, [key]: replacement };
   }
   if ('targets' in table && Array.isArray(table.targets) && table.targets.every(
-    r => r && validIndex(r.id) && hasFlow(r.flow, located) && Number.isFinite(r.amount)
+    r => r && hasFlow(r.flow, located) && Number.isFinite(r.amount)
   )) return install('targets', table.targets);
   if ('external_inputs' in table && Array.isArray(table.external_inputs) && table.external_inputs.every(
-    r => r && validIndex(r.id) && hasFlow(r.flow, located) && Number.isFinite(r.penalty)
+    r => r && hasFlow(r.flow, located) && Number.isFinite(r.penalty)
   )) return install('external_inputs', table.external_inputs);
   if ('target_expressions' in table && Array.isArray(table.target_expressions) && table.target_expressions.every(
-    r => r && validIndex(r.id) && Number.isFinite(r.constant) && Array.isArray(r.terms) && r.terms.every(
-      t => t && validIndex(t.id) && hasFlow(t.flow, located) && Number.isFinite(t.coefficient)
+    r => r && Number.isFinite(r.constant) && Array.isArray(r.terms) && r.terms.every(
+      t => t && hasFlow(t.flow, located) && Number.isFinite(t.coefficient)
     )
   )) return install('target_expressions', table.target_expressions);
 }
@@ -169,7 +185,15 @@ export function mergeDocument(previous: AppDocument | null, base: number | null,
   if (!update || !Number.isSafeInteger(revision) || revision < 0 || (base != null && revision < base)) return;
   if (update.kind === 'full') {
     if (!Array.isArray(update.document?.projects)) return;
-    return reconcileSnapshot<AppDocument>(previous, update.document);
+    const shared = reconcileSnapshot<AppDocument>(previous, update.document);
+    if (shared === previous) return shared;
+    if (!uniqueIds(shared.projects)) return;
+    for (const [i, project] of shared.projects.entries()) {
+      const prior = previous?.projects[i];
+      if (!validScopes(project.factories, prior?.factories) ||
+          !validScopes(project.universes, prior?.universes)) return;
+    }
+    return shared;
   }
   if (!previous || base == null || update.base !== base) return;
   if (update.kind === 'current') return base === revision ? previous : undefined;

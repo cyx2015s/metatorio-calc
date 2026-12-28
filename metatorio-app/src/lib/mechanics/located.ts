@@ -23,7 +23,7 @@ export function mechanicView(entry: MechanicEntry | UniverseMechanicEntry): Mech
 
 // Published rows and arrays are immutable. IPC reconciliation reuses their
 // references across full and incremental replies. Key by those references
-// so that a move, a new workspace or a repeated file ID stays unambiguous.
+// so scopes and workspaces can reuse IDs without sharing a mutable row.
 function projection<S extends object, V extends object>(build: (source: S) => V) {
   const cache = new WeakMap<S, V>();
   return (source: S): V => {

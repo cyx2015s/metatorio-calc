@@ -32,3 +32,4 @@ tempfile = "3"
 [dev-dependencies]
 ecs-app.workspace = true
 png = "0.18"
+serde = "1"

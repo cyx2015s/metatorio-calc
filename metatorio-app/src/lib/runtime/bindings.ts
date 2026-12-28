@@ -29,9 +29,12 @@ export const commands = {
 	previewLocalEdit: (message: AppMessage_Deserialize, expected: EditGuard) => __TAURI_INVOKE<LocalEditPreview_Serialize>("preview_local_edit", { message, expected }),
 	dispatch: (message: AppMessage_Deserialize, expected: DispatchGuard | null) => __TAURI_INVOKE<DispatchResult_Serialize>("dispatch", { message, expected }),
 	parseLinearIndicator: (json: string) => __TAURI_INVOKE<LinearIndicator_Serialize>("parse_linear_indicator", { json }),
+	workspaceMounted: () => __TAURI_INVOKE<boolean>("workspace_mounted"),
 	gameCapabilities: () => __TAURI_INVOKE<GameDescriptor_Serialize[]>("game_capabilities"),
 	openGameDocument: (runId: string, game: string, document: string, selection: string) => __TAURI_INVOKE<GameDocumentTicket_Serialize | null>("open_game_document", { runId, game, document, selection }),
 	queryGameDocument: (runId: string, session: string, capability: string | null, provider: string | null, input: string) => __TAURI_INVOKE<string>("query_game_document", { runId, session, capability, provider, input }),
+	editGameDocument: (runId: string, session: string, edit: GameDocumentEdit_Deserialize) => __TAURI_INVOKE<GameDocumentTicket_Serialize>("edit_game_document", { runId, session, edit }),
+	saveGameDocument: (runId: string, session: string) => __TAURI_INVOKE<SavedDocument>("save_game_document", { runId, session }),
 	closeGameDocument: (session: string) => __TAURI_INVOKE<null>("close_game_document", { session }),
 	activityLoaders: () => __TAURI_INVOKE<LoaderDescriptor_Serialize[]>("activity_loaders"),
 	configureActivity: (runId: string, loader: string, json: string, changes: ActivityChange[]) => __TAURI_INVOKE<ActivityConfiguration_Serialize>("configure_activity", { runId, loader, json, changes }),
@@ -1529,6 +1532,8 @@ export type CapabilityDescriptor_Deserialize = {
 	unavailable?: string | null,
 	/**  Only explicitly exposed capabilities accept a document command. */
 	input_schema?: Value | null,
+	/**  Invoking an editor reads the schema of a separate, explicit change. */
+	editor: boolean,
 	providers: ProviderDescriptor[],
 };
 
@@ -1542,6 +1547,8 @@ export type CapabilityDescriptor_Serialize = {
 	unavailable: string | null,
 	/**  Only explicitly exposed capabilities accept a document command. */
 	input_schema: Value | null,
+	/**  Invoking an editor reads the schema of a separate, explicit change. */
+	editor: boolean,
 	providers: ProviderDescriptor[],
 };
 
@@ -1798,8 +1805,8 @@ export type DispatchResult_Serialize = {
 };
 
 /**
- *  File IDs and positions are both significant: legacy siblings can share
- *  a key. For a coefficient the first pair addresses its parent expression.
+ *  A consumer can use the index directly and verify the file ID to reject a
+ *  stale order. For a coefficient the first pair addresses its parent expression.
  */
 export type DocumentCell = { kind: "amount"; index: number; id: TargetId } | { kind: "penalty"; index: number; id: ExternalInputId } | { kind: "constant"; index: number; id: TargetExpressionId } | { kind: "coefficient"; index: number; id: TargetExpressionId; term_index: number; term: TargetTermId };
 
@@ -1818,12 +1825,16 @@ export type DocumentDescriptor = DocumentDescriptor_Serialize | DocumentDescript
 
 export type DocumentDescriptor_Deserialize = {
 	data?: string | null,
+	/**  A writer can save a migrated copy even with no editors installed. */
+	writable: boolean,
 	selection_schema: Value,
 	solve_schema: Value,
 };
 
 export type DocumentDescriptor_Serialize = {
 	data: string | null,
+	/**  A writer can save a migrated copy even with no editors installed. */
+	writable: boolean,
 	selection_schema: Value,
 	solve_schema: Value,
 };
@@ -1904,21 +1915,21 @@ export type DocumentSync_Serialize = {
 
 /**
  *  One complete ordered list, with the same wire key and rows as in the file.
- *  An expression owns its terms. Their order and duplicate file IDs survive.
+ *  An expression owns its ordered terms. Their IDs are local to that expression.
  */
-export type DocumentTable<F, I> = DocumentTable_Serialize<F, I> | DocumentTable_Deserialize<F, I>;
+export type DocumentTable<F> = DocumentTable_Serialize<F> | DocumentTable_Deserialize<F>;
 
 /**
  *  One complete ordered list, with the same wire key and rows as in the file.
- *  An expression owns its terms. Their order and duplicate file IDs survive.
+ *  An expression owns its ordered terms. Their IDs are local to that expression.
  */
-export type DocumentTable_Deserialize<F, I> = ({ targets: FlowTarget_Deserialize<F>[] }) & { external_inputs?: never; target_expressions?: never } | ({ target_expressions: TargetExpression_Deserialize<F>[] }) & { external_inputs?: never; targets?: never } | ({ external_inputs: I[] }) & { target_expressions?: never; targets?: never };
+export type DocumentTable_Deserialize<F> = ({ targets: FlowTarget_Deserialize<F>[] }) & { external_inputs?: never; target_expressions?: never } | ({ target_expressions: TargetExpression_Deserialize<F>[] }) & { external_inputs?: never; targets?: never } | ({ external_inputs: ExternalInput<F>[] }) & { target_expressions?: never; targets?: never };
 
 /**
  *  One complete ordered list, with the same wire key and rows as in the file.
- *  An expression owns its terms. Their order and duplicate file IDs survive.
+ *  An expression owns its ordered terms. Their IDs are local to that expression.
  */
-export type DocumentTable_Serialize<F, I> = ({ targets: FlowTarget_Serialize<F>[] }) & { external_inputs?: never; target_expressions?: never } | ({ target_expressions: TargetExpression_Serialize<F>[] }) & { external_inputs?: never; targets?: never } | ({ external_inputs: I[] }) & { target_expressions?: never; targets?: never };
+export type DocumentTable_Serialize<F> = ({ targets: FlowTarget_Serialize<F>[] }) & { external_inputs?: never; target_expressions?: never } | ({ target_expressions: TargetExpression_Serialize<F>[] }) & { external_inputs?: never; targets?: never } | ({ external_inputs: ExternalInput<F>[] }) & { target_expressions?: never; targets?: never };
 
 /**
  *  Replacements carry committed data, never operations to replay.
@@ -1934,7 +1945,7 @@ export type DocumentUpdate = DocumentUpdate_Serialize | DocumentUpdate_Deseriali
  *  RevisionOnly carries a new history revision without file changes. Keep
  *  the document only when the receiver accepted the exact base revision.
  */
-export type DocumentUpdate_Deserialize = { kind: "full"; document: AppDocument_Deserialize } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "scalar"; base: number; project: ProjectId; scope: AnalysisScope; cell: DocumentCell; value: number | null } | { kind: "factory-table"; base: number; project: ProjectId; factory: FactoryId; table: DocumentTable_Deserialize<DualVar_Deserialize, ExternalInput_Deserialize> } | { kind: "universe-table"; base: number; project: ProjectId; universe: UniverseId; table: DocumentTable_Deserialize<LocatedDualVar_Deserialize, LocatedExternalInput_Deserialize> } | { kind: "factory-row"; base: number; project: ProjectId; factory: FactoryId; index: number; entry: MechanicEntry_Deserialize } | { kind: "universe-row"; base: number; project: ProjectId; universe: UniverseId; index: number; entry: UniverseMechanicEntry_Deserialize };
+export type DocumentUpdate_Deserialize = { kind: "full"; document: AppDocument_Deserialize } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "scalar"; base: number; project: ProjectId; scope: AnalysisScope; cell: DocumentCell; value: number | null } | { kind: "factory-table"; base: number; project: ProjectId; factory: FactoryId; table: DocumentTable_Deserialize<DualVar_Deserialize> } | { kind: "universe-table"; base: number; project: ProjectId; universe: UniverseId; table: DocumentTable_Deserialize<LocatedDualVar_Deserialize> } | { kind: "factory-row"; base: number; project: ProjectId; factory: FactoryId; index: number; entry: MechanicEntry_Deserialize<Mechanic_Deserialize> } | { kind: "universe-row"; base: number; project: ProjectId; universe: UniverseId; index: number; entry: MechanicEntry_Deserialize<LocatedMechanic_Deserialize> };
 
 /**
  *  Replacements carry committed data, never operations to replay.
@@ -1942,7 +1953,7 @@ export type DocumentUpdate_Deserialize = { kind: "full"; document: AppDocument_D
  *  RevisionOnly carries a new history revision without file changes. Keep
  *  the document only when the receiver accepted the exact base revision.
  */
-export type DocumentUpdate_Serialize = { kind: "full"; document: AppDocument_Serialize } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "scalar"; base: number; project: ProjectId; scope: AnalysisScope; cell: DocumentCell; value: number | null } | { kind: "factory-table"; base: number; project: ProjectId; factory: FactoryId; table: DocumentTable_Serialize<DualVar_Serialize, ExternalInput_Serialize> } | { kind: "universe-table"; base: number; project: ProjectId; universe: UniverseId; table: DocumentTable_Serialize<LocatedDualVar_Serialize, LocatedExternalInput_Serialize> } | { kind: "factory-row"; base: number; project: ProjectId; factory: FactoryId; index: number; entry: MechanicEntry_Serialize } | { kind: "universe-row"; base: number; project: ProjectId; universe: UniverseId; index: number; entry: UniverseMechanicEntry_Serialize };
+export type DocumentUpdate_Serialize = { kind: "full"; document: AppDocument_Serialize } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "scalar"; base: number; project: ProjectId; scope: AnalysisScope; cell: DocumentCell; value: number | null } | { kind: "factory-table"; base: number; project: ProjectId; factory: FactoryId; table: DocumentTable_Serialize<DualVar_Serialize> } | { kind: "universe-table"; base: number; project: ProjectId; universe: UniverseId; table: DocumentTable_Serialize<LocatedDualVar_Serialize> } | { kind: "factory-row"; base: number; project: ProjectId; factory: FactoryId; index: number; entry: MechanicEntry_Serialize<Mechanic_Serialize> } | { kind: "universe-row"; base: number; project: ProjectId; universe: UniverseId; index: number; entry: MechanicEntry_Serialize<LocatedMechanic_Serialize> };
 
 /**
  *  流标识。
@@ -2235,7 +2246,11 @@ export type ExpressionTerm_Serialize<F = DualVar_Serialize | DualVar_Deserialize
 	coefficient: number | null,
 };
 
-export type ExternalInput = ExternalInput_Serialize | ExternalInput_Deserialize;
+export type ExternalInput<F = DualVar_Serialize | DualVar_Deserialize> = {
+	id: ExternalInputId,
+	flow: F,
+	penalty: number | null,
+};
 
 export type ExternalInputAction<F = DualVar_Serialize | DualVar_Deserialize> = ExternalInputAction_Serialize<F> | ExternalInputAction_Deserialize<F>;
 
@@ -2293,18 +2308,6 @@ export type ExternalInputAction_Serialize<F = DualVar_Serialize | DualVar_Deseri
 } }) & { "set-flow"?: never; "set-penalty"?: never; "set-prices"?: never; add?: never; remove?: never; reorder?: never };
 
 export type ExternalInputId = number;
-
-export type ExternalInput_Deserialize = {
-	id?: ExternalInputId,
-	flow?: DualVar_Deserialize,
-	penalty?: number | null,
-};
-
-export type ExternalInput_Serialize = {
-	id: ExternalInputId,
-	flow: DualVar_Serialize,
-	penalty: number | null,
-};
 
 export type ExternalPrice<F> = {
 	flow: F,
@@ -2373,8 +2376,8 @@ export type FactoryDocument_Deserialize = {
 	settings?: FactorySettings_Deserialize,
 	targets?: FlowTarget_Deserialize<DualVar_Deserialize>[],
 	target_expressions?: TargetExpression_Deserialize<DualVar_Deserialize>[],
-	external_inputs?: ExternalInput_Deserialize[],
-	mechanics?: MechanicEntry_Deserialize[],
+	external_inputs?: ExternalInput<DualVar_Deserialize>[],
+	mechanics?: MechanicEntry_Deserialize<Mechanic_Deserialize>[],
 	strict_source?: boolean,
 	strict_sink?: boolean,
 	/**  用户预算和已确认的前沿边界。空列表沿用旧工程的默认模型。 */
@@ -2390,8 +2393,8 @@ export type FactoryDocument_Serialize = {
 	settings: FactorySettings_Serialize,
 	targets: FlowTarget_Serialize<DualVar_Serialize>[],
 	target_expressions: TargetExpression_Serialize<DualVar_Serialize>[],
-	external_inputs: ExternalInput_Serialize[],
-	mechanics: MechanicEntry_Serialize[],
+	external_inputs: ExternalInput<DualVar_Serialize>[],
+	mechanics: MechanicEntry_Serialize<Mechanic_Serialize>[],
 	strict_source: boolean,
 	strict_sink: boolean,
 	/**  用户预算和已确认的前沿边界。空列表沿用旧工程的默认模型。 */
@@ -2897,16 +2900,32 @@ export type GameDescriptor_Serialize = {
 	capabilities: CapabilityDescriptor_Serialize[],
 };
 
+export type GameDocumentEdit = GameDocumentEdit_Serialize | GameDocumentEdit_Deserialize;
+
+export type GameDocumentEdit_Deserialize = { kind: "apply"; capability: string; provider?: string | null; input: string } | { kind: "undo" } | { kind: "redo" };
+
+export type GameDocumentEdit_Serialize = { kind: "apply"; capability: string; provider: string | null; input: string } | { kind: "undo" } | { kind: "redo" };
+
 export type GameDocumentTicket = GameDocumentTicket_Serialize | GameDocumentTicket_Deserialize;
 
 export type GameDocumentTicket_Deserialize = {
 	session: string,
+	warnings: string[],
 	data_name?: string | null,
+	can_undo: boolean,
+	can_redo: boolean,
+	/**  Relative to the original document. A download does not confirm a save. */
+	modified: boolean,
 };
 
 export type GameDocumentTicket_Serialize = {
 	session: string,
+	warnings: string[],
 	data_name: string | null,
+	can_undo: boolean,
+	can_redo: boolean,
+	/**  Relative to the original document. A download does not confirm a save. */
+	modified: boolean,
 };
 
 /**  发电机组件。 */
@@ -3377,23 +3396,6 @@ export type LocatedDualVar_Serialize = {
 	flow: DualVar_Serialize,
 };
 
-/**  宇宙工厂的手动外部输入；成本覆盖同地点的隐式来源。 */
-export type LocatedExternalInput = LocatedExternalInput_Serialize | LocatedExternalInput_Deserialize;
-
-/**  宇宙工厂的手动外部输入；成本覆盖同地点的隐式来源。 */
-export type LocatedExternalInput_Deserialize = {
-	id: ExternalInputId,
-	flow: LocatedDualVar_Deserialize,
-	penalty: number | null,
-};
-
-/**  宇宙工厂的手动外部输入；成本覆盖同地点的隐式来源。 */
-export type LocatedExternalInput_Serialize = {
-	id: ExternalInputId,
-	flow: LocatedDualVar_Serialize,
-	penalty: number | null,
-};
-
 /**  本地生产与双向星际货运机制的统一枚举。 */
 export type LocatedMechanic = LocatedMechanic_Serialize | LocatedMechanic_Deserialize;
 
@@ -3516,26 +3518,26 @@ export type MechanicAction_Serialize = ({ "set-temperature": TemperatureEdit_Ser
  *  一条有序的、面向用户的机制。core 里的枚举仍然只是「一个机制」；顺序与稳定身份
  *  属于应用层。
  */
-export type MechanicEntry = MechanicEntry_Serialize | MechanicEntry_Deserialize;
+export type MechanicEntry<M = Mechanic_Serialize | Mechanic_Deserialize> = MechanicEntry_Serialize<M> | MechanicEntry_Deserialize<M>;
 
 /**
  *  一条有序的、面向用户的机制。core 里的枚举仍然只是「一个机制」；顺序与稳定身份
  *  属于应用层。
  */
-export type MechanicEntry_Deserialize = {
+export type MechanicEntry_Deserialize<M = Mechanic_Serialize | Mechanic_Deserialize> = {
 	id?: MechanicId,
 	enabled?: boolean,
-	mechanic?: Mechanic_Deserialize,
+	mechanic?: M,
 };
 
 /**
  *  一条有序的、面向用户的机制。core 里的枚举仍然只是「一个机制」；顺序与稳定身份
  *  属于应用层。
  */
-export type MechanicEntry_Serialize = {
+export type MechanicEntry_Serialize<M = Mechanic_Serialize | Mechanic_Deserialize> = {
 	id: MechanicId,
 	enabled: boolean,
-	mechanic: Mechanic_Serialize,
+	mechanic: M,
 };
 
 export type MechanicId = number;
@@ -5210,6 +5212,13 @@ export type RuntimeCommand_Serialize = ({ recompute: {
 	project: ProjectId,
 } }) & { "auto-plan"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never };
 
+export type SavedDocument = {
+	document: string,
+	/**  JSON text like [Request::selection]. Large IDs never pass via f64. */
+	selection: string,
+	warnings: string[],
+};
+
 /**
  *  Only the payload is opaque. The host owns and relocates all links,
  *  including those belonging to an extension not installed here.
@@ -5414,6 +5423,10 @@ export type SolveDiagnostics_Deserialize = {
 	 *  private fuel accounting variable. No LP column numbers cross the wire.
 	 */
 	transfers?: ResourceTransfer_Deserialize[],
+	/**  Actual purchases in this solution. Includes free environment inputs. */
+	supplies?: SupplyUsage_Deserialize[],
+	/**  Explicit disposal or sale columns only. Free slack is not a trade. */
+	disposals?: SupplyUsage_Deserialize[],
 	/**  重算时仍需使用的资源转换所依赖的零负荷配置数。 */
 	conversion_witnesses?: number | null,
 };
@@ -5439,6 +5452,10 @@ export type SolveDiagnostics_Serialize = {
 	 *  private fuel accounting variable. No LP column numbers cross the wire.
 	 */
 	transfers?: ResourceTransfer_Serialize[],
+	/**  Actual purchases in this solution. Includes free environment inputs. */
+	supplies?: SupplyUsage_Serialize[],
+	/**  Explicit disposal or sale columns only. Free slack is not a trade. */
+	disposals?: SupplyUsage_Serialize[],
 	/**  重算时仍需使用的资源转换所依赖的零负荷配置数。 */
 	conversion_witnesses?: number,
 };
@@ -5533,14 +5550,26 @@ export type Suggestion_Serialize = {
 	note?: string,
 };
 
+/**
+ *  One active external column in native balance units per second (watts
+ *  for energy). Cost is the signed total, including zero for free sources.
+ */
 export type SupplyUsage = SupplyUsage_Serialize | SupplyUsage_Deserialize;
 
+/**
+ *  One active external column in native balance units per second (watts
+ *  for energy). Cost is the signed total, including zero for free sources.
+ */
 export type SupplyUsage_Deserialize = {
 	resource: Resource_Deserialize,
 	amount: number | null,
 	cost: number | null,
 };
 
+/**
+ *  One active external column in native balance units per second (watts
+ *  for energy). Cost is the signed total, including zero for free sources.
+ */
 export type SupplyUsage_Serialize = {
 	resource: Resource_Serialize,
 	amount: number | null,
@@ -5890,10 +5919,10 @@ export type UniverseDocument = UniverseDocument_Serialize | UniverseDocument_Des
 export type UniverseDocument_Deserialize = {
 	id?: UniverseId,
 	name?: string,
-	mechanics?: UniverseMechanicEntry_Deserialize[],
+	mechanics?: MechanicEntry_Deserialize<LocatedMechanic_Deserialize>[],
 	targets?: FlowTarget_Deserialize<LocatedDualVar_Deserialize>[],
 	target_expressions?: TargetExpression_Deserialize<LocatedDualVar_Deserialize>[],
-	external_inputs?: LocatedExternalInput_Deserialize[],
+	external_inputs?: ExternalInput<LocatedDualVar_Deserialize>[],
 	strict_source?: boolean,
 	strict_sink?: boolean,
 	/**  用户预算和已确认的前沿边界。空列表沿用旧工程的默认模型。 */
@@ -5907,10 +5936,10 @@ export type UniverseDocument_Deserialize = {
 export type UniverseDocument_Serialize = {
 	id: UniverseId,
 	name: string,
-	mechanics: UniverseMechanicEntry_Serialize[],
+	mechanics: MechanicEntry_Serialize<LocatedMechanic_Serialize>[],
 	targets: FlowTarget_Serialize<LocatedDualVar_Serialize>[],
 	target_expressions: TargetExpression_Serialize<LocatedDualVar_Serialize>[],
-	external_inputs: LocatedExternalInput_Serialize[],
+	external_inputs: ExternalInput<LocatedDualVar_Serialize>[],
 	strict_source: boolean,
 	strict_sink: boolean,
 	/**  用户预算和已确认的前沿边界。空列表沿用旧工程的默认模型。 */
@@ -5921,23 +5950,6 @@ export type UniverseDocument_Serialize = {
 };
 
 export type UniverseId = number;
-
-/**  稳定的宇宙工厂机制条目（顺序与 ID 属于应用层）。 */
-export type UniverseMechanicEntry = UniverseMechanicEntry_Serialize | UniverseMechanicEntry_Deserialize;
-
-/**  稳定的宇宙工厂机制条目（顺序与 ID 属于应用层）。 */
-export type UniverseMechanicEntry_Deserialize = {
-	id?: MechanicId,
-	enabled?: boolean,
-	mechanic?: LocatedMechanic_Deserialize,
-};
-
-/**  稳定的宇宙工厂机制条目（顺序与 ID 属于应用层）。 */
-export type UniverseMechanicEntry_Serialize = {
-	id: MechanicId,
-	enabled: boolean,
-	mechanic: LocatedMechanic_Serialize,
-};
 
 export type UniverseSolveError = UniverseSolveError_Serialize | UniverseSolveError_Deserialize;
 

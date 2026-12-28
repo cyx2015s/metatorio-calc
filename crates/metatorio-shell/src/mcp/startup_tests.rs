@@ -30,7 +30,13 @@ fn config(names: &[&str]) -> ServerConfig {
 #[test]
 fn only_self_contained_tools_skip_headless_workspace_startup() {
     for names in [
-        &["game_capabilities", "evaluate_game", "cancel_analysis"][..],
+        &[
+            "game_capabilities",
+            "evaluate_game",
+            "edit_game_copy",
+            "cancel_analysis",
+        ][..],
+        &["edit_game_copy"],
         &["activity_loaders", "configure_activity"],
         &["evaluate_activity_catalog", "cancel_analysis"],
         &[
@@ -60,6 +66,26 @@ fn only_self_contained_tools_skip_headless_workspace_startup() {
     }
     assert!(config(&["evaluate_game", "typo"]).headless_state().is_err());
     assert!(config(&["all", "typo"]).headless_state().is_err());
+}
+
+#[test]
+fn a_missing_adapter_group_is_distinct_from_a_failed_catalog() {
+    let request = ["evaluate_activity_catalog".into()];
+    let absent = config(&["edit_game_copy"]).headless_state().unwrap();
+    assert!(!absent.has_activity_tools());
+    let host: Arc<dyn Host> = Arc::new(NoDisk(absent));
+    let handler = MetatorioMcp::configured(host.clone(), &[]).unwrap();
+    assert!(handler.get_tool("evaluate_activity_catalog").is_none());
+    assert!(MetatorioMcp::configured(host, &request).is_err());
+
+    let failed = AppState::independent(Ok(Default::default()), Some(Err("bad adapter".into())));
+    assert!(failed.has_activity_tools());
+    assert_eq!(
+        failed.activity_providers().err().as_deref(),
+        Some("bad adapter")
+    );
+    let handler = MetatorioMcp::configured(Arc::new(NoDisk(failed)), &request).unwrap();
+    assert!(handler.get_tool("evaluate_activity_catalog").is_some());
 }
 
 #[tokio::test]
@@ -128,4 +154,23 @@ fn installed_games_do_not_require_a_live_editor_or_its_lock() {
         .err()
         .unwrap();
     assert!(error.contains("dispatch") && error.contains("工作区"));
+}
+
+#[test]
+fn game_only_host_advertises_only_its_document_tools() {
+    let games = Extensions::bundled().unwrap().games().clone();
+    let host: Arc<dyn Host> = Arc::new(NoDisk(AppState::games_only(games)));
+    let service = MetatorioMcp::configured(host.clone(), &[]).unwrap();
+    for tool in [
+        "evaluate_game",
+        "edit_game_copy",
+        "game_capabilities",
+        "cancel_analysis",
+    ] {
+        assert!(service.get_tool(tool).is_some());
+    }
+    for missing in ["dispatch", "list_contexts", "activity_loaders"] {
+        assert!(service.get_tool(missing).is_none());
+        assert!(MetatorioMcp::configured(host.clone(), &[missing.into()]).is_err());
+    }
 }

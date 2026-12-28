@@ -913,6 +913,30 @@ impl MetatorioMcp {
     }
 }
 
+impl MetatorioMcp {
+    async fn native_game<T: Send + 'static, R: serde::Serialize + Send + 'static>(
+        &self,
+        mut run: crate::app::GameRun<T>,
+        invoke: impl FnOnce(
+            &metatorio_games::Games,
+            metatorio_games::Source<'_>,
+            &T,
+        ) -> Result<R, String>
+        + Send
+        + 'static,
+    ) -> Result<CallToolResult, McpError> {
+        run.run_id = analysis_job(&run.run_id)?;
+        let reply = run
+            .execute(self.host.state(), invoke)
+            .await
+            .map_err(|e| McpError::invalid_params(e, None))?;
+        Ok(CallToolResult::structured(
+            serde_json::to_value(reply)
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?,
+        ))
+    }
+}
+
 // These commands operate on caller-supplied data. They are also available
 // before a desktop workspace has finished restoring its default context.
 #[tool_router(router = game_tools)]
@@ -938,15 +962,18 @@ impl MetatorioMcp {
         &self,
         Parameters(run): Parameters<crate::app::GameRun>,
     ) -> Result<CallToolResult, McpError> {
-        let mut run = run;
-        run.run_id = analysis_job(&run.run_id)?;
-        let reply = crate::app::evaluate_game(self.host.state(), run)
+        self.native_game(run, metatorio_games::Games::execute).await
+    }
+
+    #[tool(
+        description = "在提交的原生文档副本上执行一次编辑。仅用于 game_capabilities 中 editor 为 true 的功能。先用 evaluate_game 读取当前表单，再传入 input JSON 字符串。返回 changed、saved.document、saved.selection 和 saved.warnings。请先核对警告。不会写入磁盘或更改桌面工程。"
+    )]
+    async fn edit_game_copy(
+        &self,
+        Parameters(run): Parameters<crate::app::GameRun<metatorio_games::EditRequest>>,
+    ) -> Result<CallToolResult, McpError> {
+        self.native_game(run, metatorio_games::Games::edit_copy)
             .await
-            .map_err(|e| McpError::invalid_params(e, None))?;
-        Ok(CallToolResult::structured(
-            serde_json::to_value(reply)
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?,
-        ))
     }
 
     #[tool(description = "按 run_id 取消运行中的游戏文档、活动模型或工厂分析，或释放前沿预览。")]
@@ -1278,12 +1305,17 @@ impl MetatorioMcp {
     fn configured(host: Arc<dyn Host>, requested: &[String]) -> Result<Self, String> {
         let mut tools = if host.state().has_workspace() {
             Self::base_tool_router().clone()
-        } else {
+        } else if host.state().has_activity_tools() {
             Self::independent_tools().clone()
+        } else {
+            Self::game_tools()
         };
         let names = resolve_tools(requested)?;
         if !names.is_empty() {
             if let Some(name) = names.iter().find(|n| tools.get(n).is_none()) {
+                if Self::independent_tools().has_route(name) {
+                    return Err(format!("工具 {name} 需要安装活动目录加载器"));
+                }
                 return Err(format!("工具 {name} 需要挂载 Factorio 编辑工作区"));
             }
             for tool in tools.list_all() {
@@ -1312,6 +1344,16 @@ pub fn all_tool_names() -> Vec<String> {
         .into_iter()
         .map(|tool| tool.name.to_string())
         .collect()
+}
+
+/// Validate explicit selections for a native documents-only desktop app.
+pub fn resolve_game_tools(requested: &[String]) -> Result<Vec<String>, String> {
+    let available = MetatorioMcp::game_tools();
+    let selected = resolve_tools(requested)?;
+    if let Some(name) = selected.iter().find(|name| !available.has_route(name)) {
+        return Err(format!("--games 模式下无法调用工具 {name}"));
+    }
+    Ok(selected)
 }
 
 /// 解析 `--mcp-tools`：空（或只给 `all`）= 全部启用；否则给出要启用的子集。
@@ -2279,7 +2321,7 @@ impl ServerConfig {
     /// requested tools uses it. A desktop server always shares its GUI's
     /// existing state, regardless of this server's tool selection.
     pub fn headless_state(&self) -> Result<AppState, String> {
-        use crate::{activities::loaders::Loaders, extensions::Extensions};
+        use crate::extensions::Extensions;
 
         let names = resolve_tools(&self.tools)?;
         if names.is_empty()
@@ -2291,15 +2333,12 @@ impl ServerConfig {
         }
         let games = Extensions::configured_games();
         let game_tools = MetatorioMcp::game_tools();
-        let loaders = if names.iter().all(|n| game_tools.has_route(n)) {
-            // No activity tool will execute. Do not read adapter manifests.
-            Ok(Loaders::portable())
-        } else {
+        let loaders = names.iter().any(|n| !game_tools.has_route(n)).then(|| {
             games
                 .as_ref()
                 .map_err(Clone::clone)
                 .and_then(Extensions::loaders_for_installation)
-        };
+        });
         Ok(AppState::independent(games, loaders))
     }
 }

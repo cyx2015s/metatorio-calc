@@ -29,10 +29,17 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5205) }, async (browser, 
           if (file.includes('损坏')) throw Error(`读取工程「${file}」失败：JSON 解析失败 line 2 column 4`);
           if (file.includes('等待')) await new Promise(resolve => window.__finishFileOpen = resolve);
           if (file.includes('冲突')) {
-            const ids = [nextId++];
-            doc.projects.push({...structuredClone(template), id: ids[0], name: file});
+            const project = {...structuredClone(template), id:nextId++, name:file};
             const warning = '外部输入价格冲突，已合并重复来源。';
-            return {path: file, projects: ids, reused: false, notices: [warning, warning].map(message => ({code: 'merged-external-price', message}))};
+            const notices = [warning, warning].map(message => ({code:'merged-external-price', message}));
+            if (file.includes('冲突二')) {
+              // Only Rust reads the damaged file. Its published sibling IDs
+              // are already unique, and this open has no in-place save path.
+              project.factories[0].mechanics[1].id = 8001;
+              notices.push({code:'remapped-duplicate-id', message:'生产单元同级编号重复，已重新分配编号，请核对后另存。'});
+            }
+            doc.projects.push(project);
+            return {path:file, projects:[project.id], reused:false, notices};
           }
           if (opened.has(file)) return {path: file, projects: opened.get(file), reused: true};
           const project = structuredClone(template);
@@ -103,7 +110,14 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5205) }, async (browser, 
     const warningText = await warnings.innerText();
     assert.match(warningText, /冲突一\.metatorio/);
     assert.equal(warningText.match(/外部输入价格冲突/g).length, 2);
+    assert.equal(warningText.match(/同级编号重复/g).length, 1);
     assert.match(warningText, /原件不会被自动覆盖/);
+    await waitFor(async () => (await state()).name === 'C:/冲突二.metatorio' && !(await state()).opening);
+    assert.deepEqual(await page.evaluate(async () => {
+      const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
+      const project = runtime.selectedProject;
+      return [project.factories[0].mechanics[1].id, runtime.projectSavePath(project.id)];
+    }), [8001, null]);
     await warnings.getByRole('button', {name: '关闭导入警告'}).click();
     await warnings.waitFor({state: 'detached'});
     assert.deepEqual(errors, []);

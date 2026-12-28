@@ -2,8 +2,8 @@
 //! Test the same commands as the desktop, with a host-supplied file picker.
 use metatorio_shell::{
     app::{
-        AppState, Companion, cancel_analysis, close_game_document, open_game_document,
-        query_game_document,
+        AppState, Companion, GameDocumentEdit, cancel_analysis, close_game_document,
+        edit_game_document, open_game_document, query_game_document, save_game_document,
     },
     extensions::Extensions,
 };
@@ -269,4 +269,191 @@ async fn reusing_an_open_task_id_does_not_revive_closed_read_or_close_tickets() 
         .unwrap()["game"],
         "foundry"
     );
+}
+
+fn parameters(input: &str) -> GameDocumentEdit {
+    GameDocumentEdit::Apply {
+        capability: "parameters".into(),
+        provider: None,
+        input: input.into(),
+    }
+}
+
+#[tokio::test]
+async fn two_native_formats_can_edit_undo_redo_and_reopen_without_a_workspace() {
+    let state = AppState::games_only(Extensions::bundled().unwrap().games().clone());
+    assert!(!state.has_workspace());
+    for (game, source, selection, change, field, before, after) in [
+        (
+            "foundry",
+            FOUNDRY,
+            "{}",
+            r#"{"orientation/mixer@1":"mirror-east"}"#,
+            "orientation/mixer@1",
+            "north",
+            "mirror-east",
+        ),
+        (
+            "factorio",
+            ORDERS,
+            r#"{"scope":{"universe":5}}"#,
+            r#"{"project/1/universe/5/target/6/amount":"4"}"#,
+            "project/1/universe/5/target/6/amount",
+            "2",
+            "4",
+        ),
+    ] {
+        let load = |document: String, selection: String| {
+            open_game_document(
+                &state,
+                "open".into(),
+                game.into(),
+                document,
+                selection,
+                data,
+            )
+        };
+        let form = |id: String| {
+            let s = &state;
+            async move {
+                query(s, &id, "form", Some("parameters"), None, "{}")
+                    .await
+                    .unwrap()["result"]["properties"][field]["default"]
+                    .clone()
+            }
+        };
+        let edit = |id: String, change| edit_game_document(&state, "write".into(), id, change);
+        let t = load(source.into(), selection.into())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!t.modified && !t.can_undo && !t.can_redo);
+        assert_eq!(form(t.session.clone()).await, before);
+
+        let next = edit(t.session.clone(), parameters(change)).await.unwrap();
+        assert!(next.modified && next.can_undo && !next.can_redo);
+        assert_eq!(form(next.session.clone()).await, after);
+        assert!(
+            save_game_document(&state, "save".into(), t.session)
+                .await
+                .is_err()
+        );
+        let undone = edit(next.session.clone(), GameDocumentEdit::Undo {})
+            .await
+            .unwrap();
+        assert!(!undone.modified && !undone.can_undo && undone.can_redo);
+        assert_eq!(form(undone.session.clone()).await, before);
+        // Stale and failed requests cannot invalidate the redo tail.
+        assert!(
+            edit(next.session.clone(), parameters(change))
+                .await
+                .is_err()
+        );
+        assert!(
+            edit(
+                undone.session.clone(),
+                parameters(r#"{"unregistered":"1"}"#)
+            )
+            .await
+            .is_err()
+        );
+        let redone = edit(undone.session, GameDocumentEdit::Redo {})
+            .await
+            .unwrap();
+        assert_ne!(next.session, redone.session);
+        let copy = save_game_document(&state, "save".into(), redone.session)
+            .await
+            .unwrap();
+        assert!(copy.warnings.is_empty());
+        let opened = load(copy.document, copy.selection).await.unwrap().unwrap();
+        assert!(!opened.modified && !opened.can_undo);
+        assert_eq!(form(opened.session.clone()).await, after);
+        if game == "factorio" {
+            let solved = query(&state, &opened.session, "run", None, None, "{}")
+                .await
+                .unwrap();
+            assert!(
+                (solved["result"]["result"]["status"]["cost"]
+                    .as_f64()
+                    .unwrap()
+                    - 131.)
+                    .abs()
+                    < 1e-6
+            );
+        }
+        close_game_document(&state, &opened.session).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn native_import_warns_before_the_first_query_without_any_registered_editor() {
+    use metatorio_games::{Games, Preference};
+    use metatorio_runtime::factorio;
+    let minimal = ecs_app::App::new()
+        .add(factorio::install_game)
+        .try_finish(Games::assemble)
+        .unwrap();
+    let mut disabled = factorio::bundled();
+    disabled
+        .set_preference(factorio::ID, "parameters", Preference::Disabled)
+        .unwrap();
+    for games in [minimal, disabled] {
+        let mut file: Value = serde_json::from_str(ORDERS).unwrap();
+        let inputs = file["projects"][0]["factories"][0]["external_inputs"]
+            .as_array_mut()
+            .unwrap();
+        let mut extra = inputs[0].clone();
+        extra["id"] = json!(71);
+        inputs.push(extra);
+        assert!(
+            games
+                .descriptors()
+                .first()
+                .unwrap()
+                .document
+                .as_ref()
+                .unwrap()
+                .writable
+        );
+        let state = AppState::games_only(games);
+        let load = |document, selection| {
+            open_game_document(
+                &state,
+                "open".into(),
+                "factorio".into(),
+                document,
+                selection,
+                data,
+            )
+        };
+        let opened = load(file.to_string(), "{}".into()).await.unwrap().unwrap();
+        assert!(
+            opened
+                .warnings
+                .iter()
+                .any(|s| s.contains("merged-external-price"))
+        );
+        assert!(!opened.modified && !opened.can_undo);
+        assert!(
+            edit_game_document(
+                &state,
+                "write".into(),
+                opened.session.clone(),
+                parameters("{}")
+            )
+            .await
+            .is_err()
+        );
+        let copy = save_game_document(&state, "save".into(), opened.session)
+            .await
+            .unwrap();
+        assert_eq!(opened.warnings, copy.warnings);
+        let reopened = load(copy.document, copy.selection).await.unwrap().unwrap();
+        assert!(reopened.warnings.is_empty());
+        assert!(
+            query(&state, &reopened.session, "solve", None, None, "{}")
+                .await
+                .is_ok()
+        );
+    }
 }

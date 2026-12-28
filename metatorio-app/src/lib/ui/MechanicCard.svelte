@@ -103,7 +103,8 @@
             <p>{failure.message}</p>
             <button class="btn" onclick={() => retry++}>重新预览</button>
           {:else}
-            <p>{loadingFlows ? "加载中…" : solution ? "当前求解用量下的流量" : "未求解：以下为单位机制流量"}</p>
+            <p>{loadingFlows ? "加载中…" : solution ? "当前求解用量下的流量"
+              : entry.enabled ? "未求解：以下为单位机制流量" : "已停用，以下为单位机制流量"}</p>
           {/if}
           {#each loadingFlows ? [] : lanes as lane}
             <h4>{lane.label}（{lane.items.length}）</h4>

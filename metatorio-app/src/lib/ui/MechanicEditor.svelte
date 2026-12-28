@@ -481,7 +481,7 @@
       {/if}
     </div>
     <div class="metadata">
-      {#if solution}
+      {#if entry.enabled && solution}
         <span
           class="amount mono"
           class:trace-amount={solution.amount < 0.01}
@@ -490,7 +490,7 @@
           <strong>{compactNumber(solution.amount)}</strong> {amountUnit}
           <span class="cost">总成本 {compactNumber(solution.amount * solution.cost)}</span>
         </span>
-      {:else}<span class="unsolved">未求解 · 单位流量</span>{/if}
+      {:else}<span class="unsolved">{entry.enabled ? "未求解" : "已停用"} · 单位流量</span>{/if}
       <div class="actions">
         <button type="button" class="enabled" role="switch" aria-checked={entry.enabled}
           aria-label={entry.enabled ? "停用机制" : "启用机制"} title={entry.enabled ? "已启用，点击停用" : "已停用，点击启用"} onclick={onToggleEnabled}>

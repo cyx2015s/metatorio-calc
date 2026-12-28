@@ -1,8 +1,8 @@
 //! Immediate-mode document view. The editor only keeps selection, drafts
 //! and a presentation of the last solve. It cannot write to the runtime.
 use crate::{
-    project::{RowText, Rows, Scope, View},
-    solution::ResultView,
+    project::{RowText, Scope, View},
+    solution::{ResultView, number},
 };
 use egui::{Align, Button, Color32, Context, Key, Layout, RichText, ScrollArea, TextEdit};
 use metatorio_runtime::{analysis::AnalysisScope, solve::WorkspaceId, *};
@@ -53,32 +53,6 @@ fn scope_title(state: &View, scope: Scope) -> Option<String> {
     ))
 }
 
-/// The selection belongs to a scope, not to the draft. A success receipt
-/// can release the draft in the very frame that publishes a reordered list.
-#[derive(Clone, Copy)]
-struct Selection {
-    id: MechanicId,
-    index: Option<usize>,
-}
-
-impl Selection {
-    fn at(rows: Rows<'_>, index: usize) -> Self {
-        Self {
-            id: rows.row_id(index).expect("selected row"),
-            index: Some(index),
-        }
-    }
-
-    fn locate(&mut self, rows: Rows<'_>) -> Option<usize> {
-        // Preserve the exact position when a legacy file repeats an ID.
-        // A moved or temporarily deleted selection uses the stable index.
-        if !self.index.is_some_and(|i| rows.row_id(i) == Some(self.id)) {
-            self.index = rows.index(self.id);
-        }
-        self.index
-    }
-}
-
 #[derive(Default)]
 pub struct Editor {
     scope: Option<Scope>,
@@ -96,7 +70,9 @@ pub struct Editor {
     pub(crate) visible: Range<usize>,
     pub(crate) displayed: usize,
     scroll_to: Option<usize>,
-    selection: Option<Selection>,
+    // A scoped ID survives moves and undo. Read its current position from
+    // the same snapshot that supplies the editor or preview.
+    selection: Option<MechanicId>,
 }
 
 impl Editor {
@@ -125,7 +101,7 @@ impl Editor {
 
     pub(crate) fn preview_request(&self, state: &View) -> Option<Request> {
         let d = self.draft.as_ref()?;
-        let index = self.selection?.index?;
+        let index = d.scope.rows(state)?.index(self.selection?)?;
         if self.show_flows || !d.current(state, index) {
             return None;
         }
@@ -299,7 +275,7 @@ impl Editor {
                                     }
                                 }
                             });
-                            if state.dirty_projects().contains(&project) {
+                            if state.dirty_projects.contains(&project) {
                                 ui.colored_label(WARN, "更改尚未保存");
                             }
                         }
@@ -446,16 +422,12 @@ impl Editor {
             return intent;
         };
         let revision = (state.version.workspace_id(), state.version.revision);
-        if self.selection.is_none() && !rows.is_empty() {
-            self.selection = Some(Selection::at(rows, 0));
+        if self.selection.is_none() {
+            self.selection = rows.row_id(0);
         }
-        let selected = self.selection.as_mut().and_then(|s| s.locate(rows));
+        let selected = self.selection.and_then(|id| rows.index(id));
         if !blocked {
-            // Public edits use the first occurrence of a stable ID. A host
-            // can mount a legacy document directly, bypassing file rekeying.
-            if let Some(index) =
-                selected.filter(|&i| rows.index(rows.row_id(i).unwrap()) == Some(i))
-            {
+            if let Some(index) = selected {
                 if self.draft.as_ref().is_none_or(|d| !d.current(state, index)) {
                     self.draft = Some(Draft::read(
                         scope,
@@ -491,9 +463,10 @@ impl Editor {
                 }
                 if self.show_flows {
                     let Some(readings) = current.and_then(|v| v.readings.as_ref().ok()) else {
-                        ui.label("求解成功后显示净流量。");
+                        ui.label("求解成功后显示实际外供、处置和机制净流量。");
                         return;
                     };
+                    readings.show_transactions(ui);
                     ScrollArea::vertical().id_salt("flows").show_rows(
                         ui,
                         25.,
@@ -515,11 +488,9 @@ impl Editor {
                     return;
                 }
                 let Some(draft) = &mut self.draft else {
-                    if let Some(s) = self.selection {
-                        if s.index.is_some() {
-                            ui.colored_label(WARN, "机制编号重复，此行只读。");
-                        } else {
-                            ui.weak(format!("机制 #{} 已移除，请重新选择。", s.id.0));
+                    if let Some(id) = self.selection {
+                        if selected.is_none() {
+                            ui.weak(format!("机制 #{} 已移除，请重新选择。", id.0));
                         }
                     } else {
                         ui.weak("此工厂还没有机制。");
@@ -645,13 +616,13 @@ impl Editor {
             let loads = current
                 .and_then(|r| r.readings.as_ref().ok())
                 .map(|v| &v.loads);
+            let owner = (revision.0, scope.project, scope.target);
             scroll.show_rows(ui, height, count, |ui, range| {
                 self.visible = range.clone();
                 for n in range {
                     let index = if filtered { self.matches[n] } else { n };
                     let row = rows.row(index);
-                    let duplicate = rows.index(row.id) != Some(index);
-                    ui.push_id((row.id.0, duplicate.then_some(index)), |ui| {
+                    ui.push_id((owner, row.id), |ui| {
                         let selected = selected == Some(index);
                         let width = ui.available_width();
                         ui.allocate_ui_with_layout(
@@ -661,7 +632,7 @@ impl Editor {
                                 let mut enabled = row.enabled;
                                 if ui
                                     .add_enabled(
-                                        editable && !duplicate,
+                                        editable,
                                         egui::Checkbox::without_text(&mut enabled),
                                     )
                                     .on_hover_text("按当前配置启用或停用")
@@ -676,17 +647,13 @@ impl Editor {
                                     egui::vec2((width - 124.).max(70.), height),
                                 );
                                 if response.clicked() && editable {
-                                    self.selection = Some(Selection::at(rows, index));
-                                    // Build the draft at the start of the next
-                                    // frame using the same address check as refresh.
+                                    self.selection = Some(row.id);
                                     self.draft = None;
                                     ui.ctx().request_repaint();
                                     self.show_flows = false;
                                 }
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if duplicate {
-                                        ui.colored_label(WARN, "编号重复");
-                                    } else if !row.enabled {
+                                    if !row.enabled {
                                         ui.weak("已停用");
                                     } else if let Some(loads) = loads {
                                         let amount =
@@ -705,17 +672,4 @@ impl Editor {
         });
         intent
     }
-}
-
-fn number(x: f64) -> String {
-    if x == 0. {
-        return "0".into();
-    }
-    if !(0.001..1e6).contains(&x.abs()) {
-        return format!("{x:.3e}");
-    }
-    format!("{x:.4}")
-        .trim_end_matches('0')
-        .trim_end_matches('.')
-        .into()
 }

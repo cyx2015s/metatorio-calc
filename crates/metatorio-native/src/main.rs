@@ -1,6 +1,7 @@
 use clap::Parser;
 use metatorio_native::{
     configure,
+    games::{GamesPanel, Prompt},
     process::ProcessPanel,
     profiles::ProfilePanel,
     scenario,
@@ -31,12 +32,16 @@ struct Options {
     /// Run the independent workbench without loading any Factorio data
     #[arg(long, conflicts_with_all = ["project", "dump", "rows"])]
     processes: bool,
+    /// Open native game documents using the installed games and providers only
+    #[arg(long, conflicts_with_all = ["project", "dump", "rows", "processes", "capture", "context_id"])]
+    games: bool,
     /// Use the repeated-furnace benchmark instead of the short demo
     #[arg(long, conflicts_with = "project")]
     rows: Option<usize>,
 }
 
 enum Workspace {
+    Games(Box<GamesPanel>),
     Projects(Box<Session>),
     Processes(Box<ProcessPanel>),
     Profiles(Box<ProfilePanel>),
@@ -51,6 +56,10 @@ struct Desktop {
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         let (unsaved, pending) = match &mut self.workspace {
+            Workspace::Games(panel) => {
+                egui::CentralPanel::default().show(ctx, |ui| panel.show(ui));
+                (panel.unsaved(), panel.pending())
+            }
             Workspace::Profiles(panel) => {
                 egui::CentralPanel::default().show(ctx, |ui| panel.show(ui, choose_profile_path));
                 (panel.unsaved(), panel.pending())
@@ -112,6 +121,19 @@ impl eframe::App for Desktop {
                 }
             });
         }
+    }
+}
+
+// All game dialogs and file I/O run on blocking workers. No path is passed
+// to the game reader or its providers.
+fn game_path(prompt: Prompt) -> Option<PathBuf> {
+    let dialog = rfd::FileDialog::new();
+    match prompt {
+        Prompt::Open => dialog.set_title("打开游戏文档副本").pick_file(),
+        Prompt::Companion(label) => dialog.set_title(format!("选择 {label}")).pick_file(),
+        Prompt::Save => dialog
+            .set_title("另存游戏文档 · 请选择新的文件名")
+            .save_file(),
     }
 }
 
@@ -191,8 +213,9 @@ fn load_project(
 
 fn main() -> Result<(), Box<dyn Error>> {
     let options = Options::parse();
+    let games = options.games;
     let profile = options.dump.clone().zip(options.capture.clone());
-    let projects = if options.processes || profile.is_some() {
+    let projects = if games || options.processes || profile.is_some() {
         None
     } else {
         let Some(state) = load_project(
@@ -215,15 +238,23 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         Some(state)
     };
-    let workers = projects
-        .as_ref()
-        .map(|_| {
+    let workers = (games || projects.is_some())
+        .then(|| {
             tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
                 .build()
         })
         .transpose()?;
+    let games_panel = if games {
+        Some(GamesPanel::new(
+            metatorio_shell::extensions::Extensions::configured_games()?,
+            workers.as_ref().unwrap().handle().clone(),
+            game_path,
+        )?)
+    } else {
+        None
+    };
     let project_host = projects.zip(workers.as_ref().map(|w| w.handle().clone()));
     let config = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
@@ -237,7 +268,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         config,
         Box::new(move |cc| {
             configure(&cc.egui_ctx);
-            let workspace = if let Some((dump, capture)) = profile {
+            let workspace = if let Some(games) = games_panel {
+                Workspace::Games(Box::new(games))
+            } else if let Some((dump, capture)) = profile {
                 Workspace::Profiles(Box::new(ProfilePanel::open(dump, capture)))
             } else if let Some((state, handle)) = project_host {
                 let mut session = Session::from_state(state, &cc.egui_ctx, handle)?;
@@ -261,6 +294,15 @@ fn main() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_documents_do_not_accept_workspace_arguments() {
+        let games = ["native", "--games"];
+        assert!(Options::try_parse_from(games).unwrap().games);
+        for other in ["--processes", "--project=file", "--dump=raw", "--rows=10"] {
+            assert!(Options::try_parse_from(games.into_iter().chain([other])).is_err());
+        }
+    }
 
     #[test]
     fn a_packaged_executable_does_not_search_its_build_tree() {

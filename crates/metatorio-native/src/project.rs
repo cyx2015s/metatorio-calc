@@ -67,7 +67,7 @@ impl View {
                 && base.context_generation == current.context_generation
                 && base.revision <= current.revision
                 && scope.rows(self).is_some_and(|rows| {
-                    rows.index(id) == Some(index)
+                    rows.row_id(index) == Some(id)
                         && rows
                             .mechanic_version(id)
                             .is_some_and(|v| base.revision >= v)

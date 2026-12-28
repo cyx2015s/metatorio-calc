@@ -68,10 +68,19 @@ test('single-move-only callers never replay a multi-row reorder as several write
     assert.deepEqual(f.moves, []);
   }
 });
-test('a repeated legacy ID may not silently move a different sibling', async () => {
-  const f = fixture([1, 2, 1, 3, 4]);
-  await assert.rejects(reorderIds([1, 2, 3, 4, 1], f.read, f.move), /重新拖动/);
-  assert.deepEqual(f.moves, []);
+test('stale membership or duplicate siblings never reach either write path', async () => {
+  for (const [current, requested] of [
+    [[1, 2, 1, 3, 4], [1, 2, 3, 4, 1]],
+    [[1, 2, 1, 3], [2, 1, 1, 3]],
+    [[1, 2, 3], [1, 1, 3]],
+    [[1, 2, 3], [3, 1, 4]],
+    [[1, 2, 3], [3, 1]],
+  ]) {
+    const f = fixture(current);
+    await assert.rejects(reorderIds(requested, f.read, f.move, f.replace), /重新拖动/);
+    assert.deepEqual([f.moves, f.orders], [[], []]);
+    assert.deepEqual(f.read().map(e => e.id), current);
+  }
 });
 test('a rejected move or whole order is never retried', async () => {
   for (const order of [[3, 2, 1], [2, 3, 1]]) {

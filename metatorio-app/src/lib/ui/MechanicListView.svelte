@@ -127,7 +127,8 @@
     let hasSolution = false;
     let enabledCount = 0;
     for (const entry of groupEntries) {
-      if (entry.enabled) enabledCount += 1;
+      if (!entry.enabled) continue;
+      enabledCount += 1;
       const sol = solutions.get(entry.id);
       if (sol && Number.isFinite(sol.amount)) {
         hasSolution = true;
@@ -224,7 +225,7 @@
         {actions}
         {onTraceFlow}
         {onRevealInNetwork}
-        solution={solutions.get(entry.id) ?? null}
+        solution={entry.enabled ? solutions.get(entry.id) ?? null : null}
         onInteractionChange={pin}
       />
     {/snippet}
@@ -259,6 +260,8 @@
                     {#if summary.hasSolution}
                       <span class="chip mono">{compactNumber(summary.totalAmount)} 台</span>
                       <span class="chip mono muted">总成本 {compactNumber(summary.totalCost)}</span>
+                    {:else if !summary.enabledCount}
+                      <span class="chip muted">全部已停用</span>
                     {:else}
                       <span class="chip muted">{summary.enabledCount}/{group.entries.length} 启用 · 未求解</span>
                     {/if}

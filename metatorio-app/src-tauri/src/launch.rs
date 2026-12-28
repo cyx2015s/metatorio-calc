@@ -2,7 +2,7 @@ use crate::mcp;
 use clap::Parser;
 use std::path::{Path, PathBuf};
 
-/// 异星工厂规划工具：GUI（默认）或纯 MCP 服务（`--headless`）。
+/// 生产规划工具。可打开完整编辑器、独立游戏文档工具或纯 MCP 服务。
 #[derive(Debug, Parser)]
 #[command(name = "metatorio-app", version, about, long_about = None)]
 pub struct Cli {
@@ -13,6 +13,10 @@ pub struct Cli {
     /// 不创建窗口，只提供 MCP 端点（无界面；Linux 仍会初始化 GTK，需要 xvfb）。
     #[arg(long, env = "METATORIO_HEADLESS")]
     pub headless: bool,
+
+    /// 只打开独立游戏文档工具。无需恢复工作区或选择 Factorio 数据目录。
+    #[arg(long,conflicts_with_all = ["files","headless"])]
+    pub games: bool,
 
     /// MCP 监听地址：默认 `127.0.0.1`（只有本机能连）。要让手机/其它设备接入就填本机
     /// 局域网 IP（`192.168.1.23`）或 `0.0.0.0`（所有网卡）——**非回环必须配 token**。
@@ -70,7 +74,11 @@ pub fn validate(cli: &Cli) -> Result<(), String> {
     }
     let (bind, _) = mcp::resolve_bind(&cli.mcp_bind, &cli.mcp_allow_hosts)?;
     // 工具名必须真实存在：写错就报错，而不是「静默全开」或「静默少开一个」。
-    mcp::resolve_tools(&cli.mcp_tools)?;
+    if cli.games {
+        mcp::resolve_game_tools(&cli.mcp_tools)?;
+    } else {
+        mcp::resolve_tools(&cli.mcp_tools)?;
+    }
     let has_token = cli
         .mcp_token
         .as_deref()
@@ -143,4 +151,21 @@ mod tests {
         let cli = Cli::try_parse_from(["app", "--headless", "project.metatorio"]).unwrap();
         assert!(validate(&cli).unwrap_err().contains("GUI"));
     }
+}
+
+#[test]
+fn games_window_never_accepts_workspace_files_or_dispatch() {
+    // Keep this independent of the MCP and headless environment variable tests.
+    use clap::{CommandFactory, FromArgMatches};
+    let parse = |args: &[&str]| {
+        let command = Cli::command().mut_args(|a| a.env(None::<&str>));
+        let matches = command.try_get_matches_from(args)?;
+        Cli::from_arg_matches(&matches)
+    };
+    assert!(parse(&["app", "--games", "sample.metatorio"]).is_err());
+    assert!(parse(&["app", "--headless", "--games"]).is_err());
+    assert!(
+        validate(&parse(&["app", "--games", "--mcp-tools", "edit_game_copy"]).unwrap()).is_ok()
+    );
+    assert!(validate(&parse(&["app", "--games", "--mcp-tools", "dispatch"]).unwrap()).is_err());
 }

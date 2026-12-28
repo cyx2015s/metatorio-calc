@@ -167,8 +167,6 @@
   onMount(() => {
     leftWidth = loadStoredRailWidth(LEFT_WIDTH_KEY, LEFT_RAIL_DEFAULT);
     rightWidth = loadStoredRailWidth(RIGHT_WIDTH_KEY, RIGHT_RAIL_DEFAULT);
-    runtime.initTheme();
-    runtime.initFonts();
     initialize().catch(() => {});
     runtime.clearCatalogCache();
   });

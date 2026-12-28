@@ -371,27 +371,68 @@ fn loaded() -> Runtime {
 }
 
 #[test]
-fn a_repeated_row_in_a_directly_mounted_world_cannot_edit_the_first_row_by_id() {
-    // Ordinary file import already rekeys duplicates. A host may also
-    // construct a Runtime directly, preserving the damaged document.
+fn repaired_siblings_are_editable_without_retargeting_same_ids_in_another_scope() {
     let mut document = scenario::demo();
-    let rows = &mut document.projects[0].factories[0].mechanics;
-    rows[2].id = rows[1].id;
+    let project = &mut document.projects[0];
+    let rows = &mut project.factories[0].mechanics;
+    let iron = rows[1].id;
+    rows[2].id = iron;
     rows[2].enabled = false;
+    project.universes[0].mechanics[1].id = iron;
     let mut runtime = Runtime::from_document(document).unwrap();
     let asset = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
     runtime.install_context("game".into(), app::load_store_from_dump(&asset).unwrap());
     runtime.set_active_context(Some("game".into()));
+
+    let scope = Scope::new(ProjectId(1), FactoryId(2));
+    let universe = Scope::new(ProjectId(1), UniverseId(21));
+    assert_eq!(
+        runtime.state().import_notices(scope.project)[0].code,
+        "remapped-duplicate-id"
+    );
+    let snapshot = runtime.state().read_snapshot();
+    let factory = snapshot.scope(scope.project, scope.target).unwrap();
+    assert_eq!(factory.row_id(1), Some(iron));
+    let copper = factory.row_id(2).unwrap();
+    assert_ne!(copper, iron);
+    let module = |module| {
+        scope.edit(
+            copper,
+            MechanicAction::Module(ModuleAction::SetModuleSlot { slot: 0, module }),
+        )
+    };
+    runtime
+        .dispatch(module(Some(metatorio_core::IdWithQuality::new(
+            "speed-module",
+            "normal",
+        ))))
+        .unwrap();
+
     let mut frame = Frame::new(&runtime);
-    frame.click("copper-plate");
-    let shown = frame.events(Vec::new());
-    assert!(text(&shown, "机制编号重复，此行只读。").is_some());
-    assert!(text(&shown, "应用插件").is_none());
-    assert!(frame.action.is_none());
     frame.click("iron-plate");
-    let first = frame.events(Vec::new());
-    assert!(text(&first, "机制编号重复，此行只读。").is_none());
-    assert!(text(&first, "应用插件").is_some());
+    let shown = frame.events(vec![]);
+    assert!(text(&shown, &format!("机制  #{}", iron.0)).is_some());
+    assert!(text(&shown, "应用插件").is_some());
+    frame.click("copper-plate");
+    let shown = frame.events(vec![]);
+    assert!(text(&shown, &format!("机制  #{}", copper.0)).is_some());
+    frame.click("speed-module");
+    frame.click("空槽");
+    frame.click("应用插件");
+    let Some(Intent::Apply { message, base }) = frame.action.take() else {
+        panic!("repaired row was not editable")
+    };
+    assert_eq!(message, module(None));
+    assert!(runtime.dispatch_checked(&base, message).unwrap().changed);
+
+    let snapshot = runtime.state().read_snapshot();
+    let factory = snapshot.scope(scope.project, scope.target).unwrap();
+    assert!(!factory.row(2).enabled);
+    assert_eq!(factory.mechanic_version(copper), Some(snapshot.revision()));
+    assert_eq!(factory.mechanic_version(iron), Some(0));
+    let other = snapshot.scope(universe.project, universe.target).unwrap();
+    assert_eq!(other.row_id(1), Some(iron));
+    assert_eq!(other.mechanic_version(iron), Some(0));
 }
 
 #[test]
@@ -680,7 +721,7 @@ fn native_and_headless_match_real_factory_and_delivery_and_late_publications_are
     if !LpSolver::default().is_available() {
         return;
     }
-    let mut r = loaded();
+    let r = loaded();
     let ordinary = Scope::new(ProjectId(1), FactoryId(2));
     let delivery = Scope::new(ProjectId(1), UniverseId(21));
     let solved = r.solve_factory(ProjectId(1), FactoryId(2)).unwrap();
@@ -804,6 +845,7 @@ fn mounted_workspaces_do_not_share_readings_even_with_the_same_ids_and_versions(
     let project = ProjectId(1);
     let factory = Scope::new(project, FactoryId(2));
     let universe = Scope::new(project, UniverseId(21));
+    let installation = runtime.games().clone();
     let old = View::capture(&runtime);
     let old_local = runtime.solve_factory(project, FactoryId(2)).unwrap();
     let old_remote = runtime.solve_universe(project, UniverseId(21)).unwrap();
@@ -821,6 +863,7 @@ fn mounted_workspaces_do_not_share_readings_even_with_the_same_ids_and_versions(
         .build()
         .unwrap();
     let mut session = Session::new(runtime, &ctx, workers.handle().clone()).unwrap();
+    assert!(installation.same_instance(&session.host().state().games().unwrap()));
     let (current, local, remote) = captured_solutions(&session);
     assert_ne!(current.workspace_id(), old.version.workspace_id());
     assert_eq!(current.revision, old.version.revision);

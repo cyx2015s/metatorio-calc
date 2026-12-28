@@ -17,7 +17,8 @@ pub mod exchange;
 mod game_document;
 pub mod offline;
 pub use game_document::{
-    Companion, GameDocumentTicket, close_game_document, open_game_document, query_game_document,
+    Companion, GameDocumentEdit, GameDocumentTicket, close_game_document, edit_game_document,
+    open_game_document, query_game_document, save_game_document,
 };
 mod quotes;
 pub use quotes::recipe_quote_window;
@@ -162,36 +163,45 @@ mod activity_request_wire {
     }
 }
 
-/// Read-only, inline input. An IPC or MCP caller cannot provide a file path
-/// or select an installed project to mutate through this command.
-#[cfg_attr(feature = "specta", derive(specta::Type))]
+/// Request-scoped, inline input for a detached operation. There is no
+/// authority to select an active project or read or overwrite a host path.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct GameRun {
+pub struct GameRun<T = metatorio_games::Request> {
     /// Shared cancellation key, unique among running analyses.
     pub run_id: String,
-    pub request: metatorio_games::Request,
-    /// Native text, not a JSON object decoded by the host.
+    pub request: T,
+    /// Native text, never decoded as a JSON object by the caller.
     pub document: String,
     /// Optional companion file, supplied as inline UTF-8 text.
     pub data: Option<String>,
 }
 
-pub async fn evaluate_game(
-    state: &AppState,
-    run: GameRun,
-) -> Result<metatorio_games::Reply, String> {
-    let games = state.games()?;
-    run_read_task(state, &run.run_id, move || {
-        games.execute(
-            metatorio_games::Source {
-                document: &run.document,
-                data: run.data.as_deref().map(str::as_bytes),
-            },
-            &run.request,
-        )
-    })
-    .await
+impl<T: Send + 'static> GameRun<T> {
+    pub(crate) async fn execute<R: Send + 'static>(
+        self,
+        state: &AppState,
+        invoke: impl FnOnce(
+            &metatorio_games::Games,
+            metatorio_games::Source<'_>,
+            &T,
+        ) -> Result<R, String>
+        + Send
+        + 'static,
+    ) -> Result<R, String> {
+        let games = state.games()?;
+        run_read_task(state, &self.run_id, move || {
+            invoke(
+                &games,
+                metatorio_games::Source {
+                    document: &self.document,
+                    data: self.data.as_deref().map(str::as_bytes),
+                },
+                &self.request,
+            )
+        })
+        .await
+    }
 }
 
 pub fn activity_loaders(

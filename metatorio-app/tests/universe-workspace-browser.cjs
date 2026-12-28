@@ -49,6 +49,10 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      }
      await new Promise(r=>setTimeout(r,40));
      const result={project:1,universe:7,revision,status:{status:'solved',cost:12.345,mechanics:u.mechanics.map(e=>({mechanic:e.id,location:e.mechanic.location,amount:0.5,cost:4,rate:0.5})),flows:u.targets.map(t=>({flow:t.flow,amount:t.amount,rate:t.amount}))}};
+     if (revision === 0) result.report = {
+       supplies: [{resource:{location:planet('fulgora'),flow:'Electricity'},amount:2e6,cost:0}],
+       disposals: [{resource:{location:planet('nauvis'),flow},amount:1e-20,cost:-2}],
+     };
      return plan ? {revision, changed:false, created:{}, commands:[], universe_solve:result,
        history:{can_undo:true,can_redo:false}} : result;
     }
@@ -160,6 +164,17 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await waitFor(async()=>(await page.locator('.cost-value').textContent())==='12.345');
   assert.equal(await page.locator('.solve-panel .metrics').getByText('2 台', {exact:true}).count(), 1,
     '两个星球各使用 0.5 台同品质机器，需要准备两台');
+  const trades = page.locator('.solve-panel .transactions');
+  const power = trades.filter({hasText:'实际外供'});
+  await power.getByText('fulgora', {exact:true}).waitFor();
+  await power.getByText('2 MW', {exact:true}).waitFor();
+  await power.getByText('费用 0', {exact:true}).waitFor();
+  const disposal = trades.filter({hasText:'实际处置'});
+  await disposal.getByText('nauvis', {exact:true}).waitFor();
+  await disposal.getByText('6.000e-19/min', {exact:true}).waitFor();
+  await disposal.getByText('费用 -2', {exact:true}).waitFor();
+  assert.equal(await page.locator('.solve-panel .metrics').getByText('0 W', {exact:true}).count(), 1,
+    '外供不能计入机制净发电');
   const inputsPanel=page.getByRole('region',{name:'外部输入',exact:true});
   await waitFor(async()=>(await inputsPanel.locator('.implicit').count())===3);
   assert.equal(await inputsPanel.locator('select').count(),0);
@@ -167,6 +182,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await inputsPanel.locator('.implicit').first().getByRole('spinbutton').press('Tab');
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs.length===1));
   await waitFor(async()=>(await inputsPanel.locator('.implicit').count())===2);
+  await waitFor(async()=>await trades.count()===0);
   assert.equal(await page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs[0].penalty),120);
   await inputsPanel.getByRole('button',{name:'外部输入地点',exact:true}).click();
   await page.getByRole('dialog',{name:'外部输入地点',exact:true}).getByRole('button',{name:'太空',exact:true}).click();

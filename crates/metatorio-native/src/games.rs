@@ -1,0 +1,484 @@
+//! Standalone game documents, independent of the project workspace and
+//! activity catalogs. The shell owns the reader, history and edit authority.
+use egui::{Button, ComboBox, ScrollArea, TextEdit, Ui};
+use metatorio_shell::{
+    app::{AppState, GameDocumentEdit, GameDocumentTicket},
+    games::{CapabilityDescriptor, GameDescriptor, Games, SavedDocument},
+};
+use std::{path::PathBuf, sync::Arc};
+use tokio::runtime::Handle;
+
+mod tasks;
+pub use tasks::Prompt;
+use tasks::{Command, Picker, Reply, Task};
+
+#[cfg(test)]
+mod tests;
+
+pub struct GamesPanel {
+    host: Arc<AppState>,
+    workers: Handle,
+    pick: Picker,
+    task: Option<Task>,
+    games: Vec<GameDescriptor>,
+    game: usize,
+    selection: String,
+    file: String,
+    ticket: Option<GameDocumentTicket>,
+    operation: Option<usize>,
+    provider: Option<usize>,
+    input: String,
+    answer: Option<String>,
+    copy: Option<Arc<SavedDocument>>,
+    message: String,
+    error: Option<String>,
+    confirm_close: bool,
+}
+
+impl GamesPanel {
+    pub fn new(
+        games: Games,
+        workers: Handle,
+        pick: impl Fn(Prompt) -> Option<PathBuf> + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        let mut descriptors = games.descriptors();
+        descriptors.retain(|g| g.document.is_some());
+        if descriptors.is_empty() {
+            return Err("没有安装带原生文档入口的游戏".into());
+        }
+        Ok(Self {
+            host: Arc::new(AppState::games_only(games)),
+            workers,
+            pick: Arc::new(pick),
+            task: None,
+            games: descriptors,
+            game: 0,
+            selection: "{}".into(),
+            file: String::new(),
+            ticket: None,
+            operation: None,
+            provider: None,
+            input: "{}".into(),
+            answer: None,
+            copy: None,
+            message: String::new(),
+            error: None,
+            confirm_close: false,
+        })
+    }
+
+    pub fn pending(&self) -> bool {
+        self.task.is_some()
+    }
+
+    pub fn unsaved(&self) -> bool {
+        self.ticket.as_ref().is_some_and(|t| t.modified) || self.draft()
+    }
+
+    fn service(&self) -> Option<&CapabilityDescriptor> {
+        self.operation
+            .map(|index| &self.games[self.game].capabilities[index])
+    }
+
+    fn draft(&self) -> bool {
+        self.service().is_some_and(|s| s.editor) && self.input != "{}"
+    }
+
+    fn reset_input(&mut self) {
+        self.input = "{}".into();
+        self.answer = None;
+        self.copy = None;
+        self.error = None;
+        self.message.clear();
+    }
+
+    fn receive(&mut self, reply: Reply) {
+        match reply {
+            Reply::Cancelled => self.message = "已取消文件选择".into(),
+            Reply::Opened(file, ticket) => {
+                self.file = file;
+                self.ticket = Some(ticket);
+            }
+            Reply::Query(answer) => {
+                self.answer = Some(answer);
+                self.copy = None;
+            }
+            Reply::Edited(ticket) => {
+                let unchanged = self
+                    .ticket
+                    .as_ref()
+                    .is_some_and(|t| t.session == ticket.session);
+                self.reset_input();
+                self.ticket = Some(ticket);
+                self.message = if unchanged {
+                    "文档没有变化"
+                } else {
+                    "已更新文档副本"
+                }
+                .into();
+            }
+            Reply::Prepared(saved) => {
+                self.copy = Some(saved);
+                self.answer = None;
+            }
+            Reply::Written(path) => {
+                self.message = format!("已另存 {}。后续修改仍仅保留在内存中。", path.display());
+            }
+            Reply::Closed => {
+                self.ticket = None;
+                self.file.clear();
+                self.operation = None;
+                self.provider = None;
+                self.reset_input();
+            }
+        }
+    }
+
+    fn open(&self) -> Command {
+        Command::Open {
+            game: self.games[self.game].id.clone(),
+            selection: self.selection.clone(),
+        }
+    }
+
+    fn query(&self) -> Command {
+        let service = self.service();
+        Command::Query {
+            capability: service.map(|s| s.id.clone()),
+            provider: self
+                .provider
+                .map(|p| service.unwrap().providers[p].id.clone()),
+            // An editor's read operation discovers its current fields. Never
+            // submit the change text through a read, or auto-apply defaults.
+            input: if service.is_some_and(|s| s.editor) {
+                "{}".into()
+            } else {
+                self.input.clone()
+            },
+        }
+    }
+
+    fn apply(&self) -> Command {
+        let service = self.service().unwrap();
+        Command::Edit(GameDocumentEdit::Apply {
+            capability: service.id.clone(),
+            provider: self.provider.map(|p| service.providers[p].id.clone()),
+            input: self.input.clone(),
+        })
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) {
+        ui.heading("游戏文档");
+        ui.weak("在独立副本中操作。原文件不会自动保存或改写。");
+        self.progress(ui);
+        ui.separator();
+        let mut command = None;
+        ui.add_enabled_ui(!self.pending() && !self.confirm_close, |ui| {
+            if self.ticket.is_none() {
+                self.open_view(ui, &mut command);
+            } else {
+                self.toolbar(ui, &mut command);
+                ui.separator();
+                if let Some(error) = &self.error {
+                    ScrollArea::vertical()
+                        .id_salt("errors")
+                        .max_height(100.)
+                        .show(ui, |ui| {
+                            ui.colored_label(ui.visuals().error_fg_color, error);
+                        });
+                }
+                if !self.message.is_empty() {
+                    ui.label(&self.message);
+                }
+                ui.columns(2, |columns| {
+                    ScrollArea::vertical()
+                        .id_salt("actions")
+                        .show(&mut columns[0], |ui| {
+                            self.commands_view(ui, &mut command);
+                        });
+                    ScrollArea::vertical()
+                        .id_salt("reply")
+                        .show(&mut columns[1], |ui| {
+                            self.output_view(ui, &mut command);
+                        });
+                });
+            }
+        });
+        if self.confirm_close {
+            let modal = egui::Modal::new(ui.id().with("discard")).show(ui.ctx(), |ui| {
+                ui.heading("关闭文档副本");
+                ui.label("关闭后草稿、文档改动和历史将从内存中移除。请先另存需要的内容。");
+                if ui.button("放弃修改并关闭").clicked() {
+                    command = Some(Command::Close);
+                }
+                ui.button("继续编辑").clicked()
+            });
+            if modal.should_close() || modal.inner || command.is_some() {
+                self.confirm_close = false;
+            }
+        }
+        if let Some(command) = command {
+            self.start(ui.ctx(), command);
+        }
+    }
+
+    fn open_view(&mut self, ui: &mut Ui, command: &mut Option<Command>) {
+        ScrollArea::vertical().show(ui, |ui| {
+            let previous = self.game;
+            ComboBox::from_label("游戏")
+                .selected_text(&self.games[self.game].label)
+                .show_ui(ui, |ui| {
+                    for (i, game) in self.games.iter().enumerate() {
+                        ui.selectable_value(
+                            &mut self.game,
+                            i,
+                            format!("{} · {}", game.label, game.id),
+                        );
+                    }
+                });
+            if previous != self.game {
+                self.selection = "{}".into();
+                self.reset_input();
+            }
+            let game = &self.games[self.game];
+            ui.label(&game.description);
+            let document = game.document.as_ref().unwrap();
+            if let Some(data) = &document.data {
+                ui.label(format!("选择文档后还需选择 {data}。"));
+            }
+            ui.label("读取范围 · JSON");
+            input(ui, ("selection", self.game), &mut self.selection, 3);
+            if ui.button("打开文档副本…").clicked() {
+                *command = Some(self.open());
+            }
+            if let Some(error) = &self.error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+            ui.label(&self.message);
+            ui.label("读取范围的参数说明");
+            schema(ui, &document.selection_schema);
+        });
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui, command: &mut Option<Command>) {
+        let ticket = self.ticket.as_ref().unwrap();
+        let ready = !self.draft();
+        let unsaved = self.unsaved();
+        ui.horizontal_wrapped(|ui| {
+            let game = &self.games[self.game];
+            ui.strong(&game.label);
+            ui.label(&self.file);
+            if let Some(data) = &ticket.data_name {
+                ui.label(data);
+            }
+            if ticket.modified {
+                ui.label("已修改");
+            }
+            if ui
+                .add_enabled(ready && ticket.can_undo, Button::new("撤销"))
+                .clicked()
+            {
+                *command = Some(Command::Edit(GameDocumentEdit::Undo {}));
+            }
+            if ui
+                .add_enabled(ready && ticket.can_redo, Button::new("重做"))
+                .clicked()
+            {
+                *command = Some(Command::Edit(GameDocumentEdit::Redo {}));
+            }
+            if game.document.as_ref().is_some_and(|doc| doc.writable) {
+                if ui.add_enabled(ready, Button::new("准备副本")).clicked() {
+                    *command = Some(Command::Prepare);
+                }
+            } else {
+                ui.weak("只读");
+            }
+            if ui.button("关闭文档").clicked() {
+                if unsaved {
+                    self.confirm_close = true;
+                } else {
+                    *command = Some(Command::Close);
+                }
+            }
+        });
+        if !ticket.warnings.is_empty() {
+            ScrollArea::vertical()
+                .id_salt("document-warnings")
+                .max_height(90.)
+                .show(ui, |ui| {
+                    for warning in &ticket.warnings {
+                        ui.colored_label(ui.visuals().warn_fg_color, warning);
+                    }
+                });
+        }
+    }
+
+    fn commands_view(&mut self, ui: &mut Ui, command: &mut Option<Command>) {
+        let game = &self.games[self.game];
+        let draft = self.draft();
+        let previous = (self.operation, self.provider);
+        ui.add_enabled_ui(!draft, |ui| {
+            ComboBox::from_label("操作")
+                .selected_text(
+                    self.operation
+                        .map_or("基础求解", |i| &game.capabilities[i].label),
+                )
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.operation, None, "基础求解");
+                    for (i, service) in game.capabilities.iter().enumerate() {
+                        if service.input_schema.is_some() {
+                            ui.selectable_value(
+                                &mut self.operation,
+                                Some(i),
+                                format!("{} · {}", service.label, service.id),
+                            );
+                        }
+                    }
+                });
+            if self.operation != previous.0 {
+                self.provider = None;
+            }
+            if let Some(op) = self.operation {
+                let service = &game.capabilities[op];
+                if service.unavailable.is_none() {
+                    let default = service
+                        .default_provider
+                        .as_deref()
+                        .map_or_else(|| "请选择实现".into(), |name| format!("默认 · {name}"));
+                    ComboBox::from_label("实现")
+                        .selected_text(
+                            self.provider
+                                .map_or(&default, |p| &service.providers[p].label),
+                        )
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.provider, None, &default);
+                            for (i, p) in service.providers.iter().enumerate() {
+                                ui.selectable_value(
+                                    &mut self.provider,
+                                    Some(i),
+                                    format!("{} · {}", p.label, p.id),
+                                )
+                                .on_hover_text(&p.description);
+                            }
+                        });
+                }
+                ui.label(&service.description);
+            }
+        });
+        if previous != (self.operation, self.provider) {
+            self.reset_input();
+        }
+        if let Some(service) = self.service() {
+            if let Some(reason) = &service.unavailable {
+                ui.weak(reason);
+                return;
+            }
+            if self.provider.is_none() && service.default_provider.is_none() {
+                ui.weak("请先选择一个实现。");
+                return;
+            }
+        }
+        let editor = self.service().is_some_and(|s| s.editor);
+        if editor && ui.button("读取当前字段与可选值").clicked() {
+            *command = Some(self.query());
+        }
+        ui.label(if editor {
+            "修改内容 · JSON"
+        } else {
+            "请求参数 · JSON"
+        });
+        // egui's text undo stack belongs to one published session and
+        // provider. Never transfer a draft through an edit or a history move.
+        let identity = (
+            &self.ticket.as_ref().unwrap().session,
+            self.operation,
+            self.provider,
+        );
+        if input(ui, identity, &mut self.input, 6).changed() {
+            self.error = None;
+            self.message.clear();
+            self.copy = None;
+            if !editor {
+                self.answer = None;
+            }
+        }
+        if editor {
+            ui.horizontal(|ui| {
+                if ui.button("应用修改").clicked() {
+                    *command = Some(self.apply());
+                }
+                if self.draft() && ui.button("放弃草稿").clicked() {
+                    self.reset_input();
+                }
+            });
+            if self.draft() {
+                ui.weak("请应用或放弃草稿后再切换操作、撤销或另存。");
+            }
+        } else {
+            if ui.button("运行").clicked() {
+                *command = Some(self.query());
+            }
+            ui.label("请求参数说明");
+            let game = &self.games[self.game];
+            let params = self
+                .service()
+                .and_then(|s| s.input_schema.as_ref())
+                .unwrap_or_else(|| &game.document.as_ref().unwrap().solve_schema);
+            schema(ui, params);
+        }
+    }
+
+    fn output_view(&self, ui: &mut Ui, command: &mut Option<Command>) {
+        if let Some(copy) = &self.copy {
+            ui.heading("核对副本");
+            ui.label("重新打开时的读取范围");
+            ui.code(&copy.selection);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("复制读取范围").clicked() {
+                    ui.ctx().copy_text(copy.selection.clone());
+                }
+                if ui.button("另存新文件…").clicked() {
+                    *command = Some(Command::Write(copy.clone()));
+                }
+            });
+            preview(ui, &copy.document);
+        } else if let Some(text) = &self.answer {
+            ui.heading(if self.service().is_some_and(|s| s.editor) {
+                "当前字段"
+            } else {
+                "运行结果"
+            });
+            preview(ui, text);
+        } else {
+            ui.weak("这里显示运行结果、可编辑字段或文档副本。");
+        }
+    }
+}
+
+fn input(ui: &mut Ui, id: impl std::hash::Hash, text: &mut String, rows: usize) -> egui::Response {
+    ui.add(
+        TextEdit::multiline(text)
+            .id_salt(id)
+            .code_editor()
+            .desired_rows(rows)
+            .desired_width(f32::INFINITY),
+    )
+}
+
+fn schema(ui: &mut Ui, value: &serde_json::Value) {
+    ui.monospace(serde_json::to_string_pretty(value).unwrap());
+}
+
+fn preview(ui: &mut Ui, text: &str) {
+    if ui.button("复制全文").clicked() {
+        ui.ctx().copy_text(text.to_owned());
+    }
+    let mut end = text.len().min(12_000);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end < text.len() {
+        ui.weak("仅显示开头，复制和另存均使用完整原文。");
+    }
+    ui.monospace(&text[..end]);
+}
