@@ -465,3 +465,54 @@ async fn import_projection_restart_and_detached_analysis_share_the_checked_colum
     assert_eq!(groups[1]["label"], "machines · efficient");
     assert_eq!(groups[2]["label"], "process · fast");
 }
+
+#[test]
+fn embedding_keeps_the_original_catalog_installation_for_subsequent_loads() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("press.json");
+    fs::write(&file, dump(7)).unwrap();
+    let extensions = configured(41);
+    let loader = extensions.inspections.project_loader();
+    let (id, store) = app::load_context_dump_with(&file, None, loader.catalog_passes()).unwrap();
+    let mut runtime = Runtime::with_loader(loader);
+    runtime.install_context(id.clone(), store.clone()).unwrap();
+    runtime.set_active_context(Some(id.clone()));
+    let before = runtime.input_version();
+    let registry = runtime.state().inspection_registry().clone();
+    let state = AppState::from_runtime(runtime).unwrap();
+    state
+        .try_read(|r| {
+            assert_eq!(r.input_version(), before);
+            assert!(std::sync::Arc::ptr_eq(
+                &registry,
+                r.state().inspection_registry()
+            ));
+            assert!(r.games().same_instance(loader.games()));
+            loader
+                .catalog_passes()
+                .check(r.context_store_by_id(&id).unwrap())
+                .unwrap();
+        })
+        .unwrap()
+        .unwrap();
+
+    let other = dump(9);
+    fs::write(&file, &other).unwrap();
+    let state = state.with_local_dump(&file, None, None).unwrap();
+    state
+        .try_read(|r| {
+            let catalog = r.context_store_by_id(&profile::context_id(&other)).unwrap();
+            loader.catalog_passes().check(catalog).unwrap();
+            assert_eq!(
+                catalog
+                    .entity("press")
+                    .unwrap()
+                    .component::<Adjusted>()
+                    .unwrap()
+                    .0,
+                41
+            );
+        })
+        .unwrap()
+        .unwrap();
+}

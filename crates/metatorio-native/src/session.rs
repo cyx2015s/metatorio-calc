@@ -123,11 +123,7 @@ impl Session {
         ctx: &Context,
         workers: tokio::runtime::Handle,
     ) -> Result<Self, String> {
-        let extensions = metatorio_shell::extensions::Extensions::with_games(
-            runtime.games().clone(),
-            std::iter::empty::<PathBuf>(),
-        )?;
-        Self::with_extensions(runtime, ctx, workers, extensions)
+        Self::from_state(AppState::from_runtime(runtime)?, ctx, workers)
     }
 
     /// Embed a private game/editor configuration without setting global

@@ -91,6 +91,15 @@ pub struct Inspectors {
 }
 
 impl Inspectors {
+    /// No additional host inspectors. Preserve the installed settings and
+    /// passes, including those already used to produce frozen catalogs.
+    pub fn for_runtime(runtime: &metatorio_runtime::Runtime) -> Self {
+        Self {
+            loader: ProjectLoader::installed(runtime),
+            providers: Vec::new(),
+        }
+    }
+
     pub fn assemble(slots: &mut Slots<'_>) -> Result<Self, String> {
         Self::for_games(&Games::default(), slots)
     }

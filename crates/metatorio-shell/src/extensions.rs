@@ -213,7 +213,7 @@ impl Extensions {
         Self::loaders_for(games, paths)?.with_startup_example(metatorio_foundry::LOADER_ID)
     }
 
-    fn loaders_for(
+    pub(crate) fn loaders_for(
         games: &Games,
         paths: impl IntoIterator<Item = impl AsRef<Path>>,
     ) -> Result<Loaders, String> {

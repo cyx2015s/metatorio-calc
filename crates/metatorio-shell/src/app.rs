@@ -184,6 +184,23 @@ impl AppState {
         self.runtime.mounted().is_ok()
     }
 
+    /// Embed a prepared runtime, including its exact catalog pass instances.
+    /// Attach only the activity adapters. Hosts with their own inspectors
+    /// or profile compilers should supply the original AppState instead.
+    pub fn from_runtime(runtime: Runtime) -> Result<Self, String> {
+        let games = runtime.games().clone();
+        let adapters = crate::extensions::Extensions::loaders_for(
+            &games,
+            std::iter::empty::<std::path::PathBuf>(),
+        )?;
+        let mut state = Self::independent(Ok(games), Some(Ok(adapters)));
+        state.inspections = Ok(Arc::new(metatorio_insights::Inspectors::for_runtime(
+            &runtime,
+        )));
+        state.runtime = workspace::Workspace::new(runtime);
+        Ok(state)
+    }
+
     /// Mount an existing workspace in this host. Its provider set is authoritative:
     /// catalogs, task snapshots and loader exports must agree about the installation.
     pub fn with_workspace(mut self, mut runtime: Runtime) -> Result<Self, String> {

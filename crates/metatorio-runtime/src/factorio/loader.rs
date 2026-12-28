@@ -13,6 +13,16 @@ pub struct ProjectLoader {
 }
 
 impl ProjectLoader {
+    /// Capture a prepared workspace. Replaying prepare would reconstruct
+    /// private host imports and give catalog passes different identities.
+    pub fn installed(runtime: &crate::Runtime) -> Self {
+        Self {
+            games: runtime.games().clone(),
+            passes: runtime.catalog_passes().clone(),
+            settings: runtime.state().inspection_registry().as_ref().clone(),
+        }
+    }
+
     /// A standalone runtime has no additional host passes or fields.
     pub fn for_games(games: &Games) -> Result<Self, String> {
         let mut loader = None;
