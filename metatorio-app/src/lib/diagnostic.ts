@@ -25,6 +25,7 @@ export function diagnosticFrom(error: unknown): RuntimeDiagnostic {
   const flows = (value: unknown): DualVar[] => Array.isArray(value) ? value.filter(displayableFlow) : [];
   return {
     code: typeof record.code === 'string' ? record.code : 'operation-failed',
+    ...(typeof record.reason === 'string' ? { reason: record.reason } : {}),
     message: typeof record.message === 'string' ? record.message : String(error),
     ...(located(record.located_no_provider).length?{located_no_provider:located(record.located_no_provider)}:{}),
     ...(located(record.located_no_consumer).length?{located_no_consumer:located(record.located_no_consumer)}:{}),
@@ -32,9 +33,9 @@ export function diagnosticFrom(error: unknown): RuntimeDiagnostic {
   };
 }
 
-/** 只为没有关联流的空模型提供简短操作建议，其他诊断保留完整交互。 */
-export function isEmptyPlan(diagnostic: RuntimeDiagnostic | null): boolean {
-  if (diagnostic?.code !== 'auto-plan-not-solved' || !/\bModelEmpty\b/.test(diagnostic.message)) return false;
+/** Only a proved conflict without more actionable evidence gets a generic hint. */
+export function isUnexplainedInfeasibility(diagnostic: RuntimeDiagnostic | null): boolean {
+  if (diagnostic?.code !== 'auto-plan-not-solved' || diagnostic.reason !== 'infeasible') return false;
   return ![diagnostic.no_provider, diagnostic.no_consumer, diagnostic.flows,
     diagnostic.located_no_provider, diagnostic.located_no_consumer].some(flows => flows?.length);
 }

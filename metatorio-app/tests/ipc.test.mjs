@@ -80,7 +80,7 @@ test('typed event subscriptions retain payloads and support unlisten', async () 
   const cases = [
     ['auto-plan-progress', client.onAutoPlanProgress, { session: 's', project: 1, target: {factory: 2}, run_id: 3, running: true, stage: 'solving', variables: 10, constraints: 4 }],
     ['solve-result', client.onSolveResult, { session: 's', project: 1, factory: 2, revision: 3,
-      status: { solved: { cost: 4, mechanics: [], flows: [] } }, report: {} }],
+      status: {status: 'solved', cost: 4, mechanics: [], flows: [] }, report: {} }],
     ['solve-error', client.onSolveError, { session: 's', project: 1, factory: 2, revision: 3,
       code: 'solver', message: 'failure', no_provider: [], no_consumer: [], flows: [] }],
     ['command-error', client.onCommandError, ['failure', { code: 'invalid', message: 'failure' }]],

@@ -68,7 +68,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
       if (args.message.scope === 'edit' && args.message.action.action.solve === 'auto-plan') {
         if (window.failEmptyPlan) {
           window.failEmptyPlan = false;
-          throw {code: 'auto-plan-not-solved', message: 'HiGHS returned status: ModelEmpty',
+          throw {code: 'auto-plan-not-solved', reason: 'infeasible', message: '测试规划矛盾',
             no_provider: [], no_consumer: [], flows: []};
         }
         window.plans.push(f.targets[0].amount);
@@ -78,17 +78,21 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
             no_provider: [f.targets[0].flow], no_consumer: [], flows: []};
         }
         f.mechanics = machines;
-        setTimeout(() => solve({solved: {
+        setTimeout(() => solve({status: 'solved',
           cost: 100, mechanics: [
             {mechanic: 1, amount: 1.2, cost: 4, rate: 1.2, scale: 1},
             {mechanic: 2, amount: 0.3, cost: 4, rate: 0.3, scale: 1},
           ],
           flows: [{flow: f.targets[0].flow, amount: 3}, {flow: 'Electricity', amount: -1200000}],
-        }}), 20);
+        }, {transfers: [{
+          from: {Fluid: {name:'steam', temperature:[500,500]}},
+          to: {Fluid: {name:'steam', temperature:[165,165]}},
+          amount: 30, released_heat_watts: 2010000,
+        }]}), 20);
       } else if (goal || action?.solve === 'recompute') {
-        setTimeout(() => solve({'not-solved': {
+        setTimeout(() => solve({status: 'not-solved', reason: goal ? 'infeasible' : 'no-target',
           description: goal ? '没有可用的配方' : '没有目标物品。', no_provider: [], no_consumer: [],
-        }}), 10);
+        }), 10);
       }
       return result;
     };
@@ -150,23 +154,29 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
   await menu.waitFor({state: 'detached'});
   await nav.getByText('生产结果').click();
   await results.getByRole('button', {name: '自动规划'}).waitFor();
-  await page.evaluate(() => window.publishSolve({'not-solved': {
-    description: '无可行解（目标不可达）', no_provider: [],
+  await page.evaluate(() => window.publishSolve({status: 'not-solved', reason: 'infeasible',
+    description: 'No feasible assignment', no_provider: [],
     no_consumer: [{Entity: {id: 'iron-ore', quality: 'normal'}}, 'Electricity', 'Heat'],
-  }}));
+  }));
   await results.getByText('待规划', {exact: true}).waitFor();
   assert.equal(await results.locator('.err-box').count(), 0);
+  // A misleading translation must not turn a backend failure into a normal initial state.
+  await page.evaluate(() => window.publishSolve({status:'not-solved', reason:'backend',
+    description: '无可行解（目标不可达）', no_provider: [], no_consumer: [],
+  }));
+  await results.getByText('求解失败', {exact:true}).waitFor();
+  await results.getByText('无可行解（目标不可达）').waitFor();
   // 仅缺初始供给可以先引导规划，严格消耗等真实诊断不能被起步提示覆盖。
   await page.evaluate(() => {
     const flow = window.__layoutDocument.projects[0].factories[0].targets[0].flow;
-    window.publishSolve({'not-solved': {description: '供需冲突', no_provider: [flow], no_consumer: ['Heat']}});
+    window.publishSolve({status: 'not-solved', reason: 'infeasible', description: '供需冲突', no_provider: [flow], no_consumer: ['Heat']});
   });
   await results.getByText('求解失败', {exact: true}).waitFor();
   await nav.getByText('需检查').waitFor();
   assert.equal(await results.getByText('关闭严格消耗').count(), 0);
-  await page.evaluate(() => window.publishSolve({'not-solved': {
+  await page.evaluate(() => window.publishSolve({status: 'not-solved', reason: 'infeasible',
     description: '没有可用的配方', no_provider: [], no_consumer: [],
-  }}));
+  }));
   await nav.getByText('生产线').click();
   await page.setViewportSize({width: 1280, height: 800});
   await nav.waitFor({state: 'detached'});
@@ -183,9 +193,9 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
       await page.evaluate(() => { window.failEmptyPlan = true; });
       await plan.click();
       await results.getByText('查看技术详情').waitFor();
-      assert.ok(!(await results.innerText()).includes('ModelEmpty'));
+      assert.ok(!(await results.innerText()).includes('测试规划矛盾'));
       await results.getByText('查看技术详情').click();
-      assert.ok((await results.innerText()).includes('ModelEmpty'));
+      assert.ok((await results.innerText()).includes('测试规划矛盾'));
       await results.getByRole('button', {name: '更换目标'}).click();
     } else {
       await start.getByRole('button', {name: '更换', exact: true}).click();
@@ -247,6 +257,11 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
   // 两种品质的配方分别需要 1.2 和 0.3 台同型机器，不能跨工序共用一台。
   await results.locator('.metrics').getByText('3 台', {exact: true}).waitFor();
   await results.locator('.metrics').getByText('1.2 MW', {exact: true}).waitFor();
+  const transfer = results.locator('.transfers');
+  await transfer.getByText('资源转换 · 1 项').click();
+  await transfer.getByText('释放热量 2.01 MW').waitFor();
+  assert.equal(await transfer.locator('.flow-ref').count(), 2);
+  await transfer.getByText('资源转换 · 1 项').click();
   assert.equal(await results.getByText('净产出 180/min').count(), 1, '普通品质的净产出不能重复归给稀有品质');
   assert.equal(await start.count(), 0);
 
@@ -297,9 +312,9 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
   await suggestions.waitFor({state: 'detached'});
   assert.ok(await row.locator('.result-value').evaluate(el => document.activeElement === el));
 
-  await page.evaluate(() => window.publishSolve({'not-solved': {
+  await page.evaluate(() => window.publishSolve({status: 'not-solved', reason: 'infeasible',
     description: '复算缺少输入', no_provider: ['Electricity'], no_consumer: [],
-  }}, {plan: {candidates_used: 2}}));
+  }, {plan: {candidates_used: 2}}));
   await results.getByText(/已写入 2 条机制/).waitFor();
   await results.getByText('复算缺少输入').waitFor();
   await results.getByTitle('添加到外部输入').click();

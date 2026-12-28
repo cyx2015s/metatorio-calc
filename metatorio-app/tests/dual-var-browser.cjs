@@ -61,9 +61,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT||5202) }, async (browser, ur
   assert.equal(await custom.textContent(),'<b>literal-custom</b>[color=red]');
   assert.equal(await custom.locator('b').count(),0);
   await page.mouse.move(1200,80);await entity.locator('.hover-icon').blur();
-  await page.evaluate(()=>window.__emitReferenceTest('solve-result',{session:'browser',revision:0,project:1,factory:2,status:{'not-solved':{
+  await page.evaluate(()=>window.__emitReferenceTest('solve-result',{session:'browser',revision:0,project:1,factory:2,status:{status: 'not-solved', reason: 'infeasible',
    description:'普通重算失败',no_provider:window.__referenceDiagnostic.no_provider.slice(0,2),no_consumer:[],
-  }}}));
+  }}));
   assert.equal(await page.locator('.solve-panel [data-diagnostic-code="not-solved"] .flow-ref').count(),2);
   await page.evaluate(async()=>{
    const {runtime}=await import('/src/lib/runtime/store.svelte.ts');

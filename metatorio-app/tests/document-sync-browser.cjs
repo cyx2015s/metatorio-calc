@@ -222,7 +222,7 @@ function installServer({fixture, games}) {
         if (fixture?.earlyResult) {
           // A valid result can arrive before the first document publication.
           await listeners.get(args.event)({payload:{session, revision, project:1, factory:2,
-            report:{context_generation:1}, status:{solved:{cost:11, mechanics:[], flows:[]}}}});
+            report:{context_generation:1}, status:{status: 'solved', cost:11, mechanics:[], flows:[]}}});
         }
         return args.handler;
       }
@@ -599,14 +599,14 @@ async function gameRaces(browser, url) {
       await r.refresh();
     };
     const factory = (gen, cost) => publish('solve-result', {
-      factory:2, report:{context_generation:gen}, status:{solved:{cost, mechanics:[], flows:[]}},
+      factory:2, report:{context_generation:gen}, status:{status: 'solved', cost, mechanics:[], flows:[]},
     });
     const universe = (gen, cost) => publish('universe-solve-result', {
       universe:7, report:{context_generation:gen}, status:{status:'solved', cost, mechanics:[], flows:[]},
     });
     await factory(1, 11);
     await universe(1, 21);
-    const initial = r.solve?.status.solved.cost;
+    const initial = r.solve?.status.cost;
     // The old event's sync reply has also been delayed. A newer refresh
     // must invalidate it without replacing the unchanged document.
     const slow = s.delay('sync_document');
@@ -629,7 +629,7 @@ async function gameRaces(browser, url) {
     await publish('solve-error', {...failure, message:'old unavailable game'});
     rejected.release();
     const failed = await recompute;
-    const fresh = [r.solve?.status.solved.cost, r.solveError, failed];
+    const fresh = [r.solve?.status.cost, r.solveError, failed];
     await universe(1, 92);
     await r.selectUniverse(7);
     // A stale cached universe would prevent the first fresh solve.
@@ -739,14 +739,14 @@ async function workspaceEvents(browser, url) {
   const {page, close} = await open(browser, url, 4, {earlyResult:true}, true);
   const state = await page.evaluate(async () => {
     const {runtime:r} = window.__syncProbe, s = window.__server;
-    const previous = s.session, initial = [r.solve?.status.solved.cost, r.autoPlanProgress?.run_id];
+    const previous = s.session, initial = [r.solve?.status.cost, r.autoPlanProgress?.run_id];
     const event = (name, session, payload) => s.emit(name, {session, project:1, revision:s.revision, ...payload});
     const progress = (session, run_id, running) => event('auto-plan-progress', session, {
       target:{factory:2}, run_id, running, stage:'solving', variables:10, constraints:2,
     });
     const report = {context_generation:1};
     const result = cost => ({cost, mechanics:[], flows:[]});
-    const factory = (session, cost) => event('solve-result', session, {factory:2, report, status:{solved:result(cost)}});
+    const factory = (session, cost) => event('solve-result', session, {factory:2, report, status:{status: 'solved', ...result(cost)}});
     const universe = (session, cost, revision = s.revision) => event('universe-solve-result', session, {
       universe:7, revision, report, status:{status:'solved', ...result(cost)},
     });
@@ -761,7 +761,7 @@ async function workspaceEvents(browser, url) {
     await event('solve-error', previous, {factory:2, ...report, code:'solver', message:'old failure',
       no_provider:[], no_consumer:[], flows:[]});
     await progress(previous, 41, false);
-    const live = [r.solve?.status.solved.cost, r.solveError, r.autoPlanProgress?.run_id];
+    const live = [r.solve?.status.cost, r.solveError, r.autoPlanProgress?.run_id];
     await progress(current, 1, false);
     await progress(previous, 42, true);
     const stopped = !r.autoPlanning;

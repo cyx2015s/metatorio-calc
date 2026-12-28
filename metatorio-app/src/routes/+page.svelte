@@ -19,7 +19,7 @@
   import LocationIcon from "$lib/ui/LocationIcon.svelte";
   import Selector, { type OpenSelectorFn, type SelectorRequest } from "$lib/ui/Selector.svelte";
   import SecondaryMenu from "$lib/ui/SecondaryMenu.svelte";
-  import { isEmptyPlan } from "$lib/diagnostic";
+  import { isUnexplainedInfeasibility } from "$lib/diagnostic";
   import { createPlanningInputs } from "$lib/planning-inputs.svelte";
   import type { MechanicScope } from "$lib/runtime/mechanic-commands";
   import PlanningStart from "$lib/ui/PlanningStart.svelte";
@@ -389,33 +389,24 @@
   let activityCatalogOpen = $state(false);
   let activeClusterZone = $state<ActiveClusterZone | null>(null);
 
-  let solve = $derived(universe ? null : runtime.solve);
-  let solveMap = $derived(mechanicLoads(
-    universe && runtime.universeSolve?.status.status === "solved"
-      ? runtime.universeSolve.status.mechanics
-      : solve && "solved" in solve.status ? solve.status.solved.mechanics : [],
-  ));
-  let solved = $derived(
-    universe
-      ? runtime.universeSolve?.status.status === "solved"
-      : solve != null && "solved" in solve.status,
-  );
+  const solve = $derived(universe ? runtime.universeSolve : runtime.solve);
+  const solution = $derived(solve?.status.status === "solved" ? solve.status : null);
+  const solveMap = $derived(mechanicLoads(solution?.mechanics ?? []));
+  const solved = $derived(!!solution);
 
   // 窄屏导航和结果栏共用状态，避免求解中继续显示上一次的成功标记。
   const solveBusy = $derived(universe ? autoPlanning || runtime.universeSolving : runtime.isSolvingCurrent);
   const solvePhase = $derived.by((): SolvePhase => {
     if (autoPlanning) return "planning";
     if (solveError) return "failed";
-    const failure = universe
-      ? (runtime.universeSolve?.status.status === "not-solved" ? runtime.universeSolve.status : null)
-      : (solve && "not-solved" in solve.status ? solve.status["not-solved"] : null);
-    if (!hasGoals && (!failure || /没有目标物品|没有可用的配方/.test(failure.description))) return "empty";
-    if (hasGoals && !solved && !mechanics.length) {
-      // 空工厂也会试算。还没有任何工序时，矿藏和外部输入自然都没有消耗方。
-      // 只引导预期的初始不可达，保留严格消耗冲突、求解器错误和显式规划失败。
-      if (!failure || failure.description === "没有可用的配方") return "ready";
+    const failure = solve?.status.status === "not-solved" ? solve.status : null;
+    if (!hasGoals && (!failure || failure.reason === "no-target")) return "empty";
+    if (hasGoals && !solved && !mechanics.length && !factory?.budgets?.length) {
+      // Only an initial supply gap warrants the planning prompt. Never
+      // hide backend errors or conflicting strict sinks behind it.
+      if (!failure) return "ready";
       const unusedInputs = !factory?.strict_sink && !failure.no_provider.length;
-      if (failure.description.startsWith("无可行解（目标不可达）") &&
+      if (failure.reason === "infeasible" &&
           (!failure.no_consumer.length || unusedInputs)) return "ready";
     }
     if (solveBusy) return "working";
@@ -428,12 +419,12 @@
   const planHint = $derived.by(() => {
     if (solvePhase !== "failed") return null;
     if (solveError) {
-      if (solveDiagnostic?.message !== solveError || !isEmptyPlan(solveDiagnostic)) return null;
+      if (solveDiagnostic?.message !== solveError || !isUnexplainedInfeasibility(solveDiagnostic)) return null;
       return targets.some(({ flow }) => typeof flow === "object" && "Custom" in flow)
         ? "自定义流缺少可用的生产方式。若要生产游戏中的物品，请更换目标。"
-        : "没有可用的生产方案。请检查目标品质、可用配方和外部输入。";
+        : "没有可行的生产方案。请检查目标、供需约束和工厂预算。";
     }
-    const used = (universe ? runtime.universeSolve : solve)?.report?.plan?.candidates_used;
+    const used = solve?.report?.plan?.candidates_used;
     return used ? "自动规划已写入 " + used + " 条机制，复算未通过。请检查目标和外部输入。" : null;
   });
 
@@ -1300,8 +1291,8 @@
   />
 
   <PlanningNotices
-    conversionWitnesses={(universe ? runtime.universeSolve : solve)?.report?.conversion_witnesses}
-    notices={(universe ? runtime.universeSolve : solve)?.report?.planning_notices}
+    conversionWitnesses={solve?.report?.conversion_witnesses}
+    notices={solve?.report?.planning_notices}
   />
 
   {#if compact.current && project}
@@ -1575,7 +1566,7 @@
                   {#each planningToggles as { field, label, toggle } (field)}
                     <label
                       class="menu-check"
-                      title={`${runtime.shortcutTarget(field) ? "仅当前工厂" : "项目默认"}。${toggle.help || toggle.title}`}
+                      title={`${runtime.shortcutTarget(field) ? "仅当前工厂" : "项目默认"}。${toggle.help}`}
                     >
                       <input
                         type="checkbox"
@@ -1730,8 +1721,7 @@
         bind:activeTab={solveTab}
         onBlueprint={() => (blueprintOpen = true)}
         bind:analysisOpen
-        solve={universe ? null : solve}
-        universeSolve={universe ? runtime.universeSolve : null}
+        {solve}
         error={solveError}
         diagnostic={solveDiagnostic}
         {planHint}

@@ -29,9 +29,9 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5371)}, async (browser, ur
     ipc.invoke = async (command, args = {}) => {
       if (command === 'plugin:event|listen' && args.event === 'solve-result') {
         window.__publish = delta => callbacks.get(args.handler)({payload: {
-          project: p.id, factory: f.id, revision: 0, session: 'browser', status: {solved: {
+          project: p.id, factory: f.id, revision: 0, session: 'browser', status: {status: 'solved',
             cost: 18, mechanics: [mix(2, delta)], flows: [{flow: air, amount: 0.4 + delta}],
-          }},
+          },
         }});
         return 901;
       }

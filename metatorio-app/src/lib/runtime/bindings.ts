@@ -774,6 +774,8 @@ export type BlueprintActivity = BlueprintActivity_Serialize | BlueprintActivity_
 export type BlueprintActivity_Deserialize = {
 	mechanic: MechanicId,
 	kind: MechanicKind,
+	/**  Stable identity of the installed manual-equipment checker. */
+	contract?: string | null,
 	amount: number | null,
 	ports: ActivityPort_Deserialize[],
 	devices: DeviceLoad_Deserialize[],
@@ -786,6 +788,8 @@ export type BlueprintActivity_Deserialize = {
 export type BlueprintActivity_Serialize = {
 	mechanic: MechanicId,
 	kind: MechanicKind,
+	/**  Stable identity of the installed manual-equipment checker. */
+	contract?: string,
 	amount: number | null,
 	ports: ActivityPort_Serialize[],
 	devices: DeviceLoad_Serialize[],
@@ -1573,6 +1577,15 @@ export type CleanupAction =
 
 export type CloseDecision = "cancel" | "discard" | "save";
 
+/**
+ *  Counts refer to the submitted matrix in the caller's coordinates,
+ *  including boundary and auxiliary columns. No tolerance is applied.
+ */
+export type ColumnCounts = {
+	total: number,
+	nonzero: number,
+};
+
 export type CommandErrorEvent = CommandErrorEvent_Serialize | CommandErrorEvent_Deserialize;
 
 export type CommandErrorEvent_Deserialize = EventError_Deserialize[];
@@ -1713,6 +1726,8 @@ export type DevicePlacement = {
 export type Diagnostic = Diagnostic_Serialize | Diagnostic_Deserialize;
 
 export type Diagnostic_Deserialize = {
+	/**  Present only when the operation reached a mathematical model. */
+	reason?: FailureReason | null,
 	located_no_provider?: LocatedDualVar_Deserialize[],
 	located_no_consumer?: LocatedDualVar_Deserialize[],
 	code: string,
@@ -1723,6 +1738,8 @@ export type Diagnostic_Deserialize = {
 };
 
 export type Diagnostic_Serialize = {
+	/**  Present only when the operation reached a mathematical model. */
+	reason?: FailureReason,
 	located_no_provider?: LocatedDualVar_Serialize[],
 	located_no_consumer?: LocatedDualVar_Serialize[],
 	code: string,
@@ -2535,6 +2552,19 @@ export type FactorySolveError_Serialize = {
 
 export type FactoryTemplate = "empty" | "default-mechanics";
 
+/**
+ *  Machine-readable status, independent of translated diagnostic text.
+ *  Only `Infeasible` reports a conflict in the assembled constraints.
+ */
+export type FailureReason = "not-run" | "no-target" | "infeasible" | "unbounded" | "invalid-model" | "unsupported-model" |
+/**  A bounded search exhausted its declared iteration or coverage limit. */
+"incomplete" |
+/**
+ *  No terminal mathematical status was established. This includes
+ *  cancellation, a failed numerical check or a failed result projection.
+ */
+"backend";
+
 /**  配方原料/产物条目（含概率/产能/品质修饰）。 */
 export type FlowAmount = FlowAmount_Serialize | FlowAmount_Deserialize;
 
@@ -2588,18 +2618,6 @@ export type FlowAmount_Serialize = {
 	quality_max: string | null,
 	/**  品质偏移（品质等级偏移量，0 不显示）。 */
 	quality_change: number | null,
-};
-
-export type FlowBalance = FlowBalance_Serialize | FlowBalance_Deserialize;
-
-export type FlowBalance_Deserialize = {
-	flow: DualVar_Deserialize,
-	amount: number | null,
-};
-
-export type FlowBalance_Serialize = {
-	flow: DualVar_Serialize,
-	amount: number | null,
 };
 
 export type FlowTarget<F = DualVar_Serialize | DualVar_Deserialize> = FlowTarget_Serialize<F> | FlowTarget_Deserialize<F>;
@@ -3396,18 +3414,6 @@ export type LocatedExternalInput_Serialize = {
 	penalty: number | null,
 };
 
-export type LocatedFlow = LocatedFlow_Serialize | LocatedFlow_Deserialize;
-
-export type LocatedFlow_Deserialize = {
-	flow: LocatedDualVar_Deserialize,
-	amount: number | null,
-};
-
-export type LocatedFlow_Serialize = {
-	flow: LocatedDualVar_Serialize,
-	amount: number | null,
-};
-
 /**  本地生产与双向星际货运机制的统一枚举。 */
 export type LocatedMechanic = LocatedMechanic_Serialize | LocatedMechanic_Deserialize;
 
@@ -3642,11 +3648,6 @@ export type MechanicSolution_Deserialize = {
 	amount: number | null,
 	/**  单台实例成本（机器碰撞箱面积；无数据时 16.0）。 */
 	cost: number | null,
-	/**
-	 *  展开阶段引入的「转换流」辅助变量：`mechanic` 为 `u64::MAX`，
-	 *  **不对应文档里的任何机制**，不要拿它去查机制。
-	 */
-	is_virtual: boolean,
 };
 
 export type MechanicSolution_Serialize = {
@@ -3659,11 +3660,6 @@ export type MechanicSolution_Serialize = {
 	amount: number | null,
 	/**  单台实例成本（机器碰撞箱面积；无数据时 16.0）。 */
 	cost: number | null,
-	/**
-	 *  展开阶段引入的「转换流」辅助变量：`mechanic` 为 `u64::MAX`，
-	 *  **不对应文档里的任何机制**，不要拿它去查机制。
-	 */
-	is_virtual: boolean,
 };
 
 export type Mechanic_Deserialize = {
@@ -3994,6 +3990,12 @@ export type PlanInspection = {
 	notes: string[],
 };
 
+/**
+ *  Which candidate model actually produced the plan. An optimized request
+ *  can fall back to an explicit model. Never infer this from column counts.
+ */
+export type PlanMethod = { kind: "enumerated" } | { kind: "compact" } | { kind: "selected" } | { kind: "column-generation"; pricing: string; added_columns: number; phase1_rounds: number; phase2_rounds: number };
+
 export type PlanPoint = PlanPoint_Serialize | PlanPoint_Deserialize;
 
 export type PlanPoint_Deserialize = {
@@ -4022,6 +4024,24 @@ export type PlanPoint_Serialize = {
 	binding: Resource_Serialize[],
 	/**  Optional read-only observations. Never consulted by apply or solve. */
 	inspections?: PlanInspection[],
+};
+
+export type PlanSummary = {
+	method: PlanMethod,
+	/**  Objective before extracting the physical support. */
+	objective: number | null,
+	/**  Dimensions and backend of the candidate LP or final restricted master. */
+	model: SolveReport,
+	/**
+	 *  Physical process columns submitted in that model, excluding sources,
+	 *  sinks, conversions, slacks and other auxiliary variables.
+	 */
+	candidates: number,
+	/**
+	 *  Proposed production rows after verification. Excludes any extra
+	 *  zero-load configurations retained to make conversions replayable.
+	 */
+	candidates_used: number,
 };
 
 export type PlanUsage = PlanUsage_Serialize | PlanUsage_Deserialize;
@@ -4303,6 +4323,12 @@ export type ProductionBoundary_Deserialize = {
 	 */
 	allocated: MechanicId[],
 	fuel_assignments: FuelAssignment_Deserialize[],
+	/**
+	 *  Activated LP edges of the whole solved plant, separate from
+	 *  physical ports and per-machine fuel assignments. None means the
+	 *  caller supplied only a status, not an empty set of transfers.
+	 */
+	transfers?: ResourceTransfer_Deserialize[] | null,
 	flows: BoundaryFlow_Deserialize[],
 };
 
@@ -4324,8 +4350,16 @@ export type ProductionBoundary_Serialize = {
 	 */
 	allocated: MechanicId[],
 	fuel_assignments: FuelAssignment_Serialize[],
+	/**
+	 *  Activated LP edges of the whole solved plant, separate from
+	 *  physical ports and per-machine fuel assignments. None means the
+	 *  caller supplied only a status, not an empty set of transfers.
+	 */
+	transfers?: ResourceTransfer_Serialize[],
 	flows: BoundaryFlow_Serialize[],
 };
+
+export type ProductionStatus<M, F> = { status: "solved"; cost: number | null; mechanics: M[]; flows: ResourceBalance<F>[] } | { status: "not-solved"; reason: FailureReason; description: string; no_provider: F[]; no_consumer: F[] };
 
 /**  面向前端的产能视图：区分**自动推算**与**用户指定**（用户值有虚线边框）。 */
 export type ProductivityView = ProductivityView_Serialize | ProductivityView_Deserialize;
@@ -5093,6 +5127,44 @@ export type ResearchIngredient_Serialize = {
 
 export type Resource = Resource_Serialize | Resource_Deserialize;
 
+export type ResourceBalance<F> = {
+	flow: F,
+	amount: number | null,
+};
+
+/**
+ *  A nonzero transfer of one resource into another at the same site.
+ *  Amounts use the native per-second balance units, independent of the
+ *  scaling chosen for LP columns. Cooling can additionally release heat.
+ */
+export type ResourceTransfer = ResourceTransfer_Serialize | ResourceTransfer_Deserialize;
+
+/**
+ *  A nonzero transfer of one resource into another at the same site.
+ *  Amounts use the native per-second balance units, independent of the
+ *  scaling chosen for LP columns. Cooling can additionally release heat.
+ */
+export type ResourceTransfer_Deserialize = {
+	location?: Location | null,
+	from: DualVar_Deserialize,
+	to: DualVar_Deserialize,
+	amount: number | null,
+	released_heat_watts: number | null,
+};
+
+/**
+ *  A nonzero transfer of one resource into another at the same site.
+ *  Amounts use the native per-second balance units, independent of the
+ *  scaling chosen for LP columns. Cooling can additionally release heat.
+ */
+export type ResourceTransfer_Serialize = {
+	location: Location | null,
+	from: DualVar_Serialize,
+	to: DualVar_Serialize,
+	amount: number | null,
+	released_heat_watts: number | null,
+};
+
 export type Resource_Deserialize = {
 	location?: Location | null,
 	flow: DualVar_Deserialize,
@@ -5408,15 +5480,16 @@ export type SolveDiagnostics_Deserialize = {
 	planning_notices?: string[],
 	/**  按工厂保存的预算顺序返回实际用量，避免用净流量估算外购或总用电。 */
 	budgets?: BudgetUsage[],
-	/**  求解变量数 / 解里非零的变量数（顶点解下就是支撑集大小）。 */
-	variables_before: number,
-	variables_after: number,
-	solver?: LpSolver,
-	/**  自动规划回写候选的过滤阈值与数量。 */
-	writeback_cutoff: number | null,
-	candidates_total: number,
-	candidates_considered: number,
-	candidates_used: number,
+	/**  实际复算的后端和解向量。无可行解时不编造列数。 */
+	solver: LpSolver,
+	columns?: ColumnCounts | null,
+	/**  仅随覆盖同一次规划发布的复算返回。普通求解没有规划记录。 */
+	plan?: PlanSummary | null,
+	/**
+	 *  Activated balance transfers, distinct from any document row or
+	 *  private fuel accounting variable. No LP column numbers cross the wire.
+	 */
+	transfers?: ResourceTransfer_Deserialize[],
 	/**  重算时仍需使用的资源转换所依赖的零负荷配置数。 */
 	conversion_witnesses?: number | null,
 };
@@ -5432,15 +5505,16 @@ export type SolveDiagnostics_Serialize = {
 	planning_notices?: string[],
 	/**  按工厂保存的预算顺序返回实际用量，避免用净流量估算外购或总用电。 */
 	budgets?: BudgetUsage[],
-	/**  求解变量数 / 解里非零的变量数（顶点解下就是支撑集大小）。 */
-	variables_before: number,
-	variables_after: number,
+	/**  实际复算的后端和解向量。无可行解时不编造列数。 */
 	solver: LpSolver,
-	/**  自动规划回写候选的过滤阈值与数量。 */
-	writeback_cutoff: number | null,
-	candidates_total: number,
-	candidates_considered: number,
-	candidates_used: number,
+	columns: ColumnCounts | null,
+	/**  仅随覆盖同一次规划发布的复算返回。普通求解没有规划记录。 */
+	plan: PlanSummary | null,
+	/**
+	 *  Activated balance transfers, distinct from any document row or
+	 *  private fuel accounting variable. No LP column numbers cross the wire.
+	 */
+	transfers?: ResourceTransfer_Serialize[],
 	/**  重算时仍需使用的资源转换所依赖的零负荷配置数。 */
 	conversion_witnesses?: number,
 };
@@ -5461,6 +5535,12 @@ export type SolveGenerations = {
 	universes: ([ProjectId, UniverseId, number])[],
 };
 
+export type SolveReport = {
+	columns: ColumnCounts,
+	/**  本次实际选用的后端。 */
+	solver: LpSolver,
+};
+
 export type SolveResult = SolveResult_Serialize | SolveResult_Deserialize;
 
 export type SolveResultEvent = SolveResultEvent_Serialize | SolveResultEvent_Deserialize;
@@ -5474,16 +5554,9 @@ export type SolveResult_Deserialize = {
 	revision?: number,
 	project: ProjectId,
 	factory: FactoryId,
-	status: SolveStatus_Deserialize,
-	/**
-	 *  求解/自动规划的诊断记录（剪枝决策、后端退路）。
-	 *
-	 *  动机：求解器与自动规划里有多处**启发式**剪枝（变量剪枝、候选回写
-	 *  阈值）。极端 mod 下如果结果看起来「少了一条关键机制」，必须能判断它是
-	 *  被剪枝丢掉的，还是根本没有候选 / 真的不可解。应用没有安装 logger
-	 *  （log 宏是空操作），所以这些决策随结果返回给 GUI / MCP，而不是只写日志。
-	 */
-	report?: SolveDiagnostics_Deserialize,
+	status: ProductionStatus<MechanicSolution_Deserialize, DualVar_Deserialize>,
+	/**  复算解与产生它的规划分别记录，二者可能使用不同规模的模型。 */
+	report: SolveDiagnostics_Deserialize,
 };
 
 export type SolveResult_Serialize = {
@@ -5491,39 +5564,10 @@ export type SolveResult_Serialize = {
 	revision: number,
 	project: ProjectId,
 	factory: FactoryId,
-	status: SolveStatus_Serialize,
-	/**
-	 *  求解/自动规划的诊断记录（剪枝决策、后端退路）。
-	 *
-	 *  动机：求解器与自动规划里有多处**启发式**剪枝（变量剪枝、候选回写
-	 *  阈值）。极端 mod 下如果结果看起来「少了一条关键机制」，必须能判断它是
-	 *  被剪枝丢掉的，还是根本没有候选 / 真的不可解。应用没有安装 logger
-	 *  （log 宏是空操作），所以这些决策随结果返回给 GUI / MCP，而不是只写日志。
-	 */
+	status: ProductionStatus<MechanicSolution_Serialize, DualVar_Serialize>,
+	/**  复算解与产生它的规划分别记录，二者可能使用不同规模的模型。 */
 	report: SolveDiagnostics_Serialize,
 };
-
-export type SolveStatus = SolveStatus_Serialize | SolveStatus_Deserialize;
-
-export type SolveStatus_Deserialize = ({ solved: {
-	cost: number | null,
-	mechanics: MechanicSolution_Deserialize[],
-	flows: FlowBalance_Deserialize[],
-} }) & { "not-solved"?: never } | ({ "not-solved": {
-	no_provider: DualVar_Deserialize[],
-	no_consumer: DualVar_Deserialize[],
-	description: string,
-} }) & { solved?: never };
-
-export type SolveStatus_Serialize = ({ solved: {
-	cost: number | null,
-	mechanics: MechanicSolution_Serialize[],
-	flows: FlowBalance_Serialize[],
-} }) & { "not-solved"?: never } | ({ "not-solved": {
-	no_provider: DualVar_Serialize[],
-	no_consumer: DualVar_Serialize[],
-	description: string,
-} }) & { solved?: never };
 
 /**  变质组件。 */
 export type SpoilMechanic = SpoilMechanic_Serialize | SpoilMechanic_Deserialize;
@@ -6009,7 +6053,7 @@ export type UniverseSolveResult_Deserialize = {
 	revision?: number,
 	project: ProjectId,
 	universe: UniverseId,
-	status: UniverseSolveStatus_Deserialize,
+	status: ProductionStatus<LocatedMechanicSolution_Deserialize, LocatedDualVar_Deserialize>,
 	report: SolveDiagnostics_Deserialize,
 };
 
@@ -6017,15 +6061,9 @@ export type UniverseSolveResult_Serialize = {
 	revision: number,
 	project: ProjectId,
 	universe: UniverseId,
-	status: UniverseSolveStatus_Serialize,
+	status: ProductionStatus<LocatedMechanicSolution_Serialize, LocatedDualVar_Serialize>,
 	report: SolveDiagnostics_Serialize,
 };
-
-export type UniverseSolveStatus = UniverseSolveStatus_Serialize | UniverseSolveStatus_Deserialize;
-
-export type UniverseSolveStatus_Deserialize = { status: "solved"; cost: number | null; flows: LocatedFlow_Deserialize[]; mechanics: LocatedMechanicSolution_Deserialize[] } | { status: "not-solved"; description: string; no_provider: LocatedDualVar_Deserialize[]; no_consumer: LocatedDualVar_Deserialize[] };
-
-export type UniverseSolveStatus_Serialize = { status: "solved"; cost: number | null; flows: LocatedFlow_Serialize[]; mechanics: LocatedMechanicSolution_Serialize[] } | { status: "not-solved"; description: string; no_provider: LocatedDualVar_Serialize[]; no_consumer: LocatedDualVar_Serialize[] };
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 

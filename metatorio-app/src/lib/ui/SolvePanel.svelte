@@ -41,6 +41,7 @@
   import FactoryClusterSummary from "./FactoryClusterSummary.svelte";
   import FlowRef from "./FlowRef.svelte";
   import LocationIcon from "./LocationIcon.svelte";
+  import ResourceTransfers from "./ResourceTransfers.svelte";
   import QuickMenu from "./QuickMenu.svelte";
 
   interface SolveFlowRow {
@@ -53,7 +54,6 @@
 
   let {
     solve,
-    universeSolve = null,
     error = null,
     planHint = null,
     diagnostic = null,
@@ -80,8 +80,7 @@
     onAddTarget,
     onDisableStrictSink,
   }: {
-    solve: SolveResult | null;
-    universeSolve?: UniverseSolveResult | null;
+    solve: SolveResult | UniverseSolveResult | null;
     error?: string | null;
     planHint?: string | null;
     diagnostic?: RuntimeDiagnostic | null;
@@ -118,30 +117,23 @@
     utilities: false,
   });
 
-  const status = $derived(solve && "solved" in solve.status ? solve.status.solved : null);
-  const located = $derived(
-    universeSolve?.status.status === "solved" ? universeSolve.status : null,
-  );
-  const failed = $derived(
-    universeSolve?.status.status === "not-solved" ? universeSolve.status : null,
-  );
-  const ordinaryFailure = $derived(
-    solve && "not-solved" in solve.status ? solve.status["not-solved"] : null,
-  );
-  const solved = $derived(!!status || !!located);
+  const solution = $derived(solve?.status.status === "solved" ? solve.status : null);
+  const failure = $derived(solve?.status.status === "not-solved" ? solve.status : null);
+  const ordinaryFailure = $derived(solve && "factory" in solve && solve.status.status === "not-solved" ? solve.status : null);
+  const locatedFailure = $derived(solve && "universe" in solve && solve.status.status === "not-solved" ? solve.status : null);
+  const factorySolved = $derived(!!solution && !!solve && "factory" in solve);
   const budgets = $derived((runtime.selectedUniverse ?? runtime.selectedFactory)?.budgets ?? []);
-  const budgetUsage = $derived((universeSolve ?? solve)?.report?.budgets ?? []);
+  const budgetUsage = $derived(solve?.report?.budgets ?? []);
   const budgetName = (kind: string, id: string) => richTextPlain(runtime.localizedName(kind, id));
-  const failure = $derived(failed ?? ordinaryFailure);
   const planning = $derived(phase === "planning");
   const errorDetail = $derived(error ? diagnostic ??
     (runtime.solveDiagnostic?.message === error ? runtime.solveDiagnostic : diagnosticFrom(error)) : null);
-  const cost = $derived(located?.cost ?? status?.cost ?? 0);
+  const cost = $derived(solution?.cost ?? 0);
   const timeScale = $derived(runtime.selectedProject?.settings.time_scale ?? "seconds");
   // Equal costs and row counts do not identify a solved network.
   const solveKey = $derived.by(() => {
     const project = runtime.selectedProjectId, factory = runtime.selectedFactoryId;
-    if (!status || project == null || factory == null) return "";
+    if (!factorySolved || project == null || factory == null) return "";
     void runtime.publicationVersion;
     const { session, context_generation } = runtime.captureEdit(project);
     const version = runtime.analysisVersion({ project, factory });
@@ -150,14 +142,14 @@
 
   const effectiveSolutions = $derived.by(() => {
     if (solutions) return solutions;
-    const list = located?.mechanics ?? status?.mechanics ?? [];
+    const list = solution?.mechanics ?? [];
     return new Map(
       list.map((m) => [m.mechanic, { amount: m.amount ?? NaN, cost: m.cost ?? NaN }] as const),
     );
   });
 
   const canShowBom = $derived(!!(mechanics && mechanics.length > 0));
-  const canShowClusters = $derived(!!(status && !located && runtime.selectedProjectId != null &&
+  const canShowClusters = $derived(!!(factorySolved && runtime.selectedProjectId != null &&
     runtime.selectedFactoryId != null && factorioSelectable("network")));
   const currentTab = $derived(
     activeTab === "clusters" && canShowClusters
@@ -196,17 +188,14 @@
   }
 
   const rawRows = $derived.by((): SolveFlowRow[] => {
-    const source = located
-      ? located.flows.map((f) => ({
-          flow: f.flow.flow,
-          location: f.flow.location as Location | undefined,
-          amount: f.amount ?? NaN,
-        }))
-      : (status?.flows ?? []).map((f) => ({
-          flow: f.flow,
-          location: undefined as Location | undefined,
-          amount: f.amount ?? NaN,
-        }));
+    const source = (solution?.flows ?? []).map(({ flow, amount }) => {
+      const located = typeof flow === "object" && "location" in flow;
+      return {
+        flow: located ? flow.flow : flow,
+        location: located ? flow.location : undefined,
+        amount: amount ?? NaN,
+      };
+    });
 
     const seen = new Map<string, number>();
     const out: SolveFlowRow[] = [];
@@ -449,7 +438,7 @@
               diagnostic={{
                 code: "not-solved", message: "也可以从厂外提供这些物品。",
                 no_provider: ordinaryFailure?.no_provider ?? [], no_consumer: [],
-                located_no_provider: failed?.no_provider ?? [], flows: [],
+                located_no_provider: locatedFailure?.no_provider ?? [], flows: [],
               }}
               onFlowClick={canSuggest ? showSuggestions : undefined}
               {onAddExternalInput}
@@ -458,11 +447,11 @@
         {/if}
       {/if}
     </div>
-  {:else if solved}
+  {:else if solution}
     <div class="cost-block">
       <div class="cost-head">
         <strong class="summary-title">{error || busy || planning ? "上次求解" : "生产概览"}</strong>
-        {#if status && !located && factorioSelectable("blueprint")}
+        {#if factorySolved && factorioSelectable("blueprint")}
           <button
             type="button"
             class="btn bp-trigger-btn"
@@ -499,6 +488,7 @@
           {/each}
         </details>
       {/if}
+      <ResourceTransfers transfers={!error && !busy && !planning ? solve?.report?.transfers : undefined} {timeScale} />
       {#if targetRows.length && !error && !busy && !planning}
         <div class="target-report">
           {#each targetRows as target (target.id)}
@@ -597,7 +587,7 @@
           {mechanics}
           solutions={effectiveSolutions}
           flows={rawRows}
-          isUniverse={!!located}
+          isUniverse={!!solve && 'universe' in solve}
           {timeScale}
         />
       </div>
@@ -668,8 +658,8 @@
           message: failure.description,
           no_provider: ordinaryFailure?.no_provider ?? [],
           no_consumer: ordinaryFailure?.no_consumer ?? [],
-          located_no_provider: failed?.no_provider,
-          located_no_consumer: failed?.no_consumer,
+          located_no_provider: locatedFailure?.no_provider,
+          located_no_consumer: locatedFailure?.no_consumer,
           flows: [],
         }}
         onFlowClick={canSuggest ? showSuggestions : undefined}

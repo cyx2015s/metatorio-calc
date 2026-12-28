@@ -252,7 +252,7 @@ async function environmentControls(browser, url) {
         if (probe.solveFails) throw { code: 'no-solution', message: '旧工厂不可解' };
         return {
           project: 1, universe: args.universe, revision: probe.revision, report: { context_generation: probe.game },
-          status: { solved: { cost: 0, mechanics: [], flows: [] } },
+          status: {status: 'solved', cost: 0, mechanics: [], flows: [] },
         };
       }
       const action = args?.message?.action?.action;

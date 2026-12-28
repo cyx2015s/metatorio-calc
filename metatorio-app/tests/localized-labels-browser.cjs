@@ -64,11 +64,11 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5199) }, async (browser, 
     await waitFor(async () => (await page.locator('#quality-limit option[value="rare"]').textContent()) === '刷新后的稀有');
     await page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-      runtime.solve = {project: 1, factory: 2, status: {'not-solved': {
+      runtime.solve = {project: 1, factory: 2, status: {status: 'not-solved', reason: 'infeasible',
         description: '测试无解',
         no_provider: [{Item: {id: 'iron-plate', quality: 'rare'}}],
         no_consumer: [{Fluid: {name: 'steam', temperature: [165, 500]}}],
-      }}};
+      }};
     });
     await page.locator('.err-box').filter({hasText: '测试无解'}).waitFor();
     const failure = await page.locator('.err-box').filter({hasText: '测试无解'}).textContent();

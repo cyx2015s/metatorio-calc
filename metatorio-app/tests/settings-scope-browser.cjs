@@ -70,7 +70,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
       }
       if (cmd === 'solve_universe') return {
         project: 1, universe: 9, revision: probe.revision, report: { context_generation: 5 },
-        status: { solved: { cost: 0, mechanics: [], flows: [] } },
+        status: {status: 'solved', cost: 0, mechanics: [], flows: [] },
       };
       const message = args?.message;
       if (cmd !== 'dispatch' || !['project', 'settings', 'inspection', 'history'].includes(message?.scope)) return base(cmd, args);

@@ -75,7 +75,7 @@ async function seed(page, count, withHeat = false) {
    async invoke(command,args={}) {
     calls.push({command,args});
     if(command==='plugin:event|listen') {
-     if(args.event==='solve-result') setTimeout(()=>callbacks.get(args.handler)?.({payload:{session:'browser',revision:0,project:1,factory:2,status:{solved:{cost:100,mechanics:mechanics.map((m,i)=>({mechanic:m.id,amount:(i+1)/3,cost:4,fuel_draws:[]})),flows:[]}}}}),100);
+     if(args.event==='solve-result') setTimeout(()=>callbacks.get(args.handler)?.({payload:{session:'browser',revision:0,project:1,factory:2,status:{status: 'solved', cost:100,mechanics:mechanics.map((m,i)=>({mechanic:m.id,amount:(i+1)/3,cost:4,fuel_draws:[]})),flows:[]}}}),100);
      return callbackId++;
     }
     if(command==='plugin:event|unlisten') return;
