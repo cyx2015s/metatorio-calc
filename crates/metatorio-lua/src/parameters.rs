@@ -314,7 +314,7 @@ impl Scalar {
     ) -> Result<Option<Value>, Failure> {
         match (self, value) {
             (Self::Number { unit }, Value::Number(n)) => {
-                let mut number = crate::form::Number::read(path, n)?;
+                let mut number = metatorio_activity_io::editor::Number::read(path, n)?;
                 let Some(fields) = fields else {
                     return Ok(None);
                 };

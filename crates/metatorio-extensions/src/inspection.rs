@@ -60,12 +60,3 @@ impl Inspector for Analysis {
         }))
     }
 }
-
-/// Report a rejected group on the same surface as a runtime script error.
-/// The original solution and the other groups are still usable.
-pub(super) struct Rejected(pub String);
-impl Inspector for Rejected {
-    fn inspect(&self, _: &PointViewV1<'_>) -> Result<Option<Findings>, String> {
-        Err(self.0.clone())
-    }
-}

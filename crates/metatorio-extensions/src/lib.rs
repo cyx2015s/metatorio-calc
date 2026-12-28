@@ -2,15 +2,16 @@
 //! extension group can also be installed in isolation. No host locks or
 //! runtime handles are installed in the providers.
 
+#[cfg(feature = "lua")]
 mod inspection;
 pub mod profiles;
 use crate::profiles::Compilers;
 
 use ecs_app::{App, order::Node};
-use metatorio_activity_io::loaders::{self, Adapter, Loaders};
+use metatorio_activity_io::loaders::{self, Loaders};
 pub use metatorio_games::select_providers;
 use metatorio_games::{Games, finish};
-use metatorio_runtime::analysis::inspection::{Inspector, Inspectors};
+use metatorio_runtime::analysis::inspection::{Findings, Inspector, Inspectors, PointViewV1};
 use std::path::{Path, PathBuf};
 
 /// Explicit host-owned lists using the platform's path separator.
@@ -59,14 +60,7 @@ impl Extensions {
         paths: impl IntoIterator<Item = impl AsRef<Path>>,
     ) -> Result<Compilers, String> {
         let mut app = App::new();
-        for path in paths {
-            let path = path.as_ref();
-            if !path.is_absolute() {
-                return Err(format!("{LUA_PROFILES} 需要绝对路径，收到 {path:?}"));
-            }
-            Compilers::install(&mut app, path)
-                .map_err(|e| format!("规则扩展 {} — {e}", path.display()))?;
-        }
+        install_paths(&mut app, paths, LUA_PROFILES, "规则扩展", scripts::PROFILE)?;
         finish(app, Compilers::assemble)
     }
     /// All extension groups may also come from a single caller-owned app.
@@ -132,7 +126,7 @@ impl Distribution {
                 let mut app = (self.inspectors)()?;
                 app.provide::<dyn Inspector>(Node::new(
                     "lua:configuration",
-                    Box::new(inspection::Rejected(error)),
+                    Box::new(Rejected(error)),
                 ));
                 self.finish_inspections(app, games)
             }
@@ -158,14 +152,13 @@ impl Distribution {
         paths: impl IntoIterator<Item = impl AsRef<Path>>,
     ) -> Result<Inspectors, String> {
         let mut app = (self.inspectors)()?;
-        for path in paths {
-            let path = path.as_ref();
-            if !path.is_absolute() {
-                return Err(format!("{LUA_INSPECTORS} 需要绝对路径，收到 {path:?}"));
-            }
-            inspection::install(&mut app, path)
-                .map_err(|e| format!("Lua 分析插件 {} — {e}", path.display()))?;
-        }
+        install_paths(
+            &mut app,
+            paths,
+            LUA_INSPECTORS,
+            "Lua 分析插件",
+            scripts::INSPECTOR,
+        )?;
         self.finish_inspections(app, games)
     }
 
@@ -253,17 +246,63 @@ fn load_adapters(
     games: &Games,
     paths: impl IntoIterator<Item = impl AsRef<Path>>,
 ) -> Result<Loaders, String> {
-    for path in paths {
-        let path = path.as_ref();
-        if !path.is_absolute() {
-            return Err(format!("{LUA_ADAPTERS} 需要绝对路径，收到 {path:?}"));
-        }
-        let adapter = metatorio_lua::load(path)
-            .map_err(|e| format!("Lua 加载器 {} — {e}", path.display()))?;
-        app.provide::<Adapter>(adapter);
-    }
+    install_paths(
+        &mut app,
+        paths,
+        LUA_ADAPTERS,
+        "Lua 加载器",
+        scripts::ADAPTER,
+    )?;
     finish(app, |slots| {
         games.bind_adapters(slots)?;
         Loaders::assemble(slots)
     })
+}
+
+/// Report a rejected group on the same surface as a runtime script error.
+/// The original solution and the other groups are still usable.
+struct Rejected(String);
+impl Inspector for Rejected {
+    fn inspect(&self, _: &PointViewV1<'_>) -> Result<Option<Findings>, String> {
+        Err(self.0.clone())
+    }
+}
+
+type Installer = fn(&mut App, &Path) -> Result<(), String>;
+
+fn install_paths(
+    app: &mut App,
+    paths: impl IntoIterator<Item = impl AsRef<Path>>,
+    key: &str,
+    kind: &str,
+    install: Option<Installer>,
+) -> Result<(), String> {
+    for path in paths {
+        let path = path.as_ref();
+        if !path.is_absolute() {
+            return Err(format!("{key} 需要绝对路径，收到 {path:?}"));
+        }
+        let load = install.ok_or_else(|| format!("当前构建未启用 Lua，无法加载 {key}"))?;
+        load(app, path).map_err(|e| format!("{kind} {} — {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "lua")]
+mod scripts {
+    use super::*;
+    pub const PROFILE: Option<Installer> = Some(Compilers::install);
+    pub const INSPECTOR: Option<Installer> = Some(inspection::install);
+    pub const ADAPTER: Option<Installer> = Some(|app, path| {
+        app.provide::<metatorio_activity_io::loaders::Adapter>(metatorio_lua::load(path)?);
+        Ok(())
+    });
+}
+
+#[cfg(not(feature = "lua"))]
+mod scripts {
+    use super::Installer;
+    pub const PROFILE: Option<Installer> = None;
+    pub const INSPECTOR: Option<Installer> = None;
+    pub const ADAPTER: Option<Installer> = None;
 }

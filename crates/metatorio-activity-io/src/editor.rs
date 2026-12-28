@@ -9,6 +9,9 @@ use std::{
     sync::Arc,
 };
 
+mod number;
+pub use number::Number;
+
 #[cfg(test)]
 mod tests;
 

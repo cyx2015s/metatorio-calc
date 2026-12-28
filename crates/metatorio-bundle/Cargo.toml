@@ -14,7 +14,7 @@ highs = ["metatorio-foundry/highs", "metatorio-runtime/highs", "metatorio-bluepr
 metatorio-network = { path = "../metatorio-network", default-features = false }
 ecs-app.workspace = true
 metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false }
-metatorio-extensions.workspace = true
+metatorio-extensions = { workspace = true, features = ["lua"] }
 metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
 metatorio-browser = { workspace = true, features = ["details"] }
 metatorio-recommend.workspace = true

@@ -1,5 +1,5 @@
 //! Dependencies are manifest strings, not static ECS slot IDs. Link them
-//! once, before any Lua runs. Each edge authorizes exactly one scalar.
+//! once, before any transform runs. Each edge authorizes exactly one scalar.
 use super::{BTreeMap, BTreeSet, Compiler, Lookup, Value};
 use std::cell::Cell;
 
@@ -62,7 +62,7 @@ impl Compiler {
         shared: &mut BTreeMap<String, Value>,
         resolve: impl FnOnce(Value) -> Result<Value, String>,
     ) -> Result<Value, String> {
-        let id = &self.program.id;
+        let id = &self.id;
         // The input must include every dependency, even if this particular
         // choice would not reach the lookup in the script.
         for key in &self.reads {
@@ -84,17 +84,26 @@ impl Compiler {
             Ok(shared[key].clone())
         };
         let mut export = Vec::new();
-        let result = self.program.evaluate(source, &query, |form| {
-            let values = resolve(form)?;
-            for key in &self.exports {
-                let (_, field) = key.split_once('/').expect("validated read");
-                if let Some(value) = values.get(field) {
-                    export.push((key.clone(), value.clone()));
+        let result = (self.evaluate)(
+            source,
+            &query,
+            Box::new(|form| {
+                let values = resolve(form)?;
+                for key in &self.exports {
+                    let (_, field) = key.split_once('/').expect("validated read");
+                    if let Some(value) = values.get(field) {
+                        export.push((key.clone(), value.clone()));
+                    }
                 }
-            }
-            compiling.set(true);
-            Ok(values)
-        })?;
+                compiling.set(true);
+                Ok(values)
+            }),
+        )?;
+        // A native provider could skip resolve or swallow its error. Neither
+        // path may publish fields, choices or a partial set of rules.
+        if !compiling.get() {
+            return Err(format!("{id} 没有成功校验表单"));
+        }
         shared.extend(export);
         Ok(result)
     }

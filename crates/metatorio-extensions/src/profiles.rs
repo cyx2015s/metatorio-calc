@@ -6,7 +6,7 @@ use std::{io::Write, path::Path};
 
 mod capture;
 mod source;
-pub use capture::{Compilers, ProfileOption, ProfilePreview};
+pub use capture::{Compilers, Lookup, ProfileOption, ProfilePreview, Resolve};
 pub use profile::context_id;
 pub use source::ProfileSource;
 

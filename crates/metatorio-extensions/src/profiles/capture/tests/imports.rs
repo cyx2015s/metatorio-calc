@@ -121,7 +121,7 @@ fn install_rejects_missing_duplicate_malformed_and_cyclic_reads() {
     let b = linked(dir, "b", PERMIT, &["a/permission"]);
     let err = Extensions::profiles([&a, &b]).err().unwrap();
     assert!(err.contains("成环"), "{err}");
-    assert!(Program::load(&a, "factorio-profile").is_err());
+    assert!(metatorio_lua::form::Program::load(&a, "factorio-profile").is_err());
 }
 
 #[test]

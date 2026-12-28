@@ -2,20 +2,19 @@
 //! the force, base, source identity and editor. Saved values are inert data.
 //! A recompiled projection is always derived from the original dump.
 use ecs_app::{App, Slot, Slots};
+use metatorio_activity_io::editor::Number;
 use metatorio_activity_io::editor::{Change, Choice, Field, FieldKind, Fields};
 use metatorio_data::profile::{Authoring, Profile, Selection};
 use metatorio_json::json_record;
-use metatorio_lua::form::{Lookup, Number, Program};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
     sync::Arc,
 };
 
 mod links;
-#[cfg(test)]
+#[cfg(all(test, feature = "lua"))]
 mod tests;
 
 json_record! {
@@ -155,9 +154,19 @@ impl ProfilePreview {
     }
 }
 
+/// Detached facts from the original catalog, or a declared upstream choice.
+pub type Lookup<'a> = dyn Fn(&str, &str) -> Result<Value, String> + 'a;
+
+/// Give the host a field array and receive checked values. A transform must
+/// call this exactly once, even for an empty form. The callback cannot escape.
+pub type Resolve<'a> = Box<dyn FnOnce(Value) -> Result<Value, String> + 'a>;
+type Transform = dyn Fn(Value, &Lookup<'_>, Resolve<'_>) -> Result<Value, String> + Send + Sync;
+
 struct Compiler {
+    id: String,
+    title: String,
     revision: String,
-    program: Program,
+    evaluate: Box<Transform>,
     reads: BTreeSet<String>,
     exports: BTreeSet<String>,
     rank: usize,
@@ -184,23 +193,70 @@ impl Compilers {
     pub fn catalog(&self) -> Vec<(String, String)> {
         self.0
             .iter()
-            .map(|(id, compiler)| (id.clone(), compiler.program.title.clone()))
+            .map(|(id, compiler)| (id.clone(), compiler.title.clone()))
             .collect()
     }
 
-    pub fn install(app: &mut App, path: &Path) -> Result<(), String> {
-        let (program, declared) = Program::load_with_reads(path, "factorio-profile")?;
+    /// Attach a trusted native rule compiler. The input and result use the
+    /// same capture, form and contribution schema as the external interface.
+    /// Change version whenever code, preset data or semantics change. The
+    /// host also records the declared reads in the replay identity.
+    pub fn register(
+        app: &mut App,
+        id: &str,
+        title: &str,
+        version: &str,
+        reads: Vec<String>,
+        evaluate: impl Fn(Value, &Lookup<'_>, Resolve<'_>) -> Result<Value, String>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Result<(), String> {
+        if version.trim().is_empty() {
+            return Err(format!("{id} 需要声明规则编译器的版本"));
+        }
+        let bytes = serde_json::to_vec(&("native-v1", id, title, version, &reads))
+            .map_err(|e| e.to_string())?;
+        Self::attach(
+            app,
+            id.into(),
+            title.into(),
+            &bytes,
+            reads,
+            Box::new(evaluate),
+        )
+    }
+
+    fn attach(
+        app: &mut App,
+        id: String,
+        title: String,
+        revision_inputs: &[u8],
+        declared: Vec<String>,
+        evaluate: Box<Transform>,
+    ) -> Result<(), String> {
+        if id.is_empty()
+            || id.len() > 128
+            || id.contains(['/', '=', '\\'])
+            || id.contains(|ch: char| ch.is_control() || ch.is_whitespace())
+            || title.trim().is_empty()
+            || title.len() > 256
+            || title.contains(char::is_control)
+        {
+            return Err("需要有效的扩展 ID 和标题".into());
+        }
         let mut reads = BTreeSet::new();
         for key in declared {
             if !reads.insert(key) {
-                return Err(format!("{} 的 reads 重复声明字段", program.id));
+                return Err(format!("{id} 的 reads 重复声明字段"));
             }
         }
-        let bytes = serde_json::to_vec(&program.revision_inputs()).map_err(|e| e.to_string())?;
-        let revision = format!("{:032x}", xxhash_rust::xxh3::xxh3_128(&bytes));
+        let revision = format!("{:032x}", xxhash_rust::xxh3::xxh3_128(revision_inputs));
         app.provide::<Installed>(Compiler {
             revision,
-            program,
+            id,
+            title,
+            evaluate,
             reads,
             exports: BTreeSet::new(),
             rank: 0,
@@ -208,10 +264,26 @@ impl Compilers {
         Ok(())
     }
 
+    #[cfg(feature = "lua")]
+    pub fn install(app: &mut App, path: &std::path::Path) -> Result<(), String> {
+        let (program, declared) =
+            metatorio_lua::form::Program::load_with_reads(path, "factorio-profile")?;
+        // Keep the manifest and source byte identity of existing profiles.
+        let bytes = serde_json::to_vec(&program.revision_inputs()).map_err(|e| e.to_string())?;
+        Self::attach(
+            app,
+            program.id.clone(),
+            program.title.clone(),
+            &bytes,
+            declared,
+            Box::new(move |input, lookup, resolve| program.evaluate(input, lookup, resolve)),
+        )
+    }
+
     pub(crate) fn assemble(slots: &mut Slots<'_>) -> Result<Self, String> {
         let mut installed = BTreeMap::new();
         for compiler in slots.take::<Installed>() {
-            let id = compiler.program.id.clone();
+            let id = compiler.id.clone();
             if installed.insert(id.clone(), compiler).is_some() {
                 return Err(format!("规则扩展 {id} 重复注册"));
             }
@@ -285,7 +357,7 @@ impl Compilers {
             let id = &entry.id;
             let installed = self.0.get(id).ok_or_else(|| {
                 format!(
-                    "未安装 {id} 的规则扩展，请配置 {} 并重启",
+                    "未安装 {id} 的规则扩展，请注册对应编译器或检查 {}",
                     crate::LUA_PROFILES
                 )
             })?;
@@ -297,7 +369,7 @@ impl Compilers {
             {
                 return Err(format!("重复或无效的采集来源 {id}"));
             }
-            providers.insert(id.clone(), installed.program.title.clone());
+            providers.insert(id.clone(), installed.title.clone());
             entry.payload.sort_all_objects();
         }
         if replay.is_some_and(|r| r.compilers != compilers) {
