@@ -247,10 +247,7 @@ fn six_sciences_keep_the_solved_recipe_mix_and_minimal_boundary() {
         panic!("solve")
     };
     let mut expected = HashMap::new();
-    for sol in mechanics
-        .iter()
-        .filter(|s| !s.is_virtual && s.amount > 1e-9)
-    {
+    for sol in mechanics.iter().filter(|s| s.amount > 1e-9) {
         let m = factory
             .mechanics
             .iter()

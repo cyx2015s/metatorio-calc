@@ -553,7 +553,6 @@ mod tests {
             mechanic: fuel.id,
             amount,
             cost: 0.,
-            is_virtual: false,
             fuel_draws: None,
         });
         factory.mechanics.push(fuel);

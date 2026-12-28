@@ -39,7 +39,6 @@ fn solved(recipes: &[(&str, &str, f64)]) -> (FactoryDocument, SolveStatus) {
             mechanic: entry.id,
             amount,
             cost: 0.0,
-            is_virtual: false,
             fuel_draws: None,
         });
         doc.mechanics.push(entry);
@@ -616,7 +615,6 @@ fn unpowered_burner_is_rejected_and_solved_fuel_preserves_quality() {
         mechanic: fuel.id,
         amount: 0.0225,
         cost: 0.,
-        is_virtual: false,
         fuel_draws: None,
     });
     doc.mechanics.push(fuel);
@@ -640,10 +638,7 @@ fn imported_fuel_is_limited_to_the_solved_class_and_energy() {
         category: vec!["chemical".into()],
         has_burnt_result: false,
     };
-    let balance = |flow, amount| FlowBalance {
-        flow,
-        amount,
-    };
+    let balance = |flow, amount| FlowBalance { flow, amount };
     let get = |doc: &FactoryDocument, status: &SolveStatus| {
         crate::extract::unsplit_plan(
             doc,

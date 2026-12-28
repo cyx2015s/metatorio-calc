@@ -419,7 +419,6 @@ fn stress_matrix_belts_stacks_and_sandbox_io() {
                 mechanic: e.id,
                 amount: n,
                 cost: 0.0,
-                is_virtual: false,
                 fuel_draws: None,
             })
             .collect(),
@@ -593,7 +592,6 @@ fn minimal_single_mechanic_suite() {
                 mechanic: entry.id,
                 amount: c.amount,
                 cost: 0.0,
-                is_virtual: false,
                 fuel_draws: None,
             }],
         };

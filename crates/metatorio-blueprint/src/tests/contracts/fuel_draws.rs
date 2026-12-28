@@ -66,7 +66,6 @@ fn two_burners() -> (FactoryDocument, SolveStatus) {
             mechanic: id,
             amount,
             cost: 0.,
-            is_virtual: false,
             fuel_draws: None,
         });
     }

@@ -376,7 +376,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         for conv in &generated.plan.offsite {
             println!(
-                "    [Off-site] #{} kind={}, amount={:.2}, signed_rates={:?}",
+                "    [Off-site] #{} kind={:?}, amount={:.2}, signed_rates={:?}",
                 conv.mechanic.0, conv.kind, conv.amount, conv.ports
             );
         }

@@ -1047,14 +1047,14 @@ pub(crate) fn physical_rows<'a>(
         }
     }
 
-    // Expand only solved, active rows once. The solver's fuel conversion columns
-    // are virtual, so restore the actual solid inputs and spent items here.
+    // The solution lists real rows. Restore material fuel inputs and
+    // spent items without creating equipment for transfer edges.
     let mut active = Vec::new();
     let mut solved = BTreeSet::new();
     for sol in mechanics {
         // No positive duty threshold: a tiny fraction of a high-power
         // device or a high-energy fuel may carry a material obligation.
-        if sol.is_virtual || sol.amount == 0. {
+        if sol.amount == 0. {
             if sol.fuel_draws.as_ref().is_some_and(|v| !v.is_empty()) {
                 return Err(ExtractError::Fuel(format!(
                     "机制 #{} 没有实际用量，不能分配燃料",

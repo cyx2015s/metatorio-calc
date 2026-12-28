@@ -277,7 +277,6 @@ pub(in crate::dense) mod tests {
                 mechanic: entry.id,
                 amount: count,
                 cost: 0.,
-                is_virtual: false,
                 fuel_draws: None,
             });
             factory.mechanics.push(entry);
