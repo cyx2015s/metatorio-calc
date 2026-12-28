@@ -10,7 +10,7 @@ fn abstract_oil() -> DualVar {
 fn abstract_supply_cannot_bypass_a_flow_cap_and_the_mismatch_is_explained() {
     let mut rt = make_runtime(&data(), abstract_oil(), &[(product(), 1.)]);
     let before = rt.state().read_snapshot().export_document();
-    let revision = rt.state().revision;
+    let revision = rt.state().revision();
     for error in [
         rt.auto_plan(P, F).unwrap_err(),
         rt.auto_plan_universe(P, U).unwrap_err(),
@@ -22,7 +22,7 @@ fn abstract_supply_cannot_bypass_a_flow_cap_and_the_mismatch_is_explained() {
         );
     }
     assert_eq!(before, rt.state().read_snapshot().export_document());
-    assert_eq!(revision, rt.state().revision);
+    assert_eq!(revision, rt.state().revision());
     another_source(&mut rt, fluid("oil", 15));
     let f = rt.auto_plan(P, F).unwrap();
     let u = rt.auto_plan_universe(P, U).unwrap();

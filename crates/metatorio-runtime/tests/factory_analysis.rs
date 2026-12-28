@@ -474,7 +474,7 @@ fn invalid_or_infeasible_previews_leave_document_untouched() {
 fn invalid_budget_edits_are_rejected_before_history_or_document_changes() {
     let mut rt = fixture();
     let before = rt.state().read_snapshot();
-    let revision = rt.state().revision;
+    let revision = rt.state().revision();
     for budgets in [
         vec![
             cap(1.),
@@ -525,7 +525,7 @@ fn invalid_budget_edits_are_rejected_before_history_or_document_changes() {
         );
     }
     assert_untouched(&rt, &before);
-    assert_eq!(rt.state().revision, revision);
+    assert_eq!(rt.state().revision(), revision);
 }
 
 #[cfg(feature = "highs")]

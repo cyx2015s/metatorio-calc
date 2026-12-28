@@ -204,12 +204,12 @@ fn carbon_only(store: PrototypeStore) {
     );
 
     let relaxed = rt.auto_plan(P, FactoryId(4)).unwrap();
-    let before = rt.state().revision;
+    let before = rt.state().revision();
     let strict = rt
         .auto_plan(P, FactoryId(5))
         .expect_err("0.3/s is impossible with carbon black alone");
     assert_eq!(Diagnostic::from(strict).code, "auto-plan-not-solved");
-    assert_eq!(rt.state().revision, before);
+    assert_eq!(rt.state().revision(), before);
     near(check(&relaxed, &[0.7, 0.03]), cost);
 }
 

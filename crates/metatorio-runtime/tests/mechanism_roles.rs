@@ -127,7 +127,7 @@ fn disabled_scalar_edits_do_not_republish_the_rest_of_the_row() {
                 )))
                 .is_err()
         );
-        assert_eq!(state.revision, receipt.revision);
+        assert_eq!(state.revision(), receipt.revision);
         state.undo().unwrap();
         assert_eq!(state.production(entity), old.row(0).local());
         state.redo().unwrap();

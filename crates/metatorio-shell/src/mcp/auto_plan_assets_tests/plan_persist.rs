@@ -92,7 +92,7 @@ async fn conflict(target: AnalysisScope) {
     std::fs::write(&path, outside).unwrap();
 
     let runtime = &mcp.host.state().runtime;
-    let before = runtime.lock().unwrap().state().revision;
+    let before = runtime.lock().unwrap().state().revision();
     let mut first = failed(plan(&mcp, target).await);
     assert!(
         first["errors"].as_array().unwrap().iter().any(|error| error
@@ -110,7 +110,7 @@ async fn conflict(target: AnalysisScope) {
     let undone = {
         let mut runtime = runtime.lock().unwrap();
         let state = runtime.state();
-        assert!(state.dirty_projects.contains(&P));
+        assert!(state.dirty_projects().contains(&P));
         assert!(!state.read_scope(P, target).unwrap().is_empty());
         runtime
             .dispatch(AppMessage::History(HistoryAction::Undo))
@@ -123,7 +123,7 @@ async fn conflict(target: AnalysisScope) {
     assert_eq!(replay, first);
     assert_eq!(std::fs::read(path).unwrap().as_slice(), outside);
     let runtime = runtime.lock().unwrap();
-    assert_eq!(runtime.state().revision, undone);
+    assert_eq!(runtime.state().revision(), undone);
     assert!(runtime.state().history_status().can_redo);
     assert!(runtime.state().read_scope(P, target).unwrap().is_empty());
 }
@@ -146,7 +146,7 @@ async fn failed_plan_without_a_commit_can_retry_with_the_same_key() {
     assert_eq!(failure["history"]["can_undo"], false);
     let repaired = {
         let mut runtime = mcp.host.state().runtime.lock().unwrap();
-        assert_eq!(failure["revision"], runtime.state().revision);
+        assert_eq!(failure["revision"], runtime.state().revision());
         let input = ExternalInputAction::add(DualVar::Item(IdWithQuality::from("iron-plate")), 1.);
         runtime
             .dispatch(AppMessage::Factory {
@@ -221,7 +221,7 @@ async fn background_poll_keeps_its_committed_solution_and_reports_a_save_conflic
             .lock()
             .unwrap()
             .state()
-            .dirty_projects
+            .dirty_projects()
             .contains(&P)
     );
 }
@@ -242,7 +242,7 @@ fn demand() -> Parameters<DispatchParams> {
 async fn losing_the_dispatch_waiter_after_commit_does_not_repeat_the_demand() {
     let mcp = fixture(true);
     let state = mcp.host.state();
-    let before = state.runtime.lock().unwrap().state().revision;
+    let before = state.runtime.lock().unwrap().state().revision();
     let (started, ready) = tokio::sync::oneshot::channel();
     let (release, wait) = tokio::sync::oneshot::channel();
     let block = state.solve_jobs.run_once((P, F), move || {
@@ -255,7 +255,7 @@ async fn losing_the_dispatch_waiter_after_commit_does_not_repeat_the_demand() {
         ready.await.unwrap();
         let mut request = Box::pin(mcp.dispatch(demand()));
         let published = async {
-            while state.runtime.lock().unwrap().state().revision == before {
+            while state.runtime.lock().unwrap().state().revision() == before {
                 tokio::task::yield_now().await;
             }
         };
@@ -270,7 +270,7 @@ async fn losing_the_dispatch_waiter_after_commit_does_not_repeat_the_demand() {
         let (result, ()) = tokio::join!(block, interrupted);
         result.unwrap();
         let replay = payload(mcp.dispatch(demand()).await.unwrap());
-        assert_eq!(state.runtime.lock().unwrap().state().revision, before + 1);
+        assert_eq!(state.runtime.lock().unwrap().state().revision(), before + 1);
         assert_eq!(replay["revision"], before + 1);
         assert_eq!(replay["idempotent_replay"], true);
         assert_eq!(replay["created"]["targets"].as_array().unwrap().len(), 1);
@@ -314,7 +314,7 @@ async fn a_request_from_an_identically_numbered_replacement_cannot_reuse_a_compl
     let stale = mcp.dispatch(demand()).await.unwrap_err();
     assert_eq!(stale.data.unwrap()["code"], "request-id-conflict");
     assert_eq!(
-        mcp.host.state().runtime.lock().unwrap().state().revision,
+        mcp.host.state().runtime.lock().unwrap().state().revision(),
         first["revision"].as_u64().unwrap()
     );
 }

@@ -568,7 +568,9 @@ fn frontend_json_add_beacon_plan_is_atomic_and_matches_legacy_defaults() {
         json!({"scope":"application","action":{"new-project":{"name":"beacon plans"}}}),
     );
     let project = added.created.projects[0];
-    let before = runtime.state().clone();
+    let legacy_source = runtime.state().clone();
+    let legacy_source_doc = legacy_source.read_snapshot().export_document();
+    let before = runtime.state().checkpoint();
     let message = |beacon: serde_json::Value| {
         serde_json::from_value::<AppMessage>(json!({
             "scope":"project", "action":{"project":project,"action":{"planning":{
@@ -583,7 +585,7 @@ fn frontend_json_add_beacon_plan_is_atomic_and_matches_legacy_defaults() {
             .is_err()
     );
     assert_eq!(
-        *runtime.state(),
+        runtime.state().checkpoint(),
         before,
         "invalid input must not leave an empty plan or history entry"
     );
@@ -591,15 +593,15 @@ fn frontend_json_add_beacon_plan_is_atomic_and_matches_legacy_defaults() {
         .dispatch(message(json!({"id":"absent","quality":"rare"})))
         .unwrap_err();
     assert!(error.to_string().contains("absent"), "{error}");
-    assert_eq!(*runtime.state(), before);
+    assert_eq!(runtime.state().checkpoint(), before);
     let beacon = json!({"id":"beacon","quality":"rare"});
     let added = runtime.dispatch(message(beacon.clone())).unwrap();
     assert!(added.changed);
-    assert_eq!(added.revision, before.revision + 1);
+    assert_eq!(added.revision, before.revision() + 1);
     let populated = runtime.state().read_snapshot();
     // The host applies catalog-based quality limits on both paths.
     let mut legacy = load_runtime(dump);
-    legacy.replace_workspace(before.clone()).unwrap();
+    legacy.replace_workspace(legacy_source).unwrap();
     for planning in [
         json!("add-enumerated-beacon"),
         json!({
@@ -632,7 +634,7 @@ fn frontend_json_add_beacon_plan_is_atomic_and_matches_legacy_defaults() {
     runtime.undo().unwrap();
     assert_eq!(
         runtime.state().read_snapshot().export_document(),
-        before.read_snapshot().export_document(),
+        legacy_source_doc,
         "one undo removes the complete plan"
     );
     runtime.redo().unwrap();

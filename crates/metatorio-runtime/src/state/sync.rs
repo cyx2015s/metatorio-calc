@@ -145,9 +145,9 @@ impl RuntimeState {
         qualities: Vec<(ProjectId, Arc<PrototypeStore>)>,
     ) -> impl FnOnce() -> DocumentSync + use<> {
         let world = self.world.clone();
-        let revision = self.revision;
+        let revision = self.session.revision;
         let history = self.history_status();
-        let dirty_projects = self.dirty_projects.iter().copied().collect();
+        let dirty_projects = self.session.dirty_projects.iter().copied().collect();
         let delta = base
             .filter(|&b| b != revision)
             .map_or(Delta::Full, |b| self.history.delta_since(b));

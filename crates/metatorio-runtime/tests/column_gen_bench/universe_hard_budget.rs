@@ -125,7 +125,7 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
             let mut rt = runtime();
             mode.install(&mut rt);
             let plan = rt.auto_plan_universe(P, U).unwrap();
-            assert_eq!(rt.state().revision, 1);
+            assert_eq!(rt.state().revision(), 1);
             let rows = rt
                 .state()
                 .read_scope(P, AnalysisScope::Universe(U))

@@ -81,7 +81,7 @@ fn inserts_a_configured_row_in_one_publication_and_one_history_step() {
         let guard = rt.edit_guard(P).unwrap();
         let before = rt.state().read_snapshot();
         let receipt = rt.dispatch_checked(&guard, request.clone()).unwrap();
-        assert_eq!(rt.state().revision, before.revision() + 1);
+        assert_eq!(rt.state().revision(), before.revision() + 1);
         assert_eq!(receipt.created.mechanics.len(), 1);
         let id = receipt.created.mechanics[0];
         let frame = rt.state().read_snapshot();
@@ -182,7 +182,7 @@ fn failed_selection_neither_publishes_a_blank_nor_consumes_its_key() {
             assert!(add.as_object_mut().unwrap().remove("location").is_some());
         }
         assert!(serde_json::from_value::<AppMessage>(wire).is_err());
-        assert_eq!(rt.state().revision, before.revision());
+        assert_eq!(rt.state().revision(), before.revision());
         assert_eq!(
             rt.state().read_snapshot().export_document(),
             before.export_document()

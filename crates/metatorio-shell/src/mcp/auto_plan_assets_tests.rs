@@ -615,7 +615,7 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
     assert_eq!(stale.code, "stale-document");
     assert_eq!(read(), edited);
     assert_eq!(
-        state.runtime.lock().unwrap().state().revision,
+        state.runtime.lock().unwrap().state().revision(),
         delta.revision
     );
     assert_eq!(
@@ -1011,10 +1011,10 @@ async fn request_id_replay_before_and_after_completion() {
     assert_eq!(start(&mcp, args.clone()).await, expected);
     let state = finish(&mcp, &ids).await;
     assert_solved(&mcp, &ids, &state);
-    let revision = mcp.host.state().runtime.lock().unwrap().state().revision;
+    let revision = mcp.host.state().runtime.lock().unwrap().state().revision();
     assert_eq!(start(&mcp, args).await, expected);
     let runtime = mcp.host.state().runtime.lock().unwrap();
-    assert_eq!(runtime.state().revision, revision);
+    assert_eq!(runtime.state().revision(), revision);
     assert_eq!(runtime.state().project_rows().len(), 1);
 }
 

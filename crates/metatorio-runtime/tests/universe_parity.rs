@@ -92,7 +92,7 @@ fn equivalent_replacement_plan_preserves_original_ids_without_history_noise() {
         runtime.state().read_snapshot().export_document(),
         before.export_document()
     );
-    assert_eq!(runtime.state().revision, 0);
+    assert_eq!(runtime.state().revision(), 0);
     assert!(!runtime.state().history_status().can_undo);
 }
 #[test]
@@ -164,7 +164,7 @@ fn auto_plan_commit_parity() {
     let mut other = universe;
     other["mechanics"][0]["mechanic"]["mechanic"]["machine"]["quality"] = json!("rare");
     let mut r = setup(json!({"id":2}), other);
-    let rev = r.state().revision;
+    let rev = r.state().revision();
     let before = r.state().history_status();
     let result = r.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
     let after = r.state().read_snapshot();
@@ -173,8 +173,8 @@ fn auto_plan_commit_parity() {
     println!(
         "AUTO revision {} -> {}; dirty={:?}; undo {} -> {}; strict={}; original_disabled_preserved={}; report_candidates={}; status={:?}",
         rev,
-        r.state().revision,
-        r.state().dirty_projects,
+        r.state().revision(),
+        r.state().dirty_projects(),
         before.can_undo,
         r.state().history_status().can_undo,
         u.strict_source(),
@@ -183,14 +183,14 @@ fn auto_plan_commit_parity() {
         result.status
     );
     assert!(!u.is_empty());
-    assert!(r.state().revision > rev);
-    assert!(r.state().dirty_projects.contains(&ProjectId(1)));
+    assert!(r.state().revision() > rev);
+    assert!(r.state().dirty_projects().contains(&ProjectId(1)));
     assert!(r.state().history_status().can_undo);
     assert!(u.strict_source());
     assert!(original_disabled);
-    let rev = r.state().revision;
+    let rev = r.state().revision();
     r.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
-    assert_eq!(r.state().revision, rev);
+    assert_eq!(r.state().revision(), rev);
     assert!(after.is_current(r.state()));
     assert_eq!(
         r.state().read_snapshot().export_document(),
@@ -306,7 +306,7 @@ fn universe_cleanup_is_one_undoable_commit_with_the_solved_machine() {
         }),
     );
     let before = runtime.state().read_snapshot();
-    let revision = runtime.state().revision;
+    let revision = runtime.state().revision();
     let plan = runtime
         .analysis_snapshot(ProjectId(1), AnalysisScope::Universe(UniverseId(3)))
         .unwrap()
@@ -319,7 +319,7 @@ fn universe_cleanup_is_one_undoable_commit_with_the_solved_machine() {
         project: ProjectId(1),
         target: UniverseId(3).into(),
     }));
-    assert_eq!(runtime.state().revision, revision + 1);
+    assert_eq!(runtime.state().revision(), revision + 1);
     let rows = universe_rows(&runtime);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows.row_id(0), Some(metatorio_runtime::MechanicId(20)));

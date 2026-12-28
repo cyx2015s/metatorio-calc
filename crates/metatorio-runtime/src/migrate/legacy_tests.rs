@@ -10,7 +10,7 @@ fn read(rt: &mut Runtime, doc: &Value) -> Result<(), crate::RuntimeError> {
 #[test]
 fn unknown_or_malformed_legacy_constraints_never_commit_a_partial_project() {
     let mut rt = Runtime::new();
-    let before = rt.state().clone();
+    let before = rt.state().checkpoint();
     for (input, key) in [
         (
             json!({"proj":{},"factories":[],"required_extensions":["test:kiln"]}),
@@ -63,7 +63,7 @@ fn unknown_or_malformed_legacy_constraints_never_commit_a_partial_project() {
     ] {
         let err = read(&mut rt, &input).unwrap_err().to_string();
         assert!(err.contains(key), "{key} absent from {err}");
-        assert_eq!(*rt.state(), before);
+        assert_eq!(rt.state().checkpoint(), before);
     }
 }
 
@@ -102,7 +102,7 @@ fn legacy_references_cannot_discard_a_supplied_name_or_quality() {
         );
     }
 
-    let before = rt.state().clone();
+    let before = rt.state().checkpoint();
     for (factory, path) in [
         (json!({"target":[[{"Item":null},1]]}), "target.0.0.Item"),
         (
@@ -132,7 +132,7 @@ fn legacy_references_cannot_discard_a_supplied_name_or_quality() {
             .unwrap_err()
             .to_string();
         assert!(err.contains("factories.1.") && err.contains(path), "{err}");
-        assert_eq!(*rt.state(), before);
+        assert_eq!(rt.state().checkpoint(), before);
     }
 }
 
@@ -160,7 +160,7 @@ fn old_module_lists_preserve_tower_defaults_and_reject_dropped_entries() {
     assert_eq!((tower.count, tower.share), (2, 1.));
     assert_eq!(tower.modules, vec![(IdWithQuality::from("speed"), 3)]);
 
-    let before = rt.state().clone();
+    let before = rt.state().checkpoint();
     for (factory, path) in [
         (
             draft(json!({"modules":{"speed":2}})),
@@ -184,7 +184,7 @@ fn old_module_lists_preserve_tower_defaults_and_reject_dropped_entries() {
             .unwrap_err()
             .to_string();
         assert!(err.contains(path), "{path} absent from {err}");
-        assert_eq!(*rt.state(), before);
+        assert_eq!(rt.state().checkpoint(), before);
     }
 }
 
@@ -262,12 +262,12 @@ fn unresolved_legacy_quality_is_atomic_and_can_be_retried_with_the_matching_chai
         &json!({"proj":{}, "factories":[{"target":[[{"Item":["gear",0]},1]]}]}),
     )
     .unwrap();
-    let before = rt.state().clone();
+    let before = rt.state().checkpoint();
     let err = read(&mut rt, &old).unwrap_err().to_string();
     for part in ["factories.1.target.0.0.Item.1", "品质下标 4", "游戏数据"] {
         assert!(err.contains(part), "{err}");
     }
-    assert_eq!(*rt.state(), before);
+    assert_eq!(rt.state().checkpoint(), before);
 
     let names = ["normal", "uncommon", "rare", "epic", "legendary"].map(str::to_owned);
     let store = PrototypeStore::load(&json!({"quality":{
@@ -313,13 +313,13 @@ fn implicit_legacy_quality_order_requires_a_real_chain_from_normal() {
         let mut rt = Runtime::new();
         rt.install_context("incomplete".into(), store);
         rt.set_active_context(Some("incomplete".into()));
-        let before = rt.state().clone();
+        let before = rt.state().checkpoint();
         let err = read(&mut rt, &old).unwrap_err().to_string();
         assert!(
             err.contains("factory.major_quality") && err.contains("品质下标 1"),
             "{err}"
         );
-        assert_eq!(*rt.state(), before);
+        assert_eq!(rt.state().checkpoint(), before);
         read(
             &mut rt,
             &json!({"proj":{},"factories":[{"factory":{"major_quality":0}}]}),
@@ -340,7 +340,7 @@ fn implicit_legacy_quality_order_requires_a_real_chain_from_normal() {
 #[test]
 fn unresolved_legacy_quality_never_clamps_to_the_last_modded_grade() {
     let mut rt = fuel_runtime();
-    let before = rt.state().clone();
+    let before = rt.state().checkpoint();
     let bad_module =
         json!({"module_config":{"beacons":[{"beacon":["tower",1],"modules":[[["speed",4],2]]}]}});
     for (factory, path) in [
@@ -383,14 +383,14 @@ fn unresolved_legacy_quality_never_clamps_to_the_last_modded_grade() {
         for part in [path, "品质下标 4", "rare", "游戏数据"] {
             assert!(err.contains(part), "{part} absent from {err}");
         }
-        assert_eq!(*rt.state(), before);
+        assert_eq!(rt.state().checkpoint(), before);
     }
 }
 
 #[test]
 fn legacy_quality_checks_do_not_guess_indices_or_replace_already_named_grades() {
     let mut rt = fuel_runtime();
-    let before = rt.state().clone();
+    let before = rt.state().checkpoint();
     for level in [json!(-1), json!(256), json!(1.5), Value::Null] {
         let image = json!({"proj":{}, "factories":[{"mechanics":[
             {"type":"factorio:recipe","instances":[],"enumerate_modules":[["speed",0]]},
@@ -398,7 +398,7 @@ fn legacy_quality_checks_do_not_guess_indices_or_replace_already_named_grades() 
         ]}]});
         let err = read(&mut rt, &image).unwrap_err().to_string();
         assert!(err.contains("mechanics.1.enumerate_modules.0.1"), "{err}");
-        assert_eq!(*rt.state(), before);
+        assert_eq!(rt.state().checkpoint(), before);
     }
 
     let named = json!({"proj":{}, "factories":[{"target":[[{
@@ -414,7 +414,7 @@ fn legacy_quality_checks_do_not_guess_indices_or_replace_already_named_grades() 
 #[test]
 fn legacy_locked_burner_inlet_cannot_be_widened_on_import() {
     let mut rt = fuel_runtime();
-    let before = rt.state().clone();
+    let before = rt.state().checkpoint();
     for (kind, field, device) in [
         ("recipe", "machine", "burn"),
         ("mining", "machine", "drill"),
@@ -427,14 +427,14 @@ fn legacy_locked_burner_inlet_cannot_be_widened_on_import() {
         for text in ["instances.0.fuel", device, "oil", "35", "温度"] {
             assert!(err.contains(text), "{text} absent from {err}");
         }
-        assert_eq!(*rt.state(), before);
+        assert_eq!(rt.state().checkpoint(), before);
     }
 }
 
 #[test]
 fn explicit_legacy_fuel_needs_matching_data_to_distinguish_item_and_liquid() {
     for mut rt in [Runtime::new(), fuel_runtime()] {
-        let before = rt.state().clone();
+        let before = rt.state().checkpoint();
         let err = read(
             &mut rt,
             &legacy_with_fuel("recipe", "machine", "missing", 35),
@@ -444,7 +444,7 @@ fn explicit_legacy_fuel_needs_matching_data_to_distinguish_item_and_liquid() {
         for text in ["instances.0.fuel", "missing", "oil", "游戏数据"] {
             assert!(err.contains(text), "{text} absent from {err}");
         }
-        assert_eq!(*rt.state(), before);
+        assert_eq!(rt.state().checkpoint(), before);
     }
 }
 

@@ -71,7 +71,7 @@ impl Runtime {
             return false;
         };
         if self.workspace_id() != snapshot.session
-            || self.state.revision != snapshot.revision
+            || self.state.revision() != snapshot.revision
             || self.accessibility_epoch.load(Ordering::SeqCst) != snapshot.accessibility_epoch
             || self.context_generation(snapshot.project) != Some(snapshot.context_generation)
             || !self

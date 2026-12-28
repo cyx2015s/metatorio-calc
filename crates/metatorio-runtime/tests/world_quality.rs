@@ -204,7 +204,7 @@ fn every_role_is_counted_even_when_disabled_or_zero_and_never_crosses_a_local_li
         [Some("normal"), Some("normal"), None],
     );
     assert_eq!(state.read_snapshot().export_document(), doc);
-    assert_eq!(state.revision, 0);
+    assert_eq!(state.revision(), 0);
 }
 
 #[test]

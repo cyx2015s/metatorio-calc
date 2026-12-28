@@ -90,7 +90,7 @@ fn config(beacons: Vec<BeaconConfig>) -> ModuleConfig {
 fn saved_empty_towers_stop_production_preview_review_and_writeback() {
     for machine in ["press", "drill"] {
         let mut rt = fixture(machine, vec![tower("A", 1), tower("B", 1)]);
-        let before = rt.state().clone();
+        let before = rt.state().checkpoint();
         assert!(!expanded(&rt));
         for scope in [Factory(F), Universe(U)] {
             let review = rt
@@ -121,7 +121,7 @@ fn saved_empty_towers_stop_production_preview_review_and_writeback() {
                 "{message}"
             );
         }
-        assert_eq!(*rt.state(), before);
+        assert_eq!(rt.state().checkpoint(), before);
     }
 }
 
@@ -202,7 +202,7 @@ fn staged_repairs_preserve_undo_but_new_conflicts_never_commit() {
         assert!(!clean(&rt));
         rt.redo().unwrap();
         assert!(clean(&rt));
-        let before = rt.state().clone();
+        let before = rt.state().checkpoint();
         for action in [
             AddBeacon { beacon: "B".into() },
             AddBeacon {
@@ -222,7 +222,7 @@ fn staged_repairs_preserve_undo_but_new_conflicts_never_commit() {
         ] {
             let err = rt.dispatch(msg(action)).unwrap_err().to_string();
             assert!(err.contains("频道"), "{err}");
-            assert_eq!(*rt.state(), before);
+            assert_eq!(rt.state().checkpoint(), before);
         }
     }
 }

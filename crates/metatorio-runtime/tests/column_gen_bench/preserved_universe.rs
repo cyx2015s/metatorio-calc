@@ -90,11 +90,11 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                     complete
                 );
 
-                let before = rt.state().revision;
+                let before = rt.state().revision();
                 let planned = rt.auto_plan_universe(ProjectId(1), UniverseId(2));
                 if from == "a" && !complete {
                     assert!(planned.is_err(), "{mode:?} regenerated a disabled route");
-                    assert_eq!(rt.state().revision, before);
+                    assert_eq!(rt.state().revision(), before);
                     assert_eq!(rt.state().read_snapshot().export_document(), doc);
                     return None;
                 }
@@ -157,9 +157,9 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
 
                 let after = rt.state().read_snapshot().export_document();
                 let revision = before + u64::from(!complete);
-                assert_eq!(rt.state().revision, revision);
+                assert_eq!(rt.state().revision(), revision);
                 rt.auto_plan_universe(ProjectId(1), UniverseId(2)).unwrap();
-                assert_eq!(rt.state().revision, revision);
+                assert_eq!(rt.state().revision(), revision);
                 assert_eq!(rt.state().read_snapshot().export_document(), after);
                 if !complete {
                     rt.undo().unwrap();

@@ -32,7 +32,7 @@ impl View {
         let document = state.read_snapshot();
         Self {
             version: runtime.input_version(),
-            dirty_projects: state.dirty_projects.clone(),
+            dirty_projects: state.dirty_projects().clone(),
             history: state.history_status(),
             projects: document
                 .projects()

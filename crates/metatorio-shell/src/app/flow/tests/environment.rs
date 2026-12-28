@@ -87,7 +87,7 @@ async fn cold_queries_use_the_pinned_world_and_preserve_exact_sources_and_panel_
     assert_eq!(balance.accumulator_capacity, 15_000_000.);
     let runtime = host.state().runtime.lock().unwrap();
     assert_eq!(runtime.active_context(), Some("other"));
-    assert_eq!(runtime.state().revision, 0);
+    assert_eq!(runtime.state().revision(), 0);
 }
 
 #[tokio::test]

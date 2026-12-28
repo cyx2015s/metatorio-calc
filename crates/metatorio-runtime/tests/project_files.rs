@@ -81,7 +81,7 @@ fn ambiguous_or_newer_documents_do_not_commit_a_partial_import() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("bad.json");
     let mut runtime = Runtime::from_document(sample()).unwrap();
-    let first = runtime.state().revision;
+    let first = runtime.state().revision();
     for text in [
         r#"{"schema_version":999,"projects":[{"id":9}]}"#,
         r#"{"projects":[{"id":9}],"projects":[{"id":10}]}"#,
@@ -97,7 +97,7 @@ fn ambiguous_or_newer_documents_do_not_commit_a_partial_import() {
             "accepted {text}"
         );
         assert_eq!(runtime.state().read_snapshot().export_document(), sample());
-        assert_eq!(runtime.state().revision, first);
+        assert_eq!(runtime.state().revision(), first);
         assert!(!runtime.state().history_status().can_undo);
     }
 }
@@ -107,7 +107,7 @@ fn reject_duplicates(cases: &[&str]) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("repeat.metatorio");
     let mut rt = Runtime::from_document(sample()).unwrap();
-    let before = rt.state().clone();
+    let before = rt.state().checkpoint();
     for text in cases {
         fs::write(&file, text).unwrap();
         let error = rt.load_document_file(&file).expect_err(text).to_string();
@@ -115,7 +115,7 @@ fn reject_duplicates(cases: &[&str]) {
             error.contains("重复") || error.contains("duplicate"),
             "{error}"
         );
-        assert_eq!(*rt.state(), before);
+        assert_eq!(rt.state().checkpoint(), before);
         let raw = parse_document_file(&file).expect_err(text).to_string();
         assert!(raw.contains("重复") || raw.contains("duplicate"), "{raw}");
         assert_eq!(fs::read_to_string(&file).unwrap(), *text);
@@ -276,7 +276,7 @@ fn unknown_constraints_are_rejected_before_import_from_either_source() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("unknown.metatorio");
     let mut rt = Runtime::from_document(sample()).unwrap();
-    let before = rt.state().clone();
+    let before = rt.state().checkpoint();
     for (project, field) in [
         (
             json!({"required_extensions":{"third:heat":1}}),
@@ -338,7 +338,7 @@ fn unknown_constraints_are_rejected_before_import_from_either_source() {
                 "{error}"
             );
         }
-        assert_eq!(*rt.state(), before);
+        assert_eq!(rt.state().checkpoint(), before);
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
     }
 }
@@ -448,7 +448,7 @@ fn removed_v1_overrides_are_not_equivalent_to_empty_defaults() {
 fn legacy_migration_cannot_drop_an_unsupported_machine() {
     use serde_json::json;
     let mut rt = Runtime::from_document(sample()).unwrap();
-    let before = rt.state().clone();
+    let before = rt.state().checkpoint();
     for bad in [
         json!({"type":"third:kiln","instances":[{"heat":10}]}),
         json!({"type":"third:kiln","instances":{"heat":10}}),
@@ -462,7 +462,7 @@ fn legacy_migration_cannot_drop_an_unsupported_machine() {
         if fuel {
             assert!(e.contains("instances.0.temperature"), "{e}");
         }
-        assert_eq!(*rt.state(), before);
+        assert_eq!(rt.state().checkpoint(), before);
     }
 }
 
@@ -836,12 +836,12 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
         state.dispatch(target.clone()).unwrap().created.targets,
         [TargetId(25)]
     );
-    let before = state.clone();
+    let before = state.checkpoint();
     assert!(matches!(
         state.dispatch(target),
         Err(RuntimeError::DuplicateId(_))
     ));
-    assert_eq!(state, before);
+    assert_eq!(state.checkpoint(), before);
     let input = edit(FactoryAction::Table(
         metatorio_runtime::TableAction::ExternalInput(ExternalInputAction::Add {
             id: Some(ExternalInputId(u64::MAX)),

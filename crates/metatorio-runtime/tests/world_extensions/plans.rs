@@ -91,7 +91,7 @@ fn an_empty_order_edit_keeps_redo_but_an_empty_plan_can_still_set_strict_supply(
     runtime.undo().unwrap();
     let history = runtime.state().history_status();
     let saved = runtime.state().read_snapshot();
-    let dirty = runtime.state().dirty_projects.clone();
+    let dirty = runtime.state().dirty_projects().clone();
     assert!(history.can_redo);
     let unchanged = runtime
         .dispatch(AppMessage::edit(
@@ -102,7 +102,7 @@ fn an_empty_order_edit_keeps_redo_but_an_empty_plan_can_still_set_strict_supply(
         .unwrap();
     assert!(!unchanged.changed && unchanged.commands.is_empty());
     assert_eq!(runtime.state().history_status(), history);
-    assert_eq!(runtime.state().dirty_projects, dirty);
+    assert_eq!(runtime.state().dirty_projects(), &dirty);
     assert!(saved.is_current(runtime.state()));
     assert!(runtime.redo().unwrap().changed);
     assert_eq!(runtime.state().read_scope(P, LOCAL).unwrap().name(), "redo");

@@ -16,8 +16,8 @@ pub(super) enum Delta {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct Frame {
-    world: DocumentWorld,
+struct Frame<W = DocumentWorld> {
+    world: W,
     label: &'static str,
     /// The edit which produced this content, constant across replays.
     authored: u64,
@@ -35,21 +35,56 @@ pub(super) struct History {
     replay: metatorio_ecs::Replay,
 }
 
-// The last replay is a disposable fast path, never part of history.
-impl PartialEq for History {
-    fn eq(&self, other: &Self) -> bool {
-        self.cursor == other.cursor && self.frames == other.frames
-    }
+/// Replay acceleration does not affect history. Preserve every authored
+/// frame including the redo tail and IPC delta metadata, without pinning
+/// the actual component values.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct HistoryId {
+    frames: Vec<Frame<world::DocumentId>>,
+    cursor: usize,
 }
 
 impl History {
+    pub(super) fn snapshot_id(&self) -> HistoryId {
+        let frames = self
+            .frames
+            .iter()
+            .map(|frame| {
+                let Frame {
+                    world,
+                    label,
+                    authored,
+                    published,
+                    focus,
+                    delta,
+                } = frame;
+                Frame {
+                    world: world.snapshot_id(),
+                    label,
+                    authored: *authored,
+                    published: *published,
+                    focus: *focus,
+                    delta: *delta,
+                }
+            })
+            .collect();
+        HistoryId {
+            frames,
+            cursor: self.cursor,
+        }
+    }
+
     pub(super) fn new(world: &DocumentWorld) -> Self {
+        Self::at(world, 0)
+    }
+
+    pub(super) fn at(world: &DocumentWorld, revision: u64) -> Self {
         Self {
             frames: vec![Frame {
                 world: world.clone(),
                 label: "",
-                authored: 0,
-                published: Some(0),
+                authored: revision,
+                published: Some(revision),
                 focus: None,
                 delta: Delta::Full,
             }],

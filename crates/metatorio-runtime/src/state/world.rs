@@ -203,17 +203,18 @@ impl DocumentWorld {
         row::update(rows, key, base)
     }
 
-    fn ordered_nodes(&self) -> Vec<Entity> {
-        let mut out = Vec::new();
-        collect::<ProjectId>(&self.w, self.root, &mut out);
-        out.push(self.root);
-        out
+    pub(super) fn snapshot_id(&self) -> DocumentId {
+        DocumentId {
+            root: self.root,
+            storage: self.w.snapshot_id(),
+            instance: self.instance,
+            issued: self.issued.clone(),
+        }
     }
-    fn versions(&self, id: Entity) -> (Option<&Changed>, Option<&Dependencies>, Option<&Defaults>) {
-        (self.w.get(id), self.w.get(id), self.w.get(id))
+
+    pub(super) fn new_branch_instance(&mut self) {
+        self.instance = Self::next_instance();
     }
-}
-impl DocumentWorld {
     pub(super) fn independent(&self) -> Self {
         let (w, remap) = self.w.restored_after(&World::default());
         Self {
@@ -224,18 +225,16 @@ impl DocumentWorld {
         }
     }
 }
-impl PartialEq for DocumentWorld {
-    fn eq(&self, other: &Self) -> bool {
-        self.inspectors().equivalent(other.inspectors())
-            && self.issued == other.issued
-            && self.export() == other.export()
-            && self
-                .ordered_nodes()
-                .into_iter()
-                .map(|e| self.versions(e))
-                .eq(other.ordered_nodes().into_iter().map(|e| other.versions(e)))
-    }
+
+/// Both file allocation and component generations matter for a rollback.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DocumentId {
+    storage: metatorio_ecs::SnapshotId,
+    root: Entity,
+    instance: u64,
+    issued: Arc<BTreeSet<ProjectId>>,
 }
+
 impl fmt::Debug for DocumentWorld {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DocumentWorld")
@@ -262,7 +261,7 @@ impl RuntimeState {
     // A snapshot taken before attaching this state must not authorize edits
     // in its new workspace. Keep entity storage, revisions and history intact.
     pub(crate) fn renew_document_instance(&mut self) {
-        self.world.instance = DocumentWorld::next_instance();
+        self.world.new_branch_instance();
     }
 
     pub(crate) fn document_instance(&self) -> u64 {

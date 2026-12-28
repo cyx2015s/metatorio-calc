@@ -303,7 +303,7 @@ fn unchanged_or_rejected_machine_and_unchanged_limit_do_not_erase_redo() {
     );
     r.dispatch(change.clone()).unwrap();
     r.undo().unwrap();
-    let before = r.state().clone();
+    let before = r.state().checkpoint();
     let receipt = r
         .dispatch(edit(
             false,
@@ -311,7 +311,7 @@ fn unchanged_or_rejected_machine_and_unchanged_limit_do_not_erase_redo() {
         ))
         .unwrap();
     assert!(!receipt.changed);
-    assert_eq!(*r.state(), before);
+    assert_eq!(r.state().checkpoint(), before);
 
     // The invalid explicit choice used to fall back to basic, also a no-op.
     let error = r
@@ -322,9 +322,9 @@ fn unchanged_or_rejected_machine_and_unchanged_limit_do_not_erase_redo() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("类别"), "{error}");
-    assert_eq!(*r.state(), before);
+    assert_eq!(r.state().checkpoint(), before);
     r.redo().unwrap();
-    let before = r.state().clone();
+    let before = r.state().checkpoint();
     let receipt = r
         .dispatch(AppMessage::Project {
             project: P,
@@ -334,5 +334,5 @@ fn unchanged_or_rejected_machine_and_unchanged_limit_do_not_erase_redo() {
         })
         .unwrap();
     assert!(!receipt.changed);
-    assert_eq!(*r.state(), before);
+    assert_eq!(r.state().checkpoint(), before);
 }

@@ -54,7 +54,7 @@ fn background_file_and_ipc_readers_publish_exactly_their_captured_world() {
     let mut r = Runtime::new();
     r.replace_workspace(state(3)).unwrap();
     let project = ProjectId(1);
-    let initial = r.state().revision;
+    let initial = r.state().revision();
     let file = r.state().read_snapshot();
     let save = r.document_for_save(project).unwrap();
     let full_before = r.sync_task(None);
@@ -99,7 +99,7 @@ fn context_stamps_are_scoped_captured_before_solve_and_never_saved() {
     )
     .unwrap();
     let store = || metatorio_data::store::PrototypeStore::load(&json!({})).unwrap();
-    let base = runtime.state().revision;
+    let base = runtime.state().revision();
     let saved = serde_json::to_value(runtime.state().read_snapshot().export_document()).unwrap();
     let stamps = |runtime: &Runtime| {
         let sync = runtime.sync_document(Some(base));
@@ -153,7 +153,7 @@ fn context_stamps_are_scoped_captured_before_solve_and_never_saved() {
 
 fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) {
     let sync = state.sync_document(Some(old.revision()));
-    assert_eq!(sync.revision, state.revision);
+    assert_eq!(sync.revision, state.revision());
     assert_eq!(sync.history, state.history_status());
     let stamps = &sync.solve_generations;
     let factories = state.project_rows().flat_map(|p| {
@@ -799,7 +799,7 @@ fn structural_changes_and_simultaneous_edits_cannot_be_lost() {
     }
     let mut s = seed.clone();
     s.import_projects(start.export_document()).unwrap();
-    assert_eq!(s.revision, start.revision() + 1);
+    assert_eq!(s.revision(), start.revision() + 1);
     verify(&s, &start, "full");
     let imported = s.read_snapshot();
     s.undo().unwrap();
@@ -854,14 +854,14 @@ fn immutable_views_share_the_commit_and_survive_history_eviction() {
 #[test]
 fn a_detached_write_cannot_change_a_patch_base() {
     let mut s = state(1);
-    let original = s.clone();
+    let original = s.checkpoint();
     let base = s.read_snapshot();
     let DocumentUpdate::Full { mut document } = s.sync_document(None).update else {
         panic!("expected a committed document")
     };
     document.projects[0].factories[0].mechanics[0].enabled = false;
     assert_ne!(s.read_snapshot().export_document(), document);
-    assert_eq!(s, original);
+    assert_eq!(s.checkpoint(), original);
     verify(&s, &base, "current");
     for revision in [None, Some(u64::MAX)] {
         let DocumentUpdate::Full {
@@ -971,13 +971,13 @@ fn document_sync_10k() {
     use std::hint::black_box;
     use std::time::Instant;
     let mut s = state(10_000);
-    let base = s.revision;
+    let base = s.revision();
     s.dispatch(enabled(10_009, false)).unwrap();
     assert!(matches!(
         s.sync_document(Some(base)).update,
         DocumentUpdate::FactoryRow { index: 9999, .. }
     ));
-    let before_note = s.revision;
+    let before_note = s.revision();
     annotate(&mut s, 1);
     assert!(matches!(
         s.sync_document(Some(before_note)).update,
@@ -987,7 +987,7 @@ fn document_sync_10k() {
         ("full", None),
         ("row", Some(base)),
         ("revision-only", Some(before_note)),
-        ("current", Some(s.revision)),
+        ("current", Some(s.revision())),
     ] {
         let mut times = Vec::new();
         let mut bytes = 0;
@@ -1018,7 +1018,7 @@ fn reversible_rows_match_full_checkpoints_across_eviction_and_branches() {
         let mut seed: u32 = 37;
         for step in 0..1350 {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            let old = s.revision;
+            let old = s.revision();
             if pin_interval > 0 && step % pin_interval == 0 {
                 let snapshot = s.read_snapshot();
                 pin = Some((snapshot.clone(), snapshot.export_document()));
@@ -1074,7 +1074,7 @@ fn reversible_rows_match_full_checkpoints_across_eviction_and_branches() {
                         _ => enabled(mechanic.0, !row.enabled),
                     };
                     let result = s.dispatch(message).unwrap();
-                    assert_ne!(s.revision, old);
+                    assert_ne!(s.revision(), old);
                     history.truncate(cursor + 1);
                     history.push((
                         s.read_snapshot().export_document(),
@@ -1099,7 +1099,7 @@ fn reversible_rows_match_full_checkpoints_across_eviction_and_branches() {
             assert_eq!(frame.export_document(), history[cursor].0, "step {step}");
             assert!(frame.is_current(&s));
             assert!(matches!(
-                s.sync_document(Some(s.revision)).update,
+                s.sync_document(Some(s.revision())).update,
                 DocumentUpdate::Current { .. }
             ));
             if let Some((pinned, saved)) = &pin {
@@ -1162,7 +1162,9 @@ fn solve_stamps_cover_both_scope_types_without_touching_unaffected_siblings() {
     )
     .unwrap();
     let versions = |state: &RuntimeState| {
-        let v = state.sync_document(Some(state.revision)).solve_generations;
+        let v = state
+            .sync_document(Some(state.revision()))
+            .solve_generations;
         [v.factories[0].2, v.universes[0].2, v.universes[1].2]
     };
     let mut edit = |message: AppMessage, affected: [bool; 3]| {
@@ -1322,7 +1324,7 @@ fn project_setting_stamps_follow_only_the_scopes_that_inherit_the_field() {
     }]})).unwrap()).unwrap();
     let project = ProjectId(1);
     let expected = |s: &RuntimeState, since| {
-        for base in [None, Some(s.revision)] {
+        for base in [None, Some(s.revision())] {
             let v = s.sync_document(base).solve_generations;
             assert_eq!(
                 v.factories,
@@ -1351,7 +1353,7 @@ fn project_setting_stamps_follow_only_the_scopes_that_inherit_the_field() {
     assert!(access.changed);
     expected(&s, access.revision);
     s.undo().unwrap();
-    expected(&s, s.revision);
+    expected(&s, s.revision());
     s.redo().unwrap();
-    expected(&s, s.revision);
+    expected(&s, s.revision());
 }

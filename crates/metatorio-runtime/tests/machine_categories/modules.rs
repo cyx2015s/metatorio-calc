@@ -125,7 +125,7 @@ fn invalid_saved_machine_modules_are_diagnosed_in_both_workspaces_and_preserve_m
         let mut rt = installed(row, config(1, vec![]));
         check_error(&mut rt, "gain");
         preserve_existing(&mut rt);
-        let before = rt.state().clone();
+        let before = rt.state().checkpoint();
         assert!(rt.auto_plan(P, F).unwrap_err().to_string().contains("gain"));
         assert!(
             rt.auto_plan_universe(P, U)
@@ -133,7 +133,7 @@ fn invalid_saved_machine_modules_are_diagnosed_in_both_workspaces_and_preserve_m
                 .to_string()
                 .contains("gain")
         );
-        assert_eq!(before, *rt.state());
+        assert_eq!(before, rt.state().checkpoint());
     }
 }
 

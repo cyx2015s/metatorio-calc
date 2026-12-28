@@ -209,10 +209,10 @@ fn phase_one_prices_are_not_evidence_of_absent_providers() {
     for mode in [PlanMode::Physical, PlanMode::Optimized] {
         let mut rt = runtime(true, true, None, true);
         mode.install(&mut rt);
-        let revision = rt.state().revision;
+        let revision = rt.state().revision();
         let factory = Diagnostic::from(rt.auto_plan(PROJECT, FACTORY).unwrap_err());
         let universe = Diagnostic::from(rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap_err());
-        assert_eq!(rt.state().revision, revision);
+        assert_eq!(rt.state().revision(), revision);
         for diagnostic in [&factory, &universe] {
             assert_eq!(
                 diagnostic.reason,
@@ -241,7 +241,7 @@ fn violating_the_purchase_cap_alone_does_not_invent_a_missing_provider() {
     for mode in [PlanMode::Physical, PlanMode::Optimized] {
         let mut rt = runtime(true, false, Some(1.), true);
         mode.install(&mut rt);
-        let revision = rt.state().revision;
+        let revision = rt.state().revision();
         for diagnostic in [
             Diagnostic::from(rt.auto_plan(PROJECT, FACTORY).unwrap_err()),
             Diagnostic::from(rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap_err()),
@@ -259,7 +259,7 @@ fn violating_the_purchase_cap_alone_does_not_invent_a_missing_provider() {
                 "{mode:?} {diagnostic:?}"
             );
         }
-        assert_eq!(rt.state().revision, revision);
+        assert_eq!(rt.state().revision(), revision);
     }
     let (factory, universe) = solve(true, false, Some(2.));
     assert!(matches!(factory, SolveStatus::Solved { .. }), "{factory:?}");

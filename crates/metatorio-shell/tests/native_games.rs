@@ -111,7 +111,7 @@ fn exposed_commands_and_internal_capabilities_are_distinct() {
     assert!(service("candidates").input_schema.is_none());
     let doc = games.open("factorio", input(ORDERS), "{}").unwrap();
     let view = doc.read::<factorio::Project>().unwrap();
-    let rev = view.runtime().state().revision;
+    let rev = view.runtime().state().revision();
     let detail = doc
         .run(
             Some("browse"),
@@ -137,7 +137,7 @@ fn exposed_commands_and_internal_capabilities_are_distinct() {
     ] {
         assert!(doc.run(capability, provider, arg).is_err());
     }
-    assert_eq!(view.runtime().state().revision, rev);
+    assert_eq!(view.runtime().state().revision(), rev);
 }
 
 #[cfg(feature = "highs")]

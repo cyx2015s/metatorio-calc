@@ -16,9 +16,9 @@ fn task(r: &Runtime, target: Option<Scope>) -> solve::BestModulesTask {
 }
 
 fn reject(r: &mut Runtime, prepared: solve::PreparedBestModules) {
-    let before = r.state().clone();
+    let before = r.state().checkpoint();
     assert_eq!(prepared.publish(r).unwrap_err().code, "stale-edit");
-    assert_eq!(*r.state(), before);
+    assert_eq!(r.state().checkpoint(), before);
 }
 
 #[test]
@@ -64,7 +64,7 @@ fn async_selection_matches_the_synchronous_transaction_across_sibling_edits() {
         );
         let unchanged = task(&r, target).resolve().unwrap().publish(&mut r).unwrap();
         assert!(!unchanged.changed);
-        assert_eq!(r.state().revision, applied.revision);
+        assert_eq!(r.state().revision(), applied.revision);
         r.dispatch(AppMessage::History(HistoryAction::Undo))
             .unwrap();
         assert_eq!(

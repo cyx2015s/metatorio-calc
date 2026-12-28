@@ -559,7 +559,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(updated.status, cold.status);
-        assert_eq!(updated.revision, rt.state.revision);
+        assert_eq!(updated.revision, rt.state.revision());
         assert_eq!(
             updated.report.context_generation,
             Some(original.context_generation)

@@ -144,7 +144,7 @@ fn handles_follow_stable_keys_but_do_not_resurrect() {
     assert_eq!(state.world().get::<Enabled>(row), Some(&Enabled(false)));
     assert_eq!(
         state.world().get::<Changed>(row),
-        Some(&Changed(state.revision))
+        Some(&Changed(state.revision()))
     );
     assert!(pinned.scope(P, HERE).unwrap().row(0).enabled);
     assert_eq!(state.read_scope(P, HERE).unwrap().row_id(1), Some(M));
@@ -212,7 +212,24 @@ fn local_and_located_roles_are_queryable_and_history_tracks_the_real_components(
     assert_eq!(input(&s, b), Some(500));
     assert_eq!(s.child_entity(there, M), Some(b));
     let independent = s.clone();
-    assert_eq!(s, independent);
+    assert_ne!(s.checkpoint(), independent.checkpoint());
+    assert_eq!(
+        s.read_snapshot().export_document(),
+        independent.read_snapshot().export_document()
+    );
+    assert_eq!(s.history_status(), independent.history_status());
+    let other = independent.read_scope(P, THERE).unwrap();
+    assert_eq!(
+        s.read_scope(P, THERE).unwrap().mechanic_version(M),
+        other.mechanic_version(M)
+    );
+    assert_eq!(
+        input(
+            &independent,
+            independent.child_entity(other.entity(), M).unwrap()
+        ),
+        Some(500)
+    );
     assert!(independent.production(b).is_none());
     assert!(!independent.world().contains(there));
 }
@@ -482,7 +499,7 @@ fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
         .state()
         .child_entity(rt.state().scope_entity(P, HERE).unwrap(), M)
         .unwrap();
-    let base = rt.state().revision;
+    let base = rt.state().revision();
     rt.factory_task(P, F)
         .unwrap()
         .resolve()
@@ -651,10 +668,10 @@ fn an_unknown_schema_cannot_enter_a_world_from_an_already_decoded_file() {
     let mut state = session();
     let mut doc = state.read_snapshot().export_document();
     doc.schema_version = metatorio_runtime::document::ROW_ANNOTATIONS_SCHEMA_VERSION + 1;
-    let before = state.clone();
+    let before = state.checkpoint();
     assert!(RuntimeState::new(doc.clone()).is_err());
     assert!(state.import_projects(doc).is_err());
-    assert_eq!(state, before);
+    assert_eq!(state.checkpoint(), before);
 }
 
 #[test]
@@ -771,7 +788,7 @@ fn backtracking_past_a_deletion_keeps_the_new_incarnation_and_its_links() {
     r.close_project(P).unwrap();
     r.mark_saved(P);
     r.undo().unwrap();
-    assert!(r.state().dirty_projects.contains(&P));
+    assert!(r.state().dirty_projects().contains(&P));
     let owner = r.state().project_entity(P).unwrap();
     let scope = r.state().scope_entity(P, HERE).unwrap();
     let renewed = r.state().child_entity(scope, M).unwrap();

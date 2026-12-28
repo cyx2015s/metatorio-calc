@@ -153,7 +153,7 @@ fn delayed_work_keeps_its_world_and_never_seeds_a_replaced_workspace() {
         panic!()
     };
     assert!(old.frame.strict_source);
-    assert_eq!(r.state.revision, before.revision);
+    assert_eq!(r.state.revision(), before.revision);
     old.resolve_accessibility();
     assert!(!r.cache_accessibility_if_current(old));
     assert!(
@@ -220,7 +220,7 @@ fn a_detached_plan_cannot_be_redirected_to_an_identical_sibling() {
     assert_eq!(matches, [false, false]);
     assert!(factory.publish(&mut rt, vec![]).is_err());
     assert!(universe.publish(&mut rt, vec![]).is_err());
-    assert_eq!(rt.state.revision, 0);
+    assert_eq!(rt.state.revision(), 0);
 }
 
 fn touch_header(rt: &mut Runtime, scope: AnalysisScope) {
@@ -258,7 +258,7 @@ fn a_touched_scope_rechecks_the_complete_planning_frame() {
         .quality_limit = Some("rare".into());
     assert!(!universe.current(&r));
     assert!(universe.publish(&mut r, vec![]).is_err());
-    assert_eq!(r.state.revision, 4);
+    assert_eq!(r.state.revision(), 4);
 }
 
 #[test]
@@ -337,7 +337,7 @@ mod publication;
 fn provider_reinstallation_rejects_stale_work_even_if_the_original_plugin_returns() {
     let mut runtime = runtime();
     let original = runtime.games().clone();
-    let revision = runtime.state().revision;
+    let revision = runtime.state().revision();
     let f = runtime.factory_task(P, F).unwrap();
     let u = runtime.universe_task(P, U).unwrap();
     let key = f.numerical_key().unwrap();
@@ -358,5 +358,5 @@ fn provider_reinstallation_rejects_stale_work_even_if_the_original_plugin_return
     );
     assert!(!old.current(&runtime));
     assert!(!u.resolve().unwrap().current(&runtime));
-    assert_eq!(runtime.state().revision, revision);
+    assert_eq!(runtime.state().revision(), revision);
 }

@@ -305,7 +305,7 @@ async fn open(host: &Arc<dyn Host>, path: String, bind: bool) -> Result<ProjectF
         let existing = state.files_for(runtime)?.live(&path, runtime);
         if bind && !existing.is_empty() {
             let notices = import_notices(runtime, &existing);
-            return Ok((existing, true, runtime.state().revision, notices));
+            return Ok((existing, true, runtime.state().revision(), notices));
         }
         if let Some(active) = legacy_context
             && runtime.active_context() != Some(active.as_str())
@@ -330,7 +330,7 @@ async fn open(host: &Arc<dyn Host>, path: String, bind: bool) -> Result<ProjectF
                 .files_for(runtime)?
                 .bind(&path, &projects, !notices.is_empty(), version, None);
         }
-        Ok((projects, false, runtime.state().revision, notices))
+        Ok((projects, false, runtime.state().revision(), notices))
     })?;
     drop(gate);
     if !reused {
@@ -478,7 +478,7 @@ async fn persist_with(
             check(runtime)?;
             let files = writable(runtime)?;
             let covered = automatic
-                && !runtime.state().dirty_projects.contains(&project)
+                && !runtime.state().dirty_projects().contains(&project)
                 && files.sources.get(&path).and_then(|s| s.saved_revision).is_some_and(|version| {
                     runtime.state().project_revision(project).ok() == Some(version)
                 });
@@ -539,9 +539,9 @@ async fn persist_with(
                 // A formerly clean bound file can be missing or have
                 // changed outside the editor. Keep it visibly unsaved.
                 if bound.is_some() {
-                    let was_dirty = runtime.state().dirty_projects.contains(&project);
+                    let was_dirty = runtime.state().dirty_projects().contains(&project);
                     runtime.mark_unsaved(project);
-                    metadata_changed = !was_dirty && runtime.state().dirty_projects.contains(&project);
+                    metadata_changed = !was_dirty && runtime.state().dirty_projects().contains(&project);
                 }
                 format!("保存工程「{path}」失败：{error}")
             })?;
@@ -554,7 +554,7 @@ async fn persist_with(
                 version,
                 (!remains_dirty).then_some(revision),
             );
-            let was_dirty = runtime.state().dirty_projects.contains(&project);
+            let was_dirty = runtime.state().dirty_projects().contains(&project);
             // Save As can change just the destination, even for a clean file.
             metadata_changed = bound.is_none() || was_dirty != remains_dirty;
             if remains_dirty {

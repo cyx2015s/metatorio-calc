@@ -19,6 +19,28 @@ impl SettingField for Top {
     const DEFINITION: Definition<u64> =
         Definition::new(KEY, "展示记录数", SettingImpact::Display, || 5).validate(|n| *n > 0);
 }
+#[test]
+fn installing_controls_invalidates_an_unpublished_edit_base_even_without_a_wire_change() {
+    let mut state = RuntimeState::new(doc()).unwrap();
+    let before = state.read_snapshot();
+    let checkpoint = state.checkpoint();
+    state.attach_inspectors(&registered()).unwrap();
+    let now = state.read_snapshot();
+    assert_eq!(before.revision(), now.revision());
+    assert_eq!(before.export_document(), now.export_document());
+    assert!(!before.is_current(&state));
+    assert_ne!(checkpoint, state.checkpoint());
+    assert!(
+        state
+            .edit_components(&before, "stale", |_| panic!("old authority"))
+            .is_err()
+    );
+    let installed = state.checkpoint();
+    state.attach_inspectors(&registered()).unwrap();
+    assert_eq!(state.checkpoint(), installed);
+    assert!(now.is_current(&state));
+}
+
 fn registered() -> InspectionRegistry {
     let mut r = InspectionRegistry::default();
     r.register::<Top>().unwrap();
@@ -125,9 +147,9 @@ fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transf
         .inspection_settings();
     assert_eq!(unbound.raw(KEY), Some("9007199254740993"));
     assert_eq!(unbound.get::<Top>(), None);
-    let before = offline.state().clone();
+    let before = offline.state().checkpoint();
     assert!(offline.dispatch(set(None, 4)).is_err());
-    assert_eq!(before, *offline.state());
+    assert_eq!(before, offline.state().checkpoint());
     offline.save_document_file(P, &path).unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
     let mut again =
@@ -166,7 +188,7 @@ fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transf
 #[test]
 fn malformed_or_uninstalled_options_never_partially_publish() {
     let mut r = Runtime::with_document_and_inspectors(doc(), registered()).unwrap();
-    let old = r.state().clone();
+    let old = r.state().checkpoint();
     let entity = r.state().scope_entity(P, F);
     let mut later = doc();
     later.projects.push(later.projects[0].clone());
@@ -179,7 +201,7 @@ fn malformed_or_uninstalled_options_never_partially_publish() {
                 .is_err()
         );
     }
-    assert_eq!(*r.state(), old);
+    assert_eq!(r.state().checkpoint(), old);
     assert_eq!(r.state().scope_entity(P, F), entity);
     assert_eq!(r.state().read_snapshot().export_document(), doc());
     for x in [
@@ -196,7 +218,7 @@ fn malformed_or_uninstalled_options_never_partially_publish() {
     let mut raw = serde_json::to_value(later).unwrap();
     raw["schema_version"] = json!(3);
     assert!(r.import_document_value(raw).is_err());
-    assert_eq!(*r.state(), old);
+    assert_eq!(r.state().checkpoint(), old);
 }
 
 #[test]
@@ -241,10 +263,10 @@ fn binding_a_prepared_runtime_invalidates_old_guards_and_normalized_row_bases() 
         )
     };
     let pinned = r.state().read_snapshot();
-    let first = r.state().revision;
+    let first = r.state().revision();
     r.dispatch(toggle(false)).unwrap();
     let guard = r.edit_guard(P).unwrap();
-    let before = r.state().revision;
+    let before = r.state().revision();
     r.attach_inspectors(&registered()).unwrap();
     assert!(r.check_edit(&guard, &toggle(true)).is_err());
     for base in [first, before] {
@@ -321,9 +343,9 @@ fn embedded_history_rebinds_opaque_values_once_and_rejects_invalid_redo() {
         serde_json::from_value(json!({KEY:"0"})).unwrap();
     state.import_projects(invalid).unwrap();
     state.undo().unwrap();
-    let before = state.clone();
+    let before = state.checkpoint();
     assert!(state.attach_inspectors(&registered()).is_err());
-    assert_eq!(before, state);
+    assert_eq!(before, state.checkpoint());
     assert!(state.world().get::<Setting<Top>>(child).is_none());
 
     // A failed mount must leave the live registry, history, and pending edits intact.
@@ -809,11 +831,11 @@ fn inspection_edits_and_rebinding_require_readable_serialized_defaults() {
     registry.register::<Mode>().unwrap();
     let mut r = Runtime::with_document_and_inspectors(doc(), registry.clone()).unwrap();
     let set = |target, raw: &str| message(target, Action::Set { json: raw.into() });
-    let before = r.state().clone();
+    let before = r.state().checkpoint();
     for raw in [r#"{"Chart":{}}"#, r#"{"Cached":{}}"#] {
         for target in [None, Some(F), Some(U)] {
             assert!(r.dispatch(set(target, raw)).is_err(), "{target:?}: {raw}");
-            assert_eq!(*r.state(), before);
+            assert_eq!(r.state().checkpoint(), before);
         }
         // The same source must be recoverable without the plugin. Failed
         // binding must not replace the opaque source or switch workspaces.

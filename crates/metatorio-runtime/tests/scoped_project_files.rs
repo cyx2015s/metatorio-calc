@@ -146,14 +146,14 @@ fn every_setting_round_trips_in_an_unordered_sparse_layer() {
 
 fn reject_both(text: &str) {
     let mut rt = Runtime::from_document(parse(&mixed())).unwrap();
-    let before = rt.state().clone();
+    let before = rt.state().checkpoint();
     assert!(ProjectImport::parse(text).is_err(), "accepted raw {text}");
     let value = serde_json::from_str(text).unwrap();
     assert!(
         rt.import_document_value(value).is_err(),
         "accepted value {text}"
     );
-    assert_eq!(*rt.state(), before);
+    assert_eq!(rt.state().checkpoint(), before);
 }
 
 #[test]

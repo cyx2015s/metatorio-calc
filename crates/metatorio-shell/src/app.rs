@@ -2714,8 +2714,8 @@ pub(crate) async fn run_dispatch_commands(
     with_runtime(host.state(), |runtime| {
         // Keep the focus returned by same-revision undo/redo. A later
         // publication needs the history and revision from the same read.
-        if outcome.revision != runtime.state().revision {
-            outcome.revision = runtime.state().revision;
+        if outcome.revision != runtime.state().revision() {
+            outcome.revision = runtime.state().revision();
             outcome.history = runtime.state().history_status();
         }
         Ok(())
@@ -2773,7 +2773,7 @@ impl SolveOrigin {
     pub(crate) fn capture(runtime: &Runtime, project: ProjectId) -> Self {
         Self {
             workspace: runtime.workspace_id(),
-            revision: runtime.state().revision,
+            revision: runtime.state().revision(),
             context_generation: runtime.context_generation(project),
             planning_version: None,
         }
@@ -3909,7 +3909,7 @@ mod tests {
             "stale-edit"
         );
         assert_eq!(
-            file.state.runtime.lock().unwrap().state().revision,
+            file.state.runtime.lock().unwrap().state().revision(),
             fresh.revision
         );
         // Occupy the only worker. Dispatch must release the editor before
@@ -3925,7 +3925,7 @@ mod tests {
         })
         .await;
         assert_eq!(
-            file.state.runtime.try_lock().unwrap().state().revision,
+            file.state.runtime.try_lock().unwrap().state().revision(),
             fresh.revision
         );
         drop(pending);
@@ -3933,7 +3933,7 @@ mod tests {
         worker.await.unwrap().unwrap();
         tokio::task::spawn_blocking(|| ()).await.unwrap();
         assert_eq!(
-            file.state.runtime.try_lock().unwrap().state().revision,
+            file.state.runtime.try_lock().unwrap().state().revision(),
             fresh.revision
         );
         let done = dispatch_edit(&host, Some(fresh), message()).await.unwrap();
@@ -4041,7 +4041,7 @@ mod tests {
         runtime
             .replace_workspace(metatorio_runtime::RuntimeState::new(file).unwrap())
             .unwrap();
-        assert_eq!(runtime.state().revision, publication.revision);
+        assert_eq!(runtime.state().revision(), publication.revision);
         drop(runtime);
         accepts(publication.revision, 7, false);
     }
@@ -4771,7 +4771,7 @@ mod tests {
         with_snapshot_accessibility(&host, &snapshot, |_| {
             let mut runtime = host.state.runtime.lock().unwrap();
             runtime.install_context("snapshot-test".into(), store());
-            assert_eq!(runtime.state().revision, snapshot.revision);
+            assert_eq!(runtime.state().revision(), snapshot.revision);
             Ok::<_, &str>(())
         })
         .unwrap();
@@ -4922,7 +4922,7 @@ mod tests {
                 snapshot.project_rows().last().unwrap().name(),
                 document.projects[0].name
             );
-            assert!(runtime.state().dirty_projects.contains(&project));
+            assert!(runtime.state().dirty_projects().contains(&project));
         }
         let alias = host.dir.join(".").join("中文 空格.metatorio");
         let repeated = open_project_file(&app, alias.to_string_lossy().into())

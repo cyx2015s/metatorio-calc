@@ -760,7 +760,7 @@ mod tests {
                 .state()
                 .read_scope(project, AnalysisScope::Factory(factory))
                 .unwrap();
-            assert_eq!((r.state().revision, table.solve_version()), (0, 0));
+            assert_eq!((r.state().revision(), table.solve_version()), (0, 0));
             assert_eq!(table.strict_source(), strict);
         };
         let jobs = SolveJobs::<bool>::default();
@@ -938,12 +938,12 @@ mod tests {
             .await
             .unwrap();
         let mut r = runtime.lock().unwrap();
-        assert_eq!(snapshot.revision + 2, r.state().revision);
+        assert_eq!(snapshot.revision + 2, r.state().revision());
         let restored = r.state().export_project(project).unwrap();
         assert_eq!(restored, original);
-        let before = r.state().clone();
+        let before = r.state().checkpoint();
         assert!(snapshot.publish(&mut r, Vec::new()).is_err());
-        assert_eq!(&before, r.state());
+        assert_eq!(before, r.state().checkpoint());
     }
 
     #[tokio::test]

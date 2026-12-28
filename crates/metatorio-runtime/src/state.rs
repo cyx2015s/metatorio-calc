@@ -67,17 +67,68 @@ pub(crate) enum ProductionPlan {
 }
 
 /// 独立于任何 GUI 框架的可变应用状态。
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub struct RuntimeState {
     world: DocumentWorld,
-    pub revision: u64,
-    pub dirty_projects: BTreeSet<ProjectId>,
-    // Kept outside history and project files. An import warning follows
-    // its original session project, never another copy of the same file.
+    session: SessionState,
+    history: History,
+}
+
+/// Metadata of the live editor, deliberately outside undo and project files.
+/// Reservations and revisions move forward across history. Loss warnings
+/// belong to one import, never another opening of the same file.
+#[derive(Debug, Clone, PartialEq)]
+struct SessionState {
+    revision: u64,
+    dirty_projects: BTreeSet<ProjectId>,
     import_notices: HashMap<ProjectId, Vec<crate::Diagnostic>>,
     ids: ids::IdSpace,
-    /// Immutable World checkpoints. File IDs and live revisions never roll back.
-    history: History,
+}
+
+/// Opaque identity of a complete publication. Compare two marks to
+/// check that an operation left the live document, allocator, notices
+/// and undo/redo history untouched. This is instance-local, not a content
+/// digest. It neither exports components nor clones a workspace.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StateCheckpoint {
+    document: world::DocumentId,
+    session: SessionState,
+    history: history::HistoryId,
+}
+
+impl StateCheckpoint {
+    pub fn revision(&self) -> u64 {
+        self.session.revision
+    }
+}
+
+impl RuntimeState {
+    /// A cheap read guard for editing is [Self::read_snapshot]. This
+    /// stronger diagnostic traverses the bounded history as well.
+    pub fn checkpoint(&self) -> StateCheckpoint {
+        StateCheckpoint {
+            document: self.world.snapshot_id(),
+            history: self.history.snapshot_id(),
+            session: self.session.clone(),
+        }
+    }
+    pub fn revision(&self) -> u64 {
+        self.session.revision
+    }
+    pub fn dirty_projects(&self) -> &BTreeSet<ProjectId> {
+        &self.session.dirty_projects
+    }
+
+    /// The host verified that the same project publication was saved.
+    pub fn mark_saved(&mut self, project: ProjectId) {
+        self.session.dirty_projects.remove(&project);
+    }
+
+    pub(crate) fn mark_unsaved(&mut self, project: ProjectId) {
+        if self.read_project(project).is_some() {
+            self.session.dirty_projects.insert(project);
+        }
+    }
 }
 
 impl Clone for RuntimeState {
@@ -85,10 +136,7 @@ impl Clone for RuntimeState {
         Self {
             world: self.world.independent(),
             history: self.history.clone(),
-            revision: self.revision,
-            dirty_projects: self.dirty_projects.clone(),
-            import_notices: self.import_notices.clone(),
-            ids: self.ids.clone(),
+            session: self.session.clone(),
         }
     }
 }
@@ -100,6 +148,23 @@ impl Default for RuntimeState {
 }
 
 impl RuntimeState {
+    /// A sibling proposal on the same immutable World. Entity identities
+    /// stay meaningful within this document, edit authority does not.
+    /// Only the outer native session holds history across proposals.
+    pub(crate) fn document_branch(&self) -> Self {
+        let mut world = self.world.clone();
+        world.new_branch_instance();
+        Self {
+            history: History::at(&world, self.session.revision),
+            world,
+            session: self.session.clone(),
+        }
+    }
+
+    pub(crate) fn seal_document_branch(&mut self) {
+        self.history = History::at(&self.world, self.session.revision);
+    }
+
     pub fn new(document: AppDocument) -> Result<Self, RuntimeError> {
         Self::with_document_and_inspectors(document, Default::default())
     }
@@ -136,17 +201,20 @@ impl RuntimeState {
         import_notices: HashMap<ProjectId, Vec<crate::Diagnostic>>,
     ) -> Self {
         Self {
-            import_notices,
             history: History::new(&world),
             world,
-            revision: 0,
-            dirty_projects: BTreeSet::new(),
-            ids,
+            session: SessionState {
+                import_notices,
+                ids,
+                revision: 0,
+                dirty_projects: BTreeSet::new(),
+            },
         }
     }
 
     pub fn import_notices(&self, project: ProjectId) -> &[crate::Diagnostic] {
-        self.import_notices
+        self.session
+            .import_notices
             .get(&project)
             .map(Vec::as_slice)
             .unwrap_or_default()
@@ -259,6 +327,7 @@ impl RuntimeState {
             return self.finish(Outcome::none());
         }
         let rev = self
+            .session
             .revision
             .checked_add(1)
             .expect("session revision exhausted");
@@ -278,7 +347,7 @@ impl RuntimeState {
             {
                 next.publish_implicit_quality(&self.world, p, store, rev);
             }
-            self.dirty_projects.insert(p);
+            self.session.dirty_projects.insert(p);
             outcome.commands.push(RuntimeCommand::Persist {
                 project: p,
                 path: None,
@@ -300,11 +369,11 @@ impl RuntimeState {
         }
         for p in self.world.project_ids() {
             if next.owner(p, None).is_err() {
-                self.dirty_projects.remove(&p);
+                self.session.dirty_projects.remove(&p);
             }
         }
         self.world = next;
-        self.revision = rev;
+        self.session.revision = rev;
         let mut result = self.finish(outcome)?;
         result.history.focus = focus;
         Ok(result)
@@ -318,23 +387,24 @@ impl RuntimeState {
     }
 
     fn next_revision(&mut self) -> u64 {
-        self.revision = self
+        self.session.revision = self
+            .session
             .revision
             .checked_add(1)
             .expect("session revision exhausted");
-        self.revision
+        self.session.revision
     }
 
     fn solve_inputs_changed(&self, project: ProjectId, scope: AnalysisScope) -> bool {
         self.world
             .solve(project, scope)
-            .is_none_or(|r| r == self.revision)
+            .is_none_or(|r| r == self.session.revision)
     }
 
     fn calculation_inputs_changed(&self, project: ProjectId, scope: AnalysisScope) -> bool {
         self.world
             .planning(project, scope)
-            .is_none_or(|r| r == self.revision)
+            .is_none_or(|r| r == self.session.revision)
     }
 
     /// 收尾：按 [`Outcome`] 的分类追加副作用命令。
@@ -343,7 +413,7 @@ impl RuntimeState {
     fn finish(&mut self, mut outcome: Outcome) -> Result<DispatchResult, RuntimeError> {
         if outcome.changed {
             if let Some(project) = outcome.project {
-                self.dirty_projects.insert(project);
+                self.session.dirty_projects.insert(project);
                 outcome.commands.push(RuntimeCommand::Persist {
                     project,
                     path: None,
@@ -380,7 +450,7 @@ impl RuntimeState {
             notices: Vec::new(),
             existing_external_input: outcome.existing_external_input,
             universe_solve: None,
-            revision: self.revision,
+            revision: self.session.revision,
             changed: outcome.changed,
             commands: outcome.commands,
             created: outcome.created,
@@ -1572,7 +1642,7 @@ mod tests {
     #[test]
     fn undo_and_redo_restore_document_and_keep_revision_forward() {
         let (mut state, project, _factory) = state_with_factory();
-        let revision_before = state.revision;
+        let revision_before = state.session.revision;
         state
             .dispatch(AppMessage::Project {
                 project,
@@ -1847,7 +1917,7 @@ mod tests {
     #[test]
     fn import_reserves_ids_for_all_incoming_universes() {
         let (mut state, _project, _factory) = state_with_factory();
-        state.ids.next = 11;
+        state.session.ids.next = 11;
         let imported = AppDocument {
             schema_version: crate::document::DOCUMENT_SCHEMA_VERSION,
             projects: vec![ProjectDocument {
@@ -1890,7 +1960,7 @@ mod tests {
         }))
         .unwrap();
         let mut state = RuntimeState::new(document).unwrap();
-        let before = state.clone();
+        let before = state.checkpoint();
         let mechanic = MechanicId(5);
         let edit = |action| AppMessage::edit(ProjectId(1), crate::UniverseId(2), action);
         let actions = [
@@ -1935,7 +2005,8 @@ mod tests {
                 }
             );
             assert_eq!(
-                state, before,
+                state.checkpoint(),
+                before,
                 "failed edits must preserve document, history, IDs and revision"
             );
         }
@@ -2147,12 +2218,15 @@ mod tests {
         let recipe = MechanicKind::Recipe
             .default_mechanic()
             .expect("recipe 机制可用");
-        let before = state.revision;
+        let before = state.session.revision;
 
         let outcome = install_plan(&mut state, project, factory, vec![recipe.clone(), recipe]);
         assert!(outcome.changed, "回写应标记文档已变更");
-        assert_eq!(state.revision, before + 1, "回写应 bump revision");
-        assert!(state.dirty_projects.contains(&project), "回写应标记 dirty");
+        assert_eq!(state.session.revision, before + 1, "回写应 bump revision");
+        assert!(
+            state.session.dirty_projects.contains(&project),
+            "回写应标记 dirty"
+        );
         assert!(outcome.commands.contains(&RuntimeCommand::Persist {
             project,
             path: None,
@@ -2264,11 +2338,11 @@ mod tests {
         );
 
         // 1) 机制不同：换列表 + 补标记，只有一次 revision bump。
-        let before = state.revision;
+        let before = state.session.revision;
         let outcome = install_plan(&mut state, project, factory, vec![recipe.clone()]);
         assert!(outcome.changed);
         assert_eq!(
-            state.revision,
+            state.session.revision,
             before + 1,
             "标记与列表应在同一次 finish 里落盘"
         );
@@ -2336,7 +2410,7 @@ mod tests {
         used.insert(ids[1], 1.0);
         used.insert(ids[0], 1e-12);
 
-        let before = state.revision;
+        let before = state.session.revision;
         let outcome = state
             .apply_cleanup_retaining(
                 project,
@@ -2347,7 +2421,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        assert_eq!(state.revision, before + 1);
+        assert_eq!(state.session.revision, before + 1);
         let remaining = row_ids(factory_rows(&state, project, factory));
         assert_eq!(
             remaining,
@@ -2632,7 +2706,7 @@ mod tests {
             state.read_snapshot().export_document(),
             before.export_document()
         );
-        assert_eq!(state.revision, before.revision());
+        assert_eq!(state.session.revision, before.revision());
         assert!(before.is_current(&state));
     }
 
@@ -2938,7 +3012,7 @@ mod tests {
             })
             .unwrap();
         state.undo().unwrap();
-        let high_water_before = state.ids.next;
+        let high_water_before = state.session.ids.next;
 
         // 导入包含两个项目且各自含有相同 factory id 的文档
         let imported = AppDocument {
@@ -2978,6 +3052,6 @@ mod tests {
             unique_f_ids.len(),
             "工厂 ID 不应重复: {f_ids:?}"
         );
-        assert!(state.ids.next >= high_water_before);
+        assert!(state.session.ids.next >= high_water_before);
     }
 }

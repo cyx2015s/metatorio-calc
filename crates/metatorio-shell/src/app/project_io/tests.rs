@@ -112,7 +112,7 @@ fn dirty(state: &AppState, project: ProjectId) -> bool {
         .lock()
         .unwrap()
         .state()
-        .dirty_projects
+        .dirty_projects()
         .contains(&project)
 }
 
@@ -182,7 +182,7 @@ async fn importing_a_copy_has_a_new_revision_and_no_automatic_destination() {
     persist_project(&host, original, save_as(&source))
         .await
         .unwrap();
-    let before = file.state.runtime.lock().unwrap().state().revision;
+    let before = file.state.runtime.lock().unwrap().state().revision();
     let copy = import_project_copy(&host, source.to_string_lossy().into_owned())
         .await
         .unwrap();
@@ -319,7 +319,7 @@ async fn mount_over_saved_project() -> (Arc<dyn Host>, Arc<FileHost>, ProjectId,
     assert_eq!(result.created.projects, [p]);
     {
         let mut runtime = file.state.runtime.lock().unwrap();
-        assert_eq!(runtime.state().revision, next.revision);
+        assert_eq!(runtime.state().revision(), next.revision());
         runtime.replace_workspace(next).unwrap();
     }
     (host, file, p, path)
@@ -504,7 +504,7 @@ async fn project_file_status_can_change_without_a_document_edit() {
     let (host, file, p) = fixture();
     let first = file.dir.path().join("first.metatorio");
     let second = file.dir.path().join("second.metatorio");
-    let base = file.state.runtime.lock().unwrap().state().revision;
+    let base = file.state.runtime.lock().unwrap().state().revision();
     let error = crate::app::dispatch_desktop(
         &host,
         project_guard(&host, p),
@@ -550,7 +550,7 @@ async fn late_save_does_not_mark_new_edits_clean_and_ignores_other_projects() {
     release.send(()).unwrap();
     task.await.unwrap().unwrap();
     assert!(dirty(&file.state, p));
-    let base = file.state.runtime.lock().unwrap().state().revision;
+    let base = file.state.runtime.lock().unwrap().state().revision();
     let pinned = file_status(&host, base).await;
     assert_eq!(pinned["dirty_projects"], serde_json::json!([p]));
     assert_eq!(disk_name(&path), "original");
@@ -573,7 +573,7 @@ async fn save_before_close_notifies_the_committed_revision_even_if_the_waiter_le
     let path = file.dir.path().join("closing.metatorio");
     persist_project(&host, p, save_as(&path)).await.unwrap();
     rename(&file.state, p, "final state");
-    let expected = file.state.runtime.lock().unwrap().state().revision + 1;
+    let expected = file.state.runtime.lock().unwrap().state().revision() + 1;
     let (release, task) = paused(&host, p, SaveTo::BeforeClose).await;
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
@@ -1269,7 +1269,7 @@ async fn undo_after_saving_and_closing_allows_explicit_save_to_the_same_file() {
     dispatch(&host, AppMessage::History(HistoryAction::Undo))
         .await
         .unwrap();
-    let base = file.state.runtime.lock().unwrap().state().revision;
+    let base = file.state.runtime.lock().unwrap().state().revision();
     let restored = file_status(&host, base).await;
     assert_eq!(restored["dirty_projects"], serde_json::json!([p]));
     assert_eq!(restored["project_paths"], serde_json::json!([]));

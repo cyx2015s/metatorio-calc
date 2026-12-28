@@ -123,7 +123,8 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
         ),
     ] {
         let mut rt = load(rules, document(stale.clone()));
-        let before = rt.state().clone();
+        let before_view = rt.state().read_snapshot();
+        let before = rt.state().checkpoint();
         reject(rt.solve_factory(P, F), key);
         reject(rt.solve_universe(P, U), key);
         reject(rt.auto_plan(P, F), key);
@@ -144,7 +145,7 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
             ))),
             key,
         );
-        assert_eq!(*rt.state(), before);
+        assert_eq!(rt.state().checkpoint(), before);
 
         for (target, id) in [(Factory(F), ROW), (Universe(U), LOCAL)] {
             let review = rt
@@ -165,7 +166,7 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
             )
             .unwrap();
         }
-        let disabled = rt.state().clone();
+        let disabled = rt.state().checkpoint();
         reject(
             rt.dispatch(factory(ScopeAction::MechanicList(
                 MechanicListAction::SetEnabled {
@@ -203,7 +204,7 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
             }))
         };
         reject(rt.dispatch(edit(&stale)), key);
-        assert_eq!(*rt.state(), disabled);
+        assert_eq!(rt.state().checkpoint(), disabled);
         rt.dispatch(edit(&recipe("assemble", "upgraded"))).unwrap();
         rt.dispatch(universe(ScopeAction::MechanicList(
             MechanicListAction::SetEnabled {
@@ -226,7 +227,7 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
         }
         assert_eq!(
             rt.state().read_snapshot().export_document(),
-            before.read_snapshot().export_document()
+            before_view.export_document()
         );
     }
 }

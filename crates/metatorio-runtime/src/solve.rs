@@ -372,7 +372,7 @@ impl Runtime {
     pub fn input_version(&self) -> InputVersion {
         InputVersion {
             session: self.workspace_id(),
-            revision: self.state.revision,
+            revision: self.state.revision(),
             accessibility_epoch: self.accessibility_epoch.load(Ordering::SeqCst),
         }
     }
@@ -3419,7 +3419,7 @@ mod tests {
             },
         );
         let factory = first_factory(&runtime, project);
-        let revision = runtime.state.revision;
+        let revision = runtime.state.revision();
 
         let result = runtime
             .dispatch(AppMessage::Project {
@@ -3543,7 +3543,7 @@ mod tests {
                 },
             );
         }
-        let revision = runtime.state.revision;
+        let revision = runtime.state.revision();
         // 品质由调用方给出——GUI 传的就是当前工厂的主品质。
         let project_quality = |runtime: &Runtime| {
             let owner = runtime.state.read_project(project).unwrap();
@@ -4316,7 +4316,7 @@ mod tests {
             before,
             "快照必须与后续文档改动解耦"
         );
-        assert!(snapshot.revision < runtime.state.revision);
+        assert!(snapshot.revision < runtime.state.revision());
 
         // 同一版本下，快照路径与 solve_factory 结果一致；可达性已回填缓存。
         let snapshot = runtime.solve_snapshot_inputs(project, factory).unwrap();
@@ -4328,7 +4328,7 @@ mod tests {
             solve_snapshot(&snapshot).unwrap().revision,
             snapshot.revision
         );
-        assert_eq!(snapshot.revision, runtime.state.revision);
+        assert_eq!(snapshot.revision, runtime.state.revision());
         assert_eq!(solve_snapshot(&snapshot).unwrap(), after);
 
         let cached = || {

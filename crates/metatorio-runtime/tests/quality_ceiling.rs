@@ -187,7 +187,7 @@ fn world_quality_inputs_match_the_original_file_without_changing_it() {
             "{path}"
         );
         assert_eq!(r.state().read_snapshot().export_document(), doc);
-        assert_eq!(r.state().revision, 0);
+        assert_eq!(r.state().revision(), 0);
     }
 }
 
@@ -216,18 +216,18 @@ fn prepared_project_never_publishes_against_a_replaced_store() {
     };
     let aborted = make(&r);
     let old = make(&r);
-    let revision = r.state().revision;
+    let revision = r.state().revision();
     drop(aborted);
     r.install_context("game".into(), game());
-    let before = r.state().clone();
-    assert_eq!(before.revision, revision);
+    let before = r.state().checkpoint();
+    assert_eq!(before.revision(), revision);
     assert!(
         old.publish(&mut r)
             .unwrap_err()
             .to_string()
             .contains("已更换")
     );
-    assert_eq!(*r.state(), before);
+    assert_eq!(r.state().checkpoint(), before);
     let live = make(&r);
     r.dispatch(major()).unwrap();
     let earlier = r.state().read_snapshot();
@@ -312,7 +312,7 @@ fn cleanup_and_planning_carry_the_effective_floor_as_one_history_step() {
                 Some("rare"),
                 "universe={universe}, cleanup={cleanup}"
             );
-            assert_eq!(r.state().revision, 1);
+            assert_eq!(r.state().revision(), 1);
             assert!(r.state().read_scope(P, scope).unwrap().is_empty());
             assert_eq!(stored_limit(&r), Some("rare"));
             let after = r.state().read_snapshot().export_document();
@@ -639,7 +639,7 @@ fn display_edits_do_not_persist_an_implicit_floor_in_another_scope() {
 fn inspecting_an_old_quality_limit_matches_the_solve_and_never_repairs_the_file() {
     for local in [true, false] {
         let mut r = implicit_runtime(true, local);
-        let before = r.state().clone();
+        let before = r.state().checkpoint();
         assert_eq!(r.effective_quality_limit(P, None).unwrap(), None);
         r.install_context("game".into(), game());
         for scope in [
@@ -657,7 +657,7 @@ fn inspecting_an_old_quality_limit_matches_the_solve_and_never_repairs_the_file(
                 assert_eq!(quality, "rare");
             }
         }
-        assert_eq!(*r.state(), before);
+        assert_eq!(r.state().checkpoint(), before);
         r.dispatch(AppMessage::Project {
             project: P,
             action: ProjectAction::SetAllAccessible { enabled: true },

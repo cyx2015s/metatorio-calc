@@ -14,7 +14,7 @@ pub struct ReadSnapshot(DocumentWorld, u64);
 
 impl RuntimeState {
     pub fn read_snapshot(&self) -> ReadSnapshot {
-        ReadSnapshot(self.world.clone(), self.revision)
+        ReadSnapshot(self.world.clone(), self.session.revision)
     }
 }
 
@@ -23,7 +23,9 @@ impl ReadSnapshot {
         self.1
     }
     pub fn is_current(&self, state: &RuntimeState) -> bool {
-        self.0.instance == state.document_instance() && self.1 == state.revision
+        self.0.instance == state.document_instance()
+            && self.1 == state.session.revision
+            && self.0.w.same_snapshot(state.world())
     }
 
     /// Borrow extension components or join native columns in this frame.

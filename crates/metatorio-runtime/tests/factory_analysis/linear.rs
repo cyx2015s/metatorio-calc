@@ -201,7 +201,7 @@ fn frontier_rejects_edits_that_predate_its_snapshot_in_both_scopes() {
             AnalysisScope::Factory(FACTORY)
         };
         let edited = rt.state().read_snapshot();
-        let revision = rt.state().revision;
+        let revision = rt.state().revision();
         // The axis is valid, but the draft predates the 7.5 hard limit.
         let q = frontier(Indicator::Linear(Box::new(metric)), vec![]);
         let run = start(&rt, scope, false, q);
@@ -210,7 +210,7 @@ fn frontier_rejects_edits_that_predate_its_snapshot_in_both_scopes() {
         let error = commit(&mut rt).unwrap_err();
         assert_eq!(Diagnostic::from(error).code, "stale-budgets");
         assert_untouched(&rt, &edited);
-        assert_eq!(rt.state().revision, revision);
+        assert_eq!(rt.state().revision(), revision);
         // Explicit replacement remains available to callers without a draft.
         run.apply(&mut rt, 1).unwrap();
         assert_ne!(
@@ -336,7 +336,7 @@ fn unknown_fields_versions_and_conflicting_definitions_cannot_change_history() {
         assert!(LinearIndicator::parse(&v.to_string()).is_err(), "{v}");
         assert!(serde_json::from_value::<Indicator>(json!({"linear":v})).is_err());
     }
-    let revision = rt.state().revision;
+    let revision = rt.state().revision();
     let before = rt.state().read_snapshot();
     for change in 0..9 {
         let mut invalid = d.clone();
@@ -390,7 +390,7 @@ fn unknown_fields_versions_and_conflicting_definitions_cannot_change_history() {
         .is_err()
     );
     assert_untouched(&rt, &before);
-    assert_eq!(rt.state().revision, revision);
+    assert_eq!(rt.state().revision(), revision);
 }
 
 #[test]
@@ -416,10 +416,10 @@ fn offline_import_and_conflicting_editor_commits_are_atomic() {
                 .is_err()
             );
         }
-        let revision = rt.state().revision;
+        let revision = rt.state().revision();
         assert!(rt.import_document_value(invalid).is_err());
         assert_eq!(rt.state().read_snapshot().export_document(), doc);
-        assert_eq!(rt.state().revision, revision);
+        assert_eq!(rt.state().revision(), revision);
     }
     let mut unsupported = incoming.clone();
     unsupported["projects"][0]["factories"][0]["budgets"][0]["metric"]["linear"]["version"] =
@@ -447,13 +447,13 @@ fn offline_import_and_conflicting_editor_commits_are_atomic() {
     };
     rt.dispatch(commit(Some(vec![]), vec![b.clone()])).unwrap();
     let current = rt.state().read_snapshot();
-    let revision = rt.state().revision;
+    let revision = rt.state().revision();
     let error = rt
         .dispatch(commit(Some(vec![]), vec![cap(2.)]))
         .unwrap_err();
     assert_eq!(Diagnostic::from(error).code, "stale-budgets");
     assert_untouched(&rt, &current);
-    assert_eq!(rt.state().revision, revision);
+    assert_eq!(rt.state().revision(), revision);
     rt.dispatch(commit(Some(vec![b.clone()]), vec![])).unwrap();
     rt.dispatch(AppMessage::History(HistoryAction::Undo))
         .unwrap();

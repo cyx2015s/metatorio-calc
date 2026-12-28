@@ -235,7 +235,7 @@ impl RuntimeState {
         message: &AppMessage,
     ) -> Result<(), Diagnostic> {
         if message.project() != Some(project)
-            || revision > self.revision
+            || revision > self.session.revision
             || self
                 .world
                 .generation(project, message)

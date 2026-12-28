@@ -168,7 +168,7 @@ fn assert_saved_state(rt: &Runtime, expected: &ReadSnapshot) {
 fn reject(rt: &mut Runtime, msg: AppMessage) {
     let before = rt.state().read_snapshot();
     let history = rt.state().history_status();
-    let dirty = rt.state().dirty_projects.clone();
+    let dirty = rt.state().dirty_projects().clone();
     let version = rt.input_version();
     assert!(
         rt.dispatch(msg.clone()).is_err(),
@@ -178,7 +178,7 @@ fn reject(rt: &mut Runtime, msg: AppMessage) {
     assert!(before.is_current(rt.state()));
     assert_saved_state(rt, &before);
     assert_eq!(rt.state().history_status(), history);
-    assert_eq!(rt.state().dirty_projects, dirty);
+    assert_eq!(rt.state().dirty_projects(), &dirty);
 }
 
 #[test]

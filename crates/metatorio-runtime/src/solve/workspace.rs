@@ -32,6 +32,29 @@ impl Runtime {
         &self.state
     }
 
+    /// Native game proposals retain the exact installation and frozen
+    /// catalog without replaying imports or inheriting any active writer.
+    pub(crate) fn document_branch(&self) -> Self {
+        Self {
+            games: self.games.clone(),
+            state: self.state.document_branch(),
+            contexts: self.contexts.clone(),
+            active_context: self.active_context.clone(),
+            active_generation: self.active_generation,
+            removed_generations: self.removed_generations.clone(),
+            accessibility_epoch: self.input_version().accessibility_epoch.into(),
+            // Do not let a rejected edit populate a cache keyed by the
+            // predecessor's local counters, or inherit its authorization.
+            accessibilities: Default::default(),
+            edit_sessions: Default::default(),
+            session: Default::default(),
+        }
+    }
+
+    pub(crate) fn seal_document_branch(&mut self) {
+        self.state.seal_document_branch();
+    }
+
     /// Mount a prepared document with its history. Keep this host's stores,
     /// active context and inspector registrations. Validate every checkpoint
     /// before retiring the old workspace, even when file IDs coincide.
@@ -60,9 +83,7 @@ impl Runtime {
 
     /// A failed or superseded save must not recreate a closed project.
     pub fn mark_unsaved(&mut self, project: ProjectId) {
-        if self.state.read_project(project).is_some() {
-            self.state.dirty_projects.insert(project);
-        }
+        self.state.mark_unsaved(project);
     }
 
     pub fn undo(&mut self) -> Result<DispatchResult, RuntimeError> {

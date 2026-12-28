@@ -121,7 +121,7 @@ fn no_phantom_output_and_no_preserved_plan_commit_for_invalid_active_rows() {
         let mut rt = runtime(row, true);
         check_error(&mut rt, problem);
         preserve_existing(&mut rt);
-        let before = rt.state().clone();
+        let before = rt.state().checkpoint();
         assert!(
             rt.auto_plan(P, F)
                 .unwrap_err()
@@ -134,7 +134,7 @@ fn no_phantom_output_and_no_preserved_plan_commit_for_invalid_active_rows() {
                 .to_string()
                 .contains(problem)
         );
-        assert_eq!(before, *rt.state());
+        assert_eq!(before, rt.state().checkpoint());
     }
 }
 

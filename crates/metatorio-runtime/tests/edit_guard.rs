@@ -78,7 +78,7 @@ fn temperature(id: u64, value: i32) -> AppMessage {
 }
 
 fn stamps(r: &Runtime) -> (u64, u64, u64) {
-    let reply = r.sync_document(Some(r.state().revision));
+    let reply = r.sync_document(Some(r.state().revision()));
     let versions = reply.solve_generations;
     assert_eq!(versions.factories[2].2, 0);
     let read = |target| r.state().read_scope(P, target).unwrap().solve_version();
@@ -99,11 +99,11 @@ fn stamps(r: &Runtime) -> (u64, u64, u64) {
 }
 
 fn stale(r: &mut Runtime, guard: &EditGuard, action: AppMessage) {
-    let before = r.state().clone();
+    let before = r.state().checkpoint();
     let version = r.input_version();
     let error = r.dispatch_checked(guard, action).unwrap_err();
     assert_eq!(error.code, "stale-edit");
-    assert_eq!(*r.state(), before);
+    assert_eq!(r.state().checkpoint(), before);
     assert_eq!(r.input_version(), version);
 }
 
@@ -548,7 +548,7 @@ fn restored_planning_preferences_retire_both_plans_without_expiring_numeric_resu
         ] {
             let rows = r.state().read_scope(P, scope).unwrap();
             assert_eq!(rows.solve_version(), f.revision);
-            assert_eq!(rows.planning_version(), r.state().revision);
+            assert_eq!(rows.planning_version(), r.state().revision());
             assert_eq!(
                 *rows.setting::<PreserveExistingMechanics>().unwrap(),
                 preserve
@@ -645,7 +645,7 @@ fn offline_edit_versions_are_scoped_to_pins_and_follow_default_only_when_unbound
     let store = || metatorio_data::store::PrototypeStore::load(&json!({})).unwrap();
     let other = ProjectId(8);
     let synchronized = |r: &Runtime| {
-        let sync = r.sync_document(Some(r.state().revision));
+        let sync = r.sync_document(Some(r.state().revision()));
         let wire = serde_json::to_value(&sync).unwrap();
         let read = |p| {
             let loaded = sync.context_generations.iter().find(|(id, _)| *id == p);
@@ -706,7 +706,7 @@ fn offline_edit_versions_are_scoped_to_pins_and_follow_default_only_when_unbound
 fn moving_projects_changes_the_workspace_without_saving_an_unchanged_file() {
     let mut r = fixture();
     let before = r.state().read_snapshot();
-    let dirty = r.state().dirty_projects.clone();
+    let dirty = r.state().dirty_projects().clone();
     let guard = r.edit_guard(P).unwrap();
     let action = AppMessage::Application(ApplicationAction::ReorderProject {
         project: P,
@@ -723,7 +723,7 @@ fn moving_projects_changes_the_workspace_without_saving_an_unchanged_file() {
             "{:?}",
             receipt.commands
         );
-        assert_eq!(r.state().dirty_projects, dirty);
+        assert_eq!(r.state().dirty_projects(), &dirty);
         assert_eq!(
             r.state().project_rows().map(|p| p.id()).collect::<Vec<_>>(),
             order

@@ -180,7 +180,7 @@ fn unchanged_effective_values_only_move_in_the_document() {
             r.mark_saved(P);
             let result = r.dispatch(action).unwrap();
             assert!(result.changed);
-            assert!(r.state().dirty_projects.contains(&P));
+            assert!(r.state().dirty_projects().contains(&P));
             assert!(result.commands.contains(&RuntimeCommand::Persist {
                 project: P,
                 path: None

@@ -62,13 +62,13 @@ fn unchanged(s: &mut RuntimeState, scope: AnalysisScope, action: CleanupAction, 
     let first = before.scope(P, scope).unwrap().row_entity(0).unwrap();
     let enabled = before.world().get::<state::Enabled>(first).unwrap();
     let status = s.history_status();
-    let dirty = s.dirty_projects.clone();
-    let revision = s.revision;
+    let dirty = s.session.dirty_projects.clone();
+    let revision = s.session.revision;
     let outcome = run(s, scope, action, rates);
     assert!(!outcome.changed, "{scope:?} {action:?}");
     assert!(outcome.commands.is_empty());
-    assert_eq!(s.dirty_projects, dirty);
-    assert_eq!(s.revision, revision);
+    assert_eq!(s.session.dirty_projects, dirty);
+    assert_eq!(s.session.revision, revision);
     assert_eq!(s.history_status(), status);
     assert!(before.is_current(s));
     assert!(std::ptr::eq(
@@ -195,13 +195,13 @@ fn universe_cleanup_is_one_undoable_commit_and_keeps_tiny_support() {
     })
     .unwrap();
     let before = offline.read_snapshot();
-    let revision = offline.revision;
+    let revision = offline.session.revision;
     let scope = AnalysisScope::Universe(U);
     let used = HashMap::from([(MechanicId(20), 1e-12)]);
     offline
         .apply_cleanup_retaining(P, scope, CleanupAction::RemoveUnused, &used, &[], None)
         .unwrap();
-    assert_eq!(offline.revision, revision + 1);
+    assert_eq!(offline.session.revision, revision + 1);
     let rows = offline.read_scope(P, scope).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows.row_id(0), Some(MechanicId(20)));

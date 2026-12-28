@@ -252,7 +252,7 @@ fn timed(store: &PrototypeStore, mode: PlanMode) -> (f64, usize) {
     let result = rt.solve_universe(P, U).unwrap();
     let elapsed = start.elapsed();
     let cost = verify(&rt, &result, 2);
-    assert_eq!(rt.state().revision, 1);
+    assert_eq!(rt.state().revision(), 1);
     eprintln!(
         "{label}: prepare={prepared:?} plan={:?} publish+solve={:?} total={elapsed:?} \
          first_matrix={first_cols}x{constraints} (cols x rows) final_cols={columns} added={} \

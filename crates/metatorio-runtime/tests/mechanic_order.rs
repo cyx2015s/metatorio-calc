@@ -86,18 +86,18 @@ fn whole_order_is_one_guarded_edit_without_solve_or_row_changes() {
         let guard = rt.edit_guard(P).unwrap();
         // Prime the frozen export so failure to invalidate it is observable.
         let original = rt.state().export_project(P).unwrap();
-        let before = rt.state().clone();
+        let before = rt.state().checkpoint();
         let noop = rt
             .dispatch_checked(&guard, order(target, &ORIGINAL))
             .unwrap();
         assert!(!noop.changed && noop.commands.is_empty());
-        assert_eq!(*rt.state(), before);
+        assert_eq!(rt.state().checkpoint(), before);
 
         let edit = rt.dispatch_checked(&guard, order(target, &MOVED)).unwrap();
         assert_persist_only(&edit);
         assert_eq!(edit.revision, noop.revision + 1);
         assert!(edit.history.can_undo && !edit.history.can_redo);
-        assert!(rt.state().dirty_projects.contains(&P));
+        assert!(rt.state().dirty_projects().contains(&P));
         assert_order(&rt, &original, Some(target));
         rt.check_edit(&guard, &order(sibling, &MOVED)).unwrap();
 
@@ -107,12 +107,12 @@ fn whole_order_is_one_guarded_edit_without_solve_or_row_changes() {
         assert_order(&rt, &original, None);
 
         // The visible permutation is back to the guard's original value (ABA).
-        let restored = rt.state().clone();
+        let restored = rt.state().checkpoint();
         let error = rt
             .dispatch_checked(&guard, order(target, &MOVED))
             .unwrap_err();
         assert_eq!(error.code, "stale-edit");
-        assert_eq!(*rt.state(), restored);
+        assert_eq!(rt.state().checkpoint(), restored);
         let redo = rt.redo().unwrap();
         assert_persist_only(&redo);
         assert!(redo.history.can_undo && !redo.history.can_redo);
@@ -135,11 +135,11 @@ fn partial_repeated_foreign_and_ambiguous_ids_are_atomic_errors() {
         ] {
             let mut rt = fixture(first);
             let guard = rt.edit_guard(P).unwrap();
-            let before = rt.state().clone();
+            let before = rt.state().checkpoint();
             let version = rt.input_version();
             let error = rt.dispatch_checked(&guard, order(target, ids)).unwrap_err();
             assert_ne!(error.code, "stale-edit");
-            assert_eq!(*rt.state(), before);
+            assert_eq!(rt.state().checkpoint(), before);
             assert_eq!(rt.input_version(), version);
         }
     }

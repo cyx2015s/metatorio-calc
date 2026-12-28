@@ -74,7 +74,7 @@ fn duplicate_add_reuses_id_preserves_price_and_does_not_consume_an_id_or_history
         .unwrap()
         .created
         .external_inputs[0];
-    state.dirty_projects.clear();
+    state.mark_saved(P);
     let before = state.read_snapshot();
     for (message, id, penalty) in [
         (add(DualVar::Heat, 7.0), factory, 7.0),
@@ -96,7 +96,7 @@ fn duplicate_add_reuses_id_preserves_price_and_does_not_consume_an_id_or_history
         assert_eq!((row.id, row.penalty), (id, penalty));
         assert!(before.is_current(&state));
         assert_prices(&state, &before);
-        assert!(state.dirty_projects.is_empty());
+        assert!(state.dirty_projects().is_empty());
     }
     let next = state.dispatch(add(DualVar::heat_at(165.0), 1.0)).unwrap();
     assert_eq!(next.created.external_inputs[0].0, universe.0 + 1);
@@ -507,13 +507,13 @@ fn price_permutation_requires_each_current_id_exactly_once_before_writing() {
             (12, &[12, 12, 13, 14]), // Legacy ambiguous IDs, even in unchanged order.
         ] {
             let mut rt = prices_for_order(first);
-            let before = rt.state().clone();
+            let before = rt.state().checkpoint();
             let guard = rt.edit_guard(P).unwrap();
             let err = rt
                 .dispatch_checked(&guard, price_order(scope, ids))
                 .unwrap_err();
             assert_ne!(err.code, "stale-edit");
-            assert_eq!(*rt.state(), before);
+            assert_eq!(rt.state().checkpoint(), before);
         }
     }
 }

@@ -132,12 +132,12 @@ fn expression_flows_are_unique_per_equation_even_offline() {
             })
         };
         let reject = |state: &mut RuntimeState, edit| {
-            let before = state.clone();
+            let before = state.checkpoint();
             assert_eq!(
                 state.dispatch(edit).unwrap_err(),
                 RuntimeError::DuplicateExpressionFlow
             );
-            assert_eq!(*state, before);
+            assert_eq!(state.checkpoint(), before);
         };
         let mut duplicates = flows.to_vec();
         duplicates.push(flows[0].clone());
@@ -418,7 +418,7 @@ fn every_insertion_path_rejects_nonfinite_values_without_publishing() {
             state.dispatch(message),
             Err(RuntimeError::InvalidValue(_))
         ));
-        assert_eq!(state.revision, 1);
+        assert_eq!(state.revision(), 1);
         assert!(before.is_current(&state));
         for scope in [FACTORY, UNIVERSE] {
             let view = state.read_scope(P, scope).unwrap();

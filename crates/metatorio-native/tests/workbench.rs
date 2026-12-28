@@ -281,7 +281,7 @@ fn temperature_drafts_are_local_and_never_overwrite_a_concurrent_edit() {
     ui.type_in("15", "-");
     ui.click("应用");
     assert!(ui.editor.has_draft() && ui.action.is_none());
-    assert_eq!(r.state().revision, 0);
+    assert_eq!(r.state().revision(), 0);
     ui.type_in("-", "23");
     ui.editor.scroll_to(90);
     ui.events(vec![]);
@@ -327,7 +327,7 @@ fn replacing_a_workspace_at_the_same_revision_rebuilds_filtered_indices() {
     runtime
         .replace_workspace(RuntimeState::new(scenario::document(3)).unwrap())
         .unwrap();
-    assert_eq!(ui.view.version.revision, runtime.state().revision);
+    assert_eq!(ui.view.version.revision, runtime.state().revision());
     ui.view = View::capture(&runtime);
     ui.events(vec![]);
     assert_eq!(ui.editor.match_count(), 2);
@@ -446,7 +446,7 @@ fn a_busy_runtime_keeps_search_interactive_and_defers_receipts_until_the_new_fra
     let worker = std::thread::spawn(move || {
         host.state()
             .try_read(|runtime| {
-                ready.send(runtime.state().revision).unwrap();
+                ready.send(runtime.state().revision()).unwrap();
                 wait.recv_timeout(Duration::from_secs(10)).unwrap();
             })
             .unwrap()

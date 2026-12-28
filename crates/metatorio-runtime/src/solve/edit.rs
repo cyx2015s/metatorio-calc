@@ -65,7 +65,7 @@ impl Runtime {
     /// Undo and redo depend on the entire history, including changes in other
     /// projects. The last project may already be gone.
     pub fn check_history_cursor(&self, session: &str, revision: u64) -> Result<(), Diagnostic> {
-        if self.state.revision != revision || self.workspace_id().wire_session() != session {
+        if self.state.revision() != revision || self.workspace_id().wire_session() != session {
             return Err(Diagnostic::new(
                 "stale-edit",
                 "撤销或重做记录已更改，请核对最新记录后重试",
@@ -80,7 +80,7 @@ impl Runtime {
         Ok(EditGuard {
             session: self.workspace_id().wire_session(),
             project,
-            revision: self.state.revision,
+            revision: self.state.revision(),
             context_generation: self.edit_generation(binding),
         })
     }

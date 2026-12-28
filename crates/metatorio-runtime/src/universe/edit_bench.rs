@@ -152,7 +152,7 @@ fn edit(rt: &mut Runtime, amount: f64, target: &LocatedDualVar) -> (f64, Duratio
         assert!(receipt.changed);
         rt.solve_universe(P, U).unwrap()
     });
-    assert_eq!(result.revision, rt.state().revision);
+    assert_eq!(result.revision, rt.state().revision());
     assert_eq!(result.report.solver, LpSolver::Highs);
     let UniverseSolveStatus::Solved { cost, flows, .. } = result.status else {
         panic!("runtime failed at {amount}: {:?}", result.status)

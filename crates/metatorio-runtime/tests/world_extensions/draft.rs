@@ -158,10 +158,10 @@ fn publishing_a_staged_graph_rekeys_only_that_graph_and_replays_once() {
         assert_eq!(table.target_id(0), Some(ids.targets[0]));
         assert_eq!(table.expression_id(0), Some(ids.target_expressions[0]));
         assert_eq!(table.term_id(0, 0), Some(ids.target_terms[0]));
-        assert_eq!(table.inputs_version(), rt.state().revision);
+        assert_eq!(table.inputs_version(), rt.state().revision());
         assert_eq!(
             table.mechanic_version(ids.mechanics[0]),
-            Some(rt.state().revision)
+            Some(rt.state().revision())
         );
         let frozen = rt.solve_snapshot_inputs(p, f).unwrap();
         assert_eq!(frozen.frame().mechanics[0].id, ids.mechanics[0]);
@@ -221,24 +221,24 @@ fn a_draft_belongs_to_one_host_installation_and_workspace() {
     let source = rt.context_arc(P).unwrap();
     rt.install_games(metatorio_runtime::factorio::bundled());
     rt.install_games(original);
-    assert_eq!(inputs.revision, rt.state().revision);
+    assert_eq!(inputs.revision, rt.state().revision());
     assert!(std::sync::Arc::ptr_eq(&source, &rt.context_arc(P).unwrap()));
-    let before = rt.state().clone();
+    let before = rt.state().checkpoint();
     assert!(
         pending.publish(&mut rt).is_err(),
         "A → B → A kept the original store"
     );
-    assert_eq!(rt.state(), &before);
+    assert_eq!(rt.state().checkpoint(), before);
 
     let pending = draft(&rt);
     let replacement = rt.state().clone();
     rt.replace_workspace(replacement).unwrap();
-    let before = rt.state().clone();
+    let before = rt.state().checkpoint();
     assert!(
         pending.publish(&mut rt).is_err(),
         "identical replacement workspace"
     );
-    assert_eq!(rt.state(), &before);
+    assert_eq!(rt.state().checkpoint(), before);
 }
 
 #[test]

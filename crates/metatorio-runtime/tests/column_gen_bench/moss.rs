@@ -173,12 +173,12 @@ fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
             let mut rt = Runtime::from_document(doc.clone()).unwrap();
             mode.install(&mut rt);
             rt.install_context("bench".into(), store.clone());
-            let revision = rt.state().revision;
+            let revision = rt.state().revision();
             let error = rt
                 .auto_plan(ProjectId(1), FactoryId(2))
                 .unwrap_err()
                 .to_string();
-            assert_eq!(rt.state().revision, revision);
+            assert_eq!(rt.state().revision(), revision);
             let snap = rt
                 .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
                 .unwrap();

@@ -299,7 +299,7 @@ impl Editor {
                                     }
                                 }
                             });
-                            if state.dirty_projects.contains(&project) {
+                            if state.dirty_projects().contains(&project) {
                                 ui.colored_label(WARN, "更改尚未保存");
                             }
                         }

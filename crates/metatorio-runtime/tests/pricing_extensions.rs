@@ -237,7 +237,7 @@ fn candidate_service_is_optional_and_captured_per_snapshot() {
     let frozen = rt.solve_snapshot_inputs(P, F).unwrap();
     let frozen_u = rt.universe_snapshot_inputs(P, U).unwrap();
     let previous = rt.games().clone();
-    let revision = rt.state().revision;
+    let revision = rt.state().revision();
     rt.install_games(factorio::bundled());
     let rows = factory_candidates(&frozen).unwrap();
     assert!(
@@ -251,7 +251,7 @@ fn candidate_service_is_optional_and_captured_per_snapshot() {
     rt.install_games(previous);
     assert!(frozen.publish(&mut rt, plan).is_err());
     assert!(frozen_u.publish(&mut rt, plan_u).is_err());
-    assert_eq!(rt.state().revision, revision);
+    assert_eq!(rt.state().revision(), revision);
     rt.install_games(factorio::bundled());
     verify(&mut rt, "line", 2.);
     let mut games = rt.games().clone();
@@ -259,10 +259,10 @@ fn candidate_service_is_optional_and_captured_per_snapshot() {
         .set_preference("factorio", "candidates", Preference::Disabled)
         .unwrap();
     rt.install_games(games);
-    let version = rt.state().revision;
+    let version = rt.state().revision();
     assert!(rt.auto_plan(P, F).is_err());
     assert!(rt.auto_plan_universe(P, U).is_err());
-    assert_eq!(rt.state().revision, version);
+    assert_eq!(rt.state().revision(), version);
     assert!(matches!(
         rt.solve_factory(P, F).unwrap().status,
         SolveStatus::Solved { .. }
@@ -296,14 +296,14 @@ fn absence_allows_complete_planning_but_invalid_pricer_output_is_never_success()
     }
     let mut games = custom(Arc::new(Broken));
     let mut rt = fixture(games.clone(), true, false);
-    let version = rt.state().revision;
+    let version = rt.state().revision();
     for reason in [
         rt.auto_plan(P, F).unwrap_err(),
         rt.auto_plan_universe(P, U).unwrap_err(),
     ] {
         assert!(reason.to_string().contains("定价未完成"), "{reason:?}");
     }
-    assert_eq!(rt.state().revision, version);
+    assert_eq!(rt.state().revision(), version);
     games
         .set_preference("factorio", "pricing", Preference::Disabled)
         .unwrap();
@@ -350,14 +350,14 @@ fn incomplete_scans_do_not_certify_optimality_or_infeasibility() {
         use FalseCertificate::*;
         for strategy in [Unscanned, IgnoreImprovement, GuessNoImprovements, Partial] {
             let mut rt = fixture(custom(Arc::new(strategy)), cap, false);
-            let revision = rt.state().revision;
+            let revision = rt.state().revision();
             for reason in [
                 rt.auto_plan(P, F).unwrap_err(),
                 rt.auto_plan_universe(P, U).unwrap_err(),
             ] {
                 assert!(reason.to_string().contains("定价未完成"), "{reason:?}");
             }
-            assert_eq!(rt.state().revision, revision);
+            assert_eq!(rt.state().revision(), revision);
         }
     }
 }

@@ -19,8 +19,9 @@ impl RuntimeState {
     pub(super) fn transaction(&mut self) -> Edit<'_> {
         Edit {
             world: self.world.clone(),
-            ids: self.ids.clone(),
+            ids: self.session.ids.clone(),
             rev: self
+                .session
                 .revision
                 .checked_add(1)
                 .expect("session revision exhausted"),
@@ -48,12 +49,12 @@ impl<'a> Edit<'a> {
             .history
             .record(&self.world, delta, self.focus, label, self.rev);
         state.world = self.world;
-        state.ids = self.ids;
-        state.revision = self.rev;
+        state.session.ids = self.ids;
+        state.session.revision = self.rev;
         if let Some(id) = self.closed {
-            state.dirty_projects.remove(&id);
+            state.session.dirty_projects.remove(&id);
         }
-        state.import_notices.extend(self.notices);
+        state.session.import_notices.extend(self.notices);
         state
     }
 }

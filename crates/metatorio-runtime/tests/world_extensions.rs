@@ -81,7 +81,7 @@ fn metadata_is_undoable_without_dirtying_files_or_invalidating_solve() {
     assert!(r.changed && r.commands.is_empty());
     assert_eq!(r.history.undo_label.as_deref(), Some("添加标注"));
     assert_eq!(versions(&s.read_snapshot()), versions(&stale));
-    assert!(s.dirty_projects.is_empty());
+    assert!(s.dirty_projects().is_empty());
     assert_eq!(s.read_snapshot().export_document(), stale.export_document());
     assert!(stale.world().get::<Caption>(m).is_none());
     assert!(
@@ -92,12 +92,12 @@ fn metadata_is_undoable_without_dirtying_files_or_invalidating_solve() {
     let annotated = s.read_snapshot();
     let rev = annotated.revision();
     assert!(!annotate(&mut s).changed);
-    assert_eq!(s.revision, rev);
+    assert_eq!(s.revision(), rev);
     assert!(s.undo().unwrap().commands.is_empty());
     assert!(s.world().get::<Caption>(m).is_none());
-    assert!(s.dirty_projects.is_empty());
+    assert!(s.dirty_projects().is_empty());
     assert!(s.redo().unwrap().commands.is_empty());
-    assert!(s.dirty_projects.is_empty());
+    assert!(s.dirty_projects().is_empty());
     verify(&s);
     assert!(!annotated.is_current(&s));
     let reader = std::thread::spawn(move || {
@@ -222,7 +222,7 @@ fn a_real_component_change_survives_reversions_on_other_types_and_entities() {
         })
         .unwrap();
     assert!(result.changed && result.commands.is_empty());
-    assert_eq!(s.revision, before.revision() + 1);
+    assert_eq!(s.revision(), before.revision() + 1);
     assert_eq!(s.world().get::<Caption>(f).unwrap().0, "factory");
     verify(&s);
     s.undo().unwrap();
@@ -244,7 +244,7 @@ fn a_failed_batch_drops_real_writes_and_preserves_redo_and_pinned_frames() {
     s.undo().unwrap();
     let before = s.read_snapshot();
     let history = s.history_status();
-    let dirty = s.dirty_projects.clone();
+    let dirty = s.dirty_projects().clone();
     let exported = before.export_document();
     assert!(history.can_redo);
     for cancel in [false, true] {
@@ -260,7 +260,7 @@ fn a_failed_batch_drops_real_writes_and_preserves_redo_and_pinned_frames() {
         assert!(result.is_err());
         assert!(before.is_current(&s));
         assert_eq!(s.history_status(), history);
-        assert_eq!(s.dirty_projects, dirty);
+        assert_eq!(s.dirty_projects(), &dirty);
         assert_eq!(s.read_snapshot().export_document(), exported);
         assert!(std::ptr::eq(
             before.world().get::<Caption>(m).unwrap(),
@@ -408,6 +408,79 @@ fn old_display_flags_and_migrated_preferences_do_not_enter_frozen_environments()
     s.redo().unwrap();
     check(&s, copy);
     check(&s.clone(), copy);
+}
+
+#[test]
+fn checkpoints_observe_private_components_and_redo_without_invoking_plugin_code() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static MAY_REMAP: AtomicBool = AtomicBool::new(true);
+    #[derive(Clone, PartialEq)]
+    struct Note(u8);
+    impl SessionComponent for Note {
+        fn remap(&self, _: &EntityMap) -> Option<Self> {
+            assert!(
+                MAY_REMAP.load(Ordering::SeqCst),
+                "checking rollback must not invoke a component remapper"
+            );
+            None
+        }
+    }
+    let mut a = session();
+    let mut b = a.clone();
+    for (state, n) in [(&mut a, 1), (&mut b, 2)] {
+        let p = state.project_entity(P).unwrap();
+        state
+            .edit_components(&state.read_snapshot(), "note", |batch| {
+                batch.set(p, Note(n))
+            })
+            .unwrap();
+    }
+    assert_eq!(
+        a.read_snapshot().export_document(),
+        b.read_snapshot().export_document()
+    );
+    assert_ne!(a.checkpoint(), b.checkpoint());
+    let active = a.checkpoint();
+    MAY_REMAP.store(false, Ordering::SeqCst);
+    assert_eq!(a.checkpoint(), active);
+    MAY_REMAP.store(true, Ordering::SeqCst);
+    a.undo().unwrap();
+    b.undo().unwrap();
+    assert_eq!(
+        a.read_snapshot().export_document(),
+        b.read_snapshot().export_document()
+    );
+    assert_ne!(a.checkpoint(), b.checkpoint());
+    let base = a.read_snapshot();
+    let p = a.project_entity(P).unwrap();
+    let undo = a.checkpoint();
+    let err = a.edit_components(&base, "aborted", |batch| {
+        batch.set(p, Note(9))?;
+        Err(RuntimeError::InvalidOperation("rollback".into()))
+    });
+    assert!(err.is_err());
+    assert_eq!(a.checkpoint(), undo);
+    let noop = a
+        .edit_components(&base, "reverted", |batch| {
+            batch.set(p, Note(10))?;
+            batch.remove::<Note>(p)
+        })
+        .unwrap();
+    assert!(!noop.changed);
+    assert_eq!(a.checkpoint(), undo);
+    for (s, n) in [(&mut a, 1), (&mut b, 2)] {
+        s.redo().unwrap();
+        let p = s.project_entity(P).unwrap();
+        assert_eq!(s.world().get::<Note>(p).unwrap().0, n);
+    }
+    let applied = a.checkpoint();
+    let copy = a.clone();
+    assert_ne!(
+        copy.checkpoint(),
+        applied,
+        "an independent workspace cannot preserve entity authority"
+    );
+    assert_eq!(a.checkpoint(), applied);
 }
 
 #[test]

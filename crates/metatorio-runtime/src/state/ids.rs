@@ -143,7 +143,7 @@ impl RuntimeState {
     /// Reserve an address for a pending import. Reservations outlive undo
     /// and are deliberately independent of transient World handles.
     pub fn allocate_id<T: From<u64>>(&mut self) -> T {
-        self.ids.allocate()
+        self.session.ids.allocate()
     }
 
     /// The egui file format contains exactly one project. Record any
@@ -160,7 +160,11 @@ impl RuntimeState {
         self.import_projects(document)?;
         if !notices.is_empty() {
             let id = self.world.project_ids().nth(index).expect("legacy import");
-            self.import_notices.entry(id).or_default().extend(notices);
+            self.session
+                .import_notices
+                .entry(id)
+                .or_default()
+                .extend(notices);
         }
         Ok(())
     }
@@ -308,7 +312,7 @@ mod tests {
             u64::MAX,
         ];
         for next in [9, SPARSE, SPARSE + 3] {
-            assert_eq!(state.ids.next, next);
+            assert_eq!(state.session.ids.next, next);
             for a in values {
                 for b in values {
                     let expected: HashSet<_> = [a, b]
@@ -325,7 +329,7 @@ mod tests {
             }
             match next {
                 9 => {
-                    state.ids.reserve(once(SPARSE - 1));
+                    state.session.ids.reserve(once(SPARSE - 1));
                 }
                 SPARSE => assert_eq!(state.allocate_id::<u64>(), SPARSE + 2),
                 _ => {}
@@ -350,7 +354,7 @@ mod tests {
             ..Default::default()
         };
         let mut state = RuntimeState::default();
-        let before = state.clone();
+        let before = state.checkpoint();
         let mut host = crate::Runtime::new();
         host.install_context(
             "game".into(),
@@ -378,13 +382,13 @@ mod tests {
             })
             .is_err()
         );
-        assert_eq!(state, before);
+        assert_eq!(state.checkpoint(), before);
         let legacy = AppDocument {
             projects: vec![project],
             ..Default::default()
         };
         let notice = crate::Diagnostic::new("migration", "old");
         assert!(state.import_legacy(legacy, vec![notice]).is_err());
-        assert_eq!(state, before);
+        assert_eq!(state.checkpoint(), before);
     }
 }

@@ -97,7 +97,7 @@ fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
                 Factory(_) => document(&clean, &row),
                 Universe(_) => document(&row, &clean),
             };
-            let revision = rt.state().revision;
+            let revision = rt.state().revision();
             let owner = rt.state().read_scope(P, scope).unwrap();
             let id = owner.row_id(0).unwrap();
             let request = edit(scope, select("new-generator"));
@@ -110,10 +110,10 @@ fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
             assert_eq!(burner.fluid.unwrap(), "");
             assert_eq!(burner.input, Some(&None));
             assert_eq!(rt.state().read_snapshot().export_document(), expected);
-            assert_eq!(rt.state().revision, revision + 1);
-            let switched = rt.state().clone();
+            assert_eq!(rt.state().revision(), revision + 1);
+            let switched = rt.state().checkpoint();
             assert!(!rt.dispatch(request).unwrap().changed);
-            assert_eq!(*rt.state(), switched);
+            assert_eq!(rt.state().checkpoint(), switched);
             for bad in [
                 MechanicAction::SetFluid("steam".into()),
                 MechanicAction::SetTemperature(TemperatureEdit::Input(None)),
@@ -122,7 +122,7 @@ fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
                 select("assembler"),
             ] {
                 assert!(rt.dispatch(edit(scope, bad)).is_err());
-                assert_eq!(*rt.state(), switched);
+                assert_eq!(rt.state().checkpoint(), switched);
             }
             rt.dispatch(AppMessage::History(HistoryAction::Undo))
                 .unwrap();
@@ -173,7 +173,7 @@ fn offline_state_cannot_infer_that_a_new_machine_name_removes_the_inlet() {
 #[test]
 fn a_whole_row_and_a_saved_row_cannot_downgrade_a_missing_quality_to_normal() {
     let mut rt = runtime("new-generator", "", None);
-    let before = rt.state().clone();
+    let before = rt.state().checkpoint();
     let row = json!({"type":"generator","generator":IdWithQuality::new("new-generator", "rare")});
     let edit = AppMessage::edit(
         P,
@@ -188,7 +188,7 @@ fn a_whole_row_and_a_saved_row_cannot_downgrade_a_missing_quality_to_normal() {
         }),
     );
     assert!(rt.dispatch(edit).unwrap_err().to_string().contains("rare"));
-    assert_eq!(*rt.state(), before);
+    assert_eq!(rt.state().checkpoint(), before);
     let normal = json!({"type":"generator","generator":IdWithQuality::from("new-generator")});
     let rt = runtime_with_rows(&row, &normal);
     let review = rt
@@ -229,7 +229,7 @@ fn another_entity_is_rejected_in_saved_and_replacement_generators() {
             .contains("assembler")
     );
     let mut rt = runtime("new-generator", "", None);
-    let before = rt.state().clone();
+    let before = rt.state().checkpoint();
     let edit = AppMessage::edit(
         P,
         U,
@@ -245,7 +245,7 @@ fn another_entity_is_rejected_in_saved_and_replacement_generators() {
             .to_string()
             .contains("assembler")
     );
-    assert_eq!(*rt.state(), before);
+    assert_eq!(rt.state().checkpoint(), before);
 }
 
 #[test]

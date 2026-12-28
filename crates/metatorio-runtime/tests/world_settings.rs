@@ -602,10 +602,10 @@ fn foreign_settings_are_rejected_before_an_import_starts() {
         let mut state = RuntimeState::new(initial.clone()).unwrap();
         state.import_projects(initial.clone()).unwrap();
         state.undo().unwrap();
-        let before = state.clone();
+        let before = state.checkpoint();
         let snapshot = state.read_snapshot();
         accepts_error(state.import_projects(batch).unwrap_err());
-        assert_eq!(state, before);
+        assert_eq!(state.checkpoint(), before);
         assert!(snapshot.is_current(&state));
         let owner = snapshot.project(ProjectId(1)).unwrap().entity();
         assert_eq!(state.read_project(ProjectId(1)).unwrap().entity(), owner);
@@ -703,7 +703,7 @@ fn offline_list_commands_obey_the_same_checks_before_changing_history() {
         })
         .unwrap();
     state.undo().unwrap();
-    let before = state.clone();
+    let before = state.checkpoint();
     let view = state.read_snapshot();
     let mut plan = metatorio_runtime::AutoBeaconPlan::default();
     plan.module_config
@@ -740,7 +740,7 @@ fn offline_list_commands_obey_the_same_checks_before_changing_history() {
                 .is_err()
         );
     }
-    assert_eq!(state, before);
+    assert_eq!(state.checkpoint(), before);
     assert!(view.is_current(&state));
     let held = view.project(project).unwrap();
     let live = state.read_project(project).unwrap();

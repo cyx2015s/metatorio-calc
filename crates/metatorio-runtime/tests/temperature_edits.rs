@@ -77,12 +77,12 @@ fn assert_rows(state: &RuntimeState, expected: &ReadSnapshot) {
 fn reject(runtime: &mut Runtime, message: AppMessage) {
     let before = runtime.state().read_snapshot();
     let history = runtime.state().history_status();
-    let dirty = runtime.state().dirty_projects.clone();
+    let dirty = runtime.state().dirty_projects().clone();
     assert!(runtime.dispatch(message).is_err());
     assert!(before.is_current(runtime.state()));
     assert_rows(runtime.state(), &before);
     assert_eq!(runtime.state().history_status(), history);
-    assert_eq!(runtime.state().dirty_projects, dirty);
+    assert_eq!(runtime.state().dirty_projects(), &dirty);
 }
 
 #[test]

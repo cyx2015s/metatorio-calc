@@ -229,7 +229,7 @@ impl Runtime {
 
     /// The caller has verified the current revision was successfully saved.
     pub fn mark_saved(&mut self, project: ProjectId) {
-        self.state.dirty_projects.remove(&project);
+        self.state.mark_saved(project);
     }
 }
 

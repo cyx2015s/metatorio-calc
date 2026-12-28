@@ -260,7 +260,7 @@ impl PreviewRequest {
             ensure_context_for_project_offlock(state, self.project).await?;
         }
         with_runtime(state, |runtime| {
-            if self.revision > runtime.state().revision
+            if self.revision > runtime.state().revision()
                 || self.session != runtime.workspace_id().wire_session()
                 || self
                     .context_generation
@@ -558,7 +558,7 @@ pub(crate) fn request(
         session: r.workspace_id().wire_session(),
         project,
         scope: scope.into(),
-        revision: r.state().revision,
+        revision: r.state().revision(),
         context_generation: r.context_generation(project),
     }
 }

@@ -245,7 +245,7 @@ fn localize_still_validates_a_repairable_legacy_default_atomically() {
 #[test]
 fn local_fields_are_atomic_and_cannot_smuggle_project_commands() {
     let mut r = setup();
-    let initial = r.state().clone();
+    let initial = r.state().checkpoint();
     for failure in [
         edit(A, ProjectAction::SetContext { context: None }),
         edit(
@@ -278,7 +278,7 @@ fn local_fields_are_atomic_and_cannot_smuggle_project_commands() {
         edit(Scope::Universe(UniverseId(2)), tech(10)),
     ] {
         assert!(r.dispatch(failure).is_err());
-        assert_eq!(*r.state(), initial);
+        assert_eq!(r.state().checkpoint(), initial);
     }
     let guard = r.edit_guard(P).unwrap();
     r.dispatch_checked(&guard, edit(A, tech(3))).unwrap();
@@ -300,7 +300,7 @@ fn direct_writes_preserve_scope_validation_and_cannot_bypass_list_commands() {
         const DEFINITION: settings::Definition<bool> = fields::AllAccessible::DEFINITION;
     }
     let mut r = setup();
-    let before = r.state().clone();
+    let before = r.state().checkpoint();
     for bad in [
         ProjectAction::replace::<fields::QualityLimit>(Some("unknown".into())),
         ProjectAction::replace::<fields::MajorQuality>("unknown".into()),
@@ -314,7 +314,7 @@ fn direct_writes_preserve_scope_validation_and_cannot_bypass_list_commands() {
     ] {
         for msg in [project(bad.clone()), edit(A, bad.clone()), edit(U, bad)] {
             assert!(r.dispatch(msg).is_err());
-            assert_eq!(*r.state(), before);
+            assert_eq!(r.state().checkpoint(), before);
         }
     }
 }
@@ -323,6 +323,29 @@ fn direct_writes_preserve_scope_validation_and_cannot_bypass_list_commands() {
 fn old_commands_and_field_writes_commit_the_same_state_including_undo_and_accessibility() {
     let mut old = setup();
     let mut new = setup();
+    let compare = |old: &Runtime, new: &Runtime| {
+        let a = old.state();
+        let b = new.state();
+        assert_eq!(
+            a.read_snapshot().export_document(),
+            b.read_snapshot().export_document()
+        );
+        assert_eq!(a.revision(), b.revision());
+        assert_eq!(a.dirty_projects(), b.dirty_projects());
+        assert_eq!(a.history_status(), b.history_status());
+        assert_eq!(a.project_revision(P), b.project_revision(P));
+        for key in [A, B, U] {
+            let stamps = |s: &RuntimeState| {
+                let scope = s.read_scope(P, key).unwrap();
+                (
+                    scope.inputs_version(),
+                    scope.planning_version(),
+                    scope.solve_version(),
+                )
+            };
+            assert_eq!(stamps(a), stamps(b));
+        }
+    };
     let ore = Accessible::Item("ore".into());
     for r in [&mut old, &mut new] {
         r.dispatch(project(ProjectAction::AddMilestone {
@@ -379,13 +402,13 @@ fn old_commands_and_field_writes_commit_the_same_state_including_undo_and_access
         };
         let expected = run(&mut old, legacy);
         assert_eq!(run(&mut new, json!({"set-value":change})), expected);
-        assert_eq!(old.state(), new.state());
+        compare(&old, &new);
         assert!(new.project_accessibility(P).unwrap().is_accessible(&ore));
         if expected.changed {
             assert_eq!(old.undo().unwrap(), new.undo().unwrap());
-            assert_eq!(old.state(), new.state());
+            compare(&old, &new);
             assert_eq!(old.redo().unwrap(), new.redo().unwrap());
-            assert_eq!(old.state(), new.state());
+            compare(&old, &new);
         }
     }
     assert!(
@@ -629,10 +652,10 @@ fn detached_quality_limits_bound_only_their_own_requirements() {
     let receipt = r.dispatch(edit(A, major("legendary"))).unwrap();
     assert_eq!(requests(&receipt), [A]);
     assert_eq!(ceiling(&r), [2, 1, 0]);
-    let unchanged = r.state().clone();
+    let unchanged = r.state().checkpoint();
     let constrained = r.dispatch(edit(A, limit("rare"))).unwrap();
     assert!(!constrained.changed);
-    assert_eq!(*r.state(), unchanged);
+    assert_eq!(r.state().checkpoint(), unchanged);
     r.dispatch(project(major("rare"))).unwrap();
     assert_eq!(ceiling(&r), [2, 1, 1]);
     r.dispatch(edit(U, ProjectAction::SetAllAccessible { enabled: true }))
@@ -738,14 +761,14 @@ fn unmasking_a_field_observes_only_the_default_it_is_about_to_read_even_after_un
         r.dispatch(project(tech(7))).unwrap();
         let restore = inherit(target, &fields[..1]);
         let check = |r: &mut Runtime| {
-            let snapshot = r.state().clone();
+            let snapshot = r.state().checkpoint();
             assert_eq!(
                 r.dispatch_checked(&before, restore.clone())
                     .unwrap_err()
                     .code,
                 "stale-edit"
             );
-            assert_eq!(*r.state(), snapshot);
+            assert_eq!(r.state().checkpoint(), snapshot);
         };
         check(&mut r);
         r.undo().unwrap();

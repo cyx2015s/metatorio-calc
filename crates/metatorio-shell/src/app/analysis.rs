@@ -592,7 +592,7 @@ mod tests {
             runtime.state().read_snapshot().export_document(),
             before.export_document()
         );
-        assert_eq!(runtime.state().revision, before.revision());
+        assert_eq!(runtime.state().revision(), before.revision());
     }
 
     #[test]

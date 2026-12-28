@@ -89,10 +89,10 @@ impl Planner for Indices {
 fn invalid_duplicate_and_infeasible_subsets_are_rejected_before_mutation() {
     for indices in [vec![], vec![0, 0], vec![usize::MAX]] {
         let mut rt = fixture(planner(Indices(indices)), true, false);
-        let revision = rt.state().revision;
+        let revision = rt.state().revision();
         assert!(rt.auto_plan(P, F).is_err());
         assert!(rt.auto_plan_universe(P, U).is_err());
-        assert_eq!(rt.state().revision, revision);
+        assert_eq!(rt.state().revision(), revision);
     }
 }
 
@@ -102,7 +102,7 @@ fn planning_is_optional_and_cannot_revive_a_prepared_result() {
     let mut rt = fixture(original.clone(), true, false);
     let task = rt.analysis_task(P, F.into()).unwrap().resolve().unwrap();
     let prepared = task.prepare_auto_plan(|_| {}).unwrap();
-    let version = rt.state().revision;
+    let version = rt.state().revision();
     let mut off = original.clone();
     off.set_preference("factorio", "plan", Preference::Disabled)
         .unwrap();
@@ -125,7 +125,7 @@ fn planning_is_optional_and_cannot_revive_a_prepared_result() {
     assert!(rt.solve_factory(P, F).is_ok());
     rt.install_games(original);
     assert!(prepared.publish(&mut rt).is_err());
-    assert_eq!(rt.state().revision, version);
+    assert_eq!(rt.state().revision(), version);
 }
 
 #[test]
@@ -135,7 +135,7 @@ fn explicit_physical_provider_does_not_call_the_pricer() {
     PlanMode::Physical.install(&mut rt);
     let factory = rt.analysis_task(P, F.into()).unwrap();
     let universe = rt.analysis_task(P, U.into()).unwrap();
-    let version = rt.state().revision;
+    let version = rt.state().revision();
 
     // Freeze before switching the live host. A worker may complete its
     // physical plan independently but cannot publish into the new host.
@@ -146,7 +146,7 @@ fn explicit_physical_provider_does_not_call_the_pricer() {
                 .join()
                 .unwrap();
         assert!(prepared.publish(&mut rt).is_err());
-        assert_eq!(rt.state().revision, version);
+        assert_eq!(rt.state().revision(), version);
     }
     PlanMode::Physical.install(&mut rt);
     verify(&mut rt, "compact", 4.);
@@ -306,7 +306,7 @@ fn explicit_columns_pin_seed_prices_delayed_prices_and_replay_in_both_scopes() {
 }
 
 fn rejected_before_master(rt: &Runtime, reason: &str) {
-    let version = rt.state().revision;
+    let version = rt.state().revision();
     let f = rt.solve_snapshot_inputs(P, F).unwrap();
     let u = rt.universe_snapshot_inputs(P, U).unwrap();
     for error in [
@@ -319,7 +319,7 @@ fn rejected_before_master(rt: &Runtime, reason: &str) {
     ] {
         assert!(error.contains(reason), "{error}");
     }
-    assert_eq!(rt.state().revision, version);
+    assert_eq!(rt.state().revision(), version);
 }
 
 #[test]
@@ -379,7 +379,7 @@ fn an_imported_unavailable_backend_cannot_pass_as_a_trivial_solution() {
         }))
         .unwrap(),
     );
-    let version = rt.state().revision;
+    let version = rt.state().revision();
     for error in [
         rt.auto_plan(P, F).unwrap_err(),
         rt.auto_plan_universe(P, U).unwrap_err(),
@@ -390,7 +390,7 @@ fn an_imported_unavailable_backend_cannot_pass_as_a_trivial_solution() {
         assert_eq!(diagnostic.reason, Some(solve::FailureReason::Backend));
         assert!(diagnostic.message.contains(&solver.unavailable_reason()));
     }
-    assert_eq!(rt.state().revision, version);
+    assert_eq!(rt.state().revision(), version);
 }
 
 #[test]

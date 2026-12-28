@@ -72,7 +72,7 @@ fn exercise<T: Clone>(
         assert!(r.dispatch(batch(bad.clone(), 1.)).is_err());
     }
     assert!(r.dispatch(batch(rare.clone(), f64::NAN)).is_err());
-    assert_eq!(r.state().revision, before.revision());
+    assert_eq!(r.state().revision(), before.revision());
     assert_eq!(
         r.state().read_snapshot().export_document(),
         before.export_document()

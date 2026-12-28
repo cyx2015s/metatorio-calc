@@ -73,7 +73,7 @@ fn a_note_is_one_persistent_edit_without_a_numerical_invalidation() {
     let receipt = s
         .set_row_annotation(&start, owner, Some(change.clone()))
         .unwrap();
-    assert!(receipt.changed && s.dirty_projects.contains(&P));
+    assert!(receipt.changed && s.dirty_projects().contains(&P));
     assert!(matches!(
         receipt.commands.as_slice(),
         [RuntimeCommand::Persist {
@@ -150,7 +150,7 @@ fn a_note_is_one_persistent_edit_without_a_numerical_invalidation() {
     );
     // A plan captured after removing the mark would erase the link brought
     // back by undo. Both sides of this history edge must be restamped.
-    let revision = s.revision;
+    let revision = s.revision();
     s.undo().unwrap();
     assert!(s.read_scope(P, U).unwrap().planning_version() > revision);
     assert_eq!(read(&s, owner), Some(change));
@@ -217,7 +217,7 @@ fn failed_writes_do_not_consume_history_or_project_addresses() {
         pinned.export_document(),
         s.read_snapshot().export_document()
     );
-    assert!(!s.history_status().can_undo && s.dirty_projects.is_empty());
+    assert!(!s.history_status().can_undo && s.dirty_projects().is_empty());
     assert!(s.world().iter::<RowAnnotations>().next().is_none());
 }
 
@@ -480,7 +480,7 @@ fn a_workspace_replacement_never_authorizes_an_old_ticket_at_the_same_revision()
     let owner = row(rt.state(), F, 0);
     rt.replace_workspace(RuntimeState::new(fixture(4)).unwrap())
         .unwrap();
-    assert_eq!(old.revision(), rt.state().revision);
+    assert_eq!(old.revision(), rt.state().revision());
     assert!(
         rt.set_row_annotation(&old, owner, Some(note(vec![])))
             .is_err()

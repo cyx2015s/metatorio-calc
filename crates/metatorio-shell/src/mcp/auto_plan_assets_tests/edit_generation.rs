@@ -266,10 +266,13 @@ async fn mcp_read_edit_retry_and_stale_undo_share_one_runtime_guard() {
     crate::app::dispatch(host, AppMessage::History(HistoryAction::Undo))
         .await
         .unwrap();
-    let before = host.state().runtime.lock().unwrap().state().clone();
+    let before = host.state().runtime.lock().unwrap().state().checkpoint();
     let conflict = edit("two", guard).await.unwrap_err();
     assert_eq!(conflict.data.unwrap()["code"], "stale-edit");
-    assert_eq!(host.state().runtime.lock().unwrap().state(), &before);
+    assert_eq!(
+        host.state().runtime.lock().unwrap().state().checkpoint(),
+        before
+    );
     let current = payload(read(json!({"project":1,"factory":2})).await.unwrap());
     assert_eq!(
         payload(edit("two", &current["edit_guard"]).await.unwrap())["changed"],
@@ -556,7 +559,15 @@ async fn import_and_repeated_add_report_the_price_that_will_be_used() {
 async fn price_conflict_precedes_all_writes_and_equal_quotes_coalesce() {
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
-    let state = || mcp.host.state().runtime.lock().unwrap().state().clone();
+    let state = || {
+        mcp.host
+            .state()
+            .runtime
+            .lock()
+            .unwrap()
+            .state()
+            .checkpoint()
+    };
     let before = state();
     let flow = json!({"Item":{"id":"iron-plate","quality":"normal"}});
     let mut request = json!({"targets":[{"item":"iron-plate","amount":1.0}],
@@ -593,7 +604,12 @@ async fn price_conflict_precedes_all_writes_and_equal_quotes_coalesce() {
         .unwrap();
     assert!(matches!(replay.status, SolveStatus::Solved { cost, .. } if (cost-0.1).abs()<1e-9));
     assert_eq!(
-        state()
+        mcp.host
+            .state()
+            .runtime
+            .lock()
+            .unwrap()
+            .state()
             .read_scope(project, AnalysisScope::Factory(factory))
             .unwrap()
             .external_input_count(),
@@ -606,12 +622,20 @@ async fn price_conflict_precedes_all_writes_and_equal_quotes_coalesce() {
 async fn late_configuration_failure_leaves_no_revision_or_undoable_ghost() {
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
-    let state = || mcp.host.state().runtime.lock().unwrap().state().clone();
+    let state = || {
+        mcp.host
+            .state()
+            .runtime
+            .lock()
+            .unwrap()
+            .state()
+            .checkpoint()
+    };
     let before = state();
     let request = json!({"targets":[{"item":"iron-plate","amount":2.0}],"request_id":"late-rollback","major_quality":"not-a-quality"});
     assert!(mcp.auto_plan(params(request)).await.is_err());
     let after = state();
-    assert_eq!(after.revision, before.revision);
+    assert_eq!(after.revision(), before.revision());
     assert_eq!(after, before);
 }
 
@@ -647,7 +671,7 @@ async fn undo_configuration_never_resurrects_an_intermediate_form() {
     };
     want(&complete);
     assert_eq!(
-        r.state().revision,
+        r.state().revision(),
         2,
         "one configuration and one solver write-back"
     );

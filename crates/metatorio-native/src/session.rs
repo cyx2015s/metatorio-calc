@@ -387,10 +387,10 @@ impl Session {
             if self.view.version != runtime.input_version() {
                 return Some(View::capture(runtime));
             }
-            if self.view.dirty_projects != runtime.state().dirty_projects {
+            if &self.view.dirty_projects != runtime.state().dirty_projects() {
                 self.view
                     .dirty_projects
-                    .clone_from(&runtime.state().dirty_projects);
+                    .clone_from(runtime.state().dirty_projects());
             }
             None
         });

@@ -93,13 +93,13 @@ async fn mcp_honours_explicit_choice_paging_and_disabled_services() {
 async fn no_draft_project_or_job_for_an_unavailable_planner() {
     for setup in ["factorio/plan=-", "factorio/candidates=-"] {
         let mcp = configured(setup);
-        let before = mcp.host.state().runtime.lock().unwrap().state().revision;
+        let before = mcp.host.state().runtime.lock().unwrap().state().revision();
         let params =
             serde_json::from_value(json!({"targets":[{"item":"plate","amount":1.0}]})).unwrap();
         let error = mcp.auto_plan(Parameters(params)).await.unwrap_err();
         assert!(error.message.contains("已禁用"), "{error:?}");
         let rt = mcp.host.state().runtime.lock().unwrap();
-        assert_eq!(rt.state().revision, before);
+        assert_eq!(rt.state().revision(), before);
         assert_eq!(rt.state().project_rows().len(), 0);
     }
 }
@@ -123,7 +123,7 @@ fn native_call(
 #[tokio::test]
 async fn detached_game_commands_cannot_write_or_consult_the_active_workspace() {
     let mcp = configured("factorio/recommend=quiet");
-    let before = mcp.host.state().runtime.lock().unwrap().state().revision;
+    let before = mcp.host.state().runtime.lock().unwrap().state().revision();
     let project = include_str!("../../../../../example/extensions/purchases/sample.metatorio");
     let dump = include_str!("../../../../../example/extensions/purchases/dump.json");
     let basic = payload(
@@ -161,7 +161,7 @@ async fn detached_game_commands_cannot_write_or_consult_the_active_workspace() {
     assert_eq!(result["provider"], "equipment");
     assert_eq!(result["result"]["model"]["fidelity"], "approximate");
     assert_eq!(
-        mcp.host.state().runtime.lock().unwrap().state().revision,
+        mcp.host.state().runtime.lock().unwrap().state().revision(),
         before
     );
     assert!(

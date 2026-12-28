@@ -155,7 +155,8 @@ fn force_flags_fixed_machines_and_technology_cannot_revive_a_retired_recipe() {
 fn enabled_conflicts_fail_before_planning_and_are_repairable_in_sync() {
     for (recipe, machine) in [("basic", "oil-refinery"), ("advanced", "fixed")] {
         let mut rt = runtime(recipe, machine, true, true);
-        let before = rt.state().clone();
+        let before_view = rt.state().read_snapshot();
+        let before = rt.state().checkpoint();
         rejected(rt.solve_factory(P, F));
         rejected(rt.solve_universe(P, U));
         rejected(rt.auto_plan(P, F));
@@ -169,7 +170,7 @@ fn enabled_conflicts_fail_before_planning_and_are_repairable_in_sync() {
         rejected(rt.dispatch(universe(ScopeAction::MechanicList(
             MechanicListAction::Clone { mechanic: U_ROW },
         ))));
-        assert_eq!(*rt.state(), before);
+        assert_eq!(rt.state().checkpoint(), before);
         for (scope, id) in [(Factory(F), F_ROW), (Universe(U), U_ROW)] {
             let review = rt
                 .machine_review_snapshot(P, scope)
@@ -196,9 +197,10 @@ fn enabled_conflicts_fail_before_planning_and_are_repairable_in_sync() {
                     .issues
                     .is_empty()
             );
-            let disabled = rt.state().clone();
+            let disabled_view = rt.state().read_snapshot();
+            let disabled = rt.state().checkpoint();
             rejected(rt.dispatch(enable(scope)));
-            assert_eq!(*rt.state(), disabled);
+            assert_eq!(rt.state().checkpoint(), disabled);
             rt.dispatch(edit(
                 scope,
                 if recipe == "basic" {
@@ -223,13 +225,13 @@ fn enabled_conflicts_fail_before_planning_and_are_repairable_in_sync() {
                 .unwrap();
             assert_eq!(
                 rt.state().read_snapshot().export_document(),
-                disabled.read_snapshot().export_document()
+                disabled_view.export_document()
             );
             rt.dispatch(AppMessage::History(HistoryAction::Undo))
                 .unwrap();
             assert_eq!(
                 rt.state().read_snapshot().export_document(),
-                before.read_snapshot().export_document()
+                before_view.export_document()
             );
         }
     }
@@ -250,7 +252,7 @@ fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
             ["oil-refinery"]
         );
     }
-    let before = rt.state().clone();
+    let before = rt.state().checkpoint();
     for scope in [Factory(F), Universe(U)] {
         rejected(rt.dispatch(edit(scope, MechanicAction::SetRecipe("basic".into()))));
         rejected(rt.dispatch(edit(scope, MechanicAction::SetMachine("fixed".into()))));
@@ -305,7 +307,7 @@ fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
             productivity: 0.5,
         },
     })));
-    assert_eq!(*rt.state(), before);
+    assert_eq!(rt.state().checkpoint(), before);
     rt.dispatch(project(ProjectAction::RemoveMilestone { node }))
         .unwrap();
     rt.dispatch(project(ProjectAction::RemoveRecipeProductivity {

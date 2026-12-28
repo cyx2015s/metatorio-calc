@@ -640,7 +640,7 @@ fn world_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
             case == "value"
         );
         sig[case] = json!({"receipts":checksum(&receipts),"file":checksum(&state.read_snapshot().export_document()),
-            "revision":state.revision,"stamps":stamps(&state,row)});
+            "revision":state.revision(),"stamps":stamps(&state,row)});
     }
     Ok(json!({"signature":sig,"ns":ns}))
 }
@@ -689,7 +689,7 @@ fn batch_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     let start = Instant::now();
     receipts.push(rt.undo()?);
     ns["undo_batch"] = json!(start.elapsed().as_nanos());
-    let stamp = rt.state().revision;
+    let stamp = rt.state().revision();
     let start = Instant::now();
     for _ in 1..steps {
         receipts.push(rt.undo()?);
@@ -715,7 +715,7 @@ fn batch_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     assert_eq!(end.export_document(), disabled.export_document());
     assert!(receipts.iter().all(|r| r.changed));
     let mut sig = json!({"rows":rows,"changed":changed,"steps":steps,"receipts":checksum(&receipts),
-        "file":checksum(&end.export_document()),"revision":rt.state().revision});
+        "file":checksum(&end.export_document()),"revision":rt.state().revision()});
     let scope = end.scope(P, target).unwrap();
     sig["versions"] = checksum(
         &scope

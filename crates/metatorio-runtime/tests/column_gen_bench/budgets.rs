@@ -217,10 +217,10 @@ fn impossible_budget_leaves_no_partial_plan_or_history() {
         let mut rt = Runtime::from_document(doc).unwrap();
         rt.install_context("bench".into(), store);
         let before = rt.state().read_snapshot().export_document();
-        let revision = rt.state().revision;
+        let revision = rt.state().revision();
         assert!(rt.auto_plan(ProjectId(1), FactoryId(2)).is_err());
         assert_eq!(rt.state().read_snapshot().export_document(), before);
-        assert_eq!(rt.state().revision, revision);
+        assert_eq!(rt.state().revision(), revision);
     });
 }
 
@@ -246,13 +246,13 @@ fn replacement_reenables_the_only_budget_feasible_configuration_in_one_edit() {
             let mut rt = Runtime::from_document(before.clone()).unwrap();
             mode.install(&mut rt);
             rt.install_context("bench".into(), store.clone());
-            let revision = rt.state().revision;
+            let revision = rt.state().revision();
             let reply = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
             assert!(
                 matches!(reply.status, SolveStatus::Solved {cost, ..} if (cost - 3.).abs() < 1e-7)
             );
             assert_eq!(reply.report.budgets.len(), 2);
-            assert_eq!(rt.state().revision, revision + 1);
+            assert_eq!(rt.state().revision(), revision + 1);
             let factory = bench_factory(&rt);
             assert_eq!(factory.len(), planned.len());
             for (i, row) in planned.iter().enumerate() {
@@ -260,7 +260,7 @@ fn replacement_reenables_the_only_budget_feasible_configuration_in_one_edit() {
             }
             let after = rt.state().read_snapshot().export_document();
             rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-            assert_eq!(rt.state().revision, revision + 1);
+            assert_eq!(rt.state().revision(), revision + 1);
             rt.undo().unwrap();
             assert_eq!(rt.state().read_snapshot().export_document(), before);
             rt.redo().unwrap();
@@ -530,7 +530,7 @@ fn a_free_purchase_can_satisfy_the_entire_plan_but_cannot_escape_a_supply_budget
                 let located = rt.auto_plan_universe(ProjectId(1), UniverseId(5));
                 if cap == Some(2.) {
                     assert!(local.is_err() && located.is_err(), "{local:?} {located:?}");
-                    assert_eq!(rt.state().revision, 0);
+                    assert_eq!(rt.state().revision(), 0);
                     continue;
                 }
                 let local = local.unwrap();

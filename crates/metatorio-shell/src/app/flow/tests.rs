@@ -147,7 +147,7 @@ async fn batch_preserves_order_empty_rows_quality_temperature_and_environment() 
     assert_eq!(flows[3], Some(vec![]));
     assert_eq!(flows[5..], [None, None]);
     let runtime = host.state().runtime.lock().unwrap();
-    assert_eq!(runtime.state().revision, 0);
+    assert_eq!(runtime.state().revision(), 0);
     assert!(!runtime.state().history_status().can_undo);
     assert!(
         runtime

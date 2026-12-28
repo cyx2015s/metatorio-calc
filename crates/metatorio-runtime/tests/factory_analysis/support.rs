@@ -153,7 +153,7 @@ fn cleanup_also_prevents_losing_a_borrowed_input_in_relaxed_supply_mode() {
                 }),
             });
         });
-        let revision = rt.state().revision;
+        let revision = rt.state().revision();
         close(cost(&mut rt), 0.);
         let outcome = rt
             .run_command(&RuntimeCommand::Cleanup {
@@ -166,7 +166,7 @@ fn cleanup_also_prevents_losing_a_borrowed_input_in_relaxed_supply_mode() {
             panic!("{outcome:?}")
         };
         assert_eq!(solved.report.conversion_witnesses, Some(1));
-        assert_eq!(rt.state().revision, revision);
+        assert_eq!(rt.state().revision(), revision);
         assert!(!ordinary(&rt.state().read_snapshot()).strict_source());
         close(cost(&mut rt), 0.);
     }
@@ -261,10 +261,10 @@ fn cleanup_preserves_required_temperature_ids_but_removes_other_idle_mechanisms(
     assert_eq!(ids, [60, 61]);
     assert!(matches!(result.status, UniverseSolveStatus::Solved { .. }));
     check_history(&mut rt, before);
-    let revision = rt.state().revision;
+    let revision = rt.state().revision();
     rt.run_command(&f).unwrap();
     rt.run_command(&u).unwrap();
-    assert_eq!(rt.state().revision, revision);
+    assert_eq!(rt.state().revision(), revision);
 }
 
 #[test]
@@ -282,7 +282,7 @@ fn stale_or_cancelled_cleanup_cannot_remove_later_edits() {
         .unwrap();
     save(&mut rt, vec![budget(Indicator::Machines)]);
     let before = rt.state().read_snapshot();
-    let revision = rt.state().revision;
+    let revision = rt.state().revision();
     assert!(stale.apply(&mut rt).is_err());
     let pending = snapshot(&rt)
         .prepare_cleanup(CleanupAction::RemoveUnused)
@@ -296,7 +296,7 @@ fn stale_or_cancelled_cleanup_cannot_remove_later_edits() {
             .is_err()
     );
     assert_untouched(&rt, &before);
-    assert_eq!(rt.state().revision, revision);
+    assert_eq!(rt.state().revision(), revision);
 }
 
 #[cfg(feature = "highs")]
@@ -440,14 +440,14 @@ fn disabled_candidate_is_not_resurrected_to_supply_a_temperature_in_either_scope
             });
             mode.install(&mut rt);
             let before = rt.state().read_snapshot();
-            let revision = rt.state().revision;
+            let revision = rt.state().revision();
             assert!(rt.auto_plan(PROJECT, FACTORY).is_err());
             assert!(
                 rt.auto_plan_universe(PROJECT, UNIVERSE).is_err(),
                 "{mode:?} budgeted={budgeted}"
             );
             assert_untouched(&rt, &before);
-            assert_eq!(rt.state().revision, revision);
+            assert_eq!(rt.state().revision(), revision);
         }
     }
 }
@@ -559,11 +559,11 @@ fn measuring_a_supply_never_unlocks_a_planet_or_creates_a_nonexistent_source() {
             project.universes[0].budgets = vec![budget(metric)];
         });
         let before = rt.state().read_snapshot();
-        let revision = rt.state().revision;
+        let revision = rt.state().revision();
         let e = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap_err();
         assert!(e.to_string().contains("外部供给列"), "{e}");
         assert_untouched(&rt, &before);
-        assert_eq!(rt.state().revision, revision);
+        assert_eq!(rt.state().revision(), revision);
     }
 }
 
@@ -665,9 +665,9 @@ fn a_temperature_witness_must_be_eligible_at_the_same_location() {
             });
             mode.install(&mut rt);
             let before = rt.state().read_snapshot();
-            let revision = rt.state().revision;
+            let revision = rt.state().revision();
             assert!(rt.auto_plan_universe(PROJECT, UNIVERSE).is_err());
-            assert_eq!(rt.state().revision, revision);
+            assert_eq!(rt.state().revision(), revision);
             assert_untouched(&rt, &before);
         }
     }
