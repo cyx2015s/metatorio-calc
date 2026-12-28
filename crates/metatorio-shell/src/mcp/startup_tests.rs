@@ -33,10 +33,12 @@ fn only_self_contained_tools_skip_headless_workspace_startup() {
         &[
             "game_capabilities",
             "evaluate_game",
+            "copy_game_document",
             "edit_game_copy",
             "cancel_analysis",
         ][..],
         &["edit_game_copy"],
+        &["copy_game_document"],
         &["activity_loaders", "configure_activity"],
         &["evaluate_activity_catalog", "cancel_analysis"],
         &[
@@ -163,6 +165,7 @@ fn game_only_host_advertises_only_its_document_tools() {
     let service = MetatorioMcp::configured(host.clone(), &[]).unwrap();
     for tool in [
         "evaluate_game",
+        "copy_game_document",
         "edit_game_copy",
         "game_capabilities",
         "cancel_analysis",
@@ -173,4 +176,49 @@ fn game_only_host_advertises_only_its_document_tools() {
         assert!(service.get_tool(missing).is_none());
         assert!(MetatorioMcp::configured(host.clone(), &[missing.into()]).is_err());
     }
+}
+
+#[tokio::test]
+async fn copy_game_document_uses_the_same_writer_as_a_session_without_an_editor() {
+    use base64::Engine;
+    use metatorio_games::{Games, Source};
+    use serde_json::json;
+
+    let games = ecs_app::App::new()
+        .add(metatorio_runtime::factorio::install_game)
+        .try_finish(Games::assemble)
+        .unwrap();
+    let document = include_str!("../../../../example/extensions/purchases/sample.metatorio");
+    let data = include_bytes!("../../../../example/extensions/purchases/dump.json");
+    let selection = r#"{"scope":{"universe":5}}"#;
+    let session = games
+        .open(
+            "factorio",
+            Source {
+                document,
+                data: Some(data),
+            },
+            selection,
+        )
+        .unwrap();
+    let expected = session.save().unwrap();
+    let host: Arc<dyn Host> = Arc::new(NoDisk(AppState::games_only(games)));
+    let service = MetatorioMcp::configured(host, &["copy_game_document".into()]).unwrap();
+    let call = |encoded: &str| {
+        Parameters(
+            serde_json::from_value(json!({
+                "run_id":"copy-only",
+                "document":document,
+                "request":{"game":"factorio", "selection":selection},
+                "data":{"base64":encoded}
+            }))
+            .unwrap(),
+        )
+    };
+    let invalid = service.copy_game_document(call("!")).await.unwrap_err();
+    assert!(invalid.message.contains("Base64"), "{invalid:?}");
+    let encoded = base64::engine::general_purpose::STANDARD.encode(data);
+    let saved = service.copy_game_document(call(&encoded)).await.unwrap();
+    assert_eq!(saved.structured_content.unwrap(), json!(expected));
+    assert!(!service.host.state().has_workspace());
 }

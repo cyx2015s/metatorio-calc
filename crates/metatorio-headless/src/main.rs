@@ -257,6 +257,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_copy_does_not_accept_an_operation_or_an_edit() {
+        let copy = ["headless", "game-copy", "foundry", "-"];
+        assert!(Cli::try_parse_from(copy).is_ok());
+        for extra in [
+            ["--input", "{}"],
+            ["--capability", "parameters"],
+            ["--provider", "standard"],
+        ] {
+            assert!(Cli::try_parse_from(copy.into_iter().chain(extra)).is_err());
+        }
+    }
+
+    #[test]
     fn offline_edits_require_an_explicit_editor_and_one_change() {
         let base = ["headless", "game-edit", "foundry", "-"];
         let editor = ["--capability", "parameters"];

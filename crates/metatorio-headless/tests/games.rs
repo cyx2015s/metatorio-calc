@@ -85,6 +85,106 @@ fn a_positional_boolean_is_not_authorization() {
 }
 
 #[test]
+fn game_copy_is_available_without_an_editor_or_permission_to_solve() {
+    let off = "foundry/parameters=-,foundry/export=-";
+    let saved = configured(&["game-copy", "foundry", ORDER], off).unwrap();
+    assert_eq!(saved["selection"], "{}");
+    assert_eq!(saved["warnings"], serde_json::json!([]));
+    let order: Value = serde_json::from_str(saved["document"].as_str().unwrap()).unwrap();
+    assert_eq!(order["machines"][0]["footprint"]["orientation"], "north");
+    let reopened = offline::run_configured(
+        DIR,
+        &[
+            "game-copy",
+            "foundry",
+            "-",
+            "--selection",
+            saved["selection"].as_str().unwrap(),
+        ],
+        Some(saved["document"].as_str().unwrap()),
+        |command| {
+            command.env(metatorio_games::PROVIDERS, off);
+        },
+    )
+    .unwrap();
+    assert_eq!(reopened, saved);
+    for extra in [["--selection", "[]"], ["--data", ORDER]] {
+        let mut invalid = vec!["game-copy", "foundry", ORDER];
+        invalid.extend(extra);
+        assert_eq!(configured(&invalid, off).unwrap_err()["code"], "game-error");
+    }
+}
+
+#[test]
+fn game_copy_returns_import_warnings_and_the_selection_for_the_saved_file() {
+    use serde_json::json;
+    const PURCHASES: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../example/extensions/purchases"
+    );
+    let mut source: Value = serde_json::from_str(include_str!(
+        "../../../example/extensions/purchases/sample.metatorio"
+    ))
+    .unwrap();
+    source["schema_version"] = json!(4);
+    source["projects"][0]["id"] = json!(u64::MAX);
+    source["projects"][0]["factories"][0]["id"] = json!(u64::MAX - 1);
+    // A migration in a different project must survive export and be disclosed.
+    source["projects"].as_array_mut().unwrap().push(json!({
+        "id":50, "name":"spare", "context_id":"offline",
+        "factories":[{"id":51, "name":"spare", "external_inputs":[
+            {"id":53, "flow":"Electricity", "penalty":9},
+            {"id":54, "flow":"Electricity", "penalty":17}
+        ]}]
+    }));
+    let copy = |text: &str, selection: &str| {
+        offline::run(
+            PURCHASES,
+            &[
+                "game-copy",
+                "factorio",
+                "-",
+                "--data",
+                "dump.json",
+                "--selection",
+                selection,
+            ],
+            Some(text),
+            &[],
+        )
+        .unwrap()
+    };
+    let old = json!({"project": u64::MAX, "scope":{"factory":u64::MAX-1}});
+    let first = copy(&source.to_string(), &old.to_string());
+    let warnings: Vec<String> = serde_json::from_value(first["warnings"].clone()).unwrap();
+    assert!(warnings.iter().any(|w| w.contains("remapped-scope")));
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("#50") && w.contains("merged-external-price"))
+    );
+    let document = first["document"].as_str().unwrap();
+    let selection = first["selection"].as_str().unwrap();
+    let saved: Value = serde_json::from_str(document).unwrap();
+    let new: Value = serde_json::from_str(selection).unwrap();
+    let projects = saved["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 2);
+    assert_ne!(new["project"], old["project"]);
+    assert_ne!(new["scope"], old["scope"]);
+    assert_eq!(new["project"], projects[0]["id"]);
+    assert_eq!(new["scope"]["factory"], projects[0]["factories"][0]["id"]);
+    let inputs = projects[1]["factories"][0]["external_inputs"]
+        .as_array()
+        .unwrap();
+    assert_eq!(inputs.len(), 1);
+    assert_eq!(inputs[0]["id"], 53);
+    assert_eq!(inputs[0]["penalty"], 17.);
+    let reopened = copy(document, selection);
+    assert_eq!(reopened["selection"], selection);
+    assert_eq!(reopened["warnings"], json!([]));
+}
+
+#[test]
 fn game_edit_returns_a_reopenable_native_copy_even_for_a_no_op() {
     let off = "foundry/export=-";
     let form = ["game", "foundry", ORDER, "--capability", "parameters"];

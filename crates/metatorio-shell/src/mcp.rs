@@ -971,6 +971,17 @@ impl MetatorioMcp {
     }
 
     #[tool(
+        description = "导出 game_capabilities 中 document.writable 为 true 的游戏原生文档副本。request 只传 game 和可选的 selection JSON 字符串。document 传原文，data 传原文或含 base64 字段的对象。无需编辑器或求解，不写磁盘。导入可能修复原文，请核对 warnings，重开 document 时使用返回的 selection 和原配套数据。"
+    )]
+    async fn copy_game_document(
+        &self,
+        Parameters(run): Parameters<crate::app::GameRun<metatorio_games::CopyRequest>>,
+    ) -> Result<CallToolResult, McpError> {
+        self.native_game(run, metatorio_games::Games::save_copy)
+            .await
+    }
+
+    #[tool(
         description = "在提交的原生文档副本上执行一次编辑。仅用于 game_capabilities 中 editor 为 true 的功能。先用 evaluate_game 读取当前表单，再传入 input JSON 字符串。配套数据可用原文或含 base64 字段的对象。返回 changed、saved.document、saved.selection 和 saved.warnings。请先核对警告。不会写入磁盘或更改桌面工程。"
     )]
     async fn edit_game_copy(

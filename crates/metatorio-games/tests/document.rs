@@ -1,7 +1,7 @@
 use ecs_app::App;
 use metatorio_games::{
-    Capability, Document, Empty, Game, Games, Operation, Preference, Provider, Request, Service,
-    Source,
+    Capability, CopyRequest, Document, Empty, Game, Games, Operation, Preference, Provider,
+    Request, Service, Source, Writable,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -26,6 +26,15 @@ impl Document for Textile {
 
     fn solve(&self, _: Empty) -> Result<impl Serialize, String> {
         Ok(&self.0)
+    }
+}
+
+impl Writable for Textile {
+    fn save(&self) -> Result<String, String> {
+        Ok(self.0.trim().to_owned())
+    }
+    fn selection(&self) -> Empty {
+        Empty {}
     }
 }
 
@@ -83,6 +92,80 @@ fn source() -> Source<'static> {
         document: "red,green,blue",
         data: Some(&[255, 0, 3]),
     }
+}
+
+#[test]
+fn copy_requires_an_installed_writer_but_no_services() {
+    let request = CopyRequest {
+        game: "loom".into(),
+        selection: None,
+    };
+    let wrong = Source {
+        document: "",
+        data: Some(b"the reader must not run"),
+    };
+    let read_only = games();
+    let error = read_only.save_copy(wrong, &request).unwrap_err();
+    assert!(error.contains("未安装原生文档保存入口"), "{error}");
+    assert_eq!(
+        read_only
+            .open("loom", source(), "{}")
+            .unwrap()
+            .save()
+            .unwrap_err(),
+        error
+    );
+
+    let mut app = App::new();
+    app.provide::<Game>(Game::writable::<Textile>("Loom", "Weave fabric"));
+    let games = app.try_finish(Games::assemble).unwrap();
+    let padded = Source {
+        document: " red,green,blue\n",
+        ..source()
+    };
+    let saved = games.save_copy(padded, &request).unwrap();
+    assert_eq!(saved.document, source().document);
+    assert_eq!(saved.selection, "{}");
+    assert!(saved.warnings.is_empty());
+    let missing_data = Source {
+        data: None,
+        ..padded
+    };
+    assert!(
+        games
+            .save_copy(missing_data, &request)
+            .unwrap_err()
+            .contains("yarn")
+    );
+    let bad_selection = CopyRequest {
+        selection: Some("[]".into()),
+        ..request
+    };
+    assert!(games.save_copy(padded, &bad_selection).is_err());
+    assert!(serde_json::from_str::<CopyRequest>(r#"{"game":"loom","input":"{}"}"#).is_err());
+}
+
+#[cfg(feature = "cli")]
+#[test]
+fn missing_writer_is_reported_before_reading_any_input() {
+    use metatorio_games::cli::{Command, DocumentArgs};
+    let command = Command::GameCopy {
+        source: DocumentArgs {
+            game: "loom".into(),
+            document: std::path::PathBuf::new(),
+            data: None,
+            selection: None,
+        },
+    };
+    // An empty path would produce input-error in the same read as stdin.
+    let error = command.execute(Ok(games())).unwrap_err();
+    assert_eq!(error["code"], "game-error");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("未安装原生文档保存入口")
+    );
 }
 
 #[test]
@@ -208,7 +291,7 @@ fn companion_lookup_and_native_id_round_trip_do_not_require_a_provider() {
 #[test]
 fn native_readers_cannot_silently_skip_enabled_imports() {
     let mut app = app();
-    app.provide::<Game>(Game::document::<Textile>("Loom", "Weave fabric"));
+    app.provide::<Game>(Game::writable::<Textile>("Loom", "Weave fabric"));
     app.provide::<Provider>(
         Provider::new::<Sample>("dyed", "Dyed", "Read dyes", Arc::new(|_, _| Ok("dyed")))
             .prepare(|_| Err("unknown dye batch".into())),
@@ -222,8 +305,17 @@ fn native_readers_cannot_silently_skip_enabled_imports() {
         err.contains("loom/sample/dyed") && err.contains("unknown dye batch"),
         "{err}"
     );
+    let request = CopyRequest {
+        game: "loom".into(),
+        selection: None,
+    };
+    assert_eq!(g.save_copy(source(), &request).unwrap_err(), err);
     g.set_preference("loom", "sample", Preference::Disabled)
         .unwrap();
+    assert_eq!(
+        g.save_copy(source(), &request).unwrap().document,
+        source().document
+    );
     let base = g.open("loom", source(), "{}").unwrap();
     assert_eq!(base.run(None, None, "{}").unwrap().result, "red,green,blue");
 }

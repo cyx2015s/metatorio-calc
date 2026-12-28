@@ -39,8 +39,8 @@ mod document;
 pub mod host;
 mod preferences;
 pub use document::{
-    Document, DocumentDescriptor, EditReply, EditRequest, Editable, Editor, Empty, Operation,
-    Reply, Request, SavedDocument, Session, Source, Writable,
+    CopyRequest, Document, DocumentDescriptor, EditReply, EditRequest, Editable, Editor, Empty,
+    Operation, Reply, Request, SavedDocument, Session, Source, Writable,
 };
 pub use preferences::{PROVIDERS, select_providers};
 

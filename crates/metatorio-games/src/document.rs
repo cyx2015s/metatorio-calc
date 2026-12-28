@@ -11,7 +11,7 @@ use std::any::{Any, TypeId};
 mod arguments;
 use arguments::arguments;
 mod editing;
-pub use editing::{EditReply, EditRequest, Editable, Editor, SavedDocument, Writable};
+pub use editing::{CopyRequest, EditReply, EditRequest, Editable, Editor, SavedDocument, Writable};
 
 /// Host-provided content. Requests never grant a plugin a host file path.
 /// The companion data can be large and need not be UTF-8 or JSON.

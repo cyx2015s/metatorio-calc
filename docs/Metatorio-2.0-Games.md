@@ -40,7 +40,15 @@ cargo run --locked -p metatorio-headless -- game foundry "$order" --capability p
 cargo run --locked -p metatorio-headless -- game-edit foundry "$order" --capability parameters --input '{"orientation/mixer@1":"mirror-east"}'
 ```
 
-结果中的 `changed` 描述是否接受了一次原生编辑。`saved.document` 是新文件文本，`saved.selection` 是重开时使用的 JSON 文本。两者都应原样传回，防止大整数经过前端浮点转换。原型等伴随数据仍由宿主提供。即使 `changed` 为假，导入时也可能发生迁移，先检查 `saved.warnings`。MCP 提供 `game_capabilities`、`evaluate_game`、`edit_game_copy` 与 `cancel_analysis`。传入原文来操作副本，无需授予工具本机写路径。
+结果中的 `changed` 描述是否接受了一次原生编辑。`saved.document` 是新文件文本，`saved.selection` 是重开时使用的 JSON 文本。两者都应原样传回，防止大整数经过前端浮点转换。原型等伴随数据仍由宿主提供。即使 `changed` 为假，导入时也可能发生迁移，先检查 `saved.warnings`。
+
+仅需升级工程或核对写入结果时，使用 `game-copy`。它只要求游戏注册文档写入器，即使当前禁用编辑器和求解服务也可以使用。以下命令将副本和重开信息返回到标准输出，保留输入文件。
+
+```bash
+cargo run --locked -p metatorio-headless -- game-copy foundry "$order"
+```
+
+直接读取返回的 `document`、`selection` 和 `warnings`。MCP 提供 `game_capabilities`、`evaluate_game`、`copy_game_document`、`edit_game_copy` 与 `cancel_analysis`。传入原文来操作副本，无需授予工具本机写路径。
 
 1. 游戏决定一次编辑能做什么。[Editable::propose](../crates/metatorio-games/src/document/editing.rs) 创建与当前版本绑定的草稿，调用编辑器，最后由游戏验证并冻结提议。游戏可以返回 `Ok(None)` 表示没有修改。即使 LP 完全相同，改变设备朝向也需要一个新版本。
 2. 编辑器实现 `Capability` 和 `Editor`，注册 `Service::editor` 与一个或多个 `Provider`。`schema` 和 `edit` 都拿到本次选定的实现。`edit` 还拿到当前文档的只读借用与游戏借出的草稿，返回 `Result<(), String>`。它必须检查真实输入和权限，不能假定调用方读过表单。用 [Selected::required](../crates/metatorio-games/src/lib.rs) 获取能力声明的依赖，传递时保留同一次安装和同一个实现选择。

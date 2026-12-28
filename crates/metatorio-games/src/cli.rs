@@ -12,7 +12,7 @@
 
 pub mod files;
 
-use crate::{EditRequest, Games, Request, Source};
+use crate::{CopyRequest, EditRequest, Games, Request, Source};
 use clap::{Args, Parser};
 use ecs_app::App;
 use serde::Serialize;
@@ -28,7 +28,7 @@ pub struct DocumentArgs {
     /// 游戏声明需要的附加数据文件。
     #[arg(long)]
     pub data: Option<PathBuf>,
-    /// 选择文档中的目标范围，JSON 对象。
+    /// 选择文档中的目标范围，传入符合游戏 selection_schema 的 JSON 文本。
     #[arg(long)]
     pub selection: Option<String>,
 }
@@ -50,6 +50,11 @@ pub enum Command {
         /// 求解或可选功能的参数，原始 JSON 文本。
         #[arg(long)]
         input: Option<String>,
+    },
+    /// 导出 writable 游戏的原生文档副本，无需编辑器或求解。仅向标准输出返回 document、selection 和 warnings。
+    GameCopy {
+        #[command(flatten)]
+        source: DocumentArgs,
     },
     /// 编辑一次原生工程，仅向标准输出返回 changed 和 saved（文档、选择及警告），不写文件。
     GameEdit {
@@ -119,6 +124,19 @@ impl Command {
                     provider,
                     input,
                 }),
+            ),
+            Self::GameCopy {
+                source:
+                    DocumentArgs {
+                        game,
+                        document,
+                        data,
+                        selection,
+                    },
+            } => invoke(
+                document,
+                data,
+                games.prepare_copy(&CopyRequest { game, selection }),
             ),
             Self::GameEdit {
                 source:

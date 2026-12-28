@@ -103,6 +103,16 @@ impl Service {
     }
 }
 
+/// Re-encode a detached document through the game's writer. Neither an
+/// editor nor a solver is involved. The reader can migrate the input.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CopyRequest {
+    pub game: String,
+    /// JSON matching the game's selection_schema. Default {}.
+    pub selection: Option<String>,
+}
+
 /// A detached native change. Input must be explicit even for an empty edit.
 /// Read the selected provider's current schema via [Games::execute].
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -131,6 +141,12 @@ struct EditorCall<'a> {
 }
 
 impl Game {
+    fn writer(&self) -> Result<Save, String> {
+        self.document_reader()?
+            .save
+            .ok_or_else(|| format!("游戏 {} 未安装原生文档保存入口", self.id))
+    }
+
     fn editor(&self, capability: &str, provider: Option<&str>) -> Result<EditorCall<'_>, String> {
         let command = self.named(capability, provider)?;
         Ok(EditorCall {
@@ -144,6 +160,28 @@ impl Game {
 }
 
 impl Games {
+    /// Open and save an inline document. Check warnings before using the
+    /// copy, and reopen it with the returned selection and original companion.
+    pub fn save_copy(
+        &self,
+        source: Source<'_>,
+        request: &CopyRequest,
+    ) -> Result<SavedDocument, String> {
+        self.prepare_copy(request)?(source)
+    }
+
+    pub(crate) fn prepare_copy<'a>(
+        &'a self,
+        r: &'a CopyRequest,
+    ) -> Result<impl FnOnce(Source<'_>) -> Result<SavedDocument, String> + 'a, String> {
+        let index = self.game_index(&r.game)?;
+        let save = self.entries[index].writer()?;
+        Ok(move |source: Source<'_>| {
+            let doc = self.load(index, source, r.selection.as_deref().unwrap_or("{}"))?;
+            save(&doc.document)
+        })
+    }
+
     /// Edit an inline file and return a complete copy. This cannot mutate
     /// another session or write to a caller's path. The result is reopenable
     /// with the same companion data, even when import repaired the selection.
@@ -201,11 +239,7 @@ impl Session {
     }
     /// Save through the native writer without pricing, export or solving.
     pub fn save(&self) -> Result<SavedDocument, String> {
-        let game = &self.games.entries[self.game];
-        let save = game
-            .document_reader()?
-            .save
-            .ok_or_else(|| format!("游戏 {} 未安装原生文档保存入口", game.id))?;
+        let save = self.games.entries[self.game].writer()?;
         save(&self.document)
     }
 }
