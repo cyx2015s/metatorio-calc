@@ -21,6 +21,8 @@ pub struct DocumentSync {
     /// Per-project edit guards when no game is installed. These cannot
     /// authorize numerical results, so keep them separate from loaded games.
     pub offline_generations: Vec<(ProjectId, u64)>,
+    // Full frames replace the session's immutable catalog (absent = empty).
+    // All deltas omit it. A different session always requires a full read.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub inspection_catalog: Vec<crate::settings::InspectionControl>,
     pub revision: u64,
@@ -157,7 +159,10 @@ impl RuntimeState {
                 (Some(base), Delta::Session) => Some(DocumentUpdate::RevisionOnly { base }),
                 (Some(base), Delta::Row(key)) => world.row_update(key, base),
                 _ => None,
-            };
+            }
+            .unwrap_or_else(|| DocumentUpdate::Full {
+                document: world.export(),
+            });
             // Reuse the planning rule and the World's per-scope quality
             // counts. No row scan, including on a full history replay.
             let mut implicit_factory_quality = Vec::new();
@@ -182,15 +187,17 @@ impl RuntimeState {
                 implicit_universe_quality,
                 session: String::new(),
                 offline_generations: Vec::new(),
-                inspection_catalog: world.inspectors().controls().to_vec(),
+                inspection_catalog: if matches!(&update, DocumentUpdate::Full { .. }) {
+                    world.inspectors().controls().to_vec()
+                } else {
+                    Vec::new()
+                },
                 revision,
                 history,
                 dirty_projects,
                 context_generations: Vec::new(),
                 solve_generations: world.solve_generations(),
-                update: update.unwrap_or_else(|| DocumentUpdate::Full {
-                    document: world.export(),
-                }),
+                update,
             }
         }
     }

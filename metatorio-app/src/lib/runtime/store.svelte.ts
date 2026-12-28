@@ -522,6 +522,8 @@ class RuntimeStore {
     // A full copy from a new runtime can restart at a lower revision.
     // Never splice the other session's row or versions into this one.
     const merge = () => {
+      if (reply.inspection_catalog !== undefined &&
+          (reply.update?.kind !== 'full' || !Array.isArray(reply.inspection_catalog))) return;
       const newSession = !!this.session && this.session !== reply.session;
       const shared = newSession ? mergeDocument(null, null, reply) : mergeDocument(this.document, base, reply);
       if (!shared) return;
@@ -553,7 +555,9 @@ class RuntimeStore {
     this.session = reply.session;
     this.projectPaths = publication.files.paths;
     this.dirtyProjects = publication.files.dirty;
-    this.inspectionCatalog = reply.inspection_catalog ?? [];
+    // The catalog belongs to the accepted session. Only a full frame
+    // replaces it, including a workspace with no installed controls.
+    if (reply.update.kind === 'full') this.inspectionCatalog = reply.inspection_catalog ?? [];
     this.implicitFactoryQuality = reply.implicit_factory_quality?.length
       ? new Map(reply.implicit_factory_quality.map(([p, f, level]) => [`${p}:${f}`, level]))
       : undefined;

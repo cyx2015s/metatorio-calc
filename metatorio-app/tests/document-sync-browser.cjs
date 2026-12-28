@@ -148,6 +148,7 @@ function installServer({fixture, games}) {
   }
   window.__server = {
     stats, rows, edit, replay, delay, transports, notify: () => changed({payload:revision}),
+    controls: fixture?.inspection_catalog,
     install: generation => versions = generation == null ? [] : [[project.id, generation]],
     emit: (event, payload) => listeners.get(event)({payload}),
     rejectNextSolve: () => rejectSolve = true,
@@ -249,6 +250,8 @@ function installServer({fixture, games}) {
           ?? (games && !versions.length ? [[project.id,44],[8,89]] : []),
         context_generations: versions, solve_generations, update,
         implicit_factory_quality: implicit() ? [[project.id, factory.id, 1]] : undefined};
+      if (update.kind === 'full' && window.__server.controls?.length) value.inspection_catalog = window.__server.controls;
+      if (forced === 'bad-catalog' && update.kind !== 'full') value.inspection_catalog = [];
       const start = performance.now();
       if (forced === 'bad-generation') value.solve_generations = {factories:[], universes:[]};
       if (forced === 'old-scalar' && update.kind === 'scalar') {
@@ -596,12 +599,72 @@ async function regressions(browser, url) {
 }
 
 async function lateSubscription(browser, url) {
-  const {page, close} = await open(browser, url, 4, {lateListener:true});
+  const control = {field:'demo.view@1', label:'显示', default_json:'true', editor:'toggle'};
+  const {page, close} = await open(browser, url, 4, {lateListener:true, inspection_catalog:[control]});
   assert.deepEqual(await page.evaluate(() => {
     const {runtime:r} = window.__syncProbe;
     return [r.captureEdit(1).revision, r.selectedFactory.mechanics[0].enabled, r.history.can_undo];
   }), [1, false, true]);
+  assert.deepEqual(await page.evaluate(() => window.__syncProbe.runtime.inspectionCatalog), [control]);
+  await catalogPublication(page);
   await close();
+}
+
+async function catalogPublication(page) {
+  const checks = await page.evaluate(async () => {
+    const {runtime:r} = window.__syncProbe, s = window.__server;
+    const initial = r.inspectionCatalog, kept = [];
+    const refresh = async () => {
+      await r.refresh();
+      kept.push([s.stats.at(-1).kind, r.inspectionCatalog === initial]);
+    };
+    await refresh();
+    s.edit(1, false);
+    await refresh();
+    s.addTarget(s.revision, 'Heat');
+    await refresh();
+    s.note();
+    await refresh();
+
+    // Neither a superseded full frame nor a failed full retry can publish
+    // the controls of a session the editor has not accepted.
+    const slow = s.delay('sync_document');
+    s.force('full');
+    const old = r.refresh();
+    await slow.started;
+    s.force(null);
+    const current = r.refresh();
+    slow.release();
+    await Promise.all([old, current]);
+    const stayed = r.inspectionCatalog === initial;
+    const session = r.captureEdit(1).session;
+    s.controls = [{...s.controls[0], field:'demo.view@2', default_json:'false'}];
+    s.restart(false, false);
+    s.force('bad-generation');
+    const failed = await r.refresh().then(() => false, () => true);
+    const safe = r.captureEdit(1).session === session && r.inspectionCatalog === initial;
+    s.force(null);
+    const offset = s.stats.length;
+    await r.refresh();
+    const installed = r.inspectionCatalog[0]?.field;
+    const restart = s.stats.slice(offset).map(row => row.kind);
+
+    s.force('bad-catalog');
+    const mark = s.stats.length;
+    await r.refresh();
+    const malformed = s.stats.slice(mark).map(row => row.kind);
+    const stillInstalled = r.inspectionCatalog[0]?.field;
+    s.force(null);
+    s.controls = [];
+    s.restart(false, false);
+    await r.refresh();
+    return {kept, stayed, failed, safe, restart, installed, malformed, stillInstalled, empty:r.inspectionCatalog};
+  });
+  assert.deepEqual(checks, {
+    kept:[['current',true],['factory-row',true],['factory-table',true],['revision-only',true]],
+    stayed:true, failed:true, safe:true, restart:['current','full'], installed:'demo.view@2',
+    malformed:['current','full'], stillInstalled:'demo.view@2', empty:[],
+  });
 }
 
 async function gameRaces(browser, url) {

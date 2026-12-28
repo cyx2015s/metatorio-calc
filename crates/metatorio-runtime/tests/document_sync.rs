@@ -902,6 +902,73 @@ fn a_detached_write_cannot_change_a_patch_base() {
 struct Note(u32);
 impl metatorio_runtime::state::SessionComponent for Note {}
 
+#[test]
+fn inspection_controls_only_travel_with_full_documents() {
+    use metatorio_runtime::settings::{
+        Definition, InspectionRegistry, SettingField, SettingImpact,
+    };
+
+    struct Layout;
+    impl SettingField for Layout {
+        type Value = String;
+        const DEFINITION: Definition<String> =
+            Definition::new("test.layout@1", "布局", SettingImpact::Display, String::new);
+    }
+    let mut registry = InspectionRegistry::default();
+    let preset = "x".repeat(64 * 1024);
+    registry
+        .register_with_presets::<Layout>([("展开", preset.clone())])
+        .unwrap();
+
+    let mut runtime = Runtime::new();
+    runtime.replace_workspace(state(2)).unwrap();
+    let old = runtime.sync_task(None);
+    runtime.attach_inspectors(&registry).unwrap();
+    let full = runtime.sync_document(None);
+    let old = old();
+    assert_eq!(full.revision, old.revision);
+    assert_ne!(full.session, old.session);
+    assert!(old.inspection_catalog.is_empty());
+    assert_eq!(full.inspection_catalog, registry.controls());
+    let catalog = &full.inspection_catalog;
+    assert_eq!(
+        serde_json::to_value(&full).unwrap()["inspection_catalog"],
+        json!(catalog)
+    );
+
+    // Compare bytes on the very same receipt, with and without the old
+    // unconditional catalog. No assumed row or envelope size.
+    let check = |mut reply: DocumentSync, kind: &str| {
+        let wire = serde_json::to_vec(&reply).unwrap();
+        let json: Value = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(json["update"]["kind"], kind);
+        assert!(json.get("inspection_catalog").is_none());
+        assert!(reply.inspection_catalog.is_empty());
+        reply.inspection_catalog.clone_from(catalog);
+        let previous = serde_json::to_vec(&reply).unwrap().len();
+        eprintln!("document sync {kind}: {previous} -> {} bytes", wire.len());
+        assert!(previous >= wire.len() + preset.len());
+    };
+    check(runtime.sync_document(Some(full.revision)), "current");
+    runtime.dispatch(enabled(11, false)).unwrap();
+    check(runtime.sync_document(Some(full.revision)), "factory-row");
+    let snapshot = runtime.state().read_snapshot();
+    let project = snapshot.project(ProjectId(1)).unwrap().entity();
+    runtime
+        .edit_components(&snapshot, "标注", |edit| edit.set(project, Note(1)))
+        .unwrap();
+    check(
+        runtime.sync_document(Some(snapshot.revision())),
+        "revision-only",
+    );
+
+    // A request with a base can still require the full document.
+    runtime.dispatch(rename("new name")).unwrap();
+    let fallback = runtime.sync_document(Some(snapshot.revision()));
+    assert!(matches!(fallback.update, DocumentUpdate::Full { .. }));
+    assert_eq!(fallback.inspection_catalog, full.inspection_catalog);
+}
+
 fn annotate(s: &mut RuntimeState, n: u32) {
     let base = s.read_snapshot();
     let project = base.project(ProjectId(1)).unwrap().entity();
