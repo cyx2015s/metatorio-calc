@@ -37,7 +37,8 @@ pub mod cli;
 mod document;
 mod preferences;
 pub use document::{
-    Document, DocumentDescriptor, Empty, Operation, Reply, Request, Session, Source,
+    Document, DocumentDescriptor, Editor, Empty, Operation, Reply, Request, SavedDocument, Session,
+    Source, Writable,
 };
 pub use preferences::{PROVIDERS, select_providers};
 
@@ -79,6 +80,8 @@ pub struct CapabilityDescriptor {
     pub unavailable: Option<String>,
     /// Only explicitly exposed capabilities accept a document command.
     pub input_schema: Option<serde_json::Value>,
+    /// Invoking an editor reads the schema of a separate, explicit change.
+    pub editor: bool,
     pub providers: Vec<ProviderDescriptor>,
 }
 
@@ -632,6 +635,10 @@ impl Games {
                         default_provider: s.default_id().map(str::to_owned),
                         unavailable: s.check_enabled().err(),
                         input_schema: s.operation.as_ref().map(|op| (op.schema)()),
+                        editor: s
+                            .operation
+                            .as_ref()
+                            .is_some_and(document::Handler::is_editor),
                         providers: s.providers.iter().map(|p| p.info.clone()).collect(),
                     })
                     .collect(),

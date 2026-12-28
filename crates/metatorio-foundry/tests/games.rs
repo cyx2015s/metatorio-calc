@@ -226,6 +226,9 @@ fn only_explicit_successful_exports_call_the_selected_implementation() {
 #[path = "games/candidates.rs"]
 mod candidates;
 
+#[path = "games/editor.rs"]
+mod editor;
+
 #[cfg(feature = "highs")]
 #[path = "games/pricing.rs"]
 mod pricing;

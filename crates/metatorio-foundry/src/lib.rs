@@ -89,7 +89,22 @@ fn bind(games: &Games, slots: &mut Slots<'_>) -> Result<(), String> {
         .with_revision(&["foundry/1", "oriented-ports/1"])
         .with_example("黄铜混料示例", include_str!("../fixtures/brass.json")),
     ))?;
-    slots.provide::<Editor>(Node::new(LOADER_ID, Editor::new(edit_project)))
+    // The activity adapter has no provider selector. Bind this installation's
+    // default editor only; disabled or explicit-only editors stay unavailable.
+    if let Some(selected) = games.optional::<game::Parameters>()? {
+        let declare = selected.shared();
+        let editor = Editor::new(move |input, fields| {
+            let mut project = parse_project(input)?;
+            if !fields.is_editing() {
+                // Edits are already checked by the loader on preview.
+                project.compile().map_err(Failure::invalid)?;
+            }
+            declare(&mut project, fields)?;
+            Ok(project)
+        });
+        slots.provide::<Editor>(Node::new(LOADER_ID, editor))?;
+    }
+    Ok(())
 }
 
 fn parse_project(input: &str) -> Result<Project, Failure> {
@@ -107,12 +122,7 @@ fn field_key(id: &str) -> String {
     id.replace('%', "%25").replace('=', "%3D")
 }
 
-fn edit_project(input: &str, fields: &mut Fields) -> Result<Project, Failure> {
-    let mut project = parse_project(input)?;
-    if !fields.is_editing() {
-        // An edited document goes through this same compiler on preview.
-        project.compile().map_err(Failure::invalid)?;
-    }
+fn edit_project(project: &mut Project, fields: &mut Fields) -> Result<(), Failure> {
     fields.number(
         "target",
         "目标产量",
@@ -152,7 +162,7 @@ fn edit_project(input: &str, fields: &mut Fields) -> Result<Project, Failure> {
             orientation.edit(fields, &machine.id)?;
         }
     }
-    Ok(project)
+    Ok(())
 }
 
 // Read the original token before an underflow could erase a load or cost.
@@ -163,7 +173,7 @@ fn number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
 }
 
 json_record! {
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, PartialEq)]
     pub struct Project {
         pub version: u32,
         pub ticks_per_second: NonZeroU32,
@@ -188,7 +198,7 @@ json_record! {
 }
 
 json_record! {
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, PartialEq)]
     pub struct Stack {
         pub item: Item,
         pub count: NonZeroU32,
@@ -206,21 +216,21 @@ json_string_enum! {
 // Require the input to opt into both steady-state assumptions. A request
 // for discrete burners or limited tool inventory must fail at deserialization.
 json_string_enum! {
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, PartialEq)]
     pub enum FuelRule {
         AveragePerCraft,
     }
 }
 
 json_string_enum! {
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, PartialEq)]
     pub enum ToolStock {
         Unlimited,
     }
 }
 
 json_record! {
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, PartialEq)]
     pub struct Recipe {
         pub id: String,
         pub ticks: NonZeroU32,
@@ -237,7 +247,7 @@ json_record! {
 json_record! {
     /// A selected heating policy, independent of the recipe's required mode.
     /// Modes are exact capabilities. No implicit substitution is assumed.
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, PartialEq)]
     pub struct Fuel {
         pub item: Item,
         pub provides: Heat,
@@ -246,7 +256,7 @@ json_record! {
 }
 
 json_record! {
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, PartialEq)]
     pub struct Network {
         pub id: String,
         #[serde(deserialize_with = "number")]
@@ -255,7 +265,7 @@ json_record! {
 }
 
 json_record! {
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, PartialEq)]
     pub struct Supply {
         pub item: Item,
         #[serde(deserialize_with = "number")]
@@ -264,7 +274,7 @@ json_record! {
 }
 
 json_record! {
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, PartialEq)]
     pub struct Machine {
         pub id: String,
         #[serde(deserialize_with = "number")]
@@ -282,7 +292,7 @@ json_record! {
 json_record! {
     /// Unrotated tile coordinates from the upper left. Each input stack has a
     /// dedicated north port. The south edge serves the product, fuel is separate.
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, PartialEq)]
     pub struct Footprint {
         pub width: NonZeroU16,
         pub height: NonZeroU16,

@@ -1,6 +1,6 @@
-//! Read-only commands on a game's own document. Only the two outer calls
-//! (open and dispatch) use type erasure. The reader, the selected provider
-//! and any result borrowing the document stay strongly typed.
+//! Native documents are immutable once opened. Read-only commands can
+//! borrow the game and provider. An explicit edit proposes a new document,
+//! leaving publication and undo with the host.
 
 use super::{Capability, Game, Games, Provider, Service};
 use schemars::JsonSchema;
@@ -10,6 +10,8 @@ use std::any::{Any, TypeId};
 
 mod arguments;
 use arguments::arguments;
+mod editing;
+pub use editing::{Editor, SavedDocument, Writable};
 
 /// Host-provided content. Requests never grant a plugin a host file path.
 /// The companion data can be large and need not be UTF-8 or JSON.
@@ -20,7 +22,7 @@ pub struct Source<'a> {
 }
 
 /// An empty object. In particular, flags unknown to the plugin are errors.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Empty {}
 
@@ -79,6 +81,7 @@ pub(super) struct Reader {
     pub descriptor: fn() -> DocumentDescriptor,
     open: fn(&Games, Source<'_>, &str) -> Result<Box<Native>, String>,
     solve: fn(&Native, &str) -> Result<Value, String>,
+    save: Option<editing::Save>,
 }
 
 #[derive(Clone, Copy)]
@@ -86,6 +89,7 @@ pub(super) struct Handler {
     document: TypeId,
     pub schema: fn() -> Value,
     invoke: fn(&Native, &Provider, &str) -> Result<Value, String>,
+    edit: Option<editing::Apply>,
 }
 
 fn schema<T: JsonSchema>() -> Value {
@@ -122,6 +126,7 @@ impl Game {
                 Ok(Box::new(D::open(games, source, arguments(selection)?)?))
             },
             solve: |document, input| output(typed::<D>(document)?.solve(arguments(input)?)?),
+            save: None,
         });
         game
     }
@@ -135,6 +140,7 @@ impl Service {
         service.operation = Some(Handler {
             document: TypeId::of::<C::Document>(),
             schema: schema::<C::Input>,
+            edit: None,
             invoke: |document, provider, input| {
                 let d = typed::<C::Document>(document)?;
                 let selected = provider.selected::<C>();
@@ -150,6 +156,14 @@ impl Service {
         {
             return Err(format!(
                 "命令 {}/{} 缺少匹配的原生文档",
+                game.id, self.contract.id
+            ));
+        }
+        if self.operation.is_some_and(|h| h.is_editor())
+            && game.reader.is_none_or(|r| r.save.is_none())
+        {
+            return Err(format!(
+                "游戏 {} 没有为编辑器 {} 安装原生文档保存入口",
                 game.id, self.contract.id
             ));
         }
@@ -252,6 +266,9 @@ impl Game {
             }
             return Ok(None);
         };
+        self.named(name, provider).map(Some)
+    }
+    fn named(&self, name: &str, provider: Option<&str>) -> Result<Command<'_>, String> {
         let service = self
             .services
             .iter()
@@ -260,10 +277,10 @@ impl Game {
         let handler = service
             .operation
             .ok_or_else(|| format!("能力 {}/{} 不能单独调用", self.id, name))?;
-        Ok(Some(Command {
+        Ok(Command {
             handler,
             selected: service.resolve(provider)?,
-        }))
+        })
     }
 }
 

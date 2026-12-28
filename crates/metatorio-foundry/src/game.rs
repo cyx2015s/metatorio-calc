@@ -9,6 +9,8 @@ use metatorio_solver::activities::{Plan, PlanValues};
 use std::sync::Arc;
 
 pub mod candidates;
+mod editor;
+pub use editor::Parameters;
 #[cfg(feature = "highs")]
 pub mod pricing;
 
@@ -40,6 +42,14 @@ pub struct Estimate<T> {
 }
 
 impl Project {
+    // Opening and editing check the same physical constraints. An order
+    // need not be feasible (or authorized for a solve) to be saved.
+    fn validate_order(&self) -> Result<(), String> {
+        let networks = self.declare_rows(|_, _| Ok(()))?;
+        self.mixers(&networks, |_| Ok(()))?;
+        Ok(())
+    }
+
     fn authorized(&self, allow: bool) -> Result<metatorio_activity_io::Model, String> {
         let model = self.model();
         model.authorize_solve(allow).map_err(|e| {
@@ -102,8 +112,7 @@ impl metatorio_games::Document for Document {
     ) -> Result<Self, String> {
         let project = super::parse_project(source.document)
             .map_err(|e| format!("{} — {}", e.code, e.message))?;
-        let networks = project.declare_rows(|_, _| Ok(()))?;
-        project.mixers(&networks, |_| Ok(()))?;
+        project.validate_order()?;
         Ok(Self {
             project,
             #[cfg(feature = "highs")]
@@ -115,6 +124,16 @@ impl metatorio_games::Document for Document {
 
     fn solve(&self, input: Solve) -> Result<impl serde::Serialize, String> {
         self.evaluate(input)
+    }
+}
+
+impl metatorio_games::Writable for Document {
+    fn save(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(&self.project).map_err(|e| e.to_string())
+    }
+
+    fn selection(&self) -> Self::Selection {
+        metatorio_games::Empty {}
     }
 }
 
@@ -145,8 +164,12 @@ pub const EQUIPMENT: &str = "equipment";
 /// The domain SDK without any default implementation.
 pub fn contracts(app: &mut App) {
     app.provide::<Game>(
-        Game::document::<Document>("黄铜混料", "热模式、设备与应力网络").with_adapters(super::bind),
+        Game::writable::<Document>("黄铜混料", "热模式、设备与应力网络").with_adapters(super::bind),
     );
+    app.provide::<Service>(Service::editor::<Parameters>(
+        "调整参数",
+        "按字段修改原生混料工程，保留物料、设备与端口定义",
+    ));
     app.provide::<Service>(Service::command::<Export>(
         "导出",
         "使用同一次求解的原生工程与负荷",
@@ -175,6 +198,7 @@ pub fn install(app: &mut App) {
         )
         .preferred(),
     );
+    editor::install(app);
     candidates::install(app);
     #[cfg(feature = "highs")]
     pricing::install(app);
