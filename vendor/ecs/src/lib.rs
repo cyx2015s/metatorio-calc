@@ -112,20 +112,28 @@ pub struct World {
     columns: Arc<Vec<Arc<dyn Column>>>,
 }
 
-// An edit detaches at least one of these two tables, even if only Weak
-// observers are left. Retaining a Weak also rules out address recycling.
+/// Process-local identity of the entity slots and component storage of a [World].
+/// Cloned snapshots share an ID. Equal values alone do not imply equal IDs.
+/// Even a write that leaves the value unchanged can detach storage.
+///
+/// The weak references prevent address reuse without keeping any entity or
+/// component alive. Restoring a retained snapshot can restore its storage
+/// identity as well. Track session and revision separately.
 #[derive(Clone, Debug)]
-struct Snapshot {
+pub struct SnapshotId {
     columns: Weak<Vec<Arc<dyn Column>>>,
     slots: pages::TableId<entity::EntitySlot>,
 }
-impl Snapshot {
-    fn of(w: &World) -> Self {
-        Self {
-            columns: Arc::downgrade(&w.columns),
-            slots: w.ids.slot_id(),
-        }
+
+impl PartialEq for SnapshotId {
+    fn eq(&self, other: &Self) -> bool {
+        self.columns.ptr_eq(&other.columns) && self.slots.ptr_eq(&other.slots)
     }
+}
+
+impl Eq for SnapshotId {}
+
+impl SnapshotId {
     fn matches(&self, w: &World) -> bool {
         self.columns.as_ptr() == Arc::as_ptr(&w.columns) && self.slots.ptr_eq(&w.ids.slot_id())
     }
@@ -136,7 +144,7 @@ impl Snapshot {
 #[derive(Clone, Debug)]
 pub struct Replay {
     local: Box<[TypeId]>,
-    last: Option<(Snapshot, Snapshot)>,
+    last: Option<(SnapshotId, SnapshotId)>,
 }
 
 impl Replay {
@@ -189,7 +197,7 @@ impl Replay {
                 let column = pin.as_ref().unwrap_or(&to.columns[*i]);
                 Arc::ptr_eq(column, &next.columns[*i])
             });
-        self.last = clean.then(|| (Snapshot::of(to), Snapshot::of(&next)));
+        self.last = clean.then(|| (to.snapshot_id(), next.snapshot_id()));
         next
     }
 
@@ -215,6 +223,22 @@ impl Replay {
 }
 
 impl World {
+    /// Capture a weak [SnapshotId] in constant time. Mutations through this
+    /// API detach at least one of the two tables even with only weak observers.
+    /// Interior mutation of shared component payloads is outside this contract.
+    pub fn snapshot_id(&self) -> SnapshotId {
+        SnapshotId {
+            columns: Arc::downgrade(&self.columns),
+            slots: self.ids.slot_id(),
+        }
+    }
+
+    /// Compare the [SnapshotId] of two worlds without taking weak references.
+    #[inline]
+    pub fn same_snapshot(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.columns, &other.columns) && self.ids.shares_slots(&other.ids)
+    }
+
     /// Store dense columns contiguously. Snapshots still share all data, but
     /// the first write to each shared column copies its entire dense buffer.
     /// Useful for catalogs built once and subsequently read many times.

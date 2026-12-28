@@ -3,6 +3,74 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
+fn snapshot_identity_tracks_both_tables_in_either_layout() {
+    for mut w in [World::default(), World::packed()] {
+        let e = w.spawn();
+        w.insert(e, 7u32);
+        let id = w.snapshot_id();
+        let check = |other: &World, shared: bool| {
+            assert_eq!(w.same_snapshot(other), shared);
+            assert_eq!(id == other.snapshot_id(), shared);
+            assert_eq!(id.matches(other), shared);
+        };
+        let mut fork = w.clone();
+        check(&fork, true);
+        fork.spawn(); // Only the slots have changed.
+        check(&fork, false);
+        let mut fork = w.clone();
+        *fork.get_mut::<u32>(e).unwrap() = 8; // Only the columns have changed.
+        check(&fork, false);
+        fork.insert(e, 7u32);
+        check(&fork, false);
+        assert_eq!(fork.get::<u32>(e), w.get::<u32>(e));
+        check(&w, true);
+    }
+}
+
+#[test]
+fn weak_marks_detect_mutable_access_and_do_not_pin_values() {
+    let mut w = World::default();
+    let empty = w.snapshot_id();
+    let e = w.spawn();
+    assert_ne!(empty, w.snapshot_id());
+    let payload = Arc::new(42);
+    let probe = Arc::downgrade(&payload);
+    w.insert(e, payload);
+    let before = w.snapshot_id();
+    assert_eq!(w.reader::<Arc<i32>>()(e).map(Arc::as_ref), Some(&42));
+    assert_eq!(before, w.snapshot_id());
+    // There is no other World. Even a mutable borrow must detach storage.
+    assert!(w.get_mut::<Arc<i32>>(e).is_some());
+    let borrowed = w.snapshot_id();
+    let retained = borrowed.clone();
+    assert_ne!(before, borrowed);
+    assert!(w.remove::<Arc<i32>>(e).is_some());
+    assert_ne!(borrowed, w.snapshot_id());
+    assert!(probe.upgrade().is_none());
+    drop(w);
+    assert_eq!(retained, borrowed);
+    assert_ne!(before, borrowed);
+    assert_ne!(empty, World::default().snapshot_id());
+}
+
+#[test]
+fn a_revived_entity_does_not_restore_a_deleted_snapshot_id() {
+    let mut live = World::default();
+    let old = live.spawn();
+    let original = live.clone();
+    assert!(live.despawn(old));
+    let vacant = live.snapshot_id();
+    let replacement = live.spawn();
+    assert_ne!(vacant, live.snapshot_id());
+    let (revived, map) = original.restored_after(&live);
+    assert_ne!(map.resolve(old), old);
+    assert_ne!(map.resolve(old), replacement);
+    assert!(!revived.same_snapshot(&original));
+    assert_ne!(revived.snapshot_id(), original.snapshot_id());
+    assert_ne!(revived.snapshot_id(), live.snapshot_id());
+}
+
+#[test]
 fn empty_entity_lazy_registration_and_replacement() {
     let mut w = World::default();
     let e = w.spawn();
