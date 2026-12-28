@@ -30,6 +30,9 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
       external_inputs: [{id: 11, flow: a, penalty: 1}],
       targets: [{id: 12, flow: a, amount: 3}],
       mechanics: structuredClone(machines).map((m, i) => ({...m, id: 13 + i, enabled: false})),
+    }, {
+      ...structuredClone(f), id: 15, name: '仅限额',
+      budgets: [{metric: 'power', min: 2, max: null, penalty: null}],
     });
     let solve, nextId = 20;
     window.plans = [];
@@ -105,9 +108,9 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
           amount: 30, released_heat_watts: 2010000,
         }]}), 20);
       } else if (goal || action?.solve === 'recompute') {
-        setTimeout(() => solve({status: 'not-solved', reason: goal ? 'infeasible' : 'no-target',
-          description: goal ? '没有可用的配方' : '没有目标物品。', no_provider: [], no_consumer: [],
-        }), 10);
+        setTimeout(() => solve(goal
+          ? {status: 'not-solved', reason: 'infeasible', description: '没有可用的配方', no_provider: [], no_consumer: []}
+          : {status: 'solved', cost: 0, mechanics: [], flows: []}), 10);
       }
       return result;
     };
@@ -372,6 +375,13 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
   await page.locator('.mech-group-toggle').getByText('全部已停用').waitFor();
   await picker.selectOption({label: '另一条生产线'});
   await supplies.waitFor({state: 'detached'});
+  await picker.selectOption({label: '仅限额'});
+  await start.getByText('按预算规划', {exact: true}).waitFor();
+  await start.getByText('1 项工厂预算').waitFor();
+  assert.ok(await plan.isEnabled());
+  await picker.selectOption({label: '另一条生产线'});
+  await start.getByText('+ 选择物品或流体').waitFor();
+  assert.ok(await plan.isDisabled());
   assert.deepEqual(errors, []);
   console.log('Planning start passed: target focus, rates, quality, supply, delayed writes, diagnostics, result overview and narrow navigation.');
 }).catch(error => { console.error(error); process.exitCode = 1; });

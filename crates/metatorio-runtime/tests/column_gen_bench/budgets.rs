@@ -333,29 +333,41 @@ fn replacement_reenables_the_only_budget_feasible_configuration_in_one_edit() {
 
 #[test]
 fn low_level_universe_pricing_cannot_drop_independent_rows() {
-    let (store, mut doc) = side_project(1., None);
+    let (store, doc) = side_project(1., None);
     let id = metatorio_runtime::UniverseId(3);
-    doc.projects[0]
-        .universes
-        .push(metatorio_runtime::UniverseDocument {
-            id,
-            budgets: vec![Budget {
-                metric: Indicator::Machines,
-                min: None,
-                max: Some(0.),
-                penalty: None,
-            }],
-            ..Default::default()
-        });
-    let mut runtime = Runtime::from_document(doc).unwrap();
-    runtime.install_context("bench".into(), store);
-    let snapshot = runtime.universe_snapshot_inputs(ProjectId(1), id).unwrap();
-    let (message, _) =
-        metatorio_runtime::column_gen::solve_universe_autoplan_column_gen(&snapshot, |_, _| {
-            panic!("an unsupported model must fail before pricing")
-        })
-        .unwrap_err();
-    assert!(message.contains("宇宙预算"), "{message}");
+    // With no purchase ports only the main machine can run. Two units
+    // of work cost two, unless there is nowhere to put the gears.
+    let solve = |min, max, strict_sink| {
+        let mut doc = doc.clone();
+        doc.projects[0]
+            .universes
+            .push(metatorio_runtime::UniverseDocument {
+                id,
+                strict_sink,
+                budgets: vec![Budget {
+                    metric: Indicator::Machines,
+                    min,
+                    max,
+                    penalty: None,
+                }],
+                ..Default::default()
+            });
+        let mut runtime = Runtime::from_document(doc).unwrap();
+        runtime.install_context("bench".into(), store.clone());
+        let snapshot = runtime.universe_snapshot_inputs(ProjectId(1), id).unwrap();
+        metatorio_runtime::column_gen::solve_universe_autoplan_column_gen(&snapshot, |_, _| {})
+    };
+    let (idle, cost, _) = solve(None, Some(0.), false).unwrap();
+    assert!(idle.is_empty());
+    assert_eq!(cost, 0.);
+    let (running, cost, _) = solve(Some(2.), None, false).unwrap();
+    assert!(!running.is_empty());
+    assert!((cost - 2.).abs() < 1e-8, "{cost}");
+    let (message, _) = solve(Some(2.), None, true).unwrap_err();
+    assert!(
+        message.contains("不可行") || message.contains("可行解"),
+        "{message}"
+    );
 }
 
 /// The price of a machine in the master also depends on which supply column

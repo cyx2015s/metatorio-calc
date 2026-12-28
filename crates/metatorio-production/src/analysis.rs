@@ -34,9 +34,6 @@ pub struct Sensitivity<I, R> {
 
 impl<I: IndexKey, R: IndexKey> Model<I, R> {
     pub fn new(data: BalanceModel<I, R>) -> Result<Self, Error> {
-        if data.target.is_empty() {
-            return Err(Error::Other("没有目标物品"));
-        }
         let built = data.assemble(|_, _| {})?;
         Ok(Self {
             study: Study::new(built.matrix, data.solver)?,

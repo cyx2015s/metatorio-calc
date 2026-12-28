@@ -64,9 +64,6 @@ impl<'b> GroupRows<'b> {
             return Ok((vec![], Self::default()));
         }
         let mut meters = Vec::new();
-        if seed.target.is_empty() {
-            return Err("预算需要完整候选模型".into());
-        }
         Budget::validate_all(budgets).map_err(|e| e.to_string())?;
         seed.sources
             .values()

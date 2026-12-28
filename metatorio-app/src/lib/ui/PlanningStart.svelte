@@ -11,11 +11,13 @@
   import TargetAmount from "./TargetAmount.svelte";
 
   let {
-    inputs, targets, expressions, supplyCount, hasData, onData, onCreate, onAddTarget, plan,
+    inputs, targets, expressions, budgets, ready, supplyCount, hasData, onData, onCreate, onAddTarget, plan,
   }: {
     inputs: PlanningInputs | null;
     targets: FlowTarget[];
     expressions: number;
+    budgets: number;
+    ready: boolean;
     supplyCount: number;
     hasData: boolean;
     onData: () => void;
@@ -25,8 +27,8 @@
   } = $props();
 
   const settingUp = $derived(!inputs || !hasData);
-  const ready = $derived(targets.length + expressions > 0);
-  const steps = $derived(settingUp ? ["载入数据", "创建项目", "设置目标"] : ["设置目标", "规划生产线", "查看结果"]);
+  const budgetOnly = $derived(!!budgets && !targets.length && !expressions);
+  const steps = $derived(settingUp ? ["载入数据", "创建项目", "设置目标"] : [budgetOnly ? "设置预算" : "设置目标", "规划生产线", "查看结果"]);
   const active = $derived(settingUp ? Number(hasData) : Number(ready));
 </script>
 
@@ -62,10 +64,10 @@
       </div>
     {:else}
       <div class="start-head">
-        <h1>{ready ? "确认目标产量" : "你想生产什么？"}</h1>
+        <h1>{budgetOnly ? "按预算规划" : ready ? "确认目标产量" : "你想生产什么？"}</h1>
         {#if ready}<button class="btn" onclick={onAddTarget}>+ 添加其他目标</button>{/if}
       </div>
-      <p>{ready ? "直接输入产量或算式，例如 60/min、2/s 或 45*4。" : factorioEnabled("plan") ? "选择物品或流体，设置产量，再让自动规划挑选配方和机器。" : "选择物品或流体，设置产量，再添加生产机制。"}</p>
+      <p>{budgetOnly ? "未指定产品产量。若只设置了上限，停产也可能满足预算。" : ready ? "直接输入产量或算式，例如 60/min、2/s 或 45*4。" : factorioEnabled("plan") ? "选择物品或流体，设置产量，再让自动规划挑选配方和机器。" : "选择物品或流体，设置产量，再添加生产机制。"}</p>
       {#if runtime.selectedUniverse}
         <div class="location">
           新增目标与输入的地点
@@ -81,7 +83,8 @@
             <button class="btn ghost" onclick={() => inputs.editTarget(target)} title="更换目标，保留当前产量">更换</button>
           </div>
         {/each}
-        {#if expressions}<span class="expressions">另有 {expressions} 个目标表达式</span>{/if}
+        {#if expressions}<span class="expressions">{expressions} 个目标表达式</span>{/if}
+        {#if budgets}<span class="expressions">{budgets} 项工厂预算</span>{/if}
       </div>
       {#if !ready}
         <button class="btn pick primary" onclick={onAddTarget}>+ 选择物品或流体</button>
@@ -95,7 +98,7 @@
       <div class="actions">
         {#if factorioEnabled("plan")}
           {@render plan()}
-          <span>{ready ? "规划成功后启用严格供给。" : "添加目标后即可自动规划"}</span>
+          <span>{ready ? "规划成功后启用严格供给。" : "添加目标或预算后即可自动规划"}</span>
         {:else}
           <span>使用「添加机制」选择生产方式，修改后会自动复算。</span>
         {/if}

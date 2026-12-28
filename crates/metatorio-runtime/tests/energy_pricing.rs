@@ -403,3 +403,58 @@ fn a_generating_press_cannot_receive_a_consumption_only_price() {
         assert!(result.planning_notices.iter().any(|m| m.contains("用电")));
     }
 }
+
+#[test]
+fn a_meter_minimum_can_be_the_only_requirement_without_inventing_an_order() {
+    let budget = Budget {
+        min: Some(2.),
+        max: None,
+        metric: Indicator::Power,
+        penalty: None,
+    };
+    let (data, mut doc) = inputs(budget, "0W", true);
+    for p in &mut doc.projects {
+        p.factories[0].targets.clear();
+        p.universes[0].targets.clear();
+        p.factories[0].external_inputs.truncate(1);
+        p.universes[0].external_inputs.truncate(1);
+    }
+    // Only electricity is purchased. Running a 2 MW press costs 1.
+    // No output row, binding or route may be fabricated by the planner.
+    let mut r = install(data, doc);
+    metered(&mut r);
+    compare(r, 1., 2., 0., Some(Phase::Cost));
+}
+
+#[test]
+fn no_requirements_cannot_erase_the_factory_or_commit_an_empty_replacement() {
+    let (data, mut doc) = inputs(cap(2., None), "0W", false);
+    let p = &mut doc.projects[0];
+    let press = json!({"type":"recipe","machine":{"id":"press","quality":"normal"},"recipe":{"id":"make","quality":"normal"}});
+    let f = &mut p.factories[0];
+    f.targets.clear();
+    f.budgets.clear();
+    f.mechanics =
+        serde_json::from_value(json!([{"id":30,"enabled":true,"mechanic":press}])).unwrap();
+    let u = &mut p.universes[0];
+    u.targets.clear();
+    u.budgets.clear();
+    u.mechanics=serde_json::from_value(json!([{"id":31,"enabled":true,"mechanic":{"type":"local","location":Location::planet("nauvis"),"mechanic":press}}])).unwrap();
+    let mut r = install(data, doc);
+    let before = r.state().read_snapshot();
+    let before_rev = r.state().revision();
+    for mode in [PlanMode::Optimized, PlanMode::Physical] {
+        mode.install(&mut r);
+        for error in [
+            r.auto_plan(P, F).unwrap_err().to_string(),
+            r.auto_plan_universe(P, U).unwrap_err().to_string(),
+        ] {
+            assert!(error.contains("预算") && error.contains("目标"), "{error}");
+        }
+        assert_eq!(r.state().revision(), before_rev);
+        assert_eq!(
+            r.state().read_snapshot().export_document(),
+            before.export_document()
+        );
+    }
+}

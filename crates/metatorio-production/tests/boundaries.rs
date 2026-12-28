@@ -1,10 +1,10 @@
 //! Public adapter tests with totals obtained independently of its port rules.
 #![cfg(any(feature = "highs", feature = "microlp"))]
 #[cfg(feature = "highs")]
-use metatorio_production::TargetSpec;
-#[cfg(feature = "highs")]
 use metatorio_production::column_gen::{HighsColumnGenMaster, MasterSolveState, SideRow};
-use metatorio_production::{BalanceModel, FailureReason, ProductionSolution, analysis::Model};
+use metatorio_production::{BalanceModel, FailureReason, ProductionSolution};
+#[cfg(feature = "highs")]
+use metatorio_production::{TargetSpec, analysis::Model};
 #[cfg(feature = "highs")]
 use metatorio_solver::Error;
 use metatorio_solver::LpSolver;

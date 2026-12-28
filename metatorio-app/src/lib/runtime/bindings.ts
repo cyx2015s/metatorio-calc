@@ -2561,7 +2561,7 @@ export type FactoryTemplate = "empty" | "default-mechanics";
  *  Machine-readable status, independent of translated diagnostic text.
  *  Only `Infeasible` reports a conflict in the assembled constraints.
  */
-export type FailureReason = "not-run" | "no-target" | "infeasible" | "unbounded" | "invalid-model" | "unsupported-model" |
+export type FailureReason = "not-run" | "infeasible" | "unbounded" | "invalid-model" | "unsupported-model" |
 /**  A bounded search exhausted its declared iteration or coverage limit. */
 "incomplete" |
 /**

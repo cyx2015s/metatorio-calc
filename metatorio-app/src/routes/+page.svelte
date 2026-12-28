@@ -314,7 +314,7 @@
   let mechanicProjectId = $derived(project?.id ?? null);
   let mechanicFactoryId = $derived(factory?.id ?? null);
   const isUniverse = $derived(!!universe);
-  const hasGoals = $derived(targets.length + targetExpressions.length > 0);
+  const hasGoals = $derived(targets.length + targetExpressions.length + (factory?.budgets?.length ?? 0) > 0);
   const solveError = $derived(universe ? runtime.universeSolveError : runtime.solveError);
   const autoPlanning = $derived(runtime.autoPlanning);
   const canPlan = $derived(factorioEnabled("plan") && !!factory && !!projectContext && hasGoals && !autoPlanning);
@@ -400,7 +400,7 @@
     if (autoPlanning) return "planning";
     if (solveError) return "failed";
     const failure = solve?.status.status === "not-solved" ? solve.status : null;
-    if (!hasGoals && (!failure || failure.reason === "no-target")) return "empty";
+    if (!hasGoals && !mechanics.length && !failure) return "empty";
     if (hasGoals && !solved && !mechanics.length && !factory?.budgets?.length) {
       // Only an initial supply gap warrants the planning prompt. Never
       // hide backend errors or conflicting strict sinks behind it.
@@ -1233,7 +1233,7 @@
     class="btn"
     class:primary={hasGoals}
     data-guide="plan"
-    title={!hasGoals ? "先添加生产目标或目标表达式" : !projectContext ? "请先载入游戏数据" :
+    title={!hasGoals ? "先添加生产目标、目标表达式或预算" : !projectContext ? "请先载入游戏数据" :
       "按规划偏好挑选配方与机器，规划成功后启用严格供给"}
     onclick={runPlan}
     disabled={!canPlan}
@@ -1657,6 +1657,8 @@
             inputs={planningInputs}
             {targets}
             expressions={targetExpressions.length}
+            budgets={factory?.budgets?.length ?? 0}
+            ready={hasGoals}
             supplyCount={factory?.external_inputs?.length ?? 0}
             hasData={!!projectContext}
             onData={() => runtime.contexts.length ? (dataOpen = true) : (loadGameOpen = true)}

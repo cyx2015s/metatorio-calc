@@ -8,6 +8,30 @@ use metatorio_games::{Capability, Games, Provider, Service};
 
 pub use super::publication::PlanSource;
 
+impl<'a> PlanSource<'a> {
+    /// Planning replaces operations. Solving a fixed factory or analysing
+    /// its activities has no such precondition.
+    pub(crate) fn requested_budgets(self) -> Result<&'a [crate::analysis::Budget], RuntimeError> {
+        fn check<F: crate::flow::FlowKey>(
+            r: &Requirements<F>,
+        ) -> Result<&[crate::analysis::Budget], RuntimeError> {
+            if r.targets.is_empty() && r.target_expressions.is_empty() && r.budgets.is_empty() {
+                // When assembly won't run, report corrupt prices before the
+                // empty-request hint, just as for an ordinary calculation.
+                crate::supply::explicit_prices(&r.external_inputs)?;
+                return Err(RuntimeError::InvalidOperation(
+                    "自动规划需要生产目标、目标表达式或预算",
+                ));
+            }
+            Ok(&r.budgets)
+        }
+        match self {
+            Self::Factory(f) => check(f.frame()),
+            Self::Universe(u) => check(u.frame()),
+        }
+    }
+}
+
 /// Which candidate model actually produced the plan. An optimized request
 /// can fall back to an explicit model. Never infer this from column counts.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -347,6 +371,7 @@ fn run_with(
     mut progress: impl FnMut(AutoPlanProgress),
 ) -> Result<(ProductionPlan, AutoPlanReport), RuntimeError> {
     check_solve_cancelled()?;
+    source.requested_budgets()?;
     let (inputs, _) = source.inputs();
     let access = inputs.resolve_accessibility();
     let verified = planner.plan(Job {

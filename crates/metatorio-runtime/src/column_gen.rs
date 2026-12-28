@@ -25,7 +25,7 @@ use crate::analysis::Budget;
 use crate::analysis::metrics::Origin;
 pub use crate::auto_plan::families::Activity;
 use crate::id::MechanicId;
-use crate::solve::{ExpandedVarId, Requirements, planning::PlanSource};
+use crate::solve::{ExpandedVarId, planning::PlanSource};
 
 mod cone;
 mod failure;
@@ -413,22 +413,15 @@ const DIRECTIONAL_MODEL: &str = "燃料净出口方向取决于混合目标，�
 
 /// The backend, saved budgets and providers must belong to the same
 /// captured scope, even when a caller bypasses the automatic planner.
-fn pricing_host(source: PlanSource<'_>) -> Result<&metatorio_games::Games, &'static str> {
-    fn check<F>(rows: &Requirements<F>, no_target: &'static str) -> Result<(), &'static str> {
-        if !rows.budgets.is_empty() && rows.targets.is_empty() && rows.target_expressions.is_empty()
-        {
-            return Err(no_target);
-        }
-        limits::check(&rows.budgets)
-    }
+fn pricing_host(source: PlanSource<'_>) -> Result<&metatorio_games::Games, crate::RuntimeError> {
+    let budgets = source.requested_budgets()?;
     let (snapshot, _) = source.inputs();
     if snapshot.selected.settings.solver != LpSolver::Highs {
-        return Err("列生成要求当前作用域使用 HiGHS");
+        return Err(crate::RuntimeError::InvalidOperation(
+            "列生成要求当前作用域使用 HiGHS",
+        ));
     }
-    match source {
-        PlanSource::Factory(f) => check(f.frame(), "无目标的工厂预算需要完整候选模型")?,
-        PlanSource::Universe(u) => check(u.frame(), "无目标的宇宙预算需要完整候选模型")?,
-    }
+    limits::check(budgets).map_err(crate::RuntimeError::InvalidOperation)?;
     Ok(&snapshot.games)
 }
 
@@ -438,8 +431,13 @@ pub(crate) fn selected<'a>(
     source: PlanSource<'a>,
     notices: &mut Vec<String>,
 ) -> Result<Option<metatorio_games::Selected<'a, Pricing>>, crate::RuntimeError> {
-    let Ok(games) = pricing_host(source) else {
-        return Ok(None);
+    let games = match pricing_host(source) {
+        Ok(games) => games,
+        Err(crate::RuntimeError::InvalidOperation(reason)) => {
+            notices.push(format!("{reason}，改用完整候选模型。"));
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
     };
     let choice = games
         .optional::<Pricing>()
@@ -454,7 +452,7 @@ pub(crate) fn selected<'a>(
 /// revives disabled services, picks a built-in provider or switches models.
 fn required<I>(source: PlanSource<'_>) -> Result<&dyn Algorithm, (String, Vec<I>)> {
     crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
-    let games = pricing_host(source).map_err(|e| (e.to_owned(), Vec::new()))?;
+    let games = pricing_host(source).map_err(|e| (e.to_string(), Vec::new()))?;
     crate::solve::planning::check_available(games).map_err(|e| (e, Vec::new()))?;
     games
         .select::<Pricing>(None)

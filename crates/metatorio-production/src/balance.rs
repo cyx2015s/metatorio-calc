@@ -197,7 +197,6 @@ where
 pub enum FailureReason {
     #[default]
     NotRun,
-    NoTarget,
     Infeasible,
     Unbounded,
     InvalidModel,
@@ -429,13 +428,15 @@ where
         self
     }
 
+    /// Set the complete list. Use `model.sources.extend(...)` to append.
     pub fn with_sources(mut self, sources: Flow<I>) -> Self {
-        self.sources.extend(sources);
+        self.sources = sources;
         self
     }
 
+    /// Set the complete list. Use `model.sinks.extend(...)` to append.
     pub fn with_sinks(mut self, sinks: Flow<I>) -> Self {
-        self.sinks.extend(sinks);
+        self.sinks = sinks;
         self
     }
 
@@ -689,15 +690,8 @@ where
         if let Some(slot) = prepared.as_deref_mut() {
             *slot = None;
         }
-        if self.target.is_empty() {
-            return ProductionSolution::NotSolved {
-                reason: FailureReason::NoTarget,
-                no_provider: vec![],
-                no_consumer: vec![],
-                description: "没有目标物品。".to_string(),
-            };
-        }
-
+        // Demand is one source of obligations. A fixed activity, an
+        // external trade or a side constraint can also determine the optimum.
         let profile = std::env::var_os("METATORIO_PLAN_PROFILE").is_some();
         let profile_start = Instant::now();
         let phase = |stage: &str, count: usize| {
@@ -1125,19 +1119,21 @@ mod tests {
     }
 
     #[test]
-    fn solve_empty_target_reports_no_target() {
-        let target: AIndexMap<&'static str, f64> = AIndexMap::default();
-        let flows: AIndexMap<&'static str, (AIndexMap<&'static str, f64>, f64)> =
-            AIndexMap::default();
-        let solution =
-            BalanceModel::<&'static str, &'static str>::new_simple(target, flows).solve();
-        assert!(matches!(
-            solution,
-            ProductionSolution::NotSolved {
-                reason: FailureReason::NoTarget,
-                ..
-            }
-        ));
+    fn solve_empty_network_has_zero_objective() {
+        let result =
+            BalanceModel::<&str, &str>::new_simple(Default::default(), Default::default()).solve();
+        let ProductionSolution::Solved {
+            cost,
+            prim,
+            purchases,
+            disposals,
+            ..
+        } = result
+        else {
+            panic!("{result:?}")
+        };
+        assert_eq!(cost, 0.);
+        assert!(prim.is_empty() && purchases.is_empty() && disposals.is_empty());
     }
 
     #[test]
