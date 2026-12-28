@@ -52,15 +52,7 @@ impl Planner for FluidPower {
         d: &'a ProductionDemand<'_>,
         options: &LayoutOptions,
     ) -> Result<Option<Proposal<'a>>, String> {
-        if !d.activities().any(|r| thermal(r.mechanic))
-            || d.activities().any(|r| {
-                !thermal(r.mechanic)
-                    && !matches!(
-                        r.mechanic,
-                        Mechanic::TileExtract(_) | Mechanic::Mining(_) | Mechanic::ItemFuel(_)
-                    )
-            })
-        {
+        if !d.activities().any(|r| thermal(r.mechanic)) {
             return Ok(None);
         }
         strips::pack(d, options).map(Some)

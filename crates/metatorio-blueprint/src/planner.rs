@@ -49,13 +49,15 @@ impl From<&dyn Planner> for PlannerInfo {
     }
 }
 
-/// No process-global registry. The host owns the selection and order.
+/// The host owns the selection and order. Preserve the production area as
+/// the default on a mixed site. Every implementation can also be selected
+/// on its own to build another part of the *same* solved plant.
 pub fn standard_planners() -> Vec<Arc<dyn Planner>> {
     vec![
+        Arc::new(Dense),
+        Arc::new(FluidPower),
         Arc::new(SolarArray),
         Arc::new(AgingBank),
-        Arc::new(FluidPower),
-        Arc::new(Dense),
     ]
 }
 

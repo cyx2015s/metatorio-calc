@@ -297,7 +297,7 @@ pub fn production_plan(
     } else {
         demand.material_plan(options)?
     };
-    plan.record_heating(game, store, None);
+    plan.record_utilities(&demand, None);
     let loads = SolvedLoads::new(factory, status, Context::new(store, game));
     if let Err(reason) = plan.check_loads(&demand, &loads, &[]) {
         plan.unverified_production.push(reason);
@@ -679,13 +679,18 @@ impl FactoryPlan {
 
     /// Only the selected blueprint knows the actual logistics and beacon
     /// inventory. An unplaced plan can already identify heated receivers.
-    pub(crate) fn record_heating(
+    pub(crate) fn record_utilities(
         &mut self,
-        game: &GameState,
-        store: &PrototypeStore,
+        demand: &ProductionDemand<'_>,
         blueprint: Option<&crate::Blueprint>,
     ) {
-        if !game.entities_require_heating {
+        if let Some(watts) = demand.unplaced_heat {
+            self.unverified_production.push(format!(
+                "求解与设备的流体热量相差 {watts:+} W。蓝图尚未实现虚拟降温及显热转移，须另行核对实际供液温度与热量去向。"
+            ));
+        }
+        let store = demand.store;
+        if !demand.game.entities_require_heating {
             return;
         }
         let heated = |name: &str| {
@@ -699,7 +704,11 @@ impl FactoryPlan {
         } else {
             self.branches.iter().any(|b| {
                 heated(&b.machine) || b.beacon.as_ref().is_some_and(|bc| heated(&bc.beacon))
-            })
+            }) || self
+                .installations
+                .iter()
+                .flat_map(|a| &a.devices)
+                .any(|d| heated(&d.entity.id))
         };
         if needed {
             self.unverified_production

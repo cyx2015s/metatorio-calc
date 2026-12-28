@@ -4,7 +4,7 @@
 use metatorio_runtime::MechanicId;
 use std::collections::{HashMap, HashSet};
 
-use metatorio_core::{Mechanic, NORMAL_QUALITY};
+use metatorio_core::{Mechanic, NORMAL_QUALITY, mechanic::MechanicKind};
 use metatorio_data::{ElectricPoleComponent, store::PrototypeStore};
 
 use super::{DevicePlacement, Planner, Proposal};
@@ -27,13 +27,7 @@ impl Planner for SolarArray {
         demand: &'a ProductionDemand<'_>,
         options: &LayoutOptions,
     ) -> Result<Option<Proposal<'a>>, String> {
-        if demand
-            .activities()
-            .any(|r| !matches!(r.mechanic, Mechanic::Solar(_)))
-        {
-            return Ok(None);
-        }
-        pack(demand, options, None, true).map(Some)
+        pack(demand, options, MechanicKind::Solar)
     }
 }
 
@@ -51,13 +45,7 @@ impl Planner for AgingBank {
         demand: &'a ProductionDemand<'_>,
         options: &LayoutOptions,
     ) -> Result<Option<Proposal<'a>>, String> {
-        if demand
-            .activities()
-            .any(|r| !matches!(r.mechanic, Mechanic::Spoil(_)))
-        {
-            return Ok(None);
-        }
-        pack(demand, options, demand.registry.output_container(), false).map(Some)
+        pack(demand, options, MechanicKind::Spoil)
     }
 }
 
@@ -105,11 +93,21 @@ fn fits(bounds: (i32, i32, i32, i32), options: &LayoutOptions) -> bool {
 fn pack<'a>(
     source: &'a ProductionDemand<'_>,
     options: &LayoutOptions,
-    storage: Option<&str>,
-    electric: bool,
-) -> Result<Proposal<'a>, String> {
+    kind: MechanicKind,
+) -> Result<Option<Proposal<'a>>, String> {
+    let mut tasks = source
+        .activities()
+        .filter(|r| MechanicKind::of(r.mechanic) == kind)
+        .map(|r| r.sol.mechanic)
+        .peekable();
+    if tasks.peek().is_none() {
+        return Ok(None);
+    }
     constraints(options)?;
-    let mut plan = source.equipment_plan(storage).map_err(|e| e.to_string())?;
+    let electric = kind == MechanicKind::Solar;
+    let mut plan = source
+        .equipment_plan_for(source.registry.output_container(), tasks)
+        .map_err(|e| e.to_string())?;
     // Limits on this strip search, not on the demand, on another planner,
     // or on Factorio's inventory and electricity equations.
     let mut area = 0u64;
@@ -179,7 +177,7 @@ fn pack<'a>(
     }
     let (blueprint, origins) = winning.ok_or(failure)?;
     bind(&mut plan, &blueprint, origins)?;
-    Ok(Proposal::installation(source, blueprint, plan))
+    Ok(Some(Proposal::installation(source, blueprint, plan)))
 }
 
 fn strip(

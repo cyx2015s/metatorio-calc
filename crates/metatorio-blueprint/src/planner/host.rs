@@ -169,8 +169,7 @@ fn accept(
     {
         return Err(format!("蓝图布局 {w} × {h} 超过场地或额外设备限制。"));
     }
-    c.plan
-        .record_heating(demand.game, store, Some(&c.blueprint));
+    c.plan.record_utilities(demand, Some(&c.blueprint));
     if let Some(surface) = crate::surface::Surface::of(store, &demand.factory.settings) {
         surface.check(&c.blueprint, &mut c.plan);
     }

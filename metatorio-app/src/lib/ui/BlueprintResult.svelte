@@ -321,7 +321,7 @@
       {/if}
       <section>
         <h3>求解边界</h3>
-        <p>表中是原求解的毛流量，含内部循环。场外净产出为正，净需求为负。</p>
+        <p>区内投入与产出含内部循环。场外净产出为正，净需求为负。求解净值还计入温度等抽象转换。</p>
         {#if cut.allocated.length}<p>{cut.allocated.length} 项燃料转换已计入消耗设备。</p>{/if}
         {#each cut.fuel_assignments as fuel}
           <p>{fuel.source == null ? "外供能量折算" : "#" + fuel.source} → #{fuel.consumer} · {name(fuel.fuel)}
@@ -336,6 +336,7 @@
             {#if flow.output} · 出 {networkRate(flow.flow, flow.output, timeScale)}{/if}
             {#if flow.offsite} · 场外 {flow.offsite > 0 ? "+" : "−"}{networkRate(flow.flow, flow.offsite, timeScale)}{/if}
             {#if flow.goal != null} · 目标 {flow.goal < 0 ? "−" : ""}{networkRate(flow.flow, flow.goal, timeScale)}{/if}
+            {#if flow.solved != null} · 求解净值 {flow.solved < 0 ? "−" : ""}{networkRate(flow.flow, flow.solved, timeScale)}{/if}
           </p>
         {/each}
       </section>

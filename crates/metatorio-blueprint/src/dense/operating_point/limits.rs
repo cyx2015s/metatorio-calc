@@ -99,6 +99,13 @@ fn accelerated_gears() -> FactoryDocument {
 
 fn solve(f: &FactoryDocument) -> (GameState, SolveResult) {
     let (store, _) = &*DATA;
+    solve_using(f, store)
+}
+
+fn solve_using(
+    f: &FactoryDocument,
+    store: &metatorio_data::store::PrototypeStore,
+) -> (GameState, SolveResult) {
     let mut project = ProjectDocument {
         id: ProjectId(1),
         context_id: Some("ctx".into()),

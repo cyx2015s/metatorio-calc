@@ -125,6 +125,7 @@ pub struct ProductionDemand<'a> {
     rows: Vec<ProductionRow<'a>>,
     pub(crate) inferred_fuels: Vec<(String, f64)>,
     fuel_assignments: Vec<FuelAssignment>,
+    pub(crate) unplaced_heat: Option<f64>,
 }
 
 /// A cut through the solved process, before choosing any logistics. The
@@ -191,7 +192,7 @@ impl<'a> ProductionDemand<'a> {
             }
         }
         let goals = targets::resolve(factory, flows, |flow| net.get(flow).map(|s| s.value()))?;
-        let demand = Self {
+        let mut demand = Self {
             factory,
             status,
             store,
@@ -202,8 +203,9 @@ impl<'a> ProductionDemand<'a> {
             rows: active.rows,
             inferred_fuels: active.inferred_fuels,
             fuel_assignments: active.fuel_assignments,
+            unplaced_heat: None,
         };
-        demand.reconcile()?;
+        demand.unplaced_heat = demand.reconcile()?;
         Ok(demand)
     }
 
@@ -307,8 +309,11 @@ impl<'a> ProductionDemand<'a> {
             rates.entry(flow).or_default().goal = Some(goal);
         }
         for b in self.balances {
-            if let Some(total) = rates.get_mut(&b.flow) {
-                total.solved = Some(b.amount);
+            // The original source can exist only in the LP, e.g. hot
+            // steam consumed by a virtual cooling column. A visible cold
+            // inlet must not make the hot source disappear.
+            if b.amount != 0. || rates.contains_key(&b.flow) {
+                rates.entry(&b.flow).or_default().solved = Some(b.amount);
             }
         }
         for (flow, t) in rates {
@@ -336,59 +341,91 @@ impl ProductionDemand<'_> {
     /// solve must not invent a missing purchase or cover changed equipment.
     /// Virtual heat/fuel/temperature conversions can move energy or liquid
     /// among keys; compare only unconverted physical balances one-for-one.
-    fn reconcile(&self) -> Result<(), ExtractError> {
+    fn reconcile(&self) -> Result<Option<f64>, ExtractError> {
         use ExtractError::TargetBalance as invalid;
         let f = self.factory;
-        let metered = |key: &DualVar| matches!(key, DualVar::Item(_) | DualVar::Electricity);
-        let direct = f.targets.iter().map(|t| &t.flow).collect::<HashSet<_>>();
-        let goals = self.goals.iter().copied().collect::<HashMap<_, _>>();
-        let mut net = HashMap::<&DualVar, CompensatedSum>::new();
-        let mut gross = HashMap::<&DualVar, f64>::new();
-        for (flow, rate) in self.activities().flat_map(ProductionRow::ports) {
-            if metered(flow) {
-                net.entry(flow).or_default().add(rate);
-                *gross.entry(flow).or_default() += rate.abs();
+        #[derive(Default)]
+        struct Totals {
+            net: CompensatedSum,
+            gross: f64,
+            target: Option<f64>,
+            direct: bool,
+            solved: Option<f64>,
+        }
+        let mut rates = AIndexMap::<&DualVar, Totals>::default();
+        for b in self.balances {
+            let flow = &b.flow;
+            if !b.amount.is_finite()
+                || rates
+                    .entry(flow)
+                    .or_default()
+                    .solved
+                    .replace(b.amount)
+                    .is_some()
+            {
+                return Err(invalid(format!("求解流量重复或无效 {flow:?}")));
             }
+        }
+        for (flow, rate) in self.activities().flat_map(ProductionRow::ports) {
+            let b = rates.entry(flow).or_default();
+            b.net.add(rate);
+            b.gross += rate.abs();
         }
         // A separately purchased abstract watt has no LP item column.
         // Undo exactly that physical substitution for this comparison.
         for a in self.fuel_assignments.iter().filter(|a| a.source.is_none()) {
-            net.entry(&a.fuel).or_default().add(a.rate);
+            rates.entry(&a.fuel).or_default().net.add(a.rate);
         }
-        let mut witnessed = HashSet::new();
-        for b in self.balances {
-            let flow = &b.flow;
-            if !witnessed.insert(flow) || !b.amount.is_finite() {
-                return Err(invalid(format!("求解流量重复或无效 {flow:?}")));
-            }
-            if metered(flow) {
-                let physical = net.get(flow).map_or(0., |n| n.value());
-                let scale = gross.get(flow).copied().unwrap_or_default();
-                if (physical - b.amount).abs() > 1e-8 * scale.max(1.) {
-                    return Err(invalid(format!(
-                        "物理展开 {flow:?} 的净流量 {physical} 与求解记录 {} 不符，请重新求解。",
-                        b.amount
-                    )));
-                }
-            }
+        for &(flow, rate) in self.goals() {
+            rates.entry(flow).or_default().target = Some(rate);
+        }
+        for goal in &f.targets {
+            rates.entry(&goal.flow).or_default().direct = true;
         }
 
         let mut sources = None;
-        for flow in witnessed.union(&direct).copied().filter(|k| metered(k)) {
-            let target = goals.get(flow).copied().unwrap_or_default();
-            let physical = net.get(flow).map_or(0., |n| n.value());
+        let mut cooling = CompensatedSum::default();
+        let mut heat_scale = 0.;
+        for (flow, b) in rates {
+            let physical = b.net.value();
+            if !physical.is_finite() || !b.gross.is_finite() {
+                return Err(invalid(format!("物理总流量溢出 {flow:?}")));
+            }
+            match flow {
+                // Named heat merging into wildcard heat preserves this
+                // sum. A positive residual is heat extracted by cooling
+                // conversions, which are not physical pipe connections.
+                DualVar::FluidHeat { .. } => {
+                    if let Some(solved) = b.solved {
+                        cooling.add(solved);
+                        cooling.add(-physical);
+                        heat_scale += b.gross + solved.abs();
+                    }
+                    continue;
+                }
+                DualVar::Item(_) | DualVar::Electricity => {}
+                _ => continue,
+            }
+            if let Some(solved) = b.solved {
+                if (physical - solved).abs() > 1e-8 * b.gross.max(1.) {
+                    return Err(invalid(format!(
+                        "物理展开 {flow:?} 的净流量 {physical} 与求解记录 {solved} 不符，请重新求解。"
+                    )));
+                }
+            } else if !b.direct {
+                continue;
+            }
+            let target = b.target.unwrap_or_default();
             let shortfall = target - physical;
             let eps = 1e-8 * target.abs().max(physical.abs()).max(1.);
-            if direct.contains(flow) && shortfall < -eps {
+            if b.direct && shortfall < -eps {
                 return Err(invalid(format!(
                     "直接目标 {flow:?} 要求 {target}，物理净产出 {physical} 已超出，无法仅靠外供配平。"
                 )));
             }
             // Unpriced missing ingredients may be implicit in a loose
             // solve. A direct target, in contrast, names an LP equality.
-            if shortfall > eps
-                && (direct.contains(flow) || f.strict_source && !goals.contains_key(flow))
-            {
+            if shortfall > eps && (b.direct || f.strict_source && b.target.is_none()) {
                 let prices = if let Some(prices) = &sources {
                     prices
                 } else {
@@ -404,6 +441,10 @@ impl ProductionDemand<'_> {
                 }
             }
         }
-        Ok(())
+        let heat = cooling.value();
+        if !heat.is_finite() || !heat_scale.is_finite() {
+            return Err(invalid("流体热量汇总溢出".into()));
+        }
+        Ok((heat.abs() > 1e-10 * heat_scale.max(1.)).then_some(heat))
     }
 }

@@ -300,6 +300,152 @@ fn disjoint_offsite_steam_supplies_never_become_a_gear_factory_pipe() {
 }
 
 #[test]
+fn a_virtual_temperature_drop_is_not_a_pipe_or_a_heat_engine() {
+    let (store, ports) = &*DATA;
+    let mut f = site(steam("steam-engine", 165), DualVar::Electricity, 900_000.);
+    f.external_inputs.push(ExternalInput {
+        id: ExternalInputId(6),
+        flow: fluid("steam", 500),
+        penalty: 1.,
+    });
+    // The LP can cool 30/s of 500 °C steam to the requested 165 °C,
+    // liberating 30 * (500 - 165) * 200 J/s for a separate demand.
+    let heat = DualVar::FluidHeat {
+        filter: "steam".into(),
+    };
+    f.targets.push(FlowTarget {
+        id: TargetId(7),
+        flow: heat.clone(),
+        amount: 2_010_000.,
+    });
+    let (game, solved) = solve(&f);
+    let demand = ProductionDemand::extract(&f, &solved.status, store, ports, &game).unwrap();
+    for (key, rate) in [(fluid("steam", 500), -30.), (heat, 2_010_000.)] {
+        let b = demand.balances().iter().find(|b| b.flow == key).unwrap();
+        assert!((b.amount - rate).abs() < 1e-7, "{b:?}");
+    }
+    let opts = LayoutOptions::default();
+    let bp = build_with_planners(&demand, &opts, &standard_planners(), None).unwrap();
+    let [inlet] = bp.plan.circuits.as_slice() else {
+        panic!()
+    };
+    assert_eq!(inlet.flow, fluid("steam", 165));
+    assert!((inlet.rate + 30.).abs() < 1e-9);
+    assert!(bp.verification.routing_passed());
+    assert!(
+        !bp.covers_all_activities(),
+        "no installed device converts 500 °C to 165 °C"
+    );
+    assert!(
+        bp.verification
+            .unverified
+            .iter()
+            .any(|s| s.contains("降温"))
+    );
+    assert!(
+        bp.boundary
+            .flows
+            .iter()
+            .any(|b| b.flow == fluid("steam", 500)
+                && b.solved.is_some_and(|amount| (amount + 30.).abs() < 1e-8))
+    );
+}
+
+#[test]
+fn physical_steam_and_a_heat_goal_share_one_conversion_without_a_phantom_inlet() {
+    // A small Mod machine. One 120 kW unit draws exactly four steam/s.
+    // The fifth steam/s is not an inlet to that machine.
+    let raw = serde_json::json!({
+        "quality":{"normal":{"level":0}},
+        "item":{"iron-plate":{}, "iron-gear-wheel":{}},
+        "fluid":{"steam":{"default_temperature":15, "max_temperature":500,"heat_capacity":"200J"}},
+        "recipe":{"iron-gear-wheel":{
+            "category":"crafting","energy_required":0.5,
+            "ingredients":[{"type":"item","name":"iron-plate","amount":2}],
+            "results":[{"type":"item","name":"iron-gear-wheel","amount":1}]
+        }},
+        "assembling-machine":{"steam-press":{
+            "crafting_categories":["crafting"],"crafting_speed":0.75,"energy_usage":"120kW",
+            "collision_box":[[-1.2,-1.2],[1.2,1.2]],
+            "energy_source":{"type":"fluid","effectivity":1,"burns_fluid":false,
+                "scale_fluid_usage":true,"fluid_usage_per_tick":1,
+                "fluid_box":{"production_type":"input","filter":"steam","volume":100,
+                    "pipe_connections":[{"flow_direction":"input","direction":4,"position":[1,0]}]}}
+        }}
+    });
+    let store = metatorio_data::store::PrototypeStore::load(&raw).unwrap();
+    let ports = crate::FluidPortRegistry::from_raw_dump(&raw);
+    let mut f = gears();
+    f.strict_sink = true;
+    let Mechanic::Recipe(r) = &mut f.mechanics[0].mechanic else {
+        panic!()
+    };
+    r.machine = id("steam-press");
+    f.targets[0].amount = 1.5;
+    f.external_inputs[1].flow = fluid("steam", 165);
+    f.external_inputs[1].penalty = 1.;
+    f.mechanics.push(MechanicEntry {
+        id: MechanicId(6),
+        enabled: true,
+        mechanic: Mechanic::FluidHeat(metatorio_core::FluidHeatMechanic {
+            fluid: "steam".into(),
+            temperature: Some(165),
+        }),
+    });
+    f.targets.push(FlowTarget {
+        id: TargetId(7),
+        flow: DualVar::FluidHeat {
+            filter: "steam".into(),
+        },
+        amount: 30_000.,
+    });
+    f.budgets.push(Budget {
+        max: Some(5.),
+        ..floor(source(fluid("steam", 165)), 5.)
+    });
+    let (game, solved) = solve_using(&f, &store);
+    let d = ProductionDemand::extract(&f, &solved.status, &store, &ports, &game).unwrap();
+    let site = d.boundary([f.mechanics[0].id]).unwrap();
+    let [load] = site.fuel_assignments.as_slice() else {
+        panic!()
+    };
+    assert_eq!(load.source, Some(MechanicId(6)));
+    assert_eq!(load.consumer, f.mechanics[0].id);
+    assert_eq!(load.fuel, fluid("steam", 165));
+    assert!((load.watts - 120_000.).abs() < 1e-8);
+    assert!((load.rate - 4.).abs() < 1e-9);
+    let steam = site.flows.iter().find(|r| r.flow == load.fuel).unwrap();
+    assert!((steam.input - 4.).abs() < 1e-9 && (steam.offsite + 1.).abs() < 1e-9);
+    let plan = production_plan(
+        &f,
+        &solved.status,
+        &store,
+        &ports,
+        &game,
+        &LayoutOptions::default(),
+    )
+    .unwrap();
+    assert!(plan.unverified_production.is_empty(), "{plan:?}");
+    assert_eq!(plan.offsite[0].mechanic, MechanicId(6));
+    assert!((plan.offsite[0].amount - 1.).abs() < 1e-9);
+    assert_eq!(plan.external_fluids.len(), 1);
+    assert!((plan.external_fluids[0].1 - 4.).abs() < 1e-9);
+    let mut stale = solved.status;
+    let SolveStatus::Solved { mechanics, .. } = &mut stale else {
+        panic!()
+    };
+    mechanics
+        .iter_mut()
+        .find(|r| r.mechanic == MechanicId(6))
+        .unwrap()
+        .amount -= 2.;
+    let error = ProductionDemand::extract(&f, &stale, &store, &ports, &game)
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("转换量"), "{error}");
+}
+
+#[test]
 fn two_uses_of_one_fluid_have_independent_handoffs_until_physically_joined() {
     let (store, ports) = &*DATA;
     let mut f = site(steam("steam-engine", 165), DualVar::Electricity, 1_100_000.);
@@ -548,6 +694,33 @@ fn closed_electric_balance_keeps_offsite_solar_and_storage_obligations() {
     let solar = site.equipment_plan_for(None, [MechanicId(5)]).unwrap();
     assert_eq!(solar.offsite[0].mechanic, f.mechanics[0].id);
     assert_eq!(solar.installations[0].devices[1].entity, id("accumulator"));
+    let array = build_with_planners(
+        &site,
+        &LayoutOptions::default(),
+        &standard_planners(),
+        Some("factorio.solar-array"),
+    )
+    .unwrap();
+    assert_eq!(array.boundary.onsite, [MechanicId(5)]);
+    assert_eq!(array.boundary.offsite, [f.mechanics[0].id]);
+    assert!(array.verification.routing_passed());
+    assert!(!array.covers_all_activities());
+    assert!(
+        array
+            .blueprint
+            .entities
+            .iter()
+            .any(|e| e.name == "accumulator")
+    );
+    assert!(array.blueprint.entities.iter().all(|e| e.recipe.is_none()));
+    let grid = array
+        .boundary
+        .flows
+        .iter()
+        .find(|p| p.flow == DualVar::Electricity)
+        .unwrap();
+    assert_eq!(grid.output, electricity.offsite);
+    assert_eq!(grid.offsite, -electricity.input);
     // Same duty but a different electric draw is not a closed solution.
     let delta = super::super::EquipmentDelta {
         machine: id("assembling-machine-2"),
