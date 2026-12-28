@@ -337,7 +337,7 @@ pub(super) struct SeedSet {
     pub recipe_seed_links: Vec<(usize, usize)>,
     pub raw_full_candidates: usize,
     pub total_unique_candidates: usize,
-    pub machine_search: crate::auto_plan::MachineSearch,
+    pub coverage: crate::auto_plan::CandidateCoverage,
 }
 
 /// Keep a complete, de-duplicated set of affected loads in the master.
@@ -359,7 +359,7 @@ pub(super) fn enumerate_cached(
     let mut conversion_keys = HashSet::new();
     let mut raw_full_candidates = 0usize;
     let mut total_unique_candidates = 0usize;
-    let mut machine_search = crate::auto_plan::MachineSearch::default();
+    let mut coverage = crate::auto_plan::CandidateCoverage::default();
     let mut unavailable = probe.into_failure();
 
     local.filter_generated(&mut seeds);
@@ -383,7 +383,7 @@ pub(super) fn enumerate_cached(
     raw_full_candidates += seeds.len();
     total_unique_candidates += seeds.len();
 
-    visit_families(
+    coverage.skipped_locked_recipes = visit_families(
         store,
         ctx,
         options,
@@ -410,7 +410,7 @@ pub(super) fn enumerate_cached(
             let first_seed = seeds.len();
             let first_group = groups.len();
             let disabled = local.disabled();
-            family.record_machines(&mut machine_search);
+            family.record_machines(&mut coverage);
             let module_effects: Vec<_> = family
                 .allowed_modules
                 .iter()
@@ -579,7 +579,7 @@ pub(super) fn enumerate_cached(
     );
 
     let before = seeds.len();
-    machine_search.merge(environment.fixed_search);
+    coverage.merge(environment.fixed_search);
     local.add_converters(ctx, &mut seeds);
     raw_full_candidates = raw_full_candidates.saturating_add(seeds.len() - before);
     total_unique_candidates = total_unique_candidates.saturating_add(seeds.len() - before);
@@ -590,7 +590,7 @@ pub(super) fn enumerate_cached(
         recipe_seed_links,
         raw_full_candidates,
         total_unique_candidates,
-        machine_search,
+        coverage,
     }
 }
 

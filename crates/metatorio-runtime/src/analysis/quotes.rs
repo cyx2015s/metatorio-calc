@@ -105,7 +105,7 @@ impl AnalysisSnapshot {
                     &mut enumeration,
                     |_, _| {},
                 )?;
-                report.planning_notices.extend(set.machine_search.notices());
+                report.planning_notices.extend(set.coverage.notices());
                 report.planning_notices.extend(s.module_notices(&access));
             }
             Self::Universe(s) => {

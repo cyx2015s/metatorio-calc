@@ -137,11 +137,14 @@ struct OmittedMachine<'a> {
 
 /// 只留少量不同机型的实例。一次机型筛选可能覆盖数千种配方和多个地点。
 #[derive(Default, Debug, Clone)]
-pub struct MachineSearch {
+pub struct CandidateCoverage {
+    /// Number of recipes with a suitable machine excluded by progression,
+    /// counting each production location separately.
+    pub skipped_locked_recipes: usize,
     examples: Vec<(String, String)>,
 }
 
-impl MachineSearch {
+impl CandidateCoverage {
     const MAX_EXAMPLES: usize = 3;
 
     fn record(&mut self, operation: &str, omitted: Option<OmittedMachine<'_>>) {
@@ -166,11 +169,25 @@ impl MachineSearch {
     }
 
     pub(crate) fn merge(&mut self, other: Self) {
+        self.skipped_locked_recipes += other.skipped_locked_recipes;
         for example in other.examples {
             if self.examples.len() < Self::MAX_EXAMPLES && !self.contains(&example.0) {
                 self.examples.push(example);
             }
         }
+    }
+
+    /// No generated process is a valid outcome. Purchases may cover all
+    /// demand. Keep the unlock explanation for both success and infeasibility.
+    pub(crate) fn plan_notices(&self, has_candidates: bool) -> Vec<String> {
+        let mut notes = self.notices();
+        if !has_candidates && self.skipped_locked_recipes > 0 {
+            notes.push(format!(
+                "按生产地点计，有 {} 个配方未解锁。可检查科技进度、里程碑或开启“无视可达性”。",
+                self.skipped_locked_recipes,
+            ));
+        }
+        notes
     }
 
     /// 备选数量只限制自动补选，保留显式偏好。
@@ -201,8 +218,7 @@ pub(crate) fn with_planning_notices(mut message: String, notices: &[String]) -> 
 #[derive(Default)]
 pub struct CandidateSet {
     pub mechanics: Vec<Mechanic>,
-    pub machine_search: MachineSearch,
-    pub skipped_locked_recipes: usize,
+    pub coverage: CandidateCoverage,
 }
 
 /// Raw candidates, including locked recipes. Use [enumerate_with_coverage] to
@@ -264,10 +280,10 @@ pub(crate) fn enumerate_with_inputs(
         prepare_candidates(store, ctx, options, accessibility, enumeration, source);
     let mut set = CandidateSet::default();
     enumeration.exclude_recipes(local.disabled(), location);
-    set.skipped_locked_recipes =
+    set.coverage.skipped_locked_recipes =
         families::visit_families(store, ctx, options, &environment, accessibility, |family| {
             if !recipes_only || matches!(family.operation, families::Operation::Recipe { .. }) {
-                family.record_machines(&mut set.machine_search);
+                family.record_machines(&mut set.coverage);
                 if let Enumeration::Index(index) = enumeration {
                     index.collect(ctx, family, location);
                 } else if !enumeration.defer(ctx, &family, &mut local, location) {
@@ -278,7 +294,7 @@ pub(crate) fn enumerate_with_inputs(
                 }
             }
         });
-    set.machine_search.merge(environment.fixed_search);
+    set.coverage.merge(environment.fixed_search);
     set.mechanics.extend(fixed);
     local.filter_generated(&mut set.mechanics);
     if !recipes_only {
@@ -427,7 +443,7 @@ pub(crate) struct SurfaceEnvironment<'a> {
     generator: &'a dyn candidates::Generator,
     fuels: fluids::FuelCatalog,
     machine_preferences: Vec<IdWithQuality>,
-    pub(crate) fixed_search: MachineSearch,
+    pub(crate) fixed_search: CandidateCoverage,
     pub(crate) properties: Option<std::collections::BTreeMap<String, f64>>,
     tiles: Option<Vec<TileComponent>>,
     available_tiles: Option<std::collections::HashSet<String>>,
@@ -955,7 +971,7 @@ pub(crate) fn enumerate_energy(
     environment: &SurfaceEnvironment,
     inputs: &fluids::LocalInputs<'_>,
     out: &mut Vec<Mechanic>,
-) -> MachineSearch {
+) -> CandidateCoverage {
     let energy_start = out.len();
     let mut heat_temperatures = options.heat_temperatures.clone();
     heat_temperatures.extend_from_slice(&inputs.heat_temperatures);
@@ -965,7 +981,7 @@ pub(crate) fn enumerate_energy(
     // 能量设备同样受表面条件约束（如只能建在特定星球的发电机/锅炉）。
     for record in store.group(PrototypeGroup::Entity) {
         if metatorio_solver::control::check_cancelled().is_err() {
-            return MachineSearch::default();
+            return CandidateCoverage::default();
         }
         // 能量机器（发电机/锅炉/反应堆）可达性过滤：当前项目科技未解锁的机器不枚举。
         if let Some(accessibility) = &options.accessibility
@@ -1165,7 +1181,7 @@ pub(crate) fn enumerate_energy(
         true
     });
     let panel_names = pick_top(&mut panels, options.alternative_count);
-    let mut search = MachineSearch::default();
+    let mut search = CandidateCoverage::default();
     let mut note = |label: &str, list: &[(String, f64)], selected: usize| {
         if let Some((first, _)) = list.get(selected) {
             search.record(

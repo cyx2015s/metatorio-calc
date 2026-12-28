@@ -506,7 +506,7 @@ pub(crate) fn solve_factory_columns(
         recipe_seed_links,
         raw_full_candidates,
         total_unique_candidates,
-        machine_search,
+        coverage,
     } = pricing::enumerate_cached(
         store,
         ctx,
@@ -524,13 +524,6 @@ pub(crate) fn solve_factory_columns(
         crate::auto_plan::existing::additions(retained.iter().copied(), &active_mechanics);
     active_mechanics.extend(missing.into_iter().cloned());
     let enumerate_ms = t_enum.elapsed().as_secs_f64() * 1000.0;
-
-    if active_mechanics.is_empty() {
-        return Err(Failure::Model(
-            "没有可枚举的机制候选".to_string(),
-            Vec::new(),
-        ));
-    }
 
     let mut seed_problem = build_seed_problem(&active_mechanics);
     let routing = if price_emissions {
@@ -590,7 +583,7 @@ pub(crate) fn solve_factory_columns(
     on_solving(master.num_cols(), master.num_rows());
 
     let mut stats = ColumnGenStats {
-        planning_notices: machine_search.notices(),
+        planning_notices: coverage.plan_notices(!active_mechanics.is_empty() || !groups.is_empty()),
         seed_candidates,
         total_unique_candidates,
         raw_full_candidates,
@@ -735,6 +728,7 @@ pub(crate) fn solve_factory_columns(
                 num_cols,
                 num_rows,
                 side_duals,
+                ..
             } => {
                 stats.phase2_rounds += 1;
                 stats.final_cols = num_cols;
@@ -1239,7 +1233,7 @@ pub(crate) fn plan_universe_selected(
     let mut cache = pricing::EffectCache::default();
     let mut raw_full_candidates = 0usize;
     let mut total_unique_candidates = 0usize;
-    let mut machine_search = crate::auto_plan::MachineSearch::default();
+    let mut coverage = crate::auto_plan::CandidateCoverage::default();
 
     for location in &locations {
         crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
@@ -1254,7 +1248,7 @@ pub(crate) fn plan_universe_selected(
             recipe_seed_links,
             raw_full_candidates: loc_raw,
             total_unique_candidates: loc_unique,
-            machine_search: loc_search,
+            coverage: loc_search,
         } = {
             let ctx = Context::new(store, &game);
             pricing::enumerate_cached(
@@ -1273,7 +1267,7 @@ pub(crate) fn plan_universe_selected(
         }
         raw_full_candidates = raw_full_candidates.saturating_add(loc_raw);
         total_unique_candidates = total_unique_candidates.saturating_add(loc_unique);
-        machine_search.merge(loc_search);
+        coverage.merge(loc_search);
 
         let base_mechanic_id = next_mechanic;
         for mechanic in seeds {
@@ -1317,13 +1311,6 @@ pub(crate) fn plan_universe_selected(
                 mechanic: mechanic.clone(),
             });
         }
-    }
-
-    if entries.is_empty() && loc_pricings.is_empty() && transport_pool.is_empty() {
-        return Err(Failure::Model(
-            "没有可枚举的宇宙工厂机制候选".to_string(),
-            Vec::new(),
-        ));
     }
 
     let enumerate_ms = t_enum.elapsed().as_secs_f64() * 1000.0;
@@ -1433,7 +1420,9 @@ pub(crate) fn plan_universe_selected(
     on_solving(master.num_cols(), master.num_rows());
 
     let mut stats = ColumnGenStats {
-        planning_notices: machine_search.notices(),
+        planning_notices: coverage.plan_notices(
+            !active_entries.is_empty() || before_groups > 0 || !transport_pool.is_empty(),
+        ),
         seed_candidates,
         total_unique_candidates,
         raw_full_candidates,
@@ -1710,6 +1699,7 @@ pub(crate) fn plan_universe_selected(
                 num_cols,
                 num_rows,
                 side_duals,
+                ..
             } => {
                 stats.phase2_rounds += 1;
                 stats.final_cols = num_cols;

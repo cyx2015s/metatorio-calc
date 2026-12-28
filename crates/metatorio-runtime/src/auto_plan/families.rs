@@ -73,7 +73,7 @@ impl Family<'_> {
         }
     }
 
-    pub fn record_machines(&self, machines: &mut MachineSearch) {
+    pub fn record_machines(&self, machines: &mut CandidateCoverage) {
         machines.record(self.name, self.omitted);
     }
 

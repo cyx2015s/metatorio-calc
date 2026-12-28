@@ -344,7 +344,7 @@ impl AnalysisSnapshot {
                         enumeration,
                         |_, _| {},
                     )?;
-                    search.planning_notices = all.machine_search.notices();
+                    search.planning_notices = all.coverage.notices();
                     search.planning_notices.extend(if candidates {
                         snapshot.planning_notices(&access, &[])
                     } else {

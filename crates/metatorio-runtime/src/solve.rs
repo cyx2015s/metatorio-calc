@@ -931,7 +931,7 @@ impl Runtime {
     ///
     /// 等价于「取快照 → [`solve_snapshot`]」；锁外路径请直接用后者。
     pub fn solve_factory(
-        &mut self,
+        &self,
         project_id: ProjectId,
         factory_id: FactoryId,
     ) -> Result<SolveResult, RuntimeError> {
@@ -1145,7 +1145,7 @@ pub(crate) fn enumerate_universe_rows(
     // 再组装为统一的宇宙 LP 一次联合求解。
     let mut sites = inputs.sites(measured)?;
     let mut entries: Vec<UniverseMechanicEntry> = Vec::new();
-    let mut machine_search = crate::auto_plan::MachineSearch::default();
+    let mut coverage = crate::auto_plan::CandidateCoverage::default();
     let mut next_mechanic = 1u64;
     let locations = sites.locations();
     let cargo = if recipes_only {
@@ -1170,7 +1170,7 @@ pub(crate) fn enumerate_universe_rows(
             local,
             Some(location),
         );
-        machine_search.merge(candidates.machine_search);
+        coverage.merge(candidates.coverage);
         for mechanic in candidates.mechanics {
             let id = MechanicId(next_mechanic);
             next_mechanic += 1;
@@ -1231,12 +1231,8 @@ pub(crate) fn enumerate_universe_rows(
         });
     })?;
     check_solve_cancelled()?;
-    if !recipes_only && entries.is_empty() {
-        return Err(RuntimeError::InvalidValue(
-            "没有可枚举的宇宙工厂机制候选".to_string(),
-        ));
-    }
-    Ok((entries, machine_search.notices()))
+    let notes = coverage.plan_notices(!entries.is_empty());
+    Ok((entries, notes))
 }
 
 impl ProjectSnapshot {
@@ -1891,17 +1887,6 @@ pub(crate) fn enumerate_factory_candidates(
     })?;
     check_solve_cancelled()?;
     phase("with-existing", candidates.mechanics.len());
-    if !enumeration.recipes_only() && candidates.mechanics.is_empty() {
-        let dropped = candidates.skipped_locked_recipes;
-        return Err(RuntimeError::InvalidValue(if dropped == 0 {
-            "没有可枚举的机制候选".to_string()
-        } else {
-            format!(
-                "没有可用候选，{} 个配方未解锁（可用\"无视可达性\"开关或显式标记可达）",
-                dropped
-            )
-        }));
-    }
     Ok(candidates)
 }
 
@@ -2121,7 +2106,7 @@ fn plan_factory(
     let mut enumeration = search.enumeration();
     let crate::auto_plan::CandidateSet {
         mechanics: mut candidates,
-        machine_search,
+        coverage,
         ..
     } = enumerate_factory_candidates(
         snapshot,
@@ -2132,7 +2117,7 @@ fn plan_factory(
         &mut enumeration,
         phase,
     )?;
-    planning_notices.extend(machine_search.notices());
+    planning_notices.extend(coverage.plan_notices(!candidates.is_empty()));
     search.factory(&mut candidates, snapshot, &mut planning_notices)?;
 
     // 展开全部候选为一个 LP。
@@ -2392,7 +2377,7 @@ fn build_autoplan_problem(
 }
 
 /// 自动规划**写回前**的候选过滤记录（随 SolveResult 的 report 返回）。
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct AutoPlanReport {
     /// Objective of the candidate solve, before support extraction.
     pub objective: f64,

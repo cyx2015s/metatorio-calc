@@ -1045,7 +1045,7 @@ fn machine_preference_grades_are_explicit_accessible_and_count_as_one_type() {
                 .filter(|m| m.id.starts_with("fast"))
                 .all(|m| m.quality == "normal")
         );
-        let notices = set.machine_search.notices();
+        let notices = set.coverage.notices();
         if extra == 0 {
             assert!(notices.join(" ").contains("1/2"), "{notices:?}");
         } else {
