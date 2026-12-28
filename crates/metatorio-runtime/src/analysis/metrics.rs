@@ -17,6 +17,8 @@ use crate::{ExpandedVarId, FactoryFrame, MechanicId, universe::UniverseVarId};
 
 use crate::flow::{FlowKey as Key, Resource};
 
+const WATTS_PER_MW: f64 = 1e6;
+
 /// Cost includes soft-budget penalties, external cost includes supply charges only.
 /// Power counts gross electrical load in MW without generation. Machines count
 /// continuous equivalents of primary equipment. Pollutants have distinct units.
@@ -376,7 +378,7 @@ impl<'a> Evaluator<'a> {
                 .coefficients
                 .iter()
                 .filter(|(k, v)| matches!(k.flow(), DualVar::Electricity) && **v < 0.)
-                .map(|(_, v)| -v / 1e6)
+                .map(|(_, v)| -v / WATTS_PER_MW)
                 .sum(),
             Pollution(name) => spec
                 .coefficients
@@ -391,8 +393,33 @@ impl<'a> Evaluator<'a> {
         })
     }
 
-    /// Part independent of module loadout. The remaining terms may only be
-    /// omitted after proving they are constant or belong to supply columns.
+    /// Which physical rates, if any, remain after fixing the machine and
+    /// recipe and charging supplies on their own columns? Only electricity
+    /// has a sign proof in the delayed Factorio families.
+    #[cfg(feature = "highs")]
+    pub(crate) fn needs_power_price(&self) -> Result<bool, &'static str> {
+        use Indicator::*;
+        match self.kind {
+            Cost | Pollution(_) => Err("成本或污染预算需要完整候选模型"),
+            ExternalCost | Supply(_) | Machines | Machine(_) => Ok(false),
+            Power => Ok(true),
+            Linear(_) => self.weights.as_ref().unwrap().needs_power_price(),
+        }
+    }
+
+    /// Per watt drawn by one delayed local column. Some(0) still requires
+    /// the sign proof for an output-only measurement at this location.
+    #[cfg(feature = "highs")]
+    pub(crate) fn draw_weight(&self, location: Option<&Location>) -> Option<f64> {
+        match self.kind {
+            Indicator::Power => Some(1. / WATTS_PER_MW),
+            Indicator::Linear(_) => self.weights.as_ref().unwrap().draw_weight(location),
+            _ => None,
+        }
+    }
+
+    /// Part independent of module loadout. Any rate-dependent remainder
+    /// must also be priced before accepting a delayed column.
     pub(crate) fn equipment(
         &self,
         location: Option<&Location>,

@@ -18,8 +18,8 @@ use metatorio_core::{Context, DualVar, Mechanic};
 #[cfg(test)]
 use metatorio_data::store::PrototypeStore;
 use metatorio_production::column_gen::{HighsColumnGenMaster, MasterSolveState, Phase1State};
-use metatorio_production::{BalanceModel, FailureReason};
-use metatorio_solver::{AIndexMap, IndexKey, LpSolver};
+use metatorio_production::{BalanceModel, FailureReason, FlowSpec};
+use metatorio_solver::{AIndexMap, IndexKey, LpSolver, matrix::Phase};
 
 use crate::analysis::Budget;
 use crate::analysis::metrics::Origin;
@@ -432,7 +432,7 @@ fn pricing_host(source: PlanSource<'_>) -> Result<&metatorio_games::Games, &'sta
     Ok(&snapshot.games)
 }
 
-/// Some requests (e.g. power budgets) require the complete model by
+/// Some requests (e.g. emission budgets) require the complete model by
 /// construction. This is a normal choice, reported in PlanMethod.
 pub(crate) fn selected<'a>(
     source: PlanSource<'a>,
@@ -682,10 +682,33 @@ pub(crate) fn solve_factory_columns(
         ..ColumnGenStats::default()
     };
 
+    let price_factory = |groups: &[PricingGroup],
+                         duals: &mut AIndexMap<DualVar, f64>,
+                         side: &[f64],
+                         phase: Phase|
+     -> Result<Vec<(usize, usize, f64)>, Failure<DualVar>> {
+        let adjustments = group_rows.adjustments(side).map_err(Failure::backend)?;
+        group_rows
+            .with_local_prices(None, duals, side, |prices| {
+                price_using(
+                    pricing,
+                    groups,
+                    ctx,
+                    costs,
+                    prices,
+                    phase == Phase::Feasibility,
+                    &adjustments,
+                )
+            })
+            .map_err(Failure::unsupported)?
+            .map_err(Failure::Pricing)
+    };
+
     let add_winners = |winners: Vec<(usize, usize, f64)>,
                        groups: &mut [PricingGroup],
                        active_mechanics: &mut Vec<Mechanic>,
-                       master: &mut HighsColumnGenMaster<DualVar, ExpandedVarId>|
+                       master: &mut HighsColumnGenMaster<DualVar, ExpandedVarId>,
+                       quote: limits::Quote<'_, DualVar>|
      -> Result<usize, Failure<DualVar>> {
         let mut added = 0usize;
         for (g_idx, c_idx, _rc) in winners {
@@ -693,15 +716,19 @@ pub(crate) fn solve_factory_columns(
                 .admit(c_idx, ctx, costs)
                 .map_err(Failure::Pricing)?;
             let new_idx = active_mechanics.len() as u64;
-            active_mechanics.push(mech);
-            master
-                .add_flow_with_side_rows(
-                    ExpandedVarId::Mechanic(MechanicId(new_idx)),
-                    flow,
+            group_rows.append(
+                master,
+                ExpandedVarId::Mechanic(MechanicId(new_idx)),
+                g_idx,
+                Origin::Factory(&mech),
+                FlowSpec {
+                    coefficients: flow,
                     cost,
-                    group_rows.column(g_idx),
-                )
-                .map_err(|e| Failure::assembly("追加生产列失败", e))?;
+                    fixed: None,
+                },
+                &quote,
+            )?;
+            active_mechanics.push(mech);
             added += 1;
         }
         Ok(added)
@@ -720,21 +747,14 @@ pub(crate) fn solve_factory_columns(
         match state {
             MasterSolveState::Infeasible => {
                 // 切入 Phase I 恢复可行性
-                while let Some(p1) = repair_step(&master, &mut stats, &mut recovered_at)? {
+                while let Some(mut p1) = repair_step(&master, &mut stats, &mut recovered_at)? {
                     let t_price = Instant::now();
-                    let adjustments = group_rows
-                        .adjustments(&p1.side_duals)
-                        .map_err(Failure::backend)?;
-                    let winners = price_using(
-                        pricing,
+                    let winners = price_factory(
                         &groups,
-                        ctx,
-                        costs,
-                        &p1.effective_duals,
-                        true,
-                        &adjustments,
-                    )
-                    .map_err(Failure::Pricing)?;
+                        &mut p1.effective_duals,
+                        &p1.side_duals,
+                        Phase::Feasibility,
+                    )?;
                     stats.pricing_ms += t_price.elapsed().as_secs_f64() * 1000.0;
 
                     if winners.is_empty() {
@@ -746,8 +766,17 @@ pub(crate) fn solve_factory_columns(
                         gaps.exclude_groups(ctx, &groups, std::convert::identity)?;
                         return Err(gaps.infeasible(&stats.planning_notices));
                     }
-                    stats.added_columns +=
-                        add_winners(winners, &mut groups, &mut active_mechanics, &mut master)?;
+                    stats.added_columns += add_winners(
+                        winners,
+                        &mut groups,
+                        &mut active_mechanics,
+                        &mut master,
+                        limits::Quote {
+                            material: &p1.effective_duals,
+                            side: &p1.side_duals,
+                            phase: Phase::Feasibility,
+                        },
+                    )?;
                 }
             }
             MasterSolveState::Unbounded => {
@@ -759,7 +788,7 @@ pub(crate) fn solve_factory_columns(
             MasterSolveState::Optimal {
                 cost,
                 primal_flows,
-                effective_duals,
+                mut effective_duals,
                 num_cols,
                 num_rows,
                 side_duals,
@@ -772,19 +801,8 @@ pub(crate) fn solve_factory_columns(
                 stats.final_rows = num_rows;
 
                 let t_price = Instant::now();
-                let adjustments = group_rows
-                    .adjustments(&side_duals)
-                    .map_err(Failure::backend)?;
-                let winners = price_using(
-                    pricing,
-                    &groups,
-                    ctx,
-                    costs,
-                    &effective_duals,
-                    false,
-                    &adjustments,
-                )
-                .map_err(Failure::Pricing)?;
+                let winners =
+                    price_factory(&groups, &mut effective_duals, &side_duals, Phase::Cost)?;
                 stats.pricing_ms += t_price.elapsed().as_secs_f64() * 1000.0;
 
                 if winners.is_empty() {
@@ -822,8 +840,17 @@ pub(crate) fn solve_factory_columns(
                     return Ok(Some((used, cost, stats)));
                 }
 
-                stats.added_columns +=
-                    add_winners(winners, &mut groups, &mut active_mechanics, &mut master)?;
+                stats.added_columns += add_winners(
+                    winners,
+                    &mut groups,
+                    &mut active_mechanics,
+                    &mut master,
+                    limits::Quote {
+                        material: &effective_duals,
+                        side: &side_duals,
+                        phase: Phase::Cost,
+                    },
+                )?;
             }
         }
     }
@@ -1468,11 +1495,11 @@ pub(crate) fn plan_universe_selected(
          side_duals: &[f64],
          phase1_zero_cost: bool|
          -> Result<Vec<(usize, usize, usize, f64)>, Failure<LocatedDualVar>> {
-            let by_loc = partition_duals(duals);
+            let mut by_loc = partition_duals(duals);
             let adjustments = group_rows
                 .adjustments(side_duals)
                 .map_err(Failure::backend)?;
-            let empty = AIndexMap::default();
+            let mut empty = AIndexMap::default();
             let mut winners = Vec::new();
             for (loc_idx, lp) in loc_pricings.iter().enumerate() {
                 let local_prices = if adjustments.is_empty() {
@@ -1480,25 +1507,27 @@ pub(crate) fn plan_universe_selected(
                 } else {
                     &adjustments[lp.first_group..lp.first_group + lp.groups.len()]
                 };
-                let local_duals = match by_loc.get(&lp.location) {
-                    Some(duals) => duals,
-                    // A machine lower bound can pay for production on a site
-                    // whose material rows all have zero marginal value.
-                    None if local_prices.iter().any(|v| *v != 0.) => &empty,
-                    None => continue,
-                };
-                let ctx = Context::new(store, &lp.game);
-                for (g_idx, c_idx, rc) in price_using(
-                    pricing,
-                    &lp.groups,
-                    &ctx,
-                    &effective.settings.orbital_transport_costs,
-                    local_duals,
-                    phase1_zero_cost,
-                    local_prices,
-                )
-                .map_err(Failure::Pricing)?
-                {
+                let local_duals = by_loc.get_mut(&lp.location).unwrap_or(&mut empty);
+                let offers = group_rows
+                    .with_local_prices(Some(&lp.location), local_duals, side_duals, |prices| {
+                        // A load tariff or a machine minimum can pay for a
+                        // site whose material rows have zero marginal value.
+                        if prices.is_empty() && local_prices.iter().all(|v| *v == 0.) {
+                            return Ok(Vec::new());
+                        }
+                        price_using(
+                            pricing,
+                            &lp.groups,
+                            &Context::new(store, &lp.game),
+                            &effective.settings.orbital_transport_costs,
+                            prices,
+                            phase1_zero_cost,
+                            local_prices,
+                        )
+                    })
+                    .map_err(Failure::unsupported)?
+                    .map_err(Failure::Pricing)?;
+                for (g_idx, c_idx, rc) in offers {
                     winners.push((loc_idx, g_idx, c_idx, rc));
                 }
             }
@@ -1507,6 +1536,7 @@ pub(crate) fn plan_universe_selected(
 
     let add_local_winners =
         |winners: Vec<(usize, usize, usize, f64)>,
+         quote: limits::Quote<'_, LocatedDualVar>,
          loc_pricings: &mut [LocationPricing],
          active_entries: &mut Vec<UniverseMechanicEntry>,
          var_to_mechanic: &mut std::collections::HashMap<UniverseVarId, MechanicId>,
@@ -1524,32 +1554,37 @@ pub(crate) fn plan_universe_selected(
                     .map_err(Failure::Pricing)?;
                 let mech_id = MechanicId(*next_mechanic);
                 *next_mechanic += 1;
-                active_entries.push(UniverseMechanicEntry {
-                    id: mech_id,
-                    enabled: true,
-                    mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                        location: lp.location.clone(),
-                        mechanic: mech,
-                    }),
+                let mechanic = LocatedMechanic::Local(LocalLocatedMechanic {
+                    location: lp.location.clone(),
+                    mechanic: mech,
                 });
                 let var_id = UniverseVarId(*next_var_id);
                 *next_var_id += 1;
-                var_to_mechanic.insert(var_id, mech_id);
-                master
-                    .add_flow_with_side_rows(
-                        var_id,
-                        crate::universe::locate_flow(&lp.location, flow),
+                group_rows.append(
+                    master,
+                    var_id,
+                    lp.first_group + g_idx,
+                    Origin::Universe(&mechanic),
+                    FlowSpec {
+                        coefficients: crate::universe::locate_flow(&lp.location, flow),
                         cost,
-                        group_rows.column(lp.first_group + g_idx),
-                    )
-                    .map_err(|e| Failure::assembly("追加生产列失败", e))?;
+                        fixed: None,
+                    },
+                    &quote,
+                )?;
+                active_entries.push(UniverseMechanicEntry {
+                    id: mech_id,
+                    enabled: true,
+                    mechanic,
+                });
+                var_to_mechanic.insert(var_id, mech_id);
                 added += 1;
             }
             Ok(added)
         };
 
-    // Cargo is neither local equipment nor an external source. Its costs
-    // stay in the objective. Every supported independent row has weight 0.
+    // Cargo exchanges items and rocket capacity only. Electricity to
+    // create that capacity is on the local silo, never a second route charge.
     let transport_side = vec![0.; budgets.len()];
     let add_transport_winners =
         |transports: Vec<(LocatedMechanic, f64)>,
@@ -1647,6 +1682,11 @@ pub(crate) fn plan_universe_selected(
                     }
                     let a1 = add_local_winners(
                         local_w,
+                        limits::Quote {
+                            material: &p1.effective_duals,
+                            side: &p1.side_duals,
+                            phase: Phase::Feasibility,
+                        },
                         &mut loc_pricings,
                         &mut active_entries,
                         &mut var_to_mechanic,
@@ -1810,6 +1850,11 @@ pub(crate) fn plan_universe_selected(
 
                 let a1 = add_local_winners(
                     local_w,
+                    limits::Quote {
+                        material: &effective_duals,
+                        side: &side_duals,
+                        phase: Phase::Cost,
+                    },
                     &mut loc_pricings,
                     &mut active_entries,
                     &mut var_to_mechanic,

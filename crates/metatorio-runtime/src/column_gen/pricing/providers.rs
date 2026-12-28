@@ -29,7 +29,8 @@ pub struct Proposal<'a> {
     /// Combined effect when available. In particular, replayed mining
     /// configurations can require the full mechanic instead.
     pub effect: Option<Effect>,
-    /// Add this signed side-row contribution to cost - price · production.
+    /// Add this signed, family-constant contribution to cost - price · production.
+    /// The load-dependent portion is already included in [Round::prices].
     /// It applies in both phases, even if all local material prices are zero.
     pub budget_adjustment: f64,
 }
@@ -110,6 +111,9 @@ impl Round<'_> {
     pub fn family_count(&self) -> usize {
         self.groups.len()
     }
+    /// Local effective prices for the current proposals, in physical units.
+    /// Electricity includes the shadow charge per watt drawn under power
+    /// limits. Do not apply it to generation or purchases outside this round.
     pub fn prices(&self) -> &AIndexMap<DualVar, f64> {
         self.prices.duals
     }

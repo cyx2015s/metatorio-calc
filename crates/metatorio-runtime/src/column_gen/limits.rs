@@ -1,44 +1,22 @@
-//! Independent rows on the restricted master. A family fixes its site,
-//! recipe or mining operation, machine and qualities. Neither modules nor beacons can
-//! change those identities. Supply is priced on the original source column.
+//! Independent rows on the restricted master. A delayed family fixes site,
+//! operation, machine and qualities. Purchases and generators are seed
+//! columns. A variable electrical draw can be priced per watt at each site.
 
-use super::{Activity, BalanceModel, PricingGroup};
+use super::{Activity, BalanceModel, Failure, HighsColumnGenMaster, PricingGroup};
 use crate::analysis::{
-    Budget, Indicator, Measure,
+    Budget,
     metrics::{Evaluator, Origin},
 };
 use crate::flow::FlowKey as Key;
-use metatorio_core::Location;
-use metatorio_production::column_gen::SideRow;
+use metatorio_core::{DualVar, Location};
+use metatorio_production::{FlowSpec, column_gen::SideRow};
 use metatorio_solver::study::{metric_penalty, metric_scale};
-use metatorio_solver::{CompensatedSum, IndexKey, Sparse as Flow};
+use metatorio_solver::{CompensatedSum, IndexKey, Sparse as Flow, matrix::Phase};
+use std::borrow::Cow;
 
-/// Group-constant and purchase coefficients support hard or paid limits.
-/// Flow-dependent terms and total cost still need the complete model.
 pub(super) fn check(budgets: &[Budget]) -> Result<(), &'static str> {
-    for b in budgets {
-        match &b.metric {
-            Indicator::Machines
-            | Indicator::Machine(_)
-            | Indicator::Supply(_)
-            | Indicator::ExternalCost => {}
-            Indicator::Linear(d) => {
-                if d.terms.iter().any(|t| {
-                    !matches!(
-                        t.measure,
-                        Measure::Machine(_)
-                            | Measure::Recipe(_)
-                            | Measure::Process { .. }
-                            | Measure::Supply(_)
-                    )
-                }) {
-                    return Err("自定义预算含依赖具体生产流的项，需要完整候选模型");
-                }
-            }
-            Indicator::Cost | Indicator::Power | Indicator::Pollution(_) => {
-                return Err("成本、功率或污染预算需要完整候选模型");
-            }
-        }
+    for budget in budgets {
+        Evaluator::new(&budget.metric).needs_power_price()?;
     }
     Ok(())
 }
@@ -54,16 +32,30 @@ pub(super) fn check_price(value: f64) -> Result<(), String> {
 
 /// Dense only over (family, budget), never (combination, budget).
 #[derive(Default)]
-pub(super) struct GroupRows {
+pub(super) struct GroupRows<'a> {
     width: usize,
     coefficients: Vec<f64>,
+    meters: Vec<Meter<'a>>,
 }
 
-impl GroupRows {
-    /// Seed columns use the analysis evaluator. Pending columns are bound
-    /// once per family, in the same order as their pricing groups.
+struct Meter<'a> {
+    row: usize,
+    scale: f64,
+    evaluator: Evaluator<'a>,
+}
+
+/// Original master prices, without the substitution made for pricing.
+pub(super) struct Quote<'a, K> {
+    pub material: &'a Flow<K>,
+    pub side: &'a [f64],
+    pub phase: Phase,
+}
+
+impl<'b> GroupRows<'b> {
+    /// Bind only the family-constant part up front. The same evaluator
+    /// supplies the true coefficients for seeds and admitted loadouts.
     pub fn compile<'a, K: Key, V: IndexKey + Copy>(
-        budgets: &[Budget],
+        budgets: &'b [Budget],
         seed: &BalanceModel<K, V>,
         origin: impl Fn(&V) -> Result<Option<Origin<'a>>, String>,
         groups: impl Iterator<Item = (Option<&'a Location>, &'a PricingGroup)> + Clone,
@@ -71,7 +63,7 @@ impl GroupRows {
         if budgets.is_empty() {
             return Ok((vec![], Self::default()));
         }
-        check(budgets)?;
+        let mut meters = Vec::new();
         if seed.target.is_empty() {
             return Err("预算需要完整候选模型".into());
         }
@@ -96,6 +88,7 @@ impl GroupRows {
                 .check_supplies(&seed.sources)
                 .map_err(|e| e.to_string())?;
             let evaluator = Evaluator::new(&budget.metric);
+            let metered = evaluator.needs_power_price()?;
             let mut activities = Flow::default();
             for (id, spec) in &seed.flows {
                 let amount = evaluator
@@ -116,6 +109,16 @@ impl GroupRows {
             for ((location, group), chunk) in
                 groups.clone().zip(coefficients.chunks_exact_mut(width))
             {
+                if metered
+                    && !group.electricity_is_load()
+                    && group.has_pending_combos()
+                    && evaluator.draw_weight(location).is_some()
+                {
+                    return Err(format!(
+                        "{} 的延迟列无法确认用电方向，需要完整候选模型",
+                        group.machine.id
+                    ));
+                }
                 let recipe = match &group.activity {
                     Activity::Recipe(id) => Some(id),
                     Activity::Mining(_) => None,
@@ -152,6 +155,13 @@ impl GroupRows {
             if let Some(price) = penalty {
                 check_price(price)?;
             }
+            if metered {
+                meters.push(Meter {
+                    row: i,
+                    scale,
+                    evaluator,
+                });
+            }
             rows.push(SideRow {
                 min,
                 max,
@@ -165,12 +175,106 @@ impl GroupRows {
             Self {
                 width,
                 coefficients,
+                meters,
             },
         ))
     }
 
-    pub fn column(&self, group: usize) -> &[f64] {
-        &self.coefficients[group * self.width..(group + 1) * self.width]
+    /// For the guaranteed sign E <= 0, the meter contributes -w*E
+    /// on top of its equipment coefficient. Price E with π' = π - Σλ*s*w,
+    /// where λ is the signed dual and s the row scale. Reuse the existing
+    /// pricing kernels, including for drains, beacons and third-party probes.
+    /// Restore the original key for admissions and infeasibility diagnostics.
+    pub fn with_local_prices<R>(
+        &self,
+        site: Option<&Location>,
+        prices: &mut Flow<DualVar>,
+        side: &[f64],
+        run: impl FnOnce(&Flow<DualVar>) -> R,
+    ) -> Result<R, String> {
+        if self.meters.is_empty() {
+            return Ok(run(prices));
+        }
+        let original = prices.get(&DualVar::Electricity).copied();
+        let mut sum = CompensatedSum::default();
+        sum.add(original.unwrap_or_default());
+        for meter in &self.meters {
+            let Some(weight) = meter.evaluator.draw_weight(site) else {
+                continue;
+            };
+            let dual = side[meter.row];
+            let price = -dual * (meter.scale * weight);
+            if !price.is_finite() || (price == 0. && dual != 0. && weight != 0.) {
+                return Err("用电预算的边际价格超出浮点范围".into());
+            }
+            sum.add(price);
+        }
+        let price = sum.value();
+        if !price.is_finite() {
+            return Err("用电预算的合计边际价格超出浮点范围".into());
+        }
+        if price == original.unwrap_or_default() {
+            return Ok(run(prices));
+        }
+        prices.insert(DualVar::Electricity, price);
+        let result = run(prices);
+        if let Some(previous) = original {
+            prices.insert(DualVar::Electricity, previous);
+        } else {
+            prices.swap_remove(&DualVar::Electricity);
+        }
+        Ok(result)
+    }
+
+    /// Re-evaluate only the metered rows of admitted columns, in the
+    /// original physical model. This is also an independent check of the
+    /// folded price against the unfolded dual in either phase.
+    pub fn append<K: Key, V: IndexKey>(
+        &self,
+        master: &mut HighsColumnGenMaster<K, V>,
+        id: V,
+        group: usize,
+        origin: Origin<'_>,
+        spec: FlowSpec<K>,
+        quote: &Quote<'_, K>,
+    ) -> Result<(), Failure<K>> {
+        let mut side =
+            Cow::Borrowed(&self.coefficients[group * self.width..(group + 1) * self.width]);
+        if !self.meters.is_empty() {
+            for meter in &self.meters {
+                side.to_mut()[meter.row] = meter.scale
+                    * meter
+                        .evaluator
+                        .coefficient(origin, &spec)
+                        .map_err(Failure::invalid)?;
+            }
+            let cost = if quote.phase == Phase::Cost {
+                spec.cost
+            } else {
+                0.
+            };
+            let mut rc = CompensatedSum::default();
+            rc.add(cost);
+            for (key, &value) in &spec.coefficients {
+                if let Some(&price) = quote.material.get(key) {
+                    rc.add(-value * price);
+                }
+            }
+            for (&value, &price) in side.iter().zip(quote.side) {
+                rc.add(-value * price);
+            }
+            // Admission has already passed its stopping threshold. The
+            // scalar scan uses a cost lower bound, so a new threshold from
+            // the *full* cost could incorrectly reject a real improvement.
+            if !rc.value().is_finite() || rc.value() >= 0. {
+                return Err(Failure::unsupported(
+                    "用电预算检验数在实际生产列上未通过复核".into(),
+                ));
+            }
+        }
+        master
+            .add_flow_with_side_rows(id, spec.coefficients, spec.cost, &side)
+            .map_err(|e| Failure::assembly("追加生产列失败", e))
     }
 
     /// Contribution to c - A'π. Only c vanishes in Phase I.

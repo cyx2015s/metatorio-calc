@@ -112,6 +112,23 @@ impl PricingGroup {
         self.replay.is_some() || self.added.contains(&false)
     }
 
+    /// Only a one-sided local electricity rate can absorb the shadow
+    /// price of gross draw into the per-watt price. Scalable recipes use
+    /// -fixed_watts + operating_rate * (1 + consumption), with a nonnegative
+    /// multiplier. Other families already record all signs in prepare_support.
+    pub(super) fn electricity_is_load(&self) -> bool {
+        match &self.kernel {
+            PricingKernel::Scalable(recipe) => {
+                recipe.fixed_watts.is_finite()
+                    && recipe.fixed_watts >= 0.
+                    && recipe.energy.iter().all(|(k, rate)| {
+                        !matches!(k, DualVar::Electricity) || *rate <= 0. && rate.is_finite()
+                    })
+            }
+            PricingKernel::Expanded(support) => !support.outputs.contains(&DualVar::Electricity),
+        }
+    }
+
     pub(super) fn materialize(&self, combo_idx: usize) -> Mechanic {
         self.materialize_loadout(combo_idx, None)
     }

@@ -234,6 +234,30 @@ impl<'a> WeightsByKind<'a> {
         weights
     }
 
+    /// Inspect the same rate indices used by activity(), including units.
+    /// A new equipment or supply selector needs no pricing allow-list.
+    #[cfg(feature = "highs")]
+    pub(super) fn needs_power_price(&self) -> Result<bool, &'static str> {
+        if self
+            .inputs
+            .keys()
+            .chain(self.outputs.keys())
+            .any(|(_, key)| !matches!(key, DualVar::Electricity))
+        {
+            return Err("自定义预算含依赖具体生产流的项，需要完整候选模型");
+        }
+        Ok(!self.inputs.is_empty() || !self.outputs.is_empty())
+    }
+
+    #[cfg(feature = "highs")]
+    pub(super) fn draw_weight(&self, loc: Option<&Location>) -> Option<f64> {
+        let key = (loc, &DualVar::Electricity);
+        self.inputs
+            .get(&key)
+            .copied()
+            .or_else(|| self.outputs.contains_key(&key).then_some(0.))
+    }
+
     pub(super) fn equipment(
         &self,
         loc: Option<&Location>,
