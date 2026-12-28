@@ -18,13 +18,13 @@
 
 <script lang="ts">
   import { runtime } from "$lib/runtime/store.svelte.ts";
-  import { mechanicKindLabels, mechanicPrimary } from "$lib/mechanics/presentation";
-  import { locationKey } from "$lib/mechanics/located";
+  import { existingSelections, mechanicKindLabels, suggestionSelection } from "$lib/mechanics/presentation";
   import type { MechanicEntry } from "$lib/runtime/types";
   import FlowRef from "$lib/ui/FlowRef.svelte";
   import HoverIcon from "$lib/ui/HoverIcon.svelte";
   import LocationIcon from "./LocationIcon.svelte";
   import { createBackdropClose, focusDialog } from "$lib/ui/modal-backdrop";
+  import { iconTypeForKind } from "./icon-types";
 
   let {
     suggestions = $bindable<SuggestionsState | null>(null),
@@ -37,17 +37,25 @@
   const suggestionsBackdrop = createBackdropClose(() => (suggestions = null));
 
   let query = $state("");
-  const searchable = $derived((suggestions?.items.length ?? 0) > 10);
+  const rows = $derived((suggestions?.items ?? []).map(candidate => {
+    const selection = suggestionSelection(candidate);
+    const label = selection ? runtime.localizedName(selection.catalog, selection.name) : candidate.name;
+    return { candidate, selection, label };
+  }));
+  const existing = $derived(existingSelections(existingMechanics, rows.map(row => row.selection), suggestions?.location));
+  const searchable = $derived(rows.length > 10);
   const matches = $derived.by(() => {
-    const items = suggestions?.items ?? [];
     const text = query.trim().toLowerCase();
-    if (!text) return items;
-    return items.filter(({kind, name}) =>
-      name.toLowerCase().includes(text) || suggestionName(kind, name).toLowerCase().includes(text));
+    if (!text) return rows;
+    return rows.filter(({candidate, selection, label}) =>
+      candidate.name.toLowerCase().includes(text) || label.toLowerCase().includes(text)
+      || selection?.name.toLowerCase().includes(text));
   });
 
-  let addedKeys = $state<Set<string>>(new Set());
-  let pendingKey = $state<string | null>(null);
+  // The IPC list is immutable for one request. Keep each occurrence distinct,
+  // including opposite roles and different presets with the same display name.
+  let addedItems = $state.raw(new Set<Suggestion>());
+  let pendingItem = $state.raw<Suggestion | null>(null);
   function sameCatalog(request: SuggestionsState, now: EditGuard) {
     return runtime.settingsOwner === request.owner
       && runtime.effectiveContextId === request.contextId
@@ -57,8 +65,8 @@
   $effect(() => {
     if (!suggestions || suggestions.loading) {
       query = "";
-      addedKeys = new Set();
-      pendingKey = null;
+      addedItems = new Set();
+      pendingItem = null;
     }
   });
 
@@ -67,40 +75,15 @@
     // The same catalog ID can be rebound without a document edit.
     void runtime.publicationVersion;
     const now = runtime.captureEdit(suggestions.scope.project);
-    if (!sameCatalog(suggestions, now) || (!pendingKey && now.revision !== suggestions.expected.revision)) {
+    if (!sameCatalog(suggestions, now) || (!pendingItem && now.revision !== suggestions.expected.revision)) {
       suggestions = null;
     }
   });
 
-  function recipeQuality(candidate: Suggestion) {
-    return candidate.initial["set-recipe"]?.quality;
-  }
-  function candidateKey(candidate: Suggestion): string {
-    // A recipe can consume and produce the same item at different grades.
-    return JSON.stringify([candidate.kind, candidate.name, recipeQuality(candidate)]);
-  }
-
-  function mechanicMatchesCandidate(entry: MechanicEntry, candidate: Suggestion): boolean {
-    const targetLoc = suggestions?.location;
-    if (targetLoc && entry.location && locationKey(entry.location) !== locationKey(targetLoc)) {
-      return false;
-    }
-    const m = entry.mechanic;
-    if (m.type !== candidate.kind) return false;
-    const primary = mechanicPrimary(m);
-    const grade = recipeQuality(candidate);
-    return primary.name === candidate.name && (grade == null || primary.quality === grade);
-  }
-
-  function isExisting(candidate: Suggestion): boolean {
-    return existingMechanics.some((entry) => mechanicMatchesCandidate(entry, candidate));
-  }
-
   async function addCandidate(candidate: Suggestion) {
     const request = suggestions;
-    const key = candidateKey(candidate);
-    if (!request || pendingKey || addedKeys.has(key)) return;
-    pendingKey = key;
+    if (!request?.items.includes(candidate) || pendingItem || addedItems.has(candidate)) return;
+    pendingItem = candidate;
     try {
       const commands = runtime.mechanicCommands(request.scope, request.expected);
       const id = await commands.addMechanic(candidate.kind, candidate.initial, request.location);
@@ -111,27 +94,16 @@
         return;
       }
       suggestions = { ...request, expected: now };
-      addedKeys = new Set([...addedKeys, key]);
-      pendingKey = null;
+      addedItems = new Set([...addedItems, candidate]);
+      pendingItem = null;
     } catch {
-      if (suggestions === request) pendingKey = null;
+      if (suggestions === request) pendingItem = null;
       /* runtime.lastError 已展示 */
     }
   }
 
   function suggestionKindLabel(kind: string): string {
     return kind === "mining" ? "矿点" : mechanicKindLabels[kind] ?? kind;
-  }
-
-  function suggestionIcon(kind: string): { type: string; detailKind: string } {
-    if (kind === "recipe") return { type: "recipe", detailKind: "recipe" };
-    if (kind === "mining") return { type: "entity", detailKind: "resource" };
-    if (kind === "item-fuel" || kind === "virtual-science") return { type: "item", detailKind: "item" };
-    return { type: "entity", detailKind: kind };
-  }
-
-  function suggestionName(kind: string, name: string): string {
-    return runtime.localizedName(suggestionIcon(kind).detailKind, name);
   }
 </script>
 
@@ -159,47 +131,47 @@
           <span class="muted">没有匹配的机制</span>
         {:else}
           {@const sections = [
-            { title: "产出该流", items: matches.filter((s) => s.role !== "consumer") },
-            { title: "消耗该流", items: matches.filter((s) => s.role === "consumer") },
+            { title: "产出该流", items: matches.filter(({candidate}) => candidate.role === "producer") },
+            { title: "消耗该流", items: matches.filter(({candidate}) => candidate.role === "consumer") },
+            { title: "其他建议", items: matches.filter(({candidate}) => !["producer", "consumer"].includes(candidate.role)) },
           ]}
           {#each sections as section (section.title)}
             {#if section.items.length > 0}
               <div class="prefs-title">{section.title}</div>
               <div class="prefs-list">
-                {#each section.items as candidate (candidateKey(candidate))}
-                  {@const grade = recipeQuality(candidate)}
-                  {@const icon = suggestionIcon(candidate.kind)}
-                  {@const key = candidateKey(candidate)}
-                  {@const added = addedKeys.has(key)}
-                  {@const pending = pendingKey === key}
-                  {@const existed = !added && isExisting(candidate)}
+                {#each section.items as row (row.candidate)}
+                  {@const { candidate, selection, label } = row}
+                  {@const added = addedItems.has(candidate)}
+                  {@const pending = pendingItem === candidate}
                   <div class="prefs-item">
-                    <HoverIcon
-                      type={icon.type}
-                      name={candidate.name}
-                      size={22}
-                      quality={grade}
-                      detailKind={icon.detailKind}
-                    />
+                    {#if selection}
+                      <HoverIcon type={iconTypeForKind(selection.catalog)} detailKind={selection.catalog}
+                        name={selection.name} size={22} quality={selection.quality} />
+                    {/if}
                     <div class="prefs-content">
                       <div class="prefs-name" title={candidate.name}>
-                        {suggestionName(candidate.kind, candidate.name)}
+                        {candidate.name === selection?.name ? label : candidate.name}
                         <span class="muted">（{suggestionKindLabel(candidate.kind)}）</span>
                       </div>
-                      {#if grade && grade !== "normal"}
-                        <div class="grade">配方品质 · {runtime.localizedName("quality", grade)}</div>
+                      {#if !selection}
+                        <div class="muted catalog-note">初始设置 · {JSON.stringify(candidate.initial)}</div>
+                      {:else if candidate.name !== selection.name}
+                        <div class="muted catalog-note">选择 · {label}（{selection.name}）</div>
+                      {/if}
+                      {#if selection?.quality}
+                        <div class="grade">{selection.label}品质 · {runtime.localizedName("quality", selection.quality)}</div>
                       {/if}
                       {#if candidate.note}
                         <div class="muted catalog-note">{candidate.note}</div>
                       {/if}
                     </div>
-                    {#if existed}
-                      <span class="chip muted" title="当前工厂中已存在该机制">已存在</span>
+                    {#if !added && selection && existing.has(selection.key)}
+                      <span class="chip muted" title="当前工厂中已有同类型机制使用这一选择">已存在</span>
                     {/if}
                     <button
                       class="btn"
                       class:on={added}
-                      disabled={added || !!pendingKey}
+                      disabled={added || !!pendingItem}
                       title={added ? "已添加到当前工厂" : "添加该机制"}
                       onclick={() => addCandidate(candidate)}
                     >{pending ? "添加中…" : added ? "✓ 已添加" : "添加"}</button>

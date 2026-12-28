@@ -1,4 +1,5 @@
-import type { CargoKind, CatalogKind, Mechanic } from "../runtime/types";
+import type { CargoKind, CatalogKind, IdWithQuality, Location, Mechanic, MechanicEntry, Suggestion } from "../runtime/types";
+import { locationKey } from "./located.ts";
 
 const cargoLabels = {
   "rocket-export": "火箭发运",
@@ -68,4 +69,73 @@ export function mechanicPrimary(mechanic: Mechanic) {
     name: typeof value === "string" ? value : value?.id ?? "",
     quality: typeof value === "object" ? value?.quality ?? "normal" : "normal",
   };
+}
+
+type PrototypeField = (typeof primaryPrototypes)[keyof typeof primaryPrototypes][1] | "machine" | "accumulator";
+
+function selectionKey(kind: string, field: PrototypeField, value: string | IdWithQuality) {
+  return JSON.stringify([kind, field, typeof value === "string" ? value : [value.id, value.quality]]);
+}
+
+/** A recommendation can initialise a secondary slot, and its display name
+ * need not be the chosen prototype. Never infer a selection from the name. */
+export function suggestionSelection({ kind, initial }: Suggestion) {
+  function pick(catalog: CatalogKind, field: PrototypeField, value: string | IdWithQuality, label?: string) {
+    return {
+      catalog, field, label, kind, key: selectionKey(kind, field, value),
+      name: typeof value === "string" ? value : value.id,
+      quality: typeof value === "string" ? undefined : value.quality,
+    };
+  }
+  if (initial["set-recipe"]) return pick("recipe", "recipe", initial["set-recipe"], "配方");
+  if (initial["set-item"]) return pick("item", kind === "plant" ? "seed" : "item", initial["set-item"], "物品");
+  if (initial["set-machine"] && kind !== "unsupported") {
+    const machine = initial["set-machine"];
+    if (kind === "recipe") return pick("machine", "machine", machine, "设备");
+    if (kind === "mining") return pick("mining-machine", "machine", machine, "设备");
+    if (kind === "tile-extract") return pick("offshore-pump", "machine", machine, "设备");
+    const [catalog, field, namespace] = primaryPrototypes[kind];
+    if (namespace === "entity") return pick(catalog, field, machine, "设备");
+  }
+  if (initial["set-accumulator"]) return pick("accumulator", "accumulator", initial["set-accumulator"], "蓄电器");
+  if (initial["set-resource"]) return pick("resource", "resource", initial["set-resource"]);
+  if (initial["set-tile"]) return pick("tile", "tile", initial["set-tile"]);
+  if (initial["set-fluid"]) return pick("fluid", "fluid", initial["set-fluid"]);
+  // Applying other actions (e.g. module changes) requires the World. They
+  // can still be sent unchanged, but have no provable prototype match here.
+  return undefined;
+}
+
+/** Read only the slots actually suggested for each row kind. A recipe
+ * appearing on both sides of a flow shares an existence check, not a button. */
+export function existingSelections(entries: readonly MechanicEntry[],
+  choices: ReadonlyArray<ReturnType<typeof suggestionSelection>>, location?: Location) {
+  const slots = new Map<string, Set<PrototypeField>>();
+  const names = new Set<string>();
+  const wanted = new Set<string>();
+  for (const choice of choices) {
+    if (!choice) continue;
+    names.add(choice.name);
+    wanted.add(choice.key);
+    const fields = slots.get(choice.kind);
+    if (fields) fields.add(choice.field);
+    else slots.set(choice.kind, new Set([choice.field]));
+  }
+  const existing = new Set<string>();
+  if (!slots.size) return existing;
+  const target = locationKey(location);
+  for (const entry of entries) {
+    const m = entry.mechanic;
+    const fields = slots.get(m.type);
+    if (!fields || (target && locationKey(entry.location) !== target)) continue;
+    for (const field of fields) {
+      const value = m[field];
+      if (!value || !names.has(typeof value === "string" ? value : value.id)) continue;
+      const key = selectionKey(m.type, field, value);
+      if (!wanted.delete(key)) continue;
+      existing.add(key);
+      if (!wanted.size) return existing;
+    }
+  }
+  return existing;
 }

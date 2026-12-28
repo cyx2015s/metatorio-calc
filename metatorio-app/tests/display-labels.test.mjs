@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mechanicPrimary } from '../src/lib/mechanics/presentation.ts';
+import { existingSelections, mechanicPrimary, suggestionSelection } from '../src/lib/mechanics/presentation.ts';
 import { lookupName, flowName, mechanicPrototype } from '../src/lib/display-labels.ts';
 
 const names = new Map(Object.entries({
@@ -10,6 +10,66 @@ const names = new Map(Object.entries({
   'space-location/nauvis': '新地星', 'planet/nauvis': '星球专用名',
 }));
 const localize = (kind, name) => lookupName(names, kind, name);
+
+test('suggestions identify the selected slot and quality, independently of the display name', () => {
+  const hasSelection = (mechanic, choice) => existingSelections([{mechanic}], [choice]).has(choice.key);
+  const rare = {id:'prototype', quality:'rare'};
+  for (const [kind, action, field, catalog] of [
+    ['recipe','set-recipe','recipe','recipe'],
+    ['recipe','set-machine','machine','machine'],
+    ['mining','set-machine','machine','mining-machine'],
+    ['tile-extract','set-machine','machine','offshore-pump'],
+    ['generator','set-machine','generator','generator'],
+    ['fusion-generator','set-machine','generator','fusion-generator'],
+    ['reactor','set-machine','reactor','reactor'],
+    ['fusion-reactor','set-machine','reactor','fusion-reactor'],
+    ['boiler','set-machine','boiler','boiler'],
+    ['solar','set-machine','solar_panel','solar-panel'],
+    ['solar','set-accumulator','accumulator','accumulator'],
+    ['plant','set-item','seed','item'],
+    ['item-fuel','set-item','item','item'],
+    ['virtual-science','set-item','item','item'],
+  ]) {
+    const selected = suggestionSelection({kind, name:'bundle', initial:{[action]:rare}});
+    assert.equal(selected.catalog, catalog);
+    assert.equal(selected.name, rare.id);
+    assert.equal(selected.quality, 'rare');
+    const row = {type:kind, [field]:rare};
+    assert.ok(hasSelection(row, selected));
+    assert.ok(!hasSelection({...row, [field]:{...rare,quality:'normal'}}, selected));
+    assert.ok(!hasSelection({...row, [field]:{...rare,id:'bundle'}}, selected));
+  }
+  for (const [kind, field] of [['mining','resource'], ['generator','fluid'], ['tile-dispose','tile']]) {
+    const selected = suggestionSelection({kind, name:'alias', initial:{['set-'+field]:'one'}});
+    assert.ok(hasSelection({type:kind, [field]:'one'}, selected));
+    assert.ok(!hasSelection({type:kind, [field]:'alias'}, selected));
+  }
+  assert.equal(suggestionSelection({kind:'reactor', name:'reactor', initial:{'set-neighbours':0}}), undefined);
+});
+
+test('suggestions index a slot once per row, respecting role, position and machine vs recipe', () => {
+  const shared = {id:'same',quality:'rare'};
+  const select = (field, value, role = 'producer') => suggestionSelection({
+    kind:'recipe', role, name:'example', initial:{['set-'+field]:value},
+  });
+  const recipe = select('recipe',shared);
+  const consumer = select('recipe',shared,'consumer');
+  const machine = select('machine',shared);
+  const choices = [recipe, consumer, machine, undefined,
+    ...Array.from({length:200}, (_,i) => select('recipe',{id:String(i),quality:'normal'}))];
+  const space = {kind:'space'};
+  const planet = {kind:'planet',name:'nauvis'};
+  let reads = 0;
+  const entries = [
+    {location:space, mechanic:{type:'recipe', get recipe(){ reads++; return shared; }}},
+    {location:planet, mechanic:{type:'recipe',machine:shared}},
+  ];
+  const inSpace = existingSelections(entries, choices, space);
+  assert.ok(inSpace.has(recipe.key) && inSpace.has(consumer.key));
+  assert.ok(!inSpace.has(machine.key));
+  assert.deepEqual([...existingSelections(entries,choices,planet)], [machine.key]);
+  assert.equal(reads, 1);
+});
 
 test('namespace lookup respects exact names, equivalent aliases and absent translations', () => {
   assert.equal(localize('mining-machine','drill'), '采矿机');
