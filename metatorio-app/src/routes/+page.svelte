@@ -4,6 +4,7 @@
   import { onMount, tick } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
   import type { ActiveClusterZone } from "$lib/cluster";
+  import { factorioEnabled, factorioSelectable } from "$lib/runtime/games.svelte";
   import { commitToggle } from "$lib/ui/edit-guard";
   import { DEFAULT_ORBITAL_TRANSPORT_COSTS, planningToggles, toggleSetting } from "$lib/runtime/project-settings";
   import { runtime } from "$lib/runtime/store.svelte.ts";
@@ -191,7 +192,7 @@
   // 建议系统弹窗
   let suggestions = $state.raw<SuggestionsState | null>(null);
   async function openSuggestions(flow: DualVar, location?: Location) {
-    if (!project || !actions) return;
+    if (!project || !actions || !factorioEnabled("recommend")) return;
     const { scope } = actions.commands;
     const request: SuggestionsState = {
       flow, scope,
@@ -205,8 +206,8 @@
     try {
       const items = await suggest(flow, request.contextId);
       if (suggestions === request) suggestions = { ...request, items, loading: false };
-    } catch {
-      if (suggestions === request) suggestions = { ...request, loading: false };
+    } catch (error) {
+      if (suggestions === request) suggestions = { ...request, loading: false, error: String(error) };
     }
   }
 
@@ -320,7 +321,7 @@
   const hasGoals = $derived(targets.length + targetExpressions.length > 0);
   const solveError = $derived(universe ? runtime.universeSolveError : runtime.solveError);
   const autoPlanning = $derived(runtime.autoPlanning);
-  const canPlan = $derived(!!factory && !!projectContext && hasGoals && !autoPlanning);
+  const canPlan = $derived(factorioEnabled("plan") && !!factory && !!projectContext && hasGoals && !autoPlanning);
   let targetsOpen = $state(true);
   let inputsOpen = $state(true);
   let actions = $derived(
@@ -595,7 +596,7 @@
   });
 
   $effect(() => {
-    if (!solved || universe) {
+    if (!solved || universe || !factorioSelectable("network")) {
       activeClusterZone = null;
     }
   });
@@ -932,7 +933,7 @@
       },
     );
 
-    items.push(
+    if (factorioEnabled("plan")) items.push(
       {
         id: "plan:auto",
         group: "规划与设置",
@@ -941,6 +942,8 @@
         keywords: "auto plan 自动规划",
         action: runPlan,
       },
+    );
+    items.push(
       {
         id: "plan:prefs",
         group: "规划与设置",
@@ -967,6 +970,8 @@
         keywords: "recipe loss reduced cost shadow price 定价 亏模 检验数 影子价格",
         action: () => { analysisOpen = "recipe-loss"; },
       },
+    );
+    if (factorioSelectable("network")) items.push(
       {
         id: "analysis:clusters",
         group: "规划与设置",
@@ -975,6 +980,8 @@
         keywords: "cluster partition zone 聚类 分区 推荐",
         action: openClusterPanel,
       },
+    );
+    if (factorioSelectable("blueprint")) items.push(
       {
         id: "export:blueprint",
         group: "规划与设置",
@@ -985,6 +992,8 @@
           blueprintOpen = true;
         },
       },
+    );
+    items.push(
       {
         id: "scale:seconds",
         group: "规划与设置",
@@ -1230,6 +1239,7 @@
 {/snippet}
 
 {#snippet planButton()}
+  {#if factorioEnabled("plan")}
   <button
     class="btn"
     class:primary={hasGoals}
@@ -1239,6 +1249,7 @@
     onclick={runPlan}
     disabled={!canPlan}
   >{autoPlanning ? "规划中…" : "自动规划"}</button>
+  {/if}
 {/snippet}
 
 <div class="app">
@@ -1283,7 +1294,7 @@
     resultsHidden={hideRight}
     onShowResults={() => { resetResultsScroll = true; showResults(); }}
     onOpenData={() => (dataOpen = true)}
-    onSuggest={openSuggestions}
+    onSuggest={factorioEnabled("recommend") ? openSuggestions : undefined}
     onNotice={showNotice}
     onDismissNotice={() => {
       clearTimeout(noticeTimer);
@@ -1338,7 +1349,7 @@
                 {targets}
                 expressions={targetExpressions}
                 selectFlow={(request) => (flowSelector = request)}
-                onSuggest={openSuggestions}
+                onSuggest={factorioEnabled("recommend") ? openSuggestions : undefined}
                 onAddTarget={() => addTarget(false)}
               />
             {/key}
@@ -1445,7 +1456,7 @@
             {/if}
             <SecondaryMenu title="选择要添加的机制">
               {#snippet trigger(toggle, open)}
-                <button class="btn" title="选择机制类型并添加到当前工厂" aria-haspopup="dialog"
+                <button class="btn" data-guide="manual" title="选择机制类型并添加到当前工厂" aria-haspopup="dialog"
                   aria-expanded={open} onclick={toggle}>
                   + 添加机制{open ? " ▴" : " ▾"}
                 </button>
@@ -1553,7 +1564,7 @@
               <div class="menu-catcher" aria-hidden="true" onclick={() => (mechMenuOpen = false)}></div>
               <div class="menu toolbar-menu">
                 <div class="menu-label">机制列表</div>
-                {#if !universe}
+                {#if !universe && factorioSelectable("network")}
                   <button
                     disabled={!solved}
                     title="在右侧结果栏打开工厂功能分区建议（列表与网络视图通用）"

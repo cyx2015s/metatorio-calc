@@ -198,6 +198,17 @@ async fn mechanic_options(
 
 #[tauri::command]
 #[specta::specta]
+async fn editor_facts(
+    host: HostState<'_>,
+    context_id: String,
+    kind: String,
+    name: String,
+) -> Result<Option<metatorio_runtime::prototype::EditorFacts>, String> {
+    metatorio_shell::app::editor_facts(host.state(), context_id, kind, name).await
+}
+
+#[tauri::command]
+#[specta::specta]
 fn prototype_detail(
     host: HostState<'_>,
     context_id: String,
@@ -224,6 +235,14 @@ fn parse_linear_indicator(
     json: String,
 ) -> Result<metatorio_runtime::analysis::LinearIndicator, String> {
     metatorio_runtime::analysis::LinearIndicator::parse(&json).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+fn game_capabilities(
+    host: HostState<'_>,
+) -> Result<Vec<metatorio_shell::games::GameDescriptor>, String> {
+    Ok(host.state().games()?.descriptors())
 }
 
 #[tauri::command]
@@ -405,8 +424,17 @@ async fn analyze_factory_clusters(
     host: HostState<'_>,
     project: ProjectId,
     factory: FactoryId,
-) -> Result<metatorio_shell::app::FactoryClusterReport, String> {
-    metatorio_shell::app::analyze_factory_clusters(&host_of(&host), project, factory).await
+    provider: Option<String>,
+    expected: Option<metatorio_runtime::EditGuard>,
+) -> Result<metatorio_shell::app::FactoryClusterAnalysis, String> {
+    metatorio_shell::app::analyze_factory_clusters(
+        &host_of(&host),
+        project,
+        factory,
+        provider,
+        expected,
+    )
+    .await
 }
 
 #[tauri::command]

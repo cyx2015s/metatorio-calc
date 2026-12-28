@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { factorioEnabled } from "$lib/runtime/games.svelte";
   import {layoutLocations} from "$lib/mechanics/location-layout";
   import {networkPngTiles} from "$lib/mechanics/network-export";
   import {createNetworkPngSnapshot} from "$lib/mechanics/network-render";
@@ -898,7 +899,7 @@
         {:else if locationFilter}
           当前地点（{locationLabel(locationFilter, (k, n) => runtime.localizedName(k, n))}）暂无网络节点。
         {:else}
-          还没有机制，可添加机制或使用自动规划。
+          {factorioEnabled("plan") ? "还没有机制，可添加机制或使用自动规划。" : "还没有机制，请先添加机制。"}
         {/if}
       </div>
     {/if}

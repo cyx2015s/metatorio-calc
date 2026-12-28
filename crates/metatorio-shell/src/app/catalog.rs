@@ -8,12 +8,14 @@ pub(super) struct Slot {
     id: String,
     store: Weak<PrototypeStore>,
     path: Option<PathBuf>,
+    #[cfg(feature = "blueprint")]
     source: Option<String>,
     instance: Option<Arc<()>>,
     labels: OnceLock<Labels>,
     // The desktop keeps its own index. Only MCP populates this cell.
     index: OnceLock<Arc<CatalogIndex>>,
     // Raw geometry only. Callers apply logistics, research and speed to their own view.
+    #[cfg(feature = "blueprint")]
     ports: OnceLock<Result<metatorio_blueprint::FluidPortRegistry, String>>,
 }
 
@@ -90,10 +92,12 @@ impl Slot {
                 id: id.to_owned(),
                 store: Arc::downgrade(store),
                 instance: path.as_ref().map(|_| registry.instance(id).locale.clone()),
+                #[cfg(feature = "blueprint")]
                 source: registry.store_content(id, store).map(str::to_owned),
                 path,
                 labels: OnceLock::new(),
                 index: OnceLock::new(),
+                #[cfg(feature = "blueprint")]
                 ports: OnceLock::new(),
             });
             let old = registry.catalog.replace(slot.clone());
@@ -162,6 +166,7 @@ impl Slot {
 
 // Read from the directory captured for this solve, never the new global default.
 // A matching ID alone is insufficient for stores attached by an external host.
+#[cfg(feature = "blueprint")]
 pub(super) fn blueprint_ports(
     state: &AppState,
     id: &str,

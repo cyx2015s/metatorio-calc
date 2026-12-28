@@ -14,6 +14,7 @@ pub use metatorio_activity_io as activities;
 pub mod app;
 mod auto_plan_progress;
 pub mod extensions;
+pub use metatorio_games as games;
 pub mod host;
 pub mod mcp;
 pub mod network_png;

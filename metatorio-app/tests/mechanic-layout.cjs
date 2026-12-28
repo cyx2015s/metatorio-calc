@@ -75,12 +75,23 @@ async function seed(page, count, withHeat = false) {
    async invoke(command,args={}) {
     calls.push({command,args});
     if(command==='plugin:event|listen') {
-     if(args.event==='solve-result') setTimeout(()=>callbacks.get(args.handler)?.({payload:{session:'browser',revision:0,project:1,factory:2,status:{solved:{cost:100,mechanics:mechanics.map((m,i)=>({mechanic:m.id,amount:(i+1)/3,cost:4,rate:1,scale:1})),flows:[]}}}}),100);
+     if(args.event==='solve-result') setTimeout(()=>callbacks.get(args.handler)?.({payload:{session:'browser',revision:0,project:1,factory:2,status:{solved:{cost:100,mechanics:mechanics.map((m,i)=>({mechanic:m.id,amount:(i+1)/3,cost:4,is_virtual:false,fuel_draws:[]})),flows:[]}}}}),100);
      return callbackId++;
     }
     if(command==='plugin:event|unlisten') return;
     if(command==='plugin:app|version') return '1.5.33';
     if(command==='take_project_open_requests') return [];
+    if(command==='game_capabilities') {
+      const installed={
+        plan:['optimize'],candidates:['ranked'],pricing:['fast','expanded'],recommend:['catalog'],
+        browse:['details'],network:['fafp-ns','attribution'],
+        blueprint:['factorio.solar-array','factorio.aging-bank','factorio.fluid-power','factorio.dense'],
+      };
+      return [{id:'factorio',label:'Factorio',description:'test',capabilities:Object.entries(installed).map(([id, choices])=>({
+        id,label:id,description:id,unavailable:null,default_provider:id==='blueprint'?null:choices[0],
+        providers:choices.map(id=>({id,label:id==='fafp-ns'?'FAFP-NS':id,description:id})),
+      }))}];
+    }
     if(command==='sync_document') {
      // One publication owns both the history cursor and the displayed rows.
      const document=structuredClone(doc);
@@ -93,12 +104,12 @@ async function seed(page, count, withHeat = false) {
     if(command==='project_save_path') return null;
     if(command==='milestones_ordered' || command==='implicit_sources' || command==='accessibility') return [];
     if(command==='productivity') return {recipes:[],mining:0,auto_mining:0,infinite_levels:[],ignore:false};
-    if(command==='prototype_detail') {
+    if(command==='prototype_detail'||command==='editor_facts') {
      const stat=(key,value,unit)=>({key,value,unit});
      const tile=args.kind==='tile'?{fluid:args.name==='water'?'water':null,destroys_dropped_items:args.name==='lava'}:undefined;
      const qualities=args.kind==='module' ? ['normal','rare','legendary'].map((quality,i)=>({quality,stats:[stat('effect-speed',0.5*(i+1),'percent'),stat('effect-consumption',0.7,'percent')]})):[];
      const product={kind:'item',name:'iron-plate',amount:2,base_rate:1,probability:0.5,productivity:1,amount_min:2,amount_max:6,quality_min:'rare',quality_max:'legendary',quality_change:1,temperature:null,min_temperature:null,max_temperature:null};
-     return {kind:args.kind,name:args.name,localized_name:names[args.name]||args.name,module_slots:3,beacon_module_slots:2,uses_beacon_effects:true,machine_energy_source:withHeat&&args.kind==='boiler'?'heat':'electric',heat_working_temperature:withHeat&&args.kind==='boiler'?5000:null,boiler_mode:'heat-fluid-inside',boiler_burns_fluid:false,ingredients:[],results:args.kind==='recipe'?[product,{...product,productivity:2}]:[],categories:[],fuel_value_j:null,fuel_categories:[],rocket_launch_products:[],surface_conditions:[],calculation:{stats:args.kind==='recipe'?[stat('craft-time',2,'seconds')]:[],qualities,tile}};
+     return {kind:args.kind,name:args.name,localized_name:names[args.name]||args.name,module_slots:args.kind==='beacon'?2:3,uses_beacon_effects:true,machine_energy_source:withHeat&&args.kind==='boiler'?'heat':'electric',heat_working_temperature:withHeat&&args.kind==='boiler'?5000:null,boiler_mode:'heat-fluid-inside',boiler_burns_fluid:false,ingredients:[],results:args.kind==='recipe'?[product,{...product,productivity:2}]:[],categories:[],fuel_value_j:null,fuel_categories:[],rocket_launch_products:[],surface_conditions:[],calculation:{stats:args.kind==='recipe'?[stat('craft-time',2,'seconds')]:[],qualities,tile}};
     }
     if(command==='preview_local_edit')return {machine:null,removed_modules:0,cleared_fields:[],issues:[]};
     if(command==='mechanic_options') {
@@ -213,7 +224,7 @@ async function checkFluidFuel(browser, url) {
           }
         }
       }
-      if (command === 'prototype_detail' && ['machine','mining-machine','boiler','reactor'].includes(args.kind)) {
+      if (command === 'editor_facts' && ['machine','mining-machine','boiler','reactor'].includes(args.kind)) {
         result.machine_energy_source = 'fluid';
         result.burns_fluid = args.kind === 'mining-machine';
         result.fuel_fluid_filter = result.burns_fluid ? 'water' : 'steam';
@@ -279,7 +290,7 @@ async function checkStoredFuels(browser, url) {
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__fuelRequests = 0;
     window.__TAURI_INTERNALS__.invoke = async (command, args={}) => {
-      if (command === 'prototype_detail' && args.kind === 'boiler') return null;
+      if (command === 'editor_facts' && args.kind === 'boiler') return null;
       if (command === 'mechanic_options' && args.field === 'fuel') window.__fuelRequests++;
       return invoke(command,args);
     };

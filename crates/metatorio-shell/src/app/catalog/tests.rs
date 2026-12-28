@@ -161,6 +161,7 @@ async fn malformed_locale_is_retried_but_a_valid_empty_table_is_shared() {
     ));
 }
 
+#[cfg(feature = "blueprint")]
 #[tokio::test]
 async fn blueprint_disk_content_must_match_even_after_a_successful_read() {
     let dir = tempfile::tempdir().unwrap();
@@ -188,6 +189,7 @@ async fn blueprint_disk_content_must_match_even_after_a_successful_read() {
     }
 }
 
+#[cfg(feature = "blueprint")]
 #[tokio::test]
 async fn blueprint_source_for_a_legacy_alias_is_bound_to_the_installed_store() {
     let dir = tempfile::tempdir().unwrap();
@@ -235,6 +237,7 @@ async fn blueprint_source_for_a_legacy_alias_is_bound_to_the_installed_store() {
     );
 }
 
+#[cfg(feature = "blueprint")]
 #[tokio::test]
 async fn blueprint_readers_share_physics_until_slot_eviction() {
     let dir = tempfile::tempdir().unwrap();
@@ -278,6 +281,7 @@ async fn blueprint_readers_share_physics_until_slot_eviction() {
     assert!(!std::ptr::eq(first, fresh.recipe_catalysts("cycle")));
 }
 
+#[cfg(feature = "blueprint")]
 #[tokio::test]
 #[ignore = "reports the time spent reading, parsing and indexing the real vanilla dump"]
 async fn blueprint_ports_real_dump_costs() {

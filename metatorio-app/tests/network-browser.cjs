@@ -1,5 +1,6 @@
 const { withBrowser } = require('./browser-harness.cjs');
 const {installNetworkPngMock}=require('./network-png-mock.cjs');
+const { verifyNetworkProviders } = require('./network-provider-browser.cjs');
 const {seed, waitFor} = require('./mechanic-layout.cjs');
 const assert = require('node:assert/strict');
 
@@ -103,6 +104,17 @@ async function verifyBlueprintEditor(page) {
   assert.equal(await blueprint.getByLabel('输入侧').inputValue(), 'any');
   assert.equal(await blueprint.getByLabel('机器人指令平台').inputValue(), '');
   assert.equal(await copy.isDisabled(), true);
+  // Explicit providers are not client-side aliases of the default.
+  await blueprint.getByLabel('蓝图规划器').selectOption('test.external-grid');
+  await blueprint.getByRole('button',{name:'重新生成',exact:true}).click();
+  await blueprint.getByText('部分布置 · 含场外负载',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(() => window.__layoutRequests.at(-1).planner),'test.external-grid');
+  await blueprint.getByRole('button',{name:/查看边界/}).click();
+  await blueprint.getByText('场外负载 · 未布置',{exact:true}).waitFor();
+  await blueprint.getByText(/#7 · 太阳能/).waitFor();
+  assert.match(await blueprint.innerText(),/场外 \+42 kW/);
+  assert.match(await blueprint.innerText(),/原解 1\.6 台 → 布局 1\.6 台/);
+  assert.match(await blueprint.innerText(),/−2 kW/);
   await page.keyboard.press('Escape');
   await blueprint.waitFor({state: 'detached'});
 }
@@ -138,6 +150,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
           const belts = ['transport-belt'];
           if (args.manual) belts.push('modded-belt');
           return {
+            planners:[{id:'test.default',label:'紧凑生产区'},{id:'test.external-grid',label:'场外供电'}],
             output_container: args.manual ? 'mod-bin' : null,
             belts: belts.map(belt_name => ({belt_name, underground_name: 'underground-belt', splitter_name: 'splitter',
               base_items_per_sec: 15, max_underground_gap: 4})),
@@ -164,8 +177,18 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
           const boxed = args.options.boxed_outputs.some(p => p.quality === 'rare');
           const relief = {resource: {kind: 'item', name: 'ice'}, rate: 0};
           const bounds = {min_x: -5, min_y: -4, max_x: 4, max_y: 5, width: 10, height: 10, area: 100};
+          const external = args.options.planner === 'test.external-grid';
           const roboport = args.options.roboport_name ? {name:'station', footprint:[4,2], construction_radius:37.5, connection_distance:12} : null;
           return {
+            planner:external ? {id:'test.external-grid',label:'场外供电'} : {id:'test.default',label:'紧凑生产区'},
+            boundary:{factory:args.factory,planet:'nauvis',onsite:[5],offsite:external ? [7] : [],allocated:[],fuel_assignments:[],
+              flows:external ? [{flow:'Electricity',input:42000,output:0,offsite:42000,goal:null,solved:0}] : []},
+            effects:{recipes:[{mechanic:5,recipe:{id:'iron-gear-wheel',quality:'normal'},
+              machine:{id:'assembling-machine-2',quality:'normal'},groups:1,solved:1.6,duty:1.6}],
+              changes:[{flow:'Electricity',rate:-2000}],unverified:[]},
+            installations:[],circuits:[],
+            offsite:external ? [{mechanic:7,kind:'solar',amount:1,ports:[{flow:'Electricity', rate:42000}],
+              devices:[{entity:{id:'solar-panel',quality:'normal'},equivalents:1,placements:[]}]}] : [],
             label: '测试蓝图', machine_area: 18, blueprint_string: '0test',
             additional_machines: 0, routed_candidates: 5, rejected_by_limits: 1,
             production_bounds: bounds, bounding_box: {...bounds, max_x: 6, width: 12, area: 120},
@@ -195,7 +218,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
               seeds: [{recipe: 'bioflux', recipe_quality: 'normal', machine: 'biochamber',
                 machine_quality: 'normal', resource: {kind: 'item', name: 'nutrients', quality: 'normal'},
                 fuel: true, per_machine: 10, machines: 2}],
-            }], converted_terrain_mechanics: [],
+            }],
             ports: {external_items: [iron], external_fluids: [water], target_outputs: [product, rare],
               overflow_items: [relief], overflow_fluids: [], terrain_demand_items: [], terrain_demand_fluids: []},
             verification_passed: true, verification_summary: '', warnings: [],
@@ -213,11 +236,11 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
           };
         }
         if (command === 'analyze_factory_clusters') {
-          return {
+          return {provider:args.provider, edit_guard:args.expected, report:{
             zones: [{name: 'iron-plate', members: [{mechanic: 1, name: 'iron-plate', machines: 1 / 3, share: 1}]}],
             unassigned: [], inter_zone_links: 0, inter_zone_transport: 0,
             split_mechanics: 0, extra_rounded_machines: 0, cyclic_groups: 0,
-          };
+          }};
         }
         if (command === 'icon') {
           const canvas = document.createElement('canvas');
@@ -259,6 +282,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
     await solvePanel.getByRole('tab', {name: /^功能分区/}).click();
     const clusters = solvePanel.getByRole('region', {name: '工厂聚类分析', exact: true});
     await clusters.waitFor();
+    assert.equal(await clusters.getByLabel('分区算法').inputValue(), 'fafp-ns');
     await clusters.getByText('铁板', {exact: true}).first().waitFor();
     await clusters.getByRole('button', {name: '聚焦', exact: true}).click();
     await page.getByRole('status', {name: '功能区列表筛选'}).waitFor();
@@ -580,5 +604,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
     assert.equal(await page.evaluate(() => document.body.scrollWidth > innerWidth), false);
     assert.ok(requests.every(request => request.startsWith(url) || request.startsWith('blob:') || request.startsWith('data:')), 'offline dependencies: no CDN requests');
     assert.deepEqual(errors, []);
+    await page.close();
+    await verifyNetworkProviders(browser, url);
     console.log('Network browser passed: lazy engines, full cached expansion/retry, canvas, shared editing/filter, state restoration, PNG, narrow viewport and offline assets.');
 }).catch(error => { console.error(error); process.exitCode = 1; });

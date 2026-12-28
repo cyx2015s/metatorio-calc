@@ -1,7 +1,7 @@
 import { mechanicOptions, previewLocalEdit } from '../runtime/client';
 import type { ConfirmState } from '../ui/WorkspaceDialogs.svelte';
 import { diagnosticFrom } from '../diagnostic';
-import type { CatalogKind, DualVar, Location, Mechanic, MechanicEntry, MechanicId, PrototypeDetail } from '../runtime/types';
+import type { CatalogKind, DualVar, Location, Mechanic, MechanicEntry, MechanicId, EditorFacts } from '../runtime/types';
 import type { FieldChange, MechanicScope } from '../runtime/mechanic-commands';
 import type { EditGuard, runtime as Runtime } from '../runtime/store.svelte';
 
@@ -44,19 +44,18 @@ export function fuelDevice(m: Mechanic): { kind: CatalogKind; id: string } | nul
 }
 
 /** A boiler's water inlet and the energy source's fuel inlet are separate. */
-export function acceptsFuelFluid(detail: PrototypeDetail | null, fluid: string) {
+export function acceptsFuelFluid(detail: EditorFacts | null, fluid: string) {
   return detail?.machine_energy_source === 'fluid' &&
     (!detail.fuel_fluid_filter || detail.fuel_fluid_filter === fluid);
 }
 
 /** The same effective capacity is used by the picker, menu and clipboard. */
-export function moduleSlots(detail: PrototypeDetail | null, quality: string): number | null {
+export function moduleSlots(detail: EditorFacts | null, quality: string): number | null {
   if (!detail) return null;
-  const tower = detail.kind === "beacon";
-  if (!tower && detail.uses_module_effects === false) return 0;
+  if (detail.uses_module_effects === false) return 0;
   const override = detail.module_slots_by_quality?.[quality];
   if (typeof override === "number") return override;
-  return tower ? detail.beacon_module_slots ?? detail.module_slots : detail.module_slots ?? 0;
+  return detail.module_slots ?? 0;
 }
 
 /** Reusable editor intents. Views emit IDs, without implementing selector policies. */

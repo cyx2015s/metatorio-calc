@@ -23,7 +23,7 @@
     resultsHidden: boolean;
     onShowResults: () => void;
     onOpenData: () => void;
-    onSuggest: (flow: DualVar, location?: Location) => void;
+    onSuggest?: (flow: DualVar, location?: Location) => void;
     onNotice: (message: string) => void;
     onDismissNotice?: () => void;
   } = $props();

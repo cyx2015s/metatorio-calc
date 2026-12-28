@@ -26,7 +26,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
     // The menu reads the prototype display stats. The selector requests
     // effective slot counts from the pinned World. Both see the same catalog.
     const machineSlots = { module_slots: 2, module_slots_by_quality: { rare: 5 } };
-    const towerSlots = { beacon_module_slots: 2, module_slots_by_quality: { rare: 3 } };
+    const towerSlots = { module_slots: 2, module_slots_by_quality: { rare: 3 } };
     ipc.invoke = async (command, args) => {
       if (command === 'sync_document') {
         const stamps = [[1, game.generation]];
@@ -39,12 +39,12 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
           : project.factories[0].mechanics.find(m => m.id === args.mechanic).mechanic;
         const tower = args.field === 'module' ? null : row.module_config.beacons[args.field['beacon-module'].beacon];
         const slots = tower
-          ? (towerSlots.module_slots_by_quality[tower.beacon.quality] ?? towerSlots.beacon_module_slots) * tower.count
+          ? (towerSlots.module_slots_by_quality[tower.beacon.quality] ?? towerSlots.module_slots) * tower.count
           : (machineSlots.module_slots_by_quality[row.machine.quality] ?? machineSlots.module_slots);
         game.pickerReads.push([args.mechanic, args.field, slots, options.used]);
         return { ...options, slots };
       }
-      if (command === 'prototype_detail') {
+      if (command === 'editor_facts') {
         if (game.offline) return null;
         const detail = await invoke(command, args);
         if (args.kind === 'beacon') return { ...detail, ...towerSlots };

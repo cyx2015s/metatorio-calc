@@ -11,6 +11,7 @@
   import { mechanicPrimary } from "$lib/mechanics/presentation";
   import type { MechanicViewMode } from "$lib/mechanics/workspace";
   import { analyzeFactoryClusters } from "$lib/runtime/client";
+  import { factorioCapability } from "$lib/runtime/games.svelte";
   import { runtime } from "$lib/runtime/store.svelte";
   import type {
     CatalogKind,
@@ -24,6 +25,7 @@
   let {
     projectId,
     factoryId,
+    provider = $bindable<string | null>(null),
     solveKey = "",
     mechanics = [],
     activeZone = null,
@@ -36,6 +38,7 @@
   }: {
     projectId: number | null;
     factoryId: number | null;
+    provider?: string | null;
     solveKey?: string;
     mechanics?: readonly MechanicEntry[];
     activeZone?: ActiveClusterZone | null;
@@ -52,7 +55,15 @@
   let error = $state<string | null>(null);
   let expandedZones = $state<Record<string, boolean>>({});
   let reloadTick = $state(0);
-  let requestSeq = 0;
+  const service = $derived(factorioCapability("network"));
+  const algorithms = $derived(service && !service.unavailable ? service.providers : []);
+  const selected = $derived(algorithms.find((p) => p.id === (provider ?? service?.default_provider)));
+
+  function chooseProvider(id: string) {
+    onSelectZone?.(null);
+    expandedZones = {};
+    provider = id;
+  }
 
   const localize = (kind: string, name: string) => runtime.localizedName(kind, name);
 
@@ -61,25 +72,29 @@
   $effect(() => {
     const pid = projectId;
     const fid = factoryId;
+    const algorithm = selected?.id;
     void solveKey;
     void runtime.flowRevision;
     void reloadTick;
 
-    if (pid == null || fid == null) {
-      report = null;
-      error = null;
+    report = null;
+    error = null;
+    onZoneCountChange?.(null);
+    if (pid == null || fid == null || !algorithm) {
       loading = false;
-      onZoneCountChange?.(null);
       return;
     }
 
-    const seq = ++requestSeq;
+    let live = true;
+    const expected = untrack(() => runtime.captureEdit(pid));
     loading = true;
-    error = null;
-
-    analyzeFactoryClusters(pid, fid)
-      .then((res) => {
-        if (seq !== requestSeq) return;
+    analyzeFactoryClusters(pid, fid, algorithm, expected)
+      .then(({ provider: actual, edit_guard: guard, report: res }) => {
+        if (!live) return;
+        if (actual !== algorithm || guard.project !== pid || guard.session !== expected.session
+            || guard.revision !== expected.revision || guard.context_generation !== expected.context_generation) {
+          throw new Error("分区结果与当前请求不符，请重试分析");
+        }
         report = res;
         loading = false;
         onZoneCountChange?.(res.zones.length);
@@ -87,7 +102,7 @@
         untrack(() => {
           const next: Record<string, boolean> = {};
           res.zones.forEach((zone, index) => {
-            const key = `zone:${zone.name}`;
+            const key = `zone:${index}:${zone.name}`;
             if (key in expandedZones) next[key] = expandedZones[key];
             else next[key] = index === 0;
           });
@@ -100,12 +115,13 @@
         });
       })
       .catch((err) => {
-        if (seq !== requestSeq) return;
+        if (!live) return;
         report = null;
         loading = false;
         error = err instanceof Error ? err.message : String(err);
         onZoneCountChange?.(null);
       });
+    return () => { live = false; };
   });
 
   function toggleZoneExpanded(key: string) {
@@ -255,8 +271,22 @@
 {/snippet}
 
 <section class="cluster-panel" aria-label="工厂聚类分析">
-  {#if loading && !report}
-    <div class="cluster-state" role="status">正在按生产目标归因并计算功能分区…</div>
+  <label class="cluster-provider">
+    分区算法
+    <select value={selected?.id ?? ""} onchange={(e) => chooseProvider(e.currentTarget.value)}>
+      {#if !selected}<option value="" disabled>请选择算法</option>{/if}
+      {#each algorithms as algorithm (algorithm.id)}
+        <option value={algorithm.id}>{algorithm.label}</option>
+      {/each}
+    </select>
+  </label>
+  {#if selected}
+    <p class="cluster-footnote">{selected.description}</p>
+  {/if}
+  {#if !selected}
+    <div class="cluster-state">选择分区算法后开始分析。</div>
+  {:else if loading}
+    <div class="cluster-state" role="status">正在计算功能分区…</div>
   {:else if error}
     <div class="cluster-error" role="alert">
       <span>{error}</span>
@@ -318,7 +348,7 @@
     {:else}
       <div class="zone-list">
         {#each report.zones as zone, idx (`zone:${zone.name}:${idx}`)}
-          {@const zoneKey = `zone:${zone.name}`}
+          {@const zoneKey = `zone:${idx}:${zone.name}`}
           {@const display = zoneDisplay(zone.name)}
           {@const stats = summarizeClusterMembers(zone.members)}
           {@const open = !!expandedZones[zoneKey]}
@@ -411,9 +441,6 @@
       </div>
     {/if}
 
-    <p class="cluster-footnote">
-      按显式目标向上游归因，物品按品质区分、流体按名称汇总；跨区运输当量以极速传送带（45/s）折算。
-    </p>
   {:else}
     <div class="cluster-state">求解当前工厂后可查看功能分区建议。</div>
   {/if}
@@ -425,6 +452,16 @@
     gap: 10px;
     min-width: 0;
   }
+
+  .cluster-provider {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+  }
+
+  .cluster-provider select { min-width: 0; }
 
   .cluster-state {
     padding: 16px 10px;

@@ -12,7 +12,9 @@
 </script>
 
 <script lang="ts">
+  import { untrack } from "svelte";
   import type { ActiveClusterZone } from "$lib/cluster";
+  import { factorioEnabled, factorioSelectable } from "$lib/runtime/games.svelte";
   import { diagnosticFrom } from "$lib/diagnostic";
   import { isEnergyFlow, isHeatFlow, presentFlow } from "$lib/dual-var";
   import { locationKey } from "$lib/mechanics/located";
@@ -109,6 +111,7 @@
 
   let showResiduals = $state(false);
   let clusterZoneCount = $state<number | null>(null);
+  let clusterProvider = $state<string | null>(null);
   let groupOpen = $state({
     inputs: true,
     outputs: true,
@@ -135,9 +138,15 @@
     (runtime.solveDiagnostic?.message === error ? runtime.solveDiagnostic : diagnosticFrom(error)) : null);
   const cost = $derived(located?.cost ?? status?.cost ?? 0);
   const timeScale = $derived(runtime.selectedProject?.settings.time_scale ?? "seconds");
-  const solveKey = $derived(
-    `${runtime.selectedProjectId ?? ""}:${runtime.selectedFactoryId ?? ""}:${cost.toFixed(6)}:${status?.mechanics.length ?? 0}`,
-  );
+  // Equal costs and row counts do not identify a solved network.
+  const solveKey = $derived.by(() => {
+    const project = runtime.selectedProjectId, factory = runtime.selectedFactoryId;
+    if (!status || project == null || factory == null) return "";
+    void runtime.publicationVersion;
+    const { session, context_generation } = runtime.captureEdit(project);
+    const version = runtime.analysisVersion({ project, factory });
+    return JSON.stringify([session, project, factory, context_generation, version?.since, solve?.revision]);
+  });
 
   const effectiveSolutions = $derived.by(() => {
     if (solutions) return solutions;
@@ -148,7 +157,8 @@
   });
 
   const canShowBom = $derived(!!(mechanics && mechanics.length > 0));
-  const canShowClusters = $derived(!!(status && !located && runtime.selectedProjectId != null && runtime.selectedFactoryId != null));
+  const canShowClusters = $derived(!!(status && !located && runtime.selectedProjectId != null &&
+    runtime.selectedFactoryId != null && factorioSelectable("network")));
   const currentTab = $derived(
     activeTab === "clusters" && canShowClusters
       ? "clusters"
@@ -163,6 +173,7 @@
   $effect(() => {
     void solveKey;
     clusterZoneCount = null;
+    untrack(() => onSelectClusterZone?.(null));
   });
 
   const buildings = $derived.by(() => {
@@ -326,8 +337,9 @@
     ].filter((g) => g.rows.length > 0),
   );
 
+  const canSuggest = $derived(factorioEnabled("recommend"));
   function showSuggestions(flow: DualVar, location?: Location) {
-    onTraceFlow(flow, "suggest", location);
+    if (canSuggest) onTraceFlow(flow, "suggest", location);
   }
 </script>
 
@@ -339,8 +351,9 @@
     <button
       type="button"
       class="result-value"
-      aria-label={"查看供需建议 · " + info.description + " " + rate}
-      aria-haspopup="dialog"
+      disabled={!canSuggest}
+      aria-label={(canSuggest ? "查看供需建议 · " : "") + info.description + " " + rate}
+      aria-haspopup={canSuggest ? "dialog" : undefined}
       onclick={() => showSuggestions(row.flow, row.location)}
       oncontextmenu={(event) => {
         event.preventDefault();
@@ -355,7 +368,7 @@
         size={20}
         flowRate={row.amount}
         rateBasis="solution"
-        hint="左键/右键查看供给与消耗建议"
+        hint={canSuggest ? "左键/右键查看供给与消耗建议" : undefined}
       />
       <strong
         class="mono amount"
@@ -363,7 +376,7 @@
         class:amount-neg={!residual && row.amount < 0}
       >{rate}</strong>
     </button>
-    <QuickMenu label={`更多流量操作 · ${info.label}`} actions={() => flowTraceActions(onTraceFlow, row.flow, row.location)} />
+    <QuickMenu label={`更多流量操作 · ${info.label}`} actions={() => flowTraceActions(onTraceFlow, row.flow, row.location, canSuggest)} />
   </div>
 {/snippet}
 
@@ -406,7 +419,7 @@
       {:else}
         <DiagnosticView
           diagnostic={errorDetail}
-          onFlowClick={showSuggestions}
+          onFlowClick={canSuggest ? showSuggestions : undefined}
           {onAddExternalInput}
           {onAddTarget}
           {onDisableStrictSink}
@@ -425,7 +438,7 @@
         {/if}
       {:else}
         <strong>接下来选择生产方式</strong>
-        <p>自动规划会按目标挑选配方和机器。也可以用「添加机制」手动搭建生产线。</p>
+        <p>{factorioEnabled("plan") ? "自动规划会按目标挑选配方和机器。也可以用「添加机制」手动搭建生产线。" : "用「添加机制」选择生产方式，修改后会自动复算。"}</p>
         {#if onPlan}
           <button class="btn primary" onclick={onPlan}>自动规划</button>
         {/if}
@@ -438,7 +451,7 @@
                 no_provider: ordinaryFailure?.no_provider ?? [], no_consumer: [],
                 located_no_provider: failed?.no_provider ?? [], flows: [],
               }}
-              onFlowClick={showSuggestions}
+              onFlowClick={canSuggest ? showSuggestions : undefined}
               {onAddExternalInput}
             />
           </details>
@@ -449,7 +462,7 @@
     <div class="cost-block">
       <div class="cost-head">
         <strong class="summary-title">{error || busy || planning ? "上次求解" : "生产概览"}</strong>
-        {#if status && !located}
+        {#if status && !located && factorioSelectable("blueprint")}
           <button
             type="button"
             class="btn bp-trigger-btn"
@@ -566,6 +579,7 @@
         <FactoryClusterSummary
           projectId={runtime.selectedProjectId}
           factoryId={runtime.selectedFactoryId}
+          bind:provider={clusterProvider}
           {solveKey}
           mechanics={ordinaryMechanics}
           activeZone={activeClusterZone}
@@ -658,14 +672,14 @@
           located_no_consumer: failed?.no_consumer,
           flows: [],
         }}
-        onFlowClick={showSuggestions}
+        onFlowClick={canSuggest ? showSuggestions : undefined}
         {onAddExternalInput}
         {onAddTarget}
         {onDisableStrictSink}
       />
     </div>
   {:else if !error}
-    <div class="empty-hint">改动后会用现有机制重新求解。需要重新选择配方时，请点「自动规划」。</div>
+    <div class="empty-hint">改动后会用现有机制重新求解。{#if factorioEnabled("plan")}需要重新选择配方时，请点「自动规划」。{/if}</div>
   {/if}
 </section>
 

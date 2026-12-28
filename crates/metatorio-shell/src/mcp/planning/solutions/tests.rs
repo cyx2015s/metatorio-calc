@@ -61,8 +61,6 @@ fn factory(n: u64) -> SolveResult {
                     fuel_draws: None,
                     mechanic: MechanicId(i + 1),
                     amount: 2.,
-                    rate: 1.,
-                    scale: 2.,
                     cost: 3.,
                     is_virtual: false,
                 })
@@ -71,8 +69,6 @@ fn factory(n: u64) -> SolveResult {
                 .map(|i| FlowBalance {
                     flow: flow(i),
                     amount: -1.,
-                    rate: -1.,
-                    scale: 1.,
                 })
                 .collect(),
         },
@@ -181,17 +177,13 @@ fn universe_pages_include_location_and_infeasibility_windows() {
                     mechanic: MechanicId(i + 1),
                     location: Location::Space,
                     amount: 2.,
-                    rate: 1.,
                     cost: 3.,
-                    scale: 2.,
                 })
                 .collect(),
             flows: (0..5)
                 .map(|i| LocatedFlow {
                     flow: located(i),
                     amount: -1.,
-                    rate: -1.,
-                    scale: 1.,
                 })
                 .collect(),
         },

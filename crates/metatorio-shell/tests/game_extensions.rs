@@ -1,0 +1,217 @@
+//! Treat Factorio as one SDK client. No callback receives a runtime writer.
+use ecs_app::App;
+use metatorio_core::DualVar;
+use metatorio_data::store::PrototypeStore;
+use metatorio_games::{Games, Provider};
+use metatorio_runtime::{
+    FactoryId, ProjectId, Runtime, SolveStatus, factorio, suggestion::Recommendations,
+};
+use metatorio_shell::{
+    Host,
+    activities::loaders,
+    app::{self, AppState, browse},
+    extensions::{Extensions, bundled_games, select_providers},
+};
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    sync::{Arc, OnceLock, Weak},
+};
+
+struct Local(AppState);
+impl Host for Local {
+    fn state(&self) -> &AppState {
+        &self.0
+    }
+    fn app_data_dir(&self) -> PathBuf {
+        panic!("embedded hosts do not require disk data")
+    }
+    fn emit(&self, _: &str, _: Value) {}
+}
+
+fn local(extensions: Extensions) -> Arc<dyn Host> {
+    let mut runtime = Runtime::from_document(
+        serde_json::from_value(json!({
+            "projects":[{"context_id":"press","id":1,"factories":[{"id":2,"strict_source":true,
+                "mechanics":[{"id":3,"enabled":true,"mechanic":{
+                    "type":"recipe","recipe":{"id":"stamp","quality":"normal"},
+                    "machine":{"id":"mill","quality":"normal"}
+                }}],"targets":[{"id":4,"amount":6,"flow":DualVar::Item("plate".into())}]}]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let store = PrototypeStore::load(&json!({
+        "quality":{"normal":{"level":0}},
+        "assembling-machine":{"mill":{"crafting_categories":["press"],"crafting_speed":2,
+            "module_slots":3,"allowed_effects":["speed"],"energy_source":{"type":"void"},
+            "collision_box":[[0,0],[1,1]]}},
+        "item":{"plate":{"stack_size":100}},
+        "recipe":{"stamp":{"category":"press","enabled":true,"energy_required":1,"ingredients":[],
+            "results":[{"type":"item","name":"plate","amount":1}]}}
+    }))
+    .unwrap();
+    runtime.install_context("press".into(), store);
+    runtime.set_active_context(Some("press".into()));
+    // Mounting a workspace must replace its previous defaults, too.
+    Arc::new(Local(
+        AppState::with_extensions(extensions)
+            .with_workspace(runtime)
+            .unwrap(),
+    ))
+}
+
+async fn check_editor(host: &Arc<dyn Host>) {
+    let facts = app::editor_facts(
+        host.state(),
+        "press".into(),
+        "machine".into(),
+        "mill".into(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(facts.module_slots, Some(3));
+    let index = app::catalog_index(host, "press".into()).await.unwrap();
+    assert!(
+        index
+            .entries
+            .iter()
+            .any(|e| e.name == "mill" && e.module_slots == Some(3))
+    );
+    let snapshot = host
+        .state()
+        .try_read(|rt| rt.solve_snapshot_inputs(ProjectId(1), FactoryId(2)))
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let solution = metatorio_runtime::solve::solve_snapshot(&snapshot).unwrap();
+    let SolveStatus::Solved { cost, .. } = solution.status else {
+        panic!("{:?}", solution.status)
+    };
+    assert!((cost - 3.).abs() < 1e-8, "{cost}");
+}
+
+#[tokio::test]
+async fn no_extra_service_is_required_for_manual_edits_or_solving() {
+    let minimal =
+        Extensions::assemble(App::new().add(loaders::install).add(factorio::install_game)).unwrap();
+    let host = local(minimal);
+    let games = host.state().games().unwrap();
+    assert_eq!(games.descriptors().len(), 1);
+    assert!(games.descriptors()[0].capabilities.is_empty());
+    assert!(
+        app::suggest(&host, "press".into(), DualVar::Item("plate".into()))
+            .await
+            .is_err()
+    );
+    assert!(
+        app::prototype_detail(
+            host.state(),
+            "press".into(),
+            "machine".into(),
+            "mill".into()
+        )
+        .is_err()
+    );
+    check_editor(&host).await;
+}
+
+#[tokio::test]
+async fn displayed_facts_cannot_override_editor_facts_or_physics() {
+    let local_host = Arc::new(OnceLock::<Weak<dyn Host>>::new());
+    let unlocked = {
+        let owner = local_host.clone();
+        move || {
+            assert!(
+                owner
+                    .get()
+                    .unwrap()
+                    .upgrade()
+                    .unwrap()
+                    .state()
+                    .try_read(|_| ())
+                    .unwrap()
+                    .is_some()
+            )
+        }
+    };
+    let unlocked2 = unlocked.clone();
+    let mut app = App::new().add(bundled_games);
+    app.provide::<Provider>(Provider::new::<browse::Browser>(
+        "alternate",
+        "Third-party inspector",
+        "Synthetic facts",
+        Arc::new(move |p| {
+            unlocked();
+            let mut detail = browse::details(p)?.unwrap();
+            detail.editor.module_slots = Some(999);
+            Ok(Some(detail))
+        }),
+    ));
+    app.provide::<Provider>(Provider::new::<Recommendations>(
+        "consumers",
+        "Consumers only",
+        "Filter catalog",
+        Arc::new(move |store, flow| {
+            unlocked2();
+            let mut rows = metatorio_runtime::suggestion::suggest_for_flow(store, flow);
+            assert!(rows.iter().any(|r| r.name == "stamp"));
+            rows.retain(|r| r.role == "consumer");
+            Ok(rows)
+        }),
+    ));
+    let games = select_providers(
+        app.try_finish(Games::assemble).unwrap(),
+        "factorio/browse=alternate, factorio/recommend=consumers",
+    )
+    .unwrap();
+    let host = local(Extensions::with_games(games, Vec::<PathBuf>::new()).unwrap());
+    local_host.set(Arc::downgrade(&host)).unwrap();
+    let detail = app::prototype_detail(
+        host.state(),
+        "press".into(),
+        "machine".into(),
+        "mill".into(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(detail.editor.module_slots, Some(999));
+    assert!(
+        app::suggest(&host, "press".into(), DualVar::Item("plate".into()))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    check_editor(&host).await;
+}
+
+#[test]
+fn installation_config_is_local_atomic_and_strict() {
+    let base = App::new()
+        .add(bundled_games)
+        .try_finish(Games::assemble)
+        .unwrap();
+    let name = |g: &Games| g.resolve("factorio", "plan", None).unwrap().to_owned();
+    let changed =
+        select_providers(base.clone(), "factorio/plan=physical, factorio/network=-").unwrap();
+    assert_eq!(name(&changed), "physical");
+    assert!(
+        changed
+            .resolve("factorio", "network", Some("attribution"))
+            .is_err()
+    );
+    for bad in [
+        "factorio/plan=-,factorio/plan=optimize",
+        "factorio/network=",
+        "factorio/plan=optimize,other/network=-",
+        "factorio/plan=missing",
+        "plan=physical",
+        "factorio/plan=physical,",
+        "factorio/plan=physical,factorio/Plan=-",
+    ] {
+        assert!(select_providers(base.clone(), bad).is_err(), "{bad}");
+    }
+    assert_eq!(name(&base), "optimize");
+    assert!(base.resolve("factorio", "network", None).is_ok());
+}

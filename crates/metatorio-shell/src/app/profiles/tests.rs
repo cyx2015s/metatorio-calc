@@ -419,6 +419,7 @@ fn independent_game_invocations_never_consume_a_previous_dump() {
     assert!(!script.exists());
 }
 
+#[cfg(feature = "blueprint")]
 #[tokio::test]
 async fn blueprint_rejects_a_different_profile_installed_under_the_same_id() {
     let dir = tempfile::tempdir().unwrap();

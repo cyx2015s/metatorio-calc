@@ -65,6 +65,7 @@ pub struct BlueprintLogisticsQuality {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct BlueprintLogisticsCatalog {
+    pub planners: Vec<metatorio_blueprint::PlannerInfo>,
     pub qualities: Vec<BlueprintLogisticsQuality>,
     pub belts: Vec<BlueprintBeltOption>,
     pub undergrounds: Vec<BlueprintUndergroundOption>,
@@ -87,6 +88,9 @@ pub struct BlueprintLogisticsCatalog {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct BlueprintGenerateOptions {
+    /// Omit for automatic selection. An explicit value is binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planner: Option<String>,
     pub manual_logistics: Option<bool>,
     pub output_side: Option<metatorio_blueprint::InputSide>,
     pub boxed_outputs: Option<Vec<metatorio_core::IdWithQuality>>,
@@ -218,6 +222,16 @@ fn preview(
     let pipes = &catalog.pipes;
     let mut kinds = BTreeMap::new();
     let mut radii = BTreeMap::new();
+    for a in &result.plan.installations {
+        let kind = if a.kind == metatorio_core::mechanic::MechanicKind::Spoil {
+            Storage
+        } else {
+            Machine
+        };
+        for device in &a.devices {
+            kinds.insert(device.entity.id.as_str(), kind);
+        }
+    }
     for branch in &result.plan.branches {
         kinds.insert(branch.machine.as_str(), Machine);
         if let Some(b) = &branch.beacon {
@@ -256,7 +270,7 @@ fn preview(
             Inserter
         } else if name.ends_with("-combinator") {
             Circuit
-        } else if name == catalog.buffer_container || name.ends_with("-chest") {
+        } else if name.ends_with("-chest") {
             Storage
         } else {
             Other
@@ -358,16 +372,6 @@ pub struct BlueprintColdStartLoop {
     pub loop_fluids: Vec<BlueprintResourceRef>,
     pub suggested_seed: BlueprintResourceRef,
     pub seeds: Vec<BlueprintColdStartSeed>,
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Serialize)]
-pub struct BlueprintConvertedTerrain {
-    pub kind: String,
-    pub description: String,
-    pub amount: f64,
-    pub converted_outputs: Vec<BlueprintPortFlow>,
-    pub converted_inputs: Vec<BlueprintPortFlow>,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -480,7 +484,12 @@ pub struct BlueprintExportResult {
     pub total_wires: usize,
     pub bounding_box: BlueprintBounds,
     pub cold_start_loops: Vec<BlueprintColdStartLoop>,
-    pub converted_terrain_mechanics: Vec<BlueprintConvertedTerrain>,
+    pub planner: metatorio_blueprint::PlannerInfo,
+    pub boundary: metatorio_blueprint::ProductionBoundary,
+    pub effects: metatorio_blueprint::LayoutEffects,
+    pub offsite: Vec<metatorio_blueprint::BlueprintActivity>,
+    pub installations: Vec<metatorio_blueprint::BlueprintActivity>,
+    pub circuits: Vec<metatorio_blueprint::FluidCircuit>,
     pub ports: BlueprintPortSummary,
     pub verification: BlueprintVerificationDetail,
     pub effective_options: BlueprintEffectiveOptions,
@@ -559,6 +568,7 @@ pub async fn get_blueprint_logistics_catalog(
     let worker = host.clone();
     let menu =
         move |settings: FactorySettings, snapshot: &ProjectSnapshot, access: &Accessibility| {
+            let planners = super::blueprint_plugins::available(&snapshot.games)?;
             let (fluid_ports, catalog) = load_blueprint_logistics_context(
                 snapshot,
                 &settings,
@@ -578,6 +588,10 @@ pub async fn get_blueprint_logistics_catalog(
             };
 
             Ok(BlueprintLogisticsCatalog {
+                planners: planners
+                    .iter()
+                    .map(|p| p.as_ref().into())
+                    .collect(),
                 output_container: fluid_ports.output_container().map(str::to_owned),
                 roboports: catalog.roboports.clone(),
                 qualities: catalog
@@ -679,6 +693,8 @@ pub async fn generate_factory_blueprint(
     opts: BlueprintGenerateOptions,
 ) -> Result<BlueprintExportResult, String> {
     let snapshot = factory_snapshot(host.state(), project, factory).await?;
+    let planners = super::blueprint_plugins::available(&snapshot.games)?;
+    let selected = super::blueprint_plugins::choose(&snapshot.games, opts.planner.as_deref())?;
     let worker = host.clone();
 
     tokio::task::spawn_blocking(move || {
@@ -734,11 +750,13 @@ pub async fn generate_factory_blueprint(
                     })?,
             ),
         };
-        catalog.apply_belt_parts(
-            &mut options,
-            opts.underground_name.as_deref().filter(|s| !s.is_empty() && *s != "auto"),
-            opts.splitter_name.as_deref().filter(|s| !s.is_empty() && *s != "auto"),
-        )?;
+        // A power array or stock bank does not require a belt family.
+        // Validate explicit choices now and actual equipment after layout.
+        let underground = opts.underground_name.as_deref().filter(|s| !s.is_empty() && *s != "auto");
+        let splitter = opts.splitter_name.as_deref().filter(|s| !s.is_empty() && *s != "auto");
+        if !catalog.belts.is_empty() || belt_proto_name.is_some() || underground.is_some() || splitter.is_some() {
+            catalog.apply_belt_parts(&mut options, underground, splitter)?;
+        }
 
         if let Some(req_belt) = belt_proto_name
             && catalog.belt_by_name(req_belt).is_none()
@@ -822,17 +840,14 @@ pub async fn generate_factory_blueprint(
         options.include_port_labels = opts.include_port_labels.unwrap_or(false);
         options.include_sandbox_io = opts.include_sandbox_io.unwrap_or(false);
 
-        let generated =
-            metatorio_blueprint::build_factory_blueprint(
-                &snapshot.factory_doc,
-                &solve_res.status,
-                &snapshot.store,
-                &fluid_ports,
-                &game,
-                &options,
-            )
-        .map_err(|e| format!("蓝图生成失败: {e}"))?;
-
+        let demand = metatorio_blueprint::ProductionDemand::extract(
+            &snapshot.factory_doc, &solve_res.status, &snapshot.store, &fluid_ports, &game,
+        ).map_err(|e| format!("无法还原蓝图生产需求。{e}"))?;
+        let generated = metatorio_blueprint::build_with_planners(
+            &demand, &options, &planners, selected.as_deref(),
+        ).map_err(|e| format!("蓝图生成失败。{e}"))?;
+        catalog.check_logistics(&generated, &options)?;
+        let glyphs = preview(&generated, &options, &catalog);
         let v = &generated.verification;
         let verification_summary = format!(
             "碰撞={} / 断电={} / 电网连通分量={} / 接线异常={} / 机械臂异常={} / 地下带异常={} / 物品运输异常={} / 流体运输异常={} / 信标覆盖异常={}",
@@ -848,6 +863,7 @@ pub async fn generate_factory_blueprint(
         );
         let mut warnings = catalog_warnings;
         warnings.extend(v.unverified.iter().cloned());
+        warnings.extend(generated.effects.unverified.iter().cloned());
         for (item, rate) in &generated.plan.inferred_fuels {
             warnings.push(format!(
                 "工程中有未指定物品的燃料需求。蓝图按 {item} 每秒 {rate:.6} 个安排进料。要改用其他燃料，请在机器上指定后重新求解。"
@@ -958,10 +974,10 @@ pub async fn generate_factory_blueprint(
         if generated.plan.overflow_items.iter().any(|(_, rate)| *rate == 0.0) {
             warnings.push("随机副产物优先供给产线。请接通按需溢流口，防止余料堵塞回收机。端口速率按求解均值显示，额外设备追补缺料时可能短时超出。".into());
         }
-        if !generated.plan.converted_terrain_mechanics.is_empty() {
+        if !generated.plan.offsite.is_empty() {
             warnings.push(format!(
-                "已自动将 {} 项地形/采矿/种植机制转为外部供需接口",
-                generated.plan.converted_terrain_mechanics.len()
+                "此蓝图只覆盖部分生产。另有 {} 项场外负载需要独立实现，请核对其供需。",
+                generated.plan.offsite.len()
             ));
         }
 
@@ -978,12 +994,30 @@ pub async fn generate_factory_blueprint(
             entries.iter().map(|(raw, rate)| port_flow(raw, *rate, force_fluid)).collect()
         };
         let layout = &generated.layout_report;
-        let connections = layout.item_ports.iter().map(|port|(false,port))
+        let mut connections: Vec<_> = layout.item_ports.iter().map(|port|(false,port))
             .chain(layout.fluid_ports.iter().map(|port|(true,port)))
             .map(|(fluid,port)| BlueprintConnection {
                 x: port.x, y: port.y, side: port.side.into(), output: port.output,
                 flow: port_flow(&port.resource,port.rate,fluid),
             }).collect();
+        for circuit in &generated.plan.circuits {
+            let Some(face) = &circuit.access else { continue; };
+            let metatorio_core::DualVar::Fluid { name, temperature } = &circuit.flow else {
+                return Err("独立流体回路的流类型不正确。".into());
+            };
+            let dir = Direction::from_u8(face.direction).ok_or("无效的管口朝向")?;
+            let (dx,dy) = dir.delta();
+            // The preview marks the edge of the entity. The neighbouring
+            // tile for a user-supplied pipe is retained in circuit.access.
+            connections.push(BlueprintConnection {
+                x: face.tile.0 - dx, y: face.tile.1 - dy,
+                side: dir.into(), output: circuit.rate > 0.,
+                flow: BlueprintPortFlow {
+                    resource: BlueprintResourceRef { kind: "fluid".into(), name: name.clone(), quality: None },
+                    temperature: Some(*temperature), rate: circuit.rate.abs(),
+                },
+            });
+        }
         let mut output_chests = Vec::with_capacity(layout.output_chests.len());
         if !layout.output_chests.is_empty() {
             let sites: std::collections::HashMap<_,_> = generated.production_entities(&options)
@@ -995,7 +1029,6 @@ pub async fn generate_factory_blueprint(
                 });
             }
         }
-        let glyphs = preview(&generated, &options, &catalog);
         let effective_spec = options.effective_belt_spec();
         let effective_options = BlueprintEffectiveOptions {
             output_side: options.output_side,
@@ -1029,7 +1062,10 @@ pub async fn generate_factory_blueprint(
             machine_area: generated.plan.branches.iter().map(|branch| {
                 let (w, h) = branch.footprint;
                 branch.machine_count * w as usize * h as usize
-            }).sum(),
+            }).chain(generated.plan.installations.iter().flat_map(|a| &a.devices).map(|d| {
+                let (w,h) = d.footprint.unwrap_or_default();
+                d.placements.len() * w as usize * h as usize
+            })).sum(),
             output_chests,
             glyphs,
             connections,
@@ -1094,18 +1130,6 @@ pub async fn generate_factory_blueprint(
                     }).collect(),
                 })
                 .collect(),
-            converted_terrain_mechanics: generated
-                .plan
-                .converted_terrain_mechanics
-                .iter()
-                .map(|m| BlueprintConvertedTerrain {
-                    kind: m.kind.clone(),
-                    description: m.description.clone(),
-                    amount: m.amount,
-                    converted_outputs: map_port_flows(&m.converted_outputs, false),
-                    converted_inputs: map_port_flows(&m.converted_inputs, false),
-                })
-                .collect(),
             ports: BlueprintPortSummary {
                 external_items: map_port_flows(&generated.plan.external_items, false),
                 external_fluids: map_port_flows(&generated.plan.external_fluids, true),
@@ -1133,8 +1157,14 @@ pub async fn generate_factory_blueprint(
                 uncovered_beacons: v.uncovered_beacons.clone(),
                 beacon_count_mismatches: v.beacon_count_mismatches.clone(),
             },
+            verification_passed: v.passed && generated.effects.unverified.is_empty(),
+            planner: generated.planner,
+            boundary: generated.boundary,
+            effects: generated.effects,
+            offsite: generated.plan.offsite,
+            installations: generated.plan.installations,
+            circuits: generated.plan.circuits,
             effective_options,
-            verification_passed: v.passed,
             verification_summary,
             warnings,
         })

@@ -59,6 +59,7 @@ use metatorio_runtime::{FactoryId, ProjectId};
 pub use crate::{DEFAULT_MCP_BIND, DEFAULT_MCP_PORT, MCP_PATH};
 
 mod activities;
+mod network;
 mod planning;
 mod profiles;
 mod writes;
@@ -133,6 +134,23 @@ struct DispatchParams {
     limit: Option<usize>,
     /// 分页起点，默认 0。
     offset: Option<usize>,
+}
+
+#[derive(Debug, serde::Deserialize, JsonSchema)]
+struct InspectPrototype {
+    context_id: Option<String>,
+    kind: String,
+    name: String,
+    provider: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, JsonSchema)]
+struct SuggestFlow {
+    context_id: Option<String>,
+    flow: DualVar,
+    provider: Option<String>,
+    #[serde(flatten)]
+    page: PageParams,
 }
 
 /// `list_prototypes` 的参数：某个游戏上下文里的领域词表，可按 kind 与名字子串收窄。
@@ -241,6 +259,16 @@ impl MetatorioMcp {
                 McpError::invalid_params(error.to_string(), serde_json::to_value(error).ok())
             })?;
         Ok(CallToolResult::structured(serde_json::json!(preview)))
+    }
+
+    #[tool(
+        description = "只读分析普通工厂网络分区。provider 可指定 factorio/network 下的实现。使用当前工厂重新求解，返回功能区指标及成员分配（zone_index 为零起始序号，null 为公共设施或边界）。members 按分配记录分页，同一机制可拆至多区。翻页会重新计算，请传上页的 provider 和 edit_guard 作为 expected 的依据。"
+    )]
+    async fn analyze_factory_clusters(
+        &self,
+        Parameters(params): Parameters<network::Request>,
+    ) -> Result<CallToolResult, McpError> {
+        network::analyze(&self.host, params).await
     }
 
     /// 把一条 `AppMessage` 原样转发给规划 runtime（项目 / 工厂 / 机制 / 求解），
@@ -632,6 +660,14 @@ impl MetatorioMcp {
                 Admission::Replay(result) => return Ok(result),
                 Admission::Start(request) => request,
             };
+        // A disabled capability must not leave an empty project or job.
+        metatorio_runtime::solve::planning::check_available(
+            &host
+                .state()
+                .games()
+                .map_err(|e| McpError::invalid_params(e, None))?,
+        )
+        .map_err(|e| McpError::invalid_params(e, None))?;
         // 1) 目标名 → 流：用当前/指定的上下文目录索引解析（只接受精确命中的**物品或
         //    流体**原型）。流体目标默认取原型 [default, max] 内的整数，所以这里
         //    还要拿到原型库。
@@ -679,6 +715,7 @@ impl MetatorioMcp {
         // of the idempotency claim. No public rollback edits.
         let (published, guard) = with_runtime(state, |runtime| {
             writes::require_workspace(request.workspace, runtime).map_err(|e| e.to_string())?;
+            metatorio_runtime::solve::planning::check_available(runtime.games())?;
             let receipt = prepared.publish(runtime).map_err(|e| e.to_string())?;
             let guard = runtime
                 .edit_guard(receipt.created.projects[0])
@@ -860,6 +897,18 @@ impl MetatorioMcp {
         })))
     }
 
+    #[tool(description = "列出当前宿主的游戏和可选功能、实现及选择。禁用的服务不会接受调用。")]
+    async fn game_capabilities(&self) -> Result<CallToolResult, McpError> {
+        let games = self
+            .host
+            .state()
+            .games()
+            .map_err(|e| McpError::internal_error(e, None))?;
+        Ok(CallToolResult::structured(
+            serde_json::json!({"games": games.descriptors()}),
+        ))
+    }
+
     #[tool(
         description = "列出已安装的独立活动模型加载器。仅指定 loader 时返回该加载器的样例原文（如有）。"
     )]
@@ -969,6 +1018,55 @@ impl MetatorioMcp {
             McpError::internal_error(format!("list_contexts 序列化失败: {error}"), None)
         })?;
         Ok(CallToolResult::structured(value))
+    }
+
+    #[tool(
+        description = "按 kind 和 name 查看一个原型的属性与计算依据。可用 game_capabilities 选择已安装的 browse 实现。"
+    )]
+    async fn prototype_detail(
+        &self,
+        Parameters(params): Parameters<InspectPrototype>,
+    ) -> Result<CallToolResult, McpError> {
+        let host = self.host.clone();
+        let id = resolve_context_id(host.state(), params.context_id.as_deref())
+            .map_err(|e| McpError::invalid_params(e, None))?;
+        let detail = tokio::task::spawn_blocking(move || {
+            prototype_detail_with(
+                host.state(),
+                id,
+                params.kind,
+                params.name,
+                params.provider.as_deref(),
+            )
+        })
+        .await
+        .map_err(|e| McpError::internal_error(e.to_string(), None))?
+        .map_err(|e| McpError::invalid_params(e, None))?;
+        Ok(CallToolResult::structured(
+            serde_json::json!({"detail": detail}),
+        ))
+    }
+
+    #[tool(
+        description = "按原型目录查看某个流的供应和消耗建议，支持分页。可用 game_capabilities 选择 recommend 实现。目录命中不保证当前工厂能生产。"
+    )]
+    async fn suggest(
+        &self,
+        Parameters(params): Parameters<SuggestFlow>,
+    ) -> Result<CallToolResult, McpError> {
+        let state = self.host.state();
+        let id = resolve_context_id(state, params.context_id.as_deref())
+            .map_err(|e| McpError::invalid_params(e, None))?;
+        let rows = suggest_for(state, &id, params.flow, params.provider.as_deref())
+            .await
+            .map_err(|e| McpError::invalid_params(e, None))?;
+        let page = params.page.resolve();
+        let (entries, _) = page.slice(&rows);
+        let mut report = PageReport::default();
+        report.record("suggestions", rows.len(), entries.len());
+        Ok(CallToolResult::structured(serde_json::json!({
+            "context_id":id,"suggestions":entries,"page":report.value(page)
+        })))
     }
 
     /// 领域词表：某个游戏上下文里有哪些原型（物品/流体/配方/科技/机器/…）。

@@ -17,7 +17,7 @@
   import { beginEdit, continueEdit, editGuard, sameEdit } from "./edit-guard";
   import { acceptsFuelFluid, fuelDevice, type MechanicActions } from "$lib/mechanics/actions";
   import type { TemperatureEdit_Serialize as TemperatureEdit } from "$lib/runtime/bindings";
-  import type { CatalogKind, DispatchResult, MechanicEntry, PrototypeDetail } from "$lib/runtime/types";
+  import type { CatalogKind, DispatchResult, MechanicEntry, EditorFacts } from "$lib/runtime/types";
 
 
 
@@ -121,7 +121,7 @@
   let menus = $state({ modules: false, settings: false, actions: false });
   // Undefined is a pending lookup. Null is a draft without a matching
   // prototype, where the same saved roles remain editable as in native.
-  let detail = $state.raw<PrototypeDetail | null>();
+  let detail = $state.raw<EditorFacts | null>();
   const fuel = $derived(entry.mechanic.fuel);
   const fluidFuel = $derived(fuel?.kind === "fluid" ? fuel : null);
   const readsFuelTemperature = $derived(fluidFuel && kind !== "fusion-reactor" &&
@@ -151,7 +151,7 @@
     const source = prototypeKey;
     const kind = deviceKind, id = deviceId;
     let alive = true;
-    untrack(() => runtime.getDetail(kind, id)).then(result => {
+    untrack(() => runtime.getEditorFacts(kind, id)).then(result => {
       if (alive && source === prototypeKey) detail = result;
     });
     return () => {

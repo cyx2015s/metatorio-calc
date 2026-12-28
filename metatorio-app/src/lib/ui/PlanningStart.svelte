@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { factorioEnabled } from "$lib/runtime/games.svelte";
   import type { Snippet } from "svelte";
   import type { PlanningInputs } from "$lib/planning-inputs.svelte";
   import { runtime } from "$lib/runtime/store.svelte";
@@ -64,7 +65,7 @@
         <h1>{ready ? "确认目标产量" : "你想生产什么？"}</h1>
         {#if ready}<button class="btn" onclick={onAddTarget}>+ 添加其他目标</button>{/if}
       </div>
-      <p>{ready ? "直接输入产量或算式，例如 60/min、2/s 或 45*4。" : "选择物品或流体，设置产量，再让自动规划挑选配方和机器。"}</p>
+      <p>{ready ? "直接输入产量或算式，例如 60/min、2/s 或 45*4。" : factorioEnabled("plan") ? "选择物品或流体，设置产量，再让自动规划挑选配方和机器。" : "选择物品或流体，设置产量，再添加生产机制。"}</p>
       {#if runtime.selectedUniverse}
         <div class="location">
           新增目标与输入的地点
@@ -92,8 +93,12 @@
         </div>
       {/if}
       <div class="actions">
-        {@render plan()}
-        <span>{ready ? "规划成功后启用严格供给。" : "添加目标后即可自动规划"}</span>
+        {#if factorioEnabled("plan")}
+          {@render plan()}
+          <span>{ready ? "规划成功后启用严格供给。" : "添加目标后即可自动规划"}</span>
+        {:else}
+          <span>使用「添加机制」选择生产方式，修改后会自动复算。</span>
+        {/if}
       </div>
     {/if}
   </section>

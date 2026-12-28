@@ -431,7 +431,7 @@ async fn recompute_cannot_lend_a_guard_from_a_replacement_world() {
         })).unwrap()).unwrap();
         r.install_context("game".into(), PrototypeStore::load(&json!({})).unwrap());
         let host = Arc::new(Swap {
-            state: AppState::from_runtime(r).unwrap(),
+            state: AppState::default().with_workspace(r).unwrap(),
             replaced: AtomicBool::new(false),
         });
         let mcp = MetatorioMcp { host: host.clone() };

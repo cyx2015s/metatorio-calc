@@ -34,7 +34,13 @@ test('heterogeneous flows retain their identities and fuel constraints', () => {
   ];
   assert.equal(new Set(flows.map(flowObjectKey)).size, flows.length);
   for (const flow of flows) assert.ok(matchesFlow(flow,{flow}));
-  assert.equal(flowObjectKey({ItemFuel:{category:['a','b']}}), flowObjectKey({ItemFuel:{category:['b','a'],has_burnt_result:false}}));
+  for (const kind of ['ItemFuel', 'ItemFuelSupply']) {
+    const forward = {[kind]: {category:['a','b']}};
+    const reversed = {[kind]: {category:['b','a'], has_burnt_result:false}};
+    assert.notEqual(flowObjectKey(forward), flowObjectKey(reversed));
+    assert.ok(!matchesFlow(forward, {flow:reversed}));
+    assert.ok(matchesFlow(forward, {flow:{[kind]: {category:['a','b'],has_burnt_result:false}}}));
+  }
   assert.notEqual(flowObjectKey({ItemFuel:{category:['a']}}), flowObjectKey({ItemFuel:{category:['a'],has_burnt_result:true}}));
 });
 test('input/output are signed nonzero net flows and combined with AND', () => {

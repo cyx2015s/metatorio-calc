@@ -74,7 +74,10 @@ impl Project {
         let file = ProjectImport::read(project_path).map_err(|e| e.to_string())?;
         let (context_id, store) =
             crate::app::load_context_dump_with(dump_path, None, providers.catalog_passes())?;
-        let mut runtime = Runtime::with_inspectors(providers.settings().clone());
+        let mut runtime = Runtime::with_games(Extensions::configured_games()?);
+        runtime
+            .attach_inspectors(providers.settings())
+            .map_err(|e| e.to_string())?;
         runtime.install_context(context_id.clone(), store);
         runtime.set_active_context(Some(context_id.clone()));
         let (flag, expected) = match scope {

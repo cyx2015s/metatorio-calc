@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { factorioEnabled } from "$lib/runtime/games.svelte";
   import { onMount, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { diagnosticFrom } from "../../diagnostic";
@@ -32,7 +33,7 @@
   const factory = $derived(universe ? universeView(universe) : runtime.selectedFactory!);
   const name = (kind: string, id: string) => richTextPlain(runtime.localizedName(kind, id));
   const active = $derived(factory.mechanics.filter(row => row.enabled).length);
-  let scope = $state<"current" | "quotes" | "all">(untrack(() => active === 0 ? "all" : "current"));
+  let scope = $state<"current" | "quotes" | "all">(untrack(() => active === 0 && factorioEnabled("candidates") ? "all" : "current"));
   const candidates = $derived(scope === "all");
   const quotes = $derived(scope === "quotes" && mode === "recipe-loss");
   const canPage = $derived(mode === "recipe-loss" && scope !== "current");
@@ -434,10 +435,12 @@
           <label>机制范围
             <select aria-label="机制范围" bind:value={scope}>
               <option value="current">当前启用 · {active} 项</option>
-              {#if mode === "recipe-loss"}
-                <option value="quotes">新增候选 · 沿用当前影子价</option>
+              {#if factorioEnabled("candidates")}
+                {#if mode === "recipe-loss"}
+                  <option value="quotes">新增候选 · 沿用当前影子价</option>
+                {/if}
+                <option value="all">全部可达候选 · 重算最优解</option>
               {/if}
-              <option value="all">全部可达候选 · 重算最优解</option>
             </select>
           </label>
           {#if mode === "frontier"}

@@ -31,7 +31,9 @@ test('exact flow nodes preserve quality, temperature, entity and virtual science
   const graph = buildNetwork(base({entries: [entry(1)], index: new Map([[1, flows.map(flow => ({flow, amount: 1}))]])}));
   assert.equal(graph.nodes.filter(n => n.kind === 'flow').length, flows.length);
   assert.equal(new Set(flows.map(networkFlowKey)).size, flows.length);
-  assert.equal(networkFlowKey({ItemFuel: {category: ['a', 'b']}}), networkFlowKey({ItemFuel: {category: ['b', 'a']}}));
+  assert.notEqual(networkFlowKey({ItemFuel: {category: ['a', 'b']}}), networkFlowKey({ItemFuel: {category: ['b', 'a']}}));
+  assert.equal(networkFlowKey({ItemFuel: {category: ['a', 'b']}}),
+    networkFlowKey({ItemFuel: {has_burnt_result: false, category: ['a', 'b']}}));
 });
 
 test('temperature compatibility is directional containment, never overlap union or transitive heating', () => {
@@ -66,6 +68,24 @@ test('fuel compatibility keeps supply, demand, category overlap and burnt-slot r
   assert.ok(!networkCompatible(supply(['a'], true), demand(['a'])));
   assert.ok(networkCompatible(supply(['a']), demand(['a'], true)));
   assert.ok(!networkCompatible(supply([]), demand(['a'])));
+});
+
+test('burner compatibility never merges distinct priced rows or bridges disjoint fuels', () => {
+  const row = (kind, ...category) => ({[kind]: {category, has_burnt_result: false}});
+  const flows = [
+    row('ItemFuelSupply', 'coal'), row('ItemFuelSupply', 'wood'),
+    row('ItemFuel', 'coal', 'wood'), row('ItemFuel', 'wood', 'coal'), row('ItemFuel', 'wood'),
+  ];
+  const graph = buildNetwork(base({
+    entries: [entry(1)],
+    index: new Map([[1, flows.slice(2).map(flow => ({flow, amount: -1}))]]),
+    externalInputs: flows.slice(0, 2).map((flow, id) => ({id, flow, penalty: 1})),
+  }));
+  const ids = flows.map(flow => 'f:' + networkFlowKey(flow));
+  assert.equal(graph.nodes.filter(n => n.kind === 'flow').length, 5);
+  const links = graph.edges.filter(e => e.kind === 'compatibility')
+    .map(e => [ids.indexOf(e.source), ids.indexOf(e.target)]).sort();
+  assert.deepEqual(links, [[0, 2], [0, 3], [1, 2], [1, 3], [1, 4]]);
 });
 
 test('solved edges use actual per-mechanism amounts, including explicit zero and disabled rows', () => {

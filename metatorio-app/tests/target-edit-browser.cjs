@@ -51,7 +51,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       };
       if (cmd === 'solve_universe') return { project: 1, universe: 9, revision: probe.rev,
         report: { context_generation: 5 }, status: { status: 'solved', cost: 0, mechanics: [], flows: [] } };
-      if (cmd === 'prototype_detail' && args.kind === 'fluid') {
+      if (cmd === 'editor_facts' && args.kind === 'fluid') {
         // A missing prototype must not affect editing an existing explicit range.
         if (args.name === 'water') return null;
         if (args.name === 'land') {

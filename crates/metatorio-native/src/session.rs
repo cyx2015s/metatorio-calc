@@ -121,7 +121,7 @@ impl Session {
         ctx: &Context,
         workers: tokio::runtime::Handle,
     ) -> Result<Self, String> {
-        Self::from_state(AppState::from_runtime(runtime)?, ctx, workers)
+        Self::from_state(AppState::default().with_workspace(runtime)?, ctx, workers)
     }
 
     /// Embed a private game/editor configuration without setting global
@@ -133,7 +133,7 @@ impl Session {
         extensions: metatorio_shell::extensions::Extensions,
     ) -> Result<Self, String> {
         Self::from_state(
-            AppState::from_runtime_with_extensions(runtime, extensions)?,
+            AppState::with_extensions(extensions).with_workspace(runtime)?,
             ctx,
             workers,
         )

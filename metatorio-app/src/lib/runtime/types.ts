@@ -42,7 +42,6 @@ export type BlueprintResourceRef = Wire.BlueprintResourceRef_Serialize;
 export type BlueprintPortFlow = Wire.BlueprintPortFlow_Serialize;
 export type BlueprintBounds = Wire.BlueprintBounds;
 export type BlueprintColdStartLoop = Wire.BlueprintColdStartLoop_Serialize;
-export type BlueprintConvertedTerrain = Wire.BlueprintConvertedTerrain_Serialize;
 export type BlueprintPortSummary = Wire.BlueprintPortSummary_Serialize;
 export type BlueprintVerificationDetail = Wire.BlueprintVerificationDetail_Serialize;
 export type BlueprintEffectiveOptions = Wire.BlueprintEffectiveOptions_Serialize;
@@ -93,6 +92,7 @@ export type IndexEntry = Wire.IndexEntry_Serialize;
 export type CatalogIndex = Wire.CatalogIndex_Serialize;
 export type FlowAmount = Wire.FlowAmount_Serialize;
 export type PrototypeDetail = Wire.PrototypeDetail_Serialize;
+export type EditorFacts = NonNullable<Awaited<ReturnType<typeof import("./bindings").commands.editorFacts>>>;
 export type AutoPlanProgress = Wire.AutoPlanProgressEvent_Serialize;
 export type Mechanic = { type: Wire.Mechanic_Serialize["type"] } & {
   [K in Exclude<UnionKeys<Wire.Mechanic_Serialize>, "type">]?: UnionValue<Wire.Mechanic_Serialize, K>

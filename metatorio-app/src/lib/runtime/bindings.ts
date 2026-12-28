@@ -20,6 +20,7 @@ export const commands = {
 	pickModDir: () => __TAURI_INVOKE<string | null>("pick_mod_dir"),
 	icon: (ty: string, name: string, contextId: string) => __TAURI_INVOKE<number[] | null>("icon", { ty, name, contextId }),
 	catalogIndex: (contextId: string) => __TAURI_INVOKE<CatalogIndex_Serialize>("catalog_index", { contextId }),
+	editorFacts: (contextId: string, kind: string, name: string) => __TAURI_INVOKE<EditorFacts_Serialize | null>("editor_facts", { contextId, kind, name }),
 	prototypeDetail: (contextId: string, kind: string, name: string) => __TAURI_INVOKE<PrototypeDetail_Serialize | null>("prototype_detail", { contextId, kind, name }),
 	suggest: (contextId: string, flow: DualVar_Deserialize) => __TAURI_INVOKE<Suggestion_Serialize[]>("suggest", { contextId, flow }),
 	implicitSources: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<DualVar_Serialize[]>("implicit_sources", { project, factory }),
@@ -28,6 +29,7 @@ export const commands = {
 	previewLocalEdit: (message: AppMessage_Deserialize, expected: EditGuard) => __TAURI_INVOKE<LocalEditPreview_Serialize>("preview_local_edit", { message, expected }),
 	dispatch: (message: AppMessage_Deserialize, expected: DispatchGuard | null) => __TAURI_INVOKE<DispatchResult_Serialize>("dispatch", { message, expected }),
 	parseLinearIndicator: (json: string) => __TAURI_INVOKE<LinearIndicator_Serialize>("parse_linear_indicator", { json }),
+	gameCapabilities: () => __TAURI_INVOKE<GameDescriptor_Serialize[]>("game_capabilities"),
 	activityLoaders: () => __TAURI_INVOKE<LoaderDescriptor_Serialize[]>("activity_loaders"),
 	configureActivity: (runId: string, loader: string, json: string, changes: ActivityChange[]) => __TAURI_INVOKE<ActivityConfiguration_Serialize>("configure_activity", { runId, loader, json, changes }),
 	evaluateActivityCatalog: (runId: string, json: string, request: ActivityRequest_Deserialize, loader: string, expectedRevision: string | null) => __TAURI_INVOKE<ActivityReport_Serialize>("evaluate_activity_catalog", { runId, json, request, loader, expectedRevision }),
@@ -42,7 +44,7 @@ export const commands = {
 	solveUniverse: (project: ProjectId, universe: UniverseId) => __TAURI_INVOKE<UniverseSolveResult_Serialize>("solve_universe", { project, universe }),
 	getBlueprintLogisticsCatalog: (project: ProjectId, factory: FactoryId, manual: boolean | null) => __TAURI_INVOKE<BlueprintLogisticsCatalog_Serialize>("get_blueprint_logistics_catalog", { project, factory, manual }),
 	generateFactoryBlueprint: (project: ProjectId, factory: FactoryId, options: BlueprintGenerateOptions_Deserialize | null) => __TAURI_INVOKE<BlueprintExportResult_Serialize>("generate_factory_blueprint", { project, factory, options }),
-	analyzeFactoryClusters: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<FactoryClusterReport>("analyze_factory_clusters", { project, factory }),
+	analyzeFactoryClusters: (project: ProjectId, factory: FactoryId, provider: string | null, expected: EditGuard | null) => __TAURI_INVOKE<FactoryClusterAnalysis>("analyze_factory_clusters", { project, factory, provider, expected }),
 	universeSources: (request: PreviewRequest_Deserialize) => __TAURI_INVOKE<LocatedDualVar_Serialize[]>("universe_sources", { request }),
 	syncDocument: (base: number | null) => __TAURI_INVOKE<WorkspaceSync_Serialize>("sync_document", { base }),
 	accessibility: (project: ProjectId, target: AnalysisScope | null) => __TAURI_INVOKE<Accessible[]>("accessibility", { project, target }),
@@ -234,6 +236,30 @@ export type ActivityOutcome_Deserialize = { status: "preview"; available_solvers
 
 export type ActivityOutcome_Serialize = { status: "preview"; available_solvers: LpSolver[]; rows: ActivityConstraint_Serialize[]; activities: ActivityColumn_Serialize[] } | { status: "solved"; solver: LpSolver; method: string; cost: number | null; max_violation: number | null; submitted: number; pricing_passes: number; rows: ActivityBalance_Serialize[]; activities: ActivityUsage[]; export?: ActivityExport };
 
+/**
+ *  Signed, unscaled, per-second flow. Same-resource inlets and outlets
+ *  can both be present (e.g. catalysts). Never key this by display text.
+ */
+export type ActivityPort = ActivityPort_Serialize | ActivityPort_Deserialize;
+
+/**
+ *  Signed, unscaled, per-second flow. Same-resource inlets and outlets
+ *  can both be present (e.g. catalysts). Never key this by display text.
+ */
+export type ActivityPort_Deserialize = {
+	flow: DualVar_Deserialize,
+	rate: number | null,
+};
+
+/**
+ *  Signed, unscaled, per-second flow. Same-resource inlets and outlets
+ *  can both be present (e.g. catalysts). Never key this by display text.
+ */
+export type ActivityPort_Serialize = {
+	flow: DualVar_Serialize,
+	rate: number | null,
+};
+
 export type ActivityRecovery = ActivityRecovery_Serialize | ActivityRecovery_Deserialize;
 
 export type ActivityRecovery_Deserialize = {
@@ -403,6 +429,16 @@ export type AnalysisResult_Deserialize = ({ frontier: FrontierReport_Deserialize
 export type AnalysisResult_Serialize = ({ frontier: FrontierReport_Serialize }) & { "recipe-loss"?: never } | ({ "recipe-loss": PriceReport_Serialize }) & { frontier?: never };
 
 export type AnalysisScope = ({ factory: FactoryId }) & { universe?: never } | ({ universe: UniverseId }) & { factory?: never };
+
+/**
+ *  File address within one project. Occurrence counts only siblings
+ *  with the same mechanic ID, starting at zero even for a unique ID.
+ */
+export type AnnotationRow = {
+	target: AnalysisScope,
+	mechanic: MechanicId,
+	occurrence: number,
+};
 
 /**  可序列化的应用文档。选中项、对话框、求解结果与文件路径**故意**不放进这个结构里。 */
 export type AppDocument = AppDocument_Serialize | AppDocument_Deserialize;
@@ -724,6 +760,36 @@ export type BeaconLayoutStrategy =
  */
 "sparse-beacons-dense-machines";
 
+/**
+ *  Requirements retained even for an activity outside the placed block.
+ *  An off-site machine type is informative; no construction is implied.
+ */
+export type BlueprintActivity = BlueprintActivity_Serialize | BlueprintActivity_Deserialize;
+
+/**
+ *  Requirements retained even for an activity outside the placed block.
+ *  An off-site machine type is informative; no construction is implied.
+ */
+export type BlueprintActivity_Deserialize = {
+	mechanic: MechanicId,
+	kind: MechanicKind,
+	amount: number | null,
+	ports: ActivityPort_Deserialize[],
+	devices: DeviceLoad_Deserialize[],
+};
+
+/**
+ *  Requirements retained even for an activity outside the placed block.
+ *  An off-site machine type is informative; no construction is implied.
+ */
+export type BlueprintActivity_Serialize = {
+	mechanic: MechanicId,
+	kind: MechanicKind,
+	amount: number | null,
+	ports: ActivityPort_Serialize[],
+	devices: DeviceLoad_Serialize[],
+};
+
 export type BlueprintBeaconAdjustment = BlueprintBeaconAdjustment_Serialize | BlueprintBeaconAdjustment_Deserialize;
 
 export type BlueprintBeaconAdjustment_Deserialize = {
@@ -820,24 +886,6 @@ export type BlueprintConnection_Serialize = {
 	flow: BlueprintPortFlow_Serialize,
 };
 
-export type BlueprintConvertedTerrain = BlueprintConvertedTerrain_Serialize | BlueprintConvertedTerrain_Deserialize;
-
-export type BlueprintConvertedTerrain_Deserialize = {
-	kind: string,
-	description: string,
-	amount: number | null,
-	converted_outputs: BlueprintPortFlow_Deserialize[],
-	converted_inputs: BlueprintPortFlow_Deserialize[],
-};
-
-export type BlueprintConvertedTerrain_Serialize = {
-	kind: string,
-	description: string,
-	amount: number | null,
-	converted_outputs: BlueprintPortFlow_Serialize[],
-	converted_inputs: BlueprintPortFlow_Serialize[],
-};
-
 export type BlueprintEffectiveOptions = BlueprintEffectiveOptions_Serialize | BlueprintEffectiveOptions_Deserialize;
 
 export type BlueprintEffectiveOptions_Deserialize = {
@@ -926,7 +974,12 @@ export type BlueprintExportResult_Deserialize = {
 	total_wires: number,
 	bounding_box: BlueprintBounds,
 	cold_start_loops: BlueprintColdStartLoop_Deserialize[],
-	converted_terrain_mechanics: BlueprintConvertedTerrain_Deserialize[],
+	planner: PlannerInfo,
+	boundary: ProductionBoundary_Deserialize,
+	effects: LayoutEffects_Deserialize,
+	offsite: BlueprintActivity_Deserialize[],
+	installations: BlueprintActivity_Deserialize[],
+	circuits: FluidCircuit_Deserialize[],
 	ports: BlueprintPortSummary_Deserialize,
 	verification: BlueprintVerificationDetail_Deserialize,
 	effective_options: BlueprintEffectiveOptions_Deserialize,
@@ -961,7 +1014,12 @@ export type BlueprintExportResult_Serialize = {
 	total_wires: number,
 	bounding_box: BlueprintBounds,
 	cold_start_loops: BlueprintColdStartLoop_Serialize[],
-	converted_terrain_mechanics: BlueprintConvertedTerrain_Serialize[],
+	planner: PlannerInfo,
+	boundary: ProductionBoundary_Serialize,
+	effects: LayoutEffects_Serialize,
+	offsite: BlueprintActivity_Serialize[],
+	installations: BlueprintActivity_Serialize[],
+	circuits: FluidCircuit_Serialize[],
 	ports: BlueprintPortSummary_Serialize,
 	verification: BlueprintVerificationDetail_Serialize,
 	effective_options: BlueprintEffectiveOptions_Serialize,
@@ -973,6 +1031,8 @@ export type BlueprintExportResult_Serialize = {
 export type BlueprintGenerateOptions = BlueprintGenerateOptions_Serialize | BlueprintGenerateOptions_Deserialize;
 
 export type BlueprintGenerateOptions_Deserialize = {
+	/**  Omit for automatic selection. An explicit value is binding. */
+	planner?: string | null,
 	manual_logistics?: boolean | null,
 	output_side?: InputSide | null,
 	boxed_outputs?: IdWithQuality[] | null,
@@ -1001,6 +1061,8 @@ export type BlueprintGenerateOptions_Deserialize = {
 };
 
 export type BlueprintGenerateOptions_Serialize = {
+	/**  Omit for automatic selection. An explicit value is binding. */
+	planner?: string,
 	manual_logistics: boolean | null,
 	output_side: InputSide | null,
 	boxed_outputs: IdWithQuality[] | null,
@@ -1082,6 +1144,7 @@ export type BlueprintInserterOption = {
 export type BlueprintLogisticsCatalog = BlueprintLogisticsCatalog_Serialize | BlueprintLogisticsCatalog_Deserialize;
 
 export type BlueprintLogisticsCatalog_Deserialize = {
+	planners: PlannerInfo[],
 	qualities: BlueprintLogisticsQuality[],
 	belts: BlueprintBeltOption[],
 	undergrounds: BlueprintUndergroundOption[],
@@ -1102,6 +1165,7 @@ export type BlueprintLogisticsCatalog_Deserialize = {
 };
 
 export type BlueprintLogisticsCatalog_Serialize = {
+	planners: PlannerInfo[],
 	qualities: BlueprintLogisticsQuality[],
 	belts: BlueprintBeltOption[],
 	undergrounds: BlueprintUndergroundOption[],
@@ -1321,6 +1385,41 @@ export type BoilerMechanic_Serialize = {
 	fuel: Fuel_Serialize | null,
 };
 
+/**
+ *  Exact grade/temperature identities. Rates are positive magnitudes for
+ *  in/out, signed net production for offsite, goal and solved. The last may
+ *  include e.g. a widening of a temperature interval that is not a pipe.
+ */
+export type BoundaryFlow = BoundaryFlow_Serialize | BoundaryFlow_Deserialize;
+
+/**
+ *  Exact grade/temperature identities. Rates are positive magnitudes for
+ *  in/out, signed net production for offsite, goal and solved. The last may
+ *  include e.g. a widening of a temperature interval that is not a pipe.
+ */
+export type BoundaryFlow_Deserialize = {
+	flow: DualVar_Deserialize,
+	input: number | null,
+	output: number | null,
+	offsite: number | null,
+	goal?: number | null,
+	solved?: number | null,
+};
+
+/**
+ *  Exact grade/temperature identities. Rates are positive magnitudes for
+ *  in/out, signed net production for offsite, goal and solved. The last may
+ *  include e.g. a widening of a temperature interval that is not a pipe.
+ */
+export type BoundaryFlow_Serialize = {
+	flow: DualVar_Serialize,
+	input: number | null,
+	output: number | null,
+	offsite: number | null,
+	goal: number | null,
+	solved: number | null,
+};
+
 export type Budget = Budget_Serialize | Budget_Deserialize;
 
 /**  同时提交预算与可选的草稿基线。前沿方案由运行时保管，只接受折点编号。 */
@@ -1405,6 +1504,30 @@ export type CalculationStat = {
 	key: string,
 	value: number | null,
 	unit: StatUnit,
+};
+
+export type CapabilityDescriptor = CapabilityDescriptor_Serialize | CapabilityDescriptor_Deserialize;
+
+export type CapabilityDescriptor_Deserialize = {
+	id: string,
+	label: string,
+	description: string,
+	/**  Effective choice in this host. Absent for explicit-only or disabled services. */
+	default_provider?: string | null,
+	/**  A reason is present if even an explicit request would fail. */
+	unavailable?: string | null,
+	providers: ProviderDescriptor[],
+};
+
+export type CapabilityDescriptor_Serialize = {
+	id: string,
+	label: string,
+	description: string,
+	/**  Effective choice in this host. Absent for explicit-only or disabled services. */
+	default_provider: string | null,
+	/**  A reason is present if even an explicit request would fail. */
+	unavailable: string | null,
+	providers: ProviderDescriptor[],
 };
 
 export type CatalogIndex = CatalogIndex_Serialize | CatalogIndex_Deserialize;
@@ -1531,6 +1654,52 @@ export type CreatedIds_Serialize = {
 };
 
 export type DeleteDecision = "cancel" | "confirm";
+
+/**
+ *  The continuous requirement under this particular equipment choice.
+ *  It can be covered by many different assignments to real entities.
+ */
+export type DeviceLoad = DeviceLoad_Serialize | DeviceLoad_Deserialize;
+
+/**
+ *  The continuous requirement under this particular equipment choice.
+ *  It can be covered by many different assignments to real entities.
+ */
+export type DeviceLoad_Deserialize = {
+	entity: IdWithQuality,
+	equivalents: number | null,
+	footprint?: [number, number] | null,
+	/**
+	 *  Bound by entity number, not array position or classification by
+	 *  display name. Empty for a requirement before placement or off site.
+	 */
+	placements?: DevicePlacement[],
+};
+
+/**
+ *  The continuous requirement under this particular equipment choice.
+ *  It can be covered by many different assignments to real entities.
+ */
+export type DeviceLoad_Serialize = {
+	entity: IdWithQuality,
+	equivalents: number | null,
+	footprint: [number, number] | null,
+	/**
+	 *  Bound by entity number, not array position or classification by
+	 *  display name. Empty for a requirement before placement or off site.
+	 */
+	placements: DevicePlacement[],
+};
+
+/**
+ *  Contribution of a physical entity to this job. Measured in units of
+ *  prototype capacity (stock, sustained production, or storage), not a
+ *  statement about run time over the next game tick.
+ */
+export type DevicePlacement = {
+	entity: number,
+	load: number | null,
+};
 
 export type Diagnostic = Diagnostic_Serialize | Diagnostic_Deserialize;
 
@@ -1891,6 +2060,40 @@ export type EditGuard = {
 	context_generation: number,
 };
 
+export type EditorFacts = EditorFacts_Serialize | EditorFacts_Deserialize;
+
+export type EditorFacts_Deserialize = {
+	module_slots?: number | null,
+	module_slots_by_quality: { [key in string]: number },
+	uses_beacon_effects?: boolean | null,
+	uses_module_effects?: boolean | null,
+	machine_energy_source?: string | null,
+	burner_fuel_categories: string[],
+	burns_fluid?: boolean | null,
+	/**  The fuel inlet is independent of a boiler's water inlet. */
+	fuel_fluid_filter?: string | null,
+	heat_working_temperature?: number | null,
+	boiler_mode?: string | null,
+	/**  A default for a new flow only. Explicit intervals retain their identity. */
+	fluid_temperature_range?: [number, number] | null,
+};
+
+export type EditorFacts_Serialize = {
+	module_slots: number | null,
+	module_slots_by_quality?: { [key in string]: number },
+	uses_beacon_effects: boolean | null,
+	uses_module_effects: boolean | null,
+	machine_energy_source: string | null,
+	burner_fuel_categories: string[],
+	burns_fluid: boolean | null,
+	/**  The fuel inlet is independent of a boiler's water inlet. */
+	fuel_fluid_filter?: string,
+	heat_working_temperature: number | null,
+	boiler_mode: string | null,
+	/**  A default for a new flow only. Explicit intervals retain their identity. */
+	fluid_temperature_range?: [number, number],
+};
+
 /**  传统字符串错误与结构化领域诊断共用同一个事件通道。 */
 export type EventError = EventError_Serialize | EventError_Deserialize;
 
@@ -2072,17 +2275,29 @@ export type FactoryAction_Deserialize = ({ context: FactoryContextAction_Deseria
 
 export type FactoryAction_Serialize = ({ context: FactoryContextAction_Serialize }) & { "add-mechanic"?: never; table?: never } | ({ table: TableAction_Serialize<DualVar_Serialize> }) & { "add-mechanic"?: never; context?: never } | ({ "add-mechanic": NewMechanic_Serialize }) & { context?: never; table?: never };
 
+export type FactoryClusterAnalysis = {
+	provider: string,
+	edit_guard: EditGuard,
+	report: FactoryClusterReport,
+};
+
 export type FactoryClusterMember = {
 	mechanic: MechanicId,
 	name: string,
+	/**  Solved amount multiplied by this placement's share. */
 	machines: number | null,
 	share: number | null,
 };
 
+/**
+ *  Providers choose which solved mechanisms participate. For every included
+ *  mechanic all its placements together must account for its full amount.
+ */
 export type FactoryClusterReport = {
 	zones: FactoryClusterZone[],
 	unassigned: FactoryClusterMember[],
 	inter_zone_links: number,
+	/**  Express belt equivalents (45 items/s); standard fluid weight 0.25 per 1200/s. */
 	inter_zone_transport: number | null,
 	split_mechanics: number,
 	extra_rounded_machines: number | null,
@@ -2357,19 +2572,11 @@ export type FlowBalance = FlowBalance_Serialize | FlowBalance_Deserialize;
 export type FlowBalance_Deserialize = {
 	flow: DualVar_Deserialize,
 	amount: number | null,
-	/**  `amount / scale`：内部可比量，判断「接近 0」用它。 */
-	rate: number | null,
-	/**  该物品平衡约束的 Ruiz 缩放系数（dual_scale）。 */
-	scale: number | null,
 };
 
 export type FlowBalance_Serialize = {
 	flow: DualVar_Serialize,
 	amount: number | null,
-	/**  `amount / scale`：内部可比量，判断「接近 0」用它。 */
-	rate: number | null,
-	/**  该物品平衡约束的 Ruiz 缩放系数（dual_scale）。 */
-	scale: number | null,
 };
 
 export type FlowTarget<F = DualVar_Serialize | DualVar_Deserialize> = FlowTarget_Serialize<F> | FlowTarget_Deserialize<F>;
@@ -2384,6 +2591,43 @@ export type FlowTarget_Serialize<F = DualVar_Serialize | DualVar_Deserialize> = 
 	id: TargetId,
 	flow: F,
 	amount: number | null,
+};
+
+export type FluidCircuit = FluidCircuit_Serialize | FluidCircuit_Deserialize;
+
+export type FluidCircuit_Deserialize = {
+	flow: DualVar_Deserialize,
+	/**
+	 *  Signed external requirement of this connected component. Zero
+	 *  means its members can balance each other at the proposed loads.
+	 */
+	rate: number | null,
+	entities: number[],
+	links: ([number, number])[],
+	access?: FluidContact | null,
+};
+
+export type FluidCircuit_Serialize = {
+	flow: DualVar_Serialize,
+	/**
+	 *  Signed external requirement of this connected component. Zero
+	 *  means its members can balance each other at the proposed loads.
+	 */
+	rate: number | null,
+	entities: number[],
+	links: ([number, number])[],
+	access: FluidContact | null,
+};
+
+export type FluidContact = {
+	entity: number,
+	/**  Hand-off tile adjacent to this entity. No pipe has been placed. */
+	tile: [number, number],
+	/**
+	 *  Cardinal direction **outward** from the entity, irrespective of
+	 *  whether this box supplies or consumes fluid.
+	 */
+	direction: number,
 };
 
 /**
@@ -2473,6 +2717,41 @@ export type FrontierReport_Serialize = {
  */
 export type Fuel = Fuel_Serialize | Fuel_Deserialize;
 
+/**
+ *  Physical fuel proposed for a receiver. A source ID names an active
+ *  conversion row; None means an abstract external fuel purchase for which
+ *  the resolver selected a real, compatible, non-spent item.
+ */
+export type FuelAssignment = FuelAssignment_Serialize | FuelAssignment_Deserialize;
+
+/**
+ *  Physical fuel proposed for a receiver. A source ID names an active
+ *  conversion row; None means an abstract external fuel purchase for which
+ *  the resolver selected a real, compatible, non-spent item.
+ */
+export type FuelAssignment_Deserialize = {
+	source?: MechanicId | null,
+	consumer: MechanicId,
+	/**  Item with quality or fluid with its exact temperature interval. */
+	fuel: DualVar_Deserialize,
+	watts: number | null,
+	rate: number | null,
+};
+
+/**
+ *  Physical fuel proposed for a receiver. A source ID names an active
+ *  conversion row; None means an abstract external fuel purchase for which
+ *  the resolver selected a real, compatible, non-spent item.
+ */
+export type FuelAssignment_Serialize = {
+	source: MechanicId | null,
+	consumer: MechanicId,
+	/**  Item with quality or fluid with its exact temperature interval. */
+	fuel: DualVar_Serialize,
+	watts: number | null,
+	rate: number | null,
+};
+
 export type FuelDraw = FuelDraw_Serialize | FuelDraw_Deserialize;
 
 export type FuelDraw_Deserialize = {
@@ -2545,6 +2824,22 @@ export type FusionGeneratorMechanic_Deserialize = {
 export type FusionGeneratorMechanic_Serialize = {
 	generator: IdWithQuality,
 	temperature: number | null,
+};
+
+export type GameDescriptor = GameDescriptor_Serialize | GameDescriptor_Deserialize;
+
+export type GameDescriptor_Deserialize = {
+	id: string,
+	label: string,
+	description: string,
+	capabilities: CapabilityDescriptor_Deserialize[],
+};
+
+export type GameDescriptor_Serialize = {
+	id: string,
+	label: string,
+	description: string,
+	capabilities: CapabilityDescriptor_Serialize[],
 };
 
 /**  发电机组件。 */
@@ -2835,6 +3130,32 @@ export type ItemWeight_Serialize = {
 };
 
 /**
+ *  Differences relative to the immutable production boundary. Signed
+ *  layout minus solve, at the same output, before auxiliary logistics.
+ */
+export type LayoutEffects = LayoutEffects_Serialize | LayoutEffects_Deserialize;
+
+/**
+ *  Differences relative to the immutable production boundary. Signed
+ *  layout minus solve, at the same output, before auxiliary logistics.
+ */
+export type LayoutEffects_Deserialize = {
+	recipes: RecipeAllocation[],
+	changes: ActivityPort_Deserialize[],
+	unverified: string[],
+};
+
+/**
+ *  Differences relative to the immutable production boundary. Signed
+ *  layout minus solve, at the same output, before auxiliary logistics.
+ */
+export type LayoutEffects_Serialize = {
+	recipes: RecipeAllocation[],
+	changes: ActivityPort_Serialize[],
+	unverified: string[],
+};
+
+/**
  *  Used as a budget, a frontier objective, and in reduced costs. A definition
  *  is embedded by value, so the same ID cannot silently change its meaning.
  */
@@ -3011,15 +3332,11 @@ export type LocatedFlow = LocatedFlow_Serialize | LocatedFlow_Deserialize;
 export type LocatedFlow_Deserialize = {
 	flow: LocatedDualVar_Deserialize,
 	amount: number | null,
-	rate: number | null,
-	scale?: number | null,
 };
 
 export type LocatedFlow_Serialize = {
 	flow: LocatedDualVar_Serialize,
 	amount: number | null,
-	rate: number | null,
-	scale: number | null,
 };
 
 /**  本地生产与双向星际货运机制的统一枚举。 */
@@ -3032,8 +3349,6 @@ export type LocatedMechanicSolution_Deserialize = {
 	mechanic: MechanicId,
 	location: Location,
 	amount: number | null,
-	rate: number | null,
-	scale?: number | null,
 	cost: number | null,
 };
 
@@ -3042,8 +3357,6 @@ export type LocatedMechanicSolution_Serialize = {
 	mechanic: MechanicId,
 	location: Location,
 	amount: number | null,
-	rate: number | null,
-	scale: number | null,
 	cost: number | null,
 };
 
@@ -3254,17 +3567,8 @@ export type MechanicSolution_Deserialize = {
 	fuel_draws?: FuelDraw_Deserialize[] | null,
 	mechanic: MechanicId,
 	amount: number | null,
-	/**
-	 *  `amount / scale`：剔除逐变量 Ruiz 缩放后的**可比量**。
-	 *
-	 *  判断「这条机制几乎没被用到」请用它，而不是表观 `amount`——单次产出
-	 *  大的配方表观量小但实际很重要。
-	 */
-	rate: number | null,
 	/**  单台实例成本（机器碰撞箱面积；无数据时 16.0）。 */
 	cost: number | null,
-	/**  该变量的 Ruiz 均衡缩放系数（`rate = amount / scale`）。 */
-	scale: number | null,
 	/**
 	 *  展开阶段引入的「转换流」辅助变量：`mechanic` 为 `u64::MAX`，
 	 *  **不对应文档里的任何机制**，不要拿它去查机制。
@@ -3280,17 +3584,8 @@ export type MechanicSolution_Serialize = {
 	fuel_draws?: FuelDraw_Serialize[],
 	mechanic: MechanicId,
 	amount: number | null,
-	/**
-	 *  `amount / scale`：剔除逐变量 Ruiz 缩放后的**可比量**。
-	 *
-	 *  判断「这条机制几乎没被用到」请用它，而不是表观 `amount`——单次产出
-	 *  大的配方表观量小但实际很重要。
-	 */
-	rate: number | null,
 	/**  单台实例成本（机器碰撞箱面积；无数据时 16.0）。 */
 	cost: number | null,
-	/**  该变量的 Ruiz 均衡缩放系数（`rate = amount / scale`）。 */
-	scale: number | null,
 	/**
 	 *  展开阶段引入的「转换流」辅助变量：`mechanic` 为 `u64::MAX`，
 	 *  **不对应文档里的任何机制**，不要拿它去查机制。
@@ -3672,6 +3967,11 @@ export type PlanUsage_Serialize = {
 	amount: number | null,
 };
 
+export type PlannerInfo = {
+	id: string,
+	label: string,
+};
+
 /**  项目级的自动规划偏好：描述规划器如何枚举备选方案，**故意**不绑定任何单个机制。 */
 export type PlanningAction = PlanningAction_Serialize | PlanningAction_Deserialize;
 
@@ -3902,6 +4202,56 @@ export type PriceReport_Serialize = {
 	recipes: RecipePrice_Serialize[],
 	max_complementarity: number | null,
 	max_dual_violation: number | null,
+};
+
+/**
+ *  A cut through the solved process, before choosing any logistics. The
+ *  gross rates are always at the requested operating point. In particular,
+ *  this is neither a list of purchased goods nor the capacity of a belt.
+ *  Separate IDs make a hand-off auditable even for identical activities.
+ */
+export type ProductionBoundary = ProductionBoundary_Serialize | ProductionBoundary_Deserialize;
+
+/**
+ *  A cut through the solved process, before choosing any logistics. The
+ *  gross rates are always at the requested operating point. In particular,
+ *  this is neither a list of purchased goods nor the capacity of a belt.
+ *  Separate IDs make a hand-off auditable even for identical activities.
+ */
+export type ProductionBoundary_Deserialize = {
+	factory: FactoryId,
+	planet?: string | null,
+	surface?: string | null,
+	onsite: MechanicId[],
+	offsite: MechanicId[],
+	/**
+	 *  Conversion witnesses whose physical contribution was attributed to
+	 *  their consumers. They must not need another machine or material port.
+	 */
+	allocated: MechanicId[],
+	fuel_assignments: FuelAssignment_Deserialize[],
+	flows: BoundaryFlow_Deserialize[],
+};
+
+/**
+ *  A cut through the solved process, before choosing any logistics. The
+ *  gross rates are always at the requested operating point. In particular,
+ *  this is neither a list of purchased goods nor the capacity of a belt.
+ *  Separate IDs make a hand-off auditable even for identical activities.
+ */
+export type ProductionBoundary_Serialize = {
+	factory: FactoryId,
+	planet: string | null,
+	surface: string | null,
+	onsite: MechanicId[],
+	offsite: MechanicId[],
+	/**
+	 *  Conversion witnesses whose physical contribution was attributed to
+	 *  their consumers. They must not need another machine or material port.
+	 */
+	allocated: MechanicId[],
+	fuel_assignments: FuelAssignment_Serialize[],
+	flows: BoundaryFlow_Serialize[],
 };
 
 /**  面向前端的产能视图：区分**自动推算**与**用户指定**（用户值有虚线边框）。 */
@@ -4181,6 +4531,8 @@ export type ProjectDocument_Deserialize = {
 	factories?: FactoryDocument_Deserialize[],
 	/**  宇宙工厂与普通工厂并列。每座工厂逐项继承项目默认值。 */
 	universes?: UniverseDocument_Deserialize[],
+	/**  Display-only extensions. Addresses are local to this file's project. */
+	row_annotations?: SavedRowAnnotation[],
 	inspection_settings?: InspectionSettings,
 };
 
@@ -4194,6 +4546,8 @@ export type ProjectDocument_Serialize = {
 	factories: FactoryDocument_Serialize[],
 	/**  宇宙工厂与普通工厂并列。每座工厂逐项继承项目默认值。 */
 	universes: UniverseDocument_Serialize[],
+	/**  Display-only extensions. Addresses are local to this file's project. */
+	row_annotations?: SavedRowAnnotation[],
 	inspection_settings?: InspectionSettings,
 };
 
@@ -4328,51 +4682,22 @@ export type PrototypeDetail_Deserialize = {
 	ingredients: FlowAmount_Deserialize[],
 	results: FlowAmount_Deserialize[],
 	crafting_speed?: number | null,
-	module_slots?: number | null,
-	/**  仅列出与基础槽数不同的品质，值为有效总槽数，适用于制造机、采矿机和插件塔。 */
-	module_slots_by_quality: { [key in string]: number },
 	/**  机器允许的插件类别（空 = 不限制）。 */
 	allowed_module_categories: string[],
 	/**  焦耳/刻（功率）；前端换算为 W。 */
 	energy_usage_j?: number | null,
-	/**
-	 *  机器能量源类型（electric/burner/fluid/heat/void）。前端据此判断
-	 *  是否显示燃料配置（burner 机器需要物品燃料，electric 等不需要）。
-	 */
-	machine_energy_source?: string | null,
-	/**  burner 机器可接受的燃料类别（electric/fluid 为空）；燃料选择筛选用。 */
-	burner_fuel_categories: string[],
-	/**
-	 *  机器是否接受**插件塔**效果（`EffectReceiver.uses_beacon_effects`）；
-	 *  `None` = 该原型没有 EffectReceiver（按 true 处理），false 时前端不应
-	 *  允许添加插件塔。
-	 */
-	uses_beacon_effects?: boolean | null,
-	/**
-	 *  机器是否接受**自身插件**效果（`EffectReceiver.uses_module_effects`）；
-	 *  `None` = 未声明（按 true 处理）。
-	 */
-	uses_module_effects?: boolean | null,
 	/**  发电效率。 */
 	effectivity?: number | null,
 	/**  最大出力（焦耳/刻）。 */
 	max_power_output_j?: number | null,
 	/**  最高/目标温度。 */
 	maximum_temperature?: number | null,
-	/**  发电机或流体能量源是否按热值燃烧流体。false 时利用显热。 */
-	burns_fluid?: boolean | null,
-	/**  燃料流体箱的过滤条件。锅炉的进水口另见 fluid_filter。 */
-	fuel_fluid_filter?: string | null,
 	/**  发电机流体用量（单位/刻）。 */
 	fluid_usage_per_tick?: number | null,
 	/**  锅炉能耗（焦耳/刻）。 */
 	energy_consumption_j?: number | null,
 	/**  锅炉目标温度。 */
 	target_temperature?: number | null,
-	/**  热源消耗前需要保留的最低温度。与进、出流体温度无关。 */
-	heat_working_temperature?: number | null,
-	/**  锅炉工作模式（"heat-fluid-inside" / "output-to-separate-pipe"）。 */
-	boiler_mode?: string | null,
 	/**  反应堆相邻加成。 */
 	neighbour_bonus?: number | null,
 	/**  反应堆加热半径。 */
@@ -4383,17 +4708,14 @@ export type PrototypeDetail_Deserialize = {
 	fluid_filter?: string | null,
 	output_fluid_filter?: string | null,
 	fusion_fuel_power_j?: number | null,
-	beacon_module_slots?: number | null,
 	default_temperature?: number | null,
-	/**  新建流时可用的完整整数温度区间。缺少此项时不能推断默认流。 */
-	fluid_temperature_range?: [number, number] | null,
 	quality_level?: number | null,
 	quality_next?: string | null,
 	quality_next_probability?: number | null,
 	quality_crafting_speed?: number | null,
 	quality_module_speed?: number | null,
 	quality_module_productivity?: number | null,
-};
+} & EditorFacts_Deserialize;
 
 export type PrototypeDetail_Serialize = {
 	calculation: CalculationDetail_Serialize,
@@ -4430,51 +4752,22 @@ export type PrototypeDetail_Serialize = {
 	ingredients: FlowAmount_Serialize[],
 	results: FlowAmount_Serialize[],
 	crafting_speed: number | null,
-	module_slots: number | null,
-	/**  仅列出与基础槽数不同的品质，值为有效总槽数，适用于制造机、采矿机和插件塔。 */
-	module_slots_by_quality?: { [key in string]: number },
 	/**  机器允许的插件类别（空 = 不限制）。 */
 	allowed_module_categories: string[],
 	/**  焦耳/刻（功率）；前端换算为 W。 */
 	energy_usage_j: number | null,
-	/**
-	 *  机器能量源类型（electric/burner/fluid/heat/void）。前端据此判断
-	 *  是否显示燃料配置（burner 机器需要物品燃料，electric 等不需要）。
-	 */
-	machine_energy_source: string | null,
-	/**  burner 机器可接受的燃料类别（electric/fluid 为空）；燃料选择筛选用。 */
-	burner_fuel_categories: string[],
-	/**
-	 *  机器是否接受**插件塔**效果（`EffectReceiver.uses_beacon_effects`）；
-	 *  `None` = 该原型没有 EffectReceiver（按 true 处理），false 时前端不应
-	 *  允许添加插件塔。
-	 */
-	uses_beacon_effects: boolean | null,
-	/**
-	 *  机器是否接受**自身插件**效果（`EffectReceiver.uses_module_effects`）；
-	 *  `None` = 未声明（按 true 处理）。
-	 */
-	uses_module_effects: boolean | null,
 	/**  发电效率。 */
 	effectivity: number | null,
 	/**  最大出力（焦耳/刻）。 */
 	max_power_output_j: number | null,
 	/**  最高/目标温度。 */
 	maximum_temperature: number | null,
-	/**  发电机或流体能量源是否按热值燃烧流体。false 时利用显热。 */
-	burns_fluid: boolean | null,
-	/**  燃料流体箱的过滤条件。锅炉的进水口另见 fluid_filter。 */
-	fuel_fluid_filter?: string,
 	/**  发电机流体用量（单位/刻）。 */
 	fluid_usage_per_tick: number | null,
 	/**  锅炉能耗（焦耳/刻）。 */
 	energy_consumption_j: number | null,
 	/**  锅炉目标温度。 */
 	target_temperature: number | null,
-	/**  热源消耗前需要保留的最低温度。与进、出流体温度无关。 */
-	heat_working_temperature: number | null,
-	/**  锅炉工作模式（"heat-fluid-inside" / "output-to-separate-pipe"）。 */
-	boiler_mode: string | null,
 	/**  反应堆相邻加成。 */
 	neighbour_bonus: number | null,
 	/**  反应堆加热半径。 */
@@ -4485,16 +4778,19 @@ export type PrototypeDetail_Serialize = {
 	fluid_filter: string | null,
 	output_fluid_filter: string | null,
 	fusion_fuel_power_j: number | null,
-	beacon_module_slots: number | null,
 	default_temperature: number | null,
-	/**  新建流时可用的完整整数温度区间。缺少此项时不能推断默认流。 */
-	fluid_temperature_range?: [number, number],
 	quality_level: number | null,
 	quality_next: string | null,
 	quality_next_probability: number | null,
 	quality_crafting_speed: number | null,
 	quality_module_speed: number | null,
 	quality_module_productivity: number | null,
+} & EditorFacts_Serialize;
+
+export type ProviderDescriptor = {
+	id: string,
+	label: string,
+	description: string,
 };
 
 export type QualityCalculation = {
@@ -4527,6 +4823,19 @@ export type ReactorMechanic_Serialize = {
 	neighbours: number | null,
 	/**  明确燃料（反应堆通常使用物品）；None = 自动选择/无需燃料。 */
 	fuel: Fuel_Serialize | null,
+};
+
+/**
+ *  Source quantities and actual active duty. A group may be one of
+ *  several cuts of one solve row, or a time-shared furnace.
+ */
+export type RecipeAllocation = {
+	mechanic: MechanicId,
+	recipe: IdWithQuality,
+	machine: IdWithQuality,
+	solved: number | null,
+	duty: number | null,
+	groups: number,
 };
 
 /**  配方组件：在机器中按插件配置生产指定配方。 */
@@ -4676,6 +4985,9 @@ export type RoboportSpec = {
 	connection_distance: number | null,
 };
 
+/**  No default. An unknown or numerical effect cannot be downgraded to a note. */
+export type RowAnnotationKind = "display";
+
 /**  提交后仍需宿主执行的操作。品质和设备修复已在本次编辑中完成。 */
 export type RuntimeCommand = RuntimeCommand_Serialize | RuntimeCommand_Deserialize;
 
@@ -4772,6 +5084,18 @@ export type RuntimeCommand_Serialize = ({ recompute: {
 } }) & { "auto-plan"?: never; "close-project"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "close-project": {
 	project: ProjectId,
 } }) & { "auto-plan"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never };
+
+/**
+ *  Only the payload is opaque. The host owns and relocates all links,
+ *  including those belonging to an extension not installed here.
+ */
+export type SavedRowAnnotation = {
+	kind: RowAnnotationKind,
+	owner: AnnotationRow,
+	key: string,
+	json: string,
+	links: (AnnotationRow | null)[],
+};
 
 /**  直接寻址同一作用域内的组件。位置专属的动作由各自入口处理。 */
 export type ScopeAction = ScopeAction_Serialize | ScopeAction_Deserialize;
@@ -5087,10 +5411,10 @@ export type SpoilMechanic_Serialize = {
 
 export type StatUnit = "number" | "seconds" | "watts" | "joules" | "joules-per-degree" | "percent" | "multiplier" | "per-second" | "grams";
 
-/**  目录中的候选机制。仅按名称匹配的物品建议在 note 中说明。 */
+/**  目录中的候选机制。仅按名称匹配或需要额外编辑、降温时在 note 中说明。 */
 export type Suggestion = Suggestion_Serialize | Suggestion_Deserialize;
 
-/**  目录中的候选机制。仅按名称匹配的物品建议在 note 中说明。 */
+/**  目录中的候选机制。仅按名称匹配或需要额外编辑、降温时在 note 中说明。 */
 export type Suggestion_Deserialize = {
 	kind: MechanicKind,
 	/**  A typed initial selection, passed unchanged to the shared list command. */
@@ -5101,7 +5425,7 @@ export type Suggestion_Deserialize = {
 	note?: string | null,
 };
 
-/**  目录中的候选机制。仅按名称匹配的物品建议在 note 中说明。 */
+/**  目录中的候选机制。仅按名称匹配或需要额外编辑、降温时在 note 中说明。 */
 export type Suggestion_Serialize = {
 	kind: MechanicKind,
 	/**  A typed initial selection, passed unchanged to the shared list command. */

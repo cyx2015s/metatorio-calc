@@ -1,3 +1,5 @@
+import { discoverGames, factorioEnabled } from "./games.svelte";
+import { editorFacts } from "./client";
 import { reorderIds } from '../reorder.ts';
 import { SvelteMap } from 'svelte/reactivity';
 import {onUniverseSolveResult,onUniverseSolveError} from './client';
@@ -99,7 +101,6 @@ import type {
   ProjectId,
   ProjectDocument,
   ProjectAction,
-  PrototypeDetail,
   SolveAction,
   SolveResult,
   RuntimeDiagnostic,
@@ -138,6 +139,26 @@ function projectFiles(document: AppDocument, reply: Awaited<ReturnType<typeof sy
     paths.set(id, path);
   }
   return {dirty, paths};
+}
+
+// A successful read may be shared across quality changes. Missing data and
+// failed requests can be retried. A late failure cannot evict a new request.
+function prototypeReads<T>(load: (context: string, kind: string, name: string) => Promise<T | null>) {
+  const cache = new Map<string, Promise<T | null>>();
+  return {
+    read(context: string, kind: string, name: string) {
+      const key = JSON.stringify([context, kind, name]);
+      const found = cache.get(key);
+      if (found) return found;
+      const result = load(context, kind, name).catch(() => null).then(value => {
+        if (value == null && cache.get(key) === result) cache.delete(key);
+        return value;
+      });
+      cache.set(key, result);
+      return result;
+    },
+    clear: () => cache.clear(),
+  };
 }
 
 class RuntimeStore {
@@ -314,9 +335,8 @@ class RuntimeStore {
   /** 上次同步过的"项目有效上下文"id：项目上下文切换后用它驱动目录/上下文列表
    *  刷新，使后端 store 载入后"未载入"徽标消失。 */
   private syncedContextId = "";
-  /** 悬停详情缓存：`kind/name` → 详情。 */
-  private detailCache = new Map<string, PrototypeDetail>();
-  private detailRequests = new Map<string, Promise<PrototypeDetail | null>>();
+  private details = prototypeReads((context, kind, name) => prototypeDetail(kind, name, context));
+  private editing = prototypeReads(editorFacts);
   private detailGeneration = $state(0);
   // One cache per kind of result. Pages collect only misses and never mix
   // factory and universe positions, even when the saved IDs are identical.
@@ -420,6 +440,7 @@ class RuntimeStore {
     // A write during subscription may have no listener yet. Capture the
     // initial document after registration, including any such writes.
     await subscribed.catch(error => this.setOperationError(error));
+    await discoverGames().catch(error => this.setOperationError(error));
     try {
       await this.refresh();
       await this.refreshContexts();
@@ -1141,23 +1162,13 @@ class RuntimeStore {
     return request;
   }
 
-  /** 悬停详情：按 (context, kind, name) 缓存（上下文项目级绑定）。 */
-  async getDetail(kind: string, name: string): Promise<PrototypeDetail | null> {
-    const context = this.effectiveContextId;
-    const key = `${context}/${kind}/${name}`;
-    const cached = this.detailCache.get(key);
-    if (cached) return cached;
-    const pending = this.detailRequests.get(key);
-    if (pending) return pending;
-    const generation = this.detailGeneration;
-    const request = prototypeDetail(kind, name, context).then((detail) => {
-      if (detail && generation === this.detailGeneration) this.detailCache.set(key, detail);
-      return detail;
-    }).catch(() => null).finally(() => {
-      if (this.detailRequests.get(key) === request) this.detailRequests.delete(key);
-    });
-    this.detailRequests.set(key, request);
-    return request;
+  getDetail(kind: string, name: string) {
+    if (!factorioEnabled("browse")) return Promise.resolve(null);
+    return this.details.read(this.effectiveContextId, kind, name);
+  }
+
+  getEditorFacts(kind: string, name: string) {
+    return this.editing.read(this.effectiveContextId, kind, name);
   }
 
   /** Only cargo expansion reads orbital costs. Neither solution amounts
@@ -1293,9 +1304,9 @@ class RuntimeStore {
     this.catalogLoads.clear();
     this.catalogIndex = null;
     this.catalogNames.clear();
-    this.detailCache.clear();
+    this.details.clear();
     this.detailGeneration++;
-    this.detailRequests.clear();
+    this.editing.clear();
   }
 
   // ── 项目 / 工厂 ─────────────────────────────────────────────────

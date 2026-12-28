@@ -92,6 +92,8 @@ fn open(root: &Path) -> Arc<dyn Host> {
     let reader = Arc::new(OnceLock::new());
     let mut a = App::new()
         .add(loaders::install)
+        .add(metatorio_runtime::factorio::install_game)
+        .add(metatorio_shell::app::browse::install)
         .add(metatorio_insights::equipment)
         .add(metatorio_insights::profile_trace);
     // Intentionally reversed. A dependency orders columns, not UI panels.
@@ -203,8 +205,14 @@ fn embedding_checks_every_context_against_the_actual_installation() {
     let passes = first.inspections.catalog_passes().clone();
     let (_, old) = app::load_context_dump_with(&file, None, &passes).unwrap();
     drop(passes);
-    assert!(AppState::from_runtime_with_extensions(preloaded(old.clone()), configured(7)).is_err());
-    let state = AppState::from_runtime_with_extensions(preloaded(old.clone()), first).unwrap();
+    assert!(
+        AppState::with_extensions(configured(7))
+            .with_workspace(preloaded(old.clone()))
+            .is_err()
+    );
+    let state = AppState::with_extensions(first)
+        .with_workspace(preloaded(old.clone()))
+        .unwrap();
     assert_eq!(
         state
             .try_read(|r| {
@@ -222,7 +230,8 @@ fn embedding_checks_every_context_against_the_actual_installation() {
     let mut rt = preloaded(old);
     rt.install_context("new".into(), active);
     rt.set_active_context(Some("new".into()));
-    let err = AppState::from_runtime_with_extensions(rt, next)
+    let err = AppState::with_extensions(next)
+        .with_workspace(rt)
         .err()
         .unwrap();
     assert!(
@@ -232,9 +241,12 @@ fn embedding_checks_every_context_against_the_actual_installation() {
 
     let (_, bare) = app::load_context_dump(&file, None).unwrap();
     assert!(
-        AppState::from_runtime_with_extensions(preloaded(bare.clone()), configured(7)).is_err()
+        AppState::with_extensions(configured(7))
+            .with_workspace(preloaded(bare.clone()))
+            .is_err()
     );
-    AppState::from_runtime_with_extensions(preloaded(bare), Extensions::bundled().unwrap())
+    AppState::with_extensions(Extensions::bundled().unwrap())
+        .with_workspace(preloaded(bare))
         .unwrap();
 }
 
@@ -247,17 +259,29 @@ fn detached_profiles_require_a_real_trace_only_when_requested() {
     fs::write(&file, &projected).unwrap();
     let bare = PrototypeStore::load(&serde_json::from_slice(&projected).unwrap()).unwrap();
     let no_passes = Extensions::assemble(App::new().add(loaders::install)).unwrap();
-    AppState::from_runtime_with_extensions(preloaded(bare.clone()), no_passes).unwrap();
+    AppState::with_extensions(no_passes)
+        .with_workspace(preloaded(bare.clone()))
+        .unwrap();
     let builtin = || Extensions::bundled().unwrap();
-    assert!(AppState::from_runtime_with_extensions(preloaded(bare), builtin()).is_err());
+    assert!(
+        AppState::with_extensions(builtin())
+            .with_workspace(preloaded(bare))
+            .is_err()
+    );
 
     let fake = configured(7);
     let (_, untraced) =
         app::load_context_dump_with(&file, None, fake.inspections.catalog_passes()).unwrap();
-    assert!(AppState::from_runtime_with_extensions(preloaded(untraced), builtin()).is_err());
+    assert!(
+        AppState::with_extensions(builtin())
+            .with_workspace(preloaded(untraced))
+            .is_err()
+    );
     // Detached built-in installations may accept a self-checked trace.
     let (_, traced) = app::load_context_dump(&file, None).unwrap();
-    AppState::from_runtime_with_extensions(preloaded(traced), builtin()).unwrap();
+    AppState::with_extensions(builtin())
+        .with_workspace(preloaded(traced))
+        .unwrap();
 }
 
 #[test]

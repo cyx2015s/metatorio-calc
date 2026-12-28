@@ -16,7 +16,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5371)}, async (browser, ur
     p.universes = [{...f, name: '燃料复核', targets: [], mechanics: f.mechanics.map(row => ({
       ...row, mechanic: {type: 'local', location, mechanic: row.mechanic},
     }))}];
-    const mix = (amount, delta) => ({mechanic: 1, amount, rate: amount, scale: 1, cost: 9,
+    const mix = (amount, delta) => ({mechanic: 1, amount, cost: 9,
       fuel_draws: delta ? [{source: 2, watts: 150000 * delta, emission_delta: [['pollution', delta]]}] : []});
     window.__expandRow = async ({mechanic}) => mechanic === 1 ? [[air, 0.2]] : [];
     const ipc = window.__TAURI_INTERNALS__, {transformCallback, invoke} = ipc;

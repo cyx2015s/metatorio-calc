@@ -118,7 +118,7 @@
       {#each rows as target (target.id)}
         <div class="row-item target-row">
           {#if target.location}<LocationPicker project={scope.project} value={target.location} label="目标地点" onChange={(location, expected)=>setTarget(target,target.flow,expected,location)} />{/if}
-          <FlowRef flow={target.flow} title="左键更改流 · 右键查看建议" grow showQualifiers={false} showBadge={!(typeof target.flow==='object' && 'Fluid' in target.flow)} size={26} onClick={()=>inputs.editTarget(target)} onContextMenu={()=>onSuggest?.(target.flow,target.location)} />
+          <FlowRef flow={target.flow} title={onSuggest ? "左键更改流 · 右键查看建议" : "左键更改流"} grow showQualifiers={false} showBadge={!(typeof target.flow==='object' && 'Fluid' in target.flow)} size={26} onClick={()=>inputs.editTarget(target)} onContextMenu={onSuggest ? ()=>onSuggest?.(target.flow,target.location) : undefined} />
           <FlowRangeEditor project={scope.project} flow={target.flow} onChange={(flow, expected)=>setTarget(target,flow,expected)} />
           <span class="target-value">
             <TargetAmount {target} {inputs} />

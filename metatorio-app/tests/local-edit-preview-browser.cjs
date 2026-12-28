@@ -54,7 +54,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
       }
       if (command === 'mechanic_options' && args.field === 'machine')
         return {kind:'machine', names:['assembling-machine-3','assembling-machine-2']};
-      if (command === 'prototype_detail' && args.kind === 'generator')
+      if (command === 'editor_facts' && args.kind === 'generator')
         return {...await invoke(command, args),
           burner_fuel_categories: args.name === 'burner-generator' ? ['chemical'] : [],
           machine_energy_source: args.name === 'burner-generator' ? 'burner' : 'fluid'};

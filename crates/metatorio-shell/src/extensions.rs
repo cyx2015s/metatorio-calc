@@ -7,6 +7,7 @@ use crate::profiles::Compilers;
 
 use crate::activities::loaders::{self, Adapter, Loader, Loaders};
 use ecs_app::{App, Slots, order::Node};
+use metatorio_games::{Games, Preference};
 use metatorio_insights::{Inspector, Inspectors};
 use std::path::{Path, PathBuf};
 
@@ -15,7 +16,12 @@ pub const LUA_ADAPTERS: &str = "METATORIO_LUA_ADAPTERS";
 pub const LUA_INSPECTORS: &str = "METATORIO_LUA_INSPECTORS";
 pub const LUA_PROFILES: &str = "METATORIO_LUA_PROFILES";
 
+/// A comma-separated list of game/service=provider. A single "-" disables
+/// the capability. Only the locally configured host can select code here.
+pub const PROVIDERS: &str = "METATORIO_PROVIDERS";
+
 pub struct Extensions {
+    pub(crate) games: Games,
     pub loaders: Loaders,
     pub inspections: Inspectors,
     pub compilers: Compilers,
@@ -62,7 +68,61 @@ pub fn bundled_catalog(app: &mut App) {
     ));
 }
 
+/// Shared application composition root. Third-party applications may
+/// install the contracts alone and supply different implementations.
+pub fn bundled_games(app: &mut App) {
+    metatorio_runtime::factorio::install(app);
+    crate::app::browse::install(app);
+    #[cfg(feature = "blueprint")]
+    crate::app::blueprint_plugins::install(app);
+    metatorio_foundry::game::install(app);
+}
+
+/// Validate the entire selection before installing it. A typo must not
+/// silently restore a provider that was meant to be disabled.
+pub fn select_providers(mut games: Games, input: &str) -> Result<Games, String> {
+    if input.trim().is_empty() {
+        return Ok(games);
+    }
+    let mut seen = std::collections::HashSet::new();
+    for pair in input.split(',').map(str::trim) {
+        let Some(((game, service), id)) = pair
+            .split_once('=')
+            .and_then(|(key, id)| Some((key.split_once('/')?, id)))
+        else {
+            return Err(format!(
+                "{PROVIDERS} 需要 game/service=provider，收到 {pair:?}"
+            ));
+        };
+        if !seen.insert((game, service)) {
+            return Err(format!("{PROVIDERS} 重复指定 {game}/{service}"));
+        }
+        let choice = if id == "-" {
+            Preference::Disabled
+        } else {
+            Preference::Provider(id.into())
+        };
+        games
+            .set_preference(game, service, choice)
+            .map_err(|e| format!("{PROVIDERS} — {e}"))?;
+    }
+    Ok(games)
+}
+
 impl Extensions {
+    pub fn configured_games() -> Result<Games, String> {
+        let games = finish(App::new().add(bundled_games), Games::assemble)?;
+        match std::env::var(PROVIDERS) {
+            Ok(input) => select_providers(games, &input),
+            Err(std::env::VarError::NotPresent) => Ok(games),
+            Err(_) => Err(format!("{PROVIDERS} 不是有效文本")),
+        }
+    }
+
+    pub fn games(&self) -> &Games {
+        &self.games
+    }
+
     pub fn bundled() -> Result<Self, String> {
         Self::with_lua(std::iter::empty::<PathBuf>())
     }
@@ -70,7 +130,11 @@ impl Extensions {
     /// Single-shot activity commands must not install unrelated analysis
     /// scripts. A loaded document or a remote request never picks the path.
     pub fn configured_loaders() -> Result<Loaders, String> {
-        Self::loaders(configured_paths(LUA_ADAPTERS))
+        Self::loaders_for_installation(&Self::configured_games()?)
+    }
+
+    pub(crate) fn loaders_for_installation(games: &Games) -> Result<Loaders, String> {
+        Self::loaders_for(games, configured_paths(LUA_ADAPTERS))
     }
 
     pub fn configured_profiles() -> Result<Compilers, String> {
@@ -135,24 +199,46 @@ impl Extensions {
     /// freezing an existing catalogue. Recovery uses Loaders::portable().
     pub fn for_loader(id: &str) -> Result<Loaders, String> {
         if id == loaders::DEFAULT_ID {
-            Self::loaders(std::iter::empty::<PathBuf>())
+            finish(App::new().add(bundled_catalog), Loaders::assemble)
         } else {
             Self::configured_loaders()
         }
     }
 
     pub fn with_lua(paths: impl IntoIterator<Item = impl AsRef<Path>>) -> Result<Self, String> {
+        Self::with_games(
+            finish(App::new().add(bundled_games), Games::assemble)?,
+            paths,
+        )
+    }
+
+    /// Bind the bundled editors and native loaders to this exact set of
+    /// game providers. For a minimal host, assemble the app directly.
+    pub fn with_games(
+        games: Games,
+        paths: impl IntoIterator<Item = impl AsRef<Path>>,
+    ) -> Result<Self, String> {
         Ok(Self {
-            loaders: Self::loaders(paths)?,
+            loaders: Self::loaders_for(&games, paths)?,
+            games,
             inspections: Self::inspectors(std::iter::empty::<PathBuf>())?,
             compilers: Compilers::default(),
         })
     }
 
     pub fn loaders(paths: impl IntoIterator<Item = impl AsRef<Path>>) -> Result<Loaders, String> {
-        let mut app = App::new()
-            .add(bundled_catalog)
-            .add(metatorio_foundry::install);
+        Self::loaders_for(
+            &finish(App::new().add(bundled_games), Games::assemble)?,
+            paths,
+        )
+    }
+
+    fn loaders_for(
+        games: &Games,
+        paths: impl IntoIterator<Item = impl AsRef<Path>>,
+    ) -> Result<Loaders, String> {
+        let mut app = App::new().add(bundled_catalog);
+        metatorio_foundry::install_with_games(&mut app, games);
         for path in paths {
             let path = path.as_ref();
             if !path.is_absolute() {
@@ -169,6 +255,7 @@ impl Extensions {
     pub fn assemble(app: App) -> Result<Self, String> {
         finish(app, |slots| {
             Ok(Self {
+                games: Games::assemble(slots)?,
                 loaders: Loaders::assemble(slots)?,
                 inspections: Inspectors::assemble(slots)?,
                 compilers: Compilers::assemble(slots)?,

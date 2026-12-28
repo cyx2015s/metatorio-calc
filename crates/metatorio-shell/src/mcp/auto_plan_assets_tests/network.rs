@@ -1,0 +1,239 @@
+//! Manual solve, no automatic planning or external asset dependencies.
+use super::*;
+use crate::extensions::Extensions;
+use ecs_app::App;
+use metatorio_games::{Games, Preference, Provider};
+use metatorio_runtime::{
+    MechanicId, RuntimeState, SolveStatus,
+    cluster::{
+        FactoryClusterMember, FactoryClusterReport, FactoryClusterZone, Network, NetworkInput,
+    },
+};
+
+fn setup() -> MetatorioMcp {
+    let state = AppState::with_extensions(Extensions::bundled().unwrap());
+    let recipe = |id: &str, ingredients: Value| {
+        json!({
+            "category":"crafting","energy_required":1,"enabled":true,
+            "ingredients":ingredients,"allow_productivity":true,"maximum_productivity":3,
+            "results":[{"type":"item","name":id,"amount":1}]
+        })
+    };
+    let plate = json!([{"type":"item","name":"plate","amount":1}]);
+    let dump = json!({
+        "quality":{"normal":{"level":0}},
+        "item":{"plate":{"stack_size":100},"gear":{"stack_size":100},"cable":{"stack_size":100}},
+        "assembling-machine":{"mill":{
+            "crafting_categories":["crafting"],"crafting_speed":1,
+            "allowed_effects":["productivity"],"energy_source":{"type":"void"},
+            "collision_box":[[-0.5,-0.5],[0.5,0.5]]
+        }},
+        "recipe":{"plate":recipe("plate",json!([])),"gear":recipe("gear",plate.clone()),
+                  "cable":recipe("cable",plate)}
+    });
+    let row = |id: u64, recipe: &str| {
+        json!({"id":id,"enabled":true,"mechanic":{
+            "type":"recipe","recipe":IdWithQuality::from(recipe),"machine":IdWithQuality::from("mill")
+        }})
+    };
+    let doc = serde_json::from_value(json!({"projects":[{
+        "id":1,"context_id":"test","factories":[{"id":2,"strict_source":true,
+            "overrides":[{"field":"recipe_productivity","value":[{"recipe":"plate","productivity":1.0}]}],
+            "mechanics":[row(3,"plate"),row(4,"gear"),row(5,"cable")],
+            "targets":[{"id":6,"amount":90.0,"flow":{"Item":IdWithQuality::from("gear")}},
+                       {"id":7,"amount":90.0,"flow":{"Item":IdWithQuality::from("cable")}}]
+        },{"id":8,"mechanics":[row(9,"plate")]}]
+    }]})).unwrap();
+    {
+        let mut runtime = state.runtime.lock().unwrap();
+        runtime.install_context("test".into(), PrototypeStore::load(&dump).unwrap());
+        runtime
+            .replace_workspace(RuntimeState::new(doc).unwrap())
+            .unwrap();
+    }
+    MetatorioMcp {
+        host: Arc::new(TestHost { state }),
+    }
+}
+
+fn request(args: Value) -> Parameters<crate::mcp::network::Request> {
+    Parameters(serde_json::from_value(args).unwrap())
+}
+
+#[tokio::test]
+async fn split_and_whole_networks_are_real_alternatives_on_one_scoped_solution() {
+    let mcp = setup();
+    assert!(
+        all_tool_names()
+            .iter()
+            .any(|n| n == "analyze_factory_clusters")
+    );
+    let result = payload(
+        mcp.analyze_factory_clusters(request(json!({
+            "project":1,"factory":2
+        })))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(result["provider"], "fafp-ns");
+    assert_eq!(result["zones"], 2);
+    assert_eq!(result["split_mechanics"], 1);
+    assert_eq!(result["inter_zone_links"], 0);
+    let plates: Vec<_> = result["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["member"]["mechanic"] == 3)
+        .collect();
+    assert_eq!(plates.len(), 2);
+    for plate in plates {
+        assert_eq!(plate["member"]["share"], 0.5);
+        // Both the solver and the provider must see the local productivity bonus.
+        assert_eq!(plate["member"]["machines"], 45.0);
+    }
+    let whole = crate::app::analyze_factory_clusters(
+        &mcp.host,
+        ProjectId(1),
+        FactoryId(2),
+        Some("attribution".into()),
+        Some(serde_json::from_value(result["edit_guard"].clone()).unwrap()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(whole.provider, "attribution");
+    assert_eq!(whole.report.split_mechanics, 0);
+    assert!(whole.report.inter_zone_transport > 0.0);
+    let page = payload(
+        mcp.analyze_factory_clusters(request(json!({
+            "project":1,"factory":2,"provider":"attribution","offset":1,"limit":1,
+            "expected":result["edit_guard"]
+        })))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(page["provider"], "attribution");
+    assert_eq!(
+        page["inter_zone_transport"],
+        whole.report.inter_zone_transport
+    );
+    assert_eq!(page["members"].as_array().unwrap().len(), 1);
+    assert_eq!(page["page"]["totals"]["members"], 3);
+    assert_eq!(page["page"]["truncated"], json!(["members"]));
+}
+
+// Third-party code needs no FAFP matrices, host handles or serialization.
+fn by_machine(input: NetworkInput<'_>) -> Result<FactoryClusterReport, String> {
+    let SolveStatus::Solved { mechanics, .. } = &input.solution.status else {
+        unreachable!()
+    };
+    let members = mechanics
+        .iter()
+        .filter(|m| !m.is_virtual && m.amount > 0.)
+        .map(|m| FactoryClusterMember {
+            mechanic: m.mechanic,
+            name: "mill".into(),
+            machines: m.amount,
+            share: 1.0,
+        })
+        .collect();
+    Ok(FactoryClusterReport {
+        zones: vec![FactoryClusterZone {
+            name: "mill".into(),
+            members,
+        }],
+        ..Default::default()
+    })
+}
+
+fn install(
+    mcp: &MetatorioMcp,
+    f: impl Fn(NetworkInput<'_>) -> Result<FactoryClusterReport, String> + Send + Sync + 'static,
+) {
+    let mut app = App::new()
+        .add(metatorio_runtime::factorio::install_game)
+        .add(metatorio_runtime::cluster::install_services);
+    app.provide::<Provider>(
+        Provider::new::<Network>("mill", "By machine", "One shared mill", Arc::new(f)).preferred(),
+    );
+    let games = app.try_finish(Games::assemble).unwrap();
+    mcp.host
+        .state()
+        .runtime
+        .lock()
+        .unwrap()
+        .install_games(games);
+}
+
+#[tokio::test]
+async fn replacement_and_disabled_networks_do_not_silently_restore_the_stock_algorithm() {
+    let mcp = setup();
+    install(&mcp, by_machine);
+    let read = |provider| {
+        mcp.analyze_factory_clusters(request(json!({
+            "project":1,"factory":2,"provider":provider
+        })))
+    };
+    let result = payload(read(None).await.unwrap());
+    assert_eq!(result["provider"], "mill");
+    assert_eq!(result["zones"], 1);
+    assert_eq!(result["page"]["totals"]["members"], 3);
+    assert!(read(Some("fafp-ns")).await.is_err());
+    let mut disabled = mcp.host.state().games().unwrap();
+    disabled
+        .set_preference("factorio", "network", Preference::Disabled)
+        .unwrap();
+    mcp.host
+        .state()
+        .runtime
+        .lock()
+        .unwrap()
+        .install_games(disabled);
+    let err = read(Some("mill")).await.unwrap_err();
+    assert!(err.message.contains("已禁用"), "{err:?}");
+    install(&mcp, by_machine);
+    let old = request(json!({"project":1,"factory":2,"expected":result["edit_guard"]}));
+    assert!(
+        mcp.analyze_factory_clusters(old)
+            .await
+            .unwrap_err()
+            .message
+            .contains("已变化")
+    );
+}
+
+#[tokio::test]
+async fn provider_cannot_publish_invalid_members_or_race_a_reinstallation() {
+    let mcp = setup();
+    let run = || mcp.analyze_factory_clusters(request(json!({"project":1,"factory":2})));
+    for mode in 0..4 {
+        install(&mcp, move |input| {
+            let mut r = by_machine(input)?;
+            let m = &mut r.zones[0].members[0];
+            match mode {
+                0 => m.mechanic = MechanicId(9), // real row in a sibling factory
+                1 => m.machines = f64::NAN,
+                2 => {
+                    m.machines /= 2.;
+                    m.share = 0.5;
+                }
+                _ => r.inter_zone_transport = f64::INFINITY,
+            }
+            Ok(r)
+        });
+        let err = run().await.unwrap_err();
+        assert!(err.message.contains("网络分区"), "{err:?}");
+    }
+    let host = Arc::downgrade(&mcp.host);
+    install(&mcp, move |input| {
+        let host = host.upgrade().unwrap();
+        // Callback runs off-lock. A new installation leaves all document IDs
+        // and the revision untouched but must invalidate this pending result.
+        host.state()
+            .runtime
+            .try_lock()
+            .unwrap()
+            .install_games(metatorio_runtime::factorio::bundled());
+        by_machine(input)
+    });
+    assert!(run().await.unwrap_err().message.contains("已变化"));
+}

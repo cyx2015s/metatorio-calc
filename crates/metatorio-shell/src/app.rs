@@ -17,9 +17,9 @@ use std::{
 
 use crate::host::{Host, Solution};
 use crate::options::Options;
+use metatorio_core::{Accessible, DualVar};
 #[cfg(test)]
-use metatorio_core::Mechanic;
-use metatorio_core::{Accessible, DualVar, IdWithQuality};
+use metatorio_core::{IdWithQuality, Mechanic};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::types::TechnologyMaxLevel;
 use metatorio_data::{
@@ -34,9 +34,8 @@ use metatorio_runtime::{
     id::{FactoryId, ProjectId},
     message::{AppMessage, RuntimeCommand, ScopeAction, SolveAction},
     prototype::{
-        effective_module_slots, effective_probability, effective_recipe_categories,
-        effective_resource_category, fluid_fuel_info, fluid_tags, item_fuel_info, item_tags,
-        surface_condition_text,
+        effective_probability, effective_recipe_categories, effective_resource_category,
+        fluid_fuel_info, fluid_tags, item_fuel_info, item_tags, surface_condition_text,
     },
     solve::{Runtime, WorkspaceId, attach_auto_plan_report},
     state::DispatchResult,
@@ -57,6 +56,9 @@ pub(crate) const DEMO_DUMP: &str =
 // ── 受管状态 ──────────────────────────────────────────────────────
 
 pub struct AppState {
+    /// Invalid startup policy disables optional game operations. Manual
+    /// editing, saved projects and the portable reader remain usable.
+    game_error: Option<String>,
     loaders: Result<crate::activities::loaders::Loaders, String>,
     inspections: Result<Arc<metatorio_insights::Inspectors>, String>,
     compilers: Result<crate::profiles::Compilers, String>,
@@ -108,12 +110,14 @@ const STALE_PLAN: &str = "stale-plan";
 impl Default for AppState {
     fn default() -> Self {
         use crate::extensions::Extensions;
+        let games = Extensions::configured_games();
+        let loaders = games
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(Extensions::loaders_for_installation);
         Self {
             compilers: Extensions::configured_profiles(),
-            ..Self::from_groups(
-                Extensions::configured_loaders(),
-                Extensions::configured_inspections(),
-            )
+            ..Self::from_plugins(games, loaders, Extensions::configured_inspections())
         }
     }
 }
@@ -151,13 +155,19 @@ impl AppState {
         }
     }
 
-    /// Start an isolated session with prepared prototypes and a document.
-    /// No file destinations or global configuration are implicitly adopted.
-    pub fn from_runtime(runtime: Runtime) -> Result<Self, String> {
-        Self::default().embed(runtime)
+    /// Obtain immutable providers and release the runtime lock before calling any of them.
+    pub fn games(&self) -> Result<metatorio_games::Games, String> {
+        if let Some(error) = &self.game_error {
+            return Err(error.clone());
+        }
+        with_runtime(self, |runtime| Ok(runtime.games().clone()))
     }
 
-    fn embed(mut self, mut runtime: Runtime) -> Result<Self, String> {
+    /// Mount an existing workspace in this host. Its provider set is authoritative:
+    /// catalogs, task snapshots and loader exports must agree about the installation.
+    pub fn with_workspace(mut self, mut runtime: Runtime) -> Result<Self, String> {
+        let host = self.runtime.get_mut().map_err(|_| "runtime 锁已损坏")?;
+        runtime.install_games(host.games().clone());
         if let Ok(providers) = &self.inspections {
             // An inactive context can become active without being reloaded.
             for id in runtime.context_ids() {
@@ -173,15 +183,6 @@ impl AppState {
         }
         self.runtime = Mutex::new(runtime);
         Ok(self)
-    }
-
-    /// Embed a runtime and a caller-owned plugin set. This path never
-    /// consults the process environment or re-installs configured scripts.
-    pub fn from_runtime_with_extensions(
-        runtime: Runtime,
-        extensions: crate::extensions::Extensions,
-    ) -> Result<Self, String> {
-        Self::with_extensions(extensions).embed(runtime)
     }
 
     /// Initialize an unshared host from a local dump and an optional project
@@ -227,24 +228,42 @@ impl AppState {
         match assembly {
             Ok(e) => Self {
                 compilers: Ok(e.compilers),
-                ..Self::from_groups(Ok(e.loaders), Ok(e.inspections))
+                ..Self::from_plugins(Ok(e.games), Ok(e.loaders), Ok(e.inspections))
             },
-            Err(error) => Self::from_groups(
+            Err(error) => Self::from_plugins(
+                Err(error.clone()),
                 Err(error),
                 Extensions::inspectors(std::iter::empty::<PathBuf>()),
             ),
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn from_groups(
         loaders: Result<crate::activities::loaders::Loaders, String>,
         inspections: Result<metatorio_insights::Inspectors, String>,
     ) -> Self {
-        let runtime = inspections.as_ref().map_or_else(
-            |_| Runtime::new(),
-            |p| Runtime::with_inspectors(p.settings().clone()),
-        );
+        Self::from_plugins(
+            crate::extensions::Extensions::bundled().map(|e| e.games),
+            loaders,
+            inspections,
+        )
+    }
+
+    fn from_plugins(
+        games: Result<metatorio_games::Games, String>,
+        loaders: Result<crate::activities::loaders::Loaders, String>,
+        inspections: Result<metatorio_insights::Inspectors, String>,
+    ) -> Self {
+        let game_error = games.as_ref().err().cloned();
+        let mut runtime = Runtime::with_games(games.unwrap_or_default());
+        if let Ok(p) = &inspections {
+            runtime
+                .attach_inspectors(p.settings())
+                .expect("fresh workspace has no installed settings");
+        }
         Self {
+            game_error,
             loaders,
             inspections: inspections.map(Arc::new),
             compilers: Ok(Default::default()),
@@ -485,26 +504,12 @@ pub struct PrototypeDetail {
     pub results: Vec<FlowAmount>,
     // machine
     pub crafting_speed: Option<f64>,
-    pub module_slots: Option<u16>,
-    /// 仅列出与基础槽数不同的品质，值为有效总槽数，适用于制造机、采矿机和插件塔。
-    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub module_slots_by_quality: std::collections::BTreeMap<String, usize>,
+    #[serde(flatten)]
+    pub editor: EditorFacts,
     /// 机器允许的插件类别（空 = 不限制）。
     pub allowed_module_categories: Vec<String>,
     /// 焦耳/刻（功率）；前端换算为 W。
     pub energy_usage_j: Option<f64>,
-    /// 机器能量源类型（electric/burner/fluid/heat/void）。前端据此判断
-    /// 是否显示燃料配置（burner 机器需要物品燃料，electric 等不需要）。
-    pub machine_energy_source: Option<String>,
-    /// burner 机器可接受的燃料类别（electric/fluid 为空）；燃料选择筛选用。
-    pub burner_fuel_categories: Vec<String>,
-    /// 机器是否接受**插件塔**效果（`EffectReceiver.uses_beacon_effects`）；
-    /// `None` = 该原型没有 EffectReceiver（按 true 处理），false 时前端不应
-    /// 允许添加插件塔。
-    pub uses_beacon_effects: Option<bool>,
-    /// 机器是否接受**自身插件**效果（`EffectReceiver.uses_module_effects`）；
-    /// `None` = 未声明（按 true 处理）。
-    pub uses_module_effects: Option<bool>,
     // generator / boiler / reactor
     /// 发电效率。
     pub effectivity: Option<f64>,
@@ -512,21 +517,12 @@ pub struct PrototypeDetail {
     pub max_power_output_j: Option<f64>,
     /// 最高/目标温度。
     pub maximum_temperature: Option<f64>,
-    /// 发电机或流体能量源是否按热值燃烧流体。false 时利用显热。
-    pub burns_fluid: Option<bool>,
-    /// 燃料流体箱的过滤条件。锅炉的进水口另见 fluid_filter。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fuel_fluid_filter: Option<String>,
     /// 发电机流体用量（单位/刻）。
     pub fluid_usage_per_tick: Option<f64>,
     /// 锅炉能耗（焦耳/刻）。
     pub energy_consumption_j: Option<f64>,
     /// 锅炉目标温度。
     pub target_temperature: Option<f64>,
-    /// 热源消耗前需要保留的最低温度。与进、出流体温度无关。
-    pub heat_working_temperature: Option<f64>,
-    /// 锅炉工作模式（"heat-fluid-inside" / "output-to-separate-pipe"）。
-    pub boiler_mode: Option<String>,
     /// 反应堆相邻加成。
     pub neighbour_bonus: Option<f64>,
     /// 反应堆加热半径。
@@ -537,13 +533,8 @@ pub struct PrototypeDetail {
     pub fluid_filter: Option<String>,
     pub output_fluid_filter: Option<String>,
     pub fusion_fuel_power_j: Option<f64>,
-    // beacon
-    pub beacon_module_slots: Option<u16>,
     // fluid
     pub default_temperature: Option<f64>,
-    /// 新建流时可用的完整整数温度区间。缺少此项时不能推断默认流。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fluid_temperature_range: Option<[i32; 2]>,
     // quality（kind = "quality"）
     pub quality_level: Option<u32>,
     pub quality_next: Option<String>,
@@ -1909,17 +1900,23 @@ pub(crate) async fn suggest_for(
     state: &AppState,
     context_id: &str,
     flow: DualVar,
+    provider: Option<&str>,
 ) -> Result<Vec<Suggestion>, String> {
     if context_id.is_empty() {
         return Ok(Vec::new());
     }
+    let provider = state
+        .games()?
+        .select::<metatorio_runtime::suggestion::Recommendations>(provider)?
+        .shared();
     let store = context_store_arc(state, context_id).await?;
-    tokio::task::spawn_blocking(move || suggest_for_flow(&store, flow))
+    tokio::task::spawn_blocking(move || provider(&store, flow))
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?
 }
 
 pub use metatorio_runtime::suggestion::Suggestion;
+#[cfg(test)]
 use metatorio_runtime::suggestion::suggest_for_flow;
 
 mod flow;
@@ -1951,38 +1948,6 @@ pub fn technology_max_level_value(tech: &TechnologyComponent, name: &str) -> Opt
         Some(TechnologyMaxLevel::Infinite) => None,
         Some(TechnologyMaxLevel::U32(level)) => Some(level),
         None => Some(technology_base_level(name)),
-    }
-}
-
-/// 能量源类型字符串（electric/burner/fluid/heat/void）；前端据此决定是否显示燃料。
-pub(crate) fn energy_source_kind(source: &metatorio_data::types::EnergySource) -> &'static str {
-    match source {
-        metatorio_data::types::EnergySource::Electric(_) => "electric",
-        metatorio_data::types::EnergySource::Burner(_) => "burner",
-        metatorio_data::types::EnergySource::Fluid(_) => "fluid",
-        metatorio_data::types::EnergySource::Heat(_) => "heat",
-        metatorio_data::types::EnergySource::Void => "void",
-    }
-}
-
-/// Keep machine, drill, boiler and reactor fuel editors on the same rules.
-fn describe_energy_source(
-    detail: &mut PrototypeDetail,
-    source: &metatorio_data::types::EnergySource,
-) {
-    use metatorio_data::types::EnergySource;
-    detail.machine_energy_source = Some(energy_source_kind(source).to_string());
-    match source {
-        EnergySource::Burner(burner) => {
-            detail
-                .burner_fuel_categories
-                .clone_from(&burner.fuel_categories);
-        }
-        EnergySource::Fluid(fluid) => {
-            detail.burns_fluid = Some(fluid.burns_fluid());
-            detail.fuel_fluid_filter.clone_from(&fluid.fluid_box.filter);
-        }
-        _ => {}
     }
 }
 
@@ -2342,6 +2307,7 @@ pub(crate) async fn context_store_arc(
 }
 
 /// 取工厂级求解快照（必要时先锁外载入上下文）。之后的重计算可锁外进行。
+#[cfg(feature = "blueprint")]
 pub(crate) async fn factory_snapshot(
     state: &AppState,
     project: ProjectId,
@@ -2376,98 +2342,64 @@ pub use profiles::{ProfileSummary, install_profile, preview_profile, profile_rul
 
 mod analysis;
 pub use analysis::*;
+#[cfg(feature = "blueprint")]
 mod blueprint;
+#[cfg(feature = "blueprint")]
+pub mod blueprint_plugins;
+#[cfg(feature = "blueprint")]
 pub use blueprint::*;
 
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Serialize)]
-pub struct FactoryClusterMember {
-    pub mechanic: metatorio_runtime::id::MechanicId,
-    pub name: String,
-    pub machines: f64,
-    pub share: f64,
-}
+pub use metatorio_runtime::cluster::{
+    FactoryClusterMember, FactoryClusterReport, FactoryClusterZone,
+};
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
-pub struct FactoryClusterZone {
-    pub name: String,
-    pub members: Vec<FactoryClusterMember>,
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Serialize)]
-pub struct FactoryClusterReport {
-    pub zones: Vec<FactoryClusterZone>,
-    pub unassigned: Vec<FactoryClusterMember>,
-    pub inter_zone_links: usize,
-    pub inter_zone_transport: f64,
-    pub split_mechanics: usize,
-    pub extra_rounded_machines: f64,
-    pub cyclic_groups: usize,
+pub struct FactoryClusterAnalysis {
+    pub provider: String,
+    pub edit_guard: metatorio_runtime::EditGuard,
+    pub report: FactoryClusterReport,
 }
 
 pub async fn analyze_factory_clusters(
     host: &Arc<dyn Host>,
     project: ProjectId,
     factory: FactoryId,
-) -> Result<FactoryClusterReport, String> {
-    use metatorio_runtime::cluster::{SplitCostConfig, extract_factory_graph, fafp_ns_partition};
-
-    let snapshot = factory_snapshot(host.state(), project, factory).await?;
-    tokio::task::spawn_blocking(move || {
-        let (solved, game) = snapshot
-            .solve_with_environment(&snapshot.resolve_accessibility())
-            .map_err(|e| format!("工厂求解失败: {e}"))?;
-        let graph = extract_factory_graph(
-            &snapshot,
-            &solved.status,
-            &game,
-            45.0, // Standard express belt equivalent for comparing factory analyses.
-        )?;
-        let partition = fafp_ns_partition(&graph, &SplitCostConfig::default(), true);
-        let mut zones: Vec<_> = partition
-            .zone_names
-            .iter()
-            .map(|name| FactoryClusterZone {
-                name: name.clone(),
-                members: Vec::new(),
-            })
-            .collect();
-        let mut unassigned = Vec::new();
-        for node in &graph.nodes {
-            let Some(mechanic) = node.mechanic_id else {
-                continue;
-            };
-            for (zone, share) in
-                partition.placements[node.id].zone_shares(&partition.attribution[node.id])
-            {
-                let member = FactoryClusterMember {
-                    mechanic,
-                    name: node.name.clone(),
-                    machines: node.machines * share,
-                    share,
-                };
-                if let Some(zone) = zone {
-                    zones[zone].members.push(member);
-                } else {
-                    unassigned.push(member);
-                }
-            }
+    provider: Option<String>,
+    expected: Option<metatorio_runtime::EditGuard>,
+) -> Result<FactoryClusterAnalysis, String> {
+    let state = host.state();
+    ensure_context_for_project_offlock(state, project).await?;
+    let stale = || "工程、游戏数据或分区算法已变化，请重新分析".to_string();
+    let (task, guard) = with_runtime(state, |runtime| {
+        let guard = runtime.edit_guard(project).map_err(|e| e.to_string())?;
+        if expected.is_some_and(|expected| expected != guard) {
+            return Err(stale());
         }
-        zones.retain(|zone| !zone.members.is_empty());
-        Ok(FactoryClusterReport {
-            zones,
-            unassigned,
-            inter_zone_links: partition.inter_zone_distinct_links,
-            inter_zone_transport: partition.inter_zone_belt_flow,
-            split_mechanics: partition.split_node_count,
-            extra_rounded_machines: partition.extra_rounded_machines,
-            cyclic_groups: partition.cyclic_scc_count,
-        })
+        let task = runtime
+            .factory_task(project, factory)
+            .map_err(|e| e.to_string())?;
+        Ok((task, guard))
+    })?;
+    let (snapshot, provider, report) = tokio::task::spawn_blocking(move || {
+        let snapshot = task.resolve().map_err(|e| e.to_string())?;
+        let (provider, report) = snapshot.analyze_clusters(provider.as_deref())?;
+        Ok::<_, String>((snapshot, provider, report))
     })
     .await
-    .map_err(|e| format!("聚类分析线程异常: {e}"))?
+    .map_err(|e| format!("聚类分析线程异常: {e}"))??;
+    with_runtime(state, |runtime| {
+        if runtime.edit_guard(project).as_ref().ok() != Some(&guard) {
+            return Err(stale());
+        }
+        runtime.cache_accessibility_if_current(&snapshot);
+        Ok(())
+    })?;
+    Ok(FactoryClusterAnalysis {
+        provider,
+        edit_guard: guard,
+        report,
+    })
 }
 
 mod production;
@@ -3251,22 +3183,51 @@ pub async fn suggest(
     flow: DualVar,
 ) -> Result<Vec<Suggestion>, String> {
     let state = host.state();
-    suggest_for(state, &context_id, flow).await
+    suggest_for(state, &context_id, flow, None).await
 }
 
-/// 仅推断新流的默认范围。已指定的区间仍是流身份的一部分。
-pub(crate) fn fluid_temperature_range(fluid: &FluidComponent) -> Option<[i32; 2]> {
-    metatorio_core::energy::integer_temperature_range([
-        fluid.default_temperature,
-        fluid.max_temperature(),
-    ])
+pub use metatorio_runtime::prototype::EditorFacts;
+pub(crate) use metatorio_runtime::prototype::fluid_temperature_range;
+
+/// Editing is independent of the display plugin. This path needs neither
+/// locale data nor a full prototype inspection or a solved factory.
+pub async fn editor_facts(
+    state: &AppState,
+    context_id: String,
+    kind: String,
+    name: String,
+) -> Result<Option<EditorFacts>, String> {
+    if context_id.is_empty() {
+        return Ok(None);
+    }
+    let store = context_store_arc(state, &context_id).await?;
+    let group = if kind == "fluid" {
+        PrototypeGroup::Fluid
+    } else {
+        PrototypeGroup::Entity
+    };
+    Ok(store
+        .get(group, &name)
+        .map(|r| EditorFacts::read(&store, r)))
 }
+
+pub mod browse;
 
 pub fn prototype_detail(
     state: &AppState,
     context_id: String,
     kind: String,
     name: String,
+) -> Result<Option<PrototypeDetail>, String> {
+    prototype_detail_with(state, context_id, kind, name, None)
+}
+
+pub(crate) fn prototype_detail_with(
+    state: &AppState,
+    context_id: String,
+    kind: String,
+    name: String,
+    provider: Option<&str>,
 ) -> Result<Option<PrototypeDetail>, String> {
     if context_id.is_empty() {
         return Ok(None);
@@ -3276,272 +3237,15 @@ pub fn prototype_detail(
             .context_arc_by_id(&context_id)
             .ok_or_else(|| "上下文未载入".into())
     })?;
-    let store = &pinned;
-    let record = match kind.as_str() {
-        "item" | "module" => store.get(PrototypeGroup::Item, &name),
-        "fluid" => store.get(PrototypeGroup::Fluid, &name),
-        "recipe" => store.get(PrototypeGroup::Recipe, &name),
-        "technology" => store.get(PrototypeGroup::Technology, &name),
-        "planet" => store.get(PrototypeGroup::Planet, &name),
-        "surface" => store.get(PrototypeGroup::Surface, &name),
-        "quality" => store.get(PrototypeGroup::Quality, &name),
-        "tile" => store.get(PrototypeGroup::Tile, &name),
-        _ => store.get(PrototypeGroup::Entity, &name),
-    };
-    let Some(record) = record else {
-        return Ok(None);
-    };
     let catalog = catalog::Slot::for_store(state, &context_id, &pinned)?;
     let locale = catalog.locale(state)?;
-    let mut detail = PrototypeDetail {
-        name: record.name.clone(),
-        localized_name: localized_name(locale, &kind, &record.name),
-        kind: kind.clone(),
-        ..Default::default()
-    };
-    if let Some(base) = record.component::<PrototypeBaseComponent>() {
-        detail.subgroup = base.subgroup.clone();
-        detail.order = base.order.clone();
-        detail.hidden = base.hidden;
-    }
-    if let Some(item) = record.component::<ItemComponent>() {
-        detail.stack_size = Some(f64::from(item.stack_size));
-        detail.fuel_value_j = item.fuel_value.map(|value| value.amount);
-        detail.fuel_categories = item.fuel_categories.clone();
-        detail.burnt_result = item.burnt_result.clone();
-        detail.spoil_result = item.spoil_result.clone().unwrap_or_default();
-        detail.spoil_ticks = item.spoil_ticks;
-        detail.plant_result = item.plant_result.clone().unwrap_or_default();
-        detail.launchable = !item.rocket_launch_products.is_empty();
-        detail.rocket_launch_products = item
-            .rocket_launch_products
-            .iter()
-            .map(|product| product.name.clone())
-            .collect();
-    }
-    if let Some(recipe) = record.component::<RecipeComponent>() {
-        detail.categories = effective_recipe_categories(recipe);
-        detail.category = Some(detail.categories.join(", "));
-        detail.energy_required = Some(recipe.energy_required);
-        detail.maximum_productivity = Some(recipe.maximum_productivity);
-        detail.surface_conditions = recipe
-            .surface_conditions
-            .iter()
-            .map(|condition| {
-                let mut display = condition.clone();
-                if let Some(label) = locale.get(&format!("surface-property/{}", condition.property))
-                {
-                    display.property = crate::rich_text::plain_text(label);
-                }
-                surface_condition_text(&display)
-            })
-            .collect();
-        detail.ingredients = recipe.ingredients.iter().map(ingredient_flow).collect();
-        detail.results = recipe.results.iter().map(product_flow).collect();
-        if recipe.energy_required > 0.0 {
-            for flow in detail
-                .ingredients
-                .iter_mut()
-                .chain(detail.results.iter_mut())
-            {
-                let rate = flow.amount / recipe.energy_required;
-                flow.base_rate = rate.is_finite().then_some(rate);
-            }
-        }
-    }
-    let mut quality_affects_slots = false;
-    if let Some(machine) = record.component::<CraftingMachineComponent>() {
-        quality_affects_slots = machine.quality_affects_module_slots;
-        detail.crafting_speed = Some(machine.crafting_speed);
-        detail.module_slots = machine.module_slots;
-        detail.allowed_module_categories = machine
-            .allowed_module_categories
-            .clone()
-            .unwrap_or_default();
-        detail.energy_usage_j = Some(machine.energy_usage.amount);
-        detail.categories = machine.crafting_categories.clone();
-        describe_energy_source(&mut detail, &machine.energy_source);
-        let receiver = machine.effect_receiver.as_ref();
-        detail.uses_beacon_effects =
-            Some(receiver.is_none_or(|receiver| receiver.uses_beacon_effects));
-        detail.uses_module_effects =
-            Some(receiver.is_none_or(|receiver| receiver.uses_module_effects));
-    }
-    if let Some(drill) = record.component::<MiningDrillComponent>() {
-        quality_affects_slots = drill.quality_affects_module_slots;
-        detail.categories = drill.resource_categories.clone();
-        detail.module_slots = drill.module_slots;
-        detail.allowed_module_categories =
-            drill.allowed_module_categories.clone().unwrap_or_default();
-        describe_energy_source(&mut detail, &drill.energy_source);
-        let receiver = drill.effect_receiver.as_ref();
-        detail.uses_beacon_effects =
-            Some(receiver.is_none_or(|receiver| receiver.uses_beacon_effects));
-        detail.uses_module_effects =
-            Some(receiver.is_none_or(|receiver| receiver.uses_module_effects));
-    }
-    if let Some(beacon) = record.component::<BeaconComponent>() {
-        quality_affects_slots = beacon.quality_affects_module_slots;
-        detail.beacon_module_slots = Some(beacon.module_slots);
-        detail.allowed_module_categories =
-            beacon.allowed_module_categories.clone().unwrap_or_default();
-    }
-    if quality_affects_slots {
-        let base = usize::from(
-            detail
-                .beacon_module_slots
-                .or(detail.module_slots)
-                .unwrap_or(0),
-        );
-        for quality in store.quality_order() {
-            let slots = if detail.beacon_module_slots.is_some() {
-                metatorio_runtime::beacon_strategy::effective_beacon_module_slots(
-                    store,
-                    &IdWithQuality::new(&name, quality),
-                )
-            } else {
-                effective_module_slots(store, &name, quality)
-            };
-            if slots != base {
-                detail
-                    .module_slots_by_quality
-                    .insert(quality.clone(), slots);
-            }
-        }
-    }
-    if let Some(r#gen) = record.component::<GeneratorComponent>() {
-        detail.effectivity = Some(r#gen.effectivity);
-        detail.max_power_output_j = r#gen.max_power_output.map(|value| value.amount);
-        detail.maximum_temperature = Some(r#gen.maximum_temperature);
-        detail.burns_fluid = Some(r#gen.burns_fluid);
-        detail.fluid_usage_per_tick = Some(r#gen.fluid_usage_per_tick);
-        detail.fluid_filter = r#gen.fluid_box.filter.clone();
-    }
-    if let Some(burner_gen) = record.component::<BurnerGeneratorComponent>() {
-        detail.effectivity = Some(burner_gen.burner.effectivity);
-        detail.max_power_output_j = Some(burner_gen.max_power_output.amount);
-        detail.fuel_categories = burner_gen.burner.fuel_categories.clone();
-        detail.machine_energy_source = Some("burner".to_string());
-        detail.burner_fuel_categories = burner_gen.burner.fuel_categories.clone();
-    }
-    if let Some(boiler) = record.component::<BoilerComponent>() {
-        detail.energy_consumption_j = Some(boiler.energy_consumption.amount);
-        detail.target_temperature = boiler.target_temperature;
-        if let metatorio_data::types::EnergySource::Heat(source) = &boiler.energy_source {
-            detail.heat_working_temperature = Some(source.min_working_temperature);
-        }
-        detail.boiler_mode = Some(
-            match boiler.mode() {
-                metatorio_data::types::BoilerMode::OutputToSeparatePipe => {
-                    "output-to-separate-pipe"
-                }
-                metatorio_data::types::BoilerMode::HeatFluidInside => "heat-fluid-inside",
-            }
-            .to_string(),
-        );
-        detail.fluid_filter = boiler.fluid_box.filter.clone();
-        describe_energy_source(&mut detail, &boiler.energy_source);
-    }
-    if let Some(reactor) = record.component::<ReactorComponent>() {
-        detail.heat_output_j = reactor
-            .can_supply_heat()
-            .then_some(reactor.consumption.amount);
-        detail.neighbour_bonus = Some(reactor.neighbour_bonus);
-        detail.heating_radius = Some(reactor.heating_radius);
-        describe_energy_source(&mut detail, &reactor.energy_source);
-    }
-    if let Some(reactor) = record.component::<FusionReactorComponent>() {
-        detail.fluid_filter = reactor.input_fluid_box.filter.clone();
-        detail.output_fluid_filter = reactor.output_fluid_box.filter.clone();
-        detail.fluid_usage_per_tick = Some(reactor.max_fluid_usage);
-        detail.target_temperature = reactor.target_temperature.or_else(|| {
-            reactor
-                .output_fluid_box
-                .filter
-                .as_deref()
-                .and_then(|name| store.get(PrototypeGroup::Fluid, name))
-                .and_then(|r| r.component::<FluidComponent>())
-                .map(|f| f.default_temperature)
-        });
-        detail.fusion_fuel_power_j = reactor
-            .output_fluid_box
-            .filter
-            .as_deref()
-            .and_then(|name| store.get(PrototypeGroup::Fluid, name))
-            .and_then(|r| r.component::<FluidComponent>())
-            .map(|f| {
-                reactor.max_fluid_usage
-                    * f.heat_capacity().amount
-                    * detail.target_temperature.unwrap_or(0.0)
-                    / reactor.burner.effectivity
-            });
-        detail.energy_consumption_j = Some(reactor.power_input.amount);
-        detail.neighbour_bonus = Some(reactor.neighbour_bonus);
-        detail.machine_energy_source = Some("electric".to_owned());
-        detail.burner_fuel_categories = reactor.burner.fuel_categories.clone();
-    }
-    if let Some(generator) = record.component::<FusionGeneratorComponent>() {
-        detail.fluid_filter = generator.input_fluid_box.filter.clone();
-        detail.output_fluid_filter = generator.output_fluid_box.filter.clone();
-        detail.fluid_usage_per_tick = Some(generator.max_fluid_usage);
-        detail.max_power_output_j = generator.energy_source.output_flow_limit.map(|p| p.amount);
-        detail.effectivity = Some(generator.effectivity);
-        detail.burns_fluid = Some(generator.burns_fluid);
-    }
-    if let Some(resource) = record.component::<ResourceEntityComponent>() {
-        detail.categories = vec![effective_resource_category(resource)];
-    }
-    if record.has("ResourceEntityComponent")
-        && let Some(entity) = record.component::<EntityComponent>()
-        && let Some(minable) = entity.minable()
-    {
-        detail.energy_required = Some(minable.mining_time);
-        detail.results = minable.results.iter().map(product_flow).collect();
-        if let Some(result) = &minable.result {
-            detail.results.push(FlowAmount {
-                kind: "item".into(),
-                name: result.clone(),
-                amount: f64::from(minable.count.unwrap_or(1)),
-                probability: 1.0,
-                ..Default::default()
-            });
-        }
-        if let Some(fluid) = &minable.required_fluid {
-            detail.ingredients.push(FlowAmount {
-                kind: "fluid".into(),
-                name: fluid.clone(),
-                amount: minable.fluid_amount / 10.0,
-                probability: 1.0,
-                ..Default::default()
-            });
-        }
-        if minable.mining_time > 0.0 {
-            for flow in detail
-                .ingredients
-                .iter_mut()
-                .chain(detail.results.iter_mut())
-            {
-                let rate = flow.amount / minable.mining_time;
-                flow.base_rate = rate.is_finite().then_some(rate);
-            }
-        }
-    }
-
-    if let Some(fluid) = record.component::<FluidComponent>() {
-        detail.default_temperature = Some(fluid.default_temperature);
-        detail.maximum_temperature = Some(fluid.max_temperature());
-        detail.fluid_temperature_range = fluid_temperature_range(fluid);
-    }
-    if let Some(quality) = record.component::<QualityComponent>() {
-        detail.quality_level = Some(quality.level);
-        detail.quality_next = quality.next.clone();
-        detail.quality_next_probability = Some(quality.next_probability);
-        detail.quality_crafting_speed = quality.crafting_machine_speed_multiplier;
-        detail.quality_module_speed = quality.module_speed_multiplier;
-        detail.quality_module_productivity = quality.module_productivity_multiplier;
-    }
-    detail.calculation = crate::prototype_calculation::calculation_detail(store, record);
-    Ok(Some(detail))
+    let plugins = state.games()?;
+    (plugins.select::<browse::Browser>(provider)?.provider)(browse::Prototype {
+        store: &pinned,
+        locale,
+        kind: &kind,
+        name: &name,
+    })
 }
 
 /// Inspect enabled machine configurations without solving or editing.
@@ -4259,7 +3963,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        let state = AppState::from_runtime(runtime).unwrap();
+        let state = AppState::default().with_workspace(runtime).unwrap();
         let publication = SolveOrigin {
             context_generation: Some(7),
             ..SolveOrigin::capture(&state.runtime.lock().unwrap(), project)
@@ -4356,9 +4060,9 @@ mod tests {
             ("beacon", "tower", 4),
         ] {
             let d = detail(kind, name);
-            assert_eq!(d.beacon_module_slots.or(d.module_slots), Some(2));
+            assert_eq!(d.editor.module_slots, Some(2));
             assert_eq!(
-                d.module_slots_by_quality,
+                d.editor.module_slots_by_quality,
                 [("rare".into(), effective)].into()
             );
         }
@@ -4677,6 +4381,7 @@ mod tests {
     }
 
     #[cfg(any(feature = "highs", feature = "microlp"))]
+    #[cfg(feature = "blueprint")]
     #[tokio::test]
     async fn blueprint_dialog_exports_a_verified_factory_with_physical_ports() {
         use metatorio_core::{DualVar, IdWithQuality, RecipeMechanic};
@@ -6430,7 +6135,7 @@ mod tests {
             PrototypeStore::load(&serde_json::json!({})).unwrap(),
         );
         let host = Arc::new(DiagnosticHost {
-            state: AppState::from_runtime(runtime).unwrap(),
+            state: AppState::default().with_workspace(runtime).unwrap(),
             events: Mutex::default(),
         });
         let (p, f) = (ProjectId(1), FactoryId(2));
@@ -7012,7 +6717,7 @@ mod fusion_tests {
                 .unwrap()
                 .unwrap();
         assert_eq!(reactor.output_fluid_filter.as_deref(), Some("plasma"));
-        assert_eq!(reactor.burner_fuel_categories, ["fusion"]);
+        assert_eq!(reactor.editor.burner_fuel_categories, ["fusion"]);
         let facts = reactor.calculation;
         let stats = &facts
             .qualities

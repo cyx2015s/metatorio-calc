@@ -178,11 +178,15 @@ fn load_project(
     } else {
         Runtime::new()
     };
-    Ok(Some(AppState::from_runtime(runtime)?.with_local_dump(
-        &dump,
-        options.context_id.as_deref(),
-        options.project.as_deref(),
-    )?))
+    Ok(Some(
+        AppState::default()
+            .with_workspace(runtime)?
+            .with_local_dump(
+                &dump,
+                options.context_id.as_deref(),
+                options.project.as_deref(),
+            )?,
+    ))
 }
 
 fn main() -> Result<(), Box<dyn Error>> {

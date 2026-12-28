@@ -15,6 +15,8 @@ use std::time::Instant;
 mod edit_generation;
 mod import_location_tests;
 mod inspection_tests;
+mod games;
+mod network;
 #[cfg(feature = "highs")]
 mod plan_persist;
 #[cfg(feature = "highs")]
@@ -234,13 +236,12 @@ fn assert_solved(mcp: &MetatorioMcp, ids: &Value, state: &Value) -> f64 {
     );
     for mechanic in mechanics {
         assert!(mechanic.amount.is_finite() && mechanic.amount >= -1e-9);
-        assert!(mechanic.rate.is_finite() && mechanic.scale.is_finite());
         if !mechanic.is_virtual {
             assert!(scope.index(mechanic.mechanic).is_some());
         }
     }
     for flow in flows {
-        assert!(flow.amount.is_finite() && flow.rate.is_finite());
+        assert!(flow.amount.is_finite());
     }
     for index in 0..scope.target_count() {
         let (_, flow, amount) = scope.target(index);
@@ -556,9 +557,9 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
     )
     .unwrap()
     .unwrap();
-    assert_eq!(detail.heat_working_temperature, Some(500.));
+    assert_eq!(detail.editor.heat_working_temperature, Some(500.));
     assert_eq!(
-        detail.boiler_mode.as_deref(),
+        detail.editor.boiler_mode.as_deref(),
         Some("output-to-separate-pipe")
     );
     let doc: AppDocument = serde_json::from_value(json!({

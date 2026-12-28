@@ -18,7 +18,7 @@
   import Icon from "./Icon.svelte";
   import { underflowed } from "./input";
   import { moduleSlots, type MechanicActions } from "$lib/mechanics/actions";
-  import type { MechanicEntry, ModuleAction, PrototypeDetail } from "$lib/runtime/types";
+  import type { MechanicEntry, ModuleAction, EditorFacts } from "$lib/runtime/types";
 
   let {
     entry,
@@ -43,7 +43,7 @@
   const machineKey = $derived(JSON.stringify([runtime.prototypeKey, actions.commands.scope, entry.id, detailKind, machineId, quality]));
   let mounted = true;
   onDestroy(() => { mounted = false; });
-  let machineDetail = $state.raw<PrototypeDetail | null>(null);
+  let machineDetail = $state.raw<EditorFacts | null>(null);
   /** #15：插件塔数量/插件数量校验失败时的可见提示（原先只有 console.warn，用户看不到）。 */
   let beaconWarning = $state<string | null>(null);
   let batchBusy = $state(false);
@@ -65,7 +65,7 @@
     machineDetail = null;
     if (!id) return;
     let alive = true;
-    untrack(() => runtime.getDetail(kind, id)).then((detail) => {
+    untrack(() => runtime.getEditorFacts(kind, id)).then((detail) => {
       if (alive && target === machineKey) machineDetail = detail;
     });
     return () => {
@@ -103,7 +103,7 @@
       }
       const source = mode === "paste" ? copiedConfig : $state.snapshot({ modules, beacons });
       if (!source) return;
-      const detail = machineId ? await runtime.getDetail(detailKind, machineId) : null;
+      const detail = machineId ? await runtime.getEditorFacts(detailKind, machineId) : null;
       if (!edit.active()) return;
       if (!detail) {
         batchNotice = "设备或游戏数据不可用，已保留当前插件配置";
@@ -171,7 +171,7 @@
       // An imported tower can be overloaded or its prototype unavailable.
       // Match tower_edit: a decrease need not fix the whole row at once.
       if (value > read()) {
-        const detail = await runtime.getDetail("beacon", row.beacon.id);
+        const detail = await runtime.getEditorFacts("beacon", row.beacon.id);
         if (!unchanged()) return;
         const perBeacon = moduleSlots(detail, row.beacon.quality);
         if (perBeacon == null) return reject("插件塔或游戏数据已变更或不可用，请重新确认数量");

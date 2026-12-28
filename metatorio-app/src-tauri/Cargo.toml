@@ -33,7 +33,7 @@ serde = { version = "1", features = ["derive"] }
 # 业务逻辑全在 metatorio-shell（GUI 无关）；这里只留 Tauri 外壳真正用到的东西。
 metatorio-core = { path = "../../crates/metatorio-core", features = ["specta"] }
 metatorio-runtime = { path = "../../crates/metatorio-runtime", default-features = false, features = ["specta"] }
-metatorio-shell = { path = "../../crates/metatorio-shell", default-features = false, features = ["specta"] }
+metatorio-shell = { path = "../../crates/metatorio-shell", default-features = false, features = ["specta", "blueprint"] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"

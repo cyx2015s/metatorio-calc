@@ -8,6 +8,7 @@
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import { compactNumber } from "$lib/format";
   import type { DualVar, Location } from "$lib/runtime/types";
+  import { factorioEnabled } from "$lib/runtime/games.svelte";
   import { flowTraceActions, type FlowTraceHandler } from "$lib/mechanics/workspace";
   import { dismissHover } from "./hover-controller";
 
@@ -78,8 +79,9 @@
     `${info.description} ${isZero ? "净零" : amount > 0 ? "产出" : "消耗"} ${formattedQty}`,
   );
 
+  const canSuggest = $derived(factorioEnabled("recommend"));
   function handleContextMenu(event: MouseEvent) {
-    if (!onTraceFlow) return;
+    if (!onTraceFlow || !canSuggest) return;
     event.preventDefault();
     dismissHover();
     onTraceFlow(flow, "suggest", location);
@@ -88,7 +90,7 @@
 </script>
 
 {#if onTraceFlow}
-  <QuickMenu label={`${info.label} 快捷操作`} actions={() => flowTraceActions(onTraceFlow, flow, location)}>
+  <QuickMenu label={`${info.label} 快捷操作`} actions={() => flowTraceActions(onTraceFlow, flow, location, canSuggest)}>
     {#snippet trigger(toggle, open)}
       <button
         type="button"
@@ -102,7 +104,7 @@
         onclick={toggle}
         oncontextmenu={handleContextMenu}
       >
-        <FlowRef {flow} {size} {showName} showQualifiers={showName} nested flowRate={amount * scale} rateBasis={solved ? "solution" : "unit"} hint="左键打开快捷操作 · 右键查看建议" />
+        <FlowRef {flow} {size} {showName} showQualifiers={showName} nested flowRate={amount * scale} rateBasis={solved ? "solution" : "unit"} hint={canSuggest ? "左键打开快捷操作 · 右键查看建议" : "左键打开快捷操作"} />
         <span class="mono">{formattedQty}</span>
       </button>
     {/snippet}

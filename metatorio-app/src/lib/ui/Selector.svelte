@@ -417,7 +417,7 @@
       case "item":
         return { flow: { Item: { id: name, quality } } };
       case "fluid": {
-        const detail = await runtime.getDetail("fluid", name);
+        const detail = await runtime.getEditorFacts("fluid", name);
         if (!detail) return { error: `无法读取流体「${name}」的原型，请检查游戏数据后重试。` };
         const temperature = detail.fluid_temperature_range;
         if (!temperature) return { error: `流体「${name}」的原型温度范围内没有可用的整数温度。` };

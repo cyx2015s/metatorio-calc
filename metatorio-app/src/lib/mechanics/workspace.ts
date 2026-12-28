@@ -11,12 +11,12 @@ export type MechanicSolutionMap = ReadonlyMap<number, MechanicLoad>;
 export type FlowTraceMode = 'producers' | 'consumers' | 'network' | 'suggest';
 export type FlowTraceHandler = (flow: DualVar, mode: FlowTraceMode, location?: Location) => void;
 
-export function flowTraceActions(trace: FlowTraceHandler, flow: DualVar, location?: Location) {
+export function flowTraceActions(trace: FlowTraceHandler, flow: DualVar, location: Location | undefined, canSuggest: boolean) {
   return [
     { label: '筛选产出机制', run: () => trace(flow, 'producers', location) },
     { label: '筛选消耗机制', run: () => trace(flow, 'consumers', location) },
     { label: '在网络中定位', run: () => trace(flow, 'network', location) },
-    { label: '查看建议', run: () => trace(flow, 'suggest', location) },
+    ...(canSuggest ? [{ label: '查看建议', run: () => trace(flow, 'suggest', location) }] : []),
   ];
 }
 

@@ -46,7 +46,7 @@ export function detailStats(detail: PrototypeDetail | null, quality = "normal"):
   add("stack-size", detail.stack_size, "number"); add("fuel-value", detail.fuel_value_j, "joules");
   add("spoil-time", detail.spoil_ticks, "seconds", 1/60);
   add("craft-time", detail.energy_required, "seconds"); add("productivity-cap", detail.maximum_productivity, "percent");
-  add("crafting-speed", detail.crafting_speed, "number"); add("module-slots", detail.module_slots ?? detail.beacon_module_slots, "number");
+  add("crafting-speed", detail.crafting_speed, "number"); add("module-slots", detail.module_slots, "number");
   add("power", detail.energy_usage_j ?? detail.energy_consumption_j, "watts", 60);
   add("max-output", detail.max_power_output_j, "watts", 60); add("heat-output", detail.heat_output_j, "watts", 60);
   add("efficiency", detail.effectivity, "multiplier"); add("max-temperature", detail.maximum_temperature, "number");

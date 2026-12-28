@@ -210,7 +210,7 @@ async function checkMechanicEdits(browser, url) {
         game.preview = JSON.parse(JSON.stringify(args));
         return {...await invoke(command, args), issues: ['当前插件无法生效']};
       }
-      if (command === 'prototype_detail' && args.kind === 'machine') {
+      if (command === 'editor_facts' && args.kind === 'machine') {
         return {...await invoke(command, args), machine_energy_source: 'burner', burner_fuel_categories: ['chemical']};
       }
       if (command === 'mechanic_options' && args.field === 'fuel') {

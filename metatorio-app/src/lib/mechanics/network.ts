@@ -1,7 +1,7 @@
 import {locationKey, locationLabel, transportLabel} from "./located.ts";
 import type { Location, LocatedDualVar } from "../runtime/types";
 import type { DualVar, ExternalInput, MechanicEntry, TimeScale } from '../runtime/types';
-import type { ExpandedFlow } from '../mechanic-filter';
+import { flowObjectKey, type ExpandedFlow } from '../mechanic-filter.ts';
 import type { MechanicSolutionMap } from './workspace';
 import { mechanicPrototype, type Localize } from '../display-labels.ts';
 import { presentFlow, isEnergyFlow, isHeatFlow } from '../dual-var.ts';
@@ -71,13 +71,15 @@ export interface NetworkSource {
   locationFilter?: Location | null;
 }
 
-/** Exact identity. Category sets are unordered; quality, temperature and burnt slots matter. */
+/** Match Rust DualVar equality, including ordered fuel categories. */
 export function networkFlowKey(flow: DualVar): string {
+  if (typeof flow === 'object' && ('ItemFuel' in flow || 'ItemFuelSupply' in flow)) {
+    return flowObjectKey(flow);
+  }
   const canonical = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(canonical);
     if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value)
-      .sort(([a], [b]) => a.localeCompare(b)).map(([key, child]) => [key,
-        key === 'category' && Array.isArray(child) ? [...child].sort() : canonical(child)]));
+      .sort(([a], [b]) => a.localeCompare(b)).map(([key, child]) => [key, canonical(child)]));
     return value;
   };
   return JSON.stringify(canonical(flow));

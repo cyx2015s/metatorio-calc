@@ -11,10 +11,10 @@ export function flowObjectKey(flow: DualVar): string {
   if (kind === 'Item' || kind === 'Entity') return JSON.stringify([kind, (value as {id: string}).id]);
   if (kind === 'Fluid' || kind === 'Pollution' || kind === 'Custom') return JSON.stringify([kind, (value as {name: string}).name]);
   if (kind === 'VirtualScience') return JSON.stringify([kind, value]);
-  // 抽象燃料约束保持独立身份；类别数组顺序不改变语义。
+  // DualVar 的类别向量参与流身份。类别相交只决定供需之间能否转换。
   if (kind === 'ItemFuel' || kind === 'ItemFuelSupply') {
     const fuel = value as {category: string[]; has_burnt_result?: boolean};
-    return JSON.stringify([kind, [...fuel.category].sort(), !!fuel.has_burnt_result]);
+    return JSON.stringify([kind, fuel.category, !!fuel.has_burnt_result]);
   }
   return JSON.stringify(flow);
 }

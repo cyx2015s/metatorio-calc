@@ -12,6 +12,7 @@
     scope: MechanicScope;
     items: Suggestion[];
     loading: boolean;
+    error?: string;
   };
 </script>
 
@@ -150,6 +151,8 @@
       <div class="suggestion-list">
         {#if suggestions.loading}
           <span class="muted">生成中…</span>
+        {:else if suggestions.error}
+          <span role="alert">读取建议失败 · {suggestions.error}</span>
         {:else if suggestions.items.length === 0}
           <span class="muted">没有找到与该流相关的候选机制</span>
         {:else if !matches.length}
