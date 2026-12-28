@@ -95,10 +95,11 @@ impl<'a> ReadRow<'a> {
 }
 
 enum Selection {
-    Keep,
-    Enable(Vec<usize>),
     Append(Vec<usize>),
-    Replace(Vec<Option<usize>>),
+    Replace {
+        selected: Vec<Option<usize>>,
+        enable: Vec<usize>,
+    },
 }
 
 // Index only requests. The original table may be much larger than the
@@ -112,43 +113,38 @@ fn select<M: Configuration>(
     let lookup =
         |index: &Index<'_, M>, row: ReadRow<'_>| index.find_by(row.bucket(), |m| matches(m, row));
     if preserve {
-        let missing = existing::missing(
+        return Selection::Append(existing::missing(
             plan.iter().enumerate().map(|(i, m)| (m, i)),
             scope.rows().filter(|r| r.enabled),
             lookup,
-        );
-        return if missing.is_empty() {
-            Selection::Keep
-        } else {
-            Selection::Append(missing)
-        };
+        ));
     }
     let mut reserve = existing::reservations(plan, lookup);
     let mut selected = vec![None; plan.len()];
-    let mut disabled = Vec::new();
-    let mut exact = scope.len() == plan.len();
-    for (i, row) in scope.rows().enumerate() {
-        if !row.enabled {
-            if exact {
-                disabled.push(i);
+    let mut enable = Vec::new();
+    let mut remaining = plan.len();
+    // Prefer active twins, then disabled twins in their original order.
+    // Only revisit the enabled column. Each physical row is read at most once.
+    let enabled = scope.w.reader::<Enabled>();
+    let read = read::row_reader(scope.w);
+    let rows = order::<MechanicId>(scope.w, scope.id);
+    'passes: for active in [true, false] {
+        for (i, &entity) in rows.iter().enumerate() {
+            if remaining == 0 {
+                break 'passes;
             }
-        } else if let Some(request) = reserve(row) {
-            selected[request] = Some(i);
-        } else {
-            exact = false;
+            if enabled(entity).expect("committed row").0 == active
+                && let Some(request) = reserve(read(entity))
+            {
+                selected[request] = Some(i);
+                remaining -= 1;
+                if !active {
+                    enable.push(i);
+                }
+            }
         }
     }
-    if exact {
-        if disabled.is_empty() {
-            return Selection::Keep;
-        }
-        // The same multiset in a different proposal order can reuse every
-        // entity. Located matches already include the site and freight role.
-        if disabled.iter().all(|&i| reserve(scope.row(i)).is_some()) {
-            return Selection::Enable(disabled);
-        }
-    }
-    Selection::Replace(selected)
+    Selection::Replace { selected, enable }
 }
 
 impl Edit<'_> {
@@ -235,25 +231,7 @@ impl Edit<'_> {
         let owner = self.world.owner(project, Some(target))?;
         let mut result = Applied::default();
         match selection {
-            Selection::Keep => {}
-            Selection::Enable(indices) => {
-                if let [i] = indices.as_slice() {
-                    self.row = Some((project, target, row::Row::Mechanic(*i)));
-                }
-                {
-                    let read = read::row_reader(self.ecs());
-                    for &i in &indices {
-                        read(order::<MechanicId>(self.ecs(), owner)[i]).check_proposal(store)?;
-                    }
-                }
-                let w = &mut self.world.w;
-                for i in indices {
-                    let e = order::<MechanicId>(w, owner)[i];
-                    w.insert(e, Enabled(true));
-                    w.insert(e, Changed(self.rev));
-                }
-                result.changed = true;
-            }
+            Selection::Append(indices) if indices.is_empty() => {}
             Selection::Append(indices) => {
                 let mut order = order::<MechanicId>(self.ecs(), owner).to_vec();
                 let mut wanted = indices.into_iter().peekable();
@@ -269,9 +247,32 @@ impl Edit<'_> {
                 set_order::<MechanicId>(&mut self.world.w, owner, order);
                 result.changed = true;
             }
-            Selection::Replace(selected) => {
-                result.created = self.replace_selected(owner, plan, selected, make);
-                result.changed = true;
+            Selection::Replace { selected, enable } => {
+                // An exact multiset keeps the user's order. A changed table
+                // follows the proposal while retaining every matched entity.
+                let current = order::<MechanicId>(self.ecs(), owner);
+                let exact = selected.len() == current.len() && selected.iter().all(Option::is_some);
+                if !enable.is_empty() {
+                    {
+                        let read = read::row_reader(self.ecs());
+                        for &i in &enable {
+                            read(current[i]).check_proposal(store)?;
+                        }
+                    }
+                    if exact && let [i] = enable.as_slice() {
+                        self.row = Some((project, target, row::Row::Mechanic(*i)));
+                    }
+                    let w = &mut self.world.w;
+                    for &i in &enable {
+                        let e = order::<MechanicId>(w, owner)[i];
+                        w.insert(e, Enabled(true));
+                        w.insert(e, Changed(self.rev));
+                    }
+                }
+                if !exact {
+                    result.created = self.replace_selected(owner, plan, selected, make);
+                }
+                result.changed = !exact || !enable.is_empty();
             }
         }
         if !result.created.is_empty() {

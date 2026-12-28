@@ -148,9 +148,10 @@ fn replacement_keeps_the_selected_entities_and_consumes_ties_in_row_order() {
         let pin = runtime.state().read_snapshot();
         let before = pin.scope(P, target).unwrap();
         let published = apply(&mut runtime, target, &[2, 3, 1]);
-        assert_eq!(published.created.mechanics.len(), 1);
+        assert!(published.created.mechanics.is_empty());
         let next = runtime.state().read_scope(P, target).unwrap();
         assert_eq!(next.row_entity(0), before.row_entity(1), "{target:?}");
+        assert_eq!(next.row_entity(1), before.row_entity(3));
         assert_eq!(next.row_entity(2), before.row_entity(2));
         assert!(
             !runtime
@@ -158,9 +159,10 @@ fn replacement_keeps_the_selected_entities_and_consumes_ties_in_row_order() {
                 .world()
                 .contains(before.row_entity(0).unwrap())
         );
-        assert_eq!(next.row_id(1), Some(published.created.mechanics[0]));
+        let reactivated = before.row_id(3).unwrap();
+        assert_eq!(next.row_id(1), Some(reactivated));
         assert!(next.rows().all(|row| row.enabled));
-        let after = [Some(1), None, Some(2)];
+        let after = [Some(1), Some(3), Some(2)];
         check(runtime.state(), target, &after);
         // The first duplicate was removed. Its structural address must
         // never select the surviving row, even after a move to its position.
@@ -173,10 +175,7 @@ fn replacement_keeps_the_selected_entities_and_consumes_ties_in_row_order() {
             next.mechanic_version(retained),
             before.mechanic_version(retained)
         );
-        assert_eq!(
-            next.mechanic_version(published.created.mechanics[0]),
-            Some(published.revision)
-        );
+        assert_eq!(next.mechanic_version(reactivated), Some(published.revision));
         runtime.undo().unwrap();
         check(
             runtime.state(),
@@ -233,6 +232,60 @@ fn an_exact_plan_reactivates_in_place_even_if_requested_in_reverse() {
     }
 }
 
+#[test]
+fn partial_replacement_prefers_enabled_twins_then_reuses_disabled_twins_in_order() {
+    for target in [LOCAL, NETWORK] {
+        for (disabled, copies, labels) in [
+            (1, 1, vec![Some(2)]),
+            (1, 2, vec![Some(2), Some(1)]),
+            (2, 1, vec![Some(1)]),
+            (2, 3, vec![Some(1), Some(2), None]),
+        ] {
+            let mut runtime = mount(annotated(false));
+            for i in 1..=disabled {
+                let mechanic = runtime
+                    .state()
+                    .read_scope(P, target)
+                    .unwrap()
+                    .row_id(i)
+                    .unwrap();
+                runtime
+                    .dispatch(AppMessage::edit(
+                        P,
+                        target,
+                        ScopeAction::MechanicList(MechanicListAction::SetEnabled {
+                            mechanic,
+                            enabled: false,
+                        }),
+                    ))
+                    .unwrap();
+            }
+            let published = apply(&mut runtime, target, &vec![1; copies]);
+            assert_eq!(
+                published.created.mechanics.len(),
+                labels.iter().filter(|id| id.is_none()).count()
+            );
+            check(runtime.state(), target, &labels);
+            assert!(
+                runtime
+                    .state()
+                    .read_scope(P, target)
+                    .unwrap()
+                    .rows()
+                    .all(|row| row.enabled)
+            );
+            runtime.undo().unwrap();
+            check(
+                runtime.state(),
+                target,
+                &[Some(0), Some(1), Some(2), Some(3)],
+            );
+            runtime.redo().unwrap();
+            check(runtime.state(), target, &labels);
+        }
+    }
+}
+
 // Straight-line reference independent of buckets, generation stamps and
 // ECS lookups. Label 2 is a second occurrence of physical configuration 1.
 fn reference(preserve: bool, request: &[usize]) -> Vec<(Option<usize>, usize, bool)> {
@@ -266,6 +319,7 @@ fn reference(preserve: bool, request: &[usize]) -> Vec<(Option<usize>, usize, bo
             let id = rows
                 .iter()
                 .position(|&(_, old, enabled)| enabled && old == key)
+                .or_else(|| rows.iter().position(|&(_, old, _)| old == key))
                 .map(|i| rows.remove(i).0.unwrap());
             (id, key, true)
         })

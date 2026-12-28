@@ -4,7 +4,8 @@
 use metatorio_core::{IdWithQuality, LocatedMechanic, Location, OrbitalCargoMechanic};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    AppMessage, MechanicId, ProjectId, Runtime, UniverseAction, UniverseId,
+    AppMessage, MechanicId, MechanicListAction, ProjectId, Runtime, ScopeAction, UniverseAction,
+    UniverseId,
     analysis::AnalysisScope,
     document::AppDocument,
     state::{DisplayAnnotation, RowAnnotation, SessionComponent},
@@ -148,5 +149,89 @@ fn a_fresh_plan_snapshot_cannot_insert_a_delivery_to_space() {
     assert_eq!(
         before.export_document(),
         runtime.state().read_snapshot().export_document()
+    );
+}
+
+#[test]
+fn dropping_an_unrelated_route_keeps_the_selected_destination_and_expires_its_editor() {
+    let mut runtime = freight();
+    // Same item and role as the disabled delivery, but the wrong planet.
+    let extra = runtime
+        .dispatch(AppMessage::Universe {
+            project: P,
+            universe: U,
+            action: UniverseAction::AddOrbitalDrop {
+                location: Location::planet("a"),
+                item: IdWithQuality::new("ore", "rare"),
+            },
+        })
+        .unwrap()
+        .created
+        .mechanics[0];
+    let rows = runtime.state().read_scope(P, SCOPE).unwrap();
+    let drop = rows.row_entity(0).unwrap();
+    let launch = rows.row_entity(1).unwrap();
+    let note = RowAnnotation {
+        value: Destination("b".into()),
+        links: vec![Some(drop)],
+    };
+    runtime
+        .set_row_annotation(&runtime.state().read_snapshot(), launch, Some(note.clone()))
+        .unwrap();
+    let before = runtime.state().read_snapshot();
+    let guard = runtime.edit_guard(P).unwrap();
+    let edit = |mechanic| {
+        AppMessage::edit(
+            P,
+            U,
+            ScopeAction::MechanicList(MechanicListAction::SetEnabled {
+                mechanic,
+                enabled: false,
+            }),
+        )
+    };
+    let result = runtime.auto_plan_universe(P, U).unwrap();
+    let UniverseSolveStatus::Solved { cost, .. } = result.status else {
+        panic!()
+    };
+    assert!((cost - 52_428_928.0).abs() < 1e-7);
+    let after = runtime.state().read_snapshot();
+    let rows = after.scope(P, SCOPE).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.index(extra).is_none());
+    assert_eq!(
+        rows.row_entity(rows.index(MechanicId(7)).unwrap()),
+        Some(drop)
+    );
+    assert_eq!(
+        after.row_annotation::<Destination>(launch).unwrap(),
+        Some(note)
+    );
+    assert_eq!(
+        runtime
+            .check_edit(&guard, &edit(MechanicId(7)))
+            .unwrap_err()
+            .code,
+        "stale-edit"
+    );
+    runtime.check_edit(&guard, &edit(MechanicId(8))).unwrap();
+    let persisted = after.document_for_save(P).unwrap();
+    runtime.undo().unwrap();
+    assert_eq!(
+        runtime
+            .state()
+            .read_snapshot()
+            .document_for_save(P)
+            .unwrap(),
+        before.document_for_save(P).unwrap()
+    );
+    runtime.redo().unwrap();
+    assert_eq!(
+        runtime
+            .state()
+            .read_snapshot()
+            .document_for_save(P)
+            .unwrap(),
+        persisted
     );
 }
