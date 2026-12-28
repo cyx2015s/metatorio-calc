@@ -5,14 +5,11 @@ use super::{AppState, Running, run_read_task};
 use metatorio_games::{Session, Source};
 use std::sync::Arc;
 
-/// One bounded slot. A replacement invalidates readers of the old document;
-/// a late file dialog or a slow import cannot publish into the new slot.
-pub(super) enum OpenGame {
-    Opening(String),
-    Ready {
-        ticket: String,
-        document: Arc<Session>,
-    },
+/// The last successfully published document. A pending import has a separate
+/// cancellation key and never owns the previous reader or its ticket.
+pub(super) struct OpenGame {
+    ticket: String,
+    document: Arc<Session>,
 }
 
 // Tickets are assigned by the host, independent of a caller's reusable
@@ -54,23 +51,20 @@ pub async fn open_game_document(
     let games = state.games()?;
     let data = games.companion(&game)?;
     let running = Running::begin(state, &run_id)?;
-    let previous = {
+    {
         let mut jobs = state.analyses.lock().map_err(|_| "分析任务锁已损坏")?;
         if running.token.is_cancelled() {
             return Err(STALE.into());
         }
-        let previous = jobs.game.replace(OpenGame::Opening(run_id.clone()));
-        if let Some(OpenGame::Opening(old)) = &previous
-            && let Some(token) = jobs.active.get(old)
+        if let Some(old) = jobs.opening_game.replace(run_id.clone())
+            && let Some(token) = jobs.active.get(&old)
         {
             token.cancel();
         }
-        previous
-    };
+    }
     let token = running.token.clone();
     let opened = running
         .compute(move || {
-            drop(previous);
             let file = match data {
                 Some(label) => match pick(label)? {
                     Some(file) => Some(file),
@@ -93,16 +87,18 @@ pub async fn open_game_document(
         return Ok(None);
     };
     let mut jobs = state.analyses.lock().map_err(|_| "分析任务锁已损坏")?;
-    if running.token.is_cancelled()
-        || !matches!(&jobs.game, Some(OpenGame::Opening(id)) if *id == run_id)
-    {
+    if running.token.is_cancelled() || jobs.opening_game.as_deref() != Some(run_id.as_str()) {
         return Err(STALE.into());
     }
     let ticket = next_ticket()?;
-    jobs.game = Some(OpenGame::Ready {
+    jobs.opening_game = None;
+    let previous = jobs.game.replace(OpenGame {
         ticket: ticket.clone(),
         document: session,
     });
+    // A plugin may perform its own cleanup when its final reader is released.
+    drop(jobs);
+    drop(previous);
     Ok(Some(GameDocumentTicket {
         session: ticket,
         data_name,
@@ -112,7 +108,7 @@ pub async fn open_game_document(
 fn current(state: &AppState, id: &str) -> Result<Arc<Session>, String> {
     let jobs = state.analyses.lock().map_err(|_| "分析任务锁已损坏")?;
     match &jobs.game {
-        Some(OpenGame::Ready { ticket, document }) if ticket == id => Ok(document.clone()),
+        Some(OpenGame { ticket, document }) if ticket == id => Ok(document.clone()),
         _ => Err(STALE.into()),
     }
 }
@@ -120,7 +116,7 @@ fn current(state: &AppState, id: &str) -> Result<Arc<Session>, String> {
 /// A late close is idempotent and can never release a newer document.
 pub fn close_game_document(state: &AppState, session: &str) -> Result<(), String> {
     let mut jobs = state.analyses.lock().map_err(|_| "分析任务锁已损坏")?;
-    if matches!(&jobs.game, Some(OpenGame::Ready {ticket, ..}) if ticket == session) {
+    if matches!(&jobs.game, Some(OpenGame {ticket, ..}) if ticket == session) {
         let removed = jobs.game.take();
         drop(jobs);
         drop(removed);
@@ -150,3 +146,6 @@ pub async fn query_game_document(
     }
     Ok(reply)
 }
+
+#[cfg(test)]
+mod tests;

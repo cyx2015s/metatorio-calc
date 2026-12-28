@@ -27,6 +27,7 @@ pub(crate) use quotes::{PriceMode, Read as QuoteRead, read_quotes};
 pub(super) struct AnalysisJobs {
     active: HashMap<String, CancellationToken>,
     game: Option<game_document::OpenGame>,
+    opening_game: Option<String>,
     previews: VecDeque<(String, Arc<AnalysisRun>)>,
     quotes: VecDeque<(String, Arc<quotes::Book>)>,
 }
@@ -42,8 +43,8 @@ impl Drop for Running<'_> {
         self.token.cancel();
         if let Ok(mut jobs) = self.state.analyses.lock() {
             jobs.active.remove(self.id);
-            if matches!(&jobs.game, Some(game_document::OpenGame::Opening(id)) if id == self.id) {
-                jobs.game = None;
+            if jobs.opening_game.as_deref() == Some(self.id) {
+                jobs.opening_game = None;
             }
         }
     }
