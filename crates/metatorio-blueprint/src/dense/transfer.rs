@@ -455,11 +455,11 @@ pub(super) fn search(
         return;
     }
     let store = source.store;
-    let settings = &source.factory().settings;
+    let environment = &source.factory().environment;
     let surface = surface_properties_of(
         store,
-        settings.planet.as_deref(),
-        settings.surface.as_deref(),
+        environment.planet.as_deref(),
+        environment.surface.as_deref(),
     );
     let n = node.machine_count as i32;
     let k = demand.outputs.len() as i32;
