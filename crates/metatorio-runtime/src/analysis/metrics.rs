@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, LocatedMechanic, Location, Mechanic};
 use metatorio_production::{
     BalanceModel, ProblemSize, ProductionSolution,
-    analysis::{Metric, Model},
+    analysis::{Limit, Metric, Model},
 };
 use metatorio_solver::{EditSession, IndexKey};
 use schemars::JsonSchema;
@@ -498,13 +498,7 @@ impl<'a> Columns<'a, UniverseVarId> {
         )
     }
 }
-/// Remember the actual row positions. Cost budgets are added last, after
-/// slack penalties have been included in the objective.
-pub(super) struct BudgetRows {
-    pub metric: Metric,
-    pub min: Option<usize>,
-    pub max: Option<usize>,
-}
+pub(super) use metatorio_production::analysis::LimitRows as BudgetRows;
 
 type BudgetSolution<K, R> = (ProductionSolution<K, R>, Vec<BudgetUsage>);
 
@@ -591,43 +585,25 @@ impl<R: IndexKey> Columns<'_, R> {
         native: impl Fn(&C) -> Option<&R>,
     ) -> Result<Vec<BudgetRows>, RuntimeError> {
         Budget::validate_all(budgets)?;
-        // Penalties must already be in the objective when a cost bound is built.
-        let mut metrics = Vec::with_capacity(budgets.len());
+        let mut limits = Vec::with_capacity(budgets.len());
         for (i, b) in budgets.iter().enumerate() {
-            metrics.push(BudgetRows {
-                metric: self
-                    .project_metric(model, &b.metric, &native)
-                    .map_err(|e| RuntimeError::InvalidValue(format!("预算 {}：{e}", i + 1)))?,
-                min: None,
-                max: None,
+            limits.push(if b.metric == Indicator::Cost {
+                Limit::Cost {
+                    min: b.min,
+                    max: b.max,
+                }
+            } else {
+                Limit::Linear {
+                    metric: self
+                        .project_metric(model, &b.metric, &native)
+                        .map_err(|e| RuntimeError::InvalidValue(format!("预算 {}：{e}", i + 1)))?,
+                    min: b.min,
+                    max: b.max,
+                    penalty: b.penalty,
+                }
             });
         }
-        let mut next = 0;
-        for is_cost in [false, true] {
-            for (rows, b) in metrics.iter_mut().zip(budgets) {
-                if (b.metric == Indicator::Cost) != is_cost {
-                    continue;
-                }
-                if is_cost {
-                    rows.metric = model.cost();
-                }
-                if let Some(lo) = b.min {
-                    model
-                        .limit(&rows.metric, true, lo, b.penalty)
-                        .map_err(analysis_error)?;
-                    rows.min = Some(next);
-                    next += 1;
-                }
-                if let Some(hi) = b.max {
-                    model
-                        .limit(&rows.metric, false, hi, b.penalty)
-                        .map_err(analysis_error)?;
-                    rows.max = Some(next);
-                    next += 1;
-                }
-            }
-        }
-        Ok(metrics)
+        model.constrain_all(limits).map_err(analysis_error)
     }
 
     fn solve<K: Key>(

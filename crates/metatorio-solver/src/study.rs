@@ -3,7 +3,9 @@
 //! perturbation here makes no claim about columns not in that matrix.
 mod exclusive;
 mod frontier;
+mod limits;
 pub use frontier::{Frontier, FrontierOptions, FrontierPoint};
+pub use limits::{Limit, LimitRows};
 
 use crate::lp::{EditSession, LpSolution, ParsedRow, PreparedLp};
 use crate::lp_model::{ResolutionError as Error, Variable};
@@ -19,6 +21,7 @@ pub struct Metric {
     scale: f64,
     // An offset has no meaning in another model, even with the same width.
     owner: Space,
+    objective: bool,
 }
 
 /// Common units for a metric on a complete matrix or a set of delayed
@@ -96,6 +99,7 @@ impl Metric {
             terms,
             scale,
             owner,
+            objective: false,
         }
     }
 }
@@ -104,6 +108,7 @@ pub struct Study {
     base: PreparedLp,
     limits_start: usize,
     limit_scales: Vec<f64>,
+    cost_bounded: bool,
 }
 
 /// A primal point and its own duals, in the original model's coordinates.
@@ -250,6 +255,7 @@ impl Study {
             limits_start: matrix.rows.len(),
             base: matrix.prepare(solver)?,
             limit_scales: Vec::new(),
+            cost_bounded: false,
         })
     }
 
@@ -260,10 +266,13 @@ impl Study {
         self.base.images.len() + self.limit_scales.len()
     }
 
-    /// The current objective's linear part, including any penalty terms.
+    /// Snapshot of the current linear objective, including penalties but
+    /// excluding the constant. To bound it together with new soft limits,
+    /// use [Self::constrain_all] with [Limit::Cost].
     pub fn cost(&self) -> Metric {
         Metric {
             terms: self.base.objective.clone(),
+            objective: true,
             scale: 1.,
             owner: self.base.space,
         }
@@ -345,6 +354,16 @@ impl Study {
         penalty: Option<f64>,
     ) -> Result<(), Error> {
         self.validate(metric)?;
+        // Only soft rows append objective terms. A snapshot can still be
+        // evaluated on an older point, but must never silently cap a prefix.
+        if metric.objective && metric.terms.len() != self.base.objective.len() {
+            return Err(Error::Other("cost metric predates an added penalty"));
+        }
+        if penalty.is_some() && (self.cost_bounded || metric.objective) {
+            return Err(Error::Other(
+                "add penalties before bounding cost or use constrain_all",
+            ));
+        }
         if matches!(bound, Row::Equal(_)) && penalty.is_some() {
             return Err(Error::Other(
                 "soft equality requires separate lower and upper penalties",
@@ -373,6 +392,7 @@ impl Study {
             rhs: sign * value,
         });
         self.limit_scales.push(metric.scale);
+        self.cost_bounded |= metric.objective;
         Ok(())
     }
 

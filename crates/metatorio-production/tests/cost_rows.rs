@@ -4,7 +4,7 @@
 
 use metatorio_production::{
     BalanceModel,
-    analysis::Model,
+    analysis::{Limit as Bound, Model},
     column_gen::{HighsColumnGenMaster, MasterSolveState, SideRow},
 };
 use metatorio_solver::{Error, LpSolver, Sparse};
@@ -47,6 +47,34 @@ fn ceiling_includes_all_trades_and_both_soft_directions_in_any_order() {
         };
         assert_eq!(expected, (cap == 10.).then_some(10.));
         for position in 0..3 {
+            // A game can supply these in document order. Compare the batch
+            // to an independently assembled, explicit slack-first model.
+            let mut closed = Model::new(p.clone()).unwrap();
+            let work = closed.metric(|_, _| 1., |_, _| 0.).unwrap();
+            let interval = |v, price| Bound::Linear {
+                metric: work.clone(),
+                min: Some(v),
+                max: Some(v),
+                penalty: Some(price),
+            };
+            let mut batch = vec![interval(2., 3.), interval(0., 2.)];
+            batch.insert(
+                position,
+                Bound::Cost {
+                    min: None,
+                    max: Some(cap),
+                },
+            );
+            let rows = closed.constrain_all(batch).unwrap();
+            assert_eq!((rows[position].min, rows[position].max), (None, Some(4)));
+            match closed.solve(None) {
+                Ok(s) => {
+                    assert_eq!(Some(s.cost), expected);
+                    assert_eq!(rows[position].metric.value(&s), s.cost);
+                }
+                Err(Error::Infeasible) => assert_eq!(expected, None),
+                Err(err) => panic!("{err}"),
+            }
             let soft = |value, penalty| Limit {
                 min: Some(value),
                 max: Some(value),
@@ -197,4 +225,62 @@ fn an_unrepresentable_cost_projection_cannot_leave_rows_or_ids_behind() {
             matches!(m.solve_phase2().unwrap(), MasterSolveState::Optimal { cost, .. } if cost == 0.)
         );
     }
+}
+
+#[test]
+fn a_failed_batch_restores_penalties_indices_and_ability_to_extend_cost() {
+    let p = seed(&[("T", 1.)], 4.);
+    let mut model = Model::new(p).unwrap();
+    let work = model.metric(|_, _| 1., |_, _| 0.).unwrap();
+    model.limit(&work, true, 0., None).unwrap();
+    let original = model.cost();
+    let before = model.size();
+    let soft = || Bound::Linear {
+        metric: work.clone(),
+        min: None,
+        max: Some(0.),
+        penalty: Some(2.),
+    };
+    let cap = |v| Bound::Cost {
+        min: None,
+        max: Some(v),
+    };
+    // Stage a charge, bind one cost row, then fail on the second bound.
+    assert!(
+        model
+            .constrain_all(vec![cap(6.), soft(), cap(f64::NAN)])
+            .is_err()
+    );
+    assert_eq!(model.size().variables, before.variables);
+    assert_eq!(model.size().constraints, before.constraints);
+    let first = model.sensitivity().unwrap();
+    assert_eq!((first.solution.cost, first.limits.len()), (4., 1));
+    // The original metric still describes this point. Only the good batch
+    // contributes a penalty and both row positions include the earlier row.
+    assert_eq!(original.value(&first.solution), 4.);
+    let rows = model.constrain_all(vec![cap(6.), soft()]).unwrap();
+    assert_eq!(rows[0].max, Some(2));
+    assert_eq!(rows[1].max, Some(1));
+    assert!(model.limit(&work, false, 0., Some(1.)).is_err());
+    assert!(model.constrain_all(vec![soft()]).is_err());
+    let second = model.sensitivity().unwrap();
+    assert_eq!((second.solution.cost, second.limits.len()), (6., 3));
+    assert_eq!(rows[0].metric.value(&second.solution), 6.);
+}
+
+#[test]
+fn incremental_calls_cannot_cap_an_outdated_objective() {
+    let p = seed(&[("T", 1.)], 4.);
+    let mut model = Model::new(p.clone()).unwrap();
+    let work = model.metric(|_, _| 1., |_, _| 0.).unwrap();
+    let original = model.cost();
+    model.limit(&work, false, 0., Some(2.)).unwrap();
+    assert!(model.limit(&original, false, 5., None).is_err());
+    assert_eq!(model.solve(None).unwrap().cost, 6.);
+    let mut early = Model::new(p).unwrap();
+    let work = early.metric(|_, _| 1., |_, _| 0.).unwrap();
+    early.limit(&early.cost(), false, 5., None).unwrap();
+    assert!(early.limit(&work, false, 0., Some(2.)).is_err());
+    early.limit(&work, false, 2., None).unwrap();
+    assert_eq!(early.solve(None).unwrap().cost, 4.);
 }

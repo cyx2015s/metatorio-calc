@@ -7,7 +7,9 @@ use metatorio_solver::lp::{EditSession, LpSolution};
 use metatorio_solver::matrix::Row;
 use metatorio_solver::matrix::{ColumnId, RowId};
 use metatorio_solver::study::Study;
-pub use metatorio_solver::study::{Frontier, FrontierOptions, FrontierPoint, Metric, metric_scale};
+pub use metatorio_solver::study::{
+    Frontier, FrontierOptions, FrontierPoint, Limit, LimitRows, Metric, metric_scale,
+};
 use metatorio_solver::{AIndexMap, AIndexSet, Error, IndexKey, Sparse as Flow};
 
 pub struct Model<I: IndexKey, R: IndexKey> {
@@ -63,6 +65,8 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
             constraints: self.study.num_rows(),
         }
     }
+    /// Snapshot including penalties already installed. Use [Self::constrain_all]
+    /// to bound the total paid cost alongside soft constraints in any order.
     pub fn cost(&self) -> Metric {
         self.study.cost()
     }
@@ -172,6 +176,12 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
                 description: error.to_string(),
             })
     }
+    /// Install observables and total cost bounds in one atomic batch.
+    /// See [Study::constrain_all] for ordering and row numbering.
+    pub fn constrain_all(&mut self, limits: Vec<Limit>) -> Result<Vec<LimitRows>, Error> {
+        self.study.constrain_all(limits)
+    }
+
     pub fn limit(
         &mut self,
         metric: &Metric,
