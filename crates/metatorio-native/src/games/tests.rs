@@ -71,7 +71,7 @@ impl Document for Note {
     type Solve = Empty;
     fn open(
         _: &Games,
-        _: &mut metatorio_games::Slots<'_>,
+        _: &mut ecs_app::Slots<'_>,
         source: Source<'_>,
         selection: u64,
     ) -> Result<Self, String> {
