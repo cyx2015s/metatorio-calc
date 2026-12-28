@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::any::{Any, TypeId};
 
+mod arguments;
+use arguments::arguments;
+
 /// Host-provided content. Requests never grant a plugin a host file path.
 /// The companion data can be large and need not be UTF-8 or JSON.
 #[derive(Clone, Copy)]
@@ -89,12 +92,6 @@ fn schema<T: JsonSchema>() -> Value {
     schemars::schema_for!(T).to_value()
 }
 
-fn arguments<T: DeserializeOwned>(raw: &str) -> Result<T, String> {
-    // Preserve duplicate fields and underflow errors at the wire boundary.
-    let value = metatorio_json::parse(raw).map_err(|e| e.to_string())?;
-    metatorio_json::reject_unknown(value).map_err(|e| e.to_string())
-}
-
 fn typed<D: Document>(document: &Native) -> Result<&D, String> {
     document
         .downcast_ref::<D>()
@@ -106,6 +103,11 @@ fn output(value: impl Serialize) -> Result<Value, String> {
 }
 
 impl Game {
+    fn document_reader(&self) -> Result<Reader, String> {
+        self.reader
+            .ok_or_else(|| format!("游戏 {} 没有安装原生文档入口", self.id))
+    }
+
     pub fn document<D: Document>(label: impl Into<String>, description: impl Into<String>) -> Self {
         let mut game = Self::new(D::GAME, label, description);
         game.reader = Some(Reader {
@@ -202,11 +204,15 @@ impl Games {
         self.load(self.game_index(game)?, source, selection)
     }
 
+    /// Label for a required companion file, if any. A host can prompt for
+    /// it before opening the document, without requesting any JSON schemas.
+    pub fn companion(&self, game: &str) -> Result<Option<&'static str>, String> {
+        Ok(self.0[self.game_index(game)?].document_reader()?.data)
+    }
+
     fn load(&self, index: usize, source: Source<'_>, selection: &str) -> Result<Session, String> {
         let game = &self.0[index].id;
-        let reader = self.0[index]
-            .reader
-            .ok_or_else(|| format!("游戏 {game} 没有安装原生文档入口"))?;
+        let reader = self.0[index].document_reader()?;
         match (reader.data, source.data) {
             (Some(label), None) => return Err(format!("游戏 {game} 需要 {label}")),
             (None, Some(_)) => return Err(format!("游戏 {game} 不接受附加数据")),

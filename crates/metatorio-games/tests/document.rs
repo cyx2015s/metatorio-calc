@@ -128,8 +128,10 @@ fn every_command_has_a_matching_reader_and_strict_arguments() {
             .contains("文档")
     );
     let g = games();
+    assert!(g.open("loom", source(), "[]").is_err());
     let d = g.open("loom", source(), "{}").unwrap();
     for bad in [
+        "[1]",
         r#"{"index":0,"extra":true}"#,
         r#"{"index":0,"index":1}"#,
         r#"{"index":1e-500}"#,
@@ -147,4 +149,48 @@ fn every_command_has_a_matching_reader_and_strict_arguments() {
             .pointer("/properties/index")
             .is_some()
     );
+}
+
+#[test]
+fn companion_lookup_and_native_id_round_trip_do_not_require_a_provider() {
+    struct Order(u64);
+    impl Document for Order {
+        const GAME: &'static str = "order";
+        type Selection = u64;
+        type Solve = [u64; 2];
+
+        fn open(_: &Games, _: Source<'_>, id: u64) -> Result<Self, String> {
+            Ok(Self(id))
+        }
+        fn solve(&self, [a, b]: Self::Solve) -> Result<impl Serialize, String> {
+            Ok([self.0, a, b])
+        }
+    }
+
+    let mut app = App::new();
+    app.provide::<Game>(Game::document::<Order>("Order", "Resolve IDs"));
+    app.provide::<Game>(Game::new("static", "Static", "No document"));
+    let g = app.try_finish(Games::assemble).unwrap();
+    assert_eq!(games().companion("loom").unwrap(), Some("yarn"));
+    assert_eq!(g.companion("order").unwrap(), None);
+    assert!(g.companion("static").is_err());
+    assert!(g.companion("missing").is_err());
+    let d = g
+        .open(
+            "order",
+            Source {
+                document: "",
+                data: None,
+            },
+            "18446744073709551615",
+        )
+        .unwrap();
+    let reply = d
+        .run(None, None, "[9223372036854775808,9223372036854775809]")
+        .unwrap();
+    let wire = serde_json::to_vec(&reply).unwrap();
+    let output: serde_json::Value = serde_json::from_slice(&wire).unwrap();
+    let ids: [u64; 3] = serde_json::from_value(output["result"].clone()).unwrap();
+    assert_eq!(ids, [u64::MAX, 1 << 63, (1 << 63) + 1]);
+    assert!(d.run(None, None, "[0,18446744073709551616]").is_err());
 }
