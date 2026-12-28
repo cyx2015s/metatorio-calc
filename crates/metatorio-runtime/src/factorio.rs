@@ -5,13 +5,15 @@ use metatorio_games::{Game, Games};
 
 mod catalog;
 pub use catalog::{CatalogPass, CatalogPasses};
+mod parameters;
+pub use parameters::{Parameter, Parameters};
 mod project;
 pub use project::{Answer, Project, Selection};
 
 pub const ID: &str = "factorio";
 
 pub fn install_game(app: &mut App) {
-    app.provide::<Game>(Game::document::<Project>(
+    app.provide::<Game>(Game::writable::<Project>(
         "Factorio",
         "Factorio production, research and interplanetary logistics",
     ));
@@ -19,6 +21,7 @@ pub fn install_game(app: &mut App) {
 
 /// Register the typed contracts without requiring the bundled algorithms.
 pub fn install_services(app: &mut App) {
+    parameters::install_service(app);
     crate::auto_plan::install_services(app);
     crate::suggestion::install_services(app);
     crate::solve::planning::install_service(app);
@@ -26,6 +29,7 @@ pub fn install_services(app: &mut App) {
 }
 
 pub fn install_providers(app: &mut App) {
+    parameters::install_provider(app);
     crate::auto_plan::install_providers(app);
     crate::suggestion::install_providers(app);
     crate::solve::planning::install_providers(app);

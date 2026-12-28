@@ -1,4 +1,4 @@
-//! A read-only selection from a Factorio project. Files are addressed
+//! An immutable selection within a complete Factorio document. Files are addressed
 //! before import repairs IDs. The World, installed game data and chosen
 //! provider set remain together for the lifetime of a session.
 
@@ -7,10 +7,11 @@ use crate::{
     settings::InspectionRegistry,
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_games::{Document, Empty, Games, Source};
+use metatorio_games::{Document, Empty, Games, Source, Writable};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
-#[derive(Deserialize, schemars::JsonSchema)]
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Selection {
     /// File ID. Omit only for a single project.
@@ -24,7 +25,7 @@ pub struct Project {
     id: ProjectId,
     scope: AnalysisScope,
     context_id: String,
-    notices: Vec<Diagnostic>,
+    notices: Arc<[Diagnostic]>,
 }
 
 #[derive(Serialize)]
@@ -82,27 +83,44 @@ impl Project {
             None => ("factory", None),
         };
         let universe = matches!(scope, Some(AnalysisScope::Universe(_)));
+        let mut notices = Vec::new();
         let original = if file.is_legacy() {
             // Pre-document projects only acquire IDs during migration.
             runtime
                 .import_project_file(file)
                 .map_err(|e| e.to_string())?;
+            notices.push(Diagnostic::new(
+                "legacy-project",
+                "已按当前原型数据迁移旧版工程，请保留原件并另存副本。",
+            ));
             None
         } else {
             let doc = file.into_document().map_err(|e| e.to_string())?;
+            if doc.schema_version < crate::DOCUMENT_SCHEMA_VERSION {
+                notices.push(Diagnostic::new(
+                    "legacy-project",
+                    format!(
+                        "已迁移版本 {} 的工程，请保留原件并另存副本。",
+                        doc.schema_version
+                    ),
+                ));
+            }
             let i = unique(doc.projects.iter().map(|p| p.id.0), project, "project")?;
             let p = &doc.projects[i];
-            let j = if universe {
-                unique(p.universes.iter().map(|u| u.id.0), expected, flag)?
+            let (j, file_scope) = if universe {
+                let j = unique(p.universes.iter().map(|u| u.id.0), expected, flag)?;
+                (j, AnalysisScope::Universe(p.universes[j].id))
             } else {
-                unique(p.factories.iter().map(|f| f.id.0), expected, flag)?
+                let j = unique(p.factories.iter().map(|f| f.id.0), expected, flag)?;
+                (j, AnalysisScope::Factory(p.factories[j].id))
             };
+            let file_id = p.id;
             runtime.import_projects(doc).map_err(|e| e.to_string())?;
-            Some((i, j))
+            Some((i, j, file_id, file_scope))
         };
         let view = runtime.state().read_snapshot();
         let i = match original {
-            Some((i, _)) => i,
+            Some((i, ..)) => i,
             None => unique(view.projects().map(|(p, _)| p.0), project, "project")?,
         };
         let (id, _) = view.projects().nth(i).ok_or("导入后未找到原项目")?;
@@ -121,27 +139,50 @@ impl Project {
             })
         };
         let j = match original {
-            Some((_, j)) => j,
+            Some((_, j, ..)) => j,
             None => unique(scopes().map(|(_, key)| key), expected, flag)?,
         };
         let (selected, _) = scopes().nth(j).ok_or("导入后未找到原工厂")?;
-        let mut notices = runtime.state().import_notices(id).to_vec();
-        if project.is_some_and(|key| key != id.0) || scope.is_some_and(|s| s != selected) {
+        notices.extend_from_slice(runtime.state().import_notices(id));
+        if original.is_some_and(|(_, _, p, s)| p != id || s != selected) {
             notices.push(Diagnostic::new("remapped-scope",
                 format!("已按文件 ID 定位。导入后项目 ID 为 {}，工厂为 {selected:?}。结果中的行号属于这次载入的工程。",id.0)));
         }
+        runtime.seal_document_branch();
         Ok(Self {
             runtime,
             id,
             scope: selected,
             context_id,
-            notices,
+            notices: notices.into(),
         })
     }
 
     pub fn runtime(&self) -> &Runtime {
         &self.runtime
     }
+
+    /// Apply only the form's scalar commands to a private branch. No effect
+    /// from dispatch is forwarded to an application host. A late failure
+    /// drops the entire branch, including successful preceding edits.
+    pub(super) fn edited(
+        &self,
+        apply: impl FnOnce(&mut Runtime) -> Result<bool, String>,
+    ) -> Result<Option<Self>, String> {
+        let mut runtime = self.runtime.document_branch();
+        if !apply(&mut runtime)? {
+            return Ok(None);
+        }
+        runtime.seal_document_branch();
+        Ok(Some(Self {
+            runtime,
+            id: self.id,
+            scope: self.scope,
+            context_id: self.context_id.clone(),
+            notices: self.notices.clone(),
+        }))
+    }
+
     pub fn id(&self) -> ProjectId {
         self.id
     }
@@ -168,6 +209,45 @@ impl Project {
             import_notices: &self.notices,
             result,
         }
+    }
+}
+
+impl Writable for Project {
+    fn save(&self) -> Result<String, String> {
+        // The editor owns a selection, but the file may contain other
+        // projects and even references to different, offline catalogs.
+        let document = self.runtime.state().read_snapshot().export_document();
+        for project in &document.projects {
+            project.validate_persisted().map_err(|e| e.to_string())?;
+        }
+        serde_json::to_string_pretty(&document).map_err(|e| e.to_string())
+    }
+
+    fn selection(&self) -> Selection {
+        Selection {
+            project: Some(self.id.0),
+            scope: Some(self.scope),
+        }
+    }
+
+    fn warnings(&self) -> Vec<String> {
+        let state = self.runtime.state();
+        let mut warnings = Vec::new();
+        for project in state.project_rows() {
+            let id = project.id();
+            let notices = if id == self.id {
+                self.notices()
+            } else {
+                state.import_notices(id)
+            };
+            for notice in notices {
+                warnings.push(format!(
+                    "项目 #{} [{}] {}",
+                    id.0, notice.code, notice.message
+                ));
+            }
+        }
+        warnings
     }
 }
 
