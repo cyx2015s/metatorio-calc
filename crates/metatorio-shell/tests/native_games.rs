@@ -499,3 +499,121 @@ fn a_native_import_cannot_accidentally_register_a_workspace_tool() {
         assert_eq!(assembly.err().as_deref(), Some(error.as_str()));
     }
 }
+
+#[test]
+fn native_embedded_and_offline_projects_share_service_fields_without_an_inspector() {
+    use metatorio_games::{Capability, Editable, Preference, Provider, Service, Writable};
+    use metatorio_runtime::{
+        AppMessage, ProjectImport,
+        message::InspectionAction,
+        settings::{Definition, InspectionRegistry, SettingField, SettingImpact},
+    };
+    use metatorio_shell::extensions::Extensions;
+    use std::{path::Path, sync::Arc};
+
+    struct Batch;
+    const FIELD: &str = "tool.batch@1";
+    impl SettingField for Batch {
+        type Value = u64;
+        const DEFINITION: Definition<u64> =
+            Definition::new(FIELD, "Batch", SettingImpact::Display, || 42);
+    }
+    impl Capability for Batch {
+        const GAME: &'static str = factorio::ID;
+        const ID: &'static str = "batch";
+        type Provider = ();
+    }
+    let mut app = App::new().add(factorio::install_game);
+    app.provide::<Service>(
+        Service::new::<Batch>("Batch", "Inspect batches")
+            .prepare(InspectionRegistry::declare::<Batch>),
+    );
+    app.provide::<Provider>(
+        Provider::new::<Batch>("one", "One", "One line", Arc::new(())).preferred(),
+    );
+    let mut games = app.try_finish(Games::assemble).unwrap();
+
+    let groups = Extensions::with_games(games.clone(), std::iter::empty::<&Path>()).unwrap();
+    let reader = groups.inspections.project_loader();
+    assert!(
+        reader
+            .settings()
+            .controls()
+            .iter()
+            .any(|c| c.field == FIELD)
+    );
+    let batch = |p: &factorio::Project| {
+        *p.runtime()
+            .state()
+            .read_scope(p.id(), p.scope())
+            .unwrap()
+            .setting::<Batch>()
+            .unwrap()
+    };
+    let doc = games.open(factorio::ID, input(ORDERS), "{}").unwrap();
+    let original = doc.read::<factorio::Project>().unwrap();
+    assert_eq!(batch(original), 42);
+    let id = 9_007_199_254_740_993_u64;
+    let edited = original
+        .propose(|draft| {
+            draft
+                .dispatch(AppMessage::Inspection {
+                    project: original.id(),
+                    target: Some(original.scope()),
+                    field: FIELD.into(),
+                    action: InspectionAction::Set {
+                        json: id.to_string(),
+                    },
+                })
+                .map_err(|e| e.to_string())?;
+            assert_eq!(*draft.read().setting::<Batch>().unwrap(), id);
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(batch(original), 42);
+    let saved = edited.save().unwrap();
+    games
+        .set_preference(factorio::ID, Batch::ID, Preference::Disabled)
+        .unwrap();
+    let opaque = games.open(factorio::ID, input(&saved), "{}").unwrap();
+    let offline = opaque.read::<factorio::Project>().unwrap();
+    assert!(
+        offline
+            .runtime()
+            .state()
+            .read_scope(offline.id(), offline.scope())
+            .unwrap()
+            .setting::<Batch>()
+            .is_err()
+    );
+    let resaved = opaque.save().unwrap().document;
+    // The earlier loader is pinned to the installation and derives the
+    // context ID and catalog from the same bytes on this path too.
+    let project = reader
+        .open(
+            ProjectImport::parse(&resaved).unwrap(),
+            DATA,
+            serde_json::from_str("{}").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(batch(&project), id);
+    assert_eq!(project.context_id(), original.context_id());
+    assert_eq!(
+        project.context_id(),
+        metatorio_data::profile::context_id(DATA)
+    );
+
+    let mut repeat = App::new().add(factorio::install_game);
+    repeat.provide::<Service>(
+        Service::new::<Batch>("Batch", "Inspect batches")
+            .prepare(InspectionRegistry::declare::<Batch>),
+    );
+    repeat.provide::<Provider>(
+        Provider::new::<Batch>("two", "Two", "Two lines", Arc::new(()))
+            .prepare(InspectionRegistry::declare::<Batch>),
+    );
+    let duplicate = repeat.try_finish(Games::assemble).unwrap();
+    assert!(duplicate.open(factorio::ID, input(ORDERS), "{}").is_err());
+    assert!(Extensions::with_games(duplicate, std::iter::empty::<&Path>()).is_err());
+}

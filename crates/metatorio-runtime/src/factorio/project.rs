@@ -2,6 +2,8 @@
 //! before import repairs IDs. The World, installed game data and chosen
 //! provider set remain together for the lifetime of a session.
 
+use crate::RuntimeError;
+use crate::state::{ChildOf, DisplayAnnotation, Entity, RowAnnotation, read::ReadSnapshot};
 use crate::{
     Diagnostic, ProjectId, ProjectImport, Runtime, analysis::AnalysisScope,
     settings::InspectionRegistry,
@@ -69,25 +71,60 @@ impl ScopeDraft<'_> {
             .expect("scope edits cannot remove the selection")
     }
 
+    /// A pinned view of the proposal. Use the entities from this exact view
+    /// when linking rows. A snapshot from the source document, even with the
+    /// same file IDs and revision, does not authorize a draft edit.
+    pub fn snapshot(&self) -> ReadSnapshot {
+        self.runtime.state().read_snapshot()
+    }
+
+    fn step<R>(
+        &mut self,
+        apply: impl FnOnce(&mut Self) -> Result<R, RuntimeError>,
+    ) -> Result<R, RuntimeError> {
+        if self.failed {
+            return Err(RuntimeError::InvalidOperation("本次修改已有失败操作"));
+        }
+        self.failed = true;
+        let value = apply(self)?;
+        self.failed = false;
+        Ok(value)
+    }
+
     /// Validate the address even for an empty patch or a no-op. Once a
     /// command fails the whole proposal is invalid, including prior changes.
     pub fn dispatch(
         &mut self,
         message: crate::AppMessage,
-    ) -> Result<crate::state::CreatedIds, crate::RuntimeError> {
-        use crate::RuntimeError;
-        if self.failed {
-            return Err(RuntimeError::InvalidOperation("本次修改已有失败操作"));
-        }
-        self.failed = true;
-        if !message.edits_scope(self.project, self.scope) {
-            return Err(RuntimeError::InvalidOperation(
-                "文档编辑器只能修改当前选中的工厂",
-            ));
-        }
-        let receipt = self.runtime.dispatch(message)?;
-        self.failed = false;
-        Ok(receipt.created)
+    ) -> Result<crate::state::CreatedIds, RuntimeError> {
+        self.step(|draft| {
+            if !message.edits_scope(draft.project, draft.scope) {
+                return Err(RuntimeError::InvalidOperation(
+                    "文档编辑器只能修改当前选中的工厂",
+                ));
+            }
+            Ok(draft.runtime.dispatch(message)?.created)
+        })
+    }
+
+    /// Only the selected scope owns the note. Display links may point at
+    /// other scopes in the same project. The World validates and tracks
+    /// both endpoints, including when a later undo restores a missing link.
+    pub fn set_row_annotation<T: DisplayAnnotation>(
+        &mut self,
+        base: &ReadSnapshot,
+        row: Entity,
+        next: Option<RowAnnotation<T>>,
+    ) -> Result<(), RuntimeError> {
+        self.step(|draft| {
+            if base.world().get::<ChildOf>(row).map(|p| p.0) != Some(draft.read().entity()) {
+                return Err(RuntimeError::InvalidOperation(
+                    "行标记只能写入当前选中的工厂",
+                ));
+            }
+            draft.runtime.set_row_annotation(base, row, next)?;
+            Ok(())
+        })
     }
 }
 
@@ -123,21 +160,19 @@ fn unique(
 impl Project {
     /// Bind only a fresh workspace. File and memory importers share all
     /// migration, ambiguity checks and saved context identity checks.
-    pub fn from_import(
+    pub(super) fn from_import(
         games: Games,
         file: ProjectImport,
         context_id: String,
         store: PrototypeStore,
         selection: Selection,
-        inspectors: Option<&InspectionRegistry>,
+        inspectors: &InspectionRegistry,
     ) -> Result<Self, String> {
         let Selection { project, scope } = selection;
         let mut runtime = Runtime::with_games(games);
-        if let Some(registry) = inspectors {
-            runtime
-                .attach_inspectors(registry)
-                .map_err(|e| e.to_string())?;
-        }
+        runtime
+            .attach_inspectors(inspectors)
+            .map_err(|e| e.to_string())?;
         runtime.install_context(context_id.clone(), store);
         runtime.set_active_context(Some(context_id.clone()));
         let (flag, expected) = match scope {
@@ -330,10 +365,7 @@ impl Document for Project {
     ) -> Result<Self, String> {
         let raw = source.data.ok_or("需要原型数据")?;
         let file = ProjectImport::parse(source.document).map_err(|e| e.to_string())?;
-        let id = metatorio_data::profile::context_id(raw);
-        let passes = super::CatalogPasses::assemble(imports)?;
-        let store = metatorio_data::dump::parse_with(raw, |b| passes.attach(b))?.store;
-        Self::from_import(games.clone(), file, id, store, selection, None)
+        super::ProjectLoader::assemble(games, imports)?.open(file, raw, selection)
     }
 
     fn warnings(&self) -> Vec<String> {

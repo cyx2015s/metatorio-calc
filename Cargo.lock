@@ -3584,8 +3584,10 @@ dependencies = [
  "ecs-app",
  "metatorio-core",
  "metatorio-data",
+ "metatorio-games",
  "metatorio-runtime",
  "metatorio-solver",
+ "serde",
  "serde_json",
 ]
 

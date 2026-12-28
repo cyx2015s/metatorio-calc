@@ -42,7 +42,7 @@ pub(super) fn read(
 ) -> Result<Project, String> {
     let games = Extensions::configured_games()?;
     let providers = Extensions::inspectors_for(&games, std::iter::empty::<std::path::PathBuf>())?;
-    read_with(project_path, dump_path, project, scope, games, &providers)
+    read_with(project_path, dump_path, project, scope, &providers)
 }
 
 fn read_with(
@@ -50,20 +50,13 @@ fn read_with(
     dump_path: &Path,
     project: Option<u64>,
     scope: Option<AnalysisScope>,
-    games: metatorio_games::Games,
     providers: &metatorio_insights::Inspectors,
 ) -> Result<Project, String> {
     let file = ProjectImport::read(project_path).map_err(|e| e.to_string())?;
-    let (context_id, store) =
-        crate::app::load_context_dump_with(dump_path, None, providers.catalog_passes())?;
-    Project::from_import(
-        games,
-        file,
-        context_id,
-        store,
-        Selection { project, scope },
-        Some(providers.settings()),
-    )
+    let raw = std::fs::read(dump_path).map_err(|e| e.to_string())?;
+    providers
+        .project_loader()
+        .open(file, &raw, Selection { project, scope })
 }
 
 /// Same analysis and inspectors as the live hosts, without a writable
@@ -105,7 +98,6 @@ pub fn analyze_window(
         dump_path,
         Some(request.project.0),
         Some(request.scope),
-        games,
         &inspections,
     )?;
     let snapshot = project

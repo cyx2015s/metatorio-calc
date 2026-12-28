@@ -469,3 +469,113 @@ mod shifts {
         }
     }
 }
+
+#[test]
+fn notes_belong_to_the_current_draft_and_scope_even_when_file_ids_are_equal() {
+    use metatorio_games::Editable;
+    use metatorio_runtime::{
+        AppMessage, ScopeAction,
+        analysis::AnalysisScope,
+        state::{DisplayAnnotation, RowAnnotation, read::ReadSnapshot},
+    };
+    #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+    struct Status(bool);
+    impl DisplayAnnotation for Status {
+        const KEY: &'static str = "demo.checked@1";
+    }
+    let text=json!({"projects":[{"id":1,
+        "factories":[{"id":2,"mechanics":[{"id":3,"mechanic":{"type":"generator","temperature":165}}]}],
+        "universes":[{"id":2,"mechanics":[{"id":3,"mechanic":{"type":"rocket-export","location":{"kind":"planet","name":"a"}}}]}]
+    }]}).to_string();
+    let game = App::new()
+        .add(factorio::install_game)
+        .try_finish(Games::assemble)
+        .unwrap();
+    let document = open(&game, &text, "{}");
+    let doc = native(&document);
+    // IDs above are file identities. Import may remap them when they collide.
+    let p = doc.id();
+    let f = doc.scope();
+    let u = AnalysisScope::Universe(
+        doc.runtime()
+            .state()
+            .read_project(p)
+            .unwrap()
+            .universes()
+            .next()
+            .unwrap()
+            .0,
+    );
+    let entity = |s: &ReadSnapshot, scope| s.scope(p, scope).unwrap().row_entity(0).unwrap();
+    let source = doc.runtime().state().read_snapshot();
+    let rename = || {
+        AppMessage::edit(
+            p,
+            f,
+            ScopeAction::SetName {
+                name: "changed".into(),
+            },
+        )
+    };
+    let mark = |base: &ReadSnapshot| {
+        Some(RowAnnotation {
+            value: Status(true),
+            links: vec![Some(entity(base, u))],
+        })
+    };
+    // Old source, earlier draft snapshot, wrong owner in a fresh snapshot.
+    for rejected in 0..3 {
+        let result = doc.propose(|draft| {
+            let initial = draft.snapshot();
+            let fresh;
+            let (base, scope) = match rejected {
+                0 => (&source, f),
+                1 => {
+                    draft.dispatch(rename()).unwrap();
+                    (&initial, f)
+                }
+                _ => {
+                    draft.dispatch(rename()).unwrap();
+                    fresh = draft.snapshot();
+                    (&fresh, u)
+                }
+            };
+            assert!(
+                draft
+                    .set_row_annotation(base, entity(base, scope), mark(base))
+                    .is_err()
+            );
+            assert!(draft.dispatch(rename()).is_err());
+            Ok(()) // An editor that swallowed an error cannot publish prior work.
+        });
+        assert!(result.is_err());
+        assert!(source.is_current(doc.runtime().state()));
+    }
+    let apply = |draft: &mut factorio::ScopeDraft<'_>| {
+        let base = draft.snapshot();
+        draft
+            .set_row_annotation(&base, entity(&base, f), mark(&base))
+            .map_err(|e| e.to_string())
+    };
+    let updated = doc.propose(apply).unwrap().unwrap();
+    let current = updated.runtime().state().read_snapshot();
+    assert_eq!(
+        current
+            .row_annotation::<Status>(entity(&current, f))
+            .unwrap(),
+        mark(&current)
+    );
+    assert!(
+        current
+            .row_annotation::<Status>(entity(&current, u))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        source
+            .row_annotation::<Status>(entity(&source, f))
+            .unwrap()
+            .is_none()
+    );
+    assert!(updated.propose(apply).unwrap().is_none());
+}

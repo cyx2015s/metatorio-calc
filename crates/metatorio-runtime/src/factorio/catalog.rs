@@ -31,18 +31,6 @@ impl Annotation for Installed {}
 pub struct CatalogPasses(Arc<[NamedPass]>);
 
 impl CatalogPasses {
-    /// A workspace may also install its own passes. Forward the declarations
-    /// without sorting yet so ordering constraints work across plugins. Only
-    /// the native catalog slot belongs to a Factorio document import.
-    pub fn contribute(games: &metatorio_games::Games, host: &mut Slots<'_>) -> Result<(), String> {
-        games.prepare::<super::Project>(|imports| {
-            for node in imports.take::<dyn CatalogPass>() {
-                host.provide::<dyn CatalogPass>(node)?;
-            }
-            Ok(())
-        })
-    }
-
     pub fn assemble(slots: &mut Slots<'_>) -> Result<Self, String> {
         let passes = slots
             .take_ordered_with_ids::<dyn CatalogPass>()

@@ -140,10 +140,7 @@ impl Extensions {
     }
 
     fn finish_inspections(app: App, games: &Games) -> Result<Inspectors, String> {
-        finish(app, |slots| {
-            metatorio_runtime::factorio::CatalogPasses::contribute(games, slots)?;
-            Inspectors::assemble(slots)
-        })
+        finish(app, |slots| Inspectors::for_games(games, slots))
     }
 
     pub(crate) fn inspectors_for(
@@ -239,11 +236,11 @@ impl Extensions {
         finish(app, |slots| {
             let games = Games::assemble(slots)?;
             games.bind_adapters(slots)?;
-            metatorio_runtime::factorio::CatalogPasses::contribute(&games, slots)?;
+            let inspections = Inspectors::for_games(&games, slots)?;
             Ok(Self {
                 games,
                 loaders: Loaders::assemble(slots)?,
-                inspections: Inspectors::assemble(slots)?,
+                inspections,
                 compilers: Compilers::assemble(slots)?,
             })
         })

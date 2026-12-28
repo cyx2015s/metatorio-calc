@@ -3,7 +3,7 @@ name = "metatorio-insights"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Read-only analysis plugins for solved Factorio plans"
+description = "Optional analysis and review plugins for Factorio plans"
 
 [dependencies]
 ecs-app.workspace = true
@@ -12,5 +12,6 @@ metatorio-core = { path = "../metatorio-core" }
 metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
 metatorio-solver = { path = "../metatorio-solver", default-features = false }
 
-[dev-dependencies]
+metatorio-games.workspace = true
+serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true

@@ -16,6 +16,8 @@ use metatorio_runtime::{
 mod equipment;
 mod profile;
 use metatorio_data::store::PrototypeCatalog;
+use metatorio_games::Games;
+use metatorio_runtime::factorio::ProjectLoader;
 pub use metatorio_runtime::factorio::{CatalogPass, CatalogPasses};
 pub use profile::profile_trace;
 mod supply;
@@ -83,14 +85,17 @@ impl Slot for NamedInspector {
 
 /// Immutable run list. The host chooses when to lend it a solved report.
 pub struct Inspectors {
-    catalog: CatalogPasses,
+    loader: ProjectLoader,
     providers: Vec<NamedInspector>,
-    settings: InspectionRegistry,
 }
 
 impl Inspectors {
     pub fn assemble(slots: &mut Slots<'_>) -> Result<Self, String> {
-        let catalog = CatalogPasses::assemble(slots)?;
+        Self::for_games(&Games::default(), slots)
+    }
+
+    /// Include the same game fields and catalog passes as the native reader.
+    pub fn for_games(games: &Games, slots: &mut Slots<'_>) -> Result<Self, String> {
         let native = slots
             .take_ordered_with_ids::<dyn Inspector>()
             .map_err(|e| e.to_string())?;
@@ -103,31 +108,32 @@ impl Inspectors {
             .chain(slots.take::<NamedInspector>())
             .collect();
         let mut names = std::collections::HashSet::new();
-        let mut settings = InspectionRegistry::default();
-        for NamedInspector { id, inspector } in &providers {
-            if id.is_empty() || id.contains(|c: char| c.is_whitespace() || c.is_control()) {
-                return Err(format!("无效的分析插件 ID {id:?}"));
+        let loader = ProjectLoader::for_workspace(games, slots, |settings| {
+            for NamedInspector { id, inspector } in &providers {
+                if id.is_empty() || id.contains(|c: char| c.is_whitespace() || c.is_control()) {
+                    return Err(format!("无效的分析插件 ID {id:?}"));
+                }
+                if !names.insert(id) {
+                    return Err(format!("重复注册分析插件 {id:?}"));
+                }
+                inspector
+                    .register_settings(settings)
+                    .map_err(|e| format!("{id}: {e}"))?;
             }
-            if !names.insert(id) {
-                return Err(format!("重复注册分析插件 {id:?}"));
-            }
-            inspector
-                .register_settings(&mut settings)
-                .map_err(|e| format!("{id}: {e}"))?;
-        }
-        Ok(Self {
-            catalog,
-            providers,
-            settings,
-        })
+            Ok(())
+        })?;
+        Ok(Self { loader, providers })
     }
 
+    pub fn project_loader(&self) -> &ProjectLoader {
+        &self.loader
+    }
     pub fn catalog_passes(&self) -> &CatalogPasses {
-        &self.catalog
+        self.loader.catalog_passes()
     }
 
     pub fn settings(&self) -> &InspectionRegistry {
-        &self.settings
+        self.loader.settings()
     }
 
     pub fn inspect(
@@ -136,7 +142,7 @@ impl Inspectors {
         candidates: bool,
         report: &mut AnalysisReport,
     ) -> Result<(), String> {
-        self.inspect_with_settings(scope, candidates, report, self.settings.defaults())
+        self.inspect_with_settings(scope, candidates, report, self.settings().defaults())
     }
 
     pub fn inspect_with_settings(
@@ -179,7 +185,7 @@ impl Inspectors {
             };
             // A run has one immutable source for all frontier points.
             if !checked {
-                self.catalog.check(store)?;
+                self.catalog_passes().check(store)?;
                 checked = true;
             }
             self.inspect_point(PointViewV1 {

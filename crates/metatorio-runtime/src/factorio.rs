@@ -5,6 +5,8 @@ use metatorio_games::{Game, Games};
 
 mod catalog;
 pub use catalog::{CatalogPass, CatalogPasses};
+mod loader;
+pub use loader::ProjectLoader;
 mod parameters;
 pub use parameters::{Parameter, Parameters};
 mod project;

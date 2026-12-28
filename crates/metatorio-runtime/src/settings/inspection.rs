@@ -216,6 +216,20 @@ pub struct InspectionRegistry {
     controls: Vec<InspectionControl>,
 }
 
+/// Game services can install the same display-only fields in native
+/// documents and long-lived workspaces. Only the owner assembles a registry.
+impl ecs_app::Slot for InspectionRegistry {
+    type Item = Box<dyn FnOnce(&mut InspectionRegistry) -> Result<(), RuntimeError>>;
+}
+
+impl InspectionRegistry {
+    /// Use with Service::prepare or Provider::prepare. For custom presets
+    /// provide a closure directly in the InspectionRegistry slot.
+    pub fn declare<F: SettingField>(slots: &mut ecs_app::Slots<'_>) -> Result<(), String> {
+        slots.provide::<Self>(Box::new(Self::register::<F>))
+    }
+}
+
 // Payloads are shared by Arc. Count actual projection calls separately from
 // user-defined Clone/PartialEq callbacks in the lock-boundary tests.
 #[cfg(test)]
