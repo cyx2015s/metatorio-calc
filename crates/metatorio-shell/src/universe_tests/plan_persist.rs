@@ -137,7 +137,7 @@ async fn assert_conflict_result(target: AnalysisScope) {
     let runtime = host.state.runtime.lock().unwrap();
     let written = runtime.state().read_scope(P, target).unwrap();
     let loads = solved["mechanics"].as_array().unwrap();
-    assert!(loads.iter().any(|m| m["rate"].as_f64().unwrap() > 0.0
+    assert!(loads.iter().any(|m| m["amount"].as_f64().unwrap() > 0.0
         && written.rows().any(|r| r.enabled && m["mechanic"] == r.id.0)));
 }
 

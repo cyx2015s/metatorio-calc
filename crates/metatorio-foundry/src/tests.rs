@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "highs")]
+use ecs_app::App;
 use metatorio_solver::{Sparse, activities::Phase};
 use serde_json::json;
 

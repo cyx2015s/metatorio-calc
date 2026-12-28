@@ -215,3 +215,80 @@ fn installation_config_is_local_atomic_and_strict() {
     assert_eq!(name(&base), "optimize");
     assert!(base.resolve("factorio", "network", None).is_ok());
 }
+
+#[test]
+fn embedded_hosts_bind_only_adapters_of_installed_games() {
+    use metatorio_games::Game;
+    use metatorio_shell::activities::{
+        Failure, Mode,
+        loaders::{Adapter, Loader},
+    };
+    let readers = |extensions: &Extensions| {
+        extensions
+            .loaders
+            .descriptors()
+            .into_iter()
+            .map(|d| d.id)
+            .collect::<Vec<_>>()
+    };
+    let first = App::new()
+        .add(factorio::install_game)
+        .try_finish(Games::assemble)
+        .unwrap();
+    let just_factorio = Extensions::with_games(first, Vec::<PathBuf>::new()).unwrap();
+    assert_eq!(readers(&just_factorio), ["catalog"]);
+    let mut app = App::new().add(loaders::install);
+    app.provide::<Game>(
+        Game::new("loom", "Loom", "Weaving").with_adapters(|games, slots| {
+            assert_eq!(games.descriptors()[0].id, "loom");
+            slots.provide::<Adapter>(Adapter::new(
+                "loom",
+                Loader::new("Loom", "Text parser", |_text| {
+                    Err(Failure::new("loom-parse", "expected a weaving order"))
+                })
+                .with_example("Sample", "weave"),
+            ))
+        }),
+    );
+    let loom = Extensions::assemble(app).unwrap();
+    assert_eq!(readers(&loom), ["catalog", "loom"]);
+    assert!(loom.loaders.startup_example().is_none());
+    assert_eq!(
+        loom.loaders
+            .evaluate("loom", String::new(), Mode::Preview, false)
+            .unwrap_err()
+            .code,
+        "loom-parse"
+    );
+    let other = Extensions::assemble(
+        App::new()
+            .add(loaders::install)
+            .add(metatorio_foundry::install),
+    )
+    .unwrap();
+    assert_eq!(readers(&other), ["catalog", "foundry"]);
+    assert_eq!(other.games().descriptors().len(), 1);
+    assert!(other.loaders.startup_example().is_none());
+    assert_eq!(readers(&just_factorio), ["catalog"]);
+}
+
+#[cfg(feature = "highs")]
+#[test]
+fn pricing_policy_applies_to_the_real_host_loader() {
+    use metatorio_shell::activities::Mode;
+    let installation = App::new()
+        .add(bundled_games)
+        .try_finish(Games::assemble)
+        .unwrap();
+    let disabled = select_providers(installation.clone(), "foundry/pricing=-").unwrap();
+    let host = |games| Extensions::with_games(games, Vec::<PathBuf>::new()).unwrap();
+    let source = include_str!("../../metatorio-foundry/fixtures/brass.json");
+    let attempt =
+        |ext: &Extensions, mode| ext.loaders.evaluate("foundry", source.into(), mode, true);
+    let disabled = host(disabled);
+    let ordinary = attempt(&disabled, Mode::Full(None)).unwrap();
+    let denied = attempt(&disabled, Mode::ColumnGeneration).unwrap_err();
+    assert_eq!(denied.code, "service-unavailable");
+    let result = attempt(&host(installation), Mode::ColumnGeneration).unwrap();
+    assert_eq!(result.revision(), ordinary.revision());
+}

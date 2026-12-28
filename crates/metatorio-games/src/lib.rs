@@ -116,6 +116,8 @@ impl Contract {
     }
 }
 
+type Bind = dyn Fn(&Games, &mut Slots<'_>) -> Result<(), String> + Send + Sync;
+
 /// A game can be present even when none of its optional services are installed.
 #[derive(Clone)]
 pub struct Game {
@@ -123,6 +125,7 @@ pub struct Game {
     label: String,
     description: String,
     services: Vec<Service>,
+    bind: Option<Arc<Bind>>,
 }
 
 impl Slot for Game {
@@ -140,7 +143,18 @@ impl Game {
             label: label.into(),
             description: description.into(),
             services: Vec::new(),
+            bind: None,
         }
+    }
+
+    /// Contribute host adapters (e.g. a native document reader and editor)
+    /// after provider selection. Plain SDK clients can skip this step.
+    pub fn with_adapters(
+        mut self,
+        bind: impl Fn(&Games, &mut Slots<'_>) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Self {
+        self.bind = Some(Arc::new(bind));
+        self
     }
 }
 
@@ -391,6 +405,17 @@ impl fmt::Debug for Games {
 impl Games {
     pub fn assemble(slots: &mut Slots<'_>) -> Result<Self, String> {
         Self::default().extend(slots)
+    }
+
+    /// Bind to this immutable installation. No environment variables or
+    /// host-global defaults are read by the registry.
+    pub fn bind_adapters(&self, slots: &mut Slots<'_>) -> Result<(), String> {
+        for game in self.0.iter() {
+            if let Some(bind) = &game.bind {
+                bind(self, slots).map_err(|error| format!("{} — {error}", game.id))?;
+            }
+        }
+        Ok(())
     }
 
     /// Add another set of plugins atomically, e.g. a desktop layout provider

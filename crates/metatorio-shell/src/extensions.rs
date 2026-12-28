@@ -75,7 +75,7 @@ pub fn bundled_games(app: &mut App) {
     crate::app::browse::install(app);
     #[cfg(feature = "blueprint")]
     crate::app::blueprint_plugins::install(app);
-    metatorio_foundry::game::install(app);
+    metatorio_foundry::install(app);
 }
 
 /// Validate the entire selection before installing it. A typo must not
@@ -134,7 +134,7 @@ impl Extensions {
     }
 
     pub(crate) fn loaders_for_installation(games: &Games) -> Result<Loaders, String> {
-        Self::loaders_for(games, configured_paths(LUA_ADAPTERS))
+        Self::bundled_loaders(games, configured_paths(LUA_ADAPTERS))
     }
 
     pub fn configured_profiles() -> Result<Compilers, String> {
@@ -206,10 +206,9 @@ impl Extensions {
     }
 
     pub fn with_lua(paths: impl IntoIterator<Item = impl AsRef<Path>>) -> Result<Self, String> {
-        Self::with_games(
-            finish(App::new().add(bundled_games), Games::assemble)?,
-            paths,
-        )
+        let games = finish(App::new().add(bundled_games), Games::assemble)?;
+        let loaders = Self::bundled_loaders(&games, paths)?;
+        Self::from_parts(games, loaders)
     }
 
     /// Bind the bundled editors and native loaders to this exact set of
@@ -218,8 +217,13 @@ impl Extensions {
         games: Games,
         paths: impl IntoIterator<Item = impl AsRef<Path>>,
     ) -> Result<Self, String> {
+        let loaders = Self::loaders_for(&games, paths)?;
+        Self::from_parts(games, loaders)
+    }
+
+    fn from_parts(games: Games, loaders: Loaders) -> Result<Self, String> {
         Ok(Self {
-            loaders: Self::loaders_for(&games, paths)?,
+            loaders,
             games,
             inspections: Self::inspectors(std::iter::empty::<PathBuf>())?,
             compilers: Compilers::default(),
@@ -227,10 +231,19 @@ impl Extensions {
     }
 
     pub fn loaders(paths: impl IntoIterator<Item = impl AsRef<Path>>) -> Result<Loaders, String> {
-        Self::loaders_for(
+        Self::bundled_loaders(
             &finish(App::new().add(bundled_games), Games::assemble)?,
             paths,
         )
+    }
+
+    // Opening the packaged example is an explicit application decision.
+    // An embedded host must never execute a plugin's example by accident.
+    fn bundled_loaders(
+        games: &Games,
+        paths: impl IntoIterator<Item = impl AsRef<Path>>,
+    ) -> Result<Loaders, String> {
+        Self::loaders_for(games, paths)?.with_startup_example(metatorio_foundry::LOADER_ID)
     }
 
     fn loaders_for(
@@ -238,7 +251,6 @@ impl Extensions {
         paths: impl IntoIterator<Item = impl AsRef<Path>>,
     ) -> Result<Loaders, String> {
         let mut app = App::new().add(bundled_catalog);
-        metatorio_foundry::install_with_games(&mut app, games);
         for path in paths {
             let path = path.as_ref();
             if !path.is_absolute() {
@@ -248,14 +260,19 @@ impl Extensions {
                 .map_err(|e| format!("Lua 加载器 {} — {e}", path.display()))?;
             app.provide::<Adapter>(adapter);
         }
-        finish(app, Loaders::assemble)?.with_startup_example(metatorio_foundry::LOADER_ID)
+        finish(app, |slots| {
+            games.bind_adapters(slots)?;
+            Loaders::assemble(slots)
+        })
     }
 
     /// All extension groups may also come from a single caller-owned app.
     pub fn assemble(app: App) -> Result<Self, String> {
         finish(app, |slots| {
+            let games = Games::assemble(slots)?;
+            games.bind_adapters(slots)?;
             Ok(Self {
-                games: Games::assemble(slots)?,
+                games,
                 loaders: Loaders::assemble(slots)?,
                 inspections: Inspectors::assemble(slots)?,
                 compilers: Compilers::assemble(slots)?,

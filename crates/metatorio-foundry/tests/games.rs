@@ -12,7 +12,6 @@ use metatorio_activity_io::{
 use metatorio_foundry::{
     LOADER_ID, Project,
     game::{self, EQUIPMENT, Export},
-    install_with_games,
 };
 use metatorio_games::{Capability, Games, Preference, Provider};
 use metatorio_solver::LpSolver;
@@ -33,9 +32,13 @@ fn games() -> Games {
 }
 
 fn loaders(games: &Games) -> Loaders {
-    let mut app = App::new().add(loaders::install);
-    install_with_games(&mut app, games);
-    app.try_finish(Loaders::assemble).unwrap()
+    App::new()
+        .add(loaders::install)
+        .try_finish(|slots| {
+            games.bind_adapters(slots)?;
+            Loaders::assemble(slots)
+        })
+        .unwrap()
 }
 
 fn ready(output: NativeExport) -> Value {

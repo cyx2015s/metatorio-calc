@@ -25,7 +25,9 @@ pub const EQUIPMENT: &str = "equipment";
 
 /// The domain SDK without any default implementation.
 pub fn contracts(app: &mut App) {
-    app.provide::<Game>(Game::new(LOADER_ID, "黄铜混料", "热模式、设备与应力网络"));
+    app.provide::<Game>(
+        Game::new(LOADER_ID, "黄铜混料", "热模式、设备与应力网络").with_adapters(super::bind),
+    );
     app.provide::<Service>(Service::new::<Export>(
         "导出",
         "使用同一次求解的原生工程与负荷",

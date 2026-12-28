@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU16, NonZeroU32};
 
-use ecs_app::{App, order::Node};
+use ecs_app::{Slots, order::Node};
 use metatorio_activity_io::{
     Catalog, Failure, Fidelity, Model, NativeExport, NativeProgram,
     editor::{Choice, Editor, Fields},
@@ -31,25 +31,18 @@ mod tests;
 
 pub const LOADER_ID: &str = "foundry";
 
-/// Install the same native compiler used by the standalone command. The
-/// host evaluates the borrowed program and enforces its assumptions.
-pub fn install(app: &mut App) {
-    let games = App::new()
-        .add(game::install)
-        .try_finish(Games::assemble)
-        .expect("the bundled foundry game has one equipment exporter");
-    install_with_games(app, &games);
-}
+/// Register this game's contracts, providers and native document adapters.
+pub use game::install;
 
 /// Bind the loader and editor to one installation. A missing or disabled
 /// export service leaves the editor, preview, freeze and solve available.
-pub fn install_with_games(app: &mut App, games: &Games) {
+fn bind(games: &Games, slots: &mut Slots<'_>) -> Result<(), String> {
     let exporter = games.select::<game::Export>(None).map(|s| s.shared());
     #[cfg(feature = "highs")]
     let pricing = games
         .select::<game::pricing::Pricer>(None)
         .map(|s| s.shared());
-    app.provide::<Loaders>(Node::new(
+    slots.provide::<Loaders>(Node::new(
         LOADER_ID,
         Loader::native(
             "黄铜混料",
@@ -88,8 +81,8 @@ pub fn install_with_games(app: &mut App, games: &Games) {
         )
         .with_revision(&["foundry/1", "oriented-ports/1"])
         .with_example("黄铜混料示例", include_str!("../fixtures/brass.json")),
-    ));
-    app.provide::<Editor>(Node::new(LOADER_ID, Editor::new(edit_project)));
+    ))?;
+    slots.provide::<Editor>(Node::new(LOADER_ID, Editor::new(edit_project)))
 }
 
 fn parse_project(input: &str) -> Result<Project, Failure> {

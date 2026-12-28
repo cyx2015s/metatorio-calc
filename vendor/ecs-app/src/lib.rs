@@ -73,17 +73,7 @@ impl App {
 
     /// Append one item to the named slot, preserving installation order.
     pub fn provide<S: Slot + ?Sized>(&mut self, provider: S::Item) {
-        let slot = self
-            .entries
-            .entry(TypeId::of::<S>())
-            .or_insert_with(|| Entry {
-                name: type_name::<S>(),
-                providers: Box::new(Vec::<S::Item>::new()),
-            });
-        slot.providers
-            .downcast_mut::<Vec<S::Item>>()
-            .unwrap()
-            .push(provider);
+        append::<S>(&mut self.entries, provider);
     }
 
     /// End installation and transfer ownership. No registry is needed at runtime.
@@ -117,6 +107,17 @@ impl App {
     }
 }
 
+fn append<S: Slot + ?Sized>(entries: &mut HashMap<TypeId, Entry>, provider: S::Item) {
+    let slot = entries.entry(TypeId::of::<S>()).or_insert_with(|| Entry {
+        name: type_name::<S>(),
+        providers: Box::new(Vec::<S::Item>::new()),
+    });
+    slot.providers
+        .downcast_mut::<Vec<S::Item>>()
+        .unwrap()
+        .push(provider);
+}
+
 struct Entry {
     name: &'static str,
     providers: Box<dyn Any>,
@@ -147,6 +148,17 @@ impl Slots<'_> {
         self.entries.values().map(|entry| entry.name)
     }
 
+    /// Bind a downstream provider after consuming its prerequisites. Entries
+    /// installed by the application keep their relative order. A slot cannot
+    /// be reopened after its owner has taken it, even when it was empty.
+    pub fn provide<S: Slot + ?Sized>(&mut self, provider: S::Item) -> Result<(), String> {
+        if self.claimed.contains(&TypeId::of::<S>()) {
+            return Err(format!("plugin slot already claimed: {}", type_name::<S>()));
+        }
+        append::<S>(self.entries, provider);
+        Ok(())
+    }
+
     /// Take all providers in installation order. An empty slot yields an empty list.
     /// Panics if a second owner tries to claim the same slot.
     #[track_caller]
@@ -175,6 +187,31 @@ mod tests {
     struct Empty;
     impl Slot for Empty {
         type Item = fn();
+    }
+
+    #[test]
+    fn late_binding_keeps_order_and_cannot_reopen_a_consumed_slot() {
+        struct Input;
+        struct Output;
+        impl Slot for Input {
+            type Item = usize;
+        }
+        impl Slot for Output {
+            type Item = usize;
+        }
+        let mut app = App::new();
+        app.provide::<Input>(3);
+        app.provide::<Output>(1);
+        app.try_finish(|slots| {
+            let n = slots.take::<Input>()[0];
+            slots.provide::<Output>(n * 2)?;
+            assert!(slots.provide::<Input>(1).is_err());
+            assert!(slots.take::<Empty>().is_empty());
+            assert!(slots.provide::<Empty>(|| {}).is_err());
+            assert_eq!(slots.take::<Output>(), [1, 6]);
+            Ok::<(), String>(())
+        })
+        .unwrap();
     }
 
     #[test]

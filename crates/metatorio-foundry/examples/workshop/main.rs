@@ -12,7 +12,6 @@ use metatorio_activity_io::{
 use metatorio_foundry::{
     Project,
     game::{self, Export},
-    install_with_games,
 };
 use metatorio_games::{Capability, Games, Preference};
 use std::error::Error;
@@ -46,9 +45,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             println!("{}", serde_json::to_string_pretty(machine)?);
         }
         (Export::GAME, Export::ID) => {
-            let mut app = App::new().add(loaders::install);
-            install_with_games(&mut app, &games);
-            let loaders = app.try_finish(Loaders::assemble)?;
+            let loaders = App::new().add(loaders::install).try_finish(|slots| {
+                games.bind_adapters(slots)?;
+                Loaders::assemble(slots)
+            })?;
             let result = loaders
                 .evaluate_with_export(game, ORDER.into(), Mode::Full(None), allow)
                 .map_err(|e| format!("{}: {}", e.code, e.message))?;

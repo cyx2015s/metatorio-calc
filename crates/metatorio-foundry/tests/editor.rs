@@ -14,7 +14,10 @@ fn app() -> Loaders {
     App::new()
         .add(install)
         .add(loaders::install)
-        .try_finish(Loaders::assemble)
+        .try_finish(|slots| {
+            metatorio_games::Games::assemble(slots)?.bind_adapters(slots)?;
+            Loaders::assemble(slots)
+        })
         .unwrap()
 }
 

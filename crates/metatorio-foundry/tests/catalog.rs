@@ -55,7 +55,10 @@ fn stdin_and_loader_share_the_native_compiler_and_assumptions() {
     let app = App::new()
         .add(install)
         .add(loaders::install)
-        .try_finish(Loaders::assemble)
+        .try_finish(|slots| {
+            metatorio_games::Games::assemble(slots)?.bind_adapters(slots)?;
+            Loaders::assemble(slots)
+        })
         .unwrap();
     let descriptors = app.descriptors();
     assert_eq!(
@@ -122,7 +125,10 @@ fn loader_selection_is_explicit_and_rereads_native_rules() {
     let app = App::new()
         .add(loaders::install)
         .add(install)
-        .try_finish(Loaders::assemble)
+        .try_finish(|slots| {
+            metatorio_games::Games::assemble(slots)?.bind_adapters(slots)?;
+            Loaders::assemble(slots)
+        })
         .unwrap();
     let error = |id, text: &str| {
         app.evaluate(id, text.into(), Mode::Full(None), true)
