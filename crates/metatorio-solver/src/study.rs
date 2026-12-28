@@ -8,7 +8,7 @@ pub use frontier::{Frontier, FrontierOptions, FrontierPoint};
 use crate::lp::{EditSession, LpSolution, ParsedRow, PreparedLp};
 use crate::lp_model::{ResolutionError as Error, Variable};
 use crate::matrix::Row;
-use crate::matrix::{Bounds, ColumnId, Matrix, RowId, Space};
+use crate::matrix::{Bounds, ColumnId, Matrix, RowId, Space, SparseRow};
 use crate::numerics::{LimitValue, Sum, scale_up};
 use std::borrow::Cow;
 /// A linear observable with the model's column numbering. Only the LP sees
@@ -262,6 +262,19 @@ impl Study {
         Ok(Metric::from_terms(
             self.base.space,
             self.base.collect_terms(terms)?,
+        ))
+    }
+
+    /// For streaming or fallible input, accumulate terms directly in the
+    /// compressed coordinate system of this study.
+    pub fn sparse_row(&self) -> SparseRow {
+        self.base.sparse_row()
+    }
+
+    pub fn metric_from_row(&self, row: SparseRow) -> Result<Metric, Error> {
+        Ok(Metric::from_terms(
+            self.base.space,
+            self.base.coalesce_row(row)?,
         ))
     }
 

@@ -4,11 +4,11 @@
 //! transactions and independent limits once. All columns, including late
 //! arrivals, go through the same projection as the seed.
 
-use crate::balance::BalanceModel;
+use crate::balance::{BalanceModel, TargetTerms};
 use metatorio_solver::lp_model::ResolutionError;
 use metatorio_solver::master::{Restricted, RowOptions, RowUnits};
 use metatorio_solver::matrix::{Bounds, RowId};
-use metatorio_solver::{AIndexMap, AIndexSet, IndexKey, Sparse as Flow};
+use metatorio_solver::{AIndexMap, AIndexSet, CompensatedSum, IndexKey, Sparse as Flow};
 
 /// An independent constraint on activities and external supplies. These rows
 /// never alias resource balances, conversion flows or target expressions.
@@ -50,6 +50,8 @@ where
         /// Signed prices in the declaration order of independent constraints.
         side_duals: Vec<f64>,
         num_cols: usize,
+        /// All nonzero primal columns, including external supplies and sinks.
+        nonzero_cols: usize,
         num_rows: usize,
     },
     Infeasible,
@@ -83,7 +85,7 @@ where
     /// 当 `!strict_sink` 时，若给定精确后向依赖锥 `useful_rows`，任何不在其中的物品
     /// 都不会在任何可行列中作为消耗项出现，其正系数盈余项可安全省略以消除退化死行。
     useful_rows: Option<AIndexSet<I>>,
-    targets_by_item: AIndexMap<I, Vec<(usize, f64)>>,
+    targets_by_item: TargetTerms<I>,
     item_to_row: AIndexMap<I, RowId>,
     target_rows: Vec<RowId>,
     side_rows: Vec<MasterLimit>,
@@ -134,7 +136,7 @@ where
             ));
         }
         let useful_rows = if data.strict_sink { None } else { useful_rows };
-        let targets_by_item = data.target_terms();
+        let targets_by_item = data.target_terms()?;
         // An indicator has no *implicit* balance. If the user explicitly
         // targets it, its coefficients still belong to the target expression.
         let mut unconstrained = data.unconstrained.clone();
@@ -258,7 +260,7 @@ where
         };
         for (item, &cost) in &data.sources {
             let mut terms = Vec::new();
-            master.project_item(item, 1., &mut terms);
+            master.project_item(item, 1., &mut terms)?;
             for (limit, side) in limits.iter().zip(&master.side_rows) {
                 if let Some(&c) = limit.supplies.get(item) {
                     terms.push((side.row, c));
@@ -270,7 +272,7 @@ where
         }
         for (item, &cost) in &data.sinks {
             let mut terms = Vec::new();
-            master.project_item(item, -1., &mut terms);
+            master.project_item(item, -1., &mut terms)?;
             master
                 .problem
                 .add_column(Bounds::NONNEGATIVE, cost, terms)?;
@@ -296,24 +298,38 @@ where
     }
 
     /// Return a required late balance if the current projection lacks it.
-    fn project_item(&self, item: &I, a: f64, terms: &mut Vec<(RowId, f64)>) -> Option<Bounds> {
+    fn project_item(
+        &self,
+        item: &I,
+        a: f64,
+        terms: &mut Vec<(RowId, f64)>,
+    ) -> Result<Option<Bounds>, ResolutionError> {
+        if !a.is_finite() {
+            return Err(ResolutionError::Other("non-finite production coefficient"));
+        }
         if a == 0. || self.unconstrained.contains(item) {
-            return None;
+            return Ok(None);
         }
         if let Some(weights) = self.targets_by_item.get(item) {
-            terms.extend(
-                weights
-                    .iter()
-                    .map(|&(idx, w)| (self.target_rows[idx], w * a)),
-            );
+            for &(idx, w) in weights {
+                let coefficient = w * a;
+                // Both factors are nonzero. Match SparseRow::add_scaled
+                // before the model can mistake an underflow for a true zero.
+                if !coefficient.is_finite() || coefficient == 0. {
+                    return Err(ResolutionError::Str(format!(
+                        "target {idx}: {w} × {a} outside floating point range"
+                    )));
+                }
+                terms.push((self.target_rows[idx], coefficient));
+            }
         } else if let Some(&row) = self.item_to_row.get(item) {
             terms.push((row, a));
         } else if self.strict_sink || self.exact_balance.contains(item) {
-            return Some(Bounds::fixed(0.));
+            return Ok(Some(Bounds::fixed(0.)));
         } else if a < 0. || self.useful_rows.as_ref().is_none_or(|u| u.contains(item)) {
-            return Some(Bounds::NONNEGATIVE);
+            return Ok(Some(Bounds::NONNEGATIVE));
         }
-        None
+        Ok(None)
     }
 
     fn append(
@@ -333,7 +349,7 @@ where
         let mut additions = Vec::new();
         let mut items = Vec::new();
         for (item, &a) in coefficients {
-            if let Some(b) = self.project_item(item, a, &mut terms) {
+            if let Some(b) = self.project_item(item, a, &mut terms)? {
                 additions.push((b, BALANCE, a));
                 items.push(item);
             }
@@ -368,6 +384,11 @@ where
 
     pub fn num_cols(&self) -> usize {
         self.problem.num_cols()
+    }
+
+    /// Admitted production columns in master order, excluding supplies and sinks.
+    pub fn flow_ids(&self) -> impl ExactSizeIterator<Item = &F> {
+        self.flow_ids.iter()
     }
 
     pub fn num_rows(&self) -> usize {
@@ -470,9 +491,10 @@ where
         Ok(MasterSolveState::Optimal {
             cost: point.cost,
             primal_flows,
-            effective_duals: self.extract_effective_duals(prices),
+            effective_duals: self.extract_effective_duals(prices)?,
             side_duals: self.side_duals(prices),
             num_cols: self.num_cols(),
+            nonzero_cols: point.primal().iter().filter(|&&x| x != 0.).count(),
             num_rows: self.num_rows(),
         })
     }
@@ -482,7 +504,7 @@ where
         let prices = repair.prices().as_slice();
         Ok(Phase1State {
             artificial_sum: repair.violation,
-            effective_duals: self.extract_effective_duals(prices),
+            effective_duals: self.extract_effective_duals(prices)?,
             side_duals: self.side_duals(prices),
         })
     }
@@ -494,7 +516,10 @@ where
             .collect()
     }
 
-    fn extract_effective_duals(&self, row_duals: &[f64]) -> AIndexMap<I, f64> {
+    fn extract_effective_duals(
+        &self,
+        row_duals: &[f64],
+    ) -> Result<AIndexMap<I, f64>, ResolutionError> {
         let mut effective: AIndexMap<I, f64> = AIndexMap::default();
         for (item, &row) in &self.item_to_row {
             let d = row_duals[row.index()];
@@ -507,14 +532,22 @@ where
             for &(idx, coef) in terms {
                 let dual = row_duals[self.target_rows[idx].index()];
                 if dual != 0.0 {
-                    *value.get_or_insert(0.0) += coef * dual;
+                    value
+                        .get_or_insert_with(CompensatedSum::default)
+                        .add(coef * dual);
                 }
             }
-            if let Some(value) = value {
+            if let Some(sum) = value {
+                let value = sum.value();
+                if !value.is_finite() {
+                    return Err(ResolutionError::Str(format!(
+                        "non-finite target price for {item:?}"
+                    )));
+                }
                 effective.insert(item.clone(), value);
             }
         }
-        effective
+        Ok(effective)
     }
 }
 

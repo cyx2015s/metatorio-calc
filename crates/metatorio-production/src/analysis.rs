@@ -1,9 +1,9 @@
 //! Post-optimal analysis of a production catalogue. Only this adapter knows
 //! that a signed row price can be a material value, a demand, or a budget.
-use crate::balance::{BalanceModel, FlowSpec, ProductionSolution, decode_solution};
+use crate::balance::{BalanceModel, FlowSpec, ProductionSolution, decode_solution, totals};
 use metatorio_solver::lp::{EditSession, LpSolution};
 use metatorio_solver::matrix::Row;
-use metatorio_solver::matrix::{ColumnId, RowId};
+use metatorio_solver::matrix::{ColumnId, ColumnRange, RowId};
 use metatorio_solver::study::Study;
 pub use metatorio_solver::study::{Frontier, FrontierOptions, FrontierPoint, Metric, metric_scale};
 use metatorio_solver::{AIndexMap, AIndexSet, Error, IndexKey, Sparse as Flow};
@@ -11,8 +11,8 @@ use metatorio_solver::{AIndexMap, AIndexSet, Error, IndexKey, Sparse as Flow};
 pub struct Model<I: IndexKey, R: IndexKey> {
     study: Study,
     data: BalanceModel<I, R>,
-    activities: AIndexMap<R, ColumnId>,
-    supplies: AIndexMap<I, ColumnId>,
+    activities: ColumnRange,
+    supplies: ColumnRange,
     balances: AIndexMap<I, RowId>,
     targets: Vec<RowId>,
 }
@@ -56,6 +56,10 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
         self.study.cost()
     }
 
+    fn activity_id(&self, key: &R) -> Option<ColumnId> {
+        self.activities.get(self.data.flows.get_index_of(key)?)
+    }
+
     /// Both kinds of columns are visited exactly once. The callback can
     /// cancel or reject an unknown unit before publishing a partial metric.
     pub fn try_metric<E>(
@@ -64,20 +68,25 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
         mut supply: impl FnMut(&I, f64) -> Result<f64, E>,
         invalid: impl FnOnce(Error) -> E,
     ) -> Result<Metric, E> {
-        let mut terms = Vec::new();
-        for (r, &id) in &self.activities {
-            let c = activity(r, &self.data.flows[r])?;
-            if c != 0. {
-                terms.push((id, c));
+        let mut row = self.study.sparse_row();
+        let flows = self
+            .data
+            .flows
+            .iter()
+            .zip(self.activities.iter())
+            .map(|((key, spec), id)| (id, activity(key, spec)));
+        let ports = self
+            .data
+            .sources
+            .iter()
+            .zip(self.supplies.iter())
+            .map(|((key, &price), id)| (id, supply(key, price)));
+        for (column, weight) in flows.chain(ports) {
+            if let Err(error) = row.add(column, weight?) {
+                return Err(invalid(error));
             }
         }
-        for (item, &id) in &self.supplies {
-            let c = supply(item, self.data.sources[item])?;
-            if c != 0. {
-                terms.push((id, c));
-            }
-        }
-        self.study.metric(terms).map_err(invalid)
+        self.study.metric_from_row(row).map_err(invalid)
     }
 
     pub fn metric(
@@ -93,32 +102,36 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
         bound: Row,
         coefficients: impl IntoIterator<Item = (R, f64)>,
     ) -> Result<Metric, Error> {
-        let mut terms = Vec::new();
+        let mut terms = self.study.sparse_row();
         let mut seen = AIndexSet::default();
         for (n, (key, w)) in coefficients.into_iter().enumerate() {
             if n.is_multiple_of(4096) {
                 metatorio_solver::control::check_cancelled().map_err(Error::Str)?;
             }
-            let &id = self
-                .activities
-                .get(&key)
+            let id = self
+                .activity_id(&key)
                 .ok_or_else(|| Error::Str(format!("约束引用了不存在的活动 {key:?}")))?;
-            if !seen.insert(id) {
+            if !seen.insert(id.index()) {
                 return Err(Error::Other("约束重复指定活动，请先合并权重"));
             }
-            terms.push((id, w));
+            terms.add(id, w)?;
         }
-        let metric = self.study.metric(terms)?;
+        let metric = self.study.metric_from_row(terms)?;
         self.study.constrain(&metric, bound, None)?;
         Ok(metric)
     }
 
     pub fn activities<'a>(&'a self, sol: &'a LpSolution) -> impl Iterator<Item = (&'a R, f64)> {
-        self.activities.iter().map(|(r, &v)| (r, sol.value(v)))
+        let values = self
+            .activities
+            .values(sol)
+            .expect("foreign production point");
+        self.data.flows.keys().zip(values.iter().copied())
     }
 
     pub fn supplies<'a>(&'a self, sol: &'a LpSolution) -> impl Iterator<Item = (&'a I, f64)> {
-        self.supplies.iter().map(|(r, &v)| (r, sol.value(v)))
+        let values = self.supplies.values(sol).expect("foreign production point");
+        self.data.sources.keys().zip(values.iter().copied())
     }
 
     pub fn binding<'a>(&'a self, sol: &'a LpSolution) -> impl Iterator<Item = &'a I> {
@@ -131,7 +144,13 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
     }
 
     pub fn decode(&self, sol: LpSolution) -> ProductionSolution<I, R> {
-        decode_solution(sol, &self.activities, &self.data.flows)
+        decode_solution(sol, self.activities, &self.data.flows).unwrap_or_else(|error| {
+            ProductionSolution::NotSolved {
+                no_provider: Vec::new(),
+                no_consumer: Vec::new(),
+                description: error.to_string(),
+            }
+        })
     }
     pub fn limit(
         &mut self,
@@ -150,9 +169,7 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
 
     fn pair_indices(&self, pairs: &[[R; 2]]) -> Result<Vec<[ColumnId; 2]>, Error> {
         let index = |key: &R| {
-            self.activities
-                .get(key)
-                .copied()
+            self.activity_id(key)
                 .ok_or_else(|| Error::Str(format!("互斥约束引用了不存在的活动 {key:?}")))
         };
         pairs
@@ -198,25 +215,33 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
 
     pub fn sensitivity(&self) -> Result<Sensitivity<I, R>, Error> {
         let s = self.study.sensitivity()?;
-        let mut prices: Flow<I> = self
+        let balances = self
             .balances
             .iter()
-            .map(|(k, &id)| (k.clone(), s.price(id).unwrap()))
-            .collect();
+            .map(|(k, &id)| (k, s.price(id).unwrap()));
         let targets: Vec<_> = self
             .targets
             .iter()
             .map(|&id| s.price(id).unwrap())
             .collect();
-        for (target, &price) in self.data.target.iter().zip(&targets) {
-            for (item, &weight) in &target.coefficients {
-                *prices.entry(item.clone()).or_default() += price * weight;
-            }
-        }
-        let reduced = self
-            .activities
+        let demand = self
+            .data
+            .target
             .iter()
-            .map(|(key, &id)| (key.clone(), s.reduced(id).unwrap()))
+            .zip(&targets)
+            .flat_map(|(target, &price)| {
+                target
+                    .coefficients
+                    .iter()
+                    .map(move |(key, &weight)| (key, price * weight))
+            });
+        let prices = totals(balances.chain(demand))?;
+        let reduced = self
+            .data
+            .flows
+            .keys()
+            .zip(self.activities.iter())
+            .map(|(key, id)| (key.clone(), s.reduced(id).unwrap()))
             .collect();
         let (solution, limits, dual_cost) = s.into_parts();
         Ok(Sensitivity {

@@ -1,7 +1,9 @@
 //! Production balances, target membership and external supplies.
 //! This adapter makes all boundary decisions before the numerical kernel runs.
-use metatorio_solver::matrix::{Bounds, ColumnId, Matrix, Parameters, RowId, SparseRow};
-use metatorio_solver::{AIndexMap, AIndexSet, IndexKey, Sparse as Flow};
+use metatorio_solver::matrix::{
+    Bounds, ColumnId, ColumnRange, Matrix, Parameters, RowId, SparseRow,
+};
+use metatorio_solver::{AIndexMap, AIndexSet, CompensatedSum, IndexKey, Sparse as Flow};
 use metatorio_solver::{Error, SolveReport};
 use std::time::Instant;
 
@@ -10,6 +12,8 @@ pub struct TargetSpec<I: IndexKey> {
     pub constant: f64,
     pub coefficients: Flow<I>,
 }
+
+pub(crate) type TargetTerms<I> = AIndexMap<I, Vec<(usize, f64)>>;
 
 #[derive(Debug, Clone)]
 pub struct FlowSpec<I: IndexKey> {
@@ -29,7 +33,7 @@ pub struct ProblemSize {
 #[derive(Debug)]
 pub struct PreparedTargets<I: IndexKey, R: IndexKey> {
     parameters: Parameters,
-    flow_vars: AIndexMap<R, ColumnId>,
+    flow_vars: ColumnRange,
     flows: AIndexMap<R, FlowSpec<I>>,
 }
 impl<I: IndexKey, R: IndexKey> PreparedTargets<I, R> {
@@ -40,31 +44,62 @@ impl<I: IndexKey, R: IndexKey> PreparedTargets<I, R> {
         session: &metatorio_solver::EditSession,
     ) -> Option<ProductionSolution<I, R>> {
         let point = self.parameters.solve(targets, Some(session)).ok()?;
-        Some(decode_solution(point, &self.flow_vars, &self.flows))
+        decode_solution(point, self.flow_vars, &self.flows).ok()
     }
+}
+
+/// Both primal flows and projected target prices may involve cancellation.
+/// Use the result map's insertion order as the only index into the sums.
+pub(crate) fn totals<'a, I: IndexKey>(
+    terms: impl IntoIterator<Item = (&'a I, f64)>,
+) -> Result<Flow<I>, Error> {
+    let mut out = Flow::default();
+    let mut sums = Vec::<CompensatedSum>::new();
+    for (key, value) in terms {
+        let i = out.get_index_of(key).unwrap_or_else(|| {
+            sums.push(CompensatedSum::default());
+            out.insert_full(key.clone(), 0.).0
+        });
+        sums[i].add(value);
+    }
+    for ((key, total), sum) in out.iter_mut().zip(sums) {
+        *total = sum.value();
+        if !total.is_finite() {
+            return Err(Error::Str(format!(
+                "non-finite production projection for {key:?}"
+            )));
+        }
+    }
+    Ok(out)
 }
 
 pub(crate) fn decode_solution<I: IndexKey, R: IndexKey>(
     sol: metatorio_solver::LpSolution,
-    flow_vars: &AIndexMap<R, ColumnId>,
+    flow_vars: ColumnRange,
     flows: &AIndexMap<R, FlowSpec<I>>,
-) -> ProductionSolution<I, R> {
-    let mut sum = Flow::default();
-    let mut prim = Flow::default();
-
-    for (id, &var) in flow_vars {
-        let x = sol.value(var);
-        prim.insert(id.clone(), x);
-        for (item, &coefficient) in &flows[id].coefficients {
-            *sum.entry(item.clone()).or_default() += coefficient * x;
-        }
-    }
-    ProductionSolution::Solved {
+) -> Result<ProductionSolution<I, R>, Error> {
+    let quantities = flow_vars
+        .values(&sol)
+        .filter(|values| values.len() == flows.len())
+        .ok_or(Error::Other(
+            "point does not belong to this production model",
+        ))?;
+    let prim = flows
+        .keys()
+        .cloned()
+        .zip(quantities.iter().copied())
+        .collect();
+    let sum = totals(flows.values().zip(quantities).flat_map(|(flow, &x)| {
+        flow.coefficients
+            .iter()
+            .map(move |(item, &c)| (item, c * x))
+    }))?;
+    Ok(ProductionSolution::Solved {
         prim,
         sum,
         cost: sol.cost,
         report: sol.report,
-    }
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -162,10 +197,10 @@ where
 }
 
 /// Application projection and the model compiled in one pass over the flows.
-pub(crate) struct Assembly<I, R> {
+pub(crate) struct Assembly<I> {
     pub matrix: Matrix,
-    pub flow_vars: AIndexMap<R, ColumnId>,
-    pub source_vars: AIndexMap<I, ColumnId>,
+    pub flow_vars: ColumnRange,
+    pub source_vars: ColumnRange,
     pub balances: AIndexMap<I, RowId>,
     pub targets: Vec<RowId>,
     pub no_providers: AIndexSet<I>,
@@ -285,31 +320,37 @@ where
 
     /// A target replaces the ordinary balance for each named item, including
     /// zero-weight members. Both LP assemblers must use the same membership.
-    pub(crate) fn target_terms(&self) -> AIndexMap<I, Vec<(usize, f64)>> {
-        let mut targets_by_item = AIndexMap::<I, Vec<(usize, f64)>>::default();
+    pub(crate) fn target_terms(&self) -> Result<TargetTerms<I>, Error> {
+        let mut targets_by_item = TargetTerms::default();
         for (index, target) in self.target.iter().enumerate() {
+            if !target.constant.is_finite() {
+                return Err(Error::Other("目标常量必须是有限数"));
+            }
             for (item, &coef) in &target.coefficients {
+                if !coef.is_finite() {
+                    return Err(Error::Other("目标权重必须是有限数"));
+                }
                 let terms = targets_by_item.entry(item.clone()).or_default();
                 if coef != 0.0 {
                     terms.push((index, coef));
                 }
             }
         }
-        targets_by_item
+        Ok(targets_by_item)
     }
 
     /// Project the production boundary into an ordinary sparse LP. Target
     /// membership declares an open port, independent of its algebraic weight.
     /// An indicator has no implicit balance. Unpriced missing inputs are a
     /// policy of the closed manual catalogue, never an LP presolve rule.
-    pub(crate) fn assemble(&self, phase: impl Fn(&str, usize)) -> Result<Assembly<I, R>, Error> {
-        let targets_by_item = self.target_terms();
+    pub(crate) fn assemble(&self, phase: impl Fn(&str, usize)) -> Result<Assembly<I>, Error> {
+        let targets_by_item = self.target_terms()?;
         let mut matrix = Matrix::new();
-        let mut flow_vars = AIndexMap::default();
-        let mut source_vars = AIndexMap::default();
         let mut rows = AIndexMap::<I, Balance>::default();
-        flow_vars.reserve(self.flows.len());
-        for (i, (key, spec)) in self.flows.iter().enumerate() {
+        // Each immutable input map already owns the key → position index.
+        // Build complete contiguous blocks in that same order, including
+        // fixed and zero-coefficient columns.
+        for (i, spec) in self.flows.values().enumerate() {
             if i.is_multiple_of(4096) {
                 metatorio_solver::control::check_cancelled().map_err(Error::Str)?;
             }
@@ -319,7 +360,6 @@ where
                 Some(v) => return Err(Error::Str(format!("无效的固定流值: {v}"))),
             };
             let column = matrix.column(bounds, spec.cost)?;
-            flow_vars.insert(key.clone(), column);
             for (item, &weight) in &spec.coefficients {
                 if weight == 0. {
                     continue;
@@ -333,14 +373,15 @@ where
                 }
             }
         }
+        let flow_vars = matrix.column_range(0..matrix.num_columns())?;
         phase("variables-ready", flow_vars.len());
         for (item, &cost) in &self.sources {
             let id = matrix.column(Bounds::NONNEGATIVE, cost)?;
-            source_vars.insert(item.clone(), id);
             rows.entry(item.clone())
                 .or_insert_with(|| Balance::new(&matrix))
                 .add(id, 1.)?;
         }
+        let source_vars = matrix.column_range(flow_vars.len()..matrix.num_columns())?;
         for (item, &cost) in &self.sinks {
             let id = matrix.column(Bounds::NONNEGATIVE, cost)?;
             rows.entry(item.clone())
@@ -351,14 +392,7 @@ where
         let mut no_providers = AIndexSet::default();
         let mut no_consumers = AIndexSet::default();
         let mut targets = Vec::with_capacity(self.target.len());
-        let mut expressions = Vec::with_capacity(self.target.len());
-        for target in &self.target {
-            if !target.constant.is_finite() || target.coefficients.values().any(|c| !c.is_finite())
-            {
-                return Err(Error::Other("目标常量和权重必须是有限数"));
-            }
-            expressions.push(matrix.sparse_row());
-        }
+        let mut expressions: Vec<_> = self.target.iter().map(|_| matrix.sparse_row()).collect();
         let mut balances = AIndexMap::default();
         for (item, row) in &rows {
             if !row.supply {
@@ -375,6 +409,14 @@ where
         );
         for (key, balance) in rows {
             if let Some(terms) = targets_by_item.get(&key) {
+                if let [(index, 1.)] = terms.as_slice()
+                    && self.target[*index].coefficients.len() == 1
+                {
+                    // A simple target is the balance itself. Only composite
+                    // or overlapping targets need an additional weighted row.
+                    expressions[*index] = balance.row;
+                    continue;
+                }
                 for &(index, weight) in terms {
                     expressions[index].add_scaled(&balance.row, weight)?;
                 }
@@ -432,18 +474,6 @@ where
         if let Some(slot) = prepared.as_deref_mut() {
             *slot = None;
         }
-        if self.flows.is_empty() && self.sources.is_empty() {
-            let (mut missing, mut excess) = (AIndexSet::default(), AIndexSet::default());
-            self.disconnected_targets(|_| false, &mut missing, &mut excess);
-            return ProductionSolution::NotSolved {
-                no_provider: missing.into_iter().collect(),
-                no_consumer: excess
-                    .into_iter()
-                    .filter(|i| !self.sinks.contains_key(i))
-                    .collect(),
-                description: "没有可用的配方".to_string(),
-            };
-        }
         if self.target.is_empty() {
             return ProductionSolution::NotSolved {
                 no_provider: vec![],
@@ -495,9 +525,8 @@ where
         } else {
             matrix.solve_for_edit(self.solver, session)
         };
-        match solution {
-            Ok(sol) => {
-                let result = decode_solution(sol, &flow_vars, &self.flows);
+        match solution.and_then(|sol| decode_solution(sol, flow_vars, &self.flows)) {
+            Ok(result) => {
                 if let (Some(slot), Some(parameters)) = (prepared, template) {
                     *slot = Some(PreparedTargets {
                         parameters,
@@ -1060,9 +1089,15 @@ mod tests {
             .with_strict_source(true);
         let built = data.assemble(|_, _| {}).unwrap();
         assert_eq!(
-            built.flow_vars.keys().copied().collect::<Vec<_>>(),
-            ["smelt", "miner", "react"]
+            built
+                .flow_vars
+                .iter()
+                .zip(data.flows.keys())
+                .map(|(column, &key)| (column.index(), key))
+                .collect::<Vec<_>>(),
+            [(0, "smelt"), (1, "miner"), (2, "react")]
         );
+        assert_eq!(built.source_vars.get(0).unwrap().index(), 3);
         assert_eq!(
             built.no_providers.into_iter().collect::<Vec<_>>(),
             ["uranium"]

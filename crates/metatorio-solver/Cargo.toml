@@ -10,7 +10,7 @@ specta = ["dep:specta"]
 default = ["all-lp"]
 all-lp = ["clarabel", "highs", "microlp", "soplex"]
 clarabel = ["dep:good_lp", "good_lp/clarabel", "dep:clarabel"]
-highs = ["dep:good_lp", "good_lp/highs", "dep:highs", "dep:highs-sys"]
+highs = ["dep:good_lp", "good_lp/highs", "dep:highs", "dep:highs-sys", "dep:log"]
 microlp = ["dep:good_lp", "good_lp/microlp"]
 soplex = ["dep:soplex-rs"]
 
@@ -22,7 +22,7 @@ good_lp = { version = "1.15", default-features = false, optional = true }
 # certificate through the ordinary solution interface.
 clarabel = { version = "0.11", optional = true }
 indexmap = { version = "2", features = ["rayon", "serde"] }
-log = "0.4"
+log = { version = "0.4", optional = true }
 rayon = "1"
 serde = { version = "1", features = ["derive"] }
 schemars = "1"

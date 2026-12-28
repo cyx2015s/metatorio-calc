@@ -37,6 +37,47 @@ fn same_width_is_not_the_same_coordinate_system() {
 }
 
 #[test]
+fn captured_column_ranges_keep_their_origin_and_extent_when_the_table_grows() {
+    let mut model = Matrix::new();
+    let _ = model.column(B::fixed(7.), 1.).unwrap();
+    let x = model.column(B::fixed(2.), 2.).unwrap();
+    let selected = model.column_range(1..2).unwrap();
+    let empty = model.column_range(2..2).unwrap();
+    assert!(model.column_range(2..x.index()).is_err());
+    assert!(model.column_range(1..3).is_err());
+    let y = model.column(B::fixed(3.), 3.).unwrap();
+    assert!(empty.is_empty());
+    assert_eq!(selected.get(0), Some(x));
+    assert_eq!(selected.get(1), None);
+    assert_eq!(selected.get(usize::MAX), None);
+    assert_eq!(selected.iter().collect::<Vec<_>>(), [x]);
+    let mut other = Matrix::new();
+    for _ in 0..3 {
+        other.column(B::fixed(2.), 1.).unwrap();
+    }
+    let foreign = other.sparse_row();
+    let point = other.solve(LpSolver::default()).unwrap();
+    assert_eq!(selected.values(&point), None);
+    assert_eq!(empty.values(&point), None);
+    let study = Study::new(model, LpSolver::default()).unwrap();
+    assert!(study.metric_from_row(foreign).is_err());
+    let mut row = study.sparse_row();
+    let terms = [(y, 1.), (x, 1e16), (x, 1.), (x, -1e16)];
+    for (id, value) in terms {
+        row.add(id, value).unwrap();
+    }
+    let point = study.solve(None).unwrap();
+    near(selected.values(&point).unwrap()[0], 2.);
+    assert!(empty.values(&point).unwrap().is_empty());
+    let metric = study.metric_from_row(row).unwrap();
+    near(metric.value(&point), 5.);
+    near(
+        metric.value(&point),
+        study.metric(terms).unwrap().value(&point),
+    );
+}
+
+#[test]
 fn bounded_column_price_includes_its_upper_endpoint() {
     for solver in backends() {
         let mut m = Matrix::new();

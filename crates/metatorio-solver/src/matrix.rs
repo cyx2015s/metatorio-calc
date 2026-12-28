@@ -134,6 +134,43 @@ impl ColumnId {
     }
 }
 
+/// A contiguous block of columns in one model. Store this once alongside
+/// an ordered input table instead of copying every key into a second index.
+/// Later columns appended to the model never extend an existing block.
+#[derive(Clone, Copy, Debug)]
+pub struct ColumnRange {
+    space: Space,
+    start: usize,
+    end: usize,
+}
+
+impl ColumnRange {
+    pub fn len(self) -> usize {
+        self.end - self.start
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.start == self.end
+    }
+
+    /// Offset relative to the beginning of the block.
+    pub fn get(self, offset: usize) -> Option<ColumnId> {
+        (offset < self.len()).then(|| self.space.column(self.start + offset))
+    }
+
+    pub fn iter(self) -> impl ExactSizeIterator<Item = ColumnId> {
+        (self.start..self.end).map(move |i| self.space.column(i))
+    }
+
+    /// Check ownership even for a block containing no columns.
+    pub fn values(self, point: &LpSolution) -> Option<&[f64]> {
+        if point.space != self.space {
+            return None;
+        }
+        point.values.get(self.start..self.end)
+    }
+}
+
 use crate::lp::{EditSession, LpSolution, ParsedRow, PreparedLp};
 use crate::lp_solver::LpSolver;
 use crate::numerics::Sum;
@@ -254,6 +291,17 @@ impl Matrix {
 
     pub fn column_bounds(&self, id: ColumnId) -> Result<Bounds, Error> {
         Ok(self.defs[self.check_column(id)?])
+    }
+
+    pub fn column_range(&self, indices: std::ops::Range<usize>) -> Result<ColumnRange, Error> {
+        if indices.start > indices.end || indices.end > self.num_columns() {
+            return Err(Error::Other("column range outside the model"));
+        }
+        Ok(ColumnRange {
+            space: self.space,
+            start: indices.start,
+            end: indices.end,
+        })
     }
 
     /// Repeated coordinates add algebraically. Reject foreign coordinates
@@ -454,12 +502,16 @@ impl Matrix {
         }
     }
 
-    pub fn submit(&mut self, bounds: Bounds, row: SparseRow) -> Result<RowId, Error> {
-        bounds.validate()?;
+    pub(crate) fn coalesce_row(&self, row: SparseRow) -> Result<Vec<(usize, f64)>, Error> {
         if row.space != self.space || row.terms.iter().any(|&(j, _)| j >= self.defs.len()) {
             return Err(Error::Other("LP row belongs to a different model"));
         }
-        Ok(self.push_row(bounds, coalesce(row.terms)?))
+        coalesce(row.terms)
+    }
+
+    pub fn submit(&mut self, bounds: Bounds, row: SparseRow) -> Result<RowId, Error> {
+        bounds.validate()?;
+        Ok(self.push_row(bounds, self.coalesce_row(row)?))
     }
 
     /// Freeze a closed problem and select the exact equalities to vary.
