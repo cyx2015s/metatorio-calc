@@ -74,7 +74,7 @@ pub fn validate_message(store: &PrototypeStore, message: &AppMessage) -> Result<
     }
 }
 
-fn validate_location(
+pub(crate) fn validate_location(
     store: &PrototypeStore,
     location: &metatorio_core::Location,
 ) -> Result<(), RuntimeError> {
@@ -204,11 +204,28 @@ fn validate_universe(
         }
         UniverseAction::SetMechanicLocation { location, .. } => validate_location(store, location),
         UniverseAction::AddRocketExport { location, item }
-        | UniverseAction::AddOrbitalDrop { location, item } => {
-            validate_location(store, location)?;
-            require_id(store, PrototypeGroup::Item, "物品", item)
-        }
+        | UniverseAction::AddOrbitalDrop { location, item } => cargo(Some(store), location, item),
     }
+}
+
+pub(crate) fn cargo(
+    store: Option<&PrototypeStore>,
+    location: &metatorio_core::Location,
+    item: &IdWithQuality,
+) -> Result<(), RuntimeError> {
+    if item.id.is_empty() {
+        return Err(RuntimeError::InvalidValue("物品不能为空".into()));
+    }
+    if !matches!(location, metatorio_core::Location::Planet(_)) {
+        return Err(RuntimeError::InvalidValue(
+            "轨道货运的地点必须是星球".into(),
+        ));
+    }
+    if let Some(store) = store {
+        validate_location(store, location)?;
+        require_id(store, PrototypeGroup::Item, "物品", item)?;
+    }
+    Ok(())
 }
 
 fn missing(kind: &str, name: &str) -> RuntimeError {

@@ -65,17 +65,23 @@ impl<M, F: FlowKey> Contents<'_, M, F> {
         }
         for (i, row) in self.mechanics.iter().enumerate() {
             let Some(row) = local(row) else { continue };
-            let parts = row.components();
-            if let Some(&Some(heat)) = parts.heat {
-                validate_finite("heat_temperature", heat).map_err(|e| at("mechanics", i, e))?;
-            }
-            if let Some(config) = parts.modules {
-                for (j, tower) in config.beacons.iter().enumerate() {
-                    validate_finite("share", tower.share)
-                        .map_err(|e| at("mechanics", i, at("beacons", j, e)))?;
-                }
-            }
+            check_numbers(row.components()).map_err(|e| at("mechanics", i, e))?;
         }
         Ok(())
     }
+}
+
+pub(in crate::state::world) fn check_numbers(
+    parts: metatorio_core::mechanic::MechanicComponents<'_>,
+) -> Result<(), RuntimeError> {
+    if let Some(&Some(heat)) = parts.heat {
+        validate_finite("heat_temperature", heat)?;
+    }
+    if let Some(config) = parts.modules {
+        for (i, tower) in config.beacons.iter().enumerate() {
+            validate_finite("share", tower.share)
+                .map_err(|e| RuntimeError::InvalidValue(format!("beacons[{i}]：{e}")))?;
+        }
+    }
+    Ok(())
 }

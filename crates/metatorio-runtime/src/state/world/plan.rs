@@ -52,6 +52,24 @@ impl RuntimeState {
 }
 
 impl<'a> ReadRow<'a> {
+    // An explicit Rust proposal can carry non-JSON numbers or a transport
+    // that the normal editor would reject. Inspect only new or reactivated
+    // rows, before publishing the branch. Retained legacy drafts stay intact.
+    fn check_proposal(self, store: &PrototypeStore) -> Result<(), RuntimeError> {
+        match self.content {
+            ReadContent::Local(row) => {
+                rows::check_numbers(row)?;
+                if let Some(location) = self.location {
+                    crate::validate::validate_location(store, location)?;
+                }
+                crate::validate::configured_components(store, self.id, row)
+            }
+            ReadContent::RocketExport(item) | ReadContent::OrbitalDrop(item) => {
+                crate::validate::cargo(Some(store), self.location.expect("cargo site"), item)
+            }
+        }
+    }
+
     pub(super) fn matches_located(self, m: &LocatedMechanic) -> bool {
         match (m, self.content) {
             (LocatedMechanic::Local(m), ReadContent::Local(row)) => {
@@ -124,11 +142,9 @@ fn select<M: Configuration>(
         if disabled.is_empty() {
             return Selection::Keep;
         }
-        // An exact ordinary replacement can re-enable drafts in place.
-        // Located drafts and partial matches keep their old semantics.
-        if scope.factory_environment().is_some()
-            && disabled.iter().all(|&i| reserve(scope.row(i)).is_some())
-        {
+        // The same multiset in a different proposal order can reuse every
+        // entity. Located matches already include the site and freight role.
+        if disabled.iter().all(|&i| reserve(scope.row(i)).is_some()) {
             return Selection::Enable(disabled);
         }
     }
@@ -152,7 +168,7 @@ impl Edit<'_> {
             |store, m| crate::validate::check_profile_row(store, None, m),
             |m, r| r.local() == Some(m.components()),
         )?;
-        self.publish_rows(project, target, plan, selection, |id, mechanic| {
+        self.publish_rows(project, target, store, plan, selection, |id, mechanic| {
             MechanicEntry {
                 id,
                 mechanic,
@@ -177,7 +193,7 @@ impl Edit<'_> {
             |store, m| crate::validate::check_located_profile_row(store, None, m),
             |m, r| r.matches_located(m),
         )?;
-        self.publish_rows(project, target, plan, selection, |id, mechanic| {
+        self.publish_rows(project, target, store, plan, selection, |id, mechanic| {
             UniverseMechanicEntry {
                 id,
                 mechanic,
@@ -211,6 +227,7 @@ impl Edit<'_> {
         &mut self,
         project: ProjectId,
         target: AnalysisScope,
+        store: &PrototypeStore,
         plan: Vec<M>,
         selection: Selection,
         make: impl Fn(MechanicId, M) -> E,
@@ -222,6 +239,12 @@ impl Edit<'_> {
             Selection::Enable(indices) => {
                 if let [i] = indices.as_slice() {
                     self.row = Some((project, target, row::Row::Mechanic(*i)));
+                }
+                {
+                    let read = read::row_reader(self.ecs());
+                    for &i in &indices {
+                        read(order::<MechanicId>(self.ecs(), owner)[i]).check_proposal(store)?;
+                    }
                 }
                 let w = &mut self.world.w;
                 for i in indices {
@@ -249,6 +272,13 @@ impl Edit<'_> {
             Selection::Replace(selected) => {
                 result.created = self.replace_selected(owner, plan, selected, make);
                 result.changed = true;
+            }
+        }
+        if !result.created.is_empty() {
+            let read = read::row_reader(self.ecs());
+            for &id in &result.created {
+                let (_, row) = lookup(self.ecs(), owner, id).expect("newly installed row");
+                read(row).check_proposal(store)?;
             }
         }
         if result.changed {

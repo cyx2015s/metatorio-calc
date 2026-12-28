@@ -8,7 +8,8 @@ const NETWORK: AnalysisScope = AnalysisScope::Universe(UniverseId(7));
 fn annotated(preserve: bool) -> RuntimeState {
     let hot = json!({"type":"generator","temperature":500});
     let cold = json!({"type":"generator","temperature":165});
-    let route = json!({"type":"orbital-drop","location":{"kind":"planet","name":"nauvis"}});
+    let route = json!({"type":"orbital-drop","location":{"kind":"planet","name":"nauvis"},
+        "item":{"id":"ore","quality":"normal"}});
     let mut state = RuntimeState::new(serde_json::from_value(json!({
         "projects":[{"id":P,"planning":{"preserve_existing_mechanics":preserve},
             "factories":[{"id":F,"strict_source":true,"mechanics":[
@@ -16,7 +17,7 @@ fn annotated(preserve: bool) -> RuntimeState {
                 {"id":4,"mechanic":hot}, {"id":5,"enabled":false,"mechanic":{"type":"solar"}}
             ]}],
             "universes":[{"id":7,"strict_source":true,"mechanics":[
-                {"id":3,"mechanic":{"type":"rocket-export","location":route["location"]}},
+                {"id":3,"mechanic":{"type":"rocket-export","location":route["location"],"item":route["item"]}},
                 {"id":3,"mechanic":route}, {"id":4,"mechanic":route},
                 {"id":5,"enabled":false,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":hot}}
             ]}]
@@ -42,7 +43,13 @@ fn annotated(preserve: bool) -> RuntimeState {
 fn mount(state: RuntimeState) -> Runtime {
     let mut runtime = Runtime::new();
     runtime.replace_workspace(state).unwrap();
-    runtime.install_context("game".into(), PrototypeStore::load(&json!({})).unwrap());
+    runtime.install_context(
+        "game".into(),
+        PrototypeStore::load(&json!({
+            "planet":{"nauvis":{}},"item":{"ore":{"stack_size":50,"weight":2000}}
+        }))
+        .unwrap(),
+    );
     runtime.set_active_context(Some("game".into()));
     runtime
 }
@@ -205,32 +212,30 @@ fn append_keeps_disabled_drafts_and_creates_each_missing_configuration_once() {
 }
 
 #[test]
-fn an_exact_ordinary_plan_reactivates_in_place_even_if_requested_in_reverse() {
-    let mut runtime = mount(annotated(false));
-    let pin = runtime.state().read_snapshot();
-    let changed = apply(&mut runtime, LOCAL, &[3, 2, 1, 0]);
-    assert!(changed.changed && changed.created.mechanics.is_empty());
-    let rows = runtime.state().read_scope(P, LOCAL).unwrap();
-    let before = pin.scope(P, LOCAL).unwrap();
-    for i in 0..4 {
-        assert_eq!(before.row_entity(i), rows.row_entity(i));
-        assert!(rows.row(i).enabled);
+fn an_exact_plan_reactivates_in_place_even_if_requested_in_reverse() {
+    for target in [LOCAL, NETWORK] {
+        let mut runtime = mount(annotated(false));
+        let pin = runtime.state().read_snapshot();
+        let changed = apply(&mut runtime, target, &[3, 2, 1, 0]);
+        assert!(changed.changed && changed.created.mechanics.is_empty());
+        let rows = runtime.state().read_scope(P, target).unwrap();
+        let before = pin.scope(P, target).unwrap();
+        for i in 0..4 {
+            assert_eq!(before.row_entity(i), rows.row_entity(i));
+            assert!(rows.row(i).enabled);
+        }
+        assert!(!before.row(3).enabled);
+        check(
+            runtime.state(),
+            target,
+            &[Some(0), Some(1), Some(2), Some(3)],
+        );
     }
-    assert!(!before.row(3).enabled);
-    check(
-        runtime.state(),
-        LOCAL,
-        &[Some(0), Some(1), Some(2), Some(3)],
-    );
 }
 
 // Straight-line reference independent of buckets, generation stamps and
 // ECS lookups. Label 2 is a second occurrence of physical configuration 1.
-fn reference(
-    target: AnalysisScope,
-    preserve: bool,
-    request: &[usize],
-) -> Vec<(Option<usize>, usize, bool)> {
+fn reference(preserve: bool, request: &[usize]) -> Vec<(Option<usize>, usize, bool)> {
     let mut rows = vec![
         (Some(0), 0, true),
         (Some(1), 1, true),
@@ -249,13 +254,11 @@ fn reference(
         }
         return rows;
     }
-    if target == LOCAL {
-        let mut sorted = wanted.clone();
-        sorted.sort_unstable();
-        if sorted == [0, 1, 1, 3] {
-            rows[3].2 = true;
-            return rows;
-        }
+    let mut sorted = wanted.clone();
+    sorted.sort_unstable();
+    if sorted == [0, 1, 1, 3] {
+        rows[3].2 = true;
+        return rows;
     }
     wanted
         .into_iter()
@@ -282,7 +285,7 @@ fn writeback_matches_independent_fifo_selection_across_short_plans() {
                     runtime.replace_workspace(base.clone()).unwrap();
                     let before = runtime.state().read_snapshot();
                     let old = before.scope(P, target).unwrap();
-                    let expected = reference(target, preserve, &request);
+                    let expected = reference(preserve, &request);
                     let receipt = apply(&mut runtime, target, &request);
                     let rows = runtime.state().read_scope(P, target).unwrap();
                     assert_eq!(rows.len(), expected.len());

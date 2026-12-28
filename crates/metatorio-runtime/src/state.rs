@@ -824,17 +824,11 @@ impl Edit<'_> {
                 None,
             ),
         };
-        if let LocatedMechanic::RocketExport(route) | LocatedMechanic::OrbitalDrop(route) =
-            &mechanic
+        if store.is_none()
+            && let LocatedMechanic::RocketExport(route) | LocatedMechanic::OrbitalDrop(route) =
+                &mechanic
         {
-            if route.item.id.is_empty() {
-                return Err(RuntimeError::InvalidValue("物品不能为空".to_string()));
-            }
-            if !matches!(route.location, Location::Planet(_)) {
-                return Err(RuntimeError::InvalidValue(
-                    "轨道货运的地点必须是星球".to_string(),
-                ));
-            }
+            crate::validate::cargo(None, &route.location, &route.item)?;
         }
         let entry = crate::UniverseMechanicEntry {
             id: self.allocate_id(),

@@ -4,6 +4,7 @@ use super::*;
 mod numerical;
 use crate::solve::{FactoryFrame, ProductionFrame, UniverseFrame};
 mod persisted;
+pub(super) use persisted::check_numbers;
 mod transfer;
 use crate::document::{FactoryDocument, UniverseDocument, UniverseMechanicEntry};
 use crate::document::{FrozenRows, MechanicRows};
