@@ -551,7 +551,6 @@ pub const DEFAULT_IGNORED_TYPES: &[&str] = &[
     "SpiderLegTriggerEffect",
     "SpiderTorsoGraphicsSet",
     "SpiderVehicleGraphicsSet",
-    "SpoilToTriggerResult",
     "Sprite",
     "Sprite16Way",
     "Sprite4Way",
@@ -1237,6 +1236,8 @@ pub const DEFAULT_FIELD_RULES: &[FieldRule] = &[
     skip!("FluidPrototype", "gas_temperature"),
     skip!("ItemGroup", "order_in_recipe"),
     skip!("ItemPrototype", "random_tint_color"),
+    // 只关心是否声明。触发器不能用线性物料列表示，旧转储中的内部字段仍不解析。
+    skip!("SpoilToTriggerResult", "items_per_trigger"),
     skip!("ItemWithLabelPrototype", "default_label_color"),
     skip!("SpaceLocationPrototype", "parked_platforms_orientation"),
     skip!("PlanetPrototype", "map_seed_offset"),

@@ -14,24 +14,39 @@ pub(crate) fn conversion_input(
     kind: Kind,
     record: PrototypeRecord<'_>,
 ) -> Result<(), &'static str> {
-    let item = || record.component::<ItemComponent>().ok_or("缺少物品原型");
-    let fluid = || record.component::<FluidComponent>().ok_or("缺少流体原型");
     match kind {
-        Kind::Spoil if item()?.spoil_ticks.unwrap_or(0) == 0 => Err("没有有效的变质时间"),
-        Kind::Plant if item()?.plant_result.as_deref().is_none_or(str::is_empty) => {
+        Kind::VirtualScience => record
+            .component::<SciencePack>()
+            .map(|_| ())
+            .ok_or("不是实验室或科技使用的科研包"),
+        Kind::FluidFuel | Kind::FluidHeat => {
+            fluid_conversion_input(kind, record.component().ok_or("缺少流体原型")?)
+        }
+        _ => item_conversion_input(kind, record.component().ok_or("缺少物品原型")?),
+    }
+}
+
+pub(crate) fn item_conversion_input(kind: Kind, item: &ItemComponent) -> Result<(), &'static str> {
+    match kind {
+        Kind::Spoil if item.spoil_ticks.unwrap_or(0) == 0 => Err("没有有效的变质时间"),
+        Kind::Plant if item.plant_result.as_deref().is_none_or(str::is_empty) => {
             Err("不是可种植的种子")
         }
-        Kind::ItemFuel
-            if item()?.fuel_value().amount <= 0. || item()?.fuel_categories.is_empty() =>
-        {
+        Kind::ItemFuel if item.fuel_value().amount <= 0. || item.fuel_categories.is_empty() => {
             Err("需要正热值和燃料类别")
         }
-        Kind::ItemLaunch if item()?.rocket_launch_products.is_empty() => Err("没有火箭发射产物"),
-        Kind::VirtualScience if record.component::<SciencePack>().is_none() => {
-            Err("不是实验室或科技使用的科研包")
-        }
-        Kind::FluidFuel if fluid()?.fuel_value().amount <= 0. => Err("没有正热值"),
-        Kind::FluidHeat if fluid()?.heat_capacity().amount <= 0. => Err("没有正比热容"),
+        Kind::ItemLaunch if item.rocket_launch_products.is_empty() => Err("没有火箭发射产物"),
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn fluid_conversion_input(
+    kind: Kind,
+    fluid: &FluidComponent,
+) -> Result<(), &'static str> {
+    match kind {
+        Kind::FluidFuel => metatorio_core::energy::fluid_fuel_grades(fluid).map(drop),
+        Kind::FluidHeat => metatorio_core::energy::fluid_heat_grades(fluid).map(drop),
         _ => Ok(()),
     }
 }

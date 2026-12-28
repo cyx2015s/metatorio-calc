@@ -62,7 +62,7 @@ impl<'a> ReadRow<'a> {
                 if let Some(location) = self.location {
                     crate::validate::validate_location(store, location)?;
                 }
-                crate::validate::configured_components(store, self.id, row)
+                crate::validate::proposed_components(store, self.id, row)
             }
             ReadContent::RocketExport(item) | ReadContent::OrbitalDrop(item) => {
                 crate::validate::cargo(Some(store), self.location.expect("cargo site"), item)

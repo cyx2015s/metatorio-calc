@@ -893,6 +893,14 @@ pub(crate) use quote_index::{RecipeIndex, RecipeValues};
 
 // ── 简单机制（无机器/插件） ───────────────────────────────────────
 
+/// The fixed list owns this grade. Additional converters are bound to
+/// observed physical outlets below it. Never round a fractional limit up.
+fn heat_converter_maximum(fluid: &FluidComponent) -> Option<i32> {
+    metatorio_core::energy::fluid_heat_grades(fluid)
+        .ok()
+        .map(|[_, high]| high)
+}
+
 pub(crate) fn enumerate_simple(
     store: &PrototypeStore,
     ctx: &Context,
@@ -900,6 +908,9 @@ pub(crate) fn enumerate_simple(
     environment: &SurfaceEnvironment,
     out: &mut Vec<Mechanic>,
 ) {
+    use crate::MechanicKind as Kind;
+    use crate::prototype::{conversion_input, fluid_conversion_input, item_conversion_input};
+
     let quality_range = options.quality_limit + 1;
     let ground = environment.allows_ground();
     // 发射产物依赖可用的发射井，不能仅凭物品存在 rocket_launch_products 就枚举。
@@ -915,13 +926,16 @@ pub(crate) fn enumerate_simple(
         let Some(item) = record.component::<ItemComponent>() else {
             continue;
         };
-        let has_spoil = item.spoil_result.as_deref().is_some_and(|r| !r.is_empty());
-        let has_plant = item.plant_result.as_deref().is_some_and(|r| !r.is_empty());
-        let has_fuel = item.fuel_value().amount > 0.0;
+        // Natural expiry without a product is a real sink. A trigger can
+        // create entities or run scripts. Keep the old manual material-only
+        // row available, but never select such disposal automatically.
+        let has_spoil = item_conversion_input(Kind::Spoil, item).is_ok()
+            && item.spoil_to_trigger_result.is_none()
+            && item.spoil_result.as_deref() != Some("");
+        let has_plant = item_conversion_input(Kind::Plant, item).is_ok();
+        let has_fuel = item_conversion_input(Kind::ItemFuel, item).is_ok();
         let has_launch = !item.rocket_launch_products.is_empty();
-        let has_science = record
-            .component::<metatorio_data::store::SciencePack>()
-            .is_some();
+        let has_science = conversion_input(Kind::VirtualScience, record).is_ok();
         if !has_spoil && !has_plant && !has_fuel && !has_launch && !has_science {
             continue;
         }
@@ -972,7 +986,7 @@ pub(crate) fn enumerate_simple(
     }
     // 流体燃料 / 流体热
     for (name, fluid) in store.matching_fluids(None) {
-        if fluid.fuel_value().amount > 0.0 {
+        if fluid_conversion_input(Kind::FluidFuel, fluid).is_ok() {
             // 燃料只看热值、与温度无关 → 每个热值流体只需**一个**候选
             // （展开时用覆盖整个可行温度区间的变量，温度交给温度转换去挑）。
             out.push(Mechanic::FluidFuel(metatorio_core::FluidFuelMechanic {
@@ -980,11 +994,10 @@ pub(crate) fn enumerate_simple(
             }));
         }
         // 保留最高温档。外供和当地可生产的其他档位由 fluids::bind 补齐。
-        let temperature = fluid.max_temperature.unwrap_or(fluid.default_temperature);
-        if temperature > fluid.default_temperature {
+        if let Some(temperature) = heat_converter_maximum(fluid) {
             out.push(Mechanic::FluidHeat(metatorio_core::FluidHeatMechanic {
                 fluid: name.to_owned(),
-                temperature: Some(temperature as i32),
+                temperature: Some(temperature),
             }));
         }
     }

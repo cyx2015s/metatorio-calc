@@ -1258,19 +1258,15 @@ fn expand_reactor(mechanic: &ReactorMechanic, ctx: &Context) -> Option<Flow> {
 /// FluidFuelInstance::as_flow 的语义，去掉其 ×60 时间刻度）。
 fn expand_fluid_fuel(mechanic: &FluidFuelMechanic, ctx: &Context) -> Option<Flow> {
     let fluid = fluid_record(ctx, &mechanic.fluid)?;
+    let temperature = crate::energy::fluid_fuel_grades(fluid).ok()?;
     let fuel_value = fluid.fuel_value().amount;
-    if fuel_value <= 0.0 {
-        return None;
-    }
-    // 燃料只看热值、与温度**无关**：用一个覆盖整个可行温度区间的变量，
-    // 具体温度交给辅助的温度转换去挑（与燃料型发电机同一范式）。
     let mut temp = TempFlow::new();
-    add_fluid_interval(
-        &mut temp,
-        &mechanic.fluid,
-        -1.0,
-        fluid.default_temperature,
-        fluid.max_temperature(),
+    temp.add(
+        DualVar::Fluid {
+            name: mechanic.fluid.clone(),
+            temperature,
+        },
+        -1.,
     );
     temp.add(
         DualVar::FluidFuel {
@@ -1287,21 +1283,25 @@ fn expand_fluid_fuel(mechanic: &FluidFuelMechanic, ctx: &Context) -> Option<Flow
 /// 的语义，去掉其 ×60 时间刻度；温度不高于默认温度时不产热）。
 fn expand_fluid_heat(mechanic: &FluidHeatMechanic, ctx: &Context) -> Option<Flow> {
     let fluid = fluid_record(ctx, &mechanic.fluid)?;
-    let temperature = mechanic
-        .temperature
-        .map(f64::from)
-        .unwrap_or(fluid.default_temperature);
-    if temperature <= fluid.default_temperature {
+    let temperature = mechanic.temperature?;
+    let [lo, hi] = crate::energy::fluid_heat_grades(fluid).ok()?;
+    if !(lo..=hi).contains(&temperature) {
         return None;
     }
     let heat_capacity = fluid.heat_capacity().amount;
     let mut temp = TempFlow::new();
-    add_fluid_interval(&mut temp, &mechanic.fluid, -1.0, temperature, temperature);
+    temp.add(
+        DualVar::Fluid {
+            name: mechanic.fluid.clone(),
+            temperature: [temperature; 2],
+        },
+        -1.,
+    );
     temp.add(
         DualVar::FluidHeat {
             filter: mechanic.fluid.clone(),
         },
-        heat_capacity * (temperature - fluid.default_temperature),
+        heat_capacity * (f64::from(temperature) - fluid.default_temperature),
     );
     Some(temp.into_flow())
 }

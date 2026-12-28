@@ -306,6 +306,34 @@ pub fn configured_machine(
     configured_components(store, id, row.components())
 }
 
+fn conversion_selection(
+    row: metatorio_core::mechanic::MechanicComponents<'_>,
+) -> Option<(PrototypeGroup, &'static str, &str)> {
+    use crate::MechanicKind as Kind;
+    if let Some(item) = row.item.filter(|item| !item.id.is_empty()) {
+        return Some((PrototypeGroup::Item, "物品", &item.id));
+    }
+    if matches!(row.kind, Kind::FluidHeat | Kind::FluidFuel)
+        && let Some(name) = row.fluid.filter(|s| !s.is_empty())
+    {
+        return Some((PrototypeGroup::Fluid, "流体", name));
+    }
+    None
+}
+
+/// Publishing a new selection also requires the selected name to exist.
+/// Old, unrelated rows may still refer to missing mods.
+pub(crate) fn proposed_components(
+    store: &PrototypeStore,
+    id: MechanicId,
+    row: metatorio_core::mechanic::MechanicComponents<'_>,
+) -> Result<(), RuntimeError> {
+    if let Some((group, label, name)) = conversion_selection(row) {
+        require(store, group, label, name)?;
+    }
+    configured_components(store, id, row)
+}
+
 pub(crate) fn configured_components(
     store: &PrototypeStore,
     id: MechanicId,
@@ -313,6 +341,15 @@ pub(crate) fn configured_components(
 ) -> Result<(), RuntimeError> {
     profile::check_refs(store, id, row.references())?;
     category::check(store, id, row)?;
+    if let Some((group, label, name)) = conversion_selection(row)
+        && let Some(record) = store.get(group, name)
+        && let Err(reason) = crate::prototype::conversion_input(row.kind, record)
+    {
+        return Err(RuntimeError::InvalidValue(format!(
+            "机制 {} 的{label} {name} {reason}",
+            id.0
+        )));
+    }
     if let Some(fluid) = row.fluid {
         check_inlet(store, id, row, fluid)?;
     }
@@ -362,6 +399,32 @@ fn inlet_filter<'a>(
     inlet.filter.as_deref().filter(|name| !name.is_empty())
 }
 
+pub(crate) fn check_heat_grade(
+    store: &PrototypeStore,
+    id: MechanicId,
+    name: &str,
+    temperature: Option<i32>,
+) -> Result<(), RuntimeError> {
+    let Some(t) = temperature else {
+        return Ok(());
+    };
+    let Some(fluid) = store
+        .get(PrototypeGroup::Fluid, name)
+        .and_then(|p| p.component::<metatorio_data::FluidComponent>())
+    else {
+        return Ok(());
+    };
+    let [lo, hi] = metatorio_core::energy::fluid_heat_grades(fluid)
+        .map_err(|e| RuntimeError::InvalidValue(format!("机制 {} 的流体 {name} {e}", id.0)))?;
+    if !(lo..=hi).contains(&t) {
+        return Err(RuntimeError::InvalidValue(format!(
+            "机制 {} 的流体 {name} 不能在 {t}℃ 提热，温度应在 {lo} 至 {hi}℃ 之间",
+            id.0
+        )));
+    }
+    Ok(())
+}
+
 // Expansion uses the device's fixed inlet before the row's chosen fluid.
 // A machine-only edit may leave a repairable draft. Do not overwrite it.
 pub(crate) fn check_inlet(
@@ -370,6 +433,9 @@ pub(crate) fn check_inlet(
     row: metatorio_core::mechanic::MechanicComponents<'_>,
     fluid: &str,
 ) -> Result<(), RuntimeError> {
+    if row.kind == crate::MechanicKind::FluidHeat {
+        return check_heat_grade(store, id, fluid, row.input.copied().flatten());
+    }
     if !fluid.is_empty()
         && let Some(required) = inlet_filter(store, row)
         && required != fluid

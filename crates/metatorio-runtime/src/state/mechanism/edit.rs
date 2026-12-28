@@ -88,6 +88,14 @@ impl Production<'_> {
                 fields
                     .input
                     .ok_or(RuntimeError::InvalidOperation("该机制不支持输入温度"))?;
+                if let Some(store) = self.store {
+                    let row = self.local()?;
+                    if row.kind == metatorio_core::mechanic::MechanicKind::FluidHeat
+                        && let Some(fluid) = row.fluid
+                    {
+                        crate::validate::check_heat_grade(store, self.id, fluid, t)?;
+                    }
+                }
                 self.set(InputTemperature(t))
             }
             TemperatureEdit::Output(t) => {

@@ -45,7 +45,7 @@ impl LocalInputs<'_> {
                 .is_some_and(|points| points.contains(&t))
                 && let Some(f) = fluid_record(ctx, name)
                 && f64::from(t) > f.default_temperature
-                && t < f.max_temperature() as i32
+                && heat_converter_maximum(f).is_some_and(|high| t < high)
             {
                 missing.push((name.to_owned(), t));
             }
@@ -102,12 +102,12 @@ impl LocalInputs<'_> {
             let Some(f) = fluid_record(ctx, &name) else {
                 continue;
             };
+            let Some(high) = heat_converter_maximum(f) else {
+                continue;
+            };
             for point in points {
                 // The fixed list already contains the maximum point.
-                if f64::from(point) > f.default_temperature
-                    && point < f.max_temperature() as i32
-                    && f.heat_capacity().amount > 0.
-                {
+                if f64::from(point) > f.default_temperature && point < high {
                     let converter = Mechanic::FluidHeat(FluidHeatMechanic {
                         fluid: name.clone(),
                         temperature: Some(point),

@@ -1,0 +1,344 @@
+//! Automatic columns and Rust proposals must agree with an explicit conversion edit.
+#![cfg(feature = "highs")]
+
+use metatorio_core::{
+    FluidFuelMechanic, FluidHeatMechanic, IdWithQuality, ItemFuelMechanic, LocalLocatedMechanic,
+    LocatedMechanic, Location, Mechanic, PlantMechanic, SpoilMechanic, VirtualScienceMechanic,
+};
+use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::{
+    AppMessage, FactoryId, MechanicAction, MechanicId, ProjectId, Runtime, ScopeAction,
+    SolveStatus, UniverseId, UniverseSolveStatus,
+    analysis::AnalysisScope::{Factory, Universe},
+    column_gen::{solve_autoplan_column_gen, solve_universe_autoplan_column_gen},
+    solve::factory_candidates,
+};
+use serde_json::json;
+
+const P: ProjectId = ProjectId(1);
+const F: FactoryId = FactoryId(2);
+const U: UniverseId = UniverseId(2);
+
+fn runtime() -> Runtime {
+    // A press makes two short-lived byproducts per target. The byproducts
+    // disappear in one second. No tile disposal or exports are available.
+    let mut dump = json!({
+        "quality":{"normal":{"level":0}},
+        "planet":{"here":{}},
+        "item":{
+            "ore":{},"part":{},
+            "fade":{"spoil_ticks":60,"stack_size":60},
+            "rot":{"spoil_ticks":120,"spoil_result":"ore"},
+            "egg":{"spoil_ticks":60,"spoil_to_trigger_result":{
+                "items_per_trigger":1,"trigger":{"type":"direct","action_delivery":{
+                    "type":"instant","source_effects":[{"type":"create-entity","entity_name":"enemy"}]}}
+            }},
+            "mod-egg":{"spoil_ticks":60,"spoil_to_trigger_result":{
+                "items_per_trigger":"opaque","trigger":[{"unknown":"script"}]
+            }},
+            "empty-trigger":{"spoil_ticks":60,"spoil_to_trigger_result":{}},
+            "inert":{"fuel_value":"1MJ"},
+            "fuel":{"fuel_value":"1MJ","fuel_categories":["chemical"]}
+        },
+        "fluid":{
+            "water":{"default_temperature":15,"max_temperature":100,"heat_capacity":"200J"},
+            "oil":{"default_temperature":15,"max_temperature":100,"heat_capacity":"0J","fuel_value":"1MJ"},
+            "thin":{"fuel_value":"1MJ","default_temperature":15.2,"max_temperature":15.9,"heat_capacity":"200J"},
+            "cold":{"default_temperature":-10,"max_temperature":-5.5,"heat_capacity":"200J"}
+        },
+        "recipe":{"part":{"enabled":true,"energy_required":1,
+            "ingredients":[{"type":"item","name":"ore","amount":1}],
+            "results":[{"type":"item","name":"part","amount":1},{"type":"item","name":"fade","amount":2}]
+        }},
+        "assembling-machine":{"press":{"crafting_speed":1,"crafting_categories":["crafting"],
+            "collision_box":[[0,0],[1,1]],"energy_usage":"0W","energy_source":{"type":"void"}
+        }}
+    });
+    // All items in this catalog can be delivered from orbit.
+    for item in dump["item"].as_object_mut().unwrap().values_mut() {
+        item.as_object_mut()
+            .unwrap()
+            .entry("stack_size")
+            .or_insert(json!(1));
+    }
+    let store = PrototypeStore::load(&dump).unwrap();
+    let here = Location::planet("here");
+    let ore = json!({"Item":["ore","normal"]});
+    let part = json!({"Item":["part","normal"]});
+    let mut rt = Runtime::from_document(serde_json::from_value(json!({"projects":[{
+        "id":P,"context_id":"game","settings":{"all_accessible":true},
+        "planning":{"preserve_existing_mechanics":false},
+        "factories":[{"id":F,"strict_sink":true,"strict_source":true,"settings":{"planet":"here"},
+            "external_inputs":[{"id":4,"flow":ore,"penalty":2}],
+            "targets":[{"id":5,"flow":part,"amount":1}]}],
+        "universes":[{"id":U,"strict_sink":true,"strict_source":true,
+            "external_inputs":[{"id":6,"flow":{"location":here,"flow":ore},"penalty":2}],
+            "targets":[{"id":7,"flow":{"location":here,"flow":part},"amount":1}]}]
+    }]})).unwrap()).unwrap();
+    rt.install_context("game".into(), store);
+    rt
+}
+
+fn spoil(id: &str) -> Mechanic {
+    Mechanic::Spoil(SpoilMechanic { item: id.into() })
+}
+
+fn heat(fluid: &str, temperature: i32) -> Mechanic {
+    Mechanic::FluidHeat(FluidHeatMechanic {
+        fluid: fluid.into(),
+        temperature: Some(temperature),
+    })
+}
+
+fn item_fuel(item: &str) -> Mechanic {
+    Mechanic::ItemFuel(ItemFuelMechanic { item: item.into() })
+}
+
+fn local(mechanic: Mechanic) -> LocatedMechanic {
+    LocatedMechanic::Local(LocalLocatedMechanic {
+        location: Location::planet("here"),
+        mechanic,
+    })
+}
+
+#[test]
+fn a_mixed_rust_proposal_cannot_bypass_conversion_eligibility() {
+    let mut rt = runtime();
+    let f = rt.solve_snapshot_inputs(P, F).unwrap();
+    let u = rt.universe_snapshot_inputs(P, U).unwrap();
+    let before = rt.state().read_snapshot();
+    let history = rt.state().history_status();
+    for (bad, name) in [
+        (item_fuel("inert"), "inert"),
+        (item_fuel("gone"), "gone"),
+        (item_fuel("part"), "part"),
+        (spoil("part"), "part"),
+        (
+            Mechanic::Plant(PlantMechanic {
+                seed: "part".into(),
+            }),
+            "part",
+        ),
+        (
+            Mechanic::VirtualScience(VirtualScienceMechanic {
+                item: IdWithQuality::new("part", "normal"),
+            }),
+            "part",
+        ),
+        (
+            Mechanic::FluidFuel(FluidFuelMechanic {
+                fluid: "water".into(),
+            }),
+            "water",
+        ),
+        (heat("oil", 100), "oil"),
+        (heat("cold", -5), "cold"),
+        (
+            Mechanic::FluidFuel(FluidFuelMechanic {
+                fluid: "thin".into(),
+            }),
+            "thin",
+        ),
+    ] {
+        let rows = vec![item_fuel("fuel"), bad];
+        let err = f.publish(&mut rt, rows.clone()).unwrap_err().to_string();
+        assert!(err.contains(name), "{err}");
+        let err = u
+            .publish(&mut rt, rows.into_iter().map(local).collect())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(name), "{err}");
+        assert!(before.is_current(rt.state()));
+        assert_eq!(history, rt.state().history_status());
+    }
+}
+
+#[test]
+fn automatic_conversions_require_an_effective_input_and_a_representable_grade() {
+    let rt = runtime();
+    let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    assert!(rows.contains(&item_fuel("fuel")));
+    assert!(!rows.contains(&item_fuel("inert")));
+    assert!(rows.contains(&heat("water", 100)));
+    assert!(rows.contains(&heat("cold", -6)));
+    assert!(!rows.contains(&Mechanic::FluidFuel(FluidFuelMechanic {
+        fluid: "thin".into()
+    })));
+    assert!(!rows.iter().any(|m| matches!(m, Mechanic::FluidHeat(h)
+        if h.fluid == "oil" || h.fluid == "thin" || h.fluid == "cold" && h.temperature == Some(-5))));
+    assert!(rows.contains(&Mechanic::FluidFuel(FluidFuelMechanic {
+        fluid: "oil".into()
+    })));
+}
+
+#[test]
+fn heat_edits_and_previews_share_the_grade_check_before_commit() {
+    let mut rt = runtime();
+    let f = rt.solve_snapshot_inputs(P, F).unwrap();
+    f.publish(&mut rt, vec![heat("cold", -6)]).unwrap();
+    let store = rt.context_store(P).unwrap().clone();
+    let before = rt.state().read_snapshot();
+    let scope = Factory(F);
+    let view = before.scope(P, scope).unwrap();
+    let id = view.rows().next().unwrap().id;
+    let set = |action| {
+        AppMessage::edit(
+            P,
+            scope,
+            ScopeAction::Mechanic {
+                mechanic: id,
+                action,
+            },
+        )
+    };
+    let grade =
+        |value| MechanicAction::SetTemperature(metatorio_runtime::TemperatureEdit::Input(value));
+    for action in [
+        grade(Some(-11)),
+        grade(Some(-5)),
+        MechanicAction::SetFluid("water".into()),
+    ] {
+        assert!(view.preview_local_edit(&store, id, action.clone()).is_err());
+        assert!(rt.dispatch(set(action)).is_err());
+        assert!(before.is_current(rt.state()));
+    }
+    rt.dispatch(set(grade(None))).unwrap();
+    rt.dispatch(set(MechanicAction::SetFluid("water".into())))
+        .unwrap();
+    rt.dispatch(set(grade(Some(100)))).unwrap();
+}
+
+#[test]
+fn natural_expiry_is_a_sink_but_triggers_are_not_automatic_waste_disposal() {
+    let mut rt = runtime();
+    let f = rt.solve_snapshot_inputs(P, F).unwrap();
+    let rows = factory_candidates(&f).unwrap();
+    assert!(rows.contains(&spoil("rot")));
+    for name in ["egg", "mod-egg", "empty-trigger"] {
+        assert!(!rows.contains(&spoil(name)), "trigger on {name} was lost");
+    }
+    assert!(rows.contains(&spoil("fade")));
+    // The historical manual converter only models material consumption.
+    // Explicit rows remain editable, including an unconfigured draft.
+    f.publish(
+        &mut rt,
+        vec![spoil("egg"), Mechanic::ItemFuel(Default::default())],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_catalog_change_reports_only_active_conflicts_and_allows_repair() {
+    let store = runtime().context_store(P).unwrap().clone();
+    let mut rt = Runtime::from_document(
+        serde_json::from_value(json!({"projects":[{
+            "id":P,"context_id":"game","planning":{"preserve_existing_mechanics":false},
+            "factories":[{"id":F,"mechanics":[
+                {"id":10,"mechanic":item_fuel("part")},
+                {"id":11,"mechanic":item_fuel("inert"),"enabled":false},
+                {"id":12,"mechanic":item_fuel("missing-mod")},
+                {"id":13,"mechanic":item_fuel("")}
+            ]}],
+            "universes":[{"id":U,"mechanics":[
+                {"id":20,"mechanic":local(item_fuel("part"))},
+                {"id":21,"mechanic":local(item_fuel("inert")),"enabled":false},
+                {"id":22,"mechanic":local(item_fuel("missing-mod"))},
+                {"id":23,"mechanic":local(item_fuel(""))}
+            ]}]
+        }]}))
+        .unwrap(),
+    )
+    .unwrap();
+    rt.install_context("game".into(), store.clone());
+    let before = rt.state().read_snapshot();
+    assert!(
+        rt.solve_factory(P, F)
+            .unwrap_err()
+            .to_string()
+            .contains("part")
+    );
+    assert!(
+        rt.solve_universe(P, U)
+            .unwrap_err()
+            .to_string()
+            .contains("part")
+    );
+    let f = rt.solve_snapshot_inputs(P, F).unwrap();
+    let u = rt.universe_snapshot_inputs(P, U).unwrap();
+    let view = u.preview();
+    assert!(
+        view.mechanics[0]
+            .error
+            .as_ref()
+            .is_some_and(|e| e.contains("part"))
+    );
+    assert!(view.mechanics[0].flows.is_empty());
+    // Reactivating an exact match is a new decision even when its ECS row
+    // and all the attached metadata can be retained.
+    assert!(f.publish(&mut rt, vec![item_fuel("inert")]).is_err());
+    assert!(u.publish(&mut rt, vec![local(item_fuel("inert"))]).is_err());
+    assert!(before.is_current(rt.state()));
+    for (scope, id) in [(Factory(F), MechanicId(10)), (Universe(U), MechanicId(20))] {
+        let issues = |rt: &Runtime| {
+            rt.machine_review_snapshot(P, scope)
+                .unwrap()
+                .inspect()
+                .unwrap()
+                .issues
+        };
+        assert_eq!(issues(&rt).len(), 1);
+        assert_eq!(issues(&rt)[0].mechanic, id);
+        let action = MechanicAction::SetItem("fuel".into());
+        let saved = rt.state().read_snapshot();
+        let old = saved.scope(P, scope).unwrap();
+        let preview = old.preview_local_edit(&store, id, action.clone()).unwrap();
+        assert!(preview.issues.is_empty());
+        rt.dispatch(AppMessage::edit(
+            P,
+            scope,
+            ScopeAction::Mechanic {
+                mechanic: id,
+                action,
+            },
+        ))
+        .unwrap();
+        assert!(issues(&rt).is_empty());
+        assert_eq!(
+            rt.state().read_scope(P, scope).unwrap().row_entity(0),
+            old.row_entity(0)
+        );
+        rt.undo().unwrap();
+        assert_eq!(issues(&rt)[0].mechanic, id);
+        rt.redo().unwrap();
+        assert!(issues(&rt).is_empty());
+    }
+    assert!(rt.solve_factory(P, F).is_ok());
+    assert!(rt.solve_universe(P, U).is_ok());
+}
+
+#[test]
+fn both_column_masters_use_natural_expiry_and_the_saved_rows_replay() {
+    let mut rt = runtime();
+    let f = rt.solve_snapshot_inputs(P, F).unwrap();
+    let u = rt.universe_snapshot_inputs(P, U).unwrap();
+    // One purchase at 2, a 1x1 press and two disappearing items per second
+    // costing (60 ticks / stack of 60) / 16 each.
+    let expected = 2. + 1. + 2. / 16.;
+    let (rows, cost, _) = solve_autoplan_column_gen(&f, |_, _| {}).unwrap();
+    assert!(rows.contains(&spoil("fade")));
+    assert!((cost - expected).abs() < 1e-7, "{cost}");
+    let (located, cost, _) = solve_universe_autoplan_column_gen(&u, |_, _| {}).unwrap();
+    assert!(located.contains(&local(spoil("fade"))));
+    assert!((cost - expected).abs() < 1e-7, "{cost}");
+    f.publish(&mut rt, rows).unwrap();
+    let SolveStatus::Solved { cost, .. } = rt.solve_factory(P, F).unwrap().status else {
+        panic!("ordinary plan did not replay")
+    };
+    assert!((cost - expected).abs() < 1e-7, "{cost}");
+    let u = rt.universe_snapshot_inputs(P, U).unwrap();
+    u.publish(&mut rt, located).unwrap();
+    let UniverseSolveStatus::Solved { cost, .. } = rt.solve_universe(P, U).unwrap().status else {
+        panic!("located plan did not replay")
+    };
+    assert!((cost - expected).abs() < 1e-7, "{cost}");
+}

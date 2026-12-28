@@ -217,3 +217,54 @@ fn vitamelange_extract_recovers_one_catalyst_outside_the_productivity_bonus() {
         -10. * rate,
     );
 }
+
+#[test]
+fn conversion_ports_only_accept_physical_integer_grades() {
+    use metatorio_core::mechanic::{FluidFuelMechanic, FluidHeatMechanic};
+    let data = load(json!({
+        "fluid": {
+            "cold":{"default_temperature":-10.9,"max_temperature":-5.5,"fuel_value":"1MJ","heat_capacity":"3J"},
+            "thin":{"default_temperature":15.2,"max_temperature":15.9,"fuel_value":"1MJ"},
+            "flat":{"default_temperature":1,"max_temperature":10,"heat_capacity":"0J"}
+        }
+    }));
+    let game = GameState::default();
+    let ctx = Context::new(&data, &game);
+    let fuel = |name: &str| Mechanic::FluidFuel(FluidFuelMechanic { fluid: name.into() });
+    let heat = |name: &str| {
+        Mechanic::FluidHeat(FluidHeatMechanic {
+            fluid: name.into(),
+            temperature: Some(-5),
+        })
+    };
+    let valid = fuel("cold");
+    let too_warm = heat("cold");
+    let empty = fuel("thin");
+    let no_heat = Mechanic::FluidHeat(FluidHeatMechanic {
+        fluid: "flat".into(),
+        temperature: Some(10),
+    });
+    let result = expand(
+        [
+            ("fuel", &valid),
+            ("hot", &too_warm),
+            ("gap", &empty),
+            ("flat", &no_heat),
+        ],
+        &ctx,
+    );
+    let valid = &result
+        .variables
+        .iter()
+        .find(|v| v.config == "fuel")
+        .unwrap()
+        .flow;
+    assert_eq!(
+        valid.get(&DualVar::Fluid {
+            name: "cold".into(),
+            temperature: [-10, -6]
+        }),
+        Some(&-1.)
+    );
+    assert_eq!(result.len(), 1);
+}

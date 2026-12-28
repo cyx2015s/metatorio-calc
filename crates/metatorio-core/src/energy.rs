@@ -91,6 +91,30 @@ pub fn integer_temperature_range([lo, hi]: [f64; 2]) -> Option<[i32; 2]> {
     (lo <= hi).then_some([lo as i32, hi as i32])
 }
 
+/// The named conversion rows use exactly the same integer temperature
+/// domain as a physical inlet. A fuel can be burnt at its default grade.
+pub fn fluid_fuel_grades(fluid: &FluidComponent) -> Result<[i32; 2], &'static str> {
+    let energy = fluid.fuel_value().amount;
+    if energy <= 0. || !energy.is_finite() {
+        return Err("没有有效的正热值");
+    }
+    integer_temperature_range(fluid.input_bounds(None, None)).ok_or("没有可用的整数燃料温度")
+}
+
+/// Extracting sensible heat requires a temperature *above* the default.
+pub fn fluid_heat_grades(fluid: &FluidComponent) -> Result<[i32; 2], &'static str> {
+    let cap = fluid.heat_capacity().amount;
+    if cap <= 0. || !cap.is_finite() {
+        return Err("没有有效的正比热容");
+    }
+    let empty = "没有高于默认温度的可用整数温度";
+    let [mut lo, hi] = integer_temperature_range(fluid.input_bounds(None, None)).ok_or(empty)?;
+    if f64::from(lo) <= fluid.default_temperature {
+        lo = lo.checked_add(1).ok_or(empty)?;
+    }
+    (lo <= hi).then_some([lo, hi]).ok_or(empty)
+}
+
 /// Admissible input temperatures of a fluid power source. Burning uses the
 /// entire interval. Drawing sensible heat also needs a point above the fluid's
 /// default temperature. Keep the admission rule common to planning and replay.
