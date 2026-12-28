@@ -237,9 +237,9 @@ class RuntimeStore {
   private fileOpenQueue: Promise<unknown> = Promise.resolve();
   private nativeOpenTask: Promise<void> | null = null;
   private nativeOpenPending = false;
-  /** 正在求解/自动规划的 (project, factory)；null = 空闲。按工厂区分，避免
-   *  切换工厂时误判"当前在算"而锁死按钮。 */
-  solving = $state<{ project: ProjectId; factory: FactoryId } | null>(null);
+  // A solve event can belong to MCP or a coalesced read. Only the local
+  // dispatch receipt can retire its own request, including on hidden tabs.
+  private readonly factoryRequests = new SvelteMap<string, { project: ProjectId; notified: boolean }>();
   /** 本地请求从提交跟踪到回执，事件也能显示由 MCP 发起的规划。
    *  普通工厂和宇宙工厂可能同号，后台重算不占用规划按钮。 */
   private readonly localPlans = new SvelteMap<string, symbol>();
@@ -389,23 +389,28 @@ class RuntimeStore {
     }));
     onSolveResult(result => this.withSolveSession(result.session, () => {
       const key = `${result.project}:${result.factory}`;
-      if (result.revision < (this.factorySignatures.get(key)?.since ?? 0)) return;
+      const version = this.factorySignatures.get(key);
+      if (!version || result.revision < version.since) return;
       if (!this.currentGame(result)) return;
       this.solveCache.set(key, result);
+      const request = this.factoryRequests.get(key);
+      if (request) request.notified = true;
       if (this.selectedUniverseId == null && this.selectedProjectId === result.project && this.selectedFactoryId === result.factory) {
         this.solve = result;
         this.solveError = null;
         this.solveDiagnostic = null;
       }
-      if (this.solving?.project === result.project && this.solving?.factory === result.factory) this.solving = null;
     }));
     onSolveError(message => this.withSolveSession(message.session, () => {
       if ((message.context_generation ?? undefined) !== this.contextGenerations.get(message.project)) return;
       if (message.project !== this.selectedProjectId || message.factory !== this.selectedFactoryId || this.selectedUniverseId != null) return;
-      if (message.revision < (this.factorySignatures.get(`${message.project}:${message.factory}`)?.since ?? 0)) return;
+      const key = `${message.project}:${message.factory}`;
+      const version = this.factorySignatures.get(key);
+      if (!version || message.revision < version.since) return;
+      const request = this.factoryRequests.get(key);
+      if (request) request.notified = true;
       this.solveDiagnostic = diagnosticFrom(message);
       this.solveError = this.solveDiagnostic.message;
-      this.solving = null;
     }));
     onContextsChanged(() => {
       // An unrelated game can be activated while an editor is pinned.
@@ -596,6 +601,9 @@ class RuntimeStore {
     const previousProject = this.selectedProjectId;
     const previousFactory = this.selectedFactoryId;
     this.document = shared;
+    for (const key of this.factoryRequests.keys()) {
+      if (!afterFactory.has(key)) this.factoryRequests.delete(key);
+    }
     for (const key of this.solveCache.keys()) {
       if (beforeFactory.get(key) !== afterFactory.get(key)) this.solveCache.delete(key);
     }
@@ -841,7 +849,7 @@ class RuntimeStore {
     const projects = new Set([...old.keys(), ...next.keys()]);
     if (newSession) {
       this.workspace++;
-      this.solving = null;
+      this.factoryRequests.clear();
       this.selectedMechanic = null;
       this.solveCache.clear();
       this.universeSolveCache.clear();
@@ -856,7 +864,11 @@ class RuntimeStore {
       if (!newSession && next.get(project) === old.get(project)) continue;
       for (const [key, result] of this.solveCache) if (result.project === project) this.solveCache.delete(key);
       for (const [key, result] of this.universeSolveCache) if (result.project === project) this.universeSolveCache.delete(key);
-      if (old.has(project) && this.solving?.project === project) this.solving = null;
+      if (old.has(project)) {
+        for (const [key, request] of this.factoryRequests) {
+          if (request.project === project) this.factoryRequests.delete(key);
+        }
+      }
       if (this.selectedProjectId !== project) continue;
       this.solve = null;
       this.solveError = this.solveDiagnostic = null;
@@ -1541,8 +1553,7 @@ class RuntimeStore {
 
   /** 当前选中 (project, factory) 是否正在求解/自动规划（按工厂区分忙状态）。 */
   get isSolvingCurrent(): boolean {
-    const s = this.solving;
-    return !!s && s.project === this.selectedProjectId && s.factory === this.selectedFactoryId;
+    return this.factoryRequests.has(this.selectedPlanKey);
   }
 
   /** 切换后恢复该工厂的缓存求解结果；无缓存则自动重新求解。 */
@@ -1561,7 +1572,7 @@ class RuntimeStore {
       this.solve = null;
       this.solveError = null;
       this.solveDiagnostic = null;
-      if (this.solving?.project === project && this.solving?.factory === factory) return;
+      if (this.isSolvingCurrent) return;
       this.recompute().catch(() => {});
     }
   }
@@ -1912,15 +1923,17 @@ class RuntimeStore {
     const game = this.contextGenerations.get(project);
     const version = this.analysisVersion(owner);
     const universe = kind === "universe";
+    const key = planKey(project, factory);
+    const request = { project, notified: false };
     if (universe) {
       this.universeOperationVersion++;
       this.universeSolveGeneration++;
       this.universeSolving = false;
       this.universeSolveError = this.universeSolveDiagnostic = null;
     } else {
-      this.solving = { project, factory };
+      this.factoryRequests.set(key, request);
     }
-    const request = universe ? this.universeOperationVersion : this.solving;
+    const operation = this.universeOperationVersion;
     try {
       const expected = solve === "auto-plan" ? this.captureEdit(project) : undefined;
       await this.send(scopeMessage(owner, { solve }), expected);
@@ -1932,18 +1945,19 @@ class RuntimeStore {
       const current = this.selectedProjectId === project && game === this.contextGenerations.get(project)
         && version != null && version === this.analysisVersion(owner);
       if (universe) {
-        if (request === this.universeOperationVersion && current && this.selectedUniverseId === factory) {
+        if (operation === this.universeOperationVersion && current && this.selectedUniverseId === factory) {
           this.universeSolveDiagnostic = diagnosticFrom(error);
           this.universeSolveError = this.universeSolveDiagnostic.message;
         }
-      } else if (request === this.solving) {
-        this.solving = null;
+      } else if (this.factoryRequests.get(key) === request && !request.notified) {
         if (current && this.selectedFactoryId === factory && this.selectedUniverseId == null) {
           this.solveDiagnostic = diagnosticFrom(error);
           this.solveError = this.solveDiagnostic.message;
         }
       }
       throw error;
+    } finally {
+      if (!universe && this.factoryRequests.get(key) === request) this.factoryRequests.delete(key);
     }
   }
 

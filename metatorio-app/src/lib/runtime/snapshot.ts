@@ -1,10 +1,48 @@
 import type { DocumentSync_Serialize as DocumentSync } from './bindings';
 import type { AppDocument, DualVar, FactoryDocument, LocatedDualVar, UniverseDocument } from './types';
 
+// Only these lists have a World identity. An ID belongs to one parent and
+// one table. Plugin data, budget definitions and settings remain plain JSON.
+type ListsById = ReadonlyMap<string, ListsById>;
+const leaf: ListsById = new Map();
+const expressionRows: ListsById = new Map([['terms', leaf]]);
+const scopeRows: ListsById = new Map([
+  ['mechanics', leaf], ['targets', leaf], ['external_inputs', leaf], ['target_expressions', expressionRows],
+]);
+const documentRows: ListsById = new Map([
+  ['projects', new Map([['factories', scopeRows], ['universes', scopeRows]])],
+]);
+
+// Moving a factory or removing a sibling must preserve unchanged references
+// such as its budgets. A matching ID only selects the object to compare.
+// Numerical freshness still comes from the host's solve stamps.
+function reconcileRows<T extends Sibling>(before: T[], rows: T[], children: ListsById): T[] {
+  if (before === rows) return before;
+  let equal = before.length === rows.length;
+  let index: Map<number, T> | undefined;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (!row) return rows; // rejected by uniqueIds
+    let old: T | undefined = before[i];
+    if (old?.id !== row.id) {
+      equal = false;
+      if (!index) {
+        index = new Map();
+        for (const entry of before) index.set(entry.id, entry);
+      }
+      old = index.get(row.id);
+    }
+    if (!old) { equal = false; continue; }
+    rows[i] = reconcileSnapshot(old, row, children.size ? children : undefined);
+    if (rows[i] !== old) equal = false;
+  }
+  return equal ? before : rows;
+}
+
 /** 复用未变化的 JSON 分支且不修改已发布的旧快照。
  * `next` 必须是新收到的独立 IPC 响应对象，仅对该响应做结构共享协调。
  */
-export function reconcileSnapshot<T>(previous: T | null, next: T): T {
+export function reconcileSnapshot<T>(previous: T | null, next: T, children?: ListsById): T {
   if (Object.is(previous, next)) return next;
   if (!previous || !next || typeof previous !== 'object' || typeof next !== 'object'
       || Array.isArray(previous) !== Array.isArray(next)) return next;
@@ -15,7 +53,10 @@ export function reconcileSnapshot<T>(previous: T | null, next: T): T {
   for (const key of keys) {
     if (!Object.hasOwn(before, key)) { equal = false; continue; }
     const old = before[key];
-    const shared = reconcileSnapshot(old, after[key]);
+    const keyed = children?.get(key);
+    const shared = keyed && Array.isArray(old) && Array.isArray(after[key])
+      ? reconcileRows(old, after[key], keyed)
+      : reconcileSnapshot(old, after[key]);
     if (!Object.is(old, shared)) equal = false;
     after[key] = shared;
   }
@@ -159,7 +200,7 @@ function writeTable<T extends FactoryDocument | UniverseDocument>(
     if (!uniqueIds(list)) return;
     const aligned = orderOnly ? align<ListRow>(old, list) : old;
     if (!aligned) return;
-    const replacement = reconcileSnapshot<ListRow[]>(aligned, list);
+    const replacement = reconcileRows<ListRow>(aligned, list, key === 'target_expressions' ? expressionRows : leaf);
     if (orderOnly && replacement !== aligned) return;
     if (old === replacement) return before;
     return { ...before, [key]: replacement };
@@ -185,7 +226,7 @@ export function mergeDocument(previous: AppDocument | null, base: number | null,
   if (!update || !Number.isSafeInteger(revision) || revision < 0 || (base != null && revision < base)) return;
   if (update.kind === 'full') {
     if (!Array.isArray(update.document?.projects)) return;
-    const shared = reconcileSnapshot<AppDocument>(previous, update.document);
+    const shared = reconcileSnapshot<AppDocument>(previous, update.document, documentRows);
     if (shared === previous) return shared;
     if (!uniqueIds(shared.projects)) return;
     for (const [i, project] of shared.projects.entries()) {

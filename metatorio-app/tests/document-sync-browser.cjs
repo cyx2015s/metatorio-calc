@@ -91,6 +91,9 @@ function installServer({fixture, games}) {
       mechanics:[{id:6, enabled:false, mechanic:{type:'local', location:{kind:'space'}, mechanic:mechanism}}]}];
   }
   const universeVersions = new Map(), transports = [];
+  if (fixture?.secondFactory) project.factories.push({
+    ...factory, id:7, name:'另一个地面工厂', mechanics:[], targets:[],
+  });
   if (games) project.universes = [7, 9].map(id => ({
     id, name:'外星' + id, strict_source:true, strict_sink:false,
     external_inputs:['Electricity','Heat'].map((flow, i) => ({
@@ -147,6 +150,7 @@ function installServer({fixture, games}) {
     return value;
   }
   window.__server = {
+    factorySolves: [],
     stats, rows, edit, replay, delay, transports, notify: () => changed({payload:revision}),
     controls: fixture?.inspection_catalog,
     install: generation => versions = generation == null ? [] : [[project.id, generation]],
@@ -242,8 +246,8 @@ function installServer({fixture, games}) {
         update = forced === 'bad-base' ? {...patch, base:base + 1} : patch;
       }
       const solve_generations = inputs ?? {
-        factories:[[project.id, factory.id, patch?.kind === 'revision-only' ? patch.base :
-          patch?.kind === 'scalar' ? scalarFactoryStamp : revision]],
+        factories:project.factories.map(f => [project.id, f.id, patch?.kind === 'revision-only' ? patch.base :
+          patch?.kind === 'scalar' ? scalarFactoryStamp : revision]),
         universes: (project.universes ?? []).map(u => [project.id, u.id, universeVersions.get(u.id) ?? 0]),
       };
       const value = {session, revision, history, dirty_projects: [], project_paths: [], offline_generations:fixture?.offline_generations
@@ -343,6 +347,7 @@ function installServer({fixture, games}) {
         }
         return reply(command, receipt);
       }
+      if (action?.solve === 'recompute') window.__server.factorySolves.push(message.action.target.factory);
       if (action?.solve && rejectSolve) {
         rejectSolve = false;
         await reply(command, null);
@@ -389,7 +394,7 @@ async function open(browser, url, n, fixture = null, games = false) {
   const page = await browser.newPage({viewport:{width:1416,height:911}});
   const errors = [];
   page.on('pageerror', e => { errors.push(String(e)); console.error(e.message); });
-  await seed(page, fixture ? 4 : n);
+  await seed(page, fixture?.document ? 4 : n);
   await page.addInitScript(installServer, {fixture, games});
   await page.goto(url);
   await page.waitForFunction(() => window.__syncProbe?.runtime.ready);
@@ -665,6 +670,65 @@ async function catalogPublication(page) {
     stayed:true, failed:true, safe:true, restart:['current','full'], installed:'demo.view@2',
     malformed:['current','full'], stillInstalled:'demo.view@2', empty:[],
   });
+}
+
+async function factoryRaces(browser, url) {
+  const {page, close} = await open(browser, url, 8, {secondFactory:true}, true);
+  const checks = await page.evaluate(async () => {
+    const {runtime:r} = window.__syncProbe, s = window.__server;
+    const publish = async (event, fields) => {
+      await s.emit(event, {session:s.session, revision:s.revision, project:1, ...fields});
+      await r.refresh();
+    };
+    const fail = factory => publish('solve-error', {factory, context_generation:1, code:'solver',
+      message:'求解中止', no_provider:[], no_consumer:[], flows:[]});
+    const start = async () => {
+      const gate = s.delay('dispatch');
+      const sent = r.recompute().then(() => true, () => false);
+      await Promise.race([gate.started, sent.then(() => {throw Error('expected held recompute');})]);
+      return () => { gate.release(); return sent; };
+    };
+    // Host emits a stamped failure before returning an OK recompute receipt.
+    // The selected B already has a result and won't start another request.
+    await publish('solve-result', {factory:7, report:{context_generation:1},
+      status:{status:'solved', cost:13, mechanics:[], flows:[]}});
+    const finishA = await start();
+    await r.selectFactory(7);
+    await fail(2);
+    const other = [await finishA(), r.solve?.status.cost, r.solveError, r.isSolvingCurrent];
+    const mark = s.factorySolves.length;
+    await r.selectFactory(2);
+    await new Promise(resolve => setTimeout(resolve,0));
+    const retry = [s.factorySolves.slice(mark), r.isSolvingCurrent];
+
+    // An unrelated error while B is selected cannot retire pending A.
+    const first = await start();
+    const checkpoint = s.factorySolves.length;
+    await r.selectFactory(7);
+    await fail(7);
+    await r.selectFactory(2);
+    const returned = [r.isSolvingCurrent, s.factorySolves.length === checkpoint];
+    const second = await start();
+    await first();
+    const queued = r.isSolvingCurrent;
+    await second();
+    const finished = !r.isSolvingCurrent;
+
+    // A replaced session may use the same IDs, revision and game generation.
+    const retired = await start();
+    s.restart(false, false);
+    await r.refresh();
+    const fresh = await start();
+    const restarted = [await retired(), r.isSolvingCurrent];
+    s.install(3);
+    await r.refresh();
+    const cleared = !r.isSolvingCurrent;
+    await fresh();
+    return {other, retry, returned, queued, finished, restarted, cleared};
+  });
+  assert.deepEqual(checks,{other:[true,13,null,false], retry:[[2],false],
+    returned:[true,true], queued:true, finished:true, restarted:[false,true], cleared:true});
+  await close();
 }
 
 async function gameRaces(browser, url) {
@@ -1374,6 +1438,7 @@ async function benchmark(browser, url, n, fixture, merged, full) {
 withSite(async (browser, url) => {
   await regressions(browser,url);
   await lateSubscription(browser,url);
+  await factoryRaces(browser,url);
   await gameRaces(browser,url);
   await workspaceEvents(browser,url);
   await universeEdits(browser,url);

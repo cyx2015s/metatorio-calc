@@ -248,6 +248,92 @@ test('full publications reject repeated sibling IDs but allow reuse across paren
   assert.deepEqual(before, doc);
 });
 
+test('full updates follow each owner across sibling moves, removal and undo without disturbing a draft', () => {
+  const doc = flowFixture(), selected = doc.projects[0];
+  selected.factories = [selected.factories[0]];
+  selected.settings.milestones = [{ node: 'start' }];
+  for (const group of ['factories','universes']) {
+    const local = selected[group][0];
+    local.overrides = [{field:'quality_limit', value:null}];
+    local.budgets = [{metric:'cost', max:100}];
+    selected[group].unshift({...structuredClone(local), id:0, budgets:[{metric:'cost',max:70}]});
+  }
+  const sibling = structuredClone(selected);
+  sibling.id = 9;
+  sibling.factories[1].budgets[0].max = 1;
+  doc.projects.unshift(sibling);
+  const saved = structuredClone(doc);
+  const full = (old, incoming) => mergeDocument(old, 3, {
+    revision:4, update:{kind:'full', document:structuredClone(incoming)},
+  });
+  const reordered = structuredClone(doc);
+  reordered.projects.reverse();
+  for (const group of ['factories','universes']) reordered.projects[0][group].reverse();
+  const moved = full(doc, reordered);
+  assert.deepEqual(moved, reordered);
+  assert.equal(moved.projects[1], sibling);
+  assert.equal(moved.projects[0].settings, selected.settings);
+  for (const group of ['factories','universes']) {
+    const current = moved.projects[0][group].find(row=>row.id === 2);
+    assert.equal(current.budgets, selected[group][1].budgets);
+    assert.equal(current, selected[group][1]);
+    assert.notEqual(current, sibling[group][1]);
+  }
+  const removed = structuredClone(doc);
+  removed.projects.shift();
+  for (const group of ['factories','universes']) removed.projects[0][group].shift();
+  const after = full(doc, removed);
+  const restored = full(after, doc);
+  assert.deepEqual(restored, saved);
+  assert.deepEqual(doc, saved);
+  for (const group of ['factories','universes']) {
+    assert.equal(after.projects[0][group][0], selected[group][1]);
+    assert.equal(restored.projects[1][group][1], selected[group][1]);
+    // Re-creating the deleted owner cannot borrow another scope's data.
+    assert.notEqual(restored.projects[1][group][0].overrides, selected[group][1].overrides);
+  }
+  const changed = structuredClone(removed);
+  changed.projects[0].settings.milestones.push({node:'next'});
+  changed.projects[0].factories[0].budgets[0].max = 5;
+  delete changed.projects[0].universes[0].overrides;
+  const latest = full(doc, changed);
+  assert.deepEqual(latest, changed);
+  assert.notEqual(latest.projects[0].settings, selected.settings);
+  assert.notEqual(latest.projects[0].factories[0].budgets, selected.factories[1].budgets);
+  assert.equal(latest.projects[0].universes[0].budgets, selected.universes[1].budgets);
+});
+
+test('only known World siblings align by ID, within their own parent, independently of solve stamps', () => {
+  const doc = flowFixture(), owner = doc.projects[0].factories[0];
+  owner.mechanics.push({id:4, mechanic:{type:'mining'}});
+  owner.target_expressions.push({...structuredClone(owner.target_expressions[0]), id:15});
+  // Opaque data may contain ID-like fields, repeated IDs and arbitrary array order.
+  const data = [{id:1,n:'a'}, {id:1,n:'b'}, {id:7,n:'c'}];
+  owner.extra = { mechanics:structuredClone(data) };
+  const wire = structuredClone(doc), next = wire.projects[0].factories[0];
+  next.mechanics.reverse();
+  next.targets.reverse();
+  next.external_inputs.reverse();
+  next.target_expressions.reverse();
+  next.target_expressions[1].terms.reverse();
+  next.extra.mechanics.reverse();
+  const initial = tableReply({kind:'full', document:doc}, 1);
+  const before = solveVersions(doc, initial, new Map(), new Map());
+  const reply = {...initial, revision:4, update:{kind:'full',document:structuredClone(wire)},
+    solve_generations:{...initial.solve_generations,factories:[[1,2,4],[1,4,0]]}};
+  const shared = mergeDocument(doc, 1, reply);
+  assert.deepEqual(shared, wire);
+  const current = shared.projects[0].factories[0];
+  for (const list of ['mechanics','targets','external_inputs','target_expressions']) {
+    assert.equal(current[list][0], owner[list][1]);
+  }
+  assert.equal(current.target_expressions[1].terms[1], owner.target_expressions[0].terms[0]);
+  assert.notEqual(current.extra.mechanics[0], owner.extra.mechanics[2]);
+  const versions = solveVersions(shared, reply, before.factories, before.universes);
+  assert.equal(versions.factories.get('1:2').since, 4);
+  assert.equal(versions.universes, before.universes);
+});
+
 test('even a fresh solve stamp cannot publish ambiguous table or term IDs', () => {
   const doc = flowFixture();
   for (const [owner, group] of [['factory','factories'], ['universe','universes']]) {

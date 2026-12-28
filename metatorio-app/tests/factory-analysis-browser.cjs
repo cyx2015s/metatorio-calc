@@ -66,6 +66,7 @@ withBrowser({
     };
     window.analysisCalls=[];
     window.budgetWrites=[];
+    window.budgetGuards=[];
     const doc = window.__layoutDocument;
     const project = doc.projects[0];
     const factory = project.factories[0];
@@ -84,6 +85,15 @@ withBrowser({
         solve_generations: window.__scopeVersions(doc, generation),
         inspection_catalog:[{field:'demo.groups@1', label:'显示分组', default_json:'true',editor:'toggle'}] };
       if (cmd === 'plugin:event|listen' && args.event === 'document-changed') {
+        window.moveSibling = insert => {
+          // Undo restores another factory before the selected owner, redo
+          // removes it again. The selected solve generation is unchanged.
+          if (insert) project.factories.unshift({ ...structuredClone(factory), id:9, name:'另一个工厂',
+            mechanics:[], targets:[], external_inputs:[], target_expressions:[],
+            budgets:[{metric:'cost',min:null,max:90,penalty:null}] });
+          else project.factories.shift();
+          callbacks.get(args.handler)({payload:++revision});
+        };
         window.externalFactoryEdit = () => {
           factory.targets[0].amount += 1;
           callbacks.get(args.handler)({payload:advance()});
@@ -103,6 +113,7 @@ withBrowser({
           throw Error('budget edit targeted a different owner');
         const request = structuredClone(args.message.action.action['set-budgets']);
         window.budgetWrites.push(request);
+        window.budgetGuards.push(args.expected);
         if (window.holdBudgetSave) {
           window.holdBudgetSave=false;
           await new Promise(resolve => window.resumeBudgetSave=resolve);
@@ -327,6 +338,25 @@ withBrowser({
     await upload(metric);
     await button('用此指标添加预算').click();
     await dialog.getByLabel('上限',{exact:true}).last().fill('750');
+    // A sibling must not reset the draft, discard imported definitions, or
+    // replace the original expected budget sent by the save below.
+    const guard = await page.evaluate(async () => {
+      const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
+      return runtime.captureEdit(1);
+    });
+    for (const insert of [true,false]) {
+      const selected = await page.evaluate(async insert => {
+        const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
+        window.moveSibling(insert);
+        await runtime.refresh();
+        await new Promise(requestAnimationFrame);
+        return [runtime.selectedFactory.id, runtime.selectedProject.factories.length];
+      }, insert);
+      assert.deepEqual(selected,[2,insert ? 2 : 1]);
+      assert.equal(await dialog.getByLabel('上限',{exact:true}).last().inputValue(),'750');
+      assert.deepEqual(JSON.parse(await dialog.getByLabel('纵轴指标').inputValue()),{linear:metric});
+      assert.equal(await dialog.getByText(/工厂或规划偏好已更改/).count(),0);
+    }
     await page.evaluate(() => { window.holdImport=true; window.resumeImport=null; });
     await upload(metric);
     await page.waitForFunction(() => !!window.resumeImport);
@@ -349,6 +379,7 @@ withBrowser({
     assert.deepEqual(await page.evaluate(() => window.__layoutDocument.projects[0].factories[0].budgets.at(-1)),q.budgets.at(-1));
     assert.deepEqual(await page.evaluate(() => window.budgetWrites[0].expected),
       [{metric:'power',min:null,max:2,penalty:null}], 'send the unedited starting snapshot');
+    assert.deepEqual(await page.evaluate(() => window.budgetGuards[0]),guard,'do not refresh a live draft guard');
 
     // A failed save must not overlook an external edit received while saving.
     await page.setViewportSize({width:1480,height:940});
