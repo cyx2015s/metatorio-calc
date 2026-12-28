@@ -1,6 +1,8 @@
 //! Strategy selection is independent of extraction. A planner chooses
 //! what to place; the common verifier and exporter remain host-owned.
 mod activity;
+mod contract;
+pub use contract::{EquipmentCheck, EquipmentContract, InstalledDevice};
 mod effects;
 pub use effects::{LayoutEffects, RecipeAllocation};
 mod host;

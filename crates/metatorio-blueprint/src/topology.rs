@@ -13,6 +13,30 @@ pub(crate) fn step((x, y): Tile, d: Direction, n: i32) -> Tile {
     (x + dx * n, y + dy * n)
 }
 
+/// Ports must meet across one shared edge. Rounding an arbitrary attachment
+/// coordinate or matching only on adjacency would join unrelated networks.
+pub(crate) fn contact(
+    pos: (f64, f64),
+    rect: (i32, i32, i32, i32),
+    dir: Direction,
+) -> Result<(Tile, Tile), String> {
+    let (x, y, w, h) = rect;
+    let px = pos.0 + f64::from(w - 1) / 2.;
+    let py = pos.1 + f64::from(h - 1) / 2.;
+    if px.fract() == 0.
+        && py.fract() == 0.
+        && (0.0..f64::from(w)).contains(&px)
+        && (0.0..f64::from(h)).contains(&py)
+    {
+        let point = (x + px as i32, y + py as i32);
+        let adjacent = step(point, dir, 1);
+        if !(x..x + w).contains(&adjacent.0) || !(y..y + h).contains(&adjacent.1) {
+            return Ok((point, adjacent));
+        }
+    }
+    Err("原型接口不在设备边缘的格点上。".into())
+}
+
 /// Chute branches store their east-facing dimensions. The same
 /// prototype can appear on perpendicular sides of one inventory.
 pub(crate) fn oriented_size((w, h): Tile, chute: bool, facing: Direction) -> Tile {

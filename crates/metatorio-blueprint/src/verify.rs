@@ -1008,7 +1008,15 @@ pub(crate) fn verify_layout(
         entity_top_left,
     );
     if let (Some((plan, _)), Some(store), Some(ports)) = (generated, store, prototypes) {
-        match crate::planner::equipment::check(bp, plan, store, ports, options) {
+        match crate::planner::equipment::check(
+            bp,
+            plan,
+            store,
+            ports,
+            options,
+            &tile_map,
+            entity_top_left,
+        ) {
             Err(issue) => site_errors.push(issue),
             Ok(()) => {
                 // Direct connections have no pipe entities. They were
@@ -1057,6 +1065,13 @@ pub(crate) fn verify_layout(
                 .push("缺少蓝图对应的生产计划，无法确认当前规则档下的生产速率。".into()),
             _ => {}
         }
+    }
+    if let Some((plan, _)) = generated
+        && plan.installations.iter().any(|a| a.contract.is_some())
+    {
+        report.unverified.push(
+            "设备契约只核对额定负荷与布置条件。需另行实现物料装卸、场外交接和运行控制，涉及热流时还须核对热网。".into()
+        );
     }
     report.passed = report.routing_passed() && report.unverified.is_empty();
     if let Some((plan, _)) = generated {

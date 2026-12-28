@@ -52,6 +52,9 @@ pub struct DeviceLoad {
 pub struct BlueprintActivity {
     pub mechanic: MechanicId,
     pub kind: MechanicKind,
+    /// Stable identity of the installed manual-equipment checker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<String>,
     pub amount: f64,
     pub ports: Vec<ActivityPort>,
     pub devices: Vec<DeviceLoad>,
@@ -65,6 +68,7 @@ impl BlueprintActivity {
         let mut activity = Self {
             mechanic: row.sol.mechanic,
             kind: MechanicKind::of(row.mechanic),
+            contract: None,
             amount: row.remaining(),
             ports: row
                 .ports()
@@ -202,7 +206,6 @@ impl ProductionDemand<'_> {
                         row.sol.amount / (slots as f64 * f64::from(stack)),
                     )?;
                 }
-                Mechanic::Solar(_) => {}
                 Mechanic::Generator(_) | Mechanic::Boiler(_) => {
                     if activity.devices.len() != 1
                         || self
@@ -216,13 +219,31 @@ impl ProductionDemand<'_> {
                         )));
                     }
                 }
-                other => {
+                _ => {}
+            }
+            if let Some(contract) = activity
+                .required_check(self.store)
+                .map_err(ExtractError::Mechanic)?
+            {
+                let original = row.mechanic.references();
+                if original.machine.is_none()
+                    || original.recipe.is_some()
+                    || original
+                        .modules
+                        .is_some_and(|m| !m.modules.is_empty() || !m.beacons.is_empty())
+                {
                     return Err(ExtractError::Mechanic(format!(
-                        "独立设备区不支持机制 #{}（{:?}）",
-                        row.sol.mechanic.0,
-                        MechanicKind::of(other)
+                        "机制 #{} 缺少原始设备或依赖配方、插件、信标，不能按裸机布置。",
+                        row.sol.mechanic.0
                     )));
                 }
+                contract.check.source(row, &self.context()).map_err(|e| {
+                    ExtractError::Mechanic(format!(
+                        "{}，机制 #{}：{e}",
+                        contract.id, row.sol.mechanic.0
+                    ))
+                })?;
+                activity.contract = Some(contract.id.to_owned());
             }
             for device in &activity.devices {
                 check_quality(self.store, &device.entity.quality)

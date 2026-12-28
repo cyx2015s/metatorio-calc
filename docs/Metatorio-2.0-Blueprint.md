@@ -97,11 +97,22 @@ let result = build_with_planners(
 
 - `Proposal::material` 接受原物料计划的另一种布局。公开接口要求保留原覆盖。改变覆盖需要内置搜索器提供的额外复核信息。
 - `Proposal::equipment` 接收独立设备的实体与来源配对，按同种设备均摊。`Proposal::assigned` 允许明确选择布置范围和逐台负荷。两者都由宿主重新核对数量、原型、位置、连接和场外剩余。
-- 当前可扩展的是已有物理契约上的实现与布局算法。采矿资源坐标、反应堆邻接、星际物流、脚本设施等仍需各自的物理证据及对应检查。只有这类行时，未安装适用规划器会明确报错。与已支持活动混合时，它们可作为场外负载保留。其他游戏可以定义自己的能力和导出协议。
+- 规划器只交付候选实体和负荷分配。若原型需要额外检查，宿主须在原型导入时安装可信的设备契约。没有可用实现的活动仍保留在场外边界。其他游戏可定义自己的能力和导出协议。
 
-最小可执行例子在 [物理验收测试](../crates/metatorio-blueprint/src/dense/operating_point/limits/physical.rs)。其中 `WoodenColumn` 用另一种箱子和布局实现待腐库存，`SharedStock` 提供逐台分配。运行定向测试用下列命令。
+## 为独立设备增加物理契约
+
+[外部插件示例](../crates/metatorio-blueprint/tests/equipment_contract.rs) 使用实际核反应堆与供热塔原型。它只参与测试，不会自动启用。按无邻居的条件，80 MW 需要两台 5×5 核反应堆，合计每秒消耗 0.01 枚铀燃料棒并排出等量乏燃料。两台紧贴时占地检查仍能通过，热口却会相接。若求解沿用默认的三个邻居，单台按 160 MW 计算，也不能用孤立设备交付。同一实现可放置没有邻接加成的 3×3 供热塔。
+
+1. 在可信的原型导入步骤中，用 `CatalogBuilder::attach` 将 [EquipmentContract](../crates/metatorio-blueprint/src/planner/contract.rs) 挂到适用的设备原型。每个主体最多一个，语义改变时更换稳定 ID。这里仅支持每单位机械负载对应一台原有裸机的情形，有配方、插件或信标要求的行不能借此跳过相关检查。
+2. 实现 `EquipmentCheck::source` 和 `placement`。前者可读实际机制、端口、原型和有效工程设置，核实求解前提。后者按已分配的实体重新检查负荷与几何。示例要求满载，按设备实际方向旋转热口，利用验收方的占地索引检查外侧及整个相邻边。
+3. 布置策略另行实现 `Planner`，调用 `Proposal::assigned`。宿主依据原型解析检查器，在 `BlueprintActivity.contract` 保留标识。对导出后改过的布局调用 `verify_generated` 时须提供**原计划和同一原型目录**，缺少检查器或 ID 不符会拒绝。裸蓝图字符串不能恢复装机时的求解前提。
+
+通过这类契约仅证明已核对的放置条件。宿主始终保留装卸、交接和运行控制等未验证提示。示例只排除蓝图内部的相邻设备，落地时还须检查周边环境、接入热网并实测吞吐。采矿资源位置、邻接收益和跨地点运输仍需各自的物理证据。
+
+[物理验收测试](../crates/metatorio-blueprint/src/dense/operating_point/limits/physical.rs) 中的 `WoodenColumn` 用另一种箱子和布局实现待腐库存，`SharedStock` 提供逐台分配。运行定向测试用下列命令。
 
 ```sh
+cargo test --offline -p metatorio-blueprint --no-default-features --features highs,specta --test equipment_contract
 cargo test --offline -p metatorio-blueprint --no-default-features --features highs,specta --lib physical::
 cargo test --offline -p metatorio-shell --no-default-features --features highs,specta,blueprint --lib -- app::blueprint_plugins::tests app::catalog::tests::blueprint
 ```

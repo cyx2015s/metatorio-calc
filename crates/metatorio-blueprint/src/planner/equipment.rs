@@ -550,6 +550,8 @@ pub(crate) fn check(
     store: &PrototypeStore,
     registry: &FluidPortRegistry,
     options: &LayoutOptions,
+    tiles: &HashMap<(i32, i32), usize>,
+    rect: impl Fn(&crate::schema::BlueprintEntity) -> (i32, i32, i32, i32),
 ) -> Result<(), String> {
     if plan.installations.is_empty() {
         return Ok(());
@@ -568,6 +570,13 @@ pub(crate) fn check(
         if !owners.insert(task.mechanic) || task.devices.is_empty() {
             return Err(format!("设备没有唯一的原始机制 #{}", task.mechanic.0));
         }
+        let contract = task.required_check(store)?;
+        if task.contract.as_deref() != contract.map(|c| c.id) {
+            return Err(format!(
+                "机制 #{} 的设备契约与当前原型不符。",
+                task.mechanic.0
+            ));
+        }
         for device in &task.devices {
             let name = device.entity.id.as_str();
             let grade = device.entity.quality.as_str();
@@ -577,10 +586,12 @@ pub(crate) fn check(
                 grade
             };
             crate::extract::check_quality(store, grade)?;
+            let prototype = store
+                .entity(name)
+                .ok_or_else(|| format!("缺少设备原型「{name}」"))?;
             if device.footprint.is_none()
                 || device.footprint != crate::catalog::entity_footprint_from_store(store, name)
-                || (store.entity(name).is_some_and(|e| e.type_ == "container")
-                    && registry.storage_slots(name).is_none())
+                || (prototype.type_ == "container" && registry.storage_slots(name).is_none())
             {
                 return Err(format!("当前原型或可达性无法实现「{name}」。"));
             }
@@ -605,6 +616,20 @@ pub(crate) fn check(
                     || crate::schema::Direction::from_u8(entity.direction.unwrap_or(0)).is_none()
                 {
                     return Err(format!("独立设备 #{id} 的配置与原型不符"));
+                }
+                if let Some(rule) = contract {
+                    let placed = super::InstalledDevice {
+                        activity: task,
+                        entity,
+                        prototype,
+                        load: placement.load,
+                        rect: rect(entity),
+                        blueprint: bp,
+                        tiles,
+                    };
+                    rule.check.placement(&placed).map_err(|e| {
+                        format!("{}，机制 #{}，实体 #{id}：{e}", rule.id, task.mechanic.0)
+                    })?;
                 }
             }
         }

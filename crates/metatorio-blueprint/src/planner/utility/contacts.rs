@@ -3,7 +3,7 @@ use crate::{
     Blueprint, FactoryPlan, FluidPortKind, FluidPortRegistry, LayoutOptions,
     fluid_ports::rotate_offset,
     schema::Direction,
-    topology::{Geometry, Tile, dir, step},
+    topology::{Geometry, Tile, contact, dir},
 };
 use metatorio_core::{DualVar, mechanic::MechanicKind};
 use metatorio_solver::CompensatedSum;
@@ -28,30 +28,6 @@ impl Face {
     fn permits(self, output: bool) -> bool {
         self.kind == FluidPortKind::InputOutput || (self.kind == FluidPortKind::Output) == output
     }
-}
-
-/// Ports must meet across one shared edge. Rounding an arbitrary attachment
-/// coordinate or matching only on adjacency would join unrelated networks.
-fn endpoint(
-    pos: (f64, f64),
-    rect: (i32, i32, i32, i32),
-    dir: Direction,
-) -> Result<(Tile, Tile), String> {
-    let (x, y, w, h) = rect;
-    let px = pos.0 + f64::from(w - 1) / 2.;
-    let py = pos.1 + f64::from(h - 1) / 2.;
-    if px.fract() == 0.
-        && py.fract() == 0.
-        && (0.0..f64::from(w)).contains(&px)
-        && (0.0..f64::from(h)).contains(&py)
-    {
-        let point = (x + px as i32, y + py as i32);
-        let adjacent = step(point, dir, 1);
-        if !(x..x + w).contains(&adjacent.0) || !(y..y + h).contains(&adjacent.1) {
-            return Ok((point, adjacent));
-        }
-    }
-    Err("原型流体接口不在设备边缘的格点上。".into())
 }
 
 /// Rebuild from physical entities. The direct-contact implementation
@@ -119,7 +95,7 @@ pub(crate) fn circuits(
                 });
                 for f in &port.faces {
                     let direction = crate::fluid_ports::rotate_direction(f.direction, dir(e));
-                    let pair = endpoint(rotate_offset(f.position, dir(e)), rect, direction)?;
+                    let pair = contact(rotate_offset(f.position, dir(e)), rect, direction)?;
                     let face = Face {
                         node,
                         kind: f.kind,

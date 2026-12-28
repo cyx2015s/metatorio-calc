@@ -14,9 +14,10 @@ pub mod fluid_ports;
 pub mod layout;
 mod planner;
 pub use planner::{
-    ActivityPort, AgingBank, BlueprintActivity, Dense, DeviceLoad, DevicePlacement, FluidCircuit,
-    FluidContact, FluidPower, LayoutEffects, Planner, PlannerInfo, Proposal, RecipeAllocation,
-    SolarArray, build_with_planner, build_with_planners, standard_planners,
+    ActivityPort, AgingBank, BlueprintActivity, Dense, DeviceLoad, DevicePlacement, EquipmentCheck,
+    EquipmentContract, FluidCircuit, FluidContact, FluidPower, InstalledDevice, LayoutEffects,
+    Planner, PlannerInfo, Proposal, RecipeAllocation, SolarArray, build_with_planner,
+    build_with_planners, standard_planners,
 };
 mod logistics_quality;
 pub use logistics_quality::LogisticsQuality;
