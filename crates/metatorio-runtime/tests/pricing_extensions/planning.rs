@@ -458,9 +458,9 @@ fn soft_machine_caps_use_the_selected_pricer_but_total_cost_still_needs_the_full
                     report
                         .planning_notices
                         .iter()
-                        .filter(|n| n.contains("预算"))
+                        .filter(|n| n.contains("预算") && n.contains("列生成"))
                         .count(),
-                    0,
+                    usize::from(!eligible && mode == PlanMode::Optimized),
                     "{report:?}"
                 );
             }

@@ -434,7 +434,7 @@ pub(crate) fn selected<'a>(
     let games = match pricing_host(source) {
         Ok(games) => games,
         Err(crate::RuntimeError::InvalidOperation(reason)) => {
-            notices.push(format!("{reason}，改用完整候选模型。"));
+            notices.push(format!("此方案未使用列生成，{reason}。"));
             return Ok(None);
         }
         Err(e) => return Err(e),
