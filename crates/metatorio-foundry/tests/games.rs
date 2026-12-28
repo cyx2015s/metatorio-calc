@@ -233,6 +233,10 @@ mod editor;
 #[path = "games/pricing.rs"]
 mod pricing;
 
+#[cfg(feature = "highs")]
+#[path = "games/dispatch.rs"]
+mod dispatch;
+
 #[cfg(feature = "workshop-lua")]
 #[path = "games/reviews.rs"]
 mod reviews;

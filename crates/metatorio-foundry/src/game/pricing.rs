@@ -4,7 +4,7 @@
 //! the chosen search strategy. A catalog of expanded columns is unnecessary.
 
 use super::{
-    Document, Solution,
+    Document, Estimate, Solution,
     candidates::{Candidates, Pool},
 };
 use crate::{Activity, Exclusion, Item, LOADER_ID, Machine, Mixer, Project, Resource};
@@ -42,6 +42,24 @@ pub struct OnDemand {
     pub allow_approximate: bool,
 }
 
+impl Document {
+    /// Authorize this order and price it once. A dependent service can pass
+    /// the pricer selected by its own session and borrow the resulting
+    /// [Allocation::solution] for several consumers, including an exporter.
+    pub fn allocate(
+        &self,
+        selected: Selected<'_, Pricer>,
+        input: OnDemand,
+    ) -> Result<Estimate<Allocation<'_>>, String> {
+        let project = self.project();
+        let model = project.authorized(input.allow_approximate)?;
+        let answer = project
+            .plan_selected(selected, GenerationLimits::default())
+            .map_err(|e| e.to_string())?;
+        Ok(Estimate { model, answer })
+    }
+}
+
 impl metatorio_games::Operation for Pricer {
     type Document = Document;
     type Input = OnDemand;
@@ -50,14 +68,10 @@ impl metatorio_games::Operation for Pricer {
         selected: Selected<'a, Self>,
         input: OnDemand,
     ) -> Result<impl serde::Serialize + 'a, String> {
-        let project = document.project();
-        let model = project.authorized(input.allow_approximate)?;
-        let run = project
-            .plan_selected(selected, GenerationLimits::default())
-            .map_err(|e| e.to_string())?;
-        Ok(super::Estimate {
+        let Estimate { model, answer: run } = document.allocate(selected, input)?;
+        Ok(Estimate {
             model,
-            answer: project.report(&run.plan, &run.excluded),
+            answer: run.project.report(&run.plan, &run.excluded),
         })
     }
 }

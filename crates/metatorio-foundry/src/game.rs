@@ -9,6 +9,8 @@ use metatorio_solver::activities::{Plan, PlanValues};
 use std::sync::Arc;
 
 pub mod candidates;
+#[cfg(feature = "highs")]
+pub mod dispatch;
 mod editor;
 pub use editor::Parameters;
 #[cfg(feature = "highs")]

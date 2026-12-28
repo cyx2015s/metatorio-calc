@@ -1,12 +1,14 @@
 //! cargo run -p metatorio-native --no-default-features --features desktop,workshop --example workshop
+//! Replace workshop with workshop-highs to add on-demand dispatch and export.
 use ecs_app::App;
 use metatorio_games::Games;
 use metatorio_native::desktop;
 
 fn installation() -> Result<Games, String> {
-    App::new()
-        .add(metatorio_foundry::install)
-        .try_finish(Games::assemble)
+    let app = App::new().add(metatorio_foundry::install);
+    #[cfg(feature = "workshop-highs")]
+    let app = app.add(metatorio_foundry::game::dispatch::install);
+    app.try_finish(Games::assemble)
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -68,4 +70,20 @@ fn standalone_panel_and_native_orders_share_one_installation() {
         result["answer"]["equipment"][0]["layout"]["orientation"],
         "mirror-east"
     );
+
+    #[cfg(feature = "workshop-highs")]
+    {
+        let run = edited
+            .run(Some("dispatch"), None, r#"{"allow_approximate":true}"#)
+            .unwrap();
+        let sheet = &run.result["answer"];
+        assert!((sheet["cost"].as_f64().unwrap() - 625.).abs() < 1e-6);
+        let export: serde_json::Value =
+            serde_json::from_str(sheet["export"]["json"].as_str().unwrap()).unwrap();
+        assert_eq!(export["column_generation"], true);
+        assert_eq!(
+            export["equipment"][0]["layout"]["orientation"],
+            "mirror-east"
+        );
+    }
 }

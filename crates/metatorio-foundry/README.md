@@ -37,6 +37,21 @@ METATORIO_PROVIDERS=foundry/candidates=frontier cargo run --locked -p metatorio-
 
 [第三方选择器回归](tests/games/editor.rs)展示一个独立编辑器如何只列出当前候选中的指定机型。它注册时声明 `.requires::<Candidates>()`，读表单与提交时都用 `selected.required::<Candidates>()?` 获取本次会话的实现。定价同样遵守这一选择。自定义编辑器可复制 `document.project()` 对应的订单，改好后交给 `game::Document::try_from(project)` 验证版本、设备、热模式和数值。禁用候选服务只会使依赖它的功能不可用，普通手选仍允许指定任何物理上可用的型号。
 
+## 让调度单与导出使用同一次分配
+
+成本相同的设备可以有不同朝向。分别调用 `pricing` 和 `export` 会求解两个独立问题，后者使用完整目录，平局时可能选中不同设备。需要同一份最优解时，给启用 HiGHS 的宿主单独添加 `.add(metatorio_foundry::game::dispatch::install)`。[调度单插件](src/game/dispatch.rs)声明对定价器和导出器的依赖，通过 `Document::allocate` 一次授权和求解，将同一份原生稀疏解交给两个消费者。基础游戏安装仍然独立。
+
+```sh
+order=crates/metatorio-foundry/fixtures/brass-oriented.json
+METATORIO_PROVIDERS=foundry/candidates=frontier,foundry/pricing=best \
+  cargo run --locked -p metatorio-foundry --features highs --example workshop -- \
+    game foundry "$order" --capability dispatch --input '{"allow_approximate":true}'
+cargo run --locked -p metatorio-native --no-default-features --features desktop,workshop-highs --example workshop
+cargo test --locked -p metatorio-foundry --features highs --test games -- dispatch::
+```
+
+原生示例中打开同一订单，选「混料调度单」并允许稳态近似。命令行响应的 `result.answer.loads` 按设备 ID 给出实际分配的等效负荷，样例中 `mixer@1` 为 500，`mixer@2` 为 125，成本 625。`result.answer.export` 复用活动目录的导出契约，`ready` 时的 `json` 是导出文本。若已选导出器无法处理此方案，`unavailable` 保留原因和原解。禁用候选、定价或导出服务时调度单不可用，普通求解仍可使用。原 `desktop,workshop` 构建只需 microlp。
+
 ## 用作者自己的 Lua 脚本审阅负荷
 
 普通构建不需要 Lua。给独立宿主加上 `workshop-lua` 后，可在进程启动时指定可信的本地[审阅清单](examples/workshop/headroom.json)。在工作区根目录的 Bash 中运行以下命令。

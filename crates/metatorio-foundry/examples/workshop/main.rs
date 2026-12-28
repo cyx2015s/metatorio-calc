@@ -9,6 +9,8 @@ fn main() -> std::process::ExitCode {
         let app = ecs_app::App::new()
             .add(metatorio_foundry::install)
             .add(community::install);
+        #[cfg(feature = "highs")]
+        let app = app.add(metatorio_foundry::game::dispatch::install);
         #[cfg(feature = "workshop-lua")]
         let app = review::install(
             app,
