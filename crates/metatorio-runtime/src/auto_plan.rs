@@ -366,6 +366,7 @@ fn enumerate_tiles(
             .ok()
             .map(|v| v.rate)
     };
+    use crate::planet::TileDisposal;
     let mut disposals = metatorio_solver::AIndexSet::default();
     for record in store.group(PrototypeGroup::Tile) {
         if metatorio_solver::control::check_cancelled().is_err() {
@@ -377,13 +378,18 @@ fn enumerate_tiles(
         let Some(tile) = record.component::<TileComponent>() else {
             continue;
         };
-        // 平台优先使用真实存在的背景地格。精简原型可能只含启动包可铺出的销毁地格。
-        if environment.is_space_platform && record.name == "empty-space" {
-            disposals.shift_insert(0, record.identity().name.as_str());
-        } else if tile.destroys_dropped_items {
-            disposals.insert(record.identity().name.as_str());
+        // 放宽地形闭包不会让地面工厂获得平台边缘。
+        let name = record.identity().name.as_str();
+        match crate::planet::tile_disposal(name, tile) {
+            Some(TileDisposal::PlatformEdge) if environment.is_space_platform => {
+                disposals.shift_insert(0, name);
+            }
+            Some(TileDisposal::Intrinsic) => {
+                disposals.insert(name);
+            }
+            _ => {}
         }
-        if tile.fluid.is_none() {
+        if crate::planet::tile_fluid(store, tile).is_none() {
             continue;
         }
         let (machines, omitted) = pick_machines(

@@ -5710,35 +5710,20 @@ export type TileCapabilities_Serialize = {
 	destroys_dropped_items: boolean,
 };
 
-/**
- *  地格销毁组件：把物品扔到指定地格上销毁（原版的岩浆）。
- *
- *  判据是地格的 `TileComponent.destroys_dropped_items`——不是所有地格都能销毁，
- *  所以地格必须显式指定。任何物品都可以扔进去。
- */
+/**  地格销毁组件：把物品扔到可销毁落物的地格或从平台边缘抛入太空。 */
 export type TileDisposeMechanic = TileDisposeMechanic_Serialize | TileDisposeMechanic_Deserialize;
 
-/**
- *  地格销毁组件：把物品扔到指定地格上销毁（原版的岩浆）。
- *
- *  判据是地格的 `TileComponent.destroys_dropped_items`——不是所有地格都能销毁，
- *  所以地格必须显式指定。任何物品都可以扔进去。
- */
+/**  地格销毁组件：把物品扔到可销毁落物的地格或从平台边缘抛入太空。 */
 export type TileDisposeMechanic_Deserialize = {
-	/**  地格名（必须有 `destroys_dropped_items`）。 */
+	/**  地格名，能力由 [`crate::planet::tile_disposal`] 判定。 */
 	tile?: string,
 	/**  被销毁的物品。 */
 	item?: IdWithQuality,
 };
 
-/**
- *  地格销毁组件：把物品扔到指定地格上销毁（原版的岩浆）。
- *
- *  判据是地格的 `TileComponent.destroys_dropped_items`——不是所有地格都能销毁，
- *  所以地格必须显式指定。任何物品都可以扔进去。
- */
+/**  地格销毁组件：把物品扔到可销毁落物的地格或从平台边缘抛入太空。 */
 export type TileDisposeMechanic_Serialize = {
-	/**  地格名（必须有 `destroys_dropped_items`）。 */
+	/**  地格名，能力由 [`crate::planet::tile_disposal`] 判定。 */
 	tile: string,
 	/**  被销毁的物品。 */
 	item: IdWithQuality,

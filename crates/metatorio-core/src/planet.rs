@@ -214,6 +214,8 @@ pub fn planet_generated_tiles(store: &PrototypeStore, planet: &str) -> HashSet<S
     tiles
 }
 
+const PLATFORM_BACKGROUND: &str = "empty-space";
+
 /// 当前环境存在的地格：初始地格 + 物品铺地规则的传递闭包。
 /// 只判断地形可达性，不将铺地物品视为免费生产物品。
 pub fn surface_available_tiles(
@@ -225,7 +227,7 @@ pub fn surface_available_tiles(
 
     let mut tiles = if is_space_platform(surface) {
         // 平台的背景地格由游戏固定为 empty-space；启动包另行铺设初始平台。
-        let mut initial = HashSet::from(["empty-space".to_owned()]);
+        let mut initial = HashSet::from([PLATFORM_BACKGROUND.to_owned()]);
         for record in store.group(PrototypeGroup::Item) {
             if let Some(pack) = record.component::<SpacePlatformStarterPackComponent>()
                 && Some(pack.surface.as_deref().unwrap_or("space-platform")) == surface
@@ -570,6 +572,33 @@ mod tests {
     }
 }
 
+/// 自动规划还需验证当前地点。手工假设和预览只要求原型支持该操作。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TileDisposal {
+    /// 地格自身销毁落物，受地形可达性约束。
+    Intrinsic,
+    /// 从平台边缘抛入太空。背景地格自身不必带销毁标记。
+    PlatformEdge,
+}
+
+pub fn tile_disposal(name: &str, tile: &TileComponent) -> Option<TileDisposal> {
+    if tile.destroys_dropped_items {
+        Some(TileDisposal::Intrinsic)
+    } else {
+        (name == PLATFORM_BACKGROUND).then_some(TileDisposal::PlatformEdge)
+    }
+}
+
+/// 名称足以构建科技依赖图，实际抽取还需要流体原型提供温度。
+pub fn tile_fluid<'a>(
+    store: &'a PrototypeStore,
+    tile: &'a TileComponent,
+) -> Option<(&'a str, &'a metatorio_data::FluidComponent)> {
+    let name = tile.fluid.as_deref()?;
+    let fluid = store.get(PrototypeGroup::Fluid, name)?.component()?;
+    Some((name, fluid))
+}
+
 /// 供界面过滤与命令校验共用的地格物理能力。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -583,10 +612,7 @@ pub fn tile_capabilities(store: &PrototypeStore, name: &str) -> Option<TileCapab
         .get(PrototypeGroup::Tile, name)?
         .component::<TileComponent>()?;
     Some(TileCapabilities {
-        fluid: tile
-            .fluid
-            .clone()
-            .filter(|name| store.get(PrototypeGroup::Fluid, name).is_some()),
-        destroys_dropped_items: tile.destroys_dropped_items,
+        fluid: tile_fluid(store, tile).map(|(name, _)| name.to_owned()),
+        destroys_dropped_items: tile_disposal(name, tile).is_some(),
     })
 }

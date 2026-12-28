@@ -159,27 +159,27 @@ fn tile_extract_produces_the_tiles_fluid() {
 
 #[test]
 fn tile_dispose_consumes_the_item_without_output() {
-    // 只有带 destroys_dropped_items 的地格能销毁（原版岩浆）。
-    // 消耗 1 单位/秒，**没有产出**——成本由 instance_cost 给（1/16 格 每（个/秒））。
-    let flow = flow(
-        json!({
-            "tile": { "lava": { "destroys_dropped_items": true } },
-            "item": { "stone": { "stack_size": 50 } }
-        }),
-        Mechanic::TileDispose(TileDisposeMechanic {
-            tile: "lava".to_string(),
-            item: id("stone"),
-        }),
-    );
+    // 平台抛落与岩浆销毁都只消耗物品。背景地格没有普通的销毁标记。
+    for tile in ["lava", "empty-space"] {
+        let flow = flow(
+            json!({
+                "tile": { "lava": { "destroys_dropped_items": true }, "empty-space": {} },
+                "item": { "stone": { "stack_size": 50 } }
+            }),
+            Mechanic::TileDispose(TileDisposeMechanic {
+                tile: tile.to_string(),
+                item: id("stone"),
+            }),
+        );
 
-    assert_eq!(flow[&DualVar::Item(id("stone"))], -1.0);
-    assert_eq!(flow.len(), 1, "销毁只消耗物品、没有产出: {flow:?}");
+        assert_eq!(flow[&DualVar::Item(id("stone"))], -1.0);
+        assert_eq!(flow.len(), 1, "销毁只消耗物品、没有产出: {flow:?}");
+    }
 }
 
 #[test]
 fn tile_dispose_refuses_a_tile_that_cannot_destroy_items() {
-    // 没有 destroys_dropped_items 的地格 → **不生成任何变量**，而不是偷偷允许。
-    // 判据来自原型数据，不是我们规定的。
+    // 普通草地没有销毁能力。
     let dump = json!({
         "tile": { "grass": {} },
         "item": { "stone": { "stack_size": 50 } }

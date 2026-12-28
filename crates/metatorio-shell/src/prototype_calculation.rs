@@ -476,7 +476,7 @@ mod tests {
             "technology": {"test-tech":{"unit":{"count":10,"time":5,"ingredients":[["red",2]]}}},
             "planet": {"test-planet":{"surface_properties":{"gravity":10}}},
             "fluid": {"water":{"default_temperature":15}},
-            "tile": {"water":{"fluid":"water"},"land":{},"lava":{"destroys_dropped_items":true},"bad":{"fluid":"missing"}},
+            "tile": {"water":{"fluid":"water"},"land":{},"lava":{"destroys_dropped_items":true},"empty-space":{},"bad":{"fluid":"missing"}},
             "offshore-pump": {"pump":{"pumping_speed":0.5}},
             "resource": {"ore-node":{"minable":{"mining_time":2,"result":"ore","count":2,"required_fluid":"water","fluid_amount":10}}},
             "beacon": {"tower":{"module_slots":2,"quality_affects_module_slots":true,"energy_usage":"480kW","distribution_effectivity":0.5}},
@@ -605,7 +605,7 @@ mod tests {
                 .iter()
                 .filter(|entry| entry.tile.as_ref().unwrap().destroys_dropped_items)
                 .count(),
-            1
+            2
         );
         let state = crate::app::AppState::default();
         state
@@ -617,15 +617,21 @@ mod tests {
             ("water", Some("water"), false),
             ("land", None, false),
             ("lava", None, true),
+            ("empty-space", None, true),
             ("bad", None, false),
         ] {
             let detail =
                 crate::app::prototype_detail(&state, "test".into(), "tile".into(), name.into())
                     .unwrap()
                     .unwrap();
-            let tile = detail.calculation.tile.unwrap();
-            assert_eq!(tile.fluid.as_deref(), fluid);
-            assert_eq!(tile.destroys_dropped_items, destroy);
+            let entry = tiles.iter().find(|entry| entry.name == name).unwrap();
+            for tile in [
+                entry.tile.as_ref().unwrap(),
+                detail.calculation.tile.as_ref().unwrap(),
+            ] {
+                assert_eq!(tile.fluid.as_deref(), fluid, "{name}");
+                assert_eq!(tile.destroys_dropped_items, destroy, "{name}");
+            }
         }
         let fluid =
             crate::app::prototype_detail(&state, "test".into(), "fluid".into(), "water".into())

@@ -578,6 +578,122 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
 
 #[cfg(feature = "highs")]
 #[test]
+fn only_a_platform_generates_edge_disposal_but_manual_previews_can_be_hypothetical() {
+    use metatorio_core::{
+        DualVar, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location,
+        TileDisposeMechanic,
+    };
+    let mut dump = fixture();
+    dump["tile"]["lava"] = json!({});
+    dump["tile"]["empty-space"] = json!({});
+    // Even zero gravity and a similarly named ground tile do not give a
+    // planet the platform's implicit ability to eject items.
+    dump["planet"]["airless"]["map_gen_settings"]["autoplace_settings"]["tile"]["settings"]["empty-space"] =
+        json!({});
+    let store = PrototypeStore::load(&dump).unwrap();
+    for ignore in [false, true] {
+        for surface in [None, Some("space-platform")] {
+            let mut opts = options(Some("airless"), surface);
+            opts.ignore_surface_conditions = ignore;
+            let generated = enumerate(&store, &opts);
+            assert_eq!(
+                generated.iter().any(|m| matches!(m,
+                    Mechanic::TileDispose(d) if d.tile == "empty-space" && d.item.id == "gear"
+                )),
+                surface.is_some(),
+                "ignore={ignore}, surface={surface:?}"
+            );
+        }
+    }
+
+    for location in [Location::Space, Location::planet("airless")] {
+        let item = IdWithQuality::new("gear", "normal");
+        let entry = UniverseMechanicEntry {
+            id: MechanicId(1),
+            enabled: true,
+            mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
+                location: location.clone(),
+                mechanic: Mechanic::TileDispose(TileDisposeMechanic {
+                    tile: "empty-space".into(),
+                    item: item.clone(),
+                }),
+            }),
+        };
+        let preview = universe::preview_universe_entry(
+            &store,
+            &GameState::default(),
+            &entry,
+            &Default::default(),
+        );
+        assert!(preview.error.is_none(), "{:?}", preview.error);
+        assert_eq!(preview.flows.len(), 1);
+        assert_eq!(
+            preview.flows[0].flow,
+            LocatedDualVar::new(location, DualVar::Item(item))
+        );
+        assert_eq!(preview.flows[0].amount, -1.);
+    }
+}
+
+#[cfg(feature = "highs")]
+#[test]
+fn a_named_tile_fluid_remains_reachable_but_needs_physical_data_to_generate_a_pump() {
+    let mut dump = fixture();
+    dump["tile"]["water"]["fluid"] = json!("untyped-water");
+    let store = PrototypeStore::load(&dump).unwrap();
+    let node = Accessible::Fluid("untyped-water".into());
+    let has_pump = |store: &PrototypeStore, opts: &EnumerateOptions| {
+        enumerate(store, opts)
+            .iter()
+            .any(|m| matches!(m, Mechanic::TileExtract(p) if p.tile == "water"))
+    };
+    for ignore in [false, true] {
+        let mut opts = options(Some("nauvis"), None);
+        opts.ignore_surface_conditions = ignore;
+        let access = metatorio_core::compute_accessibility(
+            &store,
+            &AccessibilityOptions {
+                ignore_surface_conditions: ignore,
+                forced_accessible: [node.clone(), Accessible::Entity("pump".into())]
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            },
+        );
+        assert!(access.is_accessible(&node));
+        assert!(!has_pump(&store, &opts));
+        opts.accessibility = Some(access);
+        assert!(!has_pump(&store, &opts));
+    }
+    // A saved hypothesis keeps its physical binding, ready for a complete dump.
+    let pump = Mechanic::TileExtract(metatorio_core::TileExtractMechanic {
+        tile: "water".into(),
+        machine: "pump".into(),
+    });
+    let doc = serde_json::from_value(json!({"projects":[{
+        "id":1,"context_id":"tiles","factories":[{"id":2,
+        "mechanics":[{"id":3,"mechanic":pump,"enabled":true}]}]
+    }]}))
+    .unwrap();
+    let mut rt = Runtime::from_document(doc).unwrap();
+    rt.install_context("tiles".into(), store);
+    let row = rt
+        .state()
+        .read_scope(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
+        .unwrap()
+        .row(0)
+        .local()
+        .unwrap();
+    assert!(row.tile.is_some_and(|name| name == "water"));
+    assert!(row.machine.is_some_and(|machine| machine.id == "pump"));
+
+    dump["fluid"]["untyped-water"] = json!({"default_temperature":42});
+    let store = PrototypeStore::load(&dump).unwrap();
+    assert!(has_pump(&store, &options(Some("nauvis"), None)));
+}
+
+#[cfg(feature = "highs")]
+#[test]
 fn tile_reachability_recurses_on_ground_and_platform_without_crossing_environments() {
     let mut dump = fixture();
     dump["tile"]["empty-space"] = json!({"collision_mask": {"layers": {"empty_space": true}}});
@@ -673,6 +789,11 @@ fn vanilla_tile_closure_reaches_foundations_without_importing_planet_terrain() {
         Some("space-platform"),
     );
     assert!(space.contains("empty-space"));
+    assert!(
+        metatorio_core::planet::tile_capabilities(&store, "empty-space")
+            .unwrap()
+            .destroys_dropped_items
+    );
     assert!(space.contains("space-platform-foundation"));
     assert!(!space.contains("lava"));
     assert!(!space.contains("water"));

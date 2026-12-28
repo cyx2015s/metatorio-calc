@@ -243,10 +243,7 @@ fn require_tile(store: &PrototypeStore, tile: &str) -> Result<(), RuntimeError> 
     require(store, PrototypeGroup::Tile, "地格", tile)
 }
 
-/// 可销毁物品的地格：必须带 `destroys_dropped_items`（原版的岩浆）。
-///
-/// 这是「不是随便找个地格就能把东西扔进去」的守卫——判据来自原型数据，
-/// 不是我们规定的。
+/// 手工行允许假想地点，但仍需具备物理销毁能力。
 fn require_disposal_tile(store: &PrototypeStore, tile: &str) -> Result<(), RuntimeError> {
     require_tile(store, tile)?;
     let can_destroy = metatorio_core::planet::tile_capabilities(store, tile)
@@ -255,7 +252,7 @@ fn require_disposal_tile(store: &PrototypeStore, tile: &str) -> Result<(), Runti
         Ok(())
     } else {
         Err(RuntimeError::InvalidValue(format!(
-            "地格 {tile} 不能销毁物品（原型没有 destroys_dropped_items）"
+            "地格 {tile} 不能销毁物品，请选择可销毁落物的地格或太空平台背景"
         )))
     }
 }
@@ -1479,13 +1476,14 @@ mod tests {
     #[test]
     fn tile_mechanic_selection_rejects_physically_invalid_capabilities() {
         let data = serde_json::json!({
-            "tile":{"water":{"fluid":"water"},"land":{},"lava":{"destroys_dropped_items":true},"bad":{"fluid":"missing"}},
+            "tile":{"water":{"fluid":"water"},"land":{},"lava":{"destroys_dropped_items":true},"empty-space":{},"bad":{"fluid":"missing"}},
             "fluid":{"water":{}}
         });
         for (tile, extract, dispose) in [
             ("water", true, false),
             ("land", false, false),
             ("lava", false, true),
+            ("empty-space", false, true),
             ("bad", false, false),
             ("missing", false, false),
         ] {

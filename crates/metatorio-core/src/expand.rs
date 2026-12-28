@@ -678,8 +678,7 @@ fn expand_tile_extract(mechanic: &TileExtractMechanic, ctx: &Context) -> Option<
         .prototype
         .get(PrototypeGroup::Tile, &mechanic.tile)
         .and_then(|record| record.component::<TileComponent>())?;
-    let fluid_name = tile.fluid.clone()?;
-    let fluid = fluid_record(ctx, &fluid_name)?;
+    let (fluid_name, fluid) = crate::planet::tile_fluid(ctx.prototype, tile)?;
     let pump = ctx
         .prototype
         .entity(&mechanic.machine.id)
@@ -693,7 +692,7 @@ fn expand_tile_extract(mechanic: &TileExtractMechanic, ctx: &Context) -> Option<
     let mut temp = TempFlow::new();
     add_fluid_interval(
         &mut temp,
-        &fluid_name,
+        fluid_name,
         load.rate,
         fluid.default_temperature,
         fluid.default_temperature,
@@ -704,15 +703,11 @@ fn expand_tile_extract(mechanic: &TileExtractMechanic, ctx: &Context) -> Option<
 }
 
 fn expand_tile_dispose(mechanic: &TileDisposeMechanic, ctx: &Context) -> Option<Flow> {
-    // 只有带 `destroys_dropped_items` 的地格能销毁东西（原版的岩浆），
-    // 所以地格必须显式指定、且必须校验——不是随便找个地格就能扔。
     let tile = ctx
         .prototype
         .get(PrototypeGroup::Tile, &mechanic.tile)
         .and_then(|record| record.component::<TileComponent>())?;
-    if mechanic.tile != "empty-space" && !tile.destroys_dropped_items {
-        return None;
-    }
+    crate::planet::tile_disposal(&mechanic.tile, tile)?;
     item_record(ctx, &mechanic.item.id)?;
 
     // 消耗 1 单位/秒的物品，没有产出。成本由 `instance_cost` 给

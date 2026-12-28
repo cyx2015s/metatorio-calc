@@ -419,15 +419,12 @@ pub struct TileExtractMechanic {
     pub machine: IdWithQuality,
 }
 
-/// 地格销毁组件：把物品扔到指定地格上销毁（原版的岩浆）。
-///
-/// 判据是地格的 `TileComponent.destroys_dropped_items`——不是所有地格都能销毁，
-/// 所以地格必须显式指定。任何物品都可以扔进去。
+/// 地格销毁组件：把物品扔到可销毁落物的地格或从平台边缘抛入太空。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TileDisposeMechanic {
-    /// 地格名（必须有 `destroys_dropped_items`）。
+    /// 地格名，能力由 [`crate::planet::tile_disposal`] 判定。
     pub tile: String,
     /// 被销毁的物品。
     pub item: IdWithQuality,
