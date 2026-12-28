@@ -1,0 +1,81 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { activeMechanics, aggregateBomBucket, bomQuantity, buildingsFor, groupEntriesByLocation } from '../src/lib/mechanics/bom.ts';
+import { locatedEntries } from '../src/lib/mechanics/located.ts';
+
+const ref = (id, quality = 'normal') => ({id, quality});
+const a = {kind:'planet', name:'a'}, b = {kind:'planet', name:'b'}, space = {kind:'space'};
+const tower = (changes = {}) => ({
+  beacon:ref('tower'), count:1, share:1, modules:[[ref('speed'),1]], ...changes,
+});
+const line = (id, amount, location, beacons) => ({
+  id, enabled:true, location, amount,
+  mechanic:{type:'recipe', machine:ref('furnace'), module_config:{modules:[ref('speed')], beacons}},
+});
+const counts = rows => rows.map(({id,quality,exact,ceil}) => [id,quality,exact,ceil]);
+
+test('global inventory sums local installation counts, never shares across planets or space', () => {
+  const rows = [a,b,space].map((loc,i) => line(i,0.5,loc,[tower()]));
+  const global = aggregateBomBucket(rows);
+  for (const kind of ['buildings','machineModules','beacons','beaconModules']) {
+    const parts = groupEntriesByLocation(rows).map(g => aggregateBomBucket(g.entries)[kind][0]);
+    assert.equal(global[kind][0].exact,1.5);
+    assert.equal(global[kind][0].ceil,3);
+    assert.equal(global[kind][0].ceil,parts.reduce((n,part)=>n+part.ceil,0));
+  }
+});
+
+test('coverage estimates use installed machines, respect one receiver and count modules on whole towers', () => {
+  const eight = tower({count:8, modules:[[ref('speed'),16]]});
+  const plain = aggregateBomBucket([line(1,0.5,undefined,[eight])]);
+  assert.deepEqual(counts(plain.beacons),[['tower','normal',4,8]]);
+  assert.deepEqual(counts(plain.beaconModules),[['speed','normal',8,16]]);
+  const shared = aggregateBomBucket([line(1,0.5,a,[{...eight,share:4}])]);
+  assert.deepEqual(counts(shared.beacons),[['tower','normal',1,8]]);
+  assert.deepEqual(counts(shared.beaconModules),[['speed','normal',2,16]]);
+  const three = aggregateBomBucket([line(1,2.5,a,[tower({share:2,modules:[[ref('speed'),2]]})])]);
+  assert.deepEqual(counts(three.beacons),[['tower','normal',1.25,2]]);
+  assert.deepEqual(counts(three.beaconModules),[['speed','normal',2.5,4]]);
+});
+
+test('only matching tower and module configurations pool, independent of duplicate stacks and order', () => {
+  const speed = ref('speed'), efficiency = ref('efficiency');
+  const first = tower({share:4, modules:[[speed,1],[efficiency,1],[speed,1]]});
+  const same = tower({share:4, modules:[[efficiency,1],[speed,2]]});
+  const both = aggregateBomBucket([line(1,1,a,[first]),line(2,1,a,[same])]);
+  assert.deepEqual(counts(both.beacons),[['tower','normal',0.5,1]]);
+  assert.deepEqual(counts(both.beaconModules),[['speed','normal',1,2],['efficiency','normal',0.5,1]]);
+  const doubled = aggregateBomBucket([line(1,1,a,[first,same])]);
+  assert.deepEqual(counts(doubled.beacons),[['tower','normal',0.5,2]]);
+  const mixed = aggregateBomBucket([line(1,0.5,a,[
+    tower({share:8}), tower({share:8,beacon:ref('other')}), tower({share:8,beacon:ref('tower','rare')}),
+    tower({share:8,modules:[[ref('speed','rare'),1]]}), tower({share:8,modules:[]}),
+  ])]);
+  assert.equal(mixed.beacons.reduce((n,row)=>n+row.ceil,0),5);
+  assert.deepEqual(counts(mixed.beaconModules),[['speed','normal',0.1875,3],['speed','rare',0.0625,1]]);
+});
+
+test('small nonzero loads and fractional accumulators survive; cargo stays in items per second', () => {
+  const rocket = {type:'rocket-export',location:a,item:ref('iron')};
+  const entries = locatedEntries({mechanics:[
+    {id:1,enabled:true,mechanic:rocket},
+    {id:2,enabled:true,mechanic:{...rocket,type:'orbital-drop',location:b}},
+    {id:3,enabled:true,mechanic:{type:'local',location:a,mechanic:{type:'item-launch',item:rocket.item}}},
+    {id:4,enabled:true,mechanic:{type:'local',location:b,mechanic:{type:'solar',solar_panel:ref('panel'),accumulator:ref('battery')}}},
+  ]});
+  const loads = new Map([[1,{amount:1e-20}],[2,{amount:3}],[3,{amount:1}],[4,{amount:1e-12}]]);
+  const active = activeMechanics(entries,loads);
+  assert.deepEqual(active.map(row=>row.id),[1,2,3,4]);
+  assert.equal(activeMechanics([{...entries[0],enabled:false}],loads).length,0);
+  for (const amount of [0,-1,NaN,Infinity,undefined]) {
+    assert.deepEqual(activeMechanics(entries,new Map([[1,{amount}]])),[]);
+  }
+  const bill = aggregateBomBucket(active,{4:{continuous_daylight:false,recommended_accumulators:0.5}});
+  assert.deepEqual(bill.transports.map(t=>[t.transport,t.rate,t.location]),
+    [['orbital-drop',3,b],['rocket-export',1e-20,a]]);
+  assert.equal(bomQuantity(1e-20 * 60),'6.000e-19');
+  assert.deepEqual(counts(buildingsFor(active)),[['panel','normal',1e-12,1]]);
+  assert.deepEqual(counts(bill.buildings),[['panel','normal',1e-12,1],['battery','normal',5e-13,1]]);
+  assert.equal(bill.buildings.find(row=>row.id==='battery').estimated,true);
+  assert.equal(buildingsFor(active,{4:{continuous_daylight:true,recommended_accumulators:1}}).length,1);
+});

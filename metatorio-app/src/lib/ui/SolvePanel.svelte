@@ -32,11 +32,9 @@
   } from "$lib/runtime/types";
   import { budgetText, fmt } from "./analysis/analysis";
   import { richTextPlain } from "$lib/rich-text";
-  import BuildingSummary, {
-    aggregateBomBucket,
-    unwrapBomEntries,
-    type BomRawEntry,
-  } from "./BuildingSummary.svelte";
+  import BuildingSummary from "./BuildingSummary.svelte";
+  import { activeMechanics, buildingsFor } from "$lib/mechanics/bom";
+  import type { MechanicSolutionMap } from "$lib/mechanics/workspace";
   import DiagnosticView from "./DiagnosticView.svelte";
   import FactoryClusterSummary from "./FactoryClusterSummary.svelte";
   import FlowRef from "./FlowRef.svelte";
@@ -91,8 +89,8 @@
     onStartTarget?: () => void;
     onEditTarget?: (target: FlowTarget) => void;
     onPlan?: () => void;
-    mechanics?: readonly BomRawEntry[];
-    solutions?: ReadonlyMap<number, { amount: number; cost: number }>;
+    mechanics: readonly MechanicEntry[];
+    solutions: MechanicSolutionMap;
     activeTab?: "flows" | "bom" | "clusters";
     onBlueprint: () => void;
     onReview: () => void;
@@ -141,15 +139,7 @@
     return JSON.stringify([session, project, factory, context_generation, version?.since, solve?.revision]);
   });
 
-  const effectiveSolutions = $derived.by(() => {
-    if (solutions) return solutions;
-    const list = solution?.mechanics ?? [];
-    return new Map(
-      list.map((m) => [m.mechanic, { amount: m.amount ?? NaN, cost: m.cost ?? NaN }] as const),
-    );
-  });
-
-  const canShowBom = $derived(!!(mechanics && mechanics.length > 0));
+  const canShowBom = $derived(mechanics.length > 0);
   const canShowClusters = $derived(!!(factorySolved && runtime.selectedProjectId != null &&
     runtime.selectedFactoryId != null && factorioSelectable("network")));
   const currentTab = $derived(
@@ -159,9 +149,6 @@
         ? "bom"
         : "flows",
   );
-  const ordinaryMechanics = $derived(
-    canShowClusters && mechanics ? (mechanics as readonly MechanicEntry[]) : [],
-  );
 
   $effect(() => {
     void solveKey;
@@ -169,16 +156,10 @@
     untrack(() => onSelectClusterZone?.(null));
   });
 
-  const buildings = $derived.by(() => {
-    if (!mechanics?.length) return { count: 0, total: 0 };
-    const entries = unwrapBomEntries(mechanics, effectiveSolutions);
-    const rows = aggregateBomBucket(entries).buildings;
-    return {
-      count: rows.length || entries.length,
-      total: rows.reduce((sum, row) => sum + row.ceil, 0),
-    };
-  });
-  const bomCount = $derived(buildings.count);
+  const activeEntries = $derived(activeMechanics(mechanics, solutions));
+  const buildings = $derived(buildingsFor(activeEntries));
+  const bomCount = $derived(buildings.length || activeEntries.length);
+  const equipment = $derived(buildings.reduce((sum, row) => sum + row.ceil, 0));
 
   function isResidualFlow(flow: DualVar, amount: number): boolean {
     return isEnergyFlow(flow) ? Math.abs(amount) < 1e-3 : Math.abs(amount) < 1e-6;
@@ -467,7 +448,7 @@
       <div class="metrics">
         <div title="每道工序分别向上取整后相加，不含插件塔和推荐蓄电器">
           <span>预计设备</span>
-          <strong>{buildings.total.toLocaleString()} 台</strong>
+          <strong>{equipment.toLocaleString()} 台</strong>
         </div>
         <div>
           <span>{netPower > 0 ? "净供电" : "净用电"}</span>
@@ -580,7 +561,7 @@
           factoryId={runtime.selectedFactoryId}
           bind:provider={clusterProvider}
           {solveKey}
-          mechanics={ordinaryMechanics}
+          {mechanics}
           activeZone={activeClusterZone}
           {currentView}
           onSelectZone={onSelectClusterZone}
@@ -590,13 +571,14 @@
           onZoneCountChange={(count) => (clusterZoneCount = count)}
         />
       </div>
-    {:else if currentTab === "bom" && canShowBom && mechanics}
+    {:else if currentTab === "bom" && canShowBom && solve}
       <div class="tab-body">
         <BuildingSummary
-          {mechanics}
-          solutions={effectiveSolutions}
+          {activeEntries}
+          scope={"universe" in solve
+            ? { project: solve.project, factory: solve.universe, kind: "universe" }
+            : { project: solve.project, factory: solve.factory }}
           flows={rawRows}
-          isUniverse={!!solve && 'universe' in solve}
           {timeScale}
         />
       </div>

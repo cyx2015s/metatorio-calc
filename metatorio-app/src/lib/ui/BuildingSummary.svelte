@@ -1,358 +1,41 @@
-<script module lang="ts">
-  import type {
-    CatalogKind,
-    IdWithQuality,
-    Location,
-    Mechanic,
-    MechanicEntry,
-    SolarBalance,
-    UniverseMechanicEntry,
-  } from "$lib/runtime/types";
-  import { locationKey } from "$lib/mechanics/located";
-
-  export type BomRawEntry = MechanicEntry | UniverseMechanicEntry;
-
-  export interface BomSolution {
-    amount: number;
-    cost: number;
-  }
-
-  export interface UnwrappedBomEntry {
-    id: number;
-    enabled: boolean;
-    location?: Location;
-    transport?: "rocket-export" | "orbital-drop";
-    transportItem?: IdWithQuality;
-    mechanic: Mechanic;
-    amount: number;
-  }
-
-  export interface BomBuildingRow {
-    key: string;
-    kind: CatalogKind;
-    id: string;
-    quality: string;
-    exact: number;
-    ceil: number;
-    estimated?: boolean;
-  }
-
-  export interface BomModuleRow {
-    key: string;
-    id: string;
-    quality: string;
-    exact: number;
-    ceil: number;
-  }
-
-  export interface BomTransportRow {
-    id: number;
-    transport: "rocket-export" | "orbital-drop";
-    location?: Location;
-    item: IdWithQuality;
-    rate: number;
-  }
-
-  export interface BomBucket {
-    buildings: BomBuildingRow[];
-    machineModules: BomModuleRow[];
-    beacons: BomModuleRow[];
-    beaconModules: BomModuleRow[];
-    transports: BomTransportRow[];
-  }
-
-  /** 将浮点台数安全向上取整（过滤 LP 浮点毛刺如 4.000000001）。 */
-  export function ceilBuildingCount(exact: number): number {
-    if (!Number.isFinite(exact) || exact <= 0) return 0;
-    const nearest = Math.round(exact);
-    if (Math.abs(exact - nearest) < 1e-6) return Math.max(1, nearest);
-    return Math.max(1, Math.ceil(exact));
-  }
-
-  /** 兼容普通 MechanicEntry、universeView 投影与原始 UniverseMechanicEntry。 */
-  export function unwrapBomEntries(
-    mechanics: readonly BomRawEntry[],
-    solutions: ReadonlyMap<number, BomSolution>,
-  ): UnwrappedBomEntry[] {
-    const out: UnwrappedBomEntry[] = [];
-    for (const entry of mechanics) {
-      if (!entry.enabled) continue;
-      const sol = solutions.get(entry.id);
-      if (!sol || !Number.isFinite(sol.amount) || sol.amount <= 1e-9) continue;
-      const raw = entry.mechanic as
-        | Mechanic
-        | { type: "local"; location: Location; mechanic: Mechanic }
-        | { type: "rocket-export" | "orbital-drop"; location: Location; item: IdWithQuality };
-      if (raw.type === "local") {
-        out.push({
-          id: entry.id,
-          enabled: entry.enabled,
-          location: ("location" in entry ? entry.location : undefined) ?? raw.location,
-          mechanic: raw.mechanic,
-          amount: sol.amount,
-        });
-      } else if (raw.type === "rocket-export" || raw.type === "orbital-drop") {
-        out.push({
-          id: entry.id,
-          enabled: entry.enabled,
-          location: ("location" in entry ? entry.location : undefined) ?? raw.location,
-          transport: raw.type,
-          transportItem: raw.item,
-          mechanic: { type: "item-launch", item: raw.item, weight_mode: true },
-          amount: sol.amount,
-        });
-      } else {
-        const mechanic = raw as Mechanic;
-        const transport = "transport" in entry ? entry.transport : undefined;
-        out.push({
-          id: entry.id,
-          enabled: entry.enabled,
-          location: "location" in entry ? entry.location : undefined,
-          transport,
-          transportItem: transport ? mechanic.item : undefined,
-          mechanic,
-          amount: sol.amount,
-        });
-      }
-    }
-    return out;
-  }
-
-  type ItemCounts = Map<string, { id: string; quality: string; exact: number; installed: number }>;
-
-  function addItemCount(
-    map: ItemCounts,
-    id: string | undefined,
-    quality: string | undefined,
-    delta: number,
-    installed = delta,
-  ) {
-    if (!id || !Number.isFinite(delta) || delta <= 0) return;
-    const q = quality || "normal";
-    const key = `${id}\0${q}`;
-    const existing = map.get(key);
-    if (existing) {
-      existing.exact += delta;
-      existing.installed += installed;
-    } else {
-      map.set(key, { id, quality: q, exact: delta, installed });
-    }
-  }
-
-  function finalizeModuleMap(map: ItemCounts): BomModuleRow[] {
-    return [...map.entries()]
-      .map(([key, item]) => ({
-        key,
-        id: item.id,
-        quality: item.quality,
-        exact: item.exact,
-        ceil: ceilBuildingCount(item.installed),
-      }))
-      .sort((a, b) => b.exact - a.exact || b.ceil - a.ceil || a.id.localeCompare(b.id) || a.quality.localeCompare(b.quality));
-  }
-
-  /** 按原型类别与品质聚合一套机制条目。 */
-  export function aggregateBomBucket(
-    entries: readonly UnwrappedBomEntry[],
-    solarBalances: Record<number, SolarBalance | null> = {},
-  ): BomBucket {
-    const buildingMap = new Map<string, BomBuildingRow>();
-    const machineModuleMap: ItemCounts = new Map();
-    const beaconMap: ItemCounts = new Map();
-    const beaconModuleMap: ItemCounts = new Map();
-    const transports: BomTransportRow[] = [];
-
-    const addBuilding = (
-      kind: CatalogKind,
-      ref: IdWithQuality | undefined,
-      exact: number,
-      estimated = false,
-    ) => {
-      if (!ref?.id || !Number.isFinite(exact) || exact <= 0) return;
-      const quality = ref.quality || "normal";
-      const key = `${kind}\0${ref.id}\0${quality}`;
-      // 同型设备可以合并展示，但铜线和电路板等不同工序需要各自的整机。
-      const ceil = ceilBuildingCount(exact);
-      const existing = buildingMap.get(key);
-      if (existing) {
-        existing.exact += exact;
-        existing.ceil += ceil;
-        if (estimated) existing.estimated = true;
-      } else {
-        buildingMap.set(key, { key, kind, id: ref.id, quality, exact, ceil, estimated });
-      }
-    };
-
-    for (const entry of entries) {
-      if (entry.transport && entry.transportItem) {
-        transports.push({
-          id: entry.id,
-          transport: entry.transport,
-          location: entry.location,
-          item: entry.transportItem,
-          rate: entry.amount,
-        });
-        continue;
-      }
-
-      const m = entry.mechanic;
-      switch (m.type) {
-        case "recipe":
-          addBuilding("machine", m.machine, entry.amount);
-          break;
-        case "mining":
-          addBuilding("mining-machine", m.machine, entry.amount);
-          break;
-        case "tile-extract":
-          addBuilding("offshore-pump", m.machine, entry.amount);
-          break;
-        case "generator":
-          addBuilding("generator", m.generator, entry.amount);
-          break;
-        case "fusion-generator":
-          addBuilding("fusion-generator", m.generator, entry.amount);
-          break;
-        case "boiler":
-          addBuilding("boiler", m.boiler, entry.amount);
-          break;
-        case "reactor":
-          addBuilding("reactor", m.reactor, entry.amount);
-          break;
-        case "fusion-reactor":
-          addBuilding("fusion-reactor", m.reactor, entry.amount);
-          break;
-        case "solar": {
-          addBuilding("solar-panel", m.solar_panel, entry.amount);
-          const bal = solarBalances[entry.id];
-          if (
-            bal &&
-            !bal.continuous_daylight &&
-            bal.recommended_accumulators != null &&
-            bal.recommended_accumulators > 1e-9 &&
-            m.accumulator?.id
-          ) {
-            addBuilding("accumulator", m.accumulator, entry.amount * bal.recommended_accumulators, true);
-          }
-          break;
-        }
-      }
-
-      if ((m.type === "recipe" || m.type === "mining") && m.module_config) {
-        const machines = ceilBuildingCount(entry.amount);
-        for (const mod of m.module_config.modules ?? []) {
-          addItemCount(machineModuleMap, mod.id, mod.quality, entry.amount, machines);
-        }
-        for (const beacon of m.module_config.beacons ?? []) {
-          if (!beacon.beacon?.id || !beacon.count || beacon.count <= 0) continue;
-          const share = Math.max(beacon.share ?? 1, 1);
-          addItemCount(beaconMap, beacon.beacon.id, beacon.beacon.quality, (entry.amount * beacon.count) / share);
-          for (const [mod, count] of beacon.modules ?? []) {
-            if (!mod?.id || !count || count <= 0) continue;
-            addItemCount(beaconModuleMap, mod.id, mod.quality, (entry.amount * count) / share);
-          }
-        }
-      }
-    }
-
-    const buildings = [...buildingMap.values()]
-      .sort((a, b) => b.exact - a.exact || b.ceil - a.ceil || a.id.localeCompare(b.id) || a.quality.localeCompare(b.quality));
-
-    transports.sort((a, b) => b.rate - a.rate || a.id - b.id);
-
-    return {
-      buildings,
-      machineModules: finalizeModuleMap(machineModuleMap),
-      beacons: finalizeModuleMap(beaconMap),
-      beaconModules: finalizeModuleMap(beaconModuleMap),
-      transports,
-    };
-  }
-
-  /** 按地点分组（先行星后太空）。 */
-  export function groupEntriesByLocation(entries: readonly UnwrappedBomEntry[]): {
-    key: string;
-    location: Location;
-    entries: UnwrappedBomEntry[];
-  }[] {
-    const groups = new Map<string, { key: string; location: Location; entries: UnwrappedBomEntry[] }>();
-    for (const entry of entries) {
-      if (!entry.location) continue;
-      const key = locationKey(entry.location);
-      const group = groups.get(key);
-      if (group) group.entries.push(entry);
-      else groups.set(key, { key, location: entry.location, entries: [entry] });
-    }
-    return [...groups.values()].sort((a, b) => {
-      if (a.location.kind !== b.location.kind) return a.location.kind === "planet" ? -1 : 1;
-      return a.key.localeCompare(b.key);
-    });
-  }
-</script>
-
 <script lang="ts">
   import { untrack } from "svelte";
   import { runtime } from "$lib/runtime/store.svelte";
-  import { compactNumber } from "$lib/format";
   import { networkRate } from "$lib/mechanics/network";
   import { isHeatFlow } from "$lib/dual-var";
-  import { locationLabel, transportLabel } from "$lib/mechanics/located";
-  import type { DualVar, TimeScale } from "$lib/runtime/types";
+  import { locationKey, locationLabel, transportLabel } from "$lib/mechanics/located";
+  import type { DualVar, Location, SolarBalance, TimeScale } from "$lib/runtime/types";
+  import type { MechanicScope } from "$lib/runtime/mechanic-commands";
+  import {
+    aggregateBomBucket, bomQuantity, groupEntriesByLocation,
+    type ActiveMechanic, type BomBucket, type BomModuleRow, type BomTransportRow,
+  } from "$lib/mechanics/bom";
   import HoverIcon from "./HoverIcon.svelte";
   import LocationIcon from "./LocationIcon.svelte";
   import RichText from "./RichText.svelte";
 
-  let {
-    mechanics = [],
-    solutions,
-    flows = [],
-    isUniverse = false,
-    projectId,
-    factoryId,
-    timeScale = "seconds",
-  }: {
-    mechanics: readonly BomRawEntry[];
-    solutions: ReadonlyMap<number, BomSolution>;
-    flows?: readonly { flow: DualVar; location?: Location; amount: number }[];
-    isUniverse?: boolean;
-    projectId?: number | null;
-    factoryId?: number | null;
-    timeScale?: TimeScale;
+  let { activeEntries, scope, flows, timeScale }: {
+    activeEntries: readonly ActiveMechanic[];
+    scope: MechanicScope;
+    flows: readonly { flow: DualVar; location?: Location; amount: number }[];
+    timeScale: TimeScale;
   } = $props();
 
   let groupByLocation = $state(false);
   let solarBalances = $state<Record<number, SolarBalance | null>>({});
   let unitElectricity = $state<Record<number, number>>({});
 
-  const effectiveProjectId = $derived(projectId ?? runtime.selectedProjectId ?? null);
-  const effectiveFactoryId = $derived(
-    factoryId ?? runtime.selectedUniverseId ?? runtime.selectedFactoryId ?? null,
-  );
-  const activeEntries = $derived(unwrapBomEntries(mechanics, solutions));
-  const universeMode = $derived(
-    isUniverse || activeEntries.some((entry) => entry.location != null),
-  );
-  const environmentKey = $derived(
-    effectiveProjectId != null && effectiveFactoryId != null
-      ? runtime.mechanicEnvironmentKey({
-          project: effectiveProjectId,
-          factory: effectiveFactoryId,
-          kind: universeMode ? "universe" : undefined,
-        })
-      : "",
-  );
+  const universeMode = $derived(scope.kind === "universe");
+  const environmentKey = $derived(runtime.mechanicEnvironmentKey(scope));
 
   // 按需拉取太阳能蓄电器配平与各机制单位电功率（仅限 Tauri 环境且静默容错）。
   $effect(() => {
-    const pid = effectiveProjectId;
-    const fid = effectiveFactoryId;
-    const isUni = universeMode;
+    const address = scope;
     const entries = activeEntries;
     void environmentKey;
     void runtime.flowRevision;
 
     if (
-      pid == null ||
-      fid == null ||
       entries.length === 0 ||
       typeof window === "undefined" ||
       !("__TAURI_INTERNALS__" in window)
@@ -363,7 +46,6 @@
     }
 
     let alive = true;
-    const scope = { project: pid, factory: fid, kind: isUni ? "universe" : undefined } as const;
     const nextSolar: Record<number, SolarBalance | null> = {};
     const nextElec: Record<number, number> = {};
     solarBalances = {};
@@ -372,9 +54,9 @@
     // does not prevent its neighbours from contributing their power totals.
     untrack(() => Promise.all(entries.map(async entry => {
       const [preview, localSolar] = await Promise.all([
-        runtime.loadMechanicPreview(scope, entry).catch(() => null),
-        !isUni && entry.mechanic.type === "solar"
-          ? runtime.loadSolarBalance(scope, entry).catch(() => null) : null,
+        runtime.loadMechanicPreview(address, entry).catch(() => null),
+        address.kind !== "universe" && entry.mechanic.type === "solar"
+          ? runtime.loadSolarBalance(address, entry).catch(() => null) : null,
       ]);
       const solar = preview?.solar ?? localSolar;
       if (solar) nextSolar[entry.id] = solar;
@@ -520,7 +202,7 @@
           {/if}
         </span>
         <span class="bom-counts mono">
-          <span class="bom-exact">{compactNumber(row.exact)}</span>
+          <span class="bom-exact">{bomQuantity(row.exact)}</span>
           <span class="bom-ceil">{approx ? `~${row.ceil}` : row.ceil} {unitLabel}</span>
         </span>
       </div>
@@ -555,7 +237,7 @@
               {/if}
             </span>
             <span class="bom-counts mono">
-              <span class="bom-exact">{compactNumber(row.exact)}</span>
+              <span class="bom-exact">{bomQuantity(row.exact)}</span>
               <span class="bom-ceil">{row.ceil} 台</span>
             </span>
           </div>
@@ -624,6 +306,9 @@
   {:else}
     {#if globalBucket.buildings.length}
       <div class="bom-explanation">小数为折算用量，设备台数按每道工序分别向上取整。</div>
+      {#if globalBucket.beacons.length}
+        <div class="bom-explanation">塔数按整机台数和平均覆盖估算，至少满足单机配置。各地点、塔型、品质和装配分别取整后汇总，未验证布局。</div>
+      {/if}
     {/if}
     {#if universeMode && groupByLocation}
       {#if locationGroups.length > 0}
@@ -713,7 +398,7 @@
             <div class="bom-stat">
               <span>火箭发运</span>
               <strong class="mono">
-                {logisticsSummary.exports.length} 项 · {logisticsSummary.exportItems} 种 · {compactNumber(logisticsSummary.exportRate * timeFactor)} 件{timeSuffix}
+                {logisticsSummary.exports.length} 项 · {logisticsSummary.exportItems} 种 · {bomQuantity(logisticsSummary.exportRate * timeFactor)} 件{timeSuffix}
               </strong>
             </div>
           {/if}
@@ -721,7 +406,7 @@
             <div class="bom-stat">
               <span>轨道投送</span>
               <strong class="mono">
-                {logisticsSummary.drops.length} 项 · {logisticsSummary.dropItems} 种 · {compactNumber(logisticsSummary.dropRate * timeFactor)} 件{timeSuffix}
+                {logisticsSummary.drops.length} 项 · {logisticsSummary.dropItems} 种 · {bomQuantity(logisticsSummary.dropRate * timeFactor)} 件{timeSuffix}
               </strong>
             </div>
           {/if}
@@ -741,7 +426,7 @@
                 <RichText text={runtime.richName("item", row.item.id)} />
                 <span class="bom-tag">{transportLabel(row.transport)}</span>
               </span>
-              <span class="bom-ceil mono">{compactNumber(row.rate * timeFactor)} 件{timeSuffix}</span>
+              <span class="bom-ceil mono">{bomQuantity(row.rate * timeFactor)} 件{timeSuffix}</span>
             </div>
           {/each}
         </div>
