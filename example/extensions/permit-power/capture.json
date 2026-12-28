@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "base_context": "003847031bc6add9",
+  "save": "example/permit-power",
+  "force": "player",
+  "revision": "scenario-1",
+  "providers": [
+    {
+      "id": "metatorio-gear-power",
+      "version": "0.1.0",
+      "payload": {"machine": "assembling-machine-2"}
+    },
+    {
+      "id": "metatorio-permit",
+      "version": "0.1.0",
+      "payload": {"recipe": "iron-gear-wheel", "enabled": true}
+    }
+  ]
+}

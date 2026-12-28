@@ -1,0 +1,8 @@
+{
+  "name": "metatorio-gear-power",
+  "version": "0.1.0",
+  "title": "Metatorio permit and energy example",
+  "author": "Metatorio",
+  "factorio_version": "2.1",
+  "dependencies": ["base >= 2.1.0", "metatorio-export >= 0.1.0", "metatorio-permit >= 0.1.0"]
+}

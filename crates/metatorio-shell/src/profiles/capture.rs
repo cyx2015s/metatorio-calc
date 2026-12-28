@@ -8,8 +8,13 @@ use metatorio_json::json_record;
 use metatorio_lua::form::{Lookup, Number, Program};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    sync::Arc,
+};
 
+mod links;
 #[cfg(test)]
 mod tests;
 
@@ -153,6 +158,9 @@ impl ProfilePreview {
 struct Compiler {
     revision: String,
     program: Program,
+    reads: BTreeSet<String>,
+    exports: BTreeSet<String>,
+    rank: usize,
 }
 
 #[derive(Clone, Default)]
@@ -181,10 +189,22 @@ impl Compilers {
     }
 
     pub fn install(app: &mut App, path: &Path) -> Result<(), String> {
-        let program = Program::load(path, "factorio-profile")?;
+        let (program, declared) = Program::load_with_reads(path, "factorio-profile")?;
+        let mut reads = BTreeSet::new();
+        for key in declared {
+            if !reads.insert(key) {
+                return Err(format!("{} 的 reads 重复声明字段", program.id));
+            }
+        }
         let bytes = serde_json::to_vec(&program.revision_inputs()).map_err(|e| e.to_string())?;
         let revision = format!("{:032x}", xxhash_rust::xxh3::xxh3_128(&bytes));
-        app.provide::<Installed>(Compiler { revision, program });
+        app.provide::<Installed>(Compiler {
+            revision,
+            program,
+            reads,
+            exports: BTreeSet::new(),
+            rank: 0,
+        });
         Ok(())
     }
 
@@ -196,6 +216,7 @@ impl Compilers {
                 return Err(format!("规则扩展 {id} 重复注册"));
             }
         }
+        links::order(&mut installed)?;
         Ok(Self(Arc::new(installed)))
     }
 
@@ -321,9 +342,13 @@ impl Compilers {
             changes.extend(saved.into_iter().map(|(id, value)| Change { id, value }));
         }
         let (fields, ()) = Fields::resolve(changes, |fields| {
-            for provider in &data.providers {
+            // Keep capture bytes canonical. Execution alone follows field
+            // dependencies and cannot see values from the previous replay.
+            let mut order: Vec<_> = data.providers.iter().collect();
+            order.sort_unstable_by_key(|p| self.0[&p.id].rank);
+            let mut shared = BTreeMap::new();
+            for provider in order {
                 let id = &provider.id;
-                let program = &self.0[id].program;
                 let source = json!({
                     "version": provider.version,
                     "payload": provider.payload,
@@ -333,8 +358,10 @@ impl Compilers {
                     "revision": data.revision,
                     "base_context": base
                 });
-                program
-                    .evaluate(source, lookup, |form| result.resolve(fields, id, form))
+                self.0[id]
+                    .evaluate(source, lookup, &mut shared, |form| {
+                        result.resolve(fields, id, form)
+                    })
                     .and_then(|v| result.append(id, v))
                     .map_err(|message| crate::activities::Failure::new("profile-error", message))?;
             }

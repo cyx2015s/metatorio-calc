@@ -5,6 +5,9 @@ use crate::extensions::Extensions;
 use std::{fs, path::PathBuf};
 
 use crate::profiles::ProfileSource;
+
+mod imports;
+
 static BASE: std::sync::LazyLock<ProfileSource> = std::sync::LazyLock::new(|| {
     ProfileSource::new(br#"{"recipe":{"gear":{},"wire":{}}}"#.to_vec())
 });
@@ -594,7 +597,7 @@ end
 }
 
 #[test]
-fn scripts_load_a_base_only_on_demand_and_have_no_other_lookup_tables() {
+fn scripts_load_a_base_only_on_demand_and_reject_unknown_lookup_tables() {
     let input = doc(vec![provider("iron", "gear")]);
     one(PERMIT)
         .preview_with(BASE.id(), &input, vec![], || panic!("unexpected load"))

@@ -20,6 +20,8 @@ metatorio_json::json_record! {
         id: String,
         title: String,
         script: String,
+        #[serde(default)]
+        reads: Vec<String>,
     }
 }
 
@@ -101,6 +103,16 @@ pub struct Program {
 impl Program {
     /// The manifest's kind must match the contract expected by the host.
     pub fn load(path: &Path, kind: &str) -> Result<Self, String> {
+        let (program, reads) = Self::load_with_reads(path, kind)?;
+        if !reads.is_empty() {
+            return Err(format!("当前宿主不支持读取其他扩展的字段 {}", program.id));
+        }
+        Ok(program)
+    }
+
+    /// Only opt in if the host resolves and enforces declared reads. The
+    /// manifest bytes, including this list, are part of revision_inputs.
+    pub fn load_with_reads(path: &Path, kind: &str) -> Result<(Self, Vec<String>), String> {
         let root = path.parent().ok_or("需要扩展清单路径")?;
         let manifest = read(path, 1 << 20)?;
         let spec: Manifest = serde_json::from_str(&manifest).map_err(|e| e.to_string())?;
@@ -121,12 +133,15 @@ impl Program {
         }
         let source = sibling(root, &spec.script, 1 << 20)?;
         vm::validate(&source).map_err(|e| format!("{}: {e}", spec.script))?;
-        Ok(Self {
-            id: spec.id,
-            title: spec.title,
-            manifest,
-            source,
-        })
+        Ok((
+            Self {
+                id: spec.id,
+                title: spec.title,
+                manifest,
+                source,
+            },
+            spec.reads,
+        ))
     }
 
     pub fn revision_inputs(&self) -> [&str; 2] {

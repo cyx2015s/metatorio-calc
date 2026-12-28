@@ -46,7 +46,7 @@ $env:METATORIO_LUA_PROFILES = $profiles.Path -join [IO.Path]::PathSeparator
 
 ### 返回表单与编译函数
 
-见[可运行的示例](../example/extensions/recipe-permit/profile.lua)。`local input, api = ...` 取得自己的输入和容器工具。输入含 `version`（伴随 Mod 版本）、`payload`、可选 `labels`、`force`、`save`、`revision` 和 `base_context`。不提供其他扩展的数据或游戏进程句柄。
+见[可运行的示例](../example/extensions/recipe-permit/profile.lua)。`local input, api = ...` 取得自己的输入和容器工具。输入含 `version`（伴随 Mod 版本）、`payload`、可选 `labels`、`force`、`save`、`revision` 和 `base_context`。不提供其他扩展的原始片段或游戏进程句柄。
 
 - 返回两个值。第一个是字段数组，第二个是接收完整选择对象的函数。声明表单时只依赖原始输入。一次改选只改变选择，不增删字段。
 - 每个字段给出 `id`、`label` 和采集值 `value`，可有 `help`。字段类型由采集值决定。
@@ -57,6 +57,12 @@ $env:METATORIO_LUA_PROFILES = $profiles.Path -join [IO.Path]::PathSeparator
 - 函数返回一个对象。必有 `selections` 数组，每项有 `source`、`choice` 和下表的规则。宿主会给 `source` 加上提供者前缀。`notes` 可记录需要随副本保存的假设。`blocked` 非空时只给预览，不允许生成副本。不可修复的输入错误直接 `error(...)`。
 - 可选扩展在当前方案中不提供规则时，显式返回 `{inactive=true, selections=api.array()}`。仍可提供 `notes`，不得同时贡献规则或阻止原因。表单和编译器版本会随其他扩展的有效规则一起保存，重开后可以再启用。若所有扩展均停用，只能预览和改选，不能生成空副本。
 - 数组用 `api.array()` 或 `api.array{...}`。普通表是字符串键对象。用 `ipairs(api.keys(map))` 按键排序遍历，数组用 `ipairs`。用 `api.null` 表示 JSON 空值，`api.kind(v)` 区分数组、对象和空值。带洞的数组、未知契约字段、不可表示的数字会失败。业务自定义的 `payload` 仍由作者检查。
+
+### 读取其他扩展的有效选择
+
+[兼容插件示例](../example/extensions/permit-power)在清单中声明 `"reads": ["metatorio-permit/permission"]`，在编译函数里用 `api.lookup("choice", "metatorio-permit/permission")` 读取本次的有效选择。单选返回字符串，数值输入返回数字。读到的值已经过宿主校验，包含同一次提交的改选。上游返回 `inactive` 仍可提供字段。声明表单时不能查询其他扩展的选择。
+
+依赖按完整字段名授权，不能经由上游读取未声明的字段。重复声明、缺少清单、依赖环会阻止装配。没有采集对应的提供者或没有声明所需字段时，依赖它的方案会报错。安装兼容插件不会自动把它加入旧记录。新方案仍需在采集时列出所有参与方。重放还会校验清单和脚本版本。
 
 ### 只读查询原始配方
 
@@ -75,7 +81,7 @@ end
 
 - `enabled` 是原型的初始启用位。`technologies` 列出提供 `unlock-recipe` 的科技，含 `name`、`enabled`、`hidden`。`fixed_machines` 是使用这条固定配方的设备名数组。两份数组按原型名排序，同名科技只列一次。
 - 科技的初始标志与势力是否已研究是两个事实。玩家安装的其他脚本也可能改动权限。要重现当前状态，仍需从伴随 Mod 读取实际启用位。要保留基础科技依赖时，**不给配方写启停规则**。`enabled_recipes` 会越过原型初始锁，`disabled_recipes` 会将配方从当前副本退役，即使项目开启全部可达也不可选。
-- 表名、键均须为非空字符串。目前只公开 `recipe`。请求未知表、派生目录或无法核对身份的原始数据会失败。每个脚本单独计量查询参数和结果，合计预算 16 MiB，另计每次调用的固定开销。预览在首次查询时才需要解析原型。同一轮核对旧选择和改选使用同一份只读目录。
+- 表名、键均须为非空字符串。原型查询目前只公开 `recipe`。请求未知表、派生目录或无法核对身份的原始数据会失败。每个脚本单独计量查询参数和结果，合计预算 16 MiB，另计每次调用的固定开销。预览在首次查询配方时才需要解析原型。同一轮核对旧选择和改选使用同一份只读目录。
 - [Py 适配器](../example/extensions/py-turd/profile.lua)里 `ordinary_unlock` 调用了这个接口。是否授权由该脚本判断。宿主没有 Py 名称表，也不会在定价时再次调用 Lua。旧版宿主没有这个函数。依赖它的场景应明确报告最低能力，不能把缺少查询接口当作没有解锁条件。
 
 ## 3. 输出已有原型上的操作
@@ -91,7 +97,7 @@ end
 | `beacon_channels` | `channels` 把塔名映到互斥频道数组。`exempt` 是豁免设备名数组。不同策略的同名频道彼此独立。数量按实际覆盖该机的塔计算，包含空塔。 |
 | `disable_beacons` | 本次实际不接收塔效果的设备名。零插件槽与不能接收塔是两个条件。 |
 
-`recipe_replacements` 是第 1 版耦合替换和解锁的字段。第 2 版不允许使用它。提供者之间没有默认先后顺序。互相修改同一目标时，先在组合适配器里解决冲突，再输出一份一致的最终规则。
+`recipe_replacements` 是第 1 版耦合替换和解锁的字段。第 2 版不允许使用它。提供者按声明的字段依赖顺序求值，后执行的提供者没有覆盖权。互相修改同一目标时，先在组合适配器里解决冲突，再输出一份一致的最终规则。
 
 ## 4. 验证、发布和重放
 

@@ -1,0 +1,8 @@
+{
+  "api": 1,
+  "kind": "factorio-profile",
+  "id": "metatorio-gear-power",
+  "title": "配方许可与组装机能耗联动",
+  "reads": ["metatorio-permit/permission"],
+  "script": "profile.lua"
+}
