@@ -285,10 +285,25 @@ fn detached_profiles_require_a_real_trace_only_when_requested() {
             .with_workspace(preloaded(untraced))
             .is_err()
     );
-    // Detached built-in installations may accept a self-checked trace.
-    let (_, traced) = app::load_context_dump(&file, None).unwrap();
+    // A detached reader has no implicit product. A bare catalog must not
+    // masquerade as an annotated one, even when loaded from the same bytes.
+    let (id, detached) = app::load_context_dump(&file, None).unwrap();
+    let err = AppState::with_extensions(builtin())
+        .with_workspace(preloaded(detached))
+        .err()
+        .expect("detached projection lacks a trace");
+    assert!(err.contains("factorio:rule-targets"), "{err}");
+
+    // Independently assembled product installations may accept a real trace.
+    let reader = builtin();
+    let (_, traced) =
+        app::load_context_dump_with(&file, Some(&id), reader.inspections.catalog_passes()).unwrap();
     AppState::with_extensions(builtin())
         .with_workspace(preloaded(traced))
+        .unwrap();
+    // Live hosts select the pass set themselves.
+    AppState::with_extensions(builtin())
+        .with_local_dump(&file, Some(&id), None)
         .unwrap();
 }
 
