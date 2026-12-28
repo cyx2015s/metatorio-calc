@@ -3,11 +3,11 @@ use metatorio_core::{
     DualVar, IdWithQuality, Mechanic,
     mechanic::{SolarMechanic, SpoilMechanic},
 };
-use metatorio_games::{Document, Preference, Source};
+use metatorio_games::{Preference, Source};
 use metatorio_runtime::{
     AppDocument, ExternalInput, ExternalInputId, FactoryDocument, FactoryId, FlowTarget, LpSolver,
     MechanicEntry, MechanicId, ProjectDocument, ProjectId, TargetId, UniverseDocument, UniverseId,
-    factorio::{ID, Selection},
+    factorio::ID,
 };
 use serde_json::json;
 
@@ -257,19 +257,17 @@ fn catalog_attachment_follows_service_and_universe_is_not_an_implicit_local_fact
         document: &document,
         data: Some(crate::app::DEMO_DUMP.as_bytes()),
     };
-    let project = |games: &Games| {
-        Project::open(
-            games,
-            source,
-            Selection {
-                project: None,
-                scope: None,
-            },
-        )
-        .unwrap()
+    let installed = |games: &Games| games.open(ID, source, "{}").unwrap();
+    let loaded = installed(&games);
+    let ports = |session: &metatorio_games::Session| {
+        session
+            .read::<Project>()
+            .unwrap()
+            .store()
+            .resource::<FluidPortRegistry>()
+            .is_some()
     };
-    let loaded = project(&games);
-    assert!(loaded.store().resource::<FluidPortRegistry>().is_some());
+    assert!(ports(&loaded));
     let u = games
         .open(ID, source, r#"{"scope":{"universe":8}}"#)
         .unwrap();
@@ -280,11 +278,6 @@ fn catalog_attachment_follows_service_and_universe_is_not_an_implicit_local_fact
     games
         .set_preference(ID, Layout::ID, Preference::Disabled)
         .unwrap();
-    assert!(
-        project(&games)
-            .store()
-            .resource::<FluidPortRegistry>()
-            .is_none()
-    );
-    assert!(loaded.store().resource::<FluidPortRegistry>().is_some());
+    assert!(!ports(&installed(&games)));
+    assert!(ports(&loaded));
 }
