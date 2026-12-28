@@ -151,7 +151,19 @@ fn edit_side_effects_parity() {
 fn auto_plan_commit_parity() {
     let item = json!({"Item":{"id":"plate","quality":"normal"}});
     let universe = json!({"id":3,"strict_source":false,"mechanics":[{"id":20,"enabled":false,"mechanic":{"type":"local","location":location(),"mechanic":local()}}],"targets":[{"id":30,"flow":{"location":location(),"flow":item},"amount":1}],"external_inputs":[{"id":31,"flow":{"location":location(),"flow":{"Item":{"id":"ore","quality":"normal"}}},"penalty":0},{"id":32,"flow":{"location":location(),"flow":"Electricity"},"penalty":0}]});
-    let mut r = setup(json!({"id":2}), universe);
+    // A preserved disabled row blocks that precise configuration. Other
+    // qualities remain eligible and the draft keeps its own identity.
+    let mut blocked = setup(json!({"id":2}), universe.clone());
+    let original = blocked.state().read_snapshot();
+    assert!(
+        blocked
+            .auto_plan_universe(ProjectId(1), UniverseId(3))
+            .is_err()
+    );
+    assert!(original.is_current(blocked.state()));
+    let mut other = universe;
+    other["mechanics"][0]["mechanic"]["mechanic"]["machine"]["quality"] = json!("rare");
+    let mut r = setup(json!({"id":2}), other);
     let rev = r.state().revision;
     let before = r.state().history_status();
     let result = r.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();

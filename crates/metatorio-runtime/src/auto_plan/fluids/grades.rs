@@ -89,7 +89,7 @@ impl LocalInputs<'_> {
             return;
         }
         visit(&mut |candidate| {
-            if !self.disabled.contains(&&candidate) {
+            if self.exclusions.find(&candidate).is_none() {
                 outputs(ctx, &mut self.grades, &candidate);
                 missing.retain(|(name, t)| !self.grades.get(name).is_some_and(|v| v.contains(t)));
             }
@@ -112,7 +112,7 @@ impl LocalInputs<'_> {
                         fluid: name.clone(),
                         temperature: Some(point),
                     });
-                    if !self.disabled.contains(&&converter) {
+                    if self.exclusions.find(&converter).is_none() {
                         out.push(converter);
                     }
                 }
@@ -134,7 +134,7 @@ impl LocalInputs<'_> {
     pub(super) fn observe_fixed(&mut self, ctx: &Context<'_>, fixed: &[Mechanic]) {
         for m in fixed
             .iter()
-            .filter(|m| is_producer(m) && !self.disabled.contains(m))
+            .filter(|m| is_producer(m) && self.exclusions.find(m).is_none())
         {
             if metatorio_solver::control::check_cancelled().is_err() {
                 return;

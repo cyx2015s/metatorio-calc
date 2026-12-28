@@ -3,88 +3,18 @@
 //! Visit only those directions. A negative launch-capacity dual is special:
 //! even an item absent from all rows could improve the objective.
 
-use std::collections::HashSet;
-
-use crate::document::OrbitalTransportCosts;
-use crate::universe::cargo::{CargoItem, Route, spoil_multiplier};
-use metatorio_core::{
-    DualVar, IdWithQuality, LocatedDualVar, LocatedMechanic, Location, OrbitalCargoMechanic,
-};
-use metatorio_data::store::{PrototypeGroup, PrototypeStore};
+use crate::universe::cargo::{CargoRoutes, Route};
+use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, LocatedMechanic, Location};
 use metatorio_solver::AIndexMap;
 
-pub(super) struct TransportPricingPool {
-    pub planets: Vec<Location>,
-    items: AIndexMap<String, CargoItem>,
-    qualities: AIndexMap<String, f64>,
-    pub costs: OrbitalTransportCosts,
-    added_drops: HashSet<(Location, IdWithQuality)>,
-    added_exports: HashSet<(Location, IdWithQuality)>,
-}
-
-impl TransportPricingPool {
-    pub fn new(
-        store: &PrototypeStore,
-        planets: Vec<Location>,
-        allowed_qualities: &[String],
-        costs: OrbitalTransportCosts,
-    ) -> Self {
-        let items = store
-            .group(PrototypeGroup::Item)
-            .map(|record| (record.name.clone(), CargoItem::new(store, &record.name)))
-            .filter(|(_, item)| item.stack_size > 0)
-            .collect();
-        let qualities = allowed_qualities
-            .iter()
-            .map(|name| (name.clone(), spoil_multiplier(store, name)))
-            .collect();
-        Self {
-            planets,
-            items,
-            qualities,
-            costs,
-            added_drops: HashSet::new(),
-            added_exports: HashSet::new(),
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.planets.is_empty() || self.items.is_empty() || self.qualities.is_empty()
-    }
-
-    /// Route fees are independent of the planet. Check them once without
-    /// instantiating routes or waiting for their first nonzero material price.
-    pub fn check_budget_prices(&self, store: &PrototypeStore) -> Result<(), String> {
-        if self.planets.is_empty() || self.qualities.is_empty() {
-            return Ok(());
-        }
-        // Full enumeration diagnoses a malformed drop. Excluding that item
-        // from the pool must not turn a broken budgeted model into a success.
-        if self.items.len() != store.group(PrototypeGroup::Item).count() {
-            return Err("轨道投送物品缺少有效堆叠数量，预算需要完整模型复核".into());
-        }
-        for (i, (name, data)) in self.items.iter().enumerate() {
-            if i % 1024 == 0 {
-                metatorio_solver::control::check_cancelled()?;
-            }
-            if data.weight > 0. {
-                super::limits::check_price(data.export_cost(&self.costs))?;
-            }
-            for mult in self.qualities.values() {
-                super::limits::check_price(data.drop_cost(name, *mult, &self.costs)?)?;
-            }
-        }
-        Ok(())
-    }
-
-    pub fn can_drop_item(&self, planet: &Location, item: &IdWithQuality) -> bool {
+impl CargoRoutes {
+    pub fn can_offer(&self, route: Route, planet: &Location, item: &IdWithQuality) -> bool {
         self.planets.contains(planet)
             && self.qualities.contains_key(&item.quality)
-            && self.can_drop_item_name(&item.id)
-    }
-
-    pub fn can_export_item(&self, item: &IdWithQuality) -> bool {
-        self.qualities.contains_key(&item.quality) && self.can_export_item_name(&item.id)
+            && self
+                .items
+                .get(&item.id)
+                .is_some_and(|&data| self.pending(route, planet, item, data))
     }
 
     pub fn can_drop_item_name(&self, name: &str) -> bool {
@@ -93,20 +23,6 @@ impl TransportPricingPool {
 
     pub fn can_export_item_name(&self, name: &str) -> bool {
         self.items.get(name).is_some_and(|item| item.weight > 0.0)
-    }
-
-    pub fn mark_added(&mut self, mech: &LocatedMechanic) {
-        match mech {
-            LocatedMechanic::OrbitalDrop(c) => {
-                self.added_drops
-                    .insert((c.location.clone(), c.item.clone()));
-            }
-            LocatedMechanic::RocketExport(c) => {
-                self.added_exports
-                    .insert((c.location.clone(), c.item.clone()));
-            }
-            LocatedMechanic::Local(_) => {}
-        }
     }
 
     /// No mutation until the caller has applied its batch limit.
@@ -129,12 +45,7 @@ impl TransportPricingPool {
                     let Some(&mult) = self.qualities.get(&item.quality) else {
                         return Ok(());
                     };
-                    let added = match route {
-                        Route::Export if data.weight <= 0.0 => return Ok(()),
-                        Route::Export => &self.added_exports,
-                        Route::Drop => &self.added_drops,
-                    };
-                    if added.contains(&(planet.clone(), item.clone())) {
+                    if !self.pending(route, planet, item, data) {
                         return Ok(());
                     }
                     let (terms, cost) = data.column(route, planet, item, mult, &self.costs)?;
@@ -161,14 +72,7 @@ impl TransportPricingPool {
                         return Err("运输检验数溢出".into());
                     }
                     if super::improves(rc, cost) {
-                        let cargo = OrbitalCargoMechanic {
-                            location: planet.clone(),
-                            item: item.clone(),
-                        };
-                        let mechanic = match route {
-                            Route::Export => LocatedMechanic::RocketExport(cargo),
-                            Route::Drop => LocatedMechanic::OrbitalDrop(cargo),
-                        };
+                        let mechanic = route.mechanic(planet, item.clone());
                         winners.push((mechanic, rc / scale));
                     }
                     Ok(())
@@ -204,6 +108,9 @@ impl TransportPricingPool {
 
 #[test]
 fn signed_sparse_pricing_matches_every_route_exactly_once() {
+    use crate::document::OrbitalTransportCosts;
+    use metatorio_core::OrbitalCargoMechanic;
+    use metatorio_data::store::PrototypeStore;
     let store = PrototypeStore::load(&serde_json::json!({
         "item":{"sample":{"weight":1000,"stack_size":50,"spoil_ticks":100}},
         "quality":{"normal":{"level":0},"rare":{"level":2,"spoil_ticks_multiplier":2}}
@@ -217,7 +124,7 @@ fn signed_sparse_pricing_matches_every_route_exactly_once() {
     };
     let planets = [Location::planet("a"), Location::planet("b")];
     let qualities = ["normal".to_owned(), "rare".to_owned()];
-    let mut pool = TransportPricingPool::new(&store, planets.to_vec(), &qualities, costs);
+    let mut pool = CargoRoutes::new(&store, planets.to_vec(), &qualities, costs);
     let mut columns = Vec::new();
     for location in &planets {
         for quality in &qualities {
@@ -242,7 +149,7 @@ fn signed_sparse_pricing_matches_every_route_exactly_once() {
             }
         }
     }
-    pool.mark_added(&columns[0].0);
+    pool.remove(&columns[0].0);
     columns.remove(0);
 
     let sample = || DualVar::Item(IdWithQuality::new("sample", "normal"));

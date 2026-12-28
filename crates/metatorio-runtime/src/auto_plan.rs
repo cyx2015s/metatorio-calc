@@ -263,6 +263,7 @@ pub(crate) fn enumerate_with_inputs(
     let (environment, fixed, mut local) =
         prepare_candidates(store, ctx, options, accessibility, enumeration, source);
     let mut set = CandidateSet::default();
+    enumeration.exclude_recipes(local.disabled(), location);
     set.skipped_locked_recipes =
         families::visit_families(store, ctx, options, &environment, accessibility, |family| {
             if !recipes_only || matches!(family.operation, families::Operation::Recipe { .. }) {
@@ -279,6 +280,7 @@ pub(crate) fn enumerate_with_inputs(
         });
     set.machine_search.merge(environment.fixed_search);
     set.mechanics.extend(fixed);
+    local.filter_generated(&mut set.mechanics);
     if !recipes_only {
         local.add_converters(ctx, &mut set.mechanics);
     }

@@ -362,9 +362,7 @@ pub(super) fn enumerate_cached(
     let mut machine_search = crate::auto_plan::MachineSearch::default();
     let mut unavailable = probe.into_failure();
 
-    if !local.disabled().is_empty() {
-        seeds.retain(|mechanic| !local.disabled().contains(&mechanic));
-    }
+    local.filter_generated(&mut seeds);
     // Only installed or admissible converters at this site can change a
     // burner's emissions. Look up each machine's compatibility once, never
     // multiply module combinations by individual fuels or their qualities.

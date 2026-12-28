@@ -416,7 +416,7 @@ fn automatic_plans_preserve_only_a_needed_zero_load_temperature_witness() {
 
 #[cfg(feature = "highs")]
 #[test]
-fn disabled_factory_candidate_is_not_resurrected_to_supply_a_temperature() {
+fn disabled_candidate_is_not_resurrected_to_supply_a_temperature_in_either_scope() {
     for mode in [PlanMode::Optimized, PlanMode::Physical] {
         for budgeted in [false, true] {
             let mut rt = setup(LpSolver::Highs, true, true, |p| {
@@ -425,14 +425,27 @@ fn disabled_factory_candidate_is_not_resurrected_to_supply_a_temperature() {
                     enabled: false,
                     mechanic: recipe("witness"),
                 });
+                p.universes[0].mechanics.push(UniverseMechanicEntry {
+                    id: MechanicId(100),
+                    enabled: false,
+                    mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
+                        location: Location::planet("nauvis"),
+                        mechanic: recipe("witness"),
+                    }),
+                });
                 if budgeted {
                     p.factories[0].budgets = vec![budget(Indicator::Machines)];
+                    p.universes[0].budgets = vec![budget(Indicator::Machines)];
                 }
             });
             mode.install(&mut rt);
             let before = rt.state().read_snapshot();
             let revision = rt.state().revision;
             assert!(rt.auto_plan(PROJECT, FACTORY).is_err());
+            assert!(
+                rt.auto_plan_universe(PROJECT, UNIVERSE).is_err(),
+                "{mode:?} budgeted={budgeted}"
+            );
             assert_untouched(&rt, &before);
             assert_eq!(rt.state().revision, revision);
         }

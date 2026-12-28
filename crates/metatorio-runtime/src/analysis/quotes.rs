@@ -33,20 +33,6 @@ pub struct RecipeQuotes {
 }
 
 impl AnalysisSnapshot {
-    fn exclude_disabled(&self, rows: &mut RecipeIndex) {
-        if let Self::Factory(s) = self
-            && s.selected.planning.preserve_existing_mechanics
-        {
-            for row in &s.factory_doc.mechanics {
-                if !row.enabled
-                    && let Mechanic::Recipe(r) = &row.mechanic
-                {
-                    rows.exclude(None, r.clone(), true);
-                }
-            }
-        }
-    }
-
     /// Solve the complete candidate LP once, with strict sources, selected
     /// surfaces, retained choices, conversion rows and all saved budgets.
     /// Variables and constraints describe the actual LP. The window count
@@ -55,8 +41,7 @@ impl AnalysisSnapshot {
         self,
         progress: impl FnMut(usize, usize),
     ) -> Result<RecipeQuotes, RuntimeError> {
-        let mut rows = RecipeIndex::for_candidates(matches!(self, Self::Universe(_)));
-        self.exclude_disabled(&mut rows);
+        let rows = RecipeIndex::for_candidates(matches!(self, Self::Universe(_)));
         let mut enumeration = Enumeration::for_prices(rows);
         let mut values = RecipeValues::default();
         let (report, access) = self.analyze_with(
@@ -105,7 +90,6 @@ impl AnalysisSnapshot {
                 false,
             );
         }
-        self.exclude_disabled(&mut rows);
         let mut enumeration = Enumeration::Index(Box::new(rows));
         match &self {
             Self::Factory(s) => {

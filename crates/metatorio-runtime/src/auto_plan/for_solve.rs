@@ -103,6 +103,24 @@ impl Enumeration {
         packed.prices.expect("candidate price index").settle(values)
     }
 
+    pub(super) fn exclude_recipes(&mut self, disabled: &[&Mechanic], site: Option<&Location>) {
+        let index = match self {
+            Self::Index(index) => index.as_mut(),
+            Self::ForSolve(packed) => {
+                let Some(index) = packed.prices.as_deref_mut() else {
+                    return;
+                };
+                index
+            }
+            _ => return,
+        };
+        for m in disabled {
+            if let Mechanic::Recipe(recipe) = m {
+                index.exclude(site.cloned(), recipe.clone(), true);
+            }
+        }
+    }
+
     pub(crate) fn prices_mut(&mut self) -> Option<&mut super::RecipeIndex> {
         match self {
             Self::ForSolve(packed) => packed.prices.as_deref_mut(),

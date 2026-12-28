@@ -30,6 +30,9 @@ pub(crate) struct LocalInputs<'a> {
     abstract_balance: Vec<&'a DualVar>,
     retained: Vec<&'a Mechanic>,
     disabled: Vec<&'a Mechanic>,
+    // Exact membership for physical enumeration. The ordered slice above
+    // also feeds the inverse mapping to compact effect classes.
+    exclusions: super::existing::Index<'a, Mechanic>,
 }
 
 impl<'a> LocalInputs<'a> {
@@ -84,22 +87,39 @@ impl<'a> LocalInputs<'a> {
         result
     }
 
+    // The same policy governs direct rows, packed aliases, fuel grades,
+    // delayed pricing and quote windows at precisely one site.
+    fn preserved(
+        balances: impl Iterator<Item = &'a DualVar>,
+        rows: impl Iterator<Item = (bool, &'a Mechanic)>,
+    ) -> Self {
+        let mut local = Self::new(balances, std::iter::empty());
+        for (enabled, mechanic) in rows {
+            if enabled {
+                local.retained.push(mechanic);
+            } else if local.exclusions.insert(mechanic) == local.disabled.len() {
+                local.disabled.push(mechanic);
+            }
+        }
+        local
+    }
+
+    pub(crate) fn filter_generated(&self, rows: &mut Vec<Mechanic>) {
+        if !self.disabled.is_empty() {
+            rows.retain(|m| self.exclusions.find(m).is_none());
+        }
+    }
+
     pub(crate) fn factory(f: &'a crate::FactoryDocument, preserve: bool) -> Self {
         let entries = if preserve {
             f.mechanics.as_slice()
         } else {
             &[]
         };
-        let mut inputs = Self::new(
+        Self::preserved(
             f.balance_keys(),
-            entries.iter().filter(|m| m.enabled).map(|m| &m.mechanic),
-        );
-        inputs.disabled = entries
-            .iter()
-            .filter(|m| !m.enabled)
-            .map(|m| &m.mechanic)
-            .collect();
-        inputs
+            entries.iter().map(|m| (m.enabled, &m.mechanic)),
+        )
     }
 
     pub(crate) fn universe(
@@ -112,15 +132,13 @@ impl<'a> LocalInputs<'a> {
         } else {
             &[]
         };
-        // Universe plans historically keep disabled rows as drafts.
-        // Locations don't inherit factory-level candidate exclusions.
-        Self::new(
+        Self::preserved(
             u.balance_keys()
                 .filter(|e| &e.location == here)
                 .map(|e| &e.flow),
             entries.iter().filter_map(|m| match &m.mechanic {
-                LocatedMechanic::Local(local) if m.enabled && &local.location == here => {
-                    Some(&local.mechanic)
+                LocatedMechanic::Local(local) if &local.location == here => {
+                    Some((m.enabled, &local.mechanic))
                 }
                 _ => None,
             }),

@@ -14,9 +14,10 @@ use metatorio_production::BalanceModel;
 use metatorio_solver::{AIndexMap, AIndexSet, IndexKey};
 
 use super::pricing::{PricingGroup, pricing_group_io};
-use super::{LocationPricing, TransportPricingPool};
+use super::{CargoRoutes, LocationPricing};
 use crate::solve::ExpandedVarId;
 use crate::universe::UniverseVarId;
+use crate::universe::cargo::Route;
 
 pub(super) fn prune_single_factory_backward_cone(
     problem: &mut BalanceModel<DualVar, ExpandedVarId>,
@@ -33,7 +34,7 @@ pub(super) fn prune_single_factory_backward_cone(
 pub(super) fn prune_universe_backward_cone(
     problem: &mut BalanceModel<LocatedDualVar, UniverseVarId>,
     locations: &mut [LocationPricing],
-    transport: &TransportPricingPool,
+    transport: &CargoRoutes,
     store: &PrototypeStore,
 ) -> Option<AIndexSet<LocatedDualVar>> {
     // Consuming a capacity target can require *any* item on that planet.
@@ -67,21 +68,21 @@ pub(super) fn prune_universe_backward_cone(
         };
         match &row.location {
             Location::Planet(_) => {
-                if transport.can_drop_item(&row.location, item) {
+                if transport.can_offer(Route::Drop, &row.location, item) {
                     push(LocatedDualVar::new(Location::Space, row.flow.clone()));
                 }
-                if target
-                    && transport.planets.contains(&row.location)
-                    && transport.can_export_item(item)
-                {
+                if target && transport.can_offer(Route::Export, &row.location, item) {
                     push(LocatedDualVar::new(
                         row.location.clone(),
                         DualVar::RocketWeightCapacity,
                     ));
                 }
             }
-            Location::Space if transport.can_export_item(item) => {
+            Location::Space => {
                 for planet in &transport.planets {
+                    if !transport.can_offer(Route::Export, planet, item) {
+                        continue;
+                    }
                     push(LocatedDualVar::new(planet.clone(), row.flow.clone()));
                     push(LocatedDualVar::new(
                         planet.clone(),
@@ -89,7 +90,6 @@ pub(super) fn prune_universe_backward_cone(
                     ));
                 }
             }
-            Location::Space => {}
         }
         // Transport is priced separately from local production. Even a
         // purchase in orbit with no local recipe may supply a later drop.

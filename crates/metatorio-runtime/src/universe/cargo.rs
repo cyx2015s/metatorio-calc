@@ -2,9 +2,11 @@
 //! Cache item and quality metadata separately. Their Cartesian product with
 //! planets is traversed only for a negative shadow price of launch capacity.
 
+mod routes;
 use crate::document::OrbitalTransportCosts;
 use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
+pub(crate) use routes::CargoRoutes;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Route {

@@ -726,13 +726,14 @@ fn mixed_front_and_tail_match_unpaged_quotes() {
                 assert!(old.recipes.len() > 512);
                 // 36 fills × 2 qualities × 2 tower states × 2 recipes ×
                 // (one press + two inlet temperatures). Subtract three installed
-                // rows, plus two disabled rows when preserving ordinary input.
+                // rows, plus two disabled rows at the preserved site in either scope.
                 // The other planet and orbit have only the 500 °C inlet.
                 assert_eq!(
                     old.recipes.len(),
                     match scope {
                         AnalysisScope::Factory(_) if preserve => 859,
                         AnalysisScope::Factory(_) => 861,
+                        AnalysisScope::Universe(_) if preserve => 2010,
                         AnalysisScope::Universe(_) => 2012,
                     }
                 );

@@ -32,9 +32,9 @@ pub(crate) use limits::supports as supports_budgets;
 mod pricing;
 pub use pricing::{Algorithm, Decision, Expanded, Fast, Offer, Pricing, Proposal, Round, Scan};
 mod transport;
+use crate::universe::cargo::CargoRoutes;
 use cone::{prune_single_factory_backward_cone, prune_universe_backward_cone};
 use pricing::{PricingGroup, price_using, reserve_pricing_slots};
-use transport::TransportPricingPool;
 
 /// A unit-independent stopping test for the nonnegative Factorio objective.
 /// With an exact restricted dual, omitted prices r_j >= -eps*c_j imply
@@ -921,7 +921,7 @@ fn defer_universe_back_edges(
     active_entries: &[crate::document::UniverseMechanicEntry],
     var_to_mechanic: &std::collections::HashMap<crate::universe::UniverseVarId, MechanicId>,
     mechanic_to_group: &std::collections::HashMap<MechanicId, (usize, usize)>,
-    transport_pool: &TransportPricingPool,
+    transport_pool: &CargoRoutes,
 ) {
     use metatorio_core::{LocatedMechanic, Location};
 
@@ -1220,25 +1220,17 @@ pub(crate) fn plan_universe_selected(
         .sites(crate::analysis::metrics::MeasuredGrades::saved(budgets))
         .map_err(|e| Failure::Pricing(e.to_string()))?;
     let locations = sites.locations();
-    let planet_locations = locations
-        .iter()
-        .filter(|l| matches!(l, Location::Planet(_)))
-        .cloned()
-        .collect();
     let base_game = inputs.base();
-
-    let mut transport_pool = TransportPricingPool::new(
-        store,
-        planet_locations,
-        inputs.qualities(),
-        effective.settings.orbital_transport_costs.clone(),
-    );
-
-    if !budgets.is_empty() {
-        transport_pool
-            .check_budget_prices(store)
-            .map_err(|e| (e, Vec::new()))?;
-    }
+    let mut transport_pool = CargoRoutes::for_sites(inputs, &locations);
+    transport_pool
+        .check_prices(|cost| {
+            if budgets.is_empty() {
+                Ok(())
+            } else {
+                limits::check_price(cost)
+            }
+        })
+        .map_err(|e| (e, Vec::new()))?;
     let mut entries: Vec<UniverseMechanicEntry> = Vec::new();
     let mut loc_pricings: Vec<LocationPricing> = Vec::with_capacity(locations.len());
     let mut mechanic_to_group: std::collections::HashMap<MechanicId, (usize, usize)> =
@@ -1316,7 +1308,7 @@ pub(crate) fn plan_universe_selected(
 
     if effective.planning.preserve_existing_mechanics {
         for mechanic in crate::auto_plan::existing::additional_located(universe_doc, &entries) {
-            transport_pool.mark_added(mechanic);
+            transport_pool.remove(mechanic);
             let id = MechanicId(next_mechanic);
             next_mechanic += 1;
             entries.push(UniverseMechanicEntry {
@@ -1644,7 +1636,7 @@ pub(crate) fn plan_universe_selected(
                     let trans_w: Vec<LocatedMechanic> = routes
                         .into_iter()
                         .map(|(m, _)| {
-                            transport_pool.mark_added(&m);
+                            transport_pool.remove(&m);
                             m
                         })
                         .collect();
@@ -1758,7 +1750,7 @@ pub(crate) fn plan_universe_selected(
                 let trans_w: Vec<LocatedMechanic> = trans_cands
                     .into_iter()
                     .map(|(m, _)| {
-                        transport_pool.mark_added(&m);
+                        transport_pool.remove(&m);
                         m
                     })
                     .collect();

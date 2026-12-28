@@ -1,6 +1,7 @@
 //! Universe preservation keeps row identity and enabled flags. As in
 //! universe_parity::auto_plan_commit_parity, only enabled rows satisfy a
-//! plan. A disabled row does not reserve that route against a new instance.
+//! plan. A disabled leg blocks regeneration of that exact direction, planet,
+//! item and quality. An explicitly enabled duplicate still participates.
 use super::*;
 use metatorio_core::{LocatedDualVar, LocatedMechanic, Location, OrbitalCargoMechanic};
 use metatorio_runtime::{MechanicId, UniverseId, UniverseMechanicEntry, UniverseSolveStatus};
@@ -90,7 +91,14 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                 );
 
                 let before = rt.state().revision;
-                let result = rt.auto_plan_universe(ProjectId(1), UniverseId(2)).unwrap();
+                let planned = rt.auto_plan_universe(ProjectId(1), UniverseId(2));
+                if from == "a" && !complete {
+                    assert!(planned.is_err(), "{mode:?} regenerated a disabled route");
+                    assert_eq!(rt.state().revision, before);
+                    assert_eq!(rt.state().read_snapshot().export_document(), doc);
+                    return None;
+                }
+                let result = planned.unwrap();
                 let UniverseSolveStatus::Solved {
                     cost,
                     flows,
@@ -159,16 +167,117 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                     rt.redo().unwrap();
                     assert_eq!(rt.state().read_snapshot().export_document(), after);
                 }
-                result.report.candidates_total
+                Some(result.report.candidates_total)
             };
             let full = run(PlanMode::Physical);
             let cg = run(PlanMode::Optimized);
-            // Full creates both directions on both planets for two qualities.
-            // CG needs just the two sources and the two rare ore transfers.
-            assert!(
-                cg < full,
-                "expected delayed cargo pricing: full {full}, CG {cg}"
-            );
+            assert_eq!(full.is_some(), complete || from == "b");
+            assert_eq!(cg.is_some(), full.is_some());
+            if let (Some(cg), Some(full)) = (cg, full) {
+                assert!(
+                    cg < full,
+                    "expected delayed cargo pricing: full {full}, CG {cg}"
+                );
+            }
         }
     });
+}
+
+#[test]
+fn replacement_ignores_drafts_and_other_qualities_are_still_possible() {
+    column_generation_session(|| {
+        let store = PrototypeStore::load(&json!({
+            "planet":{"a":{},"b":{}},
+            "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
+            "item":{"ore":{"stack_size":50,"weight":2000}}
+        }))
+        .unwrap();
+        for mode in [PlanMode::Physical, PlanMode::Optimized] {
+            for replace in [false, true] {
+                let mut doc = project("a", "b", &[]);
+                let u = &mut doc.projects[0].universes[0];
+                if replace {
+                    u.overrides = Default::default();
+                } else {
+                    for flow in [
+                        &mut u.targets[0].flow.flow,
+                        &mut u.external_inputs[0].flow.flow,
+                    ] {
+                        *flow = DualVar::Item("ore".into());
+                    }
+                }
+                let mut rt = Runtime::from_document(doc).unwrap();
+                mode.install(&mut rt);
+                rt.install_context("bench".into(), store.clone());
+                let plan = rt.auto_plan_universe(ProjectId(1), UniverseId(2)).unwrap();
+                let UniverseSolveStatus::Solved {
+                    cost, mechanics, ..
+                } = plan.status
+                else {
+                    panic!("{mode:?} {replace}")
+                };
+                assert!((cost - 31.).abs() < 1e-8);
+                assert_eq!(mechanics.len(), 2);
+                let saved = rt
+                    .state()
+                    .read_scope(ProjectId(1), AnalysisScope::Universe(UniverseId(2)))
+                    .unwrap();
+                assert_eq!(saved.len(), if replace { 2 } else { 4 });
+                assert_eq!(
+                    saved.rows().filter(|e| !e.enabled).count(),
+                    if replace { 0 } else { 2 }
+                );
+            }
+        }
+    })
+}
+
+#[test]
+fn delayed_transport_cannot_conceal_invalid_unpriced_routes() {
+    column_generation_session(|| {
+        let store = PrototypeStore::load(&json!({
+            "planet":{"a":{},"b":{}},
+            "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
+            "item":{"ore":{"stack_size":50,"weight":2000},"broken":{"stack_size":0,"weight":500}}
+        }))
+        .unwrap();
+        for mode in [PlanMode::Physical, PlanMode::Optimized] {
+            for blocked in [false, true] {
+                let mut doc = project("b", "a", &[]);
+                if blocked {
+                    let u = &mut doc.projects[0].universes[0];
+                    for planet in ["a", "b"] {
+                        for quality in ["normal", "rare"] {
+                            let id = MechanicId(100 + u.mechanics.len() as u64);
+                            u.mechanics.push(UniverseMechanicEntry {
+                                id,
+                                enabled: false,
+                                mechanic: LocatedMechanic::OrbitalDrop(OrbitalCargoMechanic {
+                                    location: Location::planet(planet),
+                                    item: IdWithQuality::new("broken", quality),
+                                }),
+                            });
+                        }
+                    }
+                }
+                let mut rt = Runtime::from_document(doc).unwrap();
+                mode.install(&mut rt);
+                rt.install_context("bench".into(), store.clone());
+                let before = rt.state().read_snapshot();
+                let result = rt.auto_plan_universe(ProjectId(1), UniverseId(2));
+                if blocked {
+                    assert!(
+                        matches!(result.unwrap().status,UniverseSolveStatus::Solved{cost,..} if (cost-31.).abs()<1e-8)
+                    );
+                } else {
+                    let message = result.unwrap_err().to_string();
+                    assert!(
+                        message.contains("broken") && message.contains("堆叠"),
+                        "{message}"
+                    );
+                    assert!(before.is_current(rt.state()));
+                }
+            }
+        }
+    })
 }

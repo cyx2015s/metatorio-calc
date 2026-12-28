@@ -1134,7 +1134,7 @@ pub(crate) fn enumerate_universe_rows(
     let (store, effective, universe_doc, accessibility) = inputs.parts();
     let recipes_only = enumeration.recipes_only();
     use crate::document::UniverseMechanicEntry;
-    use metatorio_core::{LocatedMechanic, Location, OrbitalCargoMechanic};
+    use metatorio_core::{LocatedMechanic, Location};
     crate::validate::universe_profile(
         store,
         universe_doc,
@@ -1147,7 +1147,17 @@ pub(crate) fn enumerate_universe_rows(
     let mut entries: Vec<UniverseMechanicEntry> = Vec::new();
     let mut machine_search = crate::auto_plan::MachineSearch::default();
     let mut next_mechanic = 1u64;
-    for location in &sites.locations() {
+    let locations = sites.locations();
+    let cargo = if recipes_only {
+        None
+    } else {
+        let routes = crate::universe::cargo::CargoRoutes::for_sites(inputs, &locations);
+        routes
+            .check_prices(|_| Ok(()))
+            .map_err(RuntimeError::InvalidValue)?;
+        Some(routes)
+    };
+    for location in &locations {
         check_solve_cancelled()?;
         let (game, options, local) = sites.at(location);
         let context = Context::new(store, &game);
@@ -1174,33 +1184,19 @@ pub(crate) fn enumerate_universe_rows(
                 mechanic: located,
             });
         }
-        // Pricing local recipe columns does not require any new cargo columns.
-        if !recipes_only && let Location::Planet(_) = location {
-            for record in store.group(PrototypeGroup::Item) {
-                for quality in inputs.qualities() {
-                    let item = IdWithQuality::new(&record.name, quality);
-                    let weight = store
-                        .item_weight(&record.name)
-                        .map(|w| w.weight)
-                        .unwrap_or(store.weight_constants().default_item_weight);
-                    let cargo = OrbitalCargoMechanic {
-                        location: location.clone(),
-                        item,
-                    };
-                    let mut transports = vec![LocatedMechanic::OrbitalDrop(cargo.clone())];
-                    if weight > 0.0 {
-                        transports.push(LocatedMechanic::RocketExport(cargo));
-                    }
-                    for located in transports {
-                        let id = MechanicId(next_mechanic);
-                        next_mechanic += 1;
-                        entries.push(UniverseMechanicEntry {
-                            id,
-                            enabled: true,
-                            mechanic: located,
-                        });
-                    }
+        if let Some(routes) = &cargo
+            && let Location::Planet(_) = location
+        {
+            for mechanic in routes.at(location) {
+                if next_mechanic % 1024 == 0 {
+                    check_solve_cancelled()?;
                 }
+                entries.push(UniverseMechanicEntry {
+                    id: MechanicId(next_mechanic),
+                    enabled: true,
+                    mechanic,
+                });
+                next_mechanic += 1;
             }
         }
         if let Some(index) = enumeration.prices_mut() {
@@ -2283,16 +2279,7 @@ pub(crate) fn include_existing_candidates(
     candidates: &mut Vec<Mechanic>,
     factory: &FactoryDocument,
 ) -> usize {
-    use crate::auto_plan::existing::{Index, additions};
-    // Ordinary factories have historically excluded an exact disabled
-    // configuration. An explicitly enabled copy still participates.
-    if factory.mechanics.iter().any(|e| !e.enabled) {
-        let mut disabled = Index::new();
-        for entry in factory.mechanics.iter().filter(|e| !e.enabled) {
-            disabled.insert(&entry.mechanic);
-        }
-        candidates.retain(|m| disabled.find(m).is_none());
-    }
+    use crate::auto_plan::existing::additions;
     let extra = additions(
         factory
             .mechanics
@@ -3313,6 +3300,8 @@ mod tests {
             ..Default::default()
         };
         let mut candidates = vec![generated.clone(), disabled.clone()];
+        crate::auto_plan::fluids::LocalInputs::factory(&factory, true)
+            .filter_generated(&mut candidates);
         include_existing_candidates(&mut candidates, &factory);
         assert_eq!(candidates, vec![generated, manual]);
         let first = candidates.clone();

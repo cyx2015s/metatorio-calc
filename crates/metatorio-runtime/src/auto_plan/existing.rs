@@ -61,12 +61,18 @@ pub(crate) struct Index<'a, M> {
     len: usize,
 }
 
-impl<'a, M: Configuration> Index<'a, M> {
-    pub(crate) fn new() -> Self {
+impl<M> Default for Index<'_, M> {
+    fn default() -> Self {
         Self {
             buckets: HashMap::new(),
             len: 0,
         }
+    }
+}
+
+impl<'a, M: Configuration> Index<'a, M> {
+    pub(crate) fn new() -> Self {
+        Self::default()
     }
 
     pub(crate) fn insert(&mut self, m: &'a M) -> usize {
@@ -175,9 +181,8 @@ pub(crate) fn assignments<'a, M: Configuration + 'a>(
     selected
 }
 
-/// A disabled universe entry remains a draft in append mode. Only enabled
-/// entries are manual inputs. A generated local or route may still match the
-/// draft, in which case the editor appends an enabled row with its own ID.
+/// Exact disabled matches have been removed from generated candidates.
+/// An enabled twin is still a valid manual input. It keeps its entity on commit.
 pub(crate) fn additional_located<'a>(
     universe: &'a crate::UniverseDocument,
     generated: &[crate::document::UniverseMechanicEntry],

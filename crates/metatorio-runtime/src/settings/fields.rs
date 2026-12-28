@@ -397,7 +397,11 @@ pub const CATALOG: &[Field] = &[
     ),
     direct::<MiningProductivity>(PROGRESS),
     field::<RecipeProductivity>(PROGRESS),
-    toggle::<PreserveExistingMechanics>(PLANNING, "保留已启用的手动机制并追加规划结果", ""),
+    toggle::<PreserveExistingMechanics>(
+        PLANNING,
+        "保留已启用的手动机制并追加规划结果",
+        "停用的配置不会在原地点重新生成。已有同配置的启用行仍可参与。关闭保留后，规划按候选重新选择。",
+    ),
     toggle::<IgnoreSurfaceConditions>(
         PLANNING,
         "放宽地表条件和地格限制",
