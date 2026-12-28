@@ -2,23 +2,15 @@
 //! changes on insert/delete/move. In particular a term is neither its parent
 //! expression nor a reason to invalidate a pending edit of the constant.
 use super::*;
-use crate::supply::{self, Entry};
-use crate::{ExternalPrice, LocatedExternalInput, UniverseId};
-use metatorio_core::DualVar;
-use metatorio_solver::IndexKey;
+use crate::{ExternalPrice, UniverseId, flow::FlowKey, supply};
+use metatorio_core::{DualVar, LocatedDualVar};
 use rows::Constant;
 use std::collections::HashSet;
 
 type Applied = Result<Outcome, RuntimeError>;
 
 impl read::ReadScope<'_> {
-    pub(in crate::state) fn flow_table<I: Entry + Node>(
-        self,
-        table: row::Table,
-    ) -> DocumentTable<I::Flow, I>
-    where
-        I::Flow: Send + Sync + 'static,
-    {
+    pub(in crate::state) fn flow_table<F: FlowKey>(self, table: row::Table) -> DocumentTable<F> {
         match table {
             row::Table::Targets => DocumentTable::Targets(materialize(self.w, self.id)),
             row::Table::TargetExpressions => {
@@ -31,62 +23,50 @@ impl read::ReadScope<'_> {
     }
 }
 
-pub(in crate::state) struct Tables<'a, 'tx, I: Entry> {
+/// Both entry points use the same operations. Binding the flow type to
+/// the scope ID keeps an unlocated row out of a located component column.
+pub(in crate::state) trait TableId: Copy + Into<AnalysisScope> {
+    type Flow: FlowKey;
+}
+impl TableId for FactoryId {
+    type Flow = DualVar;
+}
+impl TableId for UniverseId {
+    type Flow = LocatedDualVar;
+}
+
+struct Tables<'a, 'tx, S> {
     edit: &'a mut Edit<'tx>,
     project: ProjectId,
-    scope: AnalysisScope,
+    scope: S,
     owner: Entity,
-    base: fn(&I::Flow) -> &DualVar,
 }
 
-impl<'a, 'tx> Tables<'a, 'tx, ExternalInput> {
-    pub(in crate::state) fn factory(
-        edit: &'a mut Edit<'tx>,
+impl Edit<'_> {
+    pub(in crate::state) fn edit_table<S: TableId>(
+        &mut self,
         project: ProjectId,
-        id: FactoryId,
-        owner: Entity,
-    ) -> Self {
-        Self {
-            edit,
+        scope: S,
+        action: TableAction<S::Flow>,
+    ) -> Applied {
+        let owner = self.world.owner(project, Some(scope.into()))?;
+        Tables {
+            edit: self,
             project,
-            scope: AnalysisScope::Factory(id),
+            scope,
             owner,
-            base: |f| f,
         }
+        .apply(action)
     }
 }
-
-impl<'a, 'tx> Tables<'a, 'tx, LocatedExternalInput> {
-    pub(in crate::state) fn universe(
-        edit: &'a mut Edit<'tx>,
-        project: ProjectId,
-        id: UniverseId,
-        owner: Entity,
-    ) -> Self {
-        Self {
-            edit,
-            project,
-            scope: AnalysisScope::Universe(id),
-            owner,
-            base: |f| &f.flow,
-        }
-    }
-}
-
-// Legacy list operations report this for a missing ordinary row. Edits of
-// named fields have more specific diagnostics, as do located targets.
-const MISSING: RuntimeError = RuntimeError::InvalidOperation("找不到物品");
 
 fn leaves<T: rows::Leaf>(w: &World, parent: Entity) -> impl Iterator<Item = &T> {
     let read = w.reader::<T>();
     nodes::<T::Key>(w, parent).map(move |e| read(e).expect("missing flow row"))
 }
 
-impl<I: Entry + rows::Leaf<Key = ExternalInputId>> Tables<'_, '_, I>
-where
-    I::Flow: IndexKey,
-{
-    pub(in crate::state) fn apply(mut self, action: TableAction<I::Flow>) -> Applied {
+impl<S: TableId<Flow = F>, F: FlowKey> Tables<'_, '_, S> {
+    fn apply(mut self, action: TableAction<F>) -> Applied {
         let (table, outcome) = match action {
             TableAction::Target(edit) => (row::Table::Targets, self.edit_target(edit)),
             TableAction::TargetExpression(edit) => {
@@ -97,11 +77,11 @@ where
         // Prefer an exact scalar address when the edit supplied one.
         self.edit
             .row
-            .get_or_insert((self.project, self.scope, row::Row::Table(table)));
+            .get_or_insert((self.project, self.scope.into(), row::Row::Table(table)));
         outcome
     }
 
-    fn edit_target(&mut self, action: TargetAction<I::Flow>) -> Applied {
+    fn edit_target(&mut self, action: TargetAction<F>) -> Applied {
         use TargetAction::*;
         match action {
             Add { id, flow, amount } => self.add_targets(once(FlowTarget {
@@ -121,7 +101,7 @@ where
         }
     }
 
-    fn edit_expression(&mut self, action: TargetExpressionAction<I::Flow>) -> Applied {
+    fn edit_expression(&mut self, action: TargetExpressionAction<F>) -> Applied {
         use TargetExpressionAction::*;
         match action {
             Add {
@@ -181,14 +161,15 @@ where
         }
     }
 
-    fn edit_input(&mut self, action: ExternalInputAction<I::Flow>) -> Applied {
+    fn edit_input(&mut self, action: ExternalInputAction<F>) -> Applied {
         use ExternalInputAction::*;
         match action {
             SetPrices { prices } => self.set_prices(prices),
-            Add { id, flow, penalty } => self.add_input(I::new(
-                id.unwrap_or_default(),
-                ExternalPrice { flow, penalty },
-            )),
+            Add { id, flow, penalty } => self.add_input(ExternalInput {
+                id: id.unwrap_or_default(),
+                flow,
+                penalty,
+            }),
             Remove { input } => self.remove_input(input),
             SetFlow { input, flow } => self.set_input_flow(input, flow),
             SetPenalty { input, penalty } => self.set_penalty(input, penalty),
@@ -206,7 +187,7 @@ where
                     return Ok(Outcome::none());
                 }
                 self.edit.touch(self.owner);
-                Ok(Outcome::reorder_if(true, self.project, self.scope))
+                Ok(Outcome::reorder_if(true, self.project, self.scope.into()))
             }
         }
     }
@@ -214,19 +195,19 @@ where
     fn solve(&mut self) -> Outcome {
         invalidation(&mut self.edit.world.w, self.owner).solve = self.edit.rev;
         self.edit.touch(self.owner);
-        Outcome::solve(self.project, self.scope)
+        Outcome::solve(self.project, self.scope.into())
     }
 
     // Changes to effective quality clear both scalar and table hints.
     fn scalar(&mut self, cell: DocumentCell) {
-        self.edit.row = Some((self.project, self.scope, row::Row::Scalar(cell)));
+        self.edit.row = Some((self.project, self.scope.into(), row::Row::Scalar(cell)));
     }
 
     fn change<T: Clone + Send + Sync + 'static>(
         &mut self,
         id: Entity,
         update: impl FnOnce(&mut T) -> bool,
-        flow: fn(&T) -> Option<&I::Flow>,
+        flow: fn(&T) -> Option<&F>,
     ) -> Applied {
         let old = part::<T>(self.edit.state.world(), id);
         let mut next = old.clone();
@@ -237,8 +218,8 @@ where
         quality::change_flow(
             w,
             self.owner,
-            flow(old).map(self.base),
-            flow(&next).map(self.base),
+            flow(old).map(F::flow),
+            flow(&next).map(F::flow),
         );
         w.insert(id, next);
         w.insert(id, Changed(self.edit.rev));
@@ -249,13 +230,13 @@ where
         &mut self,
         parent: Entity,
         (index, id): (usize, Entity),
-        flow: fn(&T) -> &I::Flow,
+        flow: fn(&T) -> Option<&F>,
     ) -> Applied {
         let row = part::<T>(self.edit.state.world(), id);
         quality::change_flow(
             &mut self.edit.world.w,
             self.owner,
-            Some((self.base)(flow(row))),
+            flow(row).map(F::flow),
             None,
         );
         self.erase::<T::Key>(parent, index)
@@ -264,43 +245,25 @@ where
     fn erase<T: Key>(&mut self, parent: Entity, index: usize) -> Applied {
         let w = &mut self.edit.world.w;
         erase::<T>(w, parent, index);
-        mark_retargeted::<T>(self.edit.state.world(), w, parent, self.edit.rev);
         Ok(self.solve())
     }
 
     fn reorder<K: Key>(&mut self, parent: Entity, index: usize, position: usize) -> Applied {
-        let before = self.edit.state.world();
         let w = &mut self.edit.world.w;
         if !move_child::<K>(w, parent, index, position) {
             return Ok(Outcome::none());
         }
-        let rebound = mark_retargeted::<K>(before, w, parent, self.edit.rev);
-        // Grouped demands are independent of their display order. An
-        // ambiguous legacy row ID can still rebind to a different input.
-        if rebound {
-            invalidation(w, self.owner).solve = self.edit.rev;
-        }
+        // Sibling addresses are unique. A move changes neither the row's
+        // lifetime nor its value or the sum of a group of direct orders.
         self.edit.touch(self.owner);
-        Ok(Outcome::reorder_if(true, self.project, self.scope))
+        Ok(Outcome::reorder_if(true, self.project, self.scope.into()))
     }
 
-    fn target(
-        &self,
-        target: TargetId,
-        ordinary: RuntimeError,
-    ) -> Result<(usize, Entity), RuntimeError> {
-        lookup(self.edit.ecs(), self.owner, target).ok_or(match self.scope {
-            AnalysisScope::Factory(_) => ordinary,
-            AnalysisScope::Universe(universe) => {
-                RuntimeError::UniverseTargetNotFound { universe, target }
-            }
-        })
+    fn target(&self, id: TargetId) -> Result<(usize, Entity), RuntimeError> {
+        lookup(self.edit.ecs(), self.owner, id).ok_or(RuntimeError::TargetNotFound(id))
     }
 
-    fn add_targets(
-        &mut self,
-        targets: impl ExactSizeIterator<Item = FlowTarget<I::Flow>>,
-    ) -> Applied {
+    fn add_targets(&mut self, targets: impl ExactSizeIterator<Item = FlowTarget<F>>) -> Applied {
         if targets.len() == 0 {
             return Ok(Outcome::none());
         }
@@ -321,7 +284,7 @@ where
                 self.edit.assign_edit_ids(once(&mut target.id.0));
             }
             let w = &mut self.edit.world.w;
-            quality::change_flow(w, self.owner, None, Some((self.base)(&target.flow)));
+            quality::change_flow(w, self.owner, None, Some(F::flow(&target.flow)));
             next.push(tree::spawn(w, self.owner, &target, self.edit.rev));
             outcome.created.target(target.id);
         }
@@ -330,56 +293,35 @@ where
     }
 
     fn remove_target(&mut self, target: TargetId) -> Applied {
-        self.remove::<FlowTarget<I::Flow>>(self.owner, self.target(target, MISSING)?, |r| &r.flow)
+        self.remove::<FlowTarget<F>>(self.owner, self.target(target)?, |r| Some(&r.flow))
     }
 
-    fn set_flow(&mut self, target: TargetId, flow: I::Flow) -> Applied {
-        let (_, id) = self.target(target, RuntimeError::TargetNotFound(target))?;
-        self.change::<FlowTarget<I::Flow>>(id, |r| replace(&mut r.flow, flow), |r| Some(&r.flow))
+    fn set_flow(&mut self, target: TargetId, flow: F) -> Applied {
+        let (_, id) = self.target(target)?;
+        self.change::<FlowTarget<F>>(id, |r| replace(&mut r.flow, flow), |r| Some(&r.flow))
     }
 
     fn set_amount(&mut self, target: TargetId, amount: f64) -> Applied {
         validate_finite("目标速率", amount)?;
-        let (index, id) = self.target(target, RuntimeError::TargetNotFound(target))?;
+        let (index, id) = self.target(target)?;
         self.scalar(DocumentCell::Amount { index, id: target });
-        self.change::<FlowTarget<I::Flow>>(id, |r| replace(&mut r.amount, amount), |_| None)
+        self.change::<FlowTarget<F>>(id, |r| replace(&mut r.amount, amount), |_| None)
     }
 
     fn reorder_target(&mut self, target: TargetId, position: usize) -> Applied {
-        let (index, _) = self.target(target, MISSING)?;
+        let (index, _) = self.target(target)?;
         self.reorder::<TargetId>(self.owner, index, position)
     }
 
-    fn expression(
-        &self,
-        id: TargetExpressionId,
-        ordinary: RuntimeError,
-    ) -> Result<(usize, Entity), RuntimeError> {
-        lookup(self.edit.ecs(), self.owner, id).ok_or_else(|| match self.scope {
-            AnalysisScope::Factory(_) => ordinary,
-            AnalysisScope::Universe(_) => RuntimeError::InvalidValue("目标表达式不存在".into()),
-        })
+    fn expression(&self, id: TargetExpressionId) -> Result<(usize, Entity), RuntimeError> {
+        lookup(self.edit.ecs(), self.owner, id).ok_or(RuntimeError::TargetExpressionNotFound(id))
     }
 
-    fn expression_id(&self, id: TargetExpressionId) -> Result<Entity, RuntimeError> {
-        Ok(self
-            .expression(id, RuntimeError::TargetExpressionNotFound(id))?
-            .1)
+    fn term(&self, parent: Entity, id: TargetTermId) -> Result<(usize, Entity), RuntimeError> {
+        lookup(self.edit.ecs(), parent, id).ok_or(RuntimeError::TargetTermNotFound(id))
     }
 
-    fn term(
-        &self,
-        parent: Entity,
-        id: TargetTermId,
-        ordinary: RuntimeError,
-    ) -> Result<(usize, Entity), RuntimeError> {
-        lookup(self.edit.ecs(), parent, id).ok_or_else(|| match self.scope {
-            AnalysisScope::Factory(_) => ordinary,
-            AnalysisScope::Universe(_) => RuntimeError::InvalidValue("目标表达式项不存在".into()),
-        })
-    }
-
-    fn add_expression(&mut self, mut expression: TargetExpression<I::Flow>) -> Applied {
+    fn add_expression(&mut self, mut expression: TargetExpression<F>) -> Applied {
         if expression.id.0 != 0 && lookup(self.edit.ecs(), self.owner, expression.id).is_some() {
             return Err(RuntimeError::DuplicateId("目标表达式"));
         }
@@ -406,7 +348,7 @@ where
                 &mut self.edit.world.w,
                 self.owner,
                 None,
-                Some((self.base)(&term.flow)),
+                term.active_flow().map(F::flow),
             );
             outcome.created.term(term.id);
         }
@@ -414,12 +356,12 @@ where
     }
 
     fn remove_expression(&mut self, expression: TargetExpressionId) -> Applied {
-        let (index, id) = self.expression(expression, MISSING)?;
-        for term in leaves::<TargetTerm<I::Flow>>(self.edit.state.world(), id) {
+        let (index, id) = self.expression(expression)?;
+        for term in leaves::<TargetTerm<F>>(self.edit.state.world(), id) {
             quality::change_flow(
                 &mut self.edit.world.w,
                 self.owner,
-                Some((self.base)(&term.flow)),
+                term.active_flow().map(F::flow),
                 None,
             );
         }
@@ -428,10 +370,7 @@ where
 
     fn set_constant(&mut self, expression: TargetExpressionId, constant: f64) -> Applied {
         validate_finite("目标表达式常数", constant)?;
-        let (index, id) = self.expression(
-            expression,
-            RuntimeError::TargetExpressionNotFound(expression),
-        )?;
+        let (index, id) = self.expression(expression)?;
         self.scalar(DocumentCell::Constant {
             index,
             id: expression,
@@ -440,7 +379,7 @@ where
     }
 
     fn reorder_expression(&mut self, expression: TargetExpressionId, position: usize) -> Applied {
-        let (index, _) = self.expression(expression, MISSING)?;
+        let (index, _) = self.expression(expression)?;
         self.reorder::<TargetExpressionId>(self.owner, index, position)
     }
 
@@ -448,12 +387,10 @@ where
         &self,
         parent: Entity,
         current: Option<Entity>,
-        flow: &I::Flow,
+        flow: &F,
     ) -> Result<(), RuntimeError> {
         let w = self.edit.ecs();
-        let read = w.reader::<TargetTerm<I::Flow>>();
-        // Only exclude the physical row being edited. Siblings in a legacy
-        // document can have the same file ID but refer to different flows.
+        let read = w.reader::<TargetTerm<F>>();
         if nodes::<TargetTermId>(w, parent)
             .any(|id| Some(id) != current && &read(id).expect("missing term").flow == flow)
         {
@@ -462,12 +399,8 @@ where
         Ok(())
     }
 
-    fn add_term(
-        &mut self,
-        expression: TargetExpressionId,
-        mut term: TargetTerm<I::Flow>,
-    ) -> Applied {
-        let parent = self.expression_id(expression)?;
+    fn add_term(&mut self, expression: TargetExpressionId, mut term: TargetTerm<F>) -> Applied {
+        let parent = self.expression(expression)?.1;
         if term.id.0 != 0 && lookup(self.edit.ecs(), parent, term.id).is_some() {
             return Err(RuntimeError::DuplicateId("目标项"));
         }
@@ -475,7 +408,7 @@ where
         self.check_term_flow(parent, None, &term.flow)?;
         self.edit.assign_edit_ids(once(&mut term.id.0));
         let w = &mut self.edit.world.w;
-        quality::change_flow(w, self.owner, None, Some((self.base)(&term.flow)));
+        quality::change_flow(w, self.owner, None, term.active_flow().map(F::flow));
         append(w, parent, &term, self.edit.rev, None);
         let mut outcome = self.solve();
         outcome.created.term(term.id);
@@ -483,20 +416,20 @@ where
     }
 
     fn remove_term(&mut self, expression: TargetExpressionId, term: TargetTermId) -> Applied {
-        let parent = self.expression_id(expression)?;
-        self.remove::<TargetTerm<I::Flow>>(parent, self.term(parent, term, MISSING)?, |r| &r.flow)
+        let parent = self.expression(expression)?.1;
+        self.remove::<TargetTerm<F>>(parent, self.term(parent, term)?, TargetTerm::active_flow)
     }
 
     fn set_term_flow(
         &mut self,
         expression: TargetExpressionId,
         term: TargetTermId,
-        flow: I::Flow,
+        flow: F,
     ) -> Applied {
-        let parent = self.expression_id(expression)?;
-        let (_, id) = self.term(parent, term, RuntimeError::TargetTermNotFound(term))?;
+        let parent = self.expression(expression)?.1;
+        let (_, id) = self.term(parent, term)?;
         self.check_term_flow(parent, Some(id), &flow)?;
-        self.change::<TargetTerm<I::Flow>>(id, |r| replace(&mut r.flow, flow), |r| Some(&r.flow))
+        self.change::<TargetTerm<F>>(id, |r| replace(&mut r.flow, flow), TargetTerm::active_flow)
     }
 
     fn set_coefficient(
@@ -506,21 +439,18 @@ where
         coefficient: f64,
     ) -> Applied {
         validate_finite("目标项系数", coefficient)?;
-        let (index, parent) = self.expression(
-            expression,
-            RuntimeError::TargetExpressionNotFound(expression),
-        )?;
-        let (term_index, id) = self.term(parent, term, RuntimeError::TargetTermNotFound(term))?;
+        let (index, parent) = self.expression(expression)?;
+        let (term_index, id) = self.term(parent, term)?;
         self.scalar(DocumentCell::Coefficient {
             index,
             id: expression,
             term_index,
             term,
         });
-        self.change::<TargetTerm<I::Flow>>(
+        self.change::<TargetTerm<F>>(
             id,
             |r| replace(&mut r.coefficient, coefficient),
-            |_| None,
+            TargetTerm::active_flow,
         )
     }
 
@@ -530,19 +460,19 @@ where
         term: TargetTermId,
         position: usize,
     ) -> Applied {
-        let parent = self.expression_id(expression)?;
-        let (index, _) = self.term(parent, term, MISSING)?;
+        let parent = self.expression(expression)?.1;
+        let (index, _) = self.term(parent, term)?;
         self.reorder::<TargetTermId>(parent, index, position)
     }
 
-    fn inputs(&self) -> impl Iterator<Item = (Entity, &I)> {
+    fn inputs(&self) -> impl Iterator<Item = (Entity, &ExternalInput<F>)> {
         let w = self.edit.ecs();
-        let read = w.reader::<I>();
+        let read = w.reader::<ExternalInput<F>>();
         nodes::<ExternalInputId>(w, self.owner)
             .map(move |id| (id, read(id).expect("missing input")))
     }
 
-    fn set_prices(&mut self, prices: Vec<ExternalPrice<I::Flow>>) -> Applied {
+    fn set_prices(&mut self, prices: Vec<ExternalPrice<F>>) -> Applied {
         if prices.is_empty() {
             return Ok(Outcome::none());
         }
@@ -554,16 +484,20 @@ where
             let price = &prices[index];
             if let Some(id) = entity {
                 let w = &mut self.edit.world.w;
-                if part::<I>(w, id).price() != price.penalty {
-                    w.get_mut::<I>(id).unwrap().set_price(price.penalty);
+                if part::<ExternalInput<F>>(w, id).penalty != price.penalty {
+                    w.get_mut::<ExternalInput<F>>(id).unwrap().penalty = price.penalty;
                     w.insert(id, Changed(self.edit.rev));
                     changed = true;
                 }
             } else {
                 let id = self.edit.allocate_id();
-                let row = I::new(id, price.clone());
+                let row = ExternalInput {
+                    id,
+                    flow: price.flow.clone(),
+                    penalty: price.penalty,
+                };
                 let w = &mut self.edit.world.w;
-                quality::change_flow(w, self.owner, None, Some((self.base)(row.flow())));
+                quality::change_flow(w, self.owner, None, Some(F::flow(&row.flow)));
                 next.get_or_insert_with(|| order::<ExternalInputId>(w, self.owner).to_vec())
                     .push(tree::spawn(w, self.owner, &row, self.edit.rev));
                 added.push(id);
@@ -579,69 +513,48 @@ where
         Ok(outcome)
     }
 
-    fn add_input(&mut self, mut input: I) -> Applied {
-        let name = match self.scope {
-            AnalysisScope::Factory(_) => "外部输入惩罚系数",
-            AnalysisScope::Universe(_) => "外部输入成本",
-        };
-        validate_non_negative(name, input.price())?;
-        if let Some(row) = supply::find(leaves::<I>(self.edit.ecs(), self.owner), input.flow()) {
-            return Ok(Outcome::existing_input(row.id(), row.price()));
+    fn add_input(&mut self, mut input: ExternalInput<F>) -> Applied {
+        validate_non_negative("外供单价", input.penalty)?;
+        if let Some(row) = supply::find(
+            leaves::<ExternalInput<F>>(self.edit.ecs(), self.owner),
+            &input.flow,
+        ) {
+            return Ok(Outcome::existing_input(row.id, row.penalty));
         }
-        if input.id().0 != 0 && lookup(self.edit.ecs(), self.owner, input.id()).is_some() {
+        if input.id.0 != 0 && lookup(self.edit.ecs(), self.owner, input.id).is_some() {
             return Err(RuntimeError::DuplicateId("外部输入"));
         }
-        self.edit.assign_edit_ids(once(&mut input.id_mut().0));
+        self.edit.assign_edit_ids(once(&mut input.id.0));
         let w = &mut self.edit.world.w;
-        quality::change_flow(w, self.owner, None, Some((self.base)(input.flow())));
+        quality::change_flow(w, self.owner, None, Some(F::flow(&input.flow)));
         append(w, self.owner, &input, self.edit.rev, None);
         let mut outcome = self.solve();
-        outcome.created.external_input(input.id());
+        outcome.created.external_input(input.id);
         Ok(outcome)
     }
 
     fn input(&self, input: ExternalInputId) -> Result<(usize, Entity), RuntimeError> {
-        lookup(self.edit.ecs(), self.owner, input).ok_or(MISSING)
+        lookup(self.edit.ecs(), self.owner, input).ok_or(RuntimeError::ExternalInputNotFound(input))
     }
 
     fn remove_input(&mut self, input: ExternalInputId) -> Applied {
-        self.remove::<I>(self.owner, self.input(input)?, I::flow)
+        self.remove::<ExternalInput<F>>(self.owner, self.input(input)?, |r| Some(&r.flow))
     }
 
-    fn set_input_flow(&mut self, input: ExternalInputId, flow: I::Flow) -> Applied {
-        let index = self.input(input);
-        // The factory command checks price conflicts before a missing ID.
-        if matches!(self.scope, AnalysisScope::Universe(_)) && index.is_err() {
-            return Err(MISSING);
-        }
-        // Only skip the addressed entity. Legacy siblings can share a file ID.
-        let current = index.as_ref().ok().map(|&(_, e)| e);
+    fn set_input_flow(&mut self, input: ExternalInputId, flow: F) -> Applied {
+        let (_, id) = self.input(input)?;
         let others = self
             .inputs()
-            .filter_map(|(id, row)| (Some(id) != current).then_some(row));
+            .filter_map(|(e, row)| (e != id).then_some(row));
         supply::check_move(others, &flow)?;
-        let (_, id) = index.map_err(|_| RuntimeError::ExternalInputNotFound(input))?;
-        self.change::<I>(id, |r| replace(r.flow_mut(), flow), |r| Some(r.flow()))
+        self.change::<ExternalInput<F>>(id, |r| replace(&mut r.flow, flow), |r| Some(&r.flow))
     }
 
     fn set_penalty(&mut self, input: ExternalInputId, penalty: f64) -> Applied {
-        let missing = match self.scope {
-            AnalysisScope::Factory(_) => {
-                validate_non_negative("外部输入惩罚系数", penalty)?;
-                RuntimeError::ExternalInputNotFound(input)
-            }
-            AnalysisScope::Universe(_) => {
-                if !penalty.is_finite() || penalty < 0.0 {
-                    return Err(RuntimeError::InvalidValue(
-                        "外部输入成本必须为非负有限数".into(),
-                    ));
-                }
-                MISSING
-            }
-        };
-        let (index, id) = self.input(input).map_err(|_| missing)?;
+        validate_non_negative("外供单价", penalty)?;
+        let (index, id) = self.input(input)?;
         self.scalar(DocumentCell::Penalty { index, id: input });
-        self.change::<I>(id, |r| r.set_price(penalty), |_| None)
+        self.change::<ExternalInput<F>>(id, |r| replace(&mut r.penalty, penalty), |_| None)
     }
 
     fn reorder_input(&mut self, input: ExternalInputId, position: usize) -> Applied {

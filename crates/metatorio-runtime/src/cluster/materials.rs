@@ -24,7 +24,7 @@ struct Port {
     purchase: f64,
     disposal: f64,
     // Zero coefficients still own a balance, but are not demand.
-    expression: Option<bool>,
+    expression: bool,
 }
 
 fn material(flow: &DualVar) -> bool {
@@ -199,9 +199,13 @@ fn add_boundaries(
     for key in direct.keys().filter(|key| material(key)) {
         ports.entry(key.clone()).or_default();
     }
-    for term in factory.target_expressions.iter().flat_map(|e| &e.terms) {
+    for term in factory
+        .target_expressions
+        .iter()
+        .flat_map(|e| e.active_terms())
+    {
         if let Some(port) = ports.get_mut(&term.flow) {
-            *port.expression.get_or_insert(false) |= term.coefficient != 0.;
+            port.expression = true;
         }
     }
     let mut declared = None;
@@ -228,7 +232,7 @@ fn add_boundaries(
         let order = direct
             .get(key)
             .copied()
-            .or((port.expression == Some(true)).then_some(observed));
+            .or(port.expression.then_some(observed));
         if let Some(amount) = order {
             if amount > 0. {
                 let id = boundary(nodes, key, Boundary::Target);
@@ -238,18 +242,16 @@ fn add_boundaries(
                 port.supply.insert(id, -amount);
             }
         } else if observed < 0. {
-            // A zero-weight member owns its balance without constraining it.
-            // Otherwise only an undeclared loose input can enter freely. A
-            // missing purchase receipt must never be reconstructed as free.
-            let open = port.expression == Some(false)
-                || (!factory.strict_source
-                    && port.supply.is_empty()
-                    && port.incoming == 0
-                    && !declared
-                        .get_or_insert_with(|| factory_source_prices(&snapshot.store, factory))
-                        .as_ref()
-                        .map_err(|e| e.to_string())?
-                        .contains_key(key));
+            // Only an undeclared loose input may enter freely. An absent
+            // purchase receipt must never be reconstructed as free.
+            let open = !factory.strict_source
+                && port.supply.is_empty()
+                && port.incoming == 0
+                && !declared
+                    .get_or_insert_with(|| factory_source_prices(&snapshot.store, factory))
+                    .as_ref()
+                    .map_err(|e| e.to_string())?
+                    .contains_key(key);
             if open {
                 let id = boundary(nodes, key, Boundary::Open);
                 port.supply.insert(id, -observed);

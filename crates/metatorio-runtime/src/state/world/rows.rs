@@ -5,9 +5,7 @@ mod numerical;
 use crate::solve::{FactoryFrame, ProductionFrame, UniverseFrame};
 mod persisted;
 mod transfer;
-use crate::document::{
-    FactoryDocument, LocatedExternalInput, UniverseDocument, UniverseMechanicEntry,
-};
+use crate::document::{FactoryDocument, UniverseDocument, UniverseMechanicEntry};
 use crate::document::{FrozenRows, MechanicRows};
 use metatorio_core::{DualVar, LocatedDualVar};
 pub(crate) use transfer::ProjectDraft;
@@ -80,13 +78,7 @@ impl<T: Leaf> Node for T {
     }
 }
 
-impl Leaf for ExternalInput {
-    type Key = ExternalInputId;
-    fn key(&self) -> Self::Key {
-        self.id
-    }
-}
-impl Leaf for LocatedExternalInput {
+impl<F: Clone + PartialEq + Send + Sync + 'static> Leaf for ExternalInput<F> {
     type Key = ExternalInputId;
     fn key(&self) -> Self::Key {
         self.id
@@ -263,7 +255,7 @@ impl Edit<'_> {
 }
 
 /// Borrowed table contents at the file boundary.
-struct Contents<'a, M, P, F> {
+struct Contents<'a, M, F> {
     name: &'a str,
     strict_source: bool,
     strict_sink: bool,
@@ -271,15 +263,14 @@ struct Contents<'a, M, P, F> {
     overrides: &'a crate::LocalSettings,
     inspectors: &'a InspectionSettings,
     mechanics: &'a MechanicRows<M>,
-    external_inputs: &'a [P],
+    external_inputs: &'a [ExternalInput<F>],
     targets: &'a [FlowTarget<F>],
     target_expressions: &'a [TargetExpression<F>],
 }
 impl<
     M: Node<Id = MechanicId> + Clone + Send + Sync + 'static,
-    P: Leaf<Key = ExternalInputId>,
     F: metatorio_solver::IndexKey + Send + Sync + 'static,
-> Contents<'_, M, P, F>
+> Contents<'_, M, F>
 {
     fn install(&self, w: &mut World, id: Entity, parent: Entity, rev: u64) {
         w.insert(id, Title(self.name.to_owned()));
@@ -301,10 +292,7 @@ impl<
     /// Reissue file IDs in legacy allocation order after duplicating a
     /// subtree. The World has already rebound all entity references and
     /// copied every extension column. Only file IDs and caches remain.
-    fn rekey(w: &mut World, id: Entity, ids: &mut ids::IdSpace, rev: u64)
-    where
-        P: crate::supply::Entry + Send + Sync + 'static,
-    {
+    fn rekey(w: &mut World, id: Entity, ids: &mut ids::IdSpace, rev: u64) {
         rekey_table::<TargetId>(w, id, ids, rev, |w, e, key, _| {
             w.get_mut::<FlowTarget<F>>(e).unwrap().id = key;
         });
@@ -314,7 +302,7 @@ impl<
             });
         });
         rekey_table::<ExternalInputId>(w, id, ids, rev, |w, e, key, _| {
-            *w.get_mut::<P>(e).unwrap().id_mut() = key;
+            w.get_mut::<ExternalInput<F>>(e).unwrap().id = key;
         });
         rekey_table::<MechanicId>(w, id, ids, rev, |_, _, _, _| {});
         w.insert(id, FrozenRows::<M>::default());
@@ -369,12 +357,7 @@ impl Edit<'_> {
         f: FactoryId,
     ) -> Result<FactoryId, RuntimeError> {
         let (key, id) = self.duplicate_scope::<FactoryId>(p, AnalysisScope::Factory(f))?;
-        Contents::<MechanicEntry, ExternalInput, DualVar>::rekey(
-            &mut self.world.w,
-            id,
-            &mut self.ids,
-            self.rev,
-        );
+        Contents::<MechanicEntry, DualVar>::rekey(&mut self.world.w, id, &mut self.ids, self.rev);
         Ok(key)
     }
 
@@ -384,7 +367,7 @@ impl Edit<'_> {
         u: UniverseId,
     ) -> Result<UniverseId, RuntimeError> {
         let (key, id) = self.duplicate_scope::<UniverseId>(p, AnalysisScope::Universe(u))?;
-        Contents::<UniverseMechanicEntry, LocatedExternalInput, LocatedDualVar>::rekey(
+        Contents::<UniverseMechanicEntry, LocatedDualVar>::rekey(
             &mut self.world.w,
             id,
             &mut self.ids,
@@ -394,17 +377,14 @@ impl Edit<'_> {
     }
 }
 
-impl<I, S, M: Send + Sync + 'static, P, F: metatorio_solver::IndexKey + Send + Sync + 'static>
-    ProductionFrame<I, S, M, P, F>
+impl<I, S, M: Send + Sync + 'static, F: metatorio_solver::IndexKey + Send + Sync + 'static>
+    ProductionFrame<I, S, M, F>
 {
     fn matches(
         &self,
         live: read::ReadScope<'_>,
         same_row: impl Fn(&M, read::ReadRow<'_>) -> bool,
-    ) -> bool
-    where
-        P: Leaf<Key = ExternalInputId>,
-    {
+    ) -> bool {
         let (w, id) = (live.w, live.id);
         if live.strict_source() != self.strict_source
             || live.strict_sink() != self.strict_sink
@@ -438,11 +418,8 @@ impl<I, S, M: Send + Sync + 'static, P, F: metatorio_solver::IndexKey + Send + S
                     .all(|(m, row)| same_row(m, row)))
     }
 
-    fn same_prices(&self, live: read::ReadScope<'_>) -> bool
-    where
-        P: Leaf<Key = ExternalInputId>,
-    {
-        let price = live.w.reader::<P>();
+    fn same_prices(&self, live: read::ReadScope<'_>) -> bool {
+        let price = live.w.reader::<ExternalInput<F>>();
         let rows = || {
             nodes::<ExternalInputId>(live.w, live.id).map(|e| price(e).expect("committed price"))
         };
@@ -459,7 +436,7 @@ impl<I, S, M: Send + Sync + 'static, P, F: metatorio_solver::IndexKey + Send + S
     }
 }
 impl FactoryDocument {
-    fn table_data(&self) -> Contents<'_, MechanicEntry, ExternalInput, DualVar> {
+    fn table_data(&self) -> Contents<'_, MechanicEntry, DualVar> {
         Contents {
             name: &self.name,
             strict_source: self.strict_source,
@@ -476,9 +453,7 @@ impl FactoryDocument {
 }
 
 impl UniverseDocument {
-    fn table_data(
-        &self,
-    ) -> Contents<'_, UniverseMechanicEntry, LocatedExternalInput, LocatedDualVar> {
+    fn table_data(&self) -> Contents<'_, UniverseMechanicEntry, LocatedDualVar> {
         Contents {
             name: &self.name,
             strict_source: self.strict_source,

@@ -85,17 +85,10 @@ fn inspect(
         AnalysisScope::Universe(universe) => RuntimeError::UniverseNotFound { project, universe },
     })?;
     let mut issues = Vec::new();
-    let mut seen = HashSet::new();
     for i in 0..scope.len() {
         let id = scope.row_id(i).unwrap();
         if selected.is_some_and(|ids| !ids.contains(&id)) {
             continue;
-        }
-        if !seen.insert(id) {
-            return Err(RuntimeError::InvalidValue(format!(
-                "生产单元 #{} 编号重复",
-                id.0
-            )));
         }
         let row = scope.row(i);
         if row.enabled

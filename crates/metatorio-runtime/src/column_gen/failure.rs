@@ -1,5 +1,5 @@
 use super::{CargoRoutes, PricingGroup, pricing::pricing_group_io};
-use crate::analysis::metrics::Key;
+use crate::flow::FlowKey as Key;
 use metatorio_core::{Context, DualVar, LocatedDualVar};
 use metatorio_production::{BalanceModel, FailureReason};
 use metatorio_solver::{AIndexSet, Error, IndexKey, Sparse};

@@ -186,7 +186,11 @@ pub(crate) fn scope_profile(
 ) -> Result<(), RuntimeError> {
     let targets = (0..scope.target_count()).map(|i| scope.target(i).1);
     let prices = (0..scope.external_input_count()).map(|i| scope.external_input(i).1);
-    let terms = (0..scope.expression_count()).flat_map(|i| scope.terms(i).map(|(_, flow, _)| flow));
+    let terms = (0..scope.expression_count()).flat_map(|i| {
+        scope
+            .terms(i)
+            .filter_map(|(_, flow, c)| (c != 0.).then_some(flow))
+    });
     check_flows(store, targets.chain(prices).chain(terms))?;
     if preserve {
         for row in scope.rows().filter(|r| r.enabled) {
@@ -229,7 +233,7 @@ pub(crate) fn factory_profile(
                     factory
                         .target_expressions
                         .iter()
-                        .flat_map(|e| &e.terms)
+                        .flat_map(|e| e.active_terms())
                         .map(|t| &t.flow),
                 ),
         )?;
@@ -263,7 +267,7 @@ pub(crate) fn universe_profile(
                     universe
                         .target_expressions
                         .iter()
-                        .flat_map(|e| &e.terms)
+                        .flat_map(|e| e.active_terms())
                         .map(|t| &t.flow.flow),
                 ),
         )?;

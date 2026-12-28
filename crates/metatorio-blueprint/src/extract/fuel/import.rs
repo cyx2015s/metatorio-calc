@@ -89,7 +89,7 @@ pub(super) fn resolve<'a>(
             || factory
                 .target_expressions
                 .iter()
-                .flat_map(|e| &e.terms)
+                .flat_map(|e| e.active_terms())
                 .any(|t| t.flow == key)
         {
             return None;

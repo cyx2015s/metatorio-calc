@@ -1,0 +1,79 @@
+//! One resource identity for World tables, budget selectors and expanded LPs.
+use metatorio_core::{DualVar, LocatedDualVar, Location};
+use metatorio_solver::IndexKey;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct Resource {
+    pub location: Option<Location>,
+    pub flow: DualVar,
+}
+
+/// A Factorio balance identity. Its location and quality remain part of
+/// equality, even when rules for a single physical flow are inspected.
+/// Conversion reachability never makes two prices interchangeable.
+pub trait FlowKey: IndexKey {
+    /// At the pricing boundary an ungraded heat quote may feed any grade.
+    /// Keep that inlet separate from a low-temperature heat output.
+    fn purchase_port(&self) -> Cow<'_, Self> {
+        if *self.flow() == DualVar::Heat {
+            Cow::Owned(self.at_site(DualVar::HeatSupply))
+        } else {
+            Cow::Borrowed(self)
+        }
+    }
+    fn flow(&self) -> &DualVar;
+    fn at_site(&self, flow: DualVar) -> Self;
+    fn location(&self) -> Option<&Location>;
+    fn resource(&self) -> Resource {
+        Resource {
+            location: self.location().cloned(),
+            flow: self.flow().clone(),
+        }
+    }
+    /// The reverse mapping for purchases, budgets and price reports.
+    fn supply_key(&self) -> (Option<&Location>, &DualVar) {
+        let flow = match self.flow() {
+            DualVar::HeatSupply => &DualVar::Heat,
+            flow => flow,
+        };
+        (self.location(), flow)
+    }
+    fn supply_resource(&self) -> Resource {
+        let (location, flow) = self.supply_key();
+        Resource {
+            location: location.cloned(),
+            flow: flow.clone(),
+        }
+    }
+    fn matches(&self, r: &Resource) -> bool {
+        self.location() == r.location.as_ref()
+            && (self.flow() == &r.flow
+                || (*self.flow() == DualVar::HeatSupply && r.flow == DualVar::Heat))
+    }
+}
+impl FlowKey for DualVar {
+    fn at_site(&self, flow: DualVar) -> Self {
+        flow
+    }
+    fn flow(&self) -> &DualVar {
+        self
+    }
+    fn location(&self) -> Option<&Location> {
+        None
+    }
+}
+impl FlowKey for LocatedDualVar {
+    fn at_site(&self, flow: DualVar) -> Self {
+        LocatedDualVar::new(self.location.clone(), flow)
+    }
+    fn flow(&self) -> &DualVar {
+        &self.flow
+    }
+    fn location(&self) -> Option<&Location> {
+        Some(&self.location)
+    }
+}

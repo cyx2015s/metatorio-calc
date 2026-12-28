@@ -3,9 +3,9 @@
 //! for unspent energy. Removing that row can change the feasible set.
 
 use super::{ExpandedVarId, RuntimeError, check_solve_cancelled};
-use crate::analysis::{Budget, metrics::Key};
 use crate::document::UniverseMechanicEntry;
 use crate::id::MechanicId;
+use crate::{analysis::Budget, flow::FlowKey as Key};
 use metatorio_core::{DualVar, LocatedMechanic, Mechanic};
 use metatorio_production::{BalanceModel, ProductionSolution};
 use metatorio_solver::{AIndexMap, IndexKey, Sparse as Flow};

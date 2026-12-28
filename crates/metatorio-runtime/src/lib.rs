@@ -19,6 +19,7 @@ pub mod column_gen;
 pub mod diagnostic;
 pub mod document;
 pub mod factorio;
+pub mod flow;
 pub mod id;
 pub mod message;
 pub mod migrate;

@@ -1,8 +1,8 @@
 //! Quality references belong to a scope, not a particular catalog or a
-//! previous solve. Count names, not ranks. Disabled rows and zero-weight
-//! terms have explicit references too, even when no LP column uses them.
+//! previous solve. Count names, not ranks. Disabled machines remain
+//! configured. Zero-weight terms impose no minimum quality.
 use super::*;
-use crate::document::LocatedExternalInput;
+use crate::flow::FlowKey;
 use crate::settings::{Setting, SettingField};
 mod levels;
 use levels::{Layer, Scan};
@@ -72,15 +72,10 @@ impl QualityRefs {
     }
 }
 
-fn flow_counts<F: Send + Sync + 'static, P: Send + Sync + 'static>(
-    w: &World,
-    scope: Entity,
-    base: impl Fn(&F) -> &DualVar,
-    external: impl Fn(&P) -> &F,
-) -> Counts {
+fn flow_counts<F: FlowKey>(w: &World, scope: Entity) -> Counts {
     let mut counts = Counts::default();
     let mut add = |flow: &F| {
-        if let Some(name) = consistency::flow_quality(base(flow)) {
+        if let Some(name) = consistency::flow_quality(flow.flow()) {
             counts.add(name);
         }
     };
@@ -89,11 +84,13 @@ fn flow_counts<F: Send + Sync + 'static, P: Send + Sync + 'static>(
     }
     for expr in nodes::<TargetExpressionId>(w, scope) {
         for term in nodes::<TargetTermId>(w, expr) {
-            add(&part::<TargetTerm<F>>(w, term).flow);
+            if let Some(flow) = part::<TargetTerm<F>>(w, term).active_flow() {
+                add(flow);
+            }
         }
     }
     for input in nodes::<ExternalInputId>(w, scope) {
-        add(external(part(w, input)));
+        add(&part::<ExternalInput<F>>(w, input).flow);
     }
     counts
 }
@@ -108,9 +105,9 @@ pub(super) fn rebuild(w: &mut World, scope: Entity, rows_changed: bool, flows_ch
     }
     if new || flows_changed {
         let flows = if w.get::<FactoryId>(scope).is_some() {
-            flow_counts::<DualVar, ExternalInput>(w, scope, |f| f, |e| &e.flow)
+            flow_counts::<DualVar>(w, scope)
         } else {
-            flow_counts::<LocatedDualVar, LocatedExternalInput>(w, scope, |f| &f.flow, |e| &e.flow)
+            flow_counts::<LocatedDualVar>(w, scope)
         };
         stored::<QualityRefs>(w, scope).flows = Arc::new(flows);
     }

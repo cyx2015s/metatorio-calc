@@ -88,8 +88,20 @@ fn migration_reports_are_bounded_and_never_skip_later_rows() {
         .coefficient = 0.;
     let rt = Runtime::from_document(raw).unwrap();
     let notices = rt.state().import_notices(P);
-    assert!(notices.len() <= 33);
-    assert!(notices.last().unwrap().message.contains("298"));
+    let merges: Vec<_> = notices
+        .iter()
+        .filter(|d| d.code == "merged-expression-flow")
+        .collect();
+    assert!(merges.len() <= 33);
+    assert!(merges.last().unwrap().message.contains("298"));
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|d| d.code == "inactive-zero-term")
+            .count(),
+        1
+    );
+    assert_eq!(notices.len(), merges.len() + 1);
     let doc = rt.state().read_snapshot().export_document();
     let p = &doc.projects[0];
     let left = &p.factories[0].target_expressions[0];

@@ -131,9 +131,10 @@ fn prune<I: IndexKey, R: IndexKey, O: IntoIterator<Item = I>>(
     let mut shared = AIndexSet::default();
     for target in &problem.target {
         for (item, &coefficient) in &target.coefficients {
-            // Membership in a target expression overrides ordinary balance
-            // even on zero-weight terms or normally unbalanced indicators.
-            if coefficient == 0.0 || problem.unconstrained.contains(item) {
+            if coefficient == 0. {
+                continue;
+            }
+            if problem.unconstrained.contains(item) {
                 return None;
             }
             if !targets.insert(item.clone()) {

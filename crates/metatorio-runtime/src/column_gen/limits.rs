@@ -5,8 +5,9 @@
 use super::{Activity, BalanceModel, PricingGroup};
 use crate::analysis::{
     Budget, Indicator, Measure,
-    metrics::{Evaluator, Key, Origin},
+    metrics::{Evaluator, Origin},
 };
+use crate::flow::FlowKey as Key;
 use metatorio_core::Location;
 use metatorio_production::{analysis::metric_scale, column_gen::SideRow};
 use metatorio_solver::{CompensatedSum, IndexKey, Sparse as Flow};

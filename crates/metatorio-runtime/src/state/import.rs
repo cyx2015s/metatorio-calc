@@ -1,10 +1,7 @@
 //! Historical maps kept the first position and last value. Reproduce that
 //! rule exactly once, before entities are allocated. Every repair protects
 //! the source file from automatic saves. Ordinary targets are additive.
-use crate::{
-    Diagnostic, ProjectDocument, TargetExpression,
-    supply::{Entry, SupplyFlow},
-};
+use crate::{Diagnostic, ExternalInput, ProjectDocument, TargetExpression, flow::FlowKey};
 use std::{borrow::Cow, collections::HashMap, hash::Hash};
 
 #[derive(Default)]
@@ -63,11 +60,11 @@ impl Merges {
         });
     }
 
-    fn prices<T: Entry>(&mut self, rows: &mut Vec<T>, label: &str) {
-        self.collapse(rows, |r|r.flow().supply_key(), Entry::price, |r,v| { r.set_price(v); }, |first,other,effective| {
-            let kept=first.id().0;
-            let dropped=other.id().0;
-            format!("{label} 的外供 #{kept} 与 #{dropped} 重复（{}、{}），已合并到 #{kept}，保留旧工程实际生效的价格 {effective}。", first.price(), other.price())
+    fn prices<F: FlowKey>(&mut self, rows: &mut Vec<ExternalInput<F>>, label: &str) {
+        self.collapse(rows, |r| r.flow.purchase_port(), |r|r.penalty, |r,v| r.penalty=v, |first,other,effective| {
+            let kept=first.id.0;
+            let dropped=other.id.0;
+            format!("{label} 的外供 #{kept} 与 #{dropped} 重复（{}、{}），已合并到 #{kept}，保留旧工程实际生效的价格 {effective}。", first.penalty, other.penalty)
         });
     }
 
@@ -100,7 +97,7 @@ impl Merges {
     }
 }
 
-pub(super) fn normalize_flows(project: &mut ProjectDocument) -> Vec<Diagnostic> {
+pub(super) fn normalize_flows(project: &mut ProjectDocument, version: u32) -> Vec<Diagnostic> {
     let mut prices = Merges::default();
     let mut terms = Merges::default();
     for f in &mut project.factories {
@@ -111,8 +108,13 @@ pub(super) fn normalize_flows(project: &mut ProjectDocument) -> Vec<Diagnostic> 
         prices.prices(&mut u.external_inputs, &u.name);
         terms.expressions(&mut u.target_expressions, &u.name);
     }
+    let inactive = (version < crate::document::ZERO_TERM_SCHEMA_VERSION && project.has_zero_terms())
+        .then(|| Diagnostic::new("inactive-zero-term", format!(
+            "项目「{}」含零系数目标项。旧版可能为这些资源取消平衡约束。现已保留零项并停止其数学作用。如需免费供应，请显式添加零价外供。请检查结果并另存。", project.name
+        )));
     prices
         .report(&project.name, "merged-external-price", "外供")
         .chain(terms.report(&project.name, "merged-expression-flow", "目标表达式项"))
+        .chain(inactive)
         .collect()
 }

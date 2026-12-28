@@ -9,9 +9,11 @@ mod pricing;
 mod publication;
 pub use publication::AnalysisRun;
 mod quotes;
+use crate::flow::FlowKey as Key;
+pub use crate::flow::Resource;
 pub use linear::{LinearIndicator, LinearTerm, Measure};
 pub use loads::{EquipmentDelta, SolvedLoads};
-pub use metrics::{Budget, Indicator, Resource};
+pub use metrics::{Budget, Indicator};
 pub(crate) use metrics::{solve_candidate_budgets, solve_factory_budgets, solve_universe_budgets};
 pub use pricing::{
     BudgetPrice, PriceCoefficient, PriceReport, RecipePrice, RecipeStatus, ShadowPrice,
@@ -24,7 +26,7 @@ use crate::{FactoryId, MechanicEntry, MechanicId, ProjectId, Runtime, RuntimeErr
 use metatorio_core::{LocatedMechanic, Mechanic};
 use metatorio_production::analysis::{FrontierOptions, Model};
 use metatorio_solver::{IndexKey, LpSolution, lp_model::ResolutionError};
-use metrics::{Columns, Key, MeasuredGrades};
+use metrics::{Columns, MeasuredGrades};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

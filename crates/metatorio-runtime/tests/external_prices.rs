@@ -357,8 +357,17 @@ fn duplicate_input_ids_cannot_bypass_the_price_conflict_check() {
         });
     }
     let mut state = RuntimeState::new(doc).unwrap();
-    // The address resolves to electricity, the *first* row. The second row
-    // is a different entity even when a legacy file reused its stable ID.
+    // The old address still means electricity. The error must point to the
+    // repaired heat row in the same scope, not to the original shared ID.
+    let repaired = [FACTORY, UNIVERSE].map(|scope| {
+        let id = state
+            .read_scope(P, scope)
+            .unwrap()
+            .external_input_id(1)
+            .unwrap();
+        assert_ne!(id, input);
+        id
+    });
     let local = |flow| ordinary(ExternalInputAction::SetFlow { input, flow });
     let remote = |flow| {
         located(UniverseAction::Table(TableAction::ExternalInput(
@@ -368,9 +377,12 @@ fn duplicate_input_ids_cannot_bypass_the_price_conflict_check() {
             },
         )))
     };
-    for msg in [local(DualVar::HeatSupply), remote(DualVar::HeatSupply)] {
+    for (msg, id) in [local(DualVar::HeatSupply), remote(DualVar::HeatSupply)]
+        .into_iter()
+        .zip(repaired)
+    {
         assert!(
-            matches!(state.dispatch(msg), Err(RuntimeError::InvalidValue(s)) if s.contains("#8"))
+            matches!(state.dispatch(msg), Err(RuntimeError::InvalidValue(s)) if s.contains(&format!("#{}", id.0)))
         );
     }
     for msg in [local(DualVar::Electricity), remote(DualVar::Electricity)] {
@@ -379,11 +391,14 @@ fn duplicate_input_ids_cannot_bypass_the_price_conflict_check() {
         assert_eq!(result.revision, 0);
     }
     let check = |state: &RuntimeState, heat| {
-        for (scope, place) in [(FACTORY, None), (UNIVERSE, Some(Location::Space))] {
+        for ((scope, place), id) in [(FACTORY, None), (UNIVERSE, Some(Location::Space))]
+            .into_iter()
+            .zip(repaired)
+        {
             let rows = state.read_scope(P, scope).unwrap();
             assert_eq!(rows.external_input_count(), 2);
             assert_eq!(rows.external_input_id(0), Some(input));
-            assert_eq!(rows.external_input_id(1), Some(input));
+            assert_eq!(rows.external_input_id(1), Some(id));
             assert_eq!(
                 rows.external_input(0),
                 (place.as_ref(), &DualVar::Electricity, 3.)
@@ -504,7 +519,7 @@ fn price_permutation_requires_each_current_id_exactly_once_before_writing() {
             (11, &[14, 13, 12][..]),
             (11, &[14, 13, 12, 99]),
             (11, &[14, 13, 12, 12]),
-            (12, &[12, 12, 13, 14]), // Legacy ambiguous IDs, even in unchanged order.
+            (12, &[12, 12, 13, 14]), // A caller replaying the unrepaired file order.
         ] {
             let mut rt = prices_for_order(first);
             let before = rt.state().checkpoint();

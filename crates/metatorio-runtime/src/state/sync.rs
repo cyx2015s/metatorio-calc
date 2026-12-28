@@ -2,8 +2,8 @@
 //! when deciding whether a row or one ordered flow table is sufficient.
 use super::{HistoryStatus, RuntimeState, history::Delta};
 use crate::{
-    AppDocument, ExternalInput, FactoryId, FlowTarget, LocatedExternalInput, MechanicEntry,
-    ProjectId, TargetExpression, UniverseId, UniverseMechanicEntry,
+    AppDocument, ExternalInput, FactoryId, FlowTarget, MechanicEntry, ProjectId, TargetExpression,
+    UniverseId, UniverseMechanicEntry,
     analysis::AnalysisScope,
     id::{ExternalInputId, TargetExpressionId, TargetId, TargetTermId},
 };
@@ -43,8 +43,8 @@ pub struct DocumentSync {
     pub update: DocumentUpdate,
 }
 
-/// File IDs and positions are both significant: legacy siblings can share
-/// a key. For a coefficient the first pair addresses its parent expression.
+/// A consumer can use the index directly and verify the file ID to reject a
+/// stale order. For a coefficient the first pair addresses its parent expression.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -70,14 +70,14 @@ pub enum DocumentCell {
 }
 
 /// One complete ordered list, with the same wire key and rows as in the file.
-/// An expression owns its terms. Their order and duplicate file IDs survive.
+/// An expression owns its ordered terms. Their IDs are local to that expression.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum DocumentTable<F, I> {
+pub enum DocumentTable<F> {
     Targets(Vec<FlowTarget<F>>),
     TargetExpressions(Vec<TargetExpression<F>>),
-    ExternalInputs(Vec<I>),
+    ExternalInputs(Vec<ExternalInput<F>>),
 }
 
 /// Replacements carry committed data, never operations to replay.
@@ -108,13 +108,13 @@ pub enum DocumentUpdate {
         base: u64,
         project: ProjectId,
         factory: FactoryId,
-        table: DocumentTable<DualVar, ExternalInput>,
+        table: DocumentTable<DualVar>,
     },
     UniverseTable {
         base: u64,
         project: ProjectId,
         universe: UniverseId,
-        table: DocumentTable<LocatedDualVar, LocatedExternalInput>,
+        table: DocumentTable<LocatedDualVar>,
     },
     FactoryRow {
         base: u64,

@@ -1339,6 +1339,96 @@ async fn migrated_quotes_are_opened_once_as_a_protected_copy_and_resave_cleanly(
 }
 
 #[tokio::test]
+async fn legacy_zero_term_is_kept_but_requires_review_before_overwriting() {
+    let (host, file, _) = fixture();
+    let source = file.dir.path().join("old-equation.metatorio");
+    let output = file.dir.path().join("saved-equation.metatorio");
+    let original = serde_json::to_vec(&serde_json::json!({"schema_version":2,"projects":[{
+        "id":31, "factories":[{"id":32,"target_expressions":[{"id":33, "constant":1.,"terms":[
+            {"id":34,"flow":"Electricity","coefficient":0.},
+            {"id":35,"flow":"Heat","coefficient":1.}
+        ]}]}]
+    }]}))
+    .unwrap();
+    std::fs::write(&source, &original).unwrap();
+    let opened = open_project_file(&host, source.to_string_lossy().into_owned())
+        .await
+        .unwrap();
+    let p = opened.projects[0];
+    assert_eq!(opened.notices.len(), 1);
+    assert_eq!(opened.notices[0].code, "inactive-zero-term");
+    assert_eq!(project_save_path(&file.state, p), None);
+    rename(&file.state, p, "new equation semantics");
+    persist_project(&host, p, SaveTo::Automatic).await.unwrap();
+    assert!(dirty(&file.state, p));
+    assert!(
+        persist_project(&host, p, save_as(&source))
+            .await
+            .unwrap_err()
+            .contains("另存")
+    );
+    persist_project(&host, p, save_as(&output)).await.unwrap();
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    let mut fresh = Runtime::new();
+    fresh.load_document_file(&output).unwrap();
+    let saved = fresh.state().project_rows().next().unwrap();
+    assert!(fresh.state().import_notices(saved.id()).is_empty());
+    let (_, factory) = saved.factories().next().unwrap();
+    assert_eq!(factory.term_count(0), Some(2));
+    assert_eq!(factory.terms(0).next().unwrap().2, 0.);
+    assert_eq!(
+        fresh.document_for_save(saved.id()).unwrap().schema_version,
+        6
+    );
+}
+
+#[tokio::test]
+async fn reused_sibling_number_protects_the_source_even_without_conflicting_resources() {
+    let (host, file, _) = fixture();
+    let source = file.dir.path().join("duplicate-number.metatorio");
+    let output = file.dir.path().join("repaired-numbers.metatorio");
+    let old = serde_json::from_value(serde_json::json!({"projects":[{
+        "id":21,"factories":[{"id":22,"targets":[
+            {"id":23,"flow":"Electricity","amount":1.},
+            {"id":23,"flow":"Heat","amount":2.}
+        ]}]
+    }]}))
+    .unwrap();
+    metatorio_runtime::write_document_file(&old, &source).unwrap();
+    let original = std::fs::read(&source).unwrap();
+    let opened = open_project_file(&host, source.to_string_lossy().into_owned())
+        .await
+        .unwrap();
+    let p = opened.projects[0];
+    assert!(
+        opened
+            .notices
+            .iter()
+            .any(|d| d.code == "remapped-duplicate-id")
+    );
+    assert_eq!(project_save_path(&file.state, p), None);
+    rename(&file.state, p, "renamed");
+    persist_project(&host, p, SaveTo::Automatic).await.unwrap();
+    assert!(dirty(&file.state, p));
+    assert!(
+        persist_project(&host, p, save_as(&source))
+            .await
+            .unwrap_err()
+            .contains("另存")
+    );
+    persist_project(&host, p, save_as(&output)).await.unwrap();
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    let mut fresh = Runtime::new();
+    fresh.load_document_file(&output).unwrap();
+    let saved = fresh.state().project_rows().next().unwrap();
+    assert!(fresh.state().import_notices(saved.id()).is_empty());
+    let (_, factory) = saved.factories().next().unwrap();
+    assert_eq!(factory.target_count(), 2);
+    assert_ne!(factory.target_id(0), factory.target_id(1));
+    assert_eq!((factory.target(0).2, factory.target(1).2), (1., 2.));
+}
+
+#[tokio::test]
 async fn duplicate_expression_alone_protects_the_source_until_save_as() {
     let (host, file, _) = fixture();
     let source = file.dir.path().join("legacy-expression.metatorio");

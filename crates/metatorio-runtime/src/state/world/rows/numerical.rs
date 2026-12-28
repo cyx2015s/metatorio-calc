@@ -3,20 +3,15 @@
 //! re-created under an old file ID. Neither revision nor IDs prove equality.
 use super::*;
 
-impl<
-    I,
-    S,
-    M: Send + Sync + 'static,
-    P: PartialEq + Send + Sync + 'static,
-    F: metatorio_solver::IndexKey + 'static,
-> ProductionFrame<I, S, M, P, F>
+impl<I, S, M: Send + Sync + 'static, F: metatorio_solver::IndexKey + 'static>
+    ProductionFrame<I, S, M, F>
 {
     fn live_values(&self, live: read::ReadScope<'_>) -> Option<Vec<f64>> {
         let (w, id) = (live.w, live.id);
         if !w.get::<FrozenRows<M>>(id)?.shares(&self.mechanics) {
             return None;
         }
-        let price = w.reader::<P>();
+        let price = w.reader::<ExternalInput<F>>();
         let target = w.reader::<FlowTarget<F>>();
         let term = w.reader::<TargetTerm<F>>();
         self.values(
@@ -51,7 +46,7 @@ impl<
         &self,
         strict: (bool, bool),
         budgets: &[crate::analysis::Budget],
-        prices: impl ExactSizeIterator<Item = &'a P>,
+        prices: impl ExactSizeIterator<Item = &'a ExternalInput<F>>,
         targets: impl ExactSizeIterator<Item = &'a FlowTarget<F>>,
         expressions: impl ExactSizeIterator<Item = (f64, Terms)>,
     ) -> Option<Vec<f64>> {

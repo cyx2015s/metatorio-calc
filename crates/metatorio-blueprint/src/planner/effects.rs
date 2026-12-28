@@ -249,7 +249,7 @@ fn grid_matters(f: &FactoryFrame) -> bool {
         || f.targets.iter().any(|t| electricity(&t.flow))
         || f.target_expressions
             .iter()
-            .flat_map(|e| &e.terms)
+            .flat_map(|e| e.active_terms())
             .any(|t| electricity(&t.flow))
         || f.budgets.iter().any(|b| match &b.metric {
             Indicator::Power | Indicator::Cost | Indicator::ExternalCost => true,

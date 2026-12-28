@@ -729,19 +729,21 @@ fn mixed(key: DualVar, weight: f64, sign: f64, price: f64) -> FactoryDocument {
 }
 
 #[test]
-fn unknown_signed_exports_choose_the_cheapest_physical_direction_including_zero_weight() {
+fn signed_exports_choose_the_cheapest_physical_direction_and_zero_has_no_port() {
     for key in [supply(), demand()] {
         for (weight, price, cost, carbon, wood, y) in [
             (1., 4., 15.4, 0.006, 0.01125, 1.),
             (1., 5., 15.9, 0.021, 0.03, 0.),
             (-1., 4., 11.4, 0.006, 0.01125, 0.),
-            (0., 4., 11., 0., 0., 0.5),
+            // Both +0 and -0 leave Y = 0.5. No free category import:
+            // 20% carbon and 80% wood cost 0.6 + 4.8, plus 9 + 2.
+            (0., 4., 16.4, 0.006, 0.03, 0.5),
         ] {
             for sign in [-1., 1.] {
                 let mut rt = runtime(fixture(), vec![mixed(key.clone(), weight, sign, price)]);
                 let result = rt.solve_factory(P, FactoryId(2)).unwrap();
-                let emissions = if weight == 0. { 0.2 } else { 0.3 };
-                near(check(&result, &[emissions, carbon, wood, y]), cost);
+                let usage = [0.3, carbon, wood, y];
+                near(check(&result, &usage), cost);
                 let read = rt
                     .analysis_snapshot(P, AnalysisScope::Factory(FactoryId(2)))
                     .unwrap();
@@ -755,14 +757,21 @@ fn unknown_signed_exports_choose_the_cheapest_physical_direction_including_zero_
                 near(p.cost, cost);
                 near(p.dual_cost, cost);
                 assert_eq!(p.target_prices.len(), 2);
+                if weight == 0. {
+                    let y = p
+                        .target_prices
+                        .iter()
+                        .find(|t| t.constant == 0.5 * sign)
+                        .unwrap();
+                    assert_eq!(y.terms.len(), 1);
+                    assert_eq!(y.terms[0].resource.flow, item(MACHINE));
+                    near(y.terms[0].coefficient, sign);
+                }
                 PlanMode::Physical.install(&mut rt);
                 let plan = rt.auto_plan(P, FactoryId(2)).unwrap();
-                near(check(&plan, &[emissions, carbon, wood, y]), cost);
+                near(check(&plan, &usage), cost);
                 near(
-                    check(
-                        &rt.solve_factory(P, FactoryId(2)).unwrap(),
-                        &[emissions, carbon, wood, y],
-                    ),
+                    check(&rt.solve_factory(P, FactoryId(2)).unwrap(), &usage),
                     cost,
                 );
             }
@@ -771,19 +780,45 @@ fn unknown_signed_exports_choose_the_cheapest_physical_direction_including_zero_
 }
 
 #[test]
-fn a_zero_weight_category_still_owns_its_balance_and_can_export_real_metered_fuel() {
-    // Forced carbon throughput. It cannot all be burned under the cap.
-    let mut f = mixed(supply(), 0., 1., 4.);
-    f.strict_sink = true;
-    f.targets.push(FlowTarget {
-        id: TargetId(95),
-        flow: item(CARBON),
-        amount: -0.03,
-    });
-    let rt = runtime(fixture(), vec![f]);
-    let result = rt.solve_factory(P, FactoryId(2)).unwrap();
-    // No carbon *purchase*, 0.03 wood and Y=0.5.
-    near(check(&result, &[0.3, 0., 0.03, 0.5]), 15.8);
+fn only_an_explicit_export_can_absorb_the_forced_carbon_surplus() {
+    for key in [supply(), demand()] {
+        let mut zero = mixed(key.clone(), 0., 1., 4.);
+        zero.strict_sink = true;
+        zero.targets.push(FlowTarget {
+            id: TargetId(95),
+            flow: item(CARBON),
+            amount: -0.03,
+        });
+        let mut absent = zero.clone();
+        absent.id = FactoryId(3);
+        absent.target_expressions[0].terms.remove(0);
+        let mut exported = zero.clone();
+        exported.id = FactoryId(4);
+        exported.targets.push(FlowTarget {
+            id: TargetId(96),
+            flow: key,
+            amount: 60000.,
+        });
+        let rt = runtime(fixture(), vec![zero, absent, exported]);
+        // Input is 75 kW, but the 0.3/s cap permits only 15 kW of carbon.
+        // Neither absence nor a zero weight grants the missing 60 kW outlet.
+        for id in [2, 3] {
+            let result = rt.solve_factory(P, FactoryId(id)).unwrap();
+            assert!(
+                matches!(
+                    result.status,
+                    SolveStatus::NotSolved {
+                        reason: metatorio_runtime::solve::FailureReason::Infeasible,
+                        ..
+                    }
+                ),
+                "{result:?}"
+            );
+        }
+        let result = rt.solve_factory(P, FactoryId(4)).unwrap();
+        // No carbon purchase, 60 kW of wood and Y = 0.5.
+        near(check(&result, &[0.3, 0., 0.03, 0.5]), 15.8);
+    }
 }
 
 #[test]

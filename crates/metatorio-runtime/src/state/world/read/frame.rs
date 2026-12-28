@@ -86,14 +86,15 @@ pub(in crate::state::world) fn freeze_rows<'a, M: Send + Sync + 'static>(
 }
 
 impl<'a> ReadScope<'a> {
-    fn freeze<I: Key, S, M: Send + Sync + 'static, P: Node<Id = ExternalInputId>, F>(
+    fn freeze<I: Key, S, M: Send + Sync + 'static, F>(
         self,
         environment: S,
         active_only: bool,
         own: impl Fn(ReadRow<'a>) -> M,
-    ) -> Option<ProductionFrame<I, S, M, P, F>>
+    ) -> Option<ProductionFrame<I, S, M, F>>
     where
         FlowTarget<F>: Node<Id = TargetId>,
+        ExternalInput<F>: Node<Id = ExternalInputId>,
         TargetExpression<F>: Node<Id = TargetExpressionId>,
     {
         let id = *self.w.get::<I>(self.id)?;

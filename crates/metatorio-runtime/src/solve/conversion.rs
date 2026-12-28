@@ -2,7 +2,7 @@
 //! existence of a heat producer. It does not depend on the number of
 //! columns mentioning a port. Compute the same closure for both scopes.
 use super::{ExpandedVarId, SolveDiagnostics};
-use crate::analysis::metrics::Key;
+use crate::flow::FlowKey as Key;
 use metatorio_core::{DualVar, Flow, Location};
 use metatorio_data::{
     FluidComponent,

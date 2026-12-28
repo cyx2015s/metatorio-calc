@@ -2370,7 +2370,7 @@ pub(crate) fn visit_factory_columns(
     enumeration: &Enumeration,
     mut emit: impl FnMut(MechanicId, &Mechanic, Flow, f64) -> Result<(), RuntimeError>,
 ) -> Result<(), RuntimeError> {
-    let by_id = inputs::factory_by_id(rows)?;
+    let by_id = inputs::enabled_by_id(rows)?;
     let expansion = enumeration.expand(
         rows.iter()
             .filter(|row| row.enabled)

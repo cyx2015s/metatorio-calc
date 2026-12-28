@@ -302,12 +302,12 @@ fn add_shortcuts_and_located_terms_preserve_created_ids_recompute_and_noop() {
     assert!(!state.world().contains(entity));
     assert_eq!(
         state.dispatch(remove).unwrap_err(),
-        RuntimeError::InvalidValue("目标表达式项不存在".into())
+        RuntimeError::TargetTermNotFound(term)
     );
 }
 
 #[test]
-fn duplicate_flow_precedes_duplicate_id_and_missing_row_errors_keep_their_order() {
+fn additions_find_an_existing_quote_but_edits_require_the_addressed_row_in_both_scopes() {
     let mut state = RuntimeState::new(base()).unwrap();
     let add = |id, flow| {
         external(ExternalInputAction::Add {
@@ -340,8 +340,9 @@ fn duplicate_flow_precedes_duplicate_id_and_missing_row_errors_keep_their_order(
         input,
         flow: DualVar::Heat,
     });
-    assert!(
-        matches!(state.dispatch(missing),Err(RuntimeError::InvalidValue(s)) if s.contains("#11"))
+    assert_eq!(
+        state.dispatch(missing).unwrap_err(),
+        RuntimeError::ExternalInputNotFound(input)
     );
     let missing = located(UniverseAction::Table(TableAction::ExternalInput(
         ExternalInputAction::SetFlow {
@@ -351,7 +352,7 @@ fn duplicate_flow_precedes_duplicate_id_and_missing_row_errors_keep_their_order(
     )));
     assert_eq!(
         state.dispatch(missing).unwrap_err(),
-        RuntimeError::InvalidOperation("找不到物品")
+        RuntimeError::ExternalInputNotFound(input)
     );
     assert!(before.is_current(&state));
     let f = state.read_scope(P, FACTORY).unwrap();
@@ -501,7 +502,8 @@ fn duplicate_expression_moves_keep_attachments_and_cannot_redirect_term_edits() 
     impl state::SessionComponent for Tag {}
 
     // A legacy DTO can name two expressions and their terms identically.
-    // The first occurrence owns the address, not the other row's attachments.
+    // Import repairs the conflicting sibling ID before opening the workspace.
+    // Terms under distinct parents may safely keep the same file ID.
     let expression_id = TargetExpressionId(10);
     let term = TargetTermId(11);
     let draft = || {
@@ -534,11 +536,17 @@ fn duplicate_expression_moves_keep_attachments_and_cannot_redirect_term_edits() 
             .to_vec();
         let mut runtime = Runtime::from_document(doc).unwrap();
         let scope = runtime.state().read_scope(P, FACTORY).unwrap().entity();
-        let current = |s: &RuntimeState| {
-            let expr = s.child_entity(scope, expression_id).unwrap();
-            s.child_entity(expr, term).unwrap()
+        let view = runtime.state().read_scope(P, FACTORY).unwrap();
+        let other = view.expression_id(1).unwrap();
+        assert_ne!(other, expression_id);
+        assert_eq!(view.term_id(1, 0), Some(term));
+        let leaf = |s: &RuntimeState, parent| {
+            let expr = s.child_entity(scope, parent)?;
+            s.child_entity(expr, term)
         };
-        let first = current(runtime.state());
+        let first = leaf(runtime.state(), expression_id).unwrap();
+        let second = leaf(runtime.state(), other).unwrap();
+        assert_ne!(first, second);
         runtime
             .edit_components(&runtime.state().read_snapshot(), "标注", |e| {
                 e.set(first, Tag)
@@ -546,31 +554,51 @@ fn duplicate_expression_moves_keep_attachments_and_cannot_redirect_term_edits() 
             .unwrap();
         let old = runtime.edit_guard(P).unwrap();
         let removing = matches!(action, TargetExpressionAction::Remove { .. });
+        let version = runtime
+            .state()
+            .read_scope(P, FACTORY)
+            .unwrap()
+            .solve_version();
         runtime.dispatch(expression(action)).unwrap();
-        assert!(runtime.dispatch_checked(&old, draft()).is_err());
-        let second = current(runtime.state());
         let view = runtime.state().read_scope(P, FACTORY).unwrap();
+        assert_eq!(view.expression_id(0), Some(other));
         assert_eq!(view.expression_constant(0), Some(2.));
         assert_eq!(view.expression_constant(1), (!removing).then_some(1.));
-        assert_eq!(runtime.state().world().contains(first), !removing);
-        assert_ne!(first, second);
-        assert_eq!(runtime.state().world().get::<Tag>(second), None);
-        let next = runtime.edit_guard(P).unwrap();
-        runtime.undo().unwrap();
-        assert!(runtime.dispatch_checked(&next, draft()).is_err());
         assert_eq!(
-            runtime.state().world().get::<Tag>(current(runtime.state())),
-            Some(&Tag)
+            leaf(runtime.state(), expression_id),
+            (!removing).then_some(first)
         );
-        let restored = runtime.edit_guard(P).unwrap();
-        runtime.redo().unwrap();
-        assert!(runtime.dispatch_checked(&restored, draft()).is_err());
-        assert_eq!(current(runtime.state()), second);
+        assert_eq!(leaf(runtime.state(), other), Some(second));
+        assert_eq!(runtime.state().world().get::<Tag>(second), None);
+        assert_eq!(runtime.state().world().contains(first), !removing);
+        if removing {
+            assert_ne!(view.solve_version(), version);
+            assert!(runtime.dispatch_checked(&old, draft()).is_err());
+            let next = runtime.edit_guard(P).unwrap();
+            runtime.undo().unwrap();
+            assert!(runtime.dispatch_checked(&next, draft()).is_err());
+            assert!(runtime.dispatch_checked(&old, draft()).is_err());
+            let restored = leaf(runtime.state(), expression_id).unwrap();
+            assert_eq!(runtime.state().world().get::<Tag>(restored), Some(&Tag));
+            let new_guard = runtime.edit_guard(P).unwrap();
+            runtime.redo().unwrap();
+            assert!(runtime.dispatch_checked(&new_guard, draft()).is_err());
+            assert!(leaf(runtime.state(), expression_id).is_none());
+        } else {
+            assert_eq!(view.solve_version(), version);
+            assert_eq!(runtime.state().world().get::<Tag>(first), Some(&Tag));
+            runtime.dispatch_checked(&old, draft()).unwrap();
+            let view = runtime.state().read_scope(P, FACTORY).unwrap();
+            assert_eq!(view.terms(1).next().unwrap().2, 7.);
+            assert_eq!(view.terms(0).next().unwrap().2, 1.);
+        }
+        assert_eq!(leaf(runtime.state(), other), Some(second));
+        assert_eq!(runtime.state().world().get::<Tag>(second), None);
     }
 }
 
 #[test]
-fn each_rebound_leaf_invalidates_drafts_even_if_the_numbers_match() {
+fn repaired_leaves_keep_drafts_over_reorder_and_reject_stale_writes_on_removal() {
     let mut doc = base();
     let u = &mut doc.projects[0].universes[0];
     let target = TargetId(10);
@@ -619,7 +647,7 @@ fn each_rebound_leaf_invalidates_drafts_even_if_the_numbers_match() {
     );
     assert!(before.is_current(&state));
 
-    for (reorder, remove, draft) in [
+    for (table, (reorder, remove, draft)) in [
         (
             UniverseAction::Table(TableAction::Target(TargetAction::Reorder {
                 target,
@@ -662,27 +690,50 @@ fn each_rebound_leaf_invalidates_drafts_even_if_the_numbers_match() {
                 },
             )),
         ),
-    ] {
-        for change in [reorder, remove] {
-            let mut runtime = Runtime::from_document(doc.clone()).unwrap();
-            for step in [
-                located(change),
-                AppMessage::History(HistoryAction::Undo),
-                AppMessage::History(HistoryAction::Redo),
-            ] {
-                let guard = runtime.edit_guard(P).unwrap();
-                let result = runtime.dispatch(step).unwrap();
-                assert!(result.changed);
-                assert_eq!(
-                    runtime
-                        .state()
-                        .read_scope(P, analysis::AnalysisScope::Universe(U))
-                        .map(|scope| scope.solve_version()),
-                    Some(result.revision)
-                );
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut runtime = Runtime::from_document(doc.clone()).unwrap();
+        let view = runtime.state().read_scope(P, UNIVERSE).unwrap();
+        assert_eq!(view.target_id(0), Some(target));
+        assert_eq!(view.external_input_id(0), Some(input));
+        assert_eq!(view.term_id(0, 0), Some(term));
+        assert_ne!(view.target_id(1), Some(target));
+        assert_ne!(view.external_input_id(1), Some(input));
+        assert_ne!(view.term_id(0, 1), Some(term));
+        let version = view.solve_version();
+        let before = runtime.edit_guard(P).unwrap();
+        assert!(runtime.dispatch(located(reorder)).unwrap().changed);
+        let view = runtime.state().read_scope(P, UNIVERSE).unwrap();
+        assert_eq!(view.solve_version(), version);
+        runtime
+            .dispatch_checked(&before, located(draft.clone()))
+            .unwrap();
+        let view = runtime.state().read_scope(P, UNIVERSE).unwrap();
+        let values: Vec<_> = match table {
+            0 => (0..view.target_count()).map(|i| view.target(i).2).collect(),
+            1 => (0..view.external_input_count())
+                .map(|i| view.external_input(i).2)
+                .collect(),
+            _ => view.terms(0).map(|(_, _, v)| v).collect(),
+        };
+        assert_eq!(values, [1., 5.]);
+        let edited = runtime.edit_guard(P).unwrap();
+        for step in [
+            located(remove),
+            AppMessage::History(HistoryAction::Undo),
+            AppMessage::History(HistoryAction::Redo),
+        ] {
+            let guard = runtime.edit_guard(P).unwrap();
+            let result = runtime.dispatch(step).unwrap();
+            assert!(result.changed);
+            let view = runtime.state().read_scope(P, UNIVERSE).unwrap();
+            assert_eq!(view.solve_version(), result.revision);
+            for stale in [&guard, &edited] {
                 assert!(
                     runtime
-                        .dispatch_checked(&guard, located(draft.clone()))
+                        .dispatch_checked(stale, located(draft.clone()))
                         .is_err()
                 );
             }

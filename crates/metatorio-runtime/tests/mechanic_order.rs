@@ -121,7 +121,7 @@ fn whole_order_is_one_guarded_edit_without_solve_or_row_changes() {
 }
 
 #[test]
-fn partial_repeated_foreign_and_ambiguous_ids_are_atomic_errors() {
+fn partial_repeated_foreign_and_unrepaired_ids_are_atomic_errors() {
     for target in [F, U] {
         for (first, ids) in [
             (10, &[][..]),
@@ -129,11 +129,16 @@ fn partial_repeated_foreign_and_ambiguous_ids_are_atomic_errors() {
             (10, &[40, 30, 10, 20, 70]),
             (10, &[40, 30, 10, 10]),
             (10, &[40, 30, 10, 70]),
-            // Legacy duplicates cannot even be accepted as a no-op.
+            // The old, ambiguous order must not be accepted even as a no-op.
             (20, &[20, 20, 30, 40]),
             (20, &[40, 30, 20, 10]),
         ] {
             let mut rt = fixture(first);
+            if first == 20 {
+                let rows = rt.state().read_scope(P, target).unwrap();
+                assert_eq!(rows.row_id(0), Some(MechanicId(20)));
+                assert_ne!(rows.row_id(1).unwrap(), MechanicId(20));
+            }
             let guard = rt.edit_guard(P).unwrap();
             let before = rt.state().checkpoint();
             let version = rt.input_version();

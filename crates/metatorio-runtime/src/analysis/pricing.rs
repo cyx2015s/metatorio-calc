@@ -4,9 +4,10 @@
 
 mod fuel;
 
-use super::metrics::{Budget, BudgetRows, Columns, Key, Resource};
+use super::metrics::{Budget, BudgetRows, Columns};
 use super::metrics::{Evaluator, Origin};
 use super::{AnalysisReport, AnalysisResult, BudgetUsage, RuntimeError};
+use crate::flow::{FlowKey as Key, Resource};
 use crate::solve::check_solve_cancelled;
 use crate::solve::combustion::{MW, Routing};
 use crate::{

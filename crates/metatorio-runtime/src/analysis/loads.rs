@@ -268,7 +268,7 @@ impl<'a> SolvedLoads<'a> {
         let expressions: HashSet<_> = f
             .target_expressions
             .iter()
-            .flat_map(|e| &e.terms)
+            .flat_map(|e| e.active_terms())
             .map(|t| &t.flow)
             .collect();
         let mut temperatures = HashMap::new();
@@ -320,7 +320,7 @@ impl<'a> SolvedLoads<'a> {
             if f.targets.iter().any(|t| !material(&t.flow))
                 || f.target_expressions
                     .iter()
-                    .flat_map(|e| &e.terms)
+                    .flat_map(|e| e.active_terms())
                     .any(|t| !material(&t.flow))
             {
                 return Err("物料比例相同不能证明非物料目标仍满足".into());

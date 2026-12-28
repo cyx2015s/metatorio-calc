@@ -481,8 +481,8 @@ fn duplicated_scope_ids_in_a_dto_keep_all_owners_and_guard_the_first() {
 #[cfg(feature = "highs")]
 #[test]
 fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
-    // Public Rust constructors can contain duplicate sibling keys. The
-    // ordinary key lookup selects the first one. A bulk diff has a position.
+    // The second duplicate receives a distinct key at import. The delta,
+    // history and World must all keep that same address after publication.
     let mut doc = session().read_snapshot().export_document();
     let f = &mut doc.projects[0].factories[0];
     f.strict_source = true;
@@ -499,6 +499,16 @@ fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
         .state()
         .child_entity(rt.state().scope_entity(P, HERE).unwrap(), M)
         .unwrap();
+    let rows = rt.state().read_scope(P, HERE).unwrap();
+    let repaired = rows.row_id(1).unwrap();
+    assert_ne!(repaired, M);
+    assert_eq!(rows.row_id(0), Some(M));
+    assert_eq!(
+        rt.state().child_entity(rows.entity(), repaired),
+        rows.row_entity(1)
+    );
+    doc.projects[0].factories[0].mechanics[1].id = repaired;
+    assert_eq!(rt.state().read_snapshot().export_document(), doc);
     let base = rt.state().revision();
     rt.factory_task(P, F)
         .unwrap()
@@ -508,7 +518,7 @@ fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
         .unwrap();
     assert!(matches!(
         rt.state().sync_document(Some(base)).update,
-        state::DocumentUpdate::FactoryRow { index: 1, entry, .. } if entry.enabled && entry.mechanic == plan[1]
+        state::DocumentUpdate::FactoryRow { index: 1, entry, .. } if entry.id == repaired && entry.enabled && entry.mechanic == plan[1]
     ));
     let rows = rt.state().read_scope(P, HERE).unwrap();
     assert_eq!(rows.row(1).local(), Some(plan[1].components()));
@@ -517,6 +527,10 @@ fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
     rt.undo().unwrap();
     assert_eq!(rt.state().read_snapshot().export_document(), doc);
     rt.redo().unwrap();
+    assert_eq!(
+        rt.state().read_scope(P, HERE).unwrap().row_id(1),
+        Some(repaired)
+    );
     assert_eq!(
         rt.state().read_scope(P, HERE).unwrap().row(1).local(),
         Some(plan[1].components())
@@ -528,7 +542,7 @@ fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
 }
 
 #[test]
-fn reordering_a_mechanic_only_notifies_the_solver_when_the_file_key_rebinds() {
+fn reordering_repaired_rows_keeps_the_same_address_and_solution() {
     for scope in [HERE, THERE] {
         for duplicate in [false, true] {
             let mut d = session().read_snapshot().export_document();
@@ -537,81 +551,80 @@ fn reordering_a_mechanic_only_notifies_the_solver_when_the_file_key_rebinds() {
                 d.projects[0].universes[0].mechanics[1].id = M;
             }
             let mut s = RuntimeState::new(d).unwrap();
-            let before = s.read_scope(P, scope).unwrap().solve_version();
-            let (action, command) = match scope {
-                AnalysisScope::Factory(factory) => (
-                    list(MechanicListAction::Reorder {
+            let rows = s.read_scope(P, scope).unwrap();
+            let version = rows.solve_version();
+            let first = rows.row_entity(0).unwrap();
+            let second = rows.row_entity(1).unwrap();
+            let key = rows.row_id(1).unwrap();
+            assert_ne!(key, M);
+            let moved = s
+                .dispatch(AppMessage::edit(
+                    P,
+                    scope,
+                    ScopeAction::MechanicList(MechanicListAction::Reorder {
                         mechanic: M,
                         position: 1,
                     }),
-                    RuntimeCommand::Recompute {
-                        project: P,
-                        target: factory.into(),
-                    },
-                ),
-                AnalysisScope::Universe(universe) => (
-                    AppMessage::edit(
-                        P,
-                        universe,
-                        ScopeAction::MechanicList(MechanicListAction::Reorder {
-                            mechanic: M,
-                            position: 1,
-                        }),
-                    ),
-                    RuntimeCommand::Recompute {
-                        project: P,
-                        target: universe.into(),
-                    },
-                ),
-            };
-            let moved = s.dispatch(action).unwrap();
+                ))
+                .unwrap();
             assert!(moved.changed);
-            assert_eq!(
-                s.read_scope(P, scope).unwrap().solve_version(),
-                if duplicate { moved.revision } else { before }
-            );
-            assert_eq!(moved.commands.contains(&command), duplicate, "{scope:?}");
+            let check = |s: &RuntimeState, i: usize, result: DispatchResult| {
+                let rows = s.read_scope(P, scope).unwrap();
+                assert_eq!(rows.solve_version(), version);
+                assert!(!result.commands.contains(&RuntimeCommand::Recompute {
+                    project: P,
+                    target: scope
+                }));
+                assert_eq!(rows.row_entity(i), Some(first));
+                assert_eq!(rows.row_entity(1 - i), Some(second));
+                assert_eq!(s.child_entity(rows.entity(), M), Some(first));
+                assert_eq!(s.child_entity(rows.entity(), key), Some(second));
+            };
+            check(&s, 1, moved);
+            let undo = s.undo().unwrap();
+            check(&s, 0, undo);
+            let redo = s.redo().unwrap();
+            check(&s, 1, redo);
         }
     }
 }
 
 #[test]
-fn rebinding_a_legacy_duplicate_key_cannot_retarget_a_pending_edit() {
-    for action in [
-        MechanicListAction::Reorder {
-            mechanic: M,
-            position: 1,
-        },
-        MechanicListAction::Remove { mechanic: M },
-    ] {
-        let mut d = session().read_snapshot().export_document();
-        d.projects[0].factories[0].mechanics[1].id = M;
-        let mut runtime = Runtime::from_document(d).unwrap();
-        let old = runtime.edit_guard(P).unwrap();
-        let changed = runtime.dispatch(list(action)).unwrap();
-        assert!(changed.changed);
-        assert_eq!(
-            runtime
-                .state()
-                .read_scope(P, HERE)
-                .map(|r| r.solve_version()),
-            Some(changed.revision)
-        );
-        assert!(runtime.dispatch_checked(&old, toggle(false)).is_err());
-        let next = runtime.edit_guard(P).unwrap();
-        let undo = runtime.undo().unwrap();
-        assert_eq!(
-            runtime
-                .state()
-                .read_scope(P, HERE)
-                .map(|r| r.solve_version()),
-            Some(undo.revision)
-        );
-        assert!(runtime.dispatch_checked(&next, toggle(false)).is_err());
-        let restored = runtime.edit_guard(P).unwrap();
-        runtime.redo().unwrap();
-        assert!(runtime.dispatch_checked(&restored, toggle(false)).is_err());
-    }
+fn removing_then_restoring_a_repaired_key_invalidates_pending_edits() {
+    let mut d = session().read_snapshot().export_document();
+    d.projects[0].factories[0].mechanics[1].id = M;
+    let mut runtime = Runtime::from_document(d).unwrap();
+    let rows = runtime.state().read_scope(P, HERE).unwrap();
+    let first = rows.row_entity(0).unwrap();
+    let second = rows.row_entity(1).unwrap();
+    let key = rows.row_id(1).unwrap();
+    assert_ne!(key, M);
+    let old = runtime.edit_guard(P).unwrap();
+    let changed = runtime
+        .dispatch(list(MechanicListAction::Remove { mechanic: M }))
+        .unwrap();
+    assert!(changed.changed);
+    let rows = runtime.state().read_scope(P, HERE).unwrap();
+    assert_eq!(rows.solve_version(), changed.revision);
+    assert_eq!(rows.row_entity(0), Some(second));
+    assert_eq!(rows.row_id(0), Some(key));
+    assert_eq!(runtime.state().child_entity(rows.entity(), M), None);
+    assert!(runtime.dispatch_checked(&old, toggle(false)).is_err());
+    let next = runtime.edit_guard(P).unwrap();
+    let undo = runtime.undo().unwrap();
+    let rows = runtime.state().read_scope(P, HERE).unwrap();
+    assert_eq!(rows.solve_version(), undo.revision);
+    assert_eq!(rows.row_id(0), Some(M));
+    assert_ne!(rows.row_entity(0).unwrap(), first);
+    assert_eq!(rows.row_entity(1), Some(second));
+    assert!(runtime.dispatch_checked(&old, toggle(false)).is_err());
+    assert!(runtime.dispatch_checked(&next, toggle(false)).is_err());
+    let restored = runtime.edit_guard(P).unwrap();
+    runtime.redo().unwrap();
+    assert!(runtime.dispatch_checked(&restored, toggle(false)).is_err());
+    let rows = runtime.state().read_scope(P, HERE).unwrap();
+    assert_eq!(rows.row_id(0), Some(key));
+    assert!(rows.row(0).enabled);
 }
 
 #[test]
@@ -667,7 +680,7 @@ fn an_overspecified_file_header_never_becomes_editable_history() {
 fn an_unknown_schema_cannot_enter_a_world_from_an_already_decoded_file() {
     let mut state = session();
     let mut doc = state.read_snapshot().export_document();
-    doc.schema_version = metatorio_runtime::document::ROW_ANNOTATIONS_SCHEMA_VERSION + 1;
+    doc.schema_version = metatorio_runtime::document::CURRENT_SCHEMA_VERSION + 1;
     let before = state.checkpoint();
     assert!(RuntimeState::new(doc.clone()).is_err());
     assert!(state.import_projects(doc).is_err());

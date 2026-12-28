@@ -275,10 +275,22 @@ fn direct_energy_goals_keep_generated_pricing_for_either_direction() {
 fn a_joint_pollution_and_unknown_direction_goal_uses_the_exact_model() {
     // At 0.3 emissions carbon must serve 20% of the load. There is no
     // purchase cap on Y here. For Y at 4, importing B=-0.8 wins, while
-    // Y at 5 selects B=+0.5. The zero-weight member leaves Y fixed at 0.5.
+    // Y at 5 selects B=+0.5.
     for key in [supply(), demand()] {
-        for (weight, price, cost) in [(1., 4., 14.8), (1., 5., 15.9), (0., 4., 11.6)] {
-            check_direction(mixed(key.clone(), weight, 1., price), 0.3, cost, true);
+        for (price, cost) in [(4., 14.8), (5., 15.9)] {
+            check_direction(mixed(key.clone(), 1., 1., price), 0.3, cost, true);
         }
+    }
+}
+
+#[test]
+fn zero_weight_does_not_create_a_direction_or_prevent_column_generation() {
+    // Pollution fixes carbon at 15 kW, wood at 60 kW. Y = 0.5 adds 2.
+    // Keep the inactive term in the universe DTO as well as the local one.
+    for key in [supply(), demand()] {
+        let mut f = mixed(key, 0., 1., 4.);
+        check_direction(f.clone(), 0.3, 16.4, false);
+        f.target_expressions[0].terms.remove(0);
+        check_direction(f, 0.3, 16.4, false);
     }
 }

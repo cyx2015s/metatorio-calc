@@ -49,33 +49,6 @@ impl Default for IdSpace {
     }
 }
 impl IdSpace {
-    // A direct DTO can reuse numbers across projects and kinds. A second
-    // sibling owner of the same kind has no distinct edit/solve address.
-    // Keep the first, and reserve *all* explicit IDs before repairing only
-    // the ambiguous owners. Ordered leaf edits keep their exact positions.
-    pub(super) fn for_document(document: &mut AppDocument) -> Self {
-        let mut ids = Self::default();
-        ids.reserve_document(document);
-        ids.unique(document.projects.iter_mut().map(|p| &mut p.id.0));
-        for project in &mut document.projects {
-            ids.unique(project.factories.iter_mut().map(|f| &mut f.id.0));
-            ids.unique(project.universes.iter_mut().map(|u| &mut u.id.0));
-        }
-        ids
-    }
-
-    fn unique<'a>(&mut self, keys: impl ExactSizeIterator<Item = &'a mut u64>) {
-        if keys.len() < 2 {
-            return;
-        }
-        let mut seen = HashSet::with_capacity(keys.len());
-        for id in keys {
-            if !seen.insert(*id) {
-                *id = self.allocate();
-            }
-        }
-    }
-
     // Generated addresses must skip all explicit IDs, including those
     // that only occur in snapshots retained by undo/redo.
     pub(super) fn reserve_document(&mut self, document: &AppDocument) {
@@ -139,6 +112,76 @@ impl IdSpace {
     }
 }
 
+/// An edit address is unique among siblings of the same type. Reusing a
+/// number in a different expression, scope or project is unambiguous.
+#[derive(Default)]
+pub(super) struct Siblings {
+    projects: HashSet<u64>,
+}
+
+impl Siblings {
+    /// Direct DTOs preserve the first occurrence, including zero. A file
+    /// import passes None: its existing workspace-wide allocation pass will
+    /// assign fresh IDs. Only ambiguities *within* the source warrant a
+    /// warning, never a collision with another open file.
+    pub(super) fn check(
+        &mut self,
+        project: &mut ProjectDocument,
+        mut direct: Option<&mut IdSpace>,
+    ) -> Option<crate::Diagnostic> {
+        let mut first = None;
+        let mut count = 0usize;
+        let mut duplicate = |kind: &'static str, id: &mut u64| {
+            count += 1;
+            first.get_or_insert((kind, *id));
+            if let Some(ids) = direct.as_deref_mut() {
+                *id = ids.allocate();
+            }
+        };
+        if !self.projects.insert(project.id.0) {
+            duplicate("项目", &mut project.id.0);
+        }
+        // Index mutably only when rekeying. An iterator over &mut
+        // MechanicRows would detach a valid shared table in its entirety.
+        macro_rules! table {
+            ($rows:expr, $kind:literal) => {
+                if $rows.len() > 1 {
+                    let mut seen = HashSet::with_capacity($rows.len());
+                    for i in 0..$rows.len() {
+                        if !seen.insert($rows[i].id.0) {
+                            duplicate($kind, &mut $rows[i].id.0);
+                        }
+                    }
+                }
+            };
+        }
+        macro_rules! scopes {
+            ($scopes:expr, $kind:literal) => {
+                table!($scopes, $kind);
+                for scope in &mut $scopes {
+                    table!(scope.targets, "目标");
+                    table!(scope.target_expressions, "目标表达式");
+                    for expression in &mut scope.target_expressions {
+                        table!(expression.terms, "目标项");
+                    }
+                    table!(scope.external_inputs, "外供");
+                    table!(scope.mechanics, "生产单元");
+                }
+            };
+        }
+        scopes!(project.factories, "工厂");
+        scopes!(project.universes, "宇宙工厂");
+        let (kind, id) = first?;
+        Some(crate::Diagnostic::new(
+            "remapped-duplicate-id",
+            format!(
+                "项目「{}」有 {count} 个同级编号重复，首处为{kind} #{id}。已重新分配编号，请核对后另存，原文件保留。",
+                project.name
+            ),
+        ))
+    }
+}
+
 impl RuntimeState {
     /// Reserve an address for a pending import. Reservations outlive undo
     /// and are deliberately independent of transient World handles.
@@ -185,11 +228,21 @@ impl RuntimeState {
             self.inspection_registry().bind_project(p)?;
         }
         let mut edit = self.transaction();
-        let mut available = edit.claimable_ids(imported.projects.iter().flat_map(project_ids));
+        let mut count = 0;
+        let mut available = edit.claimable_ids(
+            imported
+                .projects
+                .iter()
+                .flat_map(project_ids)
+                .inspect(|_| count += 1),
+        );
+        // A complete set of global claims proves sibling uniqueness too.
+        let mut siblings = (available.len() != count).then(Siblings::default);
         let mut live: HashSet<_> = edit.world.project_ids().collect();
         // File bindings and legacy unguarded commands can outlive even
         // a discarded history branch. Never reissue its project address.
         for (mut project, bindings) in imported.projects.into_iter().zip(annotations) {
+            let warning = siblings.as_mut().and_then(|s| s.check(&mut project, None));
             let copy = live.contains(&project.id);
             if copy || edit.world.issued(project.id) || !available.remove(&project.id.0) {
                 project.id = edit.allocate_id();
@@ -214,7 +267,10 @@ impl RuntimeState {
             if migrate {
                 project.migrate_major_quality();
             }
-            let notices = super::import::normalize_flows(&mut project);
+            let mut notices = super::import::normalize_flows(&mut project, imported.schema_version);
+            if let Some(warning) = warning {
+                notices.insert(0, warning);
+            }
             if !notices.is_empty() {
                 edit.notices.push((project.id, notices));
             }

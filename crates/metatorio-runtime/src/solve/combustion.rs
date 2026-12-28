@@ -10,7 +10,7 @@
 //! One row per (site, categories, ash, emissions vector), not per machine ×
 //! item × quality. Each real activity retains its cost, identity and energy.
 use super::{FuelDraw, MechanicId, RuntimeError};
-use crate::analysis::metrics::Key;
+use crate::flow::FlowKey as Key;
 use metatorio_core::{DualVar, Mechanic};
 use metatorio_data::{FusionReactorComponent, ItemComponent, store::PrototypeStore};
 use metatorio_production::{BalanceModel, FlowSpec, ProductionSolution};
@@ -629,8 +629,7 @@ pub(crate) fn emission_targets<'a, K: Key>(
         .chain(
             expressions
                 .iter()
-                .flat_map(|e| &e.terms)
-                .filter(|t| t.coefficient != 0.)
+                .flat_map(|e| e.active_terms())
                 .map(|t| &t.flow),
         )
         .filter(|k| matches!(k.flow(), DualVar::Pollution { .. }))

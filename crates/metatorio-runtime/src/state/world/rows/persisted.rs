@@ -3,10 +3,7 @@
 //! file. Keep placeholders, disabled drafts and opaque inspector text intact.
 use super::*;
 use crate::{
-    analysis::{Budget, metrics::Key as FlowKey},
-    document::annotations::RowBindings,
-    supply::Entry,
-    validate::persisted_flow,
+    analysis::Budget, document::annotations::RowBindings, flow::FlowKey, validate::persisted_flow,
 };
 
 impl ProjectDocument {
@@ -36,7 +33,7 @@ impl ProjectDocument {
     }
 }
 
-impl<M, P: Entry<Flow = F>, F: FlowKey> Contents<'_, M, P, F> {
+impl<M, F: FlowKey> Contents<'_, M, F> {
     fn check_storage(
         &self,
         located: bool,
@@ -53,8 +50,8 @@ impl<M, P: Entry<Flow = F>, F: FlowKey> Contents<'_, M, P, F> {
                 .map_err(|e| at("targets", i, e))?;
         }
         for (i, row) in self.external_inputs.iter().enumerate() {
-            persisted_flow(row.flow().flow())
-                .and_then(|_| validate_finite("penalty", row.price()))
+            persisted_flow(row.flow.flow())
+                .and_then(|_| validate_finite("penalty", row.penalty))
                 .map_err(|e| at("external_inputs", i, e))?;
         }
         for (i, expr) in self.target_expressions.iter().enumerate() {

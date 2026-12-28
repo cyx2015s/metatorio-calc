@@ -24,7 +24,6 @@ pub(crate) use world::ProjectDraft;
 mod cleanup;
 mod components;
 pub use components::{ComponentEdit, Entity, EntityMap, SessionComponent};
-use world::flows;
 mod history;
 mod ids;
 mod import;
@@ -175,19 +174,26 @@ impl RuntimeState {
     ) -> Result<Self, RuntimeError> {
         document.check_version()?;
         let migrate = document.check_legacy_quality()?;
-        for p in &mut document.projects {
-            p.validate_persisted()?;
-            registry.bind_project(p)?;
-        }
-        if migrate {
-            document.migrate_legacy_major_quality();
-        }
-        let ids = ids::IdSpace::for_document(&mut document);
+        // Reserve the entire input before repairing an ambiguous address.
+        // Otherwise the first table could steal a valid ID from a later one.
+        let mut ids = ids::IdSpace::default();
+        ids.reserve_document(&document);
+        let mut siblings = ids::Siblings::default();
         let mut import_notices = HashMap::new();
-        for project in &mut document.projects {
-            let notices = import::normalize_flows(project);
+        for p in &mut document.projects {
+            let bindings = p.validate_persisted()?;
+            registry.bind_project(p)?;
+            if migrate {
+                p.migrate_major_quality();
+            }
+            let warning = siblings.check(p, Some(&mut ids));
+            bindings.rebase(p);
+            let mut notices = import::normalize_flows(p, document.schema_version);
+            if let Some(warning) = warning {
+                notices.insert(0, warning);
+            }
             if !notices.is_empty() {
-                import_notices.insert(project.id, notices);
+                import_notices.insert(p.id, notices);
             }
         }
         let mut world = DocumentWorld::empty(Arc::new(registry));
@@ -832,10 +838,7 @@ impl Edit<'_> {
         use metatorio_core::OrbitalCargoMechanic;
         let scope = AnalysisScope::Universe(universe);
         let (mechanic, initial) = match action {
-            Table(edit) => {
-                let owner = self.world.owner(project, Some(scope))?;
-                return flows::Tables::universe(self, project, universe, owner).apply(edit);
-            }
+            Table(edit) => return self.edit_table(project, universe, edit),
             SetMechanicLocation { mechanic, location } => {
                 let changed = self.set_location((project, scope, mechanic), location)?;
                 return Ok(Outcome::solve_if(changed, project, scope));
@@ -902,11 +905,8 @@ impl Edit<'_> {
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
         let scope = AnalysisScope::Factory(factory_id);
-        let owner = self.world.owner(project_id, Some(scope))?;
         match action {
-            FactoryAction::Table(edit) => {
-                flows::Tables::factory(self, project_id, factory_id, owner).apply(edit)
-            }
+            FactoryAction::Table(edit) => self.edit_table(project_id, factory_id, edit),
             FactoryAction::Context(action) => {
                 let changed = self.change_context(project_id, factory_id, action)?;
                 Ok(Outcome::solve_if(changed, project_id, scope))
@@ -943,7 +943,6 @@ impl Edit<'_> {
             }
             MechanicListAction::Reorder { mechanic, position } => {
                 let changed = self.move_mechanic((project_id, scope, mechanic), position)?;
-                // Only a legacy duplicate ID can change the addressed row.
                 Ok(Outcome::reorder_if(changed, project_id, scope))
             }
             MechanicListAction::SetEnabled { mechanic, enabled } => {
@@ -1120,18 +1119,9 @@ pub enum RuntimeError {
         project: ProjectId,
         universe: crate::id::UniverseId,
     },
-    UniverseMechanicNotFound {
-        project: ProjectId,
-        universe: crate::id::UniverseId,
-        mechanic: MechanicId,
-    },
-    UniverseTargetNotFound {
-        universe: crate::id::UniverseId,
-        target: TargetId,
-    },
     MechanicNotFound {
         project: ProjectId,
-        factory: FactoryId,
+        scope: AnalysisScope,
         mechanic: MechanicId,
     },
     TargetNotFound(TargetId),
@@ -1160,27 +1150,21 @@ impl fmt::Display for RuntimeError {
             Self::UniverseNotFound { project, universe } => {
                 write!(f, "项目 {} 里找不到宇宙工厂 {}", project.0, universe.0)
             }
-            Self::UniverseMechanicNotFound {
-                project,
-                universe,
-                mechanic,
-            } => write!(
-                f,
-                "项目 {} 的宇宙工厂 {} 里找不到机制 {}",
-                project.0, universe.0, mechanic.0
-            ),
-            Self::UniverseTargetNotFound { universe, target } => {
-                write!(f, "宇宙工厂 {} 里找不到目标 {}", universe.0, target.0)
-            }
             Self::MechanicNotFound {
                 project,
-                factory,
+                scope,
                 mechanic,
-            } => write!(
-                f,
-                "项目 {} 的工厂 {} 里找不到机制 {}",
-                project.0, factory.0, mechanic.0
-            ),
+            } => {
+                let (kind, id) = match scope {
+                    AnalysisScope::Factory(id) => ("工厂", id.0),
+                    AnalysisScope::Universe(id) => ("宇宙工厂", id.0),
+                };
+                write!(
+                    f,
+                    "项目 {} 的{kind} {id} 里找不到机制 {}",
+                    project.0, mechanic.0
+                )
+            }
             Self::TargetNotFound(id) => write!(f, "找不到目标 {}", id.0),
             Self::TargetExpressionNotFound(id) => {
                 write!(f, "找不到目标表达式 {}", id.0)
@@ -1998,9 +1982,9 @@ mod tests {
             let error = state.dispatch(action).unwrap_err();
             assert_eq!(
                 error,
-                RuntimeError::UniverseMechanicNotFound {
+                RuntimeError::MechanicNotFound {
                     project: ProjectId(1),
-                    universe: crate::UniverseId(2),
+                    scope: AnalysisScope::Universe(crate::UniverseId(2)),
                     mechanic,
                 }
             );

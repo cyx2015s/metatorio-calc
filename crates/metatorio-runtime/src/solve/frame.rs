@@ -4,7 +4,7 @@
 use crate::{
     FactoryId, MechanicEntry, UniverseId, UniverseMechanicEntry,
     analysis::Budget,
-    document::{ExternalInput, FlowTarget, LocatedExternalInput, MechanicRows, TargetExpression},
+    document::{ExternalInput, FlowTarget, MechanicRows, TargetExpression},
 };
 use metatorio_core::{DualVar, LocatedDualVar, Location};
 use std::{collections::BTreeSet, ops::Deref, sync::Arc};
@@ -12,27 +12,27 @@ use std::{collections::BTreeSet, ops::Deref, sync::Arc};
 /// These vectors preserve order, including repeated direct demands. The
 /// identifiers are retained for analysis and publication, never LP keys.
 #[derive(Clone, Debug)]
-pub struct Requirements<P, F> {
+pub struct Requirements<F> {
     pub targets: Vec<FlowTarget<F>>,
     pub target_expressions: Vec<TargetExpression<F>>,
-    pub external_inputs: Vec<P>,
+    pub external_inputs: Vec<ExternalInput<F>>,
     pub budgets: Vec<Budget>,
 }
 
 /// Both scope kinds share the same requirement and row storage. Freeze these
 /// independently so a support probe can borrow the original requirements.
 #[derive(Clone, Debug)]
-pub struct ProductionFrame<I, S, M, P, F> {
+pub struct ProductionFrame<I, S, M, F> {
     pub id: I,
     pub environment: S,
     pub mechanics: MechanicRows<M>,
     pub strict_source: bool,
     pub strict_sink: bool,
-    pub requirements: Arc<Requirements<P, F>>,
+    pub requirements: Arc<Requirements<F>>,
 }
 
-impl<I, S, M, P, F> Deref for ProductionFrame<I, S, M, P, F> {
-    type Target = Requirements<P, F>;
+impl<I, S, M, F> Deref for ProductionFrame<I, S, M, F> {
+    type Target = Requirements<F>;
     fn deref(&self) -> &Self::Target {
         &self.requirements
     }
@@ -40,13 +40,13 @@ impl<I, S, M, P, F> Deref for ProductionFrame<I, S, M, P, F> {
 
 // A detached trial may replace rows or change its RHS. Only a private
 // capture made by Runtime can authorize the publication of a solution.
-impl<I, S, M, P: Clone, F: Clone> std::ops::DerefMut for ProductionFrame<I, S, M, P, F> {
+impl<I, S, M, F: Clone> std::ops::DerefMut for ProductionFrame<I, S, M, F> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         Arc::make_mut(&mut self.requirements)
     }
 }
 
-impl<I: Default, S: Default, M, P, F> Default for ProductionFrame<I, S, M, P, F> {
+impl<I: Default, S: Default, M, F> Default for ProductionFrame<I, S, M, F> {
     fn default() -> Self {
         Self {
             id: I::default(),
@@ -79,15 +79,9 @@ pub struct UniverseEnvironment {
     pub(crate) retained: BTreeSet<Location>,
 }
 
-pub type FactoryFrame =
-    ProductionFrame<FactoryId, FactoryEnvironment, MechanicEntry, ExternalInput, DualVar>;
-pub type UniverseFrame = ProductionFrame<
-    UniverseId,
-    UniverseEnvironment,
-    UniverseMechanicEntry,
-    LocatedExternalInput,
-    LocatedDualVar,
->;
+pub type FactoryFrame = ProductionFrame<FactoryId, FactoryEnvironment, MechanicEntry, DualVar>;
+pub type UniverseFrame =
+    ProductionFrame<UniverseId, UniverseEnvironment, UniverseMechanicEntry, LocatedDualVar>;
 
 impl UniverseFrame {
     /// The published plan keeps existing rows only under the game's preserve

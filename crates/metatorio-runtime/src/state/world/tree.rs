@@ -71,44 +71,6 @@ pub(super) fn lookup<K: Eq + Hash + Send + Sync + 'static>(
     Some((i, links.order[i]))
 }
 
-/// A public edit by stable ID always addresses the first occurrence. If a
-/// malformed legacy table contains duplicates, invalidate both sides of a
-/// retargeting, including the row which will become first again on undo.
-pub(super) fn mark_retargeted<K: Key>(old: &World, w: &mut World, owner: Entity, rev: u64) -> bool {
-    let Some(previous) = old.get::<Links<K>>(owner) else {
-        return false;
-    };
-    if previous.order.len() == previous.by_id.len() {
-        return false;
-    }
-    let Some(next) = w.get::<Links<K>>(owner) else {
-        return false;
-    };
-    if Arc::ptr_eq(&previous.order, &next.order) {
-        return false;
-    }
-    let mut changed = Vec::new();
-    for (key, &i) in previous.by_id.iter() {
-        if let Some(&j) = next.by_id.get(key)
-            && previous.order[i] != next.order[j]
-        {
-            changed.push(next.order[j]);
-            if w.contains(previous.order[i]) {
-                changed.push(previous.order[i]);
-            }
-        }
-    }
-    for &id in &changed {
-        w.insert(id, Changed(rev));
-        // An expression's address is also part of every term address.
-        // Timestamp its children only on rebinding, not on a constant edit.
-        for term in order::<TargetTermId>(w, id).to_vec() {
-            w.insert(term, Changed(rev));
-        }
-    }
-    !changed.is_empty()
-}
-
 pub(super) fn order<K: Key>(world: &World, parent: Entity) -> &[Entity] {
     world
         .get::<Links<K>>(parent)
@@ -178,8 +140,7 @@ pub(super) fn install<T: Node>(w: &mut World, parent: Entity, values: &[T], rev:
     set_order::<T::Id>(w, parent, order);
 }
 
-/// Resolve the entire permutation before writing. A legacy duplicate file ID
-/// cannot address two sibling positions even when the visible order is unchanged.
+/// Validate the entire permutation before mutating any links.
 pub(super) fn reorder_all<K: Key + Into<u64>>(
     w: &mut World,
     owner: Entity,
@@ -222,7 +183,11 @@ pub(super) fn set_order<K: Key>(w: &mut World, parent: Entity, order: Vec<Entity
     let mut by_id = HashMap::with_capacity(order.len());
     let key = w.reader::<K>();
     for (i, &e) in order.iter().enumerate() {
-        by_id.entry(*key(e).expect("child key")).or_insert(i);
+        assert!(
+            by_id.insert(*key(e).expect("child key"), i).is_none(),
+            "duplicate sibling address for {}",
+            std::any::type_name::<K>()
+        );
     }
     w.insert_linked(
         parent,

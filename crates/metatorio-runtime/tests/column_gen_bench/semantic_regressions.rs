@@ -235,9 +235,9 @@ fn signed_expression_and_zero_member_match_in_both_scopes() {
     use metatorio_runtime::document::{TargetExpression, TargetTerm};
     use metatorio_runtime::id::TargetTermId;
     // The upgraded steady-state column consumes 0.25 normal and produces
-    // 0.25 rare. Thus (-2 normal + rare) = 3 needs four machines. When a
-    // zero-weight electricity term is present, that row is part of the
-    // target expression and has no independent supply constraint.
+    // 0.25 rare. Thus (-2 normal + rare) = 3 needs four machines.
+    // A zero coefficient leaves the grid closed. Only an explicit free
+    // supply can recover the same cost as a void machine.
     for sign in [1., -1.] {
         for electricity in [true, false] {
             let store = sample_store(
@@ -291,6 +291,36 @@ fn signed_expression_and_zero_member_match_in_both_scopes() {
                 }],
                 ..Default::default()
             }];
+            if electricity {
+                column_generation_session(|| {
+                    for mode in [PlanMode::Physical, PlanMode::Optimized] {
+                        let mut rt = Runtime::from_document(doc.clone()).unwrap();
+                        mode.install(&mut rt);
+                        rt.install_context("bench".into(), store.clone());
+                        let before = rt.state().checkpoint();
+                        for error in [
+                            rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap_err(),
+                            rt.auto_plan_universe(ProjectId(1), UniverseId(3))
+                                .unwrap_err(),
+                        ] {
+                            let diagnostic = metatorio_runtime::Diagnostic::from(error);
+                            assert_eq!(diagnostic.code, "infeasible", "{diagnostic:?}");
+                            assert_eq!(rt.state().checkpoint(), before);
+                        }
+                    }
+                });
+                let p = &mut doc.projects[0];
+                p.factories[0].external_inputs.push(ExternalInput {
+                    id: ExternalInputId(12),
+                    flow: DualVar::Electricity,
+                    penalty: 0.,
+                });
+                p.universes[0].external_inputs.push(LocatedExternalInput {
+                    id: ExternalInputId(13),
+                    flow: LocatedDualVar::new(Location::planet("nauvis"), DualVar::Electricity),
+                    penalty: 0.,
+                });
+            }
             check_writeback(doc, store, 4.);
         }
     }

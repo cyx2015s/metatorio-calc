@@ -2,8 +2,9 @@
 //! definition. No script, process-local handle or cache is needed to reopen it.
 //! Coefficients are per unit of activity, never per *rounded* building.
 
-use super::metrics::{Key, Origin};
+use super::metrics::Origin;
 use super::{Indicator, RuntimeError};
+use crate::flow::FlowKey as Key;
 use metatorio_core::{DualVar, IdWithQuality, Location};
 use metatorio_production::FlowSpec;
 use metatorio_solver::CompensatedSum;

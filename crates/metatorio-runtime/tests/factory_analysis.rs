@@ -26,6 +26,8 @@ mod quote_rows;
 mod references;
 #[path = "factory_analysis/support.rs"]
 mod support;
+#[path = "factory_analysis/trades.rs"]
+mod trades;
 
 const PROJECT: ProjectId = ProjectId(1);
 const FACTORY: FactoryId = FactoryId(2);

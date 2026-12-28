@@ -86,7 +86,7 @@ impl ProjectDraft {
         invalidate(w, factory, rev);
         inspectors.write(w, project, None, &Default::default());
         inspectors.write(w, factory, Some(project), &Default::default());
-        Contents::<MechanicEntry, ExternalInput, DualVar>::rekey(w, factory, &mut edit.ids, rev);
+        Contents::<MechanicEntry, DualVar>::rekey(w, factory, &mut edit.ids, rev);
 
         let mut out = Outcome::meta(project_key);
         let ids = &mut out.created;

@@ -1,5 +1,5 @@
-//! Resolve owners once, then walk their actual ordered children. A legacy
-//! document can have repeated file IDs. Only keyed lookup selects the first.
+//! Resolve owners once, then walk their ordered children. A file ID is
+//! unique among siblings of the same type, not across the document.
 use super::*;
 use crate::settings::{Setting, SettingField};
 

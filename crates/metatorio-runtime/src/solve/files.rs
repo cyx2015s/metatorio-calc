@@ -145,7 +145,7 @@ impl ProjectImport {
         check_input: impl FnOnce(&AppDocument) -> Result<(), RuntimeError>,
     ) -> Result<Self, RuntimeError> {
         document.check_version()?;
-        let required = document.required_schema_version();
+        let required = document.required_field_version();
         if required > DOCUMENT_SCHEMA_VERSION && document.schema_version < required {
             let feature = match required {
                 SCOPED_SETTINGS_SCHEMA_VERSION => "本地设置 overrides",

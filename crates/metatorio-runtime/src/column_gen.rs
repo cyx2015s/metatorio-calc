@@ -384,7 +384,7 @@ const DIRECTIONAL_MODEL: &str = "燃料净出口方向取决于混合目标，�
 /// The backend, saved budgets and providers must belong to the same
 /// captured scope, even when a caller bypasses the automatic planner.
 fn pricing_host(source: PlanSource<'_>) -> Result<&metatorio_games::Games, &'static str> {
-    fn check<P, F>(rows: &Requirements<P, F>, no_target: &'static str) -> Result<(), &'static str> {
+    fn check<F>(rows: &Requirements<F>, no_target: &'static str) -> Result<(), &'static str> {
         if !rows.budgets.is_empty() && rows.targets.is_empty() && rows.target_expressions.is_empty()
         {
             return Err(no_target);

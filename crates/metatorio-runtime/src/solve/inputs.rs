@@ -1,6 +1,6 @@
 //! Project activity and target rows into their actual solver representation.
-use crate::{FactoryFrame, FlowTarget, MechanicId, RuntimeError, TargetExpression, UniverseFrame};
-use metatorio_core::{DualVar, LocatedDualVar, LocatedMechanic, Mechanic};
+use super::ProductionFrame;
+use crate::{FlowTarget, MechanicEntry, MechanicId, RuntimeError, TargetExpression};
 use metatorio_production::TargetSpec;
 use metatorio_solver::{IndexKey, Sparse as Flow};
 use std::collections::HashMap;
@@ -8,11 +8,12 @@ use std::collections::HashMap;
 // File import repairs duplicate IDs, but a caller can supply a table directly.
 // The LP and reports address only enabled rows. A draft must never replace
 // a real column's cost, location or budget coefficients in this index.
-fn enabled_by_id<'a, M: 'a>(
-    rows: impl ExactSizeIterator<Item = (MechanicId, bool, &'a M)>,
-) -> Result<HashMap<MechanicId, &'a M>, RuntimeError> {
+pub(crate) fn enabled_by_id<M>(
+    rows: &[MechanicEntry<M>],
+) -> Result<HashMap<MechanicId, &M>, RuntimeError> {
     let mut index = HashMap::with_capacity(rows.len());
-    for (id, enabled, row) in rows {
+    for row in rows {
+        let (id, enabled, row) = (row.id, row.enabled, &row.mechanic);
         if enabled && index.insert(id, row).is_some() {
             return Err(RuntimeError::InvalidValue(format!(
                 "启用的机制编号 #{} 重复，无法唯一对应求解用量和预算，请为这些机制分配不同编号",
@@ -24,62 +25,26 @@ fn enabled_by_id<'a, M: 'a>(
 }
 
 /// All balances visible to candidate discovery. A signed target can be
-/// a source, and even a zero term can name a usable conversion grade.
-/// Which of those rows actually supplies anything is decided by the LP.
-fn balances<'a, F: 'a>(
-    sources: impl Iterator<Item = &'a F>,
-    targets: &'a [FlowTarget<F>],
-    expressions: &'a [TargetExpression<F>],
-) -> impl Iterator<Item = &'a F> {
-    sources.chain(targets.iter().map(|t| &t.flow)).chain(
-        expressions
+/// a source. An expression term with a zero coefficient introduces neither
+/// a conversion grade nor a source. A direct target of zero is an equality.
+impl<I, S, M, F> ProductionFrame<I, S, MechanicEntry<M>, F> {
+    pub(crate) fn balance_keys(&self) -> impl Iterator<Item = &F> {
+        self.external_inputs
             .iter()
-            .flat_map(|e| e.terms.iter().map(|t| &t.flow)),
-    )
-}
-
-impl FactoryFrame {
-    pub(crate) fn balance_keys(&self) -> impl Iterator<Item = &DualVar> {
-        balances(
-            self.external_inputs.iter().map(|e| &e.flow),
-            &self.targets,
-            &self.target_expressions,
-        )
+            .map(|p| &p.flow)
+            .chain(self.targets.iter().map(|t| &t.flow))
+            .chain(
+                self.target_expressions
+                    .iter()
+                    .flat_map(|e| e.active_terms().map(|t| &t.flow)),
+            )
     }
 
-    /// Join solver usage to the enabled physical rows in this frame.
-    /// Reject duplicate active IDs before computing any physical totals.
-    pub fn enabled_by_id(&self) -> Result<HashMap<MechanicId, &Mechanic>, RuntimeError> {
-        factory_by_id(&self.mechanics)
+    /// Materialize only enabled physical rows. Multiple active bindings
+    /// of one identifier would make load and budget attribution ambiguous.
+    pub fn enabled_by_id(&self) -> Result<HashMap<MechanicId, &M>, RuntimeError> {
+        enabled_by_id(&self.mechanics)
     }
-}
-
-impl UniverseFrame {
-    pub(crate) fn balance_keys(&self) -> impl Iterator<Item = &LocatedDualVar> {
-        balances(
-            self.external_inputs.iter().map(|e| &e.flow),
-            &self.targets,
-            &self.target_expressions,
-        )
-    }
-
-    /// Join solver usage to the enabled physical rows in this frame.
-    /// Reject duplicate active IDs before computing any physical totals.
-    pub fn enabled_by_id(&self) -> Result<HashMap<MechanicId, &LocatedMechanic>, RuntimeError> {
-        universe_by_id(&self.mechanics)
-    }
-}
-
-pub(crate) fn factory_by_id(
-    rows: &[crate::MechanicEntry],
-) -> Result<HashMap<MechanicId, &Mechanic>, RuntimeError> {
-    enabled_by_id(rows.iter().map(|r| (r.id, r.enabled, &r.mechanic)))
-}
-
-pub(crate) fn universe_by_id(
-    rows: &[crate::UniverseMechanicEntry],
-) -> Result<HashMap<MechanicId, &LocatedMechanic>, RuntimeError> {
-    enabled_by_id(rows.iter().map(|r| (r.id, r.enabled, &r.mechanic)))
 }
 
 /// Direct orders are additive. Preserve the first occurrence of each LP row
@@ -225,8 +190,12 @@ impl<F: IndexKey> Targets<F> {
                 {
                     return Err(RuntimeError::DuplicateExpressionFlow);
                 }
-                // A zero coefficient can still introduce a temperature grade.
-                conversions.entry(term.flow.clone()).or_insert(1.);
+            }
+            // Check uniqueness on the original list, including inactive terms.
+            // Preserve an empty equation, e.g. 0 = 1 must remain infeasible.
+            coefficients.retain(|_, value| *value != 0.);
+            for key in coefficients.keys() {
+                conversions.entry(key.clone()).or_insert(1.);
             }
             expressions.push(TargetSpec {
                 constant: row.constant,
@@ -245,6 +214,38 @@ impl<F: IndexKey> Targets<F> {
 mod tests {
     use super::*;
     use metatorio_production::{BalanceModel, FailureReason, ProductionSolution};
+
+    #[test]
+    fn expression_support_is_exact_and_duplicates_are_checked_before_sparsifying() {
+        let term = |flow: &'static str, coefficient| crate::TargetTerm {
+            flow,
+            coefficient,
+            ..Default::default()
+        };
+        let mut row = TargetExpression {
+            constant: 1.,
+            terms: vec![term("unused", -0.), term("small", 1e-33)],
+            ..Default::default()
+        };
+        let compile = |row: &TargetExpression<&'static str>| {
+            Targets::compile(Flow::default(), std::slice::from_ref(row))
+        };
+        let frozen = compile(&row).unwrap();
+        assert_eq!(frozen.expressions[0].coefficients.len(), 1);
+        assert_eq!(frozen.expressions[0].coefficients["small"], 1e-33);
+        assert!(frozen.conversions.contains_key("small"));
+        assert!(!frozen.conversions.contains_key("unused"));
+        row.terms[1] = term("unused", 1.);
+        assert!(matches!(
+            compile(&row),
+            Err(RuntimeError::DuplicateExpressionFlow)
+        ));
+        row.terms.pop();
+        let frozen = compile(&row).unwrap();
+        assert!(frozen.conversions.is_empty());
+        assert!(frozen.expressions[0].coefficients.is_empty());
+        assert_eq!(frozen.expressions[0].constant, 1.);
+    }
 
     fn order(flow: &'static str, amount: f64) -> FlowTarget<&'static str> {
         FlowTarget {

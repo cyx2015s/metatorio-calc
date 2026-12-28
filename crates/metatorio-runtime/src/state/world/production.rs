@@ -5,17 +5,10 @@ use mechanism::Transport;
 use metatorio_core::{IdWithQuality, mechanic::MechanicComponents};
 
 fn missing((project, scope, mechanic): row::Key) -> RuntimeError {
-    match scope {
-        AnalysisScope::Factory(factory) => RuntimeError::MechanicNotFound {
-            project,
-            factory,
-            mechanic,
-        },
-        AnalysisScope::Universe(universe) => RuntimeError::UniverseMechanicNotFound {
-            project,
-            universe,
-            mechanic,
-        },
+    RuntimeError::MechanicNotFound {
+        project,
+        scope,
+        mechanic,
     }
 }
 
@@ -118,8 +111,7 @@ impl Edit<'_> {
 
     pub(super) fn rows_changed(&mut self, target: AnalysisScope, owner: Entity, values: bool) {
         let w = &mut self.world.w;
-        let rebound = mark_retargeted::<MechanicId>(self.state.world(), w, owner, self.rev);
-        if values || rebound {
+        if values {
             invalidation(w, owner).solve = self.rev;
         }
         match target {
@@ -256,10 +248,7 @@ impl Edit<'_> {
     }
 
     pub(in crate::state) fn remove_mechanic(&mut self, key: row::Key) -> Result<(), RuntimeError> {
-        let (owner, i, id) = self.row_owner(key).map_err(|error| match key.1 {
-            AnalysisScope::Factory(_) => RuntimeError::InvalidOperation("找不到物品"),
-            AnalysisScope::Universe(_) => error,
-        })?;
+        let (owner, i, id) = self.row_owner(key)?;
         quality::remove_row(&mut self.world.w, owner, id);
         erase::<MechanicId>(&mut self.world.w, owner, i);
         self.rows_changed(key.1, owner, true);
@@ -271,10 +260,7 @@ impl Edit<'_> {
         key: row::Key,
         pos: usize,
     ) -> Result<bool, RuntimeError> {
-        let (owner, i, _) = self.row_owner(key).map_err(|error| match key.1 {
-            AnalysisScope::Factory(_) => RuntimeError::InvalidOperation("找不到物品"),
-            AnalysisScope::Universe(_) => error,
-        })?;
+        let (owner, i, _) = self.row_owner(key)?;
         let changed = move_child::<MechanicId>(&mut self.world.w, owner, i, pos);
         if changed {
             self.rows_changed(key.1, owner, false);

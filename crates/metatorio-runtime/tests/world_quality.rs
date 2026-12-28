@@ -91,7 +91,7 @@ fn transport(id: u64, export: bool, name: &str) -> UniverseMechanicEntry {
 }
 
 #[test]
-fn every_role_is_counted_even_when_disabled_or_zero_and_never_crosses_a_local_limit() {
+fn configured_roles_and_inactive_terms_respect_each_quality_limit() {
     let mut f = FactoryDocument::default();
     f.mechanics.push(MechanicEntry {
         id: MechanicId(5),
@@ -178,7 +178,6 @@ fn every_role_is_counted_even_when_disabled_or_zero_and_never_crosses_a_local_li
         "tower",
         "tower-module",
         "target",
-        "term",
         "source",
     ] {
         check(&state, &only(id), [Some(id), Some(id), None]);
@@ -189,7 +188,6 @@ fn every_role_is_counted_even_when_disabled_or_zero_and_never_crosses_a_local_li
         "panel",
         "storage",
         "located-target",
-        "located-term",
         "located-source",
     ] {
         check(
@@ -198,11 +196,9 @@ fn every_role_is_counted_even_when_disabled_or_zero_and_never_crosses_a_local_li
             [Some("normal"), Some("normal"), Some(id)],
         );
     }
-    check(
-        &state,
-        &only("unmentioned"),
-        [Some("normal"), Some("normal"), None],
-    );
+    for id in ["term", "located-term", "unmentioned"] {
+        check(&state, &only(id), [Some("normal"), Some("normal"), None]);
+    }
     assert_eq!(state.read_snapshot().export_document(), doc);
     assert_eq!(state.revision(), 0);
 }
@@ -415,6 +411,22 @@ fn scoped_flow_edits_match_the_full_quality_scan_through_history() {
                 constant: 1.,
                 terms: vec![term(11), term(12)],
             }),
+            false,
+        ),
+        (
+            ordinary(TargetExpressionAction::SetTermCoefficient {
+                expression: expr,
+                term: TargetTermId(11),
+                coefficient: 1.,
+            }),
+            true,
+        ),
+        (
+            ordinary(TargetExpressionAction::SetTermCoefficient {
+                expression: expr,
+                term: TargetTermId(12),
+                coefficient: -1e-20,
+            }),
             true,
         ),
         (
@@ -424,6 +436,14 @@ fn scoped_flow_edits_match_the_full_quality_scan_through_history() {
                 flow: DualVar::Heat,
             }),
             true,
+        ),
+        (
+            ordinary(TargetExpressionAction::SetTermCoefficient {
+                expression: expr,
+                term: TargetTermId(12),
+                coefficient: -0.,
+            }),
+            false,
         ),
         (
             ordinary(TargetExpressionAction::Remove { expression: expr }),

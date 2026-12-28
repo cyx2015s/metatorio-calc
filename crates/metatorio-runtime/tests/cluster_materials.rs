@@ -395,11 +395,11 @@ fn a_negative_order_supplies_only_its_share_and_cannot_replace_a_missing_purchas
 }
 
 #[test]
-fn a_loose_input_and_a_zero_weight_member_are_open_without_a_purchase() {
+fn a_zero_weight_member_obeys_the_same_supply_policy_as_an_omitted_one() {
     let ore = json!({"Item":IdWithQuality::from("ore")});
     for factory in [
         json!({"strict_source":false,"targets":[{"id":10,"amount":1,"flow":wire()}]}),
-        json!({"target_expressions":[{"id":10,"constant":1,"terms":[
+        json!({"strict_source":false, "target_expressions":[{"id":10,"constant":1,"terms":[
             {"id":11,"flow":wire(),"coefficient":1}, {"id":12,"flow":ore,"coefficient":0}
         ]}]}),
     ] {
@@ -414,6 +414,26 @@ fn a_loose_input_and_a_zero_weight_member_are_open_without_a_purchase() {
             [("open:ore", "press", 3.), ("press", "target:wire", 1.),]
         );
     }
+    let mut closed = json!({"strict_source":true, "target_expressions":[{"id":10,"constant":1,"terms":[
+        {"id":11,"flow":wire(),"coefficient":1}, {"id":12,"flow":ore,"coefficient":-0.}
+    ]}]});
+    let s = snapshot(&runtime(press(), closed.clone()));
+    let (infeasible, _) = s
+        .solve_with_environment(&s.resolve_accessibility())
+        .unwrap();
+    assert!(matches!(
+        infeasible.status,
+        SolveStatus::NotSolved {
+            reason: metatorio_runtime::solve::FailureReason::Infeasible,
+            ..
+        }
+    ));
+    closed["external_inputs"] = json!([{"id":13,"flow":ore,"penalty":0.}]);
+    let g = graph(&snapshot(&runtime(press(), closed)));
+    assert_eq!(
+        paths(&g),
+        [("ext:ore", "press", 3.), ("press", "target:wire", 1.)]
+    );
     // A declared input remains a real purchase even with loose balances.
     let s = snapshot(&runtime(
         press(),

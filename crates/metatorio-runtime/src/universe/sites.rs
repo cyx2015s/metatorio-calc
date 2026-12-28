@@ -49,7 +49,7 @@ impl SourceSites {
                 universe
                     .target_expressions
                     .iter()
-                    .flat_map(|e| &e.terms)
+                    .flat_map(|e| e.active_terms())
                     .map(|t| &t.flow.location),
             );
         Self::collect(locations, metrics)

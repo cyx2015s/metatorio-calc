@@ -278,7 +278,7 @@ fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) {
 }
 
 fn scalar_state() -> RuntimeState {
-    // Legacy duplicate leaf IDs still select the first sibling with that ID.
+    // The first occurrence keeps its ID. Later siblings receive fresh ones.
     let scope = |id, located: bool| {
         let flow = |name: &str| {
             if located {
@@ -463,12 +463,22 @@ fn pinned_scalar_combines_only_the_same_address_across_missed_commits() {
 fn structural_flow_edits_replay_only_their_table_in_both_namespaces() {
     use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
     fn exercise<F: Clone>(
-        kind: &str,
+        scope: metatorio_runtime::analysis::AnalysisScope,
         at: impl Fn(TableAction<F>) -> AppMessage,
         item: F,
         power: F,
     ) {
         let mut s = scalar_state();
+        let kind = match scope {
+            metatorio_runtime::analysis::AnalysisScope::Factory(_) => "factory-table",
+            metatorio_runtime::analysis::AnalysisScope::Universe(_) => "universe-table",
+        };
+        let rows = s.read_scope(ProjectId(1), scope).unwrap();
+        let repaired = rows.target_id(2).unwrap();
+        assert_eq!(rows.target_id(1), Some(TargetId(8)));
+        assert_ne!(repaired, TargetId(8));
+        assert_ne!(rows.expression_id(2).unwrap(), TargetExpressionId(12));
+        assert_ne!(rows.term_id(1, 2).unwrap(), TargetTermId(14));
         for edit in [
             TableAction::Target(TargetAction::AddMany {
                 targets: [1.0, 2.0]
@@ -478,12 +488,12 @@ fn structural_flow_edits_replay_only_their_table_in_both_namespaces() {
                     })
                     .into(),
             }),
-            // Removing the first of two duplicate IDs exposes a different sibling.
+            // After removal the repaired sibling still has its own key.
             TableAction::Target(TargetAction::Remove {
                 target: TargetId(8),
             }),
             TableAction::Target(TargetAction::SetFlow {
-                target: TargetId(8),
+                target: repaired,
                 flow: item.clone(),
             }),
             TableAction::TargetExpression(TargetExpressionAction::SetTermFlow {
@@ -527,7 +537,7 @@ fn structural_flow_edits_replay_only_their_table_in_both_namespaces() {
     let project = ProjectId(1);
     let ore = DualVar::Item(IdWithQuality::new("ore", "normal"));
     exercise(
-        "factory-table",
+        FactoryId(2).into(),
         |action| AppMessage::Factory {
             project,
             factory: FactoryId(2),
@@ -537,7 +547,7 @@ fn structural_flow_edits_replay_only_their_table_in_both_namespaces() {
         DualVar::Electricity,
     );
     exercise(
-        "universe-table",
+        UniverseId(3).into(),
         |action| AppMessage::Universe {
             project,
             universe: UniverseId(3),
@@ -570,8 +580,14 @@ fn missed_table_edits_coalesce_only_within_one_scope_and_list() {
     let sync = s.sync_document(Some(aba.revision()));
     assert!(sync.solve_generations.factories[0].2 > aba.revision());
     let start = s.read_snapshot();
-    // Two physical rows have the same ID. Only positions in the final
-    // table can describe the earlier scalar and the newly selected sibling.
+    // A scalar on a removed row must not transfer to the sibling taking its
+    // position. The later scalar explicitly names the repaired ID.
+    let repaired = start
+        .scope(ProjectId(1), FactoryId(2).into())
+        .unwrap()
+        .target_id(2)
+        .unwrap();
+    assert_ne!(repaired, TargetId(8));
     for action in [
         TargetAction::SetAmount {
             target: TargetId(8),
@@ -581,7 +597,7 @@ fn missed_table_edits_coalesce_only_within_one_scope_and_list() {
             target: TargetId(8),
         },
         TargetAction::SetAmount {
-            target: TargetId(8),
+            target: repaired,
             amount: 9.0,
         },
         TargetAction::add(DualVar::Heat, 2.0),
@@ -594,6 +610,9 @@ fn missed_table_edits_coalesce_only_within_one_scope_and_list() {
     }
     verify(&s, &start, "factory-table");
     let end = s.read_snapshot();
+    let rows = end.scope(ProjectId(1), FactoryId(2).into()).unwrap();
+    assert_eq!(rows.target_id(1), Some(repaired));
+    assert_eq!(rows.target(1).2, 9.);
     for _ in 0..4 {
         s.undo().unwrap();
     }

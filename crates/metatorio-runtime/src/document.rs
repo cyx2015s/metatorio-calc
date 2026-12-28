@@ -17,12 +17,15 @@ use crate::id::{
     UniverseId,
 };
 
-/// The writer keeps v2 for projects without overrides, inspection settings
-/// or equipment annotations.
+/// Baseline wire version. Emit the lowest version that can preserve
+/// both the project's fields and its mathematical meaning.
 pub const DOCUMENT_SCHEMA_VERSION: u32 = 2;
 pub const SCOPED_SETTINGS_SCHEMA_VERSION: u32 = 3;
 pub const INSPECTION_SETTINGS_SCHEMA_VERSION: u32 = 4;
 pub const ROW_ANNOTATIONS_SCHEMA_VERSION: u32 = 5;
+/// Earlier readers could admit free imports via a zero coefficient.
+pub const ZERO_TERM_SCHEMA_VERSION: u32 = 6;
+pub const CURRENT_SCHEMA_VERSION: u32 = ZERO_TERM_SCHEMA_VERSION;
 
 /// 可序列化的应用文档。选中项、对话框、求解结果与文件路径**故意**不放进这个结构里。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -56,9 +59,9 @@ impl AppDocument {
 
     pub(crate) fn check_version(&self) -> Result<(), crate::RuntimeError> {
         let version = self.schema_version;
-        if version > ROW_ANNOTATIONS_SCHEMA_VERSION {
+        if version > CURRENT_SCHEMA_VERSION {
             return Err(crate::RuntimeError::DataLoad(format!(
-                "工程格式版本 {version} 高于当前支持的版本 {ROW_ANNOTATIONS_SCHEMA_VERSION}，请更新软件"
+                "工程格式版本 {version} 高于当前支持的版本 {CURRENT_SCHEMA_VERSION}，请更新软件"
             )));
         }
         Ok(())
@@ -74,7 +77,7 @@ impl AppDocument {
             .any(|f| !f.settings.legacy_major_quality.is_empty());
         if legacy
             && (self.schema_version >= SCOPED_SETTINGS_SCHEMA_VERSION
-                || self.required_schema_version() >= SCOPED_SETTINGS_SCHEMA_VERSION)
+                || self.required_field_version() >= SCOPED_SETTINGS_SCHEMA_VERSION)
         {
             return Err(crate::RuntimeError::DataLoad(
                 "新版工程不能混用旧工厂字段 settings.major_quality，请改用 overrides".into(),
@@ -84,6 +87,16 @@ impl AppDocument {
     }
 
     pub fn required_schema_version(&self) -> u32 {
+        if self.projects.iter().any(ProjectDocument::has_zero_terms) {
+            ZERO_TERM_SCHEMA_VERSION
+        } else {
+            self.required_field_version()
+        }
+    }
+
+    /// Validate only the fields on input. A pre-v6 zero weight is valid
+    /// legacy data and must reach migration with its terms intact.
+    pub(crate) fn required_field_version(&self) -> u32 {
         if self.projects.iter().any(|p| !p.row_annotations.is_empty()) {
             return ROW_ANNOTATIONS_SCHEMA_VERSION;
         }
@@ -357,6 +370,8 @@ pub struct FactoryDocument {
     pub settings: FactorySettings,
     pub targets: Vec<FlowTarget>,
     pub target_expressions: Vec<TargetExpression>,
+    #[serde(deserialize_with = "saved_prices")]
+    #[cfg_attr(feature = "specta", specta(type = Vec<ExternalInput>))]
     pub external_inputs: Vec<ExternalInput>,
     #[cfg_attr(feature = "specta", specta(type = Vec<MechanicEntry>))]
     pub mechanics: MechanicRows<MechanicEntry>,
@@ -394,15 +409,9 @@ impl Default for FactoryDocument {
     }
 }
 
-/// 稳定的宇宙工厂机制条目（顺序与 ID 属于应用层）。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct UniverseMechanicEntry {
-    pub id: MechanicId,
-    pub enabled: bool,
-    pub mechanic: LocatedMechanic,
-}
+/// Location and transport are part of a universe mechanism, never a
+/// second implementation of row metadata.
+pub type UniverseMechanicEntry = MechanicEntry<LocatedMechanic>;
 
 impl Default for UniverseMechanicEntry {
     fn default() -> Self {
@@ -473,15 +482,44 @@ pub type LocatedTarget = FlowTarget<LocatedDualVar>;
 pub type LocatedTargetExpression = TargetExpression<LocatedDualVar>;
 pub type LocatedTargetTerm = TargetTerm<LocatedDualVar>;
 
-/// 宇宙工厂的手动外部输入；成本覆盖同地点的隐式来源。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct LocatedExternalInput {
-    pub id: ExternalInputId,
-    #[serde(deserialize_with = "SavedCoordinate::deserialize")]
-    #[cfg_attr(feature = "specta", specta(type = LocatedDualVar))]
-    pub flow: LocatedDualVar,
-    pub penalty: f64,
+pub type LocatedExternalInput = ExternalInput<LocatedDualVar>;
+
+// Old local prices allowed all fields to be omitted, while a universe
+// required a flow record and only defaulted fields *inside* a coordinate.
+fn saved_prices<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ExternalInput>, D::Error> {
+    #[derive(Deserialize)]
+    struct SavedPrice {
+        #[serde(default)]
+        id: ExternalInputId,
+        #[serde(default)]
+        flow: DualVar,
+        #[serde(default = "unit_price")]
+        penalty: f64,
+    }
+    fn unit_price() -> f64 {
+        1.
+    }
+    Ok(Vec::<SavedPrice>::deserialize(d)?
+        .into_iter()
+        .map(|row| ExternalInput {
+            id: row.id,
+            flow: row.flow,
+            penalty: row.penalty,
+        })
+        .collect())
+}
+
+fn saved_located_prices<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<LocatedExternalInput>, D::Error> {
+    Ok(Vec::<ExternalInput<SavedFlow>>::deserialize(d)?
+        .into_iter()
+        .map(|row| ExternalInput {
+            id: row.id,
+            flow: row.flow.0,
+            penalty: row.penalty,
+        })
+        .collect())
 }
 
 /// 跨地点联合规划的宇宙工厂。
@@ -499,6 +537,8 @@ pub struct UniverseDocument {
     #[serde(deserialize_with = "saved_expressions")]
     #[cfg_attr(feature = "specta", specta(type = Vec<LocatedTargetExpression>))]
     pub target_expressions: Vec<LocatedTargetExpression>,
+    #[serde(deserialize_with = "saved_located_prices")]
+    #[cfg_attr(feature = "specta", specta(type = Vec<LocatedExternalInput>))]
     pub external_inputs: Vec<LocatedExternalInput>,
     pub strict_source: bool,
     pub strict_sink: bool,
@@ -568,6 +608,32 @@ pub struct TargetExpression<F = DualVar> {
     pub terms: Vec<TargetTerm<F>>,
 }
 
+impl<F> TargetExpression<F> {
+    /// The exact support of the equation. A zero multiplier stays editable
+    /// without opening an inventory port or generating candidates.
+    pub fn active_terms(&self) -> impl Iterator<Item = &TargetTerm<F>> {
+        self.terms
+            .iter()
+            .filter(|term| term.active_flow().is_some())
+    }
+}
+
+impl ProjectDocument {
+    pub(crate) fn has_zero_terms(&self) -> bool {
+        fn contains_zero<F>(rows: &[TargetExpression<F>]) -> bool {
+            rows.iter()
+                .any(|row| row.terms.iter().any(|t| t.active_flow().is_none()))
+        }
+        self.factories
+            .iter()
+            .any(|f| contains_zero(&f.target_expressions))
+            || self
+                .universes
+                .iter()
+                .any(|u| contains_zero(&u.target_expressions))
+    }
+}
+
 impl<F> Default for TargetExpression<F> {
     fn default() -> Self {
         Self {
@@ -588,6 +654,14 @@ pub struct TargetTerm<F = DualVar> {
     pub coefficient: f64,
 }
 
+impl<F> TargetTerm<F> {
+    /// Keep even extremely small coefficients. A non-finite value is
+    /// invalid and must reach validation, never disappear as a zero.
+    pub(crate) fn active_flow(&self) -> Option<&F> {
+        (self.coefficient != 0.).then_some(&self.flow)
+    }
+}
+
 impl<F: Default> Default for TargetTerm<F> {
     fn default() -> Self {
         Self {
@@ -600,18 +674,17 @@ impl<F: Default> Default for TargetTerm<F> {
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-pub struct ExternalInput {
+pub struct ExternalInput<F = DualVar> {
     pub id: ExternalInputId,
-    pub flow: DualVar,
+    pub flow: F,
     pub penalty: f64,
 }
 
-impl Default for ExternalInput {
+impl<F: Default> Default for ExternalInput<F> {
     fn default() -> Self {
         Self {
             id: ExternalInputId::default(),
-            flow: DualVar::Unknown,
+            flow: F::default(),
             penalty: 1.0,
         }
     }
@@ -621,11 +694,14 @@ impl Default for ExternalInput {
 /// 属于应用层。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct MechanicEntry {
+#[serde(
+    default,
+    bound(deserialize = "M: Deserialize<'de>, MechanicEntry<M>: Default")
+)]
+pub struct MechanicEntry<M = Mechanic> {
     pub id: MechanicId,
     pub enabled: bool,
-    pub mechanic: Mechanic,
+    pub mechanic: M,
 }
 
 impl MechanicEntry {
@@ -755,8 +831,41 @@ mod tests {
     }
 
     #[test]
-    fn located_external_inputs_keep_their_required_wire_fields() {
-        assert!(serde_json::from_str::<ExternalInput>("{}").is_ok());
+    fn only_saved_factories_default_missing_prices_and_only_saved_universes_fill_coordinates() {
+        let f: FactoryDocument =
+            serde_json::from_str(r#"{"external_inputs":[{},{"id":9,"flow":"Heat"}]}"#).unwrap();
+        assert_eq!(
+            f.external_inputs,
+            [
+                ExternalInput::default(),
+                ExternalInput {
+                    id: ExternalInputId(9),
+                    flow: DualVar::Heat,
+                    penalty: 1.
+                }
+            ]
+        );
+        let u: UniverseDocument = serde_json::from_str(
+            r#"{"external_inputs":[{"id":1,"flow":{"flow":"Heat"},"penalty":2}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            u.external_inputs[0].flow,
+            LocatedDualVar::new(metatorio_core::Location::Space, DualVar::Heat)
+        );
+        assert!(
+            serde_json::from_str::<UniverseDocument>(
+                r#"{"external_inputs":[{"id":1,"penalty":2}]}"#
+            )
+            .is_err()
+        );
+        assert!(serde_json::from_str::<ExternalInput>("{}").is_err());
+        assert!(
+            serde_json::from_str::<LocatedExternalInput>(
+                r#"{"id":1,"flow":{"flow":"Heat"},"penalty":2}"#
+            )
+            .is_err()
+        );
         assert!(serde_json::from_str::<LocatedExternalInput>("{}").is_err());
         assert!(serde_json::from_str::<LocatedExternalInput>(r#"{"id":1,"penalty":2}"#).is_err());
     }

@@ -1,0 +1,218 @@
+//! The visible receipt is part of the computed point. No activity, linked
+//! shipment, or target expression should be necessary to reconstruct it.
+use super::*;
+use metatorio_runtime::{
+    solve::{ProductionStatus, SolveDiagnostics},
+    universe::UniverseSolveStatus,
+};
+
+fn empty() -> Runtime {
+    let mut rt = Runtime::from_document(
+        serde_json::from_value(json!({
+            "projects":[{"id":1,"context_id":"data","settings":{"all_accessible":true},
+                "factories":[{"id":2,"strict_source":true}],
+                "universes":[{"id":3,"strict_source":true}]
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    rt.install_context(
+        "data".into(),
+        PrototypeStore::load(&json!({
+            "item":fixture_items(), "planet":{"nauvis":{}},
+            "asteroid-chunk":{"dust":{"minable":{"result":"gear","count":1}}}
+        }))
+        .unwrap(),
+    );
+    rt
+}
+
+fn ordinary(action: TableAction) -> AppMessage {
+    AppMessage::Factory {
+        project: PROJECT,
+        factory: FACTORY,
+        action: FactoryAction::Table(action),
+    }
+}
+
+fn located(action: TableAction<LocatedDualVar>) -> AppMessage {
+    AppMessage::Universe {
+        project: PROJECT,
+        universe: UNIVERSE,
+        action: UniverseAction::Table(action),
+    }
+}
+
+fn add_order<F: Clone>(
+    rt: &mut Runtime,
+    edit: fn(TableAction<F>) -> AppMessage,
+    a: F,
+    b: F,
+) -> TargetExpressionId {
+    for (k, price) in [(a.clone(), 1.), (b.clone(), 3.)] {
+        rt.dispatch(edit(TableAction::ExternalInput(ExternalInputAction::add(
+            k, price,
+        ))))
+        .unwrap();
+    }
+    rt.dispatch(edit(TableAction::TargetExpression(
+        TargetExpressionAction::Add {
+            id: None,
+            constant: 6.,
+            terms: [(a, 2.), (b, 1.)]
+                .into_iter()
+                .map(|(flow, coefficient)| ExpressionTerm {
+                    id: None,
+                    flow,
+                    coefficient,
+                })
+                .collect(),
+        },
+    )))
+    .unwrap()
+    .created
+    .target_expressions[0]
+}
+
+fn check<M: std::fmt::Debug, F: std::fmt::Debug>(
+    status: ProductionStatus<M, F>,
+    report: SolveDiagnostics,
+    flow: DualVar,
+    location: Option<Location>,
+    amount: f64,
+    cost: f64,
+) {
+    let ProductionStatus::Solved {
+        mechanics,
+        cost: actual,
+        ..
+    } = status
+    else {
+        panic!("{status:?}")
+    };
+    assert!(mechanics.is_empty());
+    close(actual, cost);
+    assert!(report.disposals.is_empty());
+    let [receipt] = report.supplies.as_slice() else {
+        panic!("{report:?}")
+    };
+    assert_eq!(receipt.resource, Resource { location, flow });
+    close(receipt.amount, amount);
+    close(receipt.cost, cost);
+    let json = serde_json::to_string(&report).unwrap();
+    let saved: SolveDiagnostics = serde_json::from_str(&json).unwrap();
+    assert_eq!(saved.supplies, report.supplies);
+    assert!(saved.disposals.is_empty());
+}
+
+#[test]
+fn purchases_follow_the_optimal_point_on_both_sides_of_an_rhs_edit() {
+    let mut rt = empty();
+    let f = add_order(&mut rt, ordinary, item("ore"), item("copper"));
+    let at = |name| LocatedDualVar::new(Location::Space, item(name));
+    let u = add_order(&mut rt, located, at("ore"), at("copper"));
+    for amount in [3., 1., 4.5] {
+        if amount != 3. {
+            rt.dispatch(ordinary(TableAction::TargetExpression(
+                TargetExpressionAction::SetConstant {
+                    expression: f,
+                    constant: 2. * amount,
+                },
+            )))
+            .unwrap();
+            rt.dispatch(located(TableAction::TargetExpression(
+                TargetExpressionAction::SetConstant {
+                    expression: u,
+                    constant: 2. * amount,
+                },
+            )))
+            .unwrap();
+        }
+        let local = rt.solve_factory(PROJECT, FACTORY).unwrap();
+        let orbit = rt.solve_universe(PROJECT, UNIVERSE).unwrap();
+        // The physical net of an empty factory is still zero.
+        assert!(matches!(&local.status,SolveStatus::Solved{flows,..} if flows.is_empty()));
+        assert!(matches!(&orbit.status,UniverseSolveStatus::Solved{flows,..} if flows.is_empty()));
+        check(
+            local.status,
+            local.report,
+            item("ore"),
+            None,
+            amount,
+            amount,
+        );
+        check(
+            orbit.status,
+            orbit.report,
+            item("ore"),
+            Some(Location::Space),
+            amount,
+            amount,
+        );
+    }
+}
+
+#[test]
+fn user_heat_is_a_purchase_in_watts_and_the_internal_grade_is_a_transfer() {
+    let mut rt = empty();
+    for msg in [
+        ordinary(TableAction::ExternalInput(ExternalInputAction::add(
+            DualVar::Heat,
+            0.,
+        ))),
+        ordinary(TableAction::Target(TargetAction::add(
+            DualVar::heat_at(550.),
+            2.5e6,
+        ))),
+        located(TableAction::ExternalInput(ExternalInputAction::add(
+            LocatedDualVar::new(Location::planet("nauvis"), DualVar::Heat),
+            0.,
+        ))),
+        located(TableAction::Target(TargetAction::add(
+            LocatedDualVar::new(Location::planet("nauvis"), DualVar::heat_at(550.)),
+            2.5e6,
+        ))),
+    ] {
+        rt.dispatch(msg).unwrap();
+    }
+    let local = rt.solve_factory(PROJECT, FACTORY).unwrap();
+    let planet = rt.solve_universe(PROJECT, UNIVERSE).unwrap();
+    for r in [&local.report, &planet.report] {
+        let [edge] = r.transfers.as_slice() else {
+            panic!("{r:?}")
+        };
+        assert_eq!(edge.from, DualVar::HeatSupply);
+        assert_eq!(edge.to, DualVar::heat_at(550.));
+        close(edge.amount, 2.5e6);
+    }
+    check(local.status, local.report, DualVar::Heat, None, 2.5e6, 0.);
+    check(
+        planet.status,
+        planet.report,
+        DualVar::Heat,
+        Some(Location::planet("nauvis")),
+        2.5e6,
+        0.,
+    );
+}
+
+#[test]
+fn an_implicit_asteroid_source_needs_no_user_price_row() {
+    let mut rt = empty();
+    let chunk = item("gear");
+    rt.dispatch(located(TableAction::Target(TargetAction::add(
+        LocatedDualVar::new(Location::Space, chunk.clone()),
+        2.,
+    ))))
+    .unwrap();
+    let result = rt.solve_universe(PROJECT, UNIVERSE).unwrap();
+    check(
+        result.status,
+        result.report,
+        chunk,
+        Some(Location::Space),
+        2.,
+        0.,
+    );
+}

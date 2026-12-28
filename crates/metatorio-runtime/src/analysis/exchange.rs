@@ -3,10 +3,8 @@
 //! the native balance and a private equality. No activity is a Factorio machine.
 //! Program and factory keys have distinct namespaces, even for identical names.
 
-use super::{
-    BudgetUsage, SupplyUsage, analysis_error,
-    metrics::{Columns, Key},
-};
+use super::{BudgetUsage, SupplyUsage, analysis_error, metrics::Columns};
+use crate::flow::FlowKey as Key;
 use crate::{
     ExpandedVarId, FactoryId, LpSolver, MechanicId, ProjectId, RuntimeError, SolveSnapshot,
     solve::{self, check_solve_cancelled},

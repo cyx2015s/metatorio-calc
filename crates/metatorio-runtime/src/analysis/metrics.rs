@@ -15,12 +15,7 @@ use super::linear::{LinearIndicator, WeightsByKind, validate_definitions};
 use super::{BudgetUsage, Measure, PlanColumn, RuntimeError, analysis_error};
 use crate::{ExpandedVarId, FactoryFrame, MechanicId, universe::UniverseVarId};
 
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-pub struct Resource {
-    pub location: Option<Location>,
-    pub flow: DualVar,
-}
+use crate::flow::{FlowKey as Key, Resource};
 
 /// Cost includes soft-budget penalties, external cost includes supply charges only.
 /// Power counts gross electrical load in MW without generation. Machines count
@@ -325,59 +320,6 @@ impl Budget {
             charge: excess * self.penalty.unwrap_or_default(),
             tight,
         }
-    }
-}
-
-pub(crate) trait Key: IndexKey {
-    fn flow(&self) -> &DualVar;
-    fn at_site(&self, flow: DualVar) -> Self;
-    fn location(&self) -> Option<&Location>;
-    fn resource(&self) -> Resource {
-        Resource {
-            location: self.location().cloned(),
-            flow: self.flow().clone(),
-        }
-    }
-    fn supply_key(&self) -> (Option<&Location>, &DualVar) {
-        let flow = match self.flow() {
-            DualVar::HeatSupply => &DualVar::Heat,
-            flow => flow,
-        };
-        (self.location(), flow)
-    }
-    fn supply_resource(&self) -> Resource {
-        let (location, flow) = self.supply_key();
-        Resource {
-            location: location.cloned(),
-            flow: flow.clone(),
-        }
-    }
-    fn matches(&self, r: &Resource) -> bool {
-        self.location() == r.location.as_ref()
-            && (self.flow() == &r.flow
-                || (*self.flow() == DualVar::HeatSupply && r.flow == DualVar::Heat))
-    }
-}
-impl Key for DualVar {
-    fn at_site(&self, flow: DualVar) -> Self {
-        flow
-    }
-    fn flow(&self) -> &DualVar {
-        self
-    }
-    fn location(&self) -> Option<&Location> {
-        None
-    }
-}
-impl Key for LocatedDualVar {
-    fn at_site(&self, flow: DualVar) -> Self {
-        LocatedDualVar::new(self.location.clone(), flow)
-    }
-    fn flow(&self) -> &DualVar {
-        &self.flow
-    }
-    fn location(&self) -> Option<&Location> {
-        Some(&self.location)
     }
 }
 

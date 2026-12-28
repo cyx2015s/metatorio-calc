@@ -563,8 +563,8 @@ fn opposing_term_weights_preserve_the_net_cost_of_one_recipe() {
     }
 }
 
-// Direct DTOs can preserve ambiguous leaf IDs for editing. Each scope
-// has its own namespace, and ID 0 is also a legitimate temporary key.
+// A legacy file reused the same temporary ID twice per scope. ID 0 remains
+// valid on direct construction and is not shared with the second row.
 fn duplicate_rows(enabled: bool, maximum: f64) -> Runtime {
     let mut rt = fixture();
     let mut doc = rt.state().read_snapshot().export_document();
@@ -646,31 +646,64 @@ fn a_disabled_alias_cannot_relabel_the_planet_or_recipe_in_a_solution() {
 }
 
 #[test]
-fn two_enabled_aliases_need_distinct_ids_but_file_import_repairs_them() {
-    let mut rt = duplicate_rows(true, 2.);
-    let before = rt.state().read_snapshot();
-    for err in [
-        rt.solve_factory(PROJECT, FACTORY).unwrap_err(),
-        rt.solve_universe(PROJECT, UNIVERSE).unwrap_err(),
-    ] {
-        let message = err.to_string();
-        assert!(
-            message.contains("重复") && message.contains("#0"),
-            "{message}"
+fn repaired_aliases_have_the_same_solver_and_price_owners_on_both_entry_paths() {
+    fn check(rt: &Runtime) {
+        let before = rt.state().read_snapshot();
+        assert_eq!(
+            rt.state().import_notices(PROJECT)[0].code,
+            "remapped-duplicate-id"
         );
+        let f = rt.solve_factory(PROJECT, FACTORY).unwrap();
+        let u = rt.solve_universe(PROJECT, UNIVERSE).unwrap();
+        let SolveStatus::Solved {
+            mechanics: local, ..
+        } = &f.status
+        else {
+            panic!("{f:?}")
+        };
+        let UniverseSolveStatus::Solved {
+            mechanics: remote, ..
+        } = &u.status
+        else {
+            panic!("{u:?}")
+        };
+        let local = local.iter().find(|m| m.amount > 0.5).unwrap();
+        let remote = remote.iter().find(|m| m.amount > 0.5).unwrap();
+        close(f.report.budgets[0].value, 2.);
+        close(u.report.budgets[0].value, 2.);
+        assert_eq!(remote.location, Location::planet("nauvis"));
+        for (target, used) in [
+            (AnalysisScope::Factory(FACTORY), local.mechanic),
+            (AnalysisScope::Universe(UNIVERSE), remote.mechanic),
+        ] {
+            let rows = before.scope(PROJECT, target).unwrap();
+            assert_eq!(rows.row_id(0), Some(used));
+            assert_ne!(rows.row_id(1).unwrap(), used);
+            let report = rt
+                .analysis_snapshot(PROJECT, target)
+                .unwrap()
+                .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
+                .unwrap();
+            let AnalysisResult::RecipeLoss(prices) = report.result else {
+                panic!()
+            };
+            close(prices.budgets[0].usage.value, 2.);
+            assert_eq!(prices.recipes.len(), 2);
+            for (i, name) in ["cheap", "lean"].into_iter().enumerate() {
+                let quote = prices.recipes.iter().find(|r| r.recipe.id == name).unwrap();
+                assert_eq!(Some(quote.id), rows.row_id(i));
+                close(quote.amount, if i == 0 { 1. } else { 0. });
+            }
+        }
+        assert_untouched(rt, &before);
     }
-    for target in [
-        AnalysisScope::Factory(FACTORY),
-        AnalysisScope::Universe(UNIVERSE),
-    ] {
-        let snapshot = rt.analysis_snapshot(PROJECT, target).unwrap();
-        let err = snapshot
-            .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
-            .unwrap_err();
-        assert!(err.to_string().contains("#0"), "{err}");
-    }
-    assert_untouched(&rt, &before);
-    // The original first row remains addressable, even when a solve was rejected.
+
+    let mut rt = duplicate_rows(true, 2.);
+    check(&rt);
+    let before = rt.state().read_snapshot();
+    assert_eq!(ordinary(&before).row_id(0), Some(MechanicId(0)));
+    assert_eq!(located_rows(&before).row_id(0), Some(MechanicId(0)));
+    // The original first row remains addressable, without affecting its sibling.
     rt.dispatch(AppMessage::edit(
         PROJECT,
         UNIVERSE,
@@ -681,17 +714,18 @@ fn two_enabled_aliases_need_distinct_ids_but_file_import_repairs_them() {
     ))
     .unwrap();
     let enabled = rt.solve_universe(PROJECT, UNIVERSE).unwrap();
-    assert!(matches!(enabled.status, UniverseSolveStatus::Solved { .. }));
+    let UniverseSolveStatus::Solved { mechanics, .. } = enabled.status else {
+        panic!()
+    };
+    let lean = mechanics.iter().find(|m| m.amount > 0.5).unwrap();
+    assert_eq!(Some(lean.mechanic), located_rows(&before).row_id(1));
     close(enabled.report.budgets[0].value, 0.); // only lean is active
+    // Feed the same ambiguous input to the file importer, not a clean export.
+    let mut raw = before.export_document();
+    raw.projects[0].factories[0].mechanics[1].id = MechanicId(0);
+    raw.projects[0].universes[0].mechanics[1].id = MechanicId(0);
     rt.replace_workspace(RuntimeState::default()).unwrap();
-    rt.import_document_value(serde_json::to_value(before.export_document()).unwrap())
+    rt.import_document_value(serde_json::to_value(raw).unwrap())
         .unwrap();
-    assert!(matches!(
-        rt.solve_factory(PROJECT, FACTORY).unwrap().status,
-        SolveStatus::Solved { .. }
-    ));
-    assert!(matches!(
-        rt.solve_universe(PROJECT, UNIVERSE).unwrap().status,
-        UniverseSolveStatus::Solved { .. }
-    ));
+    check(&rt);
 }

@@ -234,7 +234,7 @@ impl RecipeQuotes {
                     |rows| {
                         // Preserve the duplicate-ID check that normally
                         // accompanies the universe's LP-to-origin mapping.
-                        solve::inputs::universe_by_id(&rows)?;
+                        solve::inputs::enabled_by_id(&rows)?;
                         crate::universe::visit_universe_columns(
                             &inputs,
                             &rows,
