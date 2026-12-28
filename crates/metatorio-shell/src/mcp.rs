@@ -48,6 +48,9 @@ use std::sync::Arc;
 use metatorio_core::{BeaconConfig, DualVar, IdWithQuality, ModuleConfig};
 use metatorio_data::FluidComponent;
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
+#[cfg(test)]
+use metatorio_game_mcp::AnalysisCancellation;
+use metatorio_game_mcp::{GameTools, analysis_job};
 use metatorio_runtime::document::AutoBeaconPlan;
 use metatorio_runtime::message::{
     AppMessage, ExternalInputAction, ExternalPrice, FactoryAction, FactoryContextAction,
@@ -197,13 +200,6 @@ struct LocalizedNamesParams {
     context_id: Option<String>,
 }
 
-fn analysis_job(id: &str) -> Result<String, McpError> {
-    if id.trim().is_empty() || id.len() > 124 {
-        return Err(McpError::invalid_params("无效的分析 run_id", None));
-    }
-    Ok(format!("mcp-{id}"))
-}
-
 #[derive(Debug, serde::Deserialize, JsonSchema)]
 struct AnalysisParams {
     /// 每次查询的唯一标识。前沿查询成功后，用同一标识选择折点。
@@ -235,11 +231,6 @@ struct FrontierInspection {
     index: usize,
     #[serde(flatten)]
     page: PageParams,
-}
-
-#[derive(Debug, serde::Deserialize, JsonSchema)]
-struct AnalysisCancellation {
-    run_id: String,
 }
 
 /// Each server pins its own routes. Stateless HTTP requests share only
@@ -918,90 +909,9 @@ impl MetatorioMcp {
     }
 }
 
-impl MetatorioMcp {
-    async fn native_game<T: Send + 'static, R: serde::Serialize + Send + 'static>(
-        &self,
-        mut run: crate::app::GameRun<T>,
-        invoke: impl FnOnce(
-            &metatorio_games::Games,
-            metatorio_games::Source<'_>,
-            &T,
-        ) -> Result<R, String>
-        + Send
-        + 'static,
-    ) -> Result<CallToolResult, McpError> {
-        run.run_id = analysis_job(&run.run_id)?;
-        let reply = run
-            .execute(self.host.state(), invoke)
-            .await
-            .map_err(|e| McpError::invalid_params(e, None))?;
-        Ok(CallToolResult::structured(
-            serde_json::to_value(reply)
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?,
-        ))
-    }
-}
-
-// These commands operate on caller-supplied data. They are also available
-// before a desktop workspace has finished restoring its default context.
-#[tool_router(router = game_tools)]
-impl MetatorioMcp {
-    #[tool(
-        description = "列出当前宿主的游戏、文档结构、可选功能及实现。只可调用带 input_schema 的功能。"
-    )]
-    async fn game_capabilities(&self) -> Result<CallToolResult, McpError> {
-        let games = self
-            .host
-            .state()
-            .games()
-            .map_err(|e| McpError::internal_error(e, None))?;
-        Ok(CallToolResult::structured(
-            serde_json::json!({"games": games.descriptors()}),
-        ))
-    }
-
-    #[tool(
-        description = "只读运行一个游戏原生文档。用 game_capabilities 发现参数。document 传原文，data 传原文或含 base64 字段的对象，selection 和 input 传 JSON 字符串。不填 capability 时执行基础求解。任务可以用 cancel_analysis 取消。"
-    )]
-    async fn evaluate_game(
-        &self,
-        Parameters(run): Parameters<crate::app::GameRun>,
-    ) -> Result<CallToolResult, McpError> {
-        self.native_game(run, metatorio_games::Games::execute).await
-    }
-
-    #[tool(
-        description = "导出 game_capabilities 中 document.writable 为 true 的游戏原生文档副本。request 只传 game 和可选的 selection JSON 字符串。document 传原文，data 传原文或含 base64 字段的对象。无需编辑器或求解，不写磁盘。导入可能修复原文，请核对 warnings，重开 document 时使用返回的 selection 和原配套数据。"
-    )]
-    async fn copy_game_document(
-        &self,
-        Parameters(run): Parameters<crate::app::GameRun<metatorio_games::CopyRequest>>,
-    ) -> Result<CallToolResult, McpError> {
-        self.native_game(run, metatorio_games::Games::save_copy)
-            .await
-    }
-
-    #[tool(
-        description = "在提交的原生文档副本上执行一次编辑。仅用于 game_capabilities 中 editor 为 true 的功能。先用 evaluate_game 读取当前表单，再传入 input JSON 字符串。配套数据可用原文或含 base64 字段的对象。返回 changed、saved.document、saved.selection 和 saved.warnings。请先核对警告。不会写入磁盘或更改桌面工程。"
-    )]
-    async fn edit_game_copy(
-        &self,
-        Parameters(run): Parameters<crate::app::GameRun<metatorio_games::EditRequest>>,
-    ) -> Result<CallToolResult, McpError> {
-        self.native_game(run, metatorio_games::Games::edit_copy)
-            .await
-    }
-
-    #[tool(description = "按 run_id 取消运行中的游戏文档、活动模型或工厂分析，或释放前沿预览。")]
-    async fn cancel_analysis(
-        &self,
-        Parameters(params): Parameters<AnalysisCancellation>,
-    ) -> Result<CallToolResult, McpError> {
-        crate::app::cancel_analysis(self.host.state(), &analysis_job(&params.run_id)?)
-            .map_err(|e| McpError::internal_error(e, None))?;
-        Ok(CallToolResult::structured(
-            serde_json::json!({"run_id":params.run_id}),
-        ))
+impl GameTools for MetatorioMcp {
+    fn game_host(&self) -> &metatorio_games::host::DocumentHost {
+        self.host.state().documents()
     }
 }
 

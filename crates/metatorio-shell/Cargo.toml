@@ -18,6 +18,7 @@ soplex = ["metatorio-solver/soplex", "metatorio-runtime/soplex", "metatorio-acti
 # 前端复用，也能被真正的 headless 二进制复用。
 
 [dependencies]
+metatorio-game-mcp = { path = "../metatorio-game-mcp" }
 metatorio-extensions.workspace = true
 metatorio-browser.workspace = true
 ecs-app.workspace = true

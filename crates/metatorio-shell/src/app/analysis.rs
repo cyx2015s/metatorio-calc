@@ -97,70 +97,7 @@ mod activity_request_wire {
     }
 }
 
-/// Inline companion data. The choice of representation is independent of
-/// the game. Paths are never interpreted by a detached operation.
-#[derive(serde::Deserialize, schemars::JsonSchema)]
-#[serde(untagged, deny_unknown_fields)]
-pub enum InlineData {
-    Text(String),
-    /// Standard Base64 with padding.
-    Binary {
-        base64: String,
-    },
-}
-impl InlineData {
-    fn into_bytes(self) -> Result<Vec<u8>, String> {
-        use base64::Engine;
-        match self {
-            Self::Text(text) => Ok(text.into_bytes()),
-            Self::Binary { base64 } => base64::engine::general_purpose::STANDARD
-                .decode(base64)
-                .map_err(|e| format!("配套数据的 Base64 编码无效，{e}")),
-        }
-    }
-}
-
-/// Request-scoped, inline input for a detached operation. There is no
-/// authority to select an active project or read or overwrite a host path.
-#[derive(serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct GameRun<T = metatorio_games::Request> {
-    /// Shared cancellation key, unique among running analyses.
-    pub run_id: String,
-    pub request: T,
-    /// Native text, never decoded as a JSON object by the caller.
-    pub document: String,
-    /// Optional companion bytes. Supply UTF-8 text or a {"base64":"..."} object.
-    pub data: Option<InlineData>,
-}
-
-impl<T: Send + 'static> GameRun<T> {
-    pub(crate) async fn execute<R: Send + 'static>(
-        self,
-        state: &AppState,
-        invoke: impl FnOnce(
-            &metatorio_games::Games,
-            metatorio_games::Source<'_>,
-            &T,
-        ) -> Result<R, String>
-        + Send
-        + 'static,
-    ) -> Result<R, String> {
-        let games = state.games()?;
-        run_read_task(state, &self.run_id, move || {
-            let data = self.data.map(InlineData::into_bytes).transpose()?;
-            invoke(
-                &games,
-                metatorio_games::Source {
-                    document: &self.document,
-                    data: data.as_deref(),
-                },
-                &self.request,
-            )
-        })
-        .await
-    }
-}
+pub use metatorio_game_mcp::{GameRun, InlineData};
 
 pub fn activity_loaders(
     state: &AppState,

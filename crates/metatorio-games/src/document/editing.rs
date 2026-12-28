@@ -132,6 +132,9 @@ pub struct EditReply {
     pub capability: String,
     pub provider: String,
     pub changed: bool,
+    /// The detached caller never saw the open receipt. Repairs to that input
+    /// still matter even if the new draft has no warnings of its own.
+    pub source_warnings: Vec<String>,
     pub saved: SavedDocument,
 }
 
@@ -209,6 +212,7 @@ impl Games {
                 capability: r.capability.clone(),
                 provider: cmd.selected.provider.info.id.clone(),
                 changed: next.is_some(),
+                source_warnings: doc.warnings().to_vec(),
                 saved: next.as_ref().unwrap_or(&doc).save()?,
             })
         })

@@ -1,0 +1,19 @@
+[package]
+name = "metatorio-game-mcp"
+version = "0.1.0"
+edition = "2024"
+description = "Composable MCP tools for detached native game documents"
+license = "MIT"
+
+[dependencies]
+metatorio-games = { workspace = true, features = ["host"] }
+base64 = "0.22"
+rmcp = { version = "3.2", default-features = false, features = ["server", "macros"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+ecs-app.workspace = true
+metatorio-tasks.workspace = true
+tokio = { version = "1", features = ["rt", "macros", "io-util", "sync", "time"] }

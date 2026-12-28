@@ -7,6 +7,7 @@ members = [
     "crates/metatorio-solver",
     "crates/metatorio-production",
     "crates/metatorio-games",
+    "crates/metatorio-game-mcp",
     "crates/metatorio-activity-io",
     "crates/metatorio-json",
     "crates/metatorio-lua",

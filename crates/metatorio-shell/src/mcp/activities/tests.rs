@@ -4,6 +4,7 @@ use super::super::{MetatorioMcp, Parameters};
 use super::*;
 use crate::extensions::Extensions;
 use crate::host::Host;
+use metatorio_game_mcp::GameTools;
 use std::{path::PathBuf, sync::Arc};
 
 mod exchange;
