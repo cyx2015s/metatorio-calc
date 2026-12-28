@@ -151,6 +151,12 @@ function installServer({fixture, games}) {
   }
   window.__server = {
     factorySolves: [],
+    naturalReads: [],
+    changeScope(edit) {
+      edit(project, factory);
+      patch = undefined;
+      revision++;
+    },
     stats, rows, edit, replay, delay, transports, notify: () => changed({payload:revision}),
     controls: fixture?.inspection_catalog,
     install: generation => versions = generation == null ? [] : [[project.id, generation]],
@@ -268,6 +274,13 @@ function installServer({fixture, games}) {
       const received = performance.now();
       stats.push({ kind:update.kind, base, encode:sent-start, decode:received-sent });
       return reply(command, copy);
+    }
+    if (fixture?.natural && command === 'implicit_sources') {
+      const selected = project.factories.find(f => f.id === args.factory);
+      if (!selected || args.project !== project.id) throw Error('wrong natural source owner');
+      const {planet, surface} = selected.settings;
+      const call = window.__server.naturalReads.push([args.factory, planet, surface, versions[0]?.[1]]);
+      return reply(command, [{Entity:{id:'source-' + call, quality:'normal'}}]);
     }
     if (games && command === 'solve_universe') {
       if (rejectSolve) {
@@ -728,6 +741,49 @@ async function factoryRaces(browser, url) {
   });
   assert.deepEqual(checks,{other:[true,13,null,false], retry:[[2],false],
     returned:[true,true], queued:true, finished:true, restarted:[false,true], cleared:true});
+  await close();
+}
+
+async function naturalSources(browser, url) {
+  const {page, close} = await open(browser, url, 4, {natural:true, secondFactory:true});
+  const result = await page.evaluate(async () => {
+    const {runtime:r} = window.__syncProbe, s = window.__server;
+    const reads = s.naturalReads;
+    const initial = r.implicitSourcesCache, mark = reads.length;
+    const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+    async function publish(change) {
+      if (change) s.changeScope(change);
+      await r.refresh();
+      await settle();
+    }
+    await publish((p, f) => {
+      p.settings.mining_productivity = 0.5;
+      f.overrides = [{field:'ignore_surface_conditions',value:true}];
+      p.factories[1].settings = {...f.settings, surface:'mod:other-site'};
+    });
+    const retained = initial.length === 1 && r.implicitSourcesCache === initial;
+
+    const delayed = s.delay('implicit_sources');
+    await publish((_, f) => f.settings.surface = 'mod:custom');
+    if (reads.length === mark) throw Error('a custom surface must refresh the selected source list');
+    const loading = !r.implicitSourcesCache.length;
+    // A simultaneous site and catalog replacement needs just one read.
+    s.install(2);
+    await publish((_, f) => f.settings.surface = 'space-platform');
+    delayed.release();
+    await settle();
+    const current = () => r.implicitSourcesCache[0]?.Entity.id === 'source-' + reads.length;
+    const lateIgnored = current();
+    s.install(3);
+    await publish(); // same site, same catalog ID and document revision
+    const reinstalled = current();
+    s.restart(false, false);
+    await publish(); // same IDs in a new workspace
+    return {retained, loading, lateIgnored, reinstalled, restarted:current(), calls:reads.slice(mark)};
+  });
+  assert.deepEqual(result, {retained:true, loading:true, lateIgnored:true, reinstalled:true, restarted:true,
+    calls:[[2,'nauvis','mod:custom',1],[2,'nauvis','space-platform',2],
+      [2,'nauvis','space-platform',3],[2,'nauvis','space-platform',3]]});
   await close();
 }
 
@@ -1439,6 +1495,7 @@ withSite(async (browser, url) => {
   await regressions(browser,url);
   await lateSubscription(browser,url);
   await factoryRaces(browser,url);
+  await naturalSources(browser,url);
   await gameRaces(browser,url);
   await workspaceEvents(browser,url);
   await universeEdits(browser,url);

@@ -3,7 +3,7 @@ import { editorFacts } from "./client";
 import { reorderIds } from '../reorder.ts';
 import { SvelteMap } from 'svelte/reactivity';
 import {onUniverseSolveResult,onUniverseSolveError} from './client';
-import {factoryImplicitSignature} from '$lib/mechanics/factory-signature';
+import {sameImplicitSources} from '$lib/mechanics/factory-signature';
 import {solveVersions, type ScopeVersions} from './solve-versions';
 import { mergeDocument } from './snapshot';
 import { mechanicFlowSettings } from './flow-settings';
@@ -225,7 +225,6 @@ class RuntimeStore {
   private progressProbe?: { session: string; task: Promise<void> };
   private pendingSends = 0;
   private implicitGeneration = 0;
-  private implicitScope = '';
   private milestonesGeneration = 0;
   private productivityGeneration = 0;
   private accessibilityGeneration = $state(0);
@@ -586,19 +585,13 @@ class RuntimeStore {
     }
     if (shared === this.document && beforeFactory === afterFactory && beforeUniverse === afterUniverse) return;
     const previousContext = this.catalogContextId;
-    // Rows and demands cannot alter the planet or override a natural
-    // source. Only an explicit supply list for this factory can do so.
     const {update} = reply;
-    const supplies = update.kind === 'factory-table' && 'external_inputs' in update.table
-      && update.project === this.selectedProjectId && update.factory === this.selectedFactoryId;
-    const beforeImplicit = update.kind === 'full' || supplies
-      ? factoryImplicitSignature(this.document, this.selectedProjectId, this.selectedFactoryId)
-      : undefined;
     // mergeDocument only accepts setting or owner changes in a full frame.
     // Partial replies keep the same fields, even when a row lifts an implicit
     // quality floor. Those floors and catalog generations were refreshed above.
     const beforeReads = update.kind === 'full' ? this.settingsReadKeys() : undefined;
     const previousProject = this.selectedProjectId;
+    const previousDefaults = this.projectDefaults;
     const previousFactory = this.selectedFactoryId;
     this.document = shared;
     for (const key of this.factoryRequests.keys()) {
@@ -635,17 +628,16 @@ class RuntimeStore {
         this.refreshProductivity().catch(() => {});
       }
     }
-    if (projectChanged || previousFactory !== this.selectedFactoryId) {
-      this.restoreSolveForSelection();
+    const selectionChanged = projectChanged || previousFactory !== this.selectedFactoryId;
+    if (selectionChanged) this.restoreSolveForSelection();
+    // A scalar patch can change a price but never a flow. Other updates
+    // preserve the explicit list by reference unless it actually changed.
+    if (selectionChanged || (update.kind !== "scalar"
+        && !sameImplicitSources(previousDefaults, this.projectDefaults, this.selectedFactoryId))) {
       this.refreshImplicitSources().catch(() => {});
     }
     if (projectChanged || previousContext !== this.catalogContextId) {
       this.syncEffectiveContext().catch(() => {});
-    }
-    if (beforeImplicit !== undefined
-      && previousProject === this.selectedProjectId && previousFactory === this.selectedFactoryId
-      && beforeImplicit !== factoryImplicitSignature(this.document, this.selectedProjectId, this.selectedFactoryId)) {
-      this.refreshImplicitSources().catch(() => {});
     }
   }
 
@@ -817,14 +809,10 @@ class RuntimeStore {
 
   async refreshImplicitSources(): Promise<void> {
     const generation = ++this.implicitGeneration;
-    const scope = factoryImplicitSignature(this.document, this.selectedProjectId, this.selectedFactoryId);
-    if (scope !== this.implicitScope) { this.implicitScope = scope; this.implicitSourcesCache = []; }
+    this.implicitSourcesCache = [];
     const project = this.selectedProjectId;
     const factory = this.selectedFactoryId;
-    if (project == null || factory == null) {
-      this.implicitSourcesCache = [];
-      return;
-    }
+    if (project == null || factory == null) return;
     try {
       const sources = await implicitSources(project, factory);
       if (generation === this.implicitGeneration && project === this.selectedProjectId && factory === this.selectedFactoryId) this.implicitSourcesCache = sources;
@@ -891,13 +879,13 @@ class RuntimeStore {
       this.implicitSourcesCache = [];
       this.milestonesGeneration++;
       this.productivityGeneration++;
-      this.implicitGeneration++;
+      const implicit = ++this.implicitGeneration;
       // Use the newly published selection if the document also changed.
       if (next.has(project)) queueMicrotask(() => {
         if (project !== this.selectedProjectId) return;
         void this.refreshOrderedMilestones();
         void this.refreshProductivity();
-        void this.refreshImplicitSources();
+        if (implicit === this.implicitGeneration) void this.refreshImplicitSources();
         this.loadCatalogIndex().catch(() => {});
       });
     }

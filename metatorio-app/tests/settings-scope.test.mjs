@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SETTINGS_CATALOG } from '../src/lib/runtime/bindings.ts';
 import { effectiveProject, scopeDocument, settingLabels, planningToggles, toggleSetting } from '../src/lib/runtime/project-settings.ts';
-import { factoryImplicitSignature } from '../src/lib/mechanics/factory-signature.ts';
+import { sameImplicitSources } from '../src/lib/mechanics/factory-signature.ts';
 import { solveVersions } from '../src/lib/runtime/solve-versions.ts';
 
 test('the registered toggles retain their typed messages and project projections', () => {
@@ -75,27 +75,24 @@ test('a local unlimited candidate set masks later project limits in both factory
   }
 });
 
-test('only effective numeric changes invalidate implicit sources', () => {
-  const signatures = project => {
-    const doc = { projects: [project] };
-    return [
-      factoryImplicitSignature(doc, 1, 2), factoryImplicitSignature(doc, 1, 3),
-    ];
-  };
+test('inherited productivity and local surface-condition policy change production, not natural source identities', () => {
   const project = fixture(local);
-  const initial = signatures(project);
+  const unchanged = next => [2,3].map(id => sameImplicitSources(project,next,id));
   const display = structuredClone(project);
   display.inspection_settings = { 'demo.layout@1': 'null' };
   display.factories[0].inspection_settings = { 'demo.layout@1': 'false' };
   display.universes[0].inspection_settings = { 'missing.layout@1': '18446744073709551615' };
-  assert.deepEqual(signatures(display), initial, 'inspection settings do not affect numerical inputs');
+  assert.deepEqual(unchanged(display),[true,true]);
   const defaults = { ...project, settings: { ...project.settings, mining_productivity: 0.8 } };
-  assert.deepEqual(signatures(defaults).map((s, i) => s !== initial[i]), [false, true]);
-  const changed = values => signatures(fixture([...local, ...values])).map((s, i) => s !== initial[i]);
-  assert.deepEqual(changed([{ field: 'time_scale', value: 'hours' }, { field: 'alternative_count', value: 3 }]),
-    [false, false]);
-  assert.deepEqual(changed([{ field: 'ignore_surface_conditions', value: true }]),
-    [true, false]);
+  const actual = p => p.factories.map(f => effectiveProject(p,f.overrides));
+  assert.deepEqual(actual(defaults).map(p => p.settings.mining_productivity),[0,0.8]);
+  assert.deepEqual(unchanged(defaults),[true,true]);
+  const edited = fixture([...local,{field:'time_scale',value:'hours'},{field:'alternative_count',value:3},
+    {field:'ignore_surface_conditions',value:true}]);
+  assert.deepEqual(actual(edited).map(p => p.planning.ignore_surface_conditions),[true,false]);
+  assert.deepEqual(unchanged(edited),[true,true]);
+  edited.factories[0].settings.surface = 'orbit';
+  assert.deepEqual(unchanged(edited),[false,true]);
 });
 
 test('local and inherited versions come only from the accepted host publication', () => {
