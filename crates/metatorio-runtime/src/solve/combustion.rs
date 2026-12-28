@@ -535,9 +535,16 @@ impl<K: Key, R: IndexKey + Copy> Routing<K, R> {
     }
 }
 
-// The restricted master can eliminate all fuel-assignment rows when
-// emissions have zero weight. Its supported independent budgets already
-// exclude physical flows. Replay always uses the full physical model.
+// Omit fuel assignment only when no observable can see the allocation.
+// A saved pollution budget prices all sites, including retained rows
+// outside the automatic generator's list of candidate planets.
+#[cfg(feature = "highs")]
+pub(crate) fn meters_emissions(budgets: &[crate::analysis::Budget]) -> bool {
+    budgets
+        .iter()
+        .any(|b| matches!(b.metric, crate::analysis::Indicator::Pollution(_)))
+}
+
 #[cfg(feature = "highs")]
 pub(crate) fn emission_targets<'a, K: Key>(
     targets: &'a [crate::FlowTarget<K>],

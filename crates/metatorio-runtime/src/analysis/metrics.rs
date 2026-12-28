@@ -393,27 +393,40 @@ impl<'a> Evaluator<'a> {
         })
     }
 
-    /// Which physical rates, if any, remain after fixing the machine and
-    /// recipe and charging supplies on their own columns? Only electricity
-    /// has a sign proof in the delayed Factorio families.
+    /// Separate the family constant from the signed flow that remains on
+    /// delayed loads. Generators, fuel assignments and purchases are seeds.
+    /// The electrical input uses a sign proof. Pollution measures the
+    /// signed coefficient directly, including absorption.
     #[cfg(feature = "highs")]
-    pub(crate) fn needs_power_price(&self) -> Result<bool, &'static str> {
+    pub(crate) fn meter_key(&self) -> Result<Option<DualVar>, &'static str> {
         use Indicator::*;
-        match self.kind {
-            Pollution(_) => Err("污染预算需要完整候选模型"),
-            Cost | ExternalCost | Supply(_) | Machines | Machine(_) => Ok(false),
-            Power => Ok(true),
-            Linear(_) => self.weights.as_ref().unwrap().needs_power_price(),
-        }
+        Ok(match self.kind {
+            Cost | ExternalCost | Supply(_) | Machines | Machine(_) => None,
+            Pollution(name) => Some(DualVar::Pollution { name: name.clone() }),
+            Power => Some(DualVar::Electricity),
+            Linear(_) => self
+                .weights
+                .as_ref()
+                .unwrap()
+                .needs_power_price()?
+                .then_some(DualVar::Electricity),
+        })
     }
 
-    /// Per watt drawn by one delayed local column. Some(0) still requires
-    /// the sign proof for an output-only measurement at this location.
+    /// Multiplier of the signed flow at this site. For electrical loads
+    /// E <= 0, a measurement of w MW input is -w E. Some(0) still needs
+    /// the sign proof for an output-only measurement at this site.
     #[cfg(feature = "highs")]
-    pub(crate) fn draw_weight(&self, location: Option<&Location>) -> Option<f64> {
+    pub(crate) fn rate_weight(&self, location: Option<&Location>) -> Option<f64> {
         match self.kind {
-            Indicator::Power => Some(1. / WATTS_PER_MW),
-            Indicator::Linear(_) => self.weights.as_ref().unwrap().draw_weight(location),
+            Indicator::Power => Some(-1. / WATTS_PER_MW),
+            Indicator::Linear(_) => self
+                .weights
+                .as_ref()
+                .unwrap()
+                .draw_weight(location)
+                .map(|w| -w),
+            Indicator::Pollution(_) => Some(1.),
             _ => None,
         }
     }

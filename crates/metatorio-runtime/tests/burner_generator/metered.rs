@@ -270,6 +270,15 @@ fn the_cap_selects_an_expensive_clean_generator_only_for_the_actual_dirty_item()
             "wheel"
         };
         let planned = plan(&mut rt);
+        for report in [&planned.0.report, &planned.1.report] {
+            assert!(
+                matches!(
+                    report.plan.as_ref().unwrap().method,
+                    metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+                ),
+                "{report:?}"
+            );
+        }
         check(&rt, &planned, winner, fuel, 0.5);
         let replay = fixed(&mut rt);
         check(&rt, &replay, winner, fuel, 0.5);

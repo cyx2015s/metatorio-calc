@@ -425,7 +425,7 @@ fn pricing_host(source: PlanSource<'_>) -> Result<&metatorio_games::Games, crate
     Ok(&snapshot.games)
 }
 
-/// Some requests (e.g. emission budgets) require the complete model by
+/// Some requests (e.g. lower bounds on cost) require the complete model by
 /// construction. This is a normal choice, reported in PlanMethod.
 pub(crate) fn selected<'a>(
     source: PlanSource<'a>,
@@ -583,8 +583,8 @@ pub(crate) fn solve_factory_columns(
         crate::analysis::metrics::MeasuredGrades::saved(budgets),
     )
     .map_err(|e| Failure::Pricing(e.to_string()))?;
-    let price_emissions =
-        crate::solve::combustion::emission_targets(&doc.targets, &doc.target_expressions)
+    let price_emissions = crate::solve::combustion::meters_emissions(budgets)
+        || crate::solve::combustion::emission_targets(&doc.targets, &doc.target_expressions)
             .next()
             .is_some();
     let retained = source.inputs.retained().to_vec();
@@ -1234,7 +1234,7 @@ pub(crate) fn plan_universe_selected(
     let budgets = &universe_doc.budgets;
     crate::solve::check_solve_cancelled().map_err(Failure::backend)?;
     let t_enum = Instant::now();
-    let emission_sites = || {
+    let emission_sites = {
         crate::solve::combustion::emission_targets(
             &universe_doc.targets,
             &universe_doc.target_expressions,
@@ -1242,7 +1242,8 @@ pub(crate) fn plan_universe_selected(
         .map(|flow| &flow.location)
         .collect::<HashSet<_>>()
     };
-    let emissions = emission_sites();
+    let global = crate::solve::combustion::meters_emissions(budgets);
+    let price_emissions = |site: &Location| global || emission_sites.contains(site);
     let mut sites = inputs
         .sites(crate::analysis::metrics::MeasuredGrades::saved(budgets))
         .map_err(|e| Failure::Pricing(e.to_string()))?;
@@ -1291,7 +1292,7 @@ pub(crate) fn plan_universe_selected(
                 accessibility,
                 local,
                 &mut cache,
-                emissions.contains(location),
+                price_emissions(location),
             )
         };
         crate::solve::check_solve_cancelled().map_err(Failure::backend)?;
@@ -1353,7 +1354,7 @@ pub(crate) fn plan_universe_selected(
     // The same implicit sites are needed for a diagnostic replay even when
     // all pending routes have subsequently been priced and removed.
     let cargo_sites = !transport_pool.is_empty();
-    let columns = |document: &crate::solve::UniverseFrame, cargo: &CargoRoutes, emissions| {
+    let columns = |document: &crate::solve::UniverseFrame, cargo: &CargoRoutes| {
         crate::universe::build_universe_problem(
             inputs,
             document,
@@ -1361,14 +1362,14 @@ pub(crate) fn plan_universe_selected(
             &crate::auto_plan::Enumeration::Physical,
             Some(crate::universe::RestrictedSites {
                 planets: if cargo_sites { &cargo.planets } else { &[] },
-                emissions,
+                price_emissions: &price_emissions,
             }),
             None,
         )
         .map_err(Failure::invalid)
     };
     let (mut seed_problem, mut var_to_mechanic, mut next_var_id, routing) =
-        columns(&temp, &transport_pool, emissions)?;
+        columns(&temp, &transport_pool)?;
     if routing.ambiguous() {
         return Ok(None);
     }
@@ -1670,7 +1671,7 @@ pub(crate) fn plan_universe_selected(
                         drop(master);
                         drop(var_to_mechanic);
                         temp.mechanics = active_entries;
-                        let problem = columns(&temp, &transport_pool, emission_sites())?.0;
+                        let problem = columns(&temp, &transport_pool)?.0;
                         let mut gaps = failure::Gaps::of(problem, &p1.effective_duals)?;
                         for site in &loc_pricings {
                             let ctx = lifts.context(store, &site.game);

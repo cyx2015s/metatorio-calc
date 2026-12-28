@@ -433,7 +433,7 @@ pub(crate) fn visit_universe_columns(
 /// accepted cost and side rows do not observe combustion emissions.
 pub(crate) struct RestrictedSites<'a> {
     pub planets: &'a [Location],
-    pub emissions: std::collections::HashSet<&'a Location>,
+    pub price_emissions: &'a dyn Fn(&Location) -> bool,
 }
 
 /// Analysis can temporarily replace saved budgets and introduce new axes.
@@ -469,7 +469,7 @@ pub(crate) fn build_universe_problem<'a>(
             if let LocatedMechanic::Local(local) = row
                 && restricted
                     .as_ref()
-                    .is_none_or(|sites| sites.emissions.contains(&local.location))
+                    .is_none_or(|sites| (sites.price_emissions)(&local.location))
             {
                 fuel.note(store, id, &local.mechanic);
             }

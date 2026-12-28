@@ -125,9 +125,17 @@ impl Algorithm for Meter {
                 family,
                 |proposal| {
                     let eff = proposal.effect.unwrap();
-                    let cost = if round.phase() == Phase::Cost { 1. } else { 0. };
+                    let cost = round.cost_factor();
+                    // A paired outlet and absorber have signed rates.
+                    // No budget exposed to the replacement pricer.
+                    let emission = (pi(DualVar::Pollution {
+                        name: "mist".into(),
+                    }) - pi(DualVar::Pollution {
+                        name: "spores".into(),
+                    })) * (1. + eff.consumption)
+                        * (1. + eff.pollution);
                     predicted = Some(
-                        cost + proposal.budget_adjustment
+                        cost + proposal.budget_adjustment - emission
                             + pi(DualVar::Electricity) * 1e6 * (1. + eff.consumption)
                             - pi(DualVar::Item("plate".into())) * (1. + eff.speed),
                     );
@@ -216,6 +224,49 @@ fn compare(mut rt: Runtime, expected: f64, usage: f64, charge: f64, phase: Optio
         if let Some(phase) = phase {
             assert!(added_columns > 0);
             assert_eq!(phase1_rounds > 0, phase == Phase::Feasibility);
+        }
+    }
+}
+
+/// Two identical presses with a module run at half speed, each
+/// drawing 1/4 MW and emitting 1/4 mist/s, absorbing 1/4 spores/s.
+/// Neither pollutant has an ordinary material dual. Test both rows
+/// independently, then alongside a load meter and a cost ceiling.
+#[test]
+fn charged_and_hard_emission_rows_keep_the_sign_of_absorption() {
+    for (key, sign) in [("mist", 1.), ("spores", -1.)] {
+        for (price, ceiling, cost, total, charge, phase) in [
+            (None, 2., 2., 0.5, 0., Some(Phase::Feasibility)),
+            // The bare press with a paid excess costs 2.5. Changing only
+            // the ceiling moves the exact same offer from repair to pricing.
+            (Some(3.), 2., 2., 0.5, 0., Some(Phase::Feasibility)),
+            (Some(3.), 3., 2., 0.5, 0., Some(Phase::Cost)),
+            (Some(1.), 2., 1.5, 1., 0.5, None),
+        ] {
+            let b = Budget {
+                metric: Indicator::Pollution(key.into()),
+                min: (sign < 0.).then_some(-0.5),
+                max: (sign > 0.).then_some(0.5),
+                penalty: price,
+            };
+            let (mut data, mut doc) = inputs(b, "0W", false);
+            data["assembling-machine"]["press"]["energy_source"]["emissions_per_minute"] =
+                json!({"mist":60,"spores":-60});
+            doc.projects[0].factories[0].budgets.extend([
+                cap(1.5, None),
+                Budget {
+                    metric: Indicator::Cost,
+                    ..cap(ceiling, None)
+                },
+            ]);
+            doc.projects[0].universes[0].budgets = doc.projects[0].factories[0].budgets.clone();
+            for replace in [false, true] {
+                let mut rt = install(data.clone(), doc.clone());
+                if replace {
+                    metered(&mut rt);
+                }
+                compare(rt, cost, sign * total, charge, phase);
+            }
         }
     }
 }

@@ -1,6 +1,6 @@
 //! Independent rows on the restricted master. A delayed family fixes site,
 //! operation, machine and qualities. Purchases and generators are seed
-//! columns. A variable electrical draw can be priced per watt at each site.
+//! columns. Charge signed flow measurements at each site.
 
 use super::{Activity, BalanceModel, Failure, HighsColumnGenMaster, PricingGroup};
 use crate::analysis::{
@@ -11,7 +11,7 @@ use crate::flow::FlowKey as Key;
 use metatorio_core::{DualVar, Location};
 use metatorio_production::{FlowSpec, column_gen::SideRow};
 use metatorio_solver::study::{metric_penalty, metric_scale};
-use metatorio_solver::{CompensatedSum, IndexKey, Sparse as Flow, matrix::Phase};
+use metatorio_solver::{AIndexMap, CompensatedSum, IndexKey, Sparse as Flow, matrix::Phase};
 use std::borrow::Cow;
 
 pub(super) fn check(budgets: &[Budget]) -> Result<(), &'static str> {
@@ -23,7 +23,7 @@ pub(super) fn check(budgets: &[Budget]) -> Result<(), &'static str> {
                 return Err("成本下限预算需要完整候选模型");
             }
         } else {
-            Evaluator::new(&budget.metric).needs_power_price()?;
+            Evaluator::new(&budget.metric).meter_key()?;
         }
     }
     Ok(())
@@ -43,7 +43,7 @@ pub(super) fn check_price(value: f64) -> Result<(), String> {
 pub(super) struct GroupRows<'a> {
     width: usize,
     coefficients: Vec<f64>,
-    meters: Vec<Meter<'a>>,
+    meters: AIndexMap<DualVar, Vec<Meter<'a>>>,
     ceilings: Vec<usize>,
 }
 
@@ -122,7 +122,7 @@ impl<'b> GroupRows<'b> {
         if budgets.is_empty() {
             return Ok((vec![], Self::default()));
         }
-        let mut meters = Vec::new();
+        let mut meters: AIndexMap<_, Vec<_>> = AIndexMap::default();
         let mut ceilings = Vec::new();
         Budget::validate_all(budgets).map_err(|e| e.to_string())?;
         seed.sources
@@ -164,7 +164,7 @@ impl<'b> GroupRows<'b> {
                 continue;
             }
             let evaluator = Evaluator::new(&budget.metric);
-            let metered = evaluator.needs_power_price()?;
+            let meter = evaluator.meter_key()?;
             let mut activities = Flow::default();
             for (id, spec) in &seed.flows {
                 let amount = evaluator
@@ -185,10 +185,10 @@ impl<'b> GroupRows<'b> {
             for ((location, group), chunk) in
                 groups.clone().zip(coefficients.chunks_exact_mut(width))
             {
-                if metered
+                if meter == Some(DualVar::Electricity)
                     && !group.electricity_is_load()
                     && group.has_pending_combos()
-                    && evaluator.draw_weight(location).is_some()
+                    && evaluator.rate_weight(location).is_some()
                 {
                     return Err(format!(
                         "{} 的延迟列无法确认用电方向，需要完整候选模型",
@@ -231,8 +231,8 @@ impl<'b> GroupRows<'b> {
             if let Some(price) = penalty {
                 check_price(price)?;
             }
-            if metered {
-                meters.push(Meter {
+            if let Some(key) = meter {
+                meters.entry(key).or_default().push(Meter {
                     row: i,
                     scale,
                     evaluator,
@@ -258,11 +258,11 @@ impl<'b> GroupRows<'b> {
         ))
     }
 
-    /// For the guaranteed sign E <= 0, the meter contributes -w*E
-    /// on top of its equipment coefficient. Price E with π' = π - Σλ*s*w,
-    /// where λ is the signed dual and s the row scale. Reuse the existing
-    /// pricing kernels, including for drains, beacons and third-party probes.
-    /// Restore the original key for admissions and infeasibility diagnostics.
+    /// The delayed rate r is priced with π' = π + Σλ*s*w, where λ
+    /// is the signed row dual, s its scale and w its coefficient of r.
+    /// Compute each final price before mutating the map. A second row may
+    /// observe the same resource. Restore the original map after probing
+    /// to verify admissions and infeasibility against the unfolded model.
     pub fn with_local_prices<R>(
         &self,
         site: Option<&Location>,
@@ -273,33 +273,40 @@ impl<'b> GroupRows<'b> {
         if self.meters.is_empty() {
             return Ok(run(prices));
         }
-        let original = prices.get(&DualVar::Electricity).copied();
-        let mut sum = CompensatedSum::default();
-        sum.add(original.unwrap_or_default());
-        for meter in &self.meters {
-            let Some(weight) = meter.evaluator.draw_weight(site) else {
-                continue;
-            };
-            let dual = side[meter.row];
-            let price = -dual * (meter.scale * weight);
-            if !price.is_finite() || (price == 0. && dual != 0. && weight != 0.) {
-                return Err("用电预算的边际价格超出浮点范围".into());
+        let mut changes = Vec::new();
+        for (key, meters) in &self.meters {
+            let original = prices.get(key).copied();
+            let mut sum = CompensatedSum::default();
+            sum.add(original.unwrap_or_default());
+            for meter in meters {
+                let Some(weight) = meter.evaluator.rate_weight(site) else {
+                    continue;
+                };
+                let dual = side[meter.row];
+                let price = dual * (meter.scale * weight);
+                if !price.is_finite() || (price == 0. && dual != 0. && weight != 0.) {
+                    return Err(format!("{key:?} 预算的边际价格超出浮点范围"));
+                }
+                sum.add(price);
             }
-            sum.add(price);
+            let price = sum.value();
+            if !price.is_finite() {
+                return Err(format!("{key:?} 预算的合计边际价格超出浮点范围"));
+            }
+            if price != original.unwrap_or_default() {
+                changes.push((key, original, price));
+            }
         }
-        let price = sum.value();
-        if !price.is_finite() {
-            return Err("用电预算的合计边际价格超出浮点范围".into());
+        for &(key, _, price) in &changes {
+            prices.insert(key.clone(), price);
         }
-        if price == original.unwrap_or_default() {
-            return Ok(run(prices));
-        }
-        prices.insert(DualVar::Electricity, price);
         let result = run(prices);
-        if let Some(previous) = original {
-            prices.insert(DualVar::Electricity, previous);
-        } else {
-            prices.swap_remove(&DualVar::Electricity);
+        for (key, original, _) in changes.into_iter().rev() {
+            if let Some(previous) = original {
+                *prices.get_mut(key).expect("saved material price") = previous;
+            } else {
+                prices.swap_remove(key);
+            }
         }
         Ok(result)
     }
@@ -319,7 +326,7 @@ impl<'b> GroupRows<'b> {
         let mut side =
             Cow::Borrowed(&self.coefficients[group * self.width..(group + 1) * self.width]);
         if !self.meters.is_empty() || !self.ceilings.is_empty() {
-            for meter in &self.meters {
+            for meter in self.meters.values().flatten() {
                 side.to_mut()[meter.row] = meter.scale
                     * meter
                         .evaluator
