@@ -12,23 +12,22 @@ pub(crate) struct UniverseInputs<'a> {
     store: &'a PrototypeStore,
     pub(super) project_id: ProjectId,
     project: &'a crate::ResolvedSettings,
-    universe: &'a UniverseDocument,
+    universe: &'a UniverseFrame,
     accessibility: &'a Accessibility,
     base: OnceCell<GameState>,
-    games: Option<&'a metatorio_games::Games>,
+    games: &'a metatorio_games::Games,
 }
 
 impl crate::solve::UniverseSnapshot {
     pub(crate) fn universe_inputs<'a>(&'a self, access: &'a Accessibility) -> UniverseInputs<'a> {
-        let mut inputs = UniverseInputs::selected(
+        UniverseInputs::selected(
+            &self.games,
             &self.store,
             self.project,
             &self.selected,
-            &self.universe_doc,
+            self.frame(),
             access,
-        );
-        inputs.games = Some(&self.games);
-        inputs
+        )
     }
 
     /// Expand the captured rows with the same effective settings as solve_with.
@@ -45,10 +44,11 @@ impl crate::solve::UniverseSnapshot {
 
 impl<'a> UniverseInputs<'a> {
     pub(crate) fn selected(
+        games: &'a metatorio_games::Games,
         store: &'a PrototypeStore,
         project_id: ProjectId,
         project: &'a crate::ResolvedSettings,
-        universe: &'a UniverseDocument,
+        universe: &'a UniverseFrame,
         accessibility: &'a Accessibility,
     ) -> Self {
         Self {
@@ -58,7 +58,7 @@ impl<'a> UniverseInputs<'a> {
             universe,
             accessibility,
             base: OnceCell::new(),
-            games: None,
+            games,
         }
     }
 
@@ -67,10 +67,18 @@ impl<'a> UniverseInputs<'a> {
     ) -> (
         &'a PrototypeStore,
         &'a crate::ResolvedSettings,
-        &'a UniverseDocument,
+        &'a UniverseFrame,
         &'a Accessibility,
     ) {
         (self.store, self.project, self.universe, self.accessibility)
+    }
+
+    pub(crate) fn plan_frame(
+        &self,
+        rows: crate::document::MechanicRows<crate::UniverseMechanicEntry>,
+    ) -> UniverseFrame {
+        self.universe
+            .planned(rows, self.project.planning.preserve_existing_mechanics)
     }
 
     pub(crate) fn base(&self) -> &GameState {
@@ -95,12 +103,7 @@ impl<'a> UniverseInputs<'a> {
         &'s self,
         measured: MeasuredGrades<'s>,
     ) -> Result<CandidateSites<'s>, crate::RuntimeError> {
-        // Public low-level calls with a standalone DTO have no host.
-        // A bound snapshot must always use its own captured registry.
-        let generator = match self.games {
-            Some(games) => candidates::selected(games)?,
-            None => &candidates::Ranked,
-        };
+        let generator = candidates::selected(self.games)?;
         Ok(CandidateSites {
             generator,
             inputs: self,

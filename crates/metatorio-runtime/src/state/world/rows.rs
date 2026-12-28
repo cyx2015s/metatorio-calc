@@ -2,10 +2,11 @@
 //! Factorio coefficients and candidate expansion stay in metatorio-core.
 use super::*;
 mod numerical;
+use crate::solve::{FactoryFrame, ProductionFrame, UniverseFrame};
 mod persisted;
 use crate::document::{FrozenRows, MechanicRows};
 use crate::document::{LocatedExternalInput, UniverseMechanicEntry};
-use metatorio_core::{DualVar, LocatedDualVar, OrbitalCargoMechanic};
+use metatorio_core::{DualVar, LocatedDualVar};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Enabled(pub bool);
@@ -20,11 +21,7 @@ impl Node for MechanicEntry {
         mechanism::write(w, id, &self.mechanic);
     }
     fn read(w: &World, id: Entity) -> Self {
-        Self {
-            id: *part(w, id),
-            enabled: part::<Enabled>(w, id).0,
-            mechanic: mechanism::read(w, id),
-        }
+        read::row_reader(w)(id).factory_entry()
     }
 }
 impl Node for UniverseMechanicEntry {
@@ -56,25 +53,7 @@ impl Node for UniverseMechanicEntry {
         w.insert(id, location.clone());
     }
     fn read(w: &World, id: Entity) -> Self {
-        use mechanism::{Item, Transport};
-        let location = part::<Location>(w, id);
-        let cargo = || OrbitalCargoMechanic {
-            location: location.clone(),
-            item: part::<Item>(w, id).value().clone(),
-        };
-        let mechanic = match w.get::<Transport>(id) {
-            None => LocatedMechanic::Local(LocalLocatedMechanic {
-                location: location.clone(),
-                mechanic: mechanism::read(w, id),
-            }),
-            Some(Transport::RocketExport) => LocatedMechanic::RocketExport(cargo()),
-            Some(Transport::OrbitalDrop) => LocatedMechanic::OrbitalDrop(cargo()),
-        };
-        Self {
-            id: *part(w, id),
-            enabled: part::<Enabled>(w, id).0,
-            mechanic,
-        }
+        read::row_reader(w)(id).universe_entry()
     }
 }
 
@@ -209,66 +188,6 @@ impl<
         quality::rebuild(w, id, true, true);
     }
 
-    /// Cold comparison for an editable draft or a scope touched since
-    /// capture. Match by position even when imported IDs repeat. Never
-    /// materialize a second document or run a display provider here.
-    fn matches(
-        &self,
-        live: read::ReadScope<'_>,
-        same_row: impl Fn(&M, read::ReadRow<'_>) -> bool,
-    ) -> bool {
-        let (w, id) = (live.w, live.id);
-        if live.name() != self.name
-            || live.strict_source() != self.strict_source
-            || live.strict_sink() != self.strict_sink
-            || live.budgets() != self.budgets
-            || live.len() != self.mechanics.len()
-            || live.external_input_count() != self.external_inputs.len()
-            || live.target_count() != self.targets.len()
-            || live.expression_count() != self.target_expressions.len()
-            || !builtin_settings().same_plan_layer(w, id, self.overrides)
-        {
-            return false;
-        }
-        let target = w.reader::<FlowTarget<F>>();
-        let term = w.reader::<TargetTerm<F>>();
-        let targets = nodes::<TargetId>(w, id).map(|e| target(e).expect("committed target"));
-        targets.eq(self.targets)
-            && nodes::<TargetExpressionId>(w, id)
-                .zip(self.target_expressions)
-                .all(|(e, expr)| {
-                    *part::<TargetExpressionId>(w, e) == expr.id
-                        && part::<Constant>(w, e).0 == expr.constant
-                        && nodes::<TargetTermId>(w, e)
-                            .map(|t| term(t).expect("committed term"))
-                            .eq(&expr.terms)
-                })
-            && self.same_prices(live)
-            && (part::<FrozenRows<M>>(w, id).shares(self.mechanics)
-                || self
-                    .mechanics
-                    .iter()
-                    .zip(live.rows())
-                    .all(|(m, row)| same_row(m, row)))
-    }
-
-    fn same_prices(&self, live: read::ReadScope<'_>) -> bool {
-        let price = live.w.reader::<P>();
-        let rows = || {
-            nodes::<ExternalInputId>(live.w, live.id).map(|e| price(e).expect("committed price"))
-        };
-        if rows().eq(self.external_inputs) {
-            return true;
-        }
-        // Visual order never sets a price. Only sort borrowed rows in
-        // the uncommon case where the two sequences actually differ.
-        let mut current: Vec<_> = rows().collect();
-        let mut saved: Vec<_> = self.external_inputs.iter().collect();
-        current.sort_unstable_by_key(|&p| Leaf::key(p));
-        saved.sort_unstable_by_key(|&p| Leaf::key(p));
-        current == saved
-    }
-
     /// Reissue file IDs in legacy allocation order after duplicating a
     /// subtree. The World has already rebound all entity references and
     /// copied every extension column. Only file IDs and caches remain.
@@ -372,6 +291,70 @@ impl Edit<'_> {
     }
 }
 
+impl<I, S, M: Send + Sync + 'static, P, F: metatorio_solver::IndexKey + Send + Sync + 'static>
+    ProductionFrame<I, S, M, P, F>
+{
+    fn matches(
+        &self,
+        live: read::ReadScope<'_>,
+        same_row: impl Fn(&M, read::ReadRow<'_>) -> bool,
+    ) -> bool
+    where
+        P: Leaf<Key = ExternalInputId>,
+    {
+        let (w, id) = (live.w, live.id);
+        if live.strict_source() != self.strict_source
+            || live.strict_sink() != self.strict_sink
+            || live.budgets() != self.budgets
+            || live.len() != self.mechanics.len()
+            || live.external_input_count() != self.external_inputs.len()
+            || live.target_count() != self.targets.len()
+            || live.expression_count() != self.target_expressions.len()
+        {
+            return false;
+        }
+        let target = w.reader::<FlowTarget<F>>();
+        let term = w.reader::<TargetTerm<F>>();
+        let targets = nodes::<TargetId>(w, id).map(|e| target(e).expect("committed target"));
+        targets.eq(&self.targets)
+            && nodes::<TargetExpressionId>(w, id)
+                .zip(&self.target_expressions)
+                .all(|(e, expr)| {
+                    *part::<TargetExpressionId>(w, e) == expr.id
+                        && part::<Constant>(w, e).0 == expr.constant
+                        && nodes::<TargetTermId>(w, e)
+                            .map(|t| term(t).expect("committed term"))
+                            .eq(&expr.terms)
+                })
+            && self.same_prices(live)
+            && (part::<FrozenRows<M>>(w, id).shares(&self.mechanics)
+                || self
+                    .mechanics
+                    .iter()
+                    .zip(live.rows())
+                    .all(|(m, row)| same_row(m, row)))
+    }
+
+    fn same_prices(&self, live: read::ReadScope<'_>) -> bool
+    where
+        P: Leaf<Key = ExternalInputId>,
+    {
+        let price = live.w.reader::<P>();
+        let rows = || {
+            nodes::<ExternalInputId>(live.w, live.id).map(|e| price(e).expect("committed price"))
+        };
+        if rows().eq(&self.external_inputs) {
+            return true;
+        }
+        // Visual order never sets a price. Only sort borrowed rows in
+        // the uncommon case where the two sequences actually differ.
+        let mut current: Vec<_> = rows().collect();
+        let mut saved: Vec<_> = self.external_inputs.iter().collect();
+        current.sort_unstable_by_key(|&p| Leaf::key(p));
+        saved.sort_unstable_by_key(|&p| Leaf::key(p));
+        current == saved
+    }
+}
 impl FactoryDocument {
     fn table_data(&self) -> Contents<'_, MechanicEntry, ExternalInput, DualVar> {
         Contents {
@@ -409,19 +392,19 @@ impl UniverseDocument {
 }
 
 impl read::ReadScope<'_> {
-    pub(crate) fn matches_factory(self, draft: &FactoryDocument) -> bool {
+    pub(crate) fn matches_factory(self, draft: &FactoryFrame) -> bool {
         self.w.get::<FactoryId>(self.id) == Some(&draft.id)
             && self.factory_settings() == Some(&draft.settings)
-            && draft.table_data().matches(self, |m, row| {
+            && draft.matches(self, |m, row| {
                 m.id == row.id
                     && m.enabled == row.enabled
                     && row.local() == Some(m.mechanic.components())
             })
     }
 
-    pub(crate) fn matches_universe(self, draft: &UniverseDocument) -> bool {
+    pub(crate) fn matches_universe(self, draft: &UniverseFrame) -> bool {
         self.w.get::<UniverseId>(self.id) == Some(&draft.id)
-            && draft.table_data().matches(self, |m, row| {
+            && draft.matches(self, |m, row| {
                 m.id == row.id && m.enabled == row.enabled && row.matches_located(&m.mechanic)
             })
     }
@@ -441,14 +424,6 @@ struct TableRead<'a> {
 }
 
 impl<'a> read::ReadScope<'a> {
-    pub(crate) fn numerical_factory(self) -> FactoryDocument {
-        TableRead::full(self.w, self.id).numerical_factory()
-    }
-
-    pub(crate) fn numerical_universe(self) -> UniverseDocument {
-        TableRead::full(self.w, self.id).numerical_universe()
-    }
-
     /// Only a serialization capability is returned. A partial table is
     /// not a valid solver input, import or undo checkpoint.
     pub fn document_page(self, range: std::ops::Range<usize>) -> impl serde::Serialize + 'a {
@@ -492,72 +467,60 @@ impl<'a> TableRead<'a> {
             .collect()
     }
 
-    fn mechanics<T: Node<Id = MechanicId> + Send + Sync + 'static>(
+    fn mechanics<T: Send + Sync + 'static>(
         &self,
-    ) -> crate::document::MechanicRows<T> {
-        if self.window.is_some() {
-            return self.rows().into();
-        }
-        part::<FrozenRows<T>>(self.world, self.owner).get(|| self.rows())
+        own: impl Fn(read::ReadRow<'a>) -> T,
+    ) -> MechanicRows<T> {
+        let Some(range) = &self.window else {
+            return read::frame::freeze_rows(self.world, self.owner, false, own);
+        };
+        let rows = order::<MechanicId>(self.world, self.owner);
+        rows.get(range.start..range.end.min(rows.len()))
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .map(read::row_reader(self.world))
+            .map(own)
+            .collect()
     }
     fn factory(&self) -> FactoryDocument {
         let (w, id) = (self.world, self.owner);
+        let c = part::<Constraints>(w, id);
         FactoryDocument {
             name: part::<Title>(w, id).0.clone(),
             overrides: builtin_settings()
                 .overrides(w, id)
                 .expect("factory settings"),
             inspection_settings: InspectionSettings::read(w, id),
-            ..self.numerical_factory()
-        }
-    }
-
-    fn numerical_factory(&self) -> FactoryDocument {
-        let (w, id) = (self.world, self.owner);
-        let c = part::<Constraints>(w, id);
-        FactoryDocument {
             id: *part(w, id),
-            name: String::new(),
             settings: part::<crate::document::FactorySettings>(w, id).clone(),
-            mechanics: self.mechanics(),
+            mechanics: self.mechanics(read::ReadRow::factory_entry),
             external_inputs: self.rows(),
             targets: self.rows(),
             target_expressions: self.rows(),
             strict_source: c.strict_source,
             strict_sink: c.strict_sink,
             budgets: c.budgets.clone(),
-            overrides: Default::default(),
-            inspection_settings: Default::default(),
         }
     }
 
     fn universe(&self) -> UniverseDocument {
         let (w, id) = (self.world, self.owner);
+        let c = part::<Constraints>(w, id);
         UniverseDocument {
             name: part::<Title>(w, id).0.clone(),
             overrides: builtin_settings()
                 .overrides(w, id)
                 .expect("universe settings"),
             inspection_settings: InspectionSettings::read(w, id),
-            ..self.numerical_universe()
-        }
-    }
-
-    fn numerical_universe(&self) -> UniverseDocument {
-        let (w, id) = (self.world, self.owner);
-        let c = part::<Constraints>(w, id);
-        UniverseDocument {
             id: *part(w, id),
-            mechanics: self.mechanics(),
+            mechanics: self.mechanics(read::ReadRow::universe_entry),
             external_inputs: self.rows(),
             targets: self.rows(),
             target_expressions: self.rows(),
             strict_source: c.strict_source,
             strict_sink: c.strict_sink,
             budgets: c.budgets.clone(),
-            name: String::new(),
-            overrides: Default::default(),
-            inspection_settings: Default::default(),
         }
     }
 }

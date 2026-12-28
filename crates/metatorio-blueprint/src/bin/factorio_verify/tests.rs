@@ -36,7 +36,7 @@ fn solved_layout_uses_the_selected_table_access_and_surface() {
         };
         assert!((*cost - 14.).abs() < 1e-8);
         let snapshot = &solved.snapshot;
-        assert_eq!(snapshot.factory_doc.id, FactoryId(12));
+        assert_eq!(snapshot.frame().id, FactoryId(12));
         assert!(snapshot.has_cached_accessibility());
         assert_eq!(snapshot.project, ProjectId(8));
         assert_eq!(snapshot.resolved_context_id, "survey");
@@ -2389,7 +2389,7 @@ fn demand_using(
     rt.install_context("demo".into(), store.clone());
     let solved = solve_case(&mut rt, cfg).unwrap();
     let bp = metatorio_blueprint::dense::build_with_budget(
-        &solved.snapshot.factory_doc,
+        solved.snapshot.frame(),
         &solved.result.status,
         &solved.snapshot.store,
         ports,

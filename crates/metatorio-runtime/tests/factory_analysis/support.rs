@@ -529,21 +529,26 @@ fn an_axis_can_measure_a_real_remote_source_before_any_budget_has_been_saved() {
 }
 
 #[cfg(feature = "highs")]
+fn lock_remote(project: &mut ProjectDocument) {
+    project.settings.all_accessible = false;
+    project.settings.milestones = [
+        (Accessible::Tech("survey".into()), false),
+        (Accessible::Item("plate".into()), true),
+        (Accessible::Entity("assembler".into()), true),
+        (Accessible::Recipe("smelt".into()), true),
+    ]
+    .into_iter()
+    .map(|(node, unlocked)| document::Milestone { node, unlocked })
+    .collect();
+}
+
+#[cfg(feature = "highs")]
 #[test]
 fn measuring_a_supply_never_unlocks_a_planet_or_creates_a_nonexistent_source() {
     for locked in [false, true] {
         let mut rt = setup(LpSolver::default(), false, false, |project| {
             let metric = if locked {
-                project.settings.all_accessible = false;
-                project.settings.milestones = [
-                    (Accessible::Tech("survey".into()), false),
-                    (Accessible::Item("plate".into()), true),
-                    (Accessible::Entity("assembler".into()), true),
-                    (Accessible::Recipe("smelt".into()), true),
-                ]
-                .into_iter()
-                .map(|(node, unlocked)| document::Milestone { node, unlocked })
-                .collect();
+                lock_remote(project);
                 resource_metric(false)
             } else {
                 Indicator::Supply(Resource {
@@ -560,6 +565,87 @@ fn measuring_a_supply_never_unlocks_a_planet_or_creates_a_nonexistent_source() {
         assert_untouched(&rt, &before);
         assert_eq!(rt.state().revision, revision);
     }
+}
+
+// A disabled card still declares a site. The budget alone cannot make that
+// site available. The plan must predict what its *published* rows declare.
+#[cfg(feature = "highs")]
+fn locked_site(preserve: bool, linear: bool) -> Runtime {
+    setup(LpSolver::Highs, preserve, false, |project| {
+        lock_remote(project);
+        let u = &mut project.universes[0];
+        for (site, enabled, key) in [("nauvis", true, 87), ("remote", false, 88)] {
+            u.mechanics.push(UniverseMechanicEntry {
+                id: MechanicId(key),
+                enabled,
+                mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
+                    location: Location::planet(site),
+                    mechanic: recipe("smelt"),
+                }),
+            });
+        }
+        u.budgets = vec![budget(resource_metric(linear))];
+    })
+}
+
+#[cfg(feature = "highs")]
+fn check_locked_site_plan(mode: PlanMode) {
+    for preserve in [false, true] {
+        for linear in [false, true] {
+            let mut rt = locked_site(preserve, linear);
+            mode.install(&mut rt);
+            let before = rt.state().read_snapshot();
+            let manual = rt.solve_universe(PROJECT, UNIVERSE).unwrap();
+            let UniverseSolveStatus::Solved { cost, .. } = manual.status else {
+                panic!("{manual:?}")
+            };
+            close(cost, 1.);
+            close(manual.report.budgets[0].value, 0.);
+            let planned = rt.auto_plan_universe(PROJECT, UNIVERSE);
+            if !preserve {
+                let error = planned.unwrap_err();
+                assert!(error.to_string().contains("外部供给列"), "{error}");
+                assert_untouched(&rt, &before);
+                continue;
+            }
+            let result = planned.unwrap();
+            let UniverseSolveStatus::Solved { cost: actual, .. } = result.status else {
+                panic!("{result:?}")
+            };
+            close(actual, cost);
+            close(result.report.budgets[0].value, 0.);
+            let after = rt.state().read_snapshot();
+            let rows = located_rows(&after);
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows.row_entity(1), located_rows(&before).row_entity(1));
+            assert!(!rows.row(1).enabled);
+        }
+    }
+}
+
+#[cfg(feature = "highs")]
+#[test]
+fn optimized_plan_tracks_disabled_locked_site() {
+    check_locked_site_plan(PlanMode::Optimized);
+}
+
+#[cfg(feature = "highs")]
+#[test]
+fn physical_plan_tracks_disabled_locked_site() {
+    check_locked_site_plan(PlanMode::Physical);
+}
+
+#[cfg(feature = "highs")]
+#[test]
+fn candidate_prices_track_disabled_locked_site() {
+    let rt = locked_site(true, true);
+    let before = rt.state().read_snapshot();
+    let run = start(&rt, UNIVERSE.into(), true, AnalysisQuery::RecipeLoss);
+    let AnalysisResult::RecipeLoss(prices) = &run.report().result else {
+        panic!()
+    };
+    close(prices.cost, 1.);
+    assert_untouched(&rt, &before);
 }
 
 #[cfg(feature = "highs")]

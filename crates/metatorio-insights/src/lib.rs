@@ -171,13 +171,11 @@ impl Inspectors {
         run.inspect_points(|snapshot, candidates, point| {
             let (scope, revision, store) = match snapshot {
                 AnalysisSnapshot::Factory(f) => {
-                    (AnalysisScope::Factory(f.factory), f.revision, &f.store)
+                    (AnalysisScope::Factory(f.frame().id), f.revision, &f.store)
                 }
-                AnalysisSnapshot::Universe(u) => (
-                    AnalysisScope::Universe(u.universe_doc.id),
-                    u.revision,
-                    &u.store,
-                ),
+                AnalysisSnapshot::Universe(u) => {
+                    (AnalysisScope::Universe(u.frame().id), u.revision, &u.store)
+                }
             };
             // A run has one immutable source for all frontier points.
             if !checked {

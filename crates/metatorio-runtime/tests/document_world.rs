@@ -715,9 +715,13 @@ fn mixed_history_branches_keep_the_world_and_read_model_identical() {
         for (i, saved) in exported.universes[0].mechanics.iter().enumerate() {
             assert_eq!(&located.universe_entry(i).unwrap(), saved, "step {step}");
         }
+        let restored = RuntimeState::new(current.export_document()).unwrap();
         for target in [HERE, THERE] {
             let resolved = s.resolved_settings(P, Some(target)).unwrap();
-            assert_eq!(resolved, exported.resolved_settings(target).unwrap());
+            assert_eq!(
+                resolved,
+                restored.resolved_settings(P, Some(target)).unwrap()
+            );
             assert_eq!(
                 s.setting::<QualityLimit>(P, Some(target)).unwrap(),
                 &resolved.settings.quality_limit

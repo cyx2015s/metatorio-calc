@@ -65,8 +65,9 @@ fn sunny() -> FactoryDocument {
 fn aging_uses_stock_lifetime_and_actual_capacity_not_an_invented_recipe() {
     let (store, ports) = &*DATA;
     let f = aging();
-    let (game, solved) = solve(&f);
-    let src = ProductionDemand::extract(&f, &solved.status, store, ports, &game).unwrap();
+    let (game, solved, snapshot) = solve(&f);
+    let src =
+        ProductionDemand::extract(snapshot.frame(), &solved.status, store, ports, &game).unwrap();
     // 60 s × 2.5 legendary × 50/s, no hardcoded chest stack or duration.
     let [row] = src.rows() else { panic!() };
     assert!((row.sol.amount - 7500.).abs() < 1e-8, "{row:?}");
@@ -152,8 +153,9 @@ impl Planner for WoodenColumn {
 fn explicit_choice_never_falls_back_or_invents_capacity() {
     let (store, ports) = &*DATA;
     let f = aging();
-    let (game, solved) = solve(&f);
-    let src = ProductionDemand::extract(&f, &solved.status, store, ports, &game).unwrap();
+    let (game, solved, snapshot) = solve(&f);
+    let src =
+        ProductionDemand::extract(snapshot.frame(), &solved.status, store, ports, &game).unwrap();
     let mut planners = standard_planners();
     let opts = LayoutOptions::default();
     let wood = Some("example.wood");
@@ -191,8 +193,9 @@ fn explicit_choice_never_falls_back_or_invents_capacity() {
 fn solar_is_a_complete_electrical_layout_and_needs_its_night_storage() {
     let (store, ports) = &*DATA;
     let f = sunny();
-    let (game, solved) = solve(&f);
-    let d = ProductionDemand::extract(&f, &solved.status, store, ports, &game).unwrap();
+    let (game, solved, snapshot) = solve(&f);
+    let d =
+        ProductionDemand::extract(snapshot.frame(), &solved.status, store, ports, &game).unwrap();
     let row = &d.rows()[0];
     let Mechanic::Solar(s) = row.mechanic else {
         panic!()
@@ -242,8 +245,9 @@ fn a_purchase_can_cover_part_of_an_electricity_goal_without_inventing_more_panel
         max: Some(0.381),
         ..floor(source(DualVar::Electricity), 0.381)
     });
-    let (game, solved) = solve(&f);
-    let d = ProductionDemand::extract(&f, &solved.status, store, ports, &game).unwrap();
+    let (game, solved, snapshot) = solve(&f);
+    let d =
+        ProductionDemand::extract(snapshot.frame(), &solved.status, store, ports, &game).unwrap();
     let opts = LayoutOptions::default();
     let generated = build_with_planners(&d, &opts, &standard_planners(), None).unwrap();
     let grid = generated
@@ -296,8 +300,9 @@ fn storage_capacity_alone_does_not_prove_the_peak_discharge_rate() {
     let store = metatorio_data::store::PrototypeStore::load(&raw).unwrap();
     let ports = crate::FluidPortRegistry::from_raw_dump(&raw);
     let f = sunny();
-    let (game, solved) = solve_using(&f, &store);
-    let site = ProductionDemand::extract(&f, &solved.status, &store, &ports, &game).unwrap();
+    let (game, solved, snapshot) = solve_using(&f, &store);
+    let site =
+        ProductionDemand::extract(snapshot.frame(), &solved.status, &store, &ports, &game).unwrap();
     let bp =
         build_with_planners(&site, &LayoutOptions::default(), &standard_planners(), None).unwrap();
     assert!(bp.verification.routing_passed());
@@ -311,10 +316,59 @@ fn storage_capacity_alone_does_not_prove_the_peak_discharge_rate() {
 }
 
 #[test]
+fn snapshot_carries_the_label_separately_and_rejects_a_mismatched_solve() {
+    let (_, ports) = &*DATA;
+    let mut input = sunny();
+    input.name = "独立供电区".into();
+    // An old disabled row can share an ID with the activated installation.
+    // Keep it in World order, but never use its configuration for this solve.
+    let origin = input.mechanics[0].id;
+    input.mechanics.insert(
+        0,
+        MechanicEntry {
+            id: origin,
+            enabled: false,
+            ..Default::default()
+        },
+    );
+    let (game, solved, snapshot) = solve(&input);
+    let demand = ProductionDemand::from_snapshot(&snapshot, &solved, ports, &game).unwrap();
+    assert!(std::ptr::eq(demand.factory(), snapshot.frame()));
+    let [inactive, solar] = snapshot.frame().mechanics.as_slice() else {
+        panic!()
+    };
+    assert!(!inactive.enabled && solar.enabled && inactive.id == solar.id);
+    let [row] = demand.rows() else { panic!() };
+    assert!(std::ptr::eq(row.mechanic, &solar.mechanic));
+    assert_eq!(
+        demand
+            .production_plan(&LayoutOptions::default())
+            .unwrap()
+            .name,
+        input.name
+    );
+    let reject = |mismatch: SolveResult| {
+        assert!(ProductionDemand::from_snapshot(&snapshot, &mismatch, ports, &game).is_err());
+    };
+    let mut other = solved.clone();
+    other.project = ProjectId(24);
+    reject(other);
+    let mut other = solved.clone();
+    other.revision += 1;
+    reject(other);
+    let mut other = solved.clone();
+    other.report.context_generation = Some(snapshot.context_generation.wrapping_add(1));
+    reject(other);
+    let mut other = solved;
+    other.report.accessibility_epoch = snapshot.accessibility_epoch.wrapping_add(1);
+    reject(other);
+}
+
+#[test]
 fn every_placement_has_one_real_active_origin() {
     let (store, ports) = &*DATA;
-    let mut f = sunny();
-    let (game, solved) = solve(&f);
+    let (game, solved, snapshot) = solve(&sunny());
+    let mut f = snapshot.frame().clone();
     let idle = MechanicEntry {
         enabled: false,
         ..f.mechanics[0].clone()
@@ -372,8 +426,9 @@ fn disjoint_offsite_steam_supplies_never_become_a_gear_factory_pipe() {
         f.budgets
             .push(floor(Indicator::Machine(id(machine)), 0.001));
     }
-    let (game, solved) = solve(&f);
-    let d = ProductionDemand::extract(&f, &solved.status, store, ports, &game).unwrap();
+    let (game, solved, snapshot) = solve(&f);
+    let d =
+        ProductionDemand::extract(snapshot.frame(), &solved.status, store, ports, &game).unwrap();
     let plan = d.material_plan(&LayoutOptions::default()).unwrap();
     assert!(plan.external_fluids.is_empty() && plan.fluid_temperatures.is_empty());
     assert_eq!(plan.offsite.len(), 2);
@@ -407,8 +462,9 @@ fn a_virtual_temperature_drop_is_not_a_pipe_or_a_heat_engine() {
         flow: heat.clone(),
         amount: 2_010_000.,
     });
-    let (game, solved) = solve(&f);
-    let demand = ProductionDemand::extract(&f, &solved.status, store, ports, &game).unwrap();
+    let (game, solved, snapshot) = solve(&f);
+    let demand =
+        ProductionDemand::extract(snapshot.frame(), &solved.status, store, ports, &game).unwrap();
     for (key, rate) in [(fluid("steam", 500), -30.), (heat, 2_010_000.)] {
         let b = demand.balances().iter().find(|b| b.flow == key).unwrap();
         assert!((b.amount - rate).abs() < 1e-7, "{b:?}");
@@ -463,8 +519,8 @@ fn a_grade_with_zero_net_flow_keeps_both_transfers_and_neither_is_a_pipe() {
             amount: 2_010_000.,
         },
     ]);
-    let (game, solved) = solve(&f);
-    let demand = ProductionDemand::from_result(&f, &solved, store, ports, &game).unwrap();
+    let (game, solved, snapshot) = solve(&f);
+    let demand = ProductionDemand::from_snapshot(&snapshot, &solved, ports, &game).unwrap();
     let cut = demand.boundary([MechanicId(5)]).unwrap();
     let edges = cut.transfers.as_ref().unwrap();
     assert_eq!(edges.len(), 3);
@@ -484,7 +540,8 @@ fn a_grade_with_zero_net_flow_keeps_both_transfers_and_neither_is_a_pipe() {
         .unwrap();
     assert_eq!((mid.input, mid.output, mid.offsite), (0., 0., 0.));
     assert!(mid.solved.is_some_and(|v| v.abs() < 1e-8));
-    let original = ProductionDemand::extract(&f, &solved.status, store, ports, &game).unwrap();
+    let original =
+        ProductionDemand::extract(snapshot.frame(), &solved.status, store, ports, &game).unwrap();
     assert!(original.transfers().is_none());
     assert_eq!(original.boundary([MechanicId(5)]).unwrap().flows, cut.flows);
     assert_eq!(demand.boundary([]).unwrap().transfers, cut.transfers);
@@ -492,7 +549,7 @@ fn a_grade_with_zero_net_flow_keeps_both_transfers_and_neither_is_a_pipe() {
     // Do not let the aggregate heat difference mask an incorrect quantity
     // at an intermediate grade or an edge borrowed from another location.
     let invalid = |result: &SolveResult| {
-        ProductionDemand::from_result(&f, result, store, ports, &game).is_err()
+        ProductionDemand::from_snapshot(&snapshot, result, ports, &game).is_err()
     };
     let i = edges
         .iter()
@@ -529,7 +586,7 @@ fn a_grade_with_zero_net_flow_keeps_both_transfers_and_neither_is_a_pipe() {
 
 #[test]
 fn a_narrow_inlet_widening_is_not_a_cooler() {
-    let (store, ports) = &*DATA;
+    let (_, ports) = &*DATA;
     let mut f = site(steam("steam-engine", 165), DualVar::Electricity, 900_000.);
     f.external_inputs.push(ExternalInput {
         id: ExternalInputId(6),
@@ -544,8 +601,8 @@ fn a_narrow_inlet_widening_is_not_a_cooler() {
         },
         amount: 2.,
     });
-    let (game, solved) = solve(&f);
-    let demand = ProductionDemand::from_result(&f, &solved, store, ports, &game).unwrap();
+    let (game, solved, snapshot) = solve(&f);
+    let demand = ProductionDemand::from_snapshot(&snapshot, &solved, ports, &game).unwrap();
     let Some([t]) = demand.transfers() else {
         panic!("{:?}", demand.transfers())
     };
@@ -622,10 +679,11 @@ fn physical_steam_and_a_heat_goal_share_one_conversion_without_a_phantom_inlet()
         max: Some(5.),
         ..floor(source(fluid("steam", 165)), 5.)
     });
-    let (game, solved) = solve_using(&f, &store);
-    let d = ProductionDemand::extract(&f, &solved.status, &store, &ports, &game).unwrap();
+    let (game, solved, snapshot) = solve_using(&f, &store);
+    let d =
+        ProductionDemand::extract(snapshot.frame(), &solved.status, &store, &ports, &game).unwrap();
     let site = d.boundary([f.mechanics[0].id]).unwrap();
-    let full = ProductionDemand::from_result(&f, &solved, &store, &ports, &game).unwrap();
+    let full = ProductionDemand::from_snapshot(&snapshot, &solved, &ports, &game).unwrap();
     let full_site = full.boundary([f.mechanics[0].id]).unwrap();
     assert_eq!(full_site.flows, site.flows);
     assert_eq!(full_site.fuel_assignments, site.fuel_assignments);
@@ -641,7 +699,7 @@ fn physical_steam_and_a_heat_goal_share_one_conversion_without_a_phantom_inlet()
     let steam = site.flows.iter().find(|r| r.flow == load.fuel).unwrap();
     assert!((steam.input - 4.).abs() < 1e-9 && (steam.offsite + 1.).abs() < 1e-9);
     let plan = production_plan(
-        &f,
+        snapshot.frame(),
         &solved.status,
         &store,
         &ports,
@@ -663,7 +721,7 @@ fn physical_steam_and_a_heat_goal_share_one_conversion_without_a_phantom_inlet()
         .find(|r| r.mechanic == MechanicId(6))
         .unwrap()
         .amount -= 2.;
-    let error = ProductionDemand::extract(&f, &stale, &store, &ports, &game)
+    let error = ProductionDemand::extract(snapshot.frame(), &stale, &store, &ports, &game)
         .err()
         .unwrap();
     assert!(error.to_string().contains("转换量"), "{error}");
@@ -689,9 +747,10 @@ fn two_uses_of_one_fluid_have_independent_handoffs_until_physically_joined() {
         .push(floor(Indicator::Machine(id("steam-engine")), 0.5));
     f.budgets
         .push(floor(Indicator::Machine(id("steam-turbine")), 0.05));
-    let (game, solved) = solve(&f);
+    let (game, solved, snapshot) = solve(&f);
     let opts = LayoutOptions::default();
-    let bp = build_factory_blueprint(&f, &solved.status, store, ports, &game, &opts).unwrap();
+    let bp = build_factory_blueprint(snapshot.frame(), &solved.status, store, ports, &game, &opts)
+        .unwrap();
     assert_eq!(bp.planner.id, "factorio.fluid-power");
     assert!(bp.verification.routing_passed(), "{:?}", bp.verification);
     assert!(!bp.covers_all_activities());
@@ -773,9 +832,10 @@ fn facing_boxes_carry_one_boiler_and_two_engines_without_a_recipe() {
             penalty: 1.,
         });
     }
-    let (game, solved) = solve(&f);
+    let (game, solved, snapshot) = solve(&f);
     let opts = LayoutOptions::default();
-    let bp = build_factory_blueprint(&f, &solved.status, store, ports, &game, &opts).unwrap();
+    let bp = build_factory_blueprint(snapshot.frame(), &solved.status, store, ports, &game, &opts)
+        .unwrap();
     assert_eq!(bp.planner.id, "factorio.fluid-power");
     assert!(bp.plan.branches.is_empty());
     assert!(bp.verification.routing_passed());
@@ -867,8 +927,9 @@ impl Planner for SharedStock {
 fn equipment_capacity_and_user_limits_do_not_require_a_specific_rounding_strategy() {
     let (store, ports) = &*DATA;
     let f = aging();
-    let (game, solved) = solve(&f);
-    let src = ProductionDemand::extract(&f, &solved.status, store, ports, &game).unwrap();
+    let (game, solved, snapshot) = solve(&f);
+    let src =
+        ProductionDemand::extract(snapshot.frame(), &solved.status, store, ports, &game).unwrap();
     let build = |loads: &[f64], extra| {
         let mut opts = LayoutOptions::default();
         opts.search.max_extra_machines = extra;
@@ -905,8 +966,9 @@ fn closed_electric_balance_keeps_offsite_solar_and_storage_obligations() {
     f.strict_sink = true;
     f.external_inputs.pop();
     f.mechanics.push(sunny().mechanics[0].clone());
-    let (game, solved) = solve(&f);
-    let site = ProductionDemand::extract(&f, &solved.status, store, ports, &game).unwrap();
+    let (game, solved, snapshot) = solve(&f);
+    let site =
+        ProductionDemand::extract(snapshot.frame(), &solved.status, store, ports, &game).unwrap();
     let boundary = site.boundary([f.mechanics[0].id]).unwrap();
     assert_eq!(boundary.offsite, [MechanicId(5)]);
     let electricity = boundary
@@ -954,7 +1016,7 @@ fn closed_electric_balance_keeps_offsite_solar_and_storage_obligations() {
         recipe: id("iron-gear-wheel"),
         amount: 0.2,
     };
-    let original = super::super::SolvedLoads::new(&f, &solved.status, site.context());
+    let original = super::super::SolvedLoads::new(snapshot.frame(), &solved.status, site.context());
     assert!(
         material
             .check_loads(&site, &original, &[delta])
@@ -1002,9 +1064,11 @@ fn one_fuel_converter_can_serve_a_device_and_an_independent_energy_obligation() 
             f.budgets[0].min = Some(0.35);
             f.budgets[0].max = Some(0.35);
         }
-        let (game, solved) = solve(&f);
+        let (game, solved, snapshot) = solve(&f);
         let opts = LayoutOptions::default();
-        let bp = build_factory_blueprint(&f, &solved.status, store, ports, &game, &opts).unwrap();
+        let bp =
+            build_factory_blueprint(snapshot.frame(), &solved.status, store, ports, &game, &opts)
+                .unwrap();
         assert_eq!(bp.boundary.onsite, [MechanicId(5)]);
         let [assignment] = bp.boundary.fuel_assignments.as_slice() else {
             panic!()
@@ -1084,9 +1148,10 @@ fn local_boiler_receives_the_sum_of_purchased_and_terrain_water() {
         max: Some(2.),
         ..floor(source(fluid("water", 15)), 2.)
     });
-    let (game, solved) = solve(&f);
+    let (game, solved, snapshot) = solve(&f);
     let opts = LayoutOptions::default();
-    let bp = build_factory_blueprint(&f, &solved.status, store, ports, &game, &opts).unwrap();
+    let bp = build_factory_blueprint(snapshot.frame(), &solved.status, store, ports, &game, &opts)
+        .unwrap();
     assert_eq!(bp.boundary.offsite, [MechanicId(6)]);
     assert!(bp.blueprint.description.as_ref().unwrap().contains("场外"));
     let w = bp
@@ -1113,8 +1178,7 @@ fn local_boiler_receives_the_sum_of_purchased_and_terrain_water() {
 #[test]
 fn an_offsite_boiler_does_not_multiply_the_chemical_plants_water_or_delivery_ports() {
     let (store, ports) = &*DATA;
-    let (mut f, _) = scenario("chemical-plant", &[("sulfur", 1.)]);
-    f.id = FactoryId(2);
+    let mut f = fixture("chemical-plant", "sulfur");
     f.strict_sink = true;
     f.strict_source = true;
     f.targets.push(FlowTarget {
@@ -1165,10 +1229,11 @@ fn an_offsite_boiler_does_not_multiply_the_chemical_plants_water_or_delivery_por
         max: Some(2.),
         ..floor(source(fluid("water", 15)), 2.)
     });
-    let (game, solved) = solve(&f);
-    let site = ProductionDemand::extract(&f, &solved.status, store, ports, &game).unwrap();
+    let (game, solved, snapshot) = solve(&f);
+    let site =
+        ProductionDemand::extract(snapshot.frame(), &solved.status, store, ports, &game).unwrap();
     let plan = production_plan(
-        &f,
+        snapshot.frame(),
         &solved.status,
         store,
         ports,
@@ -1224,9 +1289,9 @@ fn purchased_part_of_a_target_is_not_throughput_of_a_local_machine() {
         max: Some(1.),
         ..floor(source(gear.clone()), 1.)
     });
-    let (game, solved) = solve(&f);
+    let (game, solved, snapshot) = solve(&f);
     let plan = production_plan(
-        &f,
+        snapshot.frame(),
         &solved.status,
         store,
         ports,
@@ -1256,7 +1321,8 @@ fn purchased_part_of_a_target_is_not_throughput_of_a_local_machine() {
 
     // The zero-trial packer used to demand the full 3.4/s as a local
     // production goal after the physical cut had already assigned 2.4/s.
-    let site = ProductionDemand::extract(&f, &solved.status, store, ports, &game).unwrap();
+    let site =
+        ProductionDemand::extract(snapshot.frame(), &solved.status, store, ports, &game).unwrap();
     let mut opts = LayoutOptions::default();
     opts.search.placement_trials = 0;
     let built =
@@ -1311,8 +1377,9 @@ fn compact_and_panel_sites_use_opposite_sides_of_the_same_electric_cut() {
     f.strict_sink = true;
     f.external_inputs.pop();
     f.mechanics.push(sunny().mechanics[0].clone());
-    let (game, solved) = solve(&f);
-    let site = ProductionDemand::extract(&f, &solved.status, store, ports, &game).unwrap();
+    let (game, solved, snapshot) = solve(&f);
+    let site =
+        ProductionDemand::extract(snapshot.frame(), &solved.status, store, ports, &game).unwrap();
     let mut opts = LayoutOptions::default();
     opts.search.placement_trials = 0;
     let run = |id| build_with_planners(&site, &opts, &standard_planners(), Some(id)).unwrap();
@@ -1401,8 +1468,9 @@ fn a_late_coverage_claim_cannot_overload_or_reassign_a_receiver() {
     };
     let (store, ports) = &*DATA;
     let f = accelerated_gears();
-    let (game, solved) = solve(&f);
-    let site = ProductionDemand::extract(&f, &solved.status, store, ports, &game).unwrap();
+    let (game, solved, snapshot) = solve(&f);
+    let site =
+        ProductionDemand::extract(snapshot.frame(), &solved.status, store, ports, &game).unwrap();
     let mut plan = site.material_plan(&LayoutOptions::default()).unwrap();
     let original = plan.branches[0].exact_machines;
     let mut layout = crate::LayoutReport::default();
@@ -1446,7 +1514,7 @@ fn a_late_coverage_claim_cannot_overload_or_reassign_a_receiver() {
     let fixed = metatorio_core::expand::RecipeTerms::new(r, &site.context())
         .unwrap()
         .fixed_watts;
-    let (_, alt) = solve(&alternative);
+    let (_, alt, _) = solve(&alternative);
     let SolveStatus::Solved { flows, .. } = &alt.status else {
         panic!()
     };
@@ -1529,7 +1597,7 @@ fn a_late_coverage_claim_cannot_overload_or_reassign_a_receiver() {
 fn a_recipe_site_exposes_integer_idle_power_separately_from_its_material_witness() {
     let (store, ports) = &*DATA;
     let mut f = gears();
-    let (_, initial) = solve(&f);
+    let (_, initial, _) = solve(&f);
     let SolveStatus::Solved { flows, .. } = &initial.status else {
         panic!()
     };
@@ -1544,8 +1612,9 @@ fn a_recipe_site_exposes_integer_idle_power_separately_from_its_material_witness
         max: Some(watts),
         penalty: None,
     });
-    let (game, solved) = solve(&f);
-    let site = ProductionDemand::extract(&f, &solved.status, store, ports, &game).unwrap();
+    let (game, solved, snapshot) = solve(&f);
+    let site =
+        ProductionDemand::extract(snapshot.frame(), &solved.status, store, ports, &game).unwrap();
     let mut opts = LayoutOptions::default();
     opts.search.placement_trials = 0;
     let built =
@@ -1590,8 +1659,9 @@ fn a_recipe_site_exposes_integer_idle_power_separately_from_its_material_witness
 fn stale_equipment_sources_and_direct_goals_cannot_invent_grid_or_purchases() {
     let (store, ports) = &*DATA;
     let f = gears();
-    let (game, solved) = solve(&f);
-    let err = |f: &FactoryDocument| {
+    let (game, solved, snapshot) = solve(&f);
+    let f = snapshot.frame();
+    let err = |f: &FactoryFrame| {
         ProductionDemand::extract(f, &solved.status, store, ports, &game)
             .err()
             .expect("a stale input must be rejected")
@@ -1621,7 +1691,7 @@ fn stale_equipment_sources_and_direct_goals_cannot_invent_grid_or_purchases() {
     changed.external_inputs.remove(0);
     assert!(ProductionDemand::extract(&changed, &solved.status, store, ports, &game).is_ok());
     // A missing input can also be implicit when the user chose loose mode.
-    changed = f;
+    changed = f.clone();
     changed.strict_source = false;
     changed.external_inputs.clear();
     assert!(ProductionDemand::extract(&changed, &solved.status, store, ports, &game).is_ok());

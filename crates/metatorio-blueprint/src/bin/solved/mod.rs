@@ -1,8 +1,6 @@
 //! One layout input for a scenario, taken after the optional plan writeback.
 //! Each scenario keeps its own Runtime and solver session.
-use metatorio_blueprint::{
-    FluidPortRegistry, GeneratedBlueprint, LayoutOptions, build_factory_blueprint,
-};
+use metatorio_blueprint::{FluidPortRegistry, GeneratedBlueprint, LayoutOptions, ProductionDemand};
 use metatorio_core::GameState;
 use metatorio_runtime::{
     FactoryId, ProjectId, Runtime, RuntimeError, SolveResult, SolveSnapshot, solve::FixedSnapshot,
@@ -42,13 +40,8 @@ impl SolvedFactory {
         ports: &FluidPortRegistry,
         options: &LayoutOptions,
     ) -> Result<GeneratedBlueprint, String> {
-        build_factory_blueprint(
-            &self.snapshot.factory_doc,
-            &self.result.status,
-            &self.snapshot.store,
-            ports,
-            &self.game,
-            options,
-        )
+        ProductionDemand::from_snapshot(&self.snapshot, &self.result, ports, &self.game)
+            .map_err(|e| e.to_string())?
+            .build(options)
     }
 }

@@ -1,5 +1,5 @@
 //! Recover physical inputs, products, catalysts and external flows
-//! from the solved document. Counts and allocations stay independent
+//! from the solved frame. Counts and allocations stay independent
 //! of any particular placement or routing strategy.
 mod absorption;
 pub use absorption::Absorption;
@@ -23,8 +23,7 @@ pub use metatorio_runtime::beacon_strategy::entity_footprint as entity_tile_foot
 use metatorio_runtime::beacon_strategy::{
     BeaconRow, ResolvedBeaconGeometry, effective_beacon_module_slots,
 };
-use metatorio_runtime::document::FactoryDocument;
-use metatorio_runtime::solve::SolveStatus;
+use metatorio_runtime::solve::{FactoryFrame, SolveStatus};
 use serde::{Deserialize, Serialize};
 
 use crate::{ProductionDemand, fluid_ports::FluidPortRegistry};
@@ -264,10 +263,10 @@ pub(crate) fn scaled_branch(b: &BranchSpec, share: f64, machine_count: usize) ->
     part
 }
 
-/// Check the document before choosing a layout engine. A sparse solution
+/// Check the frame before choosing a layout engine. A sparse solution
 /// omits idle rows, and a failed packing strategy can trigger a fallback.
 pub(crate) fn check_profile_recipes(
-    factory: &FactoryDocument,
+    factory: &FactoryFrame,
     store: &PrototypeStore,
     ports: &FluidPortRegistry,
 ) -> Result<(), ExtractError> {
@@ -281,28 +280,38 @@ pub(crate) fn check_profile_recipes(
 /// Return the solved production rows before physical partitioning. This
 /// is also useful when the router cannot make a complete blueprint.
 pub fn production_plan(
-    factory: &FactoryDocument,
+    factory: &FactoryFrame,
     status: &SolveStatus,
     store: &PrototypeStore,
     proto_meta: &FluidPortRegistry,
     game: &GameState,
     options: &crate::LayoutOptions,
 ) -> Result<FactoryPlan, ExtractError> {
-    let demand = ProductionDemand::extract(factory, status, store, proto_meta, game)?;
-    let mut plan = if !demand
-        .activities()
-        .any(|row| matches!(row.mechanic, Mechanic::Recipe(_)))
-    {
-        demand.equipment_plan(proto_meta.output_container())?
-    } else {
-        demand.material_plan(options)?
-    };
-    plan.record_utilities(&demand, None);
-    let loads = SolvedLoads::new(factory, status, Context::new(store, game));
-    if let Err(reason) = plan.check_loads(&demand, &loads, &[]) {
-        plan.unverified_production.push(reason);
+    ProductionDemand::extract(factory, status, store, proto_meta, game)?.production_plan(options)
+}
+
+impl ProductionDemand<'_> {
+    /// Recover the physical rows once, keeping the same witnesses and
+    /// boundaries if layout search is requested afterwards.
+    pub fn production_plan(
+        &self,
+        options: &crate::LayoutOptions,
+    ) -> Result<FactoryPlan, ExtractError> {
+        let mut plan = if !self
+            .activities()
+            .any(|row| matches!(row.mechanic, Mechanic::Recipe(_)))
+        {
+            self.equipment_plan(self.registry.output_container())?
+        } else {
+            self.material_plan(options)?
+        };
+        plan.record_utilities(self, None);
+        let loads = SolvedLoads::new(self.factory, self.status, self.context());
+        if let Err(reason) = plan.check_loads(self, &loads, &[]) {
+            plan.unverified_production.push(reason);
+        }
+        Ok(plan)
     }
-    Ok(plan)
 }
 
 pub(crate) struct Extracted {
@@ -315,7 +324,7 @@ pub(crate) struct Extracted {
 
 #[cfg(test)]
 pub(crate) fn unsplit_plan(
-    factory: &FactoryDocument,
+    factory: &FactoryFrame,
     status: &SolveStatus,
     store: &PrototypeStore,
     proto_meta: &FluidPortRegistry,
@@ -575,7 +584,7 @@ pub(crate) fn material_plan(
     }
 
     let plan = FactoryPlan {
-        name: factory.name.clone(),
+        name: demand.label().to_owned(),
         profile_id: store.profile_id(),
         unverified_production: routing.notes,
         branches,
@@ -1031,21 +1040,17 @@ pub(crate) fn check_module_requests<'a>(
 /// Reconstruct gross recipe ports and allocate actual item fuel before
 /// choosing an engine. Net LP flows alone erase catalyst circulation.
 pub(crate) fn physical_rows<'a>(
-    factory: &'a FactoryDocument,
+    factory: &'a FactoryFrame,
     mechanics: &'a [metatorio_runtime::solve::MechanicSolution],
     balances: &[metatorio_runtime::solve::FlowBalance],
     ctx: &Context<'_>,
     ports: &FluidPortRegistry,
 ) -> Result<PhysicalRows<'a>, ExtractError> {
-    let mut entry_by_id = BTreeMap::new();
-    for entry in factory.mechanics.iter().filter(|e| e.enabled) {
-        if entry_by_id.insert(entry.id, &entry.mechanic).is_some() {
-            return Err(ExtractError::Fuel(format!(
-                "已启用的机制 #{} 重复，无法确定对应的物理负载",
-                entry.id.0
-            )));
-        }
-    }
+    // Resolve identities like the LP and its workload audit. Walk the
+    // solution, not the lookup table, to preserve attribution order.
+    let entry_by_id = factory
+        .enabled_by_id()
+        .map_err(|error| ExtractError::Fuel(error.to_string()))?;
 
     // The solution lists real rows. Restore material fuel inputs and
     // spent items without creating equipment for transfer edges.

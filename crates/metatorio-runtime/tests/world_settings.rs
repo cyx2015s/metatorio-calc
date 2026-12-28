@@ -84,8 +84,13 @@ fn native_and_generated_controls_use_the_same_actions_and_backend_fields() {
                 .unwrap();
             assert_eq!((toggle.read)(&effective), on);
             // The portable layer must still resolve to the same settings.
-            let exported = r.state().read_snapshot().export_project(p).unwrap();
-            assert_eq!(exported.resolved_settings(target).unwrap(), effective);
+            let restored =
+                metatorio_runtime::RuntimeState::new(r.state().read_snapshot().export_document())
+                    .unwrap();
+            assert_eq!(
+                restored.resolved_settings(p, Some(target)).unwrap(),
+                effective
+            );
         }
     }
 }
@@ -216,6 +221,18 @@ fn a_real_link_follows_only_its_parent_and_preserves_local_null_false_and_empty(
     let mut world = World::default();
     let (p, f, u) = (world.spawn(), world.spawn(), world.spawn());
     let mut doc = project();
+    let expected = |doc: &ProjectDocument| {
+        let mut settings = doc.settings.clone();
+        let mut planning = doc.planning.clone();
+        settings.all_accessible = false;
+        settings.quality_limit = None;
+        planning.machine_preferences.clear();
+        metatorio_runtime::ResolvedSettings {
+            settings,
+            planning,
+            ..Default::default()
+        }
+    };
     let local=r.parse_layer(r#"[{"field":"all_accessible","value":false},{"value":null,"field":"quality_limit"},{"field":"machine_preferences","value":[]}]"#).unwrap();
     r.write_project(&mut world, p, &doc.settings, &doc.planning)
         .unwrap();
@@ -229,7 +246,7 @@ fn a_real_link_follows_only_its_parent_and_preserves_local_null_false_and_empty(
         world.get::<Setting<fields::QualityLimit>>(f),
         Some(Setting::Own(value)) if value.is_none()
     ));
-    assert_eq!(r.resolve(&world, f).unwrap(), local.resolve(&doc));
+    assert_eq!(r.resolve(&world, f).unwrap(), expected(&doc));
     let next = r.overrides(&world, f).unwrap();
     assert_eq!(next.value::<fields::QualityLimit>(), Some(&None));
     assert!(
@@ -250,7 +267,7 @@ fn a_real_link_follows_only_its_parent_and_preserves_local_null_false_and_empty(
     doc.settings.quality_limit = Some("legendary".into());
     r.write_project(&mut world, p, &doc.settings, &doc.planning)
         .unwrap();
-    assert_eq!(r.resolve(&world, f).unwrap(), local.resolve(&doc));
+    assert_eq!(r.resolve(&world, f).unwrap(), expected(&doc));
     assert_eq!(r.resolve(&world, u).unwrap(), r.project(&world, p).unwrap());
     assert_eq!(r.overrides(&world, f).unwrap(), local);
     r.write_scope(&mut world, f, p, &LocalSettings::default())
@@ -268,7 +285,7 @@ fn a_real_link_follows_only_its_parent_and_preserves_local_null_false_and_empty(
     assert!(r.overrides(&world, u).is_err());
     assert!(r.write_scope(&mut world, f, p, &local).is_err());
     r.write_scope(&mut world, f, replacement, &local).unwrap();
-    assert_eq!(r.resolve(&world, f).unwrap(), local.resolve(&doc));
+    assert_eq!(r.resolve(&world, f).unwrap(), expected(&doc));
 }
 
 #[test]

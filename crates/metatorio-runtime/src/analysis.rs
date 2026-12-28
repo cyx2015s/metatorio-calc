@@ -250,8 +250,8 @@ impl AnalysisSnapshot {
 
     pub(crate) fn inspections_match(&self, view: &crate::state::read::ReadSnapshot) -> bool {
         let (project, scope) = match self {
-            Self::Factory(f) => (f.project, AnalysisScope::Factory(f.factory)),
-            Self::Universe(u) => (u.project, AnalysisScope::Universe(u.universe_doc.id)),
+            Self::Factory(f) => (f.project, AnalysisScope::Factory(f.frame().id)),
+            Self::Universe(u) => (u.project, AnalysisScope::Universe(u.frame().id)),
         };
         view.inspections_match(project, scope, self.inspection_settings())
     }
@@ -302,8 +302,8 @@ impl AnalysisSnapshot {
         // Frontier requests replace the saved budgets for this query. Check
         // the actual definitions against this snapshot, including reloads.
         let (store, saved, located) = match self {
-            Self::Factory(s) => (&s.store, &s.factory_doc.budgets, false),
-            Self::Universe(s) => (&s.store, &s.universe_doc.budgets, true),
+            Self::Factory(s) => (&s.store, &s.frame().budgets, false),
+            Self::Universe(s) => (&s.store, &s.frame().budgets, true),
         };
         let (axes, limits) = match query {
             AnalysisQuery::Frontier { x, y, budgets, .. } => (Some([x, y]), budgets),
@@ -330,7 +330,7 @@ impl AnalysisSnapshot {
             Self::Factory(snapshot) => {
                 let store = &snapshot.store;
                 let project = &snapshot.selected;
-                let mut factory = std::borrow::Cow::Borrowed(&snapshot.factory_doc);
+                let mut factory = std::borrow::Cow::Borrowed(snapshot.frame());
                 let game = snapshot.game_state(&access);
                 if candidates || quote {
                     let options = crate::solve::factory_options(&game, project, &factory, &access);
@@ -368,9 +368,9 @@ impl AnalysisSnapshot {
                 let base = if candidates {
                     factory.as_ref()
                 } else {
-                    &snapshot.factory_doc
+                    snapshot.frame()
                 };
-                let build = |doc: &crate::FactoryDocument| {
+                let build = |doc: &crate::FactoryFrame| {
                     crate::solve::build_enumerated_factory_problem(
                         store,
                         project,
@@ -423,10 +423,10 @@ impl AnalysisSnapshot {
                 let doc = if candidates {
                     expanded.as_ref().unwrap()
                 } else {
-                    &snapshot.universe_doc
+                    snapshot.frame()
                 };
                 check_solve_cancelled()?;
-                let build = |doc: &crate::UniverseDocument| {
+                let build = |doc: &crate::UniverseFrame| {
                     crate::universe::build_universe_problem(
                         &inputs,
                         doc,

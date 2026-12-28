@@ -4,14 +4,16 @@
 use super::*;
 
 impl<
-    M: Node<Id = MechanicId> + Clone + Send + Sync + 'static,
-    P: Leaf<Key = ExternalInputId>,
+    I,
+    S,
+    M: Send + Sync + 'static,
+    P: PartialEq + Send + Sync + 'static,
     F: metatorio_solver::IndexKey + 'static,
-> Contents<'_, M, P, F>
+> ProductionFrame<I, S, M, P, F>
 {
     fn live_values(&self, live: read::ReadScope<'_>) -> Option<Vec<f64>> {
         let (w, id) = (live.w, live.id);
-        if !w.get::<FrozenRows<M>>(id)?.shares(self.mechanics) {
+        if !w.get::<FrozenRows<M>>(id)?.shares(&self.mechanics) {
             return None;
         }
         let price = w.reader::<P>();
@@ -29,13 +31,13 @@ impl<
         )
     }
 
-    fn draft_values(&self, draft: Contents<'_, M, P, F>) -> Option<Vec<f64>> {
-        if !self.mechanics.same_storage(draft.mechanics) {
+    fn rhs_for(&self, draft: &Self) -> Option<Vec<f64>> {
+        if !self.mechanics.same_storage(&draft.mechanics) {
             return None;
         }
         self.values(
             (draft.strict_source, draft.strict_sink),
-            draft.budgets,
+            &draft.budgets,
             draft.external_inputs.iter(),
             draft.targets.iter(),
             draft
@@ -59,18 +61,18 @@ impl<
             || targets.len() != self.targets.len()
             || expressions.len() != self.target_expressions.len()
             || prices.len() != self.external_inputs.len()
-            || !prices.eq(self.external_inputs)
+            || !prices.eq(&self.external_inputs)
         {
             return None;
         }
         let mut values = Vec::with_capacity(targets.len() + expressions.len());
-        for (row, original) in targets.zip(self.targets) {
+        for (row, original) in targets.zip(&self.targets) {
             if row.flow != original.flow {
                 return None;
             }
             values.push(row.amount);
         }
-        for ((constant, terms), original) in expressions.zip(self.target_expressions) {
+        for ((constant, terms), original) in expressions.zip(&self.target_expressions) {
             if !terms.eq(&original.terms) {
                 return None;
             }
@@ -80,24 +82,24 @@ impl<
     }
 }
 
-impl FactoryDocument {
+impl FactoryFrame {
     pub(crate) fn world_values(&self, scope: read::ReadScope<'_>) -> Option<Vec<f64>> {
         (scope.factory_settings()? == &self.settings).then_some(())?;
-        self.table_data().live_values(scope)
+        self.live_values(scope)
     }
 
     pub(crate) fn draft_values(&self, draft: &Self) -> Option<Vec<f64>> {
         (draft.settings == self.settings).then_some(())?;
-        self.table_data().draft_values(draft.table_data())
+        self.rhs_for(draft)
     }
 }
 
-impl UniverseDocument {
+impl UniverseFrame {
     pub(crate) fn world_values(&self, scope: read::ReadScope<'_>) -> Option<Vec<f64>> {
-        self.table_data().live_values(scope)
+        self.live_values(scope)
     }
 
     pub(crate) fn draft_values(&self, draft: &Self) -> Option<Vec<f64>> {
-        self.table_data().draft_values(draft.table_data())
+        self.rhs_for(draft)
     }
 }

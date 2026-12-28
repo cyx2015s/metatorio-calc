@@ -150,7 +150,7 @@ impl ProductionDemand<'_> {
             }
         }
         let mut plan = FactoryPlan {
-            name: self.factory.name.clone(),
+            name: self.label().to_owned(),
             profile_id: self.store.profile_id(),
             inferred_fuels: self.inferred_fuels.clone(),
             ..Default::default()

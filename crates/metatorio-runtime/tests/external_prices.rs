@@ -319,38 +319,6 @@ fn old_conflicting_prices_are_migrated_once_preserving_the_pre_migration_objecti
     assert_eq!(cost, 18.0);
 }
 
-#[cfg(feature = "highs")]
-#[test]
-fn forged_snapshots_cannot_bypass_the_unique_price_rule() {
-    let mut r = Runtime::from_document(base()).unwrap();
-    r.install_context(
-        "game".into(),
-        metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
-    );
-    let mut f = r.solve_snapshot_inputs(P, F).unwrap();
-    let mut u = r.universe_snapshot_inputs(P, U).unwrap();
-    for (id, flow, penalty) in [(8, DualVar::Heat, 2.0), (9, DualVar::HeatSupply, 3.0)] {
-        f.factory_doc.external_inputs.push(ExternalInput {
-            id: ExternalInputId(id),
-            flow: flow.clone(),
-            penalty,
-        });
-        u.universe_doc.external_inputs.push(LocatedExternalInput {
-            id: ExternalInputId(id),
-            flow: space(flow),
-            penalty,
-        });
-    }
-    let access = f.resolve_accessibility();
-    for error in [
-        solve_snapshot(&f).unwrap_err().to_string(),
-        f.plan(|_| {}).unwrap_err().to_string(),
-        u.solve_with(&access).unwrap_err(),
-    ] {
-        assert!(error.contains("重复定价"), "{error}");
-    }
-}
-
 #[test]
 fn mass_import_bounds_notices_but_still_keeps_the_final_effective_price() {
     let mut doc = base();

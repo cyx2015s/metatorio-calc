@@ -23,7 +23,7 @@ fn item(id: &str) -> DualVar {
     DualVar::Item(id.into())
 }
 
-fn factory() -> Runtime {
+fn open(input: FactoryDocument) -> Runtime {
     let store = PrototypeStore::load(&json!({
         "quality":{"normal":{"level":0,"order":"a","next":"rare"},"rare":{"level":1,"order":"b"}},
         "item":{"ore":{},"ingot":{},"part":{}},
@@ -38,10 +38,27 @@ fn factory() -> Runtime {
         }}
     }))
     .unwrap();
-    let mut rt=Runtime::from_document(serde_json::from_value(json!({"projects":[{
-        "id":P, "context_id":"fixture",
-        "settings":{"all_accessible":true, "solver":LpSolver::default()},
-        "factories":[{
+    let mut rt = Runtime::from_document(AppDocument {
+        projects: vec![ProjectDocument {
+            id: P,
+            context_id: Some("fixture".into()),
+            settings: ProjectSettings {
+                all_accessible: true,
+                solver: LpSolver::default(),
+                ..Default::default()
+            },
+            factories: vec![input],
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+    .unwrap();
+    rt.install_context("fixture".into(), store);
+    rt
+}
+
+fn factory() -> FactoryDocument {
+    serde_json::from_value(json!({
             "id":F, "strict_source":true,"strict_sink":true,
             "targets":[{"id":3, "flow":item("part"), "amount":4}],
             "external_inputs":[
@@ -51,15 +68,11 @@ fn factory() -> Runtime {
             "mechanics":[{"id":6,"enabled":true,"mechanic":{
                 "type":"recipe","recipe":IdWithQuality::from("finish"),"machine":IdWithQuality::from("press")
             }}]
-        }]
-    }]})).unwrap())
-    .unwrap();
-    rt.install_context("fixture".into(), store);
-    rt
+        })).unwrap()
 }
 
-fn snapshot() -> SolveSnapshot {
-    factory().solve_snapshot_inputs(P, F).unwrap()
+fn capture(input: &FactoryDocument) -> SolveSnapshot {
+    open(input.clone()).solve_snapshot_inputs(P, F).unwrap()
 }
 
 fn program() -> Program<String, String> {
@@ -131,7 +144,7 @@ fn cap(metric: Indicator, max: f64) -> Budget {
 
 #[test]
 fn computes_a_single_optimum_without_changing_the_original_factory() {
-    let rt = factory();
+    let rt = open(factory());
     assert!(matches!(
         rt.solve_factory(P, F).unwrap().status,
         SolveStatus::NotSolved { .. }
@@ -168,13 +181,13 @@ fn computes_a_single_optimum_without_changing_the_original_factory() {
 
 #[test]
 fn separate_purchase_competes_with_both_operations_and_pays_native_prices() {
-    let mut s = snapshot();
-    s.factory_doc.external_inputs.push(ExternalInput {
+    let mut table = factory();
+    table.external_inputs.push(ExternalInput {
         id: ExternalInputId(7),
         flow: item("ingot"),
         penalty: 7.5,
     });
-    let report = run(&s);
+    let report = run(&capture(&table));
     // Cheapest fast route consumes the remaining stress after one slow
     // operation. Purchasing the last 0.75 is cheaper than a second slow one.
     close(report.activities[0].amount, 2.25);
@@ -192,7 +205,7 @@ fn separate_purchase_competes_with_both_operations_and_pays_native_prices() {
 
 #[test]
 fn boundary_contributes_to_power_net_flows_and_real_supply_but_is_not_a_machine() {
-    let mut s = snapshot();
+    let mut table = factory();
     let terms = [
         (Measure::NetInput(item("ore")), 1.),
         (Measure::NetOutput(item("ingot")), 2.),
@@ -214,7 +227,7 @@ fn boundary_contributes_to_power_net_flows_and_real_supply_but_is_not_a_machine(
         terms,
     }));
     for metric in [cap(Indicator::Power, 1.75), cap(weighted, 22.)] {
-        s.factory_doc.budgets = vec![
+        table.budgets = vec![
             metric,
             cap(Indicator::Machines, 4.),
             cap(Indicator::ExternalCost, 16.),
@@ -226,16 +239,13 @@ fn boundary_contributes_to_power_net_flows_and_real_supply_but_is_not_a_machine(
                 7.,
             ),
         ];
-        let report = run(&s);
+        let report = run(&capture(&table));
         // Electrical demand in MW = 1 + 0.75x, ore = 8 - x.
         // The linear observable is (8-x)+8+4(1+0.75x) = 20+2x.
         close(report.activities[0].amount, 1.);
         close(report.activities[1].amount, 3.);
         close(report.cost, 32.75);
-        close(
-            report.limits[0].value,
-            s.factory_doc.budgets[0].max.unwrap(),
-        );
+        close(report.limits[0].value, table.budgets[0].max.unwrap());
         close(report.limits[1].value, 4.);
         close(report.limits[2].value, 15.75);
         close(report.limits[3].value, 7.);
@@ -244,31 +254,31 @@ fn boundary_contributes_to_power_net_flows_and_real_supply_but_is_not_a_machine(
 
 #[test]
 fn cost_cap_includes_activity_costs_and_soft_budget_excess() {
-    let mut s = snapshot();
+    let mut table = factory();
     let mut soft = cap(Indicator::Power, 1.75);
     soft.penalty = Some(4.);
-    s.factory_doc.budgets = vec![cap(Indicator::Cost, 31.5), soft];
-    let report = run(&s);
+    table.budgets = vec![cap(Indicator::Cost, 31.5), soft];
+    let report = run(&capture(&table));
     close(report.cost, 31.5);
     close(report.limits[0].value, 31.5);
     close(report.limits[1].charge, 3.);
-    s.factory_doc.budgets[0].max = Some(31.);
-    assert!(exchange::solve(&s, &program(), &ports()).is_err());
+    table.budgets[0].max = Some(31.);
+    assert!(exchange::solve(&capture(&table), &program(), &ports()).is_err());
 }
 
 #[test]
 fn direct_and_expression_targets_use_exact_item_qualities() {
-    let mut s = snapshot();
-    s.factory_doc.mechanics[0].enabled = false;
-    s.factory_doc.targets[0].flow = item("ingot");
-    let report = run(&s);
+    let mut table = factory();
+    table.mechanics[0].enabled = false;
+    table.targets[0].flow = item("ingot");
+    let report = run(&capture(&table));
     assert!(report.mechanics.is_empty());
     close(report.cost, 24.5);
     let rare = DualVar::Item(IdWithQuality::new("ingot", "rare"));
-    s.factory_doc.targets[0].flow = rare.clone();
-    assert!(exchange::solve(&s, &program(), &ports()).is_err());
-    s.factory_doc.targets.clear();
-    s.factory_doc.target_expressions = vec![TargetExpression {
+    table.targets[0].flow = rare.clone();
+    assert!(exchange::solve(&capture(&table), &program(), &ports()).is_err());
+    table.targets.clear();
+    table.target_expressions = vec![TargetExpression {
         id: TargetExpressionId(7),
         constant: 8.,
         terms: vec![TargetTerm {
@@ -279,7 +289,7 @@ fn direct_and_expression_targets_use_exact_item_qualities() {
     }];
     let mut p = ports();
     p[2].flow = rare;
-    let report = exchange::solve(&s, &program(), &p).unwrap();
+    let report = exchange::solve(&capture(&table), &program(), &p).unwrap();
     close(report.ports[2].amount, 4.);
     close(report.cost, 24.5);
 }
@@ -295,18 +305,18 @@ fn generated_watts_can_supply_the_factory_and_do_not_count_as_demand() {
         [("feed".into(), -2.), ("grid".into(), 200_000.)],
     )
     .unwrap();
-    let mut s = snapshot();
-    s.factory_doc.mechanics.clear();
-    s.factory_doc
+    let mut table = factory();
+    table.mechanics.clear();
+    table
         .external_inputs
         .retain(|e| e.flow != DualVar::Electricity);
-    s.factory_doc.targets[0].flow = DualVar::Electricity;
-    s.factory_doc.targets[0].amount = 300_000.;
-    s.factory_doc.budgets = vec![cap(Indicator::Power, 0.)];
+    table.targets[0].flow = DualVar::Electricity;
+    table.targets[0].amount = 300_000.;
+    table.budgets = vec![cap(Indicator::Power, 0.)];
     let mut p = ports();
     p.pop();
     p[1].direction = ToFactory;
-    let report = exchange::solve(&s, &b.finish().unwrap(), &p).unwrap();
+    let report = exchange::solve(&capture(&table), &b.finish().unwrap(), &p).unwrap();
     close(report.ports[1].amount, 300_000.);
     close(report.limits[0].value, 0.);
     close(report.cost, 10.5); // 1.5 * 3 + 3 * 2
@@ -324,29 +334,32 @@ fn private_equalities_and_strict_sink_can_block_an_otherwise_free_disposal() {
     )
     .unwrap();
     let model = b.finish().unwrap();
-    let mut s = snapshot();
-    s.factory_doc.mechanics.clear();
+    let mut table = factory();
+    table.mechanics.clear();
     let mut p = vec![Port {
         row: "part".into(),
         flow: item("part"),
         direction: ToFactory,
     }];
-    assert!(exchange::solve(&s, &model, &p).is_err());
+    assert!(exchange::solve(&capture(&table), &model, &p).is_err());
     p.push(Port {
         row: "waste".into(),
         flow: item("ingot"),
         direction: ToFactory,
     });
-    assert!(exchange::solve(&s, &model, &p).is_err());
-    s.factory_doc.strict_sink = false;
-    close(exchange::solve(&s, &model, &p).unwrap().cost, 4.);
+    assert!(exchange::solve(&capture(&table), &model, &p).is_err());
+    table.strict_sink = false;
+    close(
+        exchange::solve(&capture(&table), &model, &p).unwrap().cost,
+        4.,
+    );
 }
 
 #[test]
 fn a_port_is_not_an_unlimited_source_even_for_a_tiny_input() {
-    let mut s = snapshot();
-    s.factory_doc.external_inputs.clear();
-    s.factory_doc.mechanics.clear();
+    let mut table = factory();
+    table.external_inputs.clear();
+    table.mechanics.clear();
     let mut p = ports();
     p.remove(1);
     p[1].flow = item("part");
@@ -361,7 +374,7 @@ fn a_port_is_not_an_unlimited_source_even_for_a_tiny_input() {
         )
         .unwrap();
         let model = b.finish().unwrap();
-        let result = exchange::solve(&s, &model, &p);
+        let result = exchange::solve(&capture(&table), &model, &p);
         assert!(result.is_err(), "free ore at {ore}: {result:?}");
     }
 }
@@ -434,23 +447,23 @@ fn exchange_ports_require_named_fields_and_explicit_item_quality() {
 
 #[test]
 fn stale_machine_caps_cannot_disappear_in_joint_optimization() {
-    let mut s = snapshot();
-    s.factory_doc.budgets = vec![Budget {
+    let mut table = factory();
+    table.budgets = vec![Budget {
         metric: Indicator::Machine(IdWithQuality::new("press", "uncomon")),
         min: None,
         max: Some(0.),
         penalty: None,
     }];
-    let err = exchange::solve(&s, &program(), &ports()).unwrap_err();
+    let err = exchange::solve(&capture(&table), &program(), &ports()).unwrap_err();
     assert!(err.to_string().contains("uncomon"), "{err}");
 }
 
 #[test]
 fn bindings_are_typed_and_require_one_unambiguous_direction() {
-    let mut s = snapshot();
+    let mut table = factory();
     let model = program();
     let fail = |ports: &[Port], msg: &str| {
-        let err = exchange::solve(&s, &model, ports).unwrap_err();
+        let err = exchange::solve(&capture(&table), &model, ports).unwrap_err();
         assert!(err.to_string().contains(msg), "{err}");
     };
     fail(&[], "至少");
@@ -478,7 +491,7 @@ fn bindings_are_typed_and_require_one_unambiguous_direction() {
     p[0].flow = item("ore");
     p[0].direction = ToFactory;
     fail(&p, "单向");
-    s.factory_doc.strict_source = false;
-    let err = exchange::solve(&s, &model, &ports()).unwrap_err();
+    table.strict_source = false;
+    let err = exchange::solve(&capture(&table), &model, &ports()).unwrap_err();
     assert!(err.to_string().contains("严格供给"));
 }

@@ -15,6 +15,7 @@ fn mixed() -> String {
     let bacteria = IdWithQuality::new("iron-bacteria", "legendary");
     let mut factory = FactoryDocument {
         id: FactoryId(2),
+        name: "菌株转化与太阳能".into(),
         strict_source: true,
         strict_sink: true,
         mechanics: vec![
@@ -118,10 +119,11 @@ fn detached_commands_select_different_cuts_of_one_solved_non_recipe_plant() {
     );
     assert_eq!(result["covers_all_activities"], false);
     assert!(!result["assumptions"].as_array().unwrap().is_empty());
-    let devices =
+    let blueprint =
         metatorio_blueprint::decode_blueprint_string(result["blueprint_string"].as_str().unwrap())
-            .unwrap()
-            .entities;
+            .unwrap();
+    assert_eq!(blueprint.label.as_deref(), Some("菌株转化与太阳能"));
+    let devices = blueprint.entities;
     assert!(devices.iter().any(|e| e.name == "solar-panel"));
     assert!(devices.iter().any(|e| e.name == "accumulator"));
     let aging = layout("factorio.aging-bank", "{}").unwrap();

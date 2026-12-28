@@ -5,7 +5,7 @@
 use super::metrics::{Evaluator, Origin};
 use super::{Budget, Indicator, Measure};
 use crate::solve::combustion::{MW, adjusted_emissions, electric_emissions, emission_rates};
-use crate::{FactoryDocument, MechanicId, MechanicSolution, SolveStatus};
+use crate::{FactoryFrame, MechanicId, MechanicSolution, SolveStatus};
 use metatorio_core::{Context, DualVar, Flow, IdWithQuality, Mechanic, expand::expand};
 use metatorio_data::{ItemComponent, store::PrototypeStore};
 use metatorio_production::FlowSpec;
@@ -184,7 +184,7 @@ struct Import {
 /// net columns (never the split gross ports, installed counts or inferred
 /// fuels of a physical layout). Cache the invariant part of each budget.
 pub struct SolvedLoads<'a> {
-    factory: &'a FactoryDocument,
+    factory: &'a FactoryFrame,
     status: &'a SolveStatus,
     context: Context<'a>,
     checks: Vec<Check<'a>>,
@@ -193,11 +193,7 @@ pub struct SolvedLoads<'a> {
 }
 
 impl<'a> SolvedLoads<'a> {
-    pub fn new(
-        factory: &'a FactoryDocument,
-        status: &'a SolveStatus,
-        context: Context<'a>,
-    ) -> Self {
+    pub fn new(factory: &'a FactoryFrame, status: &'a SolveStatus, context: Context<'a>) -> Self {
         Self {
             factory,
             status,

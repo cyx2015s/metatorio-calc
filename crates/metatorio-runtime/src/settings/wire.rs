@@ -57,7 +57,7 @@ impl Serialize for SettingValue {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut record = serializer.serialize_struct("SettingValue", 2)?;
         record.serialize_field("field", &self.key())?;
-        let value = self.field.0.json(self).map_err(serde::ser::Error::custom)?;
+        let value = self.payload().map_err(serde::ser::Error::custom)?;
         record.serialize_field("value", &value)?;
         record.end()
     }

@@ -24,8 +24,8 @@ enum Check {
 impl<'a> PlanSource<'a> {
     pub fn inputs(self) -> (&'a ProjectSnapshot, AnalysisScope) {
         match self {
-            Self::Factory(f) => (f, AnalysisScope::Factory(f.factory)),
-            Self::Universe(u) => (u, AnalysisScope::Universe(u.universe_doc.id)),
+            Self::Factory(f) => (f, AnalysisScope::Factory(f.frame().id)),
+            Self::Universe(u) => (u, AnalysisScope::Universe(u.frame().id)),
         }
     }
 
@@ -55,7 +55,7 @@ impl<'a> PlanSource<'a> {
         {
             return Check::Known(false);
         }
-        // An extracted DTO can be edited without publishing a revision.
+        // Internal trial frames may differ from the original capture.
         let compare_table = sealed.is_none() || !live.unchanged_for_plan(snapshot.revision);
         if compare_table || inspections {
             Check::Read {
@@ -77,8 +77,8 @@ impl<'a> PlanSource<'a> {
             return false;
         };
         match self {
-            Self::Factory(f) => live.matches_factory(&f.factory_doc),
-            Self::Universe(u) => live.matches_universe(&u.universe_doc),
+            Self::Factory(f) => f.matches_header(live) && live.matches_factory(f.frame()),
+            Self::Universe(u) => u.matches_header(live) && live.matches_universe(u.frame()),
         }
     }
 

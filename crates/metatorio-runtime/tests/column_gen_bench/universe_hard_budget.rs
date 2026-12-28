@@ -174,14 +174,7 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
         // Without cargo B can buy at most 1 ore/s. Even with cargo, the
         // empty-slot seeds need >=6 capacity points. Phase I needs delayed
         // production and transport columns before any feasible solution exists.
-        let (used, cost, stats) = solve_universe_autoplan_column_gen(
-            &basis.store,
-            &doc.projects[0],
-            &basis.universe_doc,
-            &basis.resolve_accessibility(),
-            |_, _| {},
-        )
-        .unwrap();
+        let (used, cost, stats) = solve_universe_autoplan_column_gen(&basis, |_, _| {}).unwrap();
         assert!(
             stats.phase1_rounds > 0 && stats.added_columns >= 6,
             "{stats:?}"
@@ -292,14 +285,7 @@ fn check_side(weight: f64, cap: Option<f64>, needs_ore: bool) {
         .unwrap()
         .resolve()
         .unwrap();
-    let (_, cost, stats) = solve_universe_autoplan_column_gen(
-        &basis.store,
-        &doc.projects[0],
-        &basis.universe_doc,
-        &basis.resolve_accessibility(),
-        |_, _| {},
-    )
-    .unwrap();
+    let (_, cost, stats) = solve_universe_autoplan_column_gen(&basis, |_, _| {}).unwrap();
     near(cost, expected);
     assert!(stats.added_columns > 0, "{stats:?}");
     assert_eq!(stats.phase1_rounds > 0, cap.is_some(), "{stats:?}");
@@ -366,14 +352,7 @@ fn strict_sink_verification_cannot_replace_a_required_drop_with_a_free_local_sou
             .unwrap()
             .resolve()
             .unwrap();
-        let (used, cost, stats) = solve_universe_autoplan_column_gen(
-            &basis.store,
-            &doc.projects[0],
-            &basis.universe_doc,
-            &basis.resolve_accessibility(),
-            |_, _| {},
-        )
-        .unwrap();
+        let (used, cost, stats) = solve_universe_autoplan_column_gen(&basis, |_, _| {}).unwrap();
         near(cost, 0.);
         assert_eq!(used, vec![drop.clone()]);
         let run = |mode: PlanMode| {
@@ -417,13 +396,9 @@ fn a_soft_cap_or_tiny_deferred_price_uses_the_complete_objective() {
                 .unwrap()
                 .resolve()
                 .unwrap();
-            let rejected = solve_universe_autoplan_column_gen(
-                &basis.store,
-                &doc.projects[0],
-                &basis.universe_doc,
-                &basis.resolve_accessibility(),
-                |_, _| panic!("must reject before solving (soft={soft})"),
-            )
+            let rejected = solve_universe_autoplan_column_gen(&basis, |_, _| {
+                panic!("must reject before solving (soft={soft})")
+            })
             .unwrap_err();
             assert!(
                 rejected.0.contains(if soft { "预算" } else { "缩放" }),
@@ -464,24 +439,31 @@ fn located_pricing_requires_explicit_valid_origins_and_keeps_expression_only_tar
         .unwrap()
         .resolve()
         .unwrap();
-    let price = |draft: &metatorio_runtime::UniverseDocument| {
-        solve_universe_autoplan_column_gen(
-            &input.store,
-            &doc.projects[0],
-            draft,
-            &input.resolve_accessibility(),
-            |_, _| {},
-        )
-    };
-    let (_, cost, stats) = price(&input.universe_doc).unwrap();
+    assert!(input.frame().targets.is_empty());
+    assert_eq!(input.frame().target_expressions.len(), 1);
+    let (_, cost, stats) = solve_universe_autoplan_column_gen(&input, |_, _| {}).unwrap();
     near(cost, 3.);
     assert!(stats.added_columns > 0);
-    for location in [None, Some(Location::planet("missing"))] {
-        let mut draft = input.universe_doc.clone();
-        let Indicator::Linear(metric) = &mut draft.budgets[0].metric else {
-            unreachable!()
-        };
-        metric.terms[0].location = location;
-        assert!(price(&draft).is_err());
-    }
+    // A missing origin is a structural error, rejected even before a World
+    // exists. An explicit but unknown planet needs the snapshot's catalog.
+    let Indicator::Linear(metric) = &mut doc.projects[0].universes[0].budgets[0].metric else {
+        unreachable!()
+    };
+    metric.terms[0].location = Some(Location::planet("missing"));
+    let malformed = installed(&store, &doc)
+        .universe_snapshot_inputs(P, U)
+        .unwrap();
+    let (message, _) = solve_universe_autoplan_column_gen(&malformed, |_, _| {
+        panic!("an invalid origin cannot enter pricing")
+    })
+    .unwrap_err();
+    assert!(message.contains("missing"), "{message}");
+    let Indicator::Linear(metric) = &mut doc.projects[0].universes[0].budgets[0].metric else {
+        unreachable!()
+    };
+    metric.terms[0].location = None;
+    let error = Runtime::from_document(doc)
+        .err()
+        .expect("a located term requires an origin");
+    assert!(error.to_string().contains("地点"), "{error}");
 }

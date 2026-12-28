@@ -1069,13 +1069,7 @@ fn verify_universe_support(
     accept_cost: impl Fn(f64) -> bool,
 ) -> Result<Vec<metatorio_core::LocatedMechanic>, String> {
     use crate::universe::UniverseSolveStatus;
-    let (_, _, universe, _) = inputs.parts();
-    let mut probe = crate::document::UniverseDocument {
-        // Preserve the actual surplus policy, including strict budgets.
-        strict_source: true,
-        mechanics: Default::default(),
-        ..universe.clone()
-    };
+    let mut probe = inputs.plan_frame(Default::default());
     let mut solve_subset = |ids: &HashSet<MechanicId>| {
         probe.mechanics = active
             .iter()
@@ -1132,22 +1126,33 @@ fn verify_universe_support(
     Ok(probe.mechanics.into_iter().map(|e| e.mechanic).collect())
 }
 
-/// 运行基于 HiGHS 延迟列生成的多星球宇宙工厂自动规划，返回 `(选中机制, 最优成本, 统计信息)`。
-/// 支持按地点计量的机器、配方及外部供给硬预算。其他预算由 Runtime 选择完整模型。
-/// 局部设置和可达性按传入的宇宙工厂解析一次，候选不能反向改变品质上限。
+/// Explicit column-generation run on the pinned game's own registry.
+/// Reports an unavailable provider or unsupported budget without silently
+/// changing the requested algorithm. The normal planner can choose a full LP.
 pub fn solve_universe_autoplan_column_gen(
-    store: &PrototypeStore,
-    project_doc: &crate::document::ProjectDocument,
-    universe_doc: &crate::document::UniverseDocument,
-    accessibility: &Accessibility,
+    snapshot: &crate::solve::UniverseSnapshot,
     on_solving: impl FnMut(usize, usize),
 ) -> ColumnPlan<metatorio_core::LocatedMechanic, metatorio_core::LocatedDualVar> {
     crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
-    crate::validate::indicators(store, universe_doc.budgets.iter().map(|b| &b.metric), true)
-        .map_err(|e| (e.to_string(), Vec::new()))?;
-    crate::universe::scoped_inputs(store, project_doc, universe_doc, accessibility, |inputs| {
-        columns_only(plan_universe_selected(inputs, &Fast, on_solving))
-    })
+    let frame = snapshot.frame();
+    crate::validate::indicators(
+        &snapshot.store,
+        frame.budgets.iter().map(|b| &b.metric),
+        true,
+    )
+    .map_err(|e| (e.to_string(), Vec::new()))?;
+    let access = snapshot.resolve_accessibility();
+    let inputs = snapshot.universe_inputs(&access);
+    let pricing = snapshot
+        .games
+        .optional::<Pricing>()
+        .map_err(|e| (e, Vec::new()))?
+        .ok_or_else(|| ("未启用列定价".into(), Vec::new()))?;
+    columns_only(plan_universe_selected(
+        &inputs,
+        pricing.provider,
+        on_solving,
+    ))
 }
 
 pub(crate) fn plan_universe_selected(
@@ -1155,7 +1160,7 @@ pub(crate) fn plan_universe_selected(
     pricing: &dyn Algorithm,
     mut on_solving: impl FnMut(usize, usize),
 ) -> ColumnAttempt<metatorio_core::LocatedMechanic, metatorio_core::LocatedDualVar> {
-    use crate::document::{UniverseDocument, UniverseMechanicEntry};
+    use crate::document::UniverseMechanicEntry;
     use crate::universe::UniverseVarId;
     use metatorio_core::{LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location};
 
@@ -1287,16 +1292,12 @@ pub(crate) fn plan_universe_selected(
 
     let enumerate_ms = t_enum.elapsed().as_secs_f64() * 1000.0;
 
-    let mut temp = UniverseDocument {
-        mechanics: entries.into(),
-        strict_source: true,
-        ..universe_doc.clone()
-    };
+    let mut temp = inputs.plan_frame(entries.into());
 
     // The same implicit sites are needed for a diagnostic replay even when
     // all pending routes have subsequently been priced and removed.
     let cargo_sites = !transport_pool.is_empty();
-    let columns = |document: &UniverseDocument, cargo: &CargoRoutes, emissions| {
+    let columns = |document: &crate::solve::UniverseFrame, cargo: &CargoRoutes, emissions| {
         crate::universe::build_universe_problem(
             inputs,
             document,
@@ -1903,21 +1904,24 @@ mod tests {
             enabled: true,
             mechanic: drop.clone(),
         }];
+
+        let project = ProjectDocument {
+            id: crate::ProjectId(1),
+            ..Default::default()
+        };
+        let runtime = crate::universe::tests::mount(&store, &project, &universe);
+        let snapshot = runtime
+            .universe_snapshot_inputs(project.id, universe.id)
+            .unwrap();
+        let access = snapshot.resolve_accessibility();
+        let inputs = snapshot.universe_inputs(&access);
         let check = |alternative: Option<MechanicId>| {
-            crate::universe::scoped_inputs(
-                &store,
-                &ProjectDocument::default(),
-                &universe,
-                &Default::default(),
-                |inputs| {
-                    verify_universe_support(
-                        inputs,
-                        &active,
-                        HashSet::new(),
-                        alternative.into_iter(),
-                        |cost| cost <= 100.0,
-                    )
-                },
+            verify_universe_support(
+                &inputs,
+                &active,
+                HashSet::new(),
+                alternative.into_iter(),
+                |cost| cost <= 100.0,
             )
         };
         assert!(check(None).is_err());

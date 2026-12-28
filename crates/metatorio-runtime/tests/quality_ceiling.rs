@@ -166,17 +166,26 @@ fn world_quality_inputs_match_the_original_file_without_changing_it() {
         }
         let mut r = Runtime::from_document(doc.clone()).unwrap();
         r.install_context("game".into(), game());
-        // Compare independently derived file semantics with the scoped World projection.
+
+        // Every path contains one explicit rare reference. It must raise
+        // the production ceiling in both the owning project and its child
+        // without changing the saved "normal" default.
         let snap = r.project_settings_snapshot(P).unwrap();
         assert_eq!(snap.project, P);
         assert_eq!(
-            snap.selected,
-            doc.projects[0].resolved_inputs(None, &snap.store).unwrap()
+            snap.selected.settings.quality_limit.as_deref(),
+            Some("rare"),
+            "{path}"
         );
-        let reference = solve::make_game_state(&snap.store, &doc.projects[0]);
         let game = snap.base_game_state(&snap.resolve_accessibility());
-        assert_eq!(reference.max_quality, 1, "{path}");
-        assert_eq!(game.max_quality, reference.max_quality, "{path}");
+        assert_eq!(game.max_quality, 1, "{path}");
+        let f = r.solve_snapshot_inputs(P, F).unwrap();
+        assert_eq!(f.selected, snap.selected, "{path}");
+        assert_eq!(
+            f.game_state(&f.resolve_accessibility()).max_quality,
+            1,
+            "{path}"
+        );
         assert_eq!(r.state().read_snapshot().export_document(), doc);
         assert_eq!(r.state().revision, 0);
     }

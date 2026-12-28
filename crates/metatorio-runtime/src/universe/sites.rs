@@ -34,14 +34,15 @@ impl SourceSites {
         Self { explicit, metrics }
     }
 
-    pub(super) fn document<'a>(
-        universe: &UniverseDocument,
+    pub(super) fn frame<'a>(
+        universe: &UniverseFrame,
         metrics: impl IntoIterator<Item = &'a Indicator>,
     ) -> Self {
         let locations = universe
             .mechanics
             .iter()
             .map(|e| e.mechanic.location())
+            .chain(&universe.settings.retained)
             .chain(universe.external_inputs.iter().map(|e| &e.flow.location))
             .chain(universe.targets.iter().map(|e| &e.flow.location))
             .chain(

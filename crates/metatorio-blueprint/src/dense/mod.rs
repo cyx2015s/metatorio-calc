@@ -674,7 +674,7 @@ pub(crate) fn search<'a>(
                     }
 
                     consider(emit(
-                        &factory.name,
+                        source.label(),
                         demand,
                         &shape,
                         &parts,
@@ -690,15 +690,15 @@ pub(crate) fn search<'a>(
         {
             if demand.nodes.iter().any(|n| n.is_direct_drop) {
                 if !cross {
-                    consider(recovery::build(&factory.name, demand, &parts));
+                    consider(recovery::build(source.label(), demand, &parts));
                 }
             } else if feedback {
-                consider(feedback::build(&factory.name, demand, &parts));
+                consider(feedback::build(source.label(), demand, &parts));
             } else if demand.nodes.iter().any(|n| n.outputs.len() > 1) {
-                faces::search(&factory.name, demand, &parts, store, &bound, &mut consider);
+                faces::search(source.label(), demand, &parts, store, &bound, &mut consider);
             } else {
                 if demand.fluids.is_empty() {
-                    duplex::search(&factory.name, demand, &parts, &mut consider);
+                    duplex::search(source.label(), demand, &parts, &mut consider);
                     pack::search(demand, &parts, |shape| {
                         offer_row(demand, shape, &mut consider)
                     });
@@ -706,8 +706,8 @@ pub(crate) fn search<'a>(
                         overloaded = Some(demand);
                     }
                 }
-                faces::search(&factory.name, demand, &parts, store, &bound, &mut consider);
-                repeat::search(&factory.name, demand, &parts, store, &bound, &mut consider);
+                faces::search(source.label(), demand, &parts, store, &bound, &mut consider);
+                repeat::search(source.label(), demand, &parts, store, &bound, &mut consider);
             }
         }
         let structured = cross
@@ -743,13 +743,13 @@ pub(crate) fn search<'a>(
             && !feedback
         {
             if site::enabled(options)
-                && let Some(corner) = rim::corner(&factory.name, demand, &parts)
+                && let Some(corner) = rim::corner(source.label(), demand, &parts)
             {
                 consider(Ok(corner));
             }
-            rim::search(&factory.name, demand, &parts, &bound, &mut consider);
+            rim::search(source.label(), demand, &parts, &bound, &mut consider);
             if let [node] = demand.nodes.as_slice() {
-                let base = Assembly::new(&factory.name, demand).plan;
+                let base = Assembly::new(source.label(), demand).plan;
                 chain::stagger::search(&base, &node.branch(0), None, &parts, &bound, &mut consider);
             }
         }
@@ -768,14 +768,14 @@ pub(crate) fn search<'a>(
         {
             comparing_faces.set(true);
             duplex::facing::search(
-                &factory.name,
+                source.label(),
                 demand,
                 &parts,
                 options.roboport.as_ref().map(|r| r.footprint),
                 &mut consider,
             );
-            weave::search(&factory.name, demand, &parts, &bound, &mut consider);
-            transfer::search(factory, demand, &parts, store, &bound, &mut consider);
+            weave::search(source.label(), demand, &parts, &bound, &mut consider);
+            transfer::search(source, demand, &parts, &bound, &mut consider);
             // Use the same input, surplus and target accounting as the
             // inventory layouts, including projects without explicit
             // targets. Take the reserved stochastic capacity from the
@@ -785,7 +785,7 @@ pub(crate) fn search<'a>(
                 && node.outputs.len() > 1
                 && let Ok(plan) = crate::extract::material_plan(source, &clean)
             {
-                let mut base = Assembly::new(&factory.name, demand).plan;
+                let mut base = Assembly::new(source.label(), demand).plan;
                 base.branches = plan.plan.branches;
                 chain::through(&base, &parts, node.machine_count, &bound, &mut consider);
             }

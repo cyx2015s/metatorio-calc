@@ -13,8 +13,9 @@ use metatorio_core::{
 };
 use metatorio_data::{BeaconComponent, CraftingMachineComponent, types::EnergySource};
 use metatorio_runtime::{
-    FactoryDocument, MechanicId,
+    MechanicId,
     analysis::{Indicator, Measure},
+    solve::FactoryFrame,
 };
 use metatorio_solver::CompensatedSum;
 use serde::Serialize;
@@ -242,7 +243,7 @@ impl Energy {
     }
 }
 
-fn grid_matters(f: &FactoryDocument) -> bool {
+fn grid_matters(f: &FactoryFrame) -> bool {
     let electricity = |flow: &DualVar| *flow == DualVar::Electricity;
     (f.strict_source && !f.external_inputs.iter().any(|e| electricity(&e.flow)))
         || f.targets.iter().any(|t| electricity(&t.flow))

@@ -1,7 +1,7 @@
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    ProjectId, UniverseId, analysis::AnalysisScope, message::AppMessage, solve::Runtime,
-    state::read::ReadContent,
+    AppDocument, ProjectDocument, ProjectId, UniverseDocument, UniverseId, analysis::AnalysisScope,
+    message::AppMessage, solve::Runtime, state::read::ReadContent,
 };
 use serde_json::{Value, json};
 
@@ -25,6 +25,26 @@ fn add_universe(runtime: &mut Runtime, p: ProjectId) -> UniverseId {
         .unwrap()
         .0
 }
+
+const P: ProjectId = ProjectId(1);
+const U: UniverseId = UniverseId(2);
+
+fn installed(store: PrototypeStore, mut universe: UniverseDocument) -> Runtime {
+    universe.id = U;
+    let mut runtime = Runtime::from_document(AppDocument {
+        projects: vec![ProjectDocument {
+            id: P,
+            context_id: Some("test".into()),
+            universes: vec![universe],
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+    .unwrap();
+    runtime.install_context("test".into(), store);
+    runtime
+}
+
 #[test]
 fn universe_external_inputs_override_only_the_same_location_and_survive_history_and_import() {
     let mut runtime = Runtime::new();
@@ -138,11 +158,7 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
 #[test]
 fn universe_manual_space_input_overrides_free_asteroids_with_explicit_delivery() {
     use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
-    use metatorio_runtime::{
-        document::{LocatedExternalInput, LocatedTarget, ProjectDocument, UniverseDocument},
-        id::{ExternalInputId, TargetId},
-        universe::{UniverseSolveStatus, solve_universe},
-    };
+    use metatorio_runtime::{LocatedTarget, TargetId, UniverseSolveStatus};
     let store=PrototypeStore::load(&json!({"item":{"chunk":{"stack_size":50}},"asteroid-chunk":{"direct":{"minable":{"mining_time":1,"result":"chunk"}}}})).unwrap();
     let flow = DualVar::Item(IdWithQuality {
         id: "chunk".into(),
@@ -168,24 +184,24 @@ fn universe_manual_space_input_overrides_free_asteroids_with_explicit_delivery()
                 },
             ),
         });
-    let project = ProjectDocument::default();
-    let solve_cost =
-        |u: &UniverseDocument| match solve_universe(&store, &project, u, &Default::default())
-            .unwrap()
-            .status
-        {
-            UniverseSolveStatus::Solved { cost, .. } => cost,
-            status => panic!("{status:?}"),
-        };
-    assert!((solve_cost(&universe) - 2.56).abs() < 1e-6);
-    universe.external_inputs.push(LocatedExternalInput {
-        id: ExternalInputId(2),
-        flow: LocatedDualVar::new(Location::Space, flow),
-        penalty: 7.0,
-    });
-    assert!((solve_cost(&universe) - 16.56).abs() < 1e-6);
-    universe.external_inputs.clear();
-    assert!((solve_cost(&universe) - 2.56).abs() < 1e-6);
+    assert!(universe.external_inputs.is_empty());
+    let mut runtime = installed(store, universe);
+    let solve_cost = |rt: &Runtime| match rt.solve_universe(P, U).unwrap().status {
+        UniverseSolveStatus::Solved { cost, .. } => cost,
+        status => panic!("{status:?}"),
+    };
+    assert!((solve_cost(&runtime) - 2.56).abs() < 1e-6);
+    let delivery = LocatedDualVar::new(Location::Space, flow);
+    dispatch(
+        &mut runtime,
+        json!({"scope":"universe","action":{
+            "project":P,"universe":U,
+            "action":{"table":{"external-input":{"add":{"flow":delivery,"penalty":7.0}}}}
+        }}),
+    );
+    assert!((solve_cost(&runtime) - 16.56).abs() < 1e-6);
+    runtime.undo().unwrap();
+    assert!((solve_cost(&runtime) - 2.56).abs() < 1e-6);
 }
 #[test]
 fn universe_editor_commands_clone_and_transfer_edits_are_undoable_and_scoped() {
@@ -317,7 +333,7 @@ fn universe_preview_preserves_locations_disabled_entries_and_individual_errors()
         IdWithQuality, ItemFuelMechanic, LocalLocatedMechanic, LocatedMechanic, Location, Mechanic,
         OrbitalCargoMechanic,
     };
-    use metatorio_runtime::document::{ProjectDocument, UniverseDocument, UniverseMechanicEntry};
+    use metatorio_runtime::UniverseMechanicEntry;
     use metatorio_runtime::id::MechanicId;
     let store=PrototypeStore::load(&json!({"item":{"coal":{"stack_size":50,"weight":1000,"fuel_value":"1MJ","fuel_categories":["chemical"]}}})).unwrap();
     let item = IdWithQuality::new("coal", "normal");
@@ -351,12 +367,10 @@ fn universe_preview_preserves_locations_disabled_entries_and_individual_errors()
         .into(),
         ..Default::default()
     };
-    let preview = metatorio_runtime::universe::preview_universe(
-        &store,
-        &ProjectDocument::default(),
-        &universe,
-        &Default::default(),
-    );
+    let preview = installed(store, universe)
+        .universe_snapshot_inputs(P, U)
+        .unwrap()
+        .preview();
     assert_eq!(preview.mechanics.len(), 3);
     assert!(!preview.mechanics[0].flows.is_empty());
     assert!(
@@ -383,7 +397,7 @@ fn universe_solar_preview_matches_the_same_location_expansion() {
         DualVar, IdWithQuality, LocalLocatedMechanic, LocatedMechanic, Location, Mechanic,
         SolarMechanic,
     };
-    use metatorio_runtime::document::{ProjectDocument, UniverseDocument, UniverseMechanicEntry};
+    use metatorio_runtime::UniverseMechanicEntry;
     use metatorio_runtime::id::MechanicId;
     let store = PrototypeStore::load(&json!({
         "planet":{"home":{"surface_properties":{"solar-power":100,"day-night-cycle":25200}}},
@@ -406,15 +420,17 @@ fn universe_solar_preview_matches_the_same_location_expansion() {
             }),
         })
         .collect();
-    let preview = metatorio_runtime::universe::preview_universe(
-        &store,
-        &ProjectDocument::default(),
-        &UniverseDocument {
+    let preview = installed(
+        store,
+        UniverseDocument {
             mechanics,
             ..Default::default()
         },
-        &Default::default(),
-    );
+    )
+    .universe_snapshot_inputs(P, U)
+    .unwrap()
+    .preview();
+    assert_eq!(preview.mechanics.len(), 2);
     for (i, entry) in preview.mechanics.iter().enumerate() {
         let balance = entry.solar_balance.as_ref().unwrap();
         assert_eq!(balance.continuous_daylight, i == 1);

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::linear::{LinearIndicator, WeightsByKind, validate_definitions};
 use super::{BudgetUsage, Measure, PlanColumn, RuntimeError, analysis_error};
-use crate::{ExpandedVarId, FactoryDocument, MechanicId, universe::UniverseVarId};
+use crate::{ExpandedVarId, FactoryFrame, MechanicId, universe::UniverseVarId};
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -489,7 +489,7 @@ impl<'a> Evaluator<'a> {
 pub(super) struct Columns<'a, R>(pub HashMap<R, (MechanicId, Origin<'a>)>);
 
 impl<'a> Columns<'a, ExpandedVarId> {
-    pub fn factory(doc: &'a FactoryDocument) -> Self {
+    pub fn factory(doc: &'a FactoryFrame) -> Self {
         Self(
             doc.mechanics
                 .iter()
@@ -687,7 +687,7 @@ impl<R: IndexKey> Columns<'_, R> {
 
 pub(crate) fn solve_factory_budgets(
     problem: BalanceModel<DualVar, ExpandedVarId>,
-    doc: &FactoryDocument,
+    doc: &FactoryFrame,
     pairs: &[[ExpandedVarId; 2]],
     session: Option<&EditSession>,
 ) -> Result<BudgetSolution<DualVar, ExpandedVarId>, RuntimeError> {

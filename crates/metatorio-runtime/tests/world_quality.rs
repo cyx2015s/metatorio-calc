@@ -47,9 +47,9 @@ fn document(mut factory: FactoryDocument, mut universe: UniverseDocument) -> App
 
 fn check(state: &RuntimeState, store: &PrototypeStore, expected: [Option<&str>; 3]) {
     let frame = state.read_snapshot();
-    // Independently recompute from the exported project, including dormant
-    // entries and every explicit reference in its scopes.
-    let doc = frame.export_project(P).unwrap();
+
+    // Import rebuilds all counts, independent of the incremental path.
+    let restored = RuntimeState::new(frame.export_document()).unwrap();
     for (scope, want) in [None, Some(FACTORY), Some(UNIVERSE)]
         .into_iter()
         .zip(expected)
@@ -64,7 +64,7 @@ fn check(state: &RuntimeState, store: &PrototypeStore, expected: [Option<&str>; 
         );
         assert_eq!(
             live,
-            doc.resolved_inputs(scope, store).unwrap(),
+            restored.resolved_inputs(P, scope, store).unwrap(),
             "{scope:?}"
         );
     }

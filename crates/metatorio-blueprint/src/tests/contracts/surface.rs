@@ -1,7 +1,7 @@
 use super::*;
 use crate::LogisticsCatalog;
 use metatorio_runtime::{
-    AppDocument, FactoryId, ProjectDocument, ProjectId, Runtime, SolveSnapshot,
+    AppDocument, FactoryDocument, FactoryId, ProjectDocument, ProjectId, Runtime, SolveSnapshot,
 };
 use serde_json::json;
 
@@ -32,8 +32,12 @@ fn snapshot(runtime: &Runtime, id: u64) -> SolveSnapshot {
 #[test]
 fn logistics_and_actual_production_observe_the_selected_surface() {
     let (store, ports) = data();
-    let (mut orbit, status) = solved(&[("iron-gear-wheel", "assembling-machine-3", 1.)]);
-    orbit.id = FactoryId(2);
+    let (rows, status) = solved(&[("iron-gear-wheel", "assembling-machine-3", 1.)]);
+    let mut orbit = FactoryDocument {
+        id: FactoryId(2),
+        mechanics: rows.mechanics,
+        ..Default::default()
+    };
     orbit.settings.planet = Some("nauvis".into());
     orbit.settings.surface = Some("space-platform".into());
     orbit.targets.push(FlowTarget {
@@ -111,7 +115,7 @@ fn logistics_and_actual_production_observe_the_selected_surface() {
             .unwrap(),
     );
     let out = build_factory_blueprint(
-        &s.factory_doc,
+        s.frame(),
         &status,
         store,
         &manual,

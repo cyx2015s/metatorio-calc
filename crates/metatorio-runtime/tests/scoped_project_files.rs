@@ -79,7 +79,12 @@ fn raw_checked_document_keeps_original_ids_and_explicit_empty_or_null_values() {
     let local = &p.factories[0].overrides;
     assert!(local.contains(fields::QualityLimit::KEY));
     assert!(local.contains(fields::Milestones::KEY));
-    let resolved = local.resolve(p);
+    let mut r = Runtime::new();
+    r.import_document_value(raw).unwrap();
+    let resolved = r
+        .state()
+        .resolved_settings(p.id, Some(p.factories[0].id.into()))
+        .unwrap();
     assert!(resolved.settings.quality_limit.is_none());
     assert!(resolved.settings.milestones.is_empty());
     assert_eq!(resolved.settings.mining_productivity, 1.);
@@ -89,8 +94,6 @@ fn raw_checked_document_keeps_original_ids_and_explicit_empty_or_null_values() {
     assert_eq!(p.factories[0].id.0, 52);
     assert_eq!(doc.projects[2].universes[0].id.0, 62);
 
-    let mut r = Runtime::new();
-    r.import_document_value(raw).unwrap();
     assert_eq!(r.document_for_save(ProjectId(51)).unwrap().projects[0], *p);
     assert!(
         ProjectImport::parse(r#"{"proj":{},"factories":[]}"#)
@@ -311,7 +314,13 @@ fn old_factory_quality_differences_migrate_once_and_never_shadow_a_v3_setting() 
     assert_eq!(p.settings.major_quality, "rare");
     assert!(p.factories[0].overrides.is_empty() && p.factories[2].overrides.is_empty());
     assert_eq!(
-        p.factories[1].overrides.resolve(p).settings.major_quality,
+        Runtime::from_document(choices.clone())
+            .unwrap()
+            .state()
+            .resolved_settings(p.id, Some(p.factories[1].id.into()))
+            .unwrap()
+            .settings
+            .major_quality,
         "epic"
     );
     assert!(

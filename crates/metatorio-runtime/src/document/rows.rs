@@ -98,30 +98,50 @@ impl<T: Clone> IntoIterator for MechanicRows<T> {
     }
 }
 
-/// A scope can share its compact array with overlapping read jobs and IPC
-/// exports. Never keep a strong reference in history. Only the identity of
-/// this cache is part of the scope, reset on a row value or order change.
+/// A generation can have two consumers: a complete ordered list (editing,
+/// planning and file export) and a compact list for numerical solves. Hold
+/// weak references only. When every row is enabled both views share storage.
 #[derive(Clone)]
-pub(crate) struct FrozenRows<T>(Arc<std::sync::Mutex<std::sync::Weak<Vec<T>>>>);
+pub(crate) struct FrozenRows<T>(Arc<std::sync::Mutex<Frozen<T>>>);
+
+struct Frozen<T> {
+    all: std::sync::Weak<Vec<T>>,
+    active: std::sync::Weak<Vec<T>>,
+}
 
 impl<T> Default for FrozenRows<T> {
     fn default() -> Self {
-        Self(Arc::default())
+        Self(Arc::new(std::sync::Mutex::new(Frozen {
+            all: std::sync::Weak::new(),
+            active: std::sync::Weak::new(),
+        })))
     }
 }
 impl<T> FrozenRows<T> {
     pub(crate) fn shares(&self, rows: &MechanicRows<T>) -> bool {
         let slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        slot.as_ptr() == Arc::as_ptr(&rows.0)
+        let ptr = Arc::as_ptr(&rows.0);
+        slot.all.as_ptr() == ptr || slot.active.as_ptr() == ptr
     }
 
-    pub(crate) fn get(&self, build: impl FnOnce() -> Vec<T>) -> MechanicRows<T> {
+    pub(crate) fn view(
+        &self,
+        active_only: bool,
+        build: impl FnOnce() -> (Vec<T>, bool),
+    ) -> MechanicRows<T> {
         let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(rows) = slot.upgrade() {
+        let current = if active_only { &slot.active } else { &slot.all };
+        if let Some(rows) = current.upgrade() {
             return MechanicRows(rows);
         }
-        let rows = Arc::new(build());
-        *slot = Arc::downgrade(&rows);
+        let (rows, all_enabled) = build();
+        let rows = Arc::new(rows);
+        if !active_only || all_enabled {
+            slot.all = Arc::downgrade(&rows);
+        }
+        if active_only || all_enabled {
+            slot.active = Arc::downgrade(&rows);
+        }
         MechanicRows(rows)
     }
 }

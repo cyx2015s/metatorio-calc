@@ -147,12 +147,23 @@ pub fn migrate_old_project_with_notices(
         }
         new_factories.push(factory);
     }
+    // These are sparse, validated defaults extracted from old templates.
+    // Leave absent keys to PlanningPreferences' normal file defaults.
+    let mut planning = serde_json::Map::new();
+    for field in defaults.iter() {
+        planning.insert(
+            field.key().name().to_owned(),
+            field
+                .payload()
+                .map_err(|e| format!("旧版规划设置 {}：{e}", field.key().name()))?,
+        );
+    }
     let mut document: crate::AppDocument = serde_json::from_value(json!({
         "projects": [{
             "id": 1,
             "name": name,
             "settings": settings,
-            "planning": defaults.resolve(&crate::ProjectDocument::default()).planning,
+            "planning": planning,
             "context_id": context_id,
             "factories": new_factories,
         }],
@@ -744,7 +755,10 @@ mod tests {
         assert_eq!(app.schema_version, 3);
         let p = &app.projects[0];
         assert!(p.factories[0].overrides.is_empty());
-        let local = p.factories[1].overrides.resolve(p);
+        let state = crate::RuntimeState::new(app.clone()).unwrap();
+        let local = state
+            .resolved_settings(p.id, Some(p.factories[1].id.into()))
+            .unwrap();
         assert_eq!(local.planning.alternative_count, 5);
         assert_eq!(
             local.planning.machine_preferences[0].id,
@@ -780,7 +794,10 @@ mod tests {
         assert_eq!(p.settings.major_quality, "rare");
         assert_eq!(p.planning.enumerate_modules[0].id, "a");
         assert_eq!(p.planning.alternative_count, 2);
-        let local = p.factories[1].overrides.resolve(p);
+        let state = crate::RuntimeState::new(app.clone()).unwrap();
+        let local = state
+            .resolved_settings(p.id, Some(p.factories[1].id.into()))
+            .unwrap();
         assert_eq!(local.settings.major_quality, "normal");
         assert_eq!(local.planning.alternative_count, 4);
         assert!(local.planning.enumerate_modules.is_empty());

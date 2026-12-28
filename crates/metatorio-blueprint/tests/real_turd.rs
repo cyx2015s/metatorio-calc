@@ -6,9 +6,8 @@
 #![cfg(feature = "highs")]
 
 use metatorio_blueprint::{
-    Blueprint, FactoryPlan, FluidPortRegistry, LayoutOptions, LogisticsCatalog,
-    build_factory_blueprint, decode_blueprint_string,
-    extract::production_plan,
+    Blueprint, FactoryPlan, FluidPortRegistry, LayoutOptions, LogisticsCatalog, ProductionDemand,
+    decode_blueprint_string,
     schema::{INVENTORY_ASSEMBLING_MACHINE_MODULES, build_module_insert_plans},
     verify_blueprint_with_prototypes, verify_generated,
 };
@@ -232,12 +231,12 @@ fn force_choices_survive_physical_layout_and_the_blueprint_codec() {
     for ((id, _), line) in factories.zip(lines) {
         eprintln!("checking {} in {}", line.recipe, line.machine);
         let snapshot = runtime.solve_snapshot_inputs(ProjectId(1), id).unwrap();
-        let factory = &snapshot.factory_doc;
+        let factory = snapshot.frame();
         let (result, game) = snapshot.solve_with_environment(&access).unwrap();
-        let status = result.status;
+        let status = &result.status;
         let SolveStatus::Solved {
             mechanics, flows, ..
-        } = &status
+        } = status
         else {
             panic!("{status:?}")
         };
@@ -253,10 +252,10 @@ fn force_choices_survive_physical_layout_and_the_blueprint_codec() {
         near(balance(&item(line.input.0)), -line.input.1);
         near(balance(&line.utility.0), -line.utility.1);
         near(balance(&item(line.product.0)), line.product.1);
-        let plan = production_plan(factory, &status, store, &ports, &game, &options).unwrap();
+        let demand = ProductionDemand::from_snapshot(&snapshot, &result, &ports, &game).unwrap();
+        let plan = demand.production_plan(&options).unwrap();
         line.check_plan(&plan, store);
-        let built =
-            build_factory_blueprint(factory, &status, store, &ports, &game, &options).unwrap();
+        let built = demand.build(&options).unwrap();
         line.check_plan(&built.plan, store);
         assert!(built.verification.passed, "{:?}", built.verification);
         let bp = decode_blueprint_string(&built.blueprint_string).unwrap();

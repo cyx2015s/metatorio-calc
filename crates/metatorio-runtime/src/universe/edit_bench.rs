@@ -117,7 +117,7 @@ fn model(
     snapshot: &crate::solve::UniverseSnapshot,
     access: &metatorio_core::Accessibility,
 ) -> BalanceModel<LocatedDualVar, UniverseVarId> {
-    let doc = &snapshot.universe_doc;
+    let doc = snapshot.frame();
     assert!(doc.budgets.is_empty());
     build_universe_problem(
         &snapshot.universe_inputs(access),
@@ -178,7 +178,9 @@ fn measure(label: &str, store: &PrototypeStore, doc: AppDocument) -> Vec<f64> {
     let rows = |rt: &Runtime| {
         rt.state()
             .read_snapshot()
-            .universe_document(P, U)
+            .scope(P, crate::analysis::AnalysisScope::Universe(U))
+            .unwrap()
+            .universe_frame()
             .unwrap()
             .mechanics
     };
@@ -210,7 +212,12 @@ fn measure(label: &str, store: &PrototypeStore, doc: AppDocument) -> Vec<f64> {
             (live(), hold)
         };
         let view = projection_control.state().read_snapshot();
-        let read = || view.universe_document(P, U).unwrap();
+        let read = || {
+            view.scope(P, crate::analysis::AnalysisScope::Universe(U))
+                .unwrap()
+                .universe_frame()
+                .unwrap()
+        };
         let (cold, projection) = timed(read);
         let (hot, reuse) = timed(read);
         assert!(cold.mechanics.same_storage(&hot.mechanics));

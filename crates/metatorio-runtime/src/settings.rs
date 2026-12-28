@@ -5,7 +5,6 @@
 //! The registry links a component to its stable name, validation, projection
 //! and invalidation policy. Entity handles are never serialized. Solver input
 //! and legacy project files use the typed projections below, not dynamic JSON.
-use crate::analysis::AnalysisScope;
 use crate::document::{PlanningPreferences, ProjectDocument, ProjectSettings};
 use crate::{ProjectAction, RuntimeError};
 use metatorio_ecs::{Entity, World};
@@ -190,12 +189,6 @@ impl<T> Definition<T> {
         }
     }
 
-    pub(crate) fn project<'a>(&self, project: &'a ProjectDocument) -> &'a T {
-        let Origin::Builtin { read, .. } = self.origin else {
-            unreachable!("only built-in edits use a legacy projection")
-        };
-        read(&project.settings, &project.planning)
-    }
     pub const fn validate(mut self, check: fn(&T) -> bool) -> Self {
         self.check = check;
         self
@@ -272,6 +265,10 @@ impl SettingValue {
             .downcast()
             .expect("the registered component owns its value")
     }
+    pub(crate) fn payload(&self) -> Result<serde_json::Value, serde_json::Error> {
+        self.field.0.json(self)
+    }
+
     pub fn key(&self) -> SettingKey {
         self.field.1
     }
@@ -298,10 +295,6 @@ impl SettingValue {
             })?;
         self.field.0.validate(self)?;
         Ok(direct)
-    }
-
-    pub(crate) fn apply(&self, to: &mut ResolvedSettings) {
-        self.field.0.apply(self, to);
     }
 }
 
@@ -355,17 +348,6 @@ impl LocalSettings {
             Err(index) => self.0.insert(index, value),
         }
     }
-    pub fn resolve(&self, project: &ProjectDocument) -> ResolvedSettings {
-        let mut result = ResolvedSettings {
-            settings: project.settings.clone(),
-            planning: project.planning.clone(),
-            extensions: Self::default(),
-        };
-        for value in &self.0 {
-            value.apply(&mut result);
-        }
-        result
-    }
     pub fn validate(&self) -> Result<(), RuntimeError> {
         for entry in &self.0 {
             entry.field.0.validate(entry)?;
@@ -375,32 +357,9 @@ impl LocalSettings {
 }
 
 impl ProjectDocument {
-    pub fn overrides(&self, target: AnalysisScope) -> Result<&LocalSettings, RuntimeError> {
-        let project = self.id;
-        match target {
-            AnalysisScope::Factory(factory) => self
-                .factories
-                .iter()
-                .find(|f| f.id == factory)
-                .map(|f| &f.overrides)
-                .ok_or(RuntimeError::FactoryNotFound { project, factory }),
-            AnalysisScope::Universe(universe) => self
-                .universes
-                .iter()
-                .find(|u| u.id == universe)
-                .map(|u| &u.overrides)
-                .ok_or(RuntimeError::UniverseNotFound { project, universe }),
-        }
-    }
     pub fn has_local_settings(&self) -> bool {
         self.factories.iter().any(|f| !f.overrides.is_empty())
             || self.universes.iter().any(|u| !u.overrides.is_empty())
-    }
-    pub fn resolved_settings(
-        &self,
-        target: AnalysisScope,
-    ) -> Result<ResolvedSettings, RuntimeError> {
-        Ok(self.overrides(target)?.resolve(self))
     }
 }
 

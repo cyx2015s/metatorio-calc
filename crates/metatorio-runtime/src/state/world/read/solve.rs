@@ -33,7 +33,7 @@ impl ReadScope<'_> {
 }
 
 impl ReadSnapshot {
-    /// Recheck editable snapshots against the current production settings.
+    /// Recheck detached frames against the current production settings.
     /// Only reports that consume inspections also compare provider values.
     pub(crate) fn plan_scope(
         &self,
@@ -65,28 +65,6 @@ impl ReadSnapshot {
 
     pub fn project_context(&self, project: ProjectId) -> Result<Option<&str>, RuntimeError> {
         self.0.catalog(project)
-    }
-
-    pub(crate) fn factory_document(
-        &self,
-        project: ProjectId,
-        factory: FactoryId,
-    ) -> Result<FactoryDocument, RuntimeError> {
-        let id = self
-            .0
-            .owner(project, Some(AnalysisScope::Factory(factory)))?;
-        Ok(FactoryDocument::read(&self.0.w, id))
-    }
-
-    pub(crate) fn universe_document(
-        &self,
-        project: ProjectId,
-        universe: UniverseId,
-    ) -> Result<UniverseDocument, RuntimeError> {
-        let id = self
-            .0
-            .owner(project, Some(AnalysisScope::Universe(universe)))?;
-        Ok(UniverseDocument::read(&self.0.w, id))
     }
 }
 

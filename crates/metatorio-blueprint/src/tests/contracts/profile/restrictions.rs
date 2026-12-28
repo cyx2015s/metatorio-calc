@@ -107,7 +107,7 @@ fn sparse_status_and_layout_cannot_hide_stale_loadouts_or_limits() {
     assert!(!store.has_recipe_replacements());
     let ports = FluidPortRegistry::from_raw_dump(&effective);
     let (mut doc, status) = solved(&[("basic", "upgraded", 1.), ("basic", "press", 0.)]);
-    let check = |doc: &FactoryDocument| {
+    let check = |doc: &FactoryFrame| {
         production_plan(
             doc,
             &status,

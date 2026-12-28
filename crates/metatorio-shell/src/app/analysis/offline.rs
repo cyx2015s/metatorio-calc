@@ -114,8 +114,8 @@ pub fn analyze_window(
         .and_then(|task| task.resolve())
         .map_err(|e| e.to_string())?;
     let saved = match &*snapshot {
-        AnalysisSnapshot::Factory(s) => &s.factory_doc.budgets,
-        AnalysisSnapshot::Universe(s) => &s.universe_doc.budgets,
+        AnalysisSnapshot::Factory(s) => &s.frame().budgets,
+        AnalysisSnapshot::Universe(s) => &s.frame().budgets,
     };
     let replaces_budgets = matches!(&request.query,
         AnalysisQuery::Frontier {budgets, ..} if budgets != saved

@@ -1,11 +1,7 @@
 //! A legacy expression used the last coefficient at the first position.
 //! Only import may repair such a document. Solvers reject ambiguous snapshots.
 #[cfg(feature = "highs")]
-use metatorio_core::{DualVar, LocatedDualVar, Location};
-#[cfg(feature = "highs")]
 use metatorio_data::store::PrototypeStore;
-#[cfg(feature = "highs")]
-use metatorio_runtime::document::{LocatedTargetExpression, LocatedTargetTerm};
 use metatorio_runtime::*;
 use serde_json::json;
 
@@ -106,7 +102,7 @@ fn migration_reports_are_bounded_and_never_skip_later_rows() {
 
 #[cfg(feature = "highs")]
 #[test]
-fn both_tables_replay_old_cost_and_reject_duplicate_detached_inputs() {
+fn both_tables_replay_old_cost_with_a_single_effective_coefficient() {
     let mut rt = Runtime::from_document(old(3)).unwrap();
     rt.install_context("main".into(), PrototypeStore::load(&json!({})).unwrap());
     let SolveStatus::Solved { cost, .. } = rt.solve_factory(P, F).unwrap().status else {
@@ -117,25 +113,11 @@ fn both_tables_replay_old_cost_and_reject_duplicate_detached_inputs() {
         panic!()
     };
     assert_eq!(cost, 4.);
-    let mut f = rt.solve_snapshot_inputs(P, F).unwrap();
-    let mut u = rt.universe_snapshot_inputs(P, U).unwrap();
-    f.factory_doc.target_expressions[0].terms.push(TargetTerm {
-        id: TargetTermId(30),
-        flow: DualVar::Electricity,
-        coefficient: 1.,
-    });
-    let row: &mut LocatedTargetExpression = &mut u.universe_doc.target_expressions[0];
-    row.terms.push(LocatedTargetTerm {
-        id: TargetTermId(30),
-        flow: LocatedDualVar::new(Location::Space, DualVar::Electricity),
-        coefficient: 1.,
-    });
-    let access = f.resolve_accessibility();
-    for error in [
-        solve_snapshot(&f).unwrap_err().to_string(),
-        f.plan(|_| {}).unwrap_err().to_string(),
-        u.solve_with(&access).unwrap_err(),
-    ] {
-        assert!(error.contains("重复"), "{error}");
-    }
+
+    let f = rt.solve_snapshot_inputs(P, F).unwrap();
+    let u = rt.universe_snapshot_inputs(P, U).unwrap();
+    let local = &f.frame().target_expressions[0].terms;
+    let remote = &u.frame().target_expressions[0].terms;
+    assert_eq!((local.len(), remote.len()), (2, 2));
+    assert_eq!((local[0].coefficient, remote[0].coefficient), (3., 3.));
 }

@@ -1,12 +1,15 @@
 use super::*;
 use crate::{
-    BeltTier, FluidPortRegistry, LayoutOptions, boundary, decode_blueprint_string,
+    BeltTier, FluidPortRegistry, LayoutOptions, ProductionDemand, boundary,
+    decode_blueprint_string,
     dense::demand::{
-        extract,
+        project,
         tests::{DATA, scenario},
     },
     encode_blueprint_string, verify_generated,
 };
+
+use metatorio_data::store::PrototypeStore;
 
 fn options() -> LayoutOptions {
     LayoutOptions {
@@ -31,7 +34,10 @@ fn routed(
 ) -> Option<Candidate> {
     let (mut factory, status) = scenario("recycler", &[("scrap-recycling", count as f64)]);
     factory.settings.planet = Some("fulgora".into());
-    let demand = extract(&factory, &status, store, ports, &Default::default()).unwrap();
+    let game = Default::default();
+    let source = ProductionDemand::extract(&factory, &status, store, ports, &game).unwrap();
+    let plan = source.material_plan(&LayoutOptions::default()).unwrap();
+    let demand = project(&plan, store, ports).unwrap();
     let parts = Parts {
         options,
         ports,
@@ -39,7 +45,7 @@ fn routed(
     };
     let bound = Cell::new(10000);
     let mut best = None;
-    search(&factory, &demand, &parts, store, &bound, &mut |trial| {
+    search(&source, &demand, &parts, &bound, &mut |trial| {
         let c = trial.unwrap();
         if c.layout.area() >= bound.get() {
             return;

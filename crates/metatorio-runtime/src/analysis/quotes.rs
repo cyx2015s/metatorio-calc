@@ -95,13 +95,13 @@ impl AnalysisSnapshot {
             Self::Factory(s) => {
                 let game = s.game_state(&access);
                 let ctx = Context::new(&s.store, &game);
-                let options = solve::factory_options(&game, &s.selected, &s.factory_doc, &access);
+                let options = solve::factory_options(&game, &s.selected, s.frame(), &access);
                 let set = solve::enumerate_factory_candidates(
                     s,
                     &ctx,
                     &access,
                     &options,
-                    MeasuredGrades::saved(&s.factory_doc.budgets),
+                    MeasuredGrades::saved(&s.frame().budgets),
                     &mut enumeration,
                     |_, _| {},
                 )?;
@@ -111,7 +111,7 @@ impl AnalysisSnapshot {
             Self::Universe(s) => {
                 let (_, notices) = solve::enumerate_universe_rows(
                     &s.universe_inputs(&access),
-                    MeasuredGrades::saved(&s.universe_doc.budgets),
+                    MeasuredGrades::saved(&s.frame().budgets),
                     &mut enumeration,
                 )?;
                 report.planning_notices.extend(notices);

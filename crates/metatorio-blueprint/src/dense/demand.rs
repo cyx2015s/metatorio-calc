@@ -11,7 +11,7 @@ use metatorio_data::{
     types::{EnergySource, Product},
 };
 #[cfg(test)]
-use metatorio_runtime::{document::FactoryDocument, solve::SolveStatus};
+use metatorio_runtime::solve::{FactoryFrame, SolveStatus};
 
 use crate::{FactoryPlan, FluidPortRegistry, catalog, extract::BranchSpec};
 
@@ -113,7 +113,7 @@ fn check_order(nodes: &[Node]) -> Result<(), String> {
 
 #[cfg(test)]
 pub(super) fn extract(
-    factory: &FactoryDocument,
+    factory: &FactoryFrame,
     status: &SolveStatus,
     store: &PrototypeStore,
     meta: &FluidPortRegistry,
@@ -262,8 +262,8 @@ pub(in crate::dense) mod tests {
     pub(in crate::dense) fn scenario(
         machine: &str,
         recipes: &[(&str, f64)],
-    ) -> (FactoryDocument, SolveStatus) {
-        let mut factory = FactoryDocument::default();
+    ) -> (FactoryFrame, SolveStatus) {
+        let mut factory = FactoryFrame::default();
         let mut mechanics = vec![];
         for &(recipe, count) in recipes {
             let mut entry = MechanicEntry::default();
@@ -304,7 +304,7 @@ pub(in crate::dense) mod tests {
             flow: water([20, 25]),
             ..Default::default()
         });
-        let solve = |f: &FactoryDocument| extract(f, &status, store, meta, &GameState::default());
+        let solve = |f: &FactoryFrame| extract(f, &status, store, meta, &GameState::default());
         let demand = solve(&factory).unwrap();
         let sulfur = &demand.nodes[0];
         assert!(sulfur.inputs.is_empty());
@@ -345,7 +345,7 @@ pub(in crate::dense) mod tests {
             ..Default::default()
         });
         let extract_doc =
-            |f: &FactoryDocument| extract(f, &status, store, meta, &GameState::default());
+            |f: &FactoryFrame| extract(f, &status, store, meta, &GameState::default());
         let demand = extract_doc(&factory).unwrap();
         assert_eq!(demand.nodes.len(), 2);
         assert_eq!(demand.nodes[0].outputs, [("copper-cable".into(), 90.)]);

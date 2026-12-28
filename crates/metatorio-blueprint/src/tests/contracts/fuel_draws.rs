@@ -47,7 +47,7 @@ fn rows(status: &mut SolveStatus) -> &mut Vec<MechanicSolution> {
     mechanics
 }
 
-fn two_burners() -> (FactoryDocument, SolveStatus) {
+fn two_burners() -> (FactoryFrame, SolveStatus) {
     let (mut f, mut s) = solved(&[("press", "hot", 1.), ("press", "cool", 2.)]);
     for (name, quality, amount) in [
         ("dirty", "rare", 1.),
@@ -74,7 +74,7 @@ fn two_burners() -> (FactoryDocument, SolveStatus) {
     (f, s)
 }
 
-fn plan(raw: &Value, f: &FactoryDocument, s: &SolveStatus) -> Result<FactoryPlan, ExtractError> {
+fn plan(raw: &Value, f: &FactoryFrame, s: &SolveStatus) -> Result<FactoryPlan, ExtractError> {
     production_plan(
         f,
         s,
@@ -144,7 +144,7 @@ fn a_shared_converter_is_charged_once_across_mixed_draws_and_an_unrestricted_bur
 fn invalid_bindings_cannot_be_fixed_by_rematching_or_anonymous_imports() {
     let raw = dump();
     let (f, s) = two_burners();
-    let rejected = |raw: &Value, f: &FactoryDocument, s: &SolveStatus| {
+    let rejected = |raw: &Value, f: &FactoryFrame, s: &SolveStatus| {
         let result = plan(raw, f, s);
         assert!(matches!(result, Err(ExtractError::Fuel(_))), "{result:?}");
     };

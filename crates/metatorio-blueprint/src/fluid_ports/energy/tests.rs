@@ -8,7 +8,7 @@ fn id(name: &str) -> IdWithQuality {
 
 #[cfg(feature = "highs")]
 fn check_ambiguous_supply(
-    factory: &metatorio_runtime::FactoryDocument,
+    factory: &metatorio_runtime::solve::FactoryFrame,
     solved: &metatorio_runtime::solve::SolveStatus,
     store: &PrototypeStore,
     ports: &FluidPortRegistry,
@@ -16,7 +16,7 @@ fn check_ambiguous_supply(
 ) {
     use metatorio_core::{FluidHeatMechanic, Mechanic};
     use metatorio_runtime::{MechanicEntry, MechanicId, solve::SolveStatus};
-    let rejected = |doc: &metatorio_runtime::FactoryDocument, status: &SolveStatus| {
+    let rejected = |doc: &metatorio_runtime::solve::FactoryFrame, status: &SolveStatus| {
         crate::extract::production_plan(
             doc,
             status,
@@ -179,12 +179,12 @@ fn unsupported_energy_connections_never_fall_back_to_a_recipe_inlet() {
 #[cfg(feature = "highs")]
 #[test]
 fn solve_and_route_explicit_steam_and_report_unverified_heat_supply() {
-    use crate::{LayoutOptions, build_factory_blueprint, verify_generated};
+    use crate::{LayoutOptions, ProductionDemand, verify_generated};
     use metatorio_core::{DualVar, Mechanic};
     use metatorio_runtime::{
         document::*,
         id::*,
-        solve::{Runtime, SolveStatus, apply_environment_to_game_state, make_game_state},
+        solve::{Runtime, SolveStatus},
     };
 
     let path =
@@ -334,32 +334,37 @@ fn solve_and_route_explicit_steam_and_report_unverified_heat_supply() {
     project.factories.push(cold);
     let store = PrototypeStore::load(&raw).unwrap();
     let ports = FluidPortRegistry::from_raw_dump(&raw);
-    let mut game = make_game_state(&store, &project);
+    let project_id = project.id;
     let mut runtime = Runtime::from_document(AppDocument {
-        projects: vec![project.clone()],
+        projects: vec![project],
         ..Default::default()
     })
     .unwrap();
     runtime.install_context("probe".into(), store.clone());
     let options = LayoutOptions::default();
-    for (name, factory) in names
+    let factories = runtime
+        .state()
+        .read_project(project_id)
+        .unwrap()
+        .factories();
+    assert_eq!(factories.len(), names.len() + 1);
+    for (name, (id, _)) in names
         .into_iter()
         .chain(["assembling-machine-2"])
-        .zip(&project.factories)
+        .zip(factories)
     {
-        apply_environment_to_game_state(
-            &store,
-            &mut game,
-            factory.settings.planet.as_deref(),
-            None,
-        );
-        let result = runtime.solve_factory(project.id, factory.id).unwrap();
+        let snapshot = runtime.solve_snapshot_inputs(project_id, id).unwrap();
+        let (result, game) = snapshot
+            .solve_with_environment(&snapshot.resolve_accessibility())
+            .unwrap();
         assert!(
             matches!(result.status, SolveStatus::Solved { .. }),
             "{:?}",
             result.status
         );
-        let g = build_factory_blueprint(factory, &result.status, &store, &ports, &game, &options)
+        let g = ProductionDemand::from_snapshot(&snapshot, &result, &ports, &game)
+            .unwrap()
+            .build(&options)
             .unwrap();
         let bp = &g.blueprint;
         let audit = |p: &FluidPortRegistry| {
@@ -425,7 +430,7 @@ fn solve_and_route_explicit_steam_and_report_unverified_heat_supply() {
             for b in &g.plan.branches {
                 assert!((b.fluid_inputs[0].1 - 4. * b.exact_machines).abs() < 1e-9);
             }
-            check_ambiguous_supply(factory, &result.status, &store, &ports, &game);
+            check_ambiguous_supply(snapshot.frame(), &result.status, &store, &ports, &game);
         } else {
             assert!((rate - 4.).abs() < 1e-9);
         }

@@ -81,7 +81,7 @@ impl AnalysisSnapshot {
                 let SolveStatus::Solved { cost, .. } = result.status else {
                     return Err(unsolved());
                 };
-                let doc = &snapshot.factory_doc;
+                let doc = snapshot.frame();
                 let mut trial = None;
                 let witnesses = verify_deletion(
                     &usage,
@@ -91,8 +91,8 @@ impl AnalysisSnapshot {
                     cost,
                     |ids| {
                         let probe = trial.get_or_insert_with(|| snapshot.clone());
-                        probe.factory_doc.mechanics = doc.mechanics.clone();
-                        probe.factory_doc.mechanics.retain(|e| ids.contains(&e.id));
+                        probe.frame.mechanics = doc.mechanics.clone();
+                        probe.frame.mechanics.retain(|e| ids.contains(&e.id));
                         match solve_document(
                             probe,
                             std::borrow::Cow::Borrowed(&game),
@@ -113,7 +113,7 @@ impl AnalysisSnapshot {
             }
             Self::Universe(snapshot) => {
                 let access = snapshot.resolve_accessibility();
-                let doc = &snapshot.universe_doc;
+                let doc = snapshot.frame();
                 let inputs = snapshot.universe_inputs(&access);
                 let result = solve_universe_inner(
                     &inputs,

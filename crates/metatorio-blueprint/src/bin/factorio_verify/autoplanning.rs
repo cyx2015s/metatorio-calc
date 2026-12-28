@@ -1,8 +1,8 @@
 //! Demand-driven matrices use the same planner as an empty desktop factory.
 //! Only supply and desired products are prescribed. No recipe is preselected.
-use super::{FactoryDocument, Mechanic, PrototypeStore, ScenarioConfig, matrix::valid_slug};
+use super::{Mechanic, PrototypeStore, ScenarioConfig, matrix::valid_slug};
 use metatorio_data::store::PrototypeGroup;
-use metatorio_runtime::solve::{SolveResult, mechanic_usage};
+use metatorio_runtime::solve::{FactoryFrame, SolveResult, mechanic_usage};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -291,7 +291,7 @@ struct Recipe {
 }
 
 impl Report {
-    pub fn new(cfg: &ScenarioConfig, factory: &FactoryDocument, result: &SolveResult) -> Self {
+    pub fn new(cfg: &ScenarioConfig, factory: &FactoryFrame, result: &SolveResult) -> Self {
         let usage = mechanic_usage(result).unwrap_or_default();
         let recipes = factory
             .mechanics
@@ -367,7 +367,7 @@ mod tests {
         let mut rt = Runtime::from_document(doc).unwrap();
         rt.install_context("demo".into(), store);
         let solved = solve_case(&mut rt, &cfg).unwrap();
-        let report = Report::new(&cfg, &solved.snapshot.factory_doc, &solved.result);
+        let report = Report::new(&cfg, solved.snapshot.frame(), &solved.result);
         assert!(report.candidates_used > 0 && report.candidates_total >= report.candidates_used);
         assert_eq!(report.targets_per_sec.len(), 2);
         for item in ["automation-science-pack", "logistic-science-pack"] {
@@ -462,7 +462,7 @@ mod tests {
             rt.install_context("demo".into(), store.clone());
             let solved = solve_case(&mut rt, cfg).unwrap();
             let mut bp = metatorio_blueprint::dense::build_with_budget(
-                &solved.snapshot.factory_doc,
+                solved.snapshot.frame(),
                 &solved.result.status,
                 &solved.snapshot.store,
                 &ports,

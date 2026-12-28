@@ -99,7 +99,7 @@ pub(super) fn candidate_limits(
     store: &PrototypeStore,
     access: &Accessibility,
     ignore_surface: bool,
-    factory: Option<&crate::FactoryDocument>,
+    factory: Option<&crate::FactoryFrame>,
     notes: &mut Vec<String>,
 ) {
     let mut environments = Vec::new();

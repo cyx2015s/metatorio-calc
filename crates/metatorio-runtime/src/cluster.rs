@@ -260,7 +260,7 @@ pub fn extract_factory_graph(
     game: &GameState,
     belt_speed: f64,
 ) -> Result<FactoryGraph, String> {
-    let factory = &snapshot.factory_doc;
+    let factory = snapshot.frame();
     let store = &snapshot.store;
     let SolveStatus::Solved { mechanics, .. } = status else {
         return Err(format!("工厂未求解成功: {status:?}"));
@@ -437,7 +437,7 @@ pub fn extract_factory_graph(
     }
 
     Ok(FactoryGraph {
-        name: factory.name.clone(),
+        name: snapshot.name().to_owned(),
         nodes,
         edges,
     })

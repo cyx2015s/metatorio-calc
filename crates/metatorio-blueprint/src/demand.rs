@@ -10,8 +10,10 @@ use metatorio_core::{AIndexMap, Context, DualVar, Flow, GameState, Mechanic};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     FactoryId, MechanicId,
-    document::FactoryDocument,
-    solve::{FlowBalance, MechanicSolution, ResourceTransfer, SolveResult, SolveStatus},
+    solve::{
+        FactoryFrame, FlowBalance, MechanicSolution, ResourceTransfer, SolveResult, SolveSnapshot,
+        SolveStatus,
+    },
 };
 use metatorio_solver::CompensatedSum;
 use serde::Serialize;
@@ -115,7 +117,8 @@ impl ProductionRow<'_> {
 /// Borrow the same solve, prototypes and surface throughout planning.
 /// No belt, machine rounding, storage or shared-network decisions here.
 pub struct ProductionDemand<'a> {
-    pub(crate) factory: &'a FactoryDocument,
+    label: &'a str,
+    pub(crate) factory: &'a FactoryFrame,
     pub(crate) status: &'a SolveStatus,
     pub(crate) store: &'a PrototypeStore,
     pub(crate) registry: &'a FluidPortRegistry,
@@ -168,10 +171,33 @@ pub struct BoundaryFlow {
 }
 
 impl<'a> ProductionDemand<'a> {
-    /// Preferred for actual solves. Keep the exact transfer witness for
+    /// Keep installed prototypes, the immutable input frame and the game label
+    /// together. The label belongs to the snapshot, outside the numeric model.
+    pub fn from_snapshot(
+        snapshot: &'a SolveSnapshot,
+        result: &'a SolveResult,
+        registry: &'a FluidPortRegistry,
+        game: &'a GameState,
+    ) -> Result<Self, ExtractError> {
+        if result.project != snapshot.project
+            || result.revision != snapshot.revision
+            || result.report.context_generation != Some(snapshot.context_generation)
+            || result.report.accessibility_epoch != snapshot.accessibility_epoch
+        {
+            return Err(ExtractError::TargetBalance(
+                "求解结果与工厂快照的项目、版本或数据目录不符。".into(),
+            ));
+        }
+        let mut demand =
+            Self::from_result(snapshot.frame(), result, &snapshot.store, registry, game)?;
+        demand.label = snapshot.name();
+        Ok(demand)
+    }
+
+    /// For a standalone numerical frame, keep the exact transfer witness for
     /// every candidate site, including steps with zero net intermediate flow.
     pub fn from_result(
-        factory: &'a FactoryDocument,
+        factory: &'a FactoryFrame,
         result: &'a SolveResult,
         store: &'a PrototypeStore,
         registry: &'a FluidPortRegistry,
@@ -195,7 +221,7 @@ impl<'a> ProductionDemand<'a> {
     /// Accept a sparse custom witness. Aggregate released heat can be
     /// inferred, but exact transfer edges are unavailable on this path.
     pub fn extract(
-        factory: &'a FactoryDocument,
+        factory: &'a FactoryFrame,
         status: &'a SolveStatus,
         store: &'a PrototypeStore,
         registry: &'a FluidPortRegistry,
@@ -205,7 +231,7 @@ impl<'a> ProductionDemand<'a> {
     }
 
     fn read(
-        factory: &'a FactoryDocument,
+        factory: &'a FactoryFrame,
         status: &'a SolveStatus,
         transfers: Option<&'a [ResourceTransfer]>,
         store: &'a PrototypeStore,
@@ -236,6 +262,7 @@ impl<'a> ProductionDemand<'a> {
         }
         let goals = targets::resolve(factory, flows, |flow| net.get(flow).map(|s| s.value()))?;
         let mut demand = Self {
+            label: "Unnamed factory",
             factory,
             status,
             store,
@@ -281,7 +308,11 @@ impl<'a> ProductionDemand<'a> {
         self.balances
     }
 
-    pub fn factory(&self) -> &FactoryDocument {
+    pub fn label(&self) -> &str {
+        self.label
+    }
+
+    pub fn factory(&self) -> &FactoryFrame {
         self.factory
     }
 

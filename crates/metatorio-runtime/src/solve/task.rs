@@ -120,8 +120,7 @@ impl<T> SnapshotTask<T> {
     }
 }
 
-/// Only untouched worker inputs may use the fast publication check. Once
-/// extracted, mutable public DTOs keep the original full comparison contract.
+/// Worker results carry their publication ticket until consumed.
 pub struct FixedSnapshot<T> {
     version: InputVersion,
     value: T,
@@ -352,23 +351,34 @@ impl ReadSnapshot {
         inputs: ProjectSnapshot,
         factory: FactoryId,
     ) -> Result<SolveSnapshot, RuntimeError> {
-        let factory_doc = self.factory_document(inputs.project, factory)?;
-        Ok(SolveSnapshot {
+        let scope = self
+            .scope(inputs.project, AnalysisScope::Factory(factory))
+            .ok_or(RuntimeError::FactoryNotFound {
+                project: inputs.project,
+                factory,
+            })?;
+        Ok(ScopeSnapshot::capture(
             inputs,
-            factory,
-            factory_doc,
-        })
+            scope,
+            scope.factory_frame().expect("factory"),
+        ))
     }
     fn universe(
         &self,
         inputs: ProjectSnapshot,
         universe: UniverseId,
     ) -> Result<UniverseSnapshot, RuntimeError> {
-        let universe_doc = self.universe_document(inputs.project, universe)?;
-        Ok(UniverseSnapshot {
+        let scope = self
+            .scope(inputs.project, AnalysisScope::Universe(universe))
+            .ok_or(RuntimeError::UniverseNotFound {
+                project: inputs.project,
+                universe,
+            })?;
+        Ok(ScopeSnapshot::capture(
             inputs,
-            universe_doc,
-        })
+            scope,
+            scope.universe_frame().expect("universe"),
+        ))
     }
 }
 

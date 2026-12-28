@@ -2910,7 +2910,7 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
             }
         };
 
-        let factory = &solved.snapshot.factory_doc;
+        let factory = solved.snapshot.frame();
         let game = &solved.game;
 
         let mut options = overrides

@@ -270,7 +270,7 @@ fn the_shared_quality_dependency_is_published_or_replaced_with_the_catalog() {
 }
 
 #[test]
-fn sealed_checks_agree_with_full_dto_checks_for_reorders_and_inheritance() {
+fn publication_checks_agree_with_detached_frame_checks_for_reorders_and_inheritance() {
     let mut rt = tables();
     let target = AnalysisScope::Factory(F);
     let original = rt.analysis_task(P, target).unwrap().resolve().unwrap();
@@ -349,15 +349,15 @@ fn detached_comparison_keeps_exact_rows_terms_and_orbital_roles() {
     .unwrap();
     let rt = with_probe(doc, catalog());
     let f = rt.solve_snapshot_inputs(P, F).unwrap();
-    let check = |change: fn(&mut crate::FactoryDocument)| {
+    let check = |change: fn(&mut crate::FactoryFrame)| {
         let mut draft = f.clone();
-        change(&mut draft.factory_doc);
-        assert!(!rt.document_matches(&draft), "{:?}", draft.factory_doc);
+        change(&mut draft.frame);
+        assert!(!rt.document_matches(&draft), "{:?}", draft.frame);
     };
     assert!(rt.document_matches(&f));
     check(|d| d.id = FactoryId(30));
     check(|d| d.settings.planet = Some("vulcanus".into()));
-    check(|d| d.overrides = Default::default());
+    assert_eq!(f.selected.settings.quality_limit.as_deref(), Some("normal"));
     check(|d| d.mechanics.swap(0, 1));
     check(|d| d.mechanics[1].enabled = false);
     check(|d| d.target_expressions[0].constant = -1.);
@@ -365,12 +365,11 @@ fn detached_comparison_keeps_exact_rows_terms_and_orbital_roles() {
     check(|d| d.target_expressions[0].terms[1].coefficient = 1.);
     check(|d| d.target_expressions[0].terms[1].id = crate::TargetTermId(22));
     let mut u = rt.universe_snapshot_inputs(P, U).unwrap();
-    u.universe_doc.mechanics.swap(0, 1);
+    u.frame.mechanics.swap(0, 1);
     assert!(!rt.universe_document_matches(&u));
-    u.universe_doc.mechanics.swap(0, 1);
+    u.frame.mechanics.swap(0, 1);
     assert!(rt.universe_document_matches(&u), "equal detached rows");
-    let metatorio_core::LocatedMechanic::Local(row) = &mut u.universe_doc.mechanics[2].mechanic
-    else {
+    let metatorio_core::LocatedMechanic::Local(row) = &mut u.frame.mechanics[2].mechanic else {
         panic!()
     };
     row.location = metatorio_core::Location::Space;
@@ -383,11 +382,11 @@ fn comparing_extracted_plans_does_not_clone_unrelated_inspector_values() {
     let mut f = rt.solve_snapshot_inputs(P, F).unwrap();
     let mut u = rt.universe_snapshot_inputs(P, U).unwrap();
     reset_probes();
-    f.factory_doc.external_inputs.reverse();
+    f.frame.external_inputs.reverse();
     assert!(rt.document_matches(&f));
     assert!(rt.universe_document_matches(&u));
-    f.factory_doc.external_inputs[0].penalty += 1.;
-    u.universe_doc.targets[0].amount += 1.;
+    f.frame.external_inputs[0].penalty += 1.;
+    u.frame.targets[0].amount += 1.;
     assert!(!rt.document_matches(&f));
     assert!(!rt.universe_document_matches(&u));
     assert_idle();

@@ -508,7 +508,7 @@ pub(super) fn mechanic_flow_from_snapshot(
     snapshot: &metatorio_runtime::SolveSnapshot,
     mechanic: MechanicId,
 ) -> Result<Vec<(DualVar, f64)>, String> {
-    let factory = &snapshot.factory_doc;
+    let factory = snapshot.frame();
     let entry = factory
         .mechanics
         .iter()

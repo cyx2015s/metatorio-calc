@@ -6,7 +6,7 @@ pub(crate) fn planning_notices<'a>(
     store: &PrototypeStore,
     access: &Accessibility,
     ignore_surface: bool,
-    factory: Option<&crate::FactoryDocument>,
+    factory: Option<&crate::FactoryFrame>,
     balances: impl Iterator<Item = (Option<&'a Location>, &'a DualVar)>,
     selected: impl Iterator<Item = &'a Mechanic>,
 ) -> Vec<String> {

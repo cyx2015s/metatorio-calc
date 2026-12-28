@@ -4,7 +4,7 @@
 //! connecting two incompatible pipe networks.
 use super::ExtractError;
 use metatorio_core::DualVar;
-use metatorio_runtime::{document::FactoryDocument, solve::FlowBalance};
+use metatorio_runtime::solve::{FactoryFrame, FlowBalance};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -28,7 +28,7 @@ impl Temperatures {
 
     pub(crate) fn finish(
         mut self,
-        factory: &FactoryDocument,
+        factory: &FactoryFrame,
         balances: &[FlowBalance],
         imports: &BTreeMap<String, f64>,
     ) -> Result<BTreeMap<String, [i32; 2]>, ExtractError> {

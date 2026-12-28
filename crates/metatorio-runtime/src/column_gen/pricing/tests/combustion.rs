@@ -1,5 +1,5 @@
 use super::*;
-use crate::{FactoryDocument, MechanicEntry, MechanicId};
+use crate::{FactoryFrame, MechanicEntry, MechanicId};
 
 #[test]
 fn metered_seed_covers_burner_loadouts_without_deferring_the_empty_recipe() {
@@ -19,8 +19,8 @@ fn metered_seed_covers_burner_loadouts_without_deferring_the_empty_recipe() {
         _ => false,
     };
     let full = crate::auto_plan::enumerate_all(&store, &ctx, &options);
-    let mut doc = FactoryDocument::default();
-    let make = |doc: &FactoryDocument, priced| {
+    let mut doc = FactoryFrame::default();
+    let make = |doc: &FactoryFrame, priced| {
         enumerate_cached(
             &store,
             &ctx,

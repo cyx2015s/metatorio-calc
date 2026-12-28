@@ -3,7 +3,7 @@
 //! inferred from rounding a burner count or a failed allocation.
 use metatorio_core::{Context, DualVar, IdWithQuality, Mechanic, NORMAL_QUALITY};
 use metatorio_data::{ItemComponent, PrototypeBaseComponent, store::PrototypeGroup};
-use metatorio_runtime::{document::FactoryDocument, solve::FlowBalance};
+use metatorio_runtime::solve::{FactoryFrame, FlowBalance};
 
 use super::{ActiveRow, Port, Source};
 
@@ -15,7 +15,7 @@ pub(super) struct Import {
 
 pub(super) fn resolve<'a>(
     balance: &'a FlowBalance,
-    factory: &FactoryDocument,
+    factory: &FactoryFrame,
     rows: &[ActiveRow<'_>],
     ctx: &Context<'_>,
     demands: &[Port<'_>],

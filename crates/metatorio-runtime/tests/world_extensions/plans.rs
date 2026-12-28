@@ -53,7 +53,7 @@ fn apply(runtime: &mut Runtime, target: AnalysisScope, request: &[usize]) -> Dis
             let source = runtime.factory_task(P, id).unwrap().resolve().unwrap();
             let plan = request
                 .iter()
-                .map(|&i| source.factory_doc.mechanics[i].mechanic.clone())
+                .map(|&i| source.frame().mechanics[i].mechanic.clone())
                 .collect();
             source.publish(runtime, plan).unwrap()
         }
@@ -61,7 +61,7 @@ fn apply(runtime: &mut Runtime, target: AnalysisScope, request: &[usize]) -> Dis
             let source = runtime.universe_task(P, id).unwrap().resolve().unwrap();
             let plan = request
                 .iter()
-                .map(|&i| source.universe_doc.mechanics[i].mechanic.clone())
+                .map(|&i| source.frame().mechanics[i].mechanic.clone())
                 .collect();
             source.publish(runtime, plan).unwrap()
         }

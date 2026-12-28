@@ -7,12 +7,12 @@ use crate::{
 };
 use metatorio_core::GameState;
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{document::FactoryDocument, solve::SolveStatus};
+use metatorio_runtime::solve::{FactoryFrame, SolveStatus};
 use std::{collections::HashSet, sync::Arc};
 
 /// Select a standard planner and validate its proposal subject to the selected site and equipment limits.
 pub fn build(
-    factory: &FactoryDocument,
+    factory: &FactoryFrame,
     status: &SolveStatus,
     store: &PrototypeStore,
     ports: &FluidPortRegistry,
@@ -34,7 +34,7 @@ pub fn build(
 /// refinement. Zero runs the structured packers alone, useful as a fast
 /// baseline and for testing the fallback on small factories.
 pub fn build_with_budget(
-    factory: &FactoryDocument,
+    factory: &FactoryFrame,
     status: &SolveStatus,
     store: &PrototypeStore,
     ports: &FluidPortRegistry,
@@ -44,13 +44,20 @@ pub fn build_with_budget(
 ) -> Result<GeneratedBlueprint, String> {
     let source = crate::ProductionDemand::extract(factory, status, store, ports, game)
         .map_err(|e| e.to_string())?;
-    let planners = crate::standard_planners();
     if options.search.placement_trials == placement_trials {
-        crate::build_with_planners(&source, options, &planners, None)
+        source.build(options)
     } else {
         let mut custom = options.clone();
         custom.search.placement_trials = placement_trials;
-        crate::build_with_planners(&source, &custom, &planners, None)
+        source.build(&custom)
+    }
+}
+
+impl ProductionDemand<'_> {
+    /// Use the crate's standard planners. Hosts with a custom selection
+    /// should instead pass their own installed providers to [build_with_planners].
+    pub fn build(&self, options: &LayoutOptions) -> Result<GeneratedBlueprint, String> {
+        build_with_planners(self, options, &crate::standard_planners(), None)
     }
 }
 

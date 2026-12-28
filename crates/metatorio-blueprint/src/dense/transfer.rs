@@ -10,8 +10,6 @@ use crate::{
     topology::{Tile, step},
 };
 use metatorio_core::planet::surface_properties_of;
-use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::document::FactoryDocument;
 use std::{cell::Cell, collections::BTreeSet};
 
 /// Start at an inventory corner. Walk along the edge in feed order,
@@ -394,10 +392,9 @@ impl Station<'_> {
 }
 
 pub(super) fn search(
-    factory: &FactoryDocument,
+    source: &crate::ProductionDemand<'_>,
     demand: &Demand,
     parts: &Parts<'_>,
-    store: &PrototypeStore,
     bound: &Cell<i64>,
     consider: &mut dyn FnMut(Result<Candidate, String>),
 ) {
@@ -457,7 +454,8 @@ pub(super) fn search(
     {
         return;
     }
-    let settings = &factory.settings;
+    let store = source.store;
+    let settings = &source.factory().settings;
     let surface = surface_properties_of(
         store,
         settings.planet.as_deref(),
@@ -513,7 +511,8 @@ pub(super) fn search(
                     2
                 };
                 for offset in 2..=max_bend {
-                    if let Ok(c) = station.place(&factory.name, demand, parts, shape, align, offset)
+                    if let Ok(c) =
+                        station.place(source.label(), demand, parts, shape, align, offset)
                     {
                         consider(Ok(c));
                         break;

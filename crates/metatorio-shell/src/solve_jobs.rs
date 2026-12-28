@@ -274,7 +274,7 @@ impl<
     /// async fn detached(draft: SolveSnapshot) {
     ///     let jobs = SolveJobs::<bool>::default();
     ///     let key = (ProjectId(1), FactoryId(2));
-    ///     jobs.run(key, || Ok(draft.clone()), |s| Ok(s.factory_doc.strict_source)).await.unwrap();
+    ///     jobs.run(key, || Ok(draft.clone()), |s| Ok(s.frame().strict_source)).await.unwrap();
     /// }
     /// ```
     pub async fn run<F, G>(&self, key: SolveKey<K>, take: F, compute: G) -> Result<R, E>
@@ -455,7 +455,7 @@ mod tests {
         let jobs = SolveJobs::<FactoryId>::default();
         let right = task_fn(&runtime, a.0, a.1);
         let wrong = task_fn(&runtime, b.0, b.1);
-        let id = |s: &SolveSnapshot| Ok(s.factory);
+        let id = |s: &SolveSnapshot| Ok(s.frame().id);
         assert!(jobs.run_numeric(a, &wrong, id).await.is_err());
         assert!(jobs.run(a, &wrong, id).await.is_err());
         assert!(!jobs.has_validated_result(a));
@@ -479,7 +479,7 @@ mod tests {
 
         let plans = SolveJobs::<(), metatorio_runtime::Diagnostic>::for_auto_plan();
         let result = plans
-            .plan(a, || wrong().map_err(Into::into), |s| Ok(s.factory))
+            .plan(a, || wrong().map_err(Into::into), |s| Ok(s.frame().id))
             .await;
         assert!(result.is_err());
     }
@@ -764,7 +764,7 @@ mod tests {
             assert_eq!(table.strict_source(), strict);
         };
         let jobs = SolveJobs::<bool>::default();
-        let strict = |s: &SolveSnapshot| Ok(s.factory_doc.strict_source);
+        let strict = |s: &SolveSnapshot| Ok(s.frame().strict_source);
         for setting in [false, true] {
             replace(&runtime, setting);
             assert_eq!(jobs.run(key, &take, strict).await.unwrap(), setting);
@@ -778,7 +778,7 @@ mod tests {
         let other = runtime.clone();
         let result = jobs
             .run_numeric(key, &take, move |s| {
-                if !s.factory_doc.strict_source {
+                if !s.frame().strict_source {
                     replace(&other, true);
                 }
                 strict(s)
@@ -906,6 +906,12 @@ mod tests {
         let (runtime, project, factory) = demo_runtime();
         let runtime = Arc::new(runtime);
         let transient = runtime.clone();
+        let original = runtime
+            .lock()
+            .unwrap()
+            .state()
+            .export_project(project)
+            .unwrap();
         let jobs = SolveJobs::<(), metatorio_runtime::Diagnostic>::for_auto_plan();
         let snapshot = jobs
             .plan(
@@ -934,10 +940,7 @@ mod tests {
         let mut r = runtime.lock().unwrap();
         assert_eq!(snapshot.revision + 2, r.state().revision);
         let restored = r.state().export_project(project).unwrap();
-        assert_eq!(
-            restored.factories.iter().find(|f| f.id == factory).unwrap(),
-            &snapshot.factory_doc
-        );
+        assert_eq!(restored, original);
         let before = r.state().clone();
         assert!(snapshot.publish(&mut r, Vec::new()).is_err());
         assert!(r.publish_plan(&snapshot, Vec::new()).is_err());

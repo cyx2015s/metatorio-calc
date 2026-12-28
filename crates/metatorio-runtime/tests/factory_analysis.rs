@@ -796,7 +796,7 @@ fn a_failed_observation_pass_does_not_leave_a_partially_annotated_run() {
     let saved = serde_json::to_value(run.report()).unwrap();
     let mut count = 0;
     let result = run.inspect_points(|snapshot, candidates, _| {
-        assert!(matches!(snapshot,AnalysisSnapshot::Factory(f) if f.factory == FACTORY));
+        assert!(matches!(snapshot,AnalysisSnapshot::Factory(f) if f.frame().id == FACTORY));
         assert!(!candidates);
         count += 1;
         if count == 2 {

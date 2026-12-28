@@ -58,7 +58,7 @@ fn audit(
     }
 
     SolvedLoads::new(
-        &snap.factory_doc,
+        snap.frame(),
         &result.status,
         Context::new(&snap.store, &game),
     )

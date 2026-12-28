@@ -116,10 +116,7 @@ fn no_cache_has_the_same_physical_columns_and_prices_in_both_phases() {
 
 #[test]
 fn exclusions_and_sparse_winners_never_confuse_raw_and_cached_ordinals() {
-    use crate::{
-        document::{FactoryDocument, MechanicEntry},
-        id::MechanicId,
-    };
+    use crate::{FactoryFrame, MechanicEntry, id::MechanicId};
     let (store, game, mut options, access) = fixture_with(|data| {
         data["module"]["alt"] = data["module"]["efficiency"].clone();
         data["assembling-machine"]["grid"]["module_slots"] = json!(2);
@@ -127,7 +124,7 @@ fn exclusions_and_sparse_winners_never_confuse_raw_and_cached_ordinals() {
     let ctx = Context::new(&store, &game);
     options.enumerate_modules = vec!["efficiency".into(), "alt".into()];
     options.enumerate_beacons.clear();
-    let mut f = FactoryDocument::default();
+    let mut f = FactoryFrame::default();
     let grid = |m: &Mechanic| matches!(m, Mechanic::Recipe(r) if r.recipe.id=="grid" && r.recipe.quality=="normal");
     let all: Vec<_> = crate::auto_plan::enumerate_all(&store, &ctx, &options)
         .into_iter()
@@ -358,10 +355,7 @@ fn rounded_prefix_aliases_cannot_erase_an_upgrade_after_cancellation() {
 
 #[test]
 fn equivalent_prefixes_keep_the_first_allowed_physical_representative() {
-    use crate::{
-        document::{FactoryDocument, MechanicEntry},
-        id::MechanicId,
-    };
+    use crate::{FactoryFrame, MechanicEntry, id::MechanicId};
     let (store, mut game, mut options, access) = fixture_with(|data| {
         data["resource"] = json!({});
         data["recipe"] = json!({"grid":data["recipe"]["grid"].clone()});
@@ -387,7 +381,7 @@ fn equivalent_prefixes_keep_the_first_allowed_physical_representative() {
         .collect();
     assert_eq!(full.len(), 6188);
     for disabled in [vec![], vec![0usize, 1, 2, 12, 23, 79, 300, 892, 1349]] {
-        let mut f = FactoryDocument::default();
+        let mut f = FactoryFrame::default();
         for &i in &disabled {
             f.mechanics.push(MechanicEntry {
                 id: MechanicId(i as u64 + 1),

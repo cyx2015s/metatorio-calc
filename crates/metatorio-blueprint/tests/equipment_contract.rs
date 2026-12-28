@@ -268,9 +268,7 @@ fn build(
     let (result, game) = snapshot
         .solve_with_environment(&snapshot.resolve_accessibility())
         .unwrap();
-    let demand =
-        ProductionDemand::from_result(&snapshot.factory_doc, &result, store, &DATA.1, &game)
-            .unwrap();
+    let demand = ProductionDemand::from_snapshot(&snapshot, &result, &DATA.1, &game).unwrap();
     build_with_planner(
         &demand,
         &LayoutOptions::default(),

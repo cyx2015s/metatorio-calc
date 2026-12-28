@@ -2,6 +2,7 @@
 //! edit/solve stamps always refer to the same generation. File IDs are
 //! stable across publications, entity handles are private to this view.
 use super::*;
+pub(super) mod frame;
 mod project;
 mod solve;
 pub use super::production::LocalEditPreview;
@@ -183,38 +184,12 @@ impl<'a> ReadScope<'a> {
     }
     /// Borrow the committed rows in document order, including disabled rows.
     pub fn rows(self) -> impl ExactSizeIterator<Item = ReadRow<'a>> + DoubleEndedIterator + 'a {
-        self.rows.iter().copied().map(self.reader())
+        self.rows.iter().copied().map(row_reader(self.w))
     }
     /// Read in document order, including disabled rows.
     /// Panics for indices outside `0..self.len()`.
     pub fn row(self, index: usize) -> ReadRow<'a> {
-        self.reader()(self.rows[index])
-    }
-
-    // Bind the sparse columns once per ordered scan. The closure keeps
-    // borrowing the same publication even if another worker starts an edit.
-    fn reader(self) -> impl Fn(Entity) -> ReadRow<'a> + 'a {
-        use mechanism::{Item, Transport};
-        let local = mechanism::reader(self.w);
-        let id = self.w.reader::<MechanicId>();
-        let enabled = self.w.reader::<Enabled>();
-        let location = self.w.reader::<Location>();
-        let transport = self.w.reader::<Transport>();
-        let item = self.w.reader::<Item>();
-        move |entity| {
-            let cargo = || item(entity).expect("cargo item").value();
-            let content = match transport(entity) {
-                None => ReadContent::Local(local(entity).expect("committed production row")),
-                Some(Transport::RocketExport) => ReadContent::RocketExport(cargo()),
-                Some(Transport::OrbitalDrop) => ReadContent::OrbitalDrop(cargo()),
-            };
-            ReadRow {
-                id: *id(entity).expect("committed row id"),
-                enabled: enabled(entity).expect("committed row state").0,
-                location: location(entity),
-                content,
-            }
-        }
+        row_reader(self.w)(self.rows[index])
     }
 
     pub fn strict_source(self) -> bool {
@@ -243,6 +218,32 @@ impl<'a> ReadScope<'a> {
         } else {
             let t = part::<crate::LocatedTarget>(self.w, entity);
             (Some(&t.flow.location), &t.flow.flow, t.amount)
+        }
+    }
+}
+
+// Bind the sparse columns once per ordered scan. The closure keeps
+// borrowing the same publication even if another worker starts an edit.
+pub(super) fn row_reader<'a>(world: &'a World) -> impl Fn(Entity) -> ReadRow<'a> + 'a {
+    use mechanism::{Item, Transport};
+    let local = mechanism::reader(world);
+    let id = world.reader::<MechanicId>();
+    let enabled = world.reader::<Enabled>();
+    let location = world.reader::<Location>();
+    let transport = world.reader::<Transport>();
+    let item = world.reader::<Item>();
+    move |entity| {
+        let cargo = || item(entity).expect("cargo item").value();
+        let content = match transport(entity) {
+            None => ReadContent::Local(local(entity).expect("committed production row")),
+            Some(Transport::RocketExport) => ReadContent::RocketExport(cargo()),
+            Some(Transport::OrbitalDrop) => ReadContent::OrbitalDrop(cargo()),
+        };
+        ReadRow {
+            id: *id(entity).expect("committed row id"),
+            enabled: enabled(entity).expect("committed row state").0,
+            location: location(entity),
+            content,
         }
     }
 }

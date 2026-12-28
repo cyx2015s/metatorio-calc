@@ -58,8 +58,7 @@ fn a_field_is_limited_per_receiver_before_sparse_extraction_and_when_borrowed() 
     });
     let options = LayoutOptions::default();
     let game = GameState::default();
-    let check =
-        |doc: &FactoryDocument| production_plan(doc, &status, &store, &ports, &game, &options);
+    let check = |doc: &FactoryFrame| production_plan(doc, &status, &store, &ports, &game, &options);
     let err = check(&doc).unwrap_err().to_string();
     assert!(err.contains("#2") && err.contains("wide"), "{err}");
     doc.mechanics[1].enabled = false;

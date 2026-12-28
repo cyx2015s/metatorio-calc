@@ -24,8 +24,10 @@ use metatorio_production::{BalanceModel, ProductionSolution};
 use metatorio_solver::Sparse as SolverFlow;
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
 use crate::document::{ProjectDocument, UniverseDocument};
 use crate::id::{MechanicId, ProjectId, UniverseId};
+use crate::solve::UniverseFrame;
 use crate::solve::{SolveDiagnostics, apply_environment_to_game_state, conversion::Origins};
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -230,35 +232,6 @@ fn located_solar_balance(
 }
 
 /// Standalone APIs accept both raw projects and settings-only snapshots.
-/// The supplied universe owns its rows and overrides, even for a draft
-/// with the same ID as a different version still present in the project.
-/// Keep caller-provided reachability unless the local settings change its
-/// inputs. Runtime snapshots already carry the matching choices and graph.
-pub(crate) fn scoped_inputs<R>(
-    store: &PrototypeStore,
-    project: &ProjectDocument,
-    universe: &UniverseDocument,
-    accessibility: &metatorio_core::Accessibility,
-    run: impl FnOnce(&UniverseInputs<'_>) -> R,
-) -> R {
-    use crate::solve::project_accessibility_options;
-    let selected = project.for_universe_draft(store, universe);
-    let local = if universe.overrides.is_empty() {
-        None
-    } else {
-        let options = selected.accessibility_options();
-        (options != project_accessibility_options(&project.settings, &project.planning))
-            .then(|| metatorio_core::compute_accessibility(store, &options))
-    };
-    run(&UniverseInputs::selected(
-        store,
-        project.id,
-        &selected,
-        universe,
-        local.as_ref().unwrap_or(accessibility),
-    ))
-}
-
 /// Expand one saved row with the effective game and costs of its scope.
 /// All physical columns remain distinct for price and coefficient queries.
 pub fn expand_universe_entry(
@@ -364,16 +337,6 @@ fn preview_entry_at(
     }
 }
 
-/// Preview using this universe's effective settings, as in [`solve_universe`].
-pub fn preview_universe(
-    store: &PrototypeStore,
-    project: &ProjectDocument,
-    universe: &UniverseDocument,
-    accessibility: &metatorio_core::Accessibility,
-) -> UniversePreview {
-    scoped_inputs(store, project, universe, accessibility, preview_selected)
-}
-
 fn preview_selected(inputs: &UniverseInputs<'_>) -> UniversePreview {
     let (store, project, universe, accessibility) = inputs.parts();
     let mut page = PreviewRows::new(
@@ -386,7 +349,7 @@ fn preview_selected(inputs: &UniverseInputs<'_>) -> UniversePreview {
         .iter()
         .map(|entry| page.row(entry))
         .collect();
-    let sources = SourceSites::document(universe, universe.budgets.iter().map(|b| &b.metric))
+    let sources = SourceSites::frame(universe, universe.budgets.iter().map(|b| &b.metric))
         .sources(store, accessibility);
     UniversePreview { mechanics, sources }
 }
@@ -450,7 +413,7 @@ pub(crate) struct RestrictedSites<'a> {
 /// planets still contribute their implicit sources, just as in the full LP.
 pub(crate) fn build_universe_problem<'a>(
     inputs: &UniverseInputs<'_>,
-    universe: &UniverseDocument,
+    universe: &UniverseFrame,
     metrics: impl IntoIterator<Item = &'a crate::analysis::Indicator>,
     enumeration: &crate::auto_plan::Enumeration,
     restricted: Option<RestrictedSites<'_>>,
@@ -458,7 +421,7 @@ pub(crate) fn build_universe_problem<'a>(
 ) -> Result<UniverseProblem, String> {
     let (store, project, source, accessibility) = inputs.parts();
     debug_assert_eq!(source.id, universe.id);
-    let mut locations = SourceSites::document(universe, metrics).locations(store, accessibility);
+    let mut locations = SourceSites::frame(universe, metrics).locations(store, accessibility);
     if let Some(sites) = &restricted {
         locations.extend(sites.planets.iter().cloned());
     }
@@ -549,40 +512,18 @@ pub(crate) fn build_universe_problem<'a>(
     Ok((problem, var_to_mechanic, next_id, routing))
 }
 
-/// 使用该宇宙工厂的有效设置求解。传入的工厂可以是独立草稿。
-/// 若局部设置改变了项目可达性选项，将按该工厂的里程碑等重新计算可达性。
-pub fn solve_universe(
-    store: &PrototypeStore,
-    project: &ProjectDocument,
-    universe: &UniverseDocument,
-    accessibility: &metatorio_core::Accessibility,
-) -> Result<UniverseSolveResult, String> {
-    solve_universe_with_progress(store, project, universe, accessibility, |_| {})
-}
-pub fn solve_universe_with_progress(
-    store: &PrototypeStore,
-    project: &ProjectDocument,
-    universe: &UniverseDocument,
-    accessibility: &metatorio_core::Accessibility,
-    progress: impl FnMut(metatorio_production::ProblemSize),
-) -> Result<UniverseSolveResult, String> {
-    scoped_inputs(store, project, universe, accessibility, |inputs| {
-        solve_universe_inner(inputs, universe, None, None, progress)
-    })
-}
-
 /// A probe must keep the original snapshot's effective settings. Adding or
 /// dropping columns must not re-resolve an implicit quality limit.
 pub(crate) fn solve_universe_probe(
     inputs: &UniverseInputs<'_>,
-    universe: &UniverseDocument,
+    universe: &UniverseFrame,
 ) -> Result<UniverseSolveResult, String> {
     solve_universe_inner(inputs, universe, None, None, |_| {})
 }
 
 pub(crate) fn solve_universe_inner(
     inputs: &UniverseInputs<'_>,
-    universe: &UniverseDocument,
+    universe: &UniverseFrame,
     session: Option<&metatorio_solver::EditSession>,
     support: Option<(&crate::auto_plan::Enumeration, &mut Vec<MechanicId>)>,
     progress: impl FnMut(metatorio_production::ProblemSize),
@@ -617,7 +558,7 @@ pub(crate) fn solve_for_calculation(
 
 fn solve_model(
     inputs: &UniverseInputs<'_>,
-    universe: &UniverseDocument,
+    universe: &UniverseFrame,
     session: Option<&metatorio_solver::EditSession>,
     support: Option<(&crate::auto_plan::Enumeration, &mut Vec<MechanicId>)>,
     progress: impl FnMut(metatorio_production::ProblemSize),
@@ -795,7 +736,25 @@ pub(crate) fn universe_result(
     }
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    pub(crate) fn mount(
+        store: &PrototypeStore,
+        project: &ProjectDocument,
+        universe: &UniverseDocument,
+    ) -> crate::Runtime {
+        let mut runtime = crate::Runtime::from_document(crate::AppDocument {
+            projects: vec![ProjectDocument {
+                context_id: Some("test".into()),
+                universes: vec![universe.clone()],
+                ..project.clone()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+        runtime.install_context("test".into(), store.clone());
+        runtime
+    }
+
     use super::*;
     use crate::document::{LocatedTarget, ProjectSettings, UniverseMechanicEntry};
     use metatorio_core::{LocalLocatedMechanic, LocatedMechanic, Mechanic, RecipeMechanic};
@@ -896,7 +855,9 @@ mod tests {
             strict_sink: false,
             budgets: Vec::new(),
         };
-        let result = solve_universe(&store, &project, &universe, &Default::default()).unwrap();
+        let result = mount(&store, &project, &universe)
+            .solve_universe(project.id, universe.id)
+            .unwrap();
         let UniverseSolveStatus::Solved { cost, flows, .. } = result.status else {
             panic!("universe should solve: {result:?}");
         };
@@ -910,31 +871,37 @@ mod tests {
         #[cfg(feature = "highs")]
         {
             let session = metatorio_solver::EditSession::default();
-            let mut r = crate::Runtime::from_document(crate::AppDocument {
-                schema_version: crate::DOCUMENT_SCHEMA_VERSION,
-                projects: vec![ProjectDocument {
-                    context_id: Some("drop".into()),
-                    universes: vec![universe.clone()],
-                    ..project.clone()
-                }],
-            })
-            .unwrap();
-            r.install_context("drop".into(), store.clone());
-            let mut draft = r.universe_snapshot_inputs(project.id, universe.id).unwrap();
-            let access = draft.resolve_accessibility();
-            let mut edited = universe;
+
+            use crate::{
+                AppMessage, TableAction, TargetAction, TargetExpressionAction, UniverseAction,
+            };
+            let mut r = mount(&store, &project, &universe);
             for amount in [1.0, 4.0, 0.25, 1.0] {
-                edited.targets[0].amount = amount;
-                edited.target_expressions[0].constant = 2.0 * amount;
-                let warm =
-                    scoped_inputs(&store, &project, &edited, &Default::default(), |inputs| {
-                        solve_universe_inner(inputs, &edited, Some(&session), None, |_| {})
+                for action in [
+                    TableAction::Target(TargetAction::SetAmount {
+                        target: universe.targets[0].id,
+                        amount,
+                    }),
+                    TableAction::TargetExpression(TargetExpressionAction::SetConstant {
+                        expression: universe.target_expressions[0].id,
+                        constant: 2.0 * amount,
+                    }),
+                ] {
+                    r.dispatch(AppMessage::Universe {
+                        project: project.id,
+                        universe: universe.id,
+                        action: UniverseAction::Table(action),
                     })
                     .unwrap();
-                let cold = solve_universe(&store, &project, &edited, &Default::default()).unwrap();
-                draft.universe_doc.targets[0].amount = amount;
-                draft.universe_doc.target_expressions[0].constant = 2.0 * amount;
-                let prepared = draft.solve_with(&access).unwrap();
+                }
+                let snap = r.universe_snapshot_inputs(project.id, universe.id).unwrap();
+                let access = snap.resolve_accessibility();
+                let inputs = snap.universe_inputs(&access);
+                let warm =
+                    solve_universe_inner(&inputs, snap.frame(), Some(&session), None, |_| {})
+                        .unwrap();
+                let cold = solve_universe_inner(&inputs, snap.frame(), None, None, |_| {}).unwrap();
+                let prepared = r.solve_universe(project.id, universe.id).unwrap();
                 // Compare the full ordered mapping, including the space
                 // producer and the drop amount, site, physical rate and cost.
                 assert_eq!(prepared.status, cold.status);
@@ -945,7 +912,7 @@ mod tests {
                     panic!("expected feasible reference");
                 };
                 assert!((cost - expected).abs() < 1e-8 * expected.abs().max(1.0));
-                for term in &edited.target_expressions[0].terms {
+                for term in &universe.target_expressions[0].terms {
                     let actual = flows.iter().find(|f| f.flow == term.flow).unwrap();
                     assert!((actual.amount - amount).abs() < 1e-8);
                 }
@@ -1026,7 +993,9 @@ mod tests {
             strict_sink: false,
             budgets: Vec::new(),
         };
-        let result = solve_universe(&store, &project, &universe, &Default::default()).unwrap();
+        let result = mount(&store, &project, &universe)
+            .solve_universe(project.id, universe.id)
+            .unwrap();
         let UniverseSolveStatus::Solved {
             cost,
             flows,
@@ -1095,7 +1064,9 @@ mod tests {
             strict_sink: false,
             budgets: Vec::new(),
         };
-        let result = solve_universe(&store, &project, &universe, &Default::default()).unwrap();
+        let result = mount(&store, &project, &universe)
+            .solve_universe(project.id, universe.id)
+            .unwrap();
         assert!(matches!(
             result.status,
             UniverseSolveStatus::NotSolved { .. }
@@ -1108,7 +1079,9 @@ mod tests {
                 item: item("iron-chunk"),
             }),
         });
-        let result = solve_universe(&store, &project, &universe, &Default::default()).unwrap();
+        let result = mount(&store, &project, &universe)
+            .solve_universe(project.id, universe.id)
+            .unwrap();
         assert!(
             matches!(result.status, UniverseSolveStatus::Solved { .. }),
             "{result:?}"

@@ -2,7 +2,7 @@
 #![cfg(feature = "highs")]
 
 use metatorio_blueprint::{
-    FactoryPlan, FluidPortRegistry, LayoutOptions, boundary, build_factory_blueprint,
+    FactoryPlan, FluidPortRegistry, LayoutOptions, ProductionDemand, boundary,
 };
 use metatorio_core::{DualVar, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
@@ -11,7 +11,7 @@ use metatorio_runtime::document::{
     ProjectDocument, ProjectSettings,
 };
 use metatorio_runtime::id::{ExternalInputId, FactoryId, ProjectId, TargetId};
-use metatorio_runtime::solve::{Runtime, make_game_state};
+use metatorio_runtime::solve::Runtime;
 use metatorio_solver::LpSolver;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -217,13 +217,14 @@ fn six_sciences_keep_the_solved_recipe_mix_and_minimal_boundary() {
     let mut rt = Runtime::from_document(doc).unwrap();
     rt.install_context("real".to_string(), store.clone());
     let solve_res = rt.auto_plan(project_id, factory_id).unwrap();
-    let saved_doc = rt.document_for_save(project_id).unwrap();
-    let project = &saved_doc.projects[0];
-    let factory = &project.factories[0];
-    let game = make_game_state(&store, project);
+    let snapshot = rt.solve_snapshot_inputs(project_id, factory_id).unwrap();
+    let factory = snapshot.frame();
+    let game = snapshot.game_state(&snapshot.resolve_accessibility());
     let options = LayoutOptions::default();
     let render = || {
-        build_factory_blueprint(factory, &solve_res.status, &store, &ports, &game, &options)
+        ProductionDemand::from_snapshot(&snapshot, &solve_res, &ports, &game)
+            .unwrap()
+            .build(&options)
             .unwrap()
     };
     let pool = |n| {

@@ -3,7 +3,7 @@
 //! the LP. Plan, analysis and cleanup probes never publish a template.
 use super::*;
 use crate::{
-    FlowTarget, TargetExpression, UniverseDocument, UniverseId, UniverseSolveResult,
+    FlowTarget, TargetExpression, UniverseId, UniverseSolveResult,
     state::read::ReadScope,
     universe::{self, UniverseInputs, UniverseVarId, VarOrigin},
 };
@@ -12,13 +12,13 @@ use metatorio_production::PreparedTargets;
 use metatorio_solver::EditSession;
 use std::borrow::Cow;
 
-type FactoryTemplate = Template<FactoryDocument, DualVar, ExpandedVarId, f64>;
-type UniverseTemplate = Template<UniverseDocument, LocatedDualVar, UniverseVarId, VarOrigin>;
+type FactoryTemplate = Template<FactoryFrame, DualVar, ExpandedVarId, f64>;
+type UniverseTemplate = Template<UniverseFrame, LocatedDualVar, UniverseVarId, VarOrigin>;
 type Slot<T> = Mutex<Option<Arc<T>>>;
 pub(super) type FactorySlot = Slot<FactoryTemplate>;
 pub(super) type UniverseSlot = Slot<UniverseTemplate>;
-type FactoryInput<'a> = Input<'a, FactoryDocument, DualVar, ExpandedVarId, f64>;
-type UniverseInput<'a> = Input<'a, UniverseDocument, LocatedDualVar, UniverseVarId, VarOrigin>;
+type FactoryInput<'a> = Input<'a, FactoryFrame, DualVar, ExpandedVarId, f64>;
+type UniverseInput<'a> = Input<'a, UniverseFrame, LocatedDualVar, UniverseVarId, VarOrigin>;
 
 // One immutable template per scope kind and Runtime, never per project
 // or history frame. Do not retain a ProjectSnapshot here: it owns the slots.
@@ -62,7 +62,7 @@ impl<D: Clone, F: IndexKey, V: IndexKey, O> Input<'_, D, F, V, O> {
         let values = read(&base.table)?;
         Some(Self::Targets { base, values })
     }
-    fn document(&self) -> &D {
+    fn frame(&self) -> &D {
         match self {
             Self::Full(doc) => doc,
             Self::Targets { base, .. } => &base.table,
@@ -186,7 +186,7 @@ impl FactoryCalculation {
 
     pub fn solve_with(&self, access: &Accessibility) -> Result<SolveResult, RuntimeError> {
         check_solve_cancelled()?;
-        let settings = &self.table.document().settings;
+        let settings = &self.table.frame().settings;
         let game = self.inputs.factory_game_state(settings, access);
         let result = self.table.solve(
             &self.inputs,
@@ -227,7 +227,8 @@ impl FactoryInput<'_> {
                 // Keep all individual demands even for repeated target keys.
                 let mut draft = base.table.clone();
                 draft.id = factory;
-                restore(&mut draft.targets, &mut draft.target_expressions, values);
+                let order = Arc::make_mut(&mut draft.requirements);
+                restore(&mut order.targets, &mut order.target_expressions, values);
                 restored = draft;
                 &restored
             }
@@ -253,15 +254,15 @@ pub(super) fn solve_document(
     witnesses: Option<&mut Vec<MechanicId>>,
 ) -> Result<SolveResult, RuntimeError> {
     check_solve_cancelled()?;
-    let factory = &snapshot.factory_doc;
+    let factory = snapshot.frame();
     if let (Some(session), Some(slot), None) = (session, templates, &witnesses) {
         let table = Input::bind(snapshot, slot, |base| base.draft_values(factory))
             .unwrap_or(Input::Full(Cow::Borrowed(factory)));
-        return table.solve(snapshot, snapshot.factory, game, session, slot);
+        return table.solve(snapshot, snapshot.frame().id, game, session, slot);
     }
     solve_cold(
         snapshot,
-        (snapshot.factory, factory),
+        (snapshot.frame().id, factory),
         game,
         session,
         templates,
@@ -280,7 +281,7 @@ impl ProjectSnapshot {
 
 fn solve_cold(
     snapshot: &ProjectSnapshot,
-    (factory_id, factory): (FactoryId, &FactoryDocument),
+    (factory_id, factory): (FactoryId, &FactoryFrame),
     game: std::borrow::Cow<'_, GameState>,
     session: Option<&metatorio_solver::EditSession>,
     templates: Option<&FactorySlot>,
@@ -360,20 +361,7 @@ fn solve_cold(
             slot,
             snapshot,
             game.into_owned(),
-            FactoryDocument {
-                id: factory.id,
-                settings: factory.settings.clone(),
-                targets: factory.targets.clone(),
-                target_expressions: factory.target_expressions.clone(),
-                external_inputs: factory.external_inputs.clone(),
-                mechanics: factory.mechanics.clone(),
-                strict_source: factory.strict_source,
-                strict_sink: factory.strict_sink,
-                name: String::new(),
-                budgets: Vec::new(),
-                overrides: Default::default(),
-                inspection_settings: Default::default(),
-            },
+            factory.clone(),
             merge_order(&factory.targets, direct),
             lp,
             origins,
@@ -422,7 +410,7 @@ pub(super) fn solve_universe_document(
     snapshot: &UniverseSnapshot,
     access: &Accessibility,
 ) -> Result<UniverseSolveResult, String> {
-    let draft = &snapshot.universe_doc;
+    let draft = snapshot.frame();
     let table = Input::bind(
         snapshot,
         &snapshot.edit_sessions.universe_prepared,
@@ -469,32 +457,27 @@ impl UniverseInput<'_> {
                 // individual demands, for infeasibility diagnostics.
                 let mut draft = base.table.clone();
                 draft.id = universe;
-                restore(&mut draft.targets, &mut draft.target_expressions, values);
+                let order = Arc::make_mut(&mut draft.requirements);
+                restore(&mut order.targets, &mut order.target_expressions, values);
                 restored = draft;
                 &restored
             }
         };
-        let current =
-            UniverseInputs::selected(&inputs.store, inputs.project, &inputs.selected, doc, access);
+        let current = UniverseInputs::selected(
+            &inputs.games,
+            &inputs.store,
+            inputs.project,
+            &inputs.selected,
+            doc,
+            access,
+        );
         let (result, prepared) = universe::solve_for_calculation(&current, session)?;
         if let Some(model) = prepared {
             Template::install(
                 &inputs.edit_sessions.universe_prepared,
                 inputs,
                 current.into_game(),
-                UniverseDocument {
-                    id: doc.id,
-                    targets: doc.targets.clone(),
-                    target_expressions: doc.target_expressions.clone(),
-                    external_inputs: doc.external_inputs.clone(),
-                    mechanics: doc.mechanics.clone(),
-                    strict_source: doc.strict_source,
-                    strict_sink: doc.strict_sink,
-                    name: String::new(),
-                    budgets: Vec::new(),
-                    overrides: Default::default(),
-                    inspection_settings: Default::default(),
-                },
+                doc.clone(),
                 merge_order(&doc.targets, model.direct),
                 model.lp,
                 model.origins,

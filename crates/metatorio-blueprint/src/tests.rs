@@ -380,8 +380,8 @@ fn test_cold_start_scc_detection_gleba_and_kovarex() {
 fn stress_matrix_belts_stacks_and_sandbox_io() {
     use metatorio_core::{GameState, IdWithQuality, Mechanic, RecipeMechanic};
     use metatorio_runtime::{
-        document::{FactoryDocument, MechanicEntry},
-        solve::{MechanicSolution, SolveStatus},
+        document::MechanicEntry,
+        solve::{FactoryFrame, MechanicSolution, SolveStatus},
     };
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
     let dump = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
@@ -423,7 +423,7 @@ fn stress_matrix_belts_stacks_and_sandbox_io() {
             })
             .collect(),
     };
-    let blue_doc = FactoryDocument {
+    let blue_doc = FactoryFrame {
         mechanics: entries.into(),
         ..Default::default()
     };
@@ -497,8 +497,8 @@ fn stress_matrix_belts_stacks_and_sandbox_io() {
 fn minimal_single_mechanic_suite() {
     use metatorio_core::{GameState, IdWithQuality, Mechanic, RecipeMechanic};
     use metatorio_runtime::{
-        document::{FactoryDocument, MechanicEntry},
-        solve::{MechanicSolution, SolveStatus},
+        document::MechanicEntry,
+        solve::{FactoryFrame, MechanicSolution, SolveStatus},
     };
     let (store, ports) = load_test_dump_store_and_ports();
     let catalog = crate::catalog::LogisticsCatalog::from_store(&store, &ports, None);
@@ -595,7 +595,7 @@ fn minimal_single_mechanic_suite() {
                 fuel_draws: None,
             }],
         };
-        let doc = FactoryDocument {
+        let doc = FactoryFrame {
             mechanics: vec![entry].into(),
             ..Default::default()
         };

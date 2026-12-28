@@ -4,7 +4,8 @@
 use super::*;
 use crate::document::LocatedExternalInput;
 use crate::settings::{Setting, SettingField};
-use consistency::quality::{Layer, Scan};
+mod levels;
+use levels::{Layer, Scan};
 use metatorio_core::{DualVar, LocatedDualVar, mechanic::MechanicRefs};
 
 fn row_refs<'a>(w: &'a World) -> impl Fn(Entity) -> MechanicRefs<'a> {
@@ -174,29 +175,16 @@ fn adjust(w: &mut World, scope: Entity, before: Counts, after: Counts) {
     }
 }
 
-struct LiveLayer<'a>(&'a World, Entity);
-impl Layer for LiveLayer<'_> {
-    fn own<F: SettingField>(&self) -> Option<&F::Value> {
-        match part::<Setting<F>>(self.0, self.1) {
-            Setting::Own(value) => Some(value),
-            Setting::Inherit(parent) => {
-                debug_assert_eq!(part::<ChildOf>(self.0, self.1).0, *parent);
-                None
-            }
-        }
-    }
-}
-
 pub(super) fn increases(w: &World, project: Entity, order: &[String]) -> consistency::Increases {
     if order.len() < 2 {
         return consistency::Increases::default();
     }
-    let mut scan = Scan::new(order, &LiveLayer(w, project));
+    let mut scan = Scan::new(order, &Layer(w, project));
     let scopes = nodes::<FactoryId>(w, project)
         .map(|e| (AnalysisScope::Factory(*part(w, e)), e))
         .chain(nodes::<UniverseId>(w, project).map(|e| (AnalysisScope::Universe(*part(w, e)), e)));
     for (scope, id) in scopes {
-        scan.scope(scope, &LiveLayer(w, id), || {
+        scan.scope(scope, &Layer(w, id), || {
             part::<QualityRefs>(w, id).level(order)
         });
     }

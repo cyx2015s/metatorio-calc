@@ -11,7 +11,7 @@ use metatorio_runtime::{
 #[cfg(feature = "highs")]
 use metatorio_runtime::{
     auto_plan::{EnumerateOptions, enumerate_all},
-    solve::{SolveStatus, make_game_state},
+    solve::SolveStatus,
 };
 use serde_json::{Value, json};
 fn dump() -> Value {
@@ -141,10 +141,10 @@ fn enumeration_uses_overridden_temperatures_and_major_quality() {
         },
     })
     .unwrap();
-    let p = rt.state().read_snapshot().export_project(project).unwrap();
-    let store = PrototypeStore::load(&dump()).unwrap();
-    let game = make_game_state(&store, &p);
-    let ctx = Context::new(&store, &game);
+
+    let inputs = rt.project_settings_snapshot(project).unwrap();
+    let game = inputs.base_game_state(&inputs.resolve_accessibility());
+    let ctx = Context::new(&inputs.store, &game);
     let options = EnumerateOptions {
         heat_temperatures: Vec::new(),
         ignore_surface_conditions: false,
@@ -158,7 +158,7 @@ fn enumeration_uses_overridden_temperatures_and_major_quality() {
         surface: None,
         accessibility: None,
     };
-    let all = enumerate_all(&store, &ctx, &options);
+    let all = enumerate_all(&inputs.store, &ctx, &options);
     assert!(all.iter().any(|m|matches!(m,Mechanic::FusionReactor(r) if r.neighbours.is_none()&&r.reactor.quality=="rare")));
     assert!(all.iter().any(|m|matches!(m,Mechanic::FusionGenerator(g) if g.temperature==Some(6000000)&&g.generator.quality=="rare")));
     assert!(

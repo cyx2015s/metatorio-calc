@@ -155,36 +155,45 @@ fn pages_keep_local_emissions_budget_values_and_activity_costs() {
 }
 
 #[test]
-fn a_bad_price_in_an_editable_snapshot_fails_before_a_book_is_exposed() {
-    let rt = model();
-    for scope in SCOPES {
-        for candidates in [false, true] {
-            let mut s = rt.analysis_snapshot(PROJECT, scope).unwrap();
-            match &mut s {
-                AnalysisSnapshot::Factory(f) => {
-                    let rows = &mut f.factory_doc.external_inputs;
-                    rows.push(ExternalInput {
-                        id: ExternalInputId(999),
-                        ..rows[0].clone()
-                    });
-                }
-                AnalysisSnapshot::Universe(u) => {
-                    let rows = &mut u.universe_doc.external_inputs;
-                    rows.push(LocatedExternalInput {
-                        id: ExternalInputId(999),
-                        ..rows[0].clone()
-                    });
-                }
-            }
-            let err = if candidates {
-                s.candidate_recipe_prices(|_, _| {})
-            } else {
-                s.recipe_quotes(|_, _| {})
-            }
-            .err()
-            .expect("duplicated price");
-            assert!(err.to_string().contains("重复"), "{err}");
-        }
+fn repeated_price_edits_leave_both_quote_sources_pinned() {
+    let mut rt = model();
+    let before = rt.state().read_snapshot();
+    for (scope, edit) in [
+        (
+            AnalysisScope::Factory(FACTORY),
+            AppMessage::Factory {
+                project: PROJECT,
+                factory: FACTORY,
+                action: FactoryAction::Table(TableAction::ExternalInput(ExternalInputAction::add(
+                    DualVar::Electricity,
+                    999.,
+                ))),
+            },
+        ),
+        (
+            AnalysisScope::Universe(UNIVERSE),
+            AppMessage::Universe {
+                project: PROJECT,
+                universe: UNIVERSE,
+                action: UniverseAction::Table(TableAction::ExternalInput(
+                    ExternalInputAction::add(
+                        LocatedDualVar::new(Location::planet("nauvis"), DualVar::Electricity),
+                        999.,
+                    ),
+                )),
+            },
+        ),
+    ] {
+        let result = rt.dispatch(edit).unwrap();
+        assert!(!result.changed);
+        assert_eq!(result.existing_external_input.unwrap().penalty, 1e-6);
+        assert!(before.is_current(rt.state()));
+        let s = rt.analysis_snapshot(PROJECT, scope).unwrap();
+        s.recipe_quotes(|_, _| {}).unwrap();
+        rt.analysis_snapshot(PROJECT, scope)
+            .unwrap()
+            .candidate_recipe_prices(|_, _| {})
+            .unwrap();
     }
 }
 
@@ -194,33 +203,37 @@ fn a_bad_price_in_an_editable_snapshot_fails_before_a_book_is_exposed() {
 #[ignore = "manual timing of small recipe windows over a large heat graph"]
 fn measure_thermal_quote_windows() {
     use std::time::Instant;
-    let rt = model();
+
     for scope in SCOPES {
         for n in [0_i32, 192] {
-            let mut s = rt.analysis_snapshot(PROJECT, scope).unwrap();
+            let mut rt = model();
             for i in 0..n {
                 let flow = DualVar::Fluid {
                     name: "steam".into(),
                     temperature: [15 + i; 2],
                 };
-                let id = ExternalInputId(10_000 + i as u64);
-                match &mut s {
-                    AnalysisSnapshot::Factory(f) => {
-                        f.factory_doc.external_inputs.push(ExternalInput {
-                            id,
-                            flow,
-                            penalty: 1.,
-                        })
-                    }
-                    AnalysisSnapshot::Universe(u) => {
-                        u.universe_doc.external_inputs.push(LocatedExternalInput {
-                            id,
-                            flow: LocatedDualVar::new(Location::planet("nauvis"), flow),
-                            penalty: 1.,
-                        })
-                    }
-                }
+                rt.dispatch(match scope {
+                    AnalysisScope::Factory(factory) => AppMessage::Factory {
+                        project: PROJECT,
+                        factory,
+                        action: FactoryAction::Table(TableAction::ExternalInput(
+                            ExternalInputAction::add(flow, 1.),
+                        )),
+                    },
+                    AnalysisScope::Universe(universe) => AppMessage::Universe {
+                        project: PROJECT,
+                        universe,
+                        action: UniverseAction::Table(TableAction::ExternalInput(
+                            ExternalInputAction::add(
+                                LocatedDualVar::new(Location::planet("nauvis"), flow),
+                                1.,
+                            ),
+                        )),
+                    },
+                })
+                .unwrap();
             }
+            let s = rt.analysis_snapshot(PROJECT, scope).unwrap();
             let start = Instant::now();
             let book = s.recipe_quotes(|_, _| {}).unwrap();
             let open = start.elapsed();
@@ -238,8 +251,8 @@ fn measure_thermal_quote_windows() {
                 read();
             }
             eprintln!(
-                "{scope:?} grades={n} cooling_pairs={} open={open:?} one_row={:?}",
-                n * (n - 1) / 2,
+                "{scope:?} grades={n} cooling_edges={} open={open:?} one_row={:?}",
+                (n - 1).max(0),
                 start.elapsed() / 12
             );
         }

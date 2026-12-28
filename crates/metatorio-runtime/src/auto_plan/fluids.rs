@@ -110,7 +110,7 @@ impl<'a> LocalInputs<'a> {
         }
     }
 
-    pub(crate) fn factory(f: &'a crate::FactoryDocument, preserve: bool) -> Self {
+    pub(crate) fn factory(f: &'a crate::FactoryFrame, preserve: bool) -> Self {
         let entries = if preserve {
             f.mechanics.as_slice()
         } else {
@@ -122,11 +122,7 @@ impl<'a> LocalInputs<'a> {
         )
     }
 
-    pub(crate) fn universe(
-        u: &'a crate::UniverseDocument,
-        here: &Location,
-        preserve: bool,
-    ) -> Self {
+    pub(crate) fn universe(u: &'a crate::UniverseFrame, here: &Location, preserve: bool) -> Self {
         let entries = if preserve {
             u.mechanics.as_slice()
         } else {

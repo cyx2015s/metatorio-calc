@@ -142,13 +142,5 @@ columns! {
     weight_mode: WeightMode(bool),
 }
 
-/// Called only for an existing local production row. A broken internal
-/// composition must never yield a plausible but incomplete project file.
-pub(super) fn read(world: &World, entity: Entity) -> Mechanic {
-    query(world, entity)
-        .and_then(MechanicComponents::to_mechanic)
-        .expect("inconsistent local production components")
-}
-
 #[cfg(test)]
 mod tests;

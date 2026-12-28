@@ -8,7 +8,7 @@ pub(super) use fluid::restore_fluid_inputs;
 use std::collections::{BTreeMap, VecDeque};
 
 use metatorio_core::{Context, DualVar, Flow, Mechanic};
-use metatorio_runtime::{document::FactoryDocument, solve::FlowBalance};
+use metatorio_runtime::solve::{FactoryFrame, FlowBalance};
 
 use super::ExtractError;
 
@@ -165,7 +165,7 @@ pub(super) fn check_recipe(
 
 pub(super) fn assign(
     rows: &mut [ActiveRow<'_>],
-    factory: &FactoryDocument,
+    factory: &FactoryFrame,
     balances: &[FlowBalance],
     ctx: &Context<'_>,
     assignments: &mut Vec<FuelAssignment>,

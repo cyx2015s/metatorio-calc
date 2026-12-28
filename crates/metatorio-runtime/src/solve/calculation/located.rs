@@ -104,7 +104,7 @@ fn change(rt: &mut Runtime) {
 
 fn cold(s: &UniverseSnapshot) -> UniverseSolveStatus {
     let access = s.resolve_accessibility();
-    crate::universe::solve_universe_probe(&s.universe_inputs(&access), &s.universe_doc)
+    crate::universe::solve_universe_probe(&s.universe_inputs(&access), &s.frame)
         .unwrap()
         .status
 }
@@ -133,7 +133,7 @@ fn compare(rt: &Runtime, result: &UniverseSolveResult, expected: f64) {
 fn dual_site_targets_bind_by_location_with_a_separate_expression() {
     let mut rt = runtime();
     let first = rt.universe_snapshot_inputs(P, U).unwrap();
-    let base = &first.universe_doc;
+    let base = &first.frame;
     compare(&rt, &rt.solve_universe(P, U).unwrap(), 67.);
     change(&mut rt);
     let live = rt
@@ -146,8 +146,8 @@ fn dual_site_targets_bind_by_location_with_a_separate_expression() {
     assert_eq!(base.draft_values(&current), Some(amounts));
     compare(&rt, &rt.solve_universe(P, U).unwrap(), 44.);
     for mutate in [
-        (|d: &mut UniverseDocument| d.external_inputs[0].penalty += 1.)
-            as fn(&mut UniverseDocument),
+        (|d: &mut crate::UniverseFrame| d.external_inputs[0].penalty += 1.)
+            as fn(&mut crate::UniverseFrame),
         |d| d.external_inputs.swap(0, 1),
         |d| d.targets.swap(0, 1),
         |d| d.targets[1].flow.location = Location::Space,
@@ -260,8 +260,8 @@ fn same_revision_drafts_cannot_borrow_a_changed_constraint_or_environment() {
     };
     let first = slot(&rt);
     let mut rhs = snapshot.clone();
-    rhs.universe_doc.targets[0].amount = 8.;
-    rhs.universe_doc.target_expressions[0].constant = 8.;
+    rhs.frame.targets[0].amount = 8.;
+    rhs.frame.target_expressions[0].constant = 8.;
     assert!(
         matches!(check(&rhs).status,UniverseSolveStatus::Solved{cost,..} if (cost-113.).abs()<1e-8)
     );
@@ -269,8 +269,8 @@ fn same_revision_drafts_cannot_borrow_a_changed_constraint_or_environment() {
     // A price or a transport cost may leave the same physical matrix but
     // changes the objective. Production settings are checked after access.
     let mut price = rt.universe_snapshot_inputs(P, U).unwrap();
-    price.universe_doc = rhs.universe_doc;
-    price.universe_doc.external_inputs[1].penalty = 1.;
+    price.frame = rhs.frame;
+    price.frame.external_inputs[1].penalty = 1.;
     assert!(
         matches!(check(&price).status,UniverseSolveStatus::Solved{cost,..} if (cost-101.).abs()<1e-8)
     );
@@ -295,8 +295,8 @@ fn same_revision_drafts_cannot_borrow_a_changed_constraint_or_environment() {
     assert!(!Arc::ptr_eq(&third, &slot(&rt)));
     // Same coefficient and same site as the ore expression, but this
     // now also constrains the direct electrical balance to a different RHS.
-    let flow = price.universe_doc.targets[0].flow.clone();
-    price.universe_doc.target_expressions[0].terms[0].flow = flow;
+    let flow = price.frame.targets[0].flow.clone();
+    price.frame.target_expressions[0].terms[0].flow = flow;
     assert!(matches!(
         check(&price).status,
         UniverseSolveStatus::NotSolved { .. }
@@ -328,7 +328,7 @@ fn budget_or_missing_supply_cannot_turn_into_a_partial_numeric_answer() {
     compare(&rt, &rt.solve_universe(P, U).unwrap(), 67.);
     let mut draft = rt.universe_snapshot_inputs(P, U).unwrap();
     let heat = located(Location::Space, DualVar::Heat);
-    draft.universe_doc.targets.push(LocatedTarget {
+    draft.frame.targets.push(LocatedTarget {
         id: TargetId(12),
         flow: heat.clone(),
         amount: 0.,
@@ -339,8 +339,8 @@ fn budget_or_missing_supply_cannot_turn_into_a_partial_numeric_answer() {
         UniverseSolveStatus::Solved { .. }
     ));
     let cached = slot(&rt);
-    draft.universe_doc.targets[3].amount = 2.;
-    assert!(cached.table.draft_values(&draft.universe_doc).is_some());
+    draft.frame.targets[3].amount = 2.;
+    assert!(cached.table.draft_values(&draft.frame).is_some());
     let missing = draft.solve_with(&access).unwrap();
     assert_eq!(missing.status, cold(&draft));
     assert!(

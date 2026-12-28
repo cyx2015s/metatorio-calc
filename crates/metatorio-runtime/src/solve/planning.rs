@@ -215,14 +215,14 @@ impl<'a> Job<'a> {
                     plan_factory(f, access, &mut *self.progress, search),
                     |rows| f.planning_notices(access, rows),
                 )?;
-                (ProductionPlan::Factory(f.factory, rows), report)
+                (ProductionPlan::Factory(f.frame().id, rows), report)
             }
             PlanSource::Universe(u) => {
                 let (rows, report) = with_planning_notices(
                     plan_universe(u, access, &mut *self.progress, search),
                     |rows| u.planning_notices(access, rows),
                 )?;
-                (ProductionPlan::Universe(u.universe_doc.id, rows), report)
+                (ProductionPlan::Universe(u.frame().id, rows), report)
             }
         };
         Ok(Verified {
@@ -259,7 +259,7 @@ impl Search<'_> {
             let indices = select(Candidates::Factory(rows)).map_err(RuntimeError::InvalidValue)?;
             restrict(rows, indices, notes)?;
             if snapshot.selected.planning.preserve_existing_mechanics {
-                include_existing_candidates(rows, &snapshot.factory_doc);
+                include_existing_candidates(rows, snapshot.frame());
             }
         }
         Ok(())
@@ -276,7 +276,7 @@ impl Search<'_> {
             restrict(rows, indices, notes)?;
             if snapshot.selected.planning.preserve_existing_mechanics {
                 for mechanic in
-                    crate::auto_plan::existing::additional_located(&snapshot.universe_doc, rows)
+                    crate::auto_plan::existing::additional_located(snapshot.frame(), rows)
                 {
                     rows.push(crate::UniverseMechanicEntry {
                         id: MechanicId(0),

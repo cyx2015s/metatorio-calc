@@ -1,19 +1,20 @@
-//! Public tools can pass either the whole project or a detached draft.
-//! Their answer must match the same settings read through Runtime.
+//! Public calculations use one immutable World capture for the rows, catalog,
+//! and effective settings. Later edits must never reinterpret that capture.
 #[cfg(feature = "highs")]
 #[path = "support/planner.rs"]
 mod planner;
 #[cfg(feature = "highs")]
 use planner::PlanMode;
 
-use metatorio_core::{Accessibility, DualVar, IdWithQuality, LocatedMechanic, Mechanic};
+use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
+#[cfg(feature = "highs")]
+use metatorio_core::{LocatedMechanic, Mechanic};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    FactoryId, LocalSettings, ProjectDocument, ProjectId, ProjectImport, Runtime, UniverseDocument,
-    UniverseId, UniverseSolveResult, UniverseSolveStatus,
-    cluster::extract_factory_graph,
-    solve_universe,
-    universe::{preview_universe, solve_universe_with_progress},
+    AppMessage, FactoryAction, FactoryId, ProjectAction, ProjectId, ProjectImport,
+    RecipeProductivity, Runtime, SettingAction, SolveStatus, TableAction, TargetAction, TargetId,
+    UniverseAction, UniverseId, UniverseSolveResult, UniverseSolveStatus, analysis::AnalysisScope,
+    cluster::extract_factory_graph, solve::UniverseSnapshot,
 };
 use serde_json::json;
 
@@ -74,8 +75,32 @@ fn load(result: UniverseSolveResult) -> f64 {
     mechanics[0].amount
 }
 
-fn output(store: &PrototypeStore, p: &ProjectDocument, u: &UniverseDocument, quality: &str) -> f64 {
-    let preview = preview_universe(store, p, u, &Accessibility::default());
+fn local(runtime: &mut Runtime, target: AnalysisScope, action: ProjectAction) {
+    let change = runtime
+        .dispatch(AppMessage::Settings {
+            project: P,
+            target,
+            action: SettingAction::Set(Box::new(action)),
+        })
+        .unwrap();
+    assert!(change.changed);
+}
+
+fn boost(runtime: &mut Runtime, target: AnalysisScope) {
+    local(
+        runtime,
+        target,
+        ProjectAction::SetRecipeProductivity {
+            productivity: RecipeProductivity {
+                recipe: "part".into(),
+                productivity: 3.,
+            },
+        },
+    );
+}
+
+fn output(snapshot: &UniverseSnapshot, quality: &str) -> f64 {
+    let preview = snapshot.preview();
     let m = &preview.mechanics[0];
     assert!(m.error.is_none(), "{m:?}");
     let item = DualVar::Item(IdWithQuality::new("part", quality));
@@ -87,118 +112,147 @@ fn output(store: &PrototypeStore, p: &ProjectDocument, u: &UniverseDocument, qua
 }
 
 #[test]
-fn direct_solve_preview_and_detached_draft_apply_their_own_bonus() {
+fn solve_and_preview_use_their_own_bonus_even_when_a_scope_id_is_reused() {
     let runtime = setup();
-    let snap = runtime.universe_snapshot_inputs(P, U).unwrap();
-    let access = snap.resolve_accessibility();
-    let expected = load(runtime.solve_universe(P, U).unwrap());
-    assert_eq!(expected, 0.5);
-    let project = &runtime.state().export_project(P).unwrap();
-    let u = &project.universes[0];
-    assert_eq!(
-        load(solve_universe(&snap.store, project, u, &access).unwrap()),
-        expected
-    );
-    assert_eq!(load(snap.solve_with(&access).unwrap()), expected);
-    assert_eq!(output(&snap.store, project, u, "normal"), 2.);
-    let draft_preview = preview_universe(&snap.store, project, u, &access);
-    assert_eq!(draft_preview, snap.preview_with(&access));
-
-    let mut draft = u.clone();
-    draft.overrides = serde_json::from_value(json!([
-        {"field":"recipe_productivity","value":[{"recipe":"part","productivity":3.0}]}
-    ]))
-    .unwrap();
+    let original = runtime.universe_snapshot_inputs(P, U).unwrap();
+    let check = |snapshot: &UniverseSnapshot, rate: f64| {
+        let access = snapshot.resolve_accessibility();
+        assert_eq!(load(snapshot.solve_with(&access).unwrap()), 1. / rate);
+        assert_eq!(output(snapshot, "normal"), rate);
+        assert_eq!(snapshot.preview(), snapshot.preview_with(&access));
+    };
+    assert_eq!(load(runtime.solve_universe(P, U).unwrap()), 0.5);
+    check(&original, 2.);
     for id in [U, UniverseId(9)] {
-        draft.id = id;
-        let answer =
-            solve_universe_with_progress(&snap.store, project, &draft, &access, |_| {}).unwrap();
-        assert_eq!(load(answer), 0.25);
-        assert_eq!(output(&snap.store, project, &draft, "normal"), 4.);
+        let mut other = setup_with(|_, raw| raw["projects"][0]["universes"][0]["id"] = json!(id));
+        assert!(!other.universe_document_matches(&original));
+        boost(&mut other, AnalysisScope::Universe(id));
+        let snapshot = other.universe_snapshot_inputs(P, id).unwrap();
+        assert_eq!(snapshot.frame().id, id);
+        assert_eq!(load(other.solve_universe(P, id).unwrap()), 0.25);
+        check(&snapshot, 4.);
+        check(&original, 2.);
     }
-    assert_eq!(output(&snap.store, project, u, "normal"), 2.);
+    assert!(runtime.universe_document_matches(&original));
 }
 
 #[test]
 fn factory_graph_does_not_invent_an_external_source_for_local_productivity() {
-    let r = setup();
-    let mut snap = r.solve_snapshot_inputs(P, F).unwrap();
-    // A candidate list or standalone override cannot replace the layer
-    // already resolved for this calculation.
-    for detached in [false, true] {
-        if detached {
-            snap.factory_doc.overrides = serde_json::from_value(json!([
-                {"field":"recipe_productivity","value":[{"recipe":"part","productivity":3.0}]}
-            ]))
-            .unwrap();
-        }
+    let mut runtime = setup();
+    let original = runtime.solve_snapshot_inputs(P, F).unwrap();
+    boost(&mut runtime, AnalysisScope::Factory(F));
+    assert!(!runtime.document_matches(&original));
+    let changed = runtime.solve_snapshot_inputs(P, F).unwrap();
+    for (snap, expected) in [(&original, 0.5), (&changed, 0.25)] {
         let (solved, game) = snap
             .solve_with_environment(&snap.resolve_accessibility())
             .unwrap();
-        let graph = extract_factory_graph(&snap, &solved.status, &game, 45.).unwrap();
+        let SolveStatus::Solved { mechanics, .. } = &solved.status else {
+            panic!("{solved:?}")
+        };
+        assert_eq!(mechanics[0].amount, expected);
+        let graph = extract_factory_graph(snap, &solved.status, &game, 45.).unwrap();
         assert_eq!(graph.edges.len(), 1, "{:?}", graph.edges);
         assert_eq!(graph.edges[0].rate, 1.);
         assert_eq!(
             graph.nodes[graph.edges[0].from].mechanic_id,
-            Some(snap.factory_doc.mechanics[0].id)
+            Some(snap.frame().mechanics[0].id)
         );
     }
 }
 
 #[test]
-fn detached_quality_uses_its_own_rows_and_only_shared_siblings() {
-    let r = setup();
-    let store = r.context_store(P).unwrap();
-    let mut p = r.state().export_project(P).unwrap();
-    let mut u = p.universes[0].clone();
-    u.overrides = LocalSettings::default();
-    let LocatedMechanic::Local(m) = &mut u.mechanics[0].mechanic else {
-        unreachable!()
-    };
-    let Mechanic::Recipe(m) = &mut m.mechanic else {
-        unreachable!()
-    };
-    m.module_config.modules.push(IdWithQuality::from("upgrade"));
+fn snapshot_quality_uses_its_own_rows_and_only_shared_siblings() {
+    let mut r = setup_with(|_, raw| {
+        let u = &mut raw["projects"][0]["universes"][0];
+        u["overrides"] = json!([]);
+        u["mechanics"][0]["mechanic"]["mechanic"]["module_config"] =
+            json!({"modules":[IdWithQuality::from("upgrade")]});
+    });
     let rare = DualVar::Item(IdWithQuality::new("part", "rare"));
-    // The target retained in the editor belongs to the previous draft.
-    p.universes[0].targets[0].flow.flow = rare.clone();
-    assert_eq!(output(store, &p, &u, "rare"), 0.);
-    // A sibling still sharing the project's cap does affect this draft.
-    p.factories[0].targets[0].flow = rare.clone();
-    assert_eq!(output(store, &p, &u, "rare"), 0.25);
-    u.overrides = serde_json::from_value(json!([{"field":"quality_limit","value":null}])).unwrap();
-    assert_eq!(output(store, &p, &u, "rare"), 0.);
-    u.targets[0].flow.flow = rare;
-    assert_eq!(output(store, &p, &u, "rare"), 0.25);
+    let local_target = AppMessage::Universe {
+        project: P,
+        universe: U,
+        action: UniverseAction::Table(TableAction::Target(TargetAction::SetFlow {
+            target: TargetId(31),
+            flow: LocatedDualVar::new(Location::Space, rare.clone()),
+        })),
+    };
+    let current = |r: &Runtime| r.universe_snapshot_inputs(P, U).unwrap();
+    r.dispatch(local_target.clone()).unwrap();
+    let previous = current(&r);
+    r.undo().unwrap();
+    // The rare target belongs to the previous frame, not to this one.
+    assert_eq!(output(&previous, "rare"), 0.25);
+    assert_eq!(output(&current(&r), "rare"), 0.);
+    r.dispatch(AppMessage::Factory {
+        project: P,
+        factory: F,
+        action: FactoryAction::Table(TableAction::Target(TargetAction::SetFlow {
+            target: TargetId(21),
+            flow: rare,
+        })),
+    })
+    .unwrap();
+    assert_eq!(output(&current(&r), "rare"), 0.25);
+    local(
+        &mut r,
+        AnalysisScope::Universe(U),
+        ProjectAction::SetQualityLimit { quality: None },
+    );
+    assert_eq!(output(&current(&r), "rare"), 0.);
+    r.dispatch(local_target).unwrap();
+    assert_eq!(output(&current(&r), "rare"), 0.25);
 }
 
 #[cfg(feature = "highs")]
 #[test]
-fn public_column_generation_resolves_reachability_only_when_inputs_change() {
+fn public_column_generation_uses_the_captured_scopes_reachability() {
+    use metatorio_core::Accessible;
     use metatorio_runtime::column_gen::solve_universe_autoplan_column_gen;
-    let runtime = setup();
-    let store = runtime.context_store(P).unwrap();
-    let p = &runtime.state().export_project(P).unwrap();
-    let mut u = p.universes[0].clone();
-    u.mechanics.clear();
-    let empty = Accessibility::default();
-    let plan = |doc: &ProjectDocument, u: &UniverseDocument| {
-        solve_universe_autoplan_column_gen(store, doc, u, &empty, |_, _| {})
-            .map(|(_, cost, _)| cost)
+    // No external Accessibility can bypass the bound graph. Use an enabled
+    // recipe blocked by a milestone. An orphan with enabled=false cannot
+    // become usable even with all_accessible, as it has no live grant.
+    let recipe = Accessible::Recipe("part".into());
+    let check = |snapshot: &UniverseSnapshot, all: bool, cost: f64| {
+        assert_eq!(snapshot.selected.settings.all_accessible, all);
+        assert_eq!(snapshot.resolve_accessibility().is_accessible(&recipe), all);
+        let plan = solve_universe_autoplan_column_gen(snapshot, |_, _| {});
+        if all {
+            assert_eq!(plan.unwrap().1, cost);
+        } else {
+            assert!(plan.is_err());
+        }
     };
-    u.overrides = serde_json::from_value(json!([
-        {"field":"all_accessible","value":true},
-        {"field":"recipe_productivity","value":[{"recipe":"part","productivity":1.0}]}
-    ]))
-    .unwrap();
-    assert_eq!(plan(p, &u).unwrap(), 0.5);
-    let mut all = p.clone();
-    all.settings.all_accessible = true;
-    // Existing callers may intentionally supply a custom empty accessible set.
-    u.overrides = LocalSettings::default();
-    assert!(plan(&all, &u).is_err());
-    u.overrides = p.universes[0].overrides.clone();
-    assert!(plan(&all, &u).is_err());
+    for (inherited, bonus) in [(false, true), (true, false), (true, true)] {
+        let mut runtime = setup_with(|_, raw| {
+            raw["projects"][0]["settings"] = json!({
+                "all_accessible":inherited,
+                "milestones":[{"node":recipe,"unlocked":false}]
+            });
+            let u = &mut raw["projects"][0]["universes"][0];
+            u["mechanics"] = json!([]);
+            if !bonus {
+                u["overrides"] = json!([]);
+            }
+        });
+        let cost = if bonus { 0.5 } else { 1. };
+        let before = runtime.universe_snapshot_inputs(P, U).unwrap();
+        check(&before, inherited, cost);
+        local(
+            &mut runtime,
+            AnalysisScope::Universe(U),
+            ProjectAction::SetAllAccessible {
+                enabled: !inherited,
+            },
+        );
+        check(
+            &runtime.universe_snapshot_inputs(P, U).unwrap(),
+            !inherited,
+            cost,
+        );
+        check(&before, inherited, cost);
+    }
 }
 
 #[cfg(feature = "highs")]
@@ -213,11 +267,10 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
             "results":[{"type":"item","name":"part","amount":1}]
         });
     });
-    let project = runtime.state().export_project(P).unwrap();
     PlanMode::Physical.install(&mut runtime);
-    let mut physical = runtime.universe_snapshot_inputs(P, U).unwrap();
+    let physical = runtime.universe_snapshot_inputs(P, U).unwrap();
     PlanMode::Optimized.install(&mut runtime);
-    let mut snap = runtime.universe_snapshot_inputs(P, U).unwrap();
+    let snap = runtime.universe_snapshot_inputs(P, U).unwrap();
     let access = snap.resolve_accessibility();
     assert_eq!(
         snap.selected.settings.solver,
@@ -246,13 +299,9 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
     assert!(runtime.universe_document_matches(&snap));
     check(&snap, &physical);
 
-    // Editing the raw table inside a detached snapshot does not change
-    // its captured settings. It invalidates publication to the live World.
-    snap.universe_doc.overrides = serde_json::from_value(json!([
-        {"field":"recipe_productivity","value":[{"recipe":"part","productivity":3.0}]}
-    ]))
-    .unwrap();
-    physical.universe_doc.overrides = snap.universe_doc.overrides.clone();
+    // A new World edit invalidates publication without reinterpreting the
+    // effective settings held by either captured planning provider.
+    boost(&mut runtime, AnalysisScope::Universe(U));
     assert!(!runtime.universe_document_matches(&snap));
     check(&snap, &physical);
     assert_eq!(load(snap.solve_with(&access).unwrap()), 0.5);
@@ -268,27 +317,16 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
         2.
     );
 
-    // The same table *as a draft* against the original project is now
-    // cheaper than the alternative: four units per second cost 0.25 each.
-    let (draft, cost, _) = solve_universe_autoplan_column_gen(
-        &snap.store,
-        &project,
-        &snap.universe_doc,
-        &access,
-        |_, _| {},
-    )
-    .unwrap();
-    assert_eq!(recipe(&draft), "part");
+    // A new capture sees a cheaper recipe: four units per second at 0.25 each.
+    let current = runtime.universe_snapshot_inputs(P, U).unwrap();
+    let (planned, cost, _) = solve_universe_autoplan_column_gen(&current, |_, _| {}).unwrap();
+    assert_eq!(recipe(&planned), "part");
     assert_eq!(cost, 0.25);
-    assert_eq!(
-        output(&snap.store, &project, &snap.universe_doc, "normal"),
-        4.
-    );
-    assert_eq!(
-        load(solve_universe(&snap.store, &project, &snap.universe_doc, &access).unwrap()),
-        0.25
-    );
+    assert_eq!(output(&current, "normal"), 4.);
+    assert_eq!(load(runtime.solve_universe(P, U).unwrap()), 0.25);
 
+    runtime.undo().unwrap();
+    assert!(!runtime.universe_document_matches(&current));
     let committed = runtime.auto_plan_universe(P, U).unwrap();
     assert!((load(committed) - 0.4).abs() < 1e-8);
 }

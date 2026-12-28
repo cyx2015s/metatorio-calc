@@ -1,4 +1,8 @@
 use super::*;
+
+fn read(world: &World, entity: Entity) -> Mechanic {
+    query(world, entity).unwrap().to_mechanic().unwrap()
+}
 use metatorio_data::store::PrototypeStore;
 use serde_json::{Value, json};
 

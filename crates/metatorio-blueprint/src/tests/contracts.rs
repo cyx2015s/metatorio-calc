@@ -5,8 +5,8 @@ use std::sync::OnceLock;
 use metatorio_core::{DualVar, GameState, IdWithQuality, Mechanic, RecipeMechanic};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    document::{FactoryDocument, FlowTarget, MechanicEntry, TargetExpression, TargetTerm},
-    solve::{FlowBalance, MechanicSolution, SolveStatus},
+    document::{FlowTarget, MechanicEntry, TargetExpression, TargetTerm},
+    solve::{FactoryFrame, FlowBalance, MechanicSolution, SolveStatus},
 };
 
 use crate::{FluidPortRegistry, LayoutOptions, build_factory_blueprint};
@@ -24,8 +24,8 @@ fn item(name: &str) -> DualVar {
     DualVar::Item(IdWithQuality::new(name, "normal"))
 }
 
-fn solved(recipes: &[(&str, &str, f64)]) -> (FactoryDocument, SolveStatus) {
-    let mut doc = FactoryDocument::default();
+fn solved(recipes: &[(&str, &str, f64)]) -> (FactoryFrame, SolveStatus) {
+    let mut doc = FactoryFrame::default();
     let mut mechanics = Vec::new();
     for (i, &(recipe, machine, amount)) in recipes.iter().enumerate() {
         let mut entry = MechanicEntry::default();
@@ -73,7 +73,7 @@ fn equivalent_goals_use_the_same_export_even_in_strict_mode() {
     let (store, ports) = data();
     let (mut factory, status) = solved(&[("iron-gear-wheel", "assembling-machine-3", 1.0)]);
     let opts = LayoutOptions::default();
-    let build = |doc: &FactoryDocument| {
+    let build = |doc: &FactoryFrame| {
         build_factory_blueprint(doc, &status, store, ports, &GameState::default(), &opts).unwrap()
     };
     for strict in [false, true] {
@@ -400,7 +400,7 @@ fn sandbox_respects_solved_water_temperature_and_rejects_disjoint_inputs() {
         include_sandbox_io: true,
         ..Default::default()
     };
-    let build = |doc: &FactoryDocument| {
+    let build = |doc: &FactoryFrame| {
         build_factory_blueprint(doc, &status, store, ports, &GameState::default(), &opts)
     };
     let out = build(&doc).unwrap();
@@ -595,7 +595,7 @@ fn unpowered_burner_is_rejected_and_solved_fuel_preserves_quality() {
     let (store, ports) = data();
     let (mut doc, mut status) = solved(&[("iron-plate", "stone-furnace", 1.)]);
     let game = GameState::default();
-    let get = |doc: &FactoryDocument, status: &SolveStatus| {
+    let get = |doc: &FactoryFrame, status: &SolveStatus| {
         crate::extract::unsplit_plan(doc, status, store, ports, &game, &LayoutOptions::default())
             .map(|e| e.plan)
     };
@@ -639,7 +639,7 @@ fn imported_fuel_is_limited_to_the_solved_class_and_energy() {
         has_burnt_result: false,
     };
     let balance = |flow, amount| FlowBalance { flow, amount };
-    let get = |doc: &FactoryDocument, status: &SolveStatus| {
+    let get = |doc: &FactoryFrame, status: &SolveStatus| {
         crate::extract::unsplit_plan(
             doc,
             status,
@@ -721,7 +721,7 @@ fn burner_never_invents_fuel_for_a_real_provider_or_uses_a_target_product() {
         },
         amount: -90_000.,
     });
-    let get = |doc: &FactoryDocument| {
+    let get = |doc: &FactoryFrame| {
         crate::extract::unsplit_plan(
             doc,
             &status,
@@ -753,7 +753,7 @@ fn explicit_machine_fuel_works_without_a_conversion_column() {
     let (store, ports) = data();
     let (mut doc, status) = solved(&[("iron-plate", "stone-furnace", 1.)]);
     let options = LayoutOptions::default();
-    let get = |doc: &FactoryDocument| {
+    let get = |doc: &FactoryFrame| {
         crate::dense::build_with_budget(
             doc,
             &status,
@@ -764,7 +764,7 @@ fn explicit_machine_fuel_works_without_a_conversion_column() {
             0,
         )
     };
-    let set = |doc: &mut FactoryDocument, name| {
+    let set = |doc: &mut FactoryFrame, name| {
         let Mechanic::Recipe(r) = &mut doc.mechanics[0].mechanic else {
             unreachable!()
         };

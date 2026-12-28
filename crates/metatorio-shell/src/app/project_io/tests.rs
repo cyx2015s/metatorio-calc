@@ -1509,7 +1509,12 @@ async fn automatic_saves_use_the_bound_projects_own_settings_version_after_undo(
     assert_eq!(scoped.settings.quality_limit.as_deref(), Some("rare"));
     let layer = &scoped.universes[0].overrides;
     assert!(layer.contains(fields::QualityLimit::KEY));
-    assert_eq!(layer.resolve(scoped).settings.quality_limit, None);
+    assert_eq!(layer.value::<fields::QualityLimit>(), Some(&None));
+    let reloaded = metatorio_runtime::RuntimeState::new(restored.clone()).unwrap();
+    let settings = reloaded
+        .resolved_settings(scoped.id, Some(scoped.universes[0].id.into()))
+        .unwrap();
+    assert_eq!(settings.settings.quality_limit, None);
     assert_eq!(on_disk(&v2).schema_version, 2);
 }
 

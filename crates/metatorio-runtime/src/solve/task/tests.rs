@@ -41,11 +41,9 @@ fn captured_scopes_keep_their_own_settings_and_lazy_graph_across_reinstall() {
     let graph = first.source.installed.graph.clone();
     assert!(!graph.is_initialized());
 
-    // Independent compatibility oracle: use the public file projection
-    // and its pre-existing quality calculation, without taking a task.
-    let original = r.state.export_project(P).unwrap();
+    let original = r.state.read_snapshot();
     let store = r.context_arc(P).unwrap();
-    let effective = |scope| original.resolved_inputs(Some(scope), &store).unwrap();
+    let effective = |scope| original.resolved_inputs(P, Some(scope), &store).unwrap();
     r.dispatch(AppMessage::edit(
         P,
         F,
@@ -57,10 +55,12 @@ fn captured_scopes_keep_their_own_settings_and_lazy_graph_across_reinstall() {
     let first = first.resolve().unwrap();
     let second = second.resolve().unwrap();
     let settings = settings.resolve().unwrap();
-    assert_eq!(first.factory_doc, original.factories[0]);
+    assert_eq!(first.frame().id, F);
+    assert!(first.frame().strict_source);
     assert_eq!(first.selected, effective(AnalysisScope::Factory(F)));
     assert_eq!(first.solve_generation, Some(0));
-    assert_eq!(second.universe_doc, original.universes[0]);
+    assert_eq!(second.frame().id, U);
+    assert!(second.frame().strict_sink);
     assert_eq!(second.selected, effective(AnalysisScope::Universe(U)));
     assert_eq!(
         first.selected.settings.quality_limit.as_deref(),
@@ -86,7 +86,7 @@ fn captured_scopes_keep_their_own_settings_and_lazy_graph_across_reinstall() {
     assert!(first.publish(&mut r, vec![]).is_err());
     assert!(second.publish(&mut r, vec![]).is_err());
     let new = r.factory_task(P, F).unwrap().resolve().unwrap();
-    assert!(!new.factory_doc.strict_source);
+    assert!(!new.frame.strict_source);
     assert!(!Arc::ptr_eq(&new.graph, &graph));
 }
 
@@ -152,7 +152,7 @@ fn delayed_work_keeps_its_world_and_never_seeds_a_replaced_workspace() {
     let AnalysisSnapshot::Factory(old) = &*job else {
         panic!()
     };
-    assert!(old.factory_doc.strict_source);
+    assert!(old.frame.strict_source);
     assert_eq!(r.state.revision, before.revision);
     old.resolve_accessibility();
     assert!(!r.cache_accessibility_if_current(old));
@@ -214,9 +214,8 @@ fn a_detached_plan_cannot_be_redirected_to_an_identical_sibling() {
     let mut universe = rt.universe_snapshot_inputs(P, U).unwrap();
     assert!(rt.document_matches(&factory));
     assert!(rt.universe_document_matches(&universe));
-    factory.factory = FactoryId(4);
-    factory.factory_doc.id = FactoryId(4);
-    universe.universe_doc.id = UniverseId(5);
+    factory.frame.id = FactoryId(4);
+    universe.frame.id = UniverseId(5);
     let matches = [
         rt.document_matches(&factory),
         rt.universe_document_matches(&universe),
@@ -228,7 +227,7 @@ fn a_detached_plan_cannot_be_redirected_to_an_identical_sibling() {
 }
 
 #[test]
-fn extracted_dtos_cannot_use_the_sealed_publication_shortcut() {
+fn extracted_frames_cannot_use_the_sealed_publication_shortcut() {
     let mut r = runtime();
     let mut ordinary = r
         .factory_task(P, F)
@@ -236,7 +235,7 @@ fn extracted_dtos_cannot_use_the_sealed_publication_shortcut() {
         .resolve()
         .unwrap()
         .into_inner();
-    ordinary.factory_doc.strict_source = false;
+    ordinary.frame.strict_source = false;
     assert!(!r.document_matches(&ordinary));
     assert!(r.publish_plan(&ordinary, vec![]).is_err());
     let mut universe = r.universe_snapshot_inputs(P, U).unwrap();
@@ -320,6 +319,8 @@ fn current_sync_and_removal_read_live_bindings_in_project_order() {
     assert_eq!(published.revision, 0);
 }
 
+#[cfg(feature = "highs")]
+mod ambiguous;
 mod publication;
 
 #[test]

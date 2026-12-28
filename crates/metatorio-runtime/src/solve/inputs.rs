@@ -1,7 +1,5 @@
 //! Project activity and target rows into their actual solver representation.
-use crate::{
-    FactoryDocument, FlowTarget, MechanicId, RuntimeError, TargetExpression, UniverseDocument,
-};
+use crate::{FactoryFrame, FlowTarget, MechanicId, RuntimeError, TargetExpression, UniverseFrame};
 use metatorio_core::{DualVar, LocatedDualVar, LocatedMechanic, Mechanic};
 use metatorio_production::TargetSpec;
 use metatorio_solver::{IndexKey, Sparse as Flow};
@@ -40,7 +38,7 @@ fn balances<'a, F: 'a>(
     )
 }
 
-impl FactoryDocument {
+impl FactoryFrame {
     pub(crate) fn balance_keys(&self) -> impl Iterator<Item = &DualVar> {
         balances(
             self.external_inputs.iter().map(|e| &e.flow),
@@ -49,12 +47,14 @@ impl FactoryDocument {
         )
     }
 
-    pub(crate) fn enabled_by_id(&self) -> Result<HashMap<MechanicId, &Mechanic>, RuntimeError> {
+    /// Join solver usage to the enabled physical rows in this frame.
+    /// Reject duplicate active IDs before computing any physical totals.
+    pub fn enabled_by_id(&self) -> Result<HashMap<MechanicId, &Mechanic>, RuntimeError> {
         factory_by_id(&self.mechanics)
     }
 }
 
-impl UniverseDocument {
+impl UniverseFrame {
     pub(crate) fn balance_keys(&self) -> impl Iterator<Item = &LocatedDualVar> {
         balances(
             self.external_inputs.iter().map(|e| &e.flow),
@@ -63,9 +63,9 @@ impl UniverseDocument {
         )
     }
 
-    pub(crate) fn enabled_by_id(
-        &self,
-    ) -> Result<HashMap<MechanicId, &LocatedMechanic>, RuntimeError> {
+    /// Join solver usage to the enabled physical rows in this frame.
+    /// Reject duplicate active IDs before computing any physical totals.
+    pub fn enabled_by_id(&self) -> Result<HashMap<MechanicId, &LocatedMechanic>, RuntimeError> {
         universe_by_id(&self.mechanics)
     }
 }

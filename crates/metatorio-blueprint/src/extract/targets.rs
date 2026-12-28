@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use metatorio_core::DualVar;
-use metatorio_runtime::{document::FactoryDocument, solve::FlowBalance};
+use metatorio_runtime::solve::{FactoryFrame, FlowBalance};
 
 use super::ExtractError;
 
@@ -11,7 +11,7 @@ use super::ExtractError;
 /// many equations mention it. A negative balance is a required input, already
 /// accounted for in supply minus demand, and must not cancel its own import.
 pub(crate) fn resolve<'a>(
-    factory: &'a FactoryDocument,
+    factory: &'a FactoryFrame,
     solved: &[FlowBalance],
     physical_net: impl Fn(&DualVar) -> Option<f64>,
 ) -> Result<Vec<(&'a DualVar, f64)>, ExtractError> {

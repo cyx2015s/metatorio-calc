@@ -2,7 +2,7 @@
 //! never repair a newer document by executing an older command receipt.
 use super::*;
 use crate::prototype::effective_module_slots;
-use crate::settings::{Setting, SettingField as _, fields};
+use crate::settings::{Setting, fields};
 use metatorio_core::{DualVar, IdWithQuality, mechanic::MechanicComponents};
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord};
 use metatorio_data::{MiningDrillComponent, RecipeComponent, ResourceEntityComponent};
@@ -205,10 +205,6 @@ pub(super) fn flow_quality(flow: &DualVar) -> Option<&str> {
     }
 }
 
-fn flow_level(qualities: &[String], flow: &DualVar) -> usize {
-    flow_quality(flow).map_or(0, |id| level(qualities, id))
-}
-
 /// Include explicit references even when the current expansion doesn't
 /// consume them (e.g. accumulator, fuel and beacon module quality).
 pub fn mechanic_quality_level(qualities: &[String], mechanic: &Mechanic) -> usize {
@@ -219,17 +215,6 @@ pub fn mechanic_quality_level(qualities: &[String], mechanic: &Mechanic) -> usiz
         .max()
         .unwrap_or(0)
 }
-
-pub(super) fn located_quality_level(qualities: &[String], mechanic: &LocatedMechanic) -> usize {
-    match mechanic {
-        LocatedMechanic::Local(local) => mechanic_quality_level(qualities, &local.mechanic),
-        LocatedMechanic::RocketExport(cargo) | LocatedMechanic::OrbitalDrop(cargo) => {
-            level(qualities, &cargo.item.quality)
-        }
-    }
-}
-
-pub(super) mod quality;
 
 // Compute the lower bound for each actual owner, not a maximum across
 // unrelated scenarios. No allocation for a consistent, inherited project.
@@ -264,126 +249,6 @@ impl RuntimeState {
         store: &PrototypeStore,
     ) -> Result<crate::ResolvedSettings, RuntimeError> {
         self.world.resolve(project, scope, Some(store))
-    }
-}
-
-impl ProjectDocument {
-    fn increases(&self, store: &PrototypeStore) -> Increases {
-        self.increases_with(store.quality_order(), None)
-    }
-
-    // Standalone callers can pass an edited scope next to its original
-    // project. Replace the old rows for that ID, retaining siblings which
-    // still share their quality setting. Never clone a candidate document.
-    fn increases_with(
-        &self,
-        qualities: &[String],
-        universe: Option<&crate::UniverseDocument>,
-    ) -> Increases {
-        if qualities.len() < 2 {
-            return Increases::default();
-        }
-        let mut scan = quality::Scan::new(qualities, self);
-        for f in &self.factories {
-            scan.scope(AnalysisScope::Factory(f.id), &f.overrides, || {
-                let flows = f
-                    .targets
-                    .iter()
-                    .map(|t| &t.flow)
-                    .chain(
-                        f.target_expressions
-                            .iter()
-                            .flat_map(|e| e.terms.iter().map(|t| &t.flow)),
-                    )
-                    .chain(f.external_inputs.iter().map(|i| &i.flow));
-                flows
-                    .map(|f| flow_level(qualities, f))
-                    .chain(
-                        f.mechanics
-                            .iter()
-                            .map(|e| mechanic_quality_level(qualities, &e.mechanic)),
-                    )
-                    .max()
-                    .unwrap_or(0)
-            });
-        }
-        for u in self
-            .universes
-            .iter()
-            .filter(|u| universe.is_none_or(|draft| u.id != draft.id))
-            .chain(universe)
-        {
-            scan.scope(AnalysisScope::Universe(u.id), &u.overrides, || {
-                let flows = u
-                    .targets
-                    .iter()
-                    .map(|t| &t.flow)
-                    .chain(
-                        u.target_expressions
-                            .iter()
-                            .flat_map(|e| e.terms.iter().map(|t| &t.flow)),
-                    )
-                    .chain(u.external_inputs.iter().map(|i| &i.flow));
-                flows
-                    .map(|f| flow_level(qualities, &f.flow))
-                    .chain(
-                        u.mechanics
-                            .iter()
-                            .map(|e| located_quality_level(qualities, &e.mechanic)),
-                    )
-                    .max()
-                    .unwrap_or(0)
-            });
-        }
-        scan.result
-    }
-
-    pub fn required_quality_increase<'a>(&self, store: &'a PrototypeStore) -> Option<&'a str> {
-        let above = self.increases(store).shared;
-        (above > 0).then(|| store.quality_order()[above].as_str())
-    }
-
-    /// Choose the project defaults or one factory's effective settings.
-    /// Includes any implicit quality increase required by older documents.
-    pub fn resolved_inputs(
-        &self,
-        scope: Option<AnalysisScope>,
-        store: &PrototypeStore,
-    ) -> Result<crate::ResolvedSettings, RuntimeError> {
-        let empty = crate::LocalSettings::default();
-        let overrides = scope
-            .map(|target| self.overrides(target))
-            .transpose()?
-            .unwrap_or(&empty);
-        Ok(self.with_quality_floor(store, scope, overrides, self.increases(store)))
-    }
-
-    pub(crate) fn for_universe_draft(
-        &self,
-        store: &PrototypeStore,
-        universe: &crate::UniverseDocument,
-    ) -> crate::ResolvedSettings {
-        self.with_quality_floor(
-            store,
-            Some(AnalysisScope::Universe(universe.id)),
-            &universe.overrides,
-            self.increases_with(store.quality_order(), Some(universe)),
-        )
-    }
-
-    fn with_quality_floor(
-        &self,
-        store: &PrototypeStore,
-        scope: Option<AnalysisScope>,
-        overrides: &crate::LocalSettings,
-        required: Increases,
-    ) -> crate::ResolvedSettings {
-        required.apply(
-            store,
-            scope,
-            overrides.contains(fields::QualityLimit::KEY),
-            overrides.resolve(self),
-        )
     }
 }
 

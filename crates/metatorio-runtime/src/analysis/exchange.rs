@@ -207,7 +207,7 @@ type Problem = BalanceModel<DualVar, Column>;
 type Terms = Vec<(Column, f64)>;
 
 fn factory(snapshot: &SolveSnapshot) -> Result<(Problem, Vec<[Column; 2]>), RuntimeError> {
-    let doc = &snapshot.factory_doc;
+    let doc = snapshot.frame();
     if !doc.strict_source {
         return Err(RuntimeError::InvalidValue(
             "联合试算需要严格供给。请明确原料与电力来源后再试。".into(),
@@ -359,7 +359,7 @@ pub fn solve(
     // Add every port before assembling target expressions and native
     // conservation rows. A product port can itself satisfy a target.
     let mut model = Model::new(problem).map_err(analysis_error)?;
-    let doc = &snapshot.factory_doc;
+    let doc = snapshot.frame();
     let limits = if doc.budgets.is_empty() {
         vec![]
     } else {
@@ -445,7 +445,7 @@ pub fn solve(
     Ok(Report {
         revision: snapshot.revision,
         project: snapshot.project,
-        factory: snapshot.factory,
+        factory: snapshot.frame().id,
         solver: model.data().solver,
         strict_sink: model.data().strict_sink,
         variables: size.variables,

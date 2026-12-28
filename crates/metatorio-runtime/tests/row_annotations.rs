@@ -577,11 +577,8 @@ fn plan_publication_guards_both_ends_and_retains_only_the_selected_occurrence() 
     assert!(first.publish(&mut rt, vec![]).is_err());
     assert!(second.publish(&mut rt, vec![]).is_err());
     let next = rt.factory_task(P, factory).unwrap().resolve().unwrap();
-    next.publish(
-        &mut rt,
-        vec![next.factory_doc.mechanics[1].mechanic.clone()],
-    )
-    .unwrap();
+    next.publish(&mut rt, vec![next.frame().mechanics[1].mechanic.clone()])
+        .unwrap();
     assert_eq!(row(rt.state(), F, 0), owner);
     assert_eq!(
         save(rt.state()).projects[0].row_annotations[0]
@@ -591,10 +588,7 @@ fn plan_publication_guards_both_ends_and_retains_only_the_selected_occurrence() 
     );
     let after = rt.universe_task(P, universe).unwrap().resolve().unwrap();
     after
-        .publish(
-            &mut rt,
-            vec![after.universe_doc.mechanics[0].mechanic.clone()],
-        )
+        .publish(&mut rt, vec![after.frame().mechanics[0].mechanic.clone()])
         .unwrap();
     assert_eq!(read(rt.state(), owner), Some(note(vec![None])));
     rt.undo().unwrap();

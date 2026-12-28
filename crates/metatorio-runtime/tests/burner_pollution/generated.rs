@@ -11,7 +11,8 @@ use metatorio_runtime::{
 fn metered_and_deferred_recipes_must_both_speed_up_to_meet_the_target() {
     let mut data = raw();
     // The same module is also a transportable item in the located model.
-    data["module"]["fast"] = json!({"category":"speed","tier":1,"effect":{"speed":1.},"stack_size":50});
+    data["module"]["fast"] =
+        json!({"category":"speed","tier":1,"effect":{"speed":1.},"stack_size":50});
     data["assembling-machine"][MACHINE]["module_slots"] = json!(1);
     data["assembling-machine"][MACHINE]["allowed_effects"] = json!(["speed"]);
     data["recipe"][RECIPE]["allow_speed"] = json!(true);
@@ -125,8 +126,9 @@ fn metered_and_deferred_recipes_must_both_speed_up_to_meet_the_target() {
         |_, _| {},
     )
     .unwrap();
+    let snapshot = rt.universe_snapshot_inputs(P, u.id).unwrap();
     let (_, located_cost, located) =
-        solve_universe_autoplan_column_gen(store, &p, &u, &access, |_, _| {}).unwrap();
+        solve_universe_autoplan_column_gen(&snapshot, |_, _| {}).unwrap();
     for (value, stats) in [(cost, &single), (located_cost, &located)] {
         near(value, 10.5);
         assert!(
@@ -215,19 +217,14 @@ fn check_direction(mut f: FactoryDocument, pollution: f64, expected: f64, mixed_
     p.settings.all_accessible = true;
     p.settings.solver = LpSolver::Highs;
     let mut rt = Runtime::from_document(AppDocument {
-        projects: vec![p.clone()],
+        projects: vec![p],
         ..Default::default()
     })
     .unwrap();
     rt.install_context("py".into(), fixture());
 
-    let columns = solve_universe_autoplan_column_gen(
-        rt.context_store(P).unwrap(),
-        &p,
-        &u,
-        &rt.project_accessibility(P).unwrap(),
-        |_, _| {},
-    );
+    let snapshot = rt.universe_snapshot_inputs(P, u.id).unwrap();
+    let columns = solve_universe_autoplan_column_gen(&snapshot, |_, _| {});
     let master_columns = columns.as_ref().ok().map(|(_, _, stats)| stats.final_cols);
     if mixed_goal {
         let (message, missing) = columns.unwrap_err();

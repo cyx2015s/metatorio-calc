@@ -184,7 +184,7 @@ pub(crate) fn assignments<'a, M: Configuration + 'a>(
 /// Exact disabled matches have been removed from generated candidates.
 /// An enabled twin is still a valid manual input. It keeps its entity on commit.
 pub(crate) fn additional_located<'a>(
-    universe: &'a crate::UniverseDocument,
+    universe: &'a crate::UniverseFrame,
     generated: &[crate::document::UniverseMechanicEntry],
 ) -> Vec<&'a LocatedMechanic> {
     additions(

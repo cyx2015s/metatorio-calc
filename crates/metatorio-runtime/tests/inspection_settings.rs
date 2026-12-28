@@ -581,7 +581,7 @@ fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
     let f = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
     let u = r.universe_snapshot_inputs(P, UniverseId(3)).unwrap();
     assert!(r.document_matches(&f) && r.universe_document_matches(&u));
-    let local = &f.factory_doc.inspection_settings;
+    let local = &r.state().read_scope(P, F).unwrap().inspection_settings();
     assert_eq!(local.get::<Counter>(), Some(&Counter(BIG)));
     assert_eq!(local.raw("unavailable.list@1"), Some(absent));
     assert_eq!(

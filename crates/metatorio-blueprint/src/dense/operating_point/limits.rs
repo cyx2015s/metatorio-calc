@@ -14,7 +14,7 @@ use metatorio_runtime::{
     MechanicEntry, MechanicId, ProjectDocument, ProjectId, Runtime, SolveResult, SolveStatus,
     TargetId,
     analysis::{Budget, Indicator, LinearIndicator, LinearTerm, Measure, Resource},
-    solve::make_game_state,
+    solve::{FactoryFrame, SolveSnapshot},
 };
 
 fn id(name: &str) -> IdWithQuality {
@@ -59,9 +59,17 @@ fn floor(metric: Indicator, value: f64) -> Budget {
     }
 }
 
+fn fixture(machine: &str, recipe: &str) -> FactoryDocument {
+    let (rows, _) = scenario(machine, &[(recipe, 1.)]);
+    FactoryDocument {
+        id: FactoryId(2),
+        mechanics: rows.mechanics,
+        ..Default::default()
+    }
+}
+
 fn gears() -> FactoryDocument {
-    let (mut f, _) = scenario("assembling-machine-2", &[("iron-gear-wheel", 1.6)]);
-    f.id = FactoryId(2);
+    let mut f = fixture("assembling-machine-2", "iron-gear-wheel");
     f.strict_source = true;
     f.targets.push(FlowTarget {
         id: TargetId(3),
@@ -83,7 +91,7 @@ fn gears() -> FactoryDocument {
     f
 }
 
-fn accelerated_gears() -> FactoryDocument {
+pub(super) fn accelerated_gears() -> FactoryDocument {
     let mut f = gears();
     let Mechanic::Recipe(recipe) = &mut f.mechanics[0].mechanic else {
         unreachable!()
@@ -97,7 +105,7 @@ fn accelerated_gears() -> FactoryDocument {
     f
 }
 
-fn solve(f: &FactoryDocument) -> (GameState, SolveResult) {
+pub(super) fn solve(f: &FactoryDocument) -> (GameState, SolveResult, SolveSnapshot) {
     let (store, _) = &*DATA;
     solve_using(f, store)
 }
@@ -105,7 +113,7 @@ fn solve(f: &FactoryDocument) -> (GameState, SolveResult) {
 fn solve_using(
     f: &FactoryDocument,
     store: &metatorio_data::store::PrototypeStore,
-) -> (GameState, SolveResult) {
+) -> (GameState, SolveResult, SolveSnapshot) {
     let mut project = ProjectDocument {
         id: ProjectId(1),
         context_id: Some("ctx".into()),
@@ -114,14 +122,17 @@ fn solve_using(
     };
     project.settings.all_accessible = true;
     project.settings.solver = metatorio_solver::LpSolver::Highs;
-    let game = make_game_state(store, &project);
     let mut runtime = Runtime::from_document(AppDocument {
         projects: vec![project],
         ..Default::default()
     })
     .unwrap();
     runtime.install_context("ctx".into(), store.clone());
-    (game, runtime.solve_factory(ProjectId(1), f.id).unwrap())
+    let snapshot = runtime.solve_snapshot_inputs(ProjectId(1), f.id).unwrap();
+    let (result, game) = snapshot
+        .solve_with_environment(&snapshot.resolve_accessibility())
+        .unwrap();
+    (game, result, snapshot)
 }
 
 #[test]
@@ -168,11 +179,12 @@ fn disposal_can_satisfy_the_lp_but_not_a_material_inlet() {
         let mut f = gears();
         f.strict_source = i % 2 == 0;
         f.budgets.push(budget);
-        let (game, solved) = solve(&f);
+        let (game, solved, snapshot) = solve(&f);
         let usage = &solved.report.budgets[0];
         assert!(usage.excess < 1e-8 && usage.charge < 1e-8, "{i} {usage:?}");
         assert!((usage.value - f.budgets[0].min.or(f.budgets[0].max).unwrap()).abs() < 1e-8);
-        let plan = production_plan(&f, &solved.status, store, ports, &game, &opts).unwrap();
+        let plan =
+            production_plan(snapshot.frame(), &solved.status, store, ports, &game, &opts).unwrap();
         assert_eq!(plan.external_items[0].0, "iron-plate");
         assert!((plan.external_items[0].1 - 4.8).abs() < 1e-9);
         assert!(
@@ -182,8 +194,15 @@ fn disposal_can_satisfy_the_lp_but_not_a_material_inlet() {
             "{i} {plan:?}"
         );
         if i == 0 {
-            let bp =
-                build_factory_blueprint(&f, &solved.status, store, ports, &game, &opts).unwrap();
+            let bp = build_factory_blueprint(
+                snapshot.frame(),
+                &solved.status,
+                store,
+                ports,
+                &game,
+                &opts,
+            )
+            .unwrap();
             assert!(!bp.verification.passed && bp.verification.routing_passed());
             let note = decode_blueprint_string(&bp.blueprint_string)
                 .unwrap()
@@ -229,11 +248,11 @@ fn exact_balances_and_unchanged_soft_excess_are_valid() {
                 penalty: Some(5.),
             },
         ];
-        let (game, solved) = solve(&f);
+        let (game, solved, snapshot) = solve(&f);
         assert!((solved.report.budgets[0].value - billable).abs() < 1e-9);
         assert!((solved.report.budgets[1].charge - 4.).abs() < 1e-8);
         let plan = production_plan(
-            &f,
+            snapshot.frame(),
             &solved.status,
             store,
             ports,
@@ -268,10 +287,10 @@ fn local_production_does_not_count_as_import() {
         floor(linear(vec![(Measure::NetOutput(plate()), 1.)]), 4.8),
         floor(source(plate()), 1.),
     ];
-    let (game, solved) = solve(&f);
+    let (game, solved, snapshot) = solve(&f);
     assert!((solved.report.budgets[1].value - 1.).abs() < 1e-9);
     let plan = production_plan(
-        &f,
+        snapshot.frame(),
         &solved.status,
         store,
         ports,
@@ -296,8 +315,7 @@ fn local_production_does_not_count_as_import() {
 #[test]
 fn off_site_water_is_an_inlet_but_only_the_remainder_is_a_supply_column() {
     let (store, ports) = &*DATA;
-    let (mut f, _) = scenario("chemical-plant", &[("sulfur", 1.)]);
-    f.id = FactoryId(2);
+    let mut f = fixture("chemical-plant", "sulfur");
     f.strict_source = true;
     f.strict_sink = true;
     f.targets.push(FlowTarget {
@@ -341,10 +359,10 @@ fn off_site_water_is_an_inlet_but_only_the_remainder_is_a_supply_column() {
         max: Some(10.),
         ..floor(source(water), 10.)
     });
-    let (game, solved) = solve(&f);
+    let (game, solved, snapshot) = solve(&f);
     assert!((solved.report.budgets[0].value - 10.).abs() < 1e-8);
     let plan = production_plan(
-        &f,
+        snapshot.frame(),
         &solved.status,
         store,
         ports,
@@ -382,10 +400,10 @@ fn mixed_supply_and_equipment_limits_use_the_actual_margin() {
             max: Some(max),
             penalty: None,
         });
-        let (game, solved) = solve(&f);
+        let (game, solved, snapshot) = solve(&f);
         assert!((solved.report.budgets[0].value - 0.4).abs() < 1e-9);
         let bp = build_factory_blueprint(
-            &f,
+            snapshot.frame(),
             &solved.status,
             store,
             ports,
@@ -449,7 +467,7 @@ fn a_closed_power_balance_cannot_follow_a_material_only_substitution() {
     });
     f.budgets
         .push(floor(Indicator::Machine(id("solar-panel")), 16.));
-    let (game, solved) = solve(&f);
+    let (game, solved, snapshot) = solve(&f);
     assert!(solved.report.budgets[0].value > 16.);
     let mut one = f.clone();
     let Mechanic::Recipe(recipe) = &mut one.mechanics[0].mechanic else {
@@ -459,7 +477,8 @@ fn a_closed_power_balance_cannot_follow_a_material_only_substitution() {
     recipe.module_config.beacons[0].modules[0].1 = 2;
     assert!(!matches!(solve(&one).1.status, SolveStatus::Solved { .. }));
     let opts = LayoutOptions::default();
-    let bp = build_factory_blueprint(&f, &solved.status, store, ports, &game, &opts).unwrap();
+    let bp = build_factory_blueprint(snapshot.frame(), &solved.status, store, ports, &game, &opts)
+        .unwrap();
     assert!(bp.verification.passed, "{:?}", bp.verification);
     assert!(bp.layout_report.beacon_adjustments.is_empty());
     assert!(!bp.covers_all_activities());
@@ -484,19 +503,31 @@ fn a_closed_power_balance_cannot_follow_a_material_only_substitution() {
         penalty: 0.,
     });
     grid.strict_sink = false;
-    let (game, open) = solve(&grid);
-    let compact = build_factory_blueprint(&grid, &open.status, store, ports, &game, &opts).unwrap();
+    let (game, open, open_snapshot) = solve(&grid);
+    let compact = build_factory_blueprint(
+        open_snapshot.frame(),
+        &open.status,
+        store,
+        ports,
+        &game,
+        &opts,
+    )
+    .unwrap();
     assert!(compact.verification.passed && !compact.layout_report.beacon_adjustments.is_empty());
     let (width, height) = compact.layout_report.dimensions();
     let mut site = LayoutOptions::default();
     site.search.max_width = Some(width);
     site.search.max_height = Some(height);
     grid.strict_sink = true;
-    let (_, closed) = solve(&grid);
+    let (_, closed, closed_snapshot) = solve(&grid);
     let mut relaxed = f.clone();
     relaxed.strict_source = false;
-    let (_, relaxed_result) = solve(&relaxed);
-    for (doc, result) in [(&f, &solved), (&grid, &closed), (&relaxed, &relaxed_result)] {
+    let (_, relaxed_result, relaxed_snapshot) = solve(&relaxed);
+    for (doc, result) in [
+        (snapshot.frame(), &solved),
+        (closed_snapshot.frame(), &closed),
+        (relaxed_snapshot.frame(), &relaxed_result),
+    ] {
         let partial =
             build_factory_blueprint(doc, &result.status, store, ports, &game, &site).unwrap();
         assert!(partial.verification.routing_passed() && !partial.verification.passed);

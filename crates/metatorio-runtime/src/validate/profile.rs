@@ -200,7 +200,7 @@ pub(crate) fn scope_profile(
 /// the original document before trusting the surviving production rows.
 pub fn check_profile_factory(
     store: &PrototypeStore,
-    factory: &crate::FactoryDocument,
+    factory: &crate::FactoryFrame,
 ) -> Result<(), RuntimeError> {
     if store.restrictions().is_some() {
         factory_profile(store, factory, true, &[])?;
@@ -213,7 +213,7 @@ pub fn check_profile_factory(
 // IDs before enumeration renumbers them, or writeback allocates new IDs.
 pub(crate) fn factory_profile(
     store: &PrototypeStore,
-    factory: &crate::FactoryDocument,
+    factory: &crate::FactoryFrame,
     preserve: bool,
     plan: &[Mechanic],
 ) -> Result<(), RuntimeError> {
@@ -247,7 +247,7 @@ pub(crate) fn factory_profile(
 
 pub(crate) fn universe_profile(
     store: &PrototypeStore,
-    universe: &crate::UniverseDocument,
+    universe: &crate::UniverseFrame,
     preserve: bool,
     plan: &[LocatedMechanic],
 ) -> Result<(), RuntimeError> {

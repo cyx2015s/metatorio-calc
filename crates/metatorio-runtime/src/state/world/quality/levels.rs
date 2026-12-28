@@ -1,22 +1,20 @@
-//! How an implicit quality floor is shared. Both live components and
-//! detached planner drafts obey this rule. Read the six relevant fields
-//! only. Inherited lists (notably module templates) are evaluated once.
+//! Six settings govern the implicit floor. Evaluate inherited lists
+//! once for the project, then inspect only owned components per scope.
 use super::*;
-use crate::settings::SettingField;
+use crate::settings::fields;
+use consistency::{Increases, level};
+use metatorio_core::IdWithQuality;
 
-pub(in crate::state) trait Layer {
-    fn own<F: SettingField>(&self) -> Option<&F::Value>;
-}
-
-impl Layer for ProjectDocument {
+pub(super) struct Layer<'a>(pub(super) &'a World, pub(super) Entity);
+impl Layer<'_> {
     fn own<F: SettingField>(&self) -> Option<&F::Value> {
-        Some(F::DEFINITION.project(self))
-    }
-}
-
-impl Layer for crate::LocalSettings {
-    fn own<F: SettingField>(&self) -> Option<&F::Value> {
-        self.value::<F>()
+        match part::<Setting<F>>(self.0, self.1) {
+            Setting::Own(value) => Some(value),
+            Setting::Inherit(parent) => {
+                debug_assert_eq!(part::<ChildOf>(self.0, self.1).0, *parent);
+                None
+            }
+        }
     }
 }
 
@@ -31,7 +29,7 @@ struct Levels {
 }
 
 impl Levels {
-    fn overlay(self, order: &[String], layer: &impl Layer) -> Self {
+    fn overlay(self, order: &[String], layer: &Layer<'_>) -> Self {
         let highest = |list: &Vec<IdWithQuality>| {
             list.iter()
                 .map(|id| level(order, &id.quality))
@@ -86,14 +84,14 @@ impl Levels {
     }
 }
 
-pub(in crate::state) struct Scan<'a> {
+pub(super) struct Scan<'a> {
     order: &'a [String],
     defaults: Levels,
     pub result: Increases,
 }
 
 impl<'a> Scan<'a> {
-    pub(in crate::state) fn new(order: &'a [String], source: &impl Layer) -> Self {
+    pub(super) fn new(order: &'a [String], source: &Layer<'_>) -> Self {
         let defaults = Levels::default().overlay(order, source);
         Self {
             order,
@@ -105,10 +103,10 @@ impl<'a> Scan<'a> {
         }
     }
 
-    pub(in crate::state) fn scope(
+    pub(super) fn scope(
         &mut self,
         scope: AnalysisScope,
-        layer: &impl Layer,
+        layer: &Layer<'_>,
         rows: impl FnOnce() -> usize,
     ) {
         // Own(None) is an explicit local limit. All other local overrides

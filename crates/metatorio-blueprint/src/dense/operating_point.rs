@@ -52,47 +52,15 @@ mod limits;
 mod tests {
     use super::*;
     use crate::{LayoutOptions, build_factory_blueprint, decode_blueprint_string};
-    use metatorio_core::{BeaconConfig, DualVar, Mechanic};
-    use metatorio_runtime::{
-        AppDocument, ExternalInput, ExternalInputId, FactoryId, FlowTarget, ProjectDocument,
-        ProjectId, Runtime, TargetId,
-        analysis::{Budget, Indicator, LinearIndicator, LinearTerm, Measure},
-        solve::make_game_state,
-    };
+    use metatorio_runtime::analysis::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
 
     #[test]
     fn four_to_one_beacon_keeps_materials_but_can_break_a_workload_limit() {
         let (store, ports) = &*crate::dense::demand::tests::DATA;
         let id = |s: &str| IdWithQuality::new(s, "normal");
         let machine = "assembling-machine-2";
-        let (mut doc, _) =
-            crate::dense::demand::tests::scenario(machine, &[("iron-gear-wheel", 0.4)]);
-        doc.id = FactoryId(2);
-        doc.strict_source = true;
-        doc.targets.push(FlowTarget {
-            id: TargetId(3),
-            flow: DualVar::Item(id("iron-gear-wheel")),
-            amount: 2.4,
-        });
-        for (i, flow) in [DualVar::Item(id("iron-plate")), DualVar::Electricity]
-            .into_iter()
-            .enumerate()
-        {
-            doc.external_inputs.push(ExternalInput {
-                id: ExternalInputId(i as u64 + 4),
-                flow,
-                penalty: 0.,
-            });
-        }
-        let Mechanic::Recipe(recipe) = &mut doc.mechanics[0].mechanic else {
-            unreachable!()
-        };
-        recipe.module_config.beacons.push(BeaconConfig {
-            beacon: id("beacon"),
-            count: 4,
-            share: 2.,
-            modules: vec![(id("speed-module-3"), 8)],
-        });
+        let mut doc = limits::accelerated_gears();
+        doc.external_inputs[0].penalty = 0.;
         doc.budgets.push(Budget {
             metric: Indicator::Linear(Box::new(LinearIndicator {
                 version: 1,
@@ -110,28 +78,14 @@ mod tests {
             max: Some(0.5),
             penalty: None,
         });
-        let mut project = ProjectDocument {
-            id: ProjectId(1),
-            context_id: Some("gear".into()),
-            factories: vec![doc.clone()],
-            ..Default::default()
-        };
-        project.settings.all_accessible = true;
-        project.settings.solver = metatorio_solver::LpSolver::Highs;
-        let game = make_game_state(store, &project);
-        let mut runtime = Runtime::from_document(AppDocument {
-            projects: vec![project],
-            ..Default::default()
-        })
-        .unwrap();
-        runtime.install_context("gear".into(), store.clone());
-        let solved = runtime.solve_factory(ProjectId(1), doc.id).unwrap();
+        let (game, solved, snapshot) = limits::solve(&doc);
+        let doc = snapshot.frame();
         assert!((solved.report.budgets[0].value - 0.4).abs() < 1e-9);
         let build = |doc, opts| {
             build_factory_blueprint(doc, &solved.status, store, ports, &game, opts).unwrap()
         };
         let opts = LayoutOptions::default();
-        let strict = build(&doc, &opts);
+        let strict = build(doc, &opts);
         assert!(strict.verification.passed, "{:?}", strict.verification);
         let duty = |bp: &crate::GeneratedBlueprint| {
             bp.plan
@@ -152,7 +106,7 @@ mod tests {
         let mut site = LayoutOptions::default();
         site.search.max_width = Some(w);
         site.search.max_height = Some(h);
-        let partial = build(&doc, &site);
+        let partial = build(doc, &site);
         assert!(!partial.verification.passed);
         assert!(partial.verification.routing_passed());
         let blueprint = decode_blueprint_string(&partial.blueprint_string).unwrap();

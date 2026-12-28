@@ -21,7 +21,7 @@
 
 ## 需求与位置
 
-[ProductionDemand](../crates/metatorio-blueprint/src/demand.rs) 借用同一普通工厂、求解结果、游戏状态、原型和物理表。调用方须保证它们出自同一快照。蓝图接口没有把宇宙工厂的多个位置折叠到一张平面图。跨地点运输和任意游戏的活动目录没有默认的 Factorio 放置语义。
+[ProductionDemand](../crates/metatorio-blueprint/src/demand.rs) 直接借用普通工厂求解时的 `FactoryFrame`、结果、游戏状态、原型和物理表。求解帧保留有序机制、地表、目标、外供、严格供需和预算。蓝图标签单独取自快照的工厂名。跨地点运输和其他游戏的活动目录没有默认的 Factorio 放置语义，宇宙工厂也不能直接铺在一张平面图上。
 
 - `rows()` 保留原始机制、稳定 ID、原求解量及燃料分配后剩余量。`activities()` 只列还有物理义务的活动。来源恰好全部分配的燃料转换行仍然可追溯。
 - `ports()` 返回每秒总量，负为输入，正为输出。每项携带完整 `DualVar`。同一种催化剂的投入和返还分别保留，物品品质、流体温区、污染物名称均参与识别。
@@ -89,14 +89,18 @@ cargo run -p metatorio-headless --features blueprint -- game factorio factory.me
 ```rust
 use metatorio_blueprint::{ProductionDemand, build_with_planners, standard_planners};
 
-let demand = ProductionDemand::from_result(factory, result, store, ports, game)
+let (result, game) = snapshot.solve_with_environment(&snapshot.resolve_accessibility())
+    .map_err(|e| e.to_string())?;
+let demand = ProductionDemand::from_snapshot(&snapshot, &result, ports, &game)
     .map_err(|e| e.to_string())?;
 let result = build_with_planners(
     &demand, options, &standard_planners(), Some("factorio.solar-array"),
 )?;
 ```
 
-`from_result` 接受当前普通工厂的完整 `SolveResult`，逐温级核对转换量和求解净值。仅有 `SolveStatus` 的底层调用方仍可用 `extract`。该路径只能根据流量估计显热差额，会省略 `transfers`。完整结果的空数组则表示没有用到资源转换。
+`from_snapshot` 核对项目、工厂、文档版本、可达性与目录代次。不同工作区可能使用相同编号和版本，调用方仍须保证结果、游戏状态和物理表来自同一工作区的这次求解。调用 `demand.production_plan(options)` 可以先看物理需求，再用同一份数据选择布局。
+
+独立试算可将 `FactoryFrame` 和完整 `SolveResult` 交给 `from_result`，逐温级核对转换量和求解净值。仅有 `SolveStatus` 的底层调用方仍可用 `extract`。该路径只能根据流量估计显热差额，会省略 `transfers`。完整结果的空数组则表示没有用到资源转换。
 
 自定义策略实现 `Planner`，以稳定 ID 和名称注册。返回 `Ok(None)` 表示不适用，返回 `Err` 表示布置失败。可以向上述调用传入自己的 `Arc<dyn Planner>` 列表。已选定的单个规划器可直接交给 `build_with_planner`，沿用同一验收。使用共享宿主时，在应用装配阶段调用 [blueprint_plugins::register](../crates/metatorio-shell/src/app/blueprint_plugins.rs)，宿主负责筛选已启用的实现。
 

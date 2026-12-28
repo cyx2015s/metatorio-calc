@@ -4,6 +4,8 @@ use std::{collections::HashMap, sync::Arc};
 
 mod access;
 mod calculation;
+mod frame;
+pub use frame::{FactoryFrame, ProductionFrame, Requirements, UniverseEnvironment, UniverseFrame};
 pub(crate) mod combustion;
 pub(crate) mod conversion;
 use crate::ResolvedSettings;
@@ -47,9 +49,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::metrics::MeasuredGrades;
 use crate::auto_plan::Enumeration;
-use crate::document::{
-    AppDocument, FactoryDocument, InfiniteTechLevel, ProjectDocument, ProjectSettings,
-};
+use crate::document::{AppDocument, InfiniteTechLevel, ProjectDocument, ProjectSettings};
 use crate::id::{FactoryId, MechanicId, ProjectId};
 use crate::message::{
     AppMessage, ApplicationAction, PlanningAction, ProjectAction, RuntimeCommand,
@@ -835,7 +835,7 @@ impl Runtime {
         store: &'a PrototypeStore,
     ) -> Option<&'a str> {
         let order = store.quality_order();
-        let index = max_quality_index(order, &resolved.settings, None);
+        let index = max_quality_index(order, &resolved.settings);
         order.get(index).map(String::as_str)
     }
 
@@ -895,7 +895,7 @@ impl Runtime {
         }
         self.state.commit_plan(
             snapshot.project,
-            crate::state::ProductionPlan::Factory(snapshot.factory, mechanics),
+            crate::state::ProductionPlan::Factory(snapshot.frame().id, mechanics),
             &snapshot.store,
             None,
         )
@@ -926,7 +926,7 @@ impl Runtime {
         }
         self.state.commit_plan(
             snapshot.project,
-            crate::state::ProductionPlan::Universe(snapshot.universe_doc.id, mechanics),
+            crate::state::ProductionPlan::Universe(snapshot.frame().id, mechanics),
             &snapshot.store,
             None,
         )
@@ -1047,37 +1047,67 @@ impl Runtime {
     }
 }
 
-/// 求解输入快照：把「求解所需的一切」从 `&mut Runtime` 里摘出来，使求解可以
-/// 在**不持有 runtime 锁**的线程上运行。
-///
-/// 原型仓库和依赖图通过 `Arc` 共享；项目/工厂文档独立克隆，隔离后续编辑。
-/// `revision` 记录快照依据的文档版本，调用方据此丢弃过期结果。
+/// A frozen production frame and the World inputs used to interpret it.
+/// The scope and capture are inseparable: editing a detached frame can
+/// never authorize a publication against this capture.
 #[derive(Debug, Clone)]
-pub struct SolveSnapshot {
+pub struct ScopeSnapshot<T> {
     inputs: ProjectSnapshot,
-    pub factory: FactoryId,
-    pub factory_doc: FactoryDocument,
+    // Publication metadata, not numerical dependencies. Keep only the
+    // keys: resolved field values already live in inputs.selected.
+    name: Arc<str>,
+    local: Vec<crate::SettingKey>,
+    frame: T,
 }
 
-impl std::ops::Deref for SolveSnapshot {
+pub type SolveSnapshot = ScopeSnapshot<FactoryFrame>;
+pub type UniverseSnapshot = ScopeSnapshot<UniverseFrame>;
+
+impl<T> ScopeSnapshot<T> {
+    fn capture(
+        inputs: ProjectSnapshot,
+        scope: crate::state::read::ReadScope<'_>,
+        frame: T,
+    ) -> Self {
+        Self {
+            inputs,
+            frame,
+            name: Arc::from(scope.name()),
+            local: scope
+                .local_fields()
+                .filter(|k| k.impact().planning())
+                .collect(),
+        }
+    }
+
+    fn matches_header(&self, live: crate::state::read::ReadScope<'_>) -> bool {
+        live.name() == self.name()
+            && live
+                .local_fields()
+                .filter(|k| k.impact().planning())
+                .eq(self.local.iter().copied())
+    }
+
+    pub fn frame(&self) -> &T {
+        &self.frame
+    }
+    /// For labels and exports only. Numeric jobs don't request this.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn into_inputs(self) -> ProjectSnapshot {
+        self.inputs
+    }
+}
+
+impl<T> std::ops::Deref for ScopeSnapshot<T> {
     type Target = ProjectSnapshot;
     fn deref(&self) -> &Self::Target {
         &self.inputs
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct UniverseSnapshot {
-    inputs: ProjectSnapshot,
-    pub universe_doc: crate::document::UniverseDocument,
-}
 impl UniverseSnapshot {
-    /// Release the rows after an off-lock preview, keeping only the settings
-    /// and catalog needed to publish a computed accessibility graph.
-    pub fn into_inputs(self) -> ProjectSnapshot {
-        self.inputs
-    }
-
     pub fn solve_with(
         &self,
         accessibility: &Accessibility,
@@ -1086,25 +1116,13 @@ impl UniverseSnapshot {
     }
 }
 
-impl std::ops::Deref for UniverseSnapshot {
-    type Target = ProjectSnapshot;
-    fn deref(&self) -> &Self::Target {
-        &self.inputs
-    }
-}
-
 pub(crate) fn universe_candidates(
     inputs: &crate::universe::UniverseInputs<'_>,
     measured: MeasuredGrades<'_>,
     enumeration: &mut Enumeration,
-) -> Result<(crate::UniverseDocument, Vec<String>), RuntimeError> {
+) -> Result<(UniverseFrame, Vec<String>), RuntimeError> {
     let (entries, notices) = enumerate_universe_rows(inputs, measured, enumeration)?;
-    let (_, _, universe, _) = inputs.parts();
-    let document = crate::UniverseDocument {
-        mechanics: entries.into(),
-        strict_source: true,
-        ..universe.clone()
-    };
+    let document = inputs.plan_frame(entries.into());
     Ok((document, notices))
 }
 
@@ -1275,7 +1293,7 @@ impl UniverseSnapshot {
             access,
             self.selected.planning.ignore_surface_conditions,
             None,
-            self.universe_doc
+            self.frame()
                 .balance_keys()
                 .map(|e| (Some(&e.location), &e.flow)),
             selected.iter().filter_map(|m| match m {
@@ -1316,7 +1334,7 @@ fn plan_universe(
     });
     let effective = &snapshot.selected;
     let store = &snapshot.store;
-    let universe_doc = &snapshot.universe_doc;
+    let universe_doc = snapshot.frame();
     crate::validate::indicators(store, universe_doc.budgets.iter().map(|b| &b.metric), true)?;
     crate::validate::universe_profile(store, universe_doc, false, &[])?;
     if effective.planning.preserve_existing_mechanics {
@@ -1712,7 +1730,7 @@ impl ProjectSnapshot {
 impl SolveSnapshot {
     pub fn game_state(&self, access: &Accessibility) -> GameState {
         self.inputs
-            .factory_game_state(&self.factory_doc.settings, access)
+            .factory_game_state(&self.frame().settings, access)
     }
 
     /// Keep the exact inputs used by the LP for a subsequent layout or
@@ -1793,7 +1811,7 @@ impl SolveSnapshot {
 pub(crate) fn factory_options(
     game: &GameState,
     effective: &ResolvedSettings,
-    factory_doc: &FactoryDocument,
+    factory_doc: &FactoryFrame,
     accessibility: &Accessibility,
 ) -> crate::auto_plan::EnumerateOptions {
     let mut options = planning_options(game, effective, accessibility);
@@ -1835,7 +1853,7 @@ pub(crate) fn enumerate_factory_candidates(
 ) -> Result<crate::auto_plan::CandidateSet, RuntimeError> {
     let store = &snapshot.store;
     let effective = &snapshot.selected;
-    let factory_doc = &snapshot.factory_doc;
+    let factory_doc = snapshot.frame();
     crate::validate::factory_profile(
         store,
         factory_doc,
@@ -1884,14 +1902,14 @@ pub fn factory_candidates_with_coverage(
 ) -> Result<crate::auto_plan::CandidateSet, RuntimeError> {
     let access = snapshot.resolve_accessibility();
     let game = snapshot.game_state(&access);
-    let options = factory_options(&game, &snapshot.selected, &snapshot.factory_doc, &access);
+    let options = factory_options(&game, &snapshot.selected, snapshot.frame(), &access);
     let context = metatorio_core::Context::new(&snapshot.store, &game);
     enumerate_factory_candidates(
         snapshot,
         &context,
         &access,
         &options,
-        MeasuredGrades::saved(&snapshot.factory_doc.budgets),
+        MeasuredGrades::saved(&snapshot.frame().budgets),
         &mut Enumeration::Physical,
         |_, _| {},
     )
@@ -1907,8 +1925,8 @@ impl SolveSnapshot {
             &self.store,
             access,
             self.selected.planning.ignore_surface_conditions,
-            Some(&self.factory_doc),
-            self.factory_doc.balance_keys().map(|e| (None, e)),
+            Some(self.frame()),
+            self.frame().balance_keys().map(|e| (None, e)),
             selected.iter(),
         );
         notes.extend(self.module_notices(access));
@@ -1939,7 +1957,7 @@ fn plan_factory(
     };
     let store = &snapshot.store;
     let effective = &snapshot.selected;
-    let factory_doc = &snapshot.factory_doc;
+    let factory_doc = snapshot.frame();
     crate::validate::indicators(store, factory_doc.budgets.iter().map(|b| &b.metric), false)?;
     crate::validate::factory_profile(store, factory_doc, false, &[])?;
     // In preserve mode every enabled row survives the commit, even if the
@@ -2235,7 +2253,7 @@ pub(crate) fn classify_balances<I: IndexKey, R: IndexKey>(
 /// 显式保留模式：将已启用的手动机制与自动生成候选一并纳入；追加写回时保持停用条目原状态不变。
 pub(crate) fn include_existing_candidates(
     candidates: &mut Vec<Mechanic>,
-    factory: &FactoryDocument,
+    factory: &FactoryFrame,
 ) -> usize {
     use crate::auto_plan::existing::additions;
     let extra = additions(
@@ -2252,7 +2270,7 @@ pub(crate) fn include_existing_candidates(
 }
 
 /// 手动工厂求解允许地表条件例外，而自动枚举严格遵守条件；失败时向调用方说明差异而不误拒合法候选。
-fn existing_recipe_surface_note(store: &PrototypeStore, factory: &FactoryDocument) -> String {
+fn existing_recipe_surface_note(store: &PrototypeStore, factory: &FactoryFrame) -> String {
     let Some(properties) = crate::planet::surface_properties_of(
         store,
         factory.settings.planet.as_deref(),
@@ -2318,7 +2336,7 @@ pub fn recipe_item_flow_penalty(
 
 fn build_autoplan_problem(
     store: &PrototypeStore,
-    factory_doc: &FactoryDocument,
+    factory_doc: &FactoryFrame,
     costs: &crate::document::OrbitalTransportCosts,
     targets: &inputs::Targets<DualVar>,
     all_sources: &Flow,
@@ -2403,7 +2421,7 @@ fn message_affects_accessibility(message: &AppMessage) -> bool {
 /// precedence and use the same energy keys in solves, planning and audits.
 fn factory_source_parts(
     prototype: &PrototypeStore,
-    factory: &FactoryDocument,
+    factory: &FactoryFrame,
 ) -> Result<(Flow, Flow), RuntimeError> {
     let explicit = crate::supply::explicit_prices(&factory.external_inputs)?;
     let mut implicit = Flow::default();
@@ -2425,7 +2443,7 @@ fn factory_source_parts(
 /// Consumers must use the same catalog and factory as the solved snapshot.
 pub fn factory_source_prices(
     prototype: &PrototypeStore,
-    factory: &FactoryDocument,
+    factory: &FactoryFrame,
 ) -> Result<Flow, RuntimeError> {
     let (mut sources, explicit) = factory_source_parts(prototype, factory)?;
     sources.extend(explicit);
@@ -2440,7 +2458,7 @@ type FactoryProblem = (
 pub(crate) fn build_factory_problem(
     prototype: &PrototypeStore,
     project: &ResolvedSettings,
-    factory: &FactoryDocument,
+    factory: &FactoryFrame,
     game: &GameState,
     target: Flow,
     origins: Option<&mut Origins<ExpandedVarId, f64>>,
@@ -2488,7 +2506,7 @@ pub(crate) fn visit_factory_columns(
 pub(crate) fn build_enumerated_factory_problem(
     prototype: &PrototypeStore,
     project: &ResolvedSettings,
-    factory: &FactoryDocument,
+    factory: &FactoryFrame,
     game: &GameState,
     target: Flow,
     enumeration: &Enumeration,
@@ -2607,30 +2625,13 @@ fn factory_result(
 /// 以保持既有调用方（Tauri / auto_plan）的导入路径不变。
 pub use metatorio_core::instance_cost;
 
-/// 从项目设置构建求解用的 GameState（品质上限/采矿/配方产能加成）。
-///
-/// 产能 = **自动推算**（从可达性：可达的无限产能科技按等级贡献）+
-/// 用户覆盖（2.a 固定配方值替换自动；2.b 无限科技等级替换默认等级；
-/// 2.c 忽略时丢弃自动但保留用户值）。
-pub fn make_game_state(prototype: &PrototypeStore, project: &ProjectDocument) -> GameState {
-    let options = project_accessibility_options(&project.settings, &project.planning);
-    let accessibility = metatorio_core::accessibility::compute_accessibility(prototype, &options);
-    let required = (!project.settings.all_accessible)
-        .then(|| project.required_quality_increase(prototype))
-        .flatten();
-    production_game(prototype, &project.settings, required, &accessibility)
-}
-
-fn max_quality_index(
-    order: &[String],
-    settings: &crate::ProjectSettings,
-    required: Option<&str>,
-) -> usize {
+fn max_quality_index(order: &[String], settings: &crate::ProjectSettings) -> usize {
     if settings.all_accessible {
         order.len().saturating_sub(1)
     } else {
-        required
-            .or(settings.quality_limit.as_deref())
+        settings
+            .quality_limit
+            .as_deref()
             .and_then(|quality| order.iter().position(|q| q == quality))
             .unwrap_or(0)
     }
@@ -2671,19 +2672,18 @@ impl ResolvedSettings {
     }
 
     pub(crate) fn game_state(&self, store: &PrototypeStore, access: &Accessibility) -> GameState {
-        production_game(store, &self.settings, None, access)
+        production_game(store, &self.settings, access)
     }
 }
 
 fn production_game(
     prototype: &PrototypeStore,
     settings: &ProjectSettings,
-    required: Option<&str>,
     accessibility: &Accessibility,
 ) -> GameState {
     let mut game = catalog_game(prototype);
     game.reactor_neighbours = settings.reactor_neighbours.clone();
-    game.max_quality = max_quality_index(&game.qualities, settings, required);
+    game.max_quality = max_quality_index(&game.qualities, settings);
     let productivity = productivity_for_game(prototype, settings, accessibility);
     game.mining_productivity = productivity.mining_productivity;
     game.recipe_productivity = productivity.recipe_productivity;
@@ -2953,7 +2953,7 @@ mod tests {
         let manual = make("manual");
         let disabled = make("disabled");
         let generated = make("generated");
-        let factory = FactoryDocument {
+        let factory = FactoryFrame {
             mechanics: vec![
                 crate::document::MechanicEntry {
                     id: MechanicId(1),
@@ -2988,7 +2988,7 @@ mod tests {
             "planet":{"nauvis":{"type":"planet","name":"nauvis","surface_properties":{"gravity":10}}},
             "surface":{"space-platform":{"type":"surface","name":"space-platform","surface_properties":{"gravity":0}}}
         })).unwrap();
-        let mut factory = FactoryDocument::default();
+        let mut factory = FactoryFrame::default();
         factory.settings.planet = Some("nauvis".into());
         factory.mechanics.push(crate::document::MechanicEntry {
             id: MechanicId(1),
@@ -4468,18 +4468,18 @@ mod tests {
         let initial = cached();
         let mut duplicate = snapshot.clone();
         duplicate
-            .factory_doc
+            .frame
             .targets
-            .push(snapshot.factory_doc.targets[0].clone());
-        duplicate.factory_doc.targets[0].amount = 0.0;
+            .push(snapshot.frame().targets[0].clone());
+        duplicate.frame.targets[0].amount = 0.0;
         assert_eq!(solve_snapshot(&duplicate).unwrap(), after);
         let merged = cached();
         assert!(!Arc::ptr_eq(&initial, &merged));
-        duplicate.factory_doc.targets[0].amount = 2.0;
-        duplicate.factory_doc.targets[1].amount -= 2.0;
+        duplicate.frame.targets[0].amount = 2.0;
+        duplicate.frame.targets[1].amount -= 2.0;
         assert_eq!(solve_snapshot(&duplicate).unwrap(), after);
         assert!(Arc::ptr_eq(&merged, &cached()));
-        duplicate.factory_doc.mechanics[0].enabled = false;
+        duplicate.frame.mechanics[0].enabled = false;
         assert!(matches!(
             solve_snapshot(&duplicate).unwrap().status,
             SolveStatus::NotSolved { .. }

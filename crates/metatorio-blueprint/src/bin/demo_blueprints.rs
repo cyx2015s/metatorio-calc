@@ -193,8 +193,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Loading Factorio 2.1 PrototypeStore + exact fluid_boxes registry...");
     let (store, fluid_ports) = load_store_and_ports();
     let catalog = metatorio_blueprint::LogisticsCatalog::from_store(&store, &fluid_ports, None);
-    // Per-stage GameState is built via `metatorio_runtime::solve::make_game_state`
-    // so blueprint extraction uses the exact same technologies & productivity bonuses as the solver.
+    // Each stage reads the post-plan frame, surface and technology state
+    // from its own solve snapshot.
 
     let stages = vec![
         StageConfig {

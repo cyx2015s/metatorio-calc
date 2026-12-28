@@ -4,16 +4,40 @@
 //! Indices start at zero. CONTEXT_DIRECTORY contains <context_id>/data-raw-dump.json;
 //! a specific data-raw-dump.json can also be supplied directly. In both
 //! cases a content-addressed project must match the exact dump bytes.
-use metatorio_blueprint::{
-    FluidPortRegistry, LayoutOptions, LogisticsCatalog, build_factory_blueprint,
-};
+use metatorio_blueprint::{FluidPortRegistry, LayoutOptions, LogisticsCatalog, ProductionDemand};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    ProjectImport,
+    AppMessage, FactoryId, ProjectId, ProjectImport, ScopeAction,
     solve::{Runtime, SolveStatus},
 };
 use serde_json::json;
 use std::{env, fs, path::PathBuf, process::ExitCode};
+
+fn mount(
+    file: ProjectImport,
+    project: usize,
+    factory: usize,
+    overflow: bool,
+) -> Result<(Runtime, ProjectId, FactoryId), Box<dyn std::error::Error>> {
+    // Old files can repeat IDs. Resolve both positions after World assigns
+    // unambiguous identities, including for the optional private override.
+    let mut runtime = Runtime::from_document(file.into_document()?)?;
+    let p = runtime
+        .state()
+        .project_rows()
+        .nth(project)
+        .ok_or("missing project")?;
+    let (fid, _) = p.factories().nth(factory).ok_or("missing factory")?;
+    let pid = p.id();
+    if overflow {
+        runtime.dispatch(AppMessage::edit(
+            pid,
+            fid,
+            ScopeAction::SetStrictSink { strict: false },
+        ))?;
+    }
+    Ok((runtime, pid, fid))
+}
 
 fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let overflow = env::args_os().skip(1).any(|arg| arg == "--allow-overflow");
@@ -37,12 +61,11 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     if args.next().is_some() || stack == 0 {
         return Err("invalid arguments".into());
     }
-    let doc = ProjectImport::read(document.as_ref())?.into_document()?;
-    let p = doc.projects.get(project).ok_or("missing project")?;
-    let f = p.factories.get(factory).ok_or("missing factory")?;
-    let (pid, fid) = (p.id, f.id);
-    let follows_default = p.context_id.is_none();
-    let context = p.context_id.as_deref().unwrap_or("replay");
+    let file = ProjectImport::read(document.as_ref())?;
+    let (mut runtime, pid, fid) = mount(file, project, factory, overflow)?;
+    let p = runtime.state().read_project(pid).ok_or("missing project")?;
+    let follows_default = p.context_id().is_none();
+    let context = p.context_id().unwrap_or("replay");
     if path.is_dir() {
         if context.is_empty()
             || !context
@@ -54,7 +77,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         path = path.join(context).join("data-raw-dump.json");
     }
     let raw = fs::read(path)?;
-    if let Some(expected) = &p.context_id {
+    if let Some(expected) = p.context_id() {
         metatorio_data::profile::check_binding(expected, &raw)?;
     }
     let data: serde_json::Value = serde_json::from_slice(&raw)?;
@@ -62,23 +85,18 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let store = PrototypeStore::load(&data)?;
     let mut ports = FluidPortRegistry::from_raw_dump(&data);
     let p_context = context.to_owned();
-    let mut runtime = Runtime::from_document(doc)?;
     runtime.install_context(p_context.clone(), store);
     if follows_default {
         // An unbound project follows the active context, even when the
         // caller supplies the raw dump directly. Leave its stored IDs alone.
         runtime.set_active_context(Some(p_context.clone()));
     }
-    let mut snapshot = runtime.solve_snapshot_inputs(pid, fid)?;
-    if overflow {
-        snapshot.factory_doc.strict_sink = false;
-    }
+    let snapshot = runtime.solve_snapshot_inputs(pid, fid)?;
     let access = snapshot.resolve_accessibility();
-    let store = &snapshot.store;
     let catalog = LogisticsCatalog::for_factory(&snapshot, &mut ports, &access, false);
     let (mut options, warnings) = LayoutOptions::from_catalog(&catalog, None, stack, None);
     options.include_port_labels = true;
-    let f = &snapshot.factory_doc;
+    let f = snapshot.frame();
     let (solved, game) = snapshot.solve_with_environment(&access)?;
     let SolveStatus::Solved { mechanics, .. } = &solved.status else {
         return Err(format!("factory did not solve: {:?}", solved.status).into());
@@ -87,14 +105,10 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                           "belt":options.effective_belt_spec(),"stack":options.belt_stack_size,
                           "pole":options.pole_name,"warnings":warnings,"context":p_context});
     report["strict_sink"] = json!(f.strict_sink);
-    if let Ok(plan) = metatorio_blueprint::extract::production_plan(
-        f,
-        &solved.status,
-        store,
-        &ports,
-        &game,
-        &options,
-    ) {
+    let demand = ProductionDemand::from_snapshot(&snapshot, &solved, &ports, &game);
+    if let Ok(source) = &demand
+        && let Ok(plan) = source.production_plan(&options)
+    {
         let cycles = plan.item_cycles();
         let physical = plan.branches.iter().map(|b| b.machine_count).sum::<usize>();
         let surplus = plan.overflow_items.iter().filter(|(_, r)| *r > 0.).count();
@@ -120,7 +134,10 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         });
         report["plan"] = json!(plan);
     }
-    let ok = match build_factory_blueprint(f, &solved.status, store, &ports, &game, &options) {
+    let ok = match demand
+        .map_err(|e| e.to_string())
+        .and_then(|d| d.build(&options))
+    {
         Ok(bp) => {
             let budget =
                 metatorio_blueprint::boundary::measure(&bp.plan, &bp.layout_report, &options);
@@ -140,4 +157,44 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     } else {
         ExitCode::FAILURE
     })
+}
+
+#[test]
+fn replay_selects_positions_after_repairing_duplicate_owner_ids() {
+    use metatorio_runtime::{AppDocument, FactoryDocument, ProjectDocument};
+    let factory = |name: &str| FactoryDocument {
+        id: FactoryId(2),
+        name: name.into(),
+        strict_sink: true,
+        ..Default::default()
+    };
+    let project = |context: &str| ProjectDocument {
+        id: ProjectId(1),
+        context_id: Some(context.into()),
+        factories: vec![factory("first"), factory("second")],
+        ..Default::default()
+    };
+    let text = serde_json::to_string(&AppDocument {
+        projects: vec![project("source"), project("selected")],
+        ..Default::default()
+    })
+    .unwrap();
+    for overflow in [false, true] {
+        let file = ProjectImport::parse(&text).unwrap();
+        let (rt, pid, fid) = mount(file, 1, 1, overflow).unwrap();
+        let p = rt.state().read_project(pid).unwrap();
+        assert_eq!(p.context_id(), Some("selected"));
+        let selected = p.scope(fid.into()).unwrap();
+        assert_eq!(selected.name(), "second");
+        assert_eq!(selected.strict_sink(), !overflow);
+        assert!(p.factories().next().unwrap().1.strict_sink());
+        assert!(
+            rt.state()
+                .project_rows()
+                .next()
+                .unwrap()
+                .factories()
+                .all(|(_, f)| f.strict_sink())
+        );
+    }
 }

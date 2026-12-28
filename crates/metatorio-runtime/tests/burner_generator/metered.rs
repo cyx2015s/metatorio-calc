@@ -16,7 +16,7 @@ fn air() -> DualVar {
 // Both generators are rated at 120 MW and limited to 60 MW. At efficiency
 // 2, the input is 30 MW = 0.0375 cells/s. A wheel costs 1 and emits 0.5/s
 // at 1x. A clean unit costs 4 and emits 0.25/s at 1x.
-fn scenario(fuel: Option<&str>, cap: bool) -> (Runtime, ProjectDocument) {
+fn scenario(fuel: Option<&str>, cap: bool) -> Runtime {
     let mut d = data();
     d["planet"]["nauvis"]["pollutant_type"] = json!("pollution");
     d["airborne-pollutant"] = json!({"pollution":{}});
@@ -101,7 +101,7 @@ fn scenario(fuel: Option<&str>, cap: bool) -> (Runtime, ProjectDocument) {
             amount: 1.,
         });
     }
-    (install(&d, p.clone()), p)
+    install(&d, p)
 }
 
 type Pair = (SolveResult, UniverseSolveResult);
@@ -216,17 +216,11 @@ fn check(rt: &Runtime, (f, u): &Pair, generator: &str, fuel: Option<&str>, emitt
 #[test]
 fn generated_and_physical_plans_pay_the_same_actual_generator_emissions() {
     let fuel = Some("charged");
-    let (mut rt, p) = scenario(fuel, false);
+    let mut rt = scenario(fuel, false);
     let manual = fixed(&mut rt);
     check(&rt, &manual, "wheel", fuel, 1.);
-    let (_, cg_cost, stats) = solve_universe_autoplan_column_gen(
-        rt.context_store(P).unwrap(),
-        &p,
-        &p.universes[0],
-        &rt.project_accessibility(P).unwrap(),
-        |_, _| {},
-    )
-    .unwrap();
+    let snapshot = rt.universe_snapshot_inputs(P, U).unwrap();
+    let (_, cg_cost, stats) = solve_universe_autoplan_column_gen(&snapshot, |_, _| {}).unwrap();
     check_cost(cg_cost, 31.);
     PlanMode::Physical.install(&mut rt);
     let full = plan(&mut rt);
@@ -261,7 +255,7 @@ fn generated_and_physical_plans_pay_the_same_actual_generator_emissions() {
 #[test]
 fn the_cap_selects_an_expensive_clean_generator_only_for_the_actual_dirty_item() {
     for fuel in [Some("charged"), Some("neutral"), None] {
-        let (mut rt, _) = scenario(fuel, true);
+        let mut rt = scenario(fuel, true);
         let manual = fixed(&mut rt);
         // Nominal emissions would falsely allow the wheel at exactly 0.5/s.
         let winner = if fuel == Some("charged") {

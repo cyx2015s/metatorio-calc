@@ -4,7 +4,7 @@
 
 use super::{ExpandedVarId, RuntimeError, check_solve_cancelled};
 use crate::analysis::{Budget, metrics::Key};
-use crate::document::{UniverseDocument, UniverseMechanicEntry};
+use crate::document::UniverseMechanicEntry;
 use crate::id::MechanicId;
 use metatorio_core::{DualVar, LocatedMechanic, Mechanic};
 use metatorio_production::{BalanceModel, ProductionSolution};
@@ -294,15 +294,8 @@ pub(crate) fn universe<'a>(
         witnesses,
         expected.verify_support || !doc.budgets.is_empty(),
         |entries| {
-            let probe = UniverseDocument {
-                id: doc.id,
-                targets: doc.targets.clone(),
-                target_expressions: doc.target_expressions.clone(),
-                external_inputs: doc.external_inputs.clone(),
-                budgets: doc.budgets.clone(),
-                strict_source: true,
-                strict_sink: doc.strict_sink,
-                mechanics: entries
+            let probe = inputs.plan_frame(
+                entries
                     .iter()
                     .enumerate()
                     .map(|(i, mechanic)| UniverseMechanicEntry {
@@ -311,8 +304,7 @@ pub(crate) fn universe<'a>(
                         mechanic: mechanic.clone(),
                     })
                     .collect(),
-                ..Default::default()
-            };
+            );
             let solved = crate::universe::solve_universe_probe(inputs, &probe)
                 .map_err(RuntimeError::InvalidValue)?;
             match solved.status {
