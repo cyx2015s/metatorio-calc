@@ -30,7 +30,8 @@ pub struct Script {
 }
 
 /// The host names each collection in its API. Lua indexes from one, the
-/// host from zero. Callbacks expire before the VM returns any results.
+/// host from zero. The name and the derived `{name}_count` must not overlap
+/// another table or metadata field. Callbacks expire before the VM returns.
 pub struct Rows<'a> {
     pub name: &'static str,
     pub len: usize,
@@ -104,9 +105,10 @@ impl Script {
         let env = vm::environment(&lua)?;
         let api = lua.create_table()?;
         let bridge = Bridge::install(&lua, &api)?;
-        let Value::Table(point) = bridge.input(&lua, metadata)? else {
+        let serde_json::Value::Object(entries) = metadata else {
             return Err(Error::runtime("分析点元数据必须是对象"));
         };
+        let point = bridge.object(&lua, entries)?;
         let data = match &self.data {
             Some(value) => bridge.input(&lua, value.clone())?,
             None => Value::Nil,
@@ -115,7 +117,15 @@ impl Script {
         lua.scope(|scope| {
             let bridge = &bridge;
             for rows in tables {
-                point.raw_set(format!("{}_count", rows.name), rows.len)?;
+                let count = format!("{}_count", rows.name);
+                for key in [rows.name, count.as_str()] {
+                    if !point.raw_get::<Value>(key)?.is_nil() {
+                        return Err(Error::runtime(format!("分析点字段重名 {key:?}")));
+                    }
+                }
+                let len = i64::try_from(rows.len)
+                    .map_err(|_| Error::runtime("表的行数超出 Lua 的 i64 范围"))?;
+                point.raw_set(count, len)?;
                 point.raw_set(
                     rows.name,
                     scope.create_function(move |lua, mut args: MultiValue| {

@@ -67,6 +67,14 @@ impl Bridge {
         Ok(Self { array })
     }
 
+    pub fn object(&self, lua: &Lua, entries: serde_json::Map<String, Json>) -> Result<Table> {
+        let t = lua.create_table_with_capacity(0, entries.len())?;
+        for (k, v) in entries {
+            t.raw_set(k, self.input(lua, v)?)?;
+        }
+        Ok(t)
+    }
+
     pub fn input(&self, lua: &Lua, value: Json) -> Result<Value> {
         Ok(match value {
             Json::String(s) => Value::String(lua.create_string(s)?),
@@ -74,15 +82,18 @@ impl Bridge {
             Json::Bool(b) => Value::Boolean(b),
             Json::Number(n) => match n.as_i64() {
                 Some(i) => Value::Integer(i),
-                None => Value::Number(n.as_f64().ok_or_else(|| Error::runtime("无效浮点数"))?),
-            },
-            Json::Object(entries) => {
-                let t = lua.create_table_with_capacity(0, entries.len())?;
-                for (k, v) in entries {
-                    t.raw_set(k, self.input(lua, v)?)?;
+                // Host lookups and lazy rows can supply u64 IDs directly.
+                // as_f64() would silently alias adjacent IDs above i64::MAX.
+                None if n.is_f64() => {
+                    Value::Number(n.as_f64().ok_or_else(|| Error::runtime("无效浮点数"))?)
                 }
-                Value::Table(t)
-            }
+                None => {
+                    return Err(Error::runtime(
+                        "Lua 整数超出 i64 范围，请用字符串传递大整数 ID",
+                    ));
+                }
+            },
+            Json::Object(entries) => Value::Table(self.object(lua, entries)?),
             Json::Array(entries) => {
                 let t = lua.create_table_with_capacity(entries.len(), 0)?;
                 t.set_metatable(Some(self.array.clone()))?;

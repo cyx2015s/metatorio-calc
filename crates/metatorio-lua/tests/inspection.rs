@@ -76,6 +76,84 @@ fn each_point_gets_isolated_tables_and_only_requested_rows_cross_the_boundary() 
 }
 
 #[test]
+fn native_ids_do_not_alias_when_a_row_is_materialized() {
+    let script = load(
+        r#"
+        local p, api = ...
+        if p.read then
+            local row = p.order(1)
+            if row.id == row.next then api.note("same order") end
+        end
+        "#,
+        manifest(),
+        "{}",
+    )
+    .unwrap();
+    let id = 1_u64 << 63;
+    let reads = Cell::new(0);
+    let tables = [Rows {
+        name: "order",
+        len: 1,
+        get: &|_| {
+            reads.set(reads.get() + 1);
+            Ok(json!({"id":id, "next":id+1}))
+        },
+    }];
+    assert!(script.inspect(json!({}), &tables).unwrap().is_none());
+    assert_eq!(reads.get(), 0);
+    assert!(
+        script
+            .inspect(json!({"read":true}), &tables)
+            .unwrap_err()
+            .contains("i64")
+    );
+    assert_eq!(reads.get(), 1);
+    assert!(
+        script
+            .inspect(json!({"id":u64::MAX}), &[])
+            .unwrap_err()
+            .contains("i64")
+    );
+}
+
+#[test]
+fn inspector_rows_never_shadow_metadata_or_each_other() {
+    let script = load("return", manifest(), "{}").unwrap();
+    let row = |name| Rows {
+        name,
+        len: 1,
+        get: &|_| panic!("unexpected read"),
+    };
+    for (metadata, rows) in [
+        (json!({"stock":null}), vec![row("stock")]),
+        (json!({"stock_count":99}), vec![row("stock")]),
+        (json!({}), vec![row("stock"), row("stock")]),
+        (json!({}), vec![row("stock_count"), row("stock")]),
+        (json!({}), vec![row("stock"), row("stock_count")]),
+    ] {
+        assert!(
+            script
+                .inspect(metadata, &rows)
+                .unwrap_err()
+                .contains("stock")
+        );
+    }
+    assert!(script.inspect(json!([]), &[]).is_err());
+    #[cfg(target_pointer_width = "64")]
+    assert!(
+        script
+            .inspect(
+                json!({}),
+                &[Rows {
+                    len: usize::MAX,
+                    ..row("stock")
+                }]
+            )
+            .is_err()
+    );
+}
+
+#[test]
 fn no_partial_findings_or_implicit_conversions_on_error() {
     let table = Rows {
         name: "r",
