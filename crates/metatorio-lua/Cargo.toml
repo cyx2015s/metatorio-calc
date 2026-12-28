@@ -3,16 +3,17 @@ name = "metatorio-lua"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Explicitly installed Lua adapters for finite Metatorio production models"
+description = "Trusted local Lua forms and inspections with optional finite activity adapters"
 
 [features]
 default = ["microlp"]
-microlp = ["metatorio-activity-io/microlp"]
-highs = ["metatorio-activity-io/highs"]
+activities = ["dep:metatorio-activity-io"]
+microlp = ["activities", "metatorio-activity-io/microlp"]
+highs = ["activities", "metatorio-activity-io/highs"]
 
 [dependencies]
 metatorio-json.workspace = true
-metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false }
+metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false, optional = true }
 metatorio-solver = { path = "../metatorio-solver", default-features = false }
 mlua = { version = "0.12", features = ["lua54", "vendored"] }
 serde = { version = "1", features = ["derive"] }
@@ -21,3 +22,7 @@ serde_json.workspace = true
 [dev-dependencies]
 ecs-app.workspace = true
 tempfile = "3"
+
+[[test]]
+name = "adapters"
+required-features = ["activities"]

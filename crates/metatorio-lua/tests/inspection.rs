@@ -18,6 +18,26 @@ fn load(source: &str, manifest: Value, data: &str) -> Result<Script, String> {
 }
 
 #[test]
+fn an_explicit_host_contract_prevents_installing_a_different_games_reviewer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    fs::write(dir.path().join("stats.lua"), "local _ = ...").unwrap();
+    fs::write(dir.path().join("items.json"), "{}").unwrap();
+    let mut package = manifest();
+    fs::write(&path, package.to_string()).unwrap();
+    Script::load(&path).unwrap();
+    assert!(Script::load_for(&path, "mine/orders/v1").is_err());
+    package["kind"] = json!("mine/orders/v1");
+    fs::write(&path, package.to_string()).unwrap();
+    assert!(Script::load(&path).is_err());
+    assert!(Script::load_for(&path, "mine/orders/v2").is_err());
+    assert!(Script::load_for(&path, " ").is_err());
+    let script = Script::load_for(&path, "mine/orders/v1").unwrap();
+    assert_eq!(script.id, "ore:statistics");
+    assert!(script.inspect(json!({}), &[]).unwrap().is_none());
+}
+
+#[test]
 fn each_point_gets_isolated_tables_and_only_requested_rows_cross_the_boundary() {
     let script = load(
         r#"

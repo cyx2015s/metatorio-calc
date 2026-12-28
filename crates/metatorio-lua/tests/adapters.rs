@@ -47,6 +47,22 @@ fn modes() -> Vec<Mode<'static>> {
     vec![Mode::Full(None)]
 }
 
+// An activities-only host can compile, edit and preview with no solver.
+// Exercise the same operation and require an explicit failure in that build.
+fn preview_only() -> bool {
+    !cfg!(any(feature = "microlp", feature = "highs"))
+        && !metatorio_solver::LpSolver::default().is_available()
+}
+
+fn solve(result: Result<Report, metatorio_activity_io::Failure>) -> Option<Report> {
+    if preview_only() {
+        assert_eq!(result.unwrap_err().code, "backend-unavailable");
+        None
+    } else {
+        Some(result.unwrap())
+    }
+}
+
 #[test]
 fn edit_switches_an_isolated_network_without_reencoding_the_game_as_factorio() {
     let loaders = package();
@@ -66,9 +82,10 @@ fn edit_switches_an_isolated_network_without_reencoding_the_game_as_factorio() {
     // Mining costs 12 and installed capacity 2x+2y. Minimize by maximizing y.
     for (order, expected_cost, wet, water) in [(SOURCE, 30., 3., 30.), (&doc[..], 26., 5., 50.)] {
         for mode in modes() {
-            let result = loaders
-                .evaluate_with_export(ID, order.into(), mode, false)
-                .unwrap();
+            let Some(result) = solve(loaders.evaluate_with_export(ID, order.into(), mode, false))
+            else {
+                continue;
+            };
             let out = export(&result);
             assert_eq!(out["item"], "dust@iron");
             assert_eq!(
@@ -96,7 +113,14 @@ fn edit_switches_an_isolated_network_without_reencoding_the_game_as_factorio() {
         let error = loaders
             .evaluate(ID, zero.document.clone().unwrap(), mode, false)
             .unwrap_err();
-        assert_eq!(error.code, "infeasible");
+        assert_eq!(
+            error.code,
+            if preview_only() {
+                "backend-unavailable"
+            } else {
+                "infeasible"
+            }
+        );
     }
 }
 
@@ -134,9 +158,9 @@ fn approximation_is_not_accepted_by_edit_or_export_and_unsupported_is_never_solv
         assert_eq!(err.code, "approximation-not-authorized");
     }
     for mode in modes() {
-        let result = loaders
-            .evaluate_with_export(ID, doc.clone(), mode, true)
-            .unwrap();
+        let Some(result) = solve(loaders.evaluate_with_export(ID, doc.clone(), mode, true)) else {
+            continue;
+        };
         assert!((export(&result)["points"].as_f64().unwrap() - 24.).abs() < 1e-8);
         assert_eq!(export(&result)["machines"].as_array().unwrap().len(), 1);
     }
@@ -193,9 +217,14 @@ fn a_process_owns_a_fixed_registration_and_each_request_has_its_own_vm() {
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
-                let result = loaders
-                    .evaluate_with_export(ID, doc.to_string(), Mode::Full(None), false)
-                    .unwrap();
+                let Some(result) = solve(loaders.evaluate_with_export(
+                    ID,
+                    doc.to_string(),
+                    Mode::Full(None),
+                    false,
+                )) else {
+                    return;
+                };
                 assert_eq!(
                     export(&result),
                     json!({"project":doc,"names":["code","list","obj"],"empty":[],"used":["catch"]})
@@ -218,9 +247,9 @@ fn export_failure_keeps_the_actual_solution_and_never_adds_columns() {
         "return api.keys(api.array())",
     ] {
         let loaders = script(&format!("{SIMPLE}\nreturn function(plan) {invalid} end"));
-        let normal = loaders
-            .evaluate(ID, "{}".into(), Mode::Full(None), false)
-            .unwrap();
+        let Some(normal) = solve(loaders.evaluate(ID, "{}".into(), Mode::Full(None), false)) else {
+            continue;
+        };
         assert!(normal.export().is_none());
         let answer = loaders
             .evaluate_with_export(ID, "{}".into(), Mode::Full(None), false)

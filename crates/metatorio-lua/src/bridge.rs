@@ -1,8 +1,7 @@
 //! JSON has two empty containers and a null. Lua has one empty table and
 //! assigning nil removes the key. Carry the distinction through the VM.
-use crate::document::MAX_DEPTH;
-use metatorio_solver::activities::Plan;
-use mlua::{Error, Function, Lua, MultiValue, Result, Table, Value};
+use metatorio_json::MAX_DEPTH;
+use mlua::{Error, Lua, MultiValue, Result, Table, Value};
 use serde_json::{Map, Value as Json};
 
 pub(super) struct Bridge {
@@ -162,14 +161,16 @@ pub(super) fn charge(left: &mut usize, size: usize) -> Result<()> {
 
 /// Held only until this request ends. The program cannot call Lua during
 /// pricing or optimization. Export receives a copy of the final balances.
+#[cfg(feature = "activities")]
 pub(super) struct Exporter {
-    pub function: Function,
+    pub function: mlua::Function,
     pub bridge: Bridge,
     pub lua: Lua,
 }
 
+#[cfg(feature = "activities")]
 impl Exporter {
-    pub fn render(self, plan: &Plan<String, String>) -> Result<Json> {
+    pub fn render(self, plan: &metatorio_solver::activities::Plan<String, String>) -> Result<Json> {
         let view = self.lua.create_table()?;
         view.raw_set("cost", plan.cost)?;
         view.raw_set(

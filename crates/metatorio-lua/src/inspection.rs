@@ -11,9 +11,11 @@ use metatorio_solver::control::check_cancelled;
 use mlua::{Error, MultiValue, Result, Value, chunk::ChunkMode};
 use std::{cell::RefCell, path::Path};
 
-metatorio_activity_io::json_record! {
+metatorio_json::json_record! {
     struct Manifest {
         api: u32,
+        #[serde(default)]
+        kind: Option<String>,
         id: String,
         title: String,
         script: String,
@@ -38,18 +40,32 @@ pub struct Rows<'a> {
     pub get: &'a dyn Fn(usize) -> serde_json::Result<serde_json::Value>,
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, serde::Serialize)]
 pub struct Findings {
     pub facts: Vec<(String, f64, String)>,
     pub notes: Vec<String>,
 }
 
 impl Script {
-    /// Read once at host startup. Only the syntax is checked here.
+    /// Read an unscoped manifest at host startup. Only the syntax is checked here.
     pub fn load(path: &Path) -> std::result::Result<Self, String> {
+        Self::read_manifest(path, None)
+    }
+
+    /// Require the script to explicitly name the host's data contract.
+    /// The author defines the identifier and all row and metadata names.
+    pub fn load_for(path: &Path, kind: &str) -> std::result::Result<Self, String> {
+        if kind.trim().is_empty() {
+            return Err("需要非空的分析协议名".into());
+        }
+        Self::read_manifest(path, Some(kind))
+    }
+
+    fn read_manifest(path: &Path, expected: Option<&str>) -> std::result::Result<Self, String> {
         let root = path.parent().ok_or("需要分析清单文件路径")?;
         let Manifest {
             api,
+            kind,
             id,
             title,
             script,
@@ -57,6 +73,11 @@ impl Script {
         } = serde_json::from_str(&read(path, 1 << 20)?).map_err(|e| e.to_string())?;
         if api != 1 {
             return Err(format!("不支持 Lua 分析 API {api}，需要版本 1"));
+        }
+        if kind.as_deref() != expected {
+            return Err(format!(
+                "分析协议不匹配，要求 {expected:?}，实际为 {kind:?}"
+            ));
         }
         if id.is_empty()
             || id.len() > 128

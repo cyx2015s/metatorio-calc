@@ -6,6 +6,7 @@ use crate::{
     bridge::{Bridge, charge},
     read, sibling, vm,
 };
+#[cfg(feature = "activities")]
 use metatorio_activity_io::{Failure, editor::Fields};
 use metatorio_solver::control::check_cancelled;
 use mlua::{MultiValue, Value, chunk::ChunkMode};
@@ -25,12 +26,14 @@ metatorio_json::json_record! {
 /// A numeric Lua field must survive a trip through the editor's f64 and
 /// string representations. Preserve the integer subtype where possible
 /// because Lua programs can distinguish it from a floating point value.
+#[cfg(feature = "activities")]
 #[derive(Clone, Copy)]
 pub struct Number {
     value: f64,
     integer: bool,
 }
 
+#[cfg(feature = "activities")]
 impl Number {
     pub fn read(id: &str, source: &serde_json::Number) -> Result<Self, Failure> {
         let value = source
@@ -78,6 +81,7 @@ impl Number {
     }
 }
 
+#[cfg(feature = "activities")]
 fn exact(integer: i64) -> bool {
     // Casting back to i64 would saturate at MAX and hide a rounded 2^63.
     integer as f64 as i128 == i128::from(integer)
