@@ -59,6 +59,11 @@ jobs:
       - name: Install Rust nightly
         run: rustup toolchain install nightly --profile minimal
 
+      - name: Check crate dependency boundaries
+        run: |
+          python scripts/check-architecture.py --self-test
+          python scripts/check-architecture.py
+
       # Tauri v2 在 Linux 上需要这几个系统库。
       - name: Install Linux dependencies
         if: matrix.platform == 'ubuntu-22.04'

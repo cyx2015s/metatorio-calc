@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Check selected package boundaries on this CI platform without compiling.
+
+Run each profile separately. A workspace-wide resolve unifies features and can
+make a shell appear to install the very plugins its consumers opt in to.
+"""
+
+import argparse
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+
+
+def packages(names):
+    return {"metatorio-" + name for name in names.split()}
+
+
+GUI = packages("app native") | {"tauri", "egui", "eframe", "webkit2gtk", "gtk", "webview2-com"}
+SHELL = packages("shell headless")
+MCP = packages("game-mcp") | {"rmcp"}
+HOST = GUI | SHELL | MCP
+HTTP = {"axum", "reqwest", "hyper", "ureq"}
+LIBRARY = HOST | HTTP | packages("bundle")
+FACTORIO = packages("data data-codegen core runtime icons extensions insights browser blueprint network recommend")
+MATH = packages("solver production") | {
+    "good_lp", "microlp", "clarabel", "highs", "highs-sys", "soplex-rs", "soplex-sys",
+}
+ADAPTERS = packages("activity-io lua foundry")
+STANDALONE = SHELL | MCP | FACTORIO | packages("bundle")
+PROVIDERS = packages("blueprint browser insights network recommend")
+SCRIPTS = packages("lua") | {"mlua", "mlua-sys", "metatorio-extensions/lua"}
+DEFAULTS = packages("bundle insights foundry network recommend") | {"metatorio-browser/details"}
+
+# Root, Cargo features (None = default, "*" = all, otherwise explicit only),
+# forbidden transitive packages or package/feature pairs. New edges are allowed
+# unless they break one of these boundaries.
+CHECKS = [
+    ("solver", "*", LIBRARY | FACTORIO | ADAPTERS | packages("games production")),
+    ("production", "*", LIBRARY | FACTORIO | ADAPTERS | packages("games")),
+    ("core", "*", LIBRARY | MATH | ADAPTERS | packages("games")),
+    ("games", "*", LIBRARY | MATH | FACTORIO | ADAPTERS),
+    ("activity-io", "*", LIBRARY | FACTORIO | packages("foundry lua")),
+    ("lua", "", LIBRARY | FACTORIO | MATH | packages("activity-io foundry")),
+    ("lua", "*", LIBRARY | FACTORIO | packages("foundry")),
+    ("foundry", "*", LIBRARY | FACTORIO),
+    ("runtime", "*", LIBRARY | ADAPTERS | packages("browser blueprint extensions insights network recommend")),
+    # The product assembles siblings. No algorithm needs another provider
+    # to define its inputs, or to supply a convenient configuration default.
+    *((name, "*", LIBRARY | ADAPTERS | (PROVIDERS - packages(name)))
+      for name in ("insights", "network", "recommend", "browser", "blueprint")),
+    ("browser", None, LIBRARY | {"metatorio-browser/details"}),
+    ("extensions", None, LIBRARY | DEFAULTS | SCRIPTS | packages("blueprint")),
+    ("extensions", "*", LIBRARY | DEFAULTS | packages("blueprint")),
+    ("bundle", "*", HOST | HTTP),
+    ("game-mcp", "*", GUI | SHELL | MATH | FACTORIO | ADAPTERS | packages("bundle")),
+    ("shell", None, GUI | DEFAULTS | SCRIPTS),
+    ("shell", "", GUI | DEFAULTS | SCRIPTS),
+    ("shell", "specta", GUI | DEFAULTS | SCRIPTS),
+    ("native", "", STANDALONE | MATH | ADAPTERS),
+    ("native", "desktop,workshop", STANDALONE),
+    ("native", "desktop,workshop-highs", STANDALONE),
+    ("headless", "*", GUI),
+]
+
+
+def command(package, features):
+    args = ["cargo", "tree", "--locked", "--color", "never", "-p", package,
+            "--edges", "normal,build", "--prefix", "depth", "--format", "|{f}|{p}"]
+    if features == "*":
+        return args + ["--all-features"]
+    if features is not None:
+        args.append("--no-default-features")
+        if features:
+            args.extend(["--features", features])
+    return args
+
+
+def violations(tree, root, forbidden, requested=()):
+    # Cargo elides repeated subtrees with (*). Keep just one witness per ban.
+    stack, paths = [], {}
+    for line in tree.splitlines():
+        if not line.strip() or re.fullmatch(r"\d*\s*\[build-dependencies\]", line):
+            continue
+        match = re.match(r"^(\d+)\s*\|([^|]*)\|(\S+)", line)
+        if not match:
+            raise ValueError(f"unexpected cargo tree output: {line!r}")
+        depth, features, name = match.groups()
+        depth = int(depth)
+        if depth > len(stack) or (depth == 0 and (stack or name != root)):
+            raise ValueError(f"invalid depth or root for {root}: {line!r}")
+        enabled = {feature.strip() for feature in features.split(",")}
+        if depth == 0 and not enabled.issuperset(requested):
+            raise ValueError(f"expected {requested} in root features: {line!r}")
+        stack[depth:] = [name]
+        if name in forbidden:
+            paths.setdefault(name, " -> ".join(stack))
+        for feature in sorted(enabled):
+            key = name + "/" + feature
+            if key in forbidden:
+                paths.setdefault(key, " -> ".join(stack) + "/" + feature)
+    if not stack:
+        raise ValueError(f"empty cargo tree for {root}")
+    return paths
+
+
+def self_test():
+    tree = """0|desktop,workshop|root v1.0
+1||first v1.0
+2|a,details|plugin v2.0 (C:\\src\\plugin)
+1||second v1.0
+2||plugin v2.0 (*)
+[build-dependencies]
+2||build v1.0"""
+    actual = violations(tree, "root", {"other", "plugin/details", "build"}, ["workshop"])
+    expected = {"plugin/details": "root -> first -> plugin/details",
+                "build": "root -> second -> build"}
+    if actual != expected:
+        raise AssertionError(actual)
+    for invalid in ("", "0||wrong", "0||root\n2||child", "0||root\nunknown"):
+        try:
+            violations(invalid, "root", set())
+        except ValueError:
+            continue
+        raise AssertionError(invalid)
+    print("Architecture parser self-test passed")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--self-test", action="store_true", help="test parsing without Cargo")
+    if parser.parse_args().self_test:
+        self_test()
+        return 0
+
+    root = next(p for p in Path(__file__).resolve().parents if (p / "Cargo.toml").is_file())
+    failed = 0
+    for short, features, forbidden in CHECKS:
+        name = "metatorio-" + short
+        args = command(name, features)
+        try:
+            tree = subprocess.check_output(args, cwd=root, encoding="utf-8", errors="replace")
+            requested = features.split(",") if features and features != "*" else ()
+            paths = violations(tree, name, forbidden, requested)
+        except (OSError, subprocess.CalledProcessError, ValueError) as error:
+            print(f"{shlex.join(args)}\n{error}", file=sys.stderr)
+            return 2
+        if paths:
+            failed += 1
+            print(shlex.join(args), file=sys.stderr)
+            for path in paths.values():
+                print(f"  forbidden: {path}", file=sys.stderr)
+    print(f"Architecture: {len(CHECKS)} profiles, {failed} failed")
+    return int(bool(failed))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
