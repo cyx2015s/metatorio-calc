@@ -9,13 +9,18 @@ use highs::{HighsModelStatus, HighsSolutionStatus, Model, Sense};
 pub(super) const FRESH_PRESOLVE_COLS: usize = 60_000;
 
 // HiGHS can finish a degenerate basis with Unknown well before the time
-// limit. Neither outcome supplies prices. Reuse the bounded retries on the
-// very same master. A conclusive status or cancellation must propagate.
+// limit. Neither outcome supplies prices. Restart on the same master.
+// A conclusive status or cancellation must propagate.
 fn retry_presolve(status: HighsModelStatus) -> bool {
     matches!(
         status,
         HighsModelStatus::ReachedTimeLimit | HighsModelStatus::Unknown
     )
+}
+
+fn run_timed(mut model: Model, seconds: f64) -> Result<highs::SolvedModel, Error> {
+    let _ = model.try_set_option("time_limit", seconds);
+    run_highs(model)
 }
 
 impl Restricted {
@@ -34,13 +39,15 @@ impl Restricted {
         Ok(model)
     }
 
-    fn solve_fresh_presolved(&self) -> Result<highs::SolvedModel, Error> {
+    fn solve_fresh_presolved(
+        &self,
+        mut trial: impl FnMut(Model, f64) -> Result<highs::SolvedModel, Error>,
+    ) -> Result<highs::SolvedModel, Error> {
         let mut model = self.rebuild_model()?;
         if self.equality_heavy && !self.tight_tolerances {
             let _ = model.try_set_option("simplex_scale_strategy", 1_i32);
         }
-        let _ = model.try_set_option("time_limit", 10.0_f64);
-        let mut attempt = run_highs(model)?;
+        let mut attempt = trial(model, 10.)?;
         if retry_presolve(attempt.status()) {
             if std::env::var_os("METATORIO_CG_TRACE").is_some() {
                 eprintln!("[RMP-P2] retry 1 after {:?}", attempt.status());
@@ -48,8 +55,7 @@ impl Restricted {
             let mut m2 = self.rebuild_model()?;
             let _ = m2.try_set_option("simplex_scale_strategy", 1_i32);
             let _ = m2.try_set_option("random_seed", 42_i32);
-            let _ = m2.try_set_option("time_limit", 25.0_f64);
-            attempt = run_highs(m2)?;
+            attempt = trial(m2, 25.)?;
         }
         if retry_presolve(attempt.status()) {
             if std::env::var_os("METATORIO_CG_TRACE").is_some() {
@@ -58,7 +64,9 @@ impl Restricted {
             let mut m3 = self.rebuild_model()?;
             let _ = m3.try_set_option("simplex_dual_edge_weight_strategy", 1_i32);
             let _ = m3.try_set_option("random_seed", 7_i32);
-            let _ = m3.try_set_option("time_limit", 45.0_f64);
+            // Local time limits only trigger a change of strategy. Keep the
+            // fresh model's unlimited default on the final attempt, including
+            // when the host sleeps. run_highs still handles cancellation.
             attempt = run_highs(m3)?;
         }
         Ok(attempt)
@@ -100,9 +108,9 @@ impl Restricted {
         let use_fresh_presolve =
             self.prefer_fresh_presolve || self.num_cols() >= FRESH_PRESOLVE_COLS;
         let solved = if use_fresh_presolve {
-            self.solve_fresh_presolved()?
+            self.solve_fresh_presolved(run_timed)?
         } else {
-            let mut model = match self.model.take() {
+            let model = match self.model.take() {
                 Some(model) => model,
                 None => self.rebuild_model()?,
             };
@@ -112,15 +120,7 @@ impl Restricted {
             // Long runs of degenerate pivots on equality-heavy models can
             // cost more than restarting with presolve. This only limits
             // the first attempt; an interrupted solution is never used.
-            let _ = model.try_set_option(
-                "time_limit",
-                if self.equality_heavy {
-                    2.0_f64
-                } else {
-                    8.0_f64
-                },
-            );
-            match run_highs(model) {
+            match run_timed(model, if self.equality_heavy { 2. } else { 8. }) {
                 Ok(s)
                     if matches!(
                         s.status(),
@@ -129,7 +129,7 @@ impl Restricted {
                 {
                     s
                 }
-                _ => self.solve_fresh_presolved()?,
+                _ => self.solve_fresh_presolved(run_timed)?,
             }
         };
         check_cancelled()?;
@@ -308,12 +308,45 @@ impl Restricted {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::matrix::Bounds;
+
+    #[test]
+    fn timed_trials_restart_then_finish_without_a_deadline() -> Result<(), Error> {
+        // Each row needs x[i] + x[i-1]/4 >= 1. Summing gives a tight
+        // lower bound on total cost, attained by x[i] = 0.8 everywhere.
+        let mut master = Restricted::new();
+        let rows = (0..256)
+            .map(|_| master.add_row(Bounds::at_least(1.)))
+            .collect::<Result<Vec<_>, _>>()?;
+        for (i, &row) in rows.iter().enumerate() {
+            master.add_column(
+                Bounds::NONNEGATIVE,
+                1.,
+                [(row, 1.), (rows[(i + 1) % rows.len()], 0.25)],
+            )?;
+        }
+        let mut trials = Vec::new();
+        let solved = master.solve_fresh_presolved(|mut model, seconds| {
+            trials.push(seconds);
+            // Exhaust every finite budget at the first simplex checkpoint.
+            model.set_option("presolve", "off");
+            model.set_option("solver", "simplex");
+            let stopped = run_timed(model, 0.)?;
+            assert_eq!(stopped.status(), HighsModelStatus::ReachedTimeLimit);
+            Ok(stopped)
+        })?;
+        assert_eq!(trials, [10., 25.]);
+        assert_eq!(solved.status(), HighsModelStatus::Optimal);
+        assert!((solved.objective_value() - 204.8).abs() < 1e-8);
+        Ok(())
+    }
+
     #[test]
     fn fresh_presolve_retries_unknown_but_keeps_definitive_outcomes() {
         use HighsModelStatus::*;
         assert!(retry_presolve(Unknown));
         assert!(retry_presolve(ReachedTimeLimit));
-        for status in [Optimal, Unbounded, Infeasible] {
+        for status in [Optimal, Unbounded, Infeasible, ReachedInterrupt] {
             assert!(!retry_presolve(status));
         }
     }
