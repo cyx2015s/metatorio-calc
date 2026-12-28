@@ -14,23 +14,23 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
-use metatorio_core::{Accessibility, Context, DualVar, Mechanic};
+use metatorio_core::{Context, DualVar, Mechanic};
+#[cfg(test)]
 use metatorio_data::store::PrototypeStore;
 use metatorio_production::column_gen::{HighsColumnGenMaster, MasterSolveState};
 use metatorio_production::{BalanceModel, FailureReason};
 use metatorio_solver::{AIndexMap, LpSolver};
 
+use crate::analysis::Budget;
 use crate::analysis::metrics::Origin;
-use crate::auto_plan::EnumerateOptions;
 pub use crate::auto_plan::families::Activity;
 use crate::id::MechanicId;
-use crate::solve::ExpandedVarId;
+use crate::solve::{ExpandedVarId, Requirements, planning::PlanSource};
 
 mod cone;
 mod failure;
-pub(crate) use failure::Failure;
+use failure::Failure;
 mod limits;
-pub(crate) use limits::supports as supports_budgets;
 mod pricing;
 pub use pricing::{Algorithm, Decision, Expanded, Fast, Offer, Pricing, Proposal, Round, Scan};
 mod transport;
@@ -379,15 +379,38 @@ fn defer_single_factory_back_edges(
 /// with the unsupplied resources in the same location domain.
 pub type ColumnPlan<M, I> = Result<(Vec<M>, f64, ColumnGenStats), (String, Vec<I>)>;
 
+const DIRECTIONAL_MODEL: &str = "燃料净出口方向取决于混合目标，需使用完整定向模型";
+
+/// The backend, saved budgets and providers must belong to the same
+/// captured scope, even when a caller bypasses the automatic planner.
+fn pricing_host(source: PlanSource<'_>) -> Result<&metatorio_games::Games, &'static str> {
+    fn check<P, F>(rows: &Requirements<P, F>, no_target: &'static str) -> Result<(), &'static str> {
+        if !rows.budgets.is_empty() && rows.targets.is_empty() && rows.target_expressions.is_empty()
+        {
+            return Err(no_target);
+        }
+        limits::check(&rows.budgets)
+    }
+    let (snapshot, _) = source.inputs();
+    if snapshot.selected.settings.solver != LpSolver::Highs {
+        return Err("列生成要求当前作用域使用 HiGHS");
+    }
+    match source {
+        PlanSource::Factory(f) => check(f.frame(), "无目标的工厂预算需要完整候选模型")?,
+        PlanSource::Universe(u) => check(u.frame(), "无目标的宇宙预算需要完整候选模型")?,
+    }
+    Ok(&snapshot.games)
+}
+
+/// Some requests (e.g. soft budgets) require the complete model by
+/// construction. This is a normal choice, reported in PlanMethod.
 pub(crate) fn selected<'a>(
-    games: &'a metatorio_games::Games,
-    solver: LpSolver,
-    budgets: &[crate::analysis::Budget],
+    source: PlanSource<'a>,
     notices: &mut Vec<String>,
 ) -> Result<Option<metatorio_games::Selected<'a, Pricing>>, crate::RuntimeError> {
-    if solver != LpSolver::Highs || !supports_budgets(budgets) {
+    let Ok(games) = pricing_host(source) else {
         return Ok(None);
-    }
+    };
     let choice = games
         .optional::<Pricing>()
         .map_err(crate::RuntimeError::InvalidValue)?;
@@ -397,12 +420,71 @@ pub(crate) fn selected<'a>(
     Ok(choice)
 }
 
+/// An explicit request is all-or-error. It never substitutes a backend,
+/// revives disabled services, picks a built-in provider or switches models.
+fn required<I>(source: PlanSource<'_>) -> Result<&dyn Algorithm, (String, Vec<I>)> {
+    crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
+    let games = pricing_host(source).map_err(|e| (e.to_owned(), Vec::new()))?;
+    crate::solve::planning::check_available(games).map_err(|e| (e, Vec::new()))?;
+    games
+        .select::<Pricing>(None)
+        .map(|selected| selected.provider)
+        .map_err(|e| (e, Vec::new()))
+}
+
 /// None requests the exact directional model. An unresolved export direction
 /// is a disjunction, not infeasibility, and cannot be priced as one LP.
 type ColumnAttempt<M, I> = Result<Option<(Vec<M>, f64, ColumnGenStats)>, Failure<I>>;
 
-fn columns_only<M, I>(result: ColumnAttempt<M, I>) -> ColumnPlan<M, I> {
-    result
+/// Only automatic planning may fall back. The same service, cancellation
+/// and budget policy applies to a single site and to a transport network.
+pub(crate) fn automatic<M, I>(
+    attempt: ColumnAttempt<M, I>,
+    budgets: &[Budget],
+    notices: &mut Vec<String>,
+    diagnostic: impl FnOnce(FailureReason, String, Vec<I>, Vec<I>) -> crate::Diagnostic,
+) -> Result<Option<(Vec<M>, f64, ColumnGenStats)>, crate::RuntimeError> {
+    crate::solve::check_solve_cancelled()?;
+    match attempt {
+        Ok(Some(solution)) => return Ok(Some(solution)),
+        Ok(None) => notices.push(format!("列生成不适用，{DIRECTIONAL_MODEL}。")),
+        Err(Failure::Pricing(e)) => return Err(crate::RuntimeError::InvalidValue(e)),
+        Err(Failure::Model {
+            reason,
+            description,
+            ..
+        }) if !budgets.is_empty() => {
+            // Coverage notices are regenerated once by the complete model.
+            let detail = match reason {
+                FailureReason::Infeasible => "未找到满足预算的可行解",
+                _ => description.lines().next().unwrap_or_default(),
+            };
+            notices.push(format!(
+                "列生成阶段报告「{detail}」，改用完整候选模型复核预算。"
+            ));
+        }
+        Err(Failure::Model {
+            reason,
+            description,
+            no_provider,
+            no_consumer,
+        }) => {
+            return Err(crate::RuntimeError::Diagnostic(Box::new(diagnostic(
+                reason,
+                description,
+                no_provider,
+                no_consumer,
+            ))));
+        }
+    }
+    Ok(None)
+}
+
+fn columns_only<M, I>(
+    result: ColumnAttempt<M, I>,
+    notices: impl FnOnce(&[M]) -> Vec<String>,
+) -> ColumnPlan<M, I> {
+    let (rows, cost, mut stats) = result
         .map_err(|error| match error {
             Failure::Model {
                 description,
@@ -411,89 +493,69 @@ fn columns_only<M, I>(result: ColumnAttempt<M, I>) -> ColumnPlan<M, I> {
             } => (description, no_provider),
             Failure::Pricing(description) => (description, Vec::new()),
         })?
-        .ok_or_else(|| {
-            (
-                "燃料净出口方向取决于混合目标，需使用完整定向模型".into(),
-                vec![],
-            )
-        })
+        .ok_or_else(|| (DIRECTIONAL_MODEL.into(), Vec::new()))?;
+    stats.planning_notices.extend(notices(&rows));
+    crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
+    Ok((rows, cost, stats))
 }
 
-/// Build all paths from one resolved set of local supplies, manual rows
-/// and planning preferences. A conversion witness cannot see a different
-/// list of exclusions from the delayed pricer.
-pub(crate) struct FactoryColumns<'a> {
-    pub store: &'a PrototypeStore,
-    pub ctx: &'a Context<'a>,
-    pub options: &'a EnumerateOptions,
-    pub costs: &'a crate::document::OrbitalTransportCosts,
-    pub accessibility: &'a Accessibility,
-    pub source: crate::auto_plan::candidates::Source<'a>,
-    pub pricing: &'a dyn Algorithm,
-    pub budgets: &'a [crate::analysis::Budget],
-    pub price_emissions: bool,
-}
-
-/// 运行基于 HiGHS 延迟列生成的单工厂自动规划，返回 `(选中机制, 最优成本, 统计信息)`。
-/// 构建器须可重复调用。必要时会传入精简后的机制清单，验证资源转换仍可用。
-/// 返回清单与调用方保留的 `extra_seed_mechanics` 共同组成重算输入。
+/// Run the pinned factory's candidate and pricing providers with no fallback.
+/// Seeds, delayed columns and verification share one physical objective;
+/// caller-defined matrices belong in the generic solver's master API.
+/// The returned additions are replayed together with retained enabled rows.
+///
+/// A seed-only builder could discount the seed and its replay, leaving
+/// every delayed price undiscounted. Such a mixed LP cannot be submitted.
+/// ```compile_fail,E0061
+/// use metatorio_core::{Accessibility, Context, DualVar, Mechanic};
+/// use metatorio_data::store::PrototypeStore;
+/// use metatorio_production::BalanceModel;
+/// use metatorio_runtime::{ExpandedVarId, auto_plan::EnumerateOptions,
+///     column_gen::solve_autoplan_column_gen, document::OrbitalTransportCosts};
+/// fn mixed(store: &PrototypeStore, ctx: &Context<'_>, options: &EnumerateOptions,
+///     costs: &OrbitalTransportCosts, access: &Accessibility,
+///     build: impl Fn(&[Mechanic]) -> BalanceModel<DualVar, ExpandedVarId>) {
+///     let discount = |rows: &[Mechanic]| {
+///         let mut seed = build(rows);
+///         for column in seed.flows.values_mut() { column.cost *= 0.25; }
+///         seed
+///     };
+///     let _ = solve_autoplan_column_gen(store, ctx, options, costs, access, discount, &[], |_, _| {});
+/// }
+/// ```
 pub fn solve_autoplan_column_gen(
-    store: &PrototypeStore,
-    ctx: &Context,
-    options: &EnumerateOptions,
-    costs: &crate::document::OrbitalTransportCosts,
-    accessibility: &Accessibility,
-    build_seed_problem: impl Fn(&[Mechanic]) -> BalanceModel<DualVar, ExpandedVarId>,
-    extra_seed_mechanics: &[Mechanic],
+    snapshot: &crate::solve::SolveSnapshot,
     on_solving: impl FnMut(usize, usize),
 ) -> ColumnPlan<Mechanic, DualVar> {
-    // The low-level builder, unlike a Runtime snapshot, is the only source
-    // of external and target balance keys, including expression terms.
-    let base = build_seed_problem(extra_seed_mechanics);
-    let inputs = crate::auto_plan::fluids::LocalInputs::new(
-        base.sources
-            .keys()
-            .chain(base.target.iter().flat_map(|t| t.coefficients.keys())),
-        extra_seed_mechanics.iter(),
-    );
-    let price_emissions = base.target.iter().any(|t| {
-        t.coefficients
-            .iter()
-            .any(|(k, &c)| c != 0. && matches!(k, DualVar::Pollution { .. }))
-    });
-    columns_only(solve_factory_columns(
-        FactoryColumns {
-            store,
-            ctx,
-            options,
-            costs,
-            accessibility,
-            source: crate::auto_plan::candidates::Source::standalone(inputs),
-            pricing: &Fast,
-            budgets: &[],
-            price_emissions,
-        },
-        build_seed_problem,
-        on_solving,
-    ))
+    let pricing = required(PlanSource::Factory(snapshot))?;
+    let access = snapshot.resolve_accessibility();
+    let plan = crate::solve::FactoryPlan::new(snapshot, &access)
+        .map_err(|e| (e.to_string(), Vec::new()))?;
+    columns_only(solve_factory_columns(&plan, pricing, on_solving), |rows| {
+        snapshot.planning_notices(&access, rows)
+    })
 }
 
 pub(crate) fn solve_factory_columns(
-    columns: FactoryColumns<'_>,
-    build_seed_problem: impl Fn(&[Mechanic]) -> BalanceModel<DualVar, ExpandedVarId>,
+    plan: &crate::solve::FactoryPlan<'_>,
+    pricing: &dyn Algorithm,
     mut on_solving: impl FnMut(usize, usize),
 ) -> ColumnAttempt<Mechanic, DualVar> {
-    let FactoryColumns {
-        store,
-        ctx,
-        options,
-        costs,
-        accessibility,
-        source,
-        pricing,
-        budgets,
-        price_emissions,
-    } = columns;
+    let snapshot = plan.snapshot;
+    let store = snapshot.store.as_ref();
+    let ctx = &plan.context();
+    let costs = &snapshot.selected.settings.orbital_transport_costs;
+    let doc = snapshot.frame();
+    let budgets = &doc.budgets;
+    let source = crate::auto_plan::candidates::Source::factory(
+        snapshot,
+        crate::analysis::metrics::MeasuredGrades::saved(budgets),
+    )
+    .map_err(|e| Failure::Pricing(e.to_string()))?;
+    let price_emissions =
+        crate::solve::combustion::emission_targets(&doc.targets, &doc.target_expressions)
+            .next()
+            .is_some();
     let retained = source.inputs.retained().to_vec();
     let t_enum = Instant::now();
     let pricing::SeedSet {
@@ -507,8 +569,8 @@ pub(crate) fn solve_factory_columns(
     } = pricing::enumerate_cached(
         store,
         ctx,
-        options,
-        accessibility,
+        &plan.options,
+        plan.accessibility,
         source,
         &mut pricing::EffectCache::default(),
         price_emissions,
@@ -523,7 +585,7 @@ pub(crate) fn solve_factory_columns(
     let enumerate_ms = t_enum.elapsed().as_secs_f64() * 1000.0;
 
     let columns = |rows: &[Mechanic]| {
-        let mut problem = build_seed_problem(rows);
+        let mut problem = plan.problem(rows);
         let routing = if price_emissions {
             crate::solve::combustion::candidates(store, rows, &mut problem)
                 .map_err(Failure::invalid)?
@@ -744,7 +806,7 @@ pub(crate) fn solve_factory_columns(
                         witnesses.into_iter(),
                         budgets,
                         expected,
-                        &build_seed_problem,
+                        |rows| plan.problem(rows),
                     );
                     match verified {
                         Ok(count) => stats.conversion_witnesses = count,
@@ -1133,26 +1195,14 @@ pub fn solve_universe_autoplan_column_gen(
     snapshot: &crate::solve::UniverseSnapshot,
     on_solving: impl FnMut(usize, usize),
 ) -> ColumnPlan<metatorio_core::LocatedMechanic, metatorio_core::LocatedDualVar> {
-    crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
-    let frame = snapshot.frame();
-    crate::validate::indicators(
-        &snapshot.store,
-        frame.budgets.iter().map(|b| &b.metric),
-        true,
-    )
-    .map_err(|e| (e.to_string(), Vec::new()))?;
+    let pricing = required(PlanSource::Universe(snapshot))?;
+    crate::solve::check_universe_plan(snapshot).map_err(|e| (e.to_string(), Vec::new()))?;
     let access = snapshot.resolve_accessibility();
     let inputs = snapshot.universe_inputs(&access);
-    let pricing = snapshot
-        .games
-        .optional::<Pricing>()
-        .map_err(|e| (e, Vec::new()))?
-        .ok_or_else(|| ("未启用列定价".into(), Vec::new()))?;
-    columns_only(plan_universe_selected(
-        &inputs,
-        pricing.provider,
-        on_solving,
-    ))
+    columns_only(
+        plan_universe_selected(&inputs, pricing, on_solving),
+        |rows| snapshot.planning_notices(&access, rows),
+    )
 }
 
 pub(crate) fn plan_universe_selected(
@@ -1166,16 +1216,6 @@ pub(crate) fn plan_universe_selected(
 
     let (store, effective, universe_doc, accessibility) = inputs.parts();
     let budgets = &universe_doc.budgets;
-    if !supports_budgets(budgets)
-        || (!budgets.is_empty()
-            && universe_doc.targets.is_empty()
-            && universe_doc.target_expressions.is_empty())
-    {
-        return Err(Failure::model(
-            FailureReason::UnsupportedModel,
-            "宇宙预算需要完整候选模型",
-        ));
-    }
     crate::solve::check_solve_cancelled().map_err(Failure::backend)?;
     let t_enum = Instant::now();
     let emission_sites = || {

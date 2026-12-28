@@ -415,6 +415,17 @@ fn a_soft_cap_or_tiny_deferred_price_uses_the_complete_objective() {
                 near(cost, if soft { 4. } else { 3. });
                 near(plan.report.budgets[1].value, 1.);
                 near(plan.report.budgets[1].charge, if soft { 1. } else { 0. });
+                let reason = if soft { "预算" } else { "缩放" };
+                assert_eq!(
+                    plan.report
+                        .planning_notices
+                        .iter()
+                        .filter(|note| note.contains(reason))
+                        .count(),
+                    usize::from(!soft && mode == PlanMode::Optimized),
+                    "{:?}",
+                    plan.report.planning_notices
+                );
                 plan.report.plan.as_ref().unwrap().candidates
             };
             assert_eq!(run(PlanMode::Physical), run(PlanMode::Optimized));

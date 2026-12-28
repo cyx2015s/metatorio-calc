@@ -19,7 +19,8 @@ use metatorio_data::{
 
 /// Keep the nonzero physical support in column order, including arbitrarily
 /// small upstream loads. Conversions have separate structural witnesses.
-pub fn used_candidates<T: Clone>(
+/// The planner assigns zero-based dense IDs here, not document row IDs.
+pub(crate) fn used_candidates<T: Clone>(
     candidates: &[T],
     prim: impl IntoIterator<Item = (ExpandedVarId, f64)>,
 ) -> Vec<T> {

@@ -131,69 +131,41 @@ fn signed_fluid_balances_can_feed_turbines_without_a_purchase_row() {
 }
 
 #[test]
-fn low_level_pricing_sees_the_same_expression_without_a_document() {
-    use metatorio_core::{
-        AccessibilityOptions, Context, GameState, compute_accessibility, expand::expand,
+fn explicit_pricing_sees_the_same_signed_expression_in_both_scopes() {
+    use metatorio_runtime::column_gen::{
+        solve_autoplan_column_gen, solve_universe_autoplan_column_gen,
     };
-    use metatorio_production::{BalanceModel, TargetSpec};
-    use metatorio_runtime::{auto_plan::EnumerateOptions, column_gen::solve_autoplan_column_gen};
 
-    let store = PrototypeStore::load(&turbine(false)).unwrap();
-    let game = GameState::default();
-    let ctx = Context::new(&store, &game);
-    let access = compute_accessibility(
-        &store,
-        &AccessibilityOptions {
-            all_accessible: true,
-            ..Default::default()
-        },
-    );
-    let options = EnumerateOptions {
-        alternative_count: 1,
-        machine_preferences: vec![],
-        enumerate_modules: vec![],
-        enumerate_beacons: vec![],
-        quality_limit: 0,
-        major_quality: 0,
-        planet: Some("nauvis".into()),
-        surface: None,
-        ignore_surface_conditions: false,
-        heat_temperatures: vec![],
-        accessibility: Some(access.clone()),
-    };
-    let make = |rows: &[Mechanic]| {
-        let indexed = rows
-            .iter()
-            .enumerate()
-            .map(|(i, m)| (MechanicId(i as u64), m));
-        let flows = expand(indexed, &ctx)
-            .variables
-            .into_iter()
-            .map(|v| (ExpandedVarId::Mechanic(v.config), (v.flow, v.cost)))
-            .collect();
-        let mut lp =
-            BalanceModel::new_simple([(DualVar::Electricity, 105.)].into_iter().collect(), flows)
-                .with_strict_source(true)
-                .with_solver(LpSolver::Highs);
-        lp.target.push(TargetSpec {
-            constant: 2.,
-            coefficients: [(fluid("steam", 120), -2.)].into_iter().collect(),
-        });
-        lp
-    };
-    let (selected, cost, _) = solve_autoplan_column_gen(
-        &store,
-        &ctx,
-        &options,
-        &Default::default(),
-        &access,
-        make,
-        &[],
-        |_, _| {},
-    )
-    .unwrap();
+    let key = fluid("steam", 120);
+    let mut p = signed_project(key.clone(), 1., (DualVar::Electricity, 105.));
+    // As in the located case, the expression is the only mention of 120°C.
+    let f = &mut p.factories[0];
+    f.targets.retain(|t| t.flow != key);
+    f.target_expressions.push(TargetExpression {
+        id: TargetExpressionId(15),
+        constant: 2.,
+        terms: vec![TargetTerm {
+            id: TargetTermId(16),
+            flow: key,
+            coefficient: -2.,
+        }],
+    });
+    let rt = install(&turbine(false), p);
+    let factory = rt.solve_snapshot_inputs(P, F).unwrap();
+    let universe = rt.universe_snapshot_inputs(P, U).unwrap();
+    assert!(factory.frame().external_inputs.is_empty());
+    assert!(universe.frame().external_inputs.is_empty());
+    let (selected, cost, _) = solve_autoplan_column_gen(&factory, |_, _| {}).unwrap();
     close(cost, 1.);
     assert!(selected.contains(&unit(false, 120)));
+    let (selected, cost, _) = solve_universe_autoplan_column_gen(&universe, |_, _| {}).unwrap();
+    close(cost, 1.);
+    assert!(
+        selected.contains(&LocatedMechanic::Local(LocalLocatedMechanic {
+            location: Location::planet("nauvis"),
+            mechanic: unit(false, 120),
+        }))
+    );
 }
 
 fn open_engine(burns: bool) -> Value {

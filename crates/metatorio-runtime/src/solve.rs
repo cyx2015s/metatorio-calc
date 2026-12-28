@@ -1173,18 +1173,31 @@ impl UniverseSnapshot {
     }
 }
 
-fn plan_universe(
-    snapshot: &UniverseSnapshot,
-    accessibility: &Accessibility,
-    mut progress: impl FnMut(AutoPlanProgress),
-    search: planning::Search<'_>,
-) -> Result<(Vec<metatorio_core::LocatedMechanic>, AutoPlanReport), RuntimeError> {
+/// A saved scope can request a backend missing from this host. Reject that
+/// before visiting the physical catalogue, even for a pure supply problem.
+fn planning_backend(
+    snapshot: &ProjectSnapshot,
+    search: &planning::Search<'_>,
+) -> Result<Vec<String>, RuntimeError> {
+    let solver = snapshot.selected.settings.solver;
+    if !solver.is_available() {
+        return Err(RuntimeError::Diagnostic(Box::new(
+            crate::Diagnostic::failed_plan(FailureReason::Backend, solver.unavailable_reason()),
+        )));
+    }
+    // Cargo may link HiGHS through another crate without enabling this
+    // runtime's own Factorio pricing adapter.
+    if !cfg!(feature = "highs")
+        && solver == metatorio_solver::LpSolver::Highs
+        && matches!(search, planning::Search::Optimized)
+    {
+        return Ok(vec!["当前构建未启用列生成，改用完整候选模型。".to_owned()]);
+    }
+    Ok(Vec::new())
+}
+
+pub(crate) fn check_universe_plan(snapshot: &UniverseSnapshot) -> Result<(), RuntimeError> {
     use metatorio_core::LocatedMechanic;
-    check_solve_cancelled()?;
-    progress(AutoPlanProgress {
-        stage: AutoPlanStage::Enumerating,
-        ..AutoPlanProgress::preparing()
-    });
     let effective = &snapshot.selected;
     let store = &snapshot.store;
     let universe_doc = snapshot.frame();
@@ -1199,22 +1212,35 @@ fn plan_universe(
             }
         }
     }
+    Ok(())
+}
+
+fn plan_universe(
+    snapshot: &UniverseSnapshot,
+    accessibility: &Accessibility,
+    mut progress: impl FnMut(AutoPlanProgress),
+    search: planning::Search<'_>,
+) -> Result<(Vec<metatorio_core::LocatedMechanic>, AutoPlanReport), RuntimeError> {
+    use metatorio_core::LocatedMechanic;
+    check_solve_cancelled()?;
+    progress(AutoPlanProgress {
+        stage: AutoPlanStage::Enumerating,
+        ..AutoPlanProgress::preparing()
+    });
+    let mut planning_notices = planning_backend(snapshot, &search)?;
+    check_universe_plan(snapshot)?;
+    let universe_doc = snapshot.frame();
     let inputs = snapshot.universe_inputs(accessibility);
-    let mut planning_notices = Vec::new();
     #[cfg(feature = "highs")]
     if matches!(search, planning::Search::Optimized)
-        && let Some(pricing) = crate::column_gen::selected(
-            &snapshot.games,
-            effective.settings.solver,
-            &universe_doc.budgets,
-            &mut planning_notices,
-        )?
+        && let Some(pricing) =
+            crate::column_gen::selected(PlanSource::Universe(snapshot), &mut planning_notices)?
     {
         progress(AutoPlanProgress {
             stage: AutoPlanStage::Building,
             ..AutoPlanProgress::preparing()
         });
-        match crate::column_gen::plan_universe_selected(
+        let result = crate::column_gen::plan_universe_selected(
             &inputs,
             pricing.provider,
             |variables, constraints| {
@@ -1226,42 +1252,26 @@ fn plan_universe(
                     },
                 ));
             },
-        ) {
-            Ok(Some((used, cost, stats))) => {
-                if std::env::var_os("METATORIO_CG_TRACE").is_some() {
-                    eprintln!("[UNIV-CG] cost={cost} {stats:?}");
-                }
-                let report = AutoPlanReport::generated(stats, pricing.id(), used.len(), cost);
-                return Ok((used, report));
-            }
-            // A mixed fuel goal needs the full directional model.
-            Ok(None) => check_solve_cancelled()?,
-            Err(crate::column_gen::Failure::Pricing(e)) => {
-                check_solve_cancelled()?;
-                return Err(RuntimeError::InvalidValue(e));
-            }
-            Err(crate::column_gen::Failure::Model { description, .. })
-                if !universe_doc.budgets.is_empty() =>
-            {
-                check_solve_cancelled()?;
-                if std::env::var_os("METATORIO_CG_TRACE").is_some() {
-                    eprintln!("[UNIV-CG] 完整预算模型复核：{description}");
-                }
-            }
-            Err(crate::column_gen::Failure::Model {
-                reason,
-                description,
-                no_provider,
-                no_consumer,
-            }) => {
+        );
+        if let Some((used, cost, stats)) = crate::column_gen::automatic(
+            result,
+            &universe_doc.budgets,
+            &mut planning_notices,
+            |reason, description, no_provider, no_consumer| {
                 let mut diagnostic = crate::Diagnostic::failed_plan(
                     reason,
                     format!("宇宙自动规划未求解：{description}"),
                 );
                 diagnostic.located_no_provider = no_provider;
                 diagnostic.located_no_consumer = no_consumer;
-                return Err(RuntimeError::Diagnostic(Box::new(diagnostic)));
+                diagnostic
+            },
+        )? {
+            if std::env::var_os("METATORIO_CG_TRACE").is_some() {
+                eprintln!("[UNIV-CG] cost={cost} {stats:?}");
             }
+            let report = AutoPlanReport::generated(stats, pricing.id(), used.len(), cost);
+            return Ok((used, report));
         }
     }
     let selected_support = matches!(search, planning::Search::Select(_));
@@ -1797,6 +1807,91 @@ impl SolveSnapshot {
     }
 }
 
+/// One factory valuation for enumeration, seed construction, delayed
+/// pricing and replay. In particular, costs cannot come from a separate
+/// callback that would see only the initial and final sets of rows.
+pub(crate) struct FactoryPlan<'a> {
+    pub(crate) snapshot: &'a SolveSnapshot,
+    pub(crate) accessibility: &'a Accessibility,
+    pub(crate) options: crate::auto_plan::EnumerateOptions,
+    game: GameState,
+    targets: inputs::Targets<DualVar>,
+    sources: Flow,
+}
+
+impl<'a> FactoryPlan<'a> {
+    pub(crate) fn new(
+        snapshot: &'a SolveSnapshot,
+        accessibility: &'a Accessibility,
+    ) -> Result<Self, RuntimeError> {
+        let store = &snapshot.store;
+        let effective = &snapshot.selected;
+        let factory_doc = snapshot.frame();
+        crate::validate::indicators(store, factory_doc.budgets.iter().map(|b| &b.metric), false)?;
+        crate::validate::factory_profile(store, factory_doc, false, &[])?;
+        // In preserve mode every enabled row survives the commit, even if the
+        // optimizer never uses its column. Do not wait for replay to reject it.
+        if effective.planning.preserve_existing_mechanics {
+            for entry in factory_doc.mechanics.iter().filter(|e| e.enabled) {
+                crate::validate::configured_machine(store, entry.id, &entry.mechanic)?;
+            }
+        }
+        let game = snapshot.game_state(accessibility);
+        let options = factory_options(&game, effective, factory_doc, accessibility);
+        let targets = inputs::Targets::compile(
+            inputs::targets(&factory_doc.targets),
+            &factory_doc.target_expressions,
+        )?;
+        // Preserve the historical LP column order for auto-planning.
+        let (implicit, mut all_sources) = factory_source_parts(store, factory_doc)?;
+        all_sources.extend(implicit);
+        Ok(Self {
+            snapshot,
+            accessibility,
+            options,
+            game,
+            targets,
+            sources: all_sources,
+        })
+    }
+
+    pub(crate) fn context(&self) -> Context<'_> {
+        Context::new(&self.snapshot.store, &self.game)
+    }
+
+    fn indexed(rows: &[Mechanic]) -> impl Iterator<Item = (MechanicId, &Mechanic)> + Clone {
+        rows.iter()
+            .enumerate()
+            .map(|(i, row)| (MechanicId(i as u64), row))
+    }
+
+    fn build(
+        &self,
+        mechanics: &[Mechanic],
+        expansion: metatorio_core::Expansion<MechanicId>,
+    ) -> BalanceModel<DualVar, ExpandedVarId> {
+        let settings = &self.snapshot.selected.settings;
+        let mut problem = build_autoplan_problem(
+            &self.snapshot.store,
+            self.snapshot.frame(),
+            &settings.orbital_transport_costs,
+            &self.targets,
+            &self.sources,
+            mechanics,
+            expansion,
+        );
+        problem.solver = settings.solver;
+        problem
+    }
+
+    pub(crate) fn problem(&self, mechanics: &[Mechanic]) -> BalanceModel<DualVar, ExpandedVarId> {
+        self.build(
+            mechanics,
+            metatorio_core::expand::expand(Self::indexed(mechanics), &self.context()),
+        )
+    }
+}
+
 fn plan_factory(
     snapshot: &SolveSnapshot,
     accessibility: &Accessibility,
@@ -1821,86 +1916,22 @@ fn plan_factory(
     let store = &snapshot.store;
     let effective = &snapshot.selected;
     let factory_doc = snapshot.frame();
-    crate::validate::indicators(store, factory_doc.budgets.iter().map(|b| &b.metric), false)?;
-    crate::validate::factory_profile(store, factory_doc, false, &[])?;
-    // In preserve mode every enabled row survives the commit, even if the
-    // optimizer never uses its column. Do not wait for replay to reject it.
-    if effective.planning.preserve_existing_mechanics {
-        for entry in factory_doc.mechanics.iter().filter(|e| e.enabled) {
-            crate::validate::configured_machine(store, entry.id, &entry.mechanic)?;
-        }
-    }
-    let game = snapshot.game_state(accessibility);
-    let context = metatorio_core::Context::new(store, &game);
-    let options = factory_options(&game, effective, factory_doc, accessibility);
+    let mut planning_notices = planning_backend(snapshot, &search)?;
+    let plan = FactoryPlan::new(snapshot, accessibility)?;
+    let context = plan.context();
     phase("environment-ready", 0);
-    let targets = inputs::Targets::compile(
-        inputs::targets(&factory_doc.targets),
-        &factory_doc.target_expressions,
-    )?;
-    // Preserve the historical LP column order for auto-planning.
-    let (implicit, mut all_sources) = factory_source_parts(store, factory_doc)?;
-    all_sources.extend(implicit);
-
-    let build = |mechanics: &[Mechanic], expansion| {
-        let mut problem = build_autoplan_problem(
-            store,
-            factory_doc,
-            &effective.settings.orbital_transport_costs,
-            &targets,
-            &all_sources,
-            mechanics,
-            expansion,
-        );
-        problem.solver = effective.settings.solver;
-        problem
-    };
-    fn indexed(rows: &[Mechanic]) -> impl Iterator<Item = (MechanicId, &Mechanic)> + Clone {
-        rows.iter()
-            .enumerate()
-            .map(|(i, row)| (MechanicId(i as u64), row))
-    }
-    let problem_for = |mechanics: &[Mechanic]| {
-        build(
-            mechanics,
-            metatorio_core::expand::expand(indexed(mechanics), &context),
-        )
-    };
-    let mut planning_notices = Vec::new();
     #[cfg(feature = "highs")]
     if matches!(search, planning::Search::Optimized)
-        && let Some(pricing) = crate::column_gen::selected(
-            &snapshot.games,
-            effective.settings.solver,
-            &factory_doc.budgets,
-            &mut planning_notices,
-        )?
+        && let Some(pricing) =
+            crate::column_gen::selected(PlanSource::Factory(snapshot), &mut planning_notices)?
     {
         progress(AutoPlanProgress {
             stage: AutoPlanStage::Building,
             ..AutoPlanProgress::preparing()
         });
-        let cg_result = crate::column_gen::solve_factory_columns(
-            crate::column_gen::FactoryColumns {
-                store,
-                ctx: &context,
-                options: &options,
-                costs: &effective.settings.orbital_transport_costs,
-                accessibility,
-                source: crate::auto_plan::candidates::Source::factory(
-                    snapshot,
-                    MeasuredGrades::saved(&factory_doc.budgets),
-                )?,
-                pricing: pricing.provider,
-                budgets: &factory_doc.budgets,
-                price_emissions: combustion::emission_targets(
-                    &factory_doc.targets,
-                    &factory_doc.target_expressions,
-                )
-                .next()
-                .is_some(),
-            },
-            problem_for,
+        let result = crate::column_gen::solve_factory_columns(
+            &plan,
+            pricing.provider,
             |variables, constraints| {
                 progress(AutoPlanProgress::sized(
                     AutoPlanStage::Solving,
@@ -1911,35 +1942,11 @@ fn plan_factory(
                 ));
             },
         );
-        match cg_result {
-            Ok(Some((used, cost, stats))) => {
-                if profile {
-                    eprintln!("[CG] {stats:?}");
-                }
-                let report = AutoPlanReport::generated(stats, pricing.id(), used.len(), cost);
-                phase("column-gen-complete", report.plan.candidates_used);
-                return Ok((used, report));
-            }
-            // A mixed fuel goal needs the full directional model.
-            Ok(None) => check_solve_cancelled()?,
-            Err(crate::column_gen::Failure::Pricing(e)) => {
-                check_solve_cancelled()?;
-                return Err(RuntimeError::InvalidValue(e));
-            }
-            Err(crate::column_gen::Failure::Model { description, .. })
-                if !factory_doc.budgets.is_empty() =>
-            {
-                check_solve_cancelled()?;
-                if profile {
-                    eprintln!("[CG] 完整预算模型复核：{description}");
-                }
-            }
-            Err(crate::column_gen::Failure::Model {
-                reason,
-                description,
-                no_provider,
-                no_consumer,
-            }) => {
+        if let Some((used, cost, stats)) = crate::column_gen::automatic(
+            result,
+            &factory_doc.budgets,
+            &mut planning_notices,
+            |reason, description, no_provider, no_consumer| {
                 let environment_note = if effective.planning.preserve_existing_mechanics
                     || effective.planning.ignore_surface_conditions
                 {
@@ -1953,8 +1960,15 @@ fn plan_factory(
                 );
                 diagnostic.no_provider = no_provider;
                 diagnostic.no_consumer = no_consumer;
-                return Err(RuntimeError::Diagnostic(Box::new(diagnostic)));
+                diagnostic
+            },
+        )? {
+            if profile {
+                eprintln!("[CG] {stats:?}");
             }
+            let report = AutoPlanReport::generated(stats, pricing.id(), used.len(), cost);
+            phase("column-gen-complete", report.plan.candidates_used);
+            return Ok((used, report));
         }
     }
 
@@ -1967,8 +1981,8 @@ fn plan_factory(
     } = enumerate_factory_candidates(
         snapshot,
         &context,
-        accessibility,
-        &options,
+        plan.accessibility,
+        &plan.options,
         MeasuredGrades::saved(&factory_doc.budgets),
         &mut enumeration,
         phase,
@@ -1981,8 +1995,8 @@ fn plan_factory(
         stage: AutoPlanStage::Building,
         ..AutoPlanProgress::preparing()
     });
-    let expansion = enumeration.expand(indexed(&candidates), &context, false)?;
-    let mut problem = build(&candidates, expansion);
+    let expansion = enumeration.expand(FactoryPlan::indexed(&candidates), &context, false)?;
+    let mut problem = plan.build(&candidates, expansion);
     let routing = combustion::candidates(store, &candidates, &mut problem)?;
     let conversions =
         support::ConversionSupport::collect(&problem, &routing, |id| id.mechanic().is_some())?;
@@ -2067,7 +2081,7 @@ fn plan_factory(
             cost,
             verify_support: selected_support || has_negative_load,
         },
-        problem_for,
+        |rows| plan.problem(rows),
     )?;
     phase("complete", candidates_used);
     Ok((

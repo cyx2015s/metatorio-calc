@@ -2,6 +2,9 @@
 //! in one batch, subject to the game's own eligibility and persisted limits.
 use super::*;
 use metatorio_core::LocatedMechanic;
+use metatorio_runtime::column_gen::{
+    solve_autoplan_column_gen, solve_universe_autoplan_column_gen,
+};
 use metatorio_runtime::solve::planning::{Candidates as Batch, Job, Planner, Planning, Verified};
 
 struct NoModules;
@@ -149,4 +152,296 @@ fn explicit_physical_provider_does_not_call_the_pricer() {
     verify(&mut rt, "compact", 4.);
     assert_eq!(counter.cost.load(Ordering::SeqCst), 0);
     assert_eq!(counter.feasibility.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_cheaper_delayed_press_is_not_hidden_by_a_successful_seed_replay() {
+    // The former callback could charge 1/4 of the physical cost on seeds
+    // and replay, but not on the delayed columns. At 12/s this certified 3
+    // instead of 1. In native units x = old_x / 4, the very same LP requests
+    // 3/s at unit machine cost. An empty press is feasible, never optimal.
+    let mut rt = fixture(custom(Arc::new(First::default())), false, false);
+    rt.dispatch(AppMessage::Factory {
+        project: P,
+        factory: F,
+        action: FactoryAction::Table(TableAction::Target(TargetAction::SetAmount {
+            target: TargetId(4),
+            amount: 3.,
+        })),
+    })
+    .unwrap();
+    rt.dispatch(AppMessage::Universe {
+        project: P,
+        universe: U,
+        action: UniverseAction::Table(TableAction::Target(TargetAction::SetAmount {
+            target: TargetId(5),
+            amount: 3.,
+        })),
+    })
+    .unwrap();
+    PlanMode::Physical.install(&mut rt);
+    let objective = |rt: &Runtime| {
+        let (_, f) = rt
+            .solve_snapshot_inputs(P, F)
+            .unwrap()
+            .plan(|_| {})
+            .unwrap();
+        let (_, u) = rt
+            .universe_snapshot_inputs(P, U)
+            .unwrap()
+            .plan(|_| {})
+            .unwrap();
+        [f.plan.objective, u.plan.objective]
+    };
+    rt.dispatch(AppMessage::Project {
+        project: P,
+        action: ProjectAction::Planning(PlanningAction::RemoveEnumeratedModule {
+            module: "speed".into(),
+        }),
+    })
+    .unwrap();
+    assert_eq!(objective(&rt), [3.; 2]);
+    rt.undo().unwrap();
+    assert_eq!(objective(&rt), [1.; 2]);
+
+    PlanMode::Optimized.install(&mut rt);
+    let f = rt.solve_snapshot_inputs(P, F).unwrap();
+    let u = rt.universe_snapshot_inputs(P, U).unwrap();
+    let mut loads = factory_candidates(&f)
+        .unwrap()
+        .into_iter()
+        .filter_map(|m| match m {
+            Mechanic::Recipe(r) => Some(r.module_config.modules.len()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    loads.sort();
+    assert_eq!(loads, [0, 1, 2]);
+    let (ordinary, cost, stats) = solve_autoplan_column_gen(&f, |_, _| {}).unwrap();
+    let (located, value, other) = solve_universe_autoplan_column_gen(&u, |_, _| {}).unwrap();
+    assert_eq!([cost, value], [1.; 2]);
+    for stat in [stats, other] {
+        assert_eq!(stat.phase1_rounds, 0, "{stat:?}");
+        assert!(stat.added_columns > 0 && stat.phase2_rounds > 1, "{stat:?}");
+    }
+    let [Mechanic::Recipe(press)] = ordinary.as_slice() else {
+        panic!("{ordinary:?}")
+    };
+    assert_eq!(press.module_config.modules.len(), 2);
+    let [LocatedMechanic::Local(site)] = located.as_slice() else {
+        panic!("{located:?}")
+    };
+    assert_eq!(site.mechanic, ordinary[0]);
+
+    rt.auto_plan(P, F).unwrap();
+    rt.auto_plan_universe(P, U).unwrap();
+    assert!(
+        matches!(rt.solve_factory(P,F).unwrap().status, SolveStatus::Solved {cost,..} if cost == 1.)
+    );
+    assert!(
+        matches!(rt.solve_universe(P,U).unwrap().status, UniverseSolveStatus::Solved {cost,..} if cost == 1.)
+    );
+}
+
+#[test]
+fn explicit_columns_pin_seed_prices_delayed_prices_and_replay_in_both_scopes() {
+    let counter = Arc::new(First::default());
+    let mut rt = fixture(custom(counter.clone()), false, false);
+    rt.dispatch(AppMessage::Project {
+        project: P,
+        action: ProjectAction::SetOrbitalTransportCosts {
+            costs: document::OrbitalTransportCosts {
+                item_flow_penalty_per_sec: 0.25,
+                ..Default::default()
+            },
+        },
+    })
+    .unwrap();
+    let factory = rt.solve_snapshot_inputs(P, F).unwrap();
+    let universe = rt.universe_snapshot_inputs(P, U).unwrap();
+    PlanMode::Physical.install(&mut rt);
+    // The selected compact machine produces 1/s empty or 3/s loaded.
+    // At 12/s, cost is 12 + 3 for the seed, 4 + 3 after admitting speed.
+    // The default generator would instead pick line, with total cost 2 + 3.
+    for reference in [
+        rt.solve_snapshot_inputs(P, F)
+            .unwrap()
+            .plan(|_| {})
+            .unwrap()
+            .1,
+        rt.universe_snapshot_inputs(P, U)
+            .unwrap()
+            .plan(|_| {})
+            .unwrap()
+            .1,
+    ] {
+        assert_eq!(reference.plan.objective, 7.);
+    }
+    assert_eq!(counter.cost.load(Ordering::SeqCst), 0);
+    // Changing both the live objective and the host must not affect either
+    // side of the frozen column-generation run.
+    rt.dispatch(AppMessage::Project {
+        project: P,
+        action: ProjectAction::SetOrbitalTransportCosts {
+            costs: Default::default(),
+        },
+    })
+    .unwrap();
+    rt.install_games(factorio::bundled());
+    let (rows, cost, stats) = solve_autoplan_column_gen(&factory, |_, _| {}).unwrap();
+    assert_eq!(cost, 7.);
+    assert!(stats.added_columns > 0 && counter.cost.load(Ordering::SeqCst) > 0);
+    let [Mechanic::Recipe(ordinary)] = rows.as_slice() else {
+        panic!("{rows:?}")
+    };
+    assert_eq!(ordinary.machine.id, "compact");
+    let before = counter.cost.load(Ordering::SeqCst);
+    let (rows, cost, stats) = solve_universe_autoplan_column_gen(&universe, |_, _| {}).unwrap();
+    assert_eq!(cost, 7.);
+    assert!(stats.added_columns > 0 && counter.cost.load(Ordering::SeqCst) > before);
+    let [LocatedMechanic::Local(site)] = rows.as_slice() else {
+        panic!("{rows:?}")
+    };
+    assert_eq!(site.mechanic, Mechanic::Recipe(ordinary.clone()));
+}
+
+fn rejected_before_master(rt: &Runtime, reason: &str) {
+    let version = rt.state().revision;
+    let f = rt.solve_snapshot_inputs(P, F).unwrap();
+    let u = rt.universe_snapshot_inputs(P, U).unwrap();
+    for error in [
+        solve_autoplan_column_gen(&f, |_, _| panic!("unexpected master"))
+            .unwrap_err()
+            .0,
+        solve_universe_autoplan_column_gen(&u, |_, _| panic!("unexpected master"))
+            .unwrap_err()
+            .0,
+    ] {
+        assert!(error.contains(reason), "{error}");
+    }
+    assert_eq!(rt.state().revision, version);
+}
+
+#[test]
+fn explicit_columns_never_revive_disabled_services_or_change_backends() {
+    for capability in ["plan", "candidates", "pricing"] {
+        let mut games = factorio::bundled();
+        games
+            .set_preference("factorio", capability, Preference::Disabled)
+            .unwrap();
+        rejected_before_master(&fixture(games, false, false), capability);
+    }
+    #[cfg(feature = "microlp")]
+    {
+        let mut rt = fixture(factorio::bundled(), false, false);
+        rt.dispatch(AppMessage::Project {
+            project: P,
+            action: ProjectAction::SetSolver {
+                solver: LpSolver::Microlp,
+            },
+        })
+        .unwrap();
+        rejected_before_master(&rt, "HiGHS");
+    }
+}
+
+#[test]
+fn an_imported_unavailable_backend_cannot_pass_as_a_trivial_solution() {
+    let Some(solver) = LpSolver::ALL.into_iter().find(|s| !s.is_available()) else {
+        // The all-backend test host has no unavailable choice to import.
+        return;
+    };
+    // Simulate an existing file from another host. There are no eligible
+    // machines. Both targets could otherwise be met entirely by purchases.
+    let initial = fixture(factorio::bundled(), true, false);
+    let mut saved = initial.state().read_snapshot().export_document();
+    let project = &mut saved.projects[0];
+    project.settings.solver = solver;
+    project.planning.enumerate_modules.clear();
+    let f = &mut project.factories[0];
+    f.external_inputs.push(ExternalInput {
+        id: ExternalInputId(6),
+        flow: f.targets[0].flow.clone(),
+        penalty: 1.,
+    });
+    let u = &mut project.universes[0];
+    u.external_inputs.push(LocatedExternalInput {
+        id: ExternalInputId(7),
+        flow: u.targets[0].flow.clone(),
+        penalty: 1.,
+    });
+    let mut rt = Runtime::from_document(saved).unwrap();
+    rt.install_context(
+        "press".into(),
+        PrototypeStore::load(&json!({
+            "planet":{"nauvis":{}}, "quality":{"normal":{"level":0}},
+            "item":{"plate":{"stack_size":20}}
+        }))
+        .unwrap(),
+    );
+    let version = rt.state().revision;
+    for error in [
+        rt.auto_plan(P, F).unwrap_err(),
+        rt.auto_plan_universe(P, U).unwrap_err(),
+    ] {
+        let RuntimeError::Diagnostic(diagnostic) = error else {
+            panic!("{error:?}")
+        };
+        assert_eq!(diagnostic.reason, Some(solve::FailureReason::Backend));
+        assert!(diagnostic.message.contains(&solver.unavailable_reason()));
+    }
+    assert_eq!(rt.state().revision, version);
+}
+
+#[test]
+fn soft_budgets_choose_the_full_model_but_explicit_pricing_must_refuse() {
+    let mut rt = fixture(custom(Arc::new(First::default())), false, false);
+    for target in [F.into(), U.into()] {
+        rt.dispatch(AppMessage::Edit {
+            project: P,
+            target,
+            action: ScopeAction::SetBudgets(BudgetEdit {
+                expected: None,
+                budgets: vec![Budget {
+                    metric: Indicator::Machines,
+                    min: None,
+                    max: Some(3.),
+                    penalty: Some(2.),
+                }],
+            }),
+        })
+        .unwrap();
+    }
+    rejected_before_master(&rt, "软预算");
+    for mode in [PlanMode::Physical, PlanMode::Optimized] {
+        mode.install(&mut rt);
+        for report in [
+            rt.solve_snapshot_inputs(P, F)
+                .unwrap()
+                .plan(|_| {})
+                .unwrap()
+                .1,
+            rt.universe_snapshot_inputs(P, U)
+                .unwrap()
+                .plan(|_| {})
+                .unwrap()
+                .1,
+        ] {
+            // Four compact machines + 2 per machine above three.
+            assert_eq!(report.plan.objective, 6.);
+            assert!(!matches!(
+                report.plan.method,
+                solve::PlanMethod::ColumnGeneration { .. }
+            ));
+            assert_eq!(
+                report
+                    .planning_notices
+                    .iter()
+                    .filter(|n| n.contains("预算"))
+                    .count(),
+                0,
+                "{report:?}"
+            );
+        }
+    }
 }

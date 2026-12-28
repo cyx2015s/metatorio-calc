@@ -13,23 +13,32 @@ use metatorio_solver::{CompensatedSum, IndexKey, Sparse as Flow};
 
 /// Anything depending on the actual flows, soft slacks or the objective
 /// still goes through full enumeration and the ordinary analysis compiler.
-pub(crate) fn supports(budgets: &[Budget]) -> bool {
-    budgets.iter().all(|b| {
-        b.penalty.is_none()
-            && match &b.metric {
-                Indicator::Machines
-                | Indicator::Machine(_)
-                | Indicator::Supply(_)
-                | Indicator::ExternalCost => true,
-                Indicator::Linear(d) => d.terms.iter().all(|t| {
-                    matches!(
+pub(super) fn check(budgets: &[Budget]) -> Result<(), &'static str> {
+    for b in budgets {
+        if b.penalty.is_some() {
+            return Err("软预算的超额代价需要完整候选模型");
+        }
+        match &b.metric {
+            Indicator::Machines
+            | Indicator::Machine(_)
+            | Indicator::Supply(_)
+            | Indicator::ExternalCost => {}
+            Indicator::Linear(d) => {
+                if d.terms.iter().any(|t| {
+                    !matches!(
                         t.measure,
                         Measure::Machine(_) | Measure::Recipe(_) | Measure::Supply(_)
                     )
-                }),
-                Indicator::Cost | Indicator::Power | Indicator::Pollution(_) => false,
+                }) {
+                    return Err("自定义预算含依赖具体生产流的项，需要完整候选模型");
+                }
             }
-    })
+            Indicator::Cost | Indicator::Power | Indicator::Pollution(_) => {
+                return Err("成本、功率或污染预算需要完整候选模型");
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The full analysis LP rescales very small costs as one objective.
@@ -60,7 +69,8 @@ impl GroupRows {
         if budgets.is_empty() {
             return Ok((vec![], Self::default()));
         }
-        if !supports(budgets) || seed.target.is_empty() {
+        check(budgets)?;
+        if seed.target.is_empty() {
             return Err("预算需要完整候选模型".into());
         }
         Budget::validate_all(budgets).map_err(|e| e.to_string())?;

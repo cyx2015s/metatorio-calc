@@ -1,10 +1,6 @@
 use super::*;
-use metatorio_core::{Context, expand::expand};
-use metatorio_production::BalanceModel;
-use metatorio_runtime::{
-    auto_plan::EnumerateOptions,
-    column_gen::{solve_autoplan_column_gen, solve_universe_autoplan_column_gen},
-    solve::{ExpandedVarId, add_conversion_flows},
+use metatorio_runtime::column_gen::{
+    solve_autoplan_column_gen, solve_universe_autoplan_column_gen,
 };
 
 #[test]
@@ -56,7 +52,7 @@ fn metered_and_deferred_recipes_must_both_speed_up_to_meet_the_target() {
     p.settings.solver = LpSolver::Highs;
     p.planning.enumerate_modules = vec!["fast".into()];
     let mut rt = Runtime::from_document(AppDocument {
-        projects: vec![p.clone()],
+        projects: vec![p],
         ..Default::default()
     })
     .unwrap();
@@ -66,66 +62,8 @@ fn metered_and_deferred_recipes_must_both_speed_up_to_meet_the_target() {
     // machine: 0.35 carbon + 0.1 electric pollution. Area 9 + 0.015*100.
     // Both direct CG entries must run Phase I for the delayed grid module;
     // their error cannot silently turn this test into a full reference LP.
-    let store = rt.context_store(P).unwrap();
-    let access = rt.project_accessibility(P).unwrap();
-    let game = rt
-        .solve_snapshot_inputs(P, f.id)
-        .unwrap()
-        .game_state(&access);
-    let ctx = Context::new(store, &game);
-    let options = EnumerateOptions {
-        alternative_count: 3,
-        machine_preferences: vec![],
-        enumerate_modules: p.planning.enumerate_modules.clone(),
-        enumerate_beacons: vec![],
-        quality_limit: 0,
-        major_quality: 0,
-        planet: f.settings.planet.clone(),
-        surface: None,
-        ignore_surface_conditions: false,
-        heat_temperatures: vec![],
-        accessibility: Some(access.clone()),
-    };
-    let build = |rows: &[Mechanic]| {
-        let indexed = rows
-            .iter()
-            .enumerate()
-            .map(|(i, m)| (MechanicId(i as u64), m));
-        let mut flows = expand(indexed, &ctx)
-            .variables
-            .into_iter()
-            .map(|v| (ExpandedVarId::Mechanic(v.config), (v.flow, v.cost)))
-            .collect();
-        let targets = f
-            .targets
-            .iter()
-            .map(|t| (t.flow.clone(), t.amount))
-            .collect();
-        let sources = f
-            .external_inputs
-            .iter()
-            .map(|s| (s.flow.clone(), s.penalty))
-            .collect();
-        add_conversion_flows(&mut flows, store, &targets, &sources);
-        let mut problem = BalanceModel::new_simple(targets, flows)
-            .with_sources(sources)
-            .with_strict_source(true)
-            .with_solver(LpSolver::Highs);
-        problem.unconstrained.insert(air());
-        problem.exact_balance.insert(demand());
-        problem
-    };
-    let (_, cost, single) = solve_autoplan_column_gen(
-        store,
-        &ctx,
-        &options,
-        &p.settings.orbital_transport_costs,
-        &access,
-        build,
-        &[],
-        |_, _| {},
-    )
-    .unwrap();
+    let factory = rt.solve_snapshot_inputs(P, f.id).unwrap();
+    let (_, cost, single) = solve_autoplan_column_gen(&factory, |_, _| {}).unwrap();
     let snapshot = rt.universe_snapshot_inputs(P, u.id).unwrap();
     let (_, located_cost, located) =
         solve_universe_autoplan_column_gen(&snapshot, |_, _| {}).unwrap();
@@ -223,18 +161,36 @@ fn check_direction(mut f: FactoryDocument, pollution: f64, expected: f64, mixed_
     .unwrap();
     rt.install_context("py".into(), fixture());
 
+    let factory = rt.solve_snapshot_inputs(P, f.id).unwrap();
+    let ordinary = solve_autoplan_column_gen(&factory, |_, _| {});
     let snapshot = rt.universe_snapshot_inputs(P, u.id).unwrap();
     let columns = solve_universe_autoplan_column_gen(&snapshot, |_, _| {});
     let master_columns = columns.as_ref().ok().map(|(_, _, stats)| stats.final_cols);
     if mixed_goal {
+        let (message, missing) = ordinary.unwrap_err();
+        assert!(
+            missing.is_empty() && message.contains("完整定向模型"),
+            "{message}"
+        );
         let (message, missing) = columns.unwrap_err();
         assert!(
             missing.is_empty() && message.contains("完整定向模型"),
             "{message}"
         );
     } else {
+        near(ordinary.unwrap().1, expected);
         near(columns.unwrap().1, expected);
     }
+    let check_notices = |full: &[String], automatic: &[String]| {
+        let count = |notices: &[String]| {
+            notices
+                .iter()
+                .filter(|n| n.contains("完整定向模型"))
+                .count()
+        };
+        assert_eq!(count(full), 0, "{full:?}");
+        assert_eq!(count(automatic), usize::from(mixed_goal), "{automatic:?}");
+    };
 
     // Compare the runtime dispatch itself with the forced physical reference.
     // Mixed goals require the directional model even when pricing is installed.
@@ -244,6 +200,10 @@ fn check_direction(mut f: FactoryDocument, pollution: f64, expected: f64, mixed_
     let planned = rt.auto_plan(P, f.id).unwrap();
     near(check(&full, &[]), expected);
     near(check(&planned, &[]), expected);
+    check_notices(
+        &full.report.planning_notices,
+        &planned.report.planning_notices,
+    );
     assert_eq!(
         matches!(
             planned.report.plan.as_ref().unwrap().method,
@@ -262,6 +222,10 @@ fn check_direction(mut f: FactoryDocument, pollution: f64, expected: f64, mixed_
     let full = rt.auto_plan_universe(P, u.id).unwrap();
     PlanMode::Optimized.install(&mut rt);
     let planned = rt.auto_plan_universe(P, u.id).unwrap();
+    check_notices(
+        &full.report.planning_notices,
+        &planned.report.planning_notices,
+    );
     for result in [&full, &planned] {
         let UniverseSolveStatus::Solved { cost, .. } = &result.status else {
             panic!()
