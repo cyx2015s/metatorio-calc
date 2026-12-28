@@ -2,11 +2,8 @@
 //! measurement can distinguish 15→200 from 15→115→200 in this fixture.
 use super::*;
 use metatorio_core::{BoilerMechanic, LocalLocatedMechanic};
-use metatorio_runtime::{
-    analysis::{
-        AnalysisQuery, AnalysisResult, Budget, Indicator, LinearIndicator, LinearTerm, Measure,
-    },
-    auto_plan::{with_default_planner, with_full_enumeration},
+use metatorio_runtime::analysis::{
+    AnalysisQuery, AnalysisResult, Budget, Indicator, LinearIndicator, LinearTerm, Measure,
 };
 
 fn fixture() -> Value {
@@ -112,8 +109,10 @@ fn a_saved_intermediate_output_minimum_survives_planning_and_replay() {
             .temperatures("water")
             .is_none_or(|points| !points.contains(&115))
     );
-    let run = || {
+    // Net flows require the optimized planner's full-model fallback.
+    for mode in [PlanMode::Optimized, PlanMode::Physical] {
         let mut rt = install(&d, p.clone());
+        mode.install(&mut rt);
         expect_unit_cost(
             rt.auto_plan(P, F).unwrap().status,
             rt.auto_plan_universe(P, U).unwrap().status,
@@ -127,10 +126,7 @@ fn a_saved_intermediate_output_minimum_survives_planning_and_replay() {
                 assert!(s.rows().any(|m| m.local() == Some(stage.components())));
             }
         }
-    };
-    // Net flows currently require the default planner's full-model fallback.
-    with_default_planner(run);
-    with_full_enumeration(run);
+    }
 }
 
 #[test]

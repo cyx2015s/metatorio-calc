@@ -172,6 +172,7 @@ pub struct ProjectSettings {
     #[serde(default = "default_major_quality")]
     pub major_quality: String,
     #[serde(default, deserialize_with = "stored_solver")]
+    #[cfg_attr(feature = "specta", specta(type = LpSolver))]
     pub solver: LpSolver,
 }
 

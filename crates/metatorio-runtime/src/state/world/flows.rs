@@ -5,7 +5,7 @@ use super::*;
 use crate::supply::{self, Entry};
 use crate::{ExternalPrice, LocatedExternalInput, UniverseId};
 use metatorio_core::DualVar;
-use metatorio_solver::ItemIdent;
+use metatorio_solver::IndexKey;
 use rows::Constant;
 use std::collections::HashSet;
 
@@ -84,7 +84,7 @@ fn leaves<T: rows::Leaf>(w: &World, parent: Entity) -> impl Iterator<Item = &T> 
 
 impl<I: Entry + rows::Leaf<Key = ExternalInputId>> Tables<'_, '_, I>
 where
-    I::Flow: ItemIdent,
+    I::Flow: IndexKey,
 {
     pub(in crate::state) fn apply(mut self, action: TableAction<I::Flow>) -> Applied {
         let (table, outcome) = match action {

@@ -10,6 +10,39 @@ use metatorio_core::{Context, DualVar, GameState, Mechanic, NORMAL_QUALITY};
 use crate::id::MechanicId;
 use crate::solve::{SolveSnapshot, SolveStatus};
 
+mod service;
+pub use service::{
+    FactoryClusterMember, FactoryClusterReport, FactoryClusterZone, Network, NetworkInput,
+};
+
+pub fn install_services(app: &mut ecs_app::App) {
+    use metatorio_games::Service;
+    app.provide::<Service>(Service::new::<Network>(
+        "工厂网络分区",
+        "按求解后实际启用的生产机制估算功能区与跨区物流",
+    ));
+}
+
+pub fn install_providers(app: &mut ecs_app::App) {
+    use metatorio_games::Provider;
+    use std::sync::Arc;
+    app.provide::<Provider>(
+        Provider::new::<Network>(
+            "fafp-ns",
+            "允许拆分",
+            "从显式目标向上游归因，比较分区复制与跨区运输成本。物品按品质区分，流体按名称汇总，带当量按 45/s 折算。",
+            Arc::new(|input| input.partition(&SplitCostConfig::default(), true)),
+        )
+        .preferred(),
+    );
+    app.provide::<Provider>(Provider::new::<Network>(
+        "attribution",
+        "整行归区",
+        "从显式目标向上游归因，同一机制只放在一个区或公共设施中。物品按品质区分，流体按名称汇总，带当量按 45/s 折算。",
+        Arc::new(|input| input.partition(&SplitCostConfig::default(), false)),
+    ));
+}
+
 /// 物料流类别：固体按传送带带宽折算，流体按管道当量折算。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FlowKind {

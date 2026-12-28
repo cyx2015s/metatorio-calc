@@ -130,11 +130,10 @@ fn a_missing_consumer_grade_is_not_a_supply_and_rhs_edits_reuse_the_same_edges()
 #[cfg(feature = "highs")]
 #[test]
 fn direct_and_expression_supply_reach_rated_and_part_load_boilers_in_both_planners() {
-    use metatorio_runtime::auto_plan::{with_default_planner, with_full_enumeration};
-
     for (t, duty) in [(10000., 560.), (5001., 60.)] {
-        let run = || {
+        for mode in [PlanMode::Physical, PlanMode::Optimized] {
             let mut rt = exchanger(t);
+            mode.install(&mut rt);
             rt.dispatch(AppMessage::Project {
                 project: P,
                 action: ProjectAction::SetSolver {
@@ -194,8 +193,6 @@ fn direct_and_expression_supply_reach_rated_and_part_load_boilers_in_both_planne
                     })
                 }));
             }
-        };
-        with_full_enumeration(run);
-        with_default_planner(run);
+        }
     }
 }

@@ -69,8 +69,9 @@ fn an_external_cost_floor_counts_implicit_sources_at_transport_only_sites() {
             } else {
                 ("nauvis", 2.)
             };
-            let run = || {
+            let run = |mode: PlanMode| {
                 let mut rt = Runtime::from_document(doc.clone()).unwrap();
+                mode.install(&mut rt);
                 rt.install_context("bench".into(), store.clone());
                 let (p, u) = (ProjectId(1), UniverseId(2));
                 let plan = rt.auto_plan_universe(p, u).unwrap();
@@ -93,12 +94,12 @@ fn an_external_cost_floor_counts_implicit_sources_at_transport_only_sites() {
                 }), "remote_source={remote_source}, plan={mechanics:?}");
                 cost
             };
-            let full = with_full_enumeration(run);
+            let full = run(PlanMode::Physical);
             assert!(
                 (full - expected).abs() < 1e-9,
                 "remote_source={remote_source}, full={full}"
             );
-            let actual = run();
+            let actual = run(PlanMode::Optimized);
             assert!(
                 (actual - full).abs() < 1e-9,
                 "remote_source={remote_source}, actual={actual}, full={full}"

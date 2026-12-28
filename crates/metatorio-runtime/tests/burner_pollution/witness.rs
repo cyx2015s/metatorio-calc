@@ -177,8 +177,9 @@ fn verify<'a>(
     );
 }
 
-fn ordinary(multiplier: f64, product: f64, cg: bool) {
+fn ordinary(multiplier: f64, product: f64, mode: PlanMode) {
     let mut rt = installation(multiplier, product);
+    mode.install(&mut rt);
     assert!(matches!(
         rt.solve_factory(P, F).unwrap().status,
         SolveStatus::NotSolved { .. }
@@ -188,7 +189,7 @@ fn ordinary(multiplier: f64, product: f64, cg: bool) {
     // count additionally includes at least the explicit source columns.
     assert_eq!(
         result.report.candidates_total > result.report.candidates_considered,
-        cg
+        mode == PlanMode::Optimized
     );
     assert_eq!(result.report.conversion_witnesses, Some(1));
     verify_ordinary(&rt, result, product, multiplier);
@@ -217,8 +218,9 @@ fn verify_ordinary(rt: &Runtime, result: SolveResult, product: f64, multiplier: 
     );
 }
 
-fn located(multiplier: f64, product: f64, cg: bool) {
+fn located(multiplier: f64, product: f64, mode: PlanMode) {
     let mut rt = installation(multiplier, product);
+    mode.install(&mut rt);
     assert!(matches!(
         rt.solve_universe(P, U).unwrap().status,
         UniverseSolveStatus::NotSolved { .. }
@@ -226,7 +228,7 @@ fn located(multiplier: f64, product: f64, cg: bool) {
     let result = rt.auto_plan_universe(P, U).unwrap();
     assert_eq!(
         result.report.candidates_total > result.report.candidates_considered,
-        cg
+        mode == PlanMode::Optimized
     );
     assert_eq!(result.report.conversion_witnesses, Some(1));
     verify_located(&rt, result, product, multiplier);
@@ -258,42 +260,42 @@ fn verify_located(rt: &Runtime, result: UniverseSolveResult, product: f64, multi
 
 #[test]
 fn factory_metered_full() {
-    with_full_enumeration(|| ordinary(3.5, 1., false));
+    ordinary(3.5, 1., PlanMode::Physical);
 }
 
 #[test]
 fn factory_metered_cg() {
-    with_default_planner(|| ordinary(3.5, 1., true));
+    ordinary(3.5, 1., PlanMode::Optimized);
 }
 
 #[test]
 fn factory_neutral_full() {
-    with_full_enumeration(|| ordinary(1., 0., false));
+    ordinary(1., 0., PlanMode::Physical);
 }
 
 #[test]
 fn factory_neutral_cg() {
-    with_default_planner(|| ordinary(1., 0., true));
+    ordinary(1., 0., PlanMode::Optimized);
 }
 
 #[test]
 fn universe_metered_full() {
-    with_full_enumeration(|| located(3.5, 0., false));
+    located(3.5, 0., PlanMode::Physical);
 }
 
 #[test]
 fn universe_metered_cg() {
-    with_default_planner(|| located(3.5, 0., true));
+    located(3.5, 0., PlanMode::Optimized);
 }
 
 #[test]
 fn universe_neutral_full() {
-    with_full_enumeration(|| located(1., 1., false));
+    located(1., 1., PlanMode::Physical);
 }
 
 #[test]
 fn universe_neutral_cg() {
-    with_default_planner(|| located(1., 1., true));
+    located(1., 1., PlanMode::Optimized);
 }
 
 // Check the actual re-solve returned by the command, preserving witness

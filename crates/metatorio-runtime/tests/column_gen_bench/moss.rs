@@ -80,8 +80,9 @@ fn check(store: PrototypeStore, recipe: &str, second_module: bool) {
     let mut runtime = Runtime::from_document(doc).unwrap();
     runtime.install_context("bench".into(), store);
     let initial = runtime.state().clone();
-    let mut run = || {
+    for mode in [PlanMode::Physical, PlanMode::Optimized] {
         runtime.replace_workspace(initial.clone()).unwrap();
+        mode.install(&mut runtime);
         let reply = runtime.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
         let SolveStatus::Solved {
             cost, mechanics, ..
@@ -114,9 +115,7 @@ fn check(store: PrototypeStore, recipe: &str, second_module: bool) {
         let notes = reply.report.planning_notices.join("\n");
         assert!(notes.contains("3/4") && notes.contains(FARMS[0]), "{notes}");
         assert_eq!(reply.report.planning_notices.len(), 1);
-    };
-    with_full_enumeration(&mut run);
-    run();
+    }
 }
 
 fn moss_store() -> PrototypeStore {
@@ -170,8 +169,9 @@ fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
         // higher tier uses at least 1.0333 MW for that same output.
         f.budgets[0].metric = Indicator::Power;
         f.budgets[0].max = Some(0.11);
-        let run = || {
+        for mode in [PlanMode::Physical, PlanMode::Optimized] {
             let mut rt = Runtime::from_document(doc.clone()).unwrap();
+            mode.install(&mut rt);
             rt.install_context("bench".into(), store.clone());
             let revision = rt.state().revision;
             let error = rt
@@ -204,6 +204,7 @@ fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
             prefs.alternative_count = 1;
             prefs.machine_preferences.push(FARMS[0].into());
             let mut rt = Runtime::from_document(pinned).unwrap();
+            mode.install(&mut rt);
             rt.install_context("bench".into(), store.clone());
             let reply = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
             assert!(
@@ -212,9 +213,7 @@ fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
             assert_eq!(reply.report.planning_notices.len(), 1);
             let notes = reply.report.planning_notices.join("\n");
             assert!(notes.contains("1/4") && notes.contains(BEST), "{notes}");
-        };
-        with_full_enumeration(run);
-        run();
+        }
     });
 }
 
@@ -266,8 +265,9 @@ fn shortlist_notes_cover_both_scopes_and_quotes_only_when_truncated() {
         }];
         for count in [1, 2] {
             doc.projects[0].planning.alternative_count = count;
-            let run = || {
+            for mode in [PlanMode::Physical, PlanMode::Optimized] {
                 let mut rt = Runtime::from_document(doc.clone()).unwrap();
+                mode.install(&mut rt);
                 rt.install_context("bench".into(), store.clone());
                 let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
                 let located = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
@@ -303,9 +303,7 @@ fn shortlist_notes_cover_both_scopes_and_quotes_only_when_truncated() {
                         assert_eq!(&report.planning_notices, notes);
                     }
                 }
-            };
-            with_full_enumeration(run);
-            run();
+            }
         }
     });
 }

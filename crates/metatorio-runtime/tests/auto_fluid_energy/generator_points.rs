@@ -135,8 +135,8 @@ fn low_level_pricing_sees_the_same_expression_without_a_document() {
     use metatorio_core::{
         AccessibilityOptions, Context, GameState, compute_accessibility, expand::expand,
     };
+    use metatorio_production::{BalanceModel, TargetSpec};
     use metatorio_runtime::{auto_plan::EnumerateOptions, column_gen::solve_autoplan_column_gen};
-    use metatorio_solver::{SolverData, TargetSpec};
 
     let store = PrototypeStore::load(&turbine(false)).unwrap();
     let game = GameState::default();
@@ -172,7 +172,7 @@ fn low_level_pricing_sees_the_same_expression_without_a_document() {
             .map(|v| (ExpandedVarId::Mechanic(v.config), (v.flow, v.cost)))
             .collect();
         let mut lp =
-            SolverData::new_simple([(DualVar::Electricity, 105.)].into_iter().collect(), flows)
+            BalanceModel::new_simple([(DualVar::Electricity, 105.)].into_iter().collect(), flows)
                 .with_strict_source(true)
                 .with_solver(LpSolver::Highs);
         lp.target.push(TargetSpec {

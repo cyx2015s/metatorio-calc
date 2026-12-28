@@ -6,7 +6,7 @@ use super::*;
 impl<
     M: Node<Id = MechanicId> + Clone + Send + Sync + 'static,
     P: Leaf<Key = ExternalInputId>,
-    F: metatorio_solver::ItemIdent + 'static,
+    F: metatorio_solver::IndexKey + 'static,
 > Contents<'_, M, P, F>
 {
     fn live_values(&self, live: read::ReadScope<'_>) -> Option<Vec<f64>> {

@@ -1,7 +1,8 @@
 //! Quote a new burner together with a real fuel route. A price for D
 //! alone proves neither the grade nor a neutral import.
 use super::*;
-use metatorio_solver::{AIndexMap, SolverData};
+use metatorio_production::BalanceModel;
+use metatorio_solver::AIndexMap;
 use std::collections::HashSet;
 
 impl FuelPrice {
@@ -40,8 +41,8 @@ impl Bid {
 /// feed it. Test direct impossibility for every idle item in a single pass,
 /// skipped entirely when purchases/exports already witness these sides.
 /// This is a local dual quote, not a reachability proof for whole cycles.
-fn missing_sides<'a, K: Key, R: ItemIdent>(
-    problem: &'a SolverData<K, R>,
+fn missing_sides<'a, K: Key, R: IndexKey>(
+    problem: &'a BalanceModel<K, R>,
     converters: &[(&R, f64)],
 ) -> Result<HashSet<(&'a K, bool)>, RuntimeError> {
     let mut needed = HashSet::new();
@@ -76,8 +77,8 @@ fn missing_sides<'a, K: Key, R: ItemIdent>(
 
 /// One offer per (location, categories, ash, multiplier), frozen once
 /// rather than rescanned per recipe or page. Keep the original sparse IDs.
-pub(super) fn offers<K: Key, R: ItemIdent>(
-    problem: &SolverData<K, R>,
+pub(super) fn offers<K: Key, R: IndexKey>(
+    problem: &BalanceModel<K, R>,
     producers: &[(R, f64)],
     s: &Sensitivity<K, R>,
     budgets: &[(f64, Evaluator<'_>)],

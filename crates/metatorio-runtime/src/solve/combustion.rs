@@ -13,7 +13,8 @@ use super::{FuelDraw, MechanicId, RuntimeError};
 use crate::analysis::metrics::Key;
 use metatorio_core::{DualVar, Mechanic};
 use metatorio_data::{FusionReactorComponent, ItemComponent, store::PrototypeStore};
-use metatorio_solver::{AIndexMap, Flow, FlowSpec, ItemIdent, SolverData, SolverSolution};
+use metatorio_production::{BalanceModel, FlowSpec, ProductionSolution};
+use metatorio_solver::{AIndexMap, IndexKey, Sparse as Flow};
 use std::collections::HashMap;
 
 pub(crate) const MW: f64 = 1_000_000.;
@@ -93,7 +94,7 @@ impl<R> Default for Inputs<R> {
     }
 }
 
-impl<R: ItemIdent + Copy> Inputs<R> {
+impl<R: IndexKey + Copy> Inputs<R> {
     pub fn note(&mut self, store: &PrototypeStore, id: R, row: &Mechanic) {
         match row {
             Mechanic::ItemFuel(f) => {
@@ -116,7 +117,7 @@ impl<R: ItemIdent + Copy> Inputs<R> {
 
     pub fn lower<K: Key>(
         self,
-        problem: &mut SolverData<K, R>,
+        problem: &mut BalanceModel<K, R>,
         mut next: impl FnMut() -> R,
     ) -> Result<Routing<K, R>, RuntimeError> {
         let mut result = Routing::default();
@@ -368,7 +369,7 @@ impl<R: ItemIdent + Copy> Inputs<R> {
             // already determine the sign and need no discrete choice.
             let terminal = mentioned.then(|| {
                 let balance = internal(&dest);
-                problem.target.push(metatorio_solver::TargetSpec {
+                problem.target.push(metatorio_production::TargetSpec {
                     constant: 0.,
                     coefficients: [(dest.clone(), 1. / MW), (balance.clone(), -1.)]
                         .into_iter()
@@ -466,14 +467,14 @@ impl<K, R> Default for Routing<K, R> {
     }
 }
 
-impl<K: Key, R: ItemIdent> Routing<K, R> {
+impl<K: Key, R: IndexKey> Routing<K, R> {
     pub fn ambiguous(&self) -> bool {
         !self.exclusive.is_empty()
     }
 
     /// Reconstruct the unbound physical recipe for pricing. This is the
     /// same row delivered by the independent paged expansion.
-    pub fn nominal(&self, spec: &FlowSpec<K>, data: &SolverData<K, R>) -> Option<FlowSpec<K>> {
+    pub fn nominal(&self, spec: &FlowSpec<K>, data: &BalanceModel<K, R>) -> Option<FlowSpec<K>> {
         if self.grades.is_empty() {
             return None;
         }
@@ -494,22 +495,22 @@ impl<K: Key, R: ItemIdent> Routing<K, R> {
 }
 
 type Receipts = HashMap<MechanicId, Vec<FuelDraw>>;
-impl<K: Key, R: ItemIdent + Copy> Routing<K, R> {
+impl<K: Key, R: IndexKey + Copy> Routing<K, R> {
     pub fn active(&self) -> bool {
         !self.draws.is_empty()
     }
 
     pub fn decode(
         &self,
-        result: &mut SolverSolution<K, R>,
+        result: &mut ProductionSolution<K, R>,
         identify: impl Fn(R) -> MechanicId,
     ) -> Result<Receipts, RuntimeError> {
         let mut receipts = Receipts::default();
         if !self.active() {
             return Ok(receipts);
         }
-        let SolverSolution::Solved { prim, sum, .. } = result else {
-            if let SolverSolution::NotSolved {
+        let ProductionSolution::Solved { prim, sum, .. } = result else {
+            if let ProductionSolution::NotSolved {
                 no_provider,
                 no_consumer,
                 ..
@@ -592,7 +593,7 @@ impl<K: Key, R: ItemIdent + Copy> Routing<K, R> {
 pub(crate) fn candidates(
     store: &PrototypeStore,
     entries: &[Mechanic],
-    problem: &mut SolverData<DualVar, super::ExpandedVarId>,
+    problem: &mut BalanceModel<DualVar, super::ExpandedVarId>,
 ) -> Result<Routing<DualVar, super::ExpandedVarId>, RuntimeError> {
     use super::ExpandedVarId;
     let mut fuel = Inputs::default();

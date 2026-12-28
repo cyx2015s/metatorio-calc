@@ -1,0 +1,306 @@
+use super::*;
+use crate::solve::add_conversion_flows;
+use metatorio_core::{Flow, ItemFuelMechanic, Mechanic, expand::expand};
+use metatorio_games::{Games, Preference, Provider};
+use serde_json::json;
+use std::sync::Arc;
+
+fn steam(t: i32) -> DualVar {
+    DualVar::Fluid {
+        name: "steam".into(),
+        temperature: [t; 2],
+    }
+}
+
+fn pick<'a>(choices: &'a [Suggestion], name: &str, role: &str) -> Option<&'a Suggestion> {
+    let mut found = choices.iter().filter(|s| s.name == name && s.role == role);
+    let first = found.next();
+    assert!(found.next().is_none(), "duplicate {name} {role}");
+    first
+}
+
+// Two keys in isolation. A third, fixed grade can enable a second step,
+// but a catalog query cannot assume that it is in the factory.
+fn connects(store: &PrototypeStore, source: &DualVar, sink: &DualVar) -> bool {
+    let mut flows = Default::default();
+    let balances: Flow = [(source.clone(), 1.), (sink.clone(), 1.)]
+        .into_iter()
+        .collect();
+    add_conversion_flows(&mut flows, store, &balances, &Flow::default());
+    source == sink
+        || flows.values().any(|(f, _)| {
+            f.get(source).is_some_and(|q| *q < 0.) && f.get(sink).is_some_and(|q| *q > 0.)
+        })
+}
+
+#[test]
+fn fuel_supply_identity_is_not_burner_compatibility() {
+    let store = PrototypeStore::load(&json!({"item":{
+        "a":{"fuel_value":"1MJ","fuel_categories":["a"]},
+        "ab":{"fuel_value":"1MJ","fuel_categories":["a","b"]},
+        "ba":{"fuel_value":"1MJ","fuel_categories":["b","a"]},
+        "spent":{"fuel_value":"1MJ","fuel_categories":["a"],"burnt_result":"ash"},
+        "ash":{"fuel_categories":["a"]}
+    }}))
+    .unwrap();
+    let game = metatorio_core::GameState::default();
+    let ctx = Context::new(&store, &game);
+    let supply = |id: &str| {
+        let row = Mechanic::ItemFuel(ItemFuelMechanic { item: id.into() });
+        expand([((), &row)], &ctx)
+            .variables
+            .into_iter()
+            .flat_map(|r| r.flow)
+            .find_map(|(k, v)| (v > 0. && matches!(k, DualVar::ItemFuelSupply { .. })).then_some(k))
+    };
+    let demand = |id: &str, slot| DualVar::ItemFuel {
+        category: vec![id.into()],
+        has_burnt_result: slot,
+    };
+    for (wanted, expected) in [
+        (supply("ab").unwrap(), vec!["ab"]),
+        (supply("ba").unwrap(), vec!["ba"]),
+        (supply("a").unwrap(), vec!["a"]),
+        (supply("spent").unwrap(), vec!["spent"]),
+        (demand("a", false), vec!["a", "ab", "ba"]),
+        (demand("a", true), vec!["a", "ab", "ba", "spent"]),
+        (demand("b", true), vec!["ab", "ba"]),
+    ] {
+        let choices = suggest_for_flow(&store, wanted.clone());
+        let mut names: Vec<_> = choices.iter().map(|s| s.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, expected, "{wanted:?}");
+        for name in ["a", "ab", "ba", "spent", "ash"] {
+            let reachable = supply(name).is_some_and(|key| connects(&store, &key, &wanted));
+            assert_eq!(pick(&choices, name, "producer").is_some(), reachable);
+        }
+    }
+}
+
+#[test]
+fn steam_ports_are_directional_and_conditionally_cool() {
+    let store = PrototypeStore::load(&json!({
+        "fluid":{"steam":{"default_temperature":15,"max_temperature":500,"heat_capacity":"0.2kJ"}},
+        "recipe":{
+            "low":{"results":[{"type":"fluid","name":"steam","amount":1,"temperature":165}]},
+            "high":{"results":[{"type":"fluid","name":"steam","amount":1,"temperature":500}]},
+            "either":{"results":[{"type":"fluid","name":"steam","amount":1,"temperature":500},
+                                {"type":"fluid","name":"steam","amount":1,"temperature":165}]},
+            "default":{"results":[{"type":"fluid","name":"steam","amount":1}]},
+            "zero":{"results":[{"type":"fluid","name":"steam","amount":0,"temperature":500}]},
+            "low-in":{"ingredients":[{"type":"fluid","name":"steam","amount":1,"temperature":165}]},
+            "high-in":{"ingredients":[{"type":"fluid","name":"steam","amount":1,"minimum_temperature":500}]},
+            "range":{"ingredients":[{"type":"fluid","name":"steam","amount":1,"maximum_temperature":165}]},
+            "any":{"ingredients":[{"type":"fluid","name":"steam","amount":1}]},
+            "unknown":{"results":[{"type":"fluid","name":"undeclared","amount":1}]}
+        }
+    })).unwrap();
+    assert!(connects(&store, &steam(500), &steam(165)));
+    assert!(!connects(&store, &steam(165), &steam(500)));
+    let low = suggest_for_flow(&store, steam(165));
+    let high = suggest_for_flow(&store, steam(500));
+    for name in ["low", "either"] {
+        assert!(pick(&low, name, "producer").unwrap().note.is_none());
+    }
+    assert!(
+        pick(&low, "high", "producer")
+            .unwrap()
+            .note
+            .as_ref()
+            .unwrap()
+            .contains("降温")
+    );
+    for name in ["low-in", "range", "any"] {
+        assert!(pick(&low, name, "consumer").unwrap().note.is_none());
+    }
+    assert!(pick(&low, "high-in", "consumer").is_none());
+    for name in ["low", "default", "zero"] {
+        assert!(pick(&high, name, "producer").is_none());
+    }
+    assert!(pick(&high, "high-in", "consumer").unwrap().note.is_none());
+    assert!(
+        pick(&high, "low-in", "consumer")
+            .unwrap()
+            .note
+            .as_ref()
+            .unwrap()
+            .contains("降温")
+    );
+    let range = DualVar::Fluid {
+        name: "steam".into(),
+        temperature: [15, 165],
+    };
+    assert!(!connects(&store, &steam(500), &range));
+    assert!(
+        pick(&high, "range", "consumer")
+            .unwrap()
+            .note
+            .as_ref()
+            .unwrap()
+            .contains("定温流")
+    );
+    assert!(pick(&suggest_for_flow(&store, range), "low-in", "consumer").is_none());
+    let unknown = suggest_for_flow(
+        &store,
+        DualVar::Fluid {
+            name: "undeclared".into(),
+            temperature: [165; 2],
+        },
+    );
+    assert!(
+        pick(&unknown, "unknown", "producer")
+            .unwrap()
+            .note
+            .is_some()
+    );
+}
+
+#[test]
+fn equipment_uses_real_inlets_not_rated_temperature_or_filter_alone() {
+    let store=PrototypeStore::load(&json!({
+        "fluid":{
+            "water":{"default_temperature":15,"heat_capacity":"200J"},
+            "steam":{"default_temperature":15,"max_temperature":500,"heat_capacity":"200J"}
+        },
+        "generator":{
+            "rated":{"fluid_box":{"filter":"steam"},"fluid_usage_per_tick":1,"maximum_temperature":165,
+                     "energy_source":{"type":"electric"}},
+            "hot":{"fluid_box":{"filter":"steam"},"fluid_usage_per_tick":1,"maximum_temperature":500,
+                   "minimum_input_temperature":165.5,"energy_source":{"type":"electric"}}
+        },
+        "boiler":{
+            "separate":{"mode":"output-to-separate-pipe","energy_source":{"type":"void"},
+                "fluid_box":{"filter":"water"},"output_fluid_box":{"filter":"steam"},
+                "energy_consumption":"1MW","target_temperature":165},
+            "inside":{"mode":"heat-fluid-inside","energy_source":{"type":"void"},
+                "fluid_box":{"filter":"steam"},"energy_consumption":"1MW","maximum_input_temperature":499.5}
+        },
+        "fusion-generator":{"fusion":{
+            "input_fluid_box":{"filter":"steam"},"output_fluid_box":{"filter":"water"},
+            "max_fluid_usage":1,"effectivity":1,"minimum_input_temperature":500,
+            "energy_source":{"type":"electric","output_flow_limit":"50MW"}
+        }},
+        "burner-generator":{"burner":{
+            "max_power_output":"100MW","burner":{"type":"burner","fuel_categories":["cell"],"effectivity":1},
+            "energy_source":{"type":"electric","usage_priority":"secondary-output"}
+        }}
+    })).unwrap();
+    let low = suggest_for_flow(&store, steam(165));
+    let high = suggest_for_flow(&store, steam(500));
+    assert!(pick(&low, "separate", "producer").unwrap().note.is_none());
+    let inside = pick(&low, "inside", "producer").unwrap();
+    assert_eq!(inside.kind, Kind::Boiler);
+    assert!(inside.note.as_ref().unwrap().contains("165"));
+    for name in ["inside", "separate"] {
+        assert!(pick(&high, name, "producer").is_none());
+    }
+    for name in ["hot", "fusion"] {
+        assert!(pick(&low, name, "consumer").is_none());
+    }
+    for name in ["hot", "fusion", "rated"] {
+        let hit = pick(&high, name, "consumer").unwrap();
+        assert!(hit.note.as_ref().unwrap().contains("500"));
+        assert_eq!(hit.initial, Field::SetMachine(name.into()));
+    }
+    let electricity = suggest_for_flow(&store, DualVar::Electricity);
+    for name in ["rated", "hot", "fusion", "burner"] {
+        assert!(pick(&electricity, name, "producer").is_some());
+    }
+}
+
+#[test]
+fn a_fusion_temperature_depends_on_the_actual_neighbour_choice() {
+    let store = PrototypeStore::load(&json!({
+        "fluid":{
+            "cold":{"default_temperature":-150,"max_temperature":15},
+            "plasma":{"default_temperature":100,"max_temperature":500,"heat_capacity":"25J"}
+        },
+        "fusion-reactor":{"core":{
+            "max_fluid_usage":1,"power_input":"10MW","neighbour_bonus":1,
+            "burner":{"fuel_categories":["fusion"],"effectivity":1},
+            "energy_source":{"type":"electric"},
+            "input_fluid_box":{"filter":"cold"},"output_fluid_box":{"filter":"plasma"}
+        }},
+        "fusion-generator":{"missing":{
+            "input_fluid_box":{"filter":"plasma"},"output_fluid_box":{"filter":"not-in-dump"}
+        }}
+    }))
+    .unwrap();
+    let at = |t| {
+        suggest_for_flow(
+            &store,
+            DualVar::Fluid {
+                name: "plasma".into(),
+                temperature: [t; 2],
+            },
+        )
+    };
+    // With one neighbour it delivers 200 directly. The catalog default of
+    // three would require cooling 400 down to 200.
+    let two = at(200);
+    let hit = pick(&two, "core", "producer").unwrap();
+    assert_eq!(hit.kind, Kind::FusionReactor);
+    let note = hit.note.as_ref().unwrap();
+    assert!(
+        note.contains("相邻数 1") && !note.contains("降温"),
+        "{note}"
+    );
+    let partial = pick(&two, "missing", "consumer").unwrap();
+    assert!(partial.note.as_ref().unwrap().contains("原型不完整"));
+    let five = at(500);
+    let estimate = pick(&five, "core", "producer")
+        .unwrap()
+        .note
+        .as_ref()
+        .unwrap();
+    assert!(
+        estimate.contains("4") && estimate.contains("手工"),
+        "{estimate}"
+    );
+    assert!(pick(&at(26000), "core", "producer").is_none());
+}
+
+#[test]
+fn a_host_can_select_only_stocked_fuels_without_replacing_the_catalog() {
+    let mut app = ecs_app::App::new()
+        .add(crate::factorio::install_game)
+        .add(install_services)
+        .add(install_providers);
+    app.provide::<Provider>(Provider::new::<Recommendations>(
+        "stock",
+        "库存",
+        "只推荐有现货的燃料",
+        Arc::new(|store, flow| {
+            let mut rows = suggest_for_flow(store, flow);
+            rows.retain(|row| row.name == "coal");
+            Ok(rows)
+        }),
+    ));
+    let mut games = app.try_finish(Games::assemble).unwrap();
+    let store = PrototypeStore::load(&json!({"item":{
+        "coal":{"fuel_value":"4MJ","fuel_categories":["chemical"]},
+        "wood":{"fuel_value":"2MJ","fuel_categories":["chemical"]}
+    }}))
+    .unwrap();
+    let flow = DualVar::ItemFuel {
+        category: vec!["chemical".into()],
+        has_burnt_result: false,
+    };
+    games
+        .set_preference(
+            "factorio",
+            "recommend",
+            Preference::Provider("stock".into()),
+        )
+        .unwrap();
+    let stock = games.select::<Recommendations>(None).unwrap();
+    let rows = (stock.provider)(&store, flow.clone()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].initial, Field::SetItem("coal".into()));
+    let original = games.select::<Recommendations>(Some("catalog")).unwrap();
+    assert_eq!((original.provider)(&store, flow).unwrap().len(), 2);
+    games
+        .set_preference("factorio", "recommend", Preference::Disabled)
+        .unwrap();
+    assert!(games.select::<Recommendations>(Some("stock")).is_err());
+}

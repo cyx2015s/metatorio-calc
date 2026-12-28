@@ -17,45 +17,6 @@ use metatorio_data::{
     ResourceEntityComponent, RocketSiloComponent, SolarPanelComponent, TileComponent,
 };
 
-thread_local! {
-    static PHYSICAL_REFERENCE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-}
-
-/// Run a synchronous reference calculation on the calling thread. This
-/// disables both column generation and compression of physically distinct
-/// but equivalent candidates. Other workers keep their own strategy.
-///
-/// This is intended for small differential checks. It does not propagate
-/// to tasks spawned inside `run`.
-pub fn with_full_enumeration<T>(run: impl FnOnce() -> T) -> T {
-    with_physical_reference(true, run)
-}
-
-/// Run the other half of a synchronous differential check, ignoring
-/// `METATORIO_FULL_ENUM_AUTOPLAN` on this thread for the duration of `run`.
-/// Normal backend selection and constraints still apply. For example,
-/// a soft budget needs the complete LP even when HiGHS is available.
-pub fn with_default_planner<T>(run: impl FnOnce() -> T) -> T {
-    with_physical_reference(false, run)
-}
-
-fn with_physical_reference<T>(physical: bool, run: impl FnOnce() -> T) -> T {
-    struct Restore(Option<bool>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            PHYSICAL_REFERENCE.set(self.0);
-        }
-    }
-    let _restore = Restore(PHYSICAL_REFERENCE.replace(Some(physical)));
-    run()
-}
-
-pub(crate) fn full_enumeration_requested() -> bool {
-    PHYSICAL_REFERENCE
-        .get()
-        .unwrap_or_else(|| std::env::var_os("METATORIO_FULL_ENUM_AUTOPLAN").is_some())
-}
-
 /// 回写候选的过滤结果（含决策记录，见 [`crate::solve::SolveDiagnostics`]）。
 pub struct UsedCandidates<T> {
     /// 判定为「实际使用」的候选（保持原顺序）。
@@ -295,12 +256,12 @@ pub(crate) fn enumerate_with_inputs(
     options: &EnumerateOptions,
     accessibility: Option<&Accessibility>,
     enumeration: &mut Enumeration,
-    inputs: fluids::LocalInputs<'_>,
+    source: candidates::Source<'_>,
     location: Option<&metatorio_core::Location>,
 ) -> CandidateSet {
     let recipes_only = enumeration.recipes_only();
     let (environment, fixed, mut local) =
-        prepare_candidates(store, ctx, options, accessibility, enumeration, inputs);
+        prepare_candidates(store, ctx, options, accessibility, enumeration, source);
     let mut set = CandidateSet::default();
     set.skipped_locked_recipes =
         families::visit_families(store, ctx, options, &environment, accessibility, |family| {
@@ -332,9 +293,17 @@ pub(crate) fn prepare_candidates<'a>(
     options: &EnumerateOptions,
     accessibility: Option<&Accessibility>,
     enumeration: &mut Enumeration,
-    mut inputs: fluids::LocalInputs<'a>,
-) -> (SurfaceEnvironment, Vec<Mechanic>, fluids::LocalInputs<'a>) {
-    let mut environment = SurfaceEnvironment::new(store, options);
+    source: candidates::Source<'a>,
+) -> (
+    SurfaceEnvironment<'a>,
+    Vec<Mechanic>,
+    fluids::LocalInputs<'a>,
+) {
+    let candidates::Source {
+        generator,
+        mut inputs,
+    } = source;
+    let mut environment = SurfaceEnvironment::new(store, options, generator);
     // A pinned user outlet may have no corresponding prototype temperature.
     // It must be visible before building the fixed columns or quoting recipes.
     inputs.observe_retained(ctx);
@@ -416,10 +385,11 @@ pub(crate) fn enumerate_tiles(
             continue;
         }
         let (machines, omitted) = pick_machines(
+            ctx,
+            record,
+            options,
+            environment,
             store.group(PrototypeGroup::Entity),
-            &environment.machine_preferences,
-            options.alternative_count,
-            &major_quality,
             |machine| {
                 rate(machine).is_some() && entity_available(store, machine, options, environment)
             },
@@ -451,7 +421,8 @@ pub(crate) fn enumerate_tiles(
 }
 
 /// 同一次枚举共享地形闭包，避免为每个机器/配方重复计算铺地可达性。
-pub(crate) struct SurfaceEnvironment {
+pub(crate) struct SurfaceEnvironment<'a> {
+    generator: &'a dyn candidates::Generator,
     fuels: fluids::FuelCatalog,
     machine_preferences: Vec<IdWithQuality>,
     pub(crate) fixed_search: MachineSearch,
@@ -461,14 +432,19 @@ pub(crate) struct SurfaceEnvironment {
     is_space_platform: bool,
 }
 
-impl SurfaceEnvironment {
-    pub(crate) fn new(store: &PrototypeStore, options: &EnumerateOptions) -> Self {
+impl<'a> SurfaceEnvironment<'a> {
+    pub(crate) fn new(
+        store: &PrototypeStore,
+        options: &EnumerateOptions,
+        generator: &'a dyn candidates::Generator,
+    ) -> Self {
         let mut env = Self::at(
             store,
             options.planet.as_deref(),
             options.surface.as_deref(),
             options.ignore_surface_conditions,
         );
+        env.generator = generator;
         // Check grades once per location. A legacy dump without a quality
         // table has only the implicit normal grade.
         let order = store.quality_order();
@@ -516,6 +492,7 @@ impl SurfaceEnvironment {
                     .collect()
             });
         Self {
+            generator: &candidates::Ranked,
             fuels: Default::default(),
             machine_preferences: Vec::new(),
             fixed_search: Default::default(),
@@ -672,62 +649,65 @@ fn fluid_record<'a>(ctx: &'a Context, name: &str) -> Option<&'a FluidComponent> 
 
 pub use metatorio_core::modules::module_allowed;
 
-/// 保留兼容的显式偏好，再按分数补足到 alternative_count 种机型。
-/// 分数复刻原版 measure_crafter（速度/碰撞箱面积 ×
-/// (1+基础效果速度) × (1+基础效果产能×2) × 电动机器×8 × (1+插件槽)）。
-/// 自动枚举出的机器品质 = 主品质；与用户偏好重复时优先用户的品质。
-fn pick_machines<'a, F, S>(
+/// Keep explicit compatible preferences, then let the selected generator
+/// choose the remaining families. Preferences of distinct qualities occupy
+/// one machine-name slot, but each remains a separate physical family.
+fn pick_machines<'a>(
+    context: &Context,
+    operation: PrototypeRecord<'_>,
+    options: &EnumerateOptions,
+    environment: &SurfaceEnvironment,
     records: impl Iterator<Item = PrototypeRecord<'a>>,
-    prefs: &[IdWithQuality],
-    alternative_count: usize,
-    major_quality: &str,
-    matches: F,
-    score: S,
-) -> (Vec<IdWithQuality>, Option<OmittedMachine<'a>>)
-where
-    F: Fn(PrototypeRecord<'a>) -> bool,
-    S: Fn(PrototypeRecord<'a>) -> f64,
-{
+    matches: impl Fn(PrototypeRecord<'a>) -> bool,
+    score: impl Fn(PrototypeRecord<'a>) -> f64,
+) -> (Vec<IdWithQuality>, Option<OmittedMachine<'a>>) {
     let mut candidates: Vec<_> = records
         .filter(|&record| matches(record))
-        .map(|record| (record, score(record)))
+        .map(|record| candidates::Machine {
+            record,
+            score: score(record),
+        })
         .collect();
     let mut out: Vec<IdWithQuality> = Vec::new();
     let available = candidates.len();
-    // 同机型的不同偏好品质均保留，只占一个名额。实体表按名称唯一。
-    for pref in prefs {
-        if let Some(index) = candidates
-            .iter()
-            .position(|(record, _)| record.name == pref.id)
-        {
+    for pref in &environment.machine_preferences {
+        if let Some(index) = candidates.iter().position(|m| m.record.name == pref.id) {
             candidates.remove(index);
         } else if !out.iter().any(|m| m.id == pref.id) {
             continue;
         }
         out.push(pref.clone());
     }
-    candidates.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.0.name.cmp(&b.0.name))
-    });
     let preferred = available - candidates.len();
-    for (i, (record, _)) in candidates.into_iter().enumerate() {
-        let selected = preferred + i;
-        if selected >= alternative_count.max(1) {
-            let omitted = OmittedMachine {
-                first: &record.identity().name,
-                selected,
-                available,
-            };
-            return (out, Some(omitted));
-        }
-        out.push(IdWithQuality::new(
-            record.name.clone(),
-            major_quality.to_string(),
-        ));
+    let remaining = options
+        .alternative_count
+        .max(1)
+        .saturating_sub(preferred)
+        .min(candidates.len());
+    if !candidates.is_empty() {
+        environment.generator.generate(
+            candidates::Request {
+                context,
+                operation,
+                options,
+                preferred: &out,
+                remaining,
+            },
+            &mut candidates,
+        );
     }
-    (out, None)
+    let omitted = candidates.get(remaining).map(|m| OmittedMachine {
+        first: &m.record.identity().name,
+        selected: preferred + remaining,
+        available,
+    });
+    out.extend(candidates.into_iter().take(remaining).map(|m| {
+        IdWithQuality::new(
+            m.record.name.clone(),
+            quality_name(context, options.major_quality),
+        )
+    }));
+    (out, omitted)
 }
 
 /// 机器打分（复刻原版 recipe.rs::measure_crafter）：
@@ -808,11 +788,60 @@ pub(crate) fn beacon_variants(
     variants
 }
 
+pub mod candidates;
 pub(crate) mod existing;
 pub(crate) mod families;
 pub(crate) mod fluids;
 mod for_solve;
 mod quote_index;
+
+/// Declare the contracts independently of their implementations.
+pub fn install_services(app: &mut ecs_app::App) {
+    use metatorio_games::Service;
+    app.provide::<Service>(Service::new::<candidates::Candidates>(
+        "候选生成",
+        "从合法机器中补充未指定的生产族",
+    ));
+    #[cfg(feature = "highs")]
+    app.provide::<Service>(Service::new::<crate::column_gen::Pricing>(
+        "生产列定价",
+        "按物理展开和当前对偶价格生成补充列",
+    ));
+}
+
+/// Register the bundled algorithms. A host may install its own instead.
+pub fn install_providers(app: &mut ecs_app::App) {
+    use metatorio_games::Provider;
+    use std::sync::Arc;
+    app.provide::<Provider>(
+        Provider::new::<candidates::Candidates>(
+            "ranked",
+            "产能与占地",
+            "在保留偏好机型后按速度、占地、插件槽和供能排序",
+            Arc::new(candidates::Ranked),
+        )
+        .preferred(),
+    );
+    #[cfg(feature = "highs")]
+    {
+        use crate::column_gen::{Expanded, Fast, Pricing};
+        app.provide::<Provider>(
+            Provider::new::<Pricing>(
+                "fast",
+                "分组定价",
+                "按效果分组并复核物理展开，优先加入相对改善最大的列",
+                Arc::new(Fast),
+            )
+            .preferred(),
+        );
+        app.provide::<Provider>(Provider::new::<Pricing>(
+            "expanded",
+            "逐列定价",
+            "逐个展开候选，优先加入检验数最小的列",
+            Arc::new(Expanded),
+        ));
+    }
+}
 pub(crate) use for_solve::Enumeration;
 pub(crate) use quote_index::{RecipeIndex, RecipeValues};
 
@@ -1237,35 +1266,6 @@ fn recipe_available(
 mod tests {
     use super::*;
 
-    #[test]
-    fn physical_reference_is_nested_thread_local_and_panic_safe() {
-        let configured = std::env::var_os("METATORIO_FULL_ENUM_AUTOPLAN").is_some();
-        assert_eq!(full_enumeration_requested(), configured);
-        with_full_enumeration(|| {
-            assert!(full_enumeration_requested());
-            assert!(
-                std::panic::catch_unwind(|| with_full_enumeration(|| panic!("abort reference")))
-                    .is_err()
-            );
-            assert!(full_enumeration_requested());
-            with_default_planner(|| {
-                assert!(!full_enumeration_requested());
-                with_full_enumeration(|| assert!(full_enumeration_requested()));
-                assert!(!full_enumeration_requested());
-                let peer = std::thread::spawn(full_enumeration_requested);
-                assert_eq!(peer.join().unwrap(), configured);
-            });
-            assert!(full_enumeration_requested());
-            assert!(
-                std::panic::catch_unwind(|| with_default_planner(|| panic!("abort default")))
-                    .is_err()
-            );
-            assert!(full_enumeration_requested());
-            let peer = std::thread::spawn(full_enumeration_requested);
-            assert_eq!(peer.join().unwrap(), configured);
-        });
-        assert_eq!(full_enumeration_requested(), configured);
-    }
     use crate::document::AutoBeaconPlan;
     use crate::id::MechanicId;
     use crate::prototype::effective_recipe_categories;

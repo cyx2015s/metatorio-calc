@@ -4,7 +4,31 @@
 
 use super::*;
 use crate::energy::{checked_operating_flow, electric_drain_watts};
-use metatorio_data::types::{ItemProduct, Production};
+use metatorio_data::types::{FluidIngredient, FluidProduct, ItemProduct, Production};
+
+/// Physical port keys before choosing a machine or netting returned fluid.
+/// Recipe temperatures keep the existing truncation, distinct from the
+/// integer working range used to choose a configurable machine inlet.
+#[inline]
+pub fn recipe_fluid_inlet(ctx: &Context, fluid: &FluidIngredient) -> [i32; 2] {
+    let lo = fluid
+        .temperature
+        .or(fluid.minimum_temperature)
+        .unwrap_or_else(|| fluid_temperature(ctx, &fluid.name));
+    let hi = fluid
+        .temperature
+        .or(fluid.maximum_temperature)
+        .unwrap_or_else(|| fluid_max_temperature(ctx, &fluid.name));
+    [lo as i32, hi as i32]
+}
+
+#[inline]
+pub fn recipe_fluid_outlet(ctx: &Context, fluid: &FluidProduct) -> [i32; 2] {
+    let t = fluid
+        .temperature
+        .unwrap_or_else(|| fluid_temperature(ctx, &fluid.name));
+    [t as i32; 2]
+}
 
 pub struct RecipeTerms<'a> {
     ctx: &'a Context<'a>,
@@ -108,23 +132,13 @@ impl<'a> RecipeTerms<'a> {
                         f64::from(item.amount),
                     )
                 }
-                Ingredient::Fluid(fluid) => {
-                    let lo = fluid
-                        .temperature
-                        .or(fluid.minimum_temperature)
-                        .unwrap_or_else(|| fluid_temperature(self.ctx, &fluid.name));
-                    let hi = fluid
-                        .temperature
-                        .or(fluid.maximum_temperature)
-                        .unwrap_or_else(|| fluid_max_temperature(self.ctx, &fluid.name));
-                    (
-                        DualVar::Fluid {
-                            name: fluid.name.clone(),
-                            temperature: [lo as i32, hi as i32],
-                        },
-                        fluid.amount,
-                    )
-                }
+                Ingredient::Fluid(fluid) => (
+                    DualVar::Fluid {
+                        name: fluid.name.clone(),
+                        temperature: recipe_fluid_inlet(self.ctx, fluid),
+                    },
+                    fluid.amount,
+                ),
             })
     }
 
@@ -160,12 +174,9 @@ impl<'a> RecipeTerms<'a> {
             match product {
                 Product::Item(item) => emit(RecipeProduct::Item(item, item.normalized_output())),
                 Product::Fluid(fluid) => {
-                    let t = fluid
-                        .temperature
-                        .unwrap_or_else(|| fluid_temperature(self.ctx, &fluid.name));
                     let flow = DualVar::Fluid {
                         name: fluid.name.clone(),
-                        temperature: [t as i32; 2],
+                        temperature: recipe_fluid_outlet(self.ctx, fluid),
                     };
                     emit(RecipeProduct::Fluid(flow, fluid.normalized_output()));
                 }

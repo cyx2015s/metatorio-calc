@@ -329,13 +329,7 @@ fn cancelled_universe_planning_never_mutates_document() {
         .unwrap();
     let cancellation = metatorio_solver::control::CancellationToken::default();
     cancellation.cancel();
-    let result = cancellation.scope(|| {
-        metatorio_runtime::solve::plan_universe_with_progress(
-            &snapshot,
-            &snapshot.resolve_accessibility(),
-            |_| panic!("cancelled work must not start"),
-        )
-    });
+    let result = cancellation.scope(|| snapshot.plan(|_| panic!("cancelled work must not start")));
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("取消"));
     assert!(!runtime.state().history_status().can_undo);

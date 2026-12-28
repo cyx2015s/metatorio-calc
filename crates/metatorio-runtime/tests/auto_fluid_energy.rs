@@ -1,6 +1,10 @@
 //! A liquid power source must bind the actual fluid before pricing the machine.
-//! No game dump is required. Run both normally and with METATORIO_FULL_ENUM_AUTOPLAN=1.
+//! No game dump is required. Column checks select both registered planning modes.
 #![cfg(feature = "highs")]
+
+#[path = "support/planner.rs"]
+mod planner;
+use planner::PlanMode;
 
 use metatorio_core::{
     DualVar, Fuel, IdWithQuality, LocatedDualVar, LocatedMechanic, Location, Mechanic,
@@ -145,7 +149,6 @@ fn expect_cost(f: SolveStatus, u: UniverseSolveStatus, expected: f64) {
 /// and replayed costs in both locations under either planning strategy.
 fn check_column(dump: &Value, project: ProjectDocument, expected: Mechanic, cost: f64) {
     use metatorio_core::LocalLocatedMechanic;
-    use metatorio_runtime::auto_plan::{with_default_planner, with_full_enumeration};
     let mut manual = project.clone();
     manual.factories[0].mechanics.push(MechanicEntry {
         id: MechanicId(63),
@@ -166,8 +169,9 @@ fn check_column(dump: &Value, project: ProjectDocument, expected: Mechanic, cost
         rt.solve_universe(P, U).unwrap().status,
         cost,
     );
-    let run = || {
+    for mode in [PlanMode::Optimized, PlanMode::Physical] {
         let mut rt = install(dump, project.clone());
+        mode.install(&mut rt);
         let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
         assert_eq!(
             candidates.iter().filter(|m| **m == expected).count(),
@@ -191,9 +195,7 @@ fn check_column(dump: &Value, project: ProjectDocument, expected: Mechanic, cost
                     .any(|m| m.local() == Some(expected.components()))
             );
         }
-    };
-    with_default_planner(run);
-    with_full_enumeration(run);
+    }
 }
 
 fn install(data: &Value, project: ProjectDocument) -> Runtime {

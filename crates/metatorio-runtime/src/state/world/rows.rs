@@ -183,7 +183,7 @@ struct Contents<'a, M, P, F> {
 impl<
     M: Node<Id = MechanicId> + Clone + Send + Sync + 'static,
     P: Leaf<Key = ExternalInputId>,
-    F: metatorio_solver::ItemIdent + Send + Sync + 'static,
+    F: metatorio_solver::IndexKey + Send + Sync + 'static,
 > Contents<'_, M, P, F>
 {
     fn install(&self, w: &mut World, id: Entity, parent: Entity, rev: u64) {

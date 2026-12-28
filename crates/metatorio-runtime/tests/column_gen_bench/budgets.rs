@@ -96,8 +96,9 @@ fn side_requirement_finds_a_delayed_column_in_each_phase_with_either_sign() {
         for weight in [1., -1., 1e-13, -1e9] {
             for cap in [Some(1.5), None] {
                 let (store, doc) = side_project(weight, cap);
-                let run = || {
+                let run = |mode: PlanMode| {
                     let mut rt = Runtime::from_document(doc.clone()).unwrap();
+                    mode.install(&mut rt);
                     rt.install_context("bench".into(), store.clone());
                     let solution = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
                     let SolveStatus::Solved { cost, .. } = solution.status else {
@@ -114,8 +115,8 @@ fn side_requirement_finds_a_delayed_column_in_each_phase_with_either_sign() {
                     }));
                     solution.report.candidates_total
                 };
-                let full = with_full_enumeration(run);
-                let delayed = run();
+                let full = run(PlanMode::Physical);
+                let delayed = run(PlanMode::Optimized);
                 // 3 real columns. The restricted master count includes the ore
                 // supply, so a fallback to the full path cannot pass unnoticed.
                 assert_eq!((full, delayed), (3, 4), "weight {weight}, cap {cap:?}");
@@ -126,10 +127,7 @@ fn side_requirement_finds_a_delayed_column_in_each_phase_with_either_sign() {
 
 #[test]
 fn default_planner_prices_a_delayed_fill_but_keeps_soft_bounds_in_the_full_lp() {
-    use metatorio_runtime::{
-        auto_plan::with_default_planner,
-        solve::{AutoPlanStage, plan_auto_plan_with_progress},
-    };
+    use metatorio_runtime::solve::AutoPlanStage;
 
     let (store, mut doc) = side_project(1., Some(1.5));
     doc.projects[0].settings.solver = ProjectSettings::default().solver;
@@ -138,18 +136,23 @@ fn default_planner_prices_a_delayed_fill_but_keeps_soft_bounds_in_the_full_lp() 
         rt.install_context("bench".into(), store.clone());
         rt
     };
-    let snapshot = runtime(&doc)
-        .solve_snapshot_inputs(ProjectId(1), FactoryId(2))
-        .unwrap();
-    let access = snapshot.resolve_accessibility();
-    let plan = || {
+    let mut rt = runtime(&doc);
+    let snapshot = |rt: &Runtime| {
+        rt.solve_snapshot_inputs(ProjectId(1), FactoryId(2))
+            .unwrap()
+    };
+    let optimized = snapshot(&rt);
+    PlanMode::Physical.install(&mut rt);
+    let physical = snapshot(&rt);
+    let plan = |snapshot: &metatorio_runtime::solve::SolveSnapshot| {
         let mut sizes = Vec::new();
-        let (_, report) = plan_auto_plan_with_progress(&snapshot, &access, |p| {
-            if p.stage == AutoPlanStage::Solving {
-                sizes.push(p.variables.unwrap());
-            }
-        })
-        .unwrap();
+        let (_, report) = snapshot
+            .plan(|p| {
+                if p.stage == AutoPlanStage::Solving {
+                    sizes.push(p.variables.unwrap());
+                }
+            })
+            .unwrap();
         assert_eq!(report.solver, LpSolver::Highs);
         assert_eq!(report.candidates_used, 2);
         (sizes, report.candidates_total)
@@ -157,22 +160,22 @@ fn default_planner_prices_a_delayed_fill_but_keeps_soft_bounds_in_the_full_lp() 
 
     // Same input, same solver. The seed has two bare recipes and an ore
     // source. Only pricing the slow fill makes the hard cap feasible.
-    with_full_enumeration(|| {
-        let physical = plan();
-        assert_eq!(physical.1, 3); // source excluded from physical candidates
-        let (seeds, columns) = with_default_planner(plan);
-        assert_eq!(seeds, [3]);
-        assert_eq!(columns, 4);
-        assert_eq!(plan(), physical);
-    });
+    let reference = plan(&physical);
+    assert_eq!(reference.1, 3); // source excluded from physical candidates
+    // Even on another thread, the previously frozen task keeps its own
+    // optimized planner while this host and its new snapshots use physical.
+    let (seeds, columns) =
+        std::thread::scope(|scope| scope.spawn(|| plan(&optimized)).join().unwrap());
+    assert_eq!(seeds, [3]);
+    assert_eq!(columns, 4);
+    assert_eq!(plan(&physical), reference);
 
     // A soft cap must go through the complete model even in default mode.
     // 1 main + 1 side + 1 ore + (1 - 0.5) * 2 penalty = 4.
     let ore = &mut doc.projects[0].factories[0].budgets[1];
     ore.max = Some(0.5);
     ore.penalty = Some(2.);
-    let result =
-        with_default_planner(|| runtime(&doc).auto_plan(ProjectId(1), FactoryId(2))).unwrap();
+    let result = runtime(&doc).auto_plan(ProjectId(1), FactoryId(2)).unwrap();
     assert_eq!(result.report.solver, LpSolver::Highs);
     assert_eq!(result.report.candidates_total, 3);
     assert!((result.report.budgets[1].charge - 1.).abs() < 1e-8);
@@ -211,8 +214,9 @@ fn replacement_reenables_the_only_budget_feasible_configuration_in_one_edit() {
             .find(|e| e.mechanic.references().machine == Some(&id("side")))
             .unwrap()
             .enabled = false;
-        let run = || {
+        for mode in [PlanMode::Physical, PlanMode::Optimized] {
             let mut rt = Runtime::from_document(before.clone()).unwrap();
+            mode.install(&mut rt);
             rt.install_context("bench".into(), store.clone());
             let revision = rt.state().revision;
             let reply = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
@@ -233,9 +237,7 @@ fn replacement_reenables_the_only_budget_feasible_configuration_in_one_edit() {
             assert_eq!(rt.state().read_snapshot().export_document(), before);
             rt.redo().unwrap();
             assert_eq!(rt.state().read_snapshot().export_document(), after);
-        };
-        with_full_enumeration(run);
-        run();
+        }
     });
 }
 
@@ -271,7 +273,7 @@ fn low_level_universe_pricing_cannot_drop_independent_rows() {
 fn processing_units_with_a_binding_linear_budget() {
     column_generation_session(|| {
         let store = load_real_store();
-        let solve = |cap: f64| {
+        let solve = |cap: f64, mode: PlanMode| {
             let mut doc = make_nauvis_project("processing-unit", "rare", "rare", 1., vec![]);
             doc.projects[0].factories[0].budgets = vec![Budget {
                 metric: Indicator::Linear(Box::new(LinearIndicator {
@@ -298,6 +300,7 @@ fn processing_units_with_a_binding_linear_budget() {
                 penalty: None,
             }];
             let mut rt = Runtime::from_document(doc).unwrap();
+            mode.install(&mut rt);
             rt.install_context("bench".into(), store.clone());
             let start = Instant::now();
             let solution = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
@@ -313,10 +316,10 @@ fn processing_units_with_a_binding_linear_budget() {
             assert!(usage.value <= cap + 1e-7);
             (cost, usage.value, columns)
         };
-        let (baseline, unconstrained, _) = solve(1e8);
+        let (baseline, unconstrained, _) = solve(1e8, PlanMode::Optimized);
         let cap = 0.9 * unconstrained;
-        let (full, expected, all) = with_full_enumeration(|| solve(cap));
-        let (generated, actual, master) = solve(cap);
+        let (full, expected, all) = solve(cap, PlanMode::Physical);
+        let (generated, actual, master) = solve(cap, PlanMode::Optimized);
         assert!(full > baseline + 1e-5 && (expected - cap).abs() < 1e-7);
         assert!((full - generated).abs() < 1e-7 * full);
         assert!((actual - cap).abs() < 1e-7);
@@ -357,8 +360,9 @@ const EPIC_CIRCUIT_COST: f64 = 105.61508352847973;
 fn epic_circuit_reference_matches_full_enumeration() {
     column_generation_session(|| {
         let store = load_real_store();
-        let solve = || {
+        let solve = |mode: PlanMode| {
             let mut rt = Runtime::from_document(epic_circuit()).unwrap();
+            mode.install(&mut rt);
             rt.install_context("bench".into(), store.clone());
             let reply = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
             let SolveStatus::Solved { cost, .. } = reply.status else {
@@ -366,8 +370,8 @@ fn epic_circuit_reference_matches_full_enumeration() {
             };
             (cost, reply.report.candidates_total)
         };
-        let (full, candidates) = with_full_enumeration(solve);
-        let (priced, columns) = solve();
+        let (full, candidates) = solve(PlanMode::Physical);
+        let (priced, columns) = solve(PlanMode::Optimized);
         eprintln!("epic circuit: {full} ({candidates}) vs {priced} ({columns})");
         assert!(candidates > 2 * columns);
         assert!((full - priced).abs() < 1e-7);
@@ -484,15 +488,16 @@ fn a_free_purchase_can_satisfy_the_entire_plan_but_cannot_escape_a_supply_budget
                     "external_inputs":[{"id":7,"flow":site,"penalty":0}],
                     "budgets":budgets(Some(site.location.clone()))}]
             }]})).unwrap();
-            let run = || {
+            for mode in [PlanMode::Optimized, PlanMode::Physical] {
                 let mut rt = Runtime::from_document(doc.clone()).unwrap();
+                mode.install(&mut rt);
                 rt.install_context("bench".into(), store.clone());
                 let local = rt.auto_plan(ProjectId(1), FactoryId(2));
                 let located = rt.auto_plan_universe(ProjectId(1), UniverseId(5));
                 if cap == Some(2.) {
                     assert!(local.is_err() && located.is_err(), "{local:?} {located:?}");
                     assert_eq!(rt.state().revision, 0);
-                    return;
+                    continue;
                 }
                 let local = local.unwrap();
                 let located = located.unwrap();
@@ -508,9 +513,7 @@ fn a_free_purchase_can_satisfy_the_entire_plan_but_cannot_escape_a_supply_budget
                         assert_eq!(report.budgets[0].value, 3.);
                     }
                 }
-            };
-            run();
-            with_full_enumeration(run);
+            }
         }
     })
 }

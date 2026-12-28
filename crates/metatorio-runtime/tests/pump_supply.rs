@@ -2,6 +2,10 @@
 //! The water column must require power in fixed, generated and full plans.
 #![cfg(feature = "highs")]
 
+#[path = "support/planner.rs"]
+mod planner;
+use planner::PlanMode;
+
 use metatorio_core::{
     DualVar, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location, Mechanic,
     TileExtractMechanic,
@@ -9,7 +13,6 @@ use metatorio_core::{
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     analysis::{AnalysisScope, Budget, Indicator},
-    auto_plan::{with_default_planner, with_full_enumeration},
     *,
 };
 use serde_json::{Value, json};
@@ -121,15 +124,11 @@ fn paid((f, u): (SolveStatus, UniverseSolveStatus)) {
     }
 }
 
-fn passes(run: impl Fn()) {
-    with_full_enumeration(&run);
-    with_default_planner(run);
-}
-
 #[test]
 fn the_grid_is_required_and_charged_after_writeback_in_both_scopes() {
-    passes(|| {
+    for mode in [PlanMode::Physical, PlanMode::Optimized] {
         let mut disconnected = scenario(&data(), false, None);
+        mode.install(&mut disconnected);
         let (f, u) = fixed(&mut disconnected);
         assert!(matches!(f, SolveStatus::NotSolved { .. }), "{f:?}");
         assert!(matches!(u, UniverseSolveStatus::NotSolved { .. }), "{u:?}");
@@ -137,12 +136,13 @@ fn the_grid_is_required_and_charged_after_writeback_in_both_scopes() {
         assert!(disconnected.auto_plan_universe(P, U).is_err());
 
         let mut rt = scenario(&data(), true, None);
+        mode.install(&mut rt);
         paid(fixed(&mut rt));
         let f = rt.auto_plan(P, F).unwrap();
         let u = rt.auto_plan_universe(P, U).unwrap();
         paid((f.status, u.status));
         paid(fixed(&mut rt));
-    })
+    }
 }
 
 #[test]
@@ -169,8 +169,9 @@ fn unsupported_energy_is_explained_and_cannot_take_the_only_machine_slot() {
     let mut d = data();
     d["offshore-pump"]["invalid"] =
         json!({"pumping_speed":100,"energy_usage":"1MW","energy_source":{"type":"burner"}});
-    passes(|| {
+    for mode in [PlanMode::Physical, PlanMode::Optimized] {
         let mut rt = scenario(&d, true, None);
+        mode.install(&mut rt);
         for report in [
             rt.auto_plan(P, F).unwrap().report,
             rt.auto_plan_universe(P, U).unwrap().report,
@@ -199,7 +200,7 @@ fn unsupported_energy_is_explained_and_cannot_take_the_only_machine_slot() {
                 "pump"
             );
         }
-    });
+    }
     d["offshore-pump"] = json!({"pump":d["offshore-pump"]["invalid"]});
     let mut rt = scenario(&d, true, None);
     for err in [
@@ -222,11 +223,12 @@ fn a_power_limited_pump_competes_at_its_attainable_throughput() {
         "pumping_speed":50,"collision_box":[[0,0],[2,2]],"energy_usage":"50kW",
         "energy_source":{"type":"electric","input_flow_limit":"5kW"}
     });
-    passes(|| {
+    for mode in [PlanMode::Physical, PlanMode::Optimized] {
         let mut rt = scenario(&d, true, None);
+        mode.install(&mut rt);
         let f = rt.auto_plan(P, F).unwrap();
         let u = rt.auto_plan_universe(P, U).unwrap();
         paid((f.status, u.status));
         paid(fixed(&mut rt));
-    })
+    }
 }

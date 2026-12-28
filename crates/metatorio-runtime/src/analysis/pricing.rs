@@ -14,10 +14,8 @@ use crate::{
     auto_plan::{RecipeIndex, RecipeValues},
 };
 use metatorio_core::{DualVar, IdWithQuality, Location, Mechanic, ModuleConfig};
-use metatorio_solver::{
-    CompensatedSum, ItemIdent,
-    analysis::{Model, Sensitivity},
-};
+use metatorio_production::analysis::{Model, Sensitivity};
+use metatorio_solver::{CompensatedSum, IndexKey};
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -139,7 +137,7 @@ pub(super) enum Rows<'a> {
     Indexed(&'a mut RecipeValues),
 }
 
-pub(super) fn price<K: Key, R: ItemIdent>(
+pub(super) fn price<K: Key, R: IndexKey>(
     model: &Model<K, R>,
     columns: &Columns<R>,
     routing: &Routing<K, R>,
@@ -291,7 +289,7 @@ enum Valuation {
 fn budget_cost<K: Key>(
     budgets: &[(f64, Evaluator<'_>)],
     origin: Origin<'_>,
-    spec: &metatorio_solver::FlowSpec<K>,
+    spec: &metatorio_production::FlowSpec<K>,
 ) -> Result<f64, RuntimeError> {
     let mut sum = CompensatedSum::default();
     for (price, evaluator) in budgets {
@@ -313,7 +311,7 @@ fn budget_cost<K: Key>(
 fn price_recipe<K: Key>(
     id: MechanicId,
     origin: Origin<'_>,
-    spec: &metatorio_solver::FlowSpec<K>,
+    spec: &metatorio_production::FlowSpec<K>,
     lookup: impl Fn(&K) -> (Option<f64>, bool),
     fuels: &[FuelPrice],
     budgets: &[(f64, Evaluator<'_>)],
@@ -417,12 +415,12 @@ fn price_recipe<K: Key>(
 }
 
 fn emission_cost<K: Key>(
-    spec: &metatorio_solver::FlowSpec<K>,
+    spec: &metatorio_production::FlowSpec<K>,
     m: f64,
     lookup: impl Fn(&K) -> (Option<f64>, bool),
     budgets: &[(f64, Evaluator<'_>)],
 ) -> Result<f64, RuntimeError> {
-    let emissions = metatorio_solver::FlowSpec {
+    let emissions = metatorio_production::FlowSpec {
         coefficients: spec
             .coefficients
             .iter()
@@ -446,7 +444,7 @@ fn emission_cost<K: Key>(
 fn value_recipe<K: Key>(
     mechanic: MechanicId,
     origin: Origin<'_>,
-    spec: &metatorio_solver::FlowSpec<K>,
+    spec: &metatorio_production::FlowSpec<K>,
     lookup: impl Fn(&K) -> (Option<f64>, bool),
     valuation: Valuation,
 ) -> Option<RecipePrice> {
@@ -536,9 +534,9 @@ fn value_recipe<K: Key>(
 
 /// Evaluate only *new* columns under the current optimum, never solve the
 /// candidate model or invent prices for flows missing from that optimum.
-pub(super) fn quote_additional<K: Key, R: ItemIdent>(
+pub(super) fn quote_additional<K: Key, R: IndexKey>(
     report: &mut AnalysisReport,
-    candidates: &metatorio_solver::SolverData<K, R>,
+    candidates: &metatorio_production::BalanceModel<K, R>,
     columns: &Columns<R>,
 ) -> Result<(), RuntimeError> {
     let AnalysisResult::RecipeLoss(prices) = &mut report.result else {
@@ -617,17 +615,17 @@ impl<'a> QuoteValues<'a> {
     }
 
     /// A single variable has exactly the coefficients and cost assigned
-    /// by SolverData::new_simple. A page adds no balance or conversion rows.
+    /// by BalanceModel::new_simple. A page adds no balance or conversion rows.
     pub(super) fn append<K: Key>(
         &self,
         out: &mut Vec<RecipePrice>,
         id: MechanicId,
         origin: Origin<'_>,
-        coefficients: metatorio_solver::Flow<K>,
+        coefficients: metatorio_solver::Sparse<K>,
         cost: f64,
     ) -> Result<(), RuntimeError> {
         check_solve_cancelled()?;
-        let spec = metatorio_solver::FlowSpec {
+        let spec = metatorio_production::FlowSpec {
             coefficients,
             cost,
             fixed: None,
@@ -640,7 +638,7 @@ impl<'a> QuoteValues<'a> {
         &self,
         id: MechanicId,
         origin: Origin<'_>,
-        spec: &metatorio_solver::FlowSpec<K>,
+        spec: &metatorio_production::FlowSpec<K>,
     ) -> Result<Option<RecipePrice>, RuntimeError> {
         let valuation = if let Some((index, constrained)) = self.current {
             // Preserve every LP row's contribution, including nonseparable

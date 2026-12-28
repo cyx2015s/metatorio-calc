@@ -15,6 +15,7 @@ mod edit;
 mod task;
 pub use task::{FixedSnapshot, SnapshotTask};
 mod files;
+pub mod planning;
 mod prepare;
 mod publication;
 mod workspace;
@@ -35,7 +36,8 @@ use metatorio_core::{
 };
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::{FluidComponent, LabComponent, PrototypeBaseComponent};
-use metatorio_solver::{AIndexMap, ItemIdent, SolverData, SolverSolution};
+use metatorio_production::{BalanceModel, ProductionSolution};
+use metatorio_solver::{AIndexMap, IndexKey};
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::metrics::MeasuredGrades;
@@ -191,15 +193,8 @@ pub struct MechanicSolution {
     pub fuel_draws: Option<Vec<FuelDraw>>,
     pub mechanic: MechanicId,
     pub amount: f64,
-    /// `amount / scale`：剔除逐变量 Ruiz 缩放后的**可比量**。
-    ///
-    /// 判断「这条机制几乎没被用到」请用它，而不是表观 `amount`——单次产出
-    /// 大的配方表观量小但实际很重要。
-    pub rate: f64,
     /// 单台实例成本（机器碰撞箱面积；无数据时 16.0）。
     pub cost: f64,
-    /// 该变量的 Ruiz 均衡缩放系数（`rate = amount / scale`）。
-    pub scale: f64,
     /// 展开阶段引入的「转换流」辅助变量：`mechanic` 为 `u64::MAX`，
     /// **不对应文档里的任何机制**，不要拿它去查机制。
     pub is_virtual: bool,
@@ -210,10 +205,6 @@ pub struct MechanicSolution {
 pub struct FlowBalance {
     pub flow: DualVar,
     pub amount: f64,
-    /// `amount / scale`：内部可比量，判断「接近 0」用它。
-    pub rate: f64,
-    /// 该物品平衡约束的 Ruiz 缩放系数（dual_scale）。
-    pub scale: f64,
 }
 
 /// 执行一个 `RuntimeCommand` 后的结构化产出，供外层（Tauri 的 execute_command
@@ -279,8 +270,9 @@ pub struct InstalledContext {
 ///
 /// 运行时按稳定的上下文 ID 持有多份游戏原型仓库（`contexts`）。
 /// 每个项目可通过 `ProjectDocument::context_id` 固定所属上下文；未固定时回落到当前激活上下文。
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Runtime {
+    games: metatorio_games::Games,
     state: RuntimeState,
     session: edit::Session,
     /// 上下文 id → 原型仓库。用 `Arc` 持有，使「取快照去锁外求解」是
@@ -299,7 +291,49 @@ pub struct Runtime {
     edit_sessions: Arc<EditSessions>,
 }
 
+impl Default for Runtime {
+    fn default() -> Self {
+        Self::with_games(crate::factorio::bundled())
+    }
+}
+
 impl Runtime {
+    /// Create a runtime with an explicit, immutable host installation.
+    /// The document does not get to choose or install executable code.
+    pub fn with_games(games: metatorio_games::Games) -> Self {
+        Self {
+            games,
+            state: RuntimeState::default(),
+            session: Default::default(),
+            contexts: HashMap::new(),
+            active_context: None,
+            active_generation: 0,
+            removed_generations: HashMap::new(),
+            accessibilities: Default::default(),
+            accessibility_epoch: AtomicU64::new(0),
+            edit_sessions: Default::default(),
+        }
+    }
+
+    pub fn games(&self) -> &metatorio_games::Games {
+        &self.games
+    }
+
+    /// Reinstallation invalidates in-flight computations even for A → B → A.
+    /// It cannot change the file revision, history or catalog identity.
+    pub fn install_games(&mut self, games: metatorio_games::Games) {
+        if self.games.same_instance(&games) {
+            return;
+        }
+        self.games = games;
+        self.invalidate_accessibility();
+        let generation = self.input_version().accessibility_epoch;
+        for installed in self.contexts.values_mut() {
+            installed.generation = generation;
+        }
+        self.edit_sessions = Default::default();
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -340,6 +374,15 @@ impl Runtime {
     }
 
     pub fn dispatch(&mut self, message: AppMessage) -> Result<DispatchResult, RuntimeError> {
+        if matches!(
+            message,
+            AppMessage::Edit {
+                action: crate::ScopeAction::Solve(crate::SolveAction::AutoPlan),
+                ..
+            }
+        ) {
+            planning::check_available(&self.games).map_err(RuntimeError::InvalidValue)?;
+        }
         let affects_access = message_affects_accessibility(&message);
         let receipt = self.reduce(message)?;
         if receipt.changed && affects_access {
@@ -1100,7 +1143,7 @@ pub(crate) fn enumerate_universe_rows(
     )?;
     // 枚举完整候选集：每个已解锁行星的本地机制、太空机制以及各星球各品质物品的双向货运，
     // 再组装为统一的宇宙 LP 一次联合求解。
-    let mut sites = inputs.sites(measured);
+    let mut sites = inputs.sites(measured)?;
     let mut entries: Vec<UniverseMechanicEntry> = Vec::new();
     let mut machine_search = crate::auto_plan::MachineSearch::default();
     let mut next_mechanic = 1u64;
@@ -1270,21 +1313,25 @@ impl UniverseSnapshot {
     }
 }
 
-pub fn plan_universe_with_progress(
-    snapshot: &UniverseSnapshot,
-    accessibility: &Accessibility,
-    progress: impl FnMut(AutoPlanProgress),
-) -> Result<(Vec<metatorio_core::LocatedMechanic>, AutoPlanReport), RuntimeError> {
-    with_planning_notices(
-        plan_universe(snapshot, accessibility, progress),
-        |selected| snapshot.planning_notices(accessibility, selected),
-    )
+impl UniverseSnapshot {
+    /// Read-only planning with the same provider and inputs as a write task.
+    pub fn plan(
+        &self,
+        progress: impl FnMut(AutoPlanProgress),
+    ) -> Result<(Vec<metatorio_core::LocatedMechanic>, AutoPlanReport), RuntimeError> {
+        let (rows, report) = planning::run(PlanSource::Universe(self), progress)?;
+        let crate::state::ProductionPlan::Universe(_, rows) = rows else {
+            unreachable!()
+        };
+        Ok((rows, report))
+    }
 }
 
 fn plan_universe(
     snapshot: &UniverseSnapshot,
     accessibility: &Accessibility,
     mut progress: impl FnMut(AutoPlanProgress),
+    search: planning::Search<'_>,
 ) -> Result<(Vec<metatorio_core::LocatedMechanic>, AutoPlanReport), RuntimeError> {
     use metatorio_core::LocatedMechanic;
     check_solve_cancelled()?;
@@ -1307,30 +1354,40 @@ fn plan_universe(
         }
     }
     let inputs = snapshot.universe_inputs(accessibility);
+    let mut planning_notices = Vec::new();
     #[cfg(feature = "highs")]
-    if effective.settings.solver == metatorio_solver::LpSolver::Highs
-        && crate::column_gen::supports_budgets(&universe_doc.budgets)
-        && !crate::auto_plan::full_enumeration_requested()
+    if matches!(search, planning::Search::Optimized)
+        && let Some(pricing) = crate::column_gen::selected(
+            &snapshot.games,
+            effective.settings.solver,
+            &universe_doc.budgets,
+            &mut planning_notices,
+        )?
     {
         progress(AutoPlanProgress {
             stage: AutoPlanStage::Building,
             ..AutoPlanProgress::preparing()
         });
-        match crate::column_gen::plan_universe_selected(&inputs, |variables, constraints| {
-            progress(AutoPlanProgress::sized(
-                AutoPlanStage::Solving,
-                metatorio_solver::ProblemSize {
-                    variables,
-                    constraints,
-                },
-            ));
-        }) {
+        match crate::column_gen::plan_universe_selected(
+            &inputs,
+            pricing,
+            |variables, constraints| {
+                progress(AutoPlanProgress::sized(
+                    AutoPlanStage::Solving,
+                    metatorio_production::ProblemSize {
+                        variables,
+                        constraints,
+                    },
+                ));
+            },
+        ) {
             Ok(Some((used, _cost, stats))) => {
                 if std::env::var_os("METATORIO_CG_TRACE").is_some() {
                     eprintln!("[UNIV-CG] cost={_cost} {stats:?}");
                 }
                 let candidates_used = used.len() - stats.conversion_witnesses;
                 let report = AutoPlanReport {
+                    objective: _cost,
                     conversion_witnesses: stats.conversion_witnesses,
                     planning_notices: stats.planning_notices,
                     candidates_total: stats.final_cols,
@@ -1345,13 +1402,19 @@ fn plan_universe(
             }
             // A mixed fuel goal needs the full directional model.
             Ok(None) => check_solve_cancelled()?,
-            Err((description, _)) if !universe_doc.budgets.is_empty() => {
+            Err(crate::column_gen::Failure::Pricing(e)) => {
+                check_solve_cancelled()?;
+                return Err(RuntimeError::InvalidValue(e));
+            }
+            Err(crate::column_gen::Failure::Model(description, _))
+                if !universe_doc.budgets.is_empty() =>
+            {
                 check_solve_cancelled()?;
                 if std::env::var_os("METATORIO_CG_TRACE").is_some() {
                     eprintln!("[UNIV-CG] 完整预算模型复核：{description}");
                 }
             }
-            Err((description, no_provider)) => {
+            Err(crate::column_gen::Failure::Model(description, no_provider)) => {
                 let mut diagnostic = crate::Diagnostic::new(
                     "auto-plan-not-solved",
                     format!("宇宙自动规划未求解：{description}"),
@@ -1361,12 +1424,15 @@ fn plan_universe(
             }
         }
     }
-    let mut enumeration = Enumeration::for_solve();
-    let (mut temp, planning_notices) = universe_candidates(
+    let selected_support = matches!(search, planning::Search::Select(_));
+    let mut enumeration = search.enumeration();
+    let (mut temp, notes) = universe_candidates(
         &inputs,
         MeasuredGrades::saved(&universe_doc.budgets),
         &mut enumeration,
     )?;
+    planning_notices.extend(notes);
+    search.universe(&mut temp.mechanics, snapshot, &mut planning_notices)?;
     let candidates_total = temp.mechanics.len();
     progress(AutoPlanProgress {
         stage: AutoPlanStage::Building,
@@ -1435,10 +1501,11 @@ fn plan_universe(
             .map(|id| &temp.mechanics[id.0 as usize - 1].mechanic),
         support::Expected {
             cost,
-            verify_support: has_negative_load,
+            verify_support: selected_support || has_negative_load,
         },
     )?;
     let report = AutoPlanReport {
+        objective: cost,
         conversion_witnesses,
         planning_notices,
         candidates_total,
@@ -1477,6 +1544,7 @@ impl std::ops::Deref for ProjectSnapshot {
 /// One immutable set of project inputs shared by a task and its clones.
 #[derive(Debug)]
 pub struct ProjectInputs {
+    pub games: metatorio_games::Games,
     session: WorkspaceId,
     // Stable even when the detached factory rows are used for draft solves.
     target: Option<crate::analysis::AnalysisScope>,
@@ -1723,7 +1791,7 @@ impl AutoPlanProgress {
             constraints: None,
         }
     }
-    fn sized(stage: AutoPlanStage, size: metatorio_solver::ProblemSize) -> Self {
+    fn sized(stage: AutoPlanStage, size: metatorio_production::ProblemSize) -> Self {
         Self {
             stage,
             variables: Some(size.variables),
@@ -1732,13 +1800,19 @@ impl AutoPlanProgress {
     }
 }
 
-/// 自动规划的纯计算部分：枚举、求解并验证候选，不修改文档。
-/// 可锁外执行；回写走 `RuntimeState::apply_auto_plan`，保持严格供给。
-pub fn plan_auto_plan(
-    snapshot: &SolveSnapshot,
-    accessibility: &Accessibility,
-) -> Result<(Vec<Mechanic>, AutoPlanReport), RuntimeError> {
-    plan_auto_plan_with_progress(snapshot, accessibility, |_| {})
+impl SolveSnapshot {
+    /// Read-only planning. Accessibility is derived from this snapshot and
+    /// cannot be substituted by a caller from a different installed game.
+    pub fn plan(
+        &self,
+        progress: impl FnMut(AutoPlanProgress),
+    ) -> Result<(Vec<Mechanic>, AutoPlanReport), RuntimeError> {
+        let (rows, report) = planning::run(PlanSource::Factory(self), progress)?;
+        let crate::state::ProductionPlan::Factory(_, rows) = rows else {
+            unreachable!()
+        };
+        Ok((rows, report))
+    }
 }
 
 pub(crate) fn factory_options(
@@ -1799,11 +1873,7 @@ pub(crate) fn enumerate_factory_candidates(
         options,
         Some(accessibility),
         enumeration,
-        crate::auto_plan::fluids::LocalInputs::factory(
-            factory_doc,
-            effective.planning.preserve_existing_mechanics,
-        )
-        .requesting(measured.at(None)),
+        crate::auto_plan::candidates::Source::factory(snapshot, measured)?,
         None,
     );
     check_solve_cancelled()?;
@@ -1882,21 +1952,11 @@ impl SolveSnapshot {
     }
 }
 
-pub fn plan_auto_plan_with_progress(
-    snapshot: &SolveSnapshot,
-    accessibility: &Accessibility,
-    progress: impl FnMut(AutoPlanProgress),
-) -> Result<(Vec<Mechanic>, AutoPlanReport), RuntimeError> {
-    with_planning_notices(
-        plan_factory(snapshot, accessibility, progress),
-        |selected| snapshot.planning_notices(accessibility, selected),
-    )
-}
-
 fn plan_factory(
     snapshot: &SolveSnapshot,
     accessibility: &Accessibility,
     mut progress: impl FnMut(AutoPlanProgress),
+    search: planning::Search<'_>,
 ) -> Result<(Vec<Mechanic>, AutoPlanReport), RuntimeError> {
     check_solve_cancelled()?;
     progress(AutoPlanProgress {
@@ -1961,10 +2021,15 @@ fn plan_factory(
             metatorio_core::expand::expand(indexed(mechanics), &context),
         )
     };
+    let mut planning_notices = Vec::new();
     #[cfg(feature = "highs")]
-    if effective.settings.solver == metatorio_solver::LpSolver::Highs
-        && crate::column_gen::supports_budgets(&factory_doc.budgets)
-        && !crate::auto_plan::full_enumeration_requested()
+    if matches!(search, planning::Search::Optimized)
+        && let Some(pricing) = crate::column_gen::selected(
+            &snapshot.games,
+            effective.settings.solver,
+            &factory_doc.budgets,
+            &mut planning_notices,
+        )?
     {
         progress(AutoPlanProgress {
             stage: AutoPlanStage::Building,
@@ -1977,11 +2042,11 @@ fn plan_factory(
                 options: &options,
                 costs: &effective.settings.orbital_transport_costs,
                 accessibility,
-                inputs: crate::auto_plan::fluids::LocalInputs::factory(
-                    factory_doc,
-                    effective.planning.preserve_existing_mechanics,
-                )
-                .requesting(MeasuredGrades::saved(&factory_doc.budgets).at(None)),
+                source: crate::auto_plan::candidates::Source::factory(
+                    snapshot,
+                    MeasuredGrades::saved(&factory_doc.budgets),
+                )?,
+                pricing,
                 budgets: &factory_doc.budgets,
                 price_emissions: combustion::emission_targets(
                     &factory_doc.targets,
@@ -1994,7 +2059,7 @@ fn plan_factory(
             |variables, constraints| {
                 progress(AutoPlanProgress::sized(
                     AutoPlanStage::Solving,
-                    metatorio_solver::ProblemSize {
+                    metatorio_production::ProblemSize {
                         variables,
                         constraints,
                     },
@@ -2011,6 +2076,7 @@ fn plan_factory(
                 return Ok((
                     used,
                     AutoPlanReport {
+                        objective: _cost,
                         planning_notices: stats.planning_notices,
                         conversion_witnesses: stats.conversion_witnesses,
                         cutoff: 1e-9,
@@ -2025,13 +2091,19 @@ fn plan_factory(
             }
             // A mixed fuel goal needs the full directional model.
             Ok(None) => check_solve_cancelled()?,
-            Err((description, _)) if !factory_doc.budgets.is_empty() => {
+            Err(crate::column_gen::Failure::Pricing(e)) => {
+                check_solve_cancelled()?;
+                return Err(RuntimeError::InvalidValue(e));
+            }
+            Err(crate::column_gen::Failure::Model(description, _))
+                if !factory_doc.budgets.is_empty() =>
+            {
                 check_solve_cancelled()?;
                 if profile {
                     eprintln!("[CG] 完整预算模型复核：{description}");
                 }
             }
-            Err((description, no_provider)) => {
+            Err(crate::column_gen::Failure::Model(description, no_provider)) => {
                 let environment_note = if effective.planning.preserve_existing_mechanics
                     || effective.planning.ignore_surface_conditions
                 {
@@ -2049,7 +2121,8 @@ fn plan_factory(
         }
     }
 
-    let mut enumeration = Enumeration::for_solve();
+    let selected_support = matches!(search, planning::Search::Select(_));
+    let mut enumeration = search.enumeration();
     let crate::auto_plan::CandidateSet {
         mechanics: mut candidates,
         machine_search,
@@ -2063,7 +2136,8 @@ fn plan_factory(
         &mut enumeration,
         phase,
     )?;
-    let planning_notices = machine_search.notices();
+    planning_notices.extend(machine_search.notices());
+    search.factory(&mut candidates, snapshot, &mut planning_notices)?;
 
     // 展开全部候选为一个 LP。
     progress(AutoPlanProgress {
@@ -2091,13 +2165,13 @@ fn plan_factory(
     };
     phase("first-solve-returned", 0);
     check_solve_cancelled()?;
-    let SolverSolution::Solved {
+    let ProductionSolution::Solved {
         prim, report, cost, ..
     } = solution
     else {
         // 透出求解器给出的 description——区分「真的不可行」与「数值/求解器
         // 失败」是诊断自动规划失败的前提。
-        let SolverSolution::NotSolved {
+        let ProductionSolution::NotSolved {
             no_provider,
             no_consumer,
             description,
@@ -2155,7 +2229,7 @@ fn plan_factory(
         &factory_doc.budgets,
         support::Expected {
             cost,
-            verify_support: has_negative_load,
+            verify_support: selected_support || has_negative_load,
         },
         problem_for,
     )?;
@@ -2163,6 +2237,7 @@ fn plan_factory(
     Ok((
         used,
         AutoPlanReport {
+            objective: cost,
             planning_notices,
             conversion_witnesses,
             cutoff: filtered.cutoff,
@@ -2183,8 +2258,8 @@ pub(crate) fn unconstrained_flow(flow: &DualVar) -> bool {
 }
 /// Both factory scopes share the same physical policy. Classify before
 /// building the pricing cone, and preserve the location of every balance.
-pub(crate) fn classify_balances<I: ItemIdent, R: ItemIdent>(
-    problem: &mut SolverData<I, R>,
+pub(crate) fn classify_balances<I: IndexKey, R: IndexKey>(
+    problem: &mut BalanceModel<I, R>,
     key: impl Fn(&I) -> &DualVar,
 ) {
     for item in problem
@@ -2304,7 +2379,7 @@ fn build_autoplan_problem(
     all_sources: &Flow,
     mechanics: &[Mechanic],
     expansion: metatorio_core::Expansion<MechanicId>,
-) -> SolverData<DualVar, ExpandedVarId> {
+) -> BalanceModel<DualVar, ExpandedVarId> {
     let mut flows = expansion
         .variables
         .into_iter()
@@ -2319,7 +2394,7 @@ fn build_autoplan_problem(
         })
         .collect();
     add_conversion_flows(&mut flows, store, &targets.conversions, all_sources);
-    let mut problem = SolverData::new_simple(targets.direct.clone(), flows);
+    let mut problem = BalanceModel::new_simple(targets.direct.clone(), flows);
     problem.sources = all_sources.clone();
     // 自动规划默认严格供给。
     problem.strict_source = true;
@@ -2332,6 +2407,8 @@ fn build_autoplan_problem(
 /// 自动规划**写回前**的候选过滤记录（随 SolveResult 的 report 返回）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AutoPlanReport {
+    /// Objective of the candidate solve, before support extraction.
+    pub objective: f64,
     pub planning_notices: Vec<String>,
     /// 另行保留的零负荷转换配置，不计作候选解非零变量。
     pub conversion_witnesses: usize,
@@ -2421,7 +2498,10 @@ fn factory_source_parts(
     Ok((implicit, explicit))
 }
 
-pub(crate) fn factory_source_prices(
+/// Unit prices of implicit and explicit sources in this factory. Explicit
+/// entries override natural supplies, including an explicit price of zero.
+/// Consumers must use the same catalog and factory as the solved snapshot.
+pub fn factory_source_prices(
     prototype: &PrototypeStore,
     factory: &FactoryDocument,
 ) -> Result<Flow, RuntimeError> {
@@ -2431,7 +2511,7 @@ pub(crate) fn factory_source_prices(
 }
 
 type FactoryProblem = (
-    SolverData<DualVar, ExpandedVarId>,
+    BalanceModel<DualVar, ExpandedVarId>,
     HashMap<ExpandedVarId, f64>,
     combustion::Routing<DualVar, ExpandedVarId>,
 );
@@ -2513,7 +2593,7 @@ pub(crate) fn build_enumerated_factory_problem(
     // 温度区间放宽、燃料子类型提升、filter 归并、定点温度互转（FluidHeat 平衡）。
     let targets = inputs::Targets::compile(target, &factory.target_expressions)?;
     add_conversion_flows(&mut flows, prototype, &targets.conversions, &all_sources);
-    let mut problem = SolverData::new_simple(targets.direct, flows);
+    let mut problem = BalanceModel::new_simple(targets.direct, flows);
     problem.sources = all_sources;
     problem.strict_source = factory.strict_source;
     problem.strict_sink = factory.strict_sink;
@@ -2529,7 +2609,7 @@ pub(crate) fn build_enumerated_factory_problem(
 }
 
 fn factory_result(
-    solution: SolverSolution<DualVar, ExpandedVarId>,
+    solution: ProductionSolution<DualVar, ExpandedVarId>,
     variable_costs: &HashMap<ExpandedVarId, f64>,
     project_id: ProjectId,
     factory_id: FactoryId,
@@ -2537,10 +2617,8 @@ fn factory_result(
     mut receipts: HashMap<MechanicId, Vec<FuelDraw>>,
 ) -> SolveResult {
     match solution {
-        SolverSolution::Solved {
+        ProductionSolution::Solved {
             prim,
-            prim_scale,
-            dual_scale,
             sum,
             cost,
             report,
@@ -2554,37 +2632,24 @@ fn factory_result(
                 cost,
                 mechanics: prim
                     .into_iter()
-                    .map(|(id, amount)| {
-                        let scale = prim_scale.get(&id).copied().unwrap_or(1.0);
-                        MechanicSolution {
-                            fuel_draws: id.mechanic().and_then(|m| receipts.remove(&m)),
-                            mechanic: id.mechanic().unwrap_or(MechanicId(u64::MAX)),
-                            amount,
-                            rate: amount / scale.max(1e-12),
-                            cost: match id {
-                                ExpandedVarId::Mechanic(_) => variable_costs[&id],
-                                ExpandedVarId::Conversion(_) => 0.0,
-                            },
-                            scale,
-                            is_virtual: id.mechanic().is_none(),
-                        }
+                    .map(|(id, amount)| MechanicSolution {
+                        fuel_draws: id.mechanic().and_then(|m| receipts.remove(&m)),
+                        mechanic: id.mechanic().unwrap_or(MechanicId(u64::MAX)),
+                        amount,
+                        cost: match id {
+                            ExpandedVarId::Mechanic(_) => variable_costs[&id],
+                            ExpandedVarId::Conversion(_) => 0.0,
+                        },
+                        is_virtual: id.mechanic().is_none(),
                     })
                     .collect(),
                 flows: sum
                     .into_iter()
-                    .map(|(flow, amount)| {
-                        let scale = dual_scale.get(&flow).copied().unwrap_or(1.0);
-                        FlowBalance {
-                            flow,
-                            amount,
-                            rate: amount / scale.max(1e-12),
-                            scale,
-                        }
-                    })
+                    .map(|(flow, amount)| FlowBalance { flow, amount })
                     .collect(),
             },
         },
-        SolverSolution::NotSolved {
+        ProductionSolution::NotSolved {
             no_provider,
             no_consumer,
             description,
@@ -3178,6 +3243,7 @@ mod tests {
             },
         };
         let report = crate::solve::AutoPlanReport {
+            objective: 8.0,
             planning_notices: vec!["notice".to_owned()],
             variables_before: 100,
             variables_after: 2,
@@ -4584,11 +4650,8 @@ mod tests {
             })
             .unwrap();
         let snapshot = runtime.solve_snapshot_inputs(project, factory).unwrap();
-        let accessibility = snapshot.resolve_accessibility();
         let mut updates = Vec::new();
-        let (mechanics, report) =
-            plan_auto_plan_with_progress(&snapshot, &accessibility, |update| updates.push(update))
-                .unwrap();
+        let (mechanics, report) = snapshot.plan(|update| updates.push(update)).unwrap();
         assert!(!mechanics.is_empty());
         assert_eq!(
             updates.iter().map(|u| u.stage).collect::<Vec<_>>(),
@@ -4619,7 +4682,6 @@ mod tests {
             .unwrap();
         let factory = first_factory(&runtime, project);
         let snapshot = runtime.solve_snapshot_inputs(project, factory).unwrap();
-        let access = snapshot.resolve_accessibility();
         let token = metatorio_solver::control::CancellationToken::default();
         token.cancel();
         token.scope(|| {
@@ -4628,9 +4690,7 @@ mod tests {
                 Err(RuntimeError::InvalidOperation("求解已取消，计算未完成"))
             ));
             assert!(matches!(
-                plan_auto_plan_with_progress(&snapshot, &access, |_| panic!(
-                    "cancelled planning must not start"
-                )),
+                snapshot.plan(|_| panic!("cancelled planning must not start")),
                 Err(RuntimeError::InvalidOperation("求解已取消，计算未完成"))
             ));
         });
@@ -4875,10 +4935,8 @@ mod tests {
         );
     }
 
-    /// 求解结果必须自带可比量 `rate` 与虚拟变量标记，agent 不必自己猜
-    /// `amount/scale` 语义、也不会把 `u64::MAX` 当成悬空机制 id。
     #[test]
-    fn solve_solution_exposes_rate_and_virtual_marker() {
+    fn solution_amounts_are_machine_counts_and_signed_flows_per_second() {
         let mut runtime = load_runtime();
         let project = new_project(&mut runtime);
         runtime
@@ -4931,10 +4989,9 @@ mod tests {
         };
         assert!(!mechanics.is_empty());
         for solution in mechanics {
-            assert!(
-                (solution.rate - solution.amount / solution.scale.max(1e-12)).abs() < 1e-12,
-                "rate 应等于 amount/scale：{solution:?}"
-            );
+            assert!(solution.amount.is_finite());
+            let wire = serde_json::to_value(solution).unwrap();
+            assert!(wire.get("rate").is_none() && wire.get("scale").is_none());
             assert_eq!(solution.is_virtual, solution.mechanic.0 == u64::MAX);
             assert!(
                 serde_json::to_value(solution)
@@ -4947,11 +5004,15 @@ mod tests {
             mechanics.iter().any(|solution| !solution.is_virtual),
             "应有真实机制变量"
         );
-        for balance in flows {
-            assert!(
-                (balance.rate - balance.amount / balance.scale.max(1e-12)).abs() < 1e-12,
-                "flow rate 应等于 amount/scale：{balance:?}"
-            );
+        // Half-speed machine, half-second recipe, two plates per gear.
+        let gear = mechanics.iter().find(|m| m.mechanic == mechanic).unwrap();
+        assert!((gear.amount - 1.).abs() < 1e-7);
+        for (item, expected) in [("iron-gear-wheel", 1.), ("iron-plate", -2.)] {
+            let key = DualVar::Item(IdWithQuality::new(item, "normal"));
+            let balance = flows.iter().find(|f| f.flow == key).unwrap();
+            assert!((balance.amount - expected).abs() < 1e-7);
+            let wire = serde_json::to_value(balance).unwrap();
+            assert!(wire.get("rate").is_none() && wire.get("scale").is_none());
         }
     }
 

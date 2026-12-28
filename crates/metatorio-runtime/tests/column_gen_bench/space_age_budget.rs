@@ -1,14 +1,12 @@
 //! Two independent binding limits in the full Space Age catalog.
+use super::PlanMode;
 use std::time::Instant;
 
 use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, LocatedMechanic, Location, Mechanic};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     AppDocument, LpSolver, ProjectId, Runtime, UniverseId, UniverseSolveResult,
-    UniverseSolveStatus,
-    analysis::AnalysisScope,
-    auto_plan::{with_default_planner, with_full_enumeration},
-    solve::plan_universe_with_progress,
+    UniverseSolveStatus, analysis::AnalysisScope,
 };
 use serde_json::json;
 
@@ -206,20 +204,22 @@ fn verify(rt: &Runtime, result: &UniverseSolveResult, n_caps: usize) -> f64 {
 
 // Same prepare/plan/publish/solve sequence as Runtime::auto_plan_universe.
 // Keep the pre-publication report to separate master columns from writeback LP variables.
-fn timed(store: &PrototypeStore, physical: bool) -> (f64, usize) {
+fn timed(store: &PrototypeStore, mode: PlanMode) -> (f64, usize) {
+    let physical = mode == PlanMode::Physical;
     let label = if physical { "full" } else { "default" };
     let mut rt = installed(store, document(2));
+    mode.install(&mut rt);
     let start = Instant::now();
     let snapshot = rt.universe_task(P, U).unwrap().resolve().unwrap();
-    let access = snapshot.resolve_accessibility();
     let prepared = start.elapsed();
     let mut matrices = vec![];
-    let (rows, report) = plan_universe_with_progress(&snapshot, &access, |e| {
-        if let (Some(cols), Some(constraints)) = (e.variables, e.constraints) {
-            matrices.push((cols, constraints));
-        }
-    })
-    .unwrap();
+    let (rows, report) = snapshot
+        .plan(|e| {
+            if let (Some(cols), Some(constraints)) = (e.variables, e.constraints) {
+                matrices.push((cols, constraints));
+            }
+        })
+        .unwrap();
     let planned = start.elapsed();
     assert_eq!(report.solver, LpSolver::Highs);
     assert_eq!(report.candidates_used, 3);
@@ -294,7 +294,7 @@ fn compare_plans() {
     for n_caps in 0..=2 {
         let mut rt = installed(&store, document(n_caps));
         let t = Instant::now();
-        let plan = with_default_planner(|| rt.auto_plan_universe(P, U)).unwrap();
+        let plan = rt.auto_plan_universe(P, U).unwrap();
         let elapsed = t.elapsed();
         assert!(
             plan.report.planning_notices.is_empty(),
@@ -323,12 +323,16 @@ fn compare_plans() {
     let mut preserve = document(0);
     preserve.projects[0].planning.preserve_existing_mechanics = true;
     let mut rt = installed(&store, preserve);
-    let plan = with_default_planner(|| rt.auto_plan_universe(P, U)).unwrap();
+    let plan = rt.auto_plan_universe(P, U).unwrap();
     verify(&rt, &plan, 0);
     assert_eq!(plan.report.candidates_used, 3);
-    let (full, full_cols) = with_full_enumeration(|| timed(&store, true));
-    let (cg, cg_cols) = with_default_planner(|| timed(&store, false));
+    let (full, full_cols) = timed(&store, PlanMode::Physical);
+    let (cg, cg_cols) = timed(&store, PlanMode::Optimized);
     near(full, cg);
     near(cg, previous);
     assert!(cg_cols < full_cols);
+    pricing::compare(&store, full);
 }
+
+#[path = "space_age_budget/pricing.rs"]
+mod pricing;

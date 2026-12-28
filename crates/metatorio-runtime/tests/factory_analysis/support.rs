@@ -336,21 +336,12 @@ fn unused_remote_cards_can_be_removed_without_invalidating_natural_supply_budget
     }
 }
 
-// Use the same backend for both runs, even under a process-wide reference
-// flag. The default planner prices eligible models. Budgeted universes run
-// the complete LP with the usual exact compression where applicable.
-#[cfg(feature = "highs")]
-fn both_planners(check: impl Fn()) {
-    metatorio_runtime::auto_plan::with_default_planner(&check);
-    metatorio_runtime::auto_plan::with_full_enumeration(check);
-}
-
 #[cfg(feature = "highs")]
 #[test]
 fn automatic_plans_preserve_only_a_needed_zero_load_temperature_witness() {
     // 500 -> 165 releases heat. 165 can then satisfy [120,200]. Removing the
     // unused recipe that observes 165 breaks this path in the compact LP.
-    both_planners(|| {
+    for mode in [PlanMode::Optimized, PlanMode::Physical] {
         for budgeted in [false, true] {
             for existing in [false, true] {
                 let mut rt = setup(LpSolver::Highs, existing, true, |p| {
@@ -374,6 +365,7 @@ fn automatic_plans_preserve_only_a_needed_zero_load_temperature_witness() {
                         });
                     }
                 });
+                mode.install(&mut rt);
                 let before = rt.state().read_snapshot();
                 let f = rt.auto_plan(PROJECT, FACTORY).unwrap();
                 let SolveStatus::Solved {
@@ -419,13 +411,13 @@ fn automatic_plans_preserve_only_a_needed_zero_load_temperature_witness() {
                 ));
             }
         }
-    });
+    }
 }
 
 #[cfg(feature = "highs")]
 #[test]
 fn disabled_factory_candidate_is_not_resurrected_to_supply_a_temperature() {
-    both_planners(|| {
+    for mode in [PlanMode::Optimized, PlanMode::Physical] {
         for budgeted in [false, true] {
             let mut rt = setup(LpSolver::Highs, true, true, |p| {
                 p.factories[0].mechanics.push(MechanicEntry {
@@ -437,30 +429,32 @@ fn disabled_factory_candidate_is_not_resurrected_to_supply_a_temperature() {
                     p.factories[0].budgets = vec![budget(Indicator::Machines)];
                 }
             });
+            mode.install(&mut rt);
             let before = rt.state().read_snapshot();
             let revision = rt.state().revision;
             assert!(rt.auto_plan(PROJECT, FACTORY).is_err());
             assert_untouched(&rt, &before);
             assert_eq!(rt.state().revision, revision);
         }
-    });
+    }
 }
 
 #[cfg(feature = "highs")]
 #[test]
 fn a_target_already_naming_its_grade_needs_no_temperature_witness() {
-    both_planners(|| {
+    for mode in [PlanMode::Optimized, PlanMode::Physical] {
         let mut rt = setup(LpSolver::Highs, false, true, |p| {
             p.factories[0].targets[1].flow = DualVar::Fluid {
                 name: "steam".into(),
                 temperature: [165, 165],
             };
         });
+        mode.install(&mut rt);
         let f = rt.auto_plan(PROJECT, FACTORY).unwrap();
         assert!(matches!(f.status, SolveStatus::Solved { .. }));
         assert_eq!(f.report.conversion_witnesses, None);
         assert_eq!(ordinary(&rt.state().read_snapshot()).len(), 1);
-    });
+    }
 }
 
 #[cfg(feature = "highs")]
@@ -558,7 +552,7 @@ fn measuring_a_supply_never_unlocks_a_planet_or_creates_a_nonexistent_source() {
 #[cfg(feature = "highs")]
 #[test]
 fn a_temperature_witness_must_be_eligible_at_the_same_location() {
-    both_planners(|| {
+    for mode in [PlanMode::Optimized, PlanMode::Physical] {
         for budgeted in [true, false] {
             let mut rt = setup(LpSolver::Highs, false, true, |p| {
                 let u = &mut p.universes[0];
@@ -570,19 +564,20 @@ fn a_temperature_witness_must_be_eligible_at_the_same_location() {
                     u.budgets = vec![budget(resource_metric(false))];
                 }
             });
+            mode.install(&mut rt);
             let before = rt.state().read_snapshot();
             let revision = rt.state().revision;
             assert!(rt.auto_plan_universe(PROJECT, UNIVERSE).is_err());
             assert_eq!(rt.state().revision, revision);
             assert_untouched(&rt, &before);
         }
-    });
+    }
 }
 
 #[cfg(feature = "highs")]
 #[test]
 fn strict_sink_cooling_keeps_the_released_heat_and_the_temperature_witness() {
-    both_planners(|| {
+    for mode in [PlanMode::Optimized, PlanMode::Physical] {
         let mut rt = setup(LpSolver::Highs, false, true, |p| {
             let heat = DualVar::FluidHeat {
                 filter: "steam".into(),
@@ -601,6 +596,7 @@ fn strict_sink_cooling_keeps_the_released_heat_and_the_temperature_witness() {
                 amount: released,
             });
         });
+        mode.install(&mut rt);
         let f = rt.auto_plan(PROJECT, FACTORY).unwrap();
         let SolveStatus::Solved { cost, flows, .. } = f.status else {
             panic!("{f:?}")
@@ -623,7 +619,7 @@ fn strict_sink_cooling_keeps_the_released_heat_and_the_temperature_witness() {
             .unwrap();
         close(heat.amount, 67000.);
         assert_eq!(u.report.conversion_witnesses, Some(1));
-    });
+    }
 }
 
 #[cfg(feature = "highs")]

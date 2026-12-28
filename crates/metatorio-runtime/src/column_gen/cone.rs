@@ -10,7 +10,8 @@ use std::collections::VecDeque;
 
 use metatorio_core::{Context, DualVar, LocatedDualVar, Location};
 use metatorio_data::store::PrototypeStore;
-use metatorio_solver::{AIndexMap, AIndexSet, ItemIdent, SolverData};
+use metatorio_production::BalanceModel;
+use metatorio_solver::{AIndexMap, AIndexSet, IndexKey};
 
 use super::pricing::{PricingGroup, pricing_group_io};
 use super::{LocationPricing, TransportPricingPool};
@@ -18,7 +19,7 @@ use crate::solve::ExpandedVarId;
 use crate::universe::UniverseVarId;
 
 pub(super) fn prune_single_factory_backward_cone(
-    problem: &mut SolverData<DualVar, ExpandedVarId>,
+    problem: &mut BalanceModel<DualVar, ExpandedVarId>,
     groups: &mut Vec<PricingGroup>,
     ctx: &Context,
 ) -> Option<AIndexSet<DualVar>> {
@@ -30,7 +31,7 @@ pub(super) fn prune_single_factory_backward_cone(
 }
 
 pub(super) fn prune_universe_backward_cone(
-    problem: &mut SolverData<LocatedDualVar, UniverseVarId>,
+    problem: &mut BalanceModel<LocatedDualVar, UniverseVarId>,
     locations: &mut [LocationPricing],
     transport: &TransportPricingPool,
     store: &PrototypeStore,
@@ -107,8 +108,8 @@ pub(super) fn prune_universe_backward_cone(
 /// The iterator preserves the order of the supplied pricing groups.
 /// `extra_inputs` also tells us if a separately priced route can touch
 /// the row. Call only without side constraints (including supply budgets).
-fn prune<I: ItemIdent, R: ItemIdent, O: IntoIterator<Item = I>>(
-    problem: &mut SolverData<I, R>,
+fn prune<I: IndexKey, R: IndexKey, O: IntoIterator<Item = I>>(
+    problem: &mut BalanceModel<I, R>,
     groups: impl Iterator<Item = (Vec<I>, O)>,
     extra_inputs: impl Fn(&I, bool, &mut dyn FnMut(I)) -> bool,
 ) -> Option<(AIndexSet<I>, std::vec::IntoIter<bool>)> {
@@ -253,7 +254,7 @@ mod tests {
             "isolated", "seed", "consumed", "produced", "route", "shared", "negative", "paid",
             "sink", "weighted",
         ];
-        let mut p = SolverData::new_simple(
+        let mut p = BalanceModel::new_simple(
             keys.map(|k| (k, 1e12)).into_iter().collect(),
             [(1u8, ([("seed", -1.)].into_iter().collect(), 1.))]
                 .into_iter()

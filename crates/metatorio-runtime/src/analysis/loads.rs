@@ -8,7 +8,8 @@ use crate::solve::combustion::{MW, adjusted_emissions, electric_emissions, emiss
 use crate::{FactoryDocument, MechanicId, MechanicSolution, SolveStatus};
 use metatorio_core::{Context, DualVar, Flow, IdWithQuality, Mechanic, expand::expand};
 use metatorio_data::{ItemComponent, store::PrototypeStore};
-use metatorio_solver::{CompensatedSum, FlowSpec};
+use metatorio_production::FlowSpec;
+use metatorio_solver::CompensatedSum;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 

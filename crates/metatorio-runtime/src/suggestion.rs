@@ -1,20 +1,54 @@
-//! 供需编辑器的目录级建议。按目录品质序列匹配物品端口，未核对工厂品质上限、
-//! 设备、科技、地表条件或品质加成。
+//! 供需编辑器的目录级建议。核对品质、燃料类别和温度端口，未核对工厂品质上限、
+//! 配方所用机器、科技、地表条件或最终供需平衡。
 
 use crate::{MechanicAction as Field, MechanicKind as Kind};
 use metatorio_core::{
     Context, DualVar, IdWithQuality,
-    expand::{recipe_ingredient_quality, recipe_output_quality},
+    expand::{item_fuel_supply, recipe_ingredient_quality, recipe_output_quality},
 };
 use metatorio_data::{
-    EntityComponent, FusionGeneratorComponent, FusionReactorComponent, ItemComponent,
-    RecipeComponent,
+    EntityComponent, ItemComponent, RecipeComponent,
     store::{PrototypeGroup, PrototypeStore},
     types::{Ingredient, Product},
 };
 use serde::Serialize;
 
-/// 目录中的候选机制。仅按名称匹配的物品建议在 note 中说明。
+mod ports;
+
+#[cfg(test)]
+mod port_tests;
+
+pub struct Recommendations;
+
+impl metatorio_games::Capability for Recommendations {
+    const GAME: &'static str = crate::factorio::ID;
+    const ID: &'static str = "recommend";
+    type Provider =
+        dyn Fn(&PrototypeStore, DualVar) -> Result<Vec<Suggestion>, String> + Send + Sync;
+}
+
+pub(crate) fn install_services(app: &mut ecs_app::App) {
+    use metatorio_games::Service;
+    app.provide::<Service>(Service::new::<Recommendations>(
+        "供需推荐",
+        "按指定目录中的流查找生产和消耗机制，不修改工厂",
+    ));
+}
+
+pub(crate) fn install_providers(app: &mut ecs_app::App) {
+    use metatorio_games::Provider;
+    app.provide::<Provider>(
+        Provider::new::<Recommendations>(
+            "catalog",
+            "原型端口",
+            "按物品品质和流体端口筛选目录候选，不判断工厂可达性",
+            std::sync::Arc::new(|store, flow| Ok(suggest_for_flow(store, flow))),
+        )
+        .preferred(),
+    );
+}
+
+/// 目录中的候选机制。仅按名称匹配或需要额外编辑、降温时在 note 中说明。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct Suggestion {
@@ -30,88 +64,32 @@ pub struct Suggestion {
 
 /// 生成编辑器的供需建议。自动规划按可达性、地点和配置独立枚举。
 ///
-/// 对物品/流体同时收集：
-/// - producer：产出该流的配方 / 产出矿点
-/// - consumer：把该流作为原料的配方
-///
-/// 其余能量类流沿用旧逻辑（只列生产者）。
+/// 物品和流体按两侧端口分别收集，能量只列生产者。
 pub fn suggest_for_flow(store: &PrototypeStore, flow: DualVar) -> Vec<Suggestion> {
     let mut out = Vec::new();
-    let mut push = |kind, name: &str, role: &str, field: fn(&str) -> Field| {
+    let mut push_item = |kind, name: &str| {
         out.push(Suggestion {
             kind,
-            initial: field(name),
+            initial: Field::SetItem(name.into()),
             name: name.to_string(),
-            role: role.to_string(),
+            role: "producer".into(),
             note: None,
         });
     };
-    let set_machine = |name: &str| Field::SetMachine(name.into());
-    let set_recipe = |name: &str| Field::SetRecipe(name.into());
-    let set_item = |name: &str| Field::SetItem(name.into());
     match flow {
-        DualVar::VirtualScience(name) => push(Kind::VirtualScience, &name, "producer", set_item),
+        DualVar::VirtualScience(name) => push_item(Kind::VirtualScience, &name),
         DualVar::Item(item) => return item_suggestions(store, &item),
-        DualVar::Fluid { name, .. } => {
-            for record in store.group(PrototypeGroup::Entity) {
-                if let Some(r) = record.component::<FusionReactorComponent>() {
-                    if r.output_fluid_box.filter.as_deref() == Some(name.as_str()) {
-                        push(Kind::FusionReactor, &record.name, "producer", set_machine);
-                    }
-                    if r.input_fluid_box.filter.as_deref() == Some(name.as_str()) {
-                        push(Kind::FusionReactor, &record.name, "consumer", set_machine);
-                    }
-                }
-                if let Some(g) = record.component::<FusionGeneratorComponent>() {
-                    if g.output_fluid_box.filter.as_deref() == Some(name.as_str()) {
-                        push(Kind::FusionGenerator, &record.name, "producer", set_machine);
-                    }
-                    if g.input_fluid_box.filter.as_deref() == Some(name.as_str()) {
-                        push(Kind::FusionGenerator, &record.name, "consumer", set_machine);
-                    }
-                }
-            }
-            for record in store.group(PrototypeGroup::Recipe) {
-                let Some(recipe) = record.component::<RecipeComponent>() else {
-                    continue;
-                };
-                if recipe
-                    .results
-                    .iter()
-                    .any(|product| matches!(product, Product::Fluid(p) if p.name == *name))
-                {
-                    push(Kind::Recipe, &record.name, "producer", set_recipe);
-                }
-                if recipe
-                    .ingredients
-                    .iter()
-                    .any(|ingredient| matches!(ingredient, Ingredient::Fluid(p) if p.name == *name))
-                {
-                    push(Kind::Recipe, &record.name, "consumer", set_recipe);
-                }
-            }
-        }
-        DualVar::Electricity => {
-            for record in store.group(PrototypeGroup::Entity) {
-                if record.has("FusionGeneratorComponent") {
-                    push(Kind::FusionGenerator, &record.name, "producer", set_machine);
-                }
-                if record.has("GeneratorComponent") || record.has("BurnerGeneratorComponent") {
-                    push(Kind::Generator, &record.name, "producer", set_machine);
-                }
-            }
-        }
-        DualVar::ItemFuel { category, .. } | DualVar::ItemFuelSupply { category, .. } => {
+        DualVar::Fluid { .. } | DualVar::Electricity => return ports::suggest(store, &flow),
+        DualVar::ItemFuel { .. } | DualVar::ItemFuelSupply { .. } => {
             for record in store.group(PrototypeGroup::Item) {
-                let Some(item) = record.component::<ItemComponent>() else {
-                    continue;
-                };
-                if item.fuel_value().amount > 0.0
-                    && category
-                        .iter()
-                        .any(|candidate| item.fuel_categories.contains(candidate))
+                // Supply rows have exact identities. Only a burner demand
+                // can be matched through the one-way compatibility link.
+                if let Some((supply, _)) = record
+                    .component::<ItemComponent>()
+                    .and_then(item_fuel_supply)
+                    && (supply == flow || supply.supplies_burner(&flow))
                 {
-                    push(Kind::ItemFuel, &record.name, "producer", set_item);
+                    push_item(Kind::ItemFuel, &record.name);
                 }
             }
         }

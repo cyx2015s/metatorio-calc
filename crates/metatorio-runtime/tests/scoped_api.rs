@@ -1,5 +1,11 @@
 //! Public tools can pass either the whole project or a detached draft.
 //! Their answer must match the same settings read through Runtime.
+#[cfg(feature = "highs")]
+#[path = "support/planner.rs"]
+mod planner;
+#[cfg(feature = "highs")]
+use planner::PlanMode;
+
 use metatorio_core::{Accessibility, DualVar, IdWithQuality, LocatedMechanic, Mechanic};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
@@ -198,11 +204,7 @@ fn public_column_generation_resolves_reachability_only_when_inputs_change() {
 #[cfg(feature = "highs")]
 #[test]
 fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
-    use metatorio_runtime::{
-        auto_plan::{with_default_planner, with_full_enumeration},
-        column_gen::solve_universe_autoplan_column_gen,
-        solve::plan_universe_with_progress,
-    };
+    use metatorio_runtime::column_gen::solve_universe_autoplan_column_gen;
 
     let mut runtime = setup_with(|dump, raw| {
         raw["projects"][0]["settings"] = json!({"all_accessible": true});
@@ -212,6 +214,9 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
         });
     });
     let project = runtime.state().export_project(P).unwrap();
+    PlanMode::Physical.install(&mut runtime);
+    let mut physical = runtime.universe_snapshot_inputs(P, U).unwrap();
+    PlanMode::Optimized.install(&mut runtime);
     let mut snap = runtime.universe_snapshot_inputs(P, U).unwrap();
     let access = snap.resolve_accessibility();
     assert_eq!(
@@ -231,18 +236,15 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
     // The original 1 second cycle produces two units (+100%). An alternate
     // machine at 0.4 seconds per unit beats its cost of 0.5 per unit.
     assert_eq!(load(runtime.solve_universe(P, U).unwrap()), 0.5);
-    let check = |snapshot: &metatorio_runtime::solve::UniverseSnapshot| {
-        let plan = || {
-            plan_universe_with_progress(snapshot, &access, |_| {})
-                .unwrap()
-                .0
-        };
-        let priced = with_default_planner(plan);
-        let physical = with_full_enumeration(plan);
+    let check = |priced: &metatorio_runtime::solve::UniverseSnapshot,
+                 physical: &metatorio_runtime::solve::UniverseSnapshot| {
+        let priced = priced.plan(|_| {}).unwrap().0;
+        let physical = physical.plan(|_| {}).unwrap().0;
         assert_eq!(recipe(&physical), "alternate");
         assert_eq!(priced, physical);
     };
-    check(&snap);
+    assert!(runtime.universe_document_matches(&snap));
+    check(&snap, &physical);
 
     // Editing the raw table inside a detached snapshot does not change
     // its captured settings. It invalidates publication to the live World.
@@ -250,8 +252,9 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
         {"field":"recipe_productivity","value":[{"recipe":"part","productivity":3.0}]}
     ]))
     .unwrap();
+    physical.universe_doc.overrides = snap.universe_doc.overrides.clone();
     assert!(!runtime.universe_document_matches(&snap));
-    check(&snap);
+    check(&snap, &physical);
     assert_eq!(load(snap.solve_with(&access).unwrap()), 0.5);
     let part = DualVar::Item(IdWithQuality::from("part"));
     let preview = snap.preview();
@@ -286,7 +289,7 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
         0.25
     );
 
-    let committed = with_default_planner(|| runtime.auto_plan_universe(P, U)).unwrap();
+    let committed = runtime.auto_plan_universe(P, U).unwrap();
     assert!((load(committed) - 0.4).abs() < 1e-8);
 }
 

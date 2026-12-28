@@ -145,6 +145,8 @@ pub fn allowed_fuels(
     })
 }
 
+mod editing;
+pub use editing::{EditorFacts, fluid_temperature_range};
 pub use metatorio_core::modules::effective_module_slots;
 
 /// 有效产出概率 = 独立概率 × 共享概率区间宽（与 egui normalized_output 一致）。

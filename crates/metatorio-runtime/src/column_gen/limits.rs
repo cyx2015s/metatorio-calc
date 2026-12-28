@@ -2,15 +2,14 @@
 //! recipe or mining operation, machine and qualities. Neither modules nor beacons can
 //! change those identities. Supply is priced on the original source column.
 
-use super::{Activity, PricingGroup, SolverData};
+use super::{Activity, BalanceModel, PricingGroup};
 use crate::analysis::{
     Budget, Indicator, Measure,
     metrics::{Evaluator, Key, Origin},
 };
 use metatorio_core::Location;
-use metatorio_solver::{
-    CompensatedSum, Flow, ItemIdent, analysis::metric_scale, column_gen::SideRow,
-};
+use metatorio_production::{analysis::metric_scale, column_gen::SideRow};
+use metatorio_solver::{CompensatedSum, IndexKey, Sparse as Flow};
 
 /// Anything depending on the actual flows, soft slacks or the objective
 /// still goes through full enumeration and the ordinary analysis compiler.
@@ -52,9 +51,9 @@ pub(super) struct GroupRows {
 impl GroupRows {
     /// Seed columns use the analysis evaluator. Pending columns are bound
     /// once per family, in the same order as their pricing groups.
-    pub fn compile<'a, K: Key, V: ItemIdent + Copy>(
+    pub fn compile<'a, K: Key, V: IndexKey + Copy>(
         budgets: &[Budget],
-        seed: &SolverData<K, V>,
+        seed: &BalanceModel<K, V>,
         origin: impl Fn(&V) -> Result<Option<Origin<'a>>, String>,
         groups: impl Iterator<Item = (Option<&'a Location>, &'a PricingGroup)> + Clone,
     ) -> Result<(Vec<SideRow<K, V>>, Self), String> {

@@ -75,8 +75,9 @@ fn scripted_beacon_changes_the_machine_shortlist_without_using_a_slot() {
                 flow: DualVar::Electricity,
                 penalty: 0.,
             }];
-            let run = || {
+            for mode in [PlanMode::Physical, PlanMode::Optimized] {
                 let mut rt = Runtime::from_document(doc.clone()).unwrap();
+                mode.install(&mut rt);
                 rt.install_context("bench".into(), store.clone());
                 let project = ProjectId(1);
                 let factory = FactoryId(2);
@@ -110,9 +111,7 @@ fn scripted_beacon_changes_the_machine_shortlist_without_using_a_slot() {
                                 && cfg.beacons.is_empty()
                         })
                 }));
-            };
-            with_full_enumeration(run);
-            run();
+            }
         }
     });
 }
@@ -194,8 +193,9 @@ fn script_only_module_inside_a_buildable_tower_cannot_poison_the_full_model() {
             if valid_alternative {
                 plans.push(tower_plan("ordinary"));
             }
-            let run = || {
+            for mode in [PlanMode::Physical, PlanMode::Optimized] {
                 let mut rt = stored_plans(plans.clone());
+                mode.install(&mut rt);
                 let factory = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
                 let universe = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
                 let SolveStatus::Solved { cost, .. } = factory.status else {
@@ -222,9 +222,7 @@ fn script_only_module_inside_a_buildable_tower_cannot_poison_the_full_model() {
                         .unwrap(),
                     &plans
                 );
-            };
-            with_full_enumeration(run);
-            run();
+            }
         }
     });
 }
@@ -241,12 +239,13 @@ fn incomplete_tower_presets_never_turn_into_partial_or_downgraded_candidates() {
         let mut unknown_grade = tower_plan("ordinary");
         unknown_grade.module_config.beacons[0].modules[0].0.quality = "absent-grade".into();
 
-        let run = || {
+        for mode in [PlanMode::Physical, PlanMode::Optimized] {
             let mut rt = stored_plans(vec![
                 missing.clone(),
                 wrong_slot.clone(),
                 unknown_grade.clone(),
             ]);
+            mode.install(&mut rt);
             let p = ProjectId(1);
             let f = FactoryId(2);
             let planned = rt.auto_plan(p, f).unwrap();
@@ -283,9 +282,7 @@ fn incomplete_tower_presets_never_turn_into_partial_or_downgraded_candidates() {
             ] {
                 assert_eq!(list.planning_notices, expected);
             }
-        };
-        with_full_enumeration(run);
-        run();
+        }
     });
 }
 
@@ -320,7 +317,7 @@ fn explicit_module_locks_apply_to_new_slots_and_complete_towers_only() {
 
         // Neither module has a producer in this isolated line. As with Py
         // stock, explicit equipment is still usable until the item is locked.
-        let run = || {
+        for mode in [PlanMode::Physical, PlanMode::Optimized] {
             for (lock, bypass, expected, count) in [
                 (false, false, 1.25 / 3., 9),
                 (true, false, 1.25 / 2., 4),
@@ -336,6 +333,7 @@ fn explicit_module_locks_apply_to_new_slots_and_complete_towers_only() {
                     });
                 }
                 let mut rt = Runtime::from_document(input).unwrap();
+                mode.install(&mut rt);
                 rt.install_context("bench".into(), store.clone());
                 let snap = rt.solve_snapshot_inputs(p, f).unwrap();
                 assert_eq!(
@@ -386,8 +384,6 @@ fn explicit_module_locks_apply_to_new_slots_and_complete_towers_only() {
                     assert_eq!(prices.recipes.len(), rows);
                 }
             }
-        };
-        with_full_enumeration(run);
-        run();
+        }
     });
 }

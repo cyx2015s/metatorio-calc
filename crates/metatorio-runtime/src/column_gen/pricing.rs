@@ -5,7 +5,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use rayon::prelude::*;
+mod providers;
+pub(super) use providers::price_using;
+pub use providers::{Algorithm, Decision, Expanded, Fast, Offer, Pricing, Proposal, Round, Scan};
 
 use metatorio_core::expand::{
     RecipeProduct, RecipeTerms, instance_cost, mechanic_heating, mining_effects, quality_count,
@@ -23,7 +25,9 @@ use metatorio_solver::{AIndexMap, AIndexSet, control};
 mod loadouts;
 use crate::auto_plan::families::effects::exclusions;
 use crate::auto_plan::families::{Activity, Load, Operation, Slots, Unranked, visit_families};
-use crate::auto_plan::{EnumerateOptions, fluids::LocalInputs, prepare_candidates, quality_name};
+#[cfg(test)]
+use crate::auto_plan::fluids::LocalInputs;
+use crate::auto_plan::{EnumerateOptions, candidates::Source, prepare_candidates, quality_name};
 pub(super) use loadouts::EffectCache;
 use loadouts::Replay;
 
@@ -343,13 +347,13 @@ pub(super) fn enumerate_cached(
     ctx: &Context,
     options: &EnumerateOptions,
     accessibility: &Accessibility,
-    inputs: LocalInputs<'_>,
+    source: Source<'_>,
     cache: &mut EffectCache,
     price_emissions: bool,
 ) -> SeedSet {
     let mut probe = crate::auto_plan::Enumeration::for_solve();
     let (environment, mut seeds, mut local) =
-        prepare_candidates(store, ctx, options, Some(accessibility), &mut probe, inputs);
+        prepare_candidates(store, ctx, options, Some(accessibility), &mut probe, source);
     let mut groups = Vec::new();
     let mut recipe_seed_links = Vec::new();
     let mut conversion_keys = HashSet::new();
@@ -1016,6 +1020,7 @@ fn scan_prices(
     }
 }
 
+#[cfg(test)]
 pub(super) fn price_all_groups(
     groups: &[PricingGroup],
     ctx: &Context,
@@ -1024,46 +1029,15 @@ pub(super) fn price_all_groups(
     phase1_zero_cost: bool,
     adjustments: &[f64],
 ) -> Result<Vec<(usize, usize, f64)>, String> {
-    if !adjustments.is_empty() && adjustments.len() != groups.len() {
-        return Err("预算价格与候选组不匹配".into());
-    }
-    let prices = Prices::new(ctx, costs, duals, phase1_zero_cost);
-    let nonfinite = std::sync::atomic::AtomicBool::new(false);
-    // 组间独立定价，按原枚举顺序收集，让并行调度不影响加列顺序。
-    let winners = groups
-        .par_iter()
-        .with_min_len(64)
-        .enumerate()
-        .filter_map(|(idx, group)| {
-            let mut hit: Option<(usize, f64)> = None;
-            // Include the side-row price *before* the fast rejection of a
-            // group with no valuable outputs. A lower bound can require it.
-            let adjustment = adjustments.get(idx).copied().unwrap_or_default();
-            scan_prices(
-                group,
-                &prices,
-                adjustment,
-                |candidate, rc, scale, base_cost| {
-                    if !rc.is_finite() || !scale.is_finite() {
-                        nonfinite.store(true, std::sync::atomic::Ordering::Relaxed);
-                        return;
-                    }
-                    if super::improves(rc, base_cost) {
-                        let normalized = rc / scale;
-                        if hit.is_none_or(|(_, best)| normalized < best) {
-                            hit = Some((candidate, normalized));
-                        }
-                    }
-                },
-            );
-            hit.map(|(combo, rc)| (idx, combo, rc))
-        })
-        .collect();
-    crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
-    if nonfinite.into_inner() {
-        return Err("候选检验数溢出".into());
-    }
-    Ok(winners)
+    price_using(
+        &Fast,
+        groups,
+        ctx,
+        costs,
+        duals,
+        phase1_zero_cost,
+        adjustments,
+    )
 }
 
 #[cfg(test)]

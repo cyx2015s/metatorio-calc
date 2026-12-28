@@ -21,13 +21,13 @@ pub(crate) enum Operation<'a> {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum Activity {
+pub enum Activity {
     Recipe(IdWithQuality),
     Mining(String),
 }
 
 impl Activity {
-    pub fn materialize(
+    pub(crate) fn materialize(
         self,
         machine: IdWithQuality,
         module_config: ModuleConfig,
@@ -218,11 +218,23 @@ pub(crate) fn visit_families(
         } else {
             1
         };
+        // A provider need not see inaccessible recipes. Preserve the count
+        // of locked recipes that have at least one usable crafter.
+        if accessibility.is_some_and(|a| !recipe_available(a, record, recipe)) {
+            if crafters
+                .iter()
+                .any(|r| r.candidate_for_recipe(&record.name, recipe).is_some())
+            {
+                skipped += 1;
+            }
+            continue;
+        }
         let (machines, mut omitted) = pick_machines(
+            ctx,
+            record,
+            options,
+            environment,
             crafters.iter().copied(),
-            &environment.machine_preferences,
-            options.alternative_count,
-            &major_quality,
             |r| r.candidate_for_recipe(&record.name, recipe).is_some(),
             |r| {
                 r.component::<CraftingMachineComponent>()
@@ -244,13 +256,6 @@ pub(crate) fn visit_families(
                     .unwrap_or(0.)
             },
         );
-        if machines.is_empty() {
-            continue;
-        }
-        if accessibility.is_some_and(|a| !recipe_available(a, record, recipe)) {
-            skipped += 1;
-            continue;
-        }
         for id in machines {
             if let Some(machine) = store
                 .entity(&id.id)
@@ -282,10 +287,11 @@ pub(crate) fn visit_families(
             continue;
         };
         let (machines, mut omitted) = pick_machines(
+            ctx,
+            record,
+            options,
+            environment,
             store.group(PrototypeGroup::Entity),
-            &environment.machine_preferences,
-            options.alternative_count,
-            &major_quality,
             |r| {
                 r.component::<MiningDrillComponent>()
                     .is_some_and(|m| m.supports_resource(resource) == Some(true))

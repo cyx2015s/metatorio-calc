@@ -1,6 +1,5 @@
 //! Cooling releases usable heat even when no explicit heat extractor survives.
 use super::*;
-use metatorio_runtime::auto_plan::{with_default_planner, with_full_enumeration};
 
 const RELEASED: f64 = (500. - 165.) * 200.;
 
@@ -130,7 +129,7 @@ fn different_fluids_merge_only_once_and_only_at_their_own_site() {
 
 #[test]
 fn both_planners_replay_cooling_without_retaining_idle_heat_extractors() {
-    let run = || {
+    for mode in [PlanMode::Optimized, PlanMode::Physical] {
         for strict in [false, true] {
             let mut p = energy_project(
                 fluid("steam", 500),
@@ -144,6 +143,7 @@ fn both_planners_replay_cooling_without_retaining_idle_heat_extractors() {
             p.factories[0].external_inputs[0].penalty = 7.;
             p.universes[0].external_inputs[0].penalty = 7.;
             let mut rt = install(&dump(), p);
+            mode.install(&mut rt);
             let f = rt.auto_plan(P, F).unwrap();
             let u = rt.auto_plan_universe(P, U).unwrap();
             expect_cost(f.status, u.status, 7.);
@@ -156,7 +156,5 @@ fn both_planners_replay_cooling_without_retaining_idle_heat_extractors() {
                 7.,
             );
         }
-    };
-    with_default_planner(run);
-    with_full_enumeration(run);
+    }
 }

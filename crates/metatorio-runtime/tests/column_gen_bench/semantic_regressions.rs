@@ -100,8 +100,9 @@ fn model_project(target: DualVar, source: Option<(DualVar, f64)>) -> AppDocument
 
 fn check_writeback(doc: AppDocument, store: PrototypeStore, expected: f64) {
     column_generation_session(|| {
-        let run = || {
+        let run = |mode: PlanMode| {
             let mut rt = Runtime::from_document(doc.clone()).unwrap();
+            mode.install(&mut rt);
             rt.install_context("bench".into(), store.clone());
             let local = rt
                 .auto_plan(ProjectId(1), FactoryId(2))
@@ -117,8 +118,8 @@ fn check_writeback(doc: AppDocument, store: PrototypeStore, expected: f64) {
                     });
             [local, located]
         };
-        let full = with_full_enumeration(run);
-        let cg = run();
+        let full = run(PlanMode::Physical);
+        let cg = run(PlanMode::Optimized);
         assert!(
             full.iter().chain(&cg).all(|cost| cost
                 .as_ref()
@@ -492,8 +493,9 @@ fn large_module_catalogue_is_complete_in_both_scopes_and_queries() {
 
     column_generation_session(|| {
         let (doc, store) = six_modules(7);
-        let run = || {
+        for mode in [PlanMode::Physical, PlanMode::Optimized] {
             let mut rt = Runtime::from_document(doc.clone()).unwrap();
+            mode.install(&mut rt);
             rt.install_context("bench".into(), store.clone());
             let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
             let located = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
@@ -559,9 +561,7 @@ fn large_module_catalogue_is_complete_in_both_scopes_and_queries() {
                     assert!((prices.cost - 1. / 14.).abs() < 1e-8);
                 }
             }
-        };
-        with_full_enumeration(run);
-        run();
+        }
     });
 }
 
@@ -571,8 +571,9 @@ fn infeasibility_does_not_claim_a_spurious_slot_limit() {
         let (mut doc, store) = six_modules(7);
         doc.projects[0].factories[0].targets[0].flow = item("rare");
         doc.projects[0].universes[0].targets[0].flow.flow = item("rare");
-        let run = || {
+        for mode in [PlanMode::Physical, PlanMode::Optimized] {
             let mut rt = Runtime::from_document(doc.clone()).unwrap();
+            mode.install(&mut rt);
             rt.install_context("bench".into(), store.clone());
             let revision = rt.state().revision;
             for err in [
@@ -583,9 +584,7 @@ fn infeasibility_does_not_claim_a_spurious_slot_limit() {
                 assert!(!err.to_string().contains("插件组合未穷举"), "{err}");
                 assert_eq!(rt.state().revision, revision);
             }
-        };
-        with_full_enumeration(run);
-        run();
+        }
     });
 }
 
@@ -654,8 +653,9 @@ fn check_transport(
             });
         }
         project.universes = vec![universe];
-        let run = || {
+        let run = |mode: PlanMode| {
             let mut rt = Runtime::from_document(doc.clone()).unwrap();
+            mode.install(&mut rt);
             rt.install_context("bench".into(), store.clone());
             rt.auto_plan_universe(ProjectId(1), UniverseId(3))
                 .map(|s| match s.status {
@@ -663,8 +663,8 @@ fn check_transport(
                     other => panic!("universe writeback: {other:?}"),
                 })
         };
-        let full = with_full_enumeration(run);
-        let cg = run();
+        let full = run(PlanMode::Physical);
+        let cg = run(PlanMode::Optimized);
         assert!(
             [&full, &cg].iter().all(|cost| cost
                 .as_ref()
@@ -758,8 +758,9 @@ fn preserving_disabled_mechanic_excludes_it_from_pricing() {
         }]
         .into();
         for expected in [1., 0.5] {
-            let run = || {
+            let run = |mode: PlanMode| {
                 let mut rt = Runtime::from_document(doc.clone()).unwrap();
+                mode.install(&mut rt);
                 rt.install_context("bench".into(), store.clone());
                 let result = rt.auto_plan(ProjectId(1), FactoryId(2));
                 let factory = bench_factory(&rt);
@@ -782,8 +783,8 @@ fn preserving_disabled_mechanic_excludes_it_from_pricing() {
                     other => panic!("factory writeback: {other:?}"),
                 })
             };
-            let full = with_full_enumeration(run);
-            let cg = run();
+            let full = run(PlanMode::Physical);
+            let cg = run(PlanMode::Optimized);
             assert!(
                 [&full, &cg].iter().all(|cost| cost
                     .as_ref()

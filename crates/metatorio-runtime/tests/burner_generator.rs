@@ -1,6 +1,10 @@
-//! Run normally and with METATORIO_FULL_ENUM_AUTOPLAN=1. The same generator and
-//! item conversion must survive reachability checks, planning and replay.
+//! Both registered planners must preserve the generator and its item
+//! conversion through reachability checks, optimization and replay.
 #![cfg(feature = "highs")]
+
+#[path = "support/planner.rs"]
+mod planner;
+use planner::PlanMode;
 
 use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
 use metatorio_data::store::PrototypeStore;
@@ -83,63 +87,66 @@ fn both_scopes_dispatch_by_prototype_and_pay_for_the_fuel() {
         if power == "22MW" {
             g["burner"].as_object_mut().unwrap().remove("effectivity");
         }
-        let mut rt = runtime(&d, watts);
-        let f = rt.auto_plan(P, F).unwrap();
-        let u = rt.auto_plan_universe(P, U).unwrap();
-        assert!(f.report.planning_notices.is_empty());
-        assert!(u.report.planning_notices.is_empty());
-        let SolveStatus::Solved {
-            cost, mechanics, ..
-        } = f.status
-        else {
-            panic!("{f:?}")
-        };
-        check_cost(cost, expected_cost);
-        let factory = rt.state().read_scope(P, AnalysisScope::Factory(F)).unwrap();
-        assert_eq!(factory.len(), 2);
-        for row in factory.rows() {
-            let amount = mechanics
-                .iter()
-                .find(|m| m.mechanic == row.id)
-                .unwrap()
-                .amount;
-            let local = row.local().unwrap();
-            match local.kind {
-                MechanicKind::Generator => {
-                    assert_eq!(local.machine.unwrap(), &IdWithQuality::from("wheel"));
-                    assert!(local.fluid.unwrap().is_empty() && local.input.unwrap().is_none());
-                    check_cost(amount, 1.);
+        for mode in [PlanMode::Physical, PlanMode::Optimized] {
+            let mut rt = runtime(&d, watts);
+            mode.install(&mut rt);
+            let f = rt.auto_plan(P, F).unwrap();
+            let u = rt.auto_plan_universe(P, U).unwrap();
+            assert!(f.report.planning_notices.is_empty());
+            assert!(u.report.planning_notices.is_empty());
+            let SolveStatus::Solved {
+                cost, mechanics, ..
+            } = f.status
+            else {
+                panic!("{f:?}")
+            };
+            check_cost(cost, expected_cost);
+            let factory = rt.state().read_scope(P, AnalysisScope::Factory(F)).unwrap();
+            assert_eq!(factory.len(), 2);
+            for row in factory.rows() {
+                let amount = mechanics
+                    .iter()
+                    .find(|m| m.mechanic == row.id)
+                    .unwrap()
+                    .amount;
+                let local = row.local().unwrap();
+                match local.kind {
+                    MechanicKind::Generator => {
+                        assert_eq!(local.machine.unwrap(), &IdWithQuality::from("wheel"));
+                        assert!(local.fluid.unwrap().is_empty() && local.input.unwrap().is_none());
+                        check_cost(amount, 1.);
+                    }
+                    MechanicKind::ItemFuel => {
+                        assert_eq!(local.item.unwrap(), &IdWithQuality::from("charged"));
+                        check_cost(amount, cells);
+                    }
+                    other => panic!("{other:?}"),
                 }
-                MechanicKind::ItemFuel => {
-                    assert_eq!(local.item.unwrap(), &IdWithQuality::from("charged"));
-                    check_cost(amount, cells);
-                }
-                other => panic!("{other:?}"),
             }
+            let UniverseSolveStatus::Solved { cost, .. } = u.status else {
+                panic!("{u:?}")
+            };
+            check_cost(cost, expected_cost);
+            let universe = rt
+                .state()
+                .read_scope(P, AnalysisScope::Universe(U))
+                .unwrap();
+            assert_eq!(universe.len(), factory.len());
+            for row in factory.rows() {
+                assert!(universe.rows().any(|m| {
+                    m.location == Some(&Location::planet("nauvis")) && m.local() == row.local()
+                }));
+            }
+            let SolveStatus::Solved { cost, .. } = rt.solve_factory(P, F).unwrap().status else {
+                panic!()
+            };
+            check_cost(cost, expected_cost);
+            let UniverseSolveStatus::Solved { cost, .. } = rt.solve_universe(P, U).unwrap().status
+            else {
+                panic!()
+            };
+            check_cost(cost, expected_cost);
         }
-        let UniverseSolveStatus::Solved { cost, .. } = u.status else {
-            panic!("{u:?}")
-        };
-        check_cost(cost, expected_cost);
-        let universe = rt
-            .state()
-            .read_scope(P, AnalysisScope::Universe(U))
-            .unwrap();
-        assert_eq!(universe.len(), factory.len());
-        for row in factory.rows() {
-            assert!(universe.rows().any(|m| {
-                m.location == Some(&Location::planet("nauvis")) && m.local() == row.local()
-            }));
-        }
-        let SolveStatus::Solved { cost, .. } = rt.solve_factory(P, F).unwrap().status else {
-            panic!()
-        };
-        check_cost(cost, expected_cost);
-        let UniverseSolveStatus::Solved { cost, .. } = rt.solve_universe(P, U).unwrap().status
-        else {
-            panic!()
-        };
-        check_cost(cost, expected_cost);
     }
 }
 

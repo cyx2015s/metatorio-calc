@@ -1,0 +1,143 @@
+//! Small, locale-independent editing facts. They come from the same
+//! components and slot arithmetic used to validate a committed edit.
+//! A presentation plugin is never a source of physical limits.
+
+use metatorio_core::modules::ModuleHost;
+use metatorio_data::{
+    BeaconComponent, BoilerComponent, BurnerGeneratorComponent, CraftingMachineComponent,
+    FluidComponent, FusionGeneratorComponent, FusionReactorComponent, GeneratorComponent,
+    MiningDrillComponent, ReactorComponent,
+    store::{PrototypeGroup, PrototypeRecord, PrototypeStore},
+    types::{BoilerMode, EnergySource},
+};
+use std::collections::BTreeMap;
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct EditorFacts {
+    pub module_slots: Option<u16>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub module_slots_by_quality: BTreeMap<String, usize>,
+    pub uses_beacon_effects: Option<bool>,
+    pub uses_module_effects: Option<bool>,
+    pub machine_energy_source: Option<String>,
+    pub burner_fuel_categories: Vec<String>,
+    pub burns_fluid: Option<bool>,
+    /// The fuel inlet is independent of a boiler's water inlet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fuel_fluid_filter: Option<String>,
+    pub heat_working_temperature: Option<f64>,
+    pub boiler_mode: Option<String>,
+    /// A default for a new flow only. Explicit intervals retain their identity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fluid_temperature_range: Option<[i32; 2]>,
+}
+
+pub fn fluid_temperature_range(fluid: &FluidComponent) -> Option<[i32; 2]> {
+    metatorio_core::energy::integer_temperature_range([
+        fluid.default_temperature,
+        fluid.max_temperature(),
+    ])
+}
+
+impl EditorFacts {
+    fn source(&mut self, source: &EnergySource) {
+        let kind = match source {
+            EnergySource::Electric(_) => "electric",
+            EnergySource::Burner(burner) => {
+                self.burner_fuel_categories
+                    .clone_from(&burner.fuel_categories);
+                "burner"
+            }
+            EnergySource::Fluid(fluid) => {
+                self.burns_fluid = Some(fluid.burns_fluid());
+                self.fuel_fluid_filter.clone_from(&fluid.fluid_box.filter);
+                "fluid"
+            }
+            EnergySource::Heat(_) => "heat",
+            EnergySource::Void => "void",
+        };
+        self.machine_energy_source = Some(kind.into());
+    }
+
+    fn slots(&mut self, store: &PrototypeStore, host: ModuleHost<'_>) {
+        let (base, bonus) = match host {
+            ModuleHost::Crafting(m, _) => (m.module_slots, m.quality_affects_module_slots),
+            ModuleHost::Drill(m) => (m.module_slots, m.quality_affects_module_slots),
+            ModuleHost::Beacon(b) => (Some(b.module_slots), b.quality_affects_module_slots),
+        };
+        self.module_slots = base;
+        if !matches!(host, ModuleHost::Beacon(_)) {
+            let receiver = host.receiver();
+            self.uses_beacon_effects = Some(receiver.is_none_or(|r| r.uses_beacon_effects));
+            self.uses_module_effects = Some(receiver.is_none_or(|r| r.uses_module_effects));
+        }
+        if bonus {
+            for quality in store.quality_order() {
+                let slots = host.slots(store, quality);
+                if slots != usize::from(base.unwrap_or(0)) {
+                    self.module_slots_by_quality.insert(quality.clone(), slots);
+                }
+            }
+        }
+    }
+
+    pub fn read(store: &PrototypeStore, record: PrototypeRecord<'_>) -> Self {
+        let mut facts = Self::default();
+        if record.group == PrototypeGroup::Fluid {
+            facts.fluid_temperature_range = record
+                .component::<FluidComponent>()
+                .and_then(fluid_temperature_range);
+            return facts;
+        }
+        if record.group != PrototypeGroup::Entity {
+            return facts;
+        }
+        if let Some(m) = record.component::<CraftingMachineComponent>() {
+            facts.source(&m.energy_source);
+            facts.slots(store, ModuleHost::Crafting(m, None));
+        }
+        if let Some(m) = record.component::<MiningDrillComponent>() {
+            facts.source(&m.energy_source);
+            facts.slots(store, ModuleHost::Drill(m));
+        }
+        if let Some(b) = record.component::<BeaconComponent>() {
+            facts.slots(store, ModuleHost::Beacon(b));
+        }
+        if let Some(g) = record.component::<GeneratorComponent>() {
+            facts.burns_fluid = Some(g.burns_fluid);
+        }
+        if let Some(g) = record.component::<BurnerGeneratorComponent>() {
+            facts.machine_energy_source = Some("burner".into());
+            facts
+                .burner_fuel_categories
+                .clone_from(&g.burner.fuel_categories);
+        }
+        if let Some(b) = record.component::<BoilerComponent>() {
+            facts.source(&b.energy_source);
+            if let EnergySource::Heat(source) = &b.energy_source {
+                facts.heat_working_temperature = Some(source.min_working_temperature);
+            }
+            facts.boiler_mode = Some(
+                match b.mode() {
+                    BoilerMode::OutputToSeparatePipe => "output-to-separate-pipe",
+                    BoilerMode::HeatFluidInside => "heat-fluid-inside",
+                }
+                .into(),
+            );
+        }
+        if let Some(r) = record.component::<ReactorComponent>() {
+            facts.source(&r.energy_source);
+        }
+        if let Some(r) = record.component::<FusionReactorComponent>() {
+            facts.machine_energy_source = Some("electric".into());
+            facts
+                .burner_fuel_categories
+                .clone_from(&r.burner.fuel_categories);
+        }
+        if let Some(g) = record.component::<FusionGeneratorComponent>() {
+            facts.burns_fluid = Some(g.burns_fluid);
+        }
+        facts
+    }
+}

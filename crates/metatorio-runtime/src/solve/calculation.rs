@@ -8,7 +8,8 @@ use crate::{
     universe::{self, UniverseInputs, UniverseVarId, VarOrigin},
 };
 use metatorio_core::LocatedDualVar;
-use metatorio_solver::{EditSession, PreparedTargets};
+use metatorio_production::PreparedTargets;
+use metatorio_solver::EditSession;
 use std::borrow::Cow;
 
 type FactoryTemplate = Template<FactoryDocument, DualVar, ExpandedVarId, f64>;
@@ -22,7 +23,7 @@ type UniverseInput<'a> = Input<'a, UniverseDocument, LocatedDualVar, UniverseVar
 // One immutable template per scope kind and Runtime, never per project
 // or history frame. Do not retain a ProjectSnapshot here: it owns the slots.
 #[derive(Debug)]
-pub(super) struct Template<D, F: ItemIdent, V: ItemIdent, O> {
+pub(super) struct Template<D, F: IndexKey, V: IndexKey, O> {
     store: std::sync::Weak<PrototypeStore>,
     game: GameState,
     table: D,
@@ -34,7 +35,7 @@ pub(super) struct Template<D, F: ItemIdent, V: ItemIdent, O> {
 }
 
 #[derive(Clone)]
-enum Input<'a, D: Clone, F: ItemIdent, V: ItemIdent, O> {
+enum Input<'a, D: Clone, F: IndexKey, V: IndexKey, O> {
     Full(Cow<'a, D>),
     Targets {
         base: Arc<Template<D, F, V, O>>,
@@ -42,7 +43,7 @@ enum Input<'a, D: Clone, F: ItemIdent, V: ItemIdent, O> {
     },
 }
 
-impl<D: Clone, F: ItemIdent, V: ItemIdent, O> Input<'_, D, F, V, O> {
+impl<D: Clone, F: IndexKey, V: IndexKey, O> Input<'_, D, F, V, O> {
     fn bind(
         inputs: &ProjectSnapshot,
         slot: &Slot<Template<D, F, V, O>>,
@@ -73,7 +74,7 @@ impl<D: Clone, F: ItemIdent, V: ItemIdent, O> Input<'_, D, F, V, O> {
 // exact additions used by inputs::targets. Expression RHSs remain separate.
 type MergeOrder = (usize, Vec<usize>);
 
-fn merge_order<F: ItemIdent>(targets: &[FlowTarget<F>], direct: usize) -> Option<MergeOrder> {
+fn merge_order<F: IndexKey>(targets: &[FlowTarget<F>], direct: usize) -> Option<MergeOrder> {
     if direct == targets.len() {
         return None;
     }
@@ -104,7 +105,7 @@ fn restore<F>(
     }
 }
 
-impl<D, F: ItemIdent, V: ItemIdent, O> Template<D, F, V, O> {
+impl<D, F: IndexKey, V: IndexKey, O> Template<D, F, V, O> {
     fn install(
         slot: &Slot<Self>,
         inputs: &ProjectSnapshot,
@@ -132,7 +133,7 @@ impl<D, F: ItemIdent, V: ItemIdent, O> Template<D, F, V, O> {
         game: &GameState,
         values: &[f64],
         session: &EditSession,
-    ) -> Result<Option<SolverSolution<F, V>>, RuntimeError> {
+    ) -> Result<Option<ProductionSolution<F, V>>, RuntimeError> {
         if self.game != *game {
             return Ok(None);
         }
@@ -337,7 +338,7 @@ fn solve_cold(
         crate::analysis::solve_factory_budgets(problem, factory, &routing.exclusive, session)?
     };
     check_solve_cancelled()?;
-    if let (Some(conversions), Some(witnesses), SolverSolution::Solved { prim, .. }) =
+    if let (Some(conversions), Some(witnesses), ProductionSolution::Solved { prim, .. }) =
         (conversions, witnesses, &solution)
     {
         witnesses.extend(conversions.active(prim).filter_map(|id| id.mechanic()));

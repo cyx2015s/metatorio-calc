@@ -151,55 +151,71 @@ pub(super) fn check(store: PrototypeStore, case: &str) {
     })
     .unwrap();
     runtime.install_context(case.into(), store);
-    let reply = runtime.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-    let SolveStatus::Solved {
-        cost, mechanics, ..
-    } = reply.status
-    else {
-        panic!("{case}: {:?}", reply.status)
-    };
-    let factory = runtime
-        .state()
-        .read_scope(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
-        .unwrap();
-    assert_eq!(factory.len(), recipes.len() + 2);
-    let cells = watts / efficiency / 800_000_000.;
-    let generators = watts / power;
-    // Area from the collision boxes plus paid cells. A returned laser
-    // turret costs 30_000 × (1 - .999) / 30 = 1 per second, not 1000.
-    let extra = if case == "path2" { 121. + 1. } else { 0. };
-    let expected = 49. + 100. + 49. * generators + 800. * cells + extra;
-    near(cost, expected);
-    for row in factory.rows() {
-        let amount = mechanics
-            .iter()
-            .find(|x| x.mechanic == row.id)
-            .unwrap()
-            .amount;
-        let m = row.local().unwrap();
-        match m.kind {
-            MechanicKind::Recipe => {
-                let recipe = m.recipe.unwrap();
-                let config = m.modules.unwrap();
-                assert!(recipes.contains(&recipe.id.as_str()));
-                assert_eq!(recipe.quality, "normal");
-                assert!(config.modules.is_empty() && config.beacons.is_empty());
-                near(amount, 1.);
+    let initial = runtime.state().clone();
+    let mut run = |mode: PlanMode| {
+        runtime.replace_workspace(initial.clone()).unwrap();
+        mode.install(&mut runtime);
+        let reply = runtime.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+        // On these slices CG prunes unrelated conversions and adds sources.
+        // Both complete models instead count one row per retained candidate.
+        assert_eq!(
+            reply.report.candidates_total != reply.report.candidates_considered,
+            mode == PlanMode::Optimized,
+            "{case} {mode:?}: {:?}",
+            reply.report
+        );
+        let SolveStatus::Solved {
+            cost, mechanics, ..
+        } = reply.status
+        else {
+            panic!("{case}: {:?}", reply.status)
+        };
+        let factory = runtime
+            .state()
+            .read_scope(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
+            .unwrap();
+        assert_eq!(factory.len(), recipes.len() + 2);
+        let cells = watts / efficiency / 800_000_000.;
+        let generators = watts / power;
+        // Area from the collision boxes plus paid cells. A returned laser
+        // turret costs 30_000 × (1 - .999) / 30 = 1 per second, not 1000.
+        let extra = if case == "path2" { 121. + 1. } else { 0. };
+        let expected = 49. + 100. + 49. * generators + 800. * cells + extra;
+        near(cost, expected);
+        for row in factory.rows() {
+            let amount = mechanics
+                .iter()
+                .find(|x| x.mechanic == row.id)
+                .unwrap()
+                .amount;
+            let m = row.local().unwrap();
+            match m.kind {
+                MechanicKind::Recipe => {
+                    let recipe = m.recipe.unwrap();
+                    let config = m.modules.unwrap();
+                    assert!(recipes.contains(&recipe.id.as_str()));
+                    assert_eq!(recipe.quality, "normal");
+                    assert!(config.modules.is_empty() && config.beacons.is_empty());
+                    near(amount, 1.);
+                }
+                MechanicKind::Generator => {
+                    assert_eq!(m.machine.unwrap(), &IdWithQuality::from(wheel));
+                    assert!(m.fluid.unwrap().is_empty() && m.input.unwrap().is_none());
+                    near(amount, generators);
+                }
+                MechanicKind::ItemFuel => {
+                    assert_eq!(m.item.unwrap(), &IdWithQuality::from("charged-auog"));
+                    near(amount, cells);
+                }
+                other => panic!("{case}: {other:?}"),
             }
-            MechanicKind::Generator => {
-                assert_eq!(m.machine.unwrap(), &IdWithQuality::from(wheel));
-                assert!(m.fluid.unwrap().is_empty() && m.input.unwrap().is_none());
-                near(amount, generators);
-            }
-            MechanicKind::ItemFuel => {
-                assert_eq!(m.item.unwrap(), &IdWithQuality::from("charged-auog"));
-                near(amount, cells);
-            }
-            other => panic!("{case}: {other:?}"),
         }
-    }
-    eprintln!(
-        "{case}: {} candidates considered; {cost} vs {expected}, {cells} charged-auog/s",
-        reply.report.candidates_considered
-    );
+        eprintln!(
+            "{case} {mode:?}: total={} considered={} cost={cost} vs {expected}, {cells} charged-auog/s",
+            reply.report.candidates_total, reply.report.candidates_considered
+        );
+        cost
+    };
+    let optimized = run(PlanMode::Optimized);
+    near(run(PlanMode::Physical), optimized);
 }

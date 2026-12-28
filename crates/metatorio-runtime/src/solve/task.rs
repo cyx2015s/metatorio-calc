@@ -11,6 +11,7 @@ use crate::{
 /// Inputs independent of a particular document projection. Lazy graph and
 /// access cache handles remain usable even if the host replaces this catalog.
 struct Source {
+    games: metatorio_games::Games,
     version: InputVersion,
     context_id: String,
     context_generation: u64,
@@ -34,6 +35,7 @@ impl Source {
             .unwrap()
             .find(&self.installed.store, &accessibility_options);
         ProjectSnapshot(Arc::new(ProjectInputs {
+            games: self.games,
             session: self.version.session,
             target,
             solve_generation,
@@ -92,6 +94,10 @@ impl<T> SnapshotTask<T> {
             self.generation?,
             self.source.context_generation,
         ))
+    }
+
+    pub fn games(&self) -> &metatorio_games::Games {
+        &self.source.games
     }
 
     pub fn store(&self) -> &Arc<PrototypeStore> {
@@ -216,6 +222,7 @@ impl Runtime {
     fn source(&self, binding: Option<&str>) -> Result<Source, RuntimeError> {
         let (id, installed, context_generation) = self.installed(binding)?;
         Ok(Source {
+            games: self.games.clone(),
             version: self.input_version(),
             context_id: id.to_owned(),
             context_generation,

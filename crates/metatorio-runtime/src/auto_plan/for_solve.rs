@@ -75,18 +75,20 @@ impl Ordinals {
 }
 
 impl Enumeration {
+    pub fn exhaustive() -> Self {
+        Self::ForSolve(Packed {
+            force_physical: true,
+            ..Default::default()
+        })
+    }
+
     pub fn for_solve() -> Self {
-        Self::packed(None)
+        Self::ForSolve(Packed::default())
     }
 
     pub(crate) fn for_prices(prices: super::RecipeIndex) -> Self {
-        Self::packed(Some(Box::new(prices)))
-    }
-
-    fn packed(prices: Option<Box<super::RecipeIndex>>) -> Self {
         Self::ForSolve(Packed {
-            prices,
-            force_physical: super::full_enumeration_requested(),
+            prices: Some(Box::new(prices)),
             ..Default::default()
         })
     }
@@ -173,7 +175,7 @@ impl Enumeration {
                 .saturating_mul(family.fuels.len());
             if n > isize::MAX as usize / size_of::<Mechanic>() {
                 packed.failure = Some(format!(
-                    "{}（{}）的物理候选列表超出本机可寻址范围，无法完整枚举。请移除 METATORIO_FULL_ENUM_AUTOPLAN 或减少插件种类。",
+                    "{}（{}）的物理候选列表超出本机可寻址范围，无法完整枚举。请改用优化规划器或减少插件种类。",
                     family.name, family.machine.id
                 ));
                 return true;

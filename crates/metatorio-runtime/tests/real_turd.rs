@@ -1,9 +1,13 @@
 //! Optional PyAlienLife 3.1.9 physical oracle. METATORIO_TURD_DUMPS points to
 //! the six *derived dumps* compiled from tests/factorio/turd/control.lua's forces.
 //! cargo test -p metatorio-runtime --no-default-features --features highs --test real_turd -- --ignored --nocapture
-//! Repeat with METATORIO_FULL_ENUM_AUTOPLAN=1 for full enumeration. No game
-//! install, adapter, mod files or scripts are opened by the runtime here.
+//! Each line runs through both the optimized and physical providers.
+//! No game install, adapter, mod files or scripts are opened here.
 #![cfg(feature = "highs")]
+
+#[path = "support/planner.rs"]
+mod planner;
+use planner::PlanMode;
 
 use metatorio_core::{
     Context, DualVar, Flow, GameState, GeneratorMechanic, IdWithQuality, ItemFuelMechanic,

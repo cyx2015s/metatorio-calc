@@ -3,6 +3,10 @@
 //! and the resulting fixed model, independent of candidate representation.
 #![cfg(feature = "highs")]
 
+#[path = "support/planner.rs"]
+mod planner;
+use planner::PlanMode;
+
 #[path = "burner_pollution/generated.rs"]
 mod generated;
 
@@ -16,7 +20,6 @@ use metatorio_runtime::{
     FlowTarget, LpSolver, MechanicEntry, MechanicId, Milestone, ProjectDocument, ProjectId,
     Runtime, SolveResult, SolveStatus, TargetId,
     analysis::{Budget, Indicator, Resource},
-    auto_plan::{with_default_planner, with_full_enumeration},
 };
 use serde_json::json;
 
@@ -256,8 +259,10 @@ fn direct_pollution_target_prices_the_fuel_in_both_planners() {
     }
     let mut rt = runtime(fixture(), lines);
     let reference = check(&rt.solve_factory(P, FactoryId(2)).unwrap(), &[]);
-    let full = with_full_enumeration(|| rt.auto_plan(P, FactoryId(3))).unwrap();
-    let default = with_default_planner(|| rt.auto_plan(P, FactoryId(4))).unwrap();
+    PlanMode::Physical.install(&mut rt);
+    let full = rt.auto_plan(P, FactoryId(3)).unwrap();
+    PlanMode::Optimized.install(&mut rt);
+    let default = rt.auto_plan(P, FactoryId(4)).unwrap();
     near(check(&default, &[]), reference);
     near(check(&full, &[]), reference);
 }
@@ -750,7 +755,8 @@ fn unknown_signed_exports_choose_the_cheapest_physical_direction_including_zero_
                 near(p.cost, cost);
                 near(p.dual_cost, cost);
                 assert_eq!(p.target_prices.len(), 2);
-                let plan = with_full_enumeration(|| rt.auto_plan(P, FactoryId(2))).unwrap();
+                PlanMode::Physical.install(&mut rt);
+                let plan = rt.auto_plan(P, FactoryId(2)).unwrap();
                 near(check(&plan, &[emissions, carbon, wood, y]), cost);
                 near(
                     check(

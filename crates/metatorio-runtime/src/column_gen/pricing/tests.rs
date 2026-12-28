@@ -16,7 +16,7 @@ fn enumerate_seed_and_groups(
         ctx,
         options,
         accessibility,
-        inputs,
+        Source::standalone(inputs),
         &mut EffectCache::default(),
         false,
     )

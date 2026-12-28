@@ -7,7 +7,8 @@ use crate::analysis::{Budget, metrics::Key};
 use crate::document::{UniverseDocument, UniverseMechanicEntry};
 use crate::id::MechanicId;
 use metatorio_core::{DualVar, LocatedMechanic, Mechanic};
-use metatorio_solver::{AIndexMap, Flow, ItemIdent, SolverData, SolverSolution};
+use metatorio_production::{BalanceModel, ProductionSolution};
+use metatorio_solver::{AIndexMap, IndexKey, Sparse as Flow};
 
 /// Each edge points to an observed resource and one real candidate
 /// witnessing it. Intern grades because O(n²) cooling edges can share only
@@ -18,9 +19,9 @@ pub(crate) struct ConversionSupport<K, R> {
     grades: Vec<(K, R)>,
 }
 
-impl<K: Key, R: ItemIdent> ConversionSupport<K, R> {
+impl<K: Key, R: IndexKey> ConversionSupport<K, R> {
     pub(crate) fn collect<'a>(
-        problem: &'a SolverData<K, R>,
+        problem: &'a BalanceModel<K, R>,
         routing: &'a super::combustion::Routing<K, R>,
         real: impl Fn(&R) -> bool,
     ) -> Result<Self, RuntimeError> {
@@ -240,7 +241,7 @@ pub(crate) fn factory<'a>(
     witnesses: impl Iterator<Item = &'a Mechanic>,
     budgets: &[Budget],
     expected: Expected,
-    build: impl Fn(&[Mechanic]) -> SolverData<DualVar, ExpandedVarId>,
+    build: impl Fn(&[Mechanic]) -> BalanceModel<DualVar, ExpandedVarId>,
 ) -> Result<usize, RuntimeError> {
     // Order can affect the numerical basis. Keep any necessary zero-load
     // witnesses at the end, in the same order as their successful probe.
@@ -265,10 +266,10 @@ pub(crate) fn factory<'a>(
                 )?
             };
             match result {
-                SolverSolution::Solved { cost, .. } => check_cost(cost, expected.cost),
-                SolverSolution::NotSolved { description, .. } => Err(RuntimeError::InvalidValue(
-                    format!("规划的回写配置无法重解：{description}"),
-                )),
+                ProductionSolution::Solved { cost, .. } => check_cost(cost, expected.cost),
+                ProductionSolution::NotSolved { description, .. } => Err(
+                    RuntimeError::InvalidValue(format!("规划的回写配置无法重解：{description}")),
+                ),
             }
         },
     )
@@ -341,7 +342,7 @@ mod tests {
                 ([(plate.clone(), 1.)].into_iter().collect(), 1.),
             );
         }
-        let problem = SolverData::new_simple(Flow::default(), flows);
+        let problem = BalanceModel::new_simple(Flow::default(), flows);
         let checks = Cell::new(0);
         let conversions = ConversionSupport::collect(&problem, &Default::default(), |id| {
             checks.set(checks.get() + 1);

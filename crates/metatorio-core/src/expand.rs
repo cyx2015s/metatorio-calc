@@ -487,7 +487,7 @@ pub fn recipe_output_quality(
 
 mod recipe;
 use recipe::expand_recipe_into;
-pub use recipe::{RecipeProduct, RecipeTerms};
+pub use recipe::{RecipeProduct, RecipeTerms, recipe_fluid_inlet, recipe_fluid_outlet};
 
 fn expand_recipe(mechanic: &RecipeMechanic, ctx: &Context) -> Option<Flow> {
     let mut net = TempFlow::new();
@@ -775,26 +775,32 @@ fn add_minable_outputs(
     }
 }
 
-fn expand_item_fuel(mechanic: &ItemFuelMechanic, ctx: &Context) -> Option<Flow> {
-    let item = item_record(ctx, &mechanic.item.id)?;
+/// Physical supply key and energy for one item, before converting to a
+/// compatible burner demand. The category vector is part of row identity.
+pub fn item_fuel_supply(item: &ItemComponent) -> Option<(DualVar, f64)> {
     let fuel_value = item.fuel_value().amount;
     if fuel_value <= 0.0 || item.fuel_categories.is_empty() {
         return None;
     }
-    let has_burnt_result = !item.burnt_result.is_empty();
+    Some((
+        DualVar::ItemFuelSupply {
+            category: item.fuel_categories.clone(),
+            has_burnt_result: !item.burnt_result.is_empty(),
+        },
+        fuel_value,
+    ))
+}
+
+fn expand_item_fuel(mechanic: &ItemFuelMechanic, ctx: &Context) -> Option<Flow> {
+    let item = item_record(ctx, &mechanic.item.id)?;
+    let (supply, fuel_value) = item_fuel_supply(item)?;
     let mut temp = TempFlow::new();
     temp.add(DualVar::Item(mechanic.item.clone()), -1.0);
     // 燃料物品可声明多个燃料类别：以完整类别集合作为供给键。与 burner
     // 需求键的兼容性（两集合**有重叠**即兼容）由求解器的零成本转换流
     // 表达；供给与需求分列两种 DualVar，避免重叠关系被传递桥接。
-    temp.add(
-        DualVar::ItemFuelSupply {
-            category: item.fuel_categories.clone(),
-            has_burnt_result,
-        },
-        fuel_value,
-    );
-    if has_burnt_result {
+    temp.add(supply, fuel_value);
+    if !item.burnt_result.is_empty() {
         temp.add(
             DualVar::Item(IdWithQuality::new(
                 &item.burnt_result,

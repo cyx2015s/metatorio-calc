@@ -133,7 +133,7 @@ fn both_tables_replay_old_cost_and_reject_duplicate_detached_inputs() {
     let access = f.resolve_accessibility();
     for error in [
         solve_snapshot(&f).unwrap_err().to_string(),
-        solve::plan_auto_plan(&f, &access).unwrap_err().to_string(),
+        f.plan(|_| {}).unwrap_err().to_string(),
         u.solve_with(&access).unwrap_err(),
     ] {
         assert!(error.contains("重复"), "{error}");

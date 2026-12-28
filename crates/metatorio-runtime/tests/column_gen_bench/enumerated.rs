@@ -128,8 +128,9 @@ fn exact_aliases_survive_disabled_rows_budgets_and_frontier_witnesses() {
         p.factories[0].external_inputs.clear();
         p.factories[0].mechanics = vec![saved(79, false, "stamp", S)].into();
         with_cap_and_universe(&mut d, 1.01);
-        let factory = || {
+        let factory = |mode: PlanMode| {
             let mut rt = Runtime::from_document(d.clone()).unwrap();
+            mode.install(&mut rt);
             rt.install_context("bench".into(), store.clone());
             let result = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
             let SolveStatus::Solved { cost, .. } = result.status else {
@@ -143,8 +144,8 @@ fn exact_aliases_survive_disabled_rows_budgets_and_frontier_witnesses() {
             assert!(m.modules.iter().any(|v| v.id == "a"));
             (cost, result.report.candidates_total)
         };
-        let (cost, compressed) = factory();
-        let (raw, physical) = with_full_enumeration(factory);
+        let (cost, compressed) = factory(PlanMode::Optimized);
+        let (raw, physical) = factory(PlanMode::Physical);
         assert!((cost - 1.).abs() < 1e-8 && (raw - cost).abs() < 1e-8);
         assert_eq!(physical - compressed, (S + 1) * (S + 2) / 2 - 1 - (S + 1));
 
@@ -362,14 +363,15 @@ fn more_than_usize_loads_can_still_have_a_small_exact_solution() {
         disabled.mechanic.components_mut().modules.unwrap().modules = vec!["m19".into(); 200];
         p.factories[0].mechanics = vec![disabled].into();
         with_cap_and_universe(&mut d, 1.01);
-        with_full_enumeration(|| {
+        {
             let mut rt = Runtime::from_document(d.clone()).unwrap();
+            PlanMode::Physical.install(&mut rt);
             rt.install_context("bench".into(), store.clone());
             let before = rt.state().read_snapshot().export_document();
             let err = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap_err();
             assert!(err.to_string().contains("物理候选列表"), "{err}");
             assert_eq!(rt.state().read_snapshot().export_document(), before);
-        });
+        }
         for budget in [false, true] {
             let mut doc = d.clone();
             if !budget {
@@ -445,7 +447,8 @@ fn a_cold_mine_cannot_exhaust_the_thermal_recipe_quote_index() {
         // Confirm that the huge mining family really is available.
         let project = ProjectId(1);
         let factory = FactoryId(2);
-        let error = with_full_enumeration(|| rt.auto_plan(project, factory)).unwrap_err();
+        PlanMode::Physical.install(&mut rt);
+        let error = rt.auto_plan(project, factory).unwrap_err();
         let message = error.to_string();
         assert!(
             message.contains("wide-drill") && message.contains("物理候选列表"),

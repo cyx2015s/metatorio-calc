@@ -121,8 +121,9 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
             (LocatedMechanic::OrbitalDrop(cargo("b", "ore")), 1., 1.),
         ];
 
-        let run = || {
+        let run = |mode: PlanMode| {
             let mut rt = runtime();
+            mode.install(&mut rt);
             let plan = rt.auto_plan_universe(P, U).unwrap();
             assert_eq!(rt.state().revision, 1);
             let rows = rt
@@ -164,7 +165,7 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
                 plan.report.candidates_considered,
             )
         };
-        let physical = with_full_enumeration(run);
+        let physical = run(PlanMode::Physical);
 
         let basis = runtime().universe_task(P, U).unwrap().resolve().unwrap();
         // Without cargo B can buy at most 1 ore/s. Even with cargo, the
@@ -190,7 +191,7 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
             "{used:?}"
         );
 
-        let priced = run();
+        let priced = run(PlanMode::Optimized);
         assert_eq!(
             priced,
             (
@@ -264,8 +265,9 @@ fn installed(store: &PrototypeStore, doc: &AppDocument) -> Runtime {
 fn check_side(weight: f64, cap: Option<f64>, needs_ore: bool) {
     let (store, doc) = located_side(weight, cap, needs_ore);
     let expected = if needs_ore { 3. } else { 2. };
-    let run = || {
+    let run = |mode: PlanMode| {
         let mut rt = installed(&store, &doc);
+        mode.install(&mut rt);
         let plan = rt.auto_plan_universe(P, U).unwrap();
         assert!(
             matches!(&plan.status, UniverseSolveStatus::Solved{cost,..} if (*cost-expected).abs()<1e-7),
@@ -287,7 +289,7 @@ fn check_side(weight: f64, cap: Option<f64>, needs_ore: bool) {
         }));
         plan.report.candidates_total
     };
-    let full = with_full_enumeration(run);
+    let full = run(PlanMode::Physical);
     let basis = installed(&store, &doc)
         .universe_task(P, U)
         .unwrap()
@@ -304,7 +306,7 @@ fn check_side(weight: f64, cap: Option<f64>, needs_ore: bool) {
     near(cost, expected);
     assert!(stats.added_columns > 0, "{stats:?}");
     assert_eq!(stats.phase1_rounds > 0, cap.is_some(), "{stats:?}");
-    let priced = run();
+    let priced = run(PlanMode::Optimized);
     assert_eq!(priced, stats.final_cols);
     assert_ne!(full, priced);
 }
@@ -377,8 +379,9 @@ fn strict_sink_verification_cannot_replace_a_required_drop_with_a_free_local_sou
         .unwrap();
         near(cost, 0.);
         assert_eq!(used, vec![drop.clone()]);
-        let run = || {
+        let run = |mode: PlanMode| {
             let mut rt = installed(&store, &doc);
+            mode.install(&mut rt);
             let plan = rt.auto_plan_universe(P, U).unwrap();
             near(plan.report.budgets[0].value, 1.);
             assert!(matches!(
@@ -393,8 +396,8 @@ fn strict_sink_verification_cannot_replace_a_required_drop_with_a_free_local_sou
             assert_eq!(rows.universe_entry(0).unwrap().mechanic, drop);
             plan.report.candidates_total
         };
-        with_full_enumeration(run);
-        assert_eq!(run(), stats.final_cols);
+        run(PlanMode::Physical);
+        assert_eq!(run(PlanMode::Optimized), stats.final_cols);
     });
 }
 
@@ -430,8 +433,9 @@ fn a_soft_cap_or_tiny_deferred_price_uses_the_complete_objective() {
                 "{rejected:?}"
             );
 
-            let run = || {
+            let run = |mode: PlanMode| {
                 let mut rt = installed(&store, &doc);
+                mode.install(&mut rt);
                 let plan = rt.auto_plan_universe(P, U).unwrap();
                 let UniverseSolveStatus::Solved { cost, .. } = plan.status else {
                     panic!("{plan:?}")
@@ -441,7 +445,7 @@ fn a_soft_cap_or_tiny_deferred_price_uses_the_complete_objective() {
                 near(plan.report.budgets[1].charge, if soft { 1. } else { 0. });
                 plan.report.candidates_total
             };
-            assert_eq!(with_full_enumeration(run), run());
+            assert_eq!(run(PlanMode::Physical), run(PlanMode::Optimized));
         }
     });
 }

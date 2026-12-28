@@ -20,7 +20,8 @@ use metatorio_core::{
 use metatorio_data::store::PrototypeGroup;
 use metatorio_data::store::PrototypeStore;
 
-use metatorio_solver::{Flow as SolverFlow, SolverData, SolverSolution};
+use metatorio_production::{BalanceModel, ProductionSolution};
+use metatorio_solver::Sparse as SolverFlow;
 use serde::{Deserialize, Serialize};
 
 use crate::document::{ProjectDocument, UniverseDocument};
@@ -30,9 +31,6 @@ use crate::solve::{SolveDiagnostics, apply_environment_to_game_state};
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct UniverseVarId(pub u64);
-fn identity_scale() -> f64 {
-    1.0
-}
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42,9 +40,6 @@ pub struct LocatedMechanicSolution {
     pub mechanic: MechanicId,
     pub location: Location,
     pub amount: f64,
-    pub rate: f64,
-    #[serde(default = "identity_scale")]
-    pub scale: f64,
     pub cost: f64,
 }
 
@@ -53,9 +48,6 @@ pub struct LocatedMechanicSolution {
 pub struct LocatedFlow {
     pub flow: LocatedDualVar,
     pub amount: f64,
-    pub rate: f64,
-    #[serde(default = "identity_scale")]
-    pub scale: f64,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -431,12 +423,7 @@ fn preview_entry_at(
                 solar_balance: located_solar_balance(store, game, &entry.mechanic),
                 flows: total
                     .into_iter()
-                    .map(|(flow, amount)| LocatedFlow {
-                        flow,
-                        amount,
-                        rate: amount,
-                        scale: 1.0,
-                    })
+                    .map(|(flow, amount)| LocatedFlow { flow, amount })
                     .collect(),
             }
         }
@@ -477,7 +464,7 @@ fn preview_selected(inputs: &UniverseInputs<'_>) -> UniversePreview {
 }
 
 type UniverseProblem = (
-    SolverData<LocatedDualVar, UniverseVarId>,
+    BalanceModel<LocatedDualVar, UniverseVarId>,
     HashMap<UniverseVarId, MechanicId>,
     u64,
     crate::solve::combustion::Routing<LocatedDualVar, UniverseVarId>,
@@ -602,7 +589,7 @@ pub(crate) fn build_universe_problem<'a>(
         &mut next_id,
     );
 
-    let mut problem = SolverData::new_simple(targets.direct, flows);
+    let mut problem = BalanceModel::new_simple(targets.direct, flows);
     problem.target.extend(targets.expressions);
     problem.sources = sources;
     problem.strict_source = universe.strict_source;
@@ -634,7 +621,7 @@ pub fn solve_universe_with_progress(
     project: &ProjectDocument,
     universe: &UniverseDocument,
     accessibility: &metatorio_core::Accessibility,
-    progress: impl FnMut(metatorio_solver::ProblemSize),
+    progress: impl FnMut(metatorio_production::ProblemSize),
 ) -> Result<UniverseSolveResult, String> {
     scoped_inputs(store, project, universe, accessibility, |inputs| {
         solve_universe_inner(inputs, universe, None, None, progress)
@@ -655,7 +642,7 @@ pub(crate) fn solve_universe_inner(
     universe: &UniverseDocument,
     session: Option<&metatorio_solver::EditSession>,
     support: Option<(&crate::auto_plan::Enumeration, &mut Vec<MechanicId>)>,
-    progress: impl FnMut(metatorio_solver::ProblemSize),
+    progress: impl FnMut(metatorio_production::ProblemSize),
 ) -> Result<UniverseSolveResult, String> {
     solve_model(inputs, universe, session, support, progress, None)
 }
@@ -663,7 +650,7 @@ pub(crate) fn solve_universe_inner(
 pub(crate) struct PreparedUniverse {
     pub direct: usize,
     pub origins: HashMap<UniverseVarId, VarOrigin>,
-    pub lp: metatorio_solver::PreparedTargets<LocatedDualVar, UniverseVarId>,
+    pub lp: metatorio_production::PreparedTargets<LocatedDualVar, UniverseVarId>,
 }
 
 /// Only a fixed, manual solve may publish a reusable numeric template.
@@ -690,7 +677,7 @@ fn solve_model(
     universe: &UniverseDocument,
     session: Option<&metatorio_solver::EditSession>,
     support: Option<(&crate::auto_plan::Enumeration, &mut Vec<MechanicId>)>,
-    progress: impl FnMut(metatorio_solver::ProblemSize),
+    progress: impl FnMut(metatorio_production::ProblemSize),
     output: Option<&mut Option<PreparedUniverse>>,
 ) -> Result<UniverseSolveResult, String> {
     let (store, project, _, _) = inputs.parts();
@@ -765,7 +752,7 @@ fn solve_model(
         .decode(&mut solution, |id| mapping[&id])
         .map_err(|e| e.to_string())?;
     if witnesses.is_none()
-        && let SolverSolution::NotSolved { description, .. } = &mut solution
+        && let ProductionSolution::NotSolved { description, .. } = &mut solution
     {
         crate::auto_plan::fluids::explain_inlets(
             description,
@@ -776,7 +763,7 @@ fn solve_model(
             }),
         );
     }
-    if let (Some(conversions), Some(witnesses), SolverSolution::Solved { prim, .. }) =
+    if let (Some(conversions), Some(witnesses), ProductionSolution::Solved { prim, .. }) =
         (conversions, witnesses, &solution)
     {
         witnesses.extend(conversions.active(prim).map(|id| mapping[id]));
@@ -803,24 +790,22 @@ fn solve_model(
 }
 
 pub(crate) fn universe_result(
-    solution: SolverSolution<LocatedDualVar, UniverseVarId>,
+    solution: ProductionSolution<LocatedDualVar, UniverseVarId>,
     origins: &HashMap<UniverseVarId, VarOrigin>,
     project: ProjectId,
     universe: UniverseId,
     solver: metatorio_solver::LpSolver,
     mut receipts: HashMap<MechanicId, Vec<crate::solve::FuelDraw>>,
 ) -> UniverseSolveResult {
-    let (prim, prim_scale, dual_scale, flow_totals, report, cost) = match solution {
-        SolverSolution::Solved {
+    let (prim, flow_totals, report, cost) = match solution {
+        ProductionSolution::Solved {
             prim,
-            prim_scale,
-            dual_scale,
             sum,
             report,
             cost,
             ..
-        } => (prim, prim_scale, dual_scale, sum, report, cost),
-        SolverSolution::NotSolved {
+        } => (prim, sum, report, cost),
+        ProductionSolution::NotSolved {
             no_provider,
             no_consumer,
             description,
@@ -844,15 +829,14 @@ pub(crate) fn universe_result(
 
     // Preserve first occurrence in the solver's ordered columns. Iterating
     // a HashMap here reshuffled deliveries on each read of one snapshot.
-    let mut mechanic_amounts: metatorio_core::AIndexMap<MechanicId, (Location, f64, f64, f64)> =
+    let mut mechanic_amounts: metatorio_core::AIndexMap<MechanicId, (Location, f64, f64)> =
         Default::default();
     for (id, value) in &prim {
         if let Some(origin) = origins.get(id) {
             let entry = mechanic_amounts
                 .entry(origin.mechanic)
-                .or_insert_with(|| (origin.location.clone(), 0.0, 0.0, origin.cost));
+                .or_insert_with(|| (origin.location.clone(), 0.0, origin.cost));
             entry.1 += value;
-            entry.2 += value / prim_scale.get(id).copied().unwrap_or(1.0).max(1e-12);
         }
     }
 
@@ -864,26 +848,16 @@ pub(crate) fn universe_result(
             cost,
             flows: flow_totals
                 .into_iter()
-                .map(|(flow, amount)| {
-                    let scale = dual_scale.get(&flow).copied().unwrap_or(1.0);
-                    LocatedFlow {
-                        flow,
-                        amount,
-                        rate: amount / scale.max(1e-12),
-                        scale,
-                    }
-                })
+                .map(|(flow, amount)| LocatedFlow { flow, amount })
                 .collect(),
             mechanics: mechanic_amounts
                 .into_iter()
                 .map(
-                    |(mechanic, (location, amount, rate, cost))| LocatedMechanicSolution {
+                    |(mechanic, (location, amount, cost))| LocatedMechanicSolution {
                         fuel_draws: receipts.remove(&mechanic),
                         mechanic,
                         location,
                         amount,
-                        rate,
-                        scale: if rate != 0.0 { amount / rate } else { 1.0 },
                         cost,
                     },
                 )

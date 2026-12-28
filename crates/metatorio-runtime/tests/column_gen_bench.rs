@@ -5,6 +5,10 @@
 
 #![cfg(feature = "highs")]
 
+#[path = "support/planner.rs"]
+mod planner;
+use planner::PlanMode;
+
 #[path = "column_gen_bench/budgets.rs"]
 mod budgets;
 #[path = "column_gen_bench/enumerated.rs"]
@@ -39,7 +43,6 @@ use metatorio_runtime::id::{ExternalInputId, FactoryId, ProjectId, TargetId};
 use metatorio_runtime::solve::{Runtime, SolveStatus};
 use metatorio_solver::LpSolver;
 
-use metatorio_runtime::auto_plan::with_full_enumeration;
 use metatorio_runtime::{analysis::AnalysisScope, state::read::ReadScope};
 
 fn bench_factory(rt: &Runtime) -> ReadScope<'_> {
@@ -48,15 +51,12 @@ fn bench_factory(rt: &Runtime) -> ReadScope<'_> {
         .unwrap()
 }
 
-// Avoid competing for memory and CPU during large comparisons. The
-// per-thread reference mode itself does not require synchronization.
+// Avoid competing for memory and CPU during large comparisons.
 static BENCH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn column_generation_session(run: impl FnOnce()) {
     let _guard = BENCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    // Set both halves of a comparison explicitly. A process-wide
-    // reference run must neither disable pricing nor select both paths.
-    metatorio_runtime::auto_plan::with_default_planner(run);
+    run();
 }
 
 fn load_real_store() -> PrototypeStore {
@@ -176,12 +176,14 @@ fn run_one(label: &str, store: &PrototypeStore, doc: &AppDocument) {
         .unwrap_or_else(|| "bench".to_string());
 
     let mut rt_full = Runtime::from_document(doc.clone()).unwrap();
+    PlanMode::Physical.install(&mut rt_full);
     rt_full.install_context(ctx_id.clone(), store.clone());
     let t0 = Instant::now();
-    let full_res = with_full_enumeration(|| rt_full.auto_plan(project_id, factory_id));
+    let full_res = rt_full.auto_plan(project_id, factory_id);
     let full_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     let mut rt_cg = Runtime::from_document(doc.clone()).unwrap();
+    PlanMode::Optimized.install(&mut rt_cg);
     rt_cg.install_context(ctx_id, store.clone());
     let t1 = Instant::now();
     let cg_res = rt_cg.auto_plan(project_id, factory_id);
@@ -396,10 +398,16 @@ fn make_universe_project(
     }
 }
 
-fn measure_universe(label: &str, store: &PrototypeStore, doc: &AppDocument) -> (f64, f64) {
+fn measure_universe(
+    label: &str,
+    store: &PrototypeStore,
+    doc: &AppDocument,
+    mode: PlanMode,
+) -> (f64, f64) {
     let project = &doc.projects[0];
     let universe = &project.universes[0];
     let mut rt = Runtime::from_document(doc.clone()).unwrap();
+    mode.install(&mut rt);
     rt.install_context(project.context_id.clone().unwrap(), store.clone());
     let start = Instant::now();
     let result = rt
@@ -447,9 +455,10 @@ fn benchmark_universe_em_science_real_dump() {
                 Vec::new(),
             );
             let label = format!("em-science@nauvis ({quality})");
-            let (cg, cg_ms) = measure_universe(&format!("{label} CG"), &store, &doc);
+            let (cg, cg_ms) =
+                measure_universe(&format!("{label} CG"), &store, &doc, PlanMode::Optimized);
             let (full, full_ms) =
-                with_full_enumeration(|| measure_universe(&format!("{label} Full"), &store, &doc));
+                measure_universe(&format!("{label} Full"), &store, &doc, PlanMode::Physical);
             let diff = (cg - full).abs() / full.abs().max(1.0);
             eprintln!(
                 "[{label}] speedup={:.2}x rel_diff={diff:.2e}",
@@ -478,7 +487,12 @@ fn universe_column_generation_timings() {
                 0.5,
                 Vec::new(),
             );
-            measure_universe(&format!("quantum-proc@nauvis ({quality}) CG"), &store, &doc);
+            measure_universe(
+                &format!("quantum-proc@nauvis ({quality}) CG"),
+                &store,
+                &doc,
+                PlanMode::Optimized,
+            );
         }
     });
 }

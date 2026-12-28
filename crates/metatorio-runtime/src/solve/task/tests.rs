@@ -321,3 +321,31 @@ fn current_sync_and_removal_read_live_bindings_in_project_order() {
 }
 
 mod publication;
+
+#[test]
+fn provider_reinstallation_rejects_stale_work_even_if_the_original_plugin_returns() {
+    let mut runtime = runtime();
+    let original = runtime.games().clone();
+    let revision = runtime.state().revision;
+    let f = runtime.factory_task(P, F).unwrap();
+    let u = runtime.universe_task(P, U).unwrap();
+    let key = f.numerical_key().unwrap();
+    runtime.install_games(original.clone());
+    assert_eq!(
+        runtime.factory_task(P, F).unwrap().numerical_key(),
+        Some(key)
+    );
+    let other = crate::factorio::bundled();
+    runtime.install_games(other);
+    let old = f.resolve().unwrap();
+    assert!(old.games.same_instance(&original));
+    assert!(!old.current(&runtime));
+    runtime.install_games(original);
+    assert_ne!(
+        runtime.factory_task(P, F).unwrap().numerical_key(),
+        Some(key)
+    );
+    assert!(!old.current(&runtime));
+    assert!(!runtime.universe_document_matches(&u.resolve().unwrap()));
+    assert_eq!(runtime.state().revision, revision);
+}

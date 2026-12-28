@@ -1,11 +1,11 @@
 use super::*;
 use metatorio_core::{Context, expand::expand};
+use metatorio_production::BalanceModel;
 use metatorio_runtime::{
     auto_plan::EnumerateOptions,
     column_gen::{solve_autoplan_column_gen, solve_universe_autoplan_column_gen},
     solve::{ExpandedVarId, add_conversion_flows},
 };
-use metatorio_solver::SolverData;
 
 #[test]
 fn metered_and_deferred_recipes_must_both_speed_up_to_meet_the_target() {
@@ -105,7 +105,7 @@ fn metered_and_deferred_recipes_must_both_speed_up_to_meet_the_target() {
             .map(|s| (s.flow.clone(), s.penalty))
             .collect();
         add_conversion_flows(&mut flows, store, &targets, &sources);
-        let mut problem = SolverData::new_simple(targets, flows)
+        let mut problem = BalanceModel::new_simple(targets, flows)
             .with_sources(sources)
             .with_strict_source(true)
             .with_solver(LpSolver::Highs);
@@ -133,10 +133,10 @@ fn metered_and_deferred_recipes_must_both_speed_up_to_meet_the_target() {
             "{stats:?}"
         );
     }
-    let result = with_default_planner(|| rt.auto_plan(P, f.id)).unwrap();
+    let result = rt.auto_plan(P, f.id).unwrap();
     near(check(&result, &[]), cost);
     assert_eq!(result.report.candidates_total, single.final_cols);
-    let result = with_default_planner(|| rt.auto_plan_universe(P, u.id)).unwrap();
+    let result = rt.auto_plan_universe(P, u.id).unwrap();
     let UniverseSolveStatus::Solved { cost, .. } = result.status else {
         panic!()
     };
@@ -235,8 +235,10 @@ fn check_direction(mut f: FactoryDocument, pollution: f64, expected: f64, mixed_
     // Compare the runtime dispatch itself with the forced physical reference.
     // Here every physical candidate is unique. The CG count additionally
     // includes sources, bridges and the private fuel assignment columns.
-    let full = with_full_enumeration(|| rt.auto_plan(P, f.id)).unwrap();
-    let planned = with_default_planner(|| rt.auto_plan(P, f.id)).unwrap();
+    PlanMode::Physical.install(&mut rt);
+    let full = rt.auto_plan(P, f.id).unwrap();
+    PlanMode::Optimized.install(&mut rt);
+    let planned = rt.auto_plan(P, f.id).unwrap();
     near(check(&full, &[]), expected);
     near(check(&planned, &[]), expected);
     assert_eq!(
@@ -244,8 +246,10 @@ fn check_direction(mut f: FactoryDocument, pollution: f64, expected: f64, mixed_
         mixed_goal
     );
 
-    let full = with_full_enumeration(|| rt.auto_plan_universe(P, u.id)).unwrap();
-    let planned = with_default_planner(|| rt.auto_plan_universe(P, u.id)).unwrap();
+    PlanMode::Physical.install(&mut rt);
+    let full = rt.auto_plan_universe(P, u.id).unwrap();
+    PlanMode::Optimized.install(&mut rt);
+    let planned = rt.auto_plan_universe(P, u.id).unwrap();
     for result in [&full, &planned] {
         let UniverseSolveStatus::Solved { cost, .. } = &result.status else {
             panic!()

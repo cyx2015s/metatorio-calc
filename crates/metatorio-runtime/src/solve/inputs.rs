@@ -3,7 +3,8 @@ use crate::{
     FactoryDocument, FlowTarget, MechanicId, RuntimeError, TargetExpression, UniverseDocument,
 };
 use metatorio_core::{DualVar, LocatedDualVar, LocatedMechanic, Mechanic};
-use metatorio_solver::{Flow, ItemIdent, TargetSpec};
+use metatorio_production::TargetSpec;
+use metatorio_solver::{IndexKey, Sparse as Flow};
 use std::collections::HashMap;
 
 // File import repairs duplicate IDs, but a caller can supply a table directly.
@@ -83,7 +84,7 @@ pub(crate) fn universe_by_id(
 
 /// Keep the document order of additions. Floating point addition of
 /// several requests for one resource is not associative.
-pub(crate) fn targets<'a, F: ItemIdent>(
+pub(crate) fn targets<'a, F: IndexKey>(
     rows: impl IntoIterator<Item = &'a FlowTarget<F>>,
 ) -> Flow<F> {
     let mut target = Flow::default();
@@ -96,13 +97,13 @@ pub(crate) fn targets<'a, F: ItemIdent>(
 /// Inputs shared by direct solve, analysis and column generation. Build each
 /// equation once, before any pricing iteration. Detached Rust snapshots are
 /// editable, so a duplicate must also be rejected at this boundary.
-pub(crate) struct Targets<F: ItemIdent> {
+pub(crate) struct Targets<F: IndexKey> {
     pub direct: Flow<F>,
     pub conversions: Flow<F>,
     pub expressions: Vec<TargetSpec<F>>,
 }
 
-impl<F: ItemIdent> Targets<F> {
+impl<F: IndexKey> Targets<F> {
     pub fn compile(direct: Flow<F>, rows: &[TargetExpression<F>]) -> Result<Self, RuntimeError> {
         let mut conversions = direct.clone();
         let mut expressions = Vec::with_capacity(rows.len());

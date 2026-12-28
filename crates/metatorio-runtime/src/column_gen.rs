@@ -16,12 +16,13 @@ use std::time::Instant;
 
 use metatorio_core::{Accessibility, Context, DualVar, Mechanic};
 use metatorio_data::store::PrototypeStore;
-use metatorio_solver::column_gen::{HighsColumnGenMaster, MasterSolveState};
-use metatorio_solver::{AIndexMap, LpSolver, SolverData};
+use metatorio_production::BalanceModel;
+use metatorio_production::column_gen::{HighsColumnGenMaster, MasterSolveState};
+use metatorio_solver::{AIndexMap, LpSolver};
 
 use crate::analysis::metrics::Origin;
 use crate::auto_plan::EnumerateOptions;
-use crate::auto_plan::families::Activity;
+pub use crate::auto_plan::families::Activity;
 use crate::id::MechanicId;
 use crate::solve::ExpandedVarId;
 
@@ -29,9 +30,10 @@ mod cone;
 mod limits;
 pub(crate) use limits::supports as supports_budgets;
 mod pricing;
+pub use pricing::{Algorithm, Decision, Expanded, Fast, Offer, Pricing, Proposal, Round, Scan};
 mod transport;
 use cone::{prune_single_factory_backward_cone, prune_universe_backward_cone};
-use pricing::{PricingGroup, price_all_groups, reserve_pricing_slots};
+use pricing::{PricingGroup, price_using, reserve_pricing_slots};
 use transport::TransportPricingPool;
 
 /// A unit-independent stopping test for the nonnegative Factorio objective.
@@ -205,14 +207,14 @@ where
 /// 2. 所有受约束正产出均为物质流，输入与产出均具有限前向深度，且所有产出深度严格浅于最大输入深度
 ///   （`max_out < max_in`），说明该配方是反馈回边（拆解/回收/反装桶/废料回用等），延迟至定价组。
 fn is_back_edge_seed_flow<I, F>(
-    coefficients: &metatorio_solver::Flow<I>,
+    coefficients: &metatorio_solver::Sparse<I>,
     unconstrained: &metatorio_solver::AIndexSet<I>,
     target_items: &metatorio_solver::AIndexSet<I>,
     strict_sink: bool,
     mut mat_depth: F,
 ) -> bool
 where
-    I: metatorio_solver::ItemIdent,
+    I: metatorio_solver::IndexKey,
     F: FnMut(&I) -> (bool, Option<usize>),
 {
     let mut has_any_positive = false;
@@ -269,7 +271,7 @@ where
 /// 单工厂前向分层回边延迟：将满足回边/纯耗散判据的空槽配方种子从 `seed_problem.flows` 移出，
 /// 并在对应 `PricingGroup` 中将其空槽组合标记为 `added = false` 交由列生成按需拉入。
 fn defer_single_factory_back_edges(
-    seed_problem: &mut SolverData<DualVar, ExpandedVarId>,
+    seed_problem: &mut BalanceModel<DualVar, ExpandedVarId>,
     groups: &mut Vec<PricingGroup>,
     active_mechanics: &[Mechanic],
     recipe_seed_links: &[(usize, usize)],
@@ -371,17 +373,53 @@ fn defer_single_factory_back_edges(
 /// with the unsupplied resources in the same location domain.
 pub type ColumnPlan<M, I> = Result<(Vec<M>, f64, ColumnGenStats), (String, Vec<I>)>;
 
+/// A callback that failed or made an invalid proposal must never be
+/// silently replaced by the budget verification fallback.
+pub(crate) enum Failure<I> {
+    Pricing(String),
+    Model(String, Vec<I>),
+}
+
+impl<I> From<(String, Vec<I>)> for Failure<I> {
+    fn from((message, missing): (String, Vec<I>)) -> Self {
+        Self::Model(message, missing)
+    }
+}
+
+pub(crate) fn selected<'a>(
+    games: &'a metatorio_games::Games,
+    solver: LpSolver,
+    budgets: &[crate::analysis::Budget],
+    notices: &mut Vec<String>,
+) -> Result<Option<&'a dyn Algorithm>, crate::RuntimeError> {
+    if solver != LpSolver::Highs || !supports_budgets(budgets) {
+        return Ok(None);
+    }
+    let choice = games
+        .optional::<Pricing>()
+        .map_err(crate::RuntimeError::InvalidValue)?;
+    if choice.is_none() {
+        notices.push("未启用列定价，改用完整候选模型。".to_owned());
+    }
+    Ok(choice.map(|c| c.provider))
+}
+
 /// None requests the exact directional model. An unresolved export direction
 /// is a disjunction, not infeasibility, and cannot be priced as one LP.
-type ColumnAttempt<M, I> = Result<Option<(Vec<M>, f64, ColumnGenStats)>, (String, Vec<I>)>;
+type ColumnAttempt<M, I> = Result<Option<(Vec<M>, f64, ColumnGenStats)>, Failure<I>>;
 
 fn columns_only<M, I>(result: ColumnAttempt<M, I>) -> ColumnPlan<M, I> {
-    result?.ok_or_else(|| {
-        (
-            "燃料净出口方向取决于混合目标，需使用完整定向模型".into(),
-            vec![],
-        )
-    })
+    result
+        .map_err(|error| match error {
+            Failure::Model(description, missing) => (description, missing),
+            Failure::Pricing(description) => (description, Vec::new()),
+        })?
+        .ok_or_else(|| {
+            (
+                "燃料净出口方向取决于混合目标，需使用完整定向模型".into(),
+                vec![],
+            )
+        })
 }
 
 /// Build all paths from one resolved set of local supplies, manual rows
@@ -393,7 +431,8 @@ pub(crate) struct FactoryColumns<'a> {
     pub options: &'a EnumerateOptions,
     pub costs: &'a crate::document::OrbitalTransportCosts,
     pub accessibility: &'a Accessibility,
-    pub inputs: crate::auto_plan::fluids::LocalInputs<'a>,
+    pub source: crate::auto_plan::candidates::Source<'a>,
+    pub pricing: &'a dyn Algorithm,
     pub budgets: &'a [crate::analysis::Budget],
     pub price_emissions: bool,
 }
@@ -407,7 +446,7 @@ pub fn solve_autoplan_column_gen(
     options: &EnumerateOptions,
     costs: &crate::document::OrbitalTransportCosts,
     accessibility: &Accessibility,
-    build_seed_problem: impl Fn(&[Mechanic]) -> SolverData<DualVar, ExpandedVarId>,
+    build_seed_problem: impl Fn(&[Mechanic]) -> BalanceModel<DualVar, ExpandedVarId>,
     extra_seed_mechanics: &[Mechanic],
     on_solving: impl FnMut(usize, usize),
 ) -> ColumnPlan<Mechanic, DualVar> {
@@ -432,7 +471,8 @@ pub fn solve_autoplan_column_gen(
             options,
             costs,
             accessibility,
-            inputs,
+            source: crate::auto_plan::candidates::Source::standalone(inputs),
+            pricing: &Fast,
             budgets: &[],
             price_emissions,
         },
@@ -443,7 +483,7 @@ pub fn solve_autoplan_column_gen(
 
 pub(crate) fn solve_factory_columns(
     columns: FactoryColumns<'_>,
-    build_seed_problem: impl Fn(&[Mechanic]) -> SolverData<DualVar, ExpandedVarId>,
+    build_seed_problem: impl Fn(&[Mechanic]) -> BalanceModel<DualVar, ExpandedVarId>,
     mut on_solving: impl FnMut(usize, usize),
 ) -> ColumnAttempt<Mechanic, DualVar> {
     let FactoryColumns {
@@ -452,11 +492,12 @@ pub(crate) fn solve_factory_columns(
         options,
         costs,
         accessibility,
-        inputs,
+        source,
+        pricing,
         budgets,
         price_emissions,
     } = columns;
-    let retained = inputs.retained().to_vec();
+    let retained = source.inputs.retained().to_vec();
     let t_enum = Instant::now();
     let pricing::SeedSet {
         unavailable,
@@ -471,12 +512,12 @@ pub(crate) fn solve_factory_columns(
         ctx,
         options,
         accessibility,
-        inputs,
+        source,
         &mut pricing::EffectCache::default(),
         price_emissions,
     );
     if let Some(reason) = unavailable {
-        return Err((reason, Vec::new()));
+        return Err(Failure::Model(reason, Vec::new()));
     }
     crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
     let missing =
@@ -485,7 +526,10 @@ pub(crate) fn solve_factory_columns(
     let enumerate_ms = t_enum.elapsed().as_secs_f64() * 1000.0;
 
     if active_mechanics.is_empty() {
-        return Err(("没有可枚举的机制候选".to_string(), Vec::new()));
+        return Err(Failure::Model(
+            "没有可枚举的机制候选".to_string(),
+            Vec::new(),
+        ));
     }
 
     let mut seed_problem = build_seed_problem(&active_mechanics);
@@ -618,7 +662,8 @@ pub(crate) fn solve_factory_columns(
                     let adjustments = group_rows
                         .adjustments(&p1.side_duals)
                         .map_err(|e| (e, vec![]))?;
-                    let winners = price_all_groups(
+                    let winners = price_using(
+                        pricing,
                         &groups,
                         ctx,
                         costs,
@@ -626,7 +671,7 @@ pub(crate) fn solve_factory_columns(
                         true,
                         &adjustments,
                     )
-                    .map_err(|e| (e, Vec::new()))?;
+                    .map_err(Failure::Pricing)?;
                     stats.pricing_ms += t_price.elapsed().as_secs_f64() * 1000.0;
 
                     if winners.is_empty() {
@@ -657,7 +702,7 @@ pub(crate) fn solve_factory_columns(
                                 .collect();
                             format!("无可行解（无供给：{}）", names.join("、"))
                         };
-                        return Err((
+                        return Err(Failure::Model(
                             crate::auto_plan::with_planning_notices(
                                 description,
                                 &stats.planning_notices,
@@ -669,13 +714,19 @@ pub(crate) fn solve_factory_columns(
                         add_winners(winners, &mut groups, &mut active_mechanics, &mut master)?;
                 }
                 if !recovered {
-                    return Err(("Phase I 达到轮数上限仍未收敛".to_string(), Vec::new()));
+                    return Err(Failure::Model(
+                        "Phase I 达到轮数上限仍未收敛".to_string(),
+                        Vec::new(),
+                    ));
                 }
                 // Phase I 成功恢复可行性，进入下一轮 Phase II
                 continue;
             }
             MasterSolveState::Unbounded => {
-                return Err(("求解无界（目标可无限增大）".to_string(), Vec::new()));
+                return Err(Failure::Model(
+                    "求解无界（目标可无限增大）".to_string(),
+                    Vec::new(),
+                ));
             }
             MasterSolveState::Optimal {
                 cost,
@@ -693,9 +744,16 @@ pub(crate) fn solve_factory_columns(
                 let adjustments = group_rows
                     .adjustments(&side_duals)
                     .map_err(|e| (e, vec![]))?;
-                let winners =
-                    price_all_groups(&groups, ctx, costs, &effective_duals, false, &adjustments)
-                        .map_err(|e| (e, Vec::new()))?;
+                let winners = price_using(
+                    pricing,
+                    &groups,
+                    ctx,
+                    costs,
+                    &effective_duals,
+                    false,
+                    &adjustments,
+                )
+                .map_err(Failure::Pricing)?;
                 stats.pricing_ms += t_price.elapsed().as_secs_f64() * 1000.0;
 
                 if winners.is_empty() {
@@ -725,7 +783,7 @@ pub(crate) fn solve_factory_columns(
                         // units invalidates the certificate of the old basis:
                         // price again, including every delayed candidate.
                         Err(_) if master.refine_bound_scale() => continue,
-                        Err(error) => return Err((error.to_string(), Vec::new())),
+                        Err(error) => return Err(Failure::Model(error.to_string(), Vec::new())),
                     }
                     let _ = LpSolver::Highs;
                     return Ok(Some((used, cost, stats)));
@@ -737,7 +795,7 @@ pub(crate) fn solve_factory_columns(
         }
     }
 
-    Err((
+    Err(Failure::Model(
         "列生成 Phase II 达到最大轮数仍未收敛".to_string(),
         Vec::new(),
     ))
@@ -858,7 +916,7 @@ fn select_local_columns<'a>(
 /// 流体保持星球局部性），识别并延迟纯耗散空槽列与严格前向深度回边（拆解/回收/本地反装桶/废料回用等），
 /// 同时天然保留跨星进口流体反装桶、天然源提取（如废料拆解）与催化循环。
 fn defer_universe_back_edges(
-    seed_problem: &mut SolverData<metatorio_core::LocatedDualVar, crate::universe::UniverseVarId>,
+    seed_problem: &mut BalanceModel<metatorio_core::LocatedDualVar, crate::universe::UniverseVarId>,
     loc_pricings: &mut [LocationPricing],
     active_entries: &[crate::document::UniverseMechanicEntry],
     var_to_mechanic: &std::collections::HashMap<crate::universe::UniverseVarId, MechanicId>,
@@ -1125,12 +1183,13 @@ pub fn solve_universe_autoplan_column_gen(
     crate::validate::indicators(store, universe_doc.budgets.iter().map(|b| &b.metric), true)
         .map_err(|e| (e.to_string(), Vec::new()))?;
     crate::universe::scoped_inputs(store, project_doc, universe_doc, accessibility, |inputs| {
-        columns_only(plan_universe_selected(inputs, on_solving))
+        columns_only(plan_universe_selected(inputs, &Fast, on_solving))
     })
 }
 
 pub(crate) fn plan_universe_selected(
     inputs: &crate::universe::UniverseInputs<'_>,
+    pricing: &dyn Algorithm,
     mut on_solving: impl FnMut(usize, usize),
 ) -> ColumnAttempt<metatorio_core::LocatedMechanic, metatorio_core::LocatedDualVar> {
     use crate::document::{UniverseDocument, UniverseMechanicEntry};
@@ -1144,7 +1203,10 @@ pub(crate) fn plan_universe_selected(
             && universe_doc.targets.is_empty()
             && universe_doc.target_expressions.is_empty())
     {
-        return Err(("宇宙预算需要完整候选模型".into(), Vec::new()));
+        return Err(Failure::Model(
+            "宇宙预算需要完整候选模型".into(),
+            Vec::new(),
+        ));
     }
     crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
     let t_enum = Instant::now();
@@ -1154,7 +1216,9 @@ pub(crate) fn plan_universe_selected(
     )
     .map(|flow| &flow.location)
     .collect();
-    let mut sites = inputs.sites(crate::analysis::metrics::MeasuredGrades::saved(budgets));
+    let mut sites = inputs
+        .sites(crate::analysis::metrics::MeasuredGrades::saved(budgets))
+        .map_err(|e| Failure::Pricing(e.to_string()))?;
     let locations = sites.locations();
     let planet_locations = locations
         .iter()
@@ -1213,7 +1277,7 @@ pub(crate) fn plan_universe_selected(
         };
         crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
         if let Some(reason) = unavailable {
-            return Err((reason, Vec::new()));
+            return Err(Failure::Model(reason, Vec::new()));
         }
         raw_full_candidates = raw_full_candidates.saturating_add(loc_raw);
         total_unique_candidates = total_unique_candidates.saturating_add(loc_unique);
@@ -1264,7 +1328,10 @@ pub(crate) fn plan_universe_selected(
     }
 
     if entries.is_empty() && loc_pricings.is_empty() && transport_pool.is_empty() {
-        return Err(("没有可枚举的宇宙工厂机制候选".to_string(), Vec::new()));
+        return Err(Failure::Model(
+            "没有可枚举的宇宙工厂机制候选".to_string(),
+            Vec::new(),
+        ));
     }
 
     let enumerate_ms = t_enum.elapsed().as_secs_f64() * 1000.0;
@@ -1399,42 +1466,48 @@ pub(crate) fn plan_universe_selected(
         by_loc
     };
 
-    let price_universe_local = |loc_pricings: &[LocationPricing],
-                                duals: &AIndexMap<LocatedDualVar, f64>,
-                                side_duals: &[f64],
-                                phase1_zero_cost: bool|
-     -> Result<Vec<(usize, usize, usize, f64)>, String> {
-        let by_loc = partition_duals(duals);
-        let adjustments = group_rows.adjustments(side_duals)?;
-        let empty = AIndexMap::default();
-        let mut winners = Vec::new();
-        for (loc_idx, lp) in loc_pricings.iter().enumerate() {
-            let local_prices = if adjustments.is_empty() {
-                &[][..]
-            } else {
-                &adjustments[lp.first_group..lp.first_group + lp.groups.len()]
-            };
-            let local_duals = match by_loc.get(&lp.location) {
-                Some(duals) => duals,
-                // A machine lower bound can pay for production on a site
-                // whose material rows all have zero marginal value.
-                None if local_prices.iter().any(|v| *v != 0.) => &empty,
-                None => continue,
-            };
-            let ctx = Context::new(store, &lp.game);
-            for (g_idx, c_idx, rc) in price_all_groups(
-                &lp.groups,
-                &ctx,
-                &effective.settings.orbital_transport_costs,
-                local_duals,
-                phase1_zero_cost,
-                local_prices,
-            )? {
-                winners.push((loc_idx, g_idx, c_idx, rc));
+    let price_universe_local =
+        |loc_pricings: &[LocationPricing],
+         duals: &AIndexMap<LocatedDualVar, f64>,
+         side_duals: &[f64],
+         phase1_zero_cost: bool|
+         -> Result<Vec<(usize, usize, usize, f64)>, Failure<LocatedDualVar>> {
+            let by_loc = partition_duals(duals);
+            let adjustments = group_rows
+                .adjustments(side_duals)
+                .map_err(|e| (e, Vec::new()))?;
+            let empty = AIndexMap::default();
+            let mut winners = Vec::new();
+            for (loc_idx, lp) in loc_pricings.iter().enumerate() {
+                let local_prices = if adjustments.is_empty() {
+                    &[][..]
+                } else {
+                    &adjustments[lp.first_group..lp.first_group + lp.groups.len()]
+                };
+                let local_duals = match by_loc.get(&lp.location) {
+                    Some(duals) => duals,
+                    // A machine lower bound can pay for production on a site
+                    // whose material rows all have zero marginal value.
+                    None if local_prices.iter().any(|v| *v != 0.) => &empty,
+                    None => continue,
+                };
+                let ctx = Context::new(store, &lp.game);
+                for (g_idx, c_idx, rc) in price_using(
+                    pricing,
+                    &lp.groups,
+                    &ctx,
+                    &effective.settings.orbital_transport_costs,
+                    local_duals,
+                    phase1_zero_cost,
+                    local_prices,
+                )
+                .map_err(Failure::Pricing)?
+                {
+                    winners.push((loc_idx, g_idx, c_idx, rc));
+                }
             }
-        }
-        Ok(winners)
-    };
+            Ok(winners)
+        };
 
     let add_local_winners =
         |winners: Vec<(usize, usize, usize, f64)>,
@@ -1561,8 +1634,7 @@ pub(crate) fn plan_universe_selected(
                         &p1.effective_duals,
                         &p1.side_duals,
                         true,
-                    )
-                    .map_err(|e| (e, Vec::new()))?;
+                    )?;
                     let mut routes = transport_pool
                         .price_candidates(&p1.effective_duals, true)
                         .map_err(|e| (e, Vec::new()))?;
@@ -1590,7 +1662,7 @@ pub(crate) fn plan_universe_selected(
                         } else {
                             format!("无可行解（无供给：共 {} 项）", no_provider.len())
                         };
-                        return Err((
+                        return Err(Failure::Model(
                             crate::auto_plan::with_planning_notices(desc, &stats.planning_notices),
                             no_provider,
                         ));
@@ -1626,12 +1698,18 @@ pub(crate) fn plan_universe_selected(
                     }
                 }
                 if !recovered {
-                    return Err(("宇宙 Phase I 达到轮数上限仍未收敛".to_string(), Vec::new()));
+                    return Err(Failure::Model(
+                        "宇宙 Phase I 达到轮数上限仍未收敛".to_string(),
+                        Vec::new(),
+                    ));
                 }
                 continue;
             }
             MasterSolveState::Unbounded => {
-                return Err(("求解无界（目标可无限增大）".to_string(), Vec::new()));
+                return Err(Failure::Model(
+                    "求解无界（目标可无限增大）".to_string(),
+                    Vec::new(),
+                ));
             }
             MasterSolveState::Optimal {
                 cost,
@@ -1657,8 +1735,7 @@ pub(crate) fn plan_universe_selected(
 
                 let t_price = Instant::now();
                 let mut local_w =
-                    price_universe_local(&loc_pricings, &effective_duals, &side_duals, false)
-                        .map_err(|e| (e, Vec::new()))?;
+                    price_universe_local(&loc_pricings, &effective_duals, &side_duals, false)?;
                 let mut trans_cands = transport_pool
                     .price_candidates(&effective_duals, false)
                     .map_err(|e| (e, Vec::new()))?;
@@ -1730,7 +1807,7 @@ pub(crate) fn plan_universe_selected(
                                 continue;
                             }
                             Err(e) if !universe_doc.strict_sink => {
-                                return Err((e.to_string(), Vec::new()));
+                                return Err(Failure::Model(e.to_string(), Vec::new()));
                             }
                             Err(_) => crate::solve::check_solve_cancelled()
                                 .map_err(|e| (e.to_string(), Vec::new()))?,
@@ -1753,7 +1830,7 @@ pub(crate) fn plan_universe_selected(
                             stagnant_rounds = 0;
                             continue;
                         }
-                        Err(error) => return Err(error),
+                        Err(error) => return Err(error.into()),
                     };
                     return Ok(Some((used, cost, stats)));
                 }
@@ -1793,7 +1870,7 @@ pub(crate) fn plan_universe_selected(
         }
     }
 
-    Err((
+    Err(Failure::Model(
         "宇宙列生成 Phase II 达到最大轮数仍未收敛".to_string(),
         Vec::new(),
     ))
@@ -1895,9 +1972,9 @@ mod tests {
         }
     }
 
-    fn flow_from<I: metatorio_solver::ItemIdent>(
+    fn flow_from<I: metatorio_solver::IndexKey>(
         pairs: Vec<(I, f64)>,
-    ) -> metatorio_solver::Flow<I> {
+    ) -> metatorio_solver::Sparse<I> {
         pairs.into_iter().collect()
     }
 

@@ -5,7 +5,8 @@
 use super::metrics::{Key, Origin};
 use super::{Indicator, RuntimeError};
 use metatorio_core::{DualVar, IdWithQuality, Location};
-use metatorio_solver::{CompensatedSum, FlowSpec};
+use metatorio_production::FlowSpec;
+use metatorio_solver::CompensatedSum;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};

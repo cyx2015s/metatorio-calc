@@ -4,7 +4,7 @@
 //! Neither candidate rows nor temporary LP documents are settings sources.
 use super::*;
 use crate::analysis::metrics::MeasuredGrades;
-use crate::auto_plan::{EnumerateOptions, fluids::LocalInputs};
+use crate::auto_plan::{EnumerateOptions, candidates, fluids::LocalInputs};
 use metatorio_core::{Accessibility, Accessible, GameState};
 use std::cell::OnceCell;
 
@@ -15,17 +15,20 @@ pub(crate) struct UniverseInputs<'a> {
     universe: &'a UniverseDocument,
     accessibility: &'a Accessibility,
     base: OnceCell<GameState>,
+    games: Option<&'a metatorio_games::Games>,
 }
 
 impl crate::solve::UniverseSnapshot {
     pub(crate) fn universe_inputs<'a>(&'a self, access: &'a Accessibility) -> UniverseInputs<'a> {
-        UniverseInputs::selected(
+        let mut inputs = UniverseInputs::selected(
             &self.store,
             self.project,
             &self.selected,
             &self.universe_doc,
             access,
-        )
+        );
+        inputs.games = Some(&self.games);
+        inputs
     }
 
     /// Expand the captured rows with the same effective settings as solve_with.
@@ -55,6 +58,7 @@ impl<'a> UniverseInputs<'a> {
             universe,
             accessibility,
             base: OnceCell::new(),
+            games: None,
         }
     }
 
@@ -87,12 +91,22 @@ impl<'a> UniverseInputs<'a> {
         &base.qualities[..=base.max_quality]
     }
 
-    pub(crate) fn sites<'s>(&'s self, measured: MeasuredGrades<'s>) -> CandidateSites<'s> {
-        CandidateSites {
+    pub(crate) fn sites<'s>(
+        &'s self,
+        measured: MeasuredGrades<'s>,
+    ) -> Result<CandidateSites<'s>, crate::RuntimeError> {
+        // Public low-level calls with a standalone DTO have no host.
+        // A bound snapshot must always use its own captured registry.
+        let generator = match self.games {
+            Some(games) => candidates::selected(games)?,
+            None => &candidates::Ranked,
+        };
+        Ok(CandidateSites {
+            generator,
             inputs: self,
             measured,
             options: crate::solve::planning_options(self.base(), self.project, self.accessibility),
-        }
+        })
     }
 
     pub(super) fn cached<'g, 'loc>(
@@ -117,6 +131,7 @@ pub(super) fn game_at(store: &PrototypeStore, base: &GameState, location: &Locat
 /// The potentially large machine and module lists are copied once per search.
 pub(crate) struct CandidateSites<'a> {
     inputs: &'a UniverseInputs<'a>,
+    generator: &'a dyn candidates::Generator,
     options: EnumerateOptions,
     measured: MeasuredGrades<'a>,
 }
@@ -135,7 +150,7 @@ impl CandidateSites<'_> {
     pub(crate) fn at(
         &mut self,
         location: &Location,
-    ) -> (GameState, &EnumerateOptions, LocalInputs<'_>) {
+    ) -> (GameState, &EnumerateOptions, candidates::Source<'_>) {
         let (store, project, universe, _) = self.inputs.parts();
         let (planet, surface) = environment_for(location);
         self.options.planet = planet.map(str::to_owned);
@@ -149,7 +164,10 @@ impl CandidateSites<'_> {
         (
             game_at(store, self.inputs.base(), location),
             &self.options,
-            local,
+            candidates::Source {
+                generator: self.generator,
+                inputs: local,
+            },
         )
     }
 }

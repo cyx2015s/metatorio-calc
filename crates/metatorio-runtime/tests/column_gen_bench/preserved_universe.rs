@@ -79,8 +79,9 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
             let required = route(from, to);
             let complete = enabled.len() == required.len();
             let initial = &doc.projects[0].universes[0];
-            let run = || {
+            let run = |mode: PlanMode| {
                 let mut rt = Runtime::from_document(doc.clone()).unwrap();
+                mode.install(&mut rt);
                 rt.install_context("bench".into(), store.clone());
                 let manual = rt.solve_universe(ProjectId(1), UniverseId(2)).unwrap();
                 assert_eq!(
@@ -160,8 +161,8 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                 }
                 result.report.candidates_total
             };
-            let full = with_full_enumeration(run);
-            let cg = run();
+            let full = run(PlanMode::Physical);
+            let cg = run(PlanMode::Optimized);
             // Full creates both directions on both planets for two qualities.
             // CG needs just the two sources and the two rare ore transfers.
             assert!(

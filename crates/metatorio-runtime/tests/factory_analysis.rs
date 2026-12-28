@@ -1,3 +1,9 @@
+#[cfg(feature = "highs")]
+#[path = "support/planner.rs"]
+mod planner;
+#[cfg(feature = "highs")]
+use planner::PlanMode;
+
 use metatorio_core::{
     DualVar, IdWithQuality, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location,
     Mechanic, RecipeMechanic,

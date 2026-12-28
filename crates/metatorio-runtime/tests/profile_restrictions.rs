@@ -350,15 +350,9 @@ fn protected_flows_are_caught_before_aggregation_and_in_orbital_cargo() {
     // otherwise choose an empty or fully regenerated list.
     let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
     reject(solve::factory_candidates(&snapshot), "script-module");
-    reject(
-        solve::plan_auto_plan(&snapshot, &snapshot.resolve_accessibility()),
-        "script-module",
-    );
+    reject(snapshot.plan(|_| {}), "script-module");
     let snapshot = rt.universe_snapshot_inputs(P, U).unwrap();
-    reject(
-        solve::plan_universe_with_progress(&snapshot, &snapshot.resolve_accessibility(), |_| {}),
-        "script-module",
-    );
+    reject(snapshot.plan(|_| {}), "script-module");
     let project = &mut doc.projects[0];
     project.universes[0].external_inputs.clear();
     project.planning.preserve_existing_mechanics = true;

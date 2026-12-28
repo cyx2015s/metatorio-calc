@@ -13,10 +13,10 @@ use crate::{
 };
 use metatorio_core::{DualVar, IdWithQuality};
 use metatorio_json::{json_record, json_string_enum};
+use metatorio_production::{BalanceModel, FlowSpec, analysis::Model};
 use metatorio_solver::{
-    Flow, FlowSpec, SolverData,
+    Sparse as Flow,
     activities::{Program, Row},
-    analysis::Model,
 };
 use schemars::JsonSchema;
 use serde::{
@@ -203,7 +203,7 @@ impl Column {
     }
 }
 
-type Problem = SolverData<DualVar, Column>;
+type Problem = BalanceModel<DualVar, Column>;
 type Terms = Vec<(Column, f64)>;
 
 fn factory(snapshot: &SolveSnapshot) -> Result<(Problem, Vec<[Column; 2]>), RuntimeError> {
@@ -237,14 +237,13 @@ fn factory(snapshot: &SolveSnapshot) -> Result<(Problem, Vec<[Column; 2]>), Runt
         .map(|p| p.map(Column::Native))
         .collect();
     Ok((
-        SolverData {
+        BalanceModel {
             target: base.target,
             flows,
             sources: base.sources,
             sinks: base.sinks,
             strict_source: base.strict_source,
             strict_sink: base.strict_sink,
-            pruned_missing: base.pruned_missing,
             unconstrained: base.unconstrained,
             exact_balance: base.exact_balance,
             solver: base.solver,

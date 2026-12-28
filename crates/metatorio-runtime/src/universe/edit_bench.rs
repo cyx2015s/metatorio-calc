@@ -116,7 +116,7 @@ fn smelter(disabled: u64) -> AppDocument {
 fn model(
     snapshot: &crate::solve::UniverseSnapshot,
     access: &metatorio_core::Accessibility,
-) -> SolverData<LocatedDualVar, UniverseVarId> {
+) -> BalanceModel<LocatedDualVar, UniverseVarId> {
     let doc = &snapshot.universe_doc;
     assert!(doc.budgets.is_empty());
     build_universe_problem(
@@ -256,7 +256,7 @@ fn measure(label: &str, store: &PrototypeStore, doc: AppDocument) -> Vec<f64> {
                 ("edit+solve (pinned rows)", pinned),
                 ("project tables", projection),
                 ("project tables (pinned rows)", reuse),
-                ("expand to SolverData", expansion),
+                ("expand to BalanceModel", expansion),
                 ("assemble to progress", assembly),
                 ("parse + solve + decode", solved - assembly),
                 ("prepared RHS + decode", rhs),

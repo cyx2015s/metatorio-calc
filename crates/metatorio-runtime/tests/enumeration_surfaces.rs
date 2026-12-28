@@ -549,9 +549,7 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
         })
         .unwrap();
     let snapshot = runtime.solve_snapshot_inputs(project, factory).unwrap();
-    let (mechanics, _) =
-        metatorio_runtime::solve::plan_auto_plan(&snapshot, &snapshot.resolve_accessibility())
-            .unwrap();
+    let (mechanics, _) = snapshot.plan(|_| {}).unwrap();
     assert!(
         mechanics
             .iter()

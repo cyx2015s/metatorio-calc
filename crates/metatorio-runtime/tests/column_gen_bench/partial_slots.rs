@@ -48,8 +48,9 @@ fn vanilla_gears_can_prefer_partial_modules_or_an_empty_beaconed_machine() {
                     penalty: 0.,
                 },
             ];
-            let run = || {
+            for mode in [PlanMode::Physical, PlanMode::Optimized] {
                 let mut rt = Runtime::from_document(doc.clone()).unwrap();
+                mode.install(&mut rt);
                 rt.install_context("bench".into(), store.clone());
                 let result = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
                 let SolveStatus::Solved { cost, .. } = result.status else {
@@ -67,9 +68,7 @@ fn vanilla_gears_can_prefer_partial_modules_or_an_empty_beaconed_machine() {
                                 && cfg.beacons.len() == usize::from(plates == 0.)
                         })
                 }));
-            };
-            with_full_enumeration(run);
-            run();
+            }
         }
     });
 }

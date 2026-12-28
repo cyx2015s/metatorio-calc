@@ -4,7 +4,6 @@ use metatorio_core::{
 };
 use metatorio_runtime::{
     analysis::{Budget, Indicator},
-    auto_plan::{with_default_planner, with_full_enumeration},
     column_gen::solve_universe_autoplan_column_gen,
 };
 
@@ -229,9 +228,11 @@ fn generated_and_physical_plans_pay_the_same_actual_generator_emissions() {
     )
     .unwrap();
     check_cost(cg_cost, 31.);
-    let full = with_full_enumeration(|| plan(&mut rt));
+    PlanMode::Physical.install(&mut rt);
+    let full = plan(&mut rt);
     check(&rt, &full, "wheel", fuel, 1.);
-    let generated = with_default_planner(|| plan(&mut rt));
+    PlanMode::Optimized.install(&mut rt);
+    let generated = plan(&mut rt);
     check(&rt, &generated, "wheel", fuel, 1.);
     // Unlike the physical candidate count, the ordinary master counts
     // the private assignment columns and real purchase variables too.
@@ -261,7 +262,7 @@ fn the_cap_selects_an_expensive_clean_generator_only_for_the_actual_dirty_item()
             check(&rt, &manual, "wheel", fuel, 0.5);
             "wheel"
         };
-        let planned = with_default_planner(|| plan(&mut rt));
+        let planned = plan(&mut rt);
         check(&rt, &planned, winner, fuel, 0.5);
         let replay = fixed(&mut rt);
         check(&rt, &replay, winner, fuel, 0.5);

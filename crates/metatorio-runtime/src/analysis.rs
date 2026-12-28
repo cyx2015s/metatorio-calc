@@ -22,11 +22,8 @@ pub use quotes::{QuoteWindow, RecipeQuotes};
 use crate::solve::{SolveSnapshot, UniverseSnapshot, check_solve_cancelled};
 use crate::{FactoryId, MechanicEntry, MechanicId, ProjectId, Runtime, RuntimeError, UniverseId};
 use metatorio_core::{LocatedMechanic, Mechanic};
-use metatorio_solver::{
-    ItemIdent, LpSolution,
-    analysis::{FrontierOptions, Model},
-    lp_model::ResolutionError,
-};
+use metatorio_production::analysis::{FrontierOptions, Model};
+use metatorio_solver::{IndexKey, LpSolution, lp_model::ResolutionError};
 use metrics::{Columns, Key, MeasuredGrades};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -479,7 +476,7 @@ impl AnalysisSnapshot {
     }
 }
 
-fn analyze<K: Key, R: ItemIdent>(
+fn analyze<K: Key, R: IndexKey>(
     revision: u64,
     mut model: Model<K, R>,
     (columns, routing): (Columns<R>, crate::solve::combustion::Routing<K, R>),
@@ -625,7 +622,7 @@ fn analyze<K: Key, R: ItemIdent>(
     })
 }
 
-fn plan_usage<K: Key, R: ItemIdent>(
+fn plan_usage<K: Key, R: IndexKey>(
     model: &Model<K, R>,
     columns: &Columns<R>,
     sol: &LpSolution,

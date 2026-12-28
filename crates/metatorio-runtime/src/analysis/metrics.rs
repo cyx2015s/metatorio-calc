@@ -3,10 +3,11 @@
 use std::collections::{HashMap, HashSet};
 
 use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, LocatedMechanic, Location, Mechanic};
-use metatorio_solver::{
-    EditSession, ItemIdent, ProblemSize, SolverData, SolverSolution,
+use metatorio_production::{
+    BalanceModel, ProblemSize, ProductionSolution,
     analysis::{Metric, Model},
 };
+use metatorio_solver::{EditSession, IndexKey};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -154,7 +155,7 @@ impl Indicator {
     }
     pub(crate) fn check_supplies<K: Key>(
         &self,
-        available: &metatorio_solver::Flow<K>,
+        available: &metatorio_solver::Sparse<K>,
     ) -> Result<(), RuntimeError> {
         let kind = self;
         use Indicator::*;
@@ -327,7 +328,7 @@ impl Budget {
     }
 }
 
-pub(crate) trait Key: ItemIdent {
+pub(crate) trait Key: IndexKey {
     fn flow(&self) -> &DualVar;
     fn at_site(&self, flow: DualVar) -> Self;
     fn location(&self) -> Option<&Location>;
@@ -424,7 +425,7 @@ impl<'a> Evaluator<'a> {
     pub(crate) fn coefficient<'o, K: Key>(
         &self,
         origin: impl Into<Option<Origin<'o>>>,
-        spec: &metatorio_solver::FlowSpec<K>,
+        spec: &metatorio_production::FlowSpec<K>,
     ) -> Result<f64, RuntimeError> {
         use Indicator::*;
         let origin = origin.into();
@@ -523,9 +524,9 @@ pub(super) struct BudgetRows {
     pub max: Option<usize>,
 }
 
-type BudgetSolution<K, R> = (SolverSolution<K, R>, Vec<BudgetUsage>);
+type BudgetSolution<K, R> = (ProductionSolution<K, R>, Vec<BudgetUsage>);
 
-impl<R: ItemIdent> Columns<'_, R> {
+impl<R: IndexKey> Columns<'_, R> {
     pub fn metric<K: Key>(
         &self,
         model: &Model<K, R>,
@@ -534,7 +535,7 @@ impl<R: ItemIdent> Columns<'_, R> {
         self.project_metric(model, kind, |id| Some(id))
     }
 
-    fn project_metric<K: Key, C: ItemIdent>(
+    fn project_metric<K: Key, C: IndexKey>(
         &self,
         model: &Model<K, C>,
         kind: &Indicator,
@@ -567,7 +568,7 @@ impl<R: ItemIdent> Columns<'_, R> {
                                 .any(|k| matches!(k.flow(), DualVar::Pollution { .. }))
                                 && spec.coefficients.keys().any(|k| k.flow().internal())
                             {
-                                let emissions = metatorio_solver::FlowSpec {
+                                let emissions = metatorio_production::FlowSpec {
                                     coefficients: spec
                                         .coefficients
                                         .iter()
@@ -589,6 +590,7 @@ impl<R: ItemIdent> Columns<'_, R> {
                 evaluator.coefficient(origin, spec)
             },
             |k, c| Ok(evaluator.supply(k, c)),
+            |e| RuntimeError::InvalidValue(e.to_string()),
         )
     }
 
@@ -600,7 +602,7 @@ impl<R: ItemIdent> Columns<'_, R> {
         self.constrain_projected(model, budgets, |id| Some(id))
     }
 
-    pub(super) fn constrain_projected<K: Key, C: ItemIdent>(
+    pub(super) fn constrain_projected<K: Key, C: IndexKey>(
         &self,
         model: &mut Model<K, C>,
         budgets: &[Budget],
@@ -648,7 +650,7 @@ impl<R: ItemIdent> Columns<'_, R> {
 
     fn solve<K: Key>(
         &self,
-        problem: SolverData<K, R>,
+        problem: BalanceModel<K, R>,
         budgets: &[Budget],
         pairs: &[[R; 2]],
         session: Option<&EditSession>,
@@ -669,7 +671,7 @@ impl<R: ItemIdent> Columns<'_, R> {
             Err(e) => {
                 crate::solve::check_solve_cancelled()?;
                 Ok((
-                    SolverSolution::NotSolved {
+                    ProductionSolution::NotSolved {
                         no_provider: vec![],
                         no_consumer: vec![],
                         description: analysis_error(e).to_string(),
@@ -682,7 +684,7 @@ impl<R: ItemIdent> Columns<'_, R> {
 }
 
 pub(crate) fn solve_factory_budgets(
-    problem: SolverData<DualVar, ExpandedVarId>,
+    problem: BalanceModel<DualVar, ExpandedVarId>,
     doc: &FactoryDocument,
     pairs: &[[ExpandedVarId; 2]],
     session: Option<&EditSession>,
@@ -691,12 +693,12 @@ pub(crate) fn solve_factory_budgets(
 }
 
 pub(crate) fn solve_candidate_budgets(
-    problem: SolverData<DualVar, ExpandedVarId>,
+    problem: BalanceModel<DualVar, ExpandedVarId>,
     candidates: &[Mechanic],
     budgets: &[Budget],
     pairs: &[[ExpandedVarId; 2]],
     progress: impl FnMut(ProblemSize),
-) -> Result<SolverSolution<DualVar, ExpandedVarId>, RuntimeError> {
+) -> Result<ProductionSolution<DualVar, ExpandedVarId>, RuntimeError> {
     let cols = Columns(
         candidates
             .iter()
@@ -712,7 +714,7 @@ pub(crate) fn solve_candidate_budgets(
 }
 
 pub(crate) fn solve_universe_budgets(
-    problem: SolverData<LocatedDualVar, UniverseVarId>,
+    problem: BalanceModel<LocatedDualVar, UniverseVarId>,
     budgets: &[Budget],
     by_id: &HashMap<MechanicId, &LocatedMechanic>,
     ids: &HashMap<UniverseVarId, MechanicId>,

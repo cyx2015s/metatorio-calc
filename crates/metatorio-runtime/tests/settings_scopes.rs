@@ -502,7 +502,7 @@ fn different_levels_in_one_project_are_visible_in_productivity_and_both_lps() {
                     .iter()
                     .find(|m| m.mechanic == MechanicId(id.0 * 10))
                     .unwrap()
-                    .rate
+                    .amount
             }
             Scope::Universe(id) => {
                 let result = r.solve_universe(P, id).unwrap();
@@ -513,7 +513,7 @@ fn different_levels_in_one_project_are_visible_in_productivity_and_both_lps() {
                     .iter()
                     .find(|m| m.mechanic == MechanicId(id.0 * 10))
                     .unwrap()
-                    .rate
+                    .amount
             }
         };
         assert!(

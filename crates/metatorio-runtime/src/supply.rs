@@ -138,8 +138,8 @@ fn price_keys<'a, F: SupplyFlow + 'a>(
 /// the LP, even when the two values happen to agree.
 pub(crate) fn explicit_prices<T: Entry>(
     rows: &[T],
-) -> Result<metatorio_solver::Flow<T::Flow>, RuntimeError> {
-    let mut prices = metatorio_solver::Flow::default();
+) -> Result<metatorio_solver::Sparse<T::Flow>, RuntimeError> {
+    let mut prices = metatorio_solver::Sparse::default();
     prices.reserve(rows.len());
     for row in rows {
         if !row.price().is_finite() || row.price() < 0.0 {

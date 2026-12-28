@@ -344,7 +344,7 @@ fn forged_snapshots_cannot_bypass_the_unique_price_rule() {
     let access = f.resolve_accessibility();
     for error in [
         solve_snapshot(&f).unwrap_err().to_string(),
-        solve::plan_auto_plan(&f, &access).unwrap_err().to_string(),
+        f.plan(|_| {}).unwrap_err().to_string(),
         u.solve_with(&access).unwrap_err(),
     ] {
         assert!(error.contains("重复定价"), "{error}");

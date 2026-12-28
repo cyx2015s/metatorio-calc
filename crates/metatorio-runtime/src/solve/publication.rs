@@ -8,7 +8,7 @@ use crate::{
 };
 
 #[derive(Clone, Copy)]
-pub(super) enum PlanSource<'a> {
+pub enum PlanSource<'a> {
     Factory(&'a SolveSnapshot),
     Universe(&'a UniverseSnapshot),
 }
@@ -22,7 +22,7 @@ enum Check {
 }
 
 impl<'a> PlanSource<'a> {
-    fn inputs(self) -> (&'a ProjectSnapshot, AnalysisScope) {
+    pub fn inputs(self) -> (&'a ProjectSnapshot, AnalysisScope) {
         match self {
             Self::Factory(f) => (f, AnalysisScope::Factory(f.factory)),
             Self::Universe(u) => (u, AnalysisScope::Universe(u.universe_doc.id)),
@@ -152,19 +152,7 @@ impl FixedSnapshot<AnalysisSnapshot> {
         self,
         progress: impl FnMut(AutoPlanProgress),
     ) -> Result<PreparedAutoPlan, RuntimeError> {
-        use crate::state::ProductionPlan;
-        let (input, _) = self.inputs();
-        let accessibility = input.resolve_accessibility();
-        let (rows, report) = match &*self {
-            AnalysisSnapshot::Factory(f) => {
-                let (rows, report) = plan_auto_plan_with_progress(f, &accessibility, progress)?;
-                (ProductionPlan::Factory(f.factory, rows), report)
-            }
-            AnalysisSnapshot::Universe(u) => {
-                let (rows, report) = plan_universe_with_progress(u, &accessibility, progress)?;
-                (ProductionPlan::Universe(u.universe_doc.id, rows), report)
-            }
-        };
+        let (rows, report) = planning::run(self.source(), progress)?;
         Ok(PreparedAutoPlan {
             source: self,
             rows,
