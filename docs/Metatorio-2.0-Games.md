@@ -47,9 +47,11 @@ cargo run --locked -p metatorio-runtime --no-default-features --features microlp
 cargo run --locked -p metatorio-runtime --no-default-features --features microlp --example factorio_lp -- game factorio "$dir/sample.metatorio" --data "$dir/dump.json" --selection '{"scope":{"universe":5}}'
 ```
 
-每新增一个游戏或算法插件，组合根可再接一个 `.add(install)`。游戏使用 `Game::document::<D>` 注册实现 `Document` 的原生读入和基础求解。让能力接受外部命令时，再为它实现 `Operation`，用 `Service::command::<C>` 注册。只有描述中带 `input_schema` 的能力才能经 `--capability` 调用。内部强类型接口仍可只在 Rust 中使用。需要附加文件的游戏用 `Document::DATA` 给它命名，宿主从 `--data` 读取原始字节。
+每新增一个游戏或算法插件，组合根可再接一个 `.add(install)`。游戏使用 `Game::document::<D>` 注册实现 `Document` 的原生读入和基础求解。让能力接受外部命令时，再为它实现 `Operation`，用 `Service::command::<C>` 注册。只有描述中带 `input_schema` 的能力才能经 `--capability` 调用。内部强类型接口仍可只在 Rust 中使用。需要附加文件的游戏用 `Document::DATA` 给它命名，命令行从 `--data` 读取原始字节，交互宿主可在 `games.open` 前用 `games.companion(game)?` 查询文件选择提示。返回 `None` 表示单份文档即可，缺少游戏或原生文档入口则报错。
 
 `Selection`、`Solve` 和 `Operation::Input` 按游戏声明的 Rust 类型解码，缺省输入均为 `{}`。具名结构要求对象，不能用 `[true,null]` 代替混料授权。向量、元组等仍可用数组。对于自行解释任意 JSON 或先收集数据再尝试多个 `untagged` 分支的类型，插件作者需要自行排除歧义。[参数检查](../crates/metatorio-games/src/document/arguments.rs)只作用于调用参数，原生文件的加载和旧档迁移由游戏负责。
+
+原生参数中的整数字面量支持 `i64` 与 `u64`。跨 JavaScript 传递大编号时请保留原始 JSON 文本。Factorio 按文件中的完整 ID 选取工程和工厂，导入后可能将其重编为会话内地址。出现 `remapped-scope` 提示时，请按原始文件 ID 重发下次命令。这个映射不影响其他游戏，Lua 输入仍限有符号 64 位整数。
 
 已有 Clap 应用可以像 [headless](../crates/metatorio-headless/src/main.rs) 那样用 `#[command(flatten)]` 嵌入 `metatorio_games::cli::Command`，再把本次装配结果交给 `command.execute(...)`。独立命令 `cli::run` 和 headless 启动时显式使用 `Games::with_provider_env()`。例如 `METATORIO_PROVIDERS=foundry/recommend=fast,foundry/export=-` 让 workshop 默选最快设备，同时禁用导出。`--provider` 能覆盖偏好，无法绕过禁用。拼写错误、同一能力指定两次或选择未安装的实现都会报错。嵌入式客户可直接传 `metatorio_games::select_providers(games, text)`。注册、打开文档和运行命令本身不读取环境。
 
