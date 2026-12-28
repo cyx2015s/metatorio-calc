@@ -12,6 +12,7 @@ pub(crate) struct UniverseInputs<'a> {
     pub(super) snapshot: &'a crate::ProjectSnapshot,
     universe: &'a UniverseFrame,
     base: OnceCell<GameState>,
+    lifts: OnceCell<crate::solve::rockets::Lifts>,
 }
 
 impl crate::solve::UniverseSnapshot {
@@ -31,6 +32,7 @@ impl<'a> UniverseInputs<'a> {
             snapshot,
             universe,
             base: OnceCell::new(),
+            lifts: OnceCell::new(),
         }
     }
 
@@ -58,6 +60,12 @@ impl<'a> UniverseInputs<'a> {
             rows,
             self.snapshot.selected.planning.preserve_existing_mechanics,
         )
+    }
+
+    pub(crate) fn lifts(&self) -> &crate::solve::rockets::Lifts {
+        self.lifts.get_or_init(|| {
+            crate::solve::rockets::Lifts::compile(&self.snapshot.store, self.universe)
+        })
     }
 
     pub(crate) fn base(&self) -> &GameState {

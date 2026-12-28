@@ -23,11 +23,13 @@ impl CargoRoutes {
     }
 
     pub fn can_export_item_name(&self, name: &str) -> bool {
-        self.items.get(name).is_some_and(|item| item.weight > 0.0)
+        self.items
+            .get(name)
+            .is_some_and(|item| Route::Export.eligible(*item))
     }
 
     pub(crate) fn freight_class(&self, item: &IdWithQuality) -> Option<f64> {
-        self.items.get(&item.id)?.freight_class
+        self.items.get(&item.id)?.debit.class()
     }
 
     /// A pending route can both propagate a feasibility price and disprove
@@ -56,8 +58,8 @@ impl CargoRoutes {
                 {
                     return Ok(());
                 }
-                // Oversize debits the public balance directly. Ordinary
-                // freight is priced only at the class it debits.
+                // Each export debits either the public weight balance
+                // or a single freight class.
                 if let Some(useful) = &self.useful_exports {
                     if let Some(items) = useful.get(planet) {
                         for item in items {
@@ -71,7 +73,7 @@ impl CargoRoutes {
                 }
                 for (name, data) in &self.items {
                     crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
-                    if class != data.freight_class {
+                    if class != data.debit.class() {
                         continue;
                     }
                     for quality in self.qualities.keys() {
@@ -161,7 +163,8 @@ fn signed_sparse_pricing_matches_every_route_exactly_once() {
     };
     let planets = [Location::planet("a"), Location::planet("b")];
     let qualities = ["normal".to_owned(), "rare".to_owned()];
-    let mut pool = CargoRoutes::new(&store, planets.to_vec(), &qualities, costs);
+    let lifts = crate::solve::rockets::Lifts::compile(&store, &crate::UniverseFrame::default());
+    let mut pool = CargoRoutes::new(&store, planets.to_vec(), &qualities, costs, &lifts);
     let mut columns = Vec::new();
     for location in &planets {
         for quality in &qualities {
@@ -173,10 +176,11 @@ fn signed_sparse_pricing_matches_every_route_exactly_once() {
                 LocatedMechanic::OrbitalDrop(cargo.clone()),
                 LocatedMechanic::RocketExport(cargo),
             ] {
-                let (flow, cost) = crate::universe::expand_model_cargo(&store, &mechanic, &costs)
-                    .unwrap()
-                    .pop()
-                    .unwrap();
+                let (flow, cost) =
+                    crate::universe::expand_model_cargo(&store, &mechanic, &costs, &lifts)
+                        .unwrap()
+                        .pop()
+                        .unwrap();
                 columns.push((mechanic, flow, cost));
             }
         }
@@ -224,7 +228,14 @@ fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
     let a = Location::planet("a");
     let b = Location::planet("b");
     let qualities = ["normal".to_owned(), "rare".to_owned()];
-    let mut pool = CargoRoutes::new(&store, vec![a.clone(), b.clone()], &qualities, costs);
+    let lifts = crate::solve::rockets::Lifts::compile(&store, &crate::UniverseFrame::default());
+    let mut pool = CargoRoutes::new(
+        &store,
+        vec![a.clone(), b.clone()],
+        &qualities,
+        costs,
+        &lifts,
+    );
     let heavy = IdWithQuality::new("heavy", "normal");
     let disabled = Route::Export.mechanic(&a, IdWithQuality::new("heavy", "rare"));
     assert!(pool.remove(&disabled));
@@ -248,7 +259,7 @@ fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
                         continue;
                     }
                     let (flow, cost) =
-                        crate::universe::expand_model_cargo(&store, &mechanic, &costs)
+                        crate::universe::expand_model_cargo(&store, &mechanic, &costs, &lifts)
                             .unwrap()
                             .pop()
                             .unwrap();

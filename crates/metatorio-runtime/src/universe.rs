@@ -142,15 +142,11 @@ pub(crate) fn expand_model_cargo(
     store: &PrototypeStore,
     mechanic: &LocatedMechanic,
     costs: &crate::document::OrbitalTransportCosts,
+    lifts: &crate::solve::rockets::Lifts,
 ) -> Result<Vec<(SolverFlow<LocatedDualVar>, f64)>, String> {
     costs.validate()?;
     crate::validate::check_located_profile_row(store, None, mechanic).map_err(|e| e.to_string())?;
-    cargo_column(
-        store,
-        mechanic,
-        costs,
-        &crate::solve::rockets::lift_classes(store),
-    )
+    cargo_column(store, mechanic, costs, Some(lifts))
 }
 
 /// A standalone call prepares one environment. Batch callers reuse it across rows.
@@ -198,17 +194,17 @@ fn expand_prepared(
             &local.mechanic,
             costs,
         )),
-        _ => cargo_column(store, mechanic, costs, &[]),
+        _ => cargo_column(store, mechanic, costs, None),
     }
 }
 
-// Empty lifts expose only public physical flows to preview callers. Model
+// Preview callers expose only public physical flows. Model
 // builders prepare the ladder once for all rows, including quotation pages.
 fn cargo_column(
     store: &PrototypeStore,
     mechanic: &LocatedMechanic,
     costs: &crate::document::OrbitalTransportCosts,
-    lifts: &[f64],
+    lifts: Option<&crate::solve::rockets::Lifts>,
 ) -> Result<Vec<(SolverFlow<LocatedDualVar>, f64)>, String> {
     match mechanic {
         LocatedMechanic::Local(_) => Err("只有轨道货运可以展开为航线列".into()),
@@ -408,7 +404,7 @@ pub(crate) fn visit_universe_columns(
         .validate()
         .map_err(crate::RuntimeError::InvalidValue)?;
     let mut env_games = HashMap::new();
-    let mut lifts = None;
+    let lifts = inputs.lifts();
     for entry in rows.iter().filter(|row| row.enabled) {
         let expanded = match &entry.mechanic {
             LocatedMechanic::Local(local) => {
@@ -418,22 +414,12 @@ pub(crate) fn visit_universe_columns(
                 let actual = enumeration.physical(entry.id, &local.mechanic);
                 crate::validate::configured_machine(store, entry.id, &actual)?;
                 let game = inputs.cached(&mut env_games, &local.location);
-                expand_local(
-                    Context::new(store, game).for_balance(),
-                    &local.location,
-                    &actual,
-                    costs,
-                )
+                expand_local(lifts.context(store, game), &local.location, &actual, costs)
             }
             _ => {
                 crate::validate::check_located_profile_row(store, None, &entry.mechanic)?;
-                cargo_column(
-                    store,
-                    &entry.mechanic,
-                    costs,
-                    lifts.get_or_insert_with(|| crate::solve::rockets::lift_classes(store)),
-                )
-                .map_err(crate::RuntimeError::InvalidValue)?
+                cargo_column(store, &entry.mechanic, costs, Some(lifts))
+                    .map_err(crate::RuntimeError::InvalidValue)?
             }
         };
         for (flow, cost) in expanded {
@@ -543,6 +529,7 @@ pub(crate) fn build_universe_problem<'a>(
     problem.strict_source = universe.strict_source;
     problem.strict_sink = universe.strict_sink;
     let freight = restricted
+        .filter(|_| matches!(inputs.lifts(), crate::solve::rockets::Lifts::Graded(_)))
         .into_iter()
         .flat_map(|sites| sites.planets.iter())
         .map(|site| LocatedDualVar::new(site.clone(), DualVar::RocketWeightCapacity));

@@ -492,7 +492,11 @@ fn value_recipe<K: Key>(
         if matches!(
             flow.flow(),
             DualVar::RocketWeightCapacity | DualVar::RocketSlotCapacity
-        ) {
+        ) && spec
+            .coefficients
+            .keys()
+            .any(|k| batch_capacity(k.flow()).is_some())
+        {
             // One physical output, two constraints. The batch size is
             // encoded in its key and is not the per-second output rate.
             let weight = matches!(flow.flow(), DualVar::RocketWeightCapacity);

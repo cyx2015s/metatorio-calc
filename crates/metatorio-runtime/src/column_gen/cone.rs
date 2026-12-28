@@ -36,6 +36,7 @@ pub(super) fn prune_universe_backward_cone(
     locations: &mut [LocationPricing],
     transport: &mut CargoRoutes,
     store: &PrototypeStore,
+    lifts: &crate::solve::rockets::Lifts,
 ) -> Option<AIndexSet<LocatedDualVar>> {
     // Consuming a capacity target can require *any* item on that planet.
     if transport.costs.validate().is_err()
@@ -48,7 +49,7 @@ pub(super) fn prune_universe_backward_cone(
         return None;
     }
     let supports = locations.iter().flat_map(|local| {
-        let ctx = Context::new(store, &local.game).for_balance();
+        let ctx = lifts.context(store, &local.game);
         local.groups.iter().map(move |group| {
             let locate = move |v| LocatedDualVar::new(local.location.clone(), v);
             let (inputs, outputs) = pricing_group_io(group, &ctx);

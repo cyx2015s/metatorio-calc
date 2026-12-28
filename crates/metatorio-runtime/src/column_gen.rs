@@ -14,7 +14,7 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
-use metatorio_core::{Context, DualVar, Mechanic};
+use metatorio_core::{DualVar, Mechanic};
 #[cfg(test)]
 use metatorio_data::store::PrototypeStore;
 use metatorio_production::column_gen::{HighsColumnGenMaster, MasterSolveState, Phase1State};
@@ -1247,6 +1247,7 @@ pub(crate) fn plan_universe_selected(
         .sites(crate::analysis::metrics::MeasuredGrades::saved(budgets))
         .map_err(|e| Failure::Pricing(e.to_string()))?;
     let locations = sites.locations();
+    let lifts = inputs.lifts();
     let mut transport_pool = CargoRoutes::for_sites(inputs, &locations);
     transport_pool
         .check_prices(|cost| {
@@ -1282,7 +1283,7 @@ pub(crate) fn plan_universe_selected(
             total_unique_candidates: loc_unique,
             coverage: loc_search,
         } = {
-            let ctx = Context::new(store, &game).for_balance();
+            let ctx = lifts.context(store, &game);
             pricing::enumerate_cached(
                 store,
                 &ctx,
@@ -1399,6 +1400,7 @@ pub(crate) fn plan_universe_selected(
             &mut loc_pricings,
             &mut transport_pool,
             store,
+            lifts,
         )
     } else {
         let mut next = 0;
@@ -1513,7 +1515,7 @@ pub(crate) fn plan_universe_selected(
                         price_using(
                             pricing,
                             &lp.groups,
-                            &Context::new(store, &lp.game).for_balance(),
+                            &lifts.context(store, &lp.game),
                             &effective.settings.orbital_transport_costs,
                             prices,
                             phase1_zero_cost,
@@ -1543,7 +1545,7 @@ pub(crate) fn plan_universe_selected(
             for (loc_idx, g_idx, c_idx, _rc) in winners {
                 let lp = &mut loc_pricings[loc_idx];
                 let group = &mut lp.groups[g_idx];
-                let ctx = Context::new(store, &lp.game).for_balance();
+                let ctx = lifts.context(store, &lp.game);
                 let (mech, flow, cost) = group
                     .admit(c_idx, &ctx, &effective.settings.orbital_transport_costs)
                     .map_err(Failure::Pricing)?;
@@ -1602,6 +1604,7 @@ pub(crate) fn plan_universe_selected(
                     store,
                     &located,
                     &effective.settings.orbital_transport_costs,
+                    lifts,
                 )
                 .map_err(Failure::invalid)?;
                 if variants.is_empty() {
@@ -1666,7 +1669,7 @@ pub(crate) fn plan_universe_selected(
                         let problem = columns(&temp, &transport_pool, emission_sites())?.0;
                         let mut gaps = failure::Gaps::of(problem, &p1.effective_duals)?;
                         for site in &loc_pricings {
-                            let ctx = Context::new(store, &site.game).for_balance();
+                            let ctx = lifts.context(store, &site.game);
                             gaps.exclude_groups(&ctx, &site.groups, |v| {
                                 LocatedDualVar::new(site.location.clone(), v)
                             })?;

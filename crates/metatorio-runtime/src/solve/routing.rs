@@ -144,9 +144,14 @@ pub(crate) fn lower<K: Key, R: IndexKey + Copy>(
     routing.fuel = fuel.lower(problem, &mut next, &mut routing)?;
     let mut sites = super::classify_balances(problem);
     sites.extend(pending);
-    if !sites.is_empty() {
-        routing.private_rockets = rockets::lower(store, problem, sites, &mut routing, next)?;
-    }
+    routing.private_rockets = if !sites.is_empty() {
+        rockets::lower(store, problem, sites, &mut routing, next)?
+    } else {
+        problem
+            .exact_balance
+            .iter()
+            .any(|port| rockets::blocked(port.flow()))
+    };
     Ok(routing)
 }
 /// Full candidate matrices and the writeback certificate must compile

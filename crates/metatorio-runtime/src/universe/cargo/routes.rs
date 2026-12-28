@@ -19,10 +19,10 @@ impl Route {
         }
     }
 
-    fn eligible(self, item: CargoItem) -> bool {
+    pub(crate) fn eligible(self, item: CargoItem) -> bool {
         match self {
             Self::Drop => true,
-            Self::Export => item.weight > 0.,
+            Self::Export => item.weight > 0. && item.debit != crate::solve::rockets::Debit::Blocked,
         }
     }
 }
@@ -59,6 +59,7 @@ impl CargoRoutes {
             planets,
             inputs.qualities(),
             effective.settings.orbital_transport_costs.clone(),
+            inputs.lifts(),
         );
         if effective.planning.preserve_existing_mechanics {
             for row in doc.mechanics.iter().filter(|m| !m.enabled) {
@@ -81,14 +82,14 @@ impl CargoRoutes {
         planets: Vec<Location>,
         qualities: &[String],
         costs: OrbitalTransportCosts,
+        lifts: &crate::solve::rockets::Lifts,
     ) -> Self {
-        let lifts = crate::solve::rockets::lift_classes(store);
         let items = store
             .group(PrototypeGroup::Item)
             .map(|r| {
                 (
                     r.name.clone(),
-                    CargoItem::with_lifts(store, &r.name, &lifts),
+                    CargoItem::with_lifts(store, &r.name, Some(lifts)),
                 )
             })
             .collect();

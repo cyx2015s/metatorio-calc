@@ -2150,17 +2150,20 @@ fn classify_balances<I: crate::flow::FlowKey, R: IndexKey>(
         .chain(problem.target.iter().flat_map(|t| t.coefficients.keys()))
     {
         let flow = item.flow();
-        if matches!(
-            flow,
-            DualVar::RocketWeightCapacity | DualVar::RocketSlotCapacity
-        ) {
-            rocket_ports.insert(item.clone());
-        } else if rockets::freight_capacity(flow).is_some() {
-            rocket_ports.insert(item.at_site(DualVar::RocketWeightCapacity));
+        if flow.internal() {
+            if let Some((weight, _)) = metatorio_core::expand::launch::batch_capacity(flow) {
+                rocket_ports.insert(item.at_site(if weight {
+                    DualVar::RocketWeightCapacity
+                } else {
+                    DualVar::RocketSlotCapacity
+                }));
+            } else if rockets::freight_capacity(flow).is_some() {
+                rocket_ports.insert(item.at_site(DualVar::RocketWeightCapacity));
+            }
             problem.exact_balance.insert(item.clone());
         } else if unconstrained_flow(flow) {
             problem.unconstrained.insert(item.clone());
-        } else if flow.internal() || flow.requires_energy_use() {
+        } else if flow.requires_energy_use() {
             problem.exact_balance.insert(item.clone());
         }
     }

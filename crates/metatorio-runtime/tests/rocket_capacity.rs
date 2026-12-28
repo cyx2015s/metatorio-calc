@@ -505,3 +505,61 @@ fn stock_space_age_silo_lifts_a_reactor_but_cannot_split_an_atomic_bomb() {
         }
     }
 }
+
+#[cfg(feature = "highs")]
+#[test]
+fn a_single_grade_matches_the_routed_model_including_disabled_oversize_and_quotes() {
+    use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult, AnalysisScope};
+    use planner::PlanMode;
+    let mut single = catalog(true);
+    single["rocket-silo"]
+        .as_object_mut()
+        .unwrap()
+        .remove("large");
+    // Retain a second grade in the catalog, inaccessible at every site of
+    // the test, to force the general LP without changing the physical set.
+    let mut multi = catalog(true);
+    multi["rocket-silo"]["large"]["surface_conditions"] =
+        json!([{"property":"pressure","min":8000}]);
+    for data in [&single, &multi] {
+        for strict_sink in [false, true] {
+            let mut doc = local([parts("small"), launch("small")]);
+            ship(&mut doc, HOME, "light", 2.);
+            doc.universes[0].strict_sink = strict_sink;
+            // Four 500g batches and 1000g of export, six plates, six
+            // machines, four launches and 1 kg of freight.
+            let expected = Some(6. * 2. + 4. * 16. + 2.);
+            let rt = runtime(data, doc.clone());
+            check(&rt.solve_universe(P, U).unwrap().status, expected);
+            let snapshot = rt.analysis_snapshot(P, AnalysisScope::Universe(U)).unwrap();
+            let AnalysisResult::RecipeLoss(prices) = snapshot
+                .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
+                .unwrap()
+                .result
+            else {
+                panic!()
+            };
+            near(prices.cost, expected.unwrap());
+            assert_eq!(prices.recipes.len(), 1);
+            serde_json::to_string(&prices).unwrap();
+            for mode in [PlanMode::Optimized, PlanMode::Physical] {
+                let mut rt = runtime(data, doc.clone());
+                mode.install(&mut rt);
+                let plan = rt.auto_plan_universe(P, U).unwrap();
+                check(&plan.status, expected);
+                check(&rt.solve_universe(P, U).unwrap().status, expected);
+                let mut bad = heavy();
+                bad.universes[0].strict_sink = strict_sink;
+                let mut rt = runtime(data, bad);
+                mode.install(&mut rt);
+                let failure = rt.solve_universe(P, U).unwrap();
+                check(&failure.status, None);
+                serde_json::to_string(&failure.status).unwrap();
+                assert!(
+                    matches!(rt.auto_plan_universe(P,U),Err(RuntimeError::Diagnostic(d)) if d.reason == Some(FailureReason::Infeasible))
+                );
+                assert_eq!(rt.state().revision(), 0);
+            }
+        }
+    }
+}

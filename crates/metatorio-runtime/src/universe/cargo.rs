@@ -20,7 +20,7 @@ pub(crate) struct CargoItem {
     pub stack_size: u32,
     /// Smallest catalog lift that can take one unit. Site availability is
     /// determined by the model's suppliers, never by the cargo itself.
-    pub freight_class: Option<f64>,
+    pub debit: rockets::Debit,
     spoil_ticks: Option<u32>,
 }
 
@@ -33,7 +33,7 @@ pub(crate) fn spoil_multiplier(store: &PrototypeStore, quality: &str) -> f64 {
 }
 
 impl CargoItem {
-    pub fn with_lifts(store: &PrototypeStore, name: &str, lifts: &[f64]) -> Self {
+    pub fn with_lifts(store: &PrototypeStore, name: &str, lifts: Option<&rockets::Lifts>) -> Self {
         let item = store
             .get(PrototypeGroup::Item, name)
             .and_then(|record| record.component::<metatorio_data::ItemComponent>());
@@ -43,9 +43,7 @@ impl CargoItem {
             .unwrap_or(store.weight_constants().default_item_weight);
         Self {
             weight,
-            freight_class: lifts
-                .get(lifts.partition_point(|&lift| lift < weight))
-                .copied(),
+            debit: lifts.map_or(rockets::Debit::Public, |l| l.debit(weight)),
             stack_size: item.map_or(0, |item| item.stack_size),
             spoil_ticks: item
                 .and_then(|item| item.spoil_ticks)
@@ -93,14 +91,9 @@ impl CargoItem {
                 if self.weight <= 0.0 {
                     return Err(format!("火箭发运物品 {} 的重量必须大于 0", item.id));
                 }
-                // Oversize cargo still consumes public weight. It cannot
-                // draw on a private class and thus needs external capacity.
-                // Charge eligible cargo once. The transfer into the freight
-                // chain accounts for exactly the same weight on the public
-                // balance. This keeps both the LP and reduced costs sparse.
-                let port = self
-                    .freight_class
-                    .map_or(DualVar::RocketWeightCapacity, rockets::freight);
+                // The model charges each gram once. The preview always
+                // shows the gross physical debit on the public resource.
+                let port = self.debit.port();
                 (
                     planet.clone(),
                     Location::Space,
