@@ -8,6 +8,8 @@ use metatorio_shell::{
 use std::{path::PathBuf, sync::Arc};
 use tokio::runtime::Handle;
 
+mod arguments;
+use arguments::Arguments;
 mod tasks;
 pub use tasks::Prompt;
 use tasks::{Command, Picker, Reply, Task};
@@ -22,12 +24,13 @@ pub struct GamesPanel {
     task: Option<Task>,
     games: Vec<GameDescriptor>,
     game: usize,
-    selection: String,
+    selection: Vec<Arguments>,
     file: String,
     ticket: Option<GameDocumentTicket>,
     operation: Option<usize>,
     provider: Option<usize>,
-    input: String,
+    input: Arguments,
+    input_generation: u64,
     answer: Option<String>,
     copy: Option<Arc<SavedDocument>>,
     message: String,
@@ -46,6 +49,10 @@ impl GamesPanel {
         if descriptors.is_empty() {
             return Err("没有安装带原生文档入口的游戏".into());
         }
+        let selection = descriptors
+            .iter()
+            .map(|g| Arguments::new(&g.document.as_ref().unwrap().selection_schema))
+            .collect();
         Ok(Self {
             host: Arc::new(AppState::games_only(games)),
             workers,
@@ -53,12 +60,13 @@ impl GamesPanel {
             task: None,
             games: descriptors,
             game: 0,
-            selection: "{}".into(),
+            selection,
             file: String::new(),
             ticket: None,
             operation: None,
             provider: None,
-            input: "{}".into(),
+            input: Arguments::default(),
+            input_generation: 0,
             answer: None,
             copy: None,
             message: String::new(),
@@ -81,11 +89,22 @@ impl GamesPanel {
     }
 
     fn draft(&self) -> bool {
-        self.service().is_some_and(|s| s.editor) && self.input != "{}"
+        self.service().is_some_and(|s| s.editor) && self.input.dirty()
     }
 
     fn reset_input(&mut self) {
-        self.input = "{}".into();
+        self.input_generation += 1;
+        let document = self.games[self.game].document.as_ref().unwrap();
+        self.input = match self.service() {
+            // The editor's static schema describes its read request only.
+            Some(service) if service.editor => Arguments::default(),
+            Some(service) => service
+                .input_schema
+                .as_ref()
+                .map(Arguments::new)
+                .unwrap_or_default(),
+            None => Arguments::new(&document.solve_schema),
+        };
         self.answer = None;
         self.copy = None;
         self.error = None;
@@ -98,8 +117,13 @@ impl GamesPanel {
             Reply::Opened(file, ticket) => {
                 self.file = file;
                 self.ticket = Some(ticket);
+                self.reset_input();
             }
-            Reply::Query(answer) => {
+            Reply::Query(answer, form) => {
+                if let Some(form) = form {
+                    self.input_generation += 1;
+                    self.input = form;
+                }
                 self.answer = Some(answer);
                 self.copy = None;
             }
@@ -108,7 +132,11 @@ impl GamesPanel {
                     .ticket
                     .as_ref()
                     .is_some_and(|t| t.session == ticket.session);
-                self.reset_input();
+                if unchanged {
+                    self.input.reset();
+                } else {
+                    self.reset_input();
+                }
                 self.ticket = Some(ticket);
                 self.message = if unchanged {
                     "文档没有变化"
@@ -134,14 +162,7 @@ impl GamesPanel {
         }
     }
 
-    fn open(&self) -> Command {
-        Command::Open {
-            game: self.games[self.game].id.clone(),
-            selection: self.selection.clone(),
-        }
-    }
-
-    fn query(&self) -> Command {
+    fn query(&self, input: String) -> Command {
         let service = self.service();
         Command::Query {
             capability: service.map(|s| s.id.clone()),
@@ -150,20 +171,26 @@ impl GamesPanel {
                 .map(|p| service.unwrap().providers[p].id.clone()),
             // An editor's read operation discovers its current fields. Never
             // submit the change text through a read, or auto-apply defaults.
-            input: if service.is_some_and(|s| s.editor) {
-                "{}".into()
-            } else {
-                self.input.clone()
-            },
+            fields: service.is_some_and(|s| s.editor),
+            input,
         }
     }
 
-    fn apply(&self) -> Command {
-        let service = self.service().unwrap();
-        Command::Edit(GameDocumentEdit::Apply {
-            capability: service.id.clone(),
-            provider: self.provider.map(|p| service.providers[p].id.clone()),
-            input: self.input.clone(),
+    fn submit(&mut self) -> Option<Command> {
+        let input = match self.input.text() {
+            Ok(value) => value,
+            Err(e) => {
+                self.error = Some(e);
+                return None;
+            }
+        };
+        Some(match self.service() {
+            Some(service) if service.editor => Command::Edit(GameDocumentEdit::Apply {
+                capability: service.id.clone(),
+                provider: self.provider.map(|p| service.providers[p].id.clone()),
+                input,
+            }),
+            _ => self.query(input),
         })
     }
 
@@ -204,6 +231,12 @@ impl GamesPanel {
                 });
             }
         });
+        // Text input and a toolbar click can arrive in the same frame.
+        // Recheck after drawing the controls, before asking to discard.
+        if matches!(command, Some(Command::Close)) && self.unsaved() {
+            self.confirm_close = true;
+            command = None;
+        }
         if self.confirm_close {
             let modal = egui::Modal::new(ui.id().with("discard")).show(ui.ctx(), |ui| {
                 ui.heading("关闭文档副本");
@@ -237,7 +270,6 @@ impl GamesPanel {
                     }
                 });
             if previous != self.game {
-                self.selection = "{}".into();
                 self.reset_input();
             }
             let game = &self.games[self.game];
@@ -246,24 +278,35 @@ impl GamesPanel {
             if let Some(data) = &document.data {
                 ui.label(format!("选择文档后还需选择 {data}。"));
             }
-            ui.label("读取范围 · JSON");
-            input(ui, ("selection", self.game), &mut self.selection, 3);
+            let selection = &mut self.selection[self.game];
+            if selection.show(ui, ("selection", self.game), "读取范围", "还原读取范围") {
+                self.error = None;
+                self.message.clear();
+            }
             if ui.button("打开文档副本…").clicked() {
-                *command = Some(self.open());
+                match selection.text() {
+                    Ok(selection) => {
+                        *command = Some(Command::Open {
+                            game: game.id.clone(),
+                            selection,
+                        })
+                    }
+                    Err(e) => self.error = Some(e),
+                }
             }
             if let Some(error) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
             ui.label(&self.message);
-            ui.label("读取范围的参数说明");
-            schema(ui, &document.selection_schema);
+            ui.collapsing("读取范围的参数说明", |ui| {
+                schema(ui, &document.selection_schema)
+            });
         });
     }
 
     fn toolbar(&mut self, ui: &mut Ui, command: &mut Option<Command>) {
         let ticket = self.ticket.as_ref().unwrap();
         let ready = !self.draft();
-        let unsaved = self.unsaved();
         ui.horizontal_wrapped(|ui| {
             let game = &self.games[self.game];
             ui.strong(&game.label);
@@ -294,11 +337,7 @@ impl GamesPanel {
                 ui.weak("只读");
             }
             if ui.button("关闭文档").clicked() {
-                if unsaved {
-                    self.confirm_close = true;
-                } else {
-                    *command = Some(Command::Close);
-                }
+                *command = Some(Command::Close);
             }
         });
         if !ticket.warnings.is_empty() {
@@ -365,7 +404,8 @@ impl GamesPanel {
                 ui.label(&service.description);
             }
         });
-        if previous != (self.operation, self.provider) {
+        let switched = previous != (self.operation, self.provider);
+        if switched {
             self.reset_input();
         }
         if let Some(service) = self.service() {
@@ -379,22 +419,34 @@ impl GamesPanel {
             }
         }
         let editor = self.service().is_some_and(|s| s.editor);
-        if editor && ui.button("读取当前字段与可选值").clicked() {
-            *command = Some(self.query());
+        if editor
+            && (switched
+                || ui
+                    .add_enabled(!draft, Button::new("读取当前字段与可选值"))
+                    .clicked())
+        {
+            *command = Some(self.query("{}".into()));
+            return;
         }
-        ui.label(if editor {
-            "修改内容 · JSON"
-        } else {
-            "请求参数 · JSON"
-        });
         // egui's text undo stack belongs to one published session and
         // provider. Never transfer a draft through an edit or a history move.
         let identity = (
             &self.ticket.as_ref().unwrap().session,
             self.operation,
             self.provider,
+            self.input_generation,
         );
-        if input(ui, identity, &mut self.input, 6).changed() {
+        let title = if editor {
+            "修改内容"
+        } else {
+            "请求参数"
+        };
+        let reset = if editor {
+            "放弃草稿"
+        } else {
+            "还原全部输入"
+        };
+        if self.input.show(ui, identity, title, reset) {
             self.error = None;
             self.message.clear();
             self.copy = None;
@@ -403,28 +455,22 @@ impl GamesPanel {
             }
         }
         if editor {
-            ui.horizontal(|ui| {
-                if ui.button("应用修改").clicked() {
-                    *command = Some(self.apply());
-                }
-                if self.draft() && ui.button("放弃草稿").clicked() {
-                    self.reset_input();
-                }
-            });
+            if ui.button("应用修改").clicked() {
+                *command = self.submit();
+            }
             if self.draft() {
                 ui.weak("请应用或放弃草稿后再切换操作、撤销或另存。");
             }
         } else {
             if ui.button("运行").clicked() {
-                *command = Some(self.query());
+                *command = self.submit();
             }
-            ui.label("请求参数说明");
             let game = &self.games[self.game];
             let params = self
                 .service()
                 .and_then(|s| s.input_schema.as_ref())
                 .unwrap_or_else(|| &game.document.as_ref().unwrap().solve_schema);
-            schema(ui, params);
+            ui.collapsing("请求参数说明", |ui| schema(ui, params));
         }
     }
 

@@ -1,6 +1,6 @@
 //! One panel owns one isolated host. Only one command is outstanding, so
 //! every change (even a late commit during cancellation) gets its receipt.
-use super::{AppState, Arc, GameDocumentTicket, GamesPanel, PathBuf, SavedDocument};
+use super::{AppState, Arc, Arguments, GameDocumentTicket, GamesPanel, PathBuf, SavedDocument};
 use metatorio_shell::app::{self, Companion, GameDocumentEdit};
 use tokio::sync::oneshot;
 
@@ -22,6 +22,7 @@ pub(super) enum Command {
         capability: Option<String>,
         provider: Option<String>,
         input: String,
+        fields: bool,
     },
     Edit(GameDocumentEdit),
     Prepare,
@@ -32,7 +33,7 @@ pub(super) enum Command {
 pub(super) enum Reply {
     Cancelled,
     Opened(String, GameDocumentTicket),
-    Query(String),
+    Query(String, Option<Arguments>),
     Edited(GameDocumentTicket),
     Prepared(Arc<SavedDocument>),
     Written(PathBuf),
@@ -95,9 +96,24 @@ impl Command {
                 capability,
                 provider,
                 input,
-            } => app::query_game_document(&host, id, session, capability, provider, input)
+                fields,
+            } => {
+                let answer =
+                    app::query_game_document(&host, id, session, capability, provider, input)
+                        .await?;
+                if !fields {
+                    return Ok(Reply::Query(answer, None));
+                }
+                // Only the schema is interpreted, never the document or a
+                // calculation result. Keep the exact reply for copying.
+                blocking(move || {
+                    let reply: serde_json::Value =
+                        serde_json::from_str(&answer).map_err(|e| e.to_string())?;
+                    let form = Arguments::new(reply.get("result").ok_or("缺少编辑参数定义")?);
+                    Ok(Reply::Query(answer, Some(form)))
+                })
                 .await
-                .map(Reply::Query),
+            }
             Self::Edit(edit) => app::edit_game_document(&host, id, session, edit)
                 .await
                 .map(Reply::Edited),
@@ -138,6 +154,17 @@ impl GamesPanel {
         if self.pending() {
             return;
         }
+        // The toolbar precedes the form in layout order. A last-minute
+        // keystroke must also guard the command queued earlier this frame.
+        if self.draft()
+            && !matches!(
+                command,
+                Command::Edit(GameDocumentEdit::Apply { .. }) | Command::Close
+            )
+        {
+            self.error = Some("请先应用修改或放弃草稿".into());
+            return;
+        }
         let session = match (&command, &self.ticket) {
             (Command::Open { .. }, None) => String::new(),
             (Command::Open { .. }, _) | (_, None) => return,
@@ -158,7 +185,9 @@ impl GamesPanel {
             stopping: false,
         });
         self.error = None;
-        self.message.clear();
+        if !matches!(command, Command::Query { fields: true, .. }) {
+            self.message.clear();
+        }
         let (host, pick, ctx) = (self.host.clone(), self.pick.clone(), ctx.clone());
         self.workers.spawn(async move {
             let result = command.execute(host, pick, session).await;
@@ -195,7 +224,18 @@ impl GamesPanel {
         };
         self.task = None;
         match result {
-            Ok(reply) => self.receive(reply),
+            Ok(reply) => {
+                // The receipt publishes a new ticket even on Undo/Redo.
+                // Drop the stale fields before asking for the new schema.
+                let refresh = self.input.is_form()
+                    && self.service().is_some_and(|s| s.editor)
+                    && matches!(&reply, Reply::Edited(next)
+                        if self.ticket.as_ref().is_some_and(|t| t.session != next.session));
+                self.receive(reply);
+                if refresh {
+                    self.start(ui.ctx(), self.query("{}".into()));
+                }
+            }
             Err(error) => self.error = Some(error),
         }
     }
