@@ -200,9 +200,9 @@ pub(super) fn expand_recipe_into(
             .get(&mechanic.recipe.id)
             .copied()
             .unwrap_or_default(),
-        mechanic.module_config.get_effect_on(
+        mechanic.module_config.combined_effect(
             ctx,
-            &mechanic.machine.id,
+            Some(&mechanic.machine.id),
             terms.machine.effect_receiver.as_ref(),
         ),
     );

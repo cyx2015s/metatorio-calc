@@ -29,6 +29,9 @@ use crate::context::Context;
 use metatorio_data::types::{BeaconCounter, Effect, EnergySource};
 use metatorio_data::{BeaconComponent, ModuleComponent, QualityComponent};
 
+mod effects;
+pub use effects::{ModuleEffectKey, ModuleEffects};
+
 fn module_prototype<'a>(
     ctx: &'a Context,
     name: &str,
@@ -132,7 +135,7 @@ impl ModuleConfig {
         ctx: &Context,
         receiver: Option<&metatorio_data::EffectReceiver>,
     ) -> Effect {
-        self.combined_effect(ctx, None, receiver)
+        self.combined_effect(ctx, None, receiver).total()
     }
 
     /// Include the force's scripted tower for this specific machine. The
@@ -143,17 +146,21 @@ impl ModuleConfig {
         machine: &str,
         receiver: Option<&metatorio_data::EffectReceiver>,
     ) -> Effect {
-        self.combined_effect(ctx, Some(machine), receiver)
+        self.combined_effect(ctx, Some(machine), receiver).total()
     }
 
-    fn combined_effect(
+    /// Retain the unrounded quality remainder until the receiver's base
+    /// effect is applied. Pass this directly to [`crate::expand::recipe_effects`]
+    /// or [`crate::expand::mining_effects`]. Supply the machine prototype name
+    /// for scripted towers. Use [`Self::get_effect_on`] for the displayed sum.
+    pub fn combined_effect(
         &self,
         ctx: &Context,
         machine: Option<&str>,
         receiver: Option<&metatorio_data::EffectReceiver>,
-    ) -> Effect {
+    ) -> ModuleEffects {
         let uses_modules = receiver.is_none_or(|receiver| receiver.uses_module_effects);
-        let mut total_effect = Effect::default();
+        let mut total_effect = ModuleEffects::default();
         if uses_modules {
             for module in &self.modules {
                 if let Some(effect) = module_effect(ctx, module) {
@@ -244,8 +251,9 @@ impl ModuleConfig {
                     if let Some(module_effect) = module_effect(ctx, module) {
                         let count =
                             (*count).min(effective_module_slots.saturating_mul(beacon_count));
-                        let total_module_effect =
-                            module_effect * count as f64 * base_efficiency * profile_multiplier;
+                        let total_module_effect = effects::repeated(module_effect, count)
+                            * base_efficiency
+                            * profile_multiplier;
                         add(total_module_effect);
                     }
                 }

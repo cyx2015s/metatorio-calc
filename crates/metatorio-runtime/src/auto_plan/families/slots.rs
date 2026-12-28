@@ -2,6 +2,7 @@
 //! cursor, not a count vector for every leaf of the Cartesian product.
 
 use metatorio_core::IdWithQuality;
+use metatorio_core::mechanic::ModuleEffects;
 use metatorio_data::types::Effect;
 
 #[derive(Clone, Copy, Debug)]
@@ -15,7 +16,7 @@ struct Run {
     copies: usize,
     // The exact sum through this run, so backtracking never subtracts
     // floats. Always add one module at a time, in document order.
-    through: Effect,
+    through: ModuleEffects,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -76,7 +77,7 @@ impl Load<'_> {
         disabled.len() >= self.filled && self.matches(allowed, &disabled[..self.filled])
     }
 
-    pub fn effect(self) -> Effect {
+    pub fn effect(self) -> ModuleEffects {
         self.runs.last().map(|r| r.through).unwrap_or_default()
     }
 }
@@ -134,7 +135,7 @@ impl Slots {
                 last.index - 1
             };
             let through = if effects.is_empty() {
-                Effect::default()
+                ModuleEffects::default()
             } else {
                 runs.last().map(|r| r.through).unwrap_or_default() + effects[index]
             };
@@ -221,11 +222,11 @@ impl Slots {
         }
     }
 
-    pub fn effect_at(self, ordinal: usize, effects: &[Effect]) -> Effect {
+    pub fn effect_at(self, ordinal: usize, effects: &[Effect]) -> ModuleEffects {
         debug_assert_eq!(effects.len(), self.kinds);
-        let mut raw = Effect::default();
+        let mut raw = ModuleEffects::default();
         self.runs_at(ordinal, |i, n| {
-            // The pruning key uses ordered IEEE sums before any caps.
+            // Reproduce the same prefix state as the forward walk.
             for _ in 0..n {
                 raw = raw + effects[i];
             }
@@ -285,17 +286,24 @@ mod tests {
                     assert_eq!(pool.materialize(ordinal, &allowed), values);
                     assert_eq!(pool.rank(&allowed, &values), Some(ordinal));
                     let mut counts = vec![0; modules];
-                    let mut exact = Effect::default();
+                    let mut speed = 0.;
+                    let mut quality_ticks = 0i64;
                     for m in &values {
                         let i = m.id.parse::<usize>().unwrap();
                         counts[i] += 1;
-                        exact = exact + effects[i];
+                        speed += effects[i].speed;
+                        // Independently add this fixture's 0.03 increments.
+                        quality_ticks += (i as i64 - 2) * 300;
                     }
-                    assert_eq!(load.effect().speed.to_bits(), exact.speed.to_bits());
-                    assert_eq!(load.effect().quality.to_bits(), exact.quality.to_bits());
                     let recovered = pool.effect_at(ordinal, &effects);
-                    assert_eq!(recovered.speed.to_bits(), exact.speed.to_bits());
-                    assert_eq!(recovered.quality.to_bits(), exact.quality.to_bits());
+                    assert_eq!(recovered.key(), load.effect().key());
+                    for raw in [recovered, load.effect()] {
+                        assert_eq!(raw.total().speed.to_bits(), speed.to_bits());
+                        assert_eq!(
+                            raw.total().quality.to_bits(),
+                            (quality_ticks as f64 / 10000.).to_bits()
+                        );
+                    }
                     if let Some(p) = previous.take() {
                         assert!(p < counts);
                     } else {

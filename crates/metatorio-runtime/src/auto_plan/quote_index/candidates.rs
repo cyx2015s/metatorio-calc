@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::auto_plan::{
-    families::{Operation, effects::raw_key},
+    families::Operation,
     fluids::LocalInputs,
     for_solve::{Inverse, Ordinals, Witnesses},
 };
@@ -192,7 +192,7 @@ impl PackedFamily {
                 }
                 Mapping::All(_) => continue,
                 Mapping::Shared(table) => {
-                    let key = raw_key(product.slots.effect_at(load, &self.modules));
+                    let key = product.slots.effect_at(load, &self.modules).key();
                     let &(representative, i) = table.get(&key).ok_or_else(mismatch)?;
                     return Ok((first + i, representative == load));
                 }

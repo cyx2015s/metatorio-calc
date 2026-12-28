@@ -15,8 +15,8 @@ use crate::id::IdWithQuality;
 use crate::mechanic::{
     BoilerMechanic, FluidFuelMechanic, FluidHeatMechanic, Fuel, FusionGeneratorMechanic,
     GeneratorMechanic, ItemFuelMechanic, ItemLaunchMechanic, Mechanic, MiningMechanic,
-    ModuleConfig, PlantMechanic, ReactorMechanic, RecipeMechanic, SolarMechanic, SpoilMechanic,
-    TileDisposeMechanic, TileExtractMechanic, quality_by_level,
+    ModuleConfig, ModuleEffects, PlantMechanic, ReactorMechanic, RecipeMechanic, SolarMechanic,
+    SpoilMechanic, TileDisposeMechanic, TileExtractMechanic, quality_by_level,
 };
 use crate::prim_var::{ExpandedVariable, Expansion, Flow};
 use crate::quality::calc_quality_distribution;
@@ -337,6 +337,7 @@ fn add_energy(
 /// (including its exact bits) for existing projects and pricing deduplication.
 fn machine_effects(
     mut effects: Effect,
+    raw: ModuleEffects,
     receiver: Option<&metatorio_data::EffectReceiver>,
     research: f64,
 ) -> Effect {
@@ -346,7 +347,13 @@ fn machine_effects(
     let Some(receiver) = receiver else {
         return effects.clamped();
     };
-    let total = effects + receiver.base_effect.unwrap_or_default();
+    let base = receiver.base_effect.unwrap_or_default();
+    let mut total = effects + base;
+    if effects.quality != 0. && base.quality != 0. {
+        // A disallowed positive bonus was already discarded. Otherwise
+        // include any remainder that becomes visible after cancellation.
+        total.quality = (raw + base).total().quality;
+    }
     let mut result = total.clamped();
     // PrototypeStore checks the bounds at load time. Avoid a panicking clamp
     // for callers constructing components directly.
@@ -422,12 +429,13 @@ pub fn recipe_effects(
     machine: &CraftingMachineComponent,
     recipe: &RecipeComponent,
     technology_productivity: f64,
-    raw: Effect,
+    raw: ModuleEffects,
 ) -> Effect {
-    let mut effects = restrict_effect(raw, machine.allowed_effects.as_ref(), Some(recipe));
+    let mut effects = restrict_effect(raw.total(), machine.allowed_effects.as_ref(), Some(recipe));
     effects.pollution += recipe.emissions_multiplier - 1.0;
     let mut effects = machine_effects(
         effects,
+        raw,
         machine.effect_receiver.as_ref(),
         technology_productivity,
     );
@@ -439,15 +447,15 @@ pub fn recipe_effects(
 pub fn mining_effects(
     machine: &MiningDrillComponent,
     mining_productivity: f64,
-    raw: Effect,
+    raw: ModuleEffects,
 ) -> Effect {
-    let effects = restrict_effect(raw, machine.allowed_effects.as_ref(), None);
+    let effects = restrict_effect(raw.total(), machine.allowed_effects.as_ref(), None);
     let research = if machine.uses_force_mining_productivity_bonus {
         mining_productivity
     } else {
         0.0
     };
-    machine_effects(effects, machine.effect_receiver.as_ref(), research)
+    machine_effects(effects, raw, machine.effect_receiver.as_ref(), research)
 }
 
 /// 配方输入端口的品质等级，含配方等级偏移与上下限。
@@ -528,7 +536,7 @@ fn expand_mining(mechanic: &MiningMechanic, ctx: &Context) -> Option<Flow> {
         ctx.game.mining_productivity,
         mechanic
             .module_config
-            .get_effect_for(ctx, machine.effect_receiver.as_ref()),
+            .combined_effect(ctx, None, machine.effect_receiver.as_ref()),
     );
     let drain_rate = machine.resource_drain_rate_percent.unwrap_or(100) as f64 / 100.0
         * quality_by_level(ctx, machine_quality)

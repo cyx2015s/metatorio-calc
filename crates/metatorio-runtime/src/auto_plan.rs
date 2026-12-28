@@ -734,7 +734,7 @@ pub(crate) fn crafter_score(
             machine,
             recipe,
             0.,
-            scripted.unwrap_or_default(),
+            scripted.unwrap_or_default().into(),
         );
         score *= 1.0 + base.speed;
         score *= 1.0 + (base.productivity * 2.0);

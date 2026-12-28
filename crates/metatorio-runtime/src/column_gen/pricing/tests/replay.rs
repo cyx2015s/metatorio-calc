@@ -263,6 +263,100 @@ fn million_loadouts_price_the_last_mixed_fill_and_cancel_promptly() {
 }
 
 #[test]
+fn rounded_prefix_aliases_cannot_erase_an_upgrade_after_cancellation() {
+    let (store, mut game, mut options, access) = fixture_with(|data| {
+        data["resource"] = json!({});
+        data["recipe"] = json!({"grid":{
+            "category":"grid","enabled":true,"energy_required":1,"allow_quality":true,
+            "results":[{"type":"item","name":"plate","amount":1}]
+        }});
+        let m = &mut data["assembling-machine"]["grid"];
+        m["module_slots"] = json!(6);
+        m["crafting_speed"] = json!(1);
+        m["effect_receiver"] = json!({"quality_limits":{"high":0.04}});
+        // [tiny,q] and [zero,q] have identical rounded totals and the
+        // same last kind. Appending s cancels q and exposes the difference.
+        for (name, quality) in [
+            ("tiny", 1e-18),
+            ("zero", 0.),
+            ("alias", -0.),
+            ("q", 0.025),
+            ("s", -0.025),
+        ] {
+            data["module"][name] = json!({
+                "category":"boost","tier":1,"effect":{"quality":quality,"pollution":0.5}
+            });
+        }
+        data["module"]["q"]["effect"]["consumption"] = json!(0.5);
+    });
+    game.entities_require_heating = false;
+    game.max_quality = 1;
+    options.major_quality = 0;
+    options.quality_limit = 0;
+    options.enumerate_modules = ["tiny", "zero", "alias", "q", "s"].map(Into::into).into();
+    options.enumerate_beacons.clear();
+    let ctx = Context::new(&store, &game);
+    let rare = DualVar::Item(IdWithQuality::new("plate", "rare"));
+    let costs = OrbitalTransportCosts {
+        item_flow_penalty_per_sec: 0.,
+        ..Default::default()
+    };
+    let price = 1e19;
+    let duals = [(rare.clone(), price)].into_iter().collect();
+    let n = Slots::new(5, 6).count();
+    // Include raw aliasing, prefix pruning and uncached replay. The tiny
+    // term changes the sign of a genuine reduced cost in both phases.
+    for cache in [usize::MAX, n - 1, 0] {
+        let mut g = enumerate_cached(
+            &store,
+            &ctx,
+            &options,
+            &access,
+            Default::default(),
+            &mut EffectCache(cache),
+            false,
+        )
+        .groups
+        .into_iter()
+        .find(|g| g.machine.id == "grid")
+        .unwrap();
+        assert!(g.scalable_recipe().is_some());
+        assert_eq!(g.slots.count(), n);
+        assert_eq!(g.replay.is_some(), cache == 0);
+        g.defer_seed();
+        for phase_one in [true, false] {
+            let prices = Prices::new(&ctx, &costs, &duals, phase_one);
+            let mut fast = vec![];
+            let mut full = vec![];
+            scan_prices(&g, &prices, 0., |i, rc, _, _| fast.push((i, rc)));
+            scan_expanded_prices(&g, &prices, 0., |i, rc, _, _| full.push((i, rc)));
+            assert_eq!(fast, full);
+            // With three installed modules, the first representative for
+            // quality 1e-18 must include q and s, even after sharing.
+            let mut mixed = false;
+            for (i, rc) in full {
+                let Mechanic::Recipe(row) = g.materialize(i) else {
+                    unreachable!()
+                };
+                let modules = &row.module_config.modules;
+                if modules.len() == 3
+                    && ["tiny", "q", "s"]
+                        .iter()
+                        .all(|id| modules.iter().any(|m| m.id == *id))
+                {
+                    // Area is 3 x 3, output before quality is one per second.
+                    let cost = if phase_one { 0. } else { 9. };
+                    assert_eq!(rc, cost - 1e-18 * price);
+                    assert!(rc < 0.);
+                    mixed = true;
+                }
+            }
+            assert!(mixed);
+        }
+    }
+}
+
+#[test]
 fn equivalent_prefixes_keep_the_first_allowed_physical_representative() {
     use crate::{
         document::{FactoryDocument, MechanicEntry},

@@ -19,7 +19,7 @@ use super::families::{
 };
 use super::fluids::LocalInputs;
 use crate::id::MechanicId;
-use metatorio_core::mechanic::module_effect;
+use metatorio_core::mechanic::{ModuleEffectKey, module_effect};
 use metatorio_core::{Context, IdWithQuality, LocatedMechanic, Location, Mechanic, ModuleConfig};
 use metatorio_solver::control;
 use std::{borrow::Cow, ops::Range, sync::Arc};
@@ -50,7 +50,7 @@ pub(super) struct Witnesses {
 
 // Raw effect bits -> (physical witness, local position in the solved group).
 // Built only for paged candidate prices. Shared by compatible groups.
-pub(super) type Inverse = std::collections::HashMap<[u64; 5], (usize, usize)>;
+pub(super) type Inverse = std::collections::HashMap<ModuleEffectKey, (usize, usize)>;
 
 /// Most large groups need just a range. Only exact effect aliases require
 /// a list of representative physical ordinals (shared by unaffected groups).
@@ -488,7 +488,7 @@ fn select_ordinals(
         // Reuse the exact raw keys computed by the prefix walk. Replaying
         // every representative here would visit all its occupied slots again.
         let table = effects::collect(family, modules, excluded, budget, |ordinal, raw| {
-            let key = effects::raw_key(raw);
+            let key = raw.key();
             (key, (key, ordinal))
         })?;
         if table.complete {
@@ -511,7 +511,7 @@ fn select_ordinals(
         }
     } else if aliases {
         let table = effects::collect(family, modules, excluded, budget, |ordinal, raw| {
-            (effects::raw_key(raw), ordinal)
+            (raw.key(), ordinal)
         })?;
         if table.complete {
             if table.combos.is_empty() {

@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::auto_plan::families::{Family, effects};
+use metatorio_core::mechanic::ModuleEffects;
 use metatorio_data::store::PrototypeGroup;
 use metatorio_data::{CraftingMachineComponent, RecipeComponent};
 
@@ -27,7 +28,12 @@ pub(super) struct Replay {
 
 // Do not add a pre-summed beacon term or multiply a module by its count.
 // One ULP of reassociation can change a net fluid grade.
-fn effective(operation: Operation, bonus: f64, beacons: &[Effect], mut raw: Effect) -> Effect {
+fn effective(
+    operation: Operation,
+    bonus: f64,
+    beacons: &[Effect],
+    mut raw: ModuleEffects,
+) -> Effect {
     for &effect in beacons {
         raw = raw + effect;
     }

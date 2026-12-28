@@ -89,6 +89,14 @@ let runtime = Runtime::with_games(games);
 - 第三方可以从 `Round::probe` 取得紧凑的效果、机型、活动与有符号的 `budget_adjustment`，用自己的估算先筛选。正式提案仍按该列在当前阶段的真实物理流复核。只有由本轮产生的 `Offer` 可被接收。只要本轮确实补列，可以提前结束搜索。若要报告 `NoImprovement`，每个还有候选的族必须至少有一次完整检查，可用 `Round::scan` 补齐。多次局部检查不会自动合成完整证明。没有扫描、跳过未知列、发现改善后仍报告无改善、提交重复列都会失败。
 - 检查的是 Factorio 既有的检验数标准。可行性阶段和免费列接收任何负值，正成本列的相对阈值由原始成本下界决定，不会因对偶量大而放宽。这不证明后端无舍入误差。没有可用的默认定价服务时，在可走列生成的场景中给出提示并使用完整模型。软约束、依赖具体物理流的预算和需要判定净出口方向的情况仍有完整模型路径。指定了不存在的提供者、服务已禁用时的显式请求以及定价器自身报错，都不能伪装成成功的空批次。
 
+### 品质效果的组合与候选去重
+
+在 Space Age 的低温工厂中，三个品质插件 3 各贡献 +0.025，三个速度插件 3 各贡献 −0.025。逐个用浮点数相加会留下约 6.94 × 10⁻¹⁸ 的正数，凭空增加多个品质的产出，甚至让同列最小产出和数兆瓦耗电之比超出后端范围。两枚传奇品质插件的 +0.0625 与五个 −0.025 也应恰好抵消。
+
+[ModuleEffects](../crates/metatorio-core/src/mechanic/effects.rs) 对能够按本地原型规范 `EffectValue` 的四位小数单位严格往返的品质值，使用整数累加。其余值用带补偿的浮点和保留，包含塔分发、脚本与微小修正。接收器限制仍按原顺序应用。该处理没有改变速度、产能、耗能和污染的累加次序，也没有在数学内核设置忽略小数的阈值。
+
+编写新的组合搜索时，在仍可加装插件或接收塔效果的阶段，使用 `ModuleEffects::key()` 判定后续计算能否共享。还要核对可选后缀、原型、禁用项和其它影响成本或约束的条件。对 +0.025 加 10⁻¹⁸ 后，取 `total()` 仍可得到 +0.025，但继续加入 −0.025 时，应当保留 10⁻¹⁸ 的实际贡献。详见[物理反例](../crates/metatorio-core/tests/quality_sum.rs)及[前缀共享和两阶段定价对照](../crates/metatorio-runtime/src/column_gen/pricing/tests/replay.rs)。
+
 ## HiGHS 输入单位与拒绝条件
 
 检查可行解不足以发现漏掉的廉价方向。以 `min 10⁻¹² x + y` 为例，要求 `10⁻¹⁰ x + y ≥ 1`、`0 ≤ x ≤ 10¹⁰`、`y ≥ 0`。移去第一个系数后，`y = 1` 的代价是 1，仍符合原始约束。原问题可取 `x = 10¹⁰`，代价仅 0.01。[回归测试](../crates/metatorio-solver/tests/highs_representation.rs) 同时检查原始用量、原始行价和变化后的上下界。
@@ -109,6 +117,8 @@ cargo test --locked -p metatorio-solver --no-default-features --features highs -
 cargo test --locked -p metatorio-solver --no-default-features --features highs --lib master::
 cargo test --locked -p metatorio-solver --no-default-features --features highs,microlp --test highs_representation
 cargo test --locked -p metatorio-runtime --no-default-features --features highs --test pricing_extensions
+cargo test --locked -p metatorio-core --test quality_sum
+cargo test --locked -p metatorio-runtime --no-default-features --features highs --lib rounded_prefix_aliases
 cargo test --locked -p metatorio-runtime --no-default-features --features highs --test column_gen_bench space_age_budget:: -- --nocapture
 ```
 

@@ -3,6 +3,7 @@
 //! the partial table. Both enumerated LPs and delayed pricing use this rule.
 
 use super::{Activity, Family, Load, Unranked, Walk};
+use metatorio_core::mechanic::{ModuleEffectKey, ModuleEffects};
 use metatorio_core::{BeaconConfig, Fuel, IdWithQuality, Mechanic};
 use metatorio_data::types::Effect;
 use metatorio_solver::control;
@@ -49,21 +50,11 @@ pub(crate) fn repeated_pair(modules: &[Effect], capacity: usize) -> bool {
         return false;
     }
     let mut seen = HashSet::new();
-    modules
-        .iter()
-        .enumerate()
-        .any(|(i, &a)| modules[i..].iter().any(|&b| !seen.insert(raw_key(a + b))))
-}
-
-pub(crate) fn raw_key(e: Effect) -> [u64; 5] {
-    [
-        e.speed,
-        e.consumption,
-        e.quality,
-        e.productivity,
-        e.pollution,
-    ]
-    .map(f64::to_bits)
+    modules.iter().enumerate().any(|(i, &a)| {
+        modules[i..]
+            .iter()
+            .any(|&b| !seen.insert((ModuleEffects::from(a) + b).key()))
+    })
 }
 
 // Exact prefix, *before* receiver caps, research or towers. The same number
@@ -74,7 +65,7 @@ pub(crate) fn raw_key(e: Effect) -> [u64; 5] {
 struct Prefix {
     filled: usize,
     last: usize,
-    raw: [u64; 5],
+    raw: ModuleEffectKey,
 }
 
 impl Prefix {
@@ -87,7 +78,7 @@ impl Prefix {
         Some(Self {
             filled,
             last,
-            raw: raw_key(e),
+            raw: e.key(),
         })
     }
 }
@@ -99,14 +90,14 @@ pub(crate) struct Loadouts<T> {
 }
 
 /// The projection must depend only on the ordered raw sum and on inputs
-/// fixed throughout this family. Enumerated LPs keep all five raw components,
+/// fixed throughout this family. Enumerated LPs keep the entire prefix state,
 /// while pricing can compare effects after towers and receiver caps.
 pub(crate) fn collect<K: std::hash::Hash + Eq, T>(
     family: &Family,
     modules: &[Effect],
     excluded: &[Vec<IdWithQuality>],
     budget: usize,
-    project: impl Fn(usize, Effect) -> (K, T),
+    project: impl Fn(usize, ModuleEffects) -> (K, T),
 ) -> Result<Loadouts<T>, String> {
     let count = family.slots.count();
     // A previous group's cache use cannot make a representable family
