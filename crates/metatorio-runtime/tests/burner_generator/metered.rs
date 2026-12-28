@@ -234,13 +234,26 @@ fn generated_and_physical_plans_pay_the_same_actual_generator_emissions() {
     PlanMode::Optimized.install(&mut rt);
     let generated = plan(&mut rt);
     check(&rt, &generated, "wheel", fuel, 1.);
-    // Unlike the physical candidate count, the ordinary master counts
-    // the private assignment columns and real purchase variables too.
-    assert_ne!(
-        generated.0.report.candidates_total,
-        full.0.report.candidates_total
+    assert!(matches!(
+        generated.0.report.plan.as_ref().unwrap().method,
+        metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+    ));
+    assert_eq!(
+        full.0.report.plan.as_ref().unwrap().method,
+        metatorio_runtime::solve::PlanMethod::Enumerated
     );
-    assert_eq!(generated.1.report.candidates_total, stats.final_cols);
+    assert_eq!(
+        generated
+            .1
+            .report
+            .plan
+            .as_ref()
+            .unwrap()
+            .model
+            .columns
+            .total,
+        stats.final_cols
+    );
     let replay = fixed(&mut rt);
     check(&rt, &replay, "wheel", fuel, 1.);
 }

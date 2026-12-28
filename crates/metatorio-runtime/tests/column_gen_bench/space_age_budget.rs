@@ -221,8 +221,8 @@ fn timed(store: &PrototypeStore, mode: PlanMode) -> (f64, usize) {
         })
         .unwrap();
     let planned = start.elapsed();
-    assert_eq!(report.solver, LpSolver::Highs);
-    assert_eq!(report.candidates_used, 3);
+    assert_eq!(report.plan.model.solver, LpSolver::Highs);
+    assert_eq!(report.plan.candidates_used, 3);
     assert!(
         report.planning_notices.is_empty(),
         "{:?}",
@@ -232,21 +232,22 @@ fn timed(store: &PrototypeStore, mode: PlanMode) -> (f64, usize) {
     let [(first_cols, constraints)] = matrices[..] else {
         panic!("{label} expected one LP build, possible fallback: {matrices:?}");
     };
-    let columns = if physical {
-        assert_eq!(report.candidates_total, report.candidates_considered);
-        first_cols
-    } else {
-        // Complete enumeration and the compact fallback both set total ==
-        // considered. The restricted master also counts supply & slack.
-        let final_cols = report.candidates_total;
-        assert!(
-            final_cols > report.candidates_considered,
-            "not CG: {report:?}"
+    let columns = report.plan.model.columns.total;
+    if physical {
+        assert_eq!(
+            report.plan.method,
+            metatorio_runtime::solve::PlanMethod::Enumerated
         );
-        assert_eq!(final_cols, report.variables_before);
-        assert!(final_cols > first_cols, "no delayed columns: {report:?}");
-        final_cols
-    };
+        assert_eq!(columns, first_cols);
+    } else {
+        let metatorio_runtime::solve::PlanMethod::ColumnGeneration { added_columns, .. } =
+            report.plan.method
+        else {
+            panic!("not CG: {report:?}")
+        };
+        assert!(columns > first_cols, "no delayed columns: {report:?}");
+        assert_eq!(columns - first_cols, added_columns);
+    }
     assert!(snapshot.publish(&mut rt, rows).unwrap().changed);
     let result = rt.solve_universe(P, U).unwrap();
     let elapsed = start.elapsed();
@@ -259,14 +260,10 @@ fn timed(store: &PrototypeStore, mode: PlanMode) -> (f64, usize) {
         planned - prepared,
         elapsed - planned,
         columns - first_cols,
-        if physical {
-            "physical_candidates"
-        } else {
-            "seed_flows_plus_added"
-        },
-        report.candidates_considered,
-        report.candidates_used,
-        result.report.variables_before,
+        "physical_candidates",
+        report.plan.candidates,
+        report.plan.candidates_used,
+        result.report.columns.unwrap().total,
         result.report.budgets,
     );
 
@@ -306,13 +303,16 @@ fn compare_plans() {
         previous = cost;
         eprintln!(
             "Runtime default: caps={n_caps} cost={cost:.10} elapsed={elapsed:?} total={} considered={} used={}",
-            plan.report.candidates_total,
-            plan.report.candidates_considered,
-            plan.report.candidates_used
+            plan.report.plan.as_ref().unwrap().model.columns.total,
+            plan.report.plan.as_ref().unwrap().candidates,
+            plan.report.plan.as_ref().unwrap().candidates_used
         );
         if n_caps == 2 {
             assert!(
-                plan.report.candidates_total > plan.report.candidates_considered,
+                matches!(
+                    plan.report.plan.as_ref().unwrap().method,
+                    metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+                ),
                 "default took full fallback: {:?}",
                 plan.report
             );
@@ -325,7 +325,7 @@ fn compare_plans() {
     let mut rt = installed(&store, preserve);
     let plan = rt.auto_plan_universe(P, U).unwrap();
     verify(&rt, &plan, 0);
-    assert_eq!(plan.report.candidates_used, 3);
+    assert_eq!(plan.report.plan.as_ref().unwrap().candidates_used, 3);
     let (full, full_cols) = timed(&store, PlanMode::Physical);
     let (cg, cg_cols) = timed(&store, PlanMode::Optimized);
     near(full, cg);

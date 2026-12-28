@@ -594,7 +594,7 @@ fn duplicate_rows(enabled: bool, maximum: f64) -> Runtime {
 
 #[test]
 fn a_disabled_alias_cannot_make_an_active_recipe_escape_a_hard_budget() {
-    let mut rt = duplicate_rows(false, 0.);
+    let rt = duplicate_rows(false, 0.);
     assert!(matches!(
         rt.solve_factory(PROJECT, FACTORY).unwrap().status,
         SolveStatus::NotSolved { .. }
@@ -608,7 +608,7 @@ fn a_disabled_alias_cannot_make_an_active_recipe_escape_a_hard_budget() {
 
 #[test]
 fn a_disabled_alias_cannot_relabel_the_planet_or_recipe_in_a_solution() {
-    let mut rt = duplicate_rows(false, 2.);
+    let rt = duplicate_rows(false, 2.);
     let f = rt.solve_factory(PROJECT, FACTORY).unwrap();
     close(f.report.budgets[0].value, 2.);
     let snapshot = rt.solve_snapshot_inputs(PROJECT, FACTORY).unwrap();

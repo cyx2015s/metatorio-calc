@@ -131,7 +131,7 @@ fn physical_counts_ignore_shares_zero_rows_and_non_receivers() {
     two.share = 100.;
     assert!(!expanded(&fixture("press", vec![two.clone()])));
     for machine in ["exempt", "sealed"] {
-        let mut rt = fixture(machine, vec![two.clone(), tower("B", 1)]);
+        let rt = fixture(machine, vec![two.clone(), tower("B", 1)]);
         assert!(expanded(&rt));
         assert!(matches!(
             rt.solve_factory(P, F).unwrap().status,

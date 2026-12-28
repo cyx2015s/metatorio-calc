@@ -194,12 +194,19 @@ fn run_one(label: &str, store: &PrototypeStore, doc: &AppDocument) {
         Ok(r) => match &r.status {
             SolveStatus::Solved { cost, .. } => (
                 Some(*cost),
-                r.report.candidates_total,
-                r.report.candidates_used,
+                r.report.plan.as_ref().unwrap().model.columns.total,
+                r.report.plan.as_ref().unwrap().candidates_used,
             ),
             SolveStatus::NotSolved { description, .. } => {
                 eprintln!("[{label}] FULL NotSolved: {description}");
-                (None, r.report.candidates_total, 0)
+                (
+                    None,
+                    r.report
+                        .plan
+                        .as_ref()
+                        .map_or(0, |plan| plan.model.columns.total),
+                    0,
+                )
             }
         },
         Err(e) => {
@@ -212,12 +219,19 @@ fn run_one(label: &str, store: &PrototypeStore, doc: &AppDocument) {
         Ok(r) => match &r.status {
             SolveStatus::Solved { cost, .. } => (
                 Some(*cost),
-                r.report.candidates_total,
-                r.report.candidates_used,
+                r.report.plan.as_ref().unwrap().model.columns.total,
+                r.report.plan.as_ref().unwrap().candidates_used,
             ),
             SolveStatus::NotSolved { description, .. } => {
                 eprintln!("[{label}] CG NotSolved: {description}");
-                (None, r.report.candidates_total, 0)
+                (
+                    None,
+                    r.report
+                        .plan
+                        .as_ref()
+                        .map_or(0, |plan| plan.model.columns.total),
+                    0,
+                )
             }
         },
         Err(e) => {
@@ -436,7 +450,8 @@ fn measure_universe(
     }
     eprintln!(
         "[{label}] {ms:.1} ms, columns={}, used={}, cost={cost:.6}",
-        result.report.candidates_total, result.report.candidates_used
+        result.report.plan.as_ref().unwrap().candidates,
+        result.report.plan.as_ref().unwrap().candidates_used
     );
     (cost, ms)
 }
@@ -606,7 +621,8 @@ fn stress_universe_file() {
         assert!(cost.is_finite());
         eprintln!(
             "elapsed={elapsed:?} cost={cost} columns={} used={}",
-            result.report.candidates_total, result.report.candidates_used
+            result.report.plan.as_ref().unwrap().candidates,
+            result.report.plan.as_ref().unwrap().candidates_used
         );
         for (target, amount) in expected {
             let actual = flows

@@ -433,7 +433,7 @@
         ? "自定义流缺少可用的生产方式。若要生产游戏中的物品，请更换目标。"
         : "没有可用的生产方案。请检查目标品质、可用配方和外部输入。";
     }
-    const used = (universe ? runtime.universeSolve : solve)?.report?.candidates_used;
+    const used = (universe ? runtime.universeSolve : solve)?.report?.plan?.candidates_used;
     return used ? "自动规划已写入 " + used + " 条机制，复算未通过。请检查目标和外部输入。" : null;
   });
 

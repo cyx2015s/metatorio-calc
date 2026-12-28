@@ -97,7 +97,7 @@ fn a_saved_intermediate_output_minimum_survives_planning_and_replay() {
             enabled: true,
         });
     }
-    let mut rt = install(&d, manual);
+    let rt = install(&d, manual);
     expect_unit_cost(
         rt.solve_factory(P, F).unwrap().status,
         rt.solve_universe(P, U).unwrap().status,

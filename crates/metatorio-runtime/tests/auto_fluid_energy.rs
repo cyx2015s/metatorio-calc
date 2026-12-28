@@ -163,7 +163,7 @@ fn check_column(dump: &Value, project: ProjectDocument, expected: Mechanic, cost
         }),
         ..Default::default()
     });
-    let mut rt = install(dump, manual);
+    let rt = install(dump, manual);
     expect_cost(
         rt.solve_factory(P, F).unwrap().status,
         rt.solve_universe(P, U).unwrap().status,

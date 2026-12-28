@@ -131,7 +131,7 @@ fn cap(metric: Indicator, max: f64) -> Budget {
 
 #[test]
 fn computes_a_single_optimum_without_changing_the_original_factory() {
-    let mut rt = factory();
+    let rt = factory();
     assert!(matches!(
         rt.solve_factory(P, F).unwrap().status,
         SolveStatus::NotSolved { .. }

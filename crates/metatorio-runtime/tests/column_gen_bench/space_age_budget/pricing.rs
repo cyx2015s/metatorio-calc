@@ -94,7 +94,10 @@ pub(super) fn compare(store: &PrototypeStore, full: f64) {
         rt.install_games(games.clone());
         let plan = rt.auto_plan_universe(P, U).unwrap();
         assert!(
-            plan.report.candidates_total > plan.report.candidates_considered,
+            matches!(
+                plan.report.plan.as_ref().unwrap().method,
+                metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+            ),
             "unexpected full fallback: {:?}",
             plan.report
         );

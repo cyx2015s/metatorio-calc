@@ -479,8 +479,11 @@ fn synchronous_planning_reads_settings_for_planning_and_replay_only() {
         assert_eq!(InspectionRegistry::take_reads(), 2, "{target:?}");
         assert_eq!(COPIES.get(), 0, "{target:?}");
         assert_eq!(rt.state.revision, revision + 1);
-        assert_eq!(report.solver, metatorio_solver::LpSolver::Highs);
-        assert_eq!(report.candidates_used, 1);
+        assert_eq!(
+            report.plan.as_ref().unwrap().model.solver,
+            metatorio_solver::LpSolver::Highs
+        );
+        assert_eq!(report.plan.as_ref().unwrap().candidates_used, 1);
     }
 }
 

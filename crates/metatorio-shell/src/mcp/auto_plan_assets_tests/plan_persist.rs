@@ -79,7 +79,7 @@ fn assert_line(reply: &Value, target: AnalysisScope) {
     };
     assert_eq!(solve["project"], P.0);
     assert_eq!(solve["revision"], reply["revision"]);
-    assert!(solve["report"]["candidates_used"].as_u64().unwrap() > 0);
+    assert!(solve["report"]["plan"]["candidates_used"].as_u64().unwrap() > 0);
     // One 1x1 assembler crafts one gear/s from two plates at unit price.
     assert!((cost.as_f64().unwrap() - 3.0).abs() < 1e-8, "{solve}");
 }
@@ -203,7 +203,12 @@ async fn background_poll_keeps_its_committed_solution_and_reports_a_save_conflic
     assert_eq!(status["revision"], revision + 1);
     let solved = &status["result"];
     assert_eq!(solved["revision"], revision + 1);
-    assert!(solved["report"]["candidates_used"].as_u64().unwrap() > 0);
+    assert!(
+        solved["report"]["plan"]["candidates_used"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
     assert!((solved["status"]["solved"]["cost"].as_f64().unwrap() - 3.).abs() < 1e-8);
     assert!(status["diagnostics"].as_array().unwrap().iter().any(|d| {
         d["message"]

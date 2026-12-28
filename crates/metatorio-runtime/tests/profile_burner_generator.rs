@@ -190,7 +190,7 @@ fn a_whole_row_and_a_saved_row_cannot_downgrade_a_missing_quality_to_normal() {
     assert!(rt.dispatch(edit).unwrap_err().to_string().contains("rare"));
     assert_eq!(*rt.state(), before);
     let normal = json!({"type":"generator","generator":IdWithQuality::from("new-generator")});
-    let mut rt = runtime_with_rows(&row, &normal);
+    let rt = runtime_with_rows(&row, &normal);
     let review = rt
         .machine_review_snapshot(P, Factory(F))
         .unwrap()
@@ -206,7 +206,7 @@ fn a_whole_row_and_a_saved_row_cannot_downgrade_a_missing_quality_to_normal() {
 
 #[test]
 fn another_entity_is_rejected_in_saved_and_replacement_generators() {
-    let mut rt = runtime("assembler", "", None);
+    let rt = runtime("assembler", "", None);
     for scope in [Factory(F), Universe(U)] {
         let review = rt
             .machine_review_snapshot(P, scope)
@@ -256,7 +256,7 @@ fn review_and_solve_reject_old_names_and_any_fluid_fields_on_the_new_burner() {
         ("new-generator", "", Some(165), "固体燃料"),
         ("new-generator", "steam", Some(165), "固体燃料"),
     ] {
-        let mut rt = runtime(machine, fluid, temperature);
+        let rt = runtime(machine, fluid, temperature);
         for scope in [Factory(F), Universe(U)] {
             let review = rt
                 .machine_review_snapshot(P, scope)
@@ -296,7 +296,7 @@ fn review_and_solve_reject_old_names_and_any_fluid_fields_on_the_new_burner() {
 
 #[test]
 fn unusable_burner_power_is_reported_even_if_the_generator_would_be_idle() {
-    let mut rt = runtime("zero-output", "", None);
+    let rt = runtime("zero-output", "", None);
     let review = rt
         .machine_review_snapshot(P, Factory(F))
         .unwrap()

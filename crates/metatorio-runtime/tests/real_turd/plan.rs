@@ -156,10 +156,12 @@ pub(super) fn check(store: PrototypeStore, case: &str) {
         runtime.replace_workspace(initial.clone()).unwrap();
         mode.install(&mut runtime);
         let reply = runtime.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-        // On these slices CG prunes unrelated conversions and adds sources.
-        // Both complete models instead count one row per retained candidate.
+        // Identify the pricing path directly. A master may have no external sources.
         assert_eq!(
-            reply.report.candidates_total != reply.report.candidates_considered,
+            matches!(
+                reply.report.plan.as_ref().unwrap().method,
+                metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+            ),
             mode == PlanMode::Optimized,
             "{case} {mode:?}: {:?}",
             reply.report
@@ -212,7 +214,8 @@ pub(super) fn check(store: PrototypeStore, case: &str) {
         }
         eprintln!(
             "{case} {mode:?}: total={} considered={} cost={cost} vs {expected}, {cells} charged-auog/s",
-            reply.report.candidates_total, reply.report.candidates_considered
+            reply.report.plan.as_ref().unwrap().model.columns.total,
+            reply.report.plan.as_ref().unwrap().candidates
         );
         cost
     };

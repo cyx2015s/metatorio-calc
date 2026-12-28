@@ -84,7 +84,7 @@ async fn universe_planning_runs_unlocked_persists_and_emits_scoped_progress() {
         metatorio_runtime::universe::UniverseSolveStatus::Solved { .. }
     ));
     assert_eq!(result.report.solver, metatorio_solver::LpSolver::Highs);
-    assert!(result.report.candidates_total > 0);
+    assert!(result.report.plan.as_ref().unwrap().candidates > 0);
     let disk: AppDocument = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert!(disk.projects[0].universes[0].strict_source);
     assert!(!disk.projects[0].universes[0].mechanics.is_empty());

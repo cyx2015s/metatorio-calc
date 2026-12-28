@@ -179,7 +179,7 @@ fn auto_plan_commit_parity() {
         r.state().history_status().can_undo,
         u.strict_source(),
         original_disabled,
-        result.report.candidates_total,
+        result.report.plan.as_ref().unwrap().candidates,
         result.status
     );
     assert!(!u.is_empty());
@@ -264,7 +264,7 @@ fn rare_transfer_candidate_parity() {
 fn unfinished_card_tolerance_parity() {
     let factory = json!({"id":2,"strict_source":true,"mechanics":[{"id":10,"mechanic":{"type":"recipe"}}],"external_inputs":[{"id":11,"flow":"Electricity","penalty":0}],"targets":[{"id":12,"flow":"Electricity","amount":1}]});
     let universe = json!({"id":3,"strict_source":true,"mechanics":[{"id":20,"mechanic":{"type":"local","location":location(),"mechanic":{"type":"recipe"}}}],"external_inputs":[{"id":21,"flow":{"location":location(),"flow":"Electricity"},"penalty":0}],"targets":[{"id":22,"flow":{"location":location(),"flow":"Electricity"},"amount":1}]});
-    let mut r = setup(factory, universe);
+    let r = setup(factory, universe);
     let a = r.solve_factory(ProjectId(1), FactoryId(2)).unwrap();
     let b = r.solve_universe(ProjectId(1), UniverseId(3));
     println!("UNFINISHED ordinary={:?} universe={:?}", a.status, b);

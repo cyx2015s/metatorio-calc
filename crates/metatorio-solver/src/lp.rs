@@ -26,13 +26,19 @@ pub use edits::EditSession;
 #[derive(Debug, Default)]
 pub struct EditSession;
 
-/// 一次求解的记录（随结果返回给上层）。
-#[derive(Debug, Clone, Default, PartialEq)]
+/// Counts refer to the submitted matrix in the caller's coordinates,
+/// including boundary and auxiliary columns. No tolerance is applied.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ColumnCounts {
+    pub total: usize,
+    pub nonzero: usize,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SolveReport {
-    /// 参与求解的变量数。
-    pub variables_before: usize,
-    /// 解里非零的变量数（顶点解下就是支撑集大小）。
-    pub variables_after: usize,
+    pub columns: ColumnCounts,
     /// 本次实际选用的后端。
     pub solver: LpSolver,
 }
@@ -708,8 +714,10 @@ impl PreparedLp {
         crate::control::check_cancelled().map_err(ResolutionError::Str)?;
         let cost = self.objective_value(&values)?;
         let report = SolveReport {
-            variables_before: values.len(),
-            variables_after: values.iter().filter(|value| **value != 0.).count(),
+            columns: ColumnCounts {
+                total: values.len(),
+                nonzero: values.iter().filter(|value| **value != 0.).count(),
+            },
             solver: self.solver,
         };
         assemble(self.space, values, cost, report)
@@ -865,7 +873,7 @@ mod tests {
             (support[0] - 1.0).abs() < 1e-6,
             "该列取值应为 1：{support:?}"
         );
-        assert_eq!(solution.report.variables_after, 1);
+        assert_eq!(solution.report.columns.nonzero, 1);
     }
 
     #[test]

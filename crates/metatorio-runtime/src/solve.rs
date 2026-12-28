@@ -16,6 +16,7 @@ mod task;
 pub use task::{FixedSnapshot, SnapshotTask};
 mod files;
 pub mod planning;
+pub use planning::{AutoPlanReport, PlanMethod, PlanSummary};
 mod prepare;
 mod publication;
 mod workspace;
@@ -100,13 +101,7 @@ pub struct SolveResult {
     pub project: ProjectId,
     pub factory: FactoryId,
     pub status: SolveStatus,
-    /// 求解/自动规划的诊断记录（剪枝决策、后端退路）。
-    ///
-    /// 动机：求解器与自动规划里有多处**启发式**剪枝（变量剪枝、候选回写
-    /// 阈值）。极端 mod 下如果结果看起来「少了一条关键机制」，必须能判断它是
-    /// 被剪枝丢掉的，还是根本没有候选 / 真的不可解。应用没有安装 logger
-    /// （log 宏是空操作），所以这些决策随结果返回给 GUI / MCP，而不是只写日志。
-    #[serde(default)]
+    /// 复算解与产生它的规划分别记录，二者可能使用不同规模的模型。
     pub report: SolveDiagnostics,
 }
 
@@ -128,16 +123,11 @@ pub struct SolveDiagnostics {
     /// 按工厂保存的预算顺序返回实际用量，避免用净流量估算外购或总用电。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub budgets: Vec<crate::analysis::BudgetUsage>,
-    /// 求解变量数 / 解里非零的变量数（顶点解下就是支撑集大小）。
-    pub variables_before: usize,
-    pub variables_after: usize,
-    #[serde(default)]
+    /// 实际复算的后端和解向量。无可行解时不编造列数。
     pub solver: metatorio_solver::LpSolver,
-    /// 自动规划回写候选的过滤阈值与数量。
-    pub writeback_cutoff: f64,
-    pub candidates_total: usize,
-    pub candidates_considered: usize,
-    pub candidates_used: usize,
+    pub columns: Option<metatorio_solver::ColumnCounts>,
+    /// 仅随覆盖同一次规划发布的复算返回。普通求解没有规划记录。
+    pub plan: Option<PlanSummary>,
     /// 重算时仍需使用的资源转换所依赖的零负荷配置数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversion_witnesses: Option<usize>,
@@ -147,11 +137,18 @@ impl SolveDiagnostics {
     /// 从求解器报告构造（自动规划的回写字段随后补齐）。
     pub(crate) fn from_solver(report: metatorio_solver::SolveReport) -> Self {
         Self {
-            variables_before: report.variables_before,
-            variables_after: report.variables_after,
+            columns: Some(report.columns),
             solver: report.solver,
             ..Self::default()
         }
+    }
+
+    /// Attaching the search never replaces the published point's diagnostics.
+    pub fn attach_plan(&mut self, report: AutoPlanReport) {
+        self.plan = Some(report.plan);
+        self.planning_notices = report.planning_notices;
+        self.conversion_witnesses =
+            (report.conversion_witnesses > 0).then_some(report.conversion_witnesses);
     }
 }
 
@@ -952,7 +949,7 @@ impl Runtime {
     ) -> Result<SolveResult, RuntimeError> {
         let report = self.plan_scope(project, factory.into())?;
         let mut result = self.solve_factory(project, factory)?;
-        attach_auto_plan_report(&mut result, report);
+        result.report.attach_plan(report);
         Ok(result)
     }
 
@@ -963,7 +960,7 @@ impl Runtime {
     ) -> Result<crate::universe::UniverseSolveResult, RuntimeError> {
         let report = self.plan_scope(project, universe.into())?;
         let mut result = self.solve_universe(project, universe)?;
-        attach_universe_plan_report(&mut result, report);
+        result.report.attach_plan(report);
         Ok(result)
     }
 
@@ -1086,30 +1083,6 @@ impl std::ops::Deref for UniverseSnapshot {
     }
 }
 
-pub fn attach_universe_plan_report(
-    result: &mut crate::universe::UniverseSolveResult,
-    report: AutoPlanReport,
-) {
-    attach_planning_diagnostics(&mut result.report, report);
-}
-
-/// 普通工厂规模记录对应候选 LP；宇宙工厂保留写回后重解的规模。
-pub fn attach_auto_plan_report(result: &mut SolveResult, report: AutoPlanReport) {
-    result.report.variables_before = report.variables_before;
-    result.report.variables_after = report.variables_after;
-    result.report.solver = report.solver;
-    attach_planning_diagnostics(&mut result.report, report);
-}
-
-fn attach_planning_diagnostics(diagnostics: &mut SolveDiagnostics, report: AutoPlanReport) {
-    diagnostics.planning_notices = report.planning_notices;
-    diagnostics.conversion_witnesses =
-        (report.conversion_witnesses > 0).then_some(report.conversion_witnesses);
-    diagnostics.candidates_total = report.candidates_total;
-    diagnostics.candidates_considered = report.candidates_considered;
-    diagnostics.candidates_used = report.candidates_used;
-    diagnostics.writeback_cutoff = report.cutoff;
-}
 pub(crate) fn universe_candidates(
     inputs: &crate::universe::UniverseInputs<'_>,
     measured: MeasuredGrades<'_>,
@@ -1362,7 +1335,7 @@ fn plan_universe(
         });
         match crate::column_gen::plan_universe_selected(
             &inputs,
-            pricing,
+            pricing.provider,
             |variables, constraints| {
                 progress(AutoPlanProgress::sized(
                     AutoPlanStage::Solving,
@@ -1373,23 +1346,11 @@ fn plan_universe(
                 ));
             },
         ) {
-            Ok(Some((used, _cost, stats))) => {
+            Ok(Some((used, cost, stats))) => {
                 if std::env::var_os("METATORIO_CG_TRACE").is_some() {
-                    eprintln!("[UNIV-CG] cost={_cost} {stats:?}");
+                    eprintln!("[UNIV-CG] cost={cost} {stats:?}");
                 }
-                let candidates_used = used.len() - stats.conversion_witnesses;
-                let report = AutoPlanReport {
-                    objective: _cost,
-                    conversion_witnesses: stats.conversion_witnesses,
-                    planning_notices: stats.planning_notices,
-                    candidates_total: stats.final_cols,
-                    candidates_considered: stats.seed_candidates + stats.added_columns,
-                    candidates_used,
-                    variables_before: stats.final_cols,
-                    variables_after: candidates_used,
-                    solver: effective.settings.solver,
-                    ..Default::default()
-                };
+                let report = AutoPlanReport::generated(stats, pricing.id(), used.len(), cost);
                 return Ok((used, report));
             }
             // A mixed fuel goal needs the full directional model.
@@ -1425,7 +1386,7 @@ fn plan_universe(
     )?;
     planning_notices.extend(notes);
     search.universe(&mut temp.mechanics, snapshot, &mut planning_notices)?;
-    let candidates_total = temp.mechanics.len();
+    let candidate_count = temp.mechanics.len();
     progress(AutoPlanProgress {
         stage: AutoPlanStage::Building,
         ..AutoPlanProgress::preparing()
@@ -1497,16 +1458,21 @@ fn plan_universe(
         },
     )?;
     let report = AutoPlanReport {
-        objective: cost,
         conversion_witnesses,
         planning_notices,
-        candidates_total,
-        candidates_considered: candidates_total,
-        candidates_used,
-        variables_before: planned.report.variables_before,
-        variables_after: planned.report.variables_after,
-        solver: planned.report.solver,
-        ..Default::default()
+        plan: PlanSummary {
+            objective: cost,
+            method: PlanMethod::enumerated(selected_support, enumeration.compact()),
+            candidates: candidate_count,
+            candidates_used,
+            model: metatorio_solver::SolveReport {
+                columns: planned
+                    .report
+                    .columns
+                    .expect("successful replay reports its solution"),
+                solver: planned.report.solver,
+            },
+        },
     };
     Ok((used, report))
 }
@@ -2027,7 +1993,7 @@ fn plan_factory(
                     snapshot,
                     MeasuredGrades::saved(&factory_doc.budgets),
                 )?,
-                pricing,
+                pricing: pricing.provider,
                 budgets: &factory_doc.budgets,
                 price_emissions: combustion::emission_targets(
                     &factory_doc.targets,
@@ -2048,27 +2014,13 @@ fn plan_factory(
             },
         );
         match cg_result {
-            Ok(Some((used, _cost, stats))) => {
+            Ok(Some((used, cost, stats))) => {
                 if profile {
                     eprintln!("[CG] {stats:?}");
                 }
-                let candidates_used = used.len() - stats.conversion_witnesses;
-                phase("column-gen-complete", candidates_used);
-                return Ok((
-                    used,
-                    AutoPlanReport {
-                        objective: _cost,
-                        planning_notices: stats.planning_notices,
-                        conversion_witnesses: stats.conversion_witnesses,
-                        cutoff: 1e-9,
-                        candidates_total: stats.final_cols,
-                        candidates_considered: stats.seed_candidates + stats.added_columns,
-                        candidates_used,
-                        variables_before: stats.final_cols,
-                        variables_after: candidates_used,
-                        solver: effective.settings.solver,
-                    },
-                ));
+                let report = AutoPlanReport::generated(stats, pricing.id(), used.len(), cost);
+                phase("column-gen-complete", report.plan.candidates_used);
+                return Ok((used, report));
             }
             // A mixed fuel goal needs the full directional model.
             Ok(None) => check_solve_cancelled()?,
@@ -2195,8 +2147,7 @@ fn plan_factory(
         .filter_map(|id| id.mechanic().map(|id| &candidates[id.0 as usize]))
         .collect::<Vec<_>>();
     let has_negative_load = prim.values().any(|&x| x < 0.);
-    let filtered = crate::auto_plan::used_candidates(&candidates, prim);
-    let mut used = filtered.used;
+    let mut used = crate::auto_plan::used_candidates(&candidates, prim);
     let candidates_used = used.len();
     let conversion_witnesses = support::factory(
         store,
@@ -2218,16 +2169,15 @@ fn plan_factory(
     Ok((
         used,
         AutoPlanReport {
-            objective: cost,
             planning_notices,
             conversion_witnesses,
-            cutoff: filtered.cutoff,
-            candidates_total: candidates.len(),
-            candidates_considered: filtered.considered,
-            candidates_used,
-            variables_before: report.variables_before,
-            variables_after: report.variables_after,
-            solver: effective.settings.solver,
+            plan: PlanSummary {
+                objective: cost,
+                method: PlanMethod::enumerated(selected_support, enumeration.compact()),
+                candidates: candidates.len(),
+                candidates_used,
+                model: report,
+            },
         },
     ))
 }
@@ -2374,29 +2324,6 @@ fn build_autoplan_problem(
     problem.target.extend_from_slice(&targets.expressions);
     classify_balances(&mut problem, |i| i);
     problem
-}
-
-/// 自动规划**写回前**的候选过滤记录（随 SolveResult 的 report 返回）。
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
-pub struct AutoPlanReport {
-    /// Objective of the candidate solve, before support extraction.
-    pub objective: f64,
-    pub planning_notices: Vec<String>,
-    /// 另行保留的零负荷转换配置，不计作候选解非零变量。
-    pub conversion_witnesses: usize,
-    /// 候选过滤阈值。
-    pub cutoff: f64,
-    /// 进入 LP 的候选总数。
-    pub candidates_total: usize,
-    /// 进入阈值判定的真实机制数（不含辅助转换流）。
-    pub candidates_considered: usize,
-    /// 判定为「使用中」并写回的机制数。
-    pub candidates_used: usize,
-    /// 求解器侧的变量记录（顶点解下 variables_after 就是支撑集大小）。
-    pub variables_before: usize,
-    pub variables_after: usize,
-    /// 本次自动规划使用的后端。
-    pub solver: metatorio_solver::LpSolver,
 }
 
 /// 一次求解结果里每机制的用量。
@@ -3197,61 +3124,42 @@ mod tests {
 
     #[cfg(feature = "highs")]
     #[test]
-    fn plan_reports_preserve_writeback_counts_and_universe_dimensions() {
-        let mut result = crate::SolveResult {
-            revision: 0,
-            project: ProjectId(1),
-            factory: FactoryId(2),
-            report: crate::solve::SolveDiagnostics {
-                variables_before: 7,
-                variables_after: 3,
-                solver: metatorio_solver::LpSolver::Microlp,
-                ..Default::default()
+    fn published_point_and_candidate_solve_have_independent_diagnostics() {
+        use metatorio_solver::{ColumnCounts, LpSolver, SolveReport};
+
+        let mut diagnostics = SolveDiagnostics::from_solver(SolveReport {
+            columns: ColumnCounts {
+                total: 7,
+                nonzero: 3,
             },
-            status: SolveStatus::Solved {
-                cost: 8.0,
-                mechanics: vec![],
-                flows: vec![],
+            solver: LpSolver::Highs,
+        });
+        let plan = PlanSummary {
+            objective: 8.,
+            method: PlanMethod::Enumerated,
+            model: SolveReport {
+                columns: ColumnCounts {
+                    total: 100,
+                    nonzero: 3,
+                },
+                solver: LpSolver::Soplex,
             },
-        };
-        let report = crate::solve::AutoPlanReport {
-            objective: 8.0,
-            planning_notices: vec!["notice".to_owned()],
-            variables_before: 100,
-            variables_after: 2,
-            solver: metatorio_solver::LpSolver::Soplex,
-            cutoff: 1e-6,
-            candidates_total: 100,
-            candidates_considered: 90,
+            candidates: 90,
             candidates_used: 2,
+        };
+        assert!(diagnostics.plan.is_none());
+        diagnostics.attach_plan(AutoPlanReport {
+            plan: plan.clone(),
+            planning_notices: vec!["notice".into()],
             conversion_witnesses: 1,
-        };
-        let mut universe = crate::universe::UniverseSolveResult {
-            revision: 1,
-            project: result.project,
-            universe: crate::id::UniverseId(3),
-            status: crate::universe::UniverseSolveStatus::Solved {
-                cost: 8.0,
-                flows: vec![],
-                mechanics: vec![],
-            },
-            report: result.report.clone(),
-        };
-        attach_universe_plan_report(&mut universe, report.clone());
-        attach_auto_plan_report(&mut result, report);
-        let json = serde_json::to_value(&result).unwrap();
-        assert_eq!(json["report"]["variables_before"], 100);
-        assert_eq!(json["report"]["conversion_witnesses"], 1);
-        assert_eq!(json["report"]["planning_notices"][0], "notice");
-        assert_eq!(result.report.variables_after, 2);
-        assert_eq!(result.report.solver, metatorio_solver::LpSolver::Soplex);
-        let expected = SolveDiagnostics {
-            variables_before: 7,
-            variables_after: 3,
-            solver: metatorio_solver::LpSolver::Microlp,
-            ..result.report
-        };
-        assert_eq!(universe.report, expected);
+        });
+        let json = serde_json::to_value(&diagnostics).unwrap();
+        assert_eq!(json["columns"]["total"], 7);
+        assert_eq!(json["plan"]["model"]["columns"]["total"], 100);
+        assert_eq!(json["conversion_witnesses"], 1);
+        assert_eq!(json["planning_notices"][0], "notice");
+        assert_eq!(diagnostics.solver, LpSolver::Highs);
+        assert_eq!(diagnostics.plan.unwrap(), plan);
     }
 
     #[cfg(feature = "highs")]
@@ -4636,7 +4544,7 @@ mod tests {
             ]
         );
         assert_eq!(updates[0].variables, None);
-        assert_eq!(updates[2].variables, Some(report.variables_before));
+        assert_eq!(updates[2].variables, Some(report.plan.model.columns.total));
         assert!(updates[2].constraints.unwrap() > 0);
     }
 
@@ -6064,7 +5972,7 @@ mod tests {
     #[ignore = "真实 dump 全量枚举候选，耗时较长；复现/诊断时手动运行"]
     fn legendary_biter_egg_document_solves_but_auto_plan_fails() {
         // 1) 固定机制：正常重解应可解（用户确认「正常是能计算的」）。
-        let Some((mut runtime, project, factory)) = legendary_biter_egg_runtime() else {
+        let Some((runtime, project, factory)) = legendary_biter_egg_runtime() else {
             return;
         };
         let direct = runtime

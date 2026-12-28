@@ -8,6 +8,91 @@ use metatorio_games::{Capability, Games, Provider, Service};
 
 pub use super::publication::PlanSource;
 
+/// Which candidate model actually produced the plan. An optimized request
+/// can fall back to an explicit model. Never infer this from column counts.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum PlanMethod {
+    Enumerated,
+    Compact,
+    Selected,
+    ColumnGeneration {
+        pricing: String,
+        added_columns: usize,
+        phase1_rounds: usize,
+        phase2_rounds: usize,
+    },
+}
+
+impl PlanMethod {
+    pub(super) fn enumerated(selected: bool, compact: bool) -> Self {
+        if selected {
+            Self::Selected
+        } else if compact {
+            Self::Compact
+        } else {
+            Self::Enumerated
+        }
+    }
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanSummary {
+    pub method: PlanMethod,
+    /// Objective before extracting the physical support.
+    pub objective: f64,
+    /// Dimensions and backend of the candidate LP or final restricted master.
+    pub model: metatorio_solver::SolveReport,
+    /// Physical process columns submitted in that model, excluding sources,
+    /// sinks, conversions, slacks and other auxiliary variables.
+    pub candidates: usize,
+    /// Proposed production rows after verification. Excludes any extra
+    /// zero-load configurations retained to make conversions replayable.
+    pub candidates_used: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AutoPlanReport {
+    pub plan: PlanSummary,
+    pub planning_notices: Vec<String>,
+    pub conversion_witnesses: usize,
+}
+
+#[cfg(feature = "highs")]
+impl AutoPlanReport {
+    pub(super) fn generated(
+        stats: crate::column_gen::ColumnGenStats,
+        pricing: &str,
+        rows: usize,
+        objective: f64,
+    ) -> Self {
+        Self {
+            planning_notices: stats.planning_notices,
+            conversion_witnesses: stats.conversion_witnesses,
+            plan: PlanSummary {
+                method: PlanMethod::ColumnGeneration {
+                    pricing: pricing.into(),
+                    added_columns: stats.added_columns,
+                    phase1_rounds: stats.phase1_rounds,
+                    phase2_rounds: stats.phase2_rounds,
+                },
+                objective,
+                model: metatorio_solver::SolveReport {
+                    solver: metatorio_solver::LpSolver::Highs,
+                    columns: metatorio_solver::ColumnCounts {
+                        total: stats.final_cols,
+                        nonzero: stats.nonzero_cols,
+                    },
+                },
+                candidates: stats.candidate_cols,
+                candidates_used: rows - stats.conversion_witnesses,
+            },
+        }
+    }
+}
+
 pub struct Planning;
 
 impl Capability for Planning {
@@ -75,7 +160,7 @@ pub struct Verified<'a> {
 
 impl Verified<'_> {
     pub fn cost(&self) -> f64 {
-        self.report.objective
+        self.report.plan.objective
     }
 
     pub fn report(&self) -> &AutoPlanReport {

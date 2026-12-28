@@ -142,7 +142,7 @@ fn exact_aliases_survive_disabled_rows_budgets_and_frontier_witnesses() {
             let m = row.local().unwrap().modules.unwrap();
             assert_eq!(m.modules.len(), S);
             assert!(m.modules.iter().any(|v| v.id == "a"));
-            (cost, result.report.candidates_total)
+            (cost, result.report.plan.as_ref().unwrap().candidates)
         };
         let (cost, compressed) = factory(PlanMode::Optimized);
         let (raw, physical) = factory(PlanMode::Physical);
@@ -203,7 +203,7 @@ fn lazy_ranges_keep_the_interior_optimum_and_manual_ids() {
             panic!("{:?}", result.status)
         };
         assert!((cost - 1.).abs() < 1e-8);
-        assert_eq!(result.report.candidates_total, 1201 - 3);
+        assert_eq!(result.report.plan.as_ref().unwrap().candidates, 1201 - 3);
         candidate_prices::interior(
             rt.analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
                 .unwrap(),

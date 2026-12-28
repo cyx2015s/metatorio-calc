@@ -423,7 +423,7 @@ fn signed_caps_count_gross_demand_only_on_the_equipment_and_keep_a_real_receipt(
     let mut bad = anonymous(3, 1., true);
     bad.budgets
         .push(cap(linear(Measure::NetInput(demand()), 1.), 0.0749));
-    let mut rt = runtime(fixture(), vec![f, bad]);
+    let rt = runtime(fixture(), vec![f, bad]);
     let result = rt.solve_factory(P, FactoryId(2)).unwrap();
     near(check(&result, &[-0.3, 0.006, 0.03, 0.075, 0.]), 10.8);
     let SolveStatus::Solved {
@@ -584,7 +584,7 @@ fn positive_and_negative_category_targets_cannot_turn_high_emissions_into_neutra
         });
         docs.push(f);
     }
-    let mut rt = runtime(fixture(), docs);
+    let rt = runtime(fixture(), docs);
     for id in 2..6 {
         let result = rt.solve_factory(P, FactoryId(id)).unwrap();
         if id < 4 {
@@ -658,7 +658,7 @@ fn free_non_spent_surplus_can_cross_a_zero_target_without_losing_its_meter() {
         }
         f
     };
-    let mut rt = runtime(
+    let rt = runtime(
         PrototypeStore::load(&data).unwrap(),
         vec![ok, bad(3, true, 1.), bad(4, false, 0.3)],
     );
@@ -780,7 +780,7 @@ fn a_zero_weight_category_still_owns_its_balance_and_can_export_real_metered_fue
         flow: item(CARBON),
         amount: -0.03,
     });
-    let mut rt = runtime(fixture(), vec![f]);
+    let rt = runtime(fixture(), vec![f]);
     let result = rt.solve_factory(P, FactoryId(2)).unwrap();
     // No carbon *purchase*, 0.03 wood and Y=0.5.
     near(check(&result, &[0.3, 0., 0.03, 0.5]), 15.8);

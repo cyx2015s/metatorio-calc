@@ -213,5 +213,5 @@ async fn metadata_edit_keeps_the_plan_and_report() {
     assert_eq!(status["status"], "done", "{status}");
     assert_eq!(status["current"], true);
     assert_eq!(status["revision"], solve.revision);
-    assert!(solve.report.candidates_total > 0);
+    assert!(solve.report.plan.as_ref().unwrap().candidates > 0);
 }

@@ -465,8 +465,12 @@ fn millions_of_loadouts_use_the_best_mixed_machine_in_both_scopes() {
             matches!(located.status, UniverseSolveStatus::Solved {cost,..} if (cost-1./60.).abs()<1e-8)
         );
         for report in [local.report, located.report] {
-            assert_eq!(report.candidates_used, 1);
-            assert!(report.candidates_considered < 100);
+            assert_eq!(report.plan.as_ref().unwrap().candidates_used, 1);
+            assert!(matches!(
+                report.plan.as_ref().unwrap().method,
+                metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+            ));
+            assert!(report.plan.as_ref().unwrap().candidates < 100);
             assert!(report.planning_notices.is_empty());
         }
     });

@@ -135,7 +135,10 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
                 doc.projects[0].universes[0].budgets.as_slice()
             );
             assert_eq!(rows.len(), expected.len());
-            assert_eq!(plan.report.candidates_used, expected.len());
+            assert_eq!(
+                plan.report.plan.as_ref().unwrap().candidates_used,
+                expected.len()
+            );
             let UniverseSolveStatus::Solved {
                 cost, mechanics, ..
             } = &plan.status
@@ -161,8 +164,8 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
                 near(solved.cost, *unit_cost);
             }
             (
-                plan.report.candidates_total,
-                plan.report.candidates_considered,
+                plan.report.plan.as_ref().unwrap().model.columns.total,
+                plan.report.plan.as_ref().unwrap().candidates,
             )
         };
         let physical = run(PlanMode::Physical);
@@ -192,13 +195,7 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
         );
 
         let priced = run(PlanMode::Optimized);
-        assert_eq!(
-            priced,
-            (
-                stats.final_cols,
-                stats.seed_candidates + stats.added_columns
-            )
-        );
+        assert_eq!(priced, (stats.final_cols, stats.candidate_cols));
         assert_ne!(
             priced, physical,
             "runtime used the full model for both paths"
@@ -287,7 +284,7 @@ fn check_side(weight: f64, cap: Option<f64>, needs_ore: bool) {
                     m.machine == Some(&id("side")) && m.modules.unwrap().modules == [id("slow")]
                 })
         }));
-        plan.report.candidates_total
+        plan.report.plan.as_ref().unwrap().model.columns.total
     };
     let full = run(PlanMode::Physical);
     let basis = installed(&store, &doc)
@@ -394,7 +391,7 @@ fn strict_sink_verification_cannot_replace_a_required_drop_with_a_free_local_sou
                 .unwrap();
             assert_eq!(rows.len(), 1);
             assert_eq!(rows.universe_entry(0).unwrap().mechanic, drop);
-            plan.report.candidates_total
+            plan.report.plan.as_ref().unwrap().model.columns.total
         };
         run(PlanMode::Physical);
         assert_eq!(run(PlanMode::Optimized), stats.final_cols);
@@ -443,7 +440,7 @@ fn a_soft_cap_or_tiny_deferred_price_uses_the_complete_objective() {
                 near(cost, if soft { 4. } else { 3. });
                 near(plan.report.budgets[1].value, 1.);
                 near(plan.report.budgets[1].charge, if soft { 1. } else { 0. });
-                plan.report.candidates_total
+                plan.report.plan.as_ref().unwrap().candidates
             };
             assert_eq!(run(PlanMode::Physical), run(PlanMode::Optimized));
         }

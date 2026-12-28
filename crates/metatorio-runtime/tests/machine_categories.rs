@@ -268,12 +268,12 @@ fn fixed_recipe_and_partial_legacy_prototypes_do_not_turn_into_blanket_exclusion
         recipe("oven", "mixed"),
         json!({"type":"mining","machine":IdWithQuality::from("drill"),"resource":"ore"}),
     ] {
-        let mut rt = runtime(row, true);
+        let rt = runtime(row, true);
         rt.solve_factory(P, F).unwrap();
         rt.solve_universe(P, U).unwrap();
         assert!(expanded(&rt));
     }
-    for mut rt in [
+    for rt in [
         runtime(recipe("assembler", "alien"), false),
         runtime(recipe("preset", ""), true),
     ] {

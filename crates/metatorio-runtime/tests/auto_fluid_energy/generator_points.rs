@@ -64,7 +64,7 @@ fn thermal_generators_can_use_a_local_grade_absent_from_the_dump() {
                 mechanic: expected.clone(),
             }),
         });
-        let mut rt = install(&d, manual);
+        let rt = install(&d, manual);
         let SolveStatus::Solved { cost, .. } = rt.solve_factory(P, F).unwrap().status else {
             panic!()
         };

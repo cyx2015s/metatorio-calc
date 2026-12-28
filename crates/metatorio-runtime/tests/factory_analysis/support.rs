@@ -375,7 +375,7 @@ fn automatic_plans_preserve_only_a_needed_zero_load_temperature_witness() {
                     panic!("{f:?}")
                 };
                 close(objective, 1.);
-                assert_eq!(f.report.candidates_used, 1);
+                assert_eq!(f.report.plan.as_ref().unwrap().candidates_used, 1);
                 assert_eq!(f.report.conversion_witnesses, (!existing).then_some(1));
                 if budgeted {
                     close(f.report.budgets[0].value, 1.);
@@ -392,7 +392,7 @@ fn automatic_plans_preserve_only_a_needed_zero_load_temperature_witness() {
                     panic!("{u:?}")
                 };
                 close(objective, 1.);
-                assert_eq!(u.report.candidates_used, 1);
+                assert_eq!(u.report.plan.as_ref().unwrap().candidates_used, 1);
                 assert_eq!(u.report.conversion_witnesses, (!existing).then_some(1));
                 if budgeted {
                     close(u.report.budgets[0].value, 1.);
@@ -662,7 +662,8 @@ fn planned_support_replays_without_cutting_small_positive_amounts() {
         );
         assert_eq!(
             entries.len(),
-            f.report.candidates_used + f.report.conversion_witnesses.unwrap_or_default()
+            f.report.plan.as_ref().unwrap().candidates_used
+                + f.report.conversion_witnesses.unwrap_or_default()
         );
         close(cost(&mut rt), 1.);
         let u = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap();
@@ -681,7 +682,8 @@ fn planned_support_replays_without_cutting_small_positive_amounts() {
         )));
         assert_eq!(
             entries.len(),
-            u.report.candidates_used + u.report.conversion_witnesses.unwrap_or_default()
+            u.report.plan.as_ref().unwrap().candidates_used
+                + u.report.conversion_witnesses.unwrap_or_default()
         );
         // The fixed support must remain feasible for the interior solver
         // as well. Selection above always uses the HiGHS planner.

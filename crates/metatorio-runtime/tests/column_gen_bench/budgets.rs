@@ -113,13 +113,24 @@ fn side_requirement_finds_a_delayed_column_in_each_phase_with_either_sign() {
                         refs.machine == Some(&id("side"))
                             && refs.modules.unwrap().modules == [id("slow")]
                     }));
-                    solution.report.candidates_total
+                    let plan = solution.report.plan.unwrap();
+                    assert_eq!(plan.candidates, 3);
+                    (
+                        plan.model.columns.total,
+                        matches!(
+                            plan.method,
+                            metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+                        ),
+                    )
                 };
                 let full = run(PlanMode::Physical);
                 let delayed = run(PlanMode::Optimized);
-                // 3 real columns. The restricted master count includes the ore
-                // supply, so a fallback to the full path cannot pass unnoticed.
-                assert_eq!((full, delayed), (3, 4), "weight {weight}, cap {cap:?}");
+                // Both models contain the three process columns and the ore purchase.
+                assert_eq!(
+                    (full, delayed),
+                    ((4, false), (4, true)),
+                    "weight {weight}, cap {cap:?}"
+                );
             }
         }
     });
@@ -153,21 +164,33 @@ fn default_planner_prices_a_delayed_fill_but_keeps_soft_bounds_in_the_full_lp() 
                 }
             })
             .unwrap();
-        assert_eq!(report.solver, LpSolver::Highs);
-        assert_eq!(report.candidates_used, 2);
-        (sizes, report.candidates_total)
+        assert_eq!(report.plan.model.solver, LpSolver::Highs);
+        assert_eq!(report.plan.candidates_used, 2);
+        assert_eq!(report.plan.candidates, 3);
+        (sizes, report.plan.model.columns.total, report.plan.method)
     };
 
     // Same input, same solver. The seed has two bare recipes and an ore
     // source. Only pricing the slow fill makes the hard cap feasible.
     let reference = plan(&physical);
-    assert_eq!(reference.1, 3); // source excluded from physical candidates
+    assert_eq!(reference.1, 4);
+    assert_eq!(
+        reference.2,
+        metatorio_runtime::solve::PlanMethod::Enumerated
+    );
     // Even on another thread, the previously frozen task keeps its own
     // optimized planner while this host and its new snapshots use physical.
-    let (seeds, columns) =
+    let (seeds, columns, method) =
         std::thread::scope(|scope| scope.spawn(|| plan(&optimized)).join().unwrap());
     assert_eq!(seeds, [3]);
     assert_eq!(columns, 4);
+    assert!(matches!(
+        method,
+        metatorio_runtime::solve::PlanMethod::ColumnGeneration {
+            added_columns: 1,
+            ..
+        }
+    ));
     assert_eq!(plan(&physical), reference);
 
     // A soft cap must go through the complete model even in default mode.
@@ -177,7 +200,12 @@ fn default_planner_prices_a_delayed_fill_but_keeps_soft_bounds_in_the_full_lp() 
     ore.penalty = Some(2.);
     let result = runtime(&doc).auto_plan(ProjectId(1), FactoryId(2)).unwrap();
     assert_eq!(result.report.solver, LpSolver::Highs);
-    assert_eq!(result.report.candidates_total, 3);
+    let plan = result.report.plan.as_ref().unwrap();
+    assert_eq!(plan.candidates, 3);
+    assert!(!matches!(
+        plan.method,
+        metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+    ));
     assert!((result.report.budgets[1].charge - 1.).abs() < 1e-8);
     assert!(matches!(result.status, SolveStatus::Solved { cost, .. } if (cost - 4.).abs() < 1e-8));
 }
@@ -307,7 +335,7 @@ fn processing_units_with_a_binding_linear_budget() {
             let SolveStatus::Solved { cost, .. } = solution.status else {
                 panic!()
             };
-            let columns = solution.report.candidates_total;
+            let columns = solution.report.plan.as_ref().unwrap().model.columns.total;
             let usage = &solution.report.budgets[0];
             eprintln!(
                 "cap {cap} columns {columns} cost {cost} budget {usage:?} {:?}",
@@ -368,7 +396,10 @@ fn epic_circuit_reference_matches_full_enumeration() {
             let SolveStatus::Solved { cost, .. } = reply.status else {
                 panic!()
             };
-            (cost, reply.report.candidates_total)
+            (
+                cost,
+                reply.report.plan.as_ref().unwrap().model.columns.total,
+            )
         };
         let (full, candidates) = solve(PlanMode::Physical);
         let (priced, columns) = solve(PlanMode::Optimized);
@@ -508,7 +539,7 @@ fn a_free_purchase_can_satisfy_the_entire_plan_but_cannot_escape_a_supply_budget
                     matches!(located.status,UniverseSolveStatus::Solved{cost,ref mechanics,..} if cost==0. && mechanics.is_empty())
                 );
                 for report in [&local.report, &located.report] {
-                    assert_eq!(report.candidates_used, 0);
+                    assert_eq!(report.plan.as_ref().unwrap().candidates_used, 0);
                     if cap.is_some() {
                         assert_eq!(report.budgets[0].value, 3.);
                     }

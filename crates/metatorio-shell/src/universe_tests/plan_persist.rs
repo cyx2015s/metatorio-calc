@@ -119,7 +119,12 @@ async fn assert_conflict_result(target: AnalysisScope) {
     assert_eq!(result["session"], session);
     assert_eq!(result["project"], P.0);
     assert_eq!(result["revision"], receipt.revision);
-    assert!(result["report"]["candidates_used"].as_u64().unwrap() > 0);
+    assert!(
+        result["report"]["plan"]["candidates_used"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
     let solved = if target == F {
         assert_eq!(name, "solve-result");
         assert_eq!(result["factory"], 3);

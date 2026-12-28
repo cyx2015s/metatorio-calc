@@ -508,7 +508,7 @@ fn kmauts_enumerated_budget_and_frontier() {
         assert!((cost - 100.).abs() < 1e-7);
         eprintln!(
             "Kmauts ordinary LP: {} candidates, cost {cost}, {:?}",
-            local.report.candidates_total,
+            local.report.plan.as_ref().unwrap().candidates,
             now.elapsed()
         );
         let now = Instant::now();
@@ -523,7 +523,7 @@ fn kmauts_enumerated_budget_and_frontier() {
         assert!((cost - 100.).abs() < 1e-7);
         eprintln!(
             "Kmauts universe LP: {} candidates, cost {cost}, {:?}",
-            located.report.candidates_total,
+            located.report.plan.as_ref().unwrap().candidates,
             now.elapsed()
         );
     });

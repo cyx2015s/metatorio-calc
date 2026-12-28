@@ -157,10 +157,24 @@ fn one_native_session_compares_optimized_and_physical_planning_without_publishin
         let before = doc.run(None, None, "{}").unwrap().result;
         for provider in ["physical", "optimize"] {
             let result = doc.run(Some("plan"), Some(provider), "{}").unwrap();
-            let cost = result.result["result"]["report"]["objective"]
+            let cost = result.result["result"]["report"]["plan"]["objective"]
                 .as_f64()
                 .unwrap();
             assert!((cost - expected).abs() < 1e-6, "{result:?}");
+            let plan = &result.result["result"]["report"]["plan"];
+            let method = if provider == "optimize" {
+                "column-generation"
+            } else {
+                "enumerated"
+            };
+            assert_eq!(plan["method"]["kind"], method);
+            let purchases = if selection == "{}" { 1 } else { 3 };
+            assert_eq!(plan["model"]["columns"]["nonzero"], purchases);
+            assert_eq!(plan["candidates_used"], 0);
+            if selection == "{}" {
+                assert_eq!(plan["candidates"], 0);
+                assert_eq!(plan["model"]["columns"]["total"], 1);
+            }
             assert_eq!(result.provider.as_deref(), Some(provider));
         }
         assert_eq!(doc.run(None, None, "{}").unwrap().result, before);
@@ -272,7 +286,7 @@ fn absent_candidates_do_not_waive_the_demand_or_forbid_zero_demand() {
                 let result = doc.run(Some("plan"), Some(provider), "{}");
                 if demand == 0. {
                     let report = result.unwrap().result;
-                    assert_eq!(report["result"]["report"]["objective"], 0.);
+                    assert_eq!(report["result"]["report"]["plan"]["objective"], 0.);
                     assert_eq!(report["result"]["mechanics"], json!([]));
                 } else {
                     let reason = result.unwrap_err();

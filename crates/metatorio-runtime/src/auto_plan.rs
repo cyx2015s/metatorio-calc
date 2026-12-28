@@ -17,44 +17,17 @@ use metatorio_data::{
     ResourceEntityComponent, RocketSiloComponent, SolarPanelComponent, TileComponent,
 };
 
-/// 回写候选的过滤结果（含决策记录，见 [`crate::solve::SolveDiagnostics`]）。
-pub struct UsedCandidates<T> {
-    /// 判定为「实际使用」的候选（保持原顺序）。
-    pub used: Vec<T>,
-    /// 本次使用的过滤阈值。
-    pub cutoff: f64,
-    /// 参与判定的真实机制数量（不含辅助变量）。
-    pub considered: usize,
-}
-
-/// 诊断中保留的历史截断阈值系数；绝不用于丢弃有效支撑集。
-const TAIL_RATIO: f64 = 1e-9;
-const ABSOLUTE_FLOOR: f64 = 1e-9;
-
-/// 保留全部非零真实候选（含任意微小的上游流）。
-/// 上述阈值仅用于诊断显示；辅助转换变量不计入候选。
+/// Keep the nonzero physical support in column order, including arbitrarily
+/// small upstream loads. Conversions have separate structural witnesses.
 pub fn used_candidates<T: Clone>(
     candidates: &[T],
     prim: impl IntoIterator<Item = (ExpandedVarId, f64)>,
-) -> UsedCandidates<T> {
-    let mut considered = 0;
-    let mut max_amount = 0.0f64;
-    let mut used = Vec::new();
-    for (id, amount) in prim {
-        let ExpandedVarId::Mechanic(mechanic) = id else {
-            continue;
-        };
-        considered += 1;
-        max_amount = max_amount.max(amount.abs());
-        if amount != 0.0 {
-            used.push(candidates[mechanic.0 as usize].clone());
-        }
-    }
-    UsedCandidates {
-        used,
-        cutoff: (max_amount * TAIL_RATIO).max(ABSOLUTE_FLOOR),
-        considered,
-    }
+) -> Vec<T> {
+    prim.into_iter()
+        .filter(|(_, amount)| *amount != 0.)
+        .filter_map(|(id, _)| id.mechanic())
+        .map(|id| candidates[id.0 as usize].clone())
+        .collect()
 }
 
 /// 每个插件类别中「最好」的插件：`ModuleComponent.tier` 最大者。
@@ -1649,18 +1622,18 @@ mod tests {
         // 文档因此缺了反应堆的燃料生产者，随即「无解」。HiGHS 给的是精确顶点解，
         // 没用到的变量精确为 0，支撑集本身就是干净的——不需要再筛。
         //
-        // 索引 0 是零成本转换流的辅助变量（MechanicId(u64::MAX)），仍然剔除。
-        let candidates = vec!["aux", "kept", "tiny", "tail", "zero"];
+        // 辅助转换与物理索引 0 互不冲突。
+        let candidates = vec!["zero-id", "kept", "tiny", "tail", "zero"];
         let prim = vec![
             (ExpandedVarId::Conversion(0), 5.0),
+            (ExpandedVarId::Mechanic(MechanicId(0)), 1e-18),
             (ExpandedVarId::Mechanic(MechanicId(1)), 2.0),
             (ExpandedVarId::Mechanic(MechanicId(2)), 1e-12),
             (ExpandedVarId::Mechanic(MechanicId(3)), 1e-8),
             (ExpandedVarId::Mechanic(MechanicId(4)), 0.0),
         ];
         let filtered = used_candidates(&candidates, prim);
-        assert_eq!(filtered.used, vec!["kept", "tiny", "tail"]);
-        assert_eq!(filtered.considered, 4);
+        assert_eq!(filtered, vec!["zero-id", "kept", "tiny", "tail"]);
     }
 
     #[test]

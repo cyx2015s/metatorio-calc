@@ -315,8 +315,8 @@ impl Report {
                 .iter()
                 .map(|&(n, rate)| (n.to_owned(), rate))
                 .collect(),
-            candidates_total: result.report.candidates_total,
-            candidates_used: result.report.candidates_used,
+            candidates_total: result.report.plan.as_ref().unwrap().candidates,
+            candidates_used: result.report.plan.as_ref().unwrap().candidates_used,
             recipes,
         }
     }

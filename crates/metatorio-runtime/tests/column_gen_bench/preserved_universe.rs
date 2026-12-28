@@ -167,7 +167,7 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                     rt.redo().unwrap();
                     assert_eq!(rt.state().read_snapshot().export_document(), after);
                 }
-                Some(result.report.candidates_total)
+                Some(result.report.plan.as_ref().unwrap().candidates)
             };
             let full = run(PlanMode::Physical);
             let cg = run(PlanMode::Optimized);

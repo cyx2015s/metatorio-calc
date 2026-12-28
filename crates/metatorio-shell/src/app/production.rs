@@ -84,27 +84,26 @@ pub(super) async fn recompute(
             None
         }
     });
-    match &mut effect {
+    let annotate = |diagnostics: &mut metatorio_runtime::solve::SolveDiagnostics| {
+        if let Some(report) = report {
+            diagnostics.attach_plan(report);
+        }
+        if let Some(d) = &stale {
+            diagnostics.planning_notices.push(d.message.clone());
+        }
+    };
+    let solution = match &mut effect {
         CommandEffect::Solve(result) => {
-            if let Some(report) = report {
-                attach_auto_plan_report(result, report);
-            }
-            if let Some(d) = &stale {
-                result.report.planning_notices.push(d.message.clone());
-            }
-            host.publish_solution(read.workspace, Solution::Factory(result));
+            annotate(&mut result.report);
+            Solution::Factory(result)
         }
         CommandEffect::UniverseSolve(result) => {
-            if let Some(report) = report {
-                metatorio_runtime::solve::attach_universe_plan_report(result, report);
-            }
-            if let Some(d) = &stale {
-                result.report.planning_notices.push(d.message.clone());
-            }
-            host.publish_solution(read.workspace, Solution::Universe(result));
+            annotate(&mut result.report);
+            Solution::Universe(result)
         }
         _ => unreachable!("only numerical solutions are constructed above"),
-    }
+    };
+    host.publish_solution(read.workspace, solution);
     let mut outcome = CommandOutcome::done(effect, read);
     outcome.diagnostics.extend(stale);
     outcome

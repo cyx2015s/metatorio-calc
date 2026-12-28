@@ -37,7 +37,7 @@ use metatorio_runtime::{
         effective_probability, effective_recipe_categories, effective_resource_category,
         fluid_fuel_info, fluid_tags, item_fuel_info, item_tags, surface_condition_text,
     },
-    solve::{Runtime, WorkspaceId, attach_auto_plan_report},
+    solve::{Runtime, WorkspaceId},
     state::DispatchResult,
 };
 use serde::{Deserialize, Serialize};

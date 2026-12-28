@@ -44,7 +44,7 @@ fn cooling(filter: &str, site: &str) -> ProjectDocument {
 #[test]
 fn cooling_alone_can_supply_named_or_unfiltered_heat() {
     for filter in ["steam", ""] {
-        let mut rt = install(&dump(), cooling(filter, "nauvis"));
+        let rt = install(&dump(), cooling(filter, "nauvis"));
         assert!(factory_scope(&rt).is_empty() && universe_scope(&rt).is_empty());
         let SolveStatus::Solved {
             cost,
@@ -85,7 +85,7 @@ fn cooling_alone_can_supply_named_or_unfiltered_heat() {
 
 #[test]
 fn cooling_cannot_supply_a_different_filter_or_a_different_planet() {
-    let mut rt = install(&dump(), cooling("brine", "nauvis"));
+    let rt = install(&dump(), cooling("brine", "nauvis"));
     assert!(matches!(
         rt.solve_factory(P, F).unwrap().status,
         SolveStatus::NotSolved { .. }

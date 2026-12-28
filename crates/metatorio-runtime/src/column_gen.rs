@@ -73,6 +73,10 @@ pub struct ColumnGenStats {
     pub phase2_rounds: usize,
     /// 最终 RMP 的列数（含源/汇/转换流）。
     pub final_cols: usize,
+    /// Nonzero entries of the full restricted master point, including purchases.
+    pub nonzero_cols: usize,
+    /// Physical candidates retained in that master, after reachability pruning.
+    pub candidate_cols: usize,
     /// 最终 RMP 的约束行数。
     pub final_rows: usize,
     /// 种子与定价分组构造耗时（毫秒）。
@@ -391,7 +395,7 @@ pub(crate) fn selected<'a>(
     solver: LpSolver,
     budgets: &[crate::analysis::Budget],
     notices: &mut Vec<String>,
-) -> Result<Option<&'a dyn Algorithm>, crate::RuntimeError> {
+) -> Result<Option<metatorio_games::Selected<'a, Pricing>>, crate::RuntimeError> {
     if solver != LpSolver::Highs || !supports_budgets(budgets) {
         return Ok(None);
     }
@@ -401,7 +405,7 @@ pub(crate) fn selected<'a>(
     if choice.is_none() {
         notices.push("未启用列定价，改用完整候选模型。".to_owned());
     }
-    Ok(choice.map(|c| c.provider))
+    Ok(choice)
 }
 
 /// None requests the exact directional model. An unresolved export direction
@@ -728,10 +732,11 @@ pub(crate) fn solve_factory_columns(
                 num_cols,
                 num_rows,
                 side_duals,
-                ..
+                nonzero_cols,
             } => {
                 stats.phase2_rounds += 1;
                 stats.final_cols = num_cols;
+                stats.nonzero_cols = nonzero_cols;
                 stats.final_rows = num_rows;
 
                 let t_price = Instant::now();
@@ -759,9 +764,12 @@ pub(crate) fn solve_factory_columns(
                         cost,
                         verify_support: true,
                     };
-                    let filtered =
+                    stats.candidate_cols = master
+                        .flow_ids()
+                        .filter(|id| id.mechanic().is_some())
+                        .count();
+                    let mut used =
                         crate::auto_plan::used_candidates(&active_mechanics, primal_flows);
-                    let mut used = filtered.used;
                     let verified = crate::solve::support::factory(
                         store,
                         &mut used,
@@ -779,7 +787,6 @@ pub(crate) fn solve_factory_columns(
                         Err(_) if master.refine_bound_scale() => continue,
                         Err(error) => return Err(Failure::Model(error.to_string(), Vec::new())),
                     }
-                    let _ = LpSolver::Highs;
                     return Ok(Some((used, cost, stats)));
                 }
 
@@ -1699,10 +1706,11 @@ pub(crate) fn plan_universe_selected(
                 num_cols,
                 num_rows,
                 side_duals,
-                ..
+                nonzero_cols,
             } => {
                 stats.phase2_rounds += 1;
                 stats.final_cols = num_cols;
+                stats.nonzero_cols = nonzero_cols;
                 stats.final_rows = num_rows;
 
                 if let Some(prev) = prev_cost {
@@ -1747,6 +1755,10 @@ pub(crate) fn plan_universe_selected(
                 stats.pricing_ms += t_price.elapsed().as_secs_f64() * 1000.0;
 
                 if local_w.is_empty() && trans_w.is_empty() {
+                    stats.candidate_cols = master
+                        .flow_ids()
+                        .filter(|id| var_to_mechanic.contains_key(*id))
+                        .count();
                     let selected: HashSet<_> = primal_flows
                         .keys()
                         .filter_map(|id| var_to_mechanic.get(id).copied())

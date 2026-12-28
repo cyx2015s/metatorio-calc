@@ -223,7 +223,7 @@ fn assert_solved(mcp: &MetatorioMcp, ids: &Value, state: &Value) -> f64 {
         panic!("auto_plan returned an unsolved result: {result:?}");
     };
     assert!(cost.is_finite() && *cost >= 0.0, "cost={cost}");
-    let mut runtime = mcp.host.state().runtime.lock().unwrap();
+    let runtime = mcp.host.state().runtime.lock().unwrap();
     let project = ProjectId(ids["project"].as_u64().unwrap());
     let factory = FactoryId(ids["factory"].as_u64().unwrap());
     let scope = runtime

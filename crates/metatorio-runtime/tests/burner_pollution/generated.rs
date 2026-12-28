@@ -10,7 +10,8 @@ use metatorio_runtime::{
 #[test]
 fn metered_and_deferred_recipes_must_both_speed_up_to_meet_the_target() {
     let mut data = raw();
-    data["module"]["fast"] = json!({"category":"speed","tier":1,"effect":{"speed":1.}});
+    // The same module is also a transportable item in the located model.
+    data["module"]["fast"] = json!({"category":"speed","tier":1,"effect":{"speed":1.},"stack_size":50});
     data["assembling-machine"][MACHINE]["module_slots"] = json!(1);
     data["assembling-machine"][MACHINE]["allowed_effects"] = json!(["speed"]);
     data["recipe"][RECIPE]["allow_speed"] = json!(true);
@@ -135,13 +136,19 @@ fn metered_and_deferred_recipes_must_both_speed_up_to_meet_the_target() {
     }
     let result = rt.auto_plan(P, f.id).unwrap();
     near(check(&result, &[]), cost);
-    assert_eq!(result.report.candidates_total, single.final_cols);
+    assert_eq!(
+        result.report.plan.as_ref().unwrap().model.columns.total,
+        single.final_cols
+    );
     let result = rt.auto_plan_universe(P, u.id).unwrap();
     let UniverseSolveStatus::Solved { cost, .. } = result.status else {
         panic!()
     };
     near(cost, located_cost);
-    assert_eq!(result.report.candidates_total, located.final_cols);
+    assert_eq!(
+        result.report.plan.as_ref().unwrap().model.columns.total,
+        located.final_cols
+    );
 }
 
 fn on_nauvis(f: &FactoryDocument) -> UniverseDocument {
@@ -233,8 +240,7 @@ fn check_direction(mut f: FactoryDocument, pollution: f64, expected: f64, mixed_
     }
 
     // Compare the runtime dispatch itself with the forced physical reference.
-    // Here every physical candidate is unique. The CG count additionally
-    // includes sources, bridges and the private fuel assignment columns.
+    // Mixed goals require the directional model even when pricing is installed.
     PlanMode::Physical.install(&mut rt);
     let full = rt.auto_plan(P, f.id).unwrap();
     PlanMode::Optimized.install(&mut rt);
@@ -242,9 +248,18 @@ fn check_direction(mut f: FactoryDocument, pollution: f64, expected: f64, mixed_
     near(check(&full, &[]), expected);
     near(check(&planned, &[]), expected);
     assert_eq!(
-        planned.report.candidates_total == full.report.candidates_total,
-        mixed_goal
+        matches!(
+            planned.report.plan.as_ref().unwrap().method,
+            metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+        ),
+        !mixed_goal
     );
+    if mixed_goal {
+        assert_eq!(
+            planned.report.plan.as_ref().unwrap().candidates,
+            full.report.plan.as_ref().unwrap().candidates
+        );
+    }
 
     PlanMode::Physical.install(&mut rt);
     let full = rt.auto_plan_universe(P, u.id).unwrap();
@@ -256,16 +271,26 @@ fn check_direction(mut f: FactoryDocument, pollution: f64, expected: f64, mixed_
         };
         near(*cost, expected);
     }
+    assert_eq!(
+        matches!(
+            planned.report.plan.as_ref().unwrap().method,
+            metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+        ),
+        !mixed_goal
+    );
     if mixed_goal {
         assert_eq!(
-            planned.report.candidates_total,
-            full.report.candidates_total
+            planned.report.plan.as_ref().unwrap().candidates,
+            full.report.plan.as_ref().unwrap().candidates
         );
     } else {
         // A universe also has cargo opportunities. The restricted
         // master can be smaller than the physical catalogue even with
         // the additional fuel balances. Use its measured column count.
-        assert_eq!(Some(planned.report.candidates_total), master_columns);
+        assert_eq!(
+            Some(planned.report.plan.as_ref().unwrap().model.columns.total),
+            master_columns
+        );
     }
 }
 

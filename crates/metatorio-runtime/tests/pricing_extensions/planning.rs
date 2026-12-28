@@ -61,7 +61,7 @@ fn custom_subset_runs_through_both_commits_and_keeps_its_scope_notice() {
     let (rows, report) = snapshot.plan(|_| {}).unwrap();
     assert_eq!(rows.len(), 1);
     assert!(empty_slots(&rows[0]));
-    assert_eq!(report.objective, 6.);
+    assert_eq!(report.plan.objective, 6.);
     assert!(
         report
             .planning_notices

@@ -299,7 +299,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
 
   await page.evaluate(() => window.publishSolve({'not-solved': {
     description: '复算缺少输入', no_provider: ['Electricity'], no_consumer: [],
-  }}, {candidates_used: 2}));
+  }}, {plan: {candidates_used: 2}}));
   await results.getByText(/已写入 2 条机制/).waitFor();
   await results.getByText('复算缺少输入').waitFor();
   await results.getByTitle('添加到外部输入').click();

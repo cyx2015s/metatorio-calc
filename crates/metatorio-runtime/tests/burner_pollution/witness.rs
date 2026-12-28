@@ -185,10 +185,12 @@ fn ordinary(multiplier: f64, product: f64, mode: PlanMode) {
         SolveStatus::NotSolved { .. }
     ));
     let result = rt.auto_plan(P, F).unwrap();
-    // Full enumeration (including the fallback) sets these equal. The CG
-    // count additionally includes at least the explicit source columns.
+    // Assert the selected model directly, independent of auxiliary columns.
     assert_eq!(
-        result.report.candidates_total > result.report.candidates_considered,
+        matches!(
+            result.report.plan.as_ref().unwrap().method,
+            metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+        ),
         mode == PlanMode::Optimized
     );
     assert_eq!(result.report.conversion_witnesses, Some(1));
@@ -227,7 +229,10 @@ fn located(multiplier: f64, product: f64, mode: PlanMode) {
     ));
     let result = rt.auto_plan_universe(P, U).unwrap();
     assert_eq!(
-        result.report.candidates_total > result.report.candidates_considered,
+        matches!(
+            result.report.plan.as_ref().unwrap().method,
+            metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+        ),
         mode == PlanMode::Optimized
     );
     assert_eq!(result.report.conversion_witnesses, Some(1));
