@@ -84,43 +84,46 @@ fn consumption_can_be_satisfied_by_an_explicit_sink_alone() {
 
 #[test]
 fn a_zero_column_equality_depends_on_its_rhs() {
-    let data = BalanceModel::<_, u64>::new_simple(
-        [("idle", 0.)].into_iter().collect(),
-        Default::default(),
-    )
-    .with_solver(SOLVER)
-    .with_strict_source(true);
-    let session = EditSession::default();
-    let mut prepared = None;
-    let first = data
-        .clone()
-        .solve_and_prepare(Some(&session), |_| {}, Some(&mut prepared));
-    assert_eq!(first.get_cost(), Some(0.));
-    let template = prepared.unwrap();
-    for rhs in [0., 1e-18, -1e-18, 0.] {
-        let mut trial = data.clone();
-        trial.target[0].constant = rhs;
-        let expected = (rhs == 0.).then_some(0.);
-        let repeated = template.resolve(&[rhs], &session);
-        assert_eq!(repeated.as_ref().and_then(|p| p.get_cost()), expected);
-        assert_eq!(trial.clone().solve().get_cost(), expected);
-        assert_eq!(
-            Model::new(trial.clone())
-                .unwrap()
-                .solve(None)
-                .ok()
-                .map(|p| p.cost),
-            expected
-        );
-        #[cfg(feature = "highs")]
-        {
-            let mut master = HighsColumnGenMaster::from_seed(&trial).unwrap();
-            let cost = match master.solve_phase2().unwrap() {
-                MasterSolveState::Optimal { cost, .. } => Some(cost),
-                MasterSolveState::Infeasible => None,
-                MasterSolveState::Unbounded => panic!(),
-            };
-            assert_eq!(cost, expected);
+    for weight in [1., 0., -0.] {
+        let mut data = BalanceModel::<_, u64>::new_simple(
+            [("idle", 0.)].into_iter().collect(),
+            Default::default(),
+        )
+        .with_solver(SOLVER)
+        .with_strict_source(true);
+        data.target[0].coefficients.insert("idle", weight);
+        let session = EditSession::default();
+        let mut prepared = None;
+        let first = data
+            .clone()
+            .solve_and_prepare(Some(&session), |_| {}, Some(&mut prepared));
+        assert_eq!(first.get_cost(), Some(0.));
+        let template = prepared.unwrap();
+        for rhs in [0., 1e-18, -1e-18, 0.] {
+            let mut trial = data.clone();
+            trial.target[0].constant = rhs;
+            let expected = (rhs == 0.).then_some(0.);
+            let repeated = template.resolve(&[rhs], &session);
+            assert_eq!(repeated.as_ref().and_then(|p| p.get_cost()), expected);
+            assert_eq!(trial.clone().solve().get_cost(), expected);
+            assert_eq!(
+                Model::new(trial.clone())
+                    .unwrap()
+                    .solve(None)
+                    .ok()
+                    .map(|p| p.cost),
+                expected
+            );
+            #[cfg(feature = "highs")]
+            {
+                let mut master = HighsColumnGenMaster::from_seed(&trial).unwrap();
+                let cost = match master.solve_phase2().unwrap() {
+                    MasterSolveState::Optimal { cost, .. } => Some(cost),
+                    MasterSolveState::Infeasible => None,
+                    MasterSolveState::Unbounded => panic!(),
+                };
+                assert_eq!(cost, expected);
+            }
         }
     }
 }

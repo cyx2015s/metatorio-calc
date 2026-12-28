@@ -15,8 +15,8 @@ impl<I: IndexKey> FlowSpec<I> {
 }
 
 pub(crate) enum Port<'a> {
-    /// Explicit membership replaces the ordinary balance, even if every
-    /// occurrence of this key has weight zero.
+    /// Only a nonzero term replaces the ordinary material balance.
+    /// An all-zero equation still constrains its own right hand side.
     Target(&'a [(usize, f64)]),
     Indicator,
     Material(Bounds),
@@ -40,9 +40,8 @@ impl<'a, I: IndexKey> Ports<'a, I> {
                 if !coef.is_finite() {
                     return Err(Error::Other("目标权重必须是有限数"));
                 }
-                let terms = targets.entry(item.clone()).or_default();
                 if coef != 0. {
-                    terms.push((index, coef));
+                    targets.entry(item.clone()).or_default().push((index, coef));
                 }
             }
         }

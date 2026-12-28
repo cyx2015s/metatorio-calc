@@ -55,8 +55,8 @@ fn diagnostics_describe_active_balance_requirements() {
     )
     .with_solver(SOLVER)
     .with_strict_source(true);
-    // These two inputs have no implicit supply constraint. The exact
-    // coproduct needs an outlet, but ordinary surplus may be discarded.
+    // Only cooling is exempt. A zero weight cannot open the second
+    // inlet, even when it appears on the same line as the target.
     data.target[0].coefficients.insert("open", 0.);
     data.unconstrained.insert("cooling");
     data.exact_balance.extend(["ash", "T", "open", "cooling"]);
@@ -72,6 +72,11 @@ fn diagnostics_describe_active_balance_requirements() {
     ]
     .into_iter()
     .collect();
+    let (providers, consumers) = data.phase_one_gaps(&prices).unwrap();
+    assert_eq!(providers.as_slice(), &["ore", "open"]);
+    assert_eq!(consumers.as_slice(), &["ash"]);
+    missing(data.clone(), &["ore", "open"], &["ash"]);
+    data.unconstrained.insert("open");
     let (providers, consumers) = data.phase_one_gaps(&prices).unwrap();
     assert_eq!(providers.as_slice(), &["ore"]);
     assert_eq!(consumers.as_slice(), &["ash"]);
@@ -431,10 +436,11 @@ fn both_signs_of_an_external_port_have_the_same_precedence_in_all_assemblies() {
                 p.sinks.insert("side", 3.);
             }
             let must_balance = match member {
-                "none" => !indicator && (exact || strict || !positive),
-                "zero" => {
-                    p.target[0].coefficients.insert("side", 0.);
-                    false
+                "none" | "zero" => {
+                    if member == "zero" {
+                        p.target[0].coefficients.insert("side", 0.);
+                    }
+                    !indicator && (exact || strict || !positive)
                 }
                 _ => {
                     p.target.push(TargetSpec {

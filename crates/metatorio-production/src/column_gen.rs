@@ -941,20 +941,37 @@ mod tests {
     }
 
     #[test]
-    fn zero_weight_members_have_the_same_semantics_as_full_assembly() {
-        // Existing documents use membership, even with a zero coefficient,
-        // to replace the ordinary item balance with an expression.
+    fn zero_weights_do_not_open_ports_in_seed_or_delayed_columns() {
         let mut data = BalanceModel::new_simple(
             Flow::from_iter([("product", 1.)]),
             AIndexMap::from_iter([(0, (Flow::from_iter([("product", 1.), ("input", -1.)]), 7.))]),
         )
         .with_strict_source(true);
-        data.target[0].coefficients.insert("input", 0.);
+        for weight in [0., -0.] {
+            data.target[0].coefficients.insert("input", weight);
+            assert_eq!(data.clone().solve().get_cost(), None);
+            let mut master = HighsColumnGenMaster::from_seed(&data).unwrap();
+            assert_eq!(master.num_rows(), 2);
+            assert!(matches!(
+                master.solve_phase2().unwrap(),
+                MasterSolveState::Infeasible
+            ));
+            master
+                .add_flow(1, Flow::from_iter([("input", 1.)]), 3.)
+                .unwrap();
+            let MasterSolveState::Optimal { cost, .. } = master.solve_phase2().unwrap() else {
+                panic!("delayed producer must restore feasibility");
+            };
+            assert_eq!(cost, 10.);
+        }
+        // Inventory can still be left open deliberately. Both model
+        // builders must honor that declaration independently of weights.
+        data.unconstrained.insert("input");
         assert_eq!(data.clone().solve().get_cost(), Some(7.));
         let mut master = HighsColumnGenMaster::from_seed(&data).unwrap();
         assert_eq!(master.num_rows(), 1);
         let MasterSolveState::Optimal { cost, .. } = master.solve_phase2().unwrap() else {
-            panic!("unexpected extra balance");
+            panic!("an explicit indicator should have no material row");
         };
         assert_eq!(cost, 7.);
     }
