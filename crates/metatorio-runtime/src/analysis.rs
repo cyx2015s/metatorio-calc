@@ -397,7 +397,7 @@ impl AnalysisSnapshot {
                         project,
                         doc,
                         &game,
-                        crate::solve::inputs::targets(&doc.targets),
+                        doc.direct_targets(),
                         enumeration,
                         None,
                     )

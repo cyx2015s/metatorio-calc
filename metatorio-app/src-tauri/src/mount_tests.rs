@@ -1,5 +1,5 @@
 use super::*;
-use metatorio_runtime::{cluster::Network, factorio, suggestion::Recommendations};
+use metatorio_runtime::{factorio, factorio::network::Network, suggestion::Recommendations};
 use metatorio_shell::{
     extensions::Extensions,
     games::{Games, Provider, finish, select_providers},
@@ -16,7 +16,7 @@ fn extensions(games: Games) -> Extensions {
 fn project_editor_and_mcp_keep_the_same_provider_and_prepare_once() {
     let calls = Arc::new(AtomicUsize::new(0));
     let mut app = Default::default();
-    factorio::install(&mut app);
+    metatorio_bundle::bundled_games(&mut app);
     let prepared = calls.clone();
     app.provide::<Provider>(
         Provider::new::<Network>(

@@ -1,4 +1,4 @@
-use metatorio_runtime::cluster::{
+use metatorio_network::{
     FactoryGraph, FlowEdge, FlowKind, MechanicNode, NodePlacement, SplitCostConfig,
     fafp_ns_partition,
 };

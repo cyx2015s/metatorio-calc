@@ -614,13 +614,9 @@ fn a_disabled_alias_cannot_relabel_the_planet_or_recipe_in_a_solution() {
     let f = rt.solve_factory(PROJECT, FACTORY).unwrap();
     close(f.report.budgets[0].value, 2.);
     let snapshot = rt.solve_snapshot_inputs(PROJECT, FACTORY).unwrap();
-    let game = snapshot.game_state();
-    let graph = cluster::extract_factory_graph(&snapshot, &f, &game, 15.).unwrap();
+    let rows = snapshot.frame().enabled_by_id().unwrap();
     assert!(
-        graph
-            .nodes
-            .iter()
-            .any(|m| m.mechanic_id == Some(MechanicId(0)) && m.name == "cheap")
+        matches!(rows.get(&MechanicId(0)), Some(metatorio_core::Mechanic::Recipe(r)) if r.recipe.id=="cheap")
     );
     let u = rt.solve_universe(PROJECT, UNIVERSE).unwrap();
     let UniverseSolveStatus::Solved { mechanics, .. } = &u.status else {

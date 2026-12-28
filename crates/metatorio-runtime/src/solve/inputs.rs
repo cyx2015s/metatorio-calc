@@ -40,6 +40,15 @@ impl<I, S, M, F> ProductionFrame<I, S, MechanicEntry<M>, F> {
             )
     }
 
+    /// Direct orders in the exact coordinates used by a solve. Multiple
+    /// orders may cancel, but a net zero remains an explicit equality.
+    pub fn direct_targets(&self) -> Flow<F>
+    where
+        F: IndexKey,
+    {
+        targets(&self.targets)
+    }
+
     /// Materialize only enabled physical rows. Multiple active bindings
     /// of one identifier would make load and budget attribution ambiguous.
     pub fn enabled_by_id(&self) -> Result<HashMap<MechanicId, &M>, RuntimeError> {
@@ -49,7 +58,7 @@ impl<I, S, M, F> ProductionFrame<I, S, MechanicEntry<M>, F> {
 
 /// Direct orders are additive. Preserve the first occurrence of each LP row
 /// (including a zero total), but never let a visual move change its amount.
-pub(crate) fn targets<F: IndexKey>(rows: &[FlowTarget<F>]) -> Flow<F> {
+fn targets<F: IndexKey>(rows: &[FlowTarget<F>]) -> Flow<F> {
     merged_targets(rows).0
 }
 

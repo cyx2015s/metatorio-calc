@@ -264,7 +264,7 @@ impl<'a> SolvedLoads<'a> {
                 .check_supplies(&prices)
                 .map_err(|e| format!("预算 {}：{e}", index + 1))?;
         }
-        let targets = crate::solve::inputs::targets(&f.targets);
+        let targets = f.direct_targets();
         let expressions: HashSet<_> = f
             .target_expressions
             .iter()

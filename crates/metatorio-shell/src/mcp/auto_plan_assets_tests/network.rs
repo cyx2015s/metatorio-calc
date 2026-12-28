@@ -5,7 +5,7 @@ use ecs_app::App;
 use metatorio_games::{Games, Preference, Provider};
 use metatorio_runtime::{
     MechanicId, RuntimeState, SolveStatus,
-    cluster::{
+    factorio::network::{
         FactoryClusterMember, FactoryClusterReport, FactoryClusterZone, Network, NetworkInput,
     },
 };
@@ -16,7 +16,8 @@ fn setup() -> MetatorioMcp {
         Extensions::assemble(
             App::new()
                 .add(crate::activities::loaders::install)
-                .add(metatorio_runtime::factorio::install),
+                .add(metatorio_runtime::factorio::install)
+                .add(metatorio_network::install),
         )
         .unwrap(),
     );
@@ -159,7 +160,7 @@ fn install(
 ) {
     let mut app = App::new()
         .add(metatorio_runtime::factorio::install_game)
-        .add(metatorio_runtime::cluster::install_services);
+        .add(metatorio_runtime::factorio::network::install_service);
     app.provide::<Provider>(
         Provider::new::<Network>("mill", "By machine", "One shared mill", Arc::new(f)).preferred(),
     );

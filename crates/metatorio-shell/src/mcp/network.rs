@@ -1,7 +1,7 @@
 use super::{McpError, PageParams, PageReport};
 use crate::{app, host::Host};
 use metatorio_games::Capability;
-use metatorio_runtime::{EditGuard, FactoryId, ProjectId, cluster::Network};
+use metatorio_runtime::{EditGuard, FactoryId, ProjectId, factorio::network::Network};
 use rmcp::model::CallToolResult;
 use serde_json::json;
 use std::sync::Arc;

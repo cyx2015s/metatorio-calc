@@ -813,7 +813,6 @@ pub(super) fn search(
     // The factory graph has one target here. Use its inter-zone cost
     // for deciding which edges to cut, but retain exact quality keys
     // and the physical belt tier from this demand.
-    let weight = metatorio_runtime::cluster::SplitCostConfig::default();
     let mut groups = Vec::new();
     for (raw, rate) in &full.inputs {
         if *rate > parts.speed + EPS {
@@ -844,7 +843,7 @@ pub(super) fn search(
                 cut = f64::INFINITY;
                 break;
             }
-            cut += weight.inter_zone_type_cost + weight.inter_zone_flow_cost * rate / parts.speed;
+            cut += super::crossing_score(*rate, parts.speed);
             core.inputs.push((key.clone(), *rate));
         }
         if cut.is_finite() && !divisions(&core.nodes).is_empty() {

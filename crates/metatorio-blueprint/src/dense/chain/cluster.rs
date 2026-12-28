@@ -2,7 +2,6 @@
 //! direct-drop cells on a shared collector, then minimize the weighted
 //! edges crossing the gaps between consecutive groups.
 use super::*;
-use metatorio_runtime::cluster::SplitCostConfig;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Strategy {
@@ -54,7 +53,6 @@ fn overlap_rate(a: &[(String, f64)], b: &[(String, f64)]) -> f64 {
 }
 
 fn affinity(a: &BranchSpec, b: &BranchSpec, speed: f64) -> f64 {
-    let cost = SplitCostConfig::default();
     let mut value = 0.;
     for (from, to, capacity) in [
         (&a.item_outputs, &b.item_inputs, speed),
@@ -62,8 +60,7 @@ fn affinity(a: &BranchSpec, b: &BranchSpec, speed: f64) -> f64 {
     ] {
         for (key, prod) in from {
             for (_, used) in to.iter().filter(|p| &p.0 == key) {
-                value += cost.inter_zone_type_cost
-                    + cost.inter_zone_flow_cost * prod.min(*used) / capacity;
+                value += crate::dense::crossing_score(prod.min(*used), capacity);
             }
         }
     }

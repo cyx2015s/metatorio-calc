@@ -1,7 +1,7 @@
 //! 真实生产场景下的工厂流图聚类与节点分裂实测。
 //!
 //! 运行命令：
-//! `cargo test --release -p metatorio-runtime --no-default-features --features highs --test cluster_exp -- --nocapture`
+//! `cargo test --release -p metatorio-network --no-default-features --features highs --test cluster_exp -- --nocapture`
 
 #![cfg(feature = "highs")]
 
@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use metatorio_core::{Accessible, DualVar, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::cluster::{
+use metatorio_network::{
     NodePlacement, SplitCostConfig, extract_factory_graph, fafp_ns_partition, louvain_baseline,
 };
 use metatorio_runtime::document::{

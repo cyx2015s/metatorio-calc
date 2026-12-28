@@ -4,8 +4,8 @@
 //! the way to a hot-water inlet just because both labels say "water".
 
 use super::{FactoryGraph, FlowEdge, FlowKind, MechanicNode, format_dual_key, mechanic_display};
-use crate::solve::{SolveResult, SolveSnapshot, SolveStatus, factory_source_prices, inputs};
 use metatorio_core::{Context, DualVar, GameState, Mechanic};
+use metatorio_runtime::solve::{SolveResult, SolveSnapshot, SolveStatus, factory_source_prices};
 use metatorio_solver::{AIndexMap, CompensatedSum};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -195,7 +195,7 @@ fn add_boundaries(
         }
     }
 
-    let direct = inputs::targets(&factory.targets);
+    let direct = factory.direct_targets();
     for key in direct.keys().filter(|key| material(key)) {
         ports.entry(key.clone()).or_default();
     }

@@ -7,6 +7,7 @@ mod catalog;
 pub use catalog::{CatalogPass, CatalogPasses};
 mod loader;
 pub use loader::ProjectLoader;
+pub mod network;
 mod parameters;
 pub use parameters::{Parameter, Parameters};
 mod project;
@@ -27,7 +28,6 @@ pub fn install_services(app: &mut App) {
     crate::auto_plan::install_services(app);
     crate::suggestion::install_services(app);
     crate::solve::planning::install_service(app);
-    crate::cluster::install_services(app);
 }
 
 pub fn install_providers(app: &mut App) {
@@ -35,7 +35,6 @@ pub fn install_providers(app: &mut App) {
     crate::auto_plan::install_providers(app);
     crate::suggestion::install_providers(app);
     crate::solve::planning::install_providers(app);
-    crate::cluster::install_providers(app);
 }
 
 pub fn install(app: &mut App) {

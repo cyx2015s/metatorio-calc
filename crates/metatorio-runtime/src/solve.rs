@@ -1873,7 +1873,7 @@ impl<'a> FactoryPlan<'a> {
         let game = snapshot.game_state();
         let options = factory_options(snapshot, &game);
         let targets = inputs::Targets::compile(
-            inputs::targets(&factory_doc.targets),
+            factory_doc.direct_targets(),
             &factory_doc.target_expressions,
         )?;
         // Preserve the historical LP column order for auto-planning.

@@ -2158,7 +2158,7 @@ mod blueprint;
 #[cfg(feature = "blueprint")]
 pub use blueprint::*;
 
-pub use metatorio_runtime::cluster::{
+pub use metatorio_runtime::factorio::network::{
     FactoryClusterMember, FactoryClusterReport, FactoryClusterZone,
 };
 
@@ -2192,7 +2192,8 @@ pub async fn analyze_factory_clusters(
     })?;
     let (snapshot, provider, report) = tokio::task::spawn_blocking(move || {
         let snapshot = task.resolve().map_err(|e| e.to_string())?;
-        let (provider, report) = snapshot.analyze_clusters(provider.as_deref())?;
+        let (provider, report) =
+            metatorio_runtime::factorio::network::Network::analyze(&snapshot, provider.as_deref())?;
         Ok::<_, String>((snapshot, provider, report))
     })
     .await

@@ -505,7 +505,7 @@ pub(crate) fn build_universe_problem<'a>(
         crate::supply::explicit_prices(&universe.external_inputs).map_err(|e| e.to_string())?;
     sources.extend(explicit);
     let targets = crate::solve::inputs::Targets::compile(
-        crate::solve::inputs::targets(&universe.targets),
+        universe.direct_targets(),
         &universe.target_expressions,
     )
     .map_err(|e| e.to_string())?;

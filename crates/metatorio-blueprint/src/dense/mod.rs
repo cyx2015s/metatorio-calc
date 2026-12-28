@@ -35,6 +35,13 @@ mod slide;
 mod transfer;
 mod weave;
 
+/// Routing heuristic for this layout search. Charge one interface and the
+/// fraction of this candidate's channel occupied by the transfer. This is
+/// a ranking score only, independent of any installed network partitioner.
+fn crossing_score(rate: f64, capacity: f64) -> f64 {
+    0.35 + rate / capacity
+}
+
 use crate::{
     Blueprint, FactoryPlan, LayoutOptions, LayoutReport,
     layout::{BranchLayoutSummary, GridBuilder, ProductionPort, target_icons},

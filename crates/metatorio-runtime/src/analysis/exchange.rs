@@ -221,7 +221,7 @@ fn factory(snapshot: &SolveSnapshot) -> Result<(Problem, Vec<[Column; 2]>), Runt
         &snapshot.selected,
         doc,
         &game,
-        solve::inputs::targets(&doc.targets),
+        doc.direct_targets(),
         None,
     )?;
     let flows = base

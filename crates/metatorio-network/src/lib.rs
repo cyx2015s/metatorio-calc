@@ -7,21 +7,19 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use metatorio_core::{DualVar, Mechanic, NORMAL_QUALITY};
 
-use crate::id::MechanicId;
-
-mod materials;
-mod service;
-pub use materials::extract_factory_graph;
-pub use service::{
-    FactoryClusterMember, FactoryClusterReport, FactoryClusterZone, Network, NetworkInput,
+use metatorio_runtime::{
+    MechanicId,
+    factorio::network::{
+        self, FactoryClusterMember, FactoryClusterReport, FactoryClusterZone, Network, NetworkInput,
+    },
 };
 
-pub fn install_services(app: &mut ecs_app::App) {
-    use metatorio_games::Service;
-    app.provide::<Service>(Service::command::<Network>(
-        "工厂网络分区",
-        "按求解后实际启用的生产机制估算功能区与跨区物流",
-    ));
+mod materials;
+pub use materials::extract_factory_graph;
+
+pub fn install(app: &mut ecs_app::App) {
+    network::install_service(app);
+    install_providers(app);
 }
 
 pub fn install_providers(app: &mut ecs_app::App) {
@@ -32,7 +30,7 @@ pub fn install_providers(app: &mut ecs_app::App) {
             "fafp-ns",
             "允许拆分",
             "从显式目标向上游归因，比较分区复制与跨区运输成本。物品按品质区分，流体按名称汇总，带当量按 45/s 折算。",
-            Arc::new(|input| input.partition(&SplitCostConfig::default(), true)),
+            Arc::new(|input| partition(input,&SplitCostConfig::default(), true)),
         )
         .preferred(),
     );
@@ -40,8 +38,58 @@ pub fn install_providers(app: &mut ecs_app::App) {
         "attribution",
         "整行归区",
         "从显式目标向上游归因，同一机制只放在一个区或公共设施中。物品按品质区分，流体按名称汇总，带当量按 45/s 折算。",
-        Arc::new(|input| input.partition(&SplitCostConfig::default(), false)),
+        Arc::new(|input| partition(input,&SplitCostConfig::default(), false)),
     ));
+}
+
+/// The standard Factorio graph and cost model. Independent algorithms
+/// can construct a report directly without dense FAFP attributions.
+pub fn partition(
+    input: NetworkInput<'_>,
+    config: &SplitCostConfig,
+    allow_splitting: bool,
+) -> Result<FactoryClusterReport, String> {
+    let graph = extract_factory_graph(input.snapshot, input.solution, input.game, 45.0)?;
+    let partition = fafp_ns_partition(&graph, config, allow_splitting);
+    let mut zones: Vec<_> = partition
+        .zone_names
+        .into_iter()
+        .map(|name| FactoryClusterZone {
+            name,
+            members: Vec::new(),
+        })
+        .collect();
+    let mut unassigned = Vec::new();
+    for node in graph.nodes {
+        let Some(mechanic) = node.mechanic_id else {
+            continue;
+        };
+        for (zone, share) in
+            partition.placements[node.id].zone_shares(&partition.attribution[node.id])
+        {
+            let member = FactoryClusterMember {
+                mechanic,
+                name: node.name.clone(),
+                machines: node.machines * share,
+                share,
+            };
+            if let Some(zone) = zone {
+                zones[zone].members.push(member);
+            } else {
+                unassigned.push(member);
+            }
+        }
+    }
+    zones.retain(|zone| !zone.members.is_empty());
+    Ok(FactoryClusterReport {
+        zones,
+        unassigned,
+        inter_zone_links: partition.inter_zone_distinct_links,
+        inter_zone_transport: partition.inter_zone_belt_flow,
+        split_mechanics: partition.split_node_count,
+        extra_rounded_machines: partition.extra_rounded_machines,
+        cyclic_groups: partition.cyclic_scc_count,
+    })
 }
 
 /// 物料流类别：固体按传送带带宽折算，流体按管道当量折算。

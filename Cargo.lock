@@ -3518,6 +3518,7 @@ dependencies = [
  "metatorio-extensions",
  "metatorio-foundry",
  "metatorio-insights",
+ "metatorio-network",
  "metatorio-runtime",
 ]
 
@@ -3713,6 +3714,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "metatorio-network"
+version = "0.1.0"
+dependencies = [
+ "ecs-app",
+ "metatorio-core",
+ "metatorio-data",
+ "metatorio-games",
+ "metatorio-production",
+ "metatorio-runtime",
+ "metatorio-solver",
+ "serde_json",
+]
+
+[[package]]
 name = "metatorio-production"
 version = "0.1.0"
 dependencies = [
@@ -3767,6 +3782,7 @@ dependencies = [
  "metatorio-icons",
  "metatorio-insights",
  "metatorio-json",
+ "metatorio-network",
  "metatorio-runtime",
  "metatorio-solver",
  "metatorio-tasks",

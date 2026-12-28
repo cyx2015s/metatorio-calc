@@ -49,6 +49,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "time", "sync"] }
 
 [dev-dependencies]
+metatorio-network = { path = "../metatorio-network", default-features = false }
 metatorio-bundle.workspace = true
 metatorio-browser = { workspace = true, features = ["details"] }
 metatorio-foundry = { path = "../metatorio-foundry", default-features = false }

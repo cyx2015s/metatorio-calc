@@ -13,8 +13,8 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     AppMessage, FactoryAction, FactoryId, ProjectId, ProjectImport, RecipeProductivity, Runtime,
     SettingAction, SolveStatus, TableAction, TargetAction, TargetId, UniverseAction, UniverseId,
-    UniverseSolveResult, UniverseSolveStatus, analysis::AnalysisScope,
-    cluster::extract_factory_graph, settings::fields, solve::UniverseSnapshot,
+    UniverseSolveResult, UniverseSolveStatus, analysis::AnalysisScope, settings::fields,
+    solve::UniverseSnapshot,
 };
 use serde_json::json;
 
@@ -234,29 +234,6 @@ fn cancelled_cold_jobs_never_build_a_reachability_graph() {
         local.resolve_accessibility().accessible(),
         clone.resolve_accessibility().accessible()
     ));
-}
-
-#[test]
-fn factory_graph_does_not_invent_an_external_source_for_local_productivity() {
-    let mut runtime = setup();
-    let original = runtime.solve_snapshot_inputs(P, F).unwrap();
-    boost(&mut runtime, AnalysisScope::Factory(F));
-    assert!(!original.current(&runtime));
-    let changed = runtime.solve_snapshot_inputs(P, F).unwrap();
-    for (snap, expected) in [(&original, 0.5), (&changed, 0.25)] {
-        let (solved, game) = snap.solve_with_environment().unwrap();
-        let SolveStatus::Solved { mechanics, .. } = &solved.status else {
-            panic!("{solved:?}")
-        };
-        assert_eq!(mechanics[0].amount, expected);
-        let graph = extract_factory_graph(snap, &solved, &game, 45.).unwrap();
-        assert_eq!(graph.edges.len(), 1, "{:?}", graph.edges);
-        assert_eq!(graph.edges[0].rate, 1.);
-        assert_eq!(
-            graph.nodes[graph.edges[0].from].mechanic_id,
-            Some(snap.frame().mechanics[0].id)
-        );
-    }
 }
 
 #[test]

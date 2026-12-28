@@ -1,9 +1,12 @@
 //! Fixed solves, real physical columns and their activated transfer diagnostics.
 use metatorio_core::IdWithQuality;
 use metatorio_data::store::PrototypeStore;
+use metatorio_network::{
+    FactoryGraph, FlowKind, SplitCostConfig, extract_factory_graph, partition,
+};
 use metatorio_runtime::{
     FactoryId, MechanicId, ProjectId, Runtime, SolveSnapshot, SolveStatus,
-    cluster::{FactoryGraph, FlowKind, extract_factory_graph},
+    factorio::network::{Network, NetworkInput},
 };
 use serde_json::{Value, json};
 
@@ -40,6 +43,16 @@ fn runtime(recipes: Value, mut factory: Value) -> Runtime {
     }]}))
     .unwrap();
     let mut rt = Runtime::from_document(doc).unwrap();
+    // No stock network is installed by the Factorio document reader.
+    assert!(rt.games().select::<Network>(None).is_err());
+    rt.install_games(
+        ecs_app::App::new()
+            .add(metatorio_runtime::factorio::install_game)
+            .add(metatorio_network::install)
+            .try_finish(metatorio_games::Games::assemble)
+            .unwrap(),
+    )
+    .unwrap();
     rt.install_context("test".into(), PrototypeStore::load(&dump).unwrap())
         .unwrap();
     rt
@@ -236,7 +249,6 @@ fn cooling_and_interval_transfers_form_one_material_route_in_either_order() {
 
 #[test]
 fn purchases_and_production_mix_only_after_cooling_and_the_provider_replays_the_same_point() {
-    use metatorio_runtime::cluster::{NetworkInput, SplitCostConfig};
     // Two separate item orders force 3/s at 15 °C and 6/s at 200 °C.
     // One more unit must be purchased at 200 °C. All 7 hot units pass
     // through 15 °C before joining the [15,30] delivery interval.
@@ -281,14 +293,17 @@ fn purchases_and_production_mix_only_after_cooling_and_the_provider_replays_the_
         .collect();
     paths.sort_by_key(|&(name, _)| name);
     assert_eq!(paths, [("cold", 3.), ("ext:water", 1.), ("hot", 6.)]);
-    let direct = NetworkInput {
-        snapshot: &s,
-        solution: &result,
-        game: &game,
-    }
-    .partition(&SplitCostConfig::default(), true)
+    let direct = partition(
+        NetworkInput {
+            snapshot: &s,
+            solution: &result,
+            game: &game,
+        },
+        &SplitCostConfig::default(),
+        true,
+    )
     .unwrap();
-    let (_, through_provider) = s.analyze_clusters(Some("fafp-ns")).unwrap();
+    let (_, through_provider) = Network::analyze(&s, Some("fafp-ns")).unwrap();
     assert_eq!(
         serde_json::to_value(direct).unwrap(),
         serde_json::to_value(through_provider).unwrap()
@@ -546,7 +561,7 @@ fn large_batches_keep_the_real_fraction_of_a_machine_and_small_purchases() {
     assert!(g.nodes[ore.from].is_external_source);
     assert_eq!(ore.to, row.id);
     assert!((ore.rate / 5e-7 - 1.).abs() < 1e-12);
-    let (_, report) = s.analyze_clusters(None).unwrap();
+    let (_, report) = Network::analyze(&s, None).unwrap();
     let mut members = report
         .zones
         .iter()
@@ -561,13 +576,13 @@ fn large_batches_keep_the_real_fraction_of_a_machine_and_small_purchases() {
 #[test]
 fn a_provider_cannot_round_a_positive_share_down_to_zero() {
     use metatorio_games::{Games, Provider};
-    use metatorio_runtime::cluster::{
+    use metatorio_runtime::factorio::network::{
         FactoryClusterMember, FactoryClusterReport, Network, NetworkInput,
     };
     let mut rt = large_batch();
     let mut app = ecs_app::App::new()
         .add(metatorio_runtime::factorio::install_game)
-        .add(metatorio_runtime::cluster::install_services);
+        .add(metatorio_runtime::factorio::network::install_service);
     app.provide::<Provider>(
         Provider::new::<Network>(
             "rounded",
@@ -593,6 +608,78 @@ fn a_provider_cannot_round_a_positive_share_down_to_zero() {
     );
     rt.install_games(app.try_finish(Games::assemble).unwrap())
         .unwrap();
-    let err = snapshot(&rt).analyze_clusters(None).unwrap_err();
+    let err = Network::analyze(&snapshot(&rt), None).unwrap_err();
     assert!(err.contains("数量无效"), "{err}");
+}
+
+#[test]
+fn factory_graph_does_not_invent_an_external_source_for_local_productivity() {
+    use metatorio_runtime::{
+        AppMessage, RecipeProductivity, SettingAction, analysis::AnalysisScope,
+    };
+    let mut press = recipe(json!([]), one_wire());
+    press["allow_productivity"] = json!(true);
+    press["maximum_productivity"] = json!(3.);
+    let mut runtime = runtime(
+        json!({"press":press}),
+        json!({
+           "targets":[{"id":10,"amount":1,"flow":wire()}],
+           "overrides":[{"field":"recipe_productivity","value":[{"recipe":"press","productivity":1.0}]}]
+        }),
+    );
+    let (p, f) = (ProjectId(1), FactoryId(2));
+    let original = runtime.solve_snapshot_inputs(p, f).unwrap();
+    let change = runtime
+        .dispatch(AppMessage::Settings {
+            project: p,
+            target: Some(AnalysisScope::Factory(f)),
+            action: SettingAction::SetRecipeProductivity {
+                productivity: RecipeProductivity {
+                    recipe: "press".into(),
+                    productivity: 3.,
+                },
+            },
+        })
+        .unwrap();
+    assert!(change.changed);
+    assert!(!original.current(&runtime));
+    let changed = runtime.solve_snapshot_inputs(p, f).unwrap();
+    for (snap, expected) in [(&original, 0.5), (&changed, 0.25)] {
+        let (solved, game) = snap.solve_with_environment().unwrap();
+        let SolveStatus::Solved { mechanics, .. } = &solved.status else {
+            panic!("{solved:?}")
+        };
+        assert_eq!(mechanics[0].amount, expected);
+        let graph = extract_factory_graph(snap, &solved, &game, 45.).unwrap();
+        assert_eq!(graph.edges.len(), 1, "{:?}", graph.edges);
+        assert_eq!(graph.edges[0].rate, 1.);
+        assert_eq!(
+            graph.nodes[graph.edges[0].from].mechanic_id,
+            Some(snap.frame().mechanics[0].id)
+        );
+    }
+}
+
+#[test]
+fn disabled_alias_cannot_relabel_the_active_graph_node() {
+    let mut rt = runtime(
+        json!({"cheap":recipe(json!([]),one_wire()),"expensive":recipe(json!([]),one_wire())}),
+        json!({"targets":[{"id":10,"amount":1,"flow":wire()}]}),
+    );
+    let mut doc = rt.state().read_snapshot().export_document();
+    let rows = &mut doc.projects[0].factories[0].mechanics;
+    for row in rows.iter_mut() {
+        row.id = MechanicId(0);
+        row.enabled =
+            matches!(&row.mechanic,metatorio_core::Mechanic::Recipe(r) if r.recipe.id=="cheap");
+    }
+    rt.replace_workspace(metatorio_runtime::RuntimeState::new(doc).unwrap())
+        .unwrap();
+    let g = graph(&snapshot(&rt));
+    assert!(
+        g.nodes
+            .iter()
+            .any(|m| m.mechanic_id == Some(MechanicId(0)) && m.name == "cheap")
+    );
+    assert!(!g.nodes.iter().any(|m| m.name == "expensive"));
 }

@@ -11,6 +11,7 @@ blueprint = ["dep:metatorio-blueprint"]
 highs = ["metatorio-foundry/highs", "metatorio-runtime/highs", "metatorio-blueprint?/highs"]
 
 [dependencies]
+metatorio-network = { path = "../metatorio-network", default-features = false }
 ecs-app.workspace = true
 metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false }
 metatorio-extensions.workspace = true
