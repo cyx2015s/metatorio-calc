@@ -32,10 +32,14 @@
 //! ```
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "cli")]
+pub mod cli;
 mod document;
+mod preferences;
 pub use document::{
     Document, DocumentDescriptor, Empty, Operation, Reply, Request, Session, Source,
 };
+pub use preferences::{PROVIDERS, select_providers};
 
 use ecs_app::{Slot, Slots};
 use serde::Serialize;
@@ -125,6 +129,7 @@ impl Contract {
 }
 
 type Bind = dyn Fn(&Games, &mut Slots<'_>) -> Result<(), String> + Send + Sync;
+type Prepare = fn(&mut Slots<'_>) -> Result<(), String>;
 
 /// A game can be present even when none of its optional services are installed.
 #[derive(Clone)]
@@ -226,7 +231,7 @@ pub struct Service {
     preference: Preference,
     providers: Vec<Provider>,
     operation: Option<document::Handler>,
-    prepare: Option<fn(&mut Slots<'_>) -> Result<(), String>>,
+    prepare: Option<Prepare>,
 }
 
 impl Slot for Service {
@@ -252,7 +257,7 @@ impl Service {
     /// service needs. It is skipped when the service is absent, blocked,
     /// or explicitly disabled. The game defines and consumes these slots.
     #[must_use]
-    pub fn prepare(mut self, install: fn(&mut Slots<'_>) -> Result<(), String>) -> Self {
+    pub fn prepare(mut self, install: Prepare) -> Self {
         self.prepare = Some(install);
         self
     }

@@ -20,15 +20,16 @@ cargo test -p metatorio-foundry --features highs
 
 ## 分别替换候选生成和定价
 
-[独立宿主](examples/workshop/main.rs) 装入游戏和[第三方扩展](examples/workshop/community.rs)，默认读取 `brass-oriented.json`，加 `--stdin` 可换成自己的原生工程。直接运行不带参数的示例可查看安装的能力、实现和参数格式。下列前两条命令只检查候选，不调用 LP。
+[独立宿主](examples/workshop/main.rs) 装入游戏和[第三方扩展](examples/workshop/community.rs)，与 `metatorio-headless` 共用 `games`、`game` 两条命令。用 `games` 查看本机安装的能力、实现和参数格式。原生工程位置可传文件名或 `-` 从标准输入读取。以下命令在仓库根目录的 Bash 中运行，前两次调用只检查候选，不调用 LP。
 
 ```sh
-cargo run --locked -p metatorio-foundry --example workshop -- foundry candidates all
-cargo run --locked -p metatorio-foundry --example workshop -- foundry candidates frontier
-cargo run --locked -p metatorio-foundry --features highs --example workshop -- foundry pricing best --prefer candidates=frontier --allow-approximate
+order=crates/metatorio-foundry/fixtures/brass-oriented.json
+cargo run --locked -p metatorio-foundry --example workshop -- game foundry "$order" --capability candidates --provider all
+cargo run --locked -p metatorio-foundry --example workshop -- game foundry "$order" --capability candidates --provider frontier
+METATORIO_PROVIDERS=foundry/candidates=frontier cargo run --locked -p metatorio-foundry --features highs --example workshop -- game foundry "$order" --capability pricing --provider best --input '{"allow_approximate":true}'
 ```
 
-默认工程里三台热机均保留，冷机列入 `excluded`，最后一条命令得到 625。可复制第一台机器，另取 ID 并提高成本，原机与复制品放在同一应力网。`all` 保留两台，`frontier` 会在 `covered` 给出替代关系。按 ID 手选复制品后，原机不再参与替代。
+示例工程里三台热机均保留，冷机列入 `excluded`，最后一条命令得到 625。可复制第一台机器，另取 ID 并提高成本，原机与复制品放在同一应力网。`all` 保留两台，`frontier` 会在 `covered` 给出替代关系。按 ID 手选复制品后，原机不再参与替代。
 
 - [候选契约](src/game/candidates.rs) 只把符合热模式、端口和手选要求的设备借给插件。插件可返回全部设备，或逐项指向保留的代表。游戏拒绝遗漏、越界、替代链和循环。每次替代必须同网同速、产耗一致，且单位成本和应力均不升高。当前模型允许等量替换，因为只有网络容量上限，单台型号没有独立数量上限。若加入库存限制、异型设备布线或整机约束，需重新证明或取消此裁剪。等价最优解使用的具体设备可能不同。
 - [定价契约](src/game/pricing.rs) 仅查看保留下来的设备。`scan` 按声明顺序装满批次，`best` 每轮提交一项。游戏检查提交列和最终停止条件。候选与定价都能接触当前求解的原生数据，不能自行改写系数。原生按需路径无需为每台机器展开稀疏列。`frontier` 按网络、速度、成本和应力排序，需要与设备数成正比的额外索引。

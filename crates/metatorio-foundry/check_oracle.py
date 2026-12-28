@@ -5,6 +5,7 @@ import copy
 import itertools
 import json
 import math
+import os
 from fractions import Fraction
 from pathlib import Path
 import random
@@ -109,9 +110,10 @@ def optimum(project):
     return (min(costs) + import_cost, imports) if costs else None
 
 
-def run(command, data=None):
+def run(command, data=None, *, providers=""):
     return subprocess.run(
         command, input=data, capture_output=True, timeout=30,
+        env={**os.environ, "METATORIO_PROVIDERS": providers},
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
@@ -124,6 +126,8 @@ def equal(actual, wanted, label):
 def check(result, expected, project, backend, pricer=None):
     if expected is None:
         if result.returncode and b"infeasible LP" in result.stderr and not result.stdout.strip():
+            if pricer is not None and json.loads(result.stderr)["code"] != "game-error":
+                raise ValueError("expected a game diagnostic from the standalone host")
             return
         raise ValueError("expected an explicit infeasibility result")
     if result.returncode:
@@ -274,9 +278,9 @@ def main():
             if workshop:
                 for candidates, pricer in itertools.product(("all", "frontier"), ("scan", "best")):
                     try:
-                        reply = run([workshop, "foundry", "pricing", pricer, "--stdin",
-                                     "--prefer", f"candidates={candidates}", "--allow-approximate"],
-                                    data.encode("utf-8"))
+                        reply = run([workshop, "game", "foundry", "-", "--capability", "pricing",
+                                     "--provider", pricer, "--input", '{"allow_approximate":true}'],
+                                    data.encode("utf-8"), providers=f"foundry/candidates={candidates}")
                         check(reply, expected, project, "generated", pricer)
                     except (ValueError, KeyError, subprocess.TimeoutExpired) as error:
                         raise SystemExit(f"seed {args.seed}, case {i}, {candidates}/{pricer}: "

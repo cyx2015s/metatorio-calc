@@ -3546,6 +3546,7 @@ dependencies = [
 name = "metatorio-games"
 version = "0.1.0"
 dependencies = [
+ "clap",
  "ecs-app",
  "metatorio-json",
  "schemars 1.2.3",
@@ -3559,6 +3560,7 @@ name = "metatorio-headless"
 version = "1.7.5"
 dependencies = [
  "clap",
+ "metatorio-games",
  "metatorio-shell",
  "serde",
  "serde_json",
@@ -3636,6 +3638,7 @@ dependencies = [
  "log",
  "metatorio-solver",
  "serde",
+ "specta",
 ]
 
 [[package]]

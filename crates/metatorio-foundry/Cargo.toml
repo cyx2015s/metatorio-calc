@@ -21,3 +21,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 schemars = "1"
 metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false }
+
+[dev-dependencies]
+metatorio-games = { workspace = true, features = ["cli"] }

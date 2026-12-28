@@ -1,4 +1,4 @@
-//! 真正的 headless 入口：只依赖 metatorio-shell，不链接 tauri/webview/GTK。
+//! 无界面入口。复用通用游戏 CLI 与 metatorio-shell，不链接 tauri/webview/GTK。
 //!
 //! 对外提供与 metatorio-app --headless 完全相同的 MCP 端点（同一个 shell、
 //! 同一份 AppState、同一套工具），但没有窗口、没有 webview、没有事件循环。
@@ -10,14 +10,13 @@
 mod activities;
 mod analysis;
 mod exchange;
-mod files;
-mod game;
 mod profile;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::{CommandFactory, FromArgMatches, Parser};
+use metatorio_games::cli::{self, files};
 use metatorio_shell::app::AppState;
 use metatorio_shell::host::Host;
 use metatorio_shell::mcp::ServerConfig;
@@ -32,10 +31,8 @@ const DEFAULT_UPDATE_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1Ymx
 
 #[derive(Debug, clap::Subcommand)]
 enum Command {
-    /// 输出本次启动已注册的游戏、可选功能、提供者及有效选择。
-    Games,
-    /// 只读打开游戏原生工程。省略 --capability 运行基础求解。
-    Game(game::Args),
+    #[command(flatten)]
+    Games(cli::Command),
     /// 离线使用已安装的加载器调整、预览或求解独立生产模型。
     Activities(activities::Args),
     /// 离线复算工厂分析请求，并在前沿点上执行已安装的只读检查。
@@ -209,10 +206,9 @@ fn main() {
     let cli = parse_cli();
     if let Some(command) = cli.command {
         let result = match command {
-            Command::Games => metatorio_shell::extensions::Extensions::configured_games()
-                .map(|games| println!("{}", serde_json::json!({"games": games.descriptors()})))
-                .map_err(|error| serde_json::json!({"error": error})),
-            Command::Game(args) => game::run(args),
+            Command::Games(command) => {
+                command.execute(metatorio_shell::extensions::Extensions::configured_games())
+            }
             Command::Activities(args) => activities::run(args),
             Command::Analyze(args) => analysis::run(args),
             Command::Exchange(args) => exchange::run(args),
@@ -261,6 +257,17 @@ mod tests {
         let server = Cli::try_parse_from(["headless", "--mcp-port", "9123"]).unwrap();
         assert!(server.command.is_none());
         assert_eq!(server.mcp_port, 9123);
+        assert!(
+            Cli::try_parse_from([
+                "headless",
+                "game",
+                "foundry",
+                "-",
+                "--provider",
+                "equipment"
+            ])
+            .is_err()
+        );
         for update in ["--check-update", "--self-update"] {
             let cli = Cli::try_parse_from(["headless", update]).unwrap();
             assert!(cli.command.is_none());

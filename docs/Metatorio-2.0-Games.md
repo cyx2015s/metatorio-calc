@@ -4,26 +4,54 @@
 
 ## 先运行一个独立应用
 
-[workshop](../crates/metatorio-foundry/examples/workshop/main.rs) 读取内置的[黄铜混料工程](../crates/metatorio-foundry/fixtures/brass-oriented.json)。它只链接独立游戏及其依赖。默认构建使用纯 Rust 的 microlp。在仓库根目录运行以下命令。
+[workshop](../crates/metatorio-foundry/examples/workshop/main.rs) 只装入 Foundry 和[社区插件](../crates/metatorio-foundry/examples/workshop/community.rs)。它与 `metatorio-headless` 共用 [CLI](../crates/metatorio-games/src/cli.rs)，无需链接 Factorio 的 runtime、原型、桌面端或 Lua。默认构建使用纯 Rust 的 microlp。以下命令在仓库根目录的 Bash 中运行，读取[黄铜混料工程](../crates/metatorio-foundry/fixtures/brass-oriented.json)。
 
 ```sh
-cargo run --locked -p metatorio-foundry --example workshop
-cargo run --locked -p metatorio-foundry --example workshop -- foundry recommend compact
-cargo run --locked -p metatorio-foundry --example workshop -- foundry recommend fast
-cargo run --locked -p metatorio-foundry --example workshop -- foundry export equipment --allow-approximate
-cargo run --locked -p metatorio-foundry --example workshop -- foundry export reserve --allow-approximate
+order=crates/metatorio-foundry/fixtures/brass-oriented.json
+cargo run --locked -p metatorio-foundry --example workshop -- games
+cargo run --locked -p metatorio-foundry --example workshop -- game foundry "$order" --input '{"allow_approximate":true}'
+cargo run --locked -p metatorio-foundry --example workshop -- game foundry "$order" --capability recommend --provider compact
+cargo run --locked -p metatorio-foundry --example workshop -- game foundry "$order" --capability recommend --provider fast
+cargo run --locked -p metatorio-foundry --example workshop -- game foundry "$order" --capability export --provider equipment --input '{"allow_approximate":true}'
+cargo run --locked -p metatorio-foundry --example workshop -- game foundry "$order" --capability export --provider reserve --input '{"allow_approximate":true}'
 ```
 
-第一条命令列出游戏、能力、实现 ID、标题、说明、当前默认实现和禁用状态。后续命令的三个位置参数依次选择游戏、能力和实现。
+`games` 列出游戏、原生文档参数、能力、实现、有效偏好和不可用原因。`game` 的两个位置参数是游戏 ID 和文件路径。输入文件用 `-` 时从标准输入读取 UTF-8 原文。`--selection` 选择工程内的目标，`--input` 给出本次操作的参数，两者都传 JSON 文本。省略 `--capability` 调用基础求解。结果包含 `game`、`capability`、`provider` 和游戏返回的 `result`。参数解析之后的执行错误以 JSON 写入标准错误，进程返回失败。求解状态、是否可行与保证范围由游戏解释。
 
 | 请求 | 应看到的结果 |
 |---|---|
-| `foundry recommend compact` | 单台占地最小的 `mixer@2`，3 × 2 格 |
-| `foundry recommend fast` | 兼容的最快设备 `mixer@3`。速度更高的 `cold` 不支持所需热模式 |
-| `foundry export equipment` | 成本 625，含设备、朝向、真实端口和应力负荷的清单 |
-| `foundry export reserve` | `mill` 剩余约 0 SU，`aux` 剩余 5000 SU |
+| 基础求解 | `result.answer.cost` 为 625，`provider` 为 `null` |
+| 推荐 `compact` | 单台占地最小的 `mixer@2`，3 × 2 格 |
+| 推荐 `fast` | 兼容的最快设备 `mixer@3`。速度更高的 `cold` 不支持所需热模式 |
+| 导出 `equipment` | 成本 625，含设备、朝向、真实端口和应力负荷的清单 |
+| 导出 `reserve` | `mill` 剩余约 0 SU，`aux` 剩余 5000 SU |
 
-[社区插件](../crates/metatorio-foundry/examples/workshop/community.rs) 只用公开接口，给已有导出能力新增 `reserve`，同时独立定义 `recommend` 及两种实现。推荐借用原文中的设备，不要求已求解。推荐的单台设备符合热模式和端口要求，仍可能无法独立完成订单。两类导出都使用连续设备、平均燃料和初装工具充足的稳态假设，省略授权会拒绝求解。这个样本没有模拟 Minecraft 存档、离散时序和三维布线。
+社区插件给已有导出能力新增 `reserve`，同时独立定义 `recommend` 及两种实现。推荐借用原文中的设备，不要求已求解。推荐的单台设备符合热模式和端口要求，仍可能无法独立完成订单。基础求解与两类导出都使用连续设备、平均燃料和初装工具充足的稳态假设，省略授权会拒绝求解。这个样本没有模拟 Minecraft 存档、离散时序和三维布线。主程序默认未安装这个社区插件，可通过 `games` 核对各自的实际清单。
+
+## 让自己的应用提供同样的命令
+
+在宿主中为 `metatorio-games` 开启 `cli` 功能，声明 `ecs-app` 与自己的游戏包依赖。一个只提供原生命令的应用只需组装插件。以下是[只安装 Factorio 的宿主](../crates/metatorio-runtime/examples/factorio_lp.rs)。
+
+```rust
+fn main() -> std::process::ExitCode {
+    metatorio_games::cli::run(ecs_app::App::new().add(metatorio_runtime::factorio::install_game))
+}
+```
+
+这个宿主未安装推荐、浏览、规划、定价等可选能力。`games` 仅列出 `factorio`，其 `capabilities` 为空。用同一份[采购工程](../example/extensions/purchases/sample.metatorio)的原型和设备做基础 LP，普通工厂与宇宙工厂的成本分别为 14 和 117。
+
+```sh
+dir=example/extensions/purchases
+cargo run --locked -p metatorio-runtime --no-default-features --features microlp --example factorio_lp -- games
+cargo run --locked -p metatorio-runtime --no-default-features --features microlp --example factorio_lp -- game factorio "$dir/sample.metatorio" --data "$dir/dump.json" --selection '{"project":1,"scope":{"factory":2}}'
+cargo run --locked -p metatorio-runtime --no-default-features --features microlp --example factorio_lp -- game factorio "$dir/sample.metatorio" --data "$dir/dump.json" --selection '{"scope":{"universe":5}}'
+```
+
+每新增一个游戏或算法插件，组合根可再接一个 `.add(install)`。游戏使用 `Game::document::<D>` 注册实现 `Document` 的原生读入和基础求解。让能力接受外部命令时，再为它实现 `Operation`，用 `Service::command::<C>` 注册。只有描述中带 `input_schema` 的能力才能经 `--capability` 调用。内部强类型接口仍可只在 Rust 中使用。需要附加文件的游戏用 `Document::DATA` 给它命名，宿主从 `--data` 读取原始字节。
+
+`Selection`、`Solve` 和 `Operation::Input` 按游戏声明的 Rust 类型解码，缺省输入均为 `{}`。具名结构要求对象，不能用 `[true,null]` 代替混料授权。向量、元组等仍可用数组。对于自行解释任意 JSON 或先收集数据再尝试多个 `untagged` 分支的类型，插件作者需要自行排除歧义。[参数检查](../crates/metatorio-games/src/document/arguments.rs)只作用于调用参数，原生文件的加载和旧档迁移由游戏负责。
+
+已有 Clap 应用可以像 [headless](../crates/metatorio-headless/src/main.rs) 那样用 `#[command(flatten)]` 嵌入 `metatorio_games::cli::Command`，再把本次装配结果交给 `command.execute(...)`。独立命令 `cli::run` 和 headless 启动时显式使用 `Games::with_provider_env()`。例如 `METATORIO_PROVIDERS=foundry/recommend=fast,foundry/export=-` 让 workshop 默选最快设备，同时禁用导出。`--provider` 能覆盖偏好，无法绕过禁用。拼写错误、同一能力指定两次或选择未安装的实现都会报错。嵌入式客户可直接传 `metatorio_games::select_providers(games, text)`。注册、打开文档和运行命令本身不读取环境。
 
 ## 编写和组合插件
 
@@ -42,7 +70,7 @@ ID 区分大小写，首字符为 ASCII 字母或数字，其余字符还可用 
 ```rust
 use ecs_app::App;
 use metatorio_activity_io::{NativeExport, loaders::{self, Loaders}};
-use metatorio_foundry::{game::{self, Export}, install_with_games};
+use metatorio_foundry::game::{self, Export};
 use metatorio_games::{Games, Provider};
 use std::sync::Arc;
 
@@ -63,9 +91,10 @@ fn main() -> Result<(), String> {
         .add(install_cost)
         .try_finish(Games::assemble)?;
     assert_eq!(games.select::<Export>(None)?.id(), "cost");
-    let mut app = App::new().add(loaders::install);
-    install_with_games(&mut app, &games);
-    let readers = app.try_finish(Loaders::assemble)?;
+    let readers = App::new().add(loaders::install).try_finish(|slots| {
+        games.bind_adapters(slots)?;
+        Loaders::assemble(slots)
+    })?;
     assert!(readers.descriptors().iter().any(|d| d.id == "foundry"));
     Ok(())
 }
@@ -88,12 +117,13 @@ fn main() -> Result<(), String> {
 
 ## 检验真实按需定价
 
-启用 HiGHS 后，独立应用还提供 `foundry pricing`。以下命令需要原生编译环境。
+启用 HiGHS 后，独立应用还提供 `foundry/pricing`。以下命令需要原生编译环境。
 
 ```sh
-cargo run --locked -p metatorio-foundry --features highs --example workshop -- foundry pricing scan --allow-approximate
-cargo run --locked -p metatorio-foundry --features highs --example workshop -- foundry pricing best --allow-approximate
-cargo test --locked -p metatorio-games
+order=crates/metatorio-foundry/fixtures/brass-oriented.json
+cargo run --locked -p metatorio-foundry --features highs --example workshop -- game foundry "$order" --capability pricing --provider scan --input '{"allow_approximate":true}'
+METATORIO_PROVIDERS=foundry/candidates=frontier cargo run --locked -p metatorio-foundry --features highs --example workshop -- game foundry "$order" --capability pricing --provider best --input '{"allow_approximate":true}'
+cargo test --locked -p metatorio-games --features cli
 cargo test --locked -p metatorio-foundry --features highs --test games
 ```
 

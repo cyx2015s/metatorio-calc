@@ -7,6 +7,7 @@ license = "MIT"
 
 [features]
 specta = ["dep:specta"]
+cli = ["dep:clap"]
 
 [dependencies]
 ecs-app.workspace = true
@@ -15,3 +16,4 @@ serde_json.workspace = true
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 specta = { workspace = true, optional = true }
+clap = { version = "4.6.6", features = ["derive"], optional = true }

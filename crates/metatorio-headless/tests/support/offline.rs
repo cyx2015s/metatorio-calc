@@ -13,6 +13,19 @@ pub fn run(
     input: Option<&str>,
     scripts: &[(&str, PathBuf)],
 ) -> Result<Value, Value> {
+    run_configured(dir, args, input, |command| {
+        for (key, path) in scripts {
+            command.env(key, std::env::join_paths([path]).unwrap());
+        }
+    })
+}
+
+pub fn run_configured(
+    dir: &str,
+    args: &[&str],
+    input: Option<&str>,
+    configure: impl FnOnce(&mut Command),
+) -> Result<Value, Value> {
     let data = std::env::temp_dir().join(format!(
         "metatorio-offline-test-{}-{:?}",
         std::process::id(),
@@ -26,11 +39,10 @@ pub fn run(
         .env("HOME", &data)
         .env("APPDATA", &data)
         .env("XDG_DATA_HOME", &data)
+        .env_remove(metatorio_games::PROVIDERS)
         .env_remove(LUA_ADAPTERS)
         .env_remove(LUA_INSPECTORS);
-    for (key, path) in scripts {
-        command.env(key, std::env::join_paths([path]).unwrap());
-    }
+    configure(&mut command);
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

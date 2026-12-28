@@ -7,7 +7,8 @@ use crate::profiles::Compilers;
 
 use crate::activities::loaders::{self, Adapter, Loader, Loaders};
 use ecs_app::{App, Slots, order::Node};
-use metatorio_games::{Games, Preference};
+use metatorio_games::Games;
+pub use metatorio_games::select_providers;
 use metatorio_insights::{Inspector, Inspectors};
 use std::path::{Path, PathBuf};
 
@@ -15,10 +16,6 @@ use std::path::{Path, PathBuf};
 pub const LUA_ADAPTERS: &str = "METATORIO_LUA_ADAPTERS";
 pub const LUA_INSPECTORS: &str = "METATORIO_LUA_INSPECTORS";
 pub const LUA_PROFILES: &str = "METATORIO_LUA_PROFILES";
-
-/// A comma-separated list of game/service=provider. A single "-" disables
-/// the capability. Only the locally configured host can select code here.
-pub const PROVIDERS: &str = "METATORIO_PROVIDERS";
 
 pub struct Extensions {
     pub(crate) games: Games,
@@ -78,45 +75,9 @@ pub fn bundled_games(app: &mut App) {
     metatorio_foundry::install(app);
 }
 
-/// Validate the entire selection before installing it. A typo must not
-/// silently restore a provider that was meant to be disabled.
-pub fn select_providers(mut games: Games, input: &str) -> Result<Games, String> {
-    if input.trim().is_empty() {
-        return Ok(games);
-    }
-    let mut seen = std::collections::HashSet::new();
-    for pair in input.split(',').map(str::trim) {
-        let Some(((game, service), id)) = pair
-            .split_once('=')
-            .and_then(|(key, id)| Some((key.split_once('/')?, id)))
-        else {
-            return Err(format!(
-                "{PROVIDERS} 需要 game/service=provider，收到 {pair:?}"
-            ));
-        };
-        if !seen.insert((game, service)) {
-            return Err(format!("{PROVIDERS} 重复指定 {game}/{service}"));
-        }
-        let choice = if id == "-" {
-            Preference::Disabled
-        } else {
-            Preference::Provider(id.into())
-        };
-        games
-            .set_preference(game, service, choice)
-            .map_err(|e| format!("{PROVIDERS} — {e}"))?;
-    }
-    Ok(games)
-}
-
 impl Extensions {
     pub fn configured_games() -> Result<Games, String> {
-        let games = finish(App::new().add(bundled_games), Games::assemble)?;
-        match std::env::var(PROVIDERS) {
-            Ok(input) => select_providers(games, &input),
-            Err(std::env::VarError::NotPresent) => Ok(games),
-            Err(_) => Err(format!("{PROVIDERS} 不是有效文本")),
-        }
+        finish(App::new().add(bundled_games), Games::assemble)?.with_provider_env()
     }
 
     pub fn games(&self) -> &Games {
