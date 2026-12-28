@@ -9,16 +9,14 @@ use crate::analysis::{
 };
 use crate::flow::FlowKey as Key;
 use metatorio_core::Location;
-use metatorio_production::{analysis::metric_scale, column_gen::SideRow};
+use metatorio_production::column_gen::SideRow;
+use metatorio_solver::study::{metric_penalty, metric_scale};
 use metatorio_solver::{CompensatedSum, IndexKey, Sparse as Flow};
 
-/// Anything depending on the actual flows, soft slacks or the objective
-/// still goes through full enumeration and the ordinary analysis compiler.
+/// Group-constant and purchase coefficients support hard or paid limits.
+/// Flow-dependent terms and total cost still need the complete model.
 pub(super) fn check(budgets: &[Budget]) -> Result<(), &'static str> {
     for b in budgets {
-        if b.penalty.is_some() {
-            return Err("软预算的超额代价需要完整候选模型");
-        }
         match &b.metric {
             Indicator::Machines
             | Indicator::Machine(_)
@@ -147,9 +145,14 @@ impl GroupRows {
             {
                 return Err("缩放后的预算边界需要完整模型复核".into());
             }
+            let penalty = metric_penalty(budget.penalty, scale).map_err(|e| e.to_string())?;
+            if let Some(price) = penalty {
+                check_price(price)?;
+            }
             rows.push(SideRow {
                 min,
                 max,
+                penalty,
                 activities,
                 supplies,
             });

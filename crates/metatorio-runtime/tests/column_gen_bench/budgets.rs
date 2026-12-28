@@ -137,7 +137,7 @@ fn side_requirement_finds_a_delayed_column_in_each_phase_with_either_sign() {
 }
 
 #[test]
-fn default_planner_prices_a_delayed_fill_but_keeps_soft_bounds_in_the_full_lp() {
+fn default_planner_prices_a_delayed_fill_with_hard_and_soft_caps() {
     use metatorio_runtime::solve::AutoPlanStage;
 
     let (store, mut doc) = side_project(1., Some(1.5));
@@ -193,21 +193,83 @@ fn default_planner_prices_a_delayed_fill_but_keeps_soft_bounds_in_the_full_lp() 
     ));
     assert_eq!(plan(&physical), reference);
 
-    // A soft cap must go through the complete model even in default mode.
+    // Even with the slow fill the ore cap cannot be met. There is one
+    // paid excess column, but still just three physical candidates.
     // 1 main + 1 side + 1 ore + (1 - 0.5) * 2 penalty = 4.
     let ore = &mut doc.projects[0].factories[0].budgets[1];
     ore.max = Some(0.5);
     ore.penalty = Some(2.);
-    let result = runtime(&doc).auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-    assert_eq!(result.report.solver, LpSolver::Highs);
-    let plan = result.report.plan.as_ref().unwrap();
-    assert_eq!(plan.candidates, 3);
-    assert!(!matches!(
-        plan.method,
-        metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
-    ));
-    assert!((result.report.budgets[1].charge - 1.).abs() < 1e-8);
-    assert!(matches!(result.status, SolveStatus::Solved { cost, .. } if (cost - 4.).abs() < 1e-8));
+    for mode in [PlanMode::Physical, PlanMode::Optimized] {
+        let mut rt = runtime(&doc);
+        mode.install(&mut rt);
+        let result = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+        assert_eq!(result.report.solver, LpSolver::Highs);
+        let plan = result.report.plan.as_ref().unwrap();
+        assert_eq!((plan.candidates, plan.candidates_used), (3, 2));
+        assert_eq!(plan.model.columns.total, 5);
+        assert_eq!(
+            matches!(
+                plan.method,
+                metatorio_runtime::solve::PlanMethod::ColumnGeneration {
+                    added_columns: 1,
+                    ..
+                }
+            ),
+            mode == PlanMode::Optimized
+        );
+        for checked in [
+            result,
+            rt.solve_factory(ProjectId(1), FactoryId(2)).unwrap(),
+        ] {
+            assert!((checked.report.budgets[1].charge - 1.).abs() < 1e-8);
+            assert!(
+                matches!(checked.status, SolveStatus::Solved { cost, .. } if (cost - 4.).abs() < 1e-8)
+            );
+        }
+    }
+}
+
+#[test]
+fn two_sided_soft_requirement_prices_delayed_work_in_physical_units() {
+    column_generation_session(|| {
+        // A bare side machine costs 3, a slow one costs 2. At most 0.5
+        // slow machines fit within the hard ore cap, so the target of
+        // one machine is unattainable even after pricing.
+        for weight in [1.0_f64, -1., 1e-13, -1e-13] {
+            for (price, amount, expected) in [(1.5, 0., 2.5), (2.5, 0.5, 3.25)] {
+                let (store, mut doc) = side_project(weight, Some(0.5));
+                let budget = &mut doc.projects[0].factories[0].budgets[0];
+                budget.min = Some(weight);
+                budget.max = Some(weight);
+                budget.penalty = Some(price / weight.abs());
+                for mode in [PlanMode::Physical, PlanMode::Optimized] {
+                    let mut rt = Runtime::from_document(doc.clone()).unwrap();
+                    mode.install(&mut rt);
+                    rt.install_context("bench".into(), store.clone());
+                    let plan = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+                    let stats = plan.report.plan.as_ref().unwrap();
+                    assert_eq!(
+                        matches!(
+                            stats.method,
+                            metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+                        ),
+                        mode == PlanMode::Optimized,
+                        "{stats:?}"
+                    );
+                    for result in [plan, rt.solve_factory(ProjectId(1), FactoryId(2)).unwrap()] {
+                        let usage = &result.report.budgets[0];
+                        assert!((usage.value / weight - amount).abs() < 1e-8);
+                        assert!((usage.excess / weight.abs() - (1. - amount)).abs() < 1e-8);
+                        assert!((usage.charge - price * (1. - amount)).abs() < 1e-8);
+                        assert!((result.report.budgets[1].value - amount).abs() < 1e-8);
+                        assert!(
+                            matches!(result.status, SolveStatus::Solved {cost, ..} if (cost-expected).abs()<1e-8)
+                        );
+                    }
+                }
+            }
+        }
+    });
 }
 
 #[test]
@@ -497,7 +559,16 @@ fn a_free_purchase_can_satisfy_the_entire_plan_but_cannot_escape_a_supply_budget
             name: "water-credit".into(),
         };
         let site = LocatedDualVar::new(Location::planet("nauvis"), key.clone());
-        for cap in [None, Some(3.), Some(2.)] {
+        for (cap, penalty) in [
+            (None, None),
+            (Some(3.), None),
+            (Some(2.), None),
+            (Some(2.), Some(2.)),
+            (Some(2.), Some(1e-9)),
+        ] {
+            // A very small charge needs objective scaling across the full
+            // model. It cannot be dropped merely because the source is free.
+            let needs_scaling = penalty == Some(1e-9);
             let budgets = |location| {
                 cap.map(|max| Budget {
                     metric: Indicator::Supply(Resource {
@@ -506,7 +577,7 @@ fn a_free_purchase_can_satisfy_the_entire_plan_but_cannot_escape_a_supply_budget
                     }),
                     min: None,
                     max: Some(max),
-                    penalty: None,
+                    penalty,
                 })
                 .into_iter()
                 .collect::<Vec<_>>()
@@ -528,23 +599,43 @@ fn a_free_purchase_can_satisfy_the_entire_plan_but_cannot_escape_a_supply_budget
                 rt.install_context("bench".into(), store.clone());
                 let local = rt.auto_plan(ProjectId(1), FactoryId(2));
                 let located = rt.auto_plan_universe(ProjectId(1), UniverseId(5));
-                if cap == Some(2.) {
+                if cap == Some(2.) && penalty.is_none() {
                     assert!(local.is_err() && located.is_err(), "{local:?} {located:?}");
                     assert_eq!(rt.state().revision(), 0);
                     continue;
                 }
                 let local = local.unwrap();
                 let located = located.unwrap();
+                let expected = penalty.unwrap_or(0.);
                 assert!(
-                    matches!(local.status,SolveStatus::Solved{cost,ref mechanics,..} if cost==0. && mechanics.is_empty())
+                    matches!(local.status,SolveStatus::Solved{cost,ref mechanics,..} if cost==expected && mechanics.is_empty())
                 );
                 assert!(
-                    matches!(located.status,UniverseSolveStatus::Solved{cost,ref mechanics,..} if cost==0. && mechanics.is_empty())
+                    matches!(located.status,UniverseSolveStatus::Solved{cost,ref mechanics,..} if cost==expected && mechanics.is_empty())
                 );
                 for report in [&local.report, &located.report] {
-                    assert_eq!(report.plan.as_ref().unwrap().candidates_used, 0);
+                    let plan = report.plan.as_ref().unwrap();
+                    assert_eq!(plan.candidates_used, 0);
                     if cap.is_some() {
                         assert_eq!(report.budgets[0].value, 3.);
+                        assert_eq!(report.budgets[0].charge, expected);
+                    }
+                    if penalty.is_some() {
+                        assert_eq!(
+                            matches!(
+                                plan.method,
+                                metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+                            ),
+                            mode == PlanMode::Optimized && !needs_scaling
+                        );
+                        assert_eq!(
+                            report
+                                .planning_notices
+                                .iter()
+                                .filter(|note| note.contains("缩放"))
+                                .count(),
+                            usize::from(mode == PlanMode::Optimized && needs_scaling)
+                        );
                     }
                 }
             }

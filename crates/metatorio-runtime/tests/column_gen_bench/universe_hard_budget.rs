@@ -252,8 +252,9 @@ fn installed(store: &PrototypeStore, doc: &AppDocument) -> Runtime {
     rt
 }
 
-fn check_side(weight: f64, cap: Option<f64>, needs_ore: bool) {
-    let (store, doc) = located_side(weight, cap, needs_ore);
+fn check_side(weight: f64, cap: Option<f64>, needs_ore: bool, price: Option<f64>) {
+    let (store, mut doc) = located_side(weight, cap, needs_ore);
+    doc.projects[0].universes[0].budgets[0].penalty = price.map(|p| p / weight.abs());
     let expected = if needs_ore { 3. } else { 2. };
     let run = |mode: PlanMode| {
         let mut rt = installed(&store, &doc);
@@ -264,6 +265,14 @@ fn check_side(weight: f64, cap: Option<f64>, needs_ore: bool) {
             "{plan:?}"
         );
         near(plan.report.budgets[0].value / weight, 1.);
+        near(plan.report.budgets[0].charge, 0.);
+        assert_eq!(
+            matches!(
+                plan.report.plan.as_ref().unwrap().method,
+                metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+            ),
+            mode == PlanMode::Optimized
+        );
         if cap.is_some() {
             near(plan.report.budgets[1].value, 1.);
         }
@@ -299,7 +308,7 @@ fn located_credits_and_debits_price_delayed_work_in_both_phases() {
     column_generation_session(|| {
         for weight in [1., -1., 1e-13, -1e9] {
             for cap in [Some(1.5), None] {
-                check_side(weight, cap, true);
+                check_side(weight, cap, true, None);
             }
         }
     });
@@ -309,7 +318,53 @@ fn located_credits_and_debits_price_delayed_work_in_both_phases() {
 fn a_budget_can_price_a_planet_with_no_nonzero_material_duals() {
     // No input, surplus output and no demand at this site. One machine
     // must run. Slowing it saves 1 in item flow charges (3 -> 2).
-    column_generation_session(|| check_side(1., None, false));
+    column_generation_session(|| check_side(1., None, false, None));
+}
+
+#[test]
+fn a_soft_limit_alone_can_price_a_planet_without_material_duals() {
+    // Buying the target in space is free. Paying the entire penalty of
+    // 2.5 on Nauvis beats the bare recipe (3) but not the slow setup (2).
+    column_generation_session(|| {
+        for weight in [1., -1., 1e-13, -1e-13] {
+            check_side(weight, None, false, Some(2.5));
+        }
+    });
+}
+
+#[test]
+fn a_soft_import_cap_changes_the_route_without_relaxing_press_capacity() {
+    column_generation_session(|| {
+        let (store, mut doc) = fixture();
+        doc.projects[0].universes[0].budgets[1].penalty = Some(0.5);
+        // Same x <= 4 and cost 33 - x + z as the hard case above.
+        // Adding 0.5 * max(0,5 - x - z) makes x=4,z=0 uniquely optimal.
+        // Local ore now beats shipping ore, but the gear route is required.
+        for mode in [PlanMode::Physical, PlanMode::Optimized] {
+            let mut rt = installed(&store, &doc);
+            mode.install(&mut rt);
+            let plan = rt.auto_plan_universe(P, U).unwrap();
+            let stats = plan.report.plan.as_ref().unwrap();
+            assert_eq!(
+                matches!(
+                    stats.method,
+                    metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+                ),
+                mode == PlanMode::Optimized,
+                "{stats:?}"
+            );
+            assert_eq!(stats.candidates_used, 4);
+            for result in [plan, rt.solve_universe(P, U).unwrap()] {
+                near(result.report.budgets[0].value, 5.);
+                near(result.report.budgets[1].value, 2.);
+                near(result.report.budgets[1].charge, 0.5);
+                let UniverseSolveStatus::Solved { cost, .. } = result.status else {
+                    panic!("{result:?}")
+                };
+                near(cost, 29.5);
+            }
+        }
+    });
 }
 
 #[test]
@@ -378,7 +433,7 @@ fn strict_sink_verification_cannot_replace_a_required_drop_with_a_free_local_sou
 }
 
 #[test]
-fn a_soft_cap_or_tiny_deferred_price_uses_the_complete_objective() {
+fn a_soft_cap_keeps_pricing_but_tiny_deferred_prices_require_the_full_objective() {
     column_generation_session(|| {
         for soft in [false, true] {
             let (store, mut doc) = located_side(1., Some(if soft { 0.5 } else { 1.5 }), true);
@@ -396,14 +451,20 @@ fn a_soft_cap_or_tiny_deferred_price_uses_the_complete_objective() {
                 .unwrap()
                 .resolve()
                 .unwrap();
-            let rejected = solve_universe_autoplan_column_gen(&basis, |_, _| {
-                panic!("must reject before solving (soft={soft})")
-            })
-            .unwrap_err();
-            assert!(
-                rejected.0.contains(if soft { "预算" } else { "缩放" }),
-                "{rejected:?}"
-            );
+            let priced = if soft {
+                let (_, cost, stats) =
+                    solve_universe_autoplan_column_gen(&basis, |_, _| {}).unwrap();
+                near(cost, 4.);
+                assert!(stats.added_columns > 0, "{stats:?}");
+                Some(stats.candidate_cols)
+            } else {
+                let rejected = solve_universe_autoplan_column_gen(&basis, |_, _| {
+                    panic!("must reject before solving")
+                })
+                .unwrap_err();
+                assert!(rejected.0.contains("缩放"), "{rejected:?}");
+                None
+            };
 
             let run = |mode: PlanMode| {
                 let mut rt = installed(&store, &doc);
@@ -415,6 +476,13 @@ fn a_soft_cap_or_tiny_deferred_price_uses_the_complete_objective() {
                 near(cost, if soft { 4. } else { 3. });
                 near(plan.report.budgets[1].value, 1.);
                 near(plan.report.budgets[1].charge, if soft { 1. } else { 0. });
+                assert_eq!(
+                    matches!(
+                        plan.report.plan.as_ref().unwrap().method,
+                        metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+                    ),
+                    soft && mode == PlanMode::Optimized
+                );
                 let reason = if soft { "预算" } else { "缩放" };
                 assert_eq!(
                     plan.report
@@ -428,7 +496,8 @@ fn a_soft_cap_or_tiny_deferred_price_uses_the_complete_objective() {
                 );
                 plan.report.plan.as_ref().unwrap().candidates
             };
-            assert_eq!(run(PlanMode::Physical), run(PlanMode::Optimized));
+            let full = run(PlanMode::Physical);
+            assert_eq!(run(PlanMode::Optimized), priced.unwrap_or(full));
         }
     });
 }

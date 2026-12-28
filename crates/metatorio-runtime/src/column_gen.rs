@@ -432,7 +432,7 @@ fn pricing_host(source: PlanSource<'_>) -> Result<&metatorio_games::Games, &'sta
     Ok(&snapshot.games)
 }
 
-/// Some requests (e.g. soft budgets) require the complete model by
+/// Some requests (e.g. power budgets) require the complete model by
 /// construction. This is a normal choice, reported in PlanMethod.
 pub(crate) fn selected<'a>(
     source: PlanSource<'a>,

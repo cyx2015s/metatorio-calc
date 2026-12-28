@@ -35,6 +35,20 @@ pub fn metric_scale(coefficients: impl IntoIterator<Item = f64>) -> f64 {
     scale_up(min, max)
 }
 
+/// Price per unit of excess on a row multiplied by [`metric_scale`].
+/// Both a closed study and delayed columns keep a unit slack coefficient,
+/// so the slack is `scale` times the physical excess. Never lose a charge
+/// when changing units, including by underflow to zero.
+pub fn metric_penalty(penalty: Option<f64>, scale: f64) -> Result<Option<f64>, Error> {
+    let price = penalty.map(|p| p / scale);
+    if !scale.is_finite() || scale <= 0. || price.is_some_and(|p| !p.is_finite() || p <= 0.) {
+        return Err(Error::Other(
+            "excess penalty must be finite and positive in metric units",
+        ));
+    }
+    Ok(price)
+}
+
 impl Metric {
     /// A point from an earlier solve may predate a new penalty column.
     /// Do not read a missing column as zero, even within the same study.
@@ -337,11 +351,9 @@ impl Study {
             ));
         }
         let value = bound.rhs() * metric.scale;
-        let penalty = penalty.map(|p| p / metric.scale);
-        if !value.is_finite() || penalty.is_some_and(|p| !p.is_finite() || p <= 0.) {
-            return Err(Error::Other(
-                "limit must be finite and excess penalty finite and positive",
-            ));
+        let penalty = metric_penalty(penalty, metric.scale)?;
+        if !value.is_finite() {
+            return Err(Error::Other("limit must be finite"));
         }
         let sign = if matches!(bound, Row::AtLeast(_)) {
             -1.0

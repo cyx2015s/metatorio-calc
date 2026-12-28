@@ -130,7 +130,7 @@ impl Round<'_> {
 
     /// Run a third-party score or bound over legal compact loadouts before
     /// expanding them. Only accepted proposals are priced against the real
-    /// column, including its current phase and any hard budgets. If no
+    /// column, including its current phase and any hard or soft limits. If no
     /// improvement is admitted, follow up with a complete scan of every
     /// partially searched family before returning [Decision::NoImprovement].
     pub fn probe<'a>(

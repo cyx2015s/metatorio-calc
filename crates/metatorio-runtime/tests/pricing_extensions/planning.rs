@@ -396,54 +396,91 @@ fn an_imported_unavailable_backend_cannot_pass_as_a_trivial_solution() {
 }
 
 #[test]
-fn soft_budgets_choose_the_full_model_but_explicit_pricing_must_refuse() {
-    let mut rt = fixture(custom(Arc::new(First::default())), false, false);
-    for target in [F.into(), U.into()] {
-        rt.dispatch(AppMessage::Edit {
-            project: P,
-            target,
-            action: ScopeAction::SetBudgets(BudgetEdit {
-                expected: None,
-                budgets: vec![Budget {
-                    metric: Indicator::Machines,
-                    min: None,
-                    max: Some(3.),
-                    penalty: Some(2.),
-                }],
-            }),
-        })
-        .unwrap();
-    }
-    rejected_before_master(&rt, "软预算");
-    for mode in [PlanMode::Physical, PlanMode::Optimized] {
-        mode.install(&mut rt);
-        for report in [
-            rt.solve_snapshot_inputs(P, F)
-                .unwrap()
-                .plan(|_| {})
-                .unwrap()
-                .1,
-            rt.universe_snapshot_inputs(P, U)
-                .unwrap()
-                .plan(|_| {})
-                .unwrap()
-                .1,
-        ] {
-            // Four compact machines + 2 per machine above three.
-            assert_eq!(report.plan.objective, 6.);
-            assert!(!matches!(
-                report.plan.method,
-                solve::PlanMethod::ColumnGeneration { .. }
-            ));
-            assert_eq!(
-                report
-                    .planning_notices
-                    .iter()
-                    .filter(|n| n.contains("预算"))
-                    .count(),
-                0,
-                "{report:?}"
-            );
+fn soft_machine_caps_use_the_selected_pricer_but_total_cost_still_needs_the_full_model() {
+    let provider = Arc::new(First::default());
+    let mut rt = fixture(custom(provider.clone()), false, false);
+    let install = |rt: &mut Runtime, budgets: Vec<Budget>| {
+        for target in [F.into(), U.into()] {
+            rt.dispatch(AppMessage::Edit {
+                project: P,
+                target,
+                action: ScopeAction::SetBudgets(BudgetEdit {
+                    expected: None,
+                    budgets: budgets.clone(),
+                }),
+            })
+            .unwrap();
         }
-    }
+    };
+    let soft = Budget {
+        metric: Indicator::Machines,
+        min: None,
+        max: Some(3.),
+        penalty: Some(2.),
+    };
+    install(&mut rt, vec![soft.clone()]);
+    let f = rt.solve_snapshot_inputs(P, F).unwrap();
+    let u = rt.universe_snapshot_inputs(P, U).unwrap();
+    let (_, cost, stats) = solve_autoplan_column_gen(&f, |_, _| {}).unwrap();
+    assert_eq!(cost, 6.);
+    assert!(stats.added_columns > 0 && provider.cost.load(Ordering::SeqCst) > 0);
+    let before = provider.cost.load(Ordering::SeqCst);
+    let (_, cost, stats) = solve_universe_autoplan_column_gen(&u, |_, _| {}).unwrap();
+    assert_eq!(cost, 6.);
+    assert!(stats.added_columns > 0 && provider.cost.load(Ordering::SeqCst) > before);
+
+    let check = |rt: &mut Runtime, eligible: bool| {
+        for mode in [PlanMode::Physical, PlanMode::Optimized] {
+            mode.install(rt);
+            for report in [
+                rt.solve_snapshot_inputs(P, F)
+                    .unwrap()
+                    .plan(|_| {})
+                    .unwrap()
+                    .1,
+                rt.universe_snapshot_inputs(P, U)
+                    .unwrap()
+                    .plan(|_| {})
+                    .unwrap()
+                    .1,
+            ] {
+                // Four compact machines + 2 per machine above three.
+                assert_eq!(report.plan.objective, 6.);
+                assert_eq!(
+                    matches!(
+                        report.plan.method,
+                        solve::PlanMethod::ColumnGeneration { .. }
+                    ),
+                    eligible && mode == PlanMode::Optimized,
+                    "{report:?}"
+                );
+                assert_eq!(
+                    report
+                        .planning_notices
+                        .iter()
+                        .filter(|n| n.contains("预算"))
+                        .count(),
+                    0,
+                    "{report:?}"
+                );
+            }
+        }
+    };
+    check(&mut rt, true);
+    // A total-cost cap includes the paid excess itself, unlike a machine
+    // count. Neither explicit call may silently substitute another model.
+    install(
+        &mut rt,
+        vec![
+            soft,
+            Budget {
+                metric: Indicator::Cost,
+                min: None,
+                max: Some(6.),
+                penalty: None,
+            },
+        ],
+    );
+    rejected_before_master(&rt, "成本");
+    check(&mut rt, false);
 }

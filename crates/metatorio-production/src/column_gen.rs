@@ -17,6 +17,9 @@ use metatorio_solver::{AIndexMap, AIndexSet, CompensatedSum, IndexKey, Sparse as
 pub struct SideRow<I: IndexKey, F: IndexKey> {
     pub min: Option<f64>,
     pub max: Option<f64>,
+    /// Positive cost per unit outside this interval, or `None` for a hard
+    /// limit. Measured in the units of the supplied bounds and coefficients.
+    pub penalty: Option<f64>,
     pub activities: Flow<F>,
     pub supplies: Flow<I>,
 }
@@ -26,7 +29,7 @@ fn representable(value: f64) -> bool {
 }
 
 // Support verification happens against the reconstructed production plan.
-// Keep an independent, unscaled residual check on hard limits here as well.
+// Check all independent limits in the adapter's units, including paid excess.
 const BALANCE: RowOptions = RowOptions {
     unit: 1.,
     audit: false,
@@ -51,7 +54,7 @@ where
         /// Signed prices in the declaration order of independent constraints.
         side_duals: Vec<f64>,
         num_cols: usize,
-        /// All nonzero primal columns, including external supplies and sinks.
+        /// Nonzero model columns, including transactions and paid excess.
         nonzero_cols: usize,
         num_rows: usize,
     },
@@ -97,7 +100,7 @@ where
     item_to_row: AIndexMap<I, RowId>,
     target_rows: Vec<RowId>,
     side_rows: Vec<MasterLimit>,
-    /// 来源、汇列在前，机制流列按加入顺序紧随其后。
+    /// 超额、来源和汇列在前，机制流列按加入顺序紧随其后。
     flow_ids: AIndexSet<F>,
 }
 
@@ -192,6 +195,7 @@ where
                 limit.max.unwrap_or(f64::INFINITY),
             );
             if (limit.min.is_none() && limit.max.is_none())
+                || limit.penalty.is_some_and(|p| !p.is_finite() || p <= 0.)
                 || limit
                     .min
                     .into_iter()
@@ -216,7 +220,8 @@ where
                     .activities
                     .values()
                     .chain(limit.supplies.values())
-                    .copied(),
+                    .copied()
+                    .chain(limit.penalty.map(|_| 1.)),
             );
             let row = problem.add_row_with(
                 bounds,
@@ -226,6 +231,18 @@ where
                     retain_relief: true,
                 },
             )?;
+            if let Some(price) = limit.penalty {
+                // lo <= activity + shortfall - excess <= hi. At positive
+                // prices the two nonnegative variables never need to coexist.
+                // They are ordinary columns (free in Phase I), so they bound
+                // the signed row price without owning production IDs.
+                if limit.min.is_some() {
+                    problem.add_column(Bounds::NONNEGATIVE, price, [(row, 1.)])?;
+                }
+                if limit.max.is_some() {
+                    problem.add_column(Bounds::NONNEGATIVE, price, [(row, -1.)])?;
+                }
+            }
             side_rows.push(MasterLimit { row, unit });
         }
         let mut master = Self {
@@ -392,7 +409,7 @@ where
         self.problem.num_cols()
     }
 
-    /// Admitted production columns in master order, excluding supplies and sinks.
+    /// Admitted production columns only, excluding transactions and paid excess.
     pub fn flow_ids(&self) -> impl ExactSizeIterator<Item = &F> {
         self.flow_ids.iter()
     }
@@ -636,6 +653,7 @@ mod tests {
                     let row = SideRow {
                         min: (sign > 0.).then_some(rhs),
                         max: (sign < 0.).then_some(-rhs),
+                        penalty: None,
                         activities,
                         supplies: Flow::default(),
                     };
@@ -700,12 +718,14 @@ mod tests {
             SideRow {
                 min: Some(1.),
                 max: None,
+                penalty: None,
                 activities: Flow::from_iter([("fast", 1.)]),
                 supplies: Flow::default(),
             },
             SideRow {
                 min: None,
                 max: Some(1.5),
+                penalty: None,
                 activities: Flow::default(),
                 supplies: Flow::from_iter([("ore", 1.)]),
             },
@@ -749,6 +769,80 @@ mod tests {
     }
 
     #[test]
+    fn soft_intervals_cap_signed_prices_without_creating_production_ids() {
+        let data = BalanceModel::new_simple(
+            Flow::from_iter([("main", 1.)]),
+            AIndexMap::from_iter([(7, (Flow::from_iter([("main", 1.)]), 1.))]),
+        )
+        .with_strict_source(true);
+        for sign in [1., -1.] {
+            let row = SideRow {
+                min: Some(sign),
+                max: Some(sign),
+                penalty: Some(3.),
+                activities: Flow::default(),
+                supplies: Flow::default(),
+            };
+            let mut master = HighsColumnGenMaster::from_seed_with_side_rows(&data, &[row]).unwrap();
+            master.use_compact_phase_one();
+            let repair = master.solve_phase1().unwrap();
+            assert_eq!(repair.artificial_sum, 0.);
+            assert_eq!(repair.side_duals, [0.]);
+            let MasterSolveState::Optimal {
+                cost,
+                primal_flows,
+                side_duals,
+                num_cols,
+                nonzero_cols,
+                ..
+            } = master.solve_phase2_sparse().unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!((cost, num_cols, nonzero_cols), (4., 3, 2));
+            assert_eq!(side_duals, [sign * 3.]);
+            assert_eq!(primal_flows, Flow::from_iter([(7, 1.)]));
+
+            // No material prices help this delayed column. Its reduced cost
+            // is 2 - sign*(sign*3) = -1, for both directions of violation.
+            master
+                .add_flow_with_side_rows(93, Flow::default(), 2., &[sign])
+                .unwrap();
+            let MasterSolveState::Optimal {
+                cost,
+                primal_flows,
+                side_duals,
+                num_cols,
+                nonzero_cols,
+                ..
+            } = master.solve_phase2_sparse().unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!((cost, num_cols, nonzero_cols), (3., 4, 2));
+            assert_eq!(side_duals, [sign * 2.]);
+            assert_eq!(primal_flows, Flow::from_iter([(7, 1.), (93, 1.)]));
+            assert!(master.flow_ids().copied().eq([7, 93]));
+        }
+    }
+
+    #[test]
+    fn soft_side_rows_require_finite_positive_prices() {
+        let data = BalanceModel::new_simple(Flow::<usize>::default(), AIndexMap::default())
+            .with_strict_source(true);
+        for price in [0., -1., f64::NAN, f64::INFINITY] {
+            let row = SideRow {
+                min: None,
+                max: Some(1.),
+                penalty: Some(price),
+                activities: Flow::<usize>::default(),
+                supplies: Flow::default(),
+            };
+            assert!(HighsColumnGenMaster::from_seed_with_side_rows(&data, &[row]).is_err());
+        }
+    }
+
+    #[test]
     fn a_rescaled_budget_keeps_both_phase_prices_in_requested_units() {
         let required = 2f64.powi(34);
         let seed = BalanceModel::new_simple(
@@ -759,6 +853,7 @@ mod tests {
         let rows = [SideRow {
             min: Some(required),
             max: None,
+            penalty: None,
             activities: Flow::default(),
             supplies: Flow::default(),
         }];
@@ -804,6 +899,7 @@ mod tests {
         let rows = [SideRow {
             min: None,
             max: Some(-2.),
+            penalty: None,
             activities: Flow::default(),
             supplies: Flow::default(),
         }];

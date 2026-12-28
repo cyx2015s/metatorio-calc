@@ -149,6 +149,7 @@ fn a_positive_repair_price_on_a_capped_purchase_is_not_a_missing_supply() {
     let row = SideRow {
         min: None,
         max: Some(1.),
+        penalty: None,
         supplies: [("T", 2.)].into_iter().collect(),
         activities: Default::default(),
     };
@@ -361,12 +362,14 @@ fn independent_hard_budgets_count_purchases_once_even_when_surplus_is_sold() {
     let row = SideRow {
         min: Some(2.),
         max: Some(3.),
+        penalty: None,
         supplies: [("feed", 1.)].into_iter().collect(),
         activities: Default::default(),
     };
     let required = SideRow {
         min: Some(0.25),
         max: None,
+        penalty: None,
         supplies: Default::default(),
         activities: Default::default(),
     };
