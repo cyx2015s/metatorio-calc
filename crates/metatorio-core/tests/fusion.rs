@@ -27,7 +27,7 @@ fn reactor(neighbours: Option<u8>) -> Mechanic {
 fn generator(temperature: i32) -> Mechanic {
     Mechanic::FusionGenerator(FusionGeneratorMechanic {
         generator: id("g"),
-        temperature: Some(temperature),
+        temperature: Some(temperature.into()),
     })
 }
 fn game() -> GameState {
@@ -44,7 +44,7 @@ fn run(dump: Value, m: &Mechanic, game: &GameState) -> Expansion<usize> {
 fn fluid(name: &str, t: i32) -> DualVar {
     DualVar::Fluid {
         name: name.into(),
-        temperature: [t, t],
+        temperature: [t.into(); 2],
     }
 }
 fn amount(e: &Expansion<usize>, key: DualVar) -> f64 {
@@ -188,11 +188,33 @@ fn nuclear_and_fusion_share_estimate_policy_and_legacy_explicit_values() {
 fn temperature_tables_include_neighbour_outputs_and_project_overrides() {
     let store = PrototypeStore::load(&dump()).unwrap();
     for t in [1000000, 2000000, 3000000, 4000000] {
-        assert!(store.fluid_temperatures()["plasma"].contains(&t));
+        assert!(store.fluid_temperatures()["plasma"].contains(&t.into()));
     }
     let table = store.fluid_temperatures_with_reactors(&[("r".into(), 7)].into());
-    assert!(table["plasma"].contains(&8000000));
-    assert!(!store.fluid_temperatures()["plasma"].contains(&8000000));
+    assert!(table["plasma"].contains(&8000000.into()));
+    assert!(!store.fluid_temperatures()["plasma"].contains(&8000000.into()));
+}
+
+#[test]
+fn fractional_output_matches_the_fusion_table_and_generator_inlet() {
+    let mut d = dump();
+    d["fusion-reactor"]["r"]["target_temperature"] = json!(1_000_000.125);
+    let store = PrototypeStore::load(&d).unwrap();
+    let game = game();
+    let ctx = Context::new(&store, &game);
+    let t = Temperature::new(2_000_000.25).unwrap();
+    assert!(store.fluid_temperatures()["plasma"].contains(&t));
+    let key = DualVar::Fluid {
+        name: "plasma".into(),
+        temperature: t.point(),
+    };
+    let generator = Mechanic::FusionGenerator(FusionGeneratorMechanic {
+        generator: id("g"),
+        temperature: Some(t),
+    });
+    let rows = expand([(0, &reactor(Some(1))), (1, &generator)], &ctx);
+    assert_eq!(rows.variables[0].flow[&key], 4.);
+    assert!(rows.variables[1].flow[&key] < 0.);
 }
 
 #[test]
@@ -217,7 +239,7 @@ fn vanilla_asset_fusion_flows_match_documented_rates() {
     close(amount(&e, DualVar::Electricity), -10e6);
     let g = Mechanic::FusionGenerator(FusionGeneratorMechanic {
         generator: id("fusion-generator"),
-        temperature: Some(4000000),
+        temperature: Some(4000000.into()),
     });
     let e = run(value, &g, &GameState::default());
     close(amount(&e, fluid("fusion-plasma", 4000000)), -0.5);

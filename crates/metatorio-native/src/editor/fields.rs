@@ -3,7 +3,7 @@
 use super::{ACCENT, WARN};
 use crate::project::{Content, Row, RowText, Rows, Scope};
 use egui::{ComboBox, RichText, TextEdit, Ui};
-use metatorio_core::{IdWithQuality, mechanic::MechanicComponents};
+use metatorio_core::{IdWithQuality, Temperature, mechanic::MechanicComponents};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     AppMessage, EditGuard, MechanicAction, MechanicId, ModuleAction, TemperatureEdit,
@@ -14,13 +14,13 @@ mod fuel;
 mod production;
 use fuel::FuelDraft;
 
-struct Temperature {
+struct TemperatureField {
     kind: TemperatureEdit,
     original: String,
     text: String,
 }
 
-impl Temperature {
+impl TemperatureField {
     fn new(kind: TemperatureEdit) -> Self {
         use TemperatureEdit::*;
         let original = match kind {
@@ -48,26 +48,15 @@ impl Temperature {
     fn parse(&self) -> Result<TemperatureEdit, &'static str> {
         use TemperatureEdit::*;
         let s = self.text.trim();
-        let integer = || {
-            (!s.is_empty())
-                .then(|| s.parse::<i32>())
-                .transpose()
-                .map_err(|_| "流体温度需要整数")
-        };
+        let value = (!s.is_empty())
+            .then(|| s.parse::<Temperature>())
+            .transpose()
+            .map_err(|_| "请输入可表示的有限温度，或留空恢复默认。")?;
         Ok(match self.kind {
-            Input(_) => Input(integer()?),
-            Output(_) => Output(integer()?),
-            Fuel(_) => Fuel(integer()?),
-            Heat(_) => Heat(if s.is_empty() {
-                None
-            } else {
-                Some(
-                    s.parse::<f64>()
-                        .ok()
-                        .filter(|v| v.is_finite())
-                        .ok_or("热源温度需要有限数值")?,
-                )
-            }),
+            Input(_) => Input(value),
+            Output(_) => Output(value),
+            Fuel(_) => Fuel(value),
+            Heat(_) => Heat(value.map(Temperature::degrees)),
         })
     }
 }
@@ -202,7 +191,7 @@ pub(super) struct Draft {
     pub scope: Scope,
     pub id: MechanicId,
     pub base: EditGuard,
-    fields: Vec<Temperature>,
+    fields: Vec<TemperatureField>,
     heat_min: Option<f64>,
     slots: Option<Slots>,
     fuel: Option<FuelDraft>,
@@ -231,17 +220,17 @@ impl Draft {
             // the same capability check as the reducer, including fuel mode.
             let supported = m.temperature_fields(store);
             if let Some(v) = supported.input {
-                fields.push(Temperature::new(TemperatureEdit::Input(*v)))
+                fields.push(TemperatureField::new(TemperatureEdit::Input(*v)))
             }
             if let Some(v) = supported.output {
-                fields.push(Temperature::new(TemperatureEdit::Output(*v)))
+                fields.push(TemperatureField::new(TemperatureEdit::Output(*v)))
             }
             if let Some(v) = supported.fuel {
-                fields.push(Temperature::new(TemperatureEdit::Fuel(*v)))
+                fields.push(TemperatureField::new(TemperatureEdit::Fuel(*v)))
             }
             if let Some((v, min)) = supported.heat {
                 heat_min = Some(min);
-                fields.push(Temperature::new(TemperatureEdit::Heat(*v)));
+                fields.push(TemperatureField::new(TemperatureEdit::Heat(*v)));
             }
             slots = Slots::read(store, m);
             fuel = FuelDraft::read(store, m, supported.fuel.is_some());
@@ -304,33 +293,36 @@ impl Draft {
         let busy = module_pending || fuel_pending;
         for (i, field) in self.fields.iter_mut().enumerate() {
             ui.add_enabled_ui(!busy && pending.is_none_or(|j| i == j), |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(field.label());
-                    let input = ui.add(
-                        TextEdit::singleline(&mut field.text)
-                            .id_salt(i)
-                            .hint_text("默认")
-                            .desired_width(86.),
-                    );
-                    let active = field.text != field.original;
-                    // Disabling a field can also surrender focus. A key sent
-                    // to the modal or a newer row must not apply this draft.
-                    let enter = input.enabled()
-                        && input.lost_focus()
-                        && ui.memory(|m| m.allows_interaction(input.layer_id))
-                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    let edit = field.parse();
-                    let clicked = ui
-                        .add_enabled(active && edit.is_ok(), egui::Button::new("应用"))
-                        .clicked();
-                    if active
-                        && (clicked || enter)
-                        && let Ok(value) = edit
-                    {
-                        action = Some(MechanicAction::SetTemperature(value));
-                    }
-                });
-                if let Err(e) = field.parse() {
+                let edit = ui
+                    .horizontal(|ui| {
+                        ui.label(field.label());
+                        let input = ui.add(
+                            TextEdit::singleline(&mut field.text)
+                                .id_salt(i)
+                                .hint_text("默认")
+                                .desired_width(86.),
+                        );
+                        let active = field.text != field.original;
+                        // Disabling a field can also surrender focus. A key sent
+                        // to the modal or a newer row must not apply this draft.
+                        let enter = input.enabled()
+                            && input.lost_focus()
+                            && ui.memory(|m| m.allows_interaction(input.layer_id))
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let edit = field.parse();
+                        let clicked = ui
+                            .add_enabled(active && edit.is_ok(), egui::Button::new("应用"))
+                            .clicked();
+                        if active
+                            && (clicked || enter)
+                            && let Ok(value) = edit
+                        {
+                            action = Some(MechanicAction::SetTemperature(value));
+                        }
+                        edit
+                    })
+                    .inner;
+                if let Err(e) = edit {
                     ui.colored_label(WARN, e);
                 }
                 if let TemperatureEdit::Heat(_) = field.kind

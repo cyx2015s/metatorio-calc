@@ -38,5 +38,8 @@ pub(crate) mod generated_components {
     include!(concat!(env!("OUT_DIR"), "/generated.rs"));
 }
 
+mod temperature;
+
 pub use generated_components::*;
+pub use temperature::Temperature;
 pub use types::{Color, EnergyAmount, MapPosition};

@@ -258,9 +258,9 @@ async function checkFluidFuel(browser, url) {
     await waitFor(() => page.evaluate(id => window.__layoutDocument.projects[0].factories[0].mechanics[id-1].mechanic.fuel?.fluid === 'steam', id));
     if (await settings(id).getAttribute('aria-expanded') !== 'true') await settings(id).click();
     await page.getByText('请输入高于流体默认温度的值，默认温度无法供热。').waitFor();
-    await fuel.fill('215');
+    await fuel.fill('215.125');
     await fuel.press('Tab');
-    await waitFor(() => page.evaluate(id => window.__layoutDocument.projects[0].factories[0].mechanics[id-1].mechanic.fuel.temperature === 215, id));
+    await waitFor(() => page.evaluate(id => window.__layoutDocument.projects[0].factories[0].mechanics[id-1].mechanic.fuel.temperature === 215.125, id));
     if (id === 1) {
       await page.getByRole('button',{name:'蒸汽', exact:true}).click();
       await picker.waitFor();
@@ -269,20 +269,24 @@ async function checkFluidFuel(browser, url) {
       await steam.click();
       await steam.click();
       await picker.waitFor({state:'detached'});
-      assert.equal(await page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics[0].mechanic.fuel.temperature), 215);
+      assert.equal(await page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics[0].mechanic.fuel.temperature), 215.125);
     }
     await page.keyboard.press('Escape');
     await fuel.waitFor({state:'detached'});
   }
   await settings(3).click();
   await page.getByRole('button',{name:'恢复自动', exact:true}).waitFor();
-  assert.equal(await fuel.count(), 0, 'burns_fluid ignores temperature');
-  const retained = page.getByText('保留的温度 91 ℃ 未用于当前燃料。');
-  await retained.waitFor();
-  await page.getByRole('button',{name:'清除温度'}).click();
-  await retained.waitFor({state:'detached'});
-  assert.deepEqual(await page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics[2].mechanic.fuel),
-    {kind:'fluid', fluid:'water'}, 'clearing a dormant temperature must not clear the explicit fuel');
+  await fuel.waitFor();
+  assert.equal(await fuel.inputValue(), '91');
+  const stored = () => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics[2].mechanic.fuel);
+  await fuel.fill('91.75');
+  await fuel.press('Tab');
+  await waitFor(async () => (await stored()).temperature === 91.75);
+  await fuel.fill('');
+  await fuel.press('Tab');
+  await waitFor(async () => (await stored()).temperature == null);
+  assert.deepEqual(await stored(), {kind:'fluid', fluid:'water', temperature:null},
+    'clearing the temperature must not clear the explicit fuel');
   assert.deepEqual(errors, []);
   await page.close();
 }
@@ -463,27 +467,34 @@ async function run() {
     const temperatureEdits = () => page.evaluate(() => window.__layoutCalls.filter(c =>
       c.command === 'dispatch' && c.args.message.action?.action?.mechanic?.action?.['set-temperature']).length);
     const previousEdits = await temperatureEdits();
-    for (const invalid of ['200.5', '2147483648', '1e-400', '-1e-400']) {
+    for (const invalid of ['1e-400', '-1e-400']) {
       await output.fill(invalid);
       await output.press('Tab');
       assert.equal(await output.evaluate(input=>input.validity.valid),false);
       assert.equal(await temperatureEdits(), previousEdits);
     }
-    await output.fill('200');
-    await output.press('Tab');
-    await waitFor(() => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics.find(m=>m.id===4).mechanic.output_temperature===200));
+    // No i32 range or integral step on the wire. The runtime still validates
+    // what each particular boiler supports.
+    for (const exact of [2147483648, 200, 200.5]) {
+      await output.fill(String(exact));
+      await output.press('Tab');
+      assert.equal(await output.evaluate(input => input.validity.valid), true);
+      await waitFor(() => page.evaluate(value =>
+        window.__layoutDocument.projects[0].factories[0].mechanics.find(m=>m.id===4).mechanic.output_temperature === value, exact));
+    }
     await supply.fill('5000');
     await supply.press('Tab');
     assert.equal(await supply.evaluate(input=>input.validity.valid),false);
     await supply.fill('5000.01');
     await supply.press('Tab');
     await waitFor(() => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics.find(m=>m.id===4).mechanic.heat_temperature===5000.01));
-    await boiler.getByLabel('温度', {exact:true}).fill('25');
+    await boiler.getByLabel('温度', {exact:true}).fill('-0.25');
     await boiler.getByRole('button', {name:'关闭', exact:true}).click();
-    await waitFor(() => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics.find(m=>m.id===4).mechanic.temperature===25));
+    await waitFor(() => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics.find(m=>m.id===4).mechanic.temperature===-0.25));
     await boilerRow.locator('.settings-button').click();
     assert.equal(await supply.inputValue(),'5000.01');
-    assert.equal(await output.inputValue(),'200');
+    assert.equal(await output.inputValue(),'200.5');
+    assert.equal(await boiler.getByLabel('温度', {exact:true}).inputValue(), '-0.25');
     await supply.fill('');
     await supply.press('Tab');
     await waitFor(() => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics.find(m=>m.id===4).mechanic.heat_temperature===null));

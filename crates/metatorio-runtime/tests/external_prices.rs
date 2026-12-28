@@ -238,7 +238,7 @@ fn overlapping_temperature_ranges_and_distinct_qualities_keep_independent_prices
     for temperature in [[15, 100], [100, 100], [80, 150]] {
         flows.push(DualVar::Fluid {
             name: "water".into(),
-            temperature,
+            temperature: temperature.map(Into::into),
         });
     }
     let prices = flows

@@ -83,7 +83,7 @@ fn invalid_burner_choices_cannot_change_document_history_or_revision() {
             (
                 Fuel::Fluid {
                     fluid: "steam".into(),
-                    temperature: Some(165),
+                    temperature: Some(165.into()),
                 },
                 "物品",
             ),

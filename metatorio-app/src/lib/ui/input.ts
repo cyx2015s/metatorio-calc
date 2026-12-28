@@ -1,7 +1,7 @@
 // Number inputs can report a valid zero after underflow. Only inspect the
 // significand, since a true zero may have an arbitrary nonzero exponent.
-export function underflowed(field: HTMLInputElement) {
-  return field.valueAsNumber === 0 && /[1-9]/.test(field.value.split(/[eE]/, 1)[0]);
+export function underflowed(field: HTMLInputElement, value = field.valueAsNumber) {
+  return value === 0 && /[1-9]/.test(field.value.split(/[eE]/, 1)[0]);
 }
 
 /** A snapshot can arrive after the user refocused and typed a new draft.

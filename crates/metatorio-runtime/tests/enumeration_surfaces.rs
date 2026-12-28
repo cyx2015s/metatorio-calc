@@ -520,7 +520,7 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
             action: FactoryAction::Table(TableAction::Target(TargetAction::add(
                 metatorio_core::DualVar::Fluid {
                     name: "water".into(),
-                    temperature: [15, 15],
+                    temperature: [15.into(); 2],
                 },
                 1.0,
             ))),

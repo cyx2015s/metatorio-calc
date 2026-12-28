@@ -3,6 +3,7 @@
 //! 这里仅计算一秒内的能量与污染流。机器的运行速度由调用方计算，
 //! `fulfillment` 用来表达燃料流量或热缓冲器每刻可用能量对机器速度的限制。
 
+use crate::Temperature;
 use crate::context::Context;
 use crate::dual_var::DualVar;
 use crate::prim_var::Flow;
@@ -34,7 +35,9 @@ pub struct ItemFuelSpec<'a> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FluidFuelSpec<'a> {
     pub fuel: &'a str,
-    pub temperature: f64,
+    /// Pin a physical inlet grade. Unpinned burning uses the entire inlet;
+    /// sensible heat is calculated at the fluid's default grade.
+    pub temperature: Option<Temperature>,
 }
 
 fn add(flow: &mut Flow, key: DualVar, value: f64) {
@@ -79,40 +82,25 @@ pub fn fluid_energy_carrier(
     }
 }
 
-/// Intersect an inclusive prototype interval with the temperature domain of
-/// DualVar::Fluid. Truncating either endpoint may admit an out-of-range input,
-/// including at negative temperatures. A singleton remains a singleton.
-pub fn integer_temperature_range([lo, hi]: [f64; 2]) -> Option<[i32; 2]> {
-    if !lo.is_finite() || !hi.is_finite() {
-        return None;
-    }
-    let lo = lo.ceil().max(f64::from(i32::MIN));
-    let hi = hi.floor().min(f64::from(i32::MAX));
-    (lo <= hi).then_some([lo as i32, hi as i32])
-}
-
-/// The named conversion rows use exactly the same integer temperature
-/// domain as a physical inlet. A fuel can be burnt at its default grade.
-pub fn fluid_fuel_grades(fluid: &FluidComponent) -> Result<[i32; 2], &'static str> {
+/// Burning fuel accepts the full closed interval including the default grade.
+pub fn fluid_fuel_grades(fluid: &FluidComponent) -> Result<[Temperature; 2], &'static str> {
     let energy = fluid.fuel_value().amount;
     if energy <= 0. || !energy.is_finite() {
         return Err("没有有效的正热值");
     }
-    integer_temperature_range(fluid.input_bounds(None, None)).ok_or("没有可用的整数燃料温度")
+    Temperature::range(fluid.input_bounds(None, None)).ok_or("没有可用的燃料温度")
 }
 
-/// Extracting sensible heat requires a temperature *above* the default.
-pub fn fluid_heat_grades(fluid: &FluidComponent) -> Result<[i32; 2], &'static str> {
+/// Sensible heat is available only in (default, maximum]. The lower endpoint
+/// is an excluded bound, not an invented first operating temperature.
+pub fn fluid_heat_grades(fluid: &FluidComponent) -> Result<[Temperature; 2], &'static str> {
     let cap = fluid.heat_capacity().amount;
     if cap <= 0. || !cap.is_finite() {
         return Err("没有有效的正比热容");
     }
-    let empty = "没有高于默认温度的可用整数温度";
-    let [mut lo, hi] = integer_temperature_range(fluid.input_bounds(None, None)).ok_or(empty)?;
-    if f64::from(lo) <= fluid.default_temperature {
-        lo = lo.checked_add(1).ok_or(empty)?;
-    }
-    (lo <= hi).then_some([lo, hi]).ok_or(empty)
+    Temperature::range(fluid.input_bounds(None, None))
+        .filter(|[lo, hi]| lo < hi)
+        .ok_or("没有高于默认温度的可用温度")
 }
 
 /// Admissible input temperatures of a fluid power source. Burning uses the
@@ -132,6 +120,39 @@ pub fn fluid_energy_bounds(
     );
     (lower <= upper && (source.burns_fluid() || upper > fluid.default_temperature))
         .then_some([lower, upper])
+}
+
+/// Interpret a selected grade on the effective bounds returned by
+/// [FluidComponent::input_bounds]. Chemical energy is independent of heat,
+/// but a chosen grade still constrains the source. Unpinned sensible-heat
+/// machines keep the fluid's default, even when it produces no power.
+pub fn fluid_inlet(
+    fluid: &FluidComponent,
+    bounds: [f64; 2],
+    burns_fluid: bool,
+    selected: Option<Temperature>,
+) -> Option<[Temperature; 2]> {
+    let [lo, hi] = Temperature::range(bounds)?;
+    let point = match selected {
+        Some(t) => t,
+        None if burns_fluid => return Some([lo, hi]),
+        None => Temperature::new(fluid.default_temperature)?,
+    };
+    (lo..=hi).contains(&point).then_some(point.point())
+}
+
+/// Fully checked physical fuel inlet for a machine. Unlike generators that
+/// can discard inert fluid, the fuel must actually supply positive energy.
+pub fn fluid_energy_inlet(
+    source: &FluidEnergySource,
+    name: &str,
+    fluid: &FluidComponent,
+    selected: Option<Temperature>,
+) -> Option<[Temperature; 2]> {
+    let bounds = fluid_energy_bounds(source, name, fluid)?;
+    let burns = source.burns_fluid();
+    let grades = fluid_inlet(fluid, bounds, burns, selected)?;
+    (burns || grades[0].degrees() > fluid.default_temperature).then_some(grades)
 }
 
 fn fluid_record<'a>(ctx: &'a Context, name: &str) -> Option<&'a FluidComponent> {
@@ -549,45 +570,14 @@ pub(crate) fn checked_operating_flow(
 
             match fuel {
                 Some(FuelSpec::Fluid(spec)) => {
-                    let Some(fluid) = fluid_record(ctx, spec.fuel) else {
-                        *fulfillment = 0.;
-                        return Some(flow);
-                    };
-                    let Some([lower, upper]) = fluid_energy_bounds(source, spec.fuel, fluid) else {
-                        *fulfillment = 0.;
-                        return Some(flow);
-                    };
-                    // 烧燃料（burns_fluid）：出力只取决于 fuel_value，**与温度无关**，
-                    // 所以消耗"任意温度"的该流体——用覆盖整个可行温度区间的变量，
-                    // 具体温度交给辅助的温度转换去挑（与燃料型发电机同一范式）。
-                    // 利用流体热（burns_fluid = false）：热量随温度变化，必须钉在一点。
-                    if !burns_fluid && !(lower..=upper).contains(&spec.temperature) {
-                        *fulfillment = 0.0;
-                        return Some(flow);
-                    }
-                    let Some(temperature) = integer_temperature_range(if burns_fluid {
-                        [lower, upper]
+                    let fluid = fluid_record(ctx, spec.fuel)?;
+                    let temperature =
+                        fluid_energy_inlet(source, spec.fuel, fluid, spec.temperature)?;
+                    let requested = if burns_fluid {
+                        usage / fluid.fuel_value().amount
                     } else {
-                        [spec.temperature; 2]
-                    }) else {
-                        *fulfillment = 0.;
-                        return Some(flow);
-                    };
-                    let (requested, fuel_emissions_multiplier) = if burns_fluid {
-                        (
-                            usage / fluid.fuel_value().amount,
-                            fluid.emissions_multiplier,
-                        )
-                    } else {
-                        let temperature_difference = spec.temperature - fluid.default_temperature;
-                        if temperature_difference <= 0.0 {
-                            *fulfillment = 0.0;
-                            return Some(flow);
-                        }
-                        (
-                            usage / fluid.heat_capacity().amount / temperature_difference,
-                            fluid.emissions_multiplier,
-                        )
+                        let difference = temperature[0].degrees() - fluid.default_temperature;
+                        usage / fluid.heat_capacity().amount / difference
                     };
                     let used = fluid_usage(requested, maximum, scale_usage, fulfillment);
                     // The selected hot fluid already supplies its sensible heat:
@@ -603,13 +593,13 @@ pub(crate) fn checked_operating_flow(
                         -used,
                     );
                     if let Some(spent) = source.effective_spent_fluid(fluid) {
-                        add(&mut flow, spent_fluid_key(ctx, spent), used * spent.amount);
+                        add(&mut flow, spent_fluid_key(ctx, spent)?, used * spent.amount);
                     }
                     add_emissions(
                         &mut flow,
                         &source.emissions_per_minute,
                         effects,
-                        fuel_emissions_multiplier,
+                        fluid.emissions_multiplier,
                     );
                 }
                 Some(FuelSpec::Item(_)) => *fulfillment = 0.,
@@ -635,10 +625,10 @@ pub(crate) fn checked_operating_flow(
 pub(crate) fn spent_fluid_key(
     ctx: &Context,
     spent: &metatorio_data::SpentFluidSpecification,
-) -> DualVar {
-    let temperature = ctx.prototype.spent_fluid_temperature(spent);
-    DualVar::Fluid {
+) -> Option<DualVar> {
+    let temperature = Temperature::new(ctx.prototype.spent_fluid_temperature(spent))?;
+    Some(DualVar::Fluid {
         name: spent.name.clone(),
-        temperature: [temperature as i32; 2],
-    }
+        temperature: temperature.point(),
+    })
 }

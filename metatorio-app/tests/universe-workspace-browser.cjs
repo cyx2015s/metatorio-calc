@@ -10,7 +10,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await page.addInitScript(()=>{
    const doc=window.__layoutDocument,p=doc.projects[0],planet=name=>({kind:'planet',name}),q=id=>({id,quality:'normal'}),flow={Item:q('iron-plate')};
    const local=(id,location)=>({id,enabled:true,mechanic:{type:'local',location,mechanic:structuredClone(p.factories[0].mechanics[0].mechanic)}});
-   p.universes=[{id:7,name:'宇宙工厂',external_inputs:[],strict_source:true,strict_sink:false,mechanics:[local(101,planet('nauvis')),local(102,planet('fulgora')),{id:103,enabled:true,mechanic:{type:'rocket-export',location:planet('nauvis'),item:q('iron-plate')}}],targets:[{id:201,flow:{location:planet('nauvis'),flow:{Fluid:{name:'water',temperature:[15,100]}}},amount:1},{id:202,flow:{location:{kind:'space'},flow},amount:2}],target_expressions:[{id:301,constant:1,terms:[{id:401,flow:{location:planet('fulgora'),flow},coefficient:1},{id:402,flow:{location:{kind:'space'},flow},coefficient:2}]}]}];
+   p.universes=[{id:7,name:'宇宙工厂',external_inputs:[],strict_source:true,strict_sink:false,mechanics:[local(101,planet('nauvis')),local(102,planet('fulgora')),{id:103,enabled:true,mechanic:{type:'rocket-export',location:planet('nauvis'),item:q('iron-plate')}}],targets:[{id:201,flow:{location:planet('nauvis'),flow:{Fluid:{name:'water',temperature:[15,15]}}},amount:1},{id:202,flow:{location:{kind:'space'},flow},amount:2}],target_expressions:[{id:301,constant:1,terms:[{id:401,flow:{location:planet('fulgora'),flow},coefficient:1},{id:402,flow:{location:{kind:'space'},flow},coefficient:2}]}]}];
    const u=p.universes[0],raw=window.__TAURI_INTERNALS__.invoke;let next=500,revision=0,inputs=0;
    // A row edit followed by undo restores the exact rows under newer guards.
    window.__undoRowEdit=()=>{revision+=2;inputs=revision;};
@@ -351,9 +351,11 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await menuItem('克隆机制').click();
   await waitFor(async()=>(await page.locator('.mech-card').count())===4);
   const before=await page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].factories));
-  await page.getByLabel('期望温度下限（℃）').fill('120');await page.getByLabel('期望温度下限（℃）').press('Tab');
-  await waitFor(async()=>page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].universes[0].targets[0].flow.flow.Fluid.temperature)==='[100,120]'));
-  await waitFor(async()=>page.evaluate(()=>JSON.stringify(window.__publishedUniverse()?.targets[0].flow.flow.Fluid.temperature)==='[100,120]'));
+  // Crossing the endpoints sorts them but preserves a wide range touching
+  // the default grade, including the fractional upper bound in the projection.
+  await page.getByLabel('期望温度下限（℃）').fill('120.125');await page.getByLabel('期望温度下限（℃）').press('Tab');
+  await waitFor(async()=>page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].universes[0].targets[0].flow.flow.Fluid.temperature)==='[15,120.125]'));
+  await waitFor(async()=>page.evaluate(()=>JSON.stringify(window.__publishedUniverse()?.targets[0].flow.flow.Fluid.temperature)==='[15,120.125]'));
   const beforeTargetReorder=await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action.table?.target?.reorder).length);
   await page.locator('.targets-panel .rows > .row-item').first().focus();await page.keyboard.press('Space');await page.keyboard.press('ArrowDown');await page.keyboard.press('Space');
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].targets[0].id===202));

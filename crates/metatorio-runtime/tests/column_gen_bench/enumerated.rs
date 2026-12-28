@@ -251,9 +251,9 @@ fn zero_load_temperature_witness_has_the_actual_modules_after_apply() {
             json!([{"production_type":"output","volume":100,"pipe_connections":[]}]);
         data["recipe"]["witness"] = json!({"category":"pressing","energy_required":1,"enabled":true,
         "ingredients":[], "results":[{"type":"fluid","name":"steam","temperature":165,"amount":1}]});
-        let steam = |temperature| DualVar::Fluid {
+        let steam = |temperature: [i32; 2]| DualVar::Fluid {
             name: "steam".into(),
-            temperature,
+            temperature: temperature.map(Into::into),
         };
         let mut d = make_nauvis_project("sample", "normal", "normal", 131., vec![]);
         let p = &mut d.projects[0];
@@ -281,7 +281,7 @@ fn zero_load_temperature_witness_has_the_actual_modules_after_apply() {
                 enabled: false,
                 mechanic: Mechanic::FluidHeat(metatorio_core::mechanic::FluidHeatMechanic {
                     fluid: "steam".into(),
-                    temperature: Some(165),
+                    temperature: Some(165.into()),
                 }),
             },
         ]
@@ -494,9 +494,9 @@ fn a_cold_mine_cannot_exhaust_the_thermal_recipe_quote_index() {
         assert!(matches!(
             prices.recipes[0].fuel,
             Some(metatorio_core::Fuel::Fluid {
-                temperature: Some(500),
+                temperature:Some(grade),
                 ..
-            })
+            }) if grade.degrees()==500.
         ));
     });
 }
@@ -648,7 +648,7 @@ fn mixed_front_and_tail_match_unpaged_quotes() {
                     id: ExternalInputId(2),
                     flow: DualVar::Fluid {
                         name: "steam".into(),
-                        temperature: [165, 165],
+                        temperature: [165.into(); 2],
                     },
                     penalty: 0.1,
                 },
@@ -661,7 +661,7 @@ fn mixed_front_and_tail_match_unpaged_quotes() {
             m.recipe.quality = "rare".into();
             m.fuel = Some(Fuel::Fluid {
                 fluid: "steam".into(),
-                temperature: Some(165),
+                temperature: Some(165.into()),
             });
             m.module_config.beacons.push(tower.clone());
             m.module_config.modules = vec!["a".into(); 7];
@@ -739,16 +739,16 @@ fn mixed_front_and_tail_match_unpaged_quotes() {
                 assert!(old.recipes.iter().any(|r| matches!(
                     r.fuel,
                     Some(Fuel::Fluid {
-                        temperature: Some(165),
+                        temperature:Some(grade),
                         ..
-                    })
+                    }) if grade.degrees()==165.
                 )));
                 assert!(old.recipes.iter().any(|r| matches!(
                     r.fuel,
                     Some(Fuel::Fluid {
-                        temperature: Some(500),
+                        temperature:Some(grade),
                         ..
-                    })
+                    }) if grade.degrees()==500.
                 )));
                 assert!(old.recipes.len() > 512);
                 // 36 fills × 2 qualities × 2 tower states × 2 recipes ×

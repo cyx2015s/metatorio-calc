@@ -11,14 +11,14 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5201) }, async (browser, 
       window.__expandRow=async args=>{
         await new Promise(resolve=>setTimeout(resolve,12));
         if(args.mechanic===95&&!failed){failed=true;throw Error('retryable expansion error')}
-        const item=(id,quality='normal')=>({Item:{id,quality}}), water=t=>({Fluid:{name:'water',temperature:[t,t]}});
+        const item=(id,quality='normal')=>({Item:{id,quality}}), water=(lo,hi)=>({Fluid:{name:'water',temperature:[lo,hi]}});
         switch(args.mechanic){
-          case 1:return [[item('iron-plate'),1],[water(15),-2],['Electricity',-24000]];
-          case 2:return [[item('iron-plate','rare'),1],[water(15),-2],[item('steel-plate'),0]];
+          case 1:return [[item('iron-plate'),1],[water(0,15),-2],['Electricity',-24000]];
+          case 2:return [[item('iron-plate','rare'),1],[water(-0.25,15),-2],[item('steel-plate'),0]];
           case 3:return [[item('iron-plate','legendary'),-1],[item('steel-plate'),1]];
-          case 4:return [[item('iron-plate','rare'),1],[{Fluid:{name:'steam',temperature:[165,165]}},1]];
+          case 4:return [[item('iron-plate','rare'),1],[{Fluid:{name:'steam',temperature:[165,165]}},1],[{HeatAt:{temperature:4999.99}},-100]];
           case 5:return [['Heat',100]];
-          case 96:return [[item(window.__filterOrbit?'steel-plate':'iron-plate',window.__changed96?'rare':'legendary'),1],[water(100),-2]];
+          case 96:return [[item(window.__filterOrbit?'steel-plate':'iron-plate',window.__changed96?'rare':'legendary'),1],[water(15,100),-2]];
           default:return [[item('coal'),1],['Electricity',-10]];
         }
       };
@@ -60,8 +60,18 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5201) }, async (browser, 
     await expectIds([2]);
     await panel.getByLabel('产出品质').selectOption('*');
     await expectIds([1,2,96]);
-    await panel.getByLabel('消耗温度').selectOption('[100,100]');
+    await panel.getByLabel('消耗温度').selectOption('[-0.25,15]');
+    await expectIds([2]);
+    await panel.getByLabel('消耗温度').selectOption('[0,15]');
+    await expectIds([1]);
+    await panel.getByLabel('消耗温度').selectOption('[15,100]');
     await expectIds([96]);
+    // HeatAt's scalar temperature already identifies the heat grade. It must
+    // never become an undefined pair of selectable fluid endpoints.
+    await panel.getByRole('button',{name:'选择消耗对象',exact:true}).click();
+    await panel.locator('.flow-option [data-flow-kind="HeatAt"]').click();
+    await expectIds([4]);
+    assert.equal(await panel.getByLabel('消耗温度').count(),0);
     await panel.getByRole('button',{name:'清除消耗筛选',exact:true}).click();
     await expectIds([1,2,4,96]);
     await page.getByRole('button',{name:'更多机制操作',exact:true}).click();

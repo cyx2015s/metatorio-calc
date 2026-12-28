@@ -117,7 +117,7 @@ fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
             for bad in [
                 MechanicAction::SetFluid("steam".into()),
                 MechanicAction::SetTemperature(TemperatureEdit::Input(None)),
-                MechanicAction::SetTemperature(TemperatureEdit::Input(Some(500))),
+                MechanicAction::SetTemperature(TemperatureEdit::Input(Some(500.into()))),
                 select("old-generator"),
                 select("assembler"),
             ] {
@@ -136,7 +136,7 @@ fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
             for action in [
                 select("steam-generator"),
                 MechanicAction::SetFluid("steam".into()),
-                MechanicAction::SetTemperature(TemperatureEdit::Input(Some(165))),
+                MechanicAction::SetTemperature(TemperatureEdit::Input(Some(165.into()))),
             ] {
                 assert!(rt.dispatch(edit(scope, action)).unwrap().changed);
             }
@@ -159,7 +159,7 @@ fn offline_state_cannot_infer_that_a_new_machine_name_removes_the_inlet() {
     let factory = state.read_scope(P, Factory(F)).unwrap();
     let inlet = factory.row(0).local().unwrap();
     assert_eq!(inlet.fluid.unwrap(), "steam");
-    assert_eq!(inlet.input, Some(&Some(165)));
+    assert_eq!(inlet.input, Some(&Some(165.into())));
     assert_eq!(
         state.read_snapshot().export_document(),
         document(&expected, &row)
@@ -319,7 +319,7 @@ fn a_whole_replacement_never_repairs_away_an_explicit_inlet() {
     for scope in [Factory(F), Universe(U)] {
         for inlet in [
             MechanicAction::SetFluid("steam".into()),
-            MechanicAction::SetTemperature(TemperatureEdit::Input(Some(165))),
+            MechanicAction::SetTemperature(TemperatureEdit::Input(Some(165.into()))),
         ] {
             let burner = select("new-generator");
             for fields in [vec![inlet.clone(), burner.clone()], vec![burner, inlet]] {

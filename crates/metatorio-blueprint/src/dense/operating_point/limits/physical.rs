@@ -388,18 +388,19 @@ fn every_placement_has_one_real_active_origin() {
     assert!(ProductionDemand::extract(&f, &solved.status, store, ports, &game).is_err());
 }
 
-fn steam(name: &str, t: i32) -> Mechanic {
+fn steam(name: &str, t: impl Into<Temperature>) -> Mechanic {
     Mechanic::Generator(GeneratorMechanic {
         generator: id(name),
         fluid: "steam".into(),
-        temperature: Some(t),
+        temperature: Some(t.into()),
     })
 }
 
-fn fluid(name: &str, t: i32) -> DualVar {
+fn fluid(name: &str, t: impl Into<Temperature>) -> DualVar {
+    let t: Temperature = t.into();
     DualVar::Fluid {
         name: name.into(),
-        temperature: [t, t],
+        temperature: t.point(),
     }
 }
 
@@ -441,6 +442,34 @@ fn disjoint_offsite_steam_supplies_never_become_a_gear_factory_pipe() {
             .unwrap();
         assert!(flow.offsite < 0. && flow.input == 0. && flow.output == 0.);
     }
+}
+
+#[test]
+fn a_fractional_steam_inlet_keeps_its_enthalpy_and_identity_in_the_power_plan() {
+    let (_, ports) = &*DATA;
+    let grade = Temperature::new(164.875).unwrap();
+    // 30 steam/s × (164.875 - 15) °C × 200 J/°C = 899250 W, not 900 kW.
+    let mut f = site(steam("steam-engine", grade), DualVar::Electricity, 899_250.);
+    f.external_inputs.push(ExternalInput {
+        id: ExternalInputId(6),
+        flow: fluid("steam", grade),
+        penalty: 1.,
+    });
+    let (game, solved, snapshot) = solve(&f);
+    let demand = ProductionDemand::from_snapshot(&snapshot, &solved, ports, &game).unwrap();
+    let bp = build_with_planners(
+        &demand,
+        &LayoutOptions::default(),
+        &standard_planners(),
+        None,
+    )
+    .unwrap();
+    let [inlet] = bp.plan.circuits.as_slice() else {
+        panic!("expected one steam inlet")
+    };
+    assert_eq!(inlet.flow, fluid("steam", grade));
+    assert!((inlet.rate + 30.).abs() < 1e-8);
+    assert!(bp.verification.routing_passed(), "{:?}", bp.verification);
 }
 
 #[test]
@@ -597,7 +626,7 @@ fn a_narrow_inlet_widening_is_not_a_cooler() {
         id: TargetId(7),
         flow: DualVar::Fluid {
             name: "steam".into(),
-            temperature: [100, 200],
+            temperature: [100, 200].map(Temperature::from),
         },
         amount: 2.,
     });
@@ -665,7 +694,7 @@ fn physical_steam_and_a_heat_goal_share_one_conversion_without_a_phantom_inlet()
         enabled: true,
         mechanic: Mechanic::FluidHeat(metatorio_core::FluidHeatMechanic {
             fluid: "steam".into(),
-            temperature: Some(165),
+            temperature: Some(165.into()),
         }),
     });
     f.targets.push(FlowTarget {
@@ -810,7 +839,7 @@ fn facing_boxes_carry_one_boiler_and_two_engines_without_a_recipe() {
         Mechanic::Boiler(BoilerMechanic {
             boiler: id("boiler"),
             fluid: "water".into(),
-            temperature: Some(15),
+            temperature: Some(15.into()),
             fuel: Some(Fuel::Item { item: id("coal") }),
             ..Default::default()
         }),
@@ -1119,7 +1148,7 @@ fn local_boiler_receives_the_sum_of_purchased_and_terrain_water() {
         Mechanic::Boiler(BoilerMechanic {
             boiler: id("boiler"),
             fluid: "water".into(),
-            temperature: Some(15),
+            temperature: Some(15.into()),
             fuel: Some(Fuel::Item { item: id("coal") }),
             ..Default::default()
         }),
@@ -1197,7 +1226,7 @@ fn an_offsite_boiler_does_not_multiply_the_chemical_plants_water_or_delivery_por
         mechanic: Mechanic::Boiler(BoilerMechanic {
             boiler: id("boiler"),
             fluid: "water".into(),
-            temperature: Some(15),
+            temperature: Some(15.into()),
             fuel: Some(Fuel::Item { item: id("coal") }),
             ..Default::default()
         }),

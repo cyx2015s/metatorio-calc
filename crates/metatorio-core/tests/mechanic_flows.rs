@@ -151,7 +151,7 @@ fn tile_extract_produces_the_tiles_fluid() {
     assert_eq!(
         flow[&DualVar::Fluid {
             name: "water".to_string(),
-            temperature: [15, 15],
+            temperature: [15.into(); 2],
         }],
         1200.0
     );
@@ -242,14 +242,14 @@ fn generator_consumes_fluid_and_produces_electricity() {
         Mechanic::Generator(GeneratorMechanic {
             generator: id("steam-engine"),
             fluid: "steam".to_string(),
-            temperature: Some(100),
+            temperature: Some(100.into()),
         }),
     );
 
     assert_eq!(
         flow[&DualVar::Fluid {
             name: "steam".to_string(),
-            temperature: [100, 100],
+            temperature: [100.into(); 2],
         }],
         -60.0
     );
@@ -278,7 +278,7 @@ fn boiler_output_mode_converts_fluid() {
         Mechanic::Boiler(BoilerMechanic {
             boiler: id("boiler"),
             fluid: "water".to_string(),
-            temperature: Some(15),
+            temperature: Some(15.into()),
             output_temperature: None,
             heat_temperature: None,
             fuel: None,
@@ -288,13 +288,13 @@ fn boiler_output_mode_converts_fluid() {
     assert!(
         flow[&DualVar::Fluid {
             name: "water".to_string(),
-            temperature: [15, 15],
+            temperature: [15.into(); 2],
         }] < 0.0
     );
     assert!(
         flow[&DualVar::Fluid {
             name: "steam".to_string(),
-            temperature: [165, 165],
+            temperature: [165.into(); 2],
         }] > 0.0
     );
 }
@@ -329,7 +329,7 @@ fn exchanger_uses_its_heat_source_threshold_independently_of_the_steam_target() 
     assert!(
         flow[&DualVar::Fluid {
             name: "steam".into(),
-            temperature: [5000, 5000],
+            temperature: [5000.into(); 2],
         }] > 0.
     );
 }
@@ -355,8 +355,8 @@ fn boiler_heat_fluid_inside_raises_same_fluid_temperature() {
         Mechanic::Boiler(BoilerMechanic {
             boiler: id("fluid-heater"),
             fluid: "water".to_string(),
-            temperature: Some(15),
-            output_temperature: Some(100),
+            temperature: Some(15.into()),
+            output_temperature: Some(100.into()),
             heat_temperature: None,
             fuel: None,
         }),
@@ -364,11 +364,11 @@ fn boiler_heat_fluid_inside_raises_same_fluid_temperature() {
 
     let cold = flow[&DualVar::Fluid {
         name: "water".to_string(),
-        temperature: [15, 15],
+        temperature: [15.into(); 2],
     }];
     let hot = flow[&DualVar::Fluid {
         name: "water".to_string(),
-        temperature: [100, 100],
+        temperature: [100.into(); 2],
     }];
     assert!(cold < 0.0, "输入温度那一档应被消耗：{cold}");
     assert!(hot > 0.0, "输出温度那一档应被产出：{hot}");
@@ -411,7 +411,7 @@ fn fuel_burning_generator_consumes_a_full_temperature_interval() {
     assert!(
         flow[&DualVar::Fluid {
             name: "fuel-oil".to_string(),
-            temperature: [25, 500],
+            temperature: [25, 500].map(Into::into),
         }] < 0.0,
         "燃料应以 [25,500] 的区间被消耗"
     );

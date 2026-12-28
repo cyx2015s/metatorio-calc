@@ -170,9 +170,9 @@ fn goals<T>(first: T, last: T) -> TableAction<T> {
 
 #[test]
 fn batch_rejects_invalid_final_key_with_or_without_a_catalog() {
-    let water = |temperature| DualVar::Fluid {
+    let water = |temperature: [i32; 2]| DualVar::Fluid {
         name: "water".into(),
-        temperature,
+        temperature: temperature.map(Into::into),
     };
     let heat = |value| DualVar::HeatAt {
         temperature: HeatTemperature(value),

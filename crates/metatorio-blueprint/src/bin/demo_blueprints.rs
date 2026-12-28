@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use metatorio_blueprint::{BeltSpec, BeltTier, FluidPortRegistry, LayoutOptions};
 use metatorio_core::mechanic::BeaconConfig;
 use metatorio_core::{DualVar, IdWithQuality, ModuleConfig};
-use metatorio_data::store::PrototypeStore;
+use metatorio_data::{Temperature, store::PrototypeStore};
 use metatorio_runtime::document::{
     AppDocument, AutoBeaconPlan, ExternalInput, FactoryDocument, FactorySettings, FlowTarget,
     PlanningPreferences, ProjectDocument, ProjectSettings,
@@ -24,7 +24,7 @@ struct StageConfig {
     name: &'static str,
     targets: Vec<(&'static str, f64)>,
     external_items: Vec<&'static str>,
-    external_fluids: Vec<(&'static str, [i32; 2])>,
+    external_fluids: Vec<(&'static str, [Temperature; 2])>,
     modules: Vec<&'static str>,
     beacons: Vec<AutoBeaconPlan>,
     belt_tier: BeltTier,
@@ -231,7 +231,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             name: "Stage 3 - Blue Science + Fluids + Terrain Auto-Convert (1/s)",
             targets: vec![("chemical-science-pack", 1.0)],
             external_items: vec!["iron-plate", "copper-plate", "steel-plate", "coal"],
-            external_fluids: vec![("petroleum-gas", [25, 25])],
+            external_fluids: vec![("petroleum-gas", Temperature::from(25).point())],
             modules: vec![],
             beacons: vec![],
             belt_tier: BeltTier::Red,
@@ -244,7 +244,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             name: "Stage 4 - Processing Units (3/s) Split Sub-Branches + Beacons",
             targets: vec![("processing-unit", 3.0)],
             external_items: vec!["iron-plate", "copper-plate", "plastic-bar"],
-            external_fluids: vec![("sulfuric-acid", [25, 25])],
+            external_fluids: vec![("sulfuric-acid", Temperature::from(25).point())],
             modules: vec!["productivity-module-3", "speed-module-3"],
             beacons: vec![AutoBeaconPlan {
                 strategy: metatorio_runtime::document::BeaconLayoutStrategy::DualColumnSandwich,
@@ -269,7 +269,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             targets: vec![("rocket-fuel", 2.0), ("sulfur", 2.0)],
             external_items: vec![],
             // Deliberately let water come from offshore-pump (TileExtract) -> auto-converted!
-            external_fluids: vec![("crude-oil", [25, 25])],
+            external_fluids: vec![("crude-oil", Temperature::from(25).point())],
             modules: vec![],
             beacons: vec![],
             belt_tier: BeltTier::Red,
@@ -321,7 +321,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             name: "Stage 8 - Vulcanus Metallurgic Science (1/s)",
             targets: vec![("metallurgic-science-pack", 1.0)],
             external_items: vec!["tungsten-ore", "calcite", "coal"],
-            external_fluids: vec![("lava", [1500, 1500]), ("sulfuric-acid", [25, 25])],
+            external_fluids: vec![
+                ("lava", Temperature::from(1500).point()),
+                ("sulfuric-acid", Temperature::from(25).point()),
+            ],
             external_entities: vec![],
             modules: vec![],
             beacons: vec![],

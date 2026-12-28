@@ -2,8 +2,7 @@
 //! The only extra temperature keys introduced here belong to the local plant.
 use super::*;
 use metatorio_core::{
-    DualVar, FluidHeatMechanic, Fuel, LocatedMechanic, Location,
-    energy::{fluid_energy_bounds, integer_temperature_range},
+    DualVar, FluidHeatMechanic, Fuel, LocatedMechanic, Location, energy::fluid_energy_bounds,
 };
 use metatorio_data::types::FluidEnergySource;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -18,7 +17,7 @@ use grades::is_producer;
 pub(crate) use inlet_limits::explain_inlets;
 pub(crate) use notices::planning_notices;
 
-type Grades = BTreeMap<String, BTreeSet<i32>>;
+type Grades = BTreeMap<String, BTreeSet<Temperature>>;
 
 #[derive(Default)]
 pub(crate) struct LocalInputs<'a> {
@@ -149,12 +148,12 @@ impl<'a> LocalInputs<'a> {
     pub(super) fn generator_points(
         &self,
         name: &str,
-        catalog: &[i32],
-        [lo, hi]: [i32; 2],
+        catalog: &[Temperature],
+        [lo, hi]: [Temperature; 2],
         zero_power: f64,
-        fallback: Option<i32>,
-    ) -> Vec<i32> {
-        let usable = |t: &i32| f64::from(*t) > zero_power && (lo..=hi).contains(t);
+        fallback: Option<Temperature>,
+    ) -> Vec<Temperature> {
+        let usable = |t: &Temperature| f64::from(*t) > zero_power && (lo..=hi).contains(t);
         let mut points: Vec<_> = catalog.iter().copied().filter(usable).collect();
         if points.is_empty() {
             // Preserve the existing rated fallback, even with a local supply.
@@ -168,7 +167,7 @@ impl<'a> LocalInputs<'a> {
         points
     }
 
-    fn local_points(&self, name: &str) -> impl Iterator<Item = i32> + '_ {
+    fn local_points(&self, name: &str) -> impl Iterator<Item = Temperature> + '_ {
         self.grades
             .get(name)
             .into_iter()
@@ -251,7 +250,7 @@ fn lossless(store: &PrototypeStore, s: &FluidEnergySource) -> bool {
         }
         let bounds = [fluid.default_temperature, fluid.max_temperature()];
         if fluid_energy_bounds(s, name, fluid) != Some(bounds)
-            || integer_temperature_range(bounds).is_none()
+            || Temperature::range(bounds).is_none()
             || s.effective_spent_fluid(fluid).is_some()
             || (fluid.emissions_multiplier != 1.
                 && s.emissions_per_minute.values().any(|&v| v != 0.))
@@ -283,8 +282,8 @@ impl FuelCatalog {
         if inputs.has_abstract_balance(s) && lossless(store, s) {
             choices.push(None);
         }
-        for (name, fluid, bounds) in inlets::energy(store, s, None) {
-            let Some([lo, hi]) = integer_temperature_range(bounds) else {
+        for (name, fluid, bounds) in inlets::energy(store, s) {
+            let Some([lo, hi]) = Temperature::range(bounds) else {
                 continue;
             };
             let mut add = |temperature| {

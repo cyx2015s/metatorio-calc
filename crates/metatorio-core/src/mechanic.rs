@@ -10,6 +10,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::Temperature;
 use crate::id::IdWithQuality;
 
 // ── 插件配置（ModuleConfig 体系，纯数据）─────────────────────────
@@ -330,7 +331,7 @@ pub struct FluidFuelMechanic {
 pub struct FluidHeatMechanic {
     pub fluid: String,
     /// 流体温度；None = 流体默认温度（不高于默认温度时不产热）。
-    pub temperature: Option<i32>,
+    pub temperature: Option<Temperature>,
 }
 
 /// 单个插件塔（插件塔）的配置。
@@ -378,14 +379,13 @@ impl Default for BeaconConfig {
 pub enum Fuel {
     /// 物品燃料（如 burner 煤炭），带品质。
     Item { item: IdWithQuality },
-    /// 流体燃料（热值流体）；`temperature` 为 None 时用流体默认温度。
-    ///
-    /// **烧燃料（burns_fluid）时该温度会被忽略**：燃料只看热值，输入取整个可行
-    /// 温度区间。它只在"利用流体热"（burns_fluid = false，热量随温度变化）时生效。
+    /// 流体燃料。指定温度时只接收该温度，且必须落在设备入口温区内。
+    /// 未指定时，化学燃烧允许整个入口温区，显热模式取流体默认温度。
+    /// 锁定温度只限制燃料来源，不改变燃烧热值。
     Fluid {
         fluid: String,
         #[serde(default)]
-        temperature: Option<i32>,
+        temperature: Option<Temperature>,
     },
 }
 
@@ -551,8 +551,8 @@ impl<'de> Deserialize<'de> for ItemLaunchMechanic {
 pub struct GeneratorMechanic {
     pub generator: IdWithQuality,
     pub fluid: String,
-    /// 输入流体温度；None 使用流体默认温度。
-    pub temperature: Option<i32>,
+    /// 入口锁定温度。None 时燃烧发电允许整个温区，显热发电取默认温度。
+    pub temperature: Option<Temperature>,
 }
 
 /// 锅炉组件。
@@ -563,13 +563,13 @@ pub struct BoilerMechanic {
     pub boiler: IdWithQuality,
     pub fluid: String,
     /// 输入流体温度；None 使用流体默认温度。
-    pub temperature: Option<i32>,
+    pub temperature: Option<Temperature>,
     /// `HeatFluidInside` 模式的输出温度。None 升至流体与设备共同允许的最高温度。
     ///
     /// 该模式连续加热同一流体（原型不换流体、也没有 `target_temperature`），
     /// 在工作温区内升得越高，同样的功率能推动的流量越小。
     /// `OutputToSeparatePipe` 模式忽略它，由原型目标温度和实际出口流体决定。
-    pub output_temperature: Option<i32>,
+    pub output_temperature: Option<Temperature>,
     /// 热源到达换热器时可维持的温度上限。None 按额定负荷运行。
     /// 仅影响热网设备，与进、出流体温度独立。
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -732,5 +732,5 @@ pub type FusionReactorMechanic = ReactorMechanic;
 #[serde(default)]
 pub struct FusionGeneratorMechanic {
     pub generator: IdWithQuality,
-    pub temperature: Option<i32>,
+    pub temperature: Option<Temperature>,
 }

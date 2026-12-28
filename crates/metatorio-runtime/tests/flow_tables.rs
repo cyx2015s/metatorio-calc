@@ -177,9 +177,9 @@ fn expression_flows_are_unique_per_equation_even_offline() {
         assert!(state.redo().unwrap().changed);
         assert_eq!(state.read_scope(P, scope).unwrap().expression_count(), 2);
     }
-    let water = |temperature| DualVar::Fluid {
+    let water = |temperature: [i32; 2]| DualVar::Fluid {
         name: "water".into(),
-        temperature,
+        temperature: temperature.map(Into::into),
     };
     let flows = [
         water([15, 100]),

@@ -213,8 +213,8 @@ fn spent<'a>(
     energy.effective_spent_fluid(liquid(store, fluid)?)
 }
 
-/// Independently compare the planned pipe against the original floating-point
-/// limits, without repeating the solver's conversion to an integer interval.
+/// Check the entire planned interval against the physical inlet limits.
+/// A sensible-heat load requires one exact temperature above the default.
 fn valid_inlet(store: &PrototypeStore, machine: &str, name: &str, plan: &FactoryPlan) -> bool {
     let (Some(EnergySource::Fluid(source)), Some(fluid), Some(&[lo, hi])) = (
         source(store, machine),

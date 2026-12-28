@@ -110,13 +110,13 @@ fn role_queries_resolve_current_prototypes_without_erasing_inactive_values() {
     }}}))
     .unwrap();
     let slots = fields.temperature_fields(Some(&exchanger));
-    assert_eq!(slots.input, Some(&Some(-4)));
+    assert_eq!(slots.input, Some(&Some((-4).into())));
     assert_eq!(slots.heat, Some((&Some(581.75), 575.5)));
     assert_eq!(slots.output, None);
     assert_eq!(slots.fuel, None);
     let slots = fields.temperature_fields(Some(&thermal));
-    assert_eq!(slots.output, Some(&Some(212)));
-    assert_eq!(slots.fuel, Some(&Some(121)));
+    assert_eq!(slots.output, Some(&Some(212.into())));
+    assert_eq!(slots.fuel, Some(&Some(121.into())));
     assert_eq!(slots.heat, None);
     assert_eq!(read(&world, e), row);
 }

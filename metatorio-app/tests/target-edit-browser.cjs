@@ -52,16 +52,17 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       if (cmd === 'solve_universe') return { project: 1, universe: 9, revision: probe.rev,
         report: { context_generation: 5 }, status: { status: 'solved', cost: 0, mechanics: [], flows: [] } };
       if (cmd === 'editor_facts' && args.kind === 'fluid') {
-        // A missing prototype must not affect editing an existing explicit range.
+        // Failure to fetch selector defaults should not prevent editing a
+        // known flow. The backend can still validate its explicit range.
         if (args.name === 'water') return null;
         if (args.name === 'land') {
           await new Promise(resolve => { probe.finishLookup = resolve; });
           return null;
         }
         const detail = await base(cmd, args);
-        if (args.name === 'lava') return { ...detail, default_temperature: 35.25, maximum_temperature: 35.75 };
-        if (args.name === 'steam') return { ...detail, default_temperature: 15.25, maximum_temperature: 99.75,
-          fluid_temperature_range: [16, 99] };
+        if (args.name === 'lava') return { ...detail, fluid_temperature_range: null };
+        if (args.name === 'steam') return { ...detail, default_temperature: 15.25, maximum_temperature: 15.75,
+          fluid_temperature_range: [15.25, 15.75] };
         return detail;
       }
       if (cmd !== 'dispatch') return base(cmd, args);
@@ -105,6 +106,16 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       } else if (selection) {
         // The fixture uses identical item payloads, including their location.
         const { term, flow, coefficient } = JSON.parse(JSON.stringify(selection));
+        // Water declares only default_temperature. A wider interval that
+        // touches 15 is legal and must retain both original endpoints.
+        const selected = owner === f ? flow : flow.flow;
+        if (selected.Fluid?.name === 'water') {
+          const [lo, hi] = selected.Fluid.temperature;
+          if (lo > 15 || hi < 15) throw {
+            code: 'invalid-flow', message: '流体 water 的温度区间与原型的 [15, 15] ℃ 没有交集',
+            no_provider: [], no_consumer: [], flows: [selected],
+          };
+        }
         if (row.terms.some(t => t.id !== term && JSON.stringify(t.flow) === JSON.stringify(flow))) {
           throw { code: 'duplicate-expression-flow', message: '同一目标表达式内不能重复使用同一种资源，请修改已有项的系数。',
             no_provider: [], no_consumer: [], flows: [] };
@@ -160,8 +171,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       { 'target-expression': { 'set-term-coefficient': term } });
     assert.equal(await coefficient.inputValue(), '1');
     const low = page.locator('.expr-term').getByLabel('期望温度下限（℃）');
-    const water = { Fluid: { name: 'water', temperature: [25, 100] } };
-    await stale(() => low.fill('25'), () => low.press('Tab'),
+    const water = { Fluid: { name: 'water', temperature: [14.9999, 100] } };
+    await stale(() => low.fill('14.9999'), () => low.press('Tab'),
       { 'target-expression': { 'set-term-flow': { expression: 3, term: 4, flow: at(water) } } });
     assert.equal(await low.inputValue(), '15');
     if (!normal) await stale(() => page.getByLabel('目标地点').first().click(),
@@ -252,6 +263,32 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
         expected:{session:'targets', project:1, revision, context_generation:5},
       }]);
     };
+    // A sub-degree edit must not round into another flow or silently turn
+    // an underflow into zero, even without client-side catalog defaults.
+    for (const invalid of ['', '1e', '1e-400', '-1e-400', '1e400', '0x10']) {
+      await low.fill(invalid);
+      await low.press('Tab');
+      await settled();
+      assert.equal(await low.inputValue(), '15');
+      assert.deepEqual(await page.evaluate(() => window.probe.writes.splice(0)), []);
+    }
+    const high = page.locator('.expr-term').getByLabel('期望温度上限（℃）');
+    for (const [input, raw, temperature, rejected] of [
+      [low, '-0.25', [-0.25, 100]],
+      [high, '14.9999', [-0.25, 14.9999], true],
+      [low, '0', [0, 100]],
+      [high, '15', [0, 15]],
+      [low, '15.0001', [15, 15.0001]],
+    ]) {
+      // Tab may have focused this endpoint before the previous edit committed.
+      await input.blur();
+      await commitExpression(async () => { await input.fill(raw); await input.press('Tab'); },
+        {'set-term-flow': {expression:3, term:4, flow:at({Fluid:{name:'water', temperature}})}});
+      if (rejected) {
+        assert.equal(await page.evaluate(() => window.probe.runtime.lastDiagnostic?.code), 'invalid-flow');
+        assert.deepEqual([await low.inputValue(), await high.inputValue()], ['-0.25','100']);
+      } else assert.deepEqual([await low.inputValue(), await high.inputValue()], temperature.map(String));
+    }
     // A blank, a partial number or an underflow must not remove a constraint.
     // Zero is still a valid value when typed explicitly.
     for (const [input, edit] of [
@@ -334,12 +371,14 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       await alert.filter({hasText:/无法读取.*water/}).waitFor();
       await filter.fill('lava');
       await picker.getByRole('button', {name:'岩浆', exact:true}).click();
-      await alert.filter({hasText:/lava.*整数温度/}).waitFor();
+      await alert.filter({hasText:/lava.*温度范围/}).waitFor();
       assert.deepEqual(await page.evaluate(() => window.probe.writes), []);
       await filter.fill('steam');
       await filter.press('Enter');
-    }, {'add-term':{expression:5, flow:located({Fluid:{name:'steam',temperature:[16,99]}}), coefficient:1}});
+    }, {'add-term':{expression:5, flow:located({Fluid:{name:'steam',temperature:[15.25,15.75]}}), coefficient:1}});
     assert.equal(await card.locator('.expr-term').count(), 3);
+    assert.equal(await card.getByLabel('期望温度下限（℃）').inputValue(), '15.25');
+    assert.equal(await card.getByLabel('期望温度上限（℃）').inputValue(), '15.75');
   }
   assert.deepEqual(errors, []);
   console.log('Target edits passed: local units, stale drafts, flow, location, expressions, refocus, Tab across targets/prices and planning.');

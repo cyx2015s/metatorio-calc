@@ -167,8 +167,11 @@ fn check_flows<'a>(
     store: &PrototypeStore,
     flows: impl Iterator<Item = &'a DualVar>,
 ) -> Result<(), RuntimeError> {
+    let restricted = store.restrictions().is_some();
     for flow in flows {
         let issue = match flow {
+            DualVar::Fluid { name, temperature } => super::fluid_issue(store, name, *temperature),
+            _ if !restricted => None,
             DualVar::Entity(id) => retired(store, PrototypeGroup::Entity, &id.id),
             DualVar::Item(id) => retired(store, PrototypeGroup::Item, &id.id),
             DualVar::VirtualScience(name) => retired(store, PrototypeGroup::Item, name),
@@ -198,7 +201,7 @@ pub(crate) fn scope_profile(
             .filter_map(|(_, flow, c)| (c != 0.).then_some(flow))
     });
     check_flows(store, targets.chain(prices).chain(terms))?;
-    if preserve {
+    if preserve && store.restrictions().is_some() {
         for row in scope.rows().filter(|r| r.enabled) {
             check_profile_content(store, row)?;
         }
@@ -212,8 +215,8 @@ pub fn check_profile_factory(
     store: &PrototypeStore,
     factory: &crate::FactoryFrame,
 ) -> Result<(), RuntimeError> {
+    factory_profile(store, factory, true, &[])?;
     if store.restrictions().is_some() {
-        factory_profile(store, factory, true, &[])?;
         super::validate_budgets(store, &factory.budgets, false)?;
     }
     Ok(())
@@ -227,22 +230,8 @@ pub(crate) fn factory_profile(
     preserve: bool,
     plan: &[Mechanic],
 ) -> Result<(), RuntimeError> {
+    check_flows(store, factory.balance_keys())?;
     if store.restrictions().is_some() {
-        check_flows(
-            store,
-            factory
-                .targets
-                .iter()
-                .map(|t| &t.flow)
-                .chain(factory.external_inputs.iter().map(|p| &p.flow))
-                .chain(
-                    factory
-                        .target_expressions
-                        .iter()
-                        .flat_map(|e| e.active_terms())
-                        .map(|t| &t.flow),
-                ),
-        )?;
         if preserve {
             for e in factory.mechanics.iter().filter(|e| e.enabled) {
                 check_profile_row(store, e.id, &e.mechanic)?;
@@ -261,22 +250,8 @@ pub(crate) fn universe_profile(
     preserve: bool,
     plan: &[LocatedMechanic],
 ) -> Result<(), RuntimeError> {
+    check_flows(store, universe.balance_keys().map(|key| &key.flow))?;
     if store.restrictions().is_some() {
-        check_flows(
-            store,
-            universe
-                .targets
-                .iter()
-                .map(|t| &t.flow.flow)
-                .chain(universe.external_inputs.iter().map(|p| &p.flow.flow))
-                .chain(
-                    universe
-                        .target_expressions
-                        .iter()
-                        .flat_map(|e| e.active_terms())
-                        .map(|t| &t.flow.flow),
-                ),
-        )?;
         if preserve {
             for e in universe.mechanics.iter().filter(|e| e.enabled) {
                 check_located_profile_row(store, e.id, &e.mechanic)?;

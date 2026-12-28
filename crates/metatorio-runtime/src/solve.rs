@@ -4785,11 +4785,11 @@ mod tests {
         let store = PrototypeStore::load(&serde_json::json!({})).unwrap();
         let narrow = DualVar::Fluid {
             name: "water".into(),
-            temperature: [15, 15],
+            temperature: [15.into(); 2],
         };
         let broad = DualVar::Fluid {
             name: "water".into(),
-            temperature: [15, 500],
+            temperature: [15, 500].map(Into::into),
         };
         let real_id = ExpandedVarId::Mechanic(MechanicId(u64::MAX));
         let old_conversion = ExpandedVarId::Conversion(65_536);
@@ -4959,11 +4959,11 @@ mod tests {
         let store = PrototypeStore::load(&serde_json::json!({})).expect("空 dump 应可加载");
         let cold = DualVar::Fluid {
             name: "steam".to_string(),
-            temperature: [165, 165],
+            temperature: [165.into(); 2],
         };
         let hot = DualVar::Fluid {
             name: "steam".to_string(),
-            temperature: [415, 415],
+            temperature: [415.into(); 2],
         };
         let mut flows = AIndexMap::default();
         let mut flow = Flow::default();
@@ -4995,11 +4995,11 @@ mod tests {
         let store = PrototypeStore::load(&serde_json::json!({})).expect("空 dump 应可加载");
         let produced = DualVar::Fluid {
             name: "steam".to_string(),
-            temperature: [415, 415],
+            temperature: [415.into(); 2],
         };
         let target = DualVar::Fluid {
             name: "steam".to_string(),
-            temperature: [15, 5000],
+            temperature: [15, 5000].map(Into::into),
         };
         let mut flows = AIndexMap::default();
         let mut flow = Flow::default();

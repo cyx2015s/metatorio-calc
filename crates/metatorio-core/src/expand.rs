@@ -5,12 +5,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::NORMAL_QUALITY;
 use crate::context::Context;
 use crate::dual_var::DualVar;
-use crate::energy::{
-    FluidFuelSpec, FuelSpec, ItemFuelSpec, checked_energy_flow, integer_temperature_range,
-};
+use crate::energy::{FluidFuelSpec, FuelSpec, ItemFuelSpec, checked_energy_flow, fluid_inlet};
 use crate::id::IdWithQuality;
 use crate::mechanic::{
     BoilerMechanic, FluidFuelMechanic, FluidHeatMechanic, Fuel, FusionGeneratorMechanic,
@@ -21,6 +18,7 @@ use crate::mechanic::{
 use crate::prim_var::{ExpandedVariable, Expansion, Flow};
 use crate::quality::calc_quality_distribution;
 use crate::temp_flow::TempFlow;
+use crate::{NORMAL_QUALITY, Temperature};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::types::{
     BoilerMode, Effect, EffectType, EffectTypeLimitation, EnergyAmount, EnergySource, Ingredient,
@@ -253,22 +251,21 @@ fn fluid_temperature(ctx: &Context, name: &str) -> f64 {
         .unwrap_or_default()
 }
 
-fn fluid_max_temperature(ctx: &Context, name: &str) -> f64 {
-    ctx.prototype
-        .get(PrototypeGroup::Fluid, name)
-        .and_then(|record| record.component::<metatorio_data::FluidComponent>())
-        .map(|fluid| fluid.max_temperature())
-        .unwrap_or_default()
-}
-
-fn add_fluid_interval(temp: &mut TempFlow, name: &str, amount: f64, lower: f64, upper: f64) {
+fn add_fluid_interval(
+    temp: &mut TempFlow,
+    name: &str,
+    amount: f64,
+    lower: f64,
+    upper: f64,
+) -> Option<()> {
     temp.add(
         DualVar::Fluid {
             name: name.to_string(),
-            temperature: [lower as i32, upper as i32],
+            temperature: Temperature::range([lower, upper])?,
         },
         amount,
     );
+    Some(())
 }
 
 fn fluid_record<'a>(ctx: &'a Context, name: &str) -> Option<&'a metatorio_data::FluidComponent> {
@@ -289,20 +286,16 @@ fn entity_component<'a>(ctx: &'a Context, name: &str) -> Option<&'a EntityCompon
         .and_then(|record| record.component())
 }
 
-/// 把明确燃料转换为 `FuelSpec`：`Fuel::Item` 用其自带品质，`Fuel::Fluid` 用
-/// 名称 + 温度（None → 流体默认温度）。
-fn explicit_fuel<'a>(ctx: &Context, fuel: Option<&'a Fuel>) -> Option<FuelSpec<'a>> {
-    let fuel = fuel?;
-    match fuel {
+/// A named fluid with an open inlet is distinct from no selected fuel.
+fn explicit_fuel(fuel: Option<&Fuel>) -> Option<FuelSpec<'_>> {
+    match fuel? {
         Fuel::Item { item } => Some(FuelSpec::Item(ItemFuelSpec {
             name: item.id.as_str(),
             quality: item.quality.as_str(),
         })),
         Fuel::Fluid { fluid, temperature } => Some(FuelSpec::Fluid(FluidFuelSpec {
             fuel: fluid.as_str(),
-            temperature: temperature
-                .map(f64::from)
-                .unwrap_or_else(|| fluid_temperature(ctx, fluid)),
+            temperature: *temperature,
         })),
     }
 }
@@ -544,7 +537,7 @@ fn expand_mining(mechanic: &MiningMechanic, ctx: &Context) -> Option<Flow> {
             .unwrap_or(1.0);
 
     let mut fulfillment = 1.0;
-    let fuel = explicit_fuel(ctx, mechanic.fuel.as_ref());
+    let fuel = explicit_fuel(mechanic.fuel.as_ref());
     let mut temp = TempFlow::new();
     add_energy(
         ctx,
@@ -572,18 +565,16 @@ fn expand_mining(mechanic: &MiningMechanic, ctx: &Context) -> Option<Flow> {
     }
     if let Some(fluid) = &minable.required_fluid {
         let amount = scale * minable.fluid_amount / 10.0;
-        let default = fluid_temperature(ctx, fluid);
-        let lower = machine
-            .minimum_input_temperature
-            .unwrap_or(default)
-            .max(default);
-        let upper = machine
-            .maximum_input_temperature
-            .unwrap_or_else(|| fluid_max_temperature(ctx, fluid));
-        if upper < lower {
-            return None;
-        }
-        add_fluid_interval(&mut temp, fluid, -amount, lower, upper);
+        let minimum = machine.minimum_input_temperature;
+        let maximum = machine.maximum_input_temperature;
+        let [lower, upper] = match fluid_record(ctx, fluid) {
+            Some(input) => input.input_bounds(minimum, maximum),
+            None => [
+                minimum.unwrap_or_default().max(0.),
+                maximum.unwrap_or_default(),
+            ],
+        };
+        add_fluid_interval(&mut temp, fluid, -amount, lower, upper)?;
     }
 
     let quality_distribution =
@@ -630,7 +621,7 @@ fn expand_mining(mechanic: &MiningMechanic, ctx: &Context) -> Option<Flow> {
                         scale * (output.base + output.productivity * effects.productivity),
                         temperature,
                         temperature,
-                    );
+                    )?;
                 }
             }
         }
@@ -696,7 +687,7 @@ fn expand_tile_extract(mechanic: &TileExtractMechanic, ctx: &Context) -> Option<
         load.rate,
         fluid.default_temperature,
         fluid.default_temperature,
-    );
+    )?;
     let mut flow = temp.into_flow();
     load.add_energy(&mut flow);
     Some(flow)
@@ -737,7 +728,7 @@ fn expand_plant(mechanic: &PlantMechanic, ctx: &Context) -> Option<Flow> {
     if let Some(entity) = entity_component(ctx, plant_name)
         && let Some(minable) = entity.minable()
     {
-        add_minable_outputs(&mut temp, ctx, minable, rate, NORMAL_QUALITY);
+        add_minable_outputs(&mut temp, ctx, minable, rate, NORMAL_QUALITY)?;
     }
     Some(temp.into_flow())
 }
@@ -748,13 +739,13 @@ fn add_minable_outputs(
     minable: &MinableProperties,
     scale: f64,
     quality: &str,
-) {
+) -> Option<()> {
     if let Some(result) = &minable.result {
         temp.add(
             DualVar::Item(IdWithQuality::new(result, quality)),
             scale * f64::from(minable.count.unwrap_or(1)),
         );
-        return;
+        return Some(());
     }
     for result in &minable.results {
         match result {
@@ -772,10 +763,11 @@ fn add_minable_outputs(
                     scale * fluid.normalized_output().base,
                     temperature,
                     temperature,
-                );
+                )?;
             }
         }
     }
+    Some(())
 }
 
 /// Physical supply key and energy for one item, before converting to a
@@ -849,24 +841,6 @@ fn expand_item_launch(mechanic: &ItemLaunchMechanic, ctx: &Context) -> Option<Fl
     Some(temp.into_flow())
 }
 
-/// The power of a burner depends on the fuel value, but the inlet still
-/// restricts the temperature. A pinned grade must meet the same limits.
-fn generator_inlet(
-    fluid: &metatorio_data::FluidComponent,
-    minimum: Option<f64>,
-    maximum: Option<f64>,
-    burns_fluid: bool,
-    selected: Option<i32>,
-) -> Option<[i32; 2]> {
-    let [lo, hi] = integer_temperature_range(fluid.input_bounds(minimum, maximum))?;
-    let point = match selected {
-        Some(t) => t,
-        None if burns_fluid => return Some([lo, hi]),
-        None => integer_temperature_range([fluid.default_temperature; 2])?[0],
-    };
-    (lo..=hi).contains(&point).then_some([point; 2])
-}
-
 fn expand_generator(mechanic: &GeneratorMechanic, ctx: &Context) -> Option<Flow> {
     let record = ctx.prototype.entity(&mechanic.generator.id)?;
     if let Some(generator) = record.component::<metatorio_data::BurnerGeneratorComponent>() {
@@ -885,10 +859,12 @@ fn expand_generator(mechanic: &GeneratorMechanic, ctx: &Context) -> Option<Flow>
         .as_deref()
         .unwrap_or(&mechanic.fluid);
     let fluid = fluid_record(ctx, fluid_name)?;
-    let temperature = generator_inlet(
+    let temperature = fluid_inlet(
         fluid,
-        generator.minimum_input_temperature,
-        generator.maximum_input_temperature,
+        fluid.input_bounds(
+            generator.minimum_input_temperature,
+            generator.maximum_input_temperature,
+        ),
         generator.burns_fluid,
         mechanic.temperature,
     )?;
@@ -906,7 +882,7 @@ fn expand_generator(mechanic: &GeneratorMechanic, ctx: &Context) -> Option<Flow>
         && let Some(spent) = generator.effective_spent_fluid(fluid)
     {
         temp.add(
-            crate::energy::spent_fluid_key(ctx, spent),
+            crate::energy::spent_fluid_key(ctx, spent)?,
             output.fluid_used_per_second * spent.amount,
         );
     }
@@ -953,9 +929,7 @@ fn expand_boiler(mechanic: &BoilerMechanic, ctx: &Context) -> Option<Flow> {
         .temperature
         .map(f64::from)
         .unwrap_or(input_fluid.default_temperature);
-    // Point-valued flows cannot truthfully represent a fractional default.
-    integer_temperature_range([input_temperature; 2])?;
-    let fuel = explicit_fuel(ctx, mechanic.fuel.as_ref());
+    let fuel = explicit_fuel(mechanic.fuel.as_ref());
     let mut fulfillment = 1.0;
     let mut temp = TempFlow::new();
     if let EnergySource::Heat(source) = &boiler.energy_source {
@@ -999,7 +973,6 @@ fn expand_boiler(mechanic: &BoilerMechanic, ctx: &Context) -> Option<Flow> {
             if input_temperature < lo || output_temperature > hi {
                 return None;
             }
-            integer_temperature_range([output_temperature; 2])?;
             let temperature_difference = output_temperature - input_temperature;
             let capacity = input_fluid.heat_capacity().amount;
             if temperature_difference <= 0.0 || capacity <= 0.0 {
@@ -1014,14 +987,14 @@ fn expand_boiler(mechanic: &BoilerMechanic, ctx: &Context) -> Option<Flow> {
                 -amount,
                 input_temperature,
                 input_temperature,
-            );
+            )?;
             add_fluid_interval(
                 &mut temp,
                 input_name,
                 amount,
                 output_temperature,
                 output_temperature,
-            );
+            )?;
         }
         BoilerMode::OutputToSeparatePipe => {
             let output_name = boiler
@@ -1031,21 +1004,20 @@ fn expand_boiler(mechanic: &BoilerMechanic, ctx: &Context) -> Option<Flow> {
                 .unwrap_or(input_name);
             let output_fluid = fluid_record(ctx, output_name)?;
             let output = boiler.heating_output(input_fluid, output_fluid, input_temperature)?;
-            integer_temperature_range([output.output_temperature; 2])?;
             add_fluid_interval(
                 &mut temp,
                 input_name,
                 -output.input_amount_per_second * fulfillment,
                 input_temperature,
                 input_temperature,
-            );
+            )?;
             add_fluid_interval(
                 &mut temp,
                 output_name,
                 output.output_amount_per_second * fulfillment,
                 output.output_temperature,
                 output.output_temperature,
-            );
+            )?;
         }
     }
     temp.scale(default_quality_multiplier(ctx, &mechanic.boiler.quality));
@@ -1193,7 +1165,7 @@ fn expand_reactor(mechanic: &ReactorMechanic, ctx: &Context) -> Option<Flow> {
     if !reactor.can_supply_heat() {
         return None;
     }
-    let fuel = explicit_fuel(ctx, mechanic.fuel.as_ref());
+    let fuel = explicit_fuel(mechanic.fuel.as_ref());
     let mut temp = TempFlow::new();
     let mut fulfillment = 1.0;
     add_energy(
@@ -1258,7 +1230,7 @@ fn expand_fluid_heat(mechanic: &FluidHeatMechanic, ctx: &Context) -> Option<Flow
     let fluid = fluid_record(ctx, &mechanic.fluid)?;
     let temperature = mechanic.temperature?;
     let [lo, hi] = crate::energy::fluid_heat_grades(fluid).ok()?;
-    if !(lo..=hi).contains(&temperature) {
+    if temperature <= lo || temperature > hi {
         return None;
     }
     let heat_capacity = fluid.heat_capacity().amount;
@@ -1266,7 +1238,7 @@ fn expand_fluid_heat(mechanic: &FluidHeatMechanic, ctx: &Context) -> Option<Flow
     temp.add(
         DualVar::Fluid {
             name: mechanic.fluid.clone(),
-            temperature: [temperature; 2],
+            temperature: temperature.point(),
         },
         -1.,
     );
@@ -1613,7 +1585,7 @@ mod tests {
         let mut flow = TempFlow::new();
         let water = DualVar::Fluid {
             name: "water".into(),
-            temperature: [15, 500],
+            temperature: [15, 500].map(Into::into),
         };
         flow.add(water.clone(), 2.0);
         flow.add(DualVar::Heat, -10.0);
@@ -1657,7 +1629,7 @@ fn expand_fusion_reactor(mechanic: &ReactorMechanic, ctx: &Context) -> Option<Fl
     if !base_power.is_finite() || base_power <= 0.0 || rate <= 0.0 {
         return None;
     }
-    let fuel = explicit_fuel(ctx, mechanic.fuel.as_ref());
+    let fuel = explicit_fuel(mechanic.fuel.as_ref());
     let lower = reactor
         .minimum_input_temperature
         .unwrap_or(input_fluid.default_temperature)
@@ -1683,14 +1655,14 @@ fn expand_fusion_reactor(mechanic: &ReactorMechanic, ctx: &Context) -> Option<Fl
         false,
         &mut fulfillment,
     )?;
-    add_fluid_interval(&mut temp, input, -rate, lower, upper);
+    add_fluid_interval(&mut temp, input, -rate, lower, upper)?;
     add_fluid_interval(
         &mut temp,
         output,
         rate,
         f64::from(temperature),
         f64::from(temperature),
-    );
+    )?;
     // 品质缩放等离子体/冷却液流量与聚变燃料消耗，但不缩放维持运行的基础电耗。
     temp.scale(default_quality_multiplier(ctx, &mechanic.reactor.quality));
     add_energy(
@@ -1720,10 +1692,12 @@ fn expand_fusion_generator(mechanic: &FusionGeneratorMechanic, ctx: &Context) ->
     let (Some(fluid), Some(spent)) = (fluid_record(ctx, input), fluid_record(ctx, output)) else {
         return None;
     };
-    let temperature = generator_inlet(
+    let temperature = fluid_inlet(
         fluid,
-        generator.minimum_input_temperature,
-        generator.maximum_input_temperature,
+        fluid.input_bounds(
+            generator.minimum_input_temperature,
+            generator.maximum_input_temperature,
+        ),
         generator.burns_fluid,
         mechanic.temperature,
     )?;
@@ -1759,7 +1733,7 @@ fn expand_fusion_generator(mechanic: &FusionGeneratorMechanic, ctx: &Context) ->
         rate,
         spent.default_temperature,
         spent.default_temperature,
-    );
+    )?;
     temp.add(DualVar::Electricity, rate * energy);
     for (name, amount) in &generator.energy_source.emissions_per_minute {
         temp.add(DualVar::Pollution { name: name.clone() }, amount / 60.0);

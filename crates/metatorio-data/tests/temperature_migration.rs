@@ -74,7 +74,7 @@ fn new_limits_win_over_legacy_box_limits_and_both_load() {
         assert_eq!(boiler.maximum_input_temperature, Some(400.0));
         assert_eq!(
             store.fluid_temperatures()["steam"],
-            vec![15, 100, 165, 400, 500, 1000]
+            [15, 100, 165, 400, 500, 1000].map(metatorio_data::Temperature::from)
         );
     }
 }

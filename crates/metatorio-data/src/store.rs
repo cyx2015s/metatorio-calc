@@ -2,6 +2,7 @@
 //! namespace and defines group traversal order. Components live in typed
 //! columns. A retired prototype keeps its identity for diagnostics and
 //! item weight derivation, but never leaks into gameplay queries.
+use crate::Temperature;
 use crate::generated_components::prototype_groups::prototype_group_from_type;
 use crate::generated_components::{
     BoilerComponent, COMPONENT_LIST, CraftingMachineComponent, FluidComponent, GeneratorComponent,
@@ -19,6 +20,7 @@ use std::{
 };
 
 mod force;
+mod inlets;
 mod unlocks;
 pub use unlocks::RecipeUnlocks;
 mod pollutants;
@@ -88,17 +90,17 @@ impl<'a> PrototypeRecord<'a> {
 #[derive(Clone, Debug)]
 pub struct SciencePack;
 #[derive(Clone, Debug)]
-pub struct FluidTemperatures(pub Vec<i32>);
+pub struct FluidTemperatures(pub Vec<Temperature>);
 /// A borrowed index over temperature components, including fluids
 /// mentioned only in a partial dump. No cloned table on inspection.
 #[derive(Clone, Copy)]
 pub struct TemperatureTable<'a>(&'a PrototypeCatalog);
 impl<'a> TemperatureTable<'a> {
-    pub fn get(self, name: &str) -> Option<&'a Vec<i32>> {
+    pub fn get(self, name: &str) -> Option<&'a Vec<Temperature>> {
         let id = self.0.find(PrototypeGroup::Fluid, name)?;
         Some(&self.0.world.get::<FluidTemperatures>(id)?.0)
     }
-    pub fn iter(self) -> impl Iterator<Item = (&'a str, &'a Vec<i32>)> {
+    pub fn iter(self) -> impl Iterator<Item = (&'a str, &'a Vec<Temperature>)> {
         let world = &self.0.world;
         let identity = world.reader::<PrototypeIdentity>();
         world.iter::<FluidTemperatures>().map(move |(id, t)| {
@@ -113,7 +115,7 @@ impl fmt::Debug for TemperatureTable<'_> {
     }
 }
 impl std::ops::Index<&str> for TemperatureTable<'_> {
-    type Output = Vec<i32>;
+    type Output = Vec<Temperature>;
     fn index(&self, name: &str) -> &Self::Output {
         self.get(name).expect("no temperatures for fluid")
     }
@@ -563,6 +565,7 @@ impl PrototypeCatalog {
         result.referenced_pollutants = pollutants::references(&result);
         result.derive_science();
         result.derive_recipe_unlocks();
+        result.derive_recipe_inlets();
         for (name, weight) in crate::item_weight::calculate(&result) {
             if let Some(id) = result.find(PrototypeGroup::Item, &name) {
                 result.world.insert(id, weight);
@@ -871,10 +874,10 @@ impl PrototypeCatalog {
     /// ② 机器及流体能量源的输入温度限制、废液出口温度以及 Boiler.target_temperature；
     /// ③ 流体自身的默认温度与最高温度。
     /// 调用方可据此构造温度区间子类型或显式候选流；仓库本身不展开决策。
-    fn collect_temperatures(&self) -> AIndexMap<String, Vec<i32>> {
-        let mut out: AIndexMap<String, Vec<i32>> = AIndexMap::default();
-        let add = |out: &mut AIndexMap<String, Vec<i32>>, name: &str, temp: f64| {
-            let t = temp as i32;
+    fn collect_temperatures(&self) -> AIndexMap<String, Vec<Temperature>> {
+        let mut out: AIndexMap<String, Vec<Temperature>> = AIndexMap::default();
+        let add = |out: &mut AIndexMap<String, Vec<Temperature>>, name: &str, temp: f64| {
+            let t = Temperature::new(temp).expect("finite prototype temperature");
             if let Some(list) = out.get_mut(name) {
                 if !list.contains(&t) {
                     list.push(t);
@@ -883,7 +886,7 @@ impl PrototypeCatalog {
                 out.insert(name.to_string(), vec![t]);
             }
         };
-        let add_bounds = |out: &mut AIndexMap<String, Vec<i32>>,
+        let add_bounds = |out: &mut AIndexMap<String, Vec<Temperature>>,
                           box_: &crate::generated_components::FluidBox,
                           minimum: Option<f64>,
                           maximum: Option<f64>| {
@@ -892,12 +895,12 @@ impl PrototypeCatalog {
             }
             for (name, fluid) in self.matching_fluids(box_.filter.as_deref()) {
                 let [lo, hi] = fluid.input_bounds(minimum, maximum);
-                if lo.ceil() <= hi.floor() {
+                if lo <= hi {
                     if minimum.is_some() {
-                        add(out, name, lo.ceil());
+                        add(out, name, lo);
                     }
                     if maximum.is_some() {
-                        add(out, name, hi.floor());
+                        add(out, name, hi);
                     }
                 }
             }
@@ -905,17 +908,22 @@ impl PrototypeCatalog {
         // 收集点 1：配方的流体温度——输入区间上下界（ingredient）+ 产物温度（result）
         for record in self.group(PrototypeGroup::Recipe) {
             if let Some(recipe) = record.component::<RecipeComponent>() {
-                for ingredient in &recipe.ingredients {
-                    if let crate::types::Ingredient::Fluid(fluid) = ingredient {
-                        if let Some(t) = fluid.temperature {
-                            add(&mut out, &fluid.name, t);
-                        }
-                        if let Some(t) = fluid.minimum_temperature {
-                            add(&mut out, &fluid.name, t);
-                        }
-                        if let Some(t) = fluid.maximum_temperature {
-                            add(&mut out, &fluid.name, t);
-                        }
+                let Ok(inlets) = record.recipe_inlets() else {
+                    continue;
+                };
+                let fluids = recipe
+                    .ingredients
+                    .iter()
+                    .filter_map(|ingredient| match ingredient {
+                        crate::types::Ingredient::Fluid(fluid) => Some(fluid),
+                        crate::types::Ingredient::Item(_) => None,
+                    });
+                for (fluid, &[lo, hi]) in fluids.zip(inlets) {
+                    if fluid.temperature.is_some() || fluid.minimum_temperature.is_some() {
+                        add(&mut out, &fluid.name, lo.degrees());
+                    }
+                    if fluid.temperature.is_none() && fluid.maximum_temperature.is_some() {
+                        add(&mut out, &fluid.name, hi.degrees());
                     }
                 }
                 for result in &recipe.results {
@@ -1064,7 +1072,7 @@ impl PrototypeCatalog {
     pub fn fluid_temperatures(&self) -> TemperatureTable<'_> {
         TemperatureTable(self)
     }
-    pub fn temperatures(&self, name: &str) -> Option<&[i32]> {
+    pub fn temperatures(&self, name: &str) -> Option<&[Temperature]> {
         self.fluid_temperatures().get(name).map(Vec::as_slice)
     }
 
@@ -1214,8 +1222,8 @@ mod tests {
             .get("steam")
             .cloned()
             .unwrap_or_default();
-        assert!(temps.contains(&15), "缺流体默认温度：{temps:?}");
-        assert!(temps.contains(&5000), "缺流体最高温度：{temps:?}");
+        assert!(temps.contains(&15.into()), "缺流体默认温度：{temps:?}");
+        assert!(temps.contains(&5000.into()), "缺流体最高温度：{temps:?}");
     }
 
     /// 锅炉的输出温度（`target_temperature`，挂在 output_fluid_box 的 filter 上）
@@ -1241,7 +1249,10 @@ mod tests {
             .get("steam")
             .cloned()
             .unwrap_or_default();
-        assert!(temps.contains(&415), "缺锅炉 target_temperature：{temps:?}");
+        assert!(
+            temps.contains(&415.into()),
+            "缺锅炉 target_temperature：{temps:?}"
+        );
     }
 
     #[test]
@@ -1260,9 +1271,13 @@ mod tests {
         })).unwrap();
         assert_eq!(
             store.temperatures("oil").unwrap(),
-            [15, 21, 120, 150, 190, 250, 500]
+            [15., 20.75, 120., 150.5, 190., 250., 500.]
+                .map(|t| crate::Temperature::new(t).unwrap())
         );
-        assert_eq!(store.temperatures("water").unwrap(), [15, 21, 100]);
+        assert_eq!(
+            store.temperatures("water").unwrap(),
+            [15., 20.75, 100.].map(|t| crate::Temperature::new(t).unwrap())
+        );
     }
 
     /// 配方**输入**流体的温度区间上下界必须进表。
@@ -1298,7 +1313,7 @@ mod tests {
             .unwrap_or_default();
         for temperature in [25, 350, 450, 500] {
             assert!(
-                temps.contains(&temperature),
+                temps.contains(&temperature.into()),
                 "缺输入区间边界/流体温度 {temperature}：{temps:?}"
             );
         }

@@ -117,7 +117,7 @@ pub(super) fn scenarios() -> Vec<ScenarioConfig<'static>> {
         c.planet = "gleba";
         c.fixed_recipes = vec![("pentapod-egg", "biochamber")];
         c.external_items = vec!["nutrients"];
-        c.external_fluids = vec![("water", [15, 15])];
+        c.external_fluids = vec![("water", metatorio_core::Temperature::from(15).point())];
         c.fuel = Some("nutrients");
         if science {
             c.external_items.push("bioflux");

@@ -2,7 +2,7 @@
 //! Check the shapes that migration would otherwise normalize into defaults.
 //! Fields copied verbatim also go through the current typed document reader.
 use super::{dualvar_of, quality_name};
-use metatorio_core::energy::{fluid_energy_bounds, integer_temperature_range};
+use metatorio_core::energy::fluid_energy_inlet;
 use metatorio_data::{
     BoilerComponent, CraftingMachineComponent, FluidComponent, MiningDrillComponent,
     ReactorComponent,
@@ -210,7 +210,7 @@ pub(super) fn instance(v: &Value, converted: &Value) -> Result<(), String> {
 }
 
 /// In egui the second field was an item quality index or a *locked* fluid
-/// temperature. A chemical burner in current projects consumes an interval.
+/// temperature. Preserve a pin on chemical and thermal inlets alike.
 pub(super) fn fuel(
     inst: &Value,
     field: &str,
@@ -251,15 +251,13 @@ pub(super) fn fuel(
         .get(PrototypeGroup::Fluid, name)
         .and_then(|r| r.component::<FluidComponent>());
     if let Some(EnergySource::Fluid(s)) = source {
-        if s.burns_fluid() {
-            let bounds = liquid
-                .and_then(|f| fluid_energy_bounds(s, name, f))
-                .and_then(integer_temperature_range);
-            if bounds != Some([n; 2]) {
-                return Err(format!(
-                    "fuel：{machine} 的 {name} 锁定温度为 {n} ℃，当前燃烧入口无法保留这一限制，请先核对游戏数据和燃料。"
-                ));
-            }
+        if liquid
+            .and_then(|f| fluid_energy_inlet(s, name, f, Some(n.into())))
+            .is_none()
+        {
+            return Err(format!(
+                "fuel：{machine} 的 {name} 锁定温度为 {n} ℃，当前入口无法保留这一限制，请先核对游戏数据和燃料。"
+            ));
         }
         return Ok(json!({"kind":"fluid","fluid":name,"temperature":n}));
     }

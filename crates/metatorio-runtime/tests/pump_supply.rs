@@ -41,7 +41,7 @@ fn scenario(d: &Value, grid: bool, cap: Option<f64>) -> Runtime {
     let here = Location::planet("nauvis");
     let water = DualVar::Fluid {
         name: "water".into(),
-        temperature: [15, 15],
+        temperature: [15.into(); 2],
     };
     let prices = |id: u64, flow: Value| {
         if grid {

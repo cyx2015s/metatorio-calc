@@ -7,7 +7,7 @@
 use super::ChildOf;
 use crate::{FactoryId, MechanicId, ProjectId, UniverseId, analysis::AnalysisScope};
 use metatorio_core::mechanic::{MechanicComponents, MechanicKind};
-use metatorio_core::{Fuel, IdWithQuality, Mechanic, ModuleConfig};
+use metatorio_core::{Fuel, IdWithQuality, Mechanic, ModuleConfig, Temperature};
 use metatorio_ecs::{Entity, World};
 use std::sync::{Arc, LazyLock};
 
@@ -72,7 +72,7 @@ impl InstalledModules {
     }
 }
 
-// Different meanings of IdWithQuality (or String, Option<i32>, ...) must
+// Different meanings of IdWithQuality (or String, Option<Temperature>, ...) must
 // never address the same column. Associate each role with its concrete
 // column once. This layer does not know which kinds use that column.
 macro_rules! columns {
@@ -141,8 +141,8 @@ columns! {
     item: Item(IdWithQuality),
     accumulator: Accumulator(IdWithQuality),
     fluid: Fluid(String),
-    input: InputTemperature(Option<i32>),
-    output: OutputTemperature(Option<i32>),
+    input: InputTemperature(Option<Temperature>),
+    output: OutputTemperature(Option<Temperature>),
     heat: HeatTemperature(Option<f64>),
     neighbours: Neighbours(Option<u8>),
     tile: Tile(String),

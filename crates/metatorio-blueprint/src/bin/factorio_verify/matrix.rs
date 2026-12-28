@@ -1,6 +1,6 @@
 //! Compare either fixed machine variants or auto-planned demands.
 //! Keep the denominator independent of synthesis success.
-use super::{LayoutOptions, LogisticsCatalog, PrototypeStore, ScenarioConfig};
+use super::{LayoutOptions, LogisticsCatalog, PrototypeStore, ScenarioConfig, Temperature};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -122,7 +122,7 @@ pub(super) struct Case {
     pub site: Option<LabSite>,
     slug: String,
     inputs: BTreeMap<String, f64>,
-    fluids: Vec<(String, i32, f64)>,
+    fluids: Vec<(String, Temperature, f64)>,
     fuel: Option<String>,
     product: String,
     target: f64,
@@ -175,7 +175,7 @@ impl Case {
         cfg.external_fluids = self
             .fluids
             .iter()
-            .map(|(name, temp, _)| (name.as_str(), [*temp; 2]))
+            .map(|(name, temp, _)| (name.as_str(), temp.point()))
             .collect();
         cfg.fuel = self.fuel.as_deref();
         cfg.probe = Some(self);
@@ -607,7 +607,10 @@ mod tests {
         let cases = spec.scenarios(&dump, &store, &mut fixed).unwrap();
         assert_eq!(cases.len(), 1);
         assert!(spec.no_research_bonuses() && cases[0].no_research_bonuses);
-        assert_eq!(cases[0].external_fluids, [("lubricant", [25, 25])]);
+        assert_eq!(
+            cases[0].external_fluids,
+            [("lubricant", Temperature::from(25).point())]
+        );
         let t = cases[0].probe.unwrap().topology(&store, 2., 15.);
         assert_eq!(t.min_input_belts, 2);
         assert_eq!(t.fluid_inputs_per_sec["lubricant"], 3.75);

@@ -2,22 +2,27 @@
   import type { DualVar } from '$lib/runtime/types';
   import type { EditGuard } from '$lib/runtime/store.svelte';
   import { beginEdit, editGuard, sameEdit } from './edit-guard';
-  import { publishedValue } from './input';
+  import { publishedValue, underflowed } from './input';
   let {flow, project, onChange}: {
     flow: DualVar; project?: number; onChange: (flow: DualVar, expected?: EditGuard) => void | Promise<unknown>
   } = $props();
-  const fluid = $derived(typeof flow === 'object' && 'Fluid' in flow ? flow.Fluid as {name:string;temperature:[number,number]} : null);
+  const fluid = $derived(typeof flow === 'string' ? undefined : flow.Fluid);
   async function change(input: HTMLInputElement, side: number) {
     if (!fluid) return;
-    const raw = input.value, value = Number(raw);
-    if (!raw.trim() || !Number.isFinite(value)) {
+    const raw = input.value, token = raw.trim(), value = Number(token);
+    if (!/^[0-9.eE+-]+$/.test(token) || !Number.isFinite(value) || underflowed(input, value)) {
       input.value = String(fluid.temperature[side]);
+      input.setCustomValidity('请输入可表示的有限温度。');
+      input.reportValidity();
+      input.setCustomValidity('');
       return;
     }
     const expected = project == null ? undefined : editGuard(input, project);
-    const range = [...fluid.temperature]; range[side] = Math.round(value); range.sort((a,b) => a-b);
+    const range: [number, number] = [...fluid.temperature];
+    range[side] = value;
+    range.sort((a,b) => a-b);
     try {
-      await onChange({Fluid: {name: fluid.name, temperature: range as [number,number]}}, expected);
+      await onChange({Fluid: {name: fluid.name, temperature: range}}, expected);
     } catch {
       // Runtime displays the conflict. Never leave a rejected range in the form.
     }
@@ -27,7 +32,8 @@
 {#if fluid}<span class="temp-range">
   {#each ['期望温度下限（℃）', '期望温度上限（℃）'] as label, side}
     {#if side}<span>~</span>{/if}
-    <input aria-label={label} title={label} use:publishedValue={fluid.temperature[side]} inputmode="numeric"
+    <input aria-label={label} title="{label} {fluid.temperature[side]}" use:publishedValue={fluid.temperature[side]}
+      inputmode="decimal"
       onfocus={e => { if (project != null) beginEdit(e.currentTarget, project); }}
       onchange={e => void change(e.currentTarget, side)} />
   {/each}

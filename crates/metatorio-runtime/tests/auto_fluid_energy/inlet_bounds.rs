@@ -1,4 +1,4 @@
-//! Temperature limits in the prototype schema are doubles. A productive
+//! Inlet endpoints may fall between integer degrees. A productive
 //! burner still needs to draw oil within its declared interval.
 use super::*;
 
@@ -85,7 +85,10 @@ fn burning_inlets_can_be_negative_or_zero() {
                 if let DualVar::Fluid { name, temperature } = b.flow
                     && name == "oil"
                 {
-                    assert_eq!(temperature, [expected; 2], "{kind} [{lo}, {hi}]");
+                    assert!(
+                        temperature == at(expected).point() || temperature == [at(lo), at(hi)],
+                        "{kind} [{lo}, {hi}]: {temperature:?}"
+                    );
                 }
             }
         }
@@ -93,7 +96,7 @@ fn burning_inlets_can_be_negative_or_zero() {
 }
 
 #[test]
-fn failed_replay_distinguishes_unrepresentable_inlets_from_invalid_limits() {
+fn replay_must_respect_narrow_inlets_after_changing_the_catalog() {
     for kind in ["plant", "generator", "fusion-generator"] {
         let (d, key, demand) = source(kind, 15.5, 16.9);
         let mut rt = make_runtime(&d, fluid("oil", 16), &[(key, demand)]);
@@ -101,9 +104,7 @@ fn failed_replay_distinguishes_unrepresentable_inlets_from_invalid_limits() {
         rt.auto_plan_universe(P, U).unwrap();
         let before = rt.state().read_snapshot().export_document();
         // Loading revised prototype data must not change the user's mechanisms.
-        for (lo, hi, representability) in
-            [(15.5, 15.9, true), (15.9, 15.5, false), (17., 18., false)]
-        {
+        for (lo, hi) in [(15.5, 15.9), (15.9, 15.5), (17., 18.)] {
             let (d, _, _) = source(kind, lo, hi);
             rt.install_context("energy".into(), PrototypeStore::load(&d).unwrap())
                 .unwrap();
@@ -118,13 +119,7 @@ fn failed_replay_distinguishes_unrepresentable_inlets_from_invalid_limits() {
                 panic!("{kind} {lo} {hi}")
             };
             for msg in [f, u] {
-                assert_eq!(msg.contains("整数温度"), representability, "{kind}: {msg}");
-                if representability {
-                    assert!(
-                        msg.contains("计算器") && msg.contains("15.5") && msg.contains("15.9"),
-                        "{msg}"
-                    );
-                }
+                assert!(!msg.contains("整数温度"), "{kind}: {msg}");
             }
             assert_eq!(rt.state().read_snapshot().export_document(), before);
         }
@@ -132,7 +127,7 @@ fn failed_replay_distinguishes_unrepresentable_inlets_from_invalid_limits() {
 }
 
 #[test]
-fn manual_anonymous_energy_remains_abstract_with_an_empty_integer_inlet() {
+fn manual_anonymous_energy_does_not_remove_a_narrow_inlet_from_physical_planning() {
     let (d, key, demand) = source("plant", 15.5, 15.9);
     let mut p = energy_project(
         DualVar::FluidFuel {
@@ -155,37 +150,38 @@ fn manual_anonymous_energy_remains_abstract_with_an_empty_integer_inlet() {
         panic!()
     };
     close(cost, 1.);
-    assert!(
-        rt.auto_plan(P, F)
-            .unwrap_err()
-            .to_string()
-            .contains("整数温度")
-    );
+    let err = rt.auto_plan(P, F).unwrap_err();
+    assert!(!err.to_string().contains("整数温度"), "{err}");
 }
 
 #[test]
-fn an_empty_integer_inlet_is_skipped_and_explained() {
+fn narrow_inlets_include_both_endpoints_and_exclude_a_colder_source() {
     for kind in ["plant", "generator", "fusion-generator"] {
         let (d, key, demand) = source(kind, 15.5, 15.9);
-        let mut rt = make_runtime(&d, fluid("oil", 15), &[(key, demand)]);
-        let before = rt.state().read_snapshot().export_document();
-        let name = if kind == "plant" { "plant" } else { "motor" };
-        let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
-        assert!(
-            candidates
-                .iter()
-                .all(|m| m.references().machine.is_none_or(|id| id.id != name)),
-            "invalid {kind} candidate"
-        );
-        for err in [
-            rt.auto_plan(P, F).unwrap_err(),
-            rt.auto_plan_universe(P, U).unwrap_err(),
-        ] {
-            let msg = err.to_string();
-            for expected in [name, "15.5", "15.9", "整数"] {
-                assert!(msg.contains(expected), "{kind} {msg}");
+        let expected = if kind == "plant" { 10. } else { 1. };
+        let targets = [(key, demand)];
+        for temp in [15.5, 15.625, 15.9] {
+            for mode in [PlanMode::Optimized, PlanMode::Physical] {
+                let mut rt = make_runtime(&d, fluid("oil", temp), &targets);
+                mode.install(&mut rt);
+                expect_cost(
+                    rt.auto_plan(P, F).unwrap().status,
+                    rt.auto_plan_universe(P, U).unwrap().status,
+                    expected,
+                );
+                expect_cost(
+                    rt.solve_factory(P, F).unwrap().status,
+                    rt.solve_universe(P, U).unwrap().status,
+                    expected,
+                );
             }
         }
-        assert_eq!(rt.state().read_snapshot().export_document(), before);
+        let mut rt = make_runtime(&d, fluid("oil", 15.4999), &targets);
+        let before = rt.state().read_snapshot();
+        assert!(
+            rt.auto_plan(P, F).is_err() && rt.auto_plan_universe(P, U).is_err(),
+            "{kind}"
+        );
+        assert!(before.is_current(rt.state()));
     }
 }

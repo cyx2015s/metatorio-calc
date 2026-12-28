@@ -56,7 +56,7 @@ fn fuel_serde_distinguishes_item_vs_fluid() {
 
     let fluid = Fuel::Fluid {
         fluid: "steam".to_string(),
-        temperature: Some(165),
+        temperature: Some(165.into()),
     };
     let json = serde_json::to_string(&fluid).unwrap();
     assert!(json.contains(r#""kind":"fluid""#), "json: {json}");

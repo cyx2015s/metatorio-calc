@@ -43,7 +43,11 @@ fn recipe_quotes_keep_the_same_boiler_grades_as_full_candidates() {
                 _ => None,
             })
             .collect();
-        assert_eq!(points, [165, 500], "quote={quote}");
+        assert_eq!(
+            points,
+            [165, 500].map(metatorio_core::Temperature::from),
+            "quote={quote}"
+        );
         if quote {
             assert!(
                 all.mechanics
@@ -66,7 +70,7 @@ fn local_supply_can_be_the_only_usable_thermal_grade() {
         &mut rt,
         Fuel::Fluid {
             fluid: "steam".into(),
-            temperature: Some(165),
+            temperature: Some(165.into()),
         },
         1.,
     );
@@ -85,11 +89,9 @@ fn a_local_supply_can_also_feed_a_standalone_heat_converter() {
         )],
     );
     let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
-    assert!(
-        candidates.iter().any(
-            |m| matches!(m,Mechanic::FluidHeat(h) if h.fluid=="steam"&&h.temperature==Some(165))
-        )
-    );
+    assert!(candidates.iter().any(
+        |m| matches!(m,Mechanic::FluidHeat(h) if h.fluid=="steam"&&h.temperature==Some(165.into()))
+    ));
     assert!(matches!(
         rt.auto_plan(P, F).unwrap().status,
         SolveStatus::Solved { .. }
@@ -234,9 +236,9 @@ fn newly_available_thermal_inlet_can_make_another_usable_spent_grade() {
             matches!(
                 m.references().fuel,
                 Some(Fuel::Fluid {
-                    temperature: Some(300),
+                    temperature:Some(grade),
                     ..
-                })
+                }) if grade.degrees()==300.
             )
         })
         .unwrap();
@@ -297,7 +299,7 @@ fn disabled_hot_output_is_not_a_local_temperature_witness() {
             (
                 DualVar::Fluid {
                     name: "steam".into(),
-                    temperature: [120, 200],
+                    temperature: [120, 200].map(Into::into),
                 },
                 1.,
             ),
@@ -316,11 +318,9 @@ fn disabled_hot_output_is_not_a_local_temperature_witness() {
         .unwrap();
     disable_first(&mut rt, vec![candidate]);
     let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
-    assert!(
-        !candidates.iter().any(
-            |m| matches!(m,Mechanic::FluidHeat(h) if h.fluid=="steam"&&h.temperature==Some(165))
-        )
-    );
+    assert!(!candidates.iter().any(
+        |m| matches!(m,Mechanic::FluidHeat(h) if h.fluid=="steam"&&h.temperature==Some(165.into()))
+    ));
     assert!(rt.auto_plan(P, F).is_err());
 }
 
@@ -341,7 +341,7 @@ fn a_disabled_duplicate_does_not_hide_the_enabled_rows_steam_grade() {
     let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     assert_eq!(candidates.iter().filter(|m| **m == hot).count(), 1);
     assert!(candidates.iter().any(
-        |m| matches!(m, Mechanic::FluidHeat(h) if h.fluid == "steam" && h.temperature == Some(165))
+        |m| matches!(m, Mechanic::FluidHeat(h) if h.fluid == "steam" && h.temperature == Some(165.into()))
     ));
     let SolveStatus::Solved { cost, .. } = rt.auto_plan(P, F).unwrap().status else {
         panic!("an enabled warmer can provide all 150 W")

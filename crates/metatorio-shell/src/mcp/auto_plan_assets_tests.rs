@@ -82,7 +82,7 @@ fn payload(result: CallToolResult) -> Value {
 }
 
 #[test]
-fn desktop_and_mcp_infer_only_in_range_integer_temperatures() {
+fn desktop_and_mcp_keep_the_exact_fluid_interval() {
     let index = CatalogIndex {
         context_id: "fixture".into(),
         qualities: vec!["normal".into()],
@@ -98,14 +98,17 @@ fn desktop_and_mcp_infer_only_in_range_integer_temperatures() {
         name: "steam".into(),
         temperature,
     };
-    for (low, high, expected) in [
-        (15.25, Some(99.75), Some([16, 99])),
-        (-8.75, Some(-1.25), Some([-8, -2])),
-        (15.75, Some(16.25), Some([16, 16])),
-        (20.0, None, Some([20, 20])),
-        (35.25, Some(35.75), None),
-        (40.5, None, None),
+    for (low, high) in [
+        (15.25, Some(99.75)),
+        (-8.75, Some(-1.25)),
+        (15.75, Some(16.25)),
+        (20., None),
+        (35.25, Some(35.75)),
+        (40.5, None),
+        (0.01, Some(19.9999)),
+        (41., Some(40.5)),
     ] {
+        let expected = metatorio_core::Temperature::range([low, high.unwrap_or(low)]);
         let mut fluid = json!({"default_temperature": low});
         if let Some(high) = high {
             fluid["max_temperature"] = json!(high);
@@ -148,14 +151,23 @@ fn desktop_and_mcp_infer_only_in_range_integer_temperatures() {
             None => {
                 let error = resolve(None).unwrap_err();
                 assert!(
-                    error.contains("steam") && error.contains("整数温度"),
+                    error.contains("steam") && error.contains("温度范围无效"),
                     "{error}"
                 );
             }
         }
         // Explicit flow identities are not narrowed to a prototype-derived default.
-        let explicit = [-50, 120];
-        assert_eq!(resolve(Some(explicit)).unwrap(), [(flow(explicit), 1.0)]);
+        let explicit = metatorio_core::Temperature::range([-50.25, 120.75]).unwrap();
+        if high.is_none_or(|v| v >= low) {
+            assert_eq!(resolve(Some(explicit)).unwrap(), [(flow(explicit), 1.0)]);
+        } else {
+            assert!(resolve(Some(explicit)).is_err());
+        }
+        assert!(
+            resolve(Some([(-55).into(); 2]))
+                .unwrap_err()
+                .contains("没有交集")
+        );
     }
 }
 
@@ -935,18 +947,29 @@ async fn module_exclusion_is_applied_after_best_selection() {
 
 #[cfg(feature = "highs")]
 #[tokio::test]
-async fn impossible_temperature_is_reported_as_async_failure() {
+async fn impossible_temperature_is_rejected_before_creating_a_project() {
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
-    let ids = start(
-        &mcp,
+    let params = serde_json::from_value(
         json!({"targets":[{"item":"steam","temperature":[20000,20000],"amount":1.0}]}),
     )
-    .await;
-    let state = finish(&mcp, &ids).await;
-    assert_eq!(state["auto_plan"]["status"], "failed", "{state}");
-    assert!(!state["auto_plan"]["error"].as_str().unwrap().is_empty());
-    assert!(state["auto_plan"].get("result").is_none());
+    .unwrap();
+    let error = mcp.auto_plan(Parameters(params)).await.unwrap_err();
+    assert!(
+        error.message.contains("steam") && error.message.contains("没有交集"),
+        "{error:?}"
+    );
+    assert!(
+        mcp.host
+            .state()
+            .runtime
+            .lock()
+            .unwrap()
+            .state()
+            .project_rows()
+            .next()
+            .is_none()
+    );
 }
 
 /// Only explicitly declared import locations, using the item's own planet.

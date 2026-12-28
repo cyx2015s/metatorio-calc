@@ -75,7 +75,7 @@ fn enabled(id: u64, value: bool) -> AppMessage {
 }
 
 fn temperature(id: u64, value: i32) -> AppMessage {
-    let action = MechanicAction::SetTemperature(TemperatureEdit::Output(Some(value)));
+    let action = MechanicAction::SetTemperature(TemperatureEdit::Output(Some(value.into())));
     let mechanic = MechanicId(id);
     AppMessage::edit(
         P,

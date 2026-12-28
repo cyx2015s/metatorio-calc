@@ -138,7 +138,7 @@ fn all_stationary_mechanisms_add_heating_without_scaling_existing_flows() {
             Mechanic::Generator(GeneratorMechanic {
                 generator: "generator".into(),
                 fluid: "water".into(),
-                temperature: Some(165),
+                temperature: Some(165.into()),
             }),
             500_000.,
         ),
@@ -146,7 +146,7 @@ fn all_stationary_mechanisms_add_heating_without_scaling_existing_flows() {
             Mechanic::Boiler(BoilerMechanic {
                 boiler: "boiler".into(),
                 fluid: "water".into(),
-                output_temperature: Some(165),
+                output_temperature: Some(165.into()),
                 ..Default::default()
             }),
             600_000.,
@@ -286,7 +286,7 @@ fn conversions_and_entities_without_heating_do_not_invent_buildings() {
         }),
         Mechanic::FluidHeat(FluidHeatMechanic {
             fluid: "water".into(),
-            temperature: Some(165),
+            temperature: Some(165.into()),
         }),
         Mechanic::Spoil(SpoilMechanic {
             item: "food".into(),

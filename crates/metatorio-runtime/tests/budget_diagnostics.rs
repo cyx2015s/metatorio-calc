@@ -29,7 +29,7 @@ fn item(name: &str) -> DualVar {
 fn effluent() -> DualVar {
     DualVar::Fluid {
         name: "waste".into(),
-        temperature: [15, 15],
+        temperature: [15.into(); 2],
     }
 }
 

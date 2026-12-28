@@ -2,7 +2,7 @@
 //! factory can still be a perfectly good Factorio blueprint string.
 use std::sync::OnceLock;
 
-use metatorio_core::{DualVar, GameState, IdWithQuality, Mechanic, RecipeMechanic};
+use metatorio_core::{DualVar, GameState, IdWithQuality, Mechanic, RecipeMechanic, Temperature};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     document::{FlowTarget, MechanicEntry, TargetExpression, TargetTerm},
@@ -377,14 +377,23 @@ fn multi_connection_boxes_do_not_shift_the_next_ingredient() {
 
 #[test]
 fn sandbox_respects_solved_water_temperature_and_rejects_disjoint_inputs() {
+    check_water_inlet(90.into(), 15.into());
+}
+
+#[test]
+fn sandbox_preserves_a_fractional_inlet_and_rejects_its_rounded_neighbour() {
+    check_water_inlet(Temperature::new(90.125).unwrap(), 90.into());
+}
+
+fn check_water_inlet(selected: Temperature, other: Temperature) {
     use metatorio_runtime::document::ExternalInput;
     let (store, ports) = data();
     let (mut doc, mut status) = solved(&[("sulfur", "chemical-plant", 1.)]);
-    let water = |temp| DualVar::Fluid {
+    let water = |temp: Temperature| DualVar::Fluid {
         name: "water".into(),
-        temperature: [temp, temp],
+        temperature: temp.point(),
     };
-    doc.external_inputs = [15, 90]
+    doc.external_inputs = [other, selected]
         .map(|temp| ExternalInput {
             flow: water(temp),
             ..Default::default()
@@ -392,7 +401,7 @@ fn sandbox_respects_solved_water_temperature_and_rejects_disjoint_inputs() {
         .to_vec();
     if let SolveStatus::Solved { flows, .. } = &mut status {
         flows.push(FlowBalance {
-            flow: water(90),
+            flow: water(selected),
             amount: -30.,
         });
     }
@@ -404,14 +413,14 @@ fn sandbox_respects_solved_water_temperature_and_rejects_disjoint_inputs() {
         build_factory_blueprint(doc, &status, store, ports, &GameState::default(), &opts)
     };
     let out = build(&doc).unwrap();
-    assert_eq!(out.plan.fluid_temperatures["water"], [90, 90]);
+    assert_eq!(out.plan.fluid_temperatures["water"], selected.point());
     assert!(out.verification.passed, "{:?}", out.verification);
     assert!(
         out.blueprint
             .entities
             .iter()
             .filter_map(|e| e.infinity_settings.as_ref())
-            .any(|s| s["name"] == "water" && s["temperature"].as_f64() == Some(90.))
+            .any(|s| s["name"] == "water" && s["temperature"].as_f64() == Some(selected.degrees()))
     );
     let mut bad = out.blueprint.clone();
     let water_source = bad
@@ -420,7 +429,7 @@ fn sandbox_respects_solved_water_temperature_and_rejects_disjoint_inputs() {
         .filter_map(|e| e.infinity_settings.as_mut())
         .find(|s| s["name"] == "water")
         .unwrap();
-    water_source["temperature"] = serde_json::json!(15);
+    water_source["temperature"] = serde_json::json!(other);
     let check = crate::verify_generated(&bad, &opts, &out.plan, &out.layout_report, store, ports);
     assert!(
         !check.passed
@@ -430,7 +439,7 @@ fn sandbox_respects_solved_water_temperature_and_rejects_disjoint_inputs() {
                 .any(|s| s.contains("water"))
     );
     doc.targets.push(FlowTarget {
-        flow: water(15),
+        flow: water(other),
         amount: 1.0,
         ..Default::default()
     });
@@ -448,7 +457,7 @@ fn a_fluid_target_has_a_physical_drain_and_cannot_be_relabelled() {
     doc.targets.push(FlowTarget {
         flow: DualVar::Fluid {
             name: "petroleum-gas".into(),
-            temperature: [25, 25],
+            temperature: Temperature::from(25).point(),
         },
         amount: 9.0,
         ..Default::default()
@@ -491,7 +500,7 @@ fn a_fluid_target_has_a_physical_drain_and_cannot_be_relabelled() {
     let DualVar::Fluid { temperature, .. } = &mut doc.targets[0].flow else {
         unreachable!()
     };
-    *temperature = [150, 150];
+    *temperature = Temperature::from(150).point();
     let result =
         crate::extract::unsplit_plan(&doc, &status, store, ports, &GameState::default(), &options);
     assert!(matches!(result, Err(crate::ExtractError::Temperature(_))));

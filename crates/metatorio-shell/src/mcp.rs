@@ -641,8 +641,8 @@ impl MetatorioMcp {
         反推整条链，手工拼装既费力又容易漏配严格供给。  \
         必填 `targets` = [{ item, quality?, temperature?, amount }]：`item` 可给原型 id\
         （`iron-plate` / `steam`）或本地化名（`铁板` / `蒸汽`），分隔符不敏感。**物品和\
-        流体都接受**：流体目标用 `temperature: [下限, 上限]` 指定整数温度。\
-        省略时取原型默认温度至最高温度内的全部整数，无可用整数时报错。\
+        流体都接受**：流体目标用 `temperature: [下限, 上限]` 指定闭温区，支持小数。\
+        省略时取原型默认温度至最高温度的完整闭区间。\
         `[500,500]` 只要 500°C 的蒸汽。拼错、或给了不存在的类型会被拒绝并附候选（拿不准先用 `localized_names`\
         查）；物品给 `temperature`、流体给 `quality` 会**显式报错**，不静默忽略。  \
         **所有手写名字都在建任何东西之前按当前上下文校验**（`item`、`modules.exclude`、\
@@ -1581,10 +1581,10 @@ metatorio_json::json_record! {
         /// 品质（`normal` / `uncommon` / …）；省略 = `normal`。仅物品有意义。
         #[serde(default)]
         quality: Option<String>,
-        /// 流体目标的整数温度区间 `[下限, 上限]`。省略时取原型默认温度至最高温度内
-        /// 的全部整数，无可用整数时报错。显式区间属于流的身份，`[500, 500]` 只接受 500°C。
+        /// 流体目标的温度闭区间 `[下限, 上限]`。端点可含小数，省略时取原型默认温度至最高温度。
+        /// 显式区间属于流的身份，`[500, 500]` 只接受 500°C。
         #[serde(default)]
-        temperature: Option<[i32; 2]>,
+        temperature: Option<[metatorio_core::Temperature; 2]>,
         /// 目标速率（每秒，time_scale 只影响显示）。
         amount: f64,
     }
@@ -1813,7 +1813,7 @@ fn auto_plan_body_messages(
 /// 之前它只收物品，调用方只能退回 `dispatch` 手工拼 `TargetAction::add`——实测
 /// 每次都先浪费两次 `auto_plan` 调用（"蒸汽是流体、不是物品"）。
 ///
-/// 保留显式温度区间。省略时与桌面选择器共用整数温度范围，无法推断时在建项目前报错。
+/// 保留显式温度区间。省略时与桌面选择器共用原型温度范围，无法推断时在建项目前报错。
 fn resolve_auto_plan_targets(
     index: &CatalogIndex,
     store: Option<&PrototypeStore>,
@@ -1844,9 +1844,7 @@ fn resolve_auto_plan_targets(
                             )
                         })?;
                     fluid_temperature_range(fluid).ok_or_else(|| {
-                        format!(
-                            "流体「{name}」的原型温度范围内没有可用的整数温度，无法推断 temperature"
-                        )
+                        format!("流体「{name}」的原型温度范围无效，无法推断 temperature")
                     })?
                 }
             };
@@ -1856,7 +1854,12 @@ fn resolve_auto_plan_targets(
                     target.item, temperature[0], temperature[1]
                 ));
             }
-            DualVar::Fluid { name, temperature }
+            let flow = DualVar::Fluid { name, temperature };
+            if let Some(store) = store {
+                metatorio_runtime::validate::require_flow(store, &flow)
+                    .map_err(|err| err.to_string())?;
+            }
+            flow
         } else {
             if target.temperature.is_some() {
                 return Err(format!("目标「{}」是物品，不接受 temperature", target.item));
@@ -2953,12 +2956,12 @@ mod tests {
             |name: &str, temperature: Option<[i32; 2]>, quality: Option<&str>| AutoPlanTarget {
                 item: name.to_string(),
                 quality: quality.map(str::to_string),
-                temperature,
+                temperature: temperature.map(|t| t.map(Into::into)),
                 amount: 1.0,
             };
         let fluid = |temperature: [i32; 2]| DualVar::Fluid {
             name: "steam".to_string(),
-            temperature,
+            temperature: temperature.map(Into::into),
         };
 
         // 本地化名 + 温度区间。
@@ -3040,7 +3043,7 @@ mod tests {
         };
         let fluid = |name: &str| DualVar::Fluid {
             name: name.to_string(),
-            temperature: [15, 15],
+            temperature: [15.into(); 2],
         };
         let exclude = |ids: &[&str]| {
             Some(AutoPlanModules {
@@ -3206,7 +3209,7 @@ mod tests {
         let gear = DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal"));
         let water = DualVar::Fluid {
             name: "water".to_string(),
-            temperature: [15, 15],
+            temperature: [15.into(); 2],
         };
 
         let (inputs, outputs) = split_mechanic_flow(&[

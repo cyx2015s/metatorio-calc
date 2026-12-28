@@ -207,7 +207,7 @@ fn measure_thermal_quote_windows() {
             for i in 0..n {
                 let flow = DualVar::Fluid {
                     name: "steam".into(),
-                    temperature: [15 + i; 2],
+                    temperature: [(15 + i).into(); 2],
                 };
                 rt.dispatch(match scope {
                     AnalysisScope::Factory(factory) => AppMessage::Factory {

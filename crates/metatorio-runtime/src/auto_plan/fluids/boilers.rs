@@ -10,7 +10,7 @@ fn separate_target(
     store: &PrototypeStore,
     b: &BoilerComponent,
     fluid: &FluidComponent,
-) -> Result<i32, &'static str> {
+) -> Result<Temperature, &'static str> {
     let product = if let Some(out) = b.output_fluid_box.filter.as_deref() {
         store
             .get(PrototypeGroup::Fluid, out)
@@ -22,16 +22,14 @@ fn separate_target(
     let t = b
         .separate_target(product)
         .ok_or("缺少目标温度，或目标超出出口流体的温区")?;
-    integer_temperature_range([t, t])
-        .map(|[point, _]| point)
-        .ok_or("出口温度无法用 32 位整数温度表示")
+    Temperature::new(t).ok_or("出口温度必须是有限数")
 }
 
 /// A fixed outlet can be served by one exact inlet grade. Inside the
 /// working box both ends of a strictly increasing step must fit.
 struct Window {
-    grades: [i32; 2],
-    separate: Option<i32>,
+    grades: [Temperature; 2],
+    separate: Option<Temperature>,
 }
 
 fn window(
@@ -40,12 +38,12 @@ fn window(
     f: &FluidComponent,
 ) -> Result<Window, &'static str> {
     let [lo, hi] = f.input_bounds(b.minimum_input_temperature, b.maximum_input_temperature);
-    let grades = integer_temperature_range([lo, hi]).ok_or("入口温区没有可用的 32 位整数温度")?;
+    let grades = Temperature::range([lo, hi]).ok_or("无有效入口温区")?;
     let separate = match b.mode() {
         BoilerMode::OutputToSeparatePipe => Some(separate_target(store, b, f)?),
         BoilerMode::HeatFluidInside => {
             if grades[0] == grades[1] {
-                return Err("在流体箱内加热需要两个不同的整数温度");
+                return Err("在流体箱内加热需要两个不同的温度");
             }
             None
         }
@@ -75,24 +73,7 @@ pub(super) fn working_limit(
             // No physically possible heating step, even at full precision.
             return None;
         }
-        let reason = match window(store, b, f) {
-            Err(reason) => reason,
-            Ok(w) => {
-                let m = row?;
-                if m.temperature.is_none()
-                    && integer_temperature_range([f.default_temperature; 2]).is_none()
-                {
-                    "默认入口温度不能表示为整数温度，请指定入口温度"
-                } else if w.separate.is_none()
-                    && m.output_temperature.is_none()
-                    && integer_temperature_range([hi; 2]).is_none()
-                {
-                    "默认出口温度不能表示为整数温度，请指定出口温度"
-                } else {
-                    return None;
-                }
-            }
-        };
+        let reason = window(store, b, f).err()?;
         Some((name, lo, hi, reason))
     });
     let (name, lo, hi, reason) = examples.next()?;
@@ -111,7 +92,7 @@ impl LocalInputs<'_> {
         ctx: &Context<'_>,
         id: IdWithQuality,
         b: &BoilerComponent,
-        catalog: &AIndexMap<String, Vec<i32>>,
+        catalog: &AIndexMap<String, Vec<Temperature>>,
         out: &mut Vec<Mechanic>,
     ) {
         let mut unit = BoilerMechanic {

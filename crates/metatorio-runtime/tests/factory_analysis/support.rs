@@ -35,11 +35,11 @@ fn setup(
     if cooling {
         targets.push(DualVar::Fluid {
             name: "steam".into(),
-            temperature: [120, 200],
+            temperature: [120, 200].map(Into::into),
         });
         inputs.push(DualVar::Fluid {
             name: "steam".into(),
-            temperature: [500, 500],
+            temperature: [500.into(); 2],
         });
     }
     let mut factory = FactoryDocument {
@@ -141,7 +141,7 @@ fn cleanup_also_prevents_losing_a_borrowed_input_in_relaxed_supply_mode() {
             f.targets.remove(0);
             f.targets[0].flow = DualVar::Fluid {
                 name: "steam".into(),
-                temperature: destination,
+                temperature: destination.map(Into::into),
             };
             f.external_inputs.clear();
             f.mechanics.push(MechanicEntry {
@@ -149,7 +149,7 @@ fn cleanup_also_prevents_losing_a_borrowed_input_in_relaxed_supply_mode() {
                 enabled: true,
                 mechanic: Mechanic::FluidHeat(metatorio_core::mechanic::FluidHeatMechanic {
                     fluid: "steam".into(),
-                    temperature: Some(temperature),
+                    temperature: Some(temperature.into()),
                 }),
             });
         });
@@ -459,7 +459,7 @@ fn a_target_already_naming_its_grade_needs_no_temperature_witness() {
         let mut rt = setup(LpSolver::Highs, false, true, |p| {
             p.factories[0].targets[1].flow = DualVar::Fluid {
                 name: "steam".into(),
-                temperature: [165, 165],
+                temperature: [165.into(); 2],
             };
         });
         mode.install(&mut rt);

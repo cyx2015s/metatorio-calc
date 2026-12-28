@@ -20,10 +20,13 @@ const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
 const U: UniverseId = UniverseId(3);
 
-fn fluid(name: &str, t: i32) -> DualVar {
+fn at(t: impl Into<f64>) -> metatorio_core::Temperature {
+    metatorio_core::Temperature::new(t.into()).unwrap()
+}
+fn fluid(name: &str, t: impl Into<f64>) -> DualVar {
     DualVar::Fluid {
         name: name.into(),
-        temperature: [t; 2],
+        temperature: at(t).point(),
     }
 }
 fn product() -> DualVar {
@@ -296,6 +299,8 @@ mod devices;
 #[cfg(feature = "highs")]
 #[path = "auto_fluid_energy/dumps.rs"]
 mod dumps;
+#[path = "auto_fluid_energy/fractional.rs"]
+mod fractional;
 #[path = "auto_fluid_energy/generator_points.rs"]
 mod generator_points;
 #[path = "auto_fluid_energy/inlet_bounds.rs"]

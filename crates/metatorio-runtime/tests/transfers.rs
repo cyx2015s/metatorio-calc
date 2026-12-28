@@ -16,7 +16,7 @@ fn store() -> PrototypeStore {
 fn steam(grade: i32) -> DualVar {
     DualVar::Fluid {
         name: "steam".into(),
-        temperature: [grade; 2],
+        temperature: [grade.into(); 2],
     }
 }
 

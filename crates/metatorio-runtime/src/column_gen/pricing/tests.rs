@@ -471,7 +471,7 @@ fn fuels_share_module_templates_but_never_column_identity_or_prices() {
     assert!(Arc::ptr_eq(&groups[0].combos, &groups[1].combos));
     let spent = DualVar::Fluid {
         name: "spent".into(),
-        temperature: [45; 2],
+        temperature: [45.into(); 2],
     };
     let mist = DualVar::Pollution {
         name: "mist".into(),
@@ -496,7 +496,7 @@ fn fuels_share_module_templates_but_never_column_identity_or_prices() {
         };
         let fuel = DualVar::Fluid {
             name: fluid.clone(),
-            temperature: [15; 2],
+            temperature: [15.into(); 2],
         };
         let (inputs, outputs) = pricing_group_io(group, &ctx);
         assert!(inputs.contains(&fuel));

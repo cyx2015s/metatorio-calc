@@ -12,6 +12,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::Temperature;
 use crate::id::IdWithQuality;
 
 /// An exact heat network grade in °C. The prototype API uses doubles. Rounding
@@ -53,10 +54,10 @@ pub enum DualVar {
     #[default]
     Unknown,
     Item(IdWithQuality),
-    /// 流体本体；温度区间键由展开层收敛为单点决策。
+    /// 流体本体；单点温度与允许温区共用同一有限数值域。
     Fluid {
         name: String,
-        temperature: [i32; 2],
+        temperature: [Temperature; 2],
     },
     Entity(IdWithQuality),
     /// 无最低温度要求的热量（含环境供暖）。外部输入中的 Heat 表示不限温级的外供。

@@ -11,6 +11,7 @@ specta = ["dep:specta"]
 [dependencies]
 metatorio-ecs.workspace = true
 metatorio-json.workspace = true
+schemars = "1"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 specta = { workspace = true, optional = true }
 ahash = { version = "0.8", features = ["serde"] }

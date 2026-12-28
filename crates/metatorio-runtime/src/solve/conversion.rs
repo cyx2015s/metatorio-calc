@@ -219,7 +219,7 @@ impl Ports<'_> {
     ) {
         let keys = || self.keys.keys().copied();
         let mut grades = Vec::new();
-        let mut fluids = BTreeMap::<&str, Vec<[i32; 2]>>::new();
+        let mut fluids = BTreeMap::<&str, Vec<[metatorio_core::Temperature; 2]>>::new();
         let mut demands = Vec::new();
         let mut supplies = Vec::new();
         let mut wildcard = false;

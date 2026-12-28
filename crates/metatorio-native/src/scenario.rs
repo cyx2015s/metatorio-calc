@@ -1,6 +1,8 @@
 //! Deterministic input shared by both frame drivers. The desktop does not
 //! evaluate a second implementation of the edits or the undo/redo rules.
-use metatorio_core::{BoilerMechanic, DualVar, Fuel, IdWithQuality, Mechanic, RecipeMechanic};
+use metatorio_core::{
+    BoilerMechanic, DualVar, Fuel, IdWithQuality, Mechanic, RecipeMechanic, Temperature,
+};
 use metatorio_runtime::*;
 
 fn item(id: &str) -> IdWithQuality {
@@ -112,9 +114,9 @@ pub fn demo() -> AppDocument {
 
 pub fn document(rows: usize) -> AppDocument {
     assert!(rows >= 3);
-    let fluid = |name: &str, t| DualVar::Fluid {
+    let fluid = |name: &str, t: Temperature| DualVar::Fluid {
         name: name.into(),
-        temperature: [t; 2],
+        temperature: t.point(),
     };
     let furnace = Mechanic::Recipe(RecipeMechanic {
         recipe: item("iron-plate"),
@@ -124,7 +126,7 @@ pub fn document(rows: usize) -> AppDocument {
     let boiler = Mechanic::Boiler(BoilerMechanic {
         boiler: item("boiler"),
         fluid: "water".into(),
-        temperature: Some(15),
+        temperature: Some(15.into()),
         fuel: Some(Fuel::Item { item: item("coal") }),
         ..Default::default()
     });
@@ -155,7 +157,7 @@ pub fn document(rows: usize) -> AppDocument {
             },
             FlowTarget {
                 id: TargetId(4),
-                flow: fluid("steam", 165),
+                flow: fluid("steam", 165.into()),
                 amount: 60.,
             },
         ],
@@ -163,8 +165,8 @@ pub fn document(rows: usize) -> AppDocument {
             (DualVar::Item(item("iron-ore")), 1.),
             (DualVar::Item(item("coal")), 1.),
             (DualVar::Electricity, 1e-6),
-            (fluid("water", 15), 0.),
-            (fluid("water", 35), 0.),
+            (fluid("water", 15.into()), 0.),
+            (fluid("water", 35.into()), 0.),
         ]
         .into_iter()
         .enumerate()
@@ -199,11 +201,9 @@ pub fn cycle(rows: usize, round: usize) -> [(&'static str, AppMessage); 5] {
             "temperature",
             edit(ScopeAction::Mechanic {
                 mechanic: MechanicId(10),
-                action: MechanicAction::SetTemperature(TemperatureEdit::Input(Some(if even {
-                    35
-                } else {
-                    15
-                }))),
+                action: MechanicAction::SetTemperature(TemperatureEdit::Input(Some(
+                    Temperature::from(if even { 35 } else { 15 }),
+                ))),
             }),
         ),
         (

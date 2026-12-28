@@ -44,6 +44,19 @@ test('temperature compatibility is directional containment, never overlap union 
   assert.ok(!networkCompatible(fluid('steam', 100, 100), fluid('water', 0, 500)));
 });
 
+test('sub-degree return flows remain separate and zero has one identity', () => {
+  const cold = fluid('f', 0.125, 0.125), hot = fluid('f', 0.875, 0.875);
+  const graph = buildNetwork(base({entries:[entry(1)], index:new Map([[1, [
+    {flow:hot, amount:-1}, {flow:cold, amount:1},
+  ]]])}));
+  const grades = graph.nodes.filter(n => n.kind === 'flow').map(n => n.flow.Fluid.temperature[0]);
+  assert.deepEqual(grades.sort((a,b) => a-b), [0.125, 0.875]);
+  assert.ok(!networkCompatible(cold, hot));
+  assert.ok(!networkCompatible(fluid('f', 0, 0), fluid('f', 0.01, 10)));
+  assert.ok(networkCompatible(fluid('f', -0.25, -0.25), fluid('f', -0.25, 0)));
+  assert.equal(networkFlowKey(fluid('f', -0, -0)), networkFlowKey(fluid('f', 0, 0)));
+});
+
 test('rated heat can only go down in temperature, while an explicit unrated import covers all grades', () => {
   const heat = temperature => ({HeatAt: {temperature}});
   assert.ok(networkCompatible(heat(10000), heat(5000)));

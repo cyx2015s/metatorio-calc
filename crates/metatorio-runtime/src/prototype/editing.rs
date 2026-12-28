@@ -30,14 +30,11 @@ pub struct EditorFacts {
     pub boiler_mode: Option<String>,
     /// A default for a new flow only. Explicit intervals retain their identity.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub fluid_temperature_range: Option<[i32; 2]>,
+    pub fluid_temperature_range: Option<[metatorio_core::Temperature; 2]>,
 }
 
-pub fn fluid_temperature_range(fluid: &FluidComponent) -> Option<[i32; 2]> {
-    metatorio_core::energy::integer_temperature_range([
-        fluid.default_temperature,
-        fluid.max_temperature(),
-    ])
+pub fn fluid_temperature_range(fluid: &FluidComponent) -> Option<[metatorio_core::Temperature; 2]> {
+    metatorio_core::Temperature::range([fluid.default_temperature, fluid.max_temperature()])
 }
 
 impl EditorFacts {

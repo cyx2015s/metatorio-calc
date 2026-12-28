@@ -8,7 +8,7 @@ use std::sync::Arc;
 fn steam(t: i32) -> DualVar {
     DualVar::Fluid {
         name: "steam".into(),
-        temperature: [t; 2],
+        temperature: [t.into(); 2],
     }
 }
 
@@ -128,7 +128,7 @@ fn steam_ports_are_directional_and_conditionally_cool() {
     );
     let range = DualVar::Fluid {
         name: "steam".into(),
-        temperature: [15, 165],
+        temperature: [15, 165].map(Into::into),
     };
     assert!(!connects(&store, &steam(500), &range));
     assert!(
@@ -144,7 +144,7 @@ fn steam_ports_are_directional_and_conditionally_cool() {
         &store,
         DualVar::Fluid {
             name: "undeclared".into(),
-            temperature: [165; 2],
+            temperature: [165.into(); 2],
         },
     );
     assert!(
@@ -226,12 +226,12 @@ fn a_fusion_temperature_depends_on_the_actual_neighbour_choice() {
         }}
     }))
     .unwrap();
-    let at = |t| {
+    let at = |t: i32| {
         suggest_for_flow(
             &store,
             DualVar::Fluid {
                 name: "plasma".into(),
-                temperature: [t; 2],
+                temperature: [t.into(); 2],
             },
         )
     };

@@ -7,32 +7,25 @@ use crate::energy::{checked_operating_flow, electric_drain_watts};
 use metatorio_data::types::{FluidIngredient, FluidProduct, ItemProduct, Production};
 
 /// Physical port keys before choosing a machine or netting returned fluid.
-/// Recipe temperatures keep the existing truncation, distinct from the
-/// integer working range used to choose a configurable machine inlet.
 #[inline]
-pub fn recipe_fluid_inlet(ctx: &Context, fluid: &FluidIngredient) -> [i32; 2] {
-    let lo = fluid
-        .temperature
-        .or(fluid.minimum_temperature)
-        .unwrap_or_else(|| fluid_temperature(ctx, &fluid.name));
-    let hi = fluid
-        .temperature
-        .or(fluid.maximum_temperature)
-        .unwrap_or_else(|| fluid_max_temperature(ctx, &fluid.name));
-    [lo as i32, hi as i32]
+pub fn recipe_fluid_inlet(ctx: &Context, fluid: &FluidIngredient) -> Option<[Temperature; 2]> {
+    ctx.prototype.recipe_fluid_inlet(fluid)
 }
 
 #[inline]
-pub fn recipe_fluid_outlet(ctx: &Context, fluid: &FluidProduct) -> [i32; 2] {
+pub fn recipe_fluid_outlet(ctx: &Context, fluid: &FluidProduct) -> [Temperature; 2] {
     let t = fluid
         .temperature
         .unwrap_or_else(|| fluid_temperature(ctx, &fluid.name));
-    [t as i32; 2]
+    Temperature::new(t)
+        .expect("finite recipe temperature")
+        .point()
 }
 
 pub struct RecipeTerms<'a> {
     ctx: &'a Context<'a>,
     recipe: &'a RecipeComponent,
+    inlets: &'a [[Temperature; 2]],
     machine: &'a CraftingMachineComponent,
     fuel: Option<FuelSpec<'a>>,
     silo: Option<&'a RocketSiloComponent>,
@@ -52,10 +45,11 @@ pub enum RecipeProduct<'a> {
 
 impl<'a> RecipeTerms<'a> {
     pub fn new(mechanic: &'a RecipeMechanic, ctx: &'a Context<'a>) -> Option<Self> {
-        let recipe = ctx
+        let record = ctx
             .prototype
-            .get(PrototypeGroup::Recipe, &mechanic.recipe.id)?
-            .component::<RecipeComponent>()?;
+            .get(PrototypeGroup::Recipe, &mechanic.recipe.id)?;
+        let recipe = record.component::<RecipeComponent>()?;
+        let inlets = record.recipe_inlets().ok()?;
         let crafter = ctx.prototype.entity(&mechanic.machine.id)?;
         let machine = crafter.recipe_machine(&mechanic.recipe.id, recipe).ok()?;
         crate::modules::ModuleHost::Crafting(machine, Some(recipe))
@@ -77,8 +71,9 @@ impl<'a> RecipeTerms<'a> {
         Some(Self {
             ctx,
             recipe,
+            inlets,
             machine,
-            fuel: explicit_fuel(ctx, mechanic.fuel.as_ref()),
+            fuel: explicit_fuel(mechanic.fuel.as_ref()),
             silo: crafter.component::<RocketSiloComponent>(),
             quality: quality_level(ctx, &mechanic.recipe.quality),
             base_rate: speed / recipe_time,
@@ -124,21 +119,26 @@ impl<'a> RecipeTerms<'a> {
         self.recipe
             .ingredients
             .iter()
-            .map(|ingredient| match ingredient {
-                Ingredient::Item(item) => {
-                    let q = recipe_ingredient_quality(self.ctx, self.quality, item);
-                    (
-                        DualVar::Item(IdWithQuality::new(&item.name, quality_name(self.ctx, q))),
-                        f64::from(item.amount),
-                    )
-                }
-                Ingredient::Fluid(fluid) => (
-                    DualVar::Fluid {
-                        name: fluid.name.clone(),
-                        temperature: recipe_fluid_inlet(self.ctx, fluid),
-                    },
-                    fluid.amount,
-                ),
+            .scan(self.inlets.iter(), |inlets, ingredient| {
+                Some(match ingredient {
+                    Ingredient::Item(item) => {
+                        let q = recipe_ingredient_quality(self.ctx, self.quality, item);
+                        (
+                            DualVar::Item(IdWithQuality::new(
+                                &item.name,
+                                quality_name(self.ctx, q),
+                            )),
+                            f64::from(item.amount),
+                        )
+                    }
+                    Ingredient::Fluid(fluid) => (
+                        DualVar::Fluid {
+                            name: fluid.name.clone(),
+                            temperature: *inlets.next().expect("one inlet per fluid ingredient"),
+                        },
+                        fluid.amount,
+                    ),
+                })
             })
     }
 

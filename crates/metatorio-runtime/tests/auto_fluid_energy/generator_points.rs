@@ -31,13 +31,13 @@ fn unit(fusion: bool, t: i32) -> Mechanic {
     if fusion {
         Mechanic::FusionGenerator(FusionGeneratorMechanic {
             generator: "engine".into(),
-            temperature: Some(t),
+            temperature: Some(t.into()),
         })
     } else {
         Mechanic::Generator(GeneratorMechanic {
             generator: "engine".into(),
             fluid: "steam".into(),
-            temperature: Some(t),
+            temperature: Some(t.into()),
         })
     }
 }
@@ -188,7 +188,7 @@ fn an_unfiltered_inlet_uses_the_local_carrier_with_one_interval_per_fuel() {
         let expected = Mechanic::Generator(GeneratorMechanic {
             generator: "engine".into(),
             fluid: "steam".into(),
-            temperature: (!burns).then_some(120),
+            temperature: (!burns).then_some(120.into()),
         });
         check_column(&dump, project, expected, 1.);
     }
@@ -222,7 +222,10 @@ fn unfiltered_limits_are_diagnosed_without_bypassing_the_filter_or_fuel_value() 
     dump["generator"]["engine"]["fluid_box"] = json!({});
     dump["generator"]["engine"]["minimum_input_temperature"] = json!(15.25);
     dump["generator"]["engine"]["maximum_input_temperature"] = json!(15.75);
-    assert!(candidates(&dump).is_empty());
+    assert_eq!(
+        candidates(&dump),
+        [("steam".to_owned(), None), ("oil".to_owned(), None)].into()
+    );
     let notes = |d: &Value| {
         let rt = make_runtime(d, fluid("steam", 15), &[(fluid("steam", 15), 1.)]);
         rt.analysis_snapshot(P, AnalysisScope::Factory(F))
@@ -233,15 +236,7 @@ fn unfiltered_limits_are_diagnosed_without_bypassing_the_filter_or_fuel_value() 
             .unwrap()
             .planning_notices
     };
-    let warnings = notes(&dump);
-    assert_eq!(warnings.len(), 2, "{warnings:?}");
-    for fluid in ["steam", "oil"] {
-        assert!(
-            warnings
-                .iter()
-                .any(|n| n.contains("engine") && n.contains(fluid) && n.contains("整数温度"))
-        );
-    }
+    assert!(!notes(&dump).iter().any(|n| n.contains("engine")));
     // A filter-less device needs an explicit rating. Do not invent a different
     // rating per possible fluid for a damaged prototype.
     dump["generator"]["engine"]
@@ -267,7 +262,7 @@ fn only_generators_that_destroy_inert_fluid_offer_a_disposal_column() {
             let sink = Mechanic::Generator(GeneratorMechanic {
                 generator: "engine".into(),
                 fluid: "used".into(),
-                temperature: (!burns).then_some(15),
+                temperature: (!burns).then_some(15.into()),
             });
             assert_eq!(
                 candidates.iter().filter(|c| **c == sink).count(),
@@ -297,8 +292,8 @@ fn only_retained_local_outlets_can_supply_a_turbine_at_a_non_catalog_grade() {
     let heater = Mechanic::Boiler(BoilerMechanic {
         boiler: "heater".into(),
         fluid: "steam".into(),
-        temperature: Some(15),
-        output_temperature: Some(120),
+        temperature: Some(15.into()),
+        output_temperature: Some(120.into()),
         ..Default::default()
     });
     p.factories[0].mechanics.push(MechanicEntry {

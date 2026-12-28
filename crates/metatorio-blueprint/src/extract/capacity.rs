@@ -274,7 +274,7 @@ mod tests {
         let mut b = a.clone();
         let fluid = |t| DualVar::Fluid {
             name: "steam".into(),
-            temperature: [t, t],
+            temperature: metatorio_core::Temperature::from(t).point(),
         };
         a[0].insert(fluid(165), -5.);
         b[0].insert(fluid(500), -5.);

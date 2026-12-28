@@ -29,7 +29,7 @@ use metatorio_blueprint::{
 };
 use metatorio_core::mechanic::BeaconConfig;
 use metatorio_core::{DualVar, IdWithQuality, Mechanic, ModuleConfig, RecipeMechanic};
-use metatorio_data::store::PrototypeStore;
+use metatorio_data::{Temperature, store::PrototypeStore};
 use metatorio_runtime::document::{
     AppDocument, AutoBeaconPlan, BeaconLayoutStrategy, ExternalInput, FactoryDocument,
     FactorySettings, FlowTarget, MechanicEntry, PlanningPreferences, ProjectDocument,
@@ -53,8 +53,8 @@ struct ScenarioConfig<'a> {
     strict_sink: bool,
     targets: Vec<(&'a str, f64)>,
     external_items: Vec<&'a str>,
-    external_fluids: Vec<(&'a str, [i32; 2])>,
-    target_temperatures: BTreeMap<&'a str, [i32; 2]>,
+    external_fluids: Vec<(&'a str, [Temperature; 2])>,
+    target_temperatures: BTreeMap<&'a str, [Temperature; 2]>,
     external_entities: Vec<&'a str>,
     /// A demand matrix starts from free electricity, heat and declared imports.
     free_imports: bool,
@@ -157,7 +157,7 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         );
         c.targets = vec![("chemical-science-pack", 1.0)];
         c.external_items = vec!["iron-plate", "copper-plate", "steel-plate", "coal"];
-        c.external_fluids = vec![("petroleum-gas", [25, 25])];
+        c.external_fluids = vec![("petroleum-gas", Temperature::from(25).point())];
         c.belt_tier = BeltTier::Red;
         s.push(c);
     }
@@ -170,7 +170,7 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         );
         c.targets = vec![("processing-unit", 3.0)];
         c.external_items = vec!["iron-plate", "copper-plate", "plastic-bar"];
-        c.external_fluids = vec![("sulfuric-acid", [25, 25])];
+        c.external_fluids = vec![("sulfuric-acid", Temperature::from(25).point())];
         c.modules = vec!["productivity-module-3", "speed-module-3"];
         c.beacons = two_speed3_beacons();
         c.belt_tier = BeltTier::Blue;
@@ -184,7 +184,7 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
             "Oil Refinery + Cracking + Rocket Fuel 2/s (Red)",
         );
         c.targets = vec![("rocket-fuel", 2.0), ("sulfur", 2.0)];
-        c.external_fluids = vec![("crude-oil", [25, 25])];
+        c.external_fluids = vec![("crude-oil", Temperature::from(25).point())];
         c.belt_tier = BeltTier::Red;
         s.push(c);
     }
@@ -234,7 +234,10 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         c.planet = "vulcanus";
         c.targets = vec![("metallurgic-science-pack", 1.0)];
         c.external_items = vec!["tungsten-ore", "calcite", "coal"];
-        c.external_fluids = vec![("lava", [1500, 1500]), ("sulfuric-acid", [25, 25])];
+        c.external_fluids = vec![
+            ("lava", Temperature::from(1500).point()),
+            ("sulfuric-acid", Temperature::from(25).point()),
+        ];
         c.belt_tier = BeltTier::Turbo;
         s.push(c);
     }
@@ -277,7 +280,10 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         );
         c.targets = vec![("utility-science-pack", 1.5)];
         c.external_items = vec!["iron-plate", "copper-plate", "steel-plate", "plastic-bar"];
-        c.external_fluids = vec![("lubricant", [25, 25]), ("sulfuric-acid", [25, 25])];
+        c.external_fluids = vec![
+            ("lubricant", Temperature::from(25).point()),
+            ("sulfuric-acid", Temperature::from(25).point()),
+        ];
         c.belt_tier = BeltTier::Blue;
         s.push(c);
     }
@@ -333,7 +339,7 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
             "electronic-circuit",
             "refined-concrete",
         ];
-        c.external_fluids = vec![("lubricant", [25, 25])];
+        c.external_fluids = vec![("lubricant", Temperature::from(25).point())];
         c.belt_tier = BeltTier::Blue;
         s.push(c);
     }
@@ -398,7 +404,7 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         );
         c.targets = vec![("flying-robot-frame", 1.0), ("battery", 2.0)];
         c.external_items = vec!["iron-plate", "copper-plate", "steel-plate"];
-        c.external_fluids = vec![("crude-oil", [25, 25])];
+        c.external_fluids = vec![("crude-oil", Temperature::from(25).point())];
         c.belt_tier = BeltTier::Red;
         s.push(c);
     }
@@ -413,9 +419,9 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         c.targets = vec![("processing-unit", 8.0)];
         c.external_items = vec!["calcite", "coal"];
         c.external_fluids = vec![
-            ("lava", [1500, 1500]),
-            ("sulfuric-acid", [25, 25]),
-            ("petroleum-gas", [25, 25]),
+            ("lava", Temperature::from(1500).point()),
+            ("sulfuric-acid", Temperature::from(25).point()),
+            ("petroleum-gas", Temperature::from(25).point()),
         ];
         c.belt_tier = BeltTier::Turbo;
         s.push(c);
@@ -447,7 +453,7 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
             ("chemical-science-pack", 1.0),
         ];
         c.external_items = vec!["iron-plate", "copper-plate", "steel-plate", "coal", "stone"];
-        c.external_fluids = vec![("petroleum-gas", [25, 25])];
+        c.external_fluids = vec![("petroleum-gas", Temperature::from(25).point())];
         c.belt_tier = BeltTier::Blue;
         s.push(c);
     }
@@ -460,7 +466,7 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         );
         c.targets = vec![("chemical-science-pack", 2.0)];
         c.external_items = vec!["iron-plate", "copper-plate", "steel-plate", "coal"];
-        c.external_fluids = vec![("petroleum-gas", [25, 25])];
+        c.external_fluids = vec![("petroleum-gas", Temperature::from(25).point())];
         c.belt_tier = BeltTier::Blue;
         c.pole_override = Some("substation");
         s.push(c);
@@ -480,7 +486,7 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
             "tungsten-carbide",
             "biter-egg",
         ];
-        c.external_fluids = vec![("sulfuric-acid", [25, 25])];
+        c.external_fluids = vec![("sulfuric-acid", Temperature::from(25).point())];
         c.belt_tier = BeltTier::Turbo;
         s.push(c);
     }
@@ -663,10 +669,10 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
     // number of machines predictable with neither beacons nor modules.
     const ASSEMBLER: &str = "assembling-machine-3";
     const CHEMICAL: &str = "chemical-plant";
-    let acid = ("sulfuric-acid", [25, 25]);
-    let oil = ("lubricant", [25, 25]);
-    let gas = ("petroleum-gas", [25, 25]);
-    let water = ("water", [15, 15]);
+    let acid = ("sulfuric-acid", Temperature::from(25).point());
+    let oil = ("lubricant", Temperature::from(25).point());
+    let gas = ("petroleum-gas", Temperature::from(25).point());
+    let water = ("water", Temperature::from(15).point());
     for (slug, machine, product, rate, intermediate, items, fluids) in [
         (
             "f01_faces_processor_one",

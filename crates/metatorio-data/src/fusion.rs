@@ -1,6 +1,6 @@
 //! 聚变温度表与项目无关的默认邻居估算。
 use crate::store::{AIndexMap, PrototypeCatalog, PrototypeGroup};
-use crate::{FluidComponent, FusionReactorComponent};
+use crate::{FluidComponent, FusionReactorComponent, Temperature};
 use std::collections::BTreeMap;
 
 pub const DEFAULT_REACTOR_NEIGHBOURS: u8 = 3;
@@ -10,18 +10,17 @@ pub fn reactor_neighbours(estimates: &BTreeMap<String, u8>, entity: &str) -> u8 
         .copied()
         .unwrap_or(DEFAULT_REACTOR_NEIGHBOURS)
 }
-/// 与既有流体温度身份保持一致的截断策略。
+/// 使用与实际反应堆相同的邻居加成计算输出温度。
 pub fn fusion_temperature(
     reactor: &FusionReactorComponent,
     output: &FluidComponent,
     neighbours: u8,
-) -> Option<i32> {
+) -> Option<Temperature> {
     let value = reactor
         .target_temperature
         .unwrap_or(output.default_temperature)
         * (1.0 + f64::from(neighbours) * reactor.neighbour_bonus);
-    (value.is_finite() && value >= f64::from(i32::MIN) && value <= f64::from(i32::MAX))
-        .then_some(value as i32)
+    Temperature::new(value)
 }
 impl PrototypeCatalog {
     /// 静态原型温度表叠加项目级邻居数覆盖。连接端口数只用于扩展可选温度集合，
@@ -29,7 +28,7 @@ impl PrototypeCatalog {
     pub fn fluid_temperatures_with_reactors(
         &self,
         estimates: &BTreeMap<String, u8>,
-    ) -> AIndexMap<String, Vec<i32>> {
+    ) -> AIndexMap<String, Vec<Temperature>> {
         let mut out = self
             .fluid_temperatures()
             .iter()
@@ -40,7 +39,7 @@ impl PrototypeCatalog {
     }
     pub(crate) fn add_fusion_temperatures(
         &self,
-        out: &mut AIndexMap<String, Vec<i32>>,
+        out: &mut AIndexMap<String, Vec<Temperature>>,
         estimates: &BTreeMap<String, u8>,
     ) {
         for record in self.group(PrototypeGroup::Entity) {

@@ -42,5 +42,6 @@ pub use mechanic::{
     ReactorMechanic, RecipeMechanic, SolarMechanic, SpoilMechanic, TileDisposeMechanic,
     TileExtractMechanic, VirtualScienceMechanic,
 };
+pub use metatorio_data::Temperature;
 pub use prim_var::{AIndexMap, ExpandedVariable, Expansion, Flow};
 pub use productivity::{InfiniteTechLevel, ProductivityResult, compute_productivity};

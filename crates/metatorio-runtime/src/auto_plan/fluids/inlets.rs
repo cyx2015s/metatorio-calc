@@ -9,9 +9,8 @@ type Bounded<'a> = (&'a str, &'a FluidComponent, [f64; 2]);
 pub(super) fn energy<'a>(
     store: &'a PrototypeStore,
     s: &'a FluidEnergySource,
-    selected: Option<&str>,
 ) -> impl Iterator<Item = Bounded<'a>> + use<'a> {
-    let filter = selected.or_else(|| s.fluid_box.filter.as_deref().filter(|v| !v.is_empty()));
+    let filter = s.fluid_box.filter.as_deref().filter(|v| !v.is_empty());
     store
         .matching_fluids(filter)
         .filter_map(move |(name, f)| Some((name, f, fluid_energy_bounds(s, name, f)?)))
@@ -48,14 +47,14 @@ impl LocalInputs<'_> {
         store: &PrototypeStore,
         id: IdWithQuality,
         g: &GeneratorComponent,
-        catalog: &AIndexMap<String, Vec<i32>>,
+        catalog: &AIndexMap<String, Vec<Temperature>>,
         out: &mut Vec<Mechanic>,
     ) {
         let Ok(inlets) = generator(store, g, None) else {
             return;
         };
         for (name, f, bounds) in inlets {
-            let Some([lo, hi]) = integer_temperature_range(bounds) else {
+            let Some([lo, hi]) = Temperature::range(bounds) else {
                 continue;
             };
             let mut add = |temperature| {
@@ -89,7 +88,7 @@ impl LocalInputs<'_> {
                 catalog.get(name).map(Vec::as_slice).unwrap_or_default(),
                 [lo, hi],
                 f.default_temperature,
-                (g.maximum_temperature > 0.).then_some(g.maximum_temperature as i32),
+                Temperature::new(g.maximum_temperature).filter(|t| t.degrees() > 0.),
             ) {
                 add(Some(t));
             }

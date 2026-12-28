@@ -1,5 +1,5 @@
 use egui::{Context, Event, FullOutput, ImeEvent, RawInput, Rect, Shape, Vec2};
-use metatorio_core::Mechanic;
+use metatorio_core::{Mechanic, Temperature};
 use metatorio_native::{
     editor::{Editor, Intent},
     project::{Scope, View},
@@ -52,14 +52,14 @@ fn published(session: &Session) -> ReadSnapshot {
     }
 }
 
-fn assert_boiler(rows: ReadScope<'_>, index: usize, temperature: i32) {
+fn assert_boiler(rows: ReadScope<'_>, index: usize, temperature: impl Into<Temperature>) {
     let row = rows.row(index);
     assert_eq!(row.id, MechanicId(10));
     let ReadContent::Local(local) = row.content else {
         panic!("expected a local boiler")
     };
     assert_eq!(local.kind, MechanicKind::Boiler);
-    assert_eq!(local.input, Some(&Some(temperature)));
+    assert_eq!(local.input, Some(&Some(temperature.into())));
 }
 
 fn run_worker(workers: &tokio::runtime::Runtime) {
@@ -304,7 +304,7 @@ fn temperature_drafts_are_local_and_never_overwrite_a_concurrent_edit() {
         action,
         Scope::new(ProjectId(1), FactoryId(2)).edit(
             MechanicId(10),
-            MechanicAction::SetTemperature(TemperatureEdit::Input(Some(31)))
+            MechanicAction::SetTemperature(TemperatureEdit::Input(Some(31.into())))
         )
     );
     r.dispatch(action).unwrap();
@@ -313,6 +313,52 @@ fn temperature_drafts_are_local_and_never_overwrite_a_concurrent_edit() {
         r.state().read_scope(scope.project, scope.target).unwrap(),
         0,
         31,
+    );
+}
+
+#[test]
+fn temperature_text_preserves_negative_fractions_zero_and_default() {
+    let mut r = Runtime::from_document(scenario::document(3)).unwrap();
+    let scope = Scope::new(ProjectId(1), FactoryId(2));
+    for invalid in ["1e-400", "-1e-400", "NaN", "inf"] {
+        let mut ui = Frame::new(&r);
+        ui.type_in("15", invalid);
+        ui.click("应用");
+        assert!(ui.editor.has_draft() && ui.action.is_none(), "{invalid}");
+    }
+    for (shown, raw, expected) in [
+        ("15", "-0.25", Some(-0.25)),
+        ("-0.25", "-0", Some(0.)),
+        ("0", "0.01", Some(0.01)),
+        ("0.01", " ", None),
+    ] {
+        let mut ui = Frame::new(&r);
+        ui.type_in(shown, raw);
+        ui.click("应用");
+        let Some(Intent::Apply { message, base }) = ui.action.take() else {
+            panic!("temperature not committed: {raw}")
+        };
+        let value = expected.map(|v| Temperature::new(v).unwrap());
+        assert_eq!(
+            message,
+            scope.edit(
+                MechanicId(10),
+                MechanicAction::SetTemperature(TemperatureEdit::Input(value))
+            )
+        );
+        assert!(r.dispatch_checked(&base, message).unwrap().changed);
+        let row = r
+            .state()
+            .read_scope(scope.project, scope.target)
+            .unwrap()
+            .row(0);
+        assert_eq!(row.local().unwrap().input, Some(&value));
+    }
+    r.undo().unwrap();
+    assert_boiler(
+        r.state().read_scope(scope.project, scope.target).unwrap(),
+        0,
+        Temperature::new(0.01).unwrap(),
     );
 }
 

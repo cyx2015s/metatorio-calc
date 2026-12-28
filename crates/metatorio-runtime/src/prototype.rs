@@ -133,9 +133,7 @@ pub fn allowed_fuels(
     kind: metatorio_core::mechanic::MechanicKind,
     machine: &str,
 ) -> Option<AllowedFuels> {
-    use metatorio_core::energy::{
-        check_burner_item, fluid_energy_bounds, integer_temperature_range,
-    };
+    use metatorio_core::energy::{check_burner_item, fluid_energy_bounds};
     use metatorio_core::mechanic::FuelSource;
     Some(match kind.fuel_source(store, machine)? {
         FuelSource::Item(source) => {
@@ -155,7 +153,7 @@ pub fn allowed_fuels(
                 .filter(|(r, f)| {
                     r.group == PrototypeGroup::Fluid
                         && fluid_energy_bounds(source, &r.name, f)
-                            .and_then(integer_temperature_range)
+                            .and_then(metatorio_core::Temperature::range)
                             .is_some_and(|[_, high]| {
                                 source.burns_fluid() || f64::from(high) > f.default_temperature
                             })
@@ -249,13 +247,12 @@ mod tests {
             pick(FusionReactor, "fusion"),
             Some(AllowedFuels::Item(vec!["cell".into()]))
         );
-        for (id, fluid) in [("heat", "steam"), ("fuel", "oil")] {
+        for (id, fluid) in [("heat", "steam"), ("gap", "steam"), ("fuel", "oil")] {
             assert_eq!(
                 pick(Boiler, id),
                 Some(AllowedFuels::Fluid(vec![fluid.into()]))
             );
         }
-        assert_eq!(pick(Boiler, "gap"), Some(AllowedFuels::Fluid(vec![])));
         assert_eq!(pick(Recipe, "electric"), None);
         assert_eq!(pick(Generator, "kiln"), None);
         assert_eq!(pick(Mining, "kiln"), None);

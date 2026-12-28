@@ -28,6 +28,22 @@ pub(super) fn resource<'a>(
         .transpose()
 }
 
+/// A sparse catalog component holds the same grade intersections used by
+/// the scalar and full expansions. Do not offer a machine for an impossible
+/// port, or reinterpret the recipe without its missing input.
+fn recipe<'a>(
+    store: &'a PrototypeStore,
+    name: &str,
+) -> Result<Option<&'a RecipeComponent>, RuntimeError> {
+    let Some(record) = store.get(PrototypeGroup::Recipe, name) else {
+        return Ok(None);
+    };
+    record
+        .recipe_inlets()
+        .map_err(|reason| RuntimeError::InvalidValue(reason.to_owned()))?;
+    Ok(record.component::<RecipeComponent>())
+}
+
 /// Physical choices for a manual recipe or mining row. An unfinished row
 /// may select any machine of its role. Missing legacy categories do not
 /// prove a mismatch, unlike automatic planning which requires a positive match.
@@ -38,9 +54,7 @@ pub fn allowed_machines(
 ) -> Result<Vec<String>, RuntimeError> {
     let mut choices: Vec<_> = match kind {
         MechanicKind::Recipe => {
-            let recipe = store
-                .get(PrototypeGroup::Recipe, selection)
-                .and_then(|record| record.component::<RecipeComponent>());
+            let recipe = recipe(store, selection)?;
             store
                 .query::<CraftingMachineComponent>()
                 .filter(|(machine, _)| {
@@ -84,9 +98,7 @@ pub(crate) fn machine_pair<'s>(
     match row.kind {
         MechanicKind::Recipe => {
             let selected = row.recipe.expect("recipe role");
-            if let Some(recipe) = store
-                .get(PrototypeGroup::Recipe, &selected.id)
-                .and_then(|r| r.component::<RecipeComponent>())
+            if let Some(recipe) = recipe(store, &selected.id)?
                 && let Some(record) = store.entity(machine)
             {
                 let host = record

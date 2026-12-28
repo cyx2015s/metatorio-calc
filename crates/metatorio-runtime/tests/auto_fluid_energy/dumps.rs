@@ -95,7 +95,7 @@ fn vanilla_165_degree_steam_supplies_30_kj_without_equipment() {
         row.local().is_some_and(|m| {
             m.kind == MechanicKind::FluidHeat
                 && m.fluid.is_some_and(|id| id == "steam")
-                && m.input == Some(&Some(165))
+                && m.input == Some(&Some(165.into()))
         })
     };
     assert!(

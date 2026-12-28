@@ -32,7 +32,13 @@ fn item_chest(chest: &BlueprintEntity, key: &str, feed: bool) -> bool {
         && f["count"].as_u64().is_some_and(|n| n > 0)
 }
 
-fn fluid_pipe(pipe: &BlueprintEntity, plan: &FactoryPlan, key: &str, feed: bool) -> bool {
+fn fluid_pipe(
+    pipe: &BlueprintEntity,
+    plan: &FactoryPlan,
+    store: &PrototypeStore,
+    key: &str,
+    feed: bool,
+) -> bool {
     if pipe.name != "infinity-pipe" {
         return false;
     }
@@ -48,9 +54,8 @@ fn fluid_pipe(pipe: &BlueprintEntity, plan: &FactoryPlan, key: &str, feed: bool)
     settings["mode"] == "at-least"
         && settings["percentage"].as_f64() == Some(1.)
         && settings["temperature"].as_f64().is_some_and(|t| {
-            plan.fluid_temperatures
-                .get(key)
-                .is_none_or(|&[lo, hi]| (f64::from(lo)..=f64::from(hi)).contains(&t))
+            crate::sandbox_io::inlet_temperatures(store, plan, key)
+                .is_some_and(|[lo, hi]| (lo.degrees()..=hi.degrees()).contains(&t))
         })
 }
 
@@ -108,10 +113,45 @@ pub(super) fn check(
     for port in &layout.fluid_ports {
         let key = &port.resource;
         let tile = port.tile();
-        if !at(step(tile, port.side, 1)).is_some_and(|e| fluid_pipe(e, plan, key, !port.output)) {
+        if !at(step(tile, port.side, 1))
+            .is_some_and(|e| fluid_pipe(e, plan, store, key, !port.output))
+        {
             let end = if port.output { "出口" } else { "入口" };
             fluids.push(format!("沙盒 {key} {end} {tile:?} 缺失或流体设置异常"));
         }
     }
     (items, fluids)
+}
+
+#[test]
+fn sandbox_supply_requires_an_actual_interval_even_for_legacy_plans() {
+    use crate::sandbox_io::inlet_temperatures;
+    use metatorio_data::Temperature;
+    use serde_json::json;
+
+    let store = PrototypeStore::load(&json!({"fluid":{"brine":{
+        "name":"brine","default_temperature":15.25,"max_temperature":17.5
+    }}}))
+    .unwrap();
+    let mut plan = FactoryPlan::default();
+    let accepts = |plan: &FactoryPlan, name: &str, value: f64| {
+        let mut pipe = BlueprintEntity::new(1, "infinity-pipe", 0., 0.);
+        pipe.infinity_settings = Some(json!({
+            "name": name, "mode": "at-least", "percentage": 1., "temperature": value,
+        }));
+        fluid_pipe(&pipe, plan, &store, name, true)
+    };
+    assert_eq!(
+        inlet_temperatures(&store, &plan, "brine"),
+        Temperature::range([15.25, 17.5])
+    );
+    assert!(accepts(&plan, "brine", 15.25));
+    assert!(!accepts(&plan, "brine", 15.));
+    assert!(!accepts(&plan, "missing", 25.));
+
+    let warm = Temperature::new(17.625).unwrap().point();
+    plan.fluid_temperatures.insert("missing".into(), warm);
+    assert!(accepts(&plan, "missing", 17.625));
+    plan.fluid_temperatures.insert("brine".into(), warm);
+    assert!(!accepts(&plan, "brine", 17.625));
 }

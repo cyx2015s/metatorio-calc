@@ -2069,7 +2069,7 @@ mod tests {
     fn fluid_var(name: &str) -> DualVar {
         DualVar::Fluid {
             name: name.to_string(),
-            temperature: [15, 15],
+            temperature: [15.into(); 2],
         }
     }
 

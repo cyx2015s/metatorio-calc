@@ -106,16 +106,19 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
     await page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
       window.__layoutDocument.projects[0].factories[0].external_inputs.push({
-        id: 598, flow: {Fluid: {name: 'water', temperature: [14, 15]}}, penalty: 2,
+        id: 598, flow: {Fluid: {name: 'water', temperature: [14.5, 15]}}, penalty: 2,
       });
       await runtime.refresh();
     });
-    const before = await inputs();
     const low = panel.locator('[data-external-input-id="598"]').getByLabel('期望温度下限（℃）');
+    await low.fill('14.9999');
+    await low.press('Tab');
+    await waitFor(async () => (await inputs()).find(row => row.id === 598).flow.Fluid.temperature[0] === 14.9999);
+    const before = await inputs();
     await low.fill('15');
     await low.press('Tab');
     await page.getByText(/目标资源已有外部输入，不能覆盖价格/).first().waitFor();
-    assert.equal(await low.inputValue(), '14', 'a rejected identity change restores the visible range');
+    assert.equal(await low.inputValue(), '14.9999', 'a rejected identity change restores the visible range');
     assert.deepEqual(await inputs(), before);
     const calls = await page.evaluate(() => window.__layoutCalls.filter(call => call.command === 'dispatch'));
     assert.ok(calls.every(call => call.args.message.scope === 'factory' && call.args.message.action.project === 1 && call.args.message.action.factory === 2 && call.args.message.action.action.table['external-input']));

@@ -53,7 +53,7 @@ fn offshore_pump_columns_fit_measured_energy_water_and_emissions() {
             (
                 DualVar::Fluid {
                     name: "water".into(),
-                    temperature: [15, 15],
+                    temperature: [15.into(); 2],
                 },
                 units,
             ),

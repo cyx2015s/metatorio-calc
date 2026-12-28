@@ -36,10 +36,10 @@ export function matchesFlow(flow: DualVar, filter: FlowFilter, location?: Locati
   if (filter.location && locationKey(location) !== locationKey(filter.location)) return false;
   if (flowObjectKey(flow) !== flowObjectKey(filter.flow)) return false;
   if (typeof flow === 'string') return true;
-  const value = Object.values(flow)[0] as {quality?: string; temperature?: [number, number]};
-  if (filter.quality !== undefined && value.quality !== filter.quality) return false;
-  if (filter.temperature !== undefined && (!value.temperature ||
-    value.temperature[0] !== filter.temperature[0] || value.temperature[1] !== filter.temperature[1])) return false;
+  if (filter.quality !== undefined && (flow.Item ?? flow.Entity)?.quality !== filter.quality) return false;
+  const range = flow.Fluid?.temperature;
+  if (filter.temperature !== undefined && (!range ||
+    range[0] !== filter.temperature[0] || range[1] !== filter.temperature[1])) return false;
   return true;
 }
 

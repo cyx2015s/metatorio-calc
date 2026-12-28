@@ -6,7 +6,7 @@
 use crate::solve::ExpandedVarId;
 use metatorio_core::{
     Accessibility, Accessible, Context, IdWithQuality, Mechanic, ModuleConfig, NORMAL_QUALITY,
-    energy::{integer_temperature_range, pump_load},
+    Temperature, energy::pump_load,
 };
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
 use metatorio_data::types::EnergySource;
@@ -942,7 +942,7 @@ pub(crate) use quote_index::{RecipeIndex, RecipeValues};
 
 /// The fixed list owns this grade. Additional converters are bound to
 /// observed physical outlets below it. Never round a fractional limit up.
-fn heat_converter_maximum(fluid: &FluidComponent) -> Option<i32> {
+fn heat_converter_maximum(fluid: &FluidComponent) -> Option<Temperature> {
     metatorio_core::energy::fluid_heat_grades(fluid)
         .ok()
         .map(|[_, high]| high)
@@ -1114,7 +1114,7 @@ pub(crate) fn enumerate_energy(
         if let Some(generator) = record.component::<metatorio_data::FusionGeneratorComponent>()
             && let Some(name) = generator.input_fluid_box.filter.as_deref()
             && let Some(fluid) = fluid_record(ctx, name)
-            && let Some([lo, hi]) = integer_temperature_range(fluid.input_bounds(
+            && let Some([lo, hi]) = Temperature::range(fluid.input_bounds(
                 generator.minimum_input_temperature,
                 generator.maximum_input_temperature,
             ))
@@ -1890,7 +1890,7 @@ mod tests {
             }
         });
         let candidates = enumerate_on(None, &dump);
-        let temperatures: Vec<i32> = candidates
+        let temperatures: Vec<Temperature> = candidates
             .iter()
             .filter_map(|mechanic| match mechanic {
                 Mechanic::Generator(generator) => generator.temperature,
@@ -1898,7 +1898,7 @@ mod tests {
             })
             .collect();
         assert!(
-            temperatures.contains(&415),
+            temperatures.contains(&415.into()),
             "发电机必须在锅炉真正产出的 415°C 上有候选：{temperatures:?}"
         );
         assert!(
@@ -1908,11 +1908,11 @@ mod tests {
         // 枚举层不设温度上限：发电机自己能浪费多余品位，而「高温流体是副产物、
         // 浪费一部分反而更划算」是求解器该做的判断，不能在枚举阶段砍掉。
         assert!(
-            temperatures.contains(&5000),
+            temperatures.contains(&5000.into()),
             "高于 maximum_temperature 的档必须保留（该不该浪费品位是求解器的取舍）：{temperatures:?}"
         );
         assert!(
-            !temperatures.contains(&15),
+            !temperatures.contains(&15.into()),
             "禁用销毁时，默认温度的档不产电也不耗液，应当滤掉：{temperatures:?}"
         );
     }
@@ -1941,12 +1941,12 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            assert!(temperatures.contains(&100));
-            assert!(temperatures.contains(&500), "效率封顶不等于输入限温");
+            assert!(temperatures.contains(&100.into()));
+            assert!(temperatures.contains(&500.into()), "效率封顶不等于输入限温");
             assert!(
                 temperatures
                     .iter()
-                    .all(|temperature| (100..=500).contains(temperature)),
+                    .all(|temperature| (100.0..=500.0).contains(&temperature.degrees())),
                 "{temperatures:?}"
             );
         }
@@ -1981,7 +1981,7 @@ mod tests {
             }
         });
         let candidates = enumerate_on(None, &dump);
-        let pairs: Vec<(Option<i32>, Option<i32>)> = candidates
+        let pairs: Vec<(Option<Temperature>, Option<Temperature>)> = candidates
             .iter()
             .filter_map(|mechanic| match mechanic {
                 Mechanic::Boiler(boiler) => Some((boiler.temperature, boiler.output_temperature)),
@@ -1989,11 +1989,11 @@ mod tests {
             })
             .collect();
         assert!(
-            pairs.contains(&(Some(15), Some(100))),
+            pairs.contains(&(Some(15.into()), Some(100.into()))),
             "应枚举 15→100：{pairs:?}"
         );
         assert!(
-            pairs.contains(&(Some(100), Some(200))),
+            pairs.contains(&(Some(100.into()), Some(200.into()))),
             "应枚举 100→200：{pairs:?}"
         );
         // 分管锅炉的默认输入仍用 None 表示，输出温度交给原型。
@@ -2027,7 +2027,7 @@ mod tests {
             }
         });
         let candidates = enumerate_on(None, &dump);
-        let temperatures: Vec<Option<i32>> = candidates
+        let temperatures: Vec<Option<Temperature>> = candidates
             .iter()
             .filter_map(|mechanic| match mechanic {
                 Mechanic::Generator(generator) => Some(generator.temperature),

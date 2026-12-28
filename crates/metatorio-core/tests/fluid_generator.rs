@@ -34,15 +34,15 @@ fn check(dump: &Value, temp: i32, [input, watts, wasted, emissions]: [f64; 4]) {
         ..Default::default()
     };
     let ctx = Context::new(&store, &game);
-    let fluid = |name: &str, t| DualVar::Fluid {
+    let fluid = |name: &str, t: i32| DualVar::Fluid {
         name: name.to_owned(),
-        temperature: [t; 2],
+        temperature: [t.into(); 2],
     };
     for (quality, scale) in [("normal", 1.), ("rare", 1.6)] {
         let row = Mechanic::Generator(GeneratorMechanic {
             generator: IdWithQuality::new("engine", quality),
             fluid: "feed".into(),
-            temperature: Some(temp),
+            temperature: Some(temp.into()),
         });
         let cols = expand([((), &row)], &ctx);
         let mut actual = cols
@@ -154,7 +154,8 @@ fn expanded_columns_match_the_game_meters() {
     for (label, r) in rows {
         let (id, quality) = label.rsplit_once('-').unwrap();
         let name = r["first"]["fluid"].as_str().unwrap();
-        let t = i32::try_from(r["first"]["temperature"].as_i64().unwrap()).unwrap();
+        let t =
+            metatorio_core::Temperature::new(r["first"]["temperature"].as_f64().unwrap()).unwrap();
         let mechanic = Mechanic::Generator(GeneratorMechanic {
             generator: IdWithQuality::new(id, quality),
             fluid: name.into(),
@@ -172,7 +173,7 @@ fn expanded_columns_match_the_game_meters() {
             (
                 DualVar::Fluid {
                     name: name.into(),
-                    temperature: [t; 2],
+                    temperature: t.point(),
                 },
                 rate("remaining") - rate("fed"),
             ),
@@ -180,7 +181,7 @@ fn expanded_columns_match_the_game_meters() {
             (
                 DualVar::Fluid {
                     name: "water".into(),
-                    temperature: [30; 2],
+                    temperature: [30.into(); 2],
                 },
                 rate("output"),
             ),

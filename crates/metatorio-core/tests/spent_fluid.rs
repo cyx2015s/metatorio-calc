@@ -1,6 +1,6 @@
 use metatorio_core::{
     Context, DualVar, FluidFuelMechanic, FluidHeatMechanic, GameState, GeneratorMechanic,
-    IdWithQuality, Mechanic,
+    IdWithQuality, Mechanic, Temperature,
     energy::{FluidFuelSpec, FuelSpec, energy_source_as_flow},
     expand::expand,
 };
@@ -10,10 +10,10 @@ use metatorio_data::{
 };
 use serde_json::{Value, json};
 
-fn fluid(name: &str, temperature: i32) -> DualVar {
+fn fluid(name: &str, temperature: impl Into<Temperature>) -> DualVar {
     DualVar::Fluid {
         name: name.into(),
-        temperature: [temperature; 2],
+        temperature: [temperature.into(); 2],
     }
 }
 
@@ -58,6 +58,7 @@ fn devices(
 #[test]
 fn generator_and_explicit_fuel_obey_the_same_outlet_and_override_rules() {
     let cold = json!({"name":"coolant","amount":0.25,"temperature":-15});
+    let fractional = Temperature::new(-0.125).unwrap();
     for (outlet, inherited, specified, expected) in [
         (false, false, Some(cold.clone()), None),
         (false, true, None, None),
@@ -65,6 +66,12 @@ fn generator_and_explicit_fuel_obey_the_same_outlet_and_override_rules() {
         (true, false, None, None),
         (true, true, None, Some((fluid("water", 78), 1.5))),
         (true, true, Some(cold), Some((fluid("coolant", -15), 0.375))),
+        (
+            true,
+            true,
+            Some(json!({"name":"coolant","amount":0.25,"temperature":-0.125})),
+            Some((fluid("coolant", fractional), 0.375)),
+        ),
         (
             true,
             true,
@@ -84,7 +91,7 @@ fn generator_and_explicit_fuel_obey_the_same_outlet_and_override_rules() {
             &Effect::default(),
             Some(&FuelSpec::Fluid(FluidFuelSpec {
                 fuel: "steam",
-                temperature: 115.,
+                temperature: Some(115.into()),
             })),
             false,
             &mut 1.,
@@ -92,7 +99,7 @@ fn generator_and_explicit_fuel_obey_the_same_outlet_and_override_rules() {
         let generator = Mechanic::Generator(GeneratorMechanic {
             generator: IdWithQuality::new("engine", "normal"),
             fluid: "steam".into(),
-            temperature: Some(115),
+            temperature: Some(115.into()),
         });
         let mut produced = expand([(0, &generator)], &ctx)
             .variables
@@ -107,12 +114,16 @@ fn generator_and_explicit_fuel_obey_the_same_outlet_and_override_rules() {
         // An absent outlet or override must not leave phantom breakpoints.
         let table = store.fluid_temperatures();
         assert_eq!(
-            table["water"].contains(&78),
+            table["water"].contains(&78.into()),
             direct.contains_key(&fluid("water", 78))
         );
         assert_eq!(
-            table["coolant"].contains(&-15),
+            table["coolant"].contains(&(-15).into()),
             direct.contains_key(&fluid("coolant", -15))
+        );
+        assert_eq!(
+            table["coolant"].contains(&fractional),
+            direct.contains_key(&fluid("coolant", fractional))
         );
         if let Some((key, rate)) = expected {
             assert_eq!(direct.get(&key), Some(&rate));
@@ -129,7 +140,7 @@ fn generator_spent_rate_uses_consumed_volume_after_power_limiting() {
     let engine = Mechanic::Generator(GeneratorMechanic {
         generator: IdWithQuality::new("engine", "normal"),
         fluid: "steam".into(),
-        temperature: Some(215),
+        temperature: Some(215.into()),
     });
     let flow = expand([(0, &engine)], &ctx).variables.pop().unwrap().flow;
     assert_eq!(flow[&DualVar::Electricity], 150_000.);
@@ -171,7 +182,14 @@ fn source_only_temperature_index_obeys_input_filter_outlet_and_override() {
             source["spent_fluid"] = json!({"name":"water","temperature":temp});
         }
         let store = PrototypeStore::load(&dump).unwrap();
-        assert_eq!(store.fluid_temperatures()["water"], expected, "{dump}");
+        assert_eq!(
+            store.fluid_temperatures()["water"],
+            expected
+                .into_iter()
+                .map(metatorio_core::Temperature::from)
+                .collect::<Vec<_>>(),
+            "{dump}"
+        );
     }
 }
 
@@ -210,7 +228,7 @@ fn unassigned_fuel_and_shared_energy_conversions_do_not_mint_spent_fluid() {
                 },
                 Mechanic::FluidHeat(FluidHeatMechanic {
                     fluid: "steam".into(),
-                    temperature: Some(115),
+                    temperature: Some(115.into()),
                 }),
             )
         };

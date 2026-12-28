@@ -157,7 +157,7 @@ async fn batch_preserves_order_empty_rows_quality_temperature_and_environment() 
     assert!(heat.contains(&(
         DualVar::Fluid {
             name: "water".into(),
-            temperature: [65, 65]
+            temperature: [65.into(); 2]
         },
         -1.0
     )));
@@ -295,7 +295,7 @@ async fn batch_checks_scope_revision_after_edits_undo_redo_and_page_size() {
         FACTORY,
         ScopeAction::Mechanic {
             mechanic: MechanicId(11),
-            action: MechanicAction::SetTemperature(TemperatureEdit::Input(Some(75))),
+            action: MechanicAction::SetTemperature(TemperatureEdit::Input(Some(75.into()))),
         },
     ));
     assert!(read(0).await.is_err());
@@ -449,7 +449,7 @@ async fn preview_requires_its_own_inputs_and_workspace_not_an_exact_global_revis
         FACTORY,
         ScopeAction::Mechanic {
             mechanic: MechanicId(11),
-            action: MechanicAction::SetTemperature(TemperatureEdit::Input(Some(75))),
+            action: MechanicAction::SetTemperature(TemperatureEdit::Input(Some(75.into()))),
         },
     ));
     assert!(read(page.clone()).await.is_err());

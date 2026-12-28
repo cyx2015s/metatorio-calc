@@ -142,12 +142,6 @@ impl FuelDraft {
             && !self.reads_temperature
         {
             ui.weak(format!("保留的温度 {t} °C 未用于当前燃料。"));
-            if available && ui.button("清除温度").clicked() {
-                return Some(MechanicAction::SetFuel(Some(Fuel::Fluid {
-                    fluid: fluid.clone(),
-                    temperature: None,
-                })));
-            }
         }
         if self.changed()
             && ui

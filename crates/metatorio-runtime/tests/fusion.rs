@@ -163,7 +163,7 @@ fn enumeration_uses_overridden_temperatures_and_major_quality() {
     };
     let all = enumerate_all(&inputs.store, &ctx, &options);
     assert!(all.iter().any(|m|matches!(m,Mechanic::FusionReactor(r) if r.neighbours.is_none()&&r.reactor.quality=="rare")));
-    assert!(all.iter().any(|m|matches!(m,Mechanic::FusionGenerator(g) if g.temperature==Some(6000000)&&g.generator.quality=="rare")));
+    assert!(all.iter().any(|m|matches!(m,Mechanic::FusionGenerator(g) if g.temperature==Some(6000000.into())&&g.generator.quality=="rare")));
     assert!(
         all.iter()
             .any(|m| matches!(m,Mechanic::Reactor(r) if r.neighbours.is_none()))

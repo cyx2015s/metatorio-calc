@@ -73,7 +73,7 @@ impl Production<'_> {
     fn set_fuel(&mut self, fuel: Option<Fuel>) -> Result<bool, RuntimeError> {
         let before = self.local()?;
         if let (Some(store), Some(value)) = (self.store, fuel.as_ref()) {
-            crate::validate::burner_choice(store, self.id, before, value)?;
+            crate::validate::fuel_choice(store, self.id, before, value)?;
         }
         if before.fuel.is_none() {
             return Err(RuntimeError::InvalidOperation("该机制没有燃料选项"));
@@ -107,19 +107,17 @@ impl Production<'_> {
             TemperatureEdit::Fuel(t) => {
                 let value = fields
                     .fuel
-                    .ok_or(RuntimeError::InvalidOperation("设备需要匹配的显热流体燃料"))?;
+                    .ok_or(RuntimeError::InvalidOperation("设备需要匹配的流体燃料"))?;
                 if *value == t {
                     return Ok(false);
                 }
-                let slot = self
-                    .world
-                    .get_mut::<FuelSlot>(self.entity)
-                    .expect("fuel role");
-                let Some(Fuel::Fluid { temperature, .. }) = &mut slot.0 else {
+                let Some(Some(Fuel::Fluid { fluid, .. })) = self.local()?.fuel else {
                     unreachable!("checked fluid fuel")
                 };
-                *temperature = t;
-                Ok(true)
+                self.set_fuel(Some(Fuel::Fluid {
+                    fluid: fluid.clone(),
+                    temperature: t,
+                }))
             }
             TemperatureEdit::Heat(t) => {
                 let (_, floor) = fields

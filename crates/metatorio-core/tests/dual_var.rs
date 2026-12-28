@@ -7,7 +7,7 @@ fn fluid_serde_roundtrip() {
     // 流体流承载温度
     let f = DualVar::Fluid {
         name: "steam".to_string(),
-        temperature: [165; 2],
+        temperature: [165.into(); 2],
     };
     let json = serde_json::to_string(&f).unwrap();
     assert!(json.contains(r#""Fluid""#), "json: {json}");
@@ -72,7 +72,7 @@ fn is_energy() {
     assert!(
         !DualVar::Fluid {
             name: "water".to_string(),
-            temperature: [15; 2],
+            temperature: [15.into(); 2],
         }
         .is_energy()
     );

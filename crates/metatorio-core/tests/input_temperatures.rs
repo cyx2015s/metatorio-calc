@@ -1,7 +1,8 @@
 use metatorio_core::{
+    Temperature,
     context::{Context, GameState},
     dual_var::DualVar,
-    energy::{FluidFuelSpec, FuelSpec, energy_source_as_flow, integer_temperature_range},
+    energy::{FluidFuelSpec, FuelSpec, energy_source_as_flow},
 };
 use metatorio_data::{
     store::PrototypeStore,
@@ -10,23 +11,28 @@ use metatorio_data::{
 use serde_json::json;
 
 #[test]
-fn inlet_limits_are_closed_and_round_inward_on_both_sides_of_zero() {
-    for (bounds, expected) in [
-        ([15., 16.], Some([15, 16])),
-        ([15f64.next_up(), 16.], Some([16, 16])),
-        ([15., 16f64.next_down()], Some([15, 15])),
-        ([15f64.next_up(), 16f64.next_down()], None),
-        ([-16.9, -15.5], Some([-16, -16])),
-        ([-15.9, -15.5], None),
-        ([-0.9, 0.9], Some([0, 0])),
-        ([-0., 0.], Some([0, 0])),
-        ([0f64.next_up(), 1f64.next_down()], None),
-        ([0., -1.], None),
-        ([f64::from(i32::MAX) + 1., 1e20], None),
-        ([-1e20, f64::from(i32::MIN) - 1.], None),
+fn inlet_limits_keep_the_exact_closed_interval_on_both_sides_of_zero() {
+    for bounds in [
+        [15., 16.],
+        [15f64.next_up(), 16.],
+        [15., 16f64.next_down()],
+        [15f64.next_up(), 16f64.next_down()],
+        [-16.9, -15.5],
+        [-15.9, -15.5],
+        [-0.9, 0.9],
+        [-0., 0.],
+        [0f64.next_up(), 1f64.next_down()],
+        [f64::from(i32::MAX) + 1., 1e20],
+        [-1e20, f64::from(i32::MIN) - 1.],
     ] {
-        assert_eq!(integer_temperature_range(bounds), expected, "{bounds:?}");
+        assert_eq!(
+            Temperature::range(bounds)
+                .unwrap()
+                .map(Temperature::degrees),
+            bounds
+        );
     }
+    assert_eq!(Temperature::range([0., -1.]), None);
 }
 
 #[test]
@@ -52,7 +58,7 @@ fn unusable_explicit_fuel_never_yields_free_production() {
             &Effect::default(),
             Some(&FuelSpec::Fluid(FluidFuelSpec {
                 fuel: choice,
-                temperature: 15.,
+                temperature: Some(15.into()),
             })),
             false,
             &mut fulfillment,
@@ -87,21 +93,17 @@ fn fluid_energy_sources_respect_input_limits_for_heat_and_fuel() {
                 &Effect::default(),
                 Some(&FuelSpec::Fluid(FluidFuelSpec {
                     fuel: "steam",
-                    temperature,
+                    temperature: Some(Temperature::new(temperature).unwrap()),
                 })),
                 false,
                 &mut fulfillment,
             );
-            if !burns_fluid && !(100.0..=500.0).contains(&temperature) {
+            if !(100.0..=500.0).contains(&temperature) {
                 assert_eq!(fulfillment, 0.0);
                 assert!(flow.is_empty());
             } else {
                 assert_eq!(fulfillment, 1.0);
-                let interval = if burns_fluid {
-                    [100, 500]
-                } else {
-                    [temperature as i32; 2]
-                };
+                let interval = Temperature::new(temperature).unwrap().point();
                 assert!(
                     flow[&DualVar::Fluid {
                         name: "steam".into(),
@@ -125,7 +127,11 @@ fn explicit_fluid_pays_once_while_automatic_fuel_requires_an_energy_provider() {
     let ctx = Context::new(&store, &game);
     let fuel = FuelSpec::Fluid(FluidFuelSpec {
         fuel: "steam",
-        temperature: 115.,
+        temperature: Some(115.into()),
+    });
+    let unpinned = FuelSpec::Fluid(FluidFuelSpec {
+        fuel: "steam",
+        temperature: None,
     });
     // 60 kW / 0.5 = 120 kW. At 100 kJ per unit the uncapped rate is
     // 1.2/s. A burner uses the fuel value (1 MJ) independently of T.
@@ -157,11 +163,11 @@ fn explicit_fluid_pays_once_while_automatic_fuel_requires_an_energy_provider() {
         let direct = expand(Some(&fuel), &mut fulfillment);
         let input = DualVar::Fluid {
             name: "steam".into(),
-            temperature: if burns { [15, 500] } else { [115; 2] },
+            temperature: [115.into(); 2],
         };
         let spent = DualVar::Fluid {
             name: "spent".into(),
-            temperature: [25; 2],
+            temperature: [25.into(); 2],
         };
         assert_eq!(
             direct.len(),
@@ -171,6 +177,24 @@ fn explicit_fluid_pays_once_while_automatic_fuel_requires_an_energy_provider() {
         assert!((direct[&input] + expected).abs() < 1e-12);
         assert!((direct[&spent] - 0.25 * expected).abs() < 1e-12);
         assert!((fulfillment - load).abs() < 1e-12);
+
+        let mut unpinned_load = 1.;
+        let open = expand(Some(&unpinned), &mut unpinned_load);
+        if burns {
+            assert_eq!(open.len(), 2);
+            let interval = DualVar::Fluid {
+                name: "steam".into(),
+                temperature: [15, 500].map(Into::into),
+            };
+            assert_eq!(open[&interval], direct[&input]);
+            assert_eq!(open[&spent], direct[&spent]);
+            assert_eq!(unpinned_load, fulfillment);
+        } else {
+            // At the default temperature this named fluid cannot yield
+            // sensible heat. It is not the anonymous heat purchase below.
+            assert_eq!(unpinned_load, 0.);
+            assert!(open.is_empty());
+        }
 
         let energy = if burns {
             DualVar::FluidFuel {

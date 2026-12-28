@@ -235,7 +235,7 @@ fn check_spent_balance<'a>(
         match m.kind {
             MechanicKind::Mining if m.fuel == Some(&Some(oil())) => machines += amount,
             MechanicKind::FluidHeat
-                if m.fluid.is_some_and(|id| id == "used") && m.input == Some(&Some(35)) =>
+                if m.fluid.is_some_and(|id| id == "used") && m.input == Some(&Some(35.into())) =>
             {
                 converted += amount
             }

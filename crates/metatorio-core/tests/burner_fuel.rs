@@ -73,7 +73,7 @@ fn a_bad_explicit_choice_reports_zero_fulfillment_at_the_energy_boundary() {
         item("cell"),
         FuelSpec::Fluid(FluidFuelSpec {
             fuel: "water",
-            temperature: 115.,
+            temperature: Some(115.into()),
         }),
     ] {
         let (full, flow) = run(&empty, bad);
@@ -139,7 +139,7 @@ fn recipe_mine_and_boiler_accept_real_mixed_fuels_only_or_request_automatic_supp
             item("cell"),
             Fuel::Fluid {
                 fluid: "water".into(),
-                temperature: Some(115),
+                temperature: Some(115.into()),
             },
         ] {
             row["fuel"] = json!(bad);

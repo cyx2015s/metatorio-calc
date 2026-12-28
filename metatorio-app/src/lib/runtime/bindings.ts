@@ -1968,7 +1968,7 @@ export type DualVar = DualVar_Serialize | DualVar_Deserialize;
  *  `Flow<DualVar>` 中每个键代表一种流，值为流量。
  */
 export type DualVar_Deserialize = "Unknown" | ({ Item: IdWithQuality }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } |
-/**  流体本体；温度区间键由展开层收敛为单点决策。 */
+/**  流体本体；单点温度与允许温区共用同一有限数值域。 */
 ({ Fluid: {
 	name: string,
 	temperature: [number, number],
@@ -2038,7 +2038,7 @@ export type DualVar_Deserialize = "Unknown" | ({ Item: IdWithQuality }) & { Cust
  *  `Flow<DualVar>` 中每个键代表一种流，值为流量。
  */
 export type DualVar_Serialize = "Unknown" | ({ Item: IdWithQuality }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } |
-/**  流体本体；温度区间键由展开层收敛为单点决策。 */
+/**  流体本体；单点温度与允许温区共用同一有限数值域。 */
 ({ Fluid: {
 	name: string,
 	temperature: [number, number],
@@ -2845,10 +2845,9 @@ export type Fuel_Deserialize =
 /**  物品燃料（如 burner 煤炭），带品质。 */
 { kind: "item"; item: IdWithQuality } |
 /**
- *  流体燃料（热值流体）；`temperature` 为 None 时用流体默认温度。
- *
- *  **烧燃料（burns_fluid）时该温度会被忽略**：燃料只看热值，输入取整个可行
- *  温度区间。它只在"利用流体热"（burns_fluid = false，热量随温度变化）时生效。
+ *  流体燃料。指定温度时只接收该温度，且必须落在设备入口温区内。
+ *  未指定时，化学燃烧允许整个入口温区，显热模式取流体默认温度。
+ *  锁定温度只限制燃料来源，不改变燃烧热值。
  */
 { kind: "fluid"; fluid: string; temperature?: number | null };
 
@@ -2863,10 +2862,9 @@ export type Fuel_Serialize =
 /**  物品燃料（如 burner 煤炭），带品质。 */
 { kind: "item"; item: IdWithQuality } |
 /**
- *  流体燃料（热值流体）；`temperature` 为 None 时用流体默认温度。
- *
- *  **烧燃料（burns_fluid）时该温度会被忽略**：燃料只看热值，输入取整个可行
- *  温度区间。它只在"利用流体热"（burns_fluid = false，热量随温度变化）时生效。
+ *  流体燃料。指定温度时只接收该温度，且必须落在设备入口温区内。
+ *  未指定时，化学燃烧允许整个入口温区，显热模式取流体默认温度。
+ *  锁定温度只限制燃料来源，不改变燃烧热值。
  */
 { kind: "fluid"; fluid: string; temperature: number | null };
 
@@ -2935,7 +2933,7 @@ export type GeneratorMechanic = GeneratorMechanic_Serialize | GeneratorMechanic_
 export type GeneratorMechanic_Deserialize = {
 	generator?: IdWithQuality,
 	fluid?: string,
-	/**  输入流体温度；None 使用流体默认温度。 */
+	/**  入口锁定温度。None 时燃烧发电允许整个温区，显热发电取默认温度。 */
 	temperature?: number | null,
 };
 
@@ -2943,7 +2941,7 @@ export type GeneratorMechanic_Deserialize = {
 export type GeneratorMechanic_Serialize = {
 	generator: IdWithQuality,
 	fluid: string,
-	/**  输入流体温度；None 使用流体默认温度。 */
+	/**  入口锁定温度。None 时燃烧发电允许整个温区，显热发电取默认温度。 */
 	temperature: number | null,
 };
 
@@ -5667,30 +5665,30 @@ export type TargetTerm_Serialize<F = DualVar_Serialize | DualVar_Deserialize> = 
 
 /**
  *  温度（℃）。传 null 恢复该字段的默认行为，不得省略要编辑的字段。
- *  流体流的身份使用整数温度，热网供热温度保留小数。
+ *  流体温度保留有限小数，−0 ℃ 与 0 ℃ 对应同一档。
  *  - Input 选择输入流体或等离子体温度，默认按原型决定。
  *  - Output 选择连续加热的输出流体温度，默认使用最高温度。
- *  - Fuel 选择指定流体燃料的温度，默认按流体原型决定。
+ *  - Fuel 锁定供能流体的温度。清空后化学燃烧接受整个入口温区，显热按原型默认温度计算。
  *  - Heat 限制热源的可用温度，默认按额定负荷运行。
  */
 export type TemperatureEdit = TemperatureEdit_Serialize | TemperatureEdit_Deserialize;
 
 /**
  *  温度（℃）。传 null 恢复该字段的默认行为，不得省略要编辑的字段。
- *  流体流的身份使用整数温度，热网供热温度保留小数。
+ *  流体温度保留有限小数，−0 ℃ 与 0 ℃ 对应同一档。
  *  - Input 选择输入流体或等离子体温度，默认按原型决定。
  *  - Output 选择连续加热的输出流体温度，默认使用最高温度。
- *  - Fuel 选择指定流体燃料的温度，默认按流体原型决定。
+ *  - Fuel 锁定供能流体的温度。清空后化学燃烧接受整个入口温区，显热按原型默认温度计算。
  *  - Heat 限制热源的可用温度，默认按额定负荷运行。
  */
 export type TemperatureEdit_Deserialize = ({ input?: number | null }) & { fuel?: never; heat?: never; output?: never } | ({ output?: number | null }) & { fuel?: never; heat?: never; input?: never } | ({ fuel?: number | null }) & { heat?: never; input?: never; output?: never } | ({ heat?: number | null }) & { fuel?: never; input?: never; output?: never };
 
 /**
  *  温度（℃）。传 null 恢复该字段的默认行为，不得省略要编辑的字段。
- *  流体流的身份使用整数温度，热网供热温度保留小数。
+ *  流体温度保留有限小数，−0 ℃ 与 0 ℃ 对应同一档。
  *  - Input 选择输入流体或等离子体温度，默认按原型决定。
  *  - Output 选择连续加热的输出流体温度，默认使用最高温度。
- *  - Fuel 选择指定流体燃料的温度，默认按流体原型决定。
+ *  - Fuel 锁定供能流体的温度。清空后化学燃烧接受整个入口温区，显热按原型默认温度计算。
  *  - Heat 限制热源的可用温度，默认按额定负荷运行。
  */
 export type TemperatureEdit_Serialize = ({ input: number | null }) & { fuel?: never; heat?: never; output?: never } | ({ output: number | null }) & { fuel?: never; heat?: never; input?: never } | ({ fuel: number | null }) & { heat?: never; input?: never; output?: never } | ({ heat: number | null }) & { fuel?: never; input?: never; output?: never };

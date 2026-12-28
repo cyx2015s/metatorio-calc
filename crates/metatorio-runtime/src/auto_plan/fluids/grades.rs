@@ -19,7 +19,7 @@ impl LocalInputs<'_> {
         &self,
         ctx: &Context<'_>,
         family: &families::Family<'_>,
-    ) -> Vec<(String, i32)> {
+    ) -> Vec<(String, Temperature)> {
         use metatorio_data::types::Product;
         let (products, energy): (&[Product], _) = match family.operation {
             families::Operation::Recipe { recipe, machine } => {
@@ -38,7 +38,10 @@ impl LocalInputs<'_> {
             }
         };
         let mut missing = Vec::new();
-        let mut consider = |name: &str, t: i32| {
+        let mut consider = |name: &str, value: f64| {
+            let Some(t) = Temperature::new(value) else {
+                return;
+            };
             if !self
                 .grades
                 .get(name)
@@ -54,7 +57,7 @@ impl LocalInputs<'_> {
             if let Product::Fluid(f) = product
                 && let Some(t) = f.temperature
             {
-                consider(&f.name, t as i32);
+                consider(&f.name, t);
             }
         }
         if let EnergySource::Fluid(s) = energy
@@ -65,10 +68,7 @@ impl LocalInputs<'_> {
                     && let Some(input) = fluid_record(ctx, fluid)
                     && let Some(spent) = s.effective_spent_fluid(input)
                 {
-                    consider(
-                        &spent.name,
-                        ctx.prototype.spent_fluid_temperature(spent) as i32,
-                    );
+                    consider(&spent.name, ctx.prototype.spent_fluid_temperature(spent));
                 }
             }
         }

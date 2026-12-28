@@ -48,13 +48,13 @@ fn project(store: &PrototypeStore, recipe: &str, second_module: bool) -> AppDocu
         DualVar::Electricity,
         DualVar::Fluid {
             name: "carbon-dioxide".into(),
-            temperature: [15; 2],
+            temperature: [15.into(); 2],
         },
     ];
     if recipe == "Moss-1" {
         sources.push(DualVar::Fluid {
             name: "muddy-sludge".into(),
-            temperature: [10; 2],
+            temperature: [10.into(); 2],
         });
     }
     f.external_inputs = sources

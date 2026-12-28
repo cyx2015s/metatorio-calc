@@ -101,7 +101,7 @@ fn conflicting_fluid_state_and_invalid_burners_never_generate_free_power() {
     for (fluid, temp) in [("steam", None), ("", Some(15))] {
         let mut row = generator("normal");
         row.fluid = fluid.into();
-        row.temperature = temp;
+        row.temperature = temp.map(Into::into);
         assert!(
             expand([(0, &Mechanic::Generator(row))], &ctx)
                 .variables

@@ -412,7 +412,7 @@ pub(crate) fn configured_components(
     {
         return Ok(());
     }
-    burner_choice(store, id, row, fuel)
+    fuel_choice(store, id, row, fuel)
 }
 
 fn inlet_filter<'a>(
@@ -435,7 +435,7 @@ pub(crate) fn check_heat_grade(
     store: &PrototypeStore,
     id: MechanicId,
     name: &str,
-    temperature: Option<i32>,
+    temperature: Option<metatorio_core::Temperature>,
 ) -> Result<(), RuntimeError> {
     let Some(t) = temperature else {
         return Ok(());
@@ -448,9 +448,9 @@ pub(crate) fn check_heat_grade(
     };
     let [lo, hi] = metatorio_core::energy::fluid_heat_grades(fluid)
         .map_err(|e| RuntimeError::InvalidValue(format!("机制 {} 的流体 {name} {e}", id.0)))?;
-    if !(lo..=hi).contains(&t) {
+    if t <= lo || t > hi {
         return Err(RuntimeError::InvalidValue(format!(
-            "机制 {} 的流体 {name} 不能在 {t}℃ 提热，温度应在 {lo} 至 {hi}℃ 之间",
+            "机制 {} 的流体 {name} 不能在 {t}℃ 提热，温度必须高于 {lo}℃ 且不超过 {hi}℃",
             id.0
         )));
     }
@@ -481,22 +481,41 @@ pub(crate) fn check_inlet(
 }
 
 /// Check the prospective fuel before a typed edit mutates the card. An empty
-/// machine or a machine with another kind of energy source has no such burner.
-pub(crate) fn burner_choice(
+/// machine or missing prototype stays editable. Setting a fluid without a
+/// temperature remains possible before selecting a specific hot grade.
+pub(crate) fn fuel_choice(
     store: &PrototypeStore,
     id: MechanicId,
     fields: metatorio_core::mechanic::MechanicComponents<'_>,
     fuel: &Fuel,
 ) -> Result<(), RuntimeError> {
-    let (Some(machine), Some(burner)) = (fields.machine, fields.burner(store)) else {
+    use metatorio_core::{energy::fluid_energy_inlet, mechanic::FuelSource};
+    let Some(machine) = fields.machine else {
         return Ok(());
     };
-    let (name, result) = match fuel {
-        Fuel::Item { item } => (
+    let Some(inlet) = fields.kind.fuel_source(store, &machine.id) else {
+        return Ok(());
+    };
+    let (name, result) = match (inlet, fuel) {
+        (FuelSource::Item(burner), Fuel::Item { item }) => (
             &item.id,
             metatorio_core::energy::burner_item(store, burner, &item.id).map(|_| ()),
         ),
-        Fuel::Fluid { fluid, .. } => (fluid, Err("燃烧室只接受物品燃料")),
+        (FuelSource::Item(_), Fuel::Fluid { fluid, .. }) => (fluid, Err("燃烧室只接受物品燃料")),
+        (FuelSource::Fluid(_), Fuel::Item { item }) => (&item.id, Err("入口只接受流体燃料")),
+        (FuelSource::Fluid(source), Fuel::Fluid { fluid, temperature }) => {
+            if let Some(t) = *temperature
+                && let Some(record) = store.get(PrototypeGroup::Fluid, fluid)
+                && let Some(f) = record.component::<metatorio_data::FluidComponent>()
+                && fluid_energy_inlet(source, fluid, f, Some(t)).is_none()
+            {
+                return Err(RuntimeError::InvalidValue(format!(
+                    "机制 #{} 的 {} 无法使用 {t} ℃ 的流体燃料 {fluid}，请核对燃料类型和入口温度",
+                    id.0, machine.id
+                )));
+            }
+            return Ok(());
+        }
     };
     result.map_err(|reason| {
         RuntimeError::InvalidValue(format!(
@@ -672,7 +691,9 @@ fn located_flow(
     check_flow(store, &flow.flow)
 }
 
-pub(crate) fn require_flow(store: &PrototypeStore, flow: &DualVar) -> Result<(), RuntimeError> {
+/// Check one new game flow against the active catalog. IPC hosts doing
+/// preflight validation must use the same rules as a World transaction.
+pub fn require_flow(store: &PrototypeStore, flow: &DualVar) -> Result<(), RuntimeError> {
     check_flow(Some(store), flow)
 }
 
@@ -688,6 +709,30 @@ pub(crate) fn persisted_flow(flow: &DualVar) -> Result<(), RuntimeError> {
         }
         _ => Ok(()),
     }
+}
+
+/// Preserve an explicit interval as a key. It can deliberately be wider
+/// than the catalog, for instance a legacy wildcard or a generic meter.
+/// With no overlap, even an external order would describe an impossible
+/// fluid. A sub-zero or fractional boundary is compared exactly.
+fn fluid_issue(
+    store: &PrototypeStore,
+    name: &str,
+    [lo, hi]: [metatorio_core::Temperature; 2],
+) -> Option<String> {
+    if lo > hi {
+        return Some(format!("{name} 的温度下限 {lo}℃ 高于上限 {hi}℃"));
+    }
+    let fluid = store
+        .get(PrototypeGroup::Fluid, name)?
+        .component::<metatorio_data::FluidComponent>()?;
+    let [min, max] = fluid.input_bounds(None, None);
+    if min <= max && lo.degrees() <= max && hi.degrees() >= min {
+        return None;
+    }
+    Some(format!(
+        "流体 {name} 的温度区间 [{lo}, {hi}] ℃ 与原型的 [{min}, {max}] ℃ 没有交集，请核对游戏数据和温度"
+    ))
 }
 
 fn check_flow(store: Option<&PrototypeStore>, flow: &DualVar) -> Result<(), RuntimeError> {
@@ -734,8 +779,13 @@ fn check_flow(store: Option<&PrototypeStore>, flow: &DualVar) -> Result<(), Runt
         (DualVar::Entity(entity), Some(store)) => {
             require_id(store, PrototypeGroup::Entity, "实体", entity)
         }
-        (DualVar::Fluid { name, .. }, Some(store)) => {
-            require(store, PrototypeGroup::Fluid, "流体", name)
+        (DualVar::Fluid { name, temperature }, Some(store)) => {
+            require(store, PrototypeGroup::Fluid, "流体", name).and_then(|_| {
+                match fluid_issue(store, name, *temperature) {
+                    Some(reason) => Err(RuntimeError::InvalidValue(reason)),
+                    None => Ok(()),
+                }
+            })
         }
         _ => Ok(()),
     };
@@ -1207,7 +1257,7 @@ mod tests {
             DualVar::Item(IdWithQuality::new("missing-item", "normal")),
             DualVar::Fluid {
                 name: "missing-fluid".into(),
-                temperature: [165, 500],
+                temperature: [165, 500].map(Into::into),
             },
             DualVar::VirtualScience("coal".into()),
             DualVar::HeatAt {
@@ -1235,7 +1285,7 @@ mod tests {
                 "coal": { "type": "item", "name": "coal" },
                 "speed-module-3": { "type": "module", "name": "speed-module-3", "category": "speed" }
             },
-            "fluid": { "water": { "type": "fluid", "name": "water" } },
+            "fluid": { "water": { "type": "fluid", "name": "water", "default_temperature":15 } },
             "recipe": {
                 "gear": { "type": "recipe", "name": "gear", "energy_required": 1.0,
                           "ingredients": [], "results": [], "enabled": true }
@@ -1460,7 +1510,7 @@ mod tests {
         let item = |id: &str| DualVar::Item(IdWithQuality::new(id, "normal"));
         let fluid = |name: &str| DualVar::Fluid {
             name: name.to_string(),
-            temperature: [15, 15],
+            temperature: [15.into(); 2],
         };
         let target = |flow| {
             factory(FactoryAction::Table(crate::TableAction::Target(

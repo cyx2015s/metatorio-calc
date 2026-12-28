@@ -180,7 +180,7 @@ fn local_and_located_roles_are_queryable_and_history_tracks_the_real_components(
     assert_ne!(a, b);
     assert!(s.production(drop).is_none());
     let input = |s: &RuntimeState, e| s.production(e).unwrap().input.copied().unwrap();
-    let action = MechanicAction::SetTemperature(TemperatureEdit::Input(Some(500)));
+    let action = MechanicAction::SetTemperature(TemperatureEdit::Input(Some(500.into())));
     s.dispatch(AppMessage::edit(
         P,
         U,
@@ -190,17 +190,17 @@ fn local_and_located_roles_are_queryable_and_history_tracks_the_real_components(
         },
     ))
     .unwrap();
-    assert_eq!(input(&s, a), Some(165));
-    assert_eq!(input(&s, b), Some(500));
+    assert_eq!(input(&s, a), Some(165.into()));
+    assert_eq!(input(&s, b), Some(500.into()));
     let frame = s.read_snapshot();
     assert_eq!(frame.scope(P, HERE).unwrap().solve_version(), 0);
     assert_eq!(frame.scope(P, THERE).unwrap().mechanic_version(M), Some(1));
     s.undo().unwrap();
-    assert_eq!(input(&s, b), Some(165));
+    assert_eq!(input(&s, b), Some(165.into()));
     assert_eq!(s.read_scope(P, THERE).unwrap().mechanic_version(M), Some(2));
     assert_eq!(frame.scope(P, THERE).unwrap().mechanic_version(M), Some(1));
     s.redo().unwrap();
-    assert_eq!(input(&s, b), Some(500));
+    assert_eq!(input(&s, b), Some(500.into()));
     assert_eq!(s.child_entity(there, M), Some(b));
     let independent = s.clone();
     assert_ne!(s.checkpoint(), independent.checkpoint());
@@ -219,7 +219,7 @@ fn local_and_located_roles_are_queryable_and_history_tracks_the_real_components(
             &independent,
             independent.child_entity(other.entity(), M).unwrap()
         ),
-        Some(500)
+        Some(500.into())
     );
     assert!(independent.production(b).is_none());
     assert!(!independent.world().contains(there));
@@ -239,8 +239,8 @@ fn sparse_roles_keep_scope_and_borrow_the_live_values() {
     s.dispatch(toggle(false)).unwrap();
     let before = read(&s);
     assert_eq!(before.len(), 2);
-    assert_eq!(before[&(P, HERE, M)], Some(165));
-    assert_eq!(before[&(P, THERE, M)], Some(165));
+    assert_eq!(before[&(P, HERE, M)], Some(165.into()));
+    assert_eq!(before[&(P, THERE, M)], Some(165.into()));
     assert_eq!(mechanism::rows::<Enabled>(s.world()).count(), 4);
     {
         let world = s.world();
@@ -264,7 +264,7 @@ fn sparse_roles_keep_scope_and_borrow_the_live_values() {
         .unwrap();
     assert_eq!(
         read(&s),
-        std::collections::HashMap::from([((P, THERE, M), Some(165))])
+        std::collections::HashMap::from([((P, THERE, M), Some(165.into()))])
     );
     s.undo().unwrap();
     assert_eq!(read(&s), before);
@@ -727,7 +727,7 @@ fn mixed_history_branches_keep_the_world_and_read_model_identical() {
                 ScopeAction::Mechanic {
                     mechanic: M,
                     action: MechanicAction::SetTemperature(TemperatureEdit::Input(Some(
-                        200 + (random >> 16) as i32 % 35,
+                        (200 + (random >> 16) as i32 % 35).into(),
                     ))),
                 },
             ),

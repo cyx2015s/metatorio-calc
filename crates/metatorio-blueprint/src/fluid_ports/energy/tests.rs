@@ -1,5 +1,5 @@
 use super::*;
-use metatorio_core::IdWithQuality;
+use metatorio_core::{IdWithQuality, Temperature};
 use serde_json::json;
 
 fn id(name: &str) -> IdWithQuality {
@@ -57,7 +57,7 @@ fn check_ambiguous_supply(
         enabled: true,
         mechanic: Mechanic::FluidHeat(FluidHeatMechanic {
             fluid: "steam".into(),
-            temperature: Some(315),
+            temperature: Some(315.into()),
         }),
     });
     let SolveStatus::Solved { mechanics, .. } = &mut changed else {
@@ -137,12 +137,21 @@ fn spent_temperature_must_be_unambiguous_and_representable() {
         amount: 1.,
         temperature: 0.,
     };
-    plan.fluid_temperatures.insert("brine".into(), [-15; 2]);
+    plan.fluid_temperatures
+        .insert("brine".into(), Temperature::from(-15).point());
     assert!(!exact_temperature(&store, &spec, &plan));
-    plan.fluid_temperatures.insert("brine".into(), [12; 2]);
+    plan.fluid_temperatures
+        .insert("brine".into(), Temperature::from(12).point());
     spec.temperature = 12.;
     assert!(exact_temperature(&store, &spec, &plan));
     spec.temperature = 12.5;
+    assert!(!exact_temperature(&store, &spec, &plan));
+    let exact = Temperature::new(12.5).unwrap();
+    plan.fluid_temperatures
+        .insert("brine".into(), exact.point());
+    assert!(exact_temperature(&store, &spec, &plan));
+    plan.fluid_temperatures
+        .insert("brine".into(), [exact, 13.into()]);
     assert!(!exact_temperature(&store, &spec, &plan));
 }
 
@@ -165,7 +174,7 @@ fn unsupported_energy_connections_never_fall_back_to_a_recipe_inlet() {
             recipe: id("dry"),
             fuel: Some(Fuel::Fluid {
                 fluid: "steam".into(),
-                temperature: Some(165),
+                temperature: Some(165.into()),
             }),
             ..Default::default()
         };
@@ -262,7 +271,7 @@ fn solve_and_route_explicit_steam_and_report_unverified_heat_supply() {
             machine: id(name),
             fuel: (!heat && name != "steam-auto").then(|| Fuel::Fluid {
                 fluid: liquid.into(),
-                temperature: (!burns).then_some(grade),
+                temperature: (!burns).then_some(grade.into()),
             }),
             ..Default::default()
         };
@@ -291,7 +300,7 @@ fn solve_and_route_explicit_steam_and_report_unverified_heat_supply() {
                 enabled: true,
                 mechanic: Mechanic::FluidHeat(metatorio_core::FluidHeatMechanic {
                     fluid: "steam".into(),
-                    temperature: Some(165),
+                    temperature: Some(165.into()),
                 }),
             });
         }
@@ -300,7 +309,7 @@ fn solve_and_route_explicit_steam_and_report_unverified_heat_supply() {
         } else {
             DualVar::Fluid {
                 name: liquid.into(),
-                temperature: [grade; 2],
+                temperature: Temperature::from(grade).point(),
             }
         };
         for (j, flow) in [DualVar::Item(id("iron-plate")), energy]
@@ -403,7 +412,7 @@ fn solve_and_route_explicit_steam_and_report_unverified_heat_supply() {
             let mut changed = g.plan.clone();
             changed
                 .fluid_temperatures
-                .insert("probe-oil".into(), [15; 2]);
+                .insert("probe-oil".into(), Temperature::from(15).point());
             let report = verify_generated(bp, &options, &changed, &g.layout_report, &store, &ports);
             assert!(
                 !report.passed
@@ -417,7 +426,10 @@ fn solve_and_route_explicit_steam_and_report_unverified_heat_supply() {
         } else {
             ("steam", 165)
         };
-        assert_eq!(g.plan.fluid_temperatures[expected], [grade; 2]);
+        assert_eq!(
+            g.plan.fluid_temperatures[expected],
+            Temperature::from(grade).point()
+        );
         // Both 30 kJ/unit of fuel and 0.2 kJ/°C * 150 °C supply 120 kW at 4/s.
         let [(fluid, rate)] = g.plan.external_fluids.as_slice() else {
             panic!("unexpected ports")
@@ -456,11 +468,14 @@ fn solve_and_route_explicit_steam_and_report_unverified_heat_supply() {
                 (3., 15)
             };
             assert!((rate - amount).abs() < 1e-9);
-            assert_eq!(g.plan.fluid_temperatures["water"], [temperature; 2]);
+            assert_eq!(
+                g.plan.fluid_temperatures["water"],
+                Temperature::from(temperature).point()
+            );
             let mut changed = g.plan.clone();
             changed
                 .fluid_temperatures
-                .insert("water".into(), [temperature + 1; 2]);
+                .insert("water".into(), Temperature::from(temperature + 1).point());
             let report = verify_generated(bp, &options, &changed, &g.layout_report, &store, &ports);
             assert!(
                 !report.passed

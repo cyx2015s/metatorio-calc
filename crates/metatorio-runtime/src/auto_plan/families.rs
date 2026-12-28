@@ -214,6 +214,9 @@ pub(crate) fn visit_families<'a>(
         let Some(recipe) = record.component::<RecipeComponent>() else {
             continue;
         };
+        if record.recipe_inlets().is_err() {
+            continue;
+        }
         if let Some(properties) = &environment.properties
             && !crate::planet::surface_condition_satisfied(
                 store,

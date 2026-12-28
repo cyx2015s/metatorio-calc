@@ -24,7 +24,7 @@ fn fluid_dump() -> Value {
             }
         },
         "fluid": {
-            "water": { "default_temperature": 15.0 },
+            "water": { "default_temperature": 15.0, "max_temperature": 500.0 },
             "steam": { "default_temperature": 100.0, "max_temperature": 500.0, "heat_capacity": "1kJ" }
         },
         "recipe": {
@@ -106,7 +106,7 @@ fn stable_key_order_from_caller() {
     assert_eq!(
         a.variables[1].flow.get(&DualVar::Fluid {
             name: "water".to_string(),
-            temperature: [15, 500],
+            temperature: [15, 500].map(Into::into),
         }),
         Some(&-10.0)
     );
@@ -133,7 +133,7 @@ fn fluid_fuel_and_fluid_heat_mechanics_expand() {
     });
     let heat = Mechanic::FluidHeat(FluidHeatMechanic {
         fluid: "steam".to_string(),
-        temperature: Some(500),
+        temperature: Some(500.into()),
     });
     let expansion = expand(
         [("fuel".to_string(), &fuel), ("heat".to_string(), &heat)].into_iter(),
@@ -151,7 +151,7 @@ fn fluid_fuel_and_fluid_heat_mechanics_expand() {
     assert_eq!(
         fuel_var.flow.get(&DualVar::Fluid {
             name: "steam".to_string(),
-            temperature: [100, 500],
+            temperature: [100, 500].map(Into::into),
         }),
         Some(&-1.0)
     );
@@ -219,7 +219,7 @@ fn vitamelange_extract_recovers_one_catalyst_outside_the_productivity_bonus() {
 }
 
 #[test]
-fn conversion_ports_only_accept_physical_integer_grades() {
+fn conversion_ports_keep_fractional_bounds_on_both_sides_of_zero() {
     use metatorio_core::mechanic::{FluidFuelMechanic, FluidHeatMechanic};
     let data = load(json!({
         "fluid": {
@@ -234,21 +234,21 @@ fn conversion_ports_only_accept_physical_integer_grades() {
     let heat = |name: &str| {
         Mechanic::FluidHeat(FluidHeatMechanic {
             fluid: name.into(),
-            temperature: Some(-5),
+            temperature: Some((-5).into()),
         })
     };
     let valid = fuel("cold");
     let too_warm = heat("cold");
-    let empty = fuel("thin");
+    let narrow = fuel("thin");
     let no_heat = Mechanic::FluidHeat(FluidHeatMechanic {
         fluid: "flat".into(),
-        temperature: Some(10),
+        temperature: Some(10.into()),
     });
     let result = expand(
         [
             ("fuel", &valid),
             ("hot", &too_warm),
-            ("gap", &empty),
+            ("thin", &narrow),
             ("flat", &no_heat),
         ],
         &ctx,
@@ -262,9 +262,21 @@ fn conversion_ports_only_accept_physical_integer_grades() {
     assert_eq!(
         valid.get(&DualVar::Fluid {
             name: "cold".into(),
-            temperature: [-10, -6]
+            temperature: metatorio_core::Temperature::range([-10.9, -5.5]).unwrap()
         }),
         Some(&-1.)
     );
-    assert_eq!(result.len(), 1);
+    let narrow = result
+        .variables
+        .iter()
+        .find(|v| v.config == "thin")
+        .unwrap();
+    assert_eq!(
+        narrow.flow.get(&DualVar::Fluid {
+            name: "thin".into(),
+            temperature: metatorio_core::Temperature::range([15.2, 15.9]).unwrap(),
+        }),
+        Some(&-1.)
+    );
+    assert_eq!(result.len(), 2);
 }

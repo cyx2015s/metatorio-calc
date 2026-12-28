@@ -28,7 +28,7 @@ fn row(tile: &str, quality: &str) -> Mechanic {
 fn fluid(name: &str, t: i32) -> DualVar {
     DualVar::Fluid {
         name: name.into(),
-        temperature: [t, t],
+        temperature: [t.into(); 2],
     }
 }
 fn pollutant(name: &str) -> DualVar {

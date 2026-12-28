@@ -421,10 +421,10 @@ fn legacy_locked_burner_inlet_cannot_be_widened_on_import() {
         ("boiler", "boiler", "boil"),
         ("reactor", "reactor", "core"),
     ] {
-        let err = read(&mut rt, &legacy_with_fuel(kind, field, device, 35))
+        let err = read(&mut rt, &legacy_with_fuel(kind, field, device, 135))
             .unwrap_err()
             .to_string();
-        for text in ["instances.0.fuel", device, "oil", "35", "温度"] {
+        for text in ["instances.0.fuel", device, "oil", "135", "温度"] {
             assert!(err.contains(text), "{text} absent from {err}");
         }
         assert_eq!(rt.state().checkpoint(), before);
@@ -453,9 +453,29 @@ fn exact_legacy_fuels_keep_temperature_or_grade_according_to_machine() {
     let mut rt = fuel_runtime();
     let liquid = Fuel::Fluid {
         fluid: "oil".into(),
-        temperature: Some(35),
+        temperature: Some(35.into()),
     };
+    for (kind, field, machine) in [
+        ("mining", "machine", "drill"),
+        ("boiler", "boiler", "boil"),
+        ("reactor", "reactor", "core"),
+    ] {
+        read(&mut rt, &legacy_with_fuel(kind, field, machine, 35)).unwrap();
+        let (_, factory) = rt
+            .state()
+            .project_rows()
+            .last()
+            .unwrap()
+            .factories()
+            .next()
+            .unwrap();
+        assert_eq!(
+            factory.row(0).local().unwrap().references().fuel,
+            Some(&liquid)
+        );
+    }
     for (machine, second, expected) in [
+        ("burn", 35, liquid.clone()),
         ("fixed", 35, liquid.clone()),
         ("thermal", 35, liquid),
         (

@@ -16,7 +16,9 @@ pub(crate) mod temperatures;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use metatorio_core::{Context, DualVar, GameState, IdWithQuality, Mechanic, NORMAL_QUALITY};
+use metatorio_core::{
+    Context, DualVar, GameState, IdWithQuality, Mechanic, NORMAL_QUALITY, Temperature,
+};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::analysis::{EquipmentDelta, SolvedLoads};
 pub use metatorio_runtime::beacon_strategy::entity_footprint as entity_tile_footprint;
@@ -158,7 +160,7 @@ pub struct FactoryPlan {
     pub transfer_inventories: BTreeMap<u32, TransferInventory>,
     /// Feasible Celsius interval for each shared pipeline.
     #[serde(default)]
-    pub fluid_temperatures: BTreeMap<String, [i32; 2]>,
+    pub fluid_temperatures: BTreeMap<String, [Temperature; 2]>,
     /// External item inputs.
     pub external_items: Vec<(String, f64)>,
     /// Fuel item rates (per second) resolved from imported watts, already

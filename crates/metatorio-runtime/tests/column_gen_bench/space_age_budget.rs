@@ -38,7 +38,7 @@ fn document(n_caps: usize) -> AppDocument {
     let fluid = |name: &str| {
         fulgora(DualVar::Fluid {
             name: name.into(),
-            temperature: [15, 15],
+            temperature: [15.into(); 2],
         })
     };
     let caps = [

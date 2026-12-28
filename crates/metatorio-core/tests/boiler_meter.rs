@@ -1,22 +1,23 @@
 //! Physical inlet and product temperatures apply independently of heat-network grades.
 use metatorio_core::{
-    BoilerMechanic, Context, DualVar, GameState, IdWithQuality, Mechanic, expand::expand,
+    BoilerMechanic, Context, DualVar, GameState, IdWithQuality, Mechanic, Temperature,
+    expand::expand,
 };
 use metatorio_data::store::PrototypeStore;
 use serde_json::{Value, json};
 
-fn key(name: &str, t: i32) -> DualVar {
+fn key(name: &str, t: impl Into<Temperature>) -> DualVar {
     DualVar::Fluid {
         name: name.into(),
-        temperature: [t; 2],
+        temperature: t.into().point(),
     }
 }
-fn boiler(id: &str, name: &str, start: i32, end: Option<i32>) -> BoilerMechanic {
+fn boiler(id: &str, name: &str, start: impl Into<Temperature>, end: Option<i32>) -> BoilerMechanic {
     BoilerMechanic {
         boiler: id.into(),
         fluid: name.into(),
-        temperature: Some(start),
-        output_temperature: end,
+        temperature: Some(start.into()),
+        output_temperature: end.map(Into::into),
         ..Default::default()
     }
 }
@@ -122,7 +123,7 @@ fn verify_inlets_and_outputs_against_the_factorio_meters() {
         let id = format!("lab-{}", r["name"].as_str().unwrap());
         let name = format!("lab-{}", r["fluid"].as_str().unwrap());
         let quality = r["quality"].as_str().unwrap();
-        let t = i32::try_from(r["start"].as_i64().unwrap()).unwrap();
+        let t = Temperature::new(r["start"].as_f64().unwrap()).unwrap();
         let mut m = boiler(&id, &name, t, None);
         m.boiler = IdWithQuality::new(&id, quality);
         let out = expand([((), &Mechanic::Boiler(m))], &ctx);
@@ -151,7 +152,7 @@ fn verify_inlets_and_outputs_against_the_factorio_meters() {
             // A fixed inventory is heated in place. Compare the final clamp
             // and the first tick's temperature rise, not a pipe throughput.
             let end = last["tin"].as_f64().unwrap();
-            let rate = v.flow[&key(&name, end as i32)];
+            let rate = v.flow[&key(&name, Temperature::new(end).unwrap())];
             check(-v.flow[&key(&name, t)], rate);
             let start = f64::from(t);
             check(
@@ -161,7 +162,7 @@ fn verify_inlets_and_outputs_against_the_factorio_meters() {
         } else {
             let output = key(
                 last["product"].as_str().unwrap(),
-                last["tout"].as_f64().unwrap() as i32,
+                Temperature::new(last["tout"].as_f64().unwrap()).unwrap(),
             );
             check(v.flow[&output], 60. * last["produced"].as_f64().unwrap());
             check(

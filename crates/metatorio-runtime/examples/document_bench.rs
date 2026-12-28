@@ -39,7 +39,7 @@ fn fixture(rows: usize) -> AppDocument {
     let generator = Mechanic::Generator(GeneratorMechanic {
         generator: item("steam-turbine"),
         fluid: "steam".into(),
-        temperature: Some(165),
+        temperature: Some(165.into()),
     });
     doc.projects[0].factories[0].mechanics = (0..rows)
         .map(|i| MechanicEntry {
@@ -79,7 +79,7 @@ fn fixture(rows: usize) -> AppDocument {
 }
 
 fn temperature(row: MechanicId, input: i32) -> AppMessage {
-    let action = MechanicAction::SetTemperature(TemperatureEdit::Input(Some(input)));
+    let action = MechanicAction::SetTemperature(TemperatureEdit::Input(Some(input.into())));
     if row == LOCAL {
         return AppMessage::edit(
             P,

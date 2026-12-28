@@ -21,6 +21,8 @@ export const statLabels: Record<string, string> = {
 export function formatStat(stat: CalculationStat): string {
   const {value, unit} = stat;
   if (value == null || !Number.isFinite(value)) return "—";
+  // Temperature endpoints distinguish physical flows, even a fraction of a degree apart.
+  if (stat.key.endsWith("-temperature")) return String(value);
   if (unit === "grams") {
     const scale = Math.abs(value) >= 1e6 ? 1e6 : Math.abs(value) >= 1e3 ? 1e3 : 1;
     return `${compactNumber(value / scale)} ${scale === 1e6 ? "t" : scale === 1e3 ? "kg" : "g"}`;

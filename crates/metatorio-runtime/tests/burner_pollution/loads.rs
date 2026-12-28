@@ -164,7 +164,7 @@ fn fusion_gross_emissions_split_by_draw_and_recover_a_cancelled_pollutant() {
     });
     f.external_inputs[0].flow = DualVar::Fluid {
         name: "cold".into(),
-        temperature: [15; 2],
+        temperature: [15.into(); 2],
     };
     f.external_inputs.push(ExternalInput {
         id: ExternalInputId(24),
@@ -173,7 +173,7 @@ fn fusion_gross_emissions_split_by_draw_and_recover_a_cancelled_pollutant() {
     });
     f.targets[0].flow = DualVar::Fluid {
         name: "plasma".into(),
-        temperature: [1_000_000; 2],
+        temperature: [1_000_000.into(); 2],
     };
     f.targets[0].amount = 2.;
     // 2 x 1 MW, split equally. A dirty MW emits +1.5 and a neutral MW

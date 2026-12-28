@@ -206,7 +206,7 @@ fn exchanger(t: f64) -> Runtime {
             id: TargetId(30),
             flow: DualVar::Fluid {
                 name: "steam".into(),
-                temperature: [5000, 5000],
+                temperature: [5000.into(); 2],
             },
             amount: 60. / 0.997,
         }],
@@ -215,7 +215,7 @@ fn exchanger(t: f64) -> Runtime {
                 id: ExternalInputId(40),
                 flow: DualVar::Fluid {
                     name: "water".into(),
-                    temperature: [15, 15],
+                    temperature: [15.into(); 2],
                 },
                 penalty: 0.,
             },

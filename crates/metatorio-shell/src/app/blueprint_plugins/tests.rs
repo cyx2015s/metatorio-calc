@@ -170,13 +170,13 @@ fn detached_command_keeps_the_solved_transfer_chain_outside_the_installed_pipe()
         mechanic: Mechanic::Generator(metatorio_core::mechanic::GeneratorMechanic {
             generator: IdWithQuality::new("steam-engine", "normal"),
             fluid: "steam".into(),
-            temperature: Some(165),
+            temperature: Some(165.into()),
         }),
     }]
     .into();
-    let steam = |t| DualVar::Fluid {
+    let steam = |t: i32| DualVar::Fluid {
         name: "steam".into(),
-        temperature: [t, t],
+        temperature: [t.into(); 2],
     };
     f.external_inputs = vec![ExternalInput {
         id: ExternalInputId(5),

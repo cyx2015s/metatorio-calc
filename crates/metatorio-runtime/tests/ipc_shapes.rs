@@ -542,7 +542,7 @@ fn frontend_json_supports_all_dual_var_flow_kinds() {
             None,
             &DualVar::Fluid {
                 name: "water".into(),
-                temperature: [15, 15]
+                temperature: [15.into(); 2]
             },
             100.
         )

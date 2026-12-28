@@ -78,14 +78,12 @@
   function setFilter(side: Side, filter: FlowFilter | null) {
     workspace.setFilter(side, filter);
   }
-  function valueOf(flow: DualVar): {quality?: string; temperature?: [number, number]} {
-    return typeof flow === "string" ? {} : Object.values(flow)[0] as {quality?: string; temperature?: [number, number]};
-  }
   function temperatures(filter: FlowFilter): [number, number][] {
     const ranges = new Map<string, [number, number]>();
+    const key = flowObjectKey(filter.flow);
     for (const flows of index.values()) for (const entry of flows) {
-      const range = valueOf(entry.flow).temperature;
-      if (range && flowObjectKey(entry.flow) === flowObjectKey(filter.flow)) ranges.set(JSON.stringify(range), range);
+      const range = typeof entry.flow === "string" ? undefined : entry.flow.Fluid?.temperature;
+      if (range && flowObjectKey(entry.flow) === key) ranges.set(JSON.stringify(range), range);
     }
     if (filter.temperature) ranges.set(JSON.stringify(filter.temperature), filter.temperature);
     return [...ranges.values()];
@@ -138,13 +136,13 @@
               {#if filter}<FlowRef flow={filter.flow} match={filter} nested showQualifiers={false} />{:else}不限 · 选择对象{/if}
             </button>
             {#if filter}
-              {#if valueOf(filter.flow).quality !== undefined}
+              {#if typeof filter.flow !== "string" && (filter.flow.Item || filter.flow.Entity)}
                 <select aria-label={`${direction === "input" ? "消耗" : "产出"}品质`} value={filter.quality ?? "*"}
                   onchange={event => setFilter(direction, {...filter, quality: event.currentTarget.value === "*" ? undefined : event.currentTarget.value})}>
                   <option value="*">任意品质</option>
                   {#each runtime.catalogIndex?.qualities ?? ["normal"] as quality}<option value={quality}>{runtime.localizedName("quality", quality)}</option>{/each}
                 </select>
-              {:else if valueOf(filter.flow).temperature !== undefined}
+              {:else if typeof filter.flow !== "string" && filter.flow.Fluid}
                 <select aria-label={`${direction === "input" ? "消耗" : "产出"}温度`} value={filter.temperature ? JSON.stringify(filter.temperature) : "*"}
                   onchange={event => setFilter(direction, {...filter, temperature: event.currentTarget.value === "*" ? undefined : JSON.parse(event.currentTarget.value)})}>
                   <option value="*">任意温度</option>

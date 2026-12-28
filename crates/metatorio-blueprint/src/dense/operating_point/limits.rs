@@ -6,7 +6,7 @@ use crate::{
     LayoutOptions, build_factory_blueprint, decode_blueprint_string, extract::production_plan,
 };
 use metatorio_core::{
-    BeaconConfig, DualVar, GameState, IdWithQuality, Mechanic, RecipeMechanic,
+    BeaconConfig, DualVar, GameState, IdWithQuality, Mechanic, RecipeMechanic, Temperature,
     mechanic::{SolarMechanic, TileExtractMechanic},
 };
 use metatorio_runtime::{
@@ -333,7 +333,7 @@ fn off_site_water_is_an_inlet_but_only_the_remainder_is_a_supply_column() {
     });
     let water = DualVar::Fluid {
         name: "water".into(),
-        temperature: [15, 15],
+        temperature: Temperature::from(15).point(),
     };
     f.external_inputs = vec![
         ExternalInput {
@@ -350,7 +350,7 @@ fn off_site_water_is_an_inlet_but_only_the_remainder_is_a_supply_column() {
             id: ExternalInputId(7),
             flow: DualVar::Fluid {
                 name: "petroleum-gas".into(),
-                temperature: [25, 25],
+                temperature: Temperature::from(25).point(),
             },
             penalty: 1.,
         },
@@ -379,7 +379,7 @@ fn off_site_water_is_an_inlet_but_only_the_remainder_is_a_supply_column() {
         plan.offsite
             .iter()
             .flat_map(|m| &m.ports)
-            .any(|port| matches!(&port.flow, DualVar::Fluid { name, temperature: [15, 15] } if name == "water")
+            .any(|port| matches!(&port.flow, DualVar::Fluid { name, temperature } if name == "water" && *temperature == Temperature::from(15).point())
                 && (port.rate - 20.).abs() < 1e-8)
     );
     assert!(plan.unverified_production.is_empty(), "{plan:?}");

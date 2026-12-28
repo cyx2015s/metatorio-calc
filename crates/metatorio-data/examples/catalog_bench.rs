@@ -271,8 +271,9 @@ fn run() -> Result<Value, Box<dyn std::error::Error>> {
     });
     bench("temperature_table", 1, &|s| {
         s.fluid_temperatures().iter().fold(0, |h, (name, ts)| {
-            ts.iter()
-                .fold(mix(h, name.len() as u64), |h, &t| mix(h, t as u64))
+            ts.iter().fold(mix(h, name.len() as u64), |h, &t| {
+                mix(h, t.degrees().to_bits())
+            })
         })
     });
     let (catalog, inline_bytes) = audit(&store);

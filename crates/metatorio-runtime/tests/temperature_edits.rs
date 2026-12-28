@@ -108,20 +108,38 @@ fn serialized_input_field_is_present_exactly_for_editable_inputs_even_when_null(
 fn temperature_roles_match_independent_file_values_in_both_scopes() {
     use TemperatureEdit::*;
     for (kind, field, value, change) in [
-        ("fluid-heat", "input", json!(70), Input(Some(70))),
-        ("generator", "input", json!(500), Input(Some(500))),
+        (
+            "generator",
+            "input",
+            json!(19.9999),
+            Input(metatorio_core::Temperature::new(19.9999)),
+        ),
+        (
+            "boiler",
+            "output",
+            json!(0.01),
+            Output(metatorio_core::Temperature::new(0.01)),
+        ),
+        (
+            "mining",
+            "fuel",
+            json!(-0.25),
+            Fuel(metatorio_core::Temperature::new(-0.25)),
+        ),
+        ("fluid-heat", "input", json!(70), Input(Some(70.into()))),
+        ("generator", "input", json!(500), Input(Some(500.into()))),
         (
             "fusion-generator",
             "input",
             json!(4000000),
-            Input(Some(4000000)),
+            Input(Some(4000000.into())),
         ),
-        ("boiler", "input", json!(0), Input(Some(0))),
-        ("boiler", "output", json!(165), Output(Some(165))),
+        ("boiler", "input", json!(0), Input(Some(0.into()))),
+        ("boiler", "output", json!(165), Output(Some(165.into()))),
         ("boiler", "heat", json!(5000.01), Heat(Some(5000.01))),
-        ("boiler", "fuel", json!(165), Fuel(Some(165))),
-        ("recipe", "fuel", json!(165), Fuel(Some(165))),
-        ("mining", "fuel", json!(165), Fuel(Some(165))),
+        ("boiler", "fuel", json!(165), Fuel(Some(165.into()))),
+        ("recipe", "fuel", json!(165), Fuel(Some(165.into()))),
+        ("mining", "fuel", json!(165), Fuel(Some(165.into()))),
     ] {
         let m = json!({"type": kind, "fuel":{"kind":"fluid","fluid":"steam"}});
         let mut expected = m.clone();
@@ -204,8 +222,8 @@ fn temperature_roles_match_independent_file_values_in_both_scopes() {
 fn unsupported_fields_invalid_numbers_and_wrong_legacy_tags_are_atomic() {
     for invalid in [
         json!({}),
-        json!({"input":1.5}),
-        json!({"input":2147483648_i64}),
+        json!({"input":"1.5"}),
+        json!({"input":[123.]}),
         json!({"output":100,"input":90}),
         json!({"other":null}),
     ] {
@@ -228,20 +246,20 @@ fn unsupported_fields_invalid_numbers_and_wrong_legacy_tags_are_atomic() {
         );
         assert!(before.is_current(&offline));
     }
-    reject(&mut rt, edit(5, TemperatureEdit::Fuel(Some(300))));
+    reject(&mut rt, edit(5, TemperatureEdit::Fuel(Some(300.into()))));
     reject(&mut rt, edit(6, TemperatureEdit::Input(None)));
-    reject(&mut rt, edit(999, TemperatureEdit::Input(Some(10))));
+    reject(&mut rt, edit(999, TemperatureEdit::Input(Some(10.into()))));
     for old in [
         json!({"generator":{"set-temperature":{"temperature":123}}}),
         json!({"boiler":{"set-fuel-temperature":{"temperature":200}}}),
     ] {
         assert!(serde_json::from_value::<MechanicAction>(old).is_err());
     }
-    reject(&mut rt, edit(3, TemperatureEdit::Fuel(Some(200))));
+    reject(&mut rt, edit(3, TemperatureEdit::Fuel(Some(200.into()))));
     let mut rt = runtime(json!({"type":"fluid-fuel","fluid":"oil"}));
-    reject(&mut rt, edit(3, TemperatureEdit::Input(Some(165))));
+    reject(&mut rt, edit(3, TemperatureEdit::Input(Some(165.into()))));
     let mut rt = runtime(json!({"type":"fusion-reactor","fuel":{"kind":"fluid","fluid":"steam"}}));
-    reject(&mut rt, edit(3, TemperatureEdit::Fuel(Some(165))));
+    reject(&mut rt, edit(3, TemperatureEdit::Fuel(Some(165.into()))));
 }
 
 #[test]
@@ -264,7 +282,7 @@ fn prototype_gates_follow_the_project_after_refresh_and_preserve_history() {
     rt.install_context("other".into(), electric()).unwrap();
     rt.set_active_context(Some("other".into()));
     for id in [3, 5] {
-        reject(&mut rt, edit(id, TemperatureEdit::Output(Some(500))));
+        reject(&mut rt, edit(id, TemperatureEdit::Output(Some(500.into()))));
         reject(&mut rt, edit(id, TemperatureEdit::Heat(Some(4999.75))));
         assert!(
             rt.dispatch(edit(id, TemperatureEdit::Heat(Some(4999.76))))
@@ -277,7 +295,7 @@ fn prototype_gates_follow_the_project_after_refresh_and_preserve_history() {
     for id in [3, 5] {
         reject(&mut rt, edit(id, TemperatureEdit::Heat(Some(5001.))));
         assert!(
-            rt.dispatch(edit(id, TemperatureEdit::Output(Some(500))))
+            rt.dispatch(edit(id, TemperatureEdit::Output(Some(500.into()))))
                 .unwrap()
                 .changed
         );
@@ -316,7 +334,7 @@ fn boiler_controls_obey_the_current_device_in_both_scopes() {
     )
     .unwrap();
     for id in [3, 5] {
-        reject(&mut rt, edit(id, TemperatureEdit::Output(Some(500))));
+        reject(&mut rt, edit(id, TemperatureEdit::Output(Some(500.into()))));
         for invalid in [100., 4999.75] {
             reject(&mut rt, edit(id, TemperatureEdit::Heat(Some(invalid))));
         }
@@ -353,7 +371,7 @@ fn fluid_fuel_requires_a_matching_thermal_source_on_each_machine() {
                 json!({"type":"fluid","fluid_box":{"filter":"water"}}),
                 false,
             ),
-            (json!({"type":"fluid","burns_fluid":true}), false),
+            (json!({"type":"fluid","burns_fluid":true}), true),
             (json!({"type":"burner"}), false),
             (json!({"type":"electric"}), false),
         ] {
@@ -361,7 +379,7 @@ fn fluid_fuel_requires_a_matching_thermal_source_on_each_machine() {
             rt.install_context("game".into(), PrototypeStore::load(&data).unwrap())
                 .unwrap();
             for id in [3, 5] {
-                let set = edit(id, TemperatureEdit::Fuel(Some(115)));
+                let set = edit(id, TemperatureEdit::Fuel(Some(115.into())));
                 if allowed {
                     assert!(rt.dispatch(set).unwrap().changed, "{data}");
                     assert!(
@@ -409,7 +427,7 @@ fn a_fluid_powered_reactor_uses_the_same_fuel_edit_in_actual_expansion() {
     let mut rt = thermal_reactor(thermal_reactor_document());
     let game = GameState::default();
     for (t, rate) in [(115, 10.), (215, 5.)] {
-        rt.dispatch(edit(3, TemperatureEdit::Fuel(Some(t))))
+        rt.dispatch(edit(3, TemperatureEdit::Fuel(Some(t.into()))))
             .unwrap();
         let components = local(rt.state().read_scope(P, FACTORY).unwrap());
         assert_eq!(components.kind, MechanicKind::Reactor);
@@ -419,14 +437,14 @@ fn a_fluid_powered_reactor_uses_the_same_fuel_edit_in_actual_expansion() {
         let flow = &result.variables[0].flow;
         let input = DualVar::Fluid {
             name: "steam".into(),
-            temperature: [t, t],
+            temperature: [t.into(); 2],
         };
         assert!((flow[&input] + rate).abs() < 1e-9);
         assert!((flow[&DualVar::heat_at(1000.)] - 1_000_000.).abs() < 1e-6);
     }
     rt.install_context("game".into(), reactor_store(true))
         .unwrap();
-    reject(&mut rt, edit(3, TemperatureEdit::Fuel(Some(315))));
+    reject(&mut rt, edit(3, TemperatureEdit::Fuel(Some(315.into()))));
 }
 
 #[test]
@@ -452,7 +470,7 @@ fn direct_thermal_fuel_requires_just_the_declared_fluid() {
         });
         let input = DualVar::Fluid {
             name: "steam".into(),
-            temperature: [115; 2],
+            temperature: [115.into(); 2],
         };
         if supply {
             factory.external_inputs.push(ExternalInput {
@@ -467,13 +485,13 @@ fn direct_thermal_fuel_requires_just_the_declared_fluid() {
                 enabled: true,
                 mechanic: Mechanic::FluidHeat(metatorio_core::FluidHeatMechanic {
                     fluid: "steam".to_string(),
-                    temperature: Some(115),
+                    temperature: Some(115.into()),
                 }),
             });
         }
         let mut rt = thermal_reactor(doc);
         if explicit {
-            rt.dispatch(edit(3, TemperatureEdit::Fuel(Some(115))))
+            rt.dispatch(edit(3, TemperatureEdit::Fuel(Some(115.into()))))
                 .unwrap();
         } else {
             rt.dispatch(message(3, MechanicAction::SetFuel(None)))

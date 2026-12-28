@@ -131,7 +131,7 @@ pub struct BlueprintResourceRef {
 #[derive(Debug, Clone, Serialize)]
 pub struct BlueprintPortFlow {
     pub resource: BlueprintResourceRef,
-    pub temperature: Option<[i32; 2]>,
+    pub temperature: Option<[metatorio_core::Temperature; 2]>,
     pub rate: f64,
 }
 

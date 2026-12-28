@@ -83,10 +83,10 @@ fn spoil(id: &str) -> Mechanic {
     Mechanic::Spoil(SpoilMechanic { item: id.into() })
 }
 
-fn heat(fluid: &str, temperature: i32) -> Mechanic {
+fn heat(fluid: &str, temperature: impl Into<f64>) -> Mechanic {
     Mechanic::FluidHeat(FluidHeatMechanic {
         fluid: fluid.into(),
-        temperature: Some(temperature),
+        temperature: metatorio_core::Temperature::new(temperature.into()),
     })
 }
 
@@ -133,12 +133,8 @@ fn a_mixed_rust_proposal_cannot_bypass_conversion_eligibility() {
         ),
         (heat("oil", 100), "oil"),
         (heat("cold", -5), "cold"),
-        (
-            Mechanic::FluidFuel(FluidFuelMechanic {
-                fluid: "thin".into(),
-            }),
-            "thin",
-        ),
+        (heat("thin", 15.2), "thin"),
+        (heat("thin", 15.9001), "thin"),
     ] {
         let rows = vec![item_fuel("fuel"), bad];
         let err = f.publish(&mut rt, rows.clone()).unwrap_err().to_string();
@@ -154,18 +150,19 @@ fn a_mixed_rust_proposal_cannot_bypass_conversion_eligibility() {
 }
 
 #[test]
-fn automatic_conversions_require_an_effective_input_and_a_representable_grade() {
+fn automatic_conversions_require_a_carrier_and_keep_the_exact_ceiling() {
     let rt = runtime();
     let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     assert!(rows.contains(&item_fuel("fuel")));
     assert!(!rows.contains(&item_fuel("inert")));
     assert!(rows.contains(&heat("water", 100)));
-    assert!(rows.contains(&heat("cold", -6)));
-    assert!(!rows.contains(&Mechanic::FluidFuel(FluidFuelMechanic {
+    assert!(rows.contains(&heat("cold", -5.5)));
+    assert!(rows.contains(&heat("thin", 15.9)));
+    assert!(rows.contains(&Mechanic::FluidFuel(FluidFuelMechanic {
         fluid: "thin".into()
     })));
     assert!(!rows.iter().any(|m| matches!(m, Mechanic::FluidHeat(h)
-        if h.fluid == "oil" || h.fluid == "thin" || h.fluid == "cold" && h.temperature == Some(-5))));
+        if h.fluid == "oil" || h.fluid == "cold" && h.temperature == Some((-5).into()))));
     assert!(rows.contains(&Mechanic::FluidFuel(FluidFuelMechanic {
         fluid: "oil".into()
     })));
@@ -191,10 +188,14 @@ fn heat_edits_and_previews_share_the_grade_check_before_commit() {
             },
         )
     };
-    let grade =
-        |value| MechanicAction::SetTemperature(metatorio_runtime::TemperatureEdit::Input(value));
+    let grade = |value: Option<i32>| {
+        MechanicAction::SetTemperature(metatorio_runtime::TemperatureEdit::Input(
+            value.map(Into::into),
+        ))
+    };
     for action in [
         grade(Some(-11)),
+        grade(Some(-10)),
         grade(Some(-5)),
         MechanicAction::SetFluid("water".into()),
     ] {

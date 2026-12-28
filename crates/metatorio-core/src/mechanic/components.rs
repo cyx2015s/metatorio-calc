@@ -119,8 +119,8 @@ define_mechanics! {
         item: IdWithQuality,
         accumulator: IdWithQuality,
         fluid: String,
-        input: Option<i32>,
-        output: Option<i32>,
+        input: Option<Temperature>,
+        output: Option<Temperature>,
         heat: Option<f64>,
         neighbours: Option<u8>,
         tile: String,
@@ -206,15 +206,6 @@ impl<'a> MechanicComponents<'a> {
         }
     }
 
-    /// Resolve the burner accepting a manually specified fuel. A solid
-    /// generator consumes the abstract fuel stream and has no choice slot.
-    pub fn burner(self, store: &PrototypeStore) -> Option<&BurnerEnergySource> {
-        match self.kind.fuel_source(store, &self.machine?.id)? {
-            FuelSource::Item(burner) => Some(burner),
-            FuelSource::Fluid(_) => None,
-        }
-    }
-
     pub fn temperature_fields(self, store: Option<&PrototypeStore>) -> TemperatureView<'a> {
         let fluid = match self.fuel {
             Some(Some(Fuel::Fluid { fluid, temperature })) => Some((fluid.as_str(), temperature)),
@@ -262,12 +253,12 @@ pub struct TemperatureSlots<I, H> {
     pub input: Option<I>,
     pub output: Option<I>,
     pub fuel: Option<I>,
-    /// Heat networks use fractional temperatures and an exclusive lower bound.
+    /// Heat networks carry a separate exclusive lower bound.
     pub heat: Option<(H, f64)>,
 }
 
-pub type TemperatureView<'a> = TemperatureSlots<&'a Option<i32>, &'a Option<f64>>;
-pub type TemperatureFields<'a> = TemperatureSlots<&'a mut Option<i32>, &'a mut Option<f64>>;
+pub type TemperatureView<'a> = TemperatureSlots<&'a Option<Temperature>, &'a Option<f64>>;
+pub type TemperatureFields<'a> = TemperatureSlots<&'a mut Option<Temperature>, &'a mut Option<f64>>;
 
 impl<I, H> Default for TemperatureSlots<I, H> {
     fn default() -> Self {
@@ -336,11 +327,10 @@ impl<'a> Device<'a> {
             match source {
                 None => Some(t),
                 Some(EnergySource::Fluid(s))
-                    if !s.burns_fluid()
-                        && s.fluid_box
-                            .filter
-                            .as_deref()
-                            .is_none_or(|f| f.is_empty() || f == fluid) =>
+                    if s.fluid_box
+                        .filter
+                        .as_deref()
+                        .is_none_or(|f| f.is_empty() || f == fluid) =>
                 {
                     Some(t)
                 }

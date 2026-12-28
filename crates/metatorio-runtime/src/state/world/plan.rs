@@ -210,8 +210,8 @@ impl Edit<'_> {
         let owner = self.world.owner(project, Some(target))?;
         let rows = ReadScope::at(&self.world, owner);
         let preserve = *rows.setting::<crate::settings::fields::PreserveExistingMechanics>()?;
+        crate::validate::scope_profile(store, rows, preserve)?;
         if store.restrictions().is_some() {
-            crate::validate::scope_profile(store, rows, preserve)?;
             for m in plan {
                 validate(store, m)?;
             }

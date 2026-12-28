@@ -4,7 +4,7 @@
 //! conversions can supply each other without passing through this block.
 use super::{ExtractError, item_key, temperatures::Temperatures};
 use crate::{ProductionBoundary, ProductionDemand};
-use metatorio_core::DualVar;
+use metatorio_core::{DualVar, Temperature};
 use metatorio_solver::CompensatedSum;
 use std::collections::BTreeMap;
 
@@ -34,7 +34,7 @@ pub(super) struct Routing {
     pub items: Streams,
     pub fluids: Streams,
     pub targets: Vec<(String, f64)>,
-    pub temperatures: BTreeMap<String, [i32; 2]>,
+    pub temperatures: BTreeMap<String, [Temperature; 2]>,
     pub notes: Vec<String>,
 }
 
@@ -53,8 +53,8 @@ struct Balance {
     available: f64,
     /// Only one interval per local pipe. The temperatures on two circuits
     /// situated entirely outside this installation are independent.
-    sources: Vec<[i32; 2]>,
-    sinks: Vec<[i32; 2]>,
+    sources: Vec<[Temperature; 2]>,
+    sinks: Vec<[Temperature; 2]>,
 }
 
 impl Balance {

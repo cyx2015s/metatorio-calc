@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use metatorio_core::Temperature;
 #[cfg(test)]
 use metatorio_core::{DualVar, GameState, Mechanic};
 use metatorio_data::{
@@ -29,7 +30,7 @@ pub(super) struct Demand {
     pub inputs: Ports,
     pub inferred_fuels: Ports,
     pub fluids: Ports,
-    pub temperatures: BTreeMap<String, [i32; 2]>,
+    pub temperatures: BTreeMap<String, [Temperature; 2]>,
     pub outputs: Ports,
 }
 
@@ -301,7 +302,7 @@ pub(in crate::dense) mod tests {
             temperature,
         };
         factory.external_inputs.push(ExternalInput {
-            flow: water([20, 25]),
+            flow: water([20, 25].map(Temperature::from)),
             ..Default::default()
         });
         let solve = |f: &FactoryFrame| extract(f, &status, store, meta, &GameState::default());
@@ -318,8 +319,11 @@ pub(in crate::dense) mod tests {
             [("petroleum-gas".into(), 90.), ("water".into(), 60.)]
         );
         assert_eq!(demand.inputs, [("coal".into(), 1.5)]);
-        assert_eq!(demand.temperatures["water"], [20, 25]);
-        factory.external_inputs[0].flow = water([150, 160]);
+        assert_eq!(
+            demand.temperatures["water"],
+            [20, 25].map(Temperature::from)
+        );
+        factory.external_inputs[0].flow = water([150, 160].map(Temperature::from));
         assert!(solve(&factory).is_err());
     }
 

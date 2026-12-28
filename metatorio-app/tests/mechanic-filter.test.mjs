@@ -24,6 +24,10 @@ test('fluid identity ignores temperatures unless explicitly refined', () => {
     assert.equal(matchesFlow(fluid('steam',...range), {flow:fluid('steam',0),temperature:[165,500]}), range[0]===165 && range[1]===500);
   }
   assert.ok(!matchesFlow(fluid('water',165), {flow:fluid('steam',165)}));
+  const traced = traceFilter(fluid('water', -0.25, 0));
+  assert.ok(matchesFlow(fluid('water', -0.25, -0), traced));
+  assert.ok(!matchesFlow(fluid('water', -0.25, 0.01), traced));
+  assert.ok(!matchesFlow(fluid('water', 0, 0), traced));
 });
 test('heterogeneous flows retain their identities and fuel constraints', () => {
   const flows = ['Electricity','Heat','RocketSlotCapacity','RocketWeightCapacity',

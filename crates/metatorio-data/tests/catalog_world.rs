@@ -144,8 +144,21 @@ fn derivations_attach_to_the_right_namespace_and_keep_partial_evidence() {
     assert_eq!(store.science_pack_names().collect::<Vec<_>>(), ["science"]);
     assert!(item.component::<SciencePack>().is_some());
     assert!(fluid.component::<SciencePack>().is_none());
-    assert_eq!(fluid.component_required::<FluidTemperatures>().0, [22, 300]);
-    assert_eq!(store.temperatures("missing"), Some(&[77][..]));
+    assert_eq!(
+        fluid.component_required::<FluidTemperatures>().0,
+        [22, 300].map(metatorio_data::Temperature::from)
+    );
+    assert_eq!(store.temperatures("missing"), Some(&[77.into()][..]));
+    assert_eq!(
+        store
+            .get(G::Recipe, "science")
+            .unwrap()
+            .recipe_inlets()
+            .unwrap(),
+        &[[77.into(); 2]]
+    );
+    assert!(item.recipe_inlets().is_err());
+    assert!(fluid.recipe_inlets().is_err());
     assert!(store.get(G::Fluid, "missing").is_none());
     assert_eq!(store.query::<FluidTemperatures>().count(), 1);
     assert_eq!(store.group(G::Fluid).count(), 1);

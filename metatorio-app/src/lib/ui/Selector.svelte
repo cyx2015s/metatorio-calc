@@ -435,7 +435,9 @@
         const detail = await runtime.getEditorFacts("fluid", name);
         if (!detail) return { error: `无法读取流体「${name}」的原型，请检查游戏数据后重试。` };
         const temperature = detail.fluid_temperature_range;
-        if (!temperature) return { error: `流体「${name}」的原型温度范围内没有可用的整数温度。` };
+        if (!temperature || temperature.length !== 2 || !temperature.every(Number.isFinite) || temperature[0] > temperature[1]) {
+          return { error: `流体「${name}」没有有效的温度范围，请检查游戏数据。` };
+        }
         return { flow: { Fluid: { name, temperature } } };
       }
       case "entity":

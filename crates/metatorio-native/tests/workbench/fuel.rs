@@ -127,7 +127,8 @@ fn a_fluid_switch_clears_the_previous_temperature_only_on_commit() {
             })),
         )
     };
-    r.dispatch(edit("steam", Some(215))).unwrap();
+    let selected = Some(Temperature::new(215.125).unwrap());
+    r.dispatch(edit("steam", selected)).unwrap();
     for burns in [false, true] {
         install(
             &mut r,
@@ -141,10 +142,33 @@ fn a_fluid_switch_clears_the_previous_temperature_only_on_commit() {
         );
         let mut ui = Frame::new(&r);
         let frame = ui.events(vec![]);
-        assert_eq!(text(&frame, "燃料温度").is_some(), !burns);
+        assert!(text(&frame, "燃料温度").is_some());
         if burns {
-            ui.click("清除温度");
-            apply(&mut ui, &mut r, edit("steam", None));
+            // A chemical inlet can be locked even when energy per unit
+            // does not depend on temperature. Clear only that lock.
+            ui.type_in("215.125", " ");
+            ui.events(vec![Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            apply(
+                &mut ui,
+                &mut r,
+                scope.edit(
+                    MechanicId(10),
+                    MechanicAction::SetTemperature(TemperatureEdit::Fuel(None)),
+                ),
+            );
+            assert_eq!(
+                committed(&r, scope, 0),
+                Some(&Fuel::Fluid {
+                    fluid: "steam".into(),
+                    temperature: None
+                })
+            );
         } else {
             ui.click("steam");
             ui.click("hot");
@@ -162,7 +186,7 @@ fn a_fluid_switch_clears_the_previous_temperature_only_on_commit() {
             committed(&r, scope, 0),
             Some(&Fuel::Fluid {
                 fluid: "steam".into(),
-                temperature: Some(215)
+                temperature: selected
             })
         );
     }

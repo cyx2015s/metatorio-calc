@@ -3,8 +3,8 @@
 use super::*;
 use metatorio_core::{
     BoilerMechanic, FusionGeneratorMechanic, GeneratorMechanic, Mechanic, ReactorMechanic,
-    energy::integer_temperature_range,
-    expand::{expand, recipe_fluid_inlet, recipe_fluid_outlet},
+    Temperature,
+    expand::{expand, recipe_fluid_outlet},
 };
 use metatorio_data::{
     BoilerComponent, FluidComponent, FusionGeneratorComponent, FusionReactorComponent,
@@ -24,7 +24,7 @@ enum Route {
 // Exactly the directions in solve::add_conversion_flows. A fixed source may
 // cool to a point, not straight into an interval. A catalog cannot tell if
 // that intermediate key occurs in the current factory.
-fn route(from: [i32; 2], to: [i32; 2]) -> Option<Route> {
+fn route(from: [Temperature; 2], to: [Temperature; 2]) -> Option<Route> {
     if from[0] > from[1] || to[0] > to[1] {
         None
     } else if from[0] >= to[0] && from[1] <= to[1] {
@@ -262,7 +262,7 @@ fn pair<'a>(
 fn neighbours(
     reactor: &FusionReactorComponent,
     output: &FluidComponent,
-    range: [i32; 2],
+    range: [Temperature; 2],
 ) -> (u8, String) {
     let default = DEFAULT_REACTOR_NEIGHBOURS;
     let limit = reactor
@@ -288,7 +288,7 @@ fn neighbours(
 
 fn missing(
     ports: &mut Ports,
-    fluid: Option<(&str, [i32; 2])>,
+    fluid: Option<(&str, [Temperature; 2])>,
     inlet: Option<&str>,
     outlet: Option<&str>,
 ) {
@@ -300,7 +300,7 @@ fn missing(
     }
 }
 
-fn setup(fluid: Option<&str>, t: Option<i32>) -> String {
+fn setup(fluid: Option<&str>, t: Option<Temperature>) -> String {
     let mut note = String::new();
     if let Some(name) = fluid {
         note.push_str(&format!("需选择入口流体 {name}。"));
@@ -313,8 +313,11 @@ fn setup(fluid: Option<&str>, t: Option<i32>) -> String {
 
 // At most three trials. Default first (including interval fuel), then an
 // actual requested grade or the upper working point for power and effluent.
-fn points(bounds: [f64; 2], fluid: Option<(&str, [i32; 2])>) -> impl Iterator<Item = Option<i32>> {
-    let hi = integer_temperature_range(bounds).map(|[_, hi]| hi);
+fn points(
+    bounds: [f64; 2],
+    fluid: Option<(&str, [Temperature; 2])>,
+) -> impl Iterator<Item = Option<Temperature>> {
+    let hi = Temperature::range(bounds).map(|[_, hi]| hi);
     let requested = fluid
         .map(|(_, t)| t[1])
         .filter(|t| hi.is_some_and(|h| *t < h));
@@ -328,7 +331,7 @@ fn boiler(
     id: &str,
     b: &BoilerComponent,
     q: &str,
-    range: [i32; 2],
+    range: [Temperature; 2],
 ) {
     let filter = b.fluid_box.filter.as_deref();
     let inside = b.mode() == BoilerMode::HeatFluidInside;
@@ -338,7 +341,7 @@ fn boiler(
         if name != q && !fixed_product {
             continue;
         }
-        let Some([lo, hi]) = integer_temperature_range(
+        let Some([lo, hi]) = Temperature::range(
             input.input_bounds(b.minimum_input_temperature, b.maximum_input_temperature),
         ) else {
             continue;
@@ -365,7 +368,7 @@ fn boiler(
     }
 }
 
-fn recipes(ctx: &Context, name: &str, range: [i32; 2], out: &mut Vec<Suggestion>) {
+fn recipes(ctx: &Context, name: &str, range: [Temperature; 2], out: &mut Vec<Suggestion>) {
     let missing = ctx
         .prototype
         .get(PrototypeGroup::Fluid, name)
@@ -373,6 +376,9 @@ fn recipes(ctx: &Context, name: &str, range: [i32; 2], out: &mut Vec<Suggestion>
         .is_none();
     for record in ctx.prototype.group(PrototypeGroup::Recipe) {
         let Some(recipe) = record.component::<RecipeComponent>() else {
+            continue;
+        };
+        let Ok(inlets) = record.recipe_inlets() else {
             continue;
         };
         let mut ports = Ports::default();
@@ -389,18 +395,22 @@ fn recipes(ctx: &Context, name: &str, range: [i32; 2], out: &mut Vec<Suggestion>
                 ports.record(true, path, "");
             }
         }
-        for ingredient in &recipe.ingredients {
-            if let Ingredient::Fluid(i) = ingredient
-                && i.name == name
-                && i.amount > 0.
-            {
+        let liquids = recipe
+            .ingredients
+            .iter()
+            .filter_map(|ingredient| match ingredient {
+                Ingredient::Fluid(i) => Some(i),
+                Ingredient::Item(_) => None,
+            });
+        for (i, &inlet) in liquids.zip(inlets) {
+            if i.name == name && i.amount > 0. {
                 let path = if missing
                     && i.temperature.is_none()
                     && (i.minimum_temperature.is_none() || i.maximum_temperature.is_none())
                 {
                     Some(Route::Missing)
                 } else {
-                    route(range, recipe_fluid_inlet(ctx, i))
+                    route(range, inlet)
                 };
                 ports.record(false, path, "");
             }

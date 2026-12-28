@@ -128,7 +128,7 @@
   const fuel = $derived(entry.mechanic.fuel);
   const fluidFuel = $derived(fuel?.kind === "fluid" ? fuel : null);
   const readsFuelTemperature = $derived(fluidFuel && kind !== "fusion-reactor" &&
-    (detail === null || (detail?.burns_fluid === false && acceptsFuelFluid(detail, fluidFuel.fluid))));
+    (detail === null || (detail?.machine_energy_source === "fluid" && acceptsFuelFluid(detail, fluidFuel.fluid))));
   const burnerGenerator = $derived(kind === "generator" && detail?.machine_energy_source === "burner");
   const unknownGenerator = $derived(kind === "generator" && !!primaryName && detail === undefined && !fluidName);
   const hasInputTemperature = $derived("temperature" in entry.mechanic && !burnerGenerator && !unknownGenerator);
@@ -241,12 +241,12 @@
 )}
   <label class="sub temp" {title}>
     {label}
-    <input type="number" step="1" min="-2147483648" max="2147483647"
+    <input type="number" step="any"
       aria-label={ariaLabel} value={value ?? ""} {placeholder}
       onfocus={focusNumber}
       oninput={event => {
         const field = event.currentTarget;
-        field.setCustomValidity(underflowed(field) ? "温度过小，请输入整数或清空" : "");
+        field.setCustomValidity(underflowed(field) ? "温度过小，无法表示。请输入有效温度或清空。" : "");
       }}
       onchange={event => saveNumber(event.currentTarget, () => value,
         (commands, n) => commands.setTemperature(entry.id, edit(n)))}
@@ -453,19 +453,17 @@
             {#if fluidFuel && readsFuelTemperature}
               <div class="setting-line">
                 {@render fluidTemperature("燃料温度", fluidFuel.temperature,
-                  "供能流体温度（留空使用默认温度）",
+                  detail?.burns_fluid ? "锁定燃料入口温度（留空接受整个温区）" : "供能流体温度（留空使用默认温度）",
                   fuel => ({fuel}))}
-                {#if detail && fluidFuel.temperature == null}
+                {#if detail?.burns_fluid}
+                  <span class="sub">清空温度可接受整个燃料入口温区，热值不随温度改变。</span>
+                {:else if detail && fluidFuel.temperature == null}
                   <span class="sub">请输入高于流体默认温度的值，默认温度无法供热。</span>
                 {/if}
               </div>
             {:else if fluidFuel?.temperature != null && detail !== undefined}
               <div class="setting-line">
                 <span class="sub">保留的温度 {fluidFuel.temperature} ℃ 未用于当前燃料。</span>
-                {#if detail?.burns_fluid && acceptsFuelFluid(detail, fluidFuel.fluid)}
-                  {@const fluid = fluidFuel.fluid}
-                  <button class="btn ghost" onclick={() => resetFuel({kind: "fluid", fluid})}>清除温度</button>
-                {/if}
               </div>
             {/if}
             {#if kind === "item-launch"}

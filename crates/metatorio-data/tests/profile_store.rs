@@ -87,11 +87,47 @@ fn replacement_is_exclusive_but_preserves_direct_and_transitive_rocket_weights()
             .component_required::<RecipeComponent>()
             .enabled
     );
+    // Derived ports belong to this effective world, not the archived recipe
+    // that is still consulted for rocket weights.
+    assert_eq!(
+        original
+            .get(recipes, "widget")
+            .unwrap()
+            .recipe_inlets()
+            .unwrap(),
+        &[[165.into(); 2]]
+    );
+    let advanced = effective
+        .get(recipes, "advanced")
+        .unwrap()
+        .recipe_inlets()
+        .unwrap();
+    assert_eq!(advanced, &[[400.into(); 2]]);
+    assert!(
+        effective
+            .get(recipes, "pack")
+            .unwrap()
+            .recipe_inlets()
+            .unwrap()
+            .is_empty()
+    );
+    let shared = effective.clone();
+    assert!(std::ptr::eq(
+        advanced,
+        shared
+            .get(recipes, "advanced")
+            .unwrap()
+            .recipe_inlets()
+            .unwrap()
+    ));
     assert_eq!(effective.order_info(), deleted.order_info());
     assert_eq!(effective.reverse_order_info(), deleted.reverse_order_info());
-    assert!(original.fluid_temperatures()["steam"].contains(&165));
-    assert!(original.fluid_temperatures()["steam"].contains(&210));
-    assert_eq!(effective.fluid_temperatures()["steam"], [15, 400, 500]);
+    assert!(original.fluid_temperatures()["steam"].contains(&165.into()));
+    assert!(original.fluid_temperatures()["steam"].contains(&210.into()));
+    assert_eq!(
+        effective.fluid_temperatures()["steam"],
+        [15, 400, 500].map(metatorio_data::Temperature::from)
+    );
 }
 
 #[test]

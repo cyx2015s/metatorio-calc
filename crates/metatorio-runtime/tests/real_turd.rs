@@ -29,7 +29,7 @@ fn item(id: &str) -> DualVar {
 fn fluid(id: &str, temperature: [i32; 2]) -> DualVar {
     DualVar::Fluid {
         name: id.into(),
-        temperature,
+        temperature: temperature.map(Into::into),
     }
 }
 

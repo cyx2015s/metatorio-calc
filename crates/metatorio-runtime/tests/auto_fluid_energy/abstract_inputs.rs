@@ -179,7 +179,10 @@ fn a_rating_temperature_is_not_an_input_limit_and_a_missing_rate_is_reported() {
             _ => None,
         })
         .collect();
-    assert_eq!(points, [120, 165, 250]);
+    assert_eq!(
+        points,
+        [120, 165, 250].map(metatorio_core::Temperature::from)
+    );
     let f = rt.auto_plan(P, F).unwrap();
     let u = rt.auto_plan_universe(P, U).unwrap();
     for report in [f.report, u.report] {

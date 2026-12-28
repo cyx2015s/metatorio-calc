@@ -1,7 +1,6 @@
-//! Surface physical limits on energy candidates, including inlet temperatures
-//! outside the integer grid, unsupported pumps and invalid solid-fuel generators.
+//! Report unsupported devices without repeating the generator or boiler
+//! selection rules. An interval narrower than one degree is still usable.
 use super::*;
-use metatorio_data::FusionGeneratorComponent;
 
 fn inspect(
     store: &PrototypeStore,
@@ -33,63 +32,14 @@ fn inspect(
     {
         report(format!("锅炉 {} 的工质受限。{reason}。", record.name));
     }
-    let mut check = |name: &str, [lo, hi]: [f64; 2]| {
-        if lo.is_finite()
-            && hi.is_finite()
-            && lo <= hi
-            && integer_temperature_range([lo, hi]).is_none()
-        {
-            report(format!(
-                "{} 使用 {name} 的入口温区 [{lo}, {hi}] ℃ 有效，但计算器当前仅支持 32 位整数温度，无法表示该区间内的温度。",
-                record.name,
-            ));
-        }
-    };
-    if let Some(s) = source(record) {
-        let carrier = if let Some(m) = selected {
-            let Some(Fuel::Fluid { fluid, .. }) = m.references().fuel else {
-                return;
-            };
-            Some(fluid.as_str())
-        } else {
-            None
-        };
-        for (name, _, bounds) in inlets::energy(store, s, carrier) {
-            check(name, bounds);
-        }
-        return;
-    }
-
     if let Some(g) = record.component::<GeneratorComponent>() {
         let carrier = match selected {
             Some(Mechanic::Generator(m)) => Some(m.fluid.as_str()),
             _ => None,
         };
-        match inlets::generator(store, g, carrier) {
-            Ok(inlets) => {
-                for (name, _, bounds) in inlets {
-                    check(name, bounds);
-                }
-            }
-            Err(reason) => report(format!("发电机 {} 未参与自动规划，{reason}。", record.name)),
+        if let Err(reason) = inlets::generator(store, g, carrier) {
+            report(format!("发电机 {} 未参与自动规划，{reason}。", record.name));
         }
-        return;
-    }
-    if let Some(g) = record.component::<FusionGeneratorComponent>()
-        && let Some(name) = g.input_fluid_box.filter.as_deref()
-        && let Some(fluid) = store
-            .get(PrototypeGroup::Fluid, name)
-            .and_then(|r| r.component::<FluidComponent>())
-        && (if g.burns_fluid {
-            fluid.fuel_value().amount
-        } else {
-            fluid.heat_capacity().amount
-        }) > 0.
-    {
-        check(
-            name,
-            fluid.input_bounds(g.minimum_input_temperature, g.maximum_input_temperature),
-        );
     }
 }
 
@@ -102,6 +52,17 @@ pub(super) fn candidate_limits(
     factory: Option<&crate::FactoryFrame>,
     notes: &mut Vec<String>,
 ) {
+    for r in store.group(PrototypeGroup::Recipe) {
+        if metatorio_tasks::check_cancelled().is_err() {
+            return;
+        }
+        if let Err(reason) = r.recipe_inlets()
+            && let Some(recipe) = r.component::<RecipeComponent>()
+            && recipe_available(access, r, recipe)
+        {
+            notes.push(format!("{reason}，该配方未参与自动规划。"));
+        }
+    }
     let mut environments = Vec::new();
     for r in store.group(PrototypeGroup::Entity) {
         if metatorio_tasks::check_cancelled().is_err() {

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-specta = ["dep:specta"]
+specta = ["dep:specta", "metatorio-data/specta"]
 
 [dependencies]
 specta = { workspace = true, optional = true }

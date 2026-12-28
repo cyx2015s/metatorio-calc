@@ -2,6 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {detailStats, formatStat, statLabels} from '../src/lib/ui/hover-model.ts';
 
+test('fluid grades keep both endpoints without quantity rounding or metric prefixes', () => {
+  for (const [low, high] of [[-0.25, 0], [0.01, 19.9999], [10001.5, 10001.500001]]) {
+    const stats = detailStats({default_temperature:low, maximum_temperature:high});
+    const labels = Object.fromEntries(stats.map(stat => [stat.key, formatStat(stat)]));
+    assert.equal(labels['default-temperature'], String(low));
+    assert.equal(labels['max-temperature'], String(high));
+  }
+});
+
 test('a projected machine keeps its intrinsic effects separate from rated speed and power', () => {
   const detail = {
     crafting_speed:1, energy_usage_j:100_000 / 60,

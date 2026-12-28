@@ -89,7 +89,7 @@ fn disabled_scalar_edits_do_not_republish_the_rest_of_the_row() {
             )
         };
         let action = edit(MechanicAction::SetTemperature(TemperatureEdit::Fuel(Some(
-            500,
+            500.into(),
         ))));
         let receipt = state.dispatch(action.clone()).unwrap();
         assert!(receipt.changed);
@@ -105,11 +105,11 @@ fn disabled_scalar_edits_do_not_republish_the_rest_of_the_row() {
         assert_eq!(state.world().get::<Caption>(entity), Some(&Caption(title)));
         assert_eq!(
             old.row(0).local().unwrap().temperature_fields(None).fuel,
-            Some(&Some(165))
+            Some(&Some(165.into()))
         );
         assert_eq!(
             now.row(0).local().unwrap().temperature_fields(None).fuel,
-            Some(&Some(500))
+            Some(&Some(500.into()))
         );
         assert!(std::ptr::eq(
             frame.world().get::<Enabled>(entity).unwrap(),
@@ -137,7 +137,7 @@ fn disabled_scalar_edits_do_not_republish_the_rest_of_the_row() {
                 .unwrap()
                 .temperature_fields(None)
                 .fuel,
-            Some(&Some(500))
+            Some(&Some(500.into()))
         );
         assert_eq!(state.world().get::<Caption>(entity), Some(&Caption(title)));
     }
@@ -355,7 +355,7 @@ fn replace_commits_once_keeps_entity_and_checks_all_fields_in_order() {
                 vec![
                     SetMachine("boiler".into()),
                     SetFluid("steam".into()),
-                    SetTemperature(TemperatureEdit::Input(Some(165))),
+                    SetTemperature(TemperatureEdit::Input(Some(165.into()))),
                     last,
                 ],
             )
@@ -376,7 +376,7 @@ fn replace_commits_once_keeps_entity_and_checks_all_fields_in_order() {
             MechanicKind::Boiler,
             vec![
                 heat(750.5),
-                SetTemperature(TemperatureEdit::Input(Some(165))),
+                SetTemperature(TemperatureEdit::Input(Some(165.into()))),
                 SetFluid("steam".into()),
                 SetMachine("boiler".into()),
             ],
@@ -393,7 +393,7 @@ fn replace_commits_once_keeps_entity_and_checks_all_fields_in_order() {
         assert_eq!(updated.kind, MechanicKind::Boiler);
         assert_eq!(updated.machine.unwrap().id, "boiler");
         assert_eq!(updated.fluid.unwrap(), "steam");
-        assert_eq!(updated.input, Some(&Some(165)));
+        assert_eq!(updated.input, Some(&Some(165.into())));
         assert_eq!(updated.heat, Some(&Some(750.5)));
         assert_eq!(
             rt.dispatch_checked(&guard, edit.clone()).unwrap_err().code,

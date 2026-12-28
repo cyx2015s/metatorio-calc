@@ -1,7 +1,7 @@
 //! Demand-driven matrices use the same planner as an empty desktop factory.
 //! Only supply and desired products are prescribed. No recipe is preselected.
 use super::{Mechanic, PrototypeStore, ScenarioConfig, matrix::valid_slug};
-use metatorio_data::store::PrototypeGroup;
+use metatorio_data::{Temperature, store::PrototypeGroup};
 use metatorio_runtime::solve::{FactoryFrame, SolveResult, mechanic_usage};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,7 +15,7 @@ pub(super) struct Suite {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     strict_sink: bool,
     #[serde(default)]
-    free_fluids: BTreeMap<String, [i32; 2]>,
+    free_fluids: BTreeMap<String, [Temperature; 2]>,
     machine_preferences: Option<Vec<String>>,
     /// The product quality stays normal. Equipment and its modules use the
     /// requested quality, just like the planner's major quality setting.
@@ -238,9 +238,9 @@ impl Suite {
                     .get(PrototypeGroup::Fluid, name)
                     .and_then(|r| r.component::<metatorio_data::FluidComponent>())
                     .ok_or_else(|| format!("unknown fluid target in auto_plan: {name}"))?;
-                let temperature = fluid.default_temperature.round() as i32;
-                cfg.target_temperatures
-                    .insert(name, [temperature, temperature]);
+                let temperature = Temperature::new(fluid.default_temperature)
+                    .ok_or_else(|| format!("non-finite default temperature for {name}"))?;
+                cfg.target_temperatures.insert(name, temperature.point());
             }
             if let Some(tower) = &demand.beacon {
                 cfg.beacons.push(tower.plan(store, quality)?);
@@ -337,6 +337,42 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(format!("../../docs/blueprint-{edition}-auto-matrix.json"));
         matrix::Matrix::load(&path).unwrap()
+    }
+
+    #[cfg(feature = "highs")]
+    #[test]
+    fn matrix_keeps_fractional_target_and_supply_temperatures() {
+        let store = PrototypeStore::load(&json!({"fluid":{
+            "cold":{"default_temperature":10.0,"max_temperature":20.0},
+            "hot":{"default_temperature":90.125,"max_temperature":120.0}
+        }}))
+        .unwrap();
+        let suite: Suite = serde_json::from_value(json!({
+            "free_items":[], "free_fluids":{"cold":[15.25,15.625]},
+            "demands":[{"id":"fractional","targets":{"fluid:hot":1.0}}]
+        }))
+        .unwrap();
+        suite.validate().unwrap();
+        let cases = suite.scenarios(&store).unwrap();
+        let doc = build_doc(&cases[0]);
+        let factory = &doc.projects[0].factories[0];
+        assert_eq!(
+            factory.targets[0].flow,
+            DualVar::Fluid {
+                name: "hot".into(),
+                temperature: Temperature::new(90.125).unwrap().point(),
+            }
+        );
+        let inlet = DualVar::Fluid {
+            name: "cold".into(),
+            temperature: Temperature::range([15.25, 15.625]).unwrap(),
+        };
+        assert!(
+            factory
+                .external_inputs
+                .iter()
+                .any(|input| input.flow == inlet)
+        );
     }
 
     #[cfg(feature = "highs")]

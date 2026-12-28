@@ -5,8 +5,8 @@ fn boiler(id: &str, name: &str, input: Option<i32>, output: Option<i32>) -> Mech
     Mechanic::Boiler(BoilerMechanic {
         boiler: id.into(),
         fluid: name.into(),
-        temperature: input,
-        output_temperature: output,
+        temperature: input.map(Into::into),
+        output_temperature: output.map(Into::into),
         ..Default::default()
     })
 }
@@ -66,11 +66,11 @@ fn inside_heaters_use_local_points_and_respect_the_working_window() {
     let p = signed_project(fluid("water", 50), 1., (fluid("water", 150), 1.));
     let rt = install(&d, p.clone());
     let cs = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
-    assert!(cs.contains(&boiler("unit", "water", Some(16), Some(170))));
+    assert!(cs.iter().any(|m| matches!(m,Mechanic::Boiler(b) if b.temperature==Some(at(15.1)) && b.output_temperature==Some(at(170.9)))));
     assert!(cs.iter().all(|m| match m {
         Mechanic::Boiler(b) =>
-            b.temperature.is_some_and(|lo| lo >= 16)
-                && b.output_temperature.is_some_and(|hi| hi <= 170),
+            b.temperature.is_some_and(|lo| lo >= at(15.1))
+                && b.output_temperature.is_some_and(|hi| hi <= at(170.9)),
         _ => true,
     }));
     check_column(&d, p, boiler("unit", "water", Some(50), Some(150)), 1.);
@@ -113,7 +113,7 @@ fn a_direct_heating_step_is_not_a_sequence_when_the_intermediate_flow_is_budgete
             .store
             .temperatures("water")
             .unwrap()
-            .contains(&100)
+            .contains(&100.into())
     );
     check_column(&d, p, boiler("unit", "water", Some(15), Some(200)), 1.);
 }
@@ -125,7 +125,7 @@ fn inside_heaters_can_serve_an_interval_at_its_economical_endpoint() {
     d["boiler"]["unit"]["output_fluid_box"] = json!({});
     let interval = |lo, hi| DualVar::Fluid {
         name: "water".into(),
-        temperature: [lo, hi],
+        temperature: [lo, hi].map(Into::into),
     };
     check_column(
         &d,
@@ -141,38 +141,65 @@ fn inside_heaters_can_serve_an_interval_at_its_economical_endpoint() {
 }
 
 #[test]
-fn boiler_notices_distinguish_a_missing_inlet_a_single_grade_and_a_fractional_outlet() {
-    for (mode, lo, hi, target, expected) in [
-        ("output-to-separate-pipe", 15.5, 15.9, 250., "入口温区"),
-        ("heat-fluid-inside", 15.4, 16.9, 250., "两个"),
-        ("output-to-separate-pipe", 15., 200., 250.5, "出口温度"),
+fn narrow_inlets_and_fractional_outlets_replay_the_same_physical_grade() {
+    for (mode, lo, hi, target) in [
+        ("output-to-separate-pipe", 15.5, 15.9, 250.),
+        ("heat-fluid-inside", 15.4, 16.9, 250.),
+        ("output-to-separate-pipe", 15., 200., 250.5),
     ] {
         let mut d = fixture();
         let unit = &mut d["boiler"]["unit"];
         unit["mode"] = json!(mode);
-        if mode == "heat-fluid-inside" {
+        let inside = mode == "heat-fluid-inside";
+        if inside {
             unit["output_fluid_box"] = json!({});
         }
         unit["minimum_input_temperature"] = json!(lo);
         unit["maximum_input_temperature"] = json!(hi);
         unit["target_temperature"] = json!(target);
-        let rt = make_runtime(&d, fluid("water", 15), &[(fluid("water", 15), 1.)]);
-        for scope in [AnalysisScope::Factory(F), AnalysisScope::Universe(U)] {
-            let notes = rt
-                .analysis_snapshot(P, scope)
-                .unwrap()
-                .candidate_recipe_prices(|_, _| {})
-                .unwrap()
-                .page(0, 1, None)
-                .unwrap()
-                .planning_notices;
-            assert!(
-                notes
-                    .iter()
-                    .any(|s| s.contains("unit") && s.contains(expected) && s.contains("整数温度")),
-                "{expected}: {notes:?}"
-            );
-        }
+        let top = if inside { hi } else { target };
+        // Both carriers have 1 J/(unit K). Match one unit per second
+        // with one boiler. Narrowing the interval to integers loses a port.
+        unit["energy_consumption"] = json!(format!("{}W", top - lo));
+        let p = energy_project(
+            fluid("water", lo),
+            &[(fluid(if inside { "water" } else { "steam" }, top), 1.)],
+        );
+        check_column(
+            &d,
+            p,
+            Mechanic::Boiler(BoilerMechanic {
+                boiler: "unit".into(),
+                fluid: "water".into(),
+                temperature: (lo != 15.).then(|| at(lo)),
+                output_temperature: inside.then(|| at(top)),
+                ..Default::default()
+            }),
+            1.,
+        );
+    }
+}
+
+#[test]
+fn invalid_separate_outlet_is_still_reported() {
+    let mut d = fixture();
+    d["boiler"]["unit"]["target_temperature"] = json!(500.5);
+    let rt = make_runtime(&d, fluid("water", 15), &[(fluid("water", 15), 1.)]);
+    for scope in [AnalysisScope::Factory(F), AnalysisScope::Universe(U)] {
+        let notes = rt
+            .analysis_snapshot(P, scope)
+            .unwrap()
+            .candidate_recipe_prices(|_, _| {})
+            .unwrap()
+            .page(0, 1, None)
+            .unwrap()
+            .planning_notices;
+        assert!(
+            notes
+                .iter()
+                .any(|s| s.contains("unit") && s.contains("出口")),
+            "{notes:?}"
+        );
     }
 }
 

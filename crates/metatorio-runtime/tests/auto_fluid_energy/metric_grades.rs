@@ -68,8 +68,8 @@ fn step(lo: i32, hi: i32) -> Mechanic {
     Mechanic::Boiler(BoilerMechanic {
         boiler: "unit".into(),
         fluid: "water".into(),
-        temperature: Some(lo),
-        output_temperature: Some(hi),
+        temperature: Some(lo.into()),
+        output_temperature: Some(hi.into()),
         ..Default::default()
     })
 }
@@ -107,7 +107,7 @@ fn a_saved_intermediate_output_minimum_survives_planning_and_replay() {
         snapshot
             .store
             .temperatures("water")
-            .is_none_or(|points| !points.contains(&115))
+            .is_none_or(|points| !points.contains(&115.into()))
     );
     // Net flows require the optimized planner's full-model fallback.
     for mode in [PlanMode::Optimized, PlanMode::Physical] {
@@ -160,7 +160,7 @@ fn both_price_books_use_only_the_measured_sites_local_outlets() {
             close(prices.budgets[0].usage.value, 1.);
             let fuel = Fuel::Fluid {
                 fluid: "water".into(),
-                temperature: Some(115),
+                temperature: Some(115.into()),
             };
             let sites = prices
                 .recipes
@@ -262,7 +262,7 @@ fn a_metered_thermal_inlet_can_use_a_hotter_supply_via_cooling() {
     let (d, p) = measured_inlet(200);
     let fuel = Fuel::Fluid {
         fluid: "water".into(),
-        temperature: Some(115),
+        temperature: Some(115.into()),
     };
     let plant = Mechanic::Recipe(metatorio_core::RecipeMechanic {
         recipe: "make".into(),

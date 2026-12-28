@@ -124,6 +124,9 @@ fn item_suggestions(store: &PrototypeStore, item: &IdWithQuality) -> Vec<Suggest
         let Some(recipe) = record.component::<RecipeComponent>() else {
             continue;
         };
+        if record.recipe_inlets().is_err() {
+            continue;
+        }
         let products = recipe.results.iter().filter_map(|port| match port {
             Product::Item(p) if p.name == target => Some(p),
             _ => None,

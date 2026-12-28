@@ -1,5 +1,6 @@
 use metatorio_core::{
     Accessible, BeaconConfig, DualVar, Fuel, IdWithQuality, LocatedDualVar, Location, ModuleConfig,
+    Temperature,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -575,18 +576,18 @@ impl MechanicListAction {
 }
 
 /// 温度（℃）。传 null 恢复该字段的默认行为，不得省略要编辑的字段。
-/// 流体流的身份使用整数温度，热网供热温度保留小数。
+/// 流体温度保留有限小数，−0 ℃ 与 0 ℃ 对应同一档。
 /// - Input 选择输入流体或等离子体温度，默认按原型决定。
 /// - Output 选择连续加热的输出流体温度，默认使用最高温度。
-/// - Fuel 选择指定流体燃料的温度，默认按流体原型决定。
+/// - Fuel 锁定供能流体的温度。清空后化学燃烧接受整个入口温区，显热按原型默认温度计算。
 /// - Heat 限制热源的可用温度，默认按额定负荷运行。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum TemperatureEdit {
-    Input(Option<i32>),
-    Output(Option<i32>),
-    Fuel(Option<i32>),
+    Input(Option<Temperature>),
+    Output(Option<Temperature>),
+    Fuel(Option<Temperature>),
     Heat(Option<f64>),
 }
 
@@ -620,7 +621,7 @@ fn requested_fuel<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Fuel>
         },
         Fluid {
             fluid: String,
-            temperature: Option<i32>,
+            temperature: Option<Temperature>,
         },
     }
     #[derive(Deserialize)]

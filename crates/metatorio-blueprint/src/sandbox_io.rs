@@ -9,7 +9,9 @@ pub(crate) mod banks;
 use std::collections::HashSet;
 
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
-use metatorio_data::{FluidComponent, LoaderComponent, TransportBeltConnectableComponent};
+use metatorio_data::{
+    FluidComponent, LoaderComponent, Temperature, TransportBeltConnectableComponent,
+};
 
 use crate::catalog::{LogisticsCatalog, entity_footprint_from_store};
 use crate::extract::FactoryPlan;
@@ -62,14 +64,22 @@ pub fn resolve_loader_name(
     }
 }
 
-/// Resolve the default temperature for a fluid from `PrototypeStore` (crucial for high-temp fluids
-/// such as Vulcanus `lava` whose `default_temperature` is `1500.0`).
-fn fluid_default_temperature(store: &PrototypeStore, fluid_name: &str) -> f64 {
-    store
+/// Legacy plans may lack the solved inlet. Use the prototype's actual range in
+/// that case. Never invent a temperature when both sources are missing.
+pub(crate) fn inlet_temperatures(
+    store: &PrototypeStore,
+    plan: &FactoryPlan,
+    fluid_name: &str,
+) -> Option<[Temperature; 2]> {
+    let solved = plan.fluid_temperatures.get(fluid_name).copied();
+    let Some(fluid) = store
         .get(PrototypeGroup::Fluid, fluid_name)
         .and_then(|r| r.component::<FluidComponent>())
-        .map(|f| f.default_temperature)
-        .unwrap_or(25.0)
+    else {
+        return solved.filter(|[lo, hi]| lo <= hi);
+    };
+    let [lo, hi] = solved.map_or([None, None], |range| range.map(|t| Some(t.degrees())));
+    Temperature::range(fluid.input_bounds(lo, hi))
 }
 
 /// An intended sandbox drain. Coordinates are relative to the blueprint,
@@ -85,7 +95,7 @@ pub struct SandboxDrain {
     /// even if unrelated sorter buffers use the same prototype.
     pub storage: Option<(String, i32, i32)>,
     pub target: bool,
-    pub temperature: Option<[i32; 2]>,
+    pub temperature: Option<[Temperature; 2]>,
 }
 
 /// A physical inlet of the test fixture. Stacked feeds divide the
@@ -549,15 +559,11 @@ pub fn attach_with_sources(
         let (dx, dy) = fl.side.delta();
         if !fl.output {
             let (sx, sy) = fl.tile();
-            if options.include_sandbox_io {
+            if options.include_sandbox_io
+                && let Some([inlet, _]) = inlet_temperatures(store, plan, &fl.resource)
+            {
                 let fname = fl.resource.clone();
-                let default = fluid_default_temperature(store, &fname);
-                let temp = plan
-                    .fluid_temperatures
-                    .get(&fname)
-                    .map_or(default, |&[lo, hi]| {
-                        default.clamp(f64::from(lo), f64::from(hi))
-                    });
+                let temp = inlet.degrees();
                 sources.push(SandboxSource {
                     x: sx + dx,
                     y: sy + dy,
