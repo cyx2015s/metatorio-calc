@@ -1,6 +1,6 @@
 # 原生黄铜混料示例
 
-这个示例用自己的数据、合法性规则和设备清单求解一条配方在多台设备上的稳态分配。它可独立运行，也能将加载器与参数编辑器注册到宿主。它依赖求解器、活动目录读写库、`metatorio-games`、`ecs-app`、Serde 和 JSON，不需要 Factorio 原型。尚未接入 Minecraft 游戏。
+这个示例用自己的数据、合法性规则和设备清单求解一条配方在多台设备上的稳态分配。它可独立运行，也能将加载器与参数编辑器注册到宿主。它依赖求解器、活动目录读写库、`metatorio-games`、`ecs-app`、Serde、JSON 和 Schemars，不需要 Factorio 原型。尚未接入 Minecraft 游戏。
 
 要在独立应用里安装第三方设备推荐、替换导出器或选择 HiGHS 按需定价实现，见[注册游戏与可替换的算法](../../docs/Metatorio-2.0-Games.md) 和 [workshop](examples/workshop/main.rs)。原有 `generated` 命令保留完整目录用于重放。
 
@@ -17,6 +17,22 @@ cargo test -p metatorio-foundry --features highs
 ```
 
 `preview` 列出实际进入模型的活动、被排除的机器和缺少的外供。用 `-` 代替文件路径可从标准输入读取 UTF-8 工程，例如 `metatorio-foundry - catalog`。求解成功后标准输出为 JSON，包含实际后端、成本、残差、等效台数、外供速率、各网络负荷和本地端口坐标。失败会写入标准错误并返回非零退出码。也可以显式指定已编译的 `microlp`、`highs`、`clarabel` 或 `soplex` 后端。
+
+## 分别替换候选生成和定价
+
+[独立宿主](examples/workshop/main.rs) 装入游戏和[第三方扩展](examples/workshop/community.rs)，默认读取 `brass-oriented.json`，加 `--stdin` 可换成自己的原生工程。直接运行不带参数的示例可查看安装的能力、实现和参数格式。下列前两条命令只检查候选，不调用 LP。
+
+```sh
+cargo run --locked -p metatorio-foundry --example workshop -- foundry candidates all
+cargo run --locked -p metatorio-foundry --example workshop -- foundry candidates frontier
+cargo run --locked -p metatorio-foundry --features highs --example workshop -- foundry pricing best --prefer candidates=frontier --allow-approximate
+```
+
+默认工程里三台热机均保留，冷机列入 `excluded`，最后一条命令得到 625。可复制第一台机器，另取 ID 并提高成本，原机与复制品放在同一应力网。`all` 保留两台，`frontier` 会在 `covered` 给出替代关系。按 ID 手选复制品后，原机不再参与替代。
+
+- [候选契约](src/game/candidates.rs) 只把符合热模式、端口和手选要求的设备借给插件。插件可返回全部设备，或逐项指向保留的代表。游戏拒绝遗漏、越界、替代链和循环。每次替代必须同网同速、产耗一致，且单位成本和应力均不升高。当前模型允许等量替换，因为只有网络容量上限，单台型号没有独立数量上限。若加入库存限制、异型设备布线或整机约束，需重新证明或取消此裁剪。等价最优解使用的具体设备可能不同。
+- [定价契约](src/game/pricing.rs) 仅查看保留下来的设备。`scan` 按声明顺序装满批次，`best` 每轮提交一项。游戏检查提交列和最终停止条件。候选与定价都能接触当前求解的原生数据，不能自行改写系数。原生按需路径无需为每台机器展开稀疏列。`frontier` 按网络、速度、成本和应力排序，需要与设备数成正比的额外索引。
+- 原生调用可在打开工程前使用 `games.set_preference("foundry", "candidates", Preference::Provider("frontier".into()))`。会话内用 `session.read::<game::Document>().unwrap().project()` 借用原订单。更换偏好会作用于新会话和重新绑定的加载器。候选缺少默认实现或已禁用时，按需规划明确失败，基础 LP、导出和冻结仍可用。通用活动编辑器保留完整预览，按需求解时也要对照完整目录复核结果。候选偏好不写入存档。
 
 ## 把同一模型交给通用命令
 
@@ -90,6 +106,13 @@ python crates/metatorio-foundry/check_oracle.py target/debug/metatorio-foundry.e
 ```
 
 脚本用固定种子 37719 生成 64 个工程，分别调用 microlp、HiGHS 全量和 HiGHS 列生成。单配方的材料需求可由目标产量直接算出，消去外供变量后只剩一条产量等式和两张网络的上界。任一顶点至多有三个非零设备变量。脚本用 `Fraction` 枚举所有这类交点，核对可行性、最小成本、输出速率、外供、机器身份和各网负荷。可用 `--cases 128 --seed 42` 更换样本。失败时打印该次输入。
+
+加 `--workshop` 会在每个工程中插入一台额外高价高负荷设备。参考算法仍枚举所有合法设备，再用同一份订单对照两种候选与两种定价的四个组合。[集成测试](tests/games/candidates.rs) 还直接观察定价器收到的候选数，确认 203 个备选经筛选缩至 3 个，同时冻结包与未筛选时逐字节相同。
+
+```sh
+cargo build --locked -p metatorio-foundry --features highs --bin metatorio-foundry --example workshop
+python crates/metatorio-foundry/check_oracle.py target/debug/metatorio-foundry.exe --workshop target/debug/examples/workshop.exe
+```
 
 传入 `--headless` 后，脚本还会逐个导出工程的活动目录，经标准输入传给通用命令，核对相同后端、相同求解方式下的模型假设、行总量、活动用量与成本。再加 `--native-loader` 可让宿主直接接收原始工程，重复同一组检查。按前文构建纯 Rust 版本后可运行以下命令。
 

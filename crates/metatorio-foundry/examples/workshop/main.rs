@@ -4,13 +4,13 @@
 mod community;
 
 use ecs_app::App;
-use metatorio_games::{Games, Source};
+use metatorio_games::{Games, Preference, Source};
 use std::error::Error;
 
 const ORDER: &str = include_str!("../../fixtures/brass-oriented.json");
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let games = App::new()
+    let mut games = App::new()
         .add(metatorio_foundry::install)
         .add(community::install)
         .try_finish(Games::assemble)?;
@@ -20,17 +20,32 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let [game, capability, provider, flags @ ..] = args.as_slice() else {
-        return Err("expected GAME CAPABILITY PROVIDER [--allow-approximate]".into());
+        return Err("expected GAME CAPABILITY PROVIDER [--prefer CAPABILITY=PROVIDER] [--stdin] [--allow-approximate]".into());
     };
-    let allow = match flags {
-        [] => false,
-        [flag] if flag == "--allow-approximate" => true,
-        _ => return Err("unknown flag".into()),
-    };
+    let (mut allow, mut stdin, mut preferred) = (false, false, false);
+    let mut flags = flags.iter();
+    while let Some(flag) = flags.next() {
+        match flag.as_str() {
+            "--allow-approximate" if !allow => allow = true,
+            "--stdin" if !stdin => stdin = true,
+            "--prefer" if !preferred => {
+                let (service, id) = flags
+                    .next()
+                    .and_then(|p| p.split_once('='))
+                    .ok_or("expected CAPABILITY=PROVIDER")?;
+                games.set_preference(game, service, Preference::Provider(id.to_owned()))?;
+                preferred = true;
+            }
+            _ => return Err(format!("unknown or repeated flag {flag}").into()),
+        }
+    }
+    let text = stdin
+        .then(|| std::io::read_to_string(std::io::stdin()))
+        .transpose()?;
     let session = games.open(
         game,
         Source {
-            document: ORDER,
+            document: text.as_deref().unwrap_or(ORDER),
             data: None,
         },
         "{}",

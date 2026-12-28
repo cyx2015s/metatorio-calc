@@ -41,7 +41,10 @@ fn bind(games: &Games, slots: &mut Slots<'_>) -> Result<(), String> {
     #[cfg(feature = "highs")]
     let pricing = games
         .select::<game::pricing::Pricer>(None)
-        .map(|s| s.shared());
+        .and_then(|pricer| {
+            let candidates = games.select::<game::candidates::Candidates>(None)?;
+            Ok((candidates.shared(), pricer.shared()))
+        });
     slots.provide::<Loaders>(Node::new(
         LOADER_ID,
         Loader::native(
@@ -55,11 +58,15 @@ fn bind(games: &Games, slots: &mut Slots<'_>) -> Result<(), String> {
                     || {
                         #[cfg(feature = "highs")]
                         {
-                            let selected = pricing
+                            let (candidates, pricer) = pricing
                                 .as_ref()
                                 .map_err(|reason| Failure::new("service-unavailable", reason))?;
                             compiled
-                                .generate_with(selected.as_ref(), Default::default())
+                                .generate_with(
+                                    candidates.as_ref(),
+                                    pricer.as_ref(),
+                                    Default::default(),
+                                )
                                 .map_err(Failure::solve)
                         }
                         #[cfg(not(feature = "highs"))]
@@ -371,7 +378,7 @@ fn valid_name(name: &str) -> bool {
 /// One eligible physical alternative, before choosing column coordinates.
 /// The finite program and on-demand pricing expand the same terms.
 #[derive(Clone, Copy)]
-struct Mixer<'a> {
+pub struct Mixer<'a> {
     project: &'a Project,
     machine: &'a Machine,
     crafts: f64,
@@ -379,6 +386,10 @@ struct Mixer<'a> {
 }
 
 impl<'a> Mixer<'a> {
+    pub fn machine(&self) -> &'a Machine {
+        self.machine
+    }
+
     fn terms<I>(
         self,
         material: impl Fn(&'a Item) -> I,

@@ -8,6 +8,7 @@ use metatorio_games::{Capability, Game, Provider, Service};
 use metatorio_solver::activities::{Plan, PlanValues};
 use std::sync::Arc;
 
+pub mod candidates;
 #[cfg(feature = "highs")]
 pub mod pricing;
 
@@ -62,13 +63,27 @@ impl Solve {
     }
 }
 
-impl metatorio_games::Document for Project {
+/// An opened order pins only the candidate provider needed by the optional
+/// pricing command. Neither the native file nor the LP preview stores policy.
+pub struct Document {
+    project: Project,
+    #[cfg(feature = "highs")]
+    candidates: Option<Arc<<candidates::Candidates as Capability>::Provider>>,
+}
+
+impl Document {
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+}
+
+impl metatorio_games::Document for Document {
     const GAME: &'static str = LOADER_ID;
     type Selection = metatorio_games::Empty;
     type Solve = Solve;
 
     fn open(
-        _: &metatorio_games::Games,
+        _games: &metatorio_games::Games,
         source: metatorio_games::Source<'_>,
         _: Self::Selection,
     ) -> Result<Self, String> {
@@ -76,12 +91,19 @@ impl metatorio_games::Document for Project {
             .map_err(|e| format!("{} — {}", e.code, e.message))?;
         let networks = project.declare_rows(|_, _| Ok(()))?;
         project.mixers(&networks, |_| Ok(()))?;
-        Ok(project)
+        Ok(Self {
+            project,
+            #[cfg(feature = "highs")]
+            candidates: _games
+                .optional::<candidates::Candidates>()?
+                .map(|p| p.shared()),
+        })
     }
 
     fn solve(&self, input: Solve) -> Result<impl serde::Serialize, String> {
-        let model = self.authorized(input.allow_approximate)?;
+        let model = self.project.authorized(input.allow_approximate)?;
         let answer = self
+            .project
             .compile()?
             .solve(input.backend()?)
             .map_err(|e| e.to_string())?;
@@ -90,13 +112,14 @@ impl metatorio_games::Document for Project {
 }
 
 impl metatorio_games::Operation for Export {
-    type Document = Project;
+    type Document = Document;
     type Input = Solve;
     fn invoke<'a>(
-        project: &'a Project,
+        document: &'a Document,
         exporter: &'a Self::Provider,
         input: Solve,
     ) -> Result<impl serde::Serialize + 'a, String> {
+        let project = document.project();
         let model = project.authorized(input.allow_approximate)?;
         let compiled = project.compile()?;
         let plan = compiled
@@ -115,17 +138,21 @@ pub const EQUIPMENT: &str = "equipment";
 /// The domain SDK without any default implementation.
 pub fn contracts(app: &mut App) {
     app.provide::<Game>(
-        Game::document::<Project>("黄铜混料", "热模式、设备与应力网络").with_adapters(super::bind),
+        Game::document::<Document>("黄铜混料", "热模式、设备与应力网络").with_adapters(super::bind),
     );
     app.provide::<Service>(Service::command::<Export>(
         "导出",
         "使用同一次求解的原生工程与负荷",
     ));
-    #[cfg(feature = "highs")]
-    app.provide::<Service>(Service::command::<pricing::Pricer>(
-        "混料设备定价",
-        "按需向主问题提交设备方案",
+    app.provide::<Service>(Service::command::<candidates::Candidates>(
+        "混料设备候选",
+        "查看物理筛选、保留设备和等量替代依据",
     ));
+    #[cfg(feature = "highs")]
+    app.provide::<Service>(
+        Service::command::<pricing::Pricer>("混料设备定价", "按需向主问题提交设备方案")
+            .requires::<candidates::Candidates>(),
+    );
 }
 
 /// Installs the contracts and standard implementations. Other plugins
@@ -141,6 +168,7 @@ pub fn install(app: &mut App) {
         )
         .preferred(),
     );
+    candidates::install(app);
     #[cfg(feature = "highs")]
     pricing::install(app);
 }

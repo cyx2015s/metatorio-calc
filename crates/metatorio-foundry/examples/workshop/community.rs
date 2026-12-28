@@ -4,7 +4,13 @@
 
 use ecs_app::App;
 use metatorio_activity_io::NativeExport;
-use metatorio_foundry::{LOADER_ID, Machine, Project, Resource, game::Export};
+use metatorio_foundry::{
+    LOADER_ID, Machine, Mixer, Project, Resource,
+    game::{
+        Document, Export,
+        candidates::{Candidates, Selection},
+    },
+};
 use metatorio_games::{Capability, Provider, Service};
 use serde::Serialize;
 use std::sync::Arc;
@@ -17,15 +23,15 @@ impl Capability for Recommend {
 }
 
 impl metatorio_games::Operation for Recommend {
-    type Document = Project;
+    type Document = Document;
     type Input = metatorio_games::Empty;
 
     fn invoke<'a>(
-        project: &'a Project,
+        document: &'a Document,
         choose: &'a Self::Provider,
         _: Self::Input,
     ) -> Result<impl Serialize + 'a, String> {
-        choose(project).ok_or_else(|| "no compatible mixer".to_string())
+        choose(document.project()).ok_or_else(|| "no compatible mixer".to_string())
     }
 }
 
@@ -36,7 +42,41 @@ fn eligible(project: &Project) -> impl Iterator<Item = &Machine> {
         .filter(|m| m.exclusion(&project.recipe).is_none())
 }
 
+// Visit each network and speed class in increasing unit cost. The retained
+// mixer with lowest stress so far is the only witness we need to check.
+// Keep ties stable by the original declaration order.
+fn frontier(mixers: &[Mixer<'_>]) -> Result<Selection, String> {
+    let mut order: Vec<_> = (0..mixers.len()).collect();
+    order.sort_unstable_by(|&i, &j| {
+        let a = mixers[i].machine();
+        let b = mixers[j].machine();
+        a.network
+            .cmp(&b.network)
+            .then_with(|| a.speed.total_cmp(&b.speed))
+            .then_with(|| a.cost.partial_cmp(&b.cost).expect("validated cost"))
+            .then_with(|| a.stress.partial_cmp(&b.stress).expect("validated stress"))
+            .then(i.cmp(&j))
+    });
+    let mut map = vec![0; order.len()];
+    let mut best: Option<usize> = None;
+    for i in order {
+        metatorio_solver::control::check_cancelled()?;
+        let j = best
+            .filter(|&j| mixers[j].can_replace(&mixers[i]))
+            .unwrap_or(i);
+        map[i] = j;
+        best = Some(j);
+    }
+    Ok(Selection::Representatives(map))
+}
+
 pub fn install(app: &mut App) {
+    app.provide::<Provider>(Provider::new::<Candidates>(
+        "frontier",
+        "同网同速筛选",
+        "保留成本与应力的权衡，给出每台被替代设备的保留项",
+        Arc::new(frontier),
+    ));
     app.provide::<Service>(Service::command::<Recommend>(
         "设备推荐",
         "只比较热模式和端口兼容的设备，不保证应力和原料充足",

@@ -121,7 +121,7 @@ def equal(actual, wanted, label):
         raise ValueError(f"{label} expected {wanted}, received {actual}")
 
 
-def check(result, expected, project, backend):
+def check(result, expected, project, backend, pricer=None):
     if expected is None:
         if result.returncode and b"infeasible LP" in result.stderr and not result.stdout.strip():
             return
@@ -129,6 +129,10 @@ def check(result, expected, project, backend):
     if result.returncode:
         raise ValueError(result.stderr.decode(errors="replace"))
     report = json.loads(result.stdout)
+    if pricer is not None:
+        if (report["game"], report["capability"], report["provider"]) != ("foundry", "pricing", pricer):
+            raise ValueError("wrong game, operation or pricing provider")
+        report = report["result"]["answer"]
     generated = backend == "generated"
     solver = "highs" if generated else backend
     if report["solver"] != solver or report["column_generation"] != generated:
@@ -224,6 +228,8 @@ def main():
     parser.add_argument("--cases", type=int, default=64)
     parser.add_argument("--backends", nargs="+", default=["microlp", "highs", "generated"])
     parser.add_argument("--headless", type=Path, help="also replay exported catalogs with this host")
+    parser.add_argument("--workshop", type=Path,
+                        help="exercise both candidate generators with both HiGHS pricing strategies")
     parser.add_argument("--native-loader", action="store_true",
                         help="also send the original project to the host's foundry loader")
     args = parser.parse_args()
@@ -233,6 +239,7 @@ def main():
         parser.error("--cases must be positive")
     binary = args.binary.resolve(strict=True)
     host = args.headless.resolve(strict=True) if args.headless else None
+    workshop = args.workshop.resolve(strict=True) if args.workshop else None
     base = json.loads((Path(__file__).parent / "fixtures/brass.json").read_text(encoding="utf-8"))
     rng = random.Random(args.seed)
     feasible = 0
@@ -240,6 +247,13 @@ def main():
         path = Path(work) / "brass.json"
         for i in range(args.cases):
             project = sample(base, rng, i)
+            if workshop:
+                # Include a dominated option before the original. The independent
+                # vertex oracle enumerates both, without applying any reduction.
+                m = next(m for m in project["machines"] if m["heat_modes"])
+                project["machines"].insert(0, {
+                    **m, "id": "legacy", "cost": m["cost"] + 1, "stress": m["stress"] + 1,
+                })
             data = json.dumps(project, ensure_ascii=False)
             path.write_text(data, encoding="utf-8-sig" if i % 3 == 0 else "utf-8")
             expected = optimum(project)
@@ -257,9 +271,20 @@ def main():
                             replay(host, catalog.stdout, native, backend, path.read_bytes())
                 except (ValueError, KeyError, subprocess.TimeoutExpired) as error:
                     raise SystemExit(f"seed {args.seed}, case {i}, {backend}: {error}\n{data}") from error
+            if workshop:
+                for candidates, pricer in itertools.product(("all", "frontier"), ("scan", "best")):
+                    try:
+                        reply = run([workshop, "foundry", "pricing", pricer, "--stdin",
+                                     "--prefer", f"candidates={candidates}", "--allow-approximate"],
+                                    data.encode("utf-8"))
+                        check(reply, expected, project, "generated", pricer)
+                    except (ValueError, KeyError, subprocess.TimeoutExpired) as error:
+                        raise SystemExit(f"seed {args.seed}, case {i}, {candidates}/{pricer}: "
+                                         f"{error}\n{data}") from error
     print(f"Passed {args.cases} cases x {len(args.backends)} backends "
           f"({feasible} feasible, {args.cases - feasible} infeasible, seed {args.seed})"
           f"{' including headless replay' if host else ''}"
+          f"{' and 4 native candidate/pricing pairs' if workshop else ''}"
           f"{' and native loader' if args.native_loader else ''}.")
 
 

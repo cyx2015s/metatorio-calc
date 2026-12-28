@@ -3,7 +3,10 @@
 //! The game owns the coefficients and certifies completion independently of
 //! the chosen search strategy. A catalog of expanded columns is unnecessary.
 
-use super::Solution;
+use super::{
+    Document, Solution,
+    candidates::{Candidates, Pool},
+};
 use crate::{Activity, Exclusion, Item, LOADER_ID, Machine, Mixer, Project, Resource};
 use ecs_app::App;
 use metatorio_games::{Capability, Games, Provider};
@@ -40,16 +43,21 @@ pub struct OnDemand {
 }
 
 impl metatorio_games::Operation for Pricer {
-    type Document = Project;
+    type Document = Document;
     type Input = OnDemand;
     fn invoke<'a>(
-        project: &'a Project,
+        document: &'a Document,
         provider: &'a Self::Provider,
         input: OnDemand,
     ) -> Result<impl serde::Serialize + 'a, String> {
+        let project = document.project();
         let model = project.authorized(input.allow_approximate)?;
+        let candidates = document
+            .candidates
+            .as_deref()
+            .ok_or("missing mixer candidate provider")?;
         let run = project
-            .optimize(provider, GenerationLimits::default())
+            .optimize(candidates, provider, GenerationLimits::default())
             .and_then(Run::allocation)
             .map_err(|e| e.to_string())?;
         Ok(super::Estimate {
@@ -59,7 +67,7 @@ impl metatorio_games::Operation for Pricer {
     }
 }
 
-pub(super) fn install(app: &mut App) {
+pub fn install(app: &mut App) {
     app.provide::<Provider>(
         Provider::new::<Pricer>(
             "scan",
@@ -253,10 +261,11 @@ impl crate::Compiled<'_> {
     /// before publishing anything under the preview's revision.
     pub fn generate_with(
         &self,
+        candidates: &<Candidates as Capability>::Provider,
         pricer: &<Pricer as Capability>::Provider,
         limits: GenerationLimits,
     ) -> Result<Plan<Resource, Activity>, Error> {
-        let run = self.project.optimize(pricer, limits)?;
+        let run = self.project.optimize(candidates, pricer, limits)?;
         let imports = self
             .project
             .supplies
@@ -282,11 +291,14 @@ impl Project {
         limits: GenerationLimits,
     ) -> Result<Allocation<'_>, Error> {
         let selected = games.select::<Pricer>(provider).map_err(Error::Str)?;
-        self.optimize(selected.provider, limits)?.allocation()
+        let candidates = games.select::<Candidates>(None).map_err(Error::Str)?;
+        self.optimize(candidates.provider, selected.provider, limits)?
+            .allocation()
     }
 
     fn optimize(
         &self,
+        candidates: &<Candidates as Capability>::Provider,
         provider: &<Pricer as Capability>::Provider,
         limits: GenerationLimits,
     ) -> Result<Run<'_>, Error> {
@@ -312,12 +324,8 @@ impl Project {
                 Ok(())
             })
             .map_err(Error::Str)?;
-        let mut mixers = Vec::new();
-        let excluded = self
-            .mixers(&networks, |mix| {
-                mixers.push(mix);
-                Ok(())
-            })
+        let Pool { mixers, excluded } = self
+            .generate(&networks, candidates, |_| {})
             .map_err(Error::Str)?;
         let mut imports = Vec::new();
         for supply in &self.supplies {

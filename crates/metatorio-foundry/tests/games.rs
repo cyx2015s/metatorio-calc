@@ -223,6 +223,9 @@ fn only_explicit_successful_exports_call_the_selected_implementation() {
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 }
 
+#[path = "games/candidates.rs"]
+mod candidates;
+
 #[cfg(feature = "highs")]
 #[path = "games/pricing.rs"]
 mod pricing;
@@ -235,7 +238,7 @@ fn an_independent_command_is_callable_through_the_same_open_document() {
         data: None,
     };
     let session = games.open(LOADER_ID, input, "{}").unwrap();
-    let source = session.read::<Project>().unwrap();
+    let source = session.read::<game::Document>().unwrap().project();
     assert_eq!(source.machines.len(), 4);
     assert!(
         session
