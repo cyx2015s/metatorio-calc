@@ -51,7 +51,11 @@ fn scoped_read_only_scripts_can_run_without_a_host_or_production_adapters() {
         ),
     ] {
         assert_eq!(receipt["replaces_budgets"], false);
-        assert!(receipt.get("import_notices").is_none());
+        // The shipped v2 example is intentionally retained as an old,
+        // read-only input. Both routes must preserve the migration notice.
+        let notices = receipt["import_notices"].as_array().unwrap();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert_eq!(notices[0]["code"], "format-upgrade");
         let frontier = &receipt["report"]["result"]["frontier"];
         assert_eq!(frontier["pending"], 0);
         let point = &frontier["points"][0];
