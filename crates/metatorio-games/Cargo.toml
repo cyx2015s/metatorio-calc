@@ -10,5 +10,8 @@ specta = ["dep:specta"]
 
 [dependencies]
 ecs-app.workspace = true
+metatorio-json.workspace = true
+serde_json.workspace = true
+schemars = "1"
 serde = { version = "1", features = ["derive"] }
 specta = { workspace = true, optional = true }

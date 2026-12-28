@@ -363,6 +363,14 @@ pub(crate) fn verify_frozen(text: &str, revision: &str) -> Result<(), Failure> {
     Ok(())
 }
 
+impl Model {
+    /// Apply the same fidelity check to native runs that never build a
+    /// portable catalog (e.g. game-specific column generation).
+    pub fn authorize_solve(&self, allow_approximate: bool) -> Result<(), Failure> {
+        authorize(self, allow_approximate, true)
+    }
+}
+
 fn authorize(model: &Model, allow_approximate: bool, solving: bool) -> Result<(), Failure> {
     model.validate()?;
     if model.fidelity == Fidelity::Unsupported {

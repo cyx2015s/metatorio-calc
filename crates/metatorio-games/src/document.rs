@@ -1,0 +1,297 @@
+//! Read-only commands on a game's own document. Only the two outer calls
+//! (open and dispatch) use type erasure. The reader, the selected provider
+//! and any result borrowing the document stay strongly typed.
+
+use super::{Capability, Game, Games, Provider, Service};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use std::any::{Any, TypeId};
+
+/// Host-provided content. Requests never grant a plugin a host file path.
+/// The companion data can be large and need not be UTF-8 or JSON.
+#[derive(Clone, Copy)]
+pub struct Source<'a> {
+    pub document: &'a str,
+    pub data: Option<&'a [u8]>,
+}
+
+/// An empty object. In particular, flags unknown to the plugin are errors.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Empty {}
+
+/// A native game need not implement a shared recipe, machine or flow model.
+/// Its mandatory operation solves the user's current constraints. The caller
+/// may keep the opened session to reuse the same native data across commands.
+pub trait Document: Sized + Send + Sync + 'static {
+    const GAME: &'static str;
+    /// Label for required companion data. None means a self-contained input.
+    const DATA: Option<&'static str> = None;
+    type Selection: DeserializeOwned + JsonSchema;
+    type Solve: DeserializeOwned + JsonSchema;
+
+    fn open(games: &Games, source: Source<'_>, selection: Self::Selection) -> Result<Self, String>;
+    fn solve(&self, request: Self::Solve) -> Result<impl Serialize, String>;
+}
+
+/// Opt in to a read-only transport for a typed service. An implementation
+/// borrows both the document and the chosen provider. No global lookup,
+/// serialized copy of the document or second provider preference is needed.
+pub trait Operation: Capability {
+    type Document: Document;
+    type Input: DeserializeOwned + JsonSchema;
+
+    fn invoke<'a>(
+        document: &'a Self::Document,
+        provider: &'a Self::Provider,
+        input: Self::Input,
+    ) -> Result<impl Serialize + 'a, String>;
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DocumentDescriptor {
+    pub data: Option<String>,
+    pub selection_schema: Value,
+    pub solve_schema: Value,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Serialize)]
+pub struct Reply {
+    pub game: String,
+    /// Absent for a basic solve.
+    pub capability: Option<String>,
+    pub provider: Option<String>,
+    pub result: Value,
+}
+
+type Native = dyn Any + Send + Sync;
+
+#[derive(Clone, Copy)]
+pub(super) struct Reader {
+    document: TypeId,
+    data: Option<&'static str>,
+    pub descriptor: fn() -> DocumentDescriptor,
+    open: fn(&Games, Source<'_>, &str) -> Result<Box<Native>, String>,
+    solve: fn(&Native, &str) -> Result<Value, String>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Handler {
+    document: TypeId,
+    pub schema: fn() -> Value,
+    invoke: fn(&Native, &Provider, &str) -> Result<Value, String>,
+}
+
+fn schema<T: JsonSchema>() -> Value {
+    schemars::schema_for!(T).to_value()
+}
+
+fn arguments<T: DeserializeOwned>(raw: &str) -> Result<T, String> {
+    // Preserve duplicate fields and underflow errors at the wire boundary.
+    let value = metatorio_json::parse(raw).map_err(|e| e.to_string())?;
+    metatorio_json::reject_unknown(value).map_err(|e| e.to_string())
+}
+
+fn typed<D: Document>(document: &Native) -> Result<&D, String> {
+    document
+        .downcast_ref::<D>()
+        .ok_or_else(|| format!("游戏 {} 的文档类型不匹配", D::GAME))
+}
+
+fn output(value: impl Serialize) -> Result<Value, String> {
+    serde_json::to_value(value).map_err(|e| e.to_string())
+}
+
+impl Game {
+    pub fn document<D: Document>(label: impl Into<String>, description: impl Into<String>) -> Self {
+        let mut game = Self::new(D::GAME, label, description);
+        game.reader = Some(Reader {
+            document: TypeId::of::<D>(),
+            data: D::DATA,
+            descriptor: || DocumentDescriptor {
+                data: D::DATA.map(str::to_owned),
+                selection_schema: schema::<D::Selection>(),
+                solve_schema: schema::<D::Solve>(),
+            },
+            open: |games, source, selection| {
+                Ok(Box::new(D::open(games, source, arguments(selection)?)?))
+            },
+            solve: |document, input| output(typed::<D>(document)?.solve(arguments(input)?)?),
+        });
+        game
+    }
+}
+
+impl Service {
+    /// A regular [Service::new] remains internal, even when its implementation
+    /// is selectable or it is a prerequisite for another command.
+    pub fn command<C: Operation>(label: impl Into<String>, description: impl Into<String>) -> Self {
+        let mut service = Self::new::<C>(label, description);
+        service.operation = Some(Handler {
+            document: TypeId::of::<C::Document>(),
+            schema: schema::<C::Input>,
+            invoke: |document, provider, input| {
+                let d = typed::<C::Document>(document)?;
+                let selected = provider.selected::<C>();
+                output(C::invoke(d, selected.provider, arguments(input)?)?)
+            },
+        });
+        service
+    }
+
+    pub(super) fn validate_document(&self, game: &Game) -> Result<(), String> {
+        if let Some(handler) = self.operation
+            && game.reader.map(|r| r.document) != Some(handler.document)
+        {
+            return Err(format!(
+                "命令 {}/{} 缺少匹配的原生文档",
+                game.id, self.contract.id
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A document and a frozen selection of providers, owned by the caller.
+/// A session cannot be rebound to a different registry or document.
+pub struct Session {
+    games: Games,
+    game: usize,
+    document: Box<Native>,
+}
+
+/// Arguments and selection travel as JSON *text*. This preserves exact
+/// numbers and duplicate-key errors across JavaScript and MCP boundaries.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    pub game: String,
+    /// JSON matching the game's selection_schema. Default {}.
+    pub selection: Option<String>,
+    /// Omit for basic LP. Only services with an input_schema are callable.
+    pub capability: Option<String>,
+    /// Explicit provider ID, otherwise the host's default.
+    pub provider: Option<String>,
+    /// JSON matching solve_schema or the selected operation's input_schema.
+    pub input: Option<String>,
+}
+
+impl Games {
+    /// A single detached invocation. Resolve the requested service before
+    /// giving any source bytes to the document reader.
+    pub fn execute(&self, source: Source<'_>, request: &Request) -> Result<Reply, String> {
+        let index = self.game_index(&request.game)?;
+        let command =
+            self.0[index].command(request.capability.as_deref(), request.provider.as_deref())?;
+        let session = self.load(index, source, request.selection.as_deref().unwrap_or("{}"))?;
+        session.dispatch(command, request.input.as_deref().unwrap_or("{}"))
+    }
+
+    fn game_index(&self, game: &str) -> Result<usize, String> {
+        self.0
+            .iter()
+            .position(|g| g.id == game)
+            .ok_or_else(|| format!("未注册游戏 {game:?}"))
+    }
+
+    pub fn open(&self, game: &str, source: Source<'_>, selection: &str) -> Result<Session, String> {
+        self.load(self.game_index(game)?, source, selection)
+    }
+
+    fn load(&self, index: usize, source: Source<'_>, selection: &str) -> Result<Session, String> {
+        let game = &self.0[index].id;
+        let reader = self.0[index]
+            .reader
+            .ok_or_else(|| format!("游戏 {game} 没有安装原生文档入口"))?;
+        match (reader.data, source.data) {
+            (Some(label), None) => return Err(format!("游戏 {game} 需要 {label}")),
+            (None, Some(_)) => return Err(format!("游戏 {game} 不接受附加数据")),
+            _ => {}
+        }
+        let document = (reader.open)(self, source, selection)?;
+        Ok(Session {
+            games: self.clone(),
+            game: index,
+            document,
+        })
+    }
+}
+
+struct Command<'a> {
+    handler: Handler,
+    selected: &'a Provider,
+}
+
+impl Game {
+    fn command(
+        &self,
+        name: Option<&str>,
+        provider: Option<&str>,
+    ) -> Result<Option<Command<'_>>, String> {
+        let Some(name) = name else {
+            if provider.is_some() {
+                return Err("基础求解不接受可选功能实现名".into());
+            }
+            return Ok(None);
+        };
+        let service = self
+            .services
+            .iter()
+            .find(|s| s.contract.id == name)
+            .ok_or_else(|| format!("未注册能力 {}/{}", self.id, name))?;
+        let handler = service
+            .operation
+            .ok_or_else(|| format!("能力 {}/{} 不能单独调用", self.id, name))?;
+        Ok(Some(Command {
+            handler,
+            selected: service.resolve(provider)?,
+        }))
+    }
+}
+
+impl Session {
+    /// Expose native reads for embedded clients without transporting or
+    /// reconstructing a second document.
+    pub fn read<D: Document>(&self) -> Option<&D> {
+        self.document.downcast_ref()
+    }
+
+    /// No capability selects the game's basic LP. A specified but missing
+    /// service, a disabled provider, and a non-command service are errors.
+    pub fn run(
+        &self,
+        capability: Option<&str>,
+        provider: Option<&str>,
+        input: &str,
+    ) -> Result<Reply, String> {
+        self.dispatch(
+            self.games.0[self.game].command(capability, provider)?,
+            input,
+        )
+    }
+
+    fn dispatch(&self, command: Option<Command<'_>>, input: &str) -> Result<Reply, String> {
+        let game = &self.games.0[self.game];
+        let (capability, provider, result) = if let Some(Command { handler, selected }) = command {
+            let result = (handler.invoke)(&*self.document, selected, input)?;
+            (
+                Some(selected.contract.id.to_owned()),
+                Some(selected.info.id.clone()),
+                result,
+            )
+        } else {
+            let reader = game.reader.expect("session pinned its reader");
+            (None, None, (reader.solve)(&*self.document, input)?)
+        };
+        Ok(Reply {
+            game: game.id.clone(),
+            capability,
+            provider,
+            result,
+        })
+    }
+}

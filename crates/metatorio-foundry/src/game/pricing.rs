@@ -30,6 +30,35 @@ impl Capability for Pricer {
     type Provider = dyn Fn(&Round<'_, '_>) -> Result<Vec<usize>, Error> + Send + Sync;
 }
 
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OnDemand {
+    /// Accept continuous steady-state estimates, time-averaged fuel and
+    /// unlimited unworn tools. No startup inventory or layout guarantee.
+    #[serde(default)]
+    pub allow_approximate: bool,
+}
+
+impl metatorio_games::Operation for Pricer {
+    type Document = Project;
+    type Input = OnDemand;
+    fn invoke<'a>(
+        project: &'a Project,
+        provider: &'a Self::Provider,
+        input: OnDemand,
+    ) -> Result<impl serde::Serialize + 'a, String> {
+        let model = project.authorized(input.allow_approximate)?;
+        let run = project
+            .optimize(provider, GenerationLimits::default())
+            .and_then(Run::allocation)
+            .map_err(|e| e.to_string())?;
+        Ok(super::Estimate {
+            model,
+            answer: project.report(&run.plan, &run.excluded),
+        })
+    }
+}
+
 pub(super) fn install(app: &mut App) {
     app.provide::<Provider>(
         Provider::new::<Pricer>(

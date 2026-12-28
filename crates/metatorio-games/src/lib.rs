@@ -32,6 +32,11 @@
 //! ```
 #![forbid(unsafe_code)]
 
+mod document;
+pub use document::{
+    Document, DocumentDescriptor, Empty, Operation, Reply, Request, Session, Source,
+};
+
 use ecs_app::{Slot, Slots};
 use serde::Serialize;
 use std::any::{Any, TypeId};
@@ -54,6 +59,7 @@ pub struct GameDescriptor {
     pub id: String,
     pub label: String,
     pub description: String,
+    pub document: Option<DocumentDescriptor>,
     pub capabilities: Vec<CapabilityDescriptor>,
 }
 
@@ -67,6 +73,8 @@ pub struct CapabilityDescriptor {
     pub default_provider: Option<String>,
     /// A reason is present if even an explicit request would fail.
     pub unavailable: Option<String>,
+    /// Only explicitly exposed capabilities accept a document command.
+    pub input_schema: Option<serde_json::Value>,
     pub providers: Vec<ProviderDescriptor>,
 }
 
@@ -126,6 +134,7 @@ pub struct Game {
     description: String,
     services: Vec<Service>,
     bind: Option<Arc<Bind>>,
+    reader: Option<document::Reader>,
 }
 
 impl Slot for Game {
@@ -144,6 +153,7 @@ impl Game {
             description: description.into(),
             services: Vec::new(),
             bind: None,
+            reader: None,
         }
     }
 
@@ -165,6 +175,7 @@ impl Game {
         use ecs_app::order::{Node, order};
         let mut nodes = Vec::with_capacity(self.services.len());
         for (i, service) in self.services.iter().enumerate() {
+            service.validate_document(self)?;
             let mut node = Node::new(service.contract.id, i);
             for required in &service.requires {
                 if required.game != self.id {
@@ -214,6 +225,8 @@ pub struct Service {
     blocked: Option<String>,
     preference: Preference,
     providers: Vec<Provider>,
+    operation: Option<document::Handler>,
+    prepare: Option<fn(&mut Slots<'_>) -> Result<(), String>>,
 }
 
 impl Slot for Service {
@@ -230,7 +243,18 @@ impl Service {
             blocked: None,
             preference: Preference::Default,
             providers: Vec::new(),
+            operation: None,
+            prepare: None,
         }
+    }
+
+    /// Register the native import work that every provider of this
+    /// service needs. It is skipped when the service is absent, blocked,
+    /// or explicitly disabled. The game defines and consumes these slots.
+    #[must_use]
+    pub fn prepare(mut self, install: fn(&mut Slots<'_>) -> Result<(), String>) -> Self {
+        self.prepare = Some(install);
+        self
     }
 
     /// Every implementation of this service calls the default implementation
@@ -418,6 +442,21 @@ impl Games {
         Ok(())
     }
 
+    /// Bind the enabled services of one game to the game's native import
+    /// slots. Embedded hosts can omit the game entirely.
+    pub fn prepare(&self, game: &str, slots: &mut Slots<'_>) -> Result<(), String> {
+        if let Some(owner) = self.0.iter().find(|g| g.id == game) {
+            for service in &owner.services {
+                if let Some(install) = service.prepare
+                    && service.check_enabled().is_ok()
+                {
+                    install(slots).map_err(|e| format!("{game}/{} — {e}", service.contract.id))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Add another set of plugins atomically, e.g. a desktop layout provider
     /// over the services a headless application already installed.
     pub fn extend(&self, slots: &mut Slots<'_>) -> Result<Self, String> {
@@ -577,6 +616,7 @@ impl Games {
                 id: g.id.clone(),
                 label: g.label.clone(),
                 description: g.description.clone(),
+                document: g.reader.as_ref().map(|r| (r.descriptor)()),
                 capabilities: g
                     .services
                     .iter()
@@ -586,6 +626,7 @@ impl Games {
                         description: s.description.clone(),
                         default_provider: s.default_id().map(str::to_owned),
                         unavailable: s.check_enabled().err(),
+                        input_schema: s.operation.as_ref().map(|op| (op.schema)()),
                         providers: s.providers.iter().map(|p| p.info.clone()).collect(),
                     })
                     .collect(),

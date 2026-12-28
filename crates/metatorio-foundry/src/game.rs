@@ -21,19 +21,108 @@ impl Capability for Export {
     type Provider = dyn Fn(Solution<'_>) -> NativeExport + Send + Sync;
 }
 
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Solve {
+    /// Accept continuous steady-state estimates, time-averaged fuel and
+    /// unlimited unworn tools. No startup inventory or layout guarantee.
+    #[serde(default)]
+    pub allow_approximate: bool,
+    pub solver: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct Estimate<T> {
+    model: metatorio_activity_io::Model,
+    answer: T,
+}
+
+impl Project {
+    fn authorized(&self, allow: bool) -> Result<metatorio_activity_io::Model, String> {
+        let model = self.model();
+        model.authorize_solve(allow).map_err(|e| {
+            format!(
+                "{} — {}. {}",
+                e.code,
+                e.message,
+                model.assumptions.join(" ")
+            )
+        })?;
+        Ok(model)
+    }
+}
+
+impl Solve {
+    fn backend(&self) -> Result<metatorio_solver::LpSolver, String> {
+        self.solver
+            .as_deref()
+            .map(str::parse)
+            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+}
+
+impl metatorio_games::Document for Project {
+    const GAME: &'static str = LOADER_ID;
+    type Selection = metatorio_games::Empty;
+    type Solve = Solve;
+
+    fn open(
+        _: &metatorio_games::Games,
+        source: metatorio_games::Source<'_>,
+        _: Self::Selection,
+    ) -> Result<Self, String> {
+        let project = super::parse_project(source.document)
+            .map_err(|e| format!("{} — {}", e.code, e.message))?;
+        let networks = project.declare_rows(|_, _| Ok(()))?;
+        project.mixers(&networks, |_| Ok(()))?;
+        Ok(project)
+    }
+
+    fn solve(&self, input: Solve) -> Result<impl serde::Serialize, String> {
+        let model = self.authorized(input.allow_approximate)?;
+        let answer = self
+            .compile()?
+            .solve(input.backend()?)
+            .map_err(|e| e.to_string())?;
+        Ok(Estimate { model, answer })
+    }
+}
+
+impl metatorio_games::Operation for Export {
+    type Document = Project;
+    type Input = Solve;
+    fn invoke<'a>(
+        project: &'a Project,
+        exporter: &'a Self::Provider,
+        input: Solve,
+    ) -> Result<impl serde::Serialize + 'a, String> {
+        let model = project.authorized(input.allow_approximate)?;
+        let compiled = project.compile()?;
+        let plan = compiled
+            .program
+            .solve(input.backend()?)
+            .map_err(|e| e.to_string())?;
+        Ok(Estimate {
+            model,
+            answer: compiled.export_with(&plan, exporter),
+        })
+    }
+}
+
 pub const EQUIPMENT: &str = "equipment";
 
 /// The domain SDK without any default implementation.
 pub fn contracts(app: &mut App) {
     app.provide::<Game>(
-        Game::new(LOADER_ID, "黄铜混料", "热模式、设备与应力网络").with_adapters(super::bind),
+        Game::document::<Project>("黄铜混料", "热模式、设备与应力网络").with_adapters(super::bind),
     );
-    app.provide::<Service>(Service::new::<Export>(
+    app.provide::<Service>(Service::command::<Export>(
         "导出",
         "使用同一次求解的原生工程与负荷",
     ));
     #[cfg(feature = "highs")]
-    app.provide::<Service>(Service::new::<pricing::Pricer>(
+    app.provide::<Service>(Service::command::<pricing::Pricer>(
         "混料设备定价",
         "按需向主问题提交设备方案",
     ));

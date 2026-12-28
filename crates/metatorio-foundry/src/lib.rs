@@ -617,16 +617,9 @@ fn id(parts: &[&str]) -> String {
     serde_json::to_string(parts).expect("string tuples serialize as JSON")
 }
 
-impl NativeProgram for Compiled<'_> {
-    type Resource = Resource;
-    type Activity = Activity;
-
-    fn program(&self) -> &Program<Resource, Activity> {
-        &self.program
-    }
-
+impl Project {
     fn model(&self) -> Model {
-        let p = self.project;
+        let p = self;
         Model {
             id: id(&["foundry", &p.recipe.id]),
             cost_unit: "credits/s".into(),
@@ -641,6 +634,19 @@ impl NativeProgram for Compiled<'_> {
                 "One installed tool per mixer. Unlimited tool stock and no wear.".into(),
             ],
         }
+    }
+}
+
+impl NativeProgram for Compiled<'_> {
+    type Resource = Resource;
+    type Activity = Activity;
+
+    fn program(&self) -> &Program<Resource, Activity> {
+        &self.program
+    }
+
+    fn model(&self) -> Model {
+        self.project.model()
     }
 
     fn row(&self, row: &Resource) -> (String, String) {

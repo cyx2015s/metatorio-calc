@@ -3536,6 +3536,7 @@ dependencies = [
  "metatorio-activity-io",
  "metatorio-games",
  "metatorio-solver",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
 ]
@@ -3545,7 +3546,10 @@ name = "metatorio-games"
 version = "0.1.0"
 dependencies = [
  "ecs-app",
+ "metatorio-json",
+ "schemars 1.2.3",
  "serde",
+ "serde_json",
  "specta",
 ]
 

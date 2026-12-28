@@ -226,3 +226,50 @@ fn only_explicit_successful_exports_call_the_selected_implementation() {
 #[cfg(feature = "highs")]
 #[path = "games/pricing.rs"]
 mod pricing;
+
+#[test]
+fn an_independent_command_is_callable_through_the_same_open_document() {
+    let mut games = games();
+    let input = metatorio_games::Source {
+        document: ORDER,
+        data: None,
+    };
+    let session = games.open(LOADER_ID, input, "{}").unwrap();
+    let source = session.read::<Project>().unwrap();
+    assert_eq!(source.machines.len(), 4);
+    assert!(
+        session
+            .run(None, None, "{}")
+            .unwrap_err()
+            .contains("approximation-not-authorized")
+    );
+    let yes = r#"{"allow_approximate":true}"#;
+    let full = session.run(None, None, yes).unwrap();
+    assert!((full.result["answer"]["cost"].as_f64().unwrap() - 625.).abs() < 1e-5);
+    assert_eq!(full.result["model"]["fidelity"], "approximate");
+    let fast = session.run(Some("recommend"), Some("fast"), "{}").unwrap();
+    assert_eq!(fast.result["id"], source.machines[2].id);
+    games
+        .set_preference(LOADER_ID, "recommend", Preference::Disabled)
+        .unwrap();
+    let next = games.open(LOADER_ID, input, "{}").unwrap();
+    assert!(next.run(Some("recommend"), Some("fast"), "{}").is_err());
+    assert_eq!(
+        session
+            .run(Some("recommend"), Some("fast"), "{}")
+            .unwrap()
+            .result,
+        fast.result
+    );
+    #[cfg(feature = "highs")]
+    {
+        let chosen = session.run(Some("pricing"), Some("best"), yes).unwrap();
+        assert_eq!(chosen.provider.as_deref(), Some("best"));
+        assert!(
+            chosen.result["answer"]["column_generation"]
+                .as_bool()
+                .unwrap()
+        );
+        assert!((chosen.result["answer"]["cost"].as_f64().unwrap() - 625.).abs() < 1e-5);
+    }
+}

@@ -16,6 +16,19 @@ impl Capability for Recommend {
     type Provider = dyn for<'a> Fn(&'a Project) -> Option<&'a Machine> + Send + Sync;
 }
 
+impl metatorio_games::Operation for Recommend {
+    type Document = Project;
+    type Input = metatorio_games::Empty;
+
+    fn invoke<'a>(
+        project: &'a Project,
+        choose: &'a Self::Provider,
+        _: Self::Input,
+    ) -> Result<impl Serialize + 'a, String> {
+        choose(project).ok_or_else(|| "no compatible mixer".to_string())
+    }
+}
+
 fn eligible(project: &Project) -> impl Iterator<Item = &Machine> {
     project
         .machines
@@ -24,7 +37,7 @@ fn eligible(project: &Project) -> impl Iterator<Item = &Machine> {
 }
 
 pub fn install(app: &mut App) {
-    app.provide::<Service>(Service::new::<Recommend>(
+    app.provide::<Service>(Service::command::<Recommend>(
         "设备推荐",
         "只比较热模式和端口兼容的设备，不保证应力和原料充足",
     ));
