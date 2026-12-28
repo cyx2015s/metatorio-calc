@@ -61,6 +61,20 @@ test('explicit empty values mask defaults and factory edits do not mutate the pr
   assert.deepEqual(project, before);
 });
 
+test('a local unlimited candidate set masks later project limits in both factory kinds', () => {
+  const project = fixture([{ field: 'alternative_count', value: null }]);
+  project.planning.alternative_count = 2;
+  const changed = { ...project, planning: { ...project.planning, alternative_count: 7 } };
+  for (const [local, inherited] of [[{ factory: 2 }, { factory: 3 }], [{ universe: 4 }, { universe: 5 }]]) {
+    const pinned = scopeDocument(project, local).overrides;
+    const before = effectiveProject(project, pinned);
+    assert.equal(before.planning.alternative_count, null);
+    assert.equal(effectiveProject(changed, pinned).planning, before.planning);
+    assert.equal(effectiveProject(changed, scopeDocument(changed, inherited).overrides).planning.alternative_count, 7);
+    assert.equal(effectiveProject(changed, []).planning.alternative_count, 7);
+  }
+});
+
 test('only effective numeric changes invalidate implicit sources', () => {
   const signatures = project => {
     const doc = { projects: [project] };

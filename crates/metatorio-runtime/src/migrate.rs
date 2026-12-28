@@ -759,7 +759,7 @@ mod tests {
         let local = state
             .resolved_settings(p.id, Some(p.factories[1].id.into()))
             .unwrap();
-        assert_eq!(local.planning.alternative_count, 5);
+        assert_eq!(local.planning.alternative_count, Some(5));
         assert_eq!(
             local.planning.machine_preferences[0].id,
             "assembling-machine-3"
@@ -793,13 +793,13 @@ mod tests {
         let p = &app.projects[0];
         assert_eq!(p.settings.major_quality, "rare");
         assert_eq!(p.planning.enumerate_modules[0].id, "a");
-        assert_eq!(p.planning.alternative_count, 2);
+        assert_eq!(p.planning.alternative_count, Some(2));
         let state = crate::RuntimeState::new(app.clone()).unwrap();
         let local = state
             .resolved_settings(p.id, Some(p.factories[1].id.into()))
             .unwrap();
         assert_eq!(local.settings.major_quality, "normal");
-        assert_eq!(local.planning.alternative_count, 4);
+        assert_eq!(local.planning.alternative_count, Some(4));
         assert!(local.planning.enumerate_modules.is_empty());
         let encoded = serde_json::to_string(&app).unwrap();
         assert_eq!(

@@ -117,7 +117,7 @@ fn configured(multiplier: f64, product: f64, cleanup: bool) -> Runtime {
     p.settings.all_accessible = true;
     p.settings.solver = LpSolver::Highs;
     p.planning.preserve_existing_mechanics = false;
-    p.planning.alternative_count = 2;
+    p.planning.alternative_count = Some(2);
     let mut rt = Runtime::from_document(AppDocument {
         projects: vec![p],
         ..Default::default()

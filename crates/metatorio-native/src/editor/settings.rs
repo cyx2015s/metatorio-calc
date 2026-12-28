@@ -464,10 +464,13 @@ impl Panel {
                     ),
                     (
                         fields::MachinePreferences::KEY,
-                        format!(
-                            "{} 项偏好 · 补至 {} 种机型",
-                            planning.machine_preferences.len(),
-                            planning.alternative_count
+                        format!("{} 项偏好", planning.machine_preferences.len()),
+                    ),
+                    (
+                        fields::AlternativeCount::KEY,
+                        planning.alternative_count.map_or_else(
+                            || "不限".to_owned(),
+                            |count| format!("补至 {count} 种机型"),
                         ),
                     ),
                     (

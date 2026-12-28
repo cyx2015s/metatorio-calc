@@ -196,7 +196,7 @@ impl SettingField for IgnoreSurfaceConditions {
 
 pub struct AlternativeCount;
 impl SettingField for AlternativeCount {
-    type Value = usize;
+    type Value = Option<usize>;
     const DEFINITION: Definition<Self::Value> = Definition::<Self::Value>::builtin(
         "alternative_count",
         "备选机器数量",
@@ -204,7 +204,7 @@ impl SettingField for AlternativeCount {
         |_, p| &p.alternative_count,
         |_, p| &mut p.alternative_count,
     )
-    .validate(|n| *n > 0);
+    .validate(|n| n.is_none_or(|v| v > 0));
 }
 
 pub struct MachinePreferences;
@@ -413,8 +413,8 @@ pub const CATALOG: &[Field] = &[
         "放宽表面属性、地砖、种植和抽水限制。地砖流体和植物也会参与可达性推算。保留当地矿藏、供暖、日照、科技依赖和机器兼容性。结果可能无法在当地建造。",
     ),
     editable::<AlternativeCount>(PLANNING, |_| schemars::json_schema!({
-         "type": "integer", "minimum": 1,
-         "description": "自动规划按每项操作补选至指定的机型数。合格的机器偏好全部保留，同一机型的多个品质只占一个名额。"
+         "type": ["integer", "null"], "minimum": 1,
+         "description": "null 允许所有合格机型。正整数将每项操作补选至指定机型数，可能漏掉可行或更优方案。合格偏好全部保留，同一机型的多个品质只占一个名额。"
     })).compact("候选机器数量"),
     field::<MachinePreferences>(PLANNING),
     field::<EnumerateModules>(PLANNING),

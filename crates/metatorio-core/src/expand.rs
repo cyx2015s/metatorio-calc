@@ -1120,24 +1120,11 @@ pub fn solar_balance(ctx: &Context, mechanic: &SolarMechanic) -> Option<SolarBal
     // 无论白天还是夜晚性能更高，昼夜波动都需要储能（只取幅度）。
     let surplus = 0.168 * peak * cycle_seconds * (perf_day - perf_night).abs();
     let capacity = if surplus > 0.0 {
-        let accumulator = ctx
+        let cell = ctx
             .prototype
-            .entity(&mechanic.accumulator.id)
-            .and_then(|record| record.component::<AccumulatorComponent>())?;
-        let multiplier = ctx
-            .prototype
-            .get(PrototypeGroup::Quality, &mechanic.accumulator.quality)
-            .and_then(|record| record.component::<metatorio_data::QualityComponent>())
-            .map_or(1.0, |quality| quality.accumulator_capacity_multiplier());
-        let capacity = accumulator
-            .energy_source
-            .buffer_capacity
-            .map_or(0.0, |energy| energy.amount)
-            * multiplier;
-        if capacity <= 0.0 || !capacity.is_finite() {
-            return None;
-        }
-        capacity
+            .entity(&mechanic.accumulator.id)?
+            .component::<AccumulatorComponent>()?;
+        accumulator_capacity(ctx, cell, &mechanic.accumulator.quality)?
     } else {
         0.0
     };
@@ -1154,6 +1141,22 @@ pub fn solar_balance(ctx: &Context, mechanic: &SolarMechanic) -> Option<SolarBal
             0.0
         },
     })
+}
+
+/// Usable joules of storage. Enumeration must reject an unusable cell
+/// before ranking, even if another device in the catalogue is valid.
+pub fn accumulator_capacity(
+    ctx: &Context,
+    cell: &AccumulatorComponent,
+    quality: &str,
+) -> Option<f64> {
+    let multiplier = ctx
+        .prototype
+        .get(PrototypeGroup::Quality, quality)
+        .and_then(|r| r.component::<metatorio_data::QualityComponent>())
+        .map_or(1., |q| q.accumulator_capacity_multiplier());
+    let capacity = cell.energy_source.buffer_capacity?.amount * multiplier;
+    (capacity.is_finite() && capacity > 0.).then_some(capacity)
 }
 
 /// 自定义面板属性会覆盖常规地面/轨道太阳能倍率。

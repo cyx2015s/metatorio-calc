@@ -65,7 +65,7 @@ fn options(planet: Option<&str>, surface: Option<&str>) -> EnumerateOptions {
     EnumerateOptions {
         heat_temperatures: Vec::new(),
         ignore_surface_conditions: false,
-        alternative_count: 1,
+        alternative_count: Some(1),
         machine_preferences: vec![],
         enumerate_modules: vec![],
         enumerate_beacons: vec![],
@@ -1039,7 +1039,7 @@ fn machine_shortlist_counts_available_types_even_with_an_unbounded_request() {
     let store = PrototypeStore::load(&dump).unwrap();
     let mut opts = options(Some("nauvis"), None);
     for count in [1, 3, 4, u32::MAX as usize, usize::MAX] {
-        opts.alternative_count = count;
+        opts.alternative_count = Some(count);
         let rows = enumerate(&store, &opts);
         let mut machines = [0; 3];
         for row in rows {
@@ -1072,6 +1072,7 @@ fn fourth_machine_restores_feasibility_without_an_electricity_source() {
     .unwrap();
     let doc = serde_json::from_value(json!({"projects":[{
         "id":1, "context_id":"test", "settings":{"all_accessible":true},
+        "planning":{"alternative_count":3},
         "factories":[{"id":2, "strict_source":true,
             "targets":[{"id":3,"flow":{"Item":{"id":"sample","quality":"normal"}},"amount":1}]}]
     }]}))
@@ -1118,6 +1119,7 @@ fn planning_wire_schema_advertises_a_positive_count_without_a_three_machine_cap(
         .iter()
         .find(|v| v["properties"]["field"]["const"] == "alternative_count")
         .unwrap()["properties"]["value"];
+    assert_eq!(count["type"], json!(["integer", "null"]));
     assert_eq!(count["minimum"].as_f64(), Some(1.0), "{count}");
     assert!(count["maximum"].as_u64().is_none_or(|n| n > 3), "{count}");
 }
@@ -1161,7 +1163,7 @@ fn machine_preference_grades_are_explicit_accessible_and_count_as_one_type() {
                 .collect();
             assert_eq!(chosen, qualities, "{id}");
         }
-        let extra = usize::from(opts.alternative_count > 1);
+        let extra = usize::from(opts.alternative_count.is_none_or(|n| n > 1));
         assert_eq!(
             machines.len(),
             preferred.len() * qualities.len() + extra * 2
@@ -1182,7 +1184,7 @@ fn machine_preference_grades_are_explicit_accessible_and_count_as_one_type() {
     run(&opts, &["normal"]);
     opts.quality_limit = 1;
     run(&opts, &["legendary", "normal"]);
-    opts.alternative_count = 2;
+    opts.alternative_count = Some(2);
     run(&opts, &["legendary", "normal"]);
     opts.accessibility = Some(metatorio_core::compute_accessibility(
         &store,

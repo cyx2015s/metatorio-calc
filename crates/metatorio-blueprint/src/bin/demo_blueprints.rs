@@ -56,7 +56,7 @@ fn build_doc(cfg: &StageConfig) -> AppDocument {
     settings.solver = LpSolver::Highs;
 
     let planning = PlanningPreferences {
-        alternative_count: 1,
+        alternative_count: Some(1),
         machine_preferences: if cfg.planet == "fulgora" || cfg.planet == "gleba" {
             Vec::new()
         } else {

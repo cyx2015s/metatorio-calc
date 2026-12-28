@@ -53,6 +53,31 @@ impl<'a> Exclusions<'a> {
         self.0.as_ref()?.rows.find(row)
     }
 
+    /// A constant panel has no storage port at this site. A dormant
+    /// accumulator from a ground configuration cannot distinguish it.
+    pub(super) fn blocks_solar(
+        &self,
+        panel: &IdWithQuality,
+        storage: Option<&IdWithQuality>,
+    ) -> bool {
+        let Some(blocked) = &self.0 else { return false };
+        let bucket = Bucket::Local {
+            location: None,
+            kind: MechanicKind::Solar,
+            machine: Some(panel),
+            recipe: None,
+            item: None,
+            modules: &[],
+        };
+        blocked
+            .rows
+            .find_by(bucket, |m| {
+                matches!(m,Mechanic::Solar(row)
+            if row.solar_panel==*panel && storage.is_none_or(|s|row.accumulator==*s))
+            })
+            .is_some()
+    }
+
     pub(super) fn affects(&self, op: PrototypeRecord<'_>, machine: &str, quality: &str) -> bool {
         self.0.as_ref().is_some_and(|blocked| {
             blocked

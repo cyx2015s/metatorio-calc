@@ -21,6 +21,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
     const document = window.__layoutDocument;
     const project = document.projects[0];
     Object.assign(project.settings, { solver: 'highs', major_quality: 'normal', reactor_neighbours: {} });
+    project.planning.alternative_count = null;
     const f = project.factories[0];
     f.name = '铸造';
     project.factories.push({ ...structuredClone(f), id: 3, name: '精炼', mechanics: [] });
@@ -98,6 +99,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
       if (next.hold) await new Promise(resolve => { probe.release = resolve; });
       if (next.reject) throw typeof next.reject === 'string' ? Error(next.reject) : next.reject;
       if (next.settings) Object.assign(project.settings, next.settings);
+      if (next.planning) Object.assign(project.planning, next.planning);
       if (next.local) f.overrides = next.local;
       if (next.universe) project.universes[0].overrides = next.universe;
       for (const [scope, settings] of Object.entries(next.inspections ?? {})) {
@@ -249,16 +251,75 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   await write({ reject: '拒绝保存该工厂的偏好' }, () => preserve.click(),
     factory({ 'set-value': { field: 'preserve_existing_mechanics', value: true } }));
   assert.equal(await preserve.isChecked(), false);
+  const count = prefs.locator('#alt-count');
+  const countLabel = prefs.locator('label[for=alt-count]');
+  const summary = page.locator('p.planning-note').filter({ hasText: '每项操作' });
+  assert.match(await summary.innerText(), /每项操作不限机型/);
+  assert.match(await countLabel.innerText(), /跟随项目/);
+  assert.equal(await count.inputValue(), '');
+  assert.equal(await count.getAttribute('placeholder'), '不限机型');
+  const override = value => [...marks, { field: 'alternative_count', value }];
+  const countEdit = value => ({ 'set-value': { field: 'alternative_count', value } });
+  const fillCount = async value => {
+    await count.fill(String(value ?? ''));
+    await count.blur();
+  };
   const setCount = async value => {
-    const local = [...marks, { field: 'alternative_count', value }];
-    await write({ local }, async () => {
-      const count = prefs.locator('#alt-count');
-      await count.fill(String(value));
-      await count.blur();
-    }, factory({ 'set-value': { field: 'alternative_count', value } }));
+    const local = override(value);
+    await write({ local }, () => fillCount(value), factory(countEdit(value)));
     return local;
   };
   await setCount(2);
+  assert.match(await countLabel.innerText(), /本地覆盖/);
+  assert.match(await summary.innerText(), /自动补选至 2 种机型/);
+  // Invalid input must never clear an existing limit, even if the browser
+  // would return an empty string for a malformed native number control.
+  for (const raw of ['0', '-1', '1.5', '1e', '9007199254740993']) {
+    await fillCount(raw);
+    assert.equal(await count.inputValue(), '2');
+  }
+  assert.deepEqual(await page.evaluate(() => window.probe.writes), []);
+
+  // Another editor publishes 5 while this user is clearing 2. Keep the
+  // original focus guard, then restore the new authoritative value.
+  await count.fill('');
+  const prior = await page.evaluate(async overrides => {
+    const probe = window.probe;
+    const before = probe.revision++;
+    window.__layoutDocument.projects[0].factories[0].overrides = overrides;
+    await probe.runtime.refresh();
+    return before;
+  }, override(5));
+  assert.equal(await count.inputValue(), '');
+  await write({ reject: { code: 'stale-edit', message: '偏好已更改' } },
+    () => count.blur(), factory(countEdit(null)), { revision: prior });
+  assert.equal(await count.inputValue(), '5');
+  await write({ local: override(null) }, async () => {
+    await count.fill('');
+    await compose(count, 'Enter');
+    assert.deepEqual(await page.evaluate(() => window.probe.writes), []);
+    await count.press('Enter');
+  }, factory(countEdit(null)));
+  assert.match(await summary.innerText(), /每项操作不限机型/);
+  assert.match(await countLabel.innerText(), /本地覆盖/);
+
+  await button('项目默认', prefs).click();
+  await write({ planning: { alternative_count: 7 } }, () => fillCount(7), settings(null, countEdit(7)));
+  assert.match(await summary.innerText(), /自动补选至 7 种机型/);
+  await button('当前工厂', prefs).click();
+  assert.equal(await count.inputValue(), '');
+  assert.match(await summary.innerText(), /每项操作不限机型/);
+  await button('完成', prefs).click();
+  await page.locator('summary').filter({ hasText: '管理继承' }).click();
+  await choose(await page.evaluate(async () =>
+    (await import('/src/lib/runtime/project-settings.ts')).settingLabels.alternative_count));
+  await write({ local: marks }, () => button('恢复继承 (1)').click(),
+    ownership({ factory: 2 }, { 'inherit-settings': { fields: ['alternative_count'] } }));
+  assert.match(await summary.innerText(), /自动补选至 7 种机型/);
+  await page.locator('summary').filter({ hasText: '管理继承' }).click();
+  await button('编辑规划偏好…').click();
+  assert.equal(await count.inputValue(), '7');
+  assert.match(await countLabel.innerText(), /跟随项目/);
   const prefsLocal = await setCount(4);
   await button('完成', prefs).click();
   await button('项目默认').click();

@@ -1128,7 +1128,7 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
     };
 
     let planning = PlanningPreferences {
-        alternative_count: 1,
+        alternative_count: Some(1),
         machine_preferences,
         enumerate_modules: cfg
             .modules

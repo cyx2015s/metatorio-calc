@@ -737,7 +737,10 @@ async fn per_factory_settings_and_effective_reads_share_the_same_document_and_gu
     ] {
         let value = payload(read(request).await.unwrap());
         assert_eq!(value["effective"]["settings"]["mining_productivity"], cost);
-        assert_eq!(value["effective"]["planning"]["alternative_count"], 3);
+        assert_eq!(
+            value["effective"]["planning"].get("alternative_count"),
+            Some(&serde_json::Value::Null)
+        );
         assert_eq!(value["edit_guard"], parent["edit_guard"]);
     }
 }

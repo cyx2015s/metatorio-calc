@@ -154,7 +154,7 @@ fn fixture_slots(games: Games, cap: bool, pinned: bool, slots: u16) -> Runtime {
     };
     p.settings.all_accessible = true;
     p.settings.solver = LpSolver::Highs;
-    p.planning.alternative_count = 1;
+    p.planning.alternative_count = Some(1);
     p.planning.enumerate_modules = vec!["speed".into()];
     p.planning.preserve_existing_mechanics = false;
     if pinned {

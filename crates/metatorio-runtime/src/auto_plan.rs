@@ -11,10 +11,10 @@ use metatorio_core::{
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
 use metatorio_data::types::EnergySource;
 use metatorio_data::{
-    AccumulatorComponent, BoilerComponent, BurnerGeneratorComponent, CraftingMachineComponent,
-    EntityComponent, FluidComponent, GeneratorComponent, ItemComponent, MiningDrillComponent,
-    ModuleComponent, OffshorePumpComponent, ReactorComponent, RecipeComponent,
-    ResourceEntityComponent, RocketSiloComponent, SolarPanelComponent, TileComponent,
+    BoilerComponent, BurnerGeneratorComponent, CraftingMachineComponent, EntityComponent,
+    FluidComponent, GeneratorComponent, ItemComponent, MiningDrillComponent, ModuleComponent,
+    OffshorePumpComponent, ReactorComponent, RecipeComponent, ResourceEntityComponent,
+    RocketSiloComponent, TileComponent,
 };
 
 /// Keep the nonzero physical support in column order, including arbitrarily
@@ -80,9 +80,10 @@ pub fn same_mechanics(existing: &[Mechanic], planned: &[Mechanic]) -> bool {
             .all(Option::is_some)
 }
 
-/// 枚举候选配置所需的项目级参数。
+/// 当前工厂的候选生成参数。
 pub struct EnumerateOptions {
-    pub alternative_count: usize,
+    /// None includes all eligible machine types. This limit never drops a named preference.
+    pub alternative_count: Option<usize>,
     pub machine_preferences: Vec<IdWithQuality>,
     pub enumerate_modules: Vec<IdWithQuality>,
     pub enumerate_beacons: Vec<crate::document::AutoBeaconPlan>,
@@ -107,6 +108,14 @@ struct OmittedMachine<'a> {
     first: &'a str,
     selected: usize,
     available: usize,
+}
+
+impl EnumerateOptions {
+    fn shortlist(&self, available: usize) -> usize {
+        // Keep a repairable legacy zero at its historical one-machine minimum.
+        self.alternative_count
+            .map_or(available, |n| n.max(1).min(available))
+    }
 }
 
 /// 只留少量不同机型的实例。一次机型筛选可能覆盖数千种配方和多个地点。
@@ -176,7 +185,7 @@ impl CandidateCoverage {
             .collect::<Vec<_>>()
             .join("；");
         vec![format!(
-            "机型候选已截断，可能遗漏可行或更优方案。例如 {examples}。可在规划偏好中增大替代数量，或将需要的制造机、采矿机或泵加入机器偏好。"
+            "机型候选已截断，可能遗漏可行或更优方案。例如 {examples}。可在规划偏好中清空或增大机型数量，或将需要的制造机、采矿机或泵加入机器偏好。"
         )]
     }
 }
@@ -765,11 +774,7 @@ fn pick_machines<'a>(
                 && has_other_configuration(IdWithQuality::new(id.clone(), major.clone())))
     });
     let available = preferred + candidates.len();
-    let remaining = options
-        .alternative_count
-        .max(1)
-        .saturating_sub(preferred)
-        .min(candidates.len());
+    let remaining = options.shortlist(available).saturating_sub(preferred);
     if !candidates.is_empty() {
         environment.generator.generate(
             candidates::Request {
@@ -881,6 +886,7 @@ pub(crate) mod fluids;
 mod for_solve;
 pub(crate) mod launch;
 mod quote_index;
+mod solar;
 
 /// Declare the contracts independently of their implementations.
 pub fn install_services(app: &mut ecs_app::App) {
@@ -1052,7 +1058,7 @@ pub(crate) fn enumerate_energy(
     heat_temperatures.extend_from_slice(&inputs.heat_temperatures);
     let fluid_temperatures = store.fluid_temperatures_with_reactors(&ctx.game.reactor_neighbours);
     let major_quality = quality_name(ctx, options.major_quality);
-    let quality_range = options.quality_limit + 1;
+    let mut solar = solar::Devices::default();
     // 能量设备同样受表面条件约束（如只能建在特定星球的发电机/锅炉）。
     for record in store.group(PrototypeGroup::Entity) {
         if metatorio_tasks::check_cancelled().is_err() {
@@ -1068,6 +1074,7 @@ pub(crate) fn enumerate_energy(
         if !buildable_on_surface(store, record, environment) {
             continue;
         }
+        solar.collect(ctx, record, &major_quality);
         if let Some(generator) = record.component::<GeneratorComponent>() {
             inputs.generators(
                 store,
@@ -1184,109 +1191,7 @@ pub(crate) fn enumerate_energy(
             }
         }
     }
-    // 轨道恒定发电只枚举面板；地面需要储能时才组合蓄电器。
-    // 太阳能板按满日照功率排序、蓄电器按容量排序，限制候选数量避免组合爆炸。
-    let mut panels: Vec<(String, f64)> = Vec::new();
-    let mut accumulators: Vec<(String, f64)> = Vec::new();
-    for record in store.group(PrototypeGroup::Entity) {
-        // 太阳能板/蓄电器可达性过滤：当前项目科技未解锁的不枚举。
-        let accessible = options.accessibility.as_ref().is_none_or(|acc| {
-            acc.is_accessible(&metatorio_core::Accessible::Entity(record.name.clone()))
-        });
-        if !accessible {
-            continue;
-        }
-        // 表面条件过滤（如某些星球不能建太阳能板）。
-        if !buildable_on_surface(store, record, environment) {
-            continue;
-        }
-        if let Some(panel) = record.component::<SolarPanelComponent>() {
-            panels.push((record.name.clone(), panel.production.amount));
-        }
-        if let Some(accumulator) = record.component::<AccumulatorComponent>() {
-            let capacity = accumulator
-                .energy_source
-                .buffer_capacity
-                .map(|energy| energy.amount)
-                .unwrap_or(0.0);
-            if capacity > 0.0 {
-                accumulators.push((record.name.clone(), capacity));
-            }
-        }
-    }
-    // 每种设备最多取 alternative_count 个（按功率/容量降序）。
-    let pick_top = |list: &mut Vec<(String, f64)>, count: usize| {
-        list.sort_by(|a, b| {
-            b.1.partial_cmp(&a.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.0.cmp(&b.0))
-        });
-        list.iter()
-            .take(count.max(1))
-            .map(|(name, _)| name.clone())
-            .collect::<Vec<_>>()
-    };
-    let accumulator_names = pick_top(&mut accumulators, options.alternative_count.max(1));
-    // Apply the requested top N to panels that can actually generate here.
-    // E.g. without an accumulator a stronger day-only panel must not crowd
-    // out a constant-output one. Use the same cycle and property as expansion.
-    let mut needs_storage = std::collections::HashSet::new();
-    let storage = IdWithQuality::new(
-        accumulator_names.first().cloned().unwrap_or_default(),
-        major_quality.clone(),
-    );
-    panels.retain(|(name, _)| {
-        let Some(balance) = (0..quality_range)
-            .filter_map(|q| {
-                metatorio_core::solar_balance(
-                    ctx,
-                    &metatorio_core::SolarMechanic {
-                        solar_panel: IdWithQuality::new(name.clone(), quality_name(ctx, q)),
-                        accumulator: storage.clone(),
-                    },
-                )
-            })
-            .find(|b| b.average_power > 0.)
-        else {
-            return false;
-        };
-        if balance.surplus_per_cycle > 0. {
-            needs_storage.insert(name.clone());
-        }
-        true
-    });
-    let panel_names = pick_top(&mut panels, options.alternative_count);
-    let mut search = CandidateCoverage::default();
-    let mut note = |label: &str, list: &[(String, f64)], selected: usize| {
-        if let Some((first, _)) = list.get(selected) {
-            search.record(
-                label,
-                Some(OmittedMachine {
-                    first,
-                    selected,
-                    available: list.len(),
-                }),
-            );
-        }
-    };
-    note("太阳能板", &panels, panel_names.len());
-    for panel in &panel_names {
-        let storage = if needs_storage.contains(panel) {
-            note("蓄电器", &accumulators, accumulator_names.len());
-            accumulator_names.clone()
-        } else {
-            vec![String::new()]
-        };
-        for accumulator in &storage {
-            for quality in 0..quality_range {
-                out.push(Mechanic::Solar(metatorio_core::SolarMechanic {
-                    solar_panel: IdWithQuality::new(panel.clone(), quality_name(ctx, quality)),
-                    accumulator: IdWithQuality::new(accumulator.clone(), major_quality.clone()),
-                }));
-            }
-        }
-    }
-    search
+    solar.emit(ctx, options, &major_quality, &environment.exclusions, out)
 }
 
 /// 判定一个候选机制在当前项目可达性下是否可用。
@@ -1380,7 +1285,7 @@ mod tests {
         let options = EnumerateOptions {
             heat_temperatures: Vec::new(),
             ignore_surface_conditions: false,
-            alternative_count: 3,
+            alternative_count: Some(3),
             machine_preferences: Vec::new(),
             enumerate_modules: Vec::new(),
             enumerate_beacons,
@@ -1598,7 +1503,7 @@ mod tests {
                 EnumerateOptions {
                     heat_temperatures: Vec::new(),
                     ignore_surface_conditions: false,
-                    alternative_count: 3,
+                    alternative_count: Some(3),
                     machine_preferences: Vec::new(),
                     enumerate_modules: Vec::new(),
                     enumerate_beacons: beacons,
@@ -1919,7 +1824,7 @@ mod tests {
             let planning = EnumerateOptions {
                 heat_temperatures: Vec::new(),
                 ignore_surface_conditions: false,
-                alternative_count: 3,
+                alternative_count: Some(3),
                 machine_preferences: Vec::new(),
                 enumerate_modules: ["speed", "faster"]
                     .map(|id| IdWithQuality::new(id, "normal"))

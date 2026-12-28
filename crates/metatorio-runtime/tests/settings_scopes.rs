@@ -289,7 +289,7 @@ fn incremental_noops_preserve_inheritance_history_and_later_project_edits() {
 #[test]
 fn localize_still_validates_a_repairable_legacy_default_atomically() {
     let mut doc = setup().state().read_snapshot().export_document();
-    doc.projects[0].planning.alternative_count = 0;
+    doc.projects[0].planning.alternative_count = Some(0);
     let mut r = Runtime::from_document(doc).unwrap();
     let before = r.state().read_snapshot();
     let keys = [fields::TimeScale::KEY, fields::AlternativeCount::KEY];
@@ -320,7 +320,10 @@ fn local_fields_are_atomic_and_cannot_smuggle_project_commands() {
             U,
             SettingAction::replace::<fields::MiningProductivity>(-0.25),
         ),
-        edit(A, SettingAction::replace::<fields::AlternativeCount>(0)),
+        edit(
+            A,
+            SettingAction::replace::<fields::AlternativeCount>(Some(0)),
+        ),
         edit(
             A,
             SettingAction::Planning(PlanningAction::RemoveEnumeratedBeacon { beacon: 44 }),
@@ -360,7 +363,7 @@ fn direct_writes_preserve_scope_validation_and_cannot_bypass_list_commands() {
         SettingAction::replace::<fields::QualityLimit>(Some("unknown".into())),
         SettingAction::replace::<fields::MajorQuality>("unknown".into()),
         SettingAction::replace::<fields::ReactorNeighbours>([("fast".into(), 1)].into()),
-        SettingAction::replace::<fields::AlternativeCount>(0),
+        SettingAction::replace::<fields::AlternativeCount>(Some(0)),
         SettingAction::replace::<fields::MiningProductivity>(f64::NAN),
         SettingAction::replace::<fields::MachinePreferences>(vec![IdWithQuality::from("slow")]),
         SettingAction::replace::<fields::EnumerateBeacons>(vec![]),
@@ -428,7 +431,7 @@ fn typed_and_wire_settings_commit_the_same_state_including_undo_and_accessibilit
         ),
         (
             Some(U),
-            SettingAction::replace::<fields::AlternativeCount>(8),
+            SettingAction::replace::<fields::AlternativeCount>(Some(8)),
             json!({"field":"alternative_count","value":8}),
         ),
         (
@@ -502,7 +505,7 @@ fn published_scope_versions_match_full_field_comparisons() {
         localize(A, &[solve, display]),
         localize(U, &[plan]),
         project(tech(3)),
-        project(SettingAction::replace::<fields::AlternativeCount>(23)),
+        project(SettingAction::replace::<fields::AlternativeCount>(Some(23))),
         project(SettingAction::replace::<fields::TimeScale>(
             TimeScale::Hours,
         )),
@@ -547,7 +550,7 @@ fn inherited_planning_changes_expire_plans_but_only_changed_lps_are_scheduled() 
     // All three scopes inherit candidate policy. Only B pins its own quality limit.
     r.dispatch(localize(B, &[fields::QualityLimit::KEY]))
         .unwrap();
-    let alternative_count = SettingAction::replace::<fields::AlternativeCount>(9);
+    let alternative_count = SettingAction::replace::<fields::AlternativeCount>(Some(9));
     let prefer_rare = SettingAction::Planning(PlanningAction::AddMachinePreference {
         machine: IdWithQuality::new("fast", "rare"),
     });
@@ -871,11 +874,11 @@ fn local_preservation_and_candidate_settings_are_used_by_both_publication_paths(
         let a = r.solve_snapshot_inputs(P, FactoryId(3)).unwrap();
         r.dispatch(edit(
             s,
-            SettingAction::replace::<fields::AlternativeCount>(1),
+            SettingAction::replace::<fields::AlternativeCount>(Some(1)),
         ))
         .unwrap();
-        assert_eq!(*setting::<fields::AlternativeCount>(&r, s), 1);
-        assert_eq!(*setting::<fields::AlternativeCount>(&r, B), 3);
+        assert_eq!(*setting::<fields::AlternativeCount>(&r, s), Some(1));
+        assert_eq!(*setting::<fields::AlternativeCount>(&r, B), None);
         assert!(a.current(&r));
     }
 }

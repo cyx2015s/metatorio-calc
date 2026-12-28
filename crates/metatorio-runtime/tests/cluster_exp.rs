@@ -55,7 +55,7 @@ fn build_nauvis_doc(
     }
 
     let planning = PlanningPreferences {
-        alternative_count: 1,
+        alternative_count: Some(1),
         machine_preferences: Vec::new(),
         enumerate_modules: vec![IdWithQuality::new("productivity-module-3", "normal")],
         enumerate_beacons: Vec::new(),
@@ -149,7 +149,7 @@ fn build_fulgora_doc(name: &str, amount: f64) -> AppDocument {
     settings.solver = LpSolver::Highs;
 
     let planning = PlanningPreferences {
-        alternative_count: 1,
+        alternative_count: Some(1),
         machine_preferences: Vec::new(),
         enumerate_modules: vec![IdWithQuality::new("productivity-module-3", "normal")],
         enumerate_beacons: Vec::new(),

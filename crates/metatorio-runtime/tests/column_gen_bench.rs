@@ -85,7 +85,7 @@ fn make_nauvis_project(
     settings.solver = LpSolver::Highs;
 
     let planning = PlanningPreferences {
-        alternative_count: 2,
+        alternative_count: Some(2),
         machine_preferences: Vec::new(),
         enumerate_modules: vec![
             IdWithQuality::new("productivity-module-3", quality_limit),
@@ -348,7 +348,7 @@ fn make_universe_project(
     settings.solver = LpSolver::Highs;
 
     let planning = PlanningPreferences {
-        alternative_count: 1,
+        alternative_count: Some(1),
         machine_preferences: Vec::new(),
         enumerate_modules: vec![
             IdWithQuality::new("productivity-module-3", quality_limit),

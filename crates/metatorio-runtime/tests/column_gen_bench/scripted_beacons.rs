@@ -68,7 +68,7 @@ fn scripted_beacon_changes_the_machine_shortlist_without_using_a_slot() {
         ] {
             let mut doc = make_nauvis_project(target, "normal", "normal", rate, vec![]);
             let p = &mut doc.projects[0];
-            p.planning.alternative_count = 1;
+            p.planning.alternative_count = Some(1);
             p.planning.enumerate_modules = vec!["ordinary".into()];
             p.factories[0].external_inputs = vec![ExternalInput {
                 id: ExternalInputId(3),

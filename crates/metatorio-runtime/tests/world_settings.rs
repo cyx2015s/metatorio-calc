@@ -317,7 +317,7 @@ fn compare_the_effective_fields_separately_from_ownership() {
     assert!(time.value_changed && !time.impact.planning() && !time.impact.solve());
     let mut changed = doc.clone();
     changed.settings.major_quality = "normal".into();
-    changed.planning.alternative_count += 1;
+    changed.planning.alternative_count = Some(changed.planning.alternative_count.unwrap() + 1);
     let mut reconfigured = own.clone();
     r.write_project(&mut reconfigured, p, &changed.settings, &changed.planning)
         .unwrap();
@@ -495,7 +495,7 @@ fn project_file_reader_checks_both_defaults_and_local_settings_before_converting
         let p = &d.projects[0];
         assert_eq!(p.settings.quality_limit, None);
         assert_eq!(p.settings.mining_productivity, 1.);
-        assert_eq!(p.planning.alternative_count, 4);
+        assert_eq!(p.planning.alternative_count, Some(4));
     }
 }
 
@@ -508,11 +508,11 @@ fn large_integers_never_pass_through_a_float_in_the_rust_reader() {
         .into_document()
         .unwrap();
     let p = &document.projects[0];
-    assert_eq!(p.planning.alternative_count, 9_007_199_254_740_993);
+    assert_eq!(p.planning.alternative_count, Some(9_007_199_254_740_993));
     let local = &p.factories[0].overrides;
     assert_eq!(
         local.value::<fields::AlternativeCount>(),
-        Some(&9_007_199_254_740_995)
+        Some(&Some(9_007_199_254_740_995))
     );
     assert!(
         serde_json::to_string(&local)
@@ -521,7 +521,10 @@ fn large_integers_never_pass_through_a_float_in_the_rust_reader() {
     );
     let maximum = r#"[{"field":"alternative_count","value":18446744073709551615}]"#;
     let value = builtin_settings().parse_layer(maximum).unwrap();
-    assert_eq!(value.value::<fields::AlternativeCount>(), Some(&usize::MAX));
+    assert_eq!(
+        value.value::<fields::AlternativeCount>(),
+        Some(&Some(usize::MAX))
+    );
 }
 
 #[test]

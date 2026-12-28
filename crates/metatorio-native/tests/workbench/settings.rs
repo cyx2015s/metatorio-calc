@@ -330,7 +330,7 @@ fn settings_and_rows_cannot_replace_each_others_drafts_or_follow_stale_guards() 
         ui.click("工厂设置…");
         ui.click("候选机器数量");
         ui.click("修改");
-        ui.type_in("3", "0");
+        ui.type_in("不限", "0");
         ui.click("应用数值");
         assert!(ui.action.is_none());
         ui.type_in("0", "7");
@@ -350,7 +350,7 @@ fn settings_and_rows_cannot_replace_each_others_drafts_or_follow_stale_guards() 
             r.dispatch(AppMessage::Settings {
                 project: factory.project,
                 target: None,
-                action: SettingAction::replace::<fields::AlternativeCount>(5),
+                action: SettingAction::replace::<fields::AlternativeCount>(Some(5)),
             })
             .unwrap();
             r.undo().unwrap();
@@ -385,7 +385,7 @@ fn a_settings_receipt_only_advances_its_own_panel_and_keeps_the_selected_row() {
     tap(&mut session, "工厂设置…");
     tap(&mut session, "候选机器数量");
     tap(&mut session, "修改");
-    tap(&mut session, "3");
+    tap(&mut session, "不限");
     frame(&mut session, replace_text("6"));
     tap(&mut session, "应用数值");
     assert_eq!(session.pending(), 1);
@@ -401,7 +401,10 @@ fn a_settings_receipt_only_advances_its_own_panel_and_keeps_the_selected_row() {
     let [factory, universe] = scopes();
     let view = published(&session);
     let selected = view.scope(factory.project, factory.target).unwrap();
-    assert_eq!(*selected.setting::<fields::AlternativeCount>().unwrap(), 6);
+    assert_eq!(
+        *selected.setting::<fields::AlternativeCount>().unwrap(),
+        Some(6)
+    );
     assert!(
         *selected
             .setting::<fields::PreserveExistingMechanics>()
@@ -429,7 +432,10 @@ fn a_settings_receipt_only_advances_its_own_panel_and_keeps_the_selected_row() {
     tick(&mut session, &ctx);
     let after = published(&session);
     let restored = after.scope(factory.project, factory.target).unwrap();
-    assert_eq!(*restored.setting::<fields::AlternativeCount>().unwrap(), 6);
+    assert_eq!(
+        *restored.setting::<fields::AlternativeCount>().unwrap(),
+        Some(6)
+    );
     assert!(
         !restored
             .setting::<fields::PreserveExistingMechanics>()
@@ -462,7 +468,7 @@ fn a_peer_writing_before_or_after_the_worker_cannot_be_implicitly_accepted() {
         let mut frame =
             |events| ctx.run(input(events), |ctx| assert!(session.frame(ctx).is_none()));
         frame(vec![]);
-        for name in ["工厂设置…", "候选机器数量", "修改", "3"] {
+        for name in ["工厂设置…", "候选机器数量", "修改", "不限"] {
             click(&mut frame, name);
         }
         frame(replace_text("8"));
@@ -475,7 +481,7 @@ fn a_peer_writing_before_or_after_the_worker_cannot_be_implicitly_accepted() {
         let peer = AppMessage::Settings {
             project: scope.project,
             target: Some(scope.target),
-            action: SettingAction::replace::<fields::AlternativeCount>(9),
+            action: SettingAction::replace::<fields::AlternativeCount>(Some(9)),
         };
         // No UI frame between queuing the local write and publishing the competing write.
         workers.block_on(app::dispatch(&host, peer)).unwrap();
@@ -487,11 +493,75 @@ fn a_peer_writing_before_or_after_the_worker_cannot_be_implicitly_accepted() {
         assert!(session.editor.has_draft());
         let view = published(&session);
         let selected = view.scope(scope.project, scope.target).unwrap();
-        assert_eq!(*selected.setting::<fields::AlternativeCount>().unwrap(), 9);
+        assert_eq!(
+            *selected.setting::<fields::AlternativeCount>().unwrap(),
+            Some(9)
+        );
         assert_eq!(
             selected.local_fields().collect::<Vec<_>>(),
             [fields::AlternativeCount::KEY]
         );
+    }
+}
+
+#[test]
+fn clearing_a_machine_limit_is_a_local_unlimited_setting_and_can_be_undone() {
+    for scope in scopes() {
+        let mut doc = scenario::demo();
+        doc.projects[0].planning.alternative_count = Some(7);
+        let mut runtime = Runtime::from_document(doc).unwrap();
+        let mut ui = opened(&runtime, scope);
+        ui.click("候选机器数量");
+        ui.click("修改");
+        let mut previous = "7";
+        for invalid in ["0", "-1", "1.5", "abc", "18446744073709551616"] {
+            ui.type_in(previous, invalid);
+            ui.click("应用数值");
+            assert!(ui.action.is_none());
+            assert!(ui.editor.has_draft());
+            assert!(text(&ui.events(vec![]), "请输入正整数或留空。").is_some());
+            previous = invalid;
+        }
+        ui.type_in(previous, "   ");
+        ui.click("应用数值");
+        let Some(Intent::Adjust { message, base }) = ui.action.take() else {
+            panic!("missing unlimited machine choice");
+        };
+        assert_eq!(&base, ui.view.guard(scope.project).unwrap());
+        assert_eq!(
+            message,
+            AppMessage::Settings {
+                project: scope.project,
+                target: Some(scope.target),
+                action: SettingAction::replace::<fields::AlternativeCount>(None),
+            }
+        );
+        assert!(runtime.dispatch_checked(&base, message).unwrap().changed);
+
+        let check = |runtime: &Runtime, local: bool| {
+            let p = runtime.state().read_project(scope.project).unwrap();
+            assert_eq!(*p.setting::<fields::AlternativeCount>().unwrap(), Some(7));
+            let owner = p.scope(scope.target).unwrap();
+            assert_eq!(
+                owner
+                    .local_fields()
+                    .any(|k| k == fields::AlternativeCount::KEY),
+                local
+            );
+            assert_eq!(
+                *owner.setting::<fields::AlternativeCount>().unwrap(),
+                if local { None } else { Some(7) }
+            );
+            let mut panel = opened(runtime, scope);
+            panel.click("候选机器数量");
+            let label = if local { "不限" } else { "7" };
+            assert!(text(&panel.events(vec![]), label).is_some());
+        };
+        check(&runtime, true);
+        runtime.undo().unwrap();
+        check(&runtime, false);
+        runtime.redo().unwrap();
+        check(&runtime, true);
     }
 }
 
@@ -556,7 +626,7 @@ fn removing_a_scope_keeps_the_input_visible_but_never_applies_it_to_the_survivin
         let mut ui = opened(&runtime, removed);
         ui.click("候选机器数量");
         ui.click("修改");
-        ui.type_in("3", "19");
+        ui.type_in("不限", "19");
         runtime
             .dispatch(AppMessage::Project {
                 project: removed.project,

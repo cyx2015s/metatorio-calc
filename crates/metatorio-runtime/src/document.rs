@@ -751,10 +751,9 @@ impl Default for MechanicEntry {
     }
 }
 
-/// 自动规划使用的项目级选项。它们不属于 core 机制、也不绑定任何单个机制——只描述
-/// 应用如何为项目里的每个机制枚举备选方案。
+/// 由项目提供默认值，工厂可按字段覆盖的候选生成选项。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PlanningPreferences {
     /// 将已启用的手动机制纳入候选并追加结果，不替换现有条目；保留手动地表例外。
@@ -762,26 +761,11 @@ pub struct PlanningPreferences {
     /// 自动规划时忽略配方/实体表面条件、地格可建造性和种植物地点限制。
     /// 同步放宽地格流体与植物的可达性，保留当地矿藏、科技依赖、机器兼容性、日照和供暖。
     pub ignore_surface_conditions: bool,
-    pub alternative_count: usize,
+    /// 未设置上限时保留所有合格机型。显式偏好机型始终保留。
+    pub alternative_count: Option<usize>,
     pub machine_preferences: Vec<IdWithQuality>,
     pub enumerate_modules: Vec<IdWithQuality>,
     pub enumerate_beacons: Vec<AutoBeaconPlan>,
-}
-
-impl Default for PlanningPreferences {
-    fn default() -> Self {
-        Self {
-            // 每种配方默认枚举 3 台候选机器：不同机器的运行条件不同
-            // （如 cryogenic-plant 需要氟利昂冷却，雷星无法自产），只枚举
-            // 速度最快的 1 台会漏掉真正可行的替代机器，导致链路断裂。
-            preserve_existing_mechanics: false,
-            ignore_surface_conditions: false,
-            alternative_count: 3,
-            machine_preferences: Vec::new(),
-            enumerate_modules: Vec::new(),
-            enumerate_beacons: Vec::new(),
-        }
-    }
 }
 
 /// 自动规划插件塔布局策略。

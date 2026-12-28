@@ -7,7 +7,7 @@
     AutoBeaconPlan, BeaconConfig, BeaconLayoutStrategy, IdWithQuality, ModuleAction, PlanningAction, ProjectDocument,
   } from "$lib/runtime/types";
   import { diagnosticFrom } from "$lib/diagnostic";
-  import { underflowed } from "./input";
+  import { publishedValue, underflowed } from "./input";
   import { beginEdit, commitToggle, continueEdit, editGuard, sameEdit, type EditControl } from "./edit-guard";
   import HoverIcon from "$lib/ui/HoverIcon.svelte";
   import Icon from "$lib/ui/Icon.svelte";
@@ -29,6 +29,7 @@
 
   let planning = $derived(project?.planning ?? null);
   const projectDefaults = $derived(runtime.settingsOwner.target == null);
+  const localCount = $derived(runtime.selectedScope?.overrides?.some(o => o.field === "alternative_count"));
   const prefsBackdrop = createBackdropClose(() => (prefsOpen = false));
 
   // 每个控件独立提交。对话框只固定项目，不能让第一次成功编辑使其余字段失效。
@@ -108,6 +109,22 @@
     }
     void commit(input, read, build(value));
   }
+
+  function changeAlternatives(input: HTMLInputElement) {
+    if (!planning || !input.isConnected) return;
+    // A number input may expose a malformed draft as "". Only an actual
+    // blank should remove the limit, so validate the original text here.
+    const raw = input.value.trim();
+    const value = raw === "" ? null : Number(raw);
+    const read = () => planning?.alternative_count ?? null;
+    if (value !== null && (!/^\d+$/.test(raw) || !Number.isSafeInteger(value) || value <= 0)) {
+      input.value = String(read() ?? "");
+      onNotice("备选机型数请填写正整数，留空表示不限。", "warn");
+      return;
+    }
+    input.value = String(value ?? "");
+    void commit(input, read, { field: "alternative_count", value });
+  }
 </script>
 
 {#if prefsOpen && planning}
@@ -130,17 +147,27 @@
         </div>
       {/each}
       <div class="field">
-        <label for="alt-count">替代数量（每项操作自动补选至几种机型）</label>
+        <label for="alt-count">
+          每项操作的备选机型数
+          {#if !projectDefaults} · {localCount ? "本地覆盖" : "跟随项目"}{/if}
+        </label>
         <input
           id="alt-count"
-          type="number"
-          min="1"
-          value={String(planning.alternative_count)}
-          title="替代数量必须是正整数。符合条件的机器偏好全部保留，并计入该数量。"
+          class="num"
+          type="text"
+          inputmode="numeric"
+          autocomplete="off"
+          placeholder="不限机型"
+          aria-describedby="alt-count-help"
+          use:publishedValue={planning.alternative_count}
           onfocus={event => begin(event.currentTarget)}
-          onchange={event => numberChanged(event.currentTarget, () => planning.alternative_count,
-            value => ({ field: "alternative_count", value }))}
+          onchange={event => changeAlternatives(event.currentTarget)}
+          onkeydown={event => { if (event.key === "Enter" && !event.isComposing) event.currentTarget.blur(); }}
         />
+        <p id="alt-count-help">
+          留空不限机型。填写正整数后，自动补选至该数量。符合条件的机器偏好全部保留并计入名额。
+          {#if !projectDefaults}清空会将本厂设为不限。要跟随项目，请在「管理继承」中恢复。{/if}
+        </p>
       </div>
 
       <div class="prefs-section">
@@ -328,7 +355,7 @@
 <style>
   .surface-setting label { display: flex; align-items: center; gap: 7px; cursor: pointer; }
   .surface-setting input { accent-color: var(--accent); width: auto; }
-  .surface-setting p { font-size: 12px; color: var(--muted); margin: 5px 0 10px; line-height: 1.55; }
+  .surface-setting p, #alt-count-help { font-size: 12px; color: var(--muted); margin: 5px 0 10px; line-height: 1.55; }
 
   .backdrop {
     position: fixed;

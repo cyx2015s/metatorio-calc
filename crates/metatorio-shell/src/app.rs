@@ -4121,15 +4121,14 @@ mod tests {
             .unwrap()
             .setting::<fields::AlternativeCount>()
             .unwrap();
-        let changed = edit(AppMessage::Settings {
-            project,
-            target: None,
-            action: SettingAction::replace::<fields::AlternativeCount>(if count == 1 {
-                2
-            } else {
-                1
-            }),
-        });
+        let changed =
+            edit(AppMessage::Settings {
+                project,
+                target: None,
+                action: SettingAction::replace::<fields::AlternativeCount>(Some(
+                    if count == Some(1) { 2 } else { 1 },
+                )),
+            });
         assert!(changed.changed);
         accepts(changed.revision, 7, false);
         let restored = state.runtime.lock().unwrap().undo().unwrap();

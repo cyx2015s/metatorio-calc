@@ -181,7 +181,7 @@
   let newProjectOpen = $state(false);
   let newFactory = $state.raw<NewFactoryState | null>(null);
   let commandPaletteOpen = $state(false);
-  // 规划偏好弹窗（机器偏好/替代数量/枚举插件与插件塔）
+  // 规划偏好弹窗（机器偏好/备选机型数/枚举插件与插件塔）
   let prefsOpen = $state(false);
   let milestonesOpen = $state(false);
   // 建议系统弹窗
@@ -1435,7 +1435,7 @@
             {#if !startVisible}{@render planButton()}{/if}
             <button
               class="btn"
-              title="打开规划偏好（机器偏好 / 替代数量 / 枚举插件与插件塔）"
+              title="打开规划偏好（机器偏好 / 备选机型数 / 枚举插件与插件塔）"
               disabled={!project}
               onclick={() => (prefsOpen = true)}
             >

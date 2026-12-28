@@ -93,7 +93,7 @@ fn build_nauvis_doc(name: &str, targets: Vec<(DualVar, f64)>) -> AppDocument {
     };
 
     let planning = PlanningPreferences {
-        alternative_count: 1,
+        alternative_count: Some(1),
         machine_preferences: Vec::new(),
         enumerate_modules: vec![IdWithQuality::new("productivity-module-3", "normal")],
         enumerate_beacons: Vec::new(),

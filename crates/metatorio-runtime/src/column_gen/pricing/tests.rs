@@ -355,7 +355,7 @@ fn fixture_with(
         },
     );
     let options = EnumerateOptions {
-        alternative_count: 3,
+        alternative_count: Some(3),
         machine_preferences: vec![],
         major_quality: 1,
         quality_limit: game.max_quality,

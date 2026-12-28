@@ -451,7 +451,7 @@ fn epic_circuit() -> AppDocument {
     };
     let mut base = make_nauvis_project("electronic-circuit", "epic", "epic", 1., vec![beacon]);
     let p = &mut base.projects[0];
-    p.planning.alternative_count = 3;
+    p.planning.alternative_count = Some(3);
     p.planning.enumerate_modules.rotate_right(1);
     p.settings.all_accessible = false;
     p.factories[0].strict_source = false;

@@ -21,7 +21,7 @@ const BEST: &str = FARMS[3];
 fn project(store: &PrototypeStore, recipe: &str, second_module: bool) -> AppDocument {
     let mut doc = make_nauvis_project("moss", "normal", "normal", 1.28, vec![]);
     let p = &mut doc.projects[0];
-    p.planning.alternative_count = 3;
+    p.planning.alternative_count = Some(3);
     p.planning.enumerate_modules = vec!["moss-mk04".into()];
     if second_module {
         // Isolate the slot search from ranking by explicitly preferring mk04.
@@ -201,7 +201,7 @@ fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
 
             let mut pinned = doc.clone();
             let prefs = &mut pinned.projects[0].planning;
-            prefs.alternative_count = 1;
+            prefs.alternative_count = Some(1);
             prefs.machine_preferences.push(FARMS[0].into());
             let mut rt = Runtime::from_document(pinned).unwrap();
             mode.install(&mut rt);
@@ -264,7 +264,7 @@ fn shortlist_notes_cover_both_scopes_and_quotes_only_when_truncated() {
             ..Default::default()
         }];
         for count in [1, 2] {
-            doc.projects[0].planning.alternative_count = count;
+            doc.projects[0].planning.alternative_count = Some(count);
             for mode in [PlanMode::Physical, PlanMode::Optimized] {
                 let mut rt = Runtime::from_document(doc.clone()).unwrap();
                 mode.install(&mut rt);

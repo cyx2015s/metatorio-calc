@@ -59,12 +59,19 @@ impl Number {
         };
         Ok(match &self.kind {
             Amount::Mining => Edit::replace::<fields::MiningProductivity>(real()?),
-            Amount::Alternatives => Edit::replace::<fields::AlternativeCount>(
-                raw.parse()
-                    .ok()
-                    .filter(|&x| x > 0)
-                    .ok_or("请输入正整数。")?,
-            ),
+            Amount::Alternatives => {
+                let limit = if raw.is_empty() {
+                    None
+                } else {
+                    Some(
+                        raw.parse()
+                            .ok()
+                            .filter(|&x| x > 0)
+                            .ok_or("请输入正整数或留空。")?,
+                    )
+                };
+                Edit::replace::<fields::AlternativeCount>(limit)
+            }
             Amount::Research(tech) => Edit::SetInfiniteTechLevel {
                 level: InfiniteTechLevel {
                     tech: tech.clone(),
@@ -112,6 +119,13 @@ impl Number {
         }
     }
 
+    fn placeholder(&self) -> &'static str {
+        match self.kind {
+            Amount::Alternatives => "不限",
+            _ => "",
+        }
+    }
+
     fn show(&mut self, ui: &mut Ui, active: &ResolvedSettings) -> (Option<Edit>, bool) {
         ui.strong(self.label());
         match self.kind {
@@ -121,14 +135,19 @@ impl Number {
             Amount::Research(_) => {
                 ui.weak("研究次数（0 表示无贡献）");
             }
+            Amount::Alternatives => {
+                ui.weak("留空表示不限。填写正整数时，仍会保留全部符合条件的机器偏好。");
+            }
             Amount::Neighbours(_) => {
                 ui.weak("邻居数");
             }
             _ => {}
         }
         ui.horizontal(|ui| {
+            let hint = self.placeholder();
             ui.add(
                 egui::TextEdit::singleline(&mut self.value)
+                    .hint_text(hint)
                     .id_salt(&self.kind)
                     .desired_width(165.),
             );
@@ -156,11 +175,16 @@ impl Form {
                 Label::new(n.label()).truncate(),
             )
             .on_hover_text(n.label());
+            let display = if n.value.is_empty() {
+                n.placeholder()
+            } else {
+                &n.value
+            };
             ui.add_sized(
                 [120., 25.],
-                Label::new(RichText::new(&n.value).monospace()).truncate(),
+                Label::new(RichText::new(display).monospace()).truncate(),
             )
-            .on_hover_text(&n.value);
+            .on_hover_text(display);
             if ui.button("修改").clicked() {
                 self.number = Some(n);
                 return None;
@@ -304,10 +328,17 @@ impl Form {
                 }
             }
             fields::AlternativeCount::KEY => {
-                ui.label("符合条件的偏好全部保留。同机型不同品质各自参选，只占一个名额。增加机型会扩大规划规模。");
+                ui.label("默认不限机型。设置数量后，符合条件的偏好全部保留，同机型不同品质各自参选，只占一个名额。限制数量可能漏掉可行方案。");
                 self.number(
                     ui,
-                    Number::new(Amount::Alternatives, active.planning.alternative_count),
+                    Number {
+                        kind: Amount::Alternatives,
+                        value: active
+                            .planning
+                            .alternative_count
+                            .map(|n| n.to_string())
+                            .unwrap_or_default(),
+                    },
                     active,
                 );
             }

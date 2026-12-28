@@ -261,7 +261,7 @@ fn only_a_compatible_pair_can_join_the_scripted_bonus_in_either_planner() {
     let mut rt = configured("press", vec![], |p| {
         p.settings.solver = LpSolver::Highs;
         p.settings.quality_limit = Some("normal".into());
-        p.planning.alternative_count = 1;
+        p.planning.alternative_count = Some(1);
         p.planning.machine_preferences = vec!["press".into()];
         p.planning.enumerate_modules = vec!["speed".into()];
         p.planning.enumerate_beacons = [

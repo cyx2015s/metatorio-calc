@@ -1672,7 +1672,7 @@ async fn legacy_template_conflicts_are_scoped_to_the_import_and_protect_the_orig
             *factory
                 .setting::<metatorio_runtime::settings::fields::AlternativeCount>()
                 .unwrap(),
-            expected
+            Some(expected)
         );
     }
 }

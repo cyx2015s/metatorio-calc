@@ -33,7 +33,7 @@ fn vanilla_gears_can_prefer_partial_modules_or_an_empty_beaconed_machine() {
         ] {
             let mut doc = make_nauvis_project("iron-gear-wheel", "normal", "normal", 1., plans);
             let p = &mut doc.projects[0];
-            p.planning.alternative_count = 1;
+            p.planning.alternative_count = Some(1);
             p.planning.machine_preferences = vec![id("assembling-machine-3")];
             p.planning.enumerate_modules = vec![id("productivity-module-3")];
             p.factories[0].external_inputs = vec![

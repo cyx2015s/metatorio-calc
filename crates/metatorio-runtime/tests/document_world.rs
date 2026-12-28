@@ -66,7 +66,7 @@ fn setting_checkpoints_share_tables_but_a_real_edit_detaches_only_the_changed_sc
         let change = AppMessage::Settings {
             project: P,
             target: [None, Some(HERE), Some(THERE)][i % 3],
-            action: SettingAction::replace::<settings::fields::AlternativeCount>(i + 5),
+            action: SettingAction::replace::<settings::fields::AlternativeCount>(Some(i + 5)),
         };
         assert!(s.dispatch(change).unwrap().changed);
         let snapshot = s.read_snapshot();

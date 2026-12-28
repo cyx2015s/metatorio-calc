@@ -109,7 +109,7 @@ fn planning(target: Option<Scope>, count: usize) -> AppMessage {
     AppMessage::Settings {
         project: P,
         target,
-        action: SettingAction::replace::<fields::AlternativeCount>(count),
+        action: SettingAction::replace::<fields::AlternativeCount>(Some(count)),
     }
 }
 

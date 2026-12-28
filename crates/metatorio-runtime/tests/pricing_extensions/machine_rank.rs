@@ -168,7 +168,7 @@ fn extraction_preferences_keep_other_grades_and_only_release_a_fully_blocked_nam
         p.settings.all_accessible = true;
         p.settings.quality_limit = Some("rare".into());
         p.planning.preserve_existing_mechanics = true;
-        p.planning.alternative_count = 1;
+        p.planning.alternative_count = Some(1);
         let mut f = FactoryDocument {
             id: F,
             ..Default::default()

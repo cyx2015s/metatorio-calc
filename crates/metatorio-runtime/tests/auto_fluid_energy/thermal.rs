@@ -18,7 +18,7 @@ fn recipe_quotes_keep_the_same_boiler_grades_as_full_candidates() {
     let game = GameState::default();
     let ctx = Context::new(&store, &game);
     let options = EnumerateOptions {
-        alternative_count: 1,
+        alternative_count: Some(1),
         machine_preferences: vec![],
         enumerate_modules: vec![],
         enumerate_beacons: vec![],

@@ -4528,7 +4528,7 @@ mod tests {
                 target: None,
                 project,
                 action: crate::SettingAction::replace::<crate::settings::fields::AlternativeCount>(
-                    9,
+                    Some(9),
                 ),
             })
             .unwrap();

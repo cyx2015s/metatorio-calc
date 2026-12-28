@@ -185,7 +185,7 @@ async fn planning_only_edit_also_supersedes_the_report() {
     let (status, _) = after_write(AppMessage::Settings {
         project: P,
         target: Some(AnalysisScope::Factory(F)),
-        action: SettingAction::replace::<fields::AlternativeCount>(7),
+        action: SettingAction::replace::<fields::AlternativeCount>(Some(7)),
     })
     .await;
     assert_stale(&status);

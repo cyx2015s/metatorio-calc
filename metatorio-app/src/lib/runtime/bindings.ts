@@ -4131,16 +4131,10 @@ export type PlanningAction_Serialize = ({ "add-machine-preference": {
 	action: ModuleAction_Serialize,
 } }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "use-best-modules"?: never };
 
-/**
- *  自动规划使用的项目级选项。它们不属于 core 机制、也不绑定任何单个机制——只描述
- *  应用如何为项目里的每个机制枚举备选方案。
- */
+/**  由项目提供默认值，工厂可按字段覆盖的候选生成选项。 */
 export type PlanningPreferences = PlanningPreferences_Serialize | PlanningPreferences_Deserialize;
 
-/**
- *  自动规划使用的项目级选项。它们不属于 core 机制、也不绑定任何单个机制——只描述
- *  应用如何为项目里的每个机制枚举备选方案。
- */
+/**  由项目提供默认值，工厂可按字段覆盖的候选生成选项。 */
 export type PlanningPreferences_Deserialize = {
 	/**  将已启用的手动机制纳入候选并追加结果，不替换现有条目；保留手动地表例外。 */
 	preserve_existing_mechanics?: boolean,
@@ -4149,16 +4143,14 @@ export type PlanningPreferences_Deserialize = {
 	 *  同步放宽地格流体与植物的可达性，保留当地矿藏、科技依赖、机器兼容性、日照和供暖。
 	 */
 	ignore_surface_conditions?: boolean,
-	alternative_count?: number,
+	/**  未设置上限时保留所有合格机型。显式偏好机型始终保留。 */
+	alternative_count?: number | null,
 	machine_preferences?: IdWithQuality[],
 	enumerate_modules?: IdWithQuality[],
 	enumerate_beacons?: AutoBeaconPlan_Deserialize[],
 };
 
-/**
- *  自动规划使用的项目级选项。它们不属于 core 机制、也不绑定任何单个机制——只描述
- *  应用如何为项目里的每个机制枚举备选方案。
- */
+/**  由项目提供默认值，工厂可按字段覆盖的候选生成选项。 */
 export type PlanningPreferences_Serialize = {
 	/**  将已启用的手动机制纳入候选并追加结果，不替换现有条目；保留手动地表例外。 */
 	preserve_existing_mechanics: boolean,
@@ -4167,7 +4159,8 @@ export type PlanningPreferences_Serialize = {
 	 *  同步放宽地格流体与植物的可达性，保留当地矿藏、科技依赖、机器兼容性、日照和供暖。
 	 */
 	ignore_surface_conditions: boolean,
-	alternative_count: number,
+	/**  未设置上限时保留所有合格机型。显式偏好机型始终保留。 */
+	alternative_count: number | null,
 	machine_preferences: IdWithQuality[],
 	enumerate_modules: IdWithQuality[],
 	enumerate_beacons: AutoBeaconPlan_Serialize[],
@@ -5143,7 +5136,7 @@ export type ScopeAction_Serialize =
 export type SettingAction = SettingAction_Serialize | SettingAction_Deserialize;
 
 /**  项目和两类工厂共用一套字段操作。集合的增量操作以当前可见值为起点。 */
-export type SettingAction_Deserialize = ({ "set-value": { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: TimeScale } | { field: "solver"; value: LpSolver } | { field: "all_accessible"; value: boolean } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number } | { field: "reactor_neighbours"; value: { [key in string]: number } } | { field: "orbital_transport_costs"; value: OrbitalTransportCosts_Deserialize } }) & { "add-milestone"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-recipe-productivity"?: never; planning?: never } |
+export type SettingAction_Deserialize = ({ "set-value": { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: TimeScale } | { field: "solver"; value: LpSolver } | { field: "all_accessible"; value: boolean } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number | null } | { field: "reactor_neighbours"; value: { [key in string]: number } } | { field: "orbital_transport_costs"; value: OrbitalTransportCosts_Deserialize } }) & { "add-milestone"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-recipe-productivity"?: never; planning?: never } |
 /**
  *  添加里程碑（默认解锁；`unlocked=false` 的节点剪枝——自身不可达并
  *  阻断依赖它的对象，模拟科技树不同分支）。
@@ -5175,7 +5168,7 @@ export type SettingAction_Deserialize = ({ "set-value": { field: "major_quality"
 } }) & { "add-milestone"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-recipe-productivity"?: never; "set-value"?: never; planning?: never } | ({ planning: PlanningAction_Deserialize }) & { "add-milestone"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-recipe-productivity"?: never; "set-value"?: never };
 
 /**  项目和两类工厂共用一套字段操作。集合的增量操作以当前可见值为起点。 */
-export type SettingAction_Serialize = ({ "set-value": { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: TimeScale } | { field: "solver"; value: LpSolver } | { field: "all_accessible"; value: boolean } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number } | { field: "reactor_neighbours"; value: { [key in string]: number } } | { field: "orbital_transport_costs"; value: OrbitalTransportCosts_Serialize } }) & { "add-milestone"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-recipe-productivity"?: never; planning?: never } |
+export type SettingAction_Serialize = ({ "set-value": { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: TimeScale } | { field: "solver"; value: LpSolver } | { field: "all_accessible"; value: boolean } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number | null } | { field: "reactor_neighbours"; value: { [key in string]: number } } | { field: "orbital_transport_costs"; value: OrbitalTransportCosts_Serialize } }) & { "add-milestone"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-recipe-productivity"?: never; planning?: never } |
 /**
  *  添加里程碑（默认解锁；`unlocked=false` 的节点剪枝——自身不可达并
  *  阻断依赖它的对象，模拟科技树不同分支）。
@@ -5222,7 +5215,7 @@ export type SettingValue = SettingValue_Serialize | SettingValue_Deserialize;
  *  Detached frozen value. The type-erased boundary is private; all writes
  *  pair the component with its own concrete payload before erasure.
  */
-export type SettingValue_Deserialize = { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: "seconds" | "minutes" | "hours" } | { field: "solver"; value: "clarabel" | "highs" | "microlp" | "soplex" } | { field: "all_accessible"; value: boolean } | { field: "milestones"; value: Milestone_Deserialize[] } | { field: "infinite_levels"; value: InfiniteTechLevel_Deserialize[] } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "recipe_productivity"; value: RecipeProductivity_Deserialize[] } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number } | { field: "machine_preferences"; value: {
+export type SettingValue_Deserialize = { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: "seconds" | "minutes" | "hours" } | { field: "solver"; value: "clarabel" | "highs" | "microlp" | "soplex" } | { field: "all_accessible"; value: boolean } | { field: "milestones"; value: Milestone_Deserialize[] } | { field: "infinite_levels"; value: InfiniteTechLevel_Deserialize[] } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "recipe_productivity"; value: RecipeProductivity_Deserialize[] } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number | null } | { field: "machine_preferences"; value: {
 	id: string,
 	quality: string,
 }[] } | { field: "enumerate_modules"; value: {
@@ -5234,7 +5227,7 @@ export type SettingValue_Deserialize = { field: "major_quality"; value: string }
  *  Detached frozen value. The type-erased boundary is private; all writes
  *  pair the component with its own concrete payload before erasure.
  */
-export type SettingValue_Serialize = { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: "seconds" | "minutes" | "hours" } | { field: "solver"; value: "clarabel" | "highs" | "microlp" | "soplex" } | { field: "all_accessible"; value: boolean } | { field: "milestones"; value: Milestone_Serialize[] } | { field: "infinite_levels"; value: InfiniteTechLevel_Serialize[] } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "recipe_productivity"; value: RecipeProductivity_Serialize[] } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number } | { field: "machine_preferences"; value: {
+export type SettingValue_Serialize = { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: "seconds" | "minutes" | "hours" } | { field: "solver"; value: "clarabel" | "highs" | "microlp" | "soplex" } | { field: "all_accessible"; value: boolean } | { field: "milestones"; value: Milestone_Serialize[] } | { field: "infinite_levels"; value: InfiniteTechLevel_Serialize[] } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "recipe_productivity"; value: RecipeProductivity_Serialize[] } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number | null } | { field: "machine_preferences"; value: {
 	id: string,
 	quality: string,
 }[] } | { field: "enumerate_modules"; value: {
@@ -5912,7 +5905,10 @@ export type ValueTerm = ValueTerm_Serialize | ValueTerm_Deserialize;
 export type ValueTerm_Deserialize = {
 	resource: Resource_Deserialize,
 	amount: number | null,
-	/**  No balance/target row means this flow does not participate in valuation. */
+	/**
+	 *  For silo outputs this combines the generic and batch-specific prices
+	 *  per physical unit. An absent balance/target row carries no price.
+	 */
 	price?: number | null,
 	/**  Absent balance on a new column, distinct from an unconstrained indicator. */
 	missing: boolean,
@@ -5921,7 +5917,10 @@ export type ValueTerm_Deserialize = {
 export type ValueTerm_Serialize = {
 	resource: Resource_Serialize,
 	amount: number | null,
-	/**  No balance/target row means this flow does not participate in valuation. */
+	/**
+	 *  For silo outputs this combines the generic and batch-specific prices
+	 *  per physical unit. An absent balance/target row carries no price.
+	 */
 	price: number | null,
 	/**  Absent balance on a new column, distinct from an unconstrained indicator. */
 	missing: boolean,
