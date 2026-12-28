@@ -8,7 +8,7 @@
   import { runtime } from '$lib/runtime/store.svelte';
   import { mechanicPrototype } from '$lib/display-labels';
   import { compactNumber } from "$lib/format";
-  import type { Location, MechanicEntry } from '$lib/runtime/types';
+  import type { MechanicEntry } from '$lib/runtime/types';
   import type { FlowTraceHandler, MechanicViewProps } from '$lib/mechanics/workspace';
   import MechanicCard from './MechanicCard.svelte';
   import MechanicRow from './MechanicRow.svelte';
@@ -18,10 +18,10 @@
     project,
     factory,
     entries,
-    visibleIds,
+    visibleMechanics,
+    filterActive,
     mergeRecipes,
     groupLocations = false,
-    locationFilter = null,
     highlightMechanicId = null,
     highlightSeq = 0,
     onTraceFlow,
@@ -32,23 +32,14 @@
   }: {
     mergeRecipes: boolean;
     groupLocations?: boolean;
-    locationFilter?: Location | null;
+    visibleMechanics: MechanicEntry[];
+    filterActive: boolean;
     highlightMechanicId?: number | null;
     highlightSeq?: number;
     onTraceFlow?: FlowTraceHandler;
     onRevealInNetwork?: (mechanicId: number) => void;
   } & MechanicViewProps = $props();
-  let filterActive = $derived(visibleIds !== null || !!locationFilter);
   const virtualize = $derived(entries.length > 80);
-  let visibleMechanics = $derived.by(() => {
-    const ids = visibleIds !== null ? new Set(visibleIds) : null;
-    const locKey = locationFilter ? locationKey(locationFilter) : null;
-    if (ids === null && locKey === null) return entries;
-    return entries.filter(entry =>
-      (ids === null || ids.has(entry.id)) &&
-      (locKey === null || locationKey(entry.location) === locKey)
-    );
-  });
   function groupTitle(entries: MechanicEntry[]): string {
     const first = entries[0]?.mechanic;
     if (!first) return '';

@@ -1,5 +1,5 @@
 import { untrack } from 'svelte';
-import type { Location, MechanicEntry } from '../runtime/types';
+import type { MechanicEntry } from '../runtime/types';
 import { FLOW_PAGE_SIZE, matchesMechanic, type ExpandedFlow, type FlowFilter } from '../mechanic-filter';
 import { displayIndex } from './rates';
 import type { MechanicSolutionMap } from './workspace';
@@ -74,7 +74,6 @@ const emptyIndex: ReadonlyMap<number, ExpandedFlow[]> = new Map();
 export class MechanicWorkspaceState {
   private filters = $state<{input: FlowFilter | null; output: FlowFilter | null}>({input: null, output: null});
   textQuery = $state('');
-  locationFilter = $state<Location | null>(null);
   private previews = $state.raw(emptyIndex);
   readonly index = $derived.by(() => {
     if (!this.previews.size) return this.previews;
@@ -142,7 +141,7 @@ export class MechanicWorkspaceState {
     return () => { alive = false; };
   }
   get flowFilterActive() { return !!this.input || !!this.output; }
-  get active() { return this.flowFilterActive || this.textQuery.trim().length > 0 || this.locationFilter !== null; }
+  get active() { return this.flowFilterActive || this.textQuery.trim().length > 0; }
   get pending() {
     return (this.flowFilterActive || this.source().expanded || !!this.source().needsAllFlows)
       && this.completed < this.source().entries.length;
@@ -157,9 +156,7 @@ export class MechanicWorkspaceState {
       .split(/\s+/)
       .map(token => normalizeSearch(token))
       .filter(Boolean);
-    const targetLocationKey = this.locationFilter ? locationKey(this.locationFilter) : null;
     return entries.filter(entry => {
-      if (targetLocationKey !== null && locationKey(entry.location) !== targetLocationKey) return false;
       if (tokens.length > 0) {
         const haystack = normalizeSearch(entrySearchParts(entry, resolve).join(' '));
         if (!tokens.every(token => haystack.includes(token))) return false;
@@ -173,5 +170,5 @@ export class MechanicWorkspaceState {
   });
   get visibleIds() { return this.active ? this.matchingIds : null; }
   setFilter(side: 'input' | 'output', filter: FlowFilter | null) { this[side] = filter; }
-  clearFilters() { this.input = null; this.output = null; this.textQuery = ''; this.locationFilter = null; }
+  clearFilters() { this.input = null; this.output = null; this.textQuery = ''; }
 }

@@ -494,6 +494,44 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await page.getByRole('menuitem', { name: '筛选产出机制' }).click();
   await waitFor(async () => await page.getByRole('button', { name: '列表', exact: true }).getAttribute('aria-pressed') === 'true');
   await page.getByRole('button', { name: '清除筛选', exact: true }).click();
+
+  // Trace the same iron at different ports. Row locations belong to the
+  // planets, even when exporting to or dropping from space.
+  const table=await rows(),beforeTrace=await page.evaluate(()=>window.__universeWrites.length);
+  const filter=page.getByRole('region',{name:'机制流筛选'});
+  const checkList=async expected=>{
+    await filter.getByText(`显示 ${expected.length} / ${table.length} 个机制`,{exact:true}).waitFor();
+    const ids=await page.locator('.mech-card').evaluateAll(cards=>cards.map(c=>Number(c.dataset.mechanicId)));
+    assert.deepEqual(ids,expected.map(row=>row.id));
+  };
+  const exports=table.filter(row=>row.mechanic.type==='rocket-export');
+  const drops=table.filter(row=>row.mechanic.type==='orbital-drop');
+  assert.equal(exports.length,2);
+  assert.equal(drops.length,1);
+  await scopeStrip.getByRole('button',{name:/太空/}).click();
+  await solvePanel.getByRole('button',{name:/^更多流量操作.*铁板/}).click();
+  await menuItem('筛选产出机制').click();
+  await filter.getByRole('button',{name:/产出地点.*太空/}).waitFor();
+  assert.equal(await scopeStrip.getByRole('button',{name:/^全部/}).getAttribute('aria-pressed'),'true');
+  await checkList(table.filter(row=>exports.includes(row)||row.mechanic.location.kind==='space'));
+  await rocket.getByRole('region',{name:/^输出流量/}).locator('.flow-chip').click();
+  await menuItem('筛选消耗机制').click();
+  await filter.getByRole('button',{name:/消耗地点.*太空/}).waitFor();
+  await checkList(drops);
+  await filter.getByTitle('取消消耗地点限制').click();
+  const consumers=table.filter(row=>row.mechanic.type!=='local'||row.id===102);
+  await checkList(consumers);
+  await scopeStrip.getByRole('button',{name:/fulgora/}).click();
+  const localConsumers=consumers.filter(row=>row.mechanic.location.name==='fulgora');
+  await checkList(localConsumers);
+  await page.getByRole('button',{name:'网络',exact:true}).click();
+  await filter.getByText(`显示 ${localConsumers.length} / ${table.length} 个机制`,{exact:true}).waitFor();
+  await waitFor(async()=>await page.getByRole('region',{name:'机制网络视图'}).getAttribute('data-network-ready')==='true');
+  assert.equal(await canvas.evaluate(el=>el._cyreg.cy.nodes('[kind="mechanic"]').length),localConsumers.length);
+  await filter.getByRole('button',{name:'清除筛选',exact:true}).click();
+  assert.equal(await scopeStrip.getByRole('button',{name:/fulgora/}).getAttribute('aria-pressed'),'true');
+  await scopeStrip.getByRole('button',{name:/^全部/}).click();
+  assert.equal(await page.evaluate(()=>window.__universeWrites.length),beforeTrace);
   await page.getByRole('button',{name:'65 机制 · 混合品质',exact:true}).click();await page.getByRole('button',{name:'列表',exact:true}).click();await page.locator('.mech-card').first().waitFor();
   assert.equal(await page.getByLabel('机制地点').count(),0);
   assert.deepEqual(errors,[]);

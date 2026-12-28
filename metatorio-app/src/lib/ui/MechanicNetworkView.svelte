@@ -10,7 +10,7 @@
   import { runtime } from '$lib/runtime/store.svelte';
   import {beginNetworkPng,writeNetworkPngTile,finishNetworkPng,abortNetworkPng} from '$lib/runtime/client';
   import type { ActiveClusterZone } from '$lib/cluster';
-  import { buildNetwork, networkFlowKey, networkRate, networkIconQualities, type NetworkContribution, type NetworkEdge, type NetworkViewState } from '$lib/mechanics/network';
+  import { buildNetwork, networkFlowTarget, networkRate, networkIconQualities, type NetworkContribution, type NetworkEdge, type NetworkViewState } from '$lib/mechanics/network';
   import type { MechanicViewProps } from '$lib/mechanics/workspace';
   import type { DualVar, Location, MechanicEntry } from '$lib/runtime/types';
   import { mechanicPrototype } from '$lib/display-labels';
@@ -51,6 +51,7 @@
     searchFocusSeq = 0,
     onFocusHandled,
   }: MechanicViewProps & {
+    visibleIds: number[] | null;
     mergeRecipes: boolean;
     groupLocations?: boolean;
     viewState: NetworkViewState;
@@ -70,6 +71,7 @@
   let searchOpen = $state(false), searchIndex = $state(0);
   const searchResultsId = $derived(`network-search-${project}-${factory}`);
   let ready = $state(false), busy = $state(false), error = $state('');
+  let missingPort = $state(false);
   let exporting = $state(false), exportCancelled = $state(false), exportStatus = $state(''), exportError = $state('');
   // 本渲染器按作用域通过 {#key} 挂载；在组件销毁阶段保持自身状态对象引用稳定。
   const ownerState = untrack(() => viewState);
@@ -221,6 +223,7 @@
     }
   }
   function selectObject(id?: string, preferredMechanicId?: number | null) {
+    missingPort = false;
     const changed = selectedId !== id;
     selected = id;
     if (!id) {
@@ -400,22 +403,8 @@
       return null;
     }
     if (req.flow !== undefined) {
-      const flowKey = networkFlowKey(req.flow);
-      const locKey = req.location ? locationKey(req.location) : null;
-      const flowNode = model.nodes.find(n =>
-        n.kind === 'flow' &&
-        n.flow &&
-        networkFlowKey(n.flow) === flowKey &&
-        (locKey === null || locationKey(n.location) === locKey)
-      );
-      if (flowNode) return { elementId: flowNode.id, mechanicId: null };
-      const matchingEdge = model.edges.find(e => {
-        if (!e.flow || networkFlowKey(e.flow) !== flowKey) return false;
-        if (locKey === null) return true;
-        return locationKey(nodeById.get(e.source)?.location) === locKey || locationKey(nodeById.get(e.target)?.location) === locKey;
-      });
-      if (matchingEdge) return { elementId: matchingEdge.id, mechanicId: null };
-      return null;
+      const elementId = networkFlowTarget(model, req.flow, req.location);
+      return elementId ? { elementId, mechanicId: null } : null;
     }
     if (req.location) {
       const locKey = locationKey(req.location);
@@ -514,6 +503,7 @@
     }
     const snapshot = model;
     const grouping = groupLocations;
+    missingPort = false;
     const locKey = locationFilter ? locationKey(locationFilter) : '';
     runtime.iconRevision;
     const revision = ++generation;
@@ -590,6 +580,10 @@
     }
     if (!workspace.pending) {
       handledFocusSeq = req.seq;
+      if (req.flow && req.location) {
+        selectObject();
+        missingPort = true;
+      }
       onFocusHandled?.(req.seq);
     }
   });
@@ -846,6 +840,7 @@
     <span>{solved ? '实际求解流量' : '未求解：单位机制流量；分组变体分别列量'}</span>
     {#if !ready}<span>加载绘图库…</span>{:else if busy && !indexing}<span>布局中…</span>{/if}
     {#if indexing}<span>展开 {workspace.completed} / {entries.length}</span>{/if}
+    {#if missingPort}<span class="warn">当前网络未显示该地点的流。{groupLocations ? '按地点聚类会隐藏跨地点连接。' : '请检查筛选条件。'}</span>{/if}
     {#if workspace.failures.length}<span class="warn">{workspace.failures.length} 个机制展开失败</span><button class="btn status-btn" onclick={() => workspace.retry++}>重试展开</button>{/if}
   </div>
   {#if error}<div class="network-error" role="alert">{error}<button class="btn" onclick={relayout}>重试布局</button></div>{/if}
@@ -906,7 +901,7 @@
     {#if filterOpen || workspace.active}
       <div class="network-filter" class:expanded={filterOpen}>
         {#if filterOpen}<header><strong>机制流筛选</strong><button class="icon-btn" aria-label="收起机制筛选" onclick={onFilterClose}>×</button></header>{/if}
-        <MechanicFilter {workspace} {entries} expanded={filterOpen} />
+        <MechanicFilter {workspace} {entries} expanded={filterOpen} matchingCount={graphNodeByMechanic.size} />
       </div>
     {/if}
   {#if selectedNode || selectedEdge}
@@ -917,6 +912,7 @@
             {#if selectedNode.location}<LocationIcon location={selectedNode.location} size={18} />{/if}
             {#if selectedNode.flow}<FlowRef flow={selectedNode.flow} />{:else}<strong>{selectedNode.label.replaceAll('\n', ' · ')}</strong>{/if}
           {:else if selectedEdge}
+            {#if selectedEdge.location}<LocationIcon location={selectedEdge.location} size={18} />{/if}
             {#if selectedEdge.flow}<FlowRef flow={selectedEdge.flow} />{/if}
           {/if}
         </div>

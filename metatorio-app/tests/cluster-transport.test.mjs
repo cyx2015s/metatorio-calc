@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildNetwork} from '../src/lib/mechanics/network.ts';
+import {buildNetwork,networkFlowTarget} from '../src/lib/mechanics/network.ts';
 import {layoutLocations} from '../src/lib/mechanics/location-layout.ts';
-import {locatedEntries} from '../src/lib/mechanics/located.ts';
+import {locatedEntries,visibleRows} from '../src/lib/mechanics/located.ts';
 
 const planet=name=>({kind:'planet',name}),space={kind:'space'},nauvis=planet('nauvis'),fulgora=planet('fulgora');
 const item={Item:{id:'iron-plate',quality:'rare'}};
@@ -39,6 +39,39 @@ test('ordinary network still includes the full transport chain and leaves cached
   assert.ok(shown.edges.some(e=>e.source==='m:1'&&e.target==='m:2'));
   assert.equal(JSON.stringify([...index]),before);
   assert.ok(build({isolateLocations:false}).nodes.some(n=>n.location.kind==='space'));
+});
+test('a collapsed three-stop route still addresses the original three material ports',()=>{
+  const model=build({isolateLocations:false,collapse:true});
+  for(const [location,from,to] of [[nauvis,3,1],[space,1,2],[fulgora,2,4]]){
+    const found=networkFlowTarget(model,item,{...location});
+    const edge=model.edges.find(e=>e.id===found);
+    assert.equal(edge?.kind,'collapsed');
+    assert.deepEqual([edge.source,edge.target,edge.location],[`m:${from}`,`m:${to}`,location]);
+  }
+  assert.equal(networkFlowTarget(model,item,planet('unknown')),undefined);
+  assert.equal(networkFlowTarget(model,{Item:{...item.Item,quality:'normal'}},space),undefined);
+  const separated=build({collapse:true});
+  assert.equal(networkFlowTarget(separated,item,space),undefined,'clustered layout must not select a different port');
+  const split=build({isolateLocations:false,collapse:false});
+  assert.deepEqual(split.nodes.find(n=>n.id===networkFlowTarget(split,item,space))?.location,space);
+});
+test('list and graph share row location slices without filtering the far cargo port',()=>{
+  const all=locatedEntries({mechanics:entries}),ids=[1,2,4];
+  assert.equal(visibleRows(all,null),all);
+  assert.deepEqual(visibleRows(all,ids,space),[]);
+  const filtered=visibleRows(all,ids,nauvis);
+  assert.deepEqual(filtered.map(row=>row.id),[1]);
+  const shown=build({isolateLocations:false,locationFilter:nauvis,visibleIds:ids});
+  assert.deepEqual(shown.nodes.flatMap(n=>n.entries),filtered);
+  assert.ok(networkFlowTarget(shown,item,space));
+  assert.equal(networkFlowTarget(shown,item,fulgora),undefined);
+});
+test('a located electricity target keeps its material edge in the primary layout only there',()=>{
+  const electricity=location=>[{location,flow:'Electricity',amount:1}];
+  const model=build({index:new Map([[3,electricity(nauvis)],[4,electricity(fulgora)]]),
+    locatedTargets:[{location:nauvis,flow:'Electricity'}]});
+  assert.equal(model.edges.find(edge=>edge.source==='m:3')?.utility,false);
+  assert.equal(model.edges.find(edge=>edge.source==='m:4')?.utility,true);
 });
 test('space targets and actual local space production/consumption are preserved',()=>{
   const shown=build({entries:locatedEntries({mechanics:[...entries,local(5,space),local(6,space)]}),

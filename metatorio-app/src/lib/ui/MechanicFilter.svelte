@@ -4,6 +4,7 @@
   import { presentFlow } from "$lib/dual-var";
   import { normalizeSearch } from "$lib/rich-text";
   import { flowObjectKey, type FlowFilter } from "$lib/mechanic-filter";
+  import { locationLabel } from "$lib/mechanics/located";
   import type { DualVar, MechanicEntry } from "$lib/runtime/types";
   import type { MechanicWorkspaceState } from "$lib/mechanics/workspace.svelte";
   import FlowRef from "./FlowRef.svelte";
@@ -13,14 +14,14 @@
     entries,
     expanded,
     focusSearchSeq = 0,
-    externalLocationActive = false,
+    matchingCount,
     onRequestClose,
   }: {
     workspace: MechanicWorkspaceState;
     entries: MechanicEntry[];
     expanded: boolean;
     focusSearchSeq?: number;
-    externalLocationActive?: boolean;
+    matchingCount: number;
     onRequestClose?: () => void;
   } = $props();
   type Side = "input" | "output";
@@ -45,22 +46,10 @@
   let completed = $derived(workspace.completed);
   let active = $derived(workspace.active);
   let pending = $derived(workspace.pending);
-  let matching = $derived(workspace.matchingIds);
-  let canClear = $derived(
-    workspace.flowFilterActive ||
-    workspace.textQuery.trim().length > 0 ||
-    (!externalLocationActive && workspace.locationFilter !== null),
-  );
   const label = (flow: DualVar) => presentFlow(flow, (kind, name) => runtime.localizedName(kind, name)).description;
 
   function clearAll() {
-    if (externalLocationActive) {
-      workspace.input = null;
-      workspace.output = null;
-      workspace.textQuery = "";
-    } else {
-      workspace.clearFilters();
-    }
+    workspace.clearFilters();
     picker = null;
   }
 
@@ -180,11 +169,20 @@
       {/if}
     {/if}
     <div class="filter-status" role="status">
-      {#if active && !(pending && workspace.flowFilterActive)}<strong>显示 {matching.length} / {entries.length} 个机制</strong>{/if}
+      {#if active && !(pending && workspace.flowFilterActive)}<strong>显示 {matchingCount} / {entries.length} 个机制</strong>{/if}
+      {#each [input, output] as filter, i}
+        {#if filter?.location}
+          {@const label = i === 0 ? "消耗地点" : "产出地点"}
+          <button class="btn" title={`取消${label}限制`}
+            onclick={() => setFilter(i === 0 ? "input" : "output", {...filter, location: undefined})}>
+            {label} · {locationLabel(filter.location, (kind, name) => runtime.localizedName(kind, name))} ×
+          </button>
+        {/if}
+      {/each}
       {#if pending}<span>正在读取 {completed} / {entries.length}</span>{/if}
       {#if failures.length}<span class="warn">{failures.length} 个机制读取失败，尚未判定</span><button class="btn" onclick={() => workspace.retry += 1}>重试</button>{/if}
       {#if expanded && !pending && !failures.length}<span class="muted">消耗与产出取交集 · 先筛选变体，再合并配方</span>{/if}
-      {#if canClear}<button class="btn" onclick={clearAll}>清除筛选</button>{/if}
+      {#if active}<button class="btn" onclick={clearAll}>清除筛选</button>{/if}
     </div>
   </section>
 {/if}

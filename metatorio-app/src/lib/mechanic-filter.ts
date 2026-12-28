@@ -1,8 +1,21 @@
-import type { DualVar, LocatedDualVar, SolarBalance } from './runtime/types';
+import type { DualVar, LocatedDualVar, Location, SolarBalance } from './runtime/types';
 import { MECHANIC_FLOW_BATCH_LIMIT as FLOW_PAGE_SIZE } from './runtime/bindings.ts';
+import { locationKey } from './mechanics/located.ts';
 
-export interface ExpandedFlow { location?: import("./runtime/types").Location; flow: DualVar; amount: number }
-export interface FlowFilter { flow: DualVar; quality?: string; temperature?: [number, number] }
+export interface ExpandedFlow { location?: Location; flow: DualVar; amount: number }
+export interface FlowFilter { flow: DualVar; location?: Location; quality?: string; temperature?: [number, number] }
+
+/** 追踪指定的流端口。手选对象仍从不限地点、品质和温度开始。 */
+export function traceFilter(flow: DualVar, location?: Location): FlowFilter {
+  const filter: FlowFilter = {flow, location};
+  if (typeof flow !== 'string') {
+    const material = flow.Item ?? flow.Entity;
+    if (material?.quality) filter.quality = material.quality;
+    const t = flow.Fluid?.temperature;
+    if (t?.length === 2 && t.every(Number.isFinite)) filter.temperature = t;
+  }
+  return filter;
+}
 
 /** 稳定的流对象身份键；品质与温度作为可选细化条件。 */
 export function flowObjectKey(flow: DualVar): string {
@@ -19,7 +32,8 @@ export function flowObjectKey(flow: DualVar): string {
   return JSON.stringify(flow);
 }
 
-export function matchesFlow(flow: DualVar, filter: FlowFilter): boolean {
+export function matchesFlow(flow: DualVar, filter: FlowFilter, location?: Location): boolean {
+  if (filter.location && locationKey(location) !== locationKey(filter.location)) return false;
   if (flowObjectKey(flow) !== flowObjectKey(filter.flow)) return false;
   if (typeof flow === 'string') return true;
   const value = Object.values(flow)[0] as {quality?: string; temperature?: [number, number]};
@@ -30,8 +44,8 @@ export function matchesFlow(flow: DualVar, filter: FlowFilter): boolean {
 }
 
 export function matchesMechanic(flows: ExpandedFlow[], input: FlowFilter | null, output: FlowFilter | null): boolean {
-  return (!input || flows.some(entry => entry.amount < 0 && matchesFlow(entry.flow, input))) &&
-    (!output || flows.some(entry => entry.amount > 0 && matchesFlow(entry.flow, output)));
+  return (!input || flows.some(entry => entry.amount < 0 && matchesFlow(entry.flow, input, entry.location))) &&
+    (!output || flows.some(entry => entry.amount > 0 && matchesFlow(entry.flow, output, entry.location)));
 }
 
 /** Successful empty expansions are data; failures are retryable, not cached empties. */

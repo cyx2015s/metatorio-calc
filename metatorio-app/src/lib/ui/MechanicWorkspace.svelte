@@ -3,8 +3,8 @@
   import type { ActiveClusterZone } from "$lib/cluster";
   import { runtime } from "$lib/runtime/store.svelte";
   import { MechanicWorkspaceState } from "$lib/mechanics/workspace.svelte";
-  import type { DualVar, Location, MechanicEntry } from '$lib/runtime/types';
-  import type { FlowFilter } from '$lib/mechanic-filter';
+  import type { Location, MechanicEntry } from '$lib/runtime/types';
+  import { traceFilter } from '$lib/mechanic-filter';
   import type { MechanicActions } from '$lib/mechanics/actions';
   import {
     DEFAULT_MECHANIC_VIEW,
@@ -14,7 +14,7 @@
     type MechanicSolutionMap,
     type MechanicViewMode,
   } from '$lib/mechanics/workspace';
-  import { locationKey } from '$lib/mechanics/located';
+  import { visibleRows } from '$lib/mechanics/located';
   import MechanicFilter from './MechanicFilter.svelte';
   import MechanicListView from './MechanicListView.svelte';
   import MechanicNetworkView from './MechanicNetworkView.svelte';
@@ -70,23 +70,6 @@
     onSwitchView?: (view: MechanicViewMode) => void;
     searchFocusSeq?: number;
   } = $props();
-
-  function flowFilterFromDualVar(flow: DualVar): FlowFilter {
-    if (typeof flow !== "string") {
-      if ("Item" in flow || "Entity" in flow) {
-        const inner = Object.values(flow)[0] as { id: string; quality?: string };
-        return inner.quality ? { flow, quality: inner.quality } : { flow };
-      }
-      if ("Fluid" in flow) {
-        const temp = (flow.Fluid as { temperature?: [number, number] }).temperature;
-        if (Array.isArray(temp) && temp.length === 2 && Number.isFinite(temp[0]) && Number.isFinite(temp[1])) {
-          return { flow, temperature: [temp[0], temp[1]] };
-        }
-        return { flow };
-      }
-    }
-    return { flow };
-  }
 
   let localFilterOpen = $state(false);
   let filterFocusTick = $state(0);
@@ -155,7 +138,7 @@
     if (!traceRequest || traceRequest.seq === lastTraceSeq) return;
     lastTraceSeq = traceRequest.seq;
     untrack(() => {
-      const filter = flowFilterFromDualVar(traceRequest.flow);
+      const filter = traceFilter(traceRequest.flow, traceRequest.location);
       workspace.textQuery = "";
       workspace.setFilter(traceRequest.side, filter);
       workspace.setFilter(traceRequest.side === "input" ? "output" : "input", null);
@@ -180,10 +163,7 @@
     const targetId = focusRequest.mechanicId;
     untrack(() => {
       if (workspace.visibleIds && !workspace.visibleIds.includes(targetId)) {
-        workspace.input = null;
-        workspace.output = null;
-        workspace.textQuery = "";
-        if (locationFilter === undefined) workspace.locationFilter = null;
+        workspace.clearFilters();
       }
       if (activeClusterZone && !activeClusterZone.mechanicIds.includes(targetId)) {
         onClearClusterZone?.();
@@ -207,22 +187,14 @@
 
   let visibleIds = $derived(workspace.visibleIds);
   let filterActive = $derived(workspace.active);
-  const effectiveLocationFilter = $derived(locationFilter !== undefined ? locationFilter : workspace.locationFilter);
   const listVisibleIds = $derived.by(() => {
     if (!activeClusterZone) return visibleIds;
     const zoneSet = new Set(activeClusterZone.mechanicIds);
     if (visibleIds === null) return activeClusterZone.mechanicIds;
     return visibleIds.filter((id) => zoneSet.has(id));
   });
-  const hasVisibleListEntries = $derived.by(() => {
-    const visibleSet = listVisibleIds === null ? null : new Set(listVisibleIds);
-    const locKey = effectiveLocationFilter ? locationKey(effectiveLocationFilter) : null;
-    return entries.some(
-      (entry) =>
-        (visibleSet === null || visibleSet.has(entry.id)) &&
-        (locKey === null || locationKey(entry.location) === locKey),
-    );
-  });
+  const listEntries = $derived(visibleRows(entries, listVisibleIds, locationFilter));
+  const listFiltered = $derived(listVisibleIds !== null || locationFilter != null);
   const networkFocusRequest = $derived(
     focusRequest &&
       focusRequest.targetView !== "list" &&
@@ -240,7 +212,7 @@
       {entries}
       expanded={filterExpanded}
       focusSearchSeq={filterFocusTick}
-      externalLocationActive={locationFilter != null}
+      matchingCount={listEntries.length}
       onRequestClose={() => { localFilterOpen = false; onFilterClose(); }}
     />
   {/key}
@@ -266,7 +238,7 @@
     </div>
   </div>
 {/if}
-{#if !start && (filterActive || effectiveLocationFilter != null || groupLocations || activeClusterZone != null) && view === 'list'}<div class="filter-order-note">筛选或分区视图下暂停手动排序，关闭后恢复原始顺序。</div>{/if}
+{#if !start && (listFiltered || groupLocations) && view === 'list'}<div class="filter-order-note">筛选或分区视图下暂停手动排序，关闭后恢复原始顺序。</div>{/if}
 
 {#if start}
   {@render start()}
@@ -279,7 +251,7 @@
       {visibleIds}
       {mergeRecipes}
       {groupLocations}
-      locationFilter={effectiveLocationFilter}
+      {locationFilter}
       {activeClusterZone}
       focusRequest={networkFocusRequest}
       onFocusHandled={(seq) => (consumedNetworkFocusSeq = seq)}
@@ -297,17 +269,17 @@
       viewState={networkState}
     />
   {/key}
-{:else if project !== null && factory !== null && actions && entries.length > 0 && hasVisibleListEntries}
+{:else if project !== null && factory !== null && actions && listEntries.length > 0}
   {#if view === 'list'}
     {#key scope}
       <MechanicListView
         {project}
         {factory}
         {entries}
-        visibleIds={listVisibleIds}
+        visibleMechanics={listEntries}
+        filterActive={listFiltered}
         {mergeRecipes}
         {groupLocations}
-        locationFilter={effectiveLocationFilter}
         {highlightMechanicId}
         {highlightSeq}
         {onTraceFlow}
@@ -330,7 +302,7 @@
     {:else if filterActive}
       <strong>没有匹配的机制</strong>
       <span>可更换搜索关键词、消耗或产出条件，或清除筛选查看全部机制。读取进度见筛选栏。</span>
-    {:else if effectiveLocationFilter && entries.length > 0}
+    {:else if locationFilter && entries.length > 0}
       <strong>当前地点暂无机制</strong>
       <span>点击上方「全部」查看全部地点，或为当前地点添加机制。</span>
     {/if}

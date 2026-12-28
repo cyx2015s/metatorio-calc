@@ -715,7 +715,8 @@
       return;
     }
     pane = "line";
-    if (location) ensureUniverseLocationVisible(location);
+    // 追踪的是流端口。太空的发运与投送分别挂在起点和终点星球。
+    if (universe && location) universeLocationFilter = null;
     if (mode === "network") {
       mechanicView = "network";
       workspaceFocusRequest = { flow, location, targetView: "network", seq: ++linkageSeq };
@@ -723,8 +724,10 @@
     }
     mechanicView = "list";
     filterOpen = true;
+    if (universe && location) activeClusterZone = null;
     workspaceTraceRequest = {
       flow,
+      location,
       side: mode === "producers" ? "output" : "input",
       seq: ++linkageSeq,
     };

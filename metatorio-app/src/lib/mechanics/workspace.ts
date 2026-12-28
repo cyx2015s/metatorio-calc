@@ -29,6 +29,7 @@ export interface MechanicFocusRequest {
 }
 export interface FlowTraceRequest {
   flow: DualVar;
+  location?: Location;
   side: 'input' | 'output';
   seq: number;
 }
@@ -38,7 +39,6 @@ export interface MechanicViewProps {
   project: number;
   factory: number;
   entries: MechanicEntry[];
-  visibleIds: number[] | null;
   solutions: MechanicSolutionMap;
   solved: boolean;
   actions: MechanicActions;

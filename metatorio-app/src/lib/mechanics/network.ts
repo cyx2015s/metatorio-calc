@@ -1,4 +1,4 @@
-import {locationKey, locationLabel, transportLabel} from "./located.ts";
+import {locationKey, locationLabel, transportLabel, visibleRows} from "./located.ts";
 import type { Location, LocatedDualVar } from "../runtime/types";
 import type { DualVar, ExternalInput, MechanicEntry, TimeScale } from '../runtime/types';
 import { flowObjectKey, type ExpandedFlow } from '../mechanic-filter.ts';
@@ -28,10 +28,20 @@ export interface NetworkEdge {
   id: string; source: string; target: string; label: string;
   kind: 'flow' | 'collapsed' | 'compatibility' | 'external';
   flow?: DualVar;
+  /** 折叠后也保留流节点的地点，两端的设备都可能在其他星球。 */
+  location?: Location;
   contributions: NetworkContribution[];
   utility: boolean;
 }
 export interface NetworkModel { nodes: NetworkNode[]; edges: NetworkEdge[]; solved: boolean }
+
+export function networkFlowTarget(model: NetworkModel, flow: DualVar, location?: Location) {
+  const key = networkFlowKey(flow), place = locationKey(location);
+  const matches = (port: NetworkNode | NetworkEdge) => port.flow !== undefined &&
+    (!location || locationKey(port.location) === place) && networkFlowKey(port.flow) === key;
+  return model.nodes.find(node => node.kind === 'flow' && matches(node))?.id ??
+    model.edges.find(matches)?.id;
+}
 
 /** Qualities of the pictured prototype, not of an unrelated machine or input. */
 export function networkIconQualities(node: NetworkNode): string[] {
@@ -136,7 +146,6 @@ function utility(flow: DualVar): boolean {
 
 export function buildNetwork(source: NetworkSource): NetworkModel {
   const nodes = new Map<string, NetworkNode>(), edges = new Map<string, NetworkEdge>();
-  const visible = source.visibleIds === null ? null : new Set(source.visibleIds);
   const filterLocationKey = source.locationFilter ? locationKey(source.locationFilter) : null;
   const scopedKey = (flow: DualVar, location?: Location) => `${locationKey(location)}|${networkFlowKey(flow)}`;
   const targetKeys = new Set([...source.targets.map(flow => scopedKey(flow)), ...(source.locatedTargets ?? []).map(f => scopedKey(f.flow, f.location))]);
@@ -152,15 +161,14 @@ export function buildNetwork(source: NetworkSource): NetworkModel {
     }
     return nodes.get(id)!;
   };
-  const edge = (from: string, to: string, flow: DualVar, kind: NetworkEdge['kind'] = 'flow') => {
-    const id = JSON.stringify([kind, from, to, networkFlowKey(flow)]);
-    if (!edges.has(id)) edges.set(id, {id, source: from, target: to, flow, kind,
-      contributions: [], label: '', utility: isUtility(flow)});
+  const edge = (from: string, to: string, flow: DualVar, location: Location | undefined, kind: NetworkEdge['kind'] = 'flow') => {
+    const id = JSON.stringify([kind, from, to, location ? scopedKey(flow, location) : networkFlowKey(flow)]);
+    if (!edges.has(id)) edges.set(id, {id, source: from, target: to, flow, location, kind,
+      contributions: [], label: '', utility: !!(nodes.get(from)?.utility || nodes.get(to)?.utility)});
     return edges.get(id)!;
   };
-  for (const entry of source.entries) {
-    if (visible && !visible.has(entry.id) || source.onlyEnabled && !entry.enabled) continue;
-    if (filterLocationKey !== null && locationKey(entry.location) !== filterLocationKey) continue;
+  for (const entry of visibleRows(source.entries, source.visibleIds, source.locationFilter)) {
+    if (source.onlyEnabled && !entry.enabled) continue;
     const m = entry.mechanic;
     const group = source.mergeRecipes && m.type === 'recipe'
       ? JSON.stringify(['recipe', locationKey(entry.location), m.recipe?.id, m.machine?.id]) : String(entry.id);
@@ -177,7 +185,7 @@ export function buildNetwork(source: NetworkSource): NetworkModel {
       if (source.isolateLocations && locationKey(item.location ?? entry.location) !== locationKey(entry.location)) continue;
       if (!Number.isFinite(item.amount) || item.amount === 0 || !source.showUtilities && isUtility(item.flow, item.location ?? entry.location)) continue;
       const flow = flowNode(item.flow, item.location ?? entry.location);
-      const link = item.amount < 0 ? edge(flow.id, id, item.flow) : edge(id, flow.id, item.flow);
+      const link = item.amount < 0 ? edge(flow.id, id, item.flow, flow.location) : edge(id, flow.id, item.flow, flow.location);
       const scale = source.solved ? (entry.enabled ? source.solutions.get(entry.id)?.amount ?? 0 : 0) : 1;
       link.contributions.push({mechanic: entry.id, unitAmount: item.amount, amount: item.amount * scale});
     }
@@ -222,7 +230,7 @@ export function buildNetwork(source: NetworkSource): NetworkModel {
     const info = presentFlow(input.flow, source.localize);
     nodes.set(id, {id, kind: 'external', label: input.implicit ? '隐式输入' : '外部输入',
       search: `${input.location ? locationLabel(input.location,source.localize) : ''} ${info.description} ${input.implicit ? '隐式' : '外部'}`, utility: flow.utility, entries: [], ...input});
-    edge(id, flow.id, input.flow, 'external');
+    edge(id, flow.id, input.flow, input.location, 'external');
   }
   // 不合并互相重叠的温度区间或燃料类别集合。
   const flows = [...nodes.values()].filter(node => node.kind === 'flow');
@@ -236,7 +244,7 @@ export function buildNetwork(source: NetworkSource): NetworkModel {
     if (family) { const group = families.get(`${locationKey(node.location)}|${family}`) ?? []; group.push(node); families.set(`${locationKey(node.location)}|${family}`, group); }
   }
   for (const group of families.values()) for (const from of group) for (const to of group) {
-    if (from.id !== to.id && networkCompatible(from.flow!, to.flow!)) edge(from.id, to.id, from.flow!, 'compatibility').label = '兼容';
+    if (from.id !== to.id && networkCompatible(from.flow!, to.flow!)) edge(from.id, to.id, from.flow!, from.location, 'compatibility').label = '兼容';
   }
   for (const link of edges.values()) if (link.kind === 'flow') {
     link.label = source.solved
@@ -255,7 +263,7 @@ export function buildNetwork(source: NetworkSource): NetworkModel {
     if (incoming.length !== 1 || outgoing.length !== 1) continue;
     const a = incoming[0], b = outgoing[0];
     if (nodes.get(a.source)?.kind !== 'mechanic' || nodes.get(b.target)?.kind !== 'mechanic' || a.source === b.target) continue;
-    const combined = edge(a.source, b.target, node.flow!, 'collapsed');
+    const combined = edge(a.source, b.target, node.flow!, node.location, 'collapsed');
     combined.contributions = [...a.contributions, ...b.contributions];
     combined.label = `${node.label.replaceAll('\n', ' · ')}\n产 ${a.label} → 耗 ${b.label}`;
     edges.delete(a.id); edges.delete(b.id); nodes.delete(node.id);

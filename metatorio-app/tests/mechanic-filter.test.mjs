@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   flowObjectKey, matchesFlow, matchesMechanic, MechanicFlowCache, MechanicFlowPages, FLOW_PAGE_SIZE,
-  checkedSources,
+  checkedSources, traceFilter,
 } from '../src/lib/mechanic-filter.ts';
 
 const item = (id, quality = 'normal') => ({Item: {id, quality}});
@@ -55,6 +55,32 @@ test('input/output are signed nonzero net flows and combined with AND', () => {
   assert.ok(!matchesMechanic(flows,null,{flow:'Heat'}));
   assert.ok(matchesMechanic([],null,null));
   assert.ok(!matchesMechanic([],input,null));
+});
+test('signed cargo legs match the traced port, independently of the row planet', () => {
+  const a = {kind:'planet', name:'a'}, b = {kind:'planet', name:'b'}, space = {kind:'space'};
+  const flow = item('iron', 'rare');
+  const route = (from, to) => [{flow,location:from,amount:-1}, {flow,location:to,amount:1}];
+  const launch = route(a, space), drop = route(space, b);
+  const orbit = traceFilter(flow, {kind:'space'});
+  assert.ok(matchesMechanic(launch, traceFilter(flow,a), orbit));
+  assert.ok(matchesMechanic(drop, orbit, traceFilter(flow,b)));
+  assert.ok(!matchesMechanic(launch, orbit, null));
+  assert.ok(!matchesMechanic(drop, null, orbit));
+  assert.ok(!matchesMechanic(drop, null, traceFilter(flow,a)));
+  assert.ok(!matchesMechanic(launch, null, traceFilter(item('iron'),space)));
+  assert.ok(!matchesMechanic([{flow,amount:1}], null, orbit));
+  assert.ok(matchesMechanic(drop, null, {flow}), 'manual selection can still match every location');
+  assert.ok(matchesMechanic(launch, null, {flow}));
+});
+test('location refines the existing temperature and power filters', () => {
+  const planet = {kind:'planet', name:'space'}, space = {kind:'space'};
+  const steam = fluid('steam',165);
+  const flows = [{flow:steam,amount:-1,location:planet}, {flow:'Electricity',amount:1,location:planet}];
+  const demand = traceFilter(steam, planet), output = traceFilter('Electricity', planet);
+  assert.ok(matchesMechanic(flows, demand, output));
+  assert.ok(!matchesMechanic(flows, traceFilter(fluid('steam',15,165),planet), output));
+  assert.ok(!matchesMechanic(flows, demand, traceFilter('Electricity',space)));
+  assert.ok(matchesMechanic(flows, demand, traceFilter('Electricity')));
 });
 test('card and filter requests deduplicate, successful empty flows stay cached', async () => {
   const cache = new MechanicFlowCache(), result = deferred(); let calls=0;
