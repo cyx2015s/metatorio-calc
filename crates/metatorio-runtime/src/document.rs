@@ -171,8 +171,17 @@ pub struct ProjectSettings {
     /// 项目默认主品质，可在工厂或宇宙工厂单独指定。
     #[serde(default = "default_major_quality")]
     pub major_quality: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "stored_solver")]
     pub solver: LpSolver,
+}
+
+// Retired backends are a file migration, never aliases in commands or requests.
+fn stored_solver<'de, D: serde::Deserializer<'de>>(d: D) -> Result<LpSolver, D::Error> {
+    let id = String::deserialize(d)?;
+    match id.as_str() {
+        "rust-certified" | "rust-based" => Ok(LpSolver::default()),
+        _ => id.parse().map_err(serde::de::Error::custom),
+    }
 }
 
 fn default_major_quality() -> String {
@@ -719,6 +728,26 @@ mod tests {
         assert_eq!(fresh.solver, LpSolver::default());
         let encoded = serde_json::to_value(&fresh).unwrap();
         assert_eq!(encoded["solver"], fresh.solver.as_str());
+    }
+
+    #[test]
+    fn retired_solvers_are_only_valid_in_saved_projects() {
+        use crate::message::AppMessage;
+        let change = |id: &str| {
+            serde_json::from_value::<AppMessage>(serde_json::json!({
+                "scope":"project",
+                "action":{"project":1, "action":{"set-solver":{"solver":id}}}
+            }))
+        };
+        assert!(change("highs").is_ok());
+        for id in ["rust-certified", "rust-based"] {
+            assert!(change(id).is_err());
+            let file: AppDocument = serde_json::from_value(serde_json::json!({
+                "projects":[{"id":1,"settings":{"solver":id}}]
+            }))
+            .unwrap();
+            assert_eq!(file.projects[0].settings.solver, LpSolver::default());
+        }
     }
 
     #[test]

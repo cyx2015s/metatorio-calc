@@ -1,4 +1,4 @@
-//! 项目级 LP 后端选择。
+//! 可用的连续 LP 后端。
 //!
 //! 定义在求解器 crate 内，使文档模型、MCP schema 与 LP 适配层共用同一拼写。
 //! 可用性取决于二进制编译时启用的 Cargo feature；若所选后端未编译，
@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum LpSolver {
     Clarabel,
@@ -85,17 +85,6 @@ impl std::str::FromStr for LpSolver {
             "microlp" => Ok(Self::Microlp),
             "soplex" => Ok(Self::Soplex),
             _ => Err(format!("unknown LP solver: {value}")),
-        }
-    }
-}
-
-// Only persisted legacy IDs migrate. Never advertise them as available solvers.
-impl<'de> Deserialize<'de> for LpSolver {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let id = String::deserialize(deserializer)?;
-        match id.as_str() {
-            "rust-certified" | "rust-based" => Ok(Self::default()),
-            _ => id.parse().map_err(serde::de::Error::custom),
         }
     }
 }

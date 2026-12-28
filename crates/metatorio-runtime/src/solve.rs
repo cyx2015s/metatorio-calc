@@ -3065,9 +3065,10 @@ pub fn apply_environment_to_game_state(
 mod tests {
     use super::*;
     use crate::document::{MechanicKind, RecipeProductivity};
+    #[cfg(feature = "highs")]
+    use crate::message::ExternalInputAction;
     use crate::message::{
-        ExternalInputAction, FactoryAction, MechanicAction, ProjectAction, RuntimeCommand,
-        SolveAction, TargetAction,
+        FactoryAction, MechanicAction, ProjectAction, RuntimeCommand, SolveAction, TargetAction,
     };
     use crate::{analysis::AnalysisScope, settings::fields, state::read::ReadScope};
     use metatorio_core::IdWithQuality;

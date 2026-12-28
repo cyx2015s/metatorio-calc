@@ -77,6 +77,7 @@ fn runtime(recipe: &str, machine: &str, enabled: bool, preserve: bool) -> Runtim
     rt
 }
 
+#[cfg(feature = "highs")]
 fn factory(action: ScopeAction) -> AppMessage {
     AppMessage::edit(P, F, action)
 }
