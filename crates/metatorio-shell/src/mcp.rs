@@ -683,9 +683,16 @@ impl MetatorioMcp {
         let state = host.state();
         let context_id = resolve_context_id(state, params.context_id.as_deref())
             .map_err(|error| McpError::invalid_params(error, None))?;
-        let store = context_store_arc(state, &context_id)
+        ensure_context_loaded_offlock(state, &context_id)
             .await
             .map_err(|error| McpError::invalid_params(format!("读取原型库失败: {error}"), None))?;
+        let task = with_runtime(state, |runtime| {
+            runtime
+                .new_project_task(&context_id)
+                .map_err(|e| e.to_string())
+        })
+        .map_err(|error| McpError::invalid_params(error, None))?;
+        let store = task.store();
         let index = catalog_for_store(state, &context_id, store.clone())
             .await
             .map_err(|error| McpError::invalid_params(format!("读取目录失败: {error}"), None))?;
@@ -698,9 +705,7 @@ impl MetatorioMcp {
         // Only stage the draft on a worker. If the caller drops this future
         // at the await, nobody can publish the abandoned draft.
         let (prepared, params, targets) = tokio::task::spawn_blocking(move || {
-            let prepared = metatorio_runtime::solve::PreparedProject::build(
-                context_id,
-                store,
+            let prepared = task.build(
                 params
                     .project_name
                     .clone()

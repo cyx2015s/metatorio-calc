@@ -30,56 +30,56 @@ fn host() -> Runtime {
 }
 
 fn draft(rt: &Runtime) -> PreparedProject {
-    PreparedProject::build(
-        "test".into(),
-        rt.context_arc(P).unwrap(),
-        "detached".into(),
-        "staged".into(),
-        FactoryTemplate::Empty,
-        |project, factory| {
-            let row = |action| AppMessage::Factory {
-                project,
-                factory,
-                action,
-            };
-            vec![
-                AppMessage::Project {
+    rt.new_project_task("test")
+        .unwrap()
+        .build(
+            "detached".into(),
+            "staged".into(),
+            FactoryTemplate::Empty,
+            |project, factory| {
+                let row = |action| AppMessage::Factory {
                     project,
-                    action: ProjectAction::SetTimeScale {
-                        time_scale: TimeScale::Hours,
+                    factory,
+                    action,
+                };
+                vec![
+                    AppMessage::Project {
+                        project,
+                        action: ProjectAction::SetTimeScale {
+                            time_scale: TimeScale::Hours,
+                        },
                     },
-                },
-                row(FactoryAction::AddMechanic(NewMechanic::new(
-                    MechanicKind::Boiler,
-                ))),
-                row(FactoryAction::Table(TableAction::Target(
-                    TargetAction::add(DualVar::Heat, 3.),
-                ))),
-                row(FactoryAction::Table(TableAction::ExternalInput(
-                    ExternalInputAction::add(DualVar::Electricity, 2.),
-                ))),
-                row(FactoryAction::Table(TableAction::TargetExpression(
-                    TargetExpressionAction::Add {
-                        id: Some(TargetExpressionId(9876)),
-                        constant: 4.,
-                        terms: vec![ExpressionTerm {
-                            id: Some(TargetTermId(9877)),
-                            flow: DualVar::Electricity,
-                            coefficient: 2.,
-                        }],
+                    row(FactoryAction::AddMechanic(NewMechanic::new(
+                        MechanicKind::Boiler,
+                    ))),
+                    row(FactoryAction::Table(TableAction::Target(
+                        TargetAction::add(DualVar::Heat, 3.),
+                    ))),
+                    row(FactoryAction::Table(TableAction::ExternalInput(
+                        ExternalInputAction::add(DualVar::Electricity, 2.),
+                    ))),
+                    row(FactoryAction::Table(TableAction::TargetExpression(
+                        TargetExpressionAction::Add {
+                            id: Some(TargetExpressionId(9876)),
+                            constant: 4.,
+                            terms: vec![ExpressionTerm {
+                                id: Some(TargetTermId(9877)),
+                                flow: DualVar::Electricity,
+                                coefficient: 2.,
+                            }],
+                        },
+                    ))),
+                    AppMessage::Settings {
+                        project,
+                        target: factory.into(),
+                        action: SettingAction::Localize {
+                            fields: vec![fields::Solver::KEY],
+                        },
                     },
-                ))),
-                AppMessage::Settings {
-                    project,
-                    target: factory.into(),
-                    action: SettingAction::Localize {
-                        fields: vec![fields::Solver::KEY],
-                    },
-                },
-            ]
-        },
-    )
-    .unwrap()
+                ]
+            },
+        )
+        .unwrap()
 }
 
 #[test]
@@ -210,4 +210,43 @@ fn a_failed_or_out_of_scope_extension_cannot_consume_ids_or_publish() {
         draft(&rt).publish(&mut rt).unwrap().created,
         expected.created
     );
+}
+
+#[test]
+fn a_draft_belongs_to_one_host_installation_and_workspace() {
+    let mut rt = host();
+    let original = rt.games().clone();
+    let pending = draft(&rt);
+    let inputs = rt.input_version();
+    let source = rt.context_arc(P).unwrap();
+    rt.install_games(metatorio_runtime::factorio::bundled());
+    rt.install_games(original);
+    assert_eq!(inputs.revision, rt.state().revision);
+    assert!(std::sync::Arc::ptr_eq(&source, &rt.context_arc(P).unwrap()));
+    let before = rt.state().clone();
+    assert!(
+        pending.publish(&mut rt).is_err(),
+        "A → B → A kept the original store"
+    );
+    assert_eq!(rt.state(), &before);
+
+    let pending = draft(&rt);
+    let replacement = rt.state().clone();
+    rt.replace_workspace(replacement).unwrap();
+    let before = rt.state().clone();
+    assert!(
+        pending.publish(&mut rt).is_err(),
+        "identical replacement workspace"
+    );
+    assert_eq!(rt.state(), &before);
+}
+
+#[test]
+fn a_named_draft_ignores_other_installs_and_active_selection() {
+    let mut rt = host();
+    let pending = draft(&rt);
+    rt.install_context("other".into(), PrototypeStore::load(&json!({})).unwrap());
+    rt.set_active_context(Some("other".into()));
+    let p = pending.publish(&mut rt).unwrap().created.projects[0];
+    assert_eq!(rt.state().project_context(p).unwrap(), Some("test"));
 }

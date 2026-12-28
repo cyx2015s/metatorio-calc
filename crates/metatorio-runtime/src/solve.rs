@@ -26,7 +26,7 @@ pub use planning::{AutoPlanReport, PlanMethod, PlanSummary};
 mod prepare;
 mod publication;
 mod workspace;
-pub use prepare::PreparedProject;
+pub use prepare::{NewProjectTask, PreparedProject};
 use publication::PlanSource;
 pub use publication::{CommittedAutoPlan, PreparedAutoPlan};
 pub(crate) mod inputs;

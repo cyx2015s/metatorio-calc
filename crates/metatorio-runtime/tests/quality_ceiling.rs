@@ -195,24 +195,24 @@ fn world_quality_inputs_match_the_original_file_without_changing_it() {
 fn prepared_project_never_publishes_against_a_replaced_store() {
     let mut r = setup();
     let make = |r: &Runtime| {
-        solve::PreparedProject::build(
-            "game".into(),
-            r.context_arc(P).unwrap(),
-            "new".into(),
-            "configured".into(),
-            FactoryTemplate::Empty,
-            |p, f| {
-                vec![AppMessage::Factory {
-                    project: p,
-                    factory: f,
-                    action: FactoryAction::Table(TableAction::Target(TargetAction::add(
-                        DualVar::Item(q("part", "rare")),
-                        1.0,
-                    ))),
-                }]
-            },
-        )
-        .unwrap()
+        r.new_project_task("game")
+            .unwrap()
+            .build(
+                "new".into(),
+                "configured".into(),
+                FactoryTemplate::Empty,
+                |p, f| {
+                    vec![AppMessage::Factory {
+                        project: p,
+                        factory: f,
+                        action: FactoryAction::Table(TableAction::Target(TargetAction::add(
+                            DualVar::Item(q("part", "rare")),
+                            1.0,
+                        ))),
+                    }]
+                },
+            )
+            .unwrap()
     };
     let aborted = make(&r);
     let old = make(&r);

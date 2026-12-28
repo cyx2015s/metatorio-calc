@@ -1,30 +1,68 @@
 //! Stage a new planning project off the host lock. No provisional ID,
 //! history entry or partial configuration is visible to other clients.
-use super::{Arc, DispatchResult, PrototypeStore, Runtime, RuntimeError};
+use super::{
+    Arc, DispatchResult, InstalledContext, PrototypeStore, Runtime, RuntimeError, WorkspaceId,
+};
 use crate::{
     AppMessage, FactoryId, FactoryTemplate, ProjectAction, ProjectId, RuntimeCommand, ScopeAction,
     analysis::AnalysisScope,
 };
 
+/// A named installation, pinned before name resolution and before the
+/// preparation worker is scheduled. No project exists at capture time.
+pub struct NewProjectTask {
+    workspace: WorkspaceId,
+    context_id: String,
+    installed: InstalledContext,
+    games: metatorio_games::Games,
+}
+
 pub struct PreparedProject {
-    source: Arc<PrototypeStore>,
+    workspace: WorkspaceId,
+    generation: u64,
     draft: crate::state::ProjectDraft,
 }
 
-impl PreparedProject {
+impl Runtime {
+    /// Capture only the catalog chosen for this new project. Another
+    /// project's edits and changes to the active catalog are independent.
+    pub fn new_project_task(&self, context: &str) -> Result<NewProjectTask, RuntimeError> {
+        let (id, installed, _) = self.installed(Some(context))?;
+        Ok(NewProjectTask {
+            workspace: self.workspace_id(),
+            context_id: id.to_owned(),
+            installed: installed.clone(),
+            games: self.games().clone(),
+        })
+    }
+}
+
+impl NewProjectTask {
+    pub fn store(&self) -> &Arc<PrototypeStore> {
+        &self.installed.store
+    }
+
     /// Configure one new factory through the same validated reducer used
     /// by interactive edits. Commands needing a host are never dropped.
     /// IDs passed to `configure` are local to this private draft.
     pub fn build(
-        context_id: String,
-        source: Arc<PrototypeStore>,
+        self,
         name: String,
         factory_name: String,
         template: FactoryTemplate,
         configure: impl FnOnce(ProjectId, FactoryId) -> Vec<AppMessage>,
-    ) -> Result<Self, RuntimeError> {
-        let mut draft = Runtime::new();
-        draft.install_shared(context_id.clone(), source.clone());
+    ) -> Result<PreparedProject, RuntimeError> {
+        let Self {
+            workspace,
+            context_id,
+            installed,
+            games,
+        } = self;
+        let generation = installed.generation;
+        // Reuse the installed graph, never silently install the default
+        // providers in a worker belonging to a different host.
+        let mut draft = Runtime::with_games(games);
+        draft.contexts.insert(context_id.clone(), installed);
         draft.set_active_context(Some(context_id));
         let (project, factory) = draft.state.create_project(
             name,
@@ -77,9 +115,15 @@ impl PreparedProject {
             }
         }
         let draft = crate::state::ProjectDraft::capture(draft.state, project, factory)?;
-        Ok(Self { source, draft })
+        Ok(PreparedProject {
+            workspace,
+            generation,
+            draft,
+        })
     }
+}
 
+impl PreparedProject {
     /// Attach session-only components while the project is still private.
     /// Refer to other staged entities through SessionComponent::remap.
     /// The new IDs are assigned only at publication; file keys from this
@@ -95,18 +139,22 @@ impl PreparedProject {
         Ok(self)
     }
 
-    /// Install only after checking the exact prototype store that resolved
-    /// the names, capabilities and quality order. An unrelated document
-    /// edit is fine. A same-name game replacement invalidates this draft.
+    /// The catalog generation also changes on provider reinstallation.
+    /// Checking just the store address would miss A → B → A, or replacing
+    /// the entire workspace while keeping its installations.
     pub fn publish(self, runtime: &mut Runtime) -> Result<DispatchResult, RuntimeError> {
-        if !self
+        if runtime.workspace_id() != self.workspace {
+            return Err(RuntimeError::InvalidOperation(
+                "配置期间工作区已更换，请重试",
+            ));
+        }
+        let current = self
             .draft
             .context_id()
-            .and_then(|id| runtime.context_arc_by_id(id))
-            .is_some_and(|live| Arc::ptr_eq(&live, &self.source))
-        {
+            .and_then(|id| runtime.contexts.get(id));
+        if current.is_none_or(|live| live.generation != self.generation) {
             return Err(RuntimeError::InvalidOperation(
-                "配置期间游戏数据已更换，请重试",
+                "配置期间游戏数据或插件已更换，请重试",
             ));
         }
         self.draft.publish(&mut runtime.state)

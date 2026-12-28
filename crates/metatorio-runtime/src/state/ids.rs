@@ -347,11 +347,12 @@ mod tests {
         };
         let mut state = RuntimeState::default();
         let before = state.clone();
-        let invalid = crate::solve::PreparedProject::build(
+        let mut host = crate::Runtime::new();
+        host.install_context(
             "game".into(),
-            std::sync::Arc::new(
-                metatorio_data::store::PrototypeStore::load(&serde_json::json!({})).unwrap(),
-            ),
+            metatorio_data::store::PrototypeStore::load(&serde_json::json!({})).unwrap(),
+        );
+        let invalid = host.new_project_task("game").unwrap().build(
             "name".into(),
             "factory".into(),
             crate::FactoryTemplate::Empty,
