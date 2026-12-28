@@ -16,7 +16,8 @@
   import type { ActiveClusterZone } from "$lib/cluster";
   import { factorioEnabled, factorioSelectable } from "$lib/runtime/games.svelte";
   import { diagnosticFrom } from "$lib/diagnostic";
-  import { isEnergyFlow, isHeatFlow, presentFlow } from "$lib/dual-var";
+  import { isEnergyFlow, presentFlow } from "$lib/dual-var";
+  import { summarizeEnergy, watts } from "$lib/mechanics/energy-summary";
   import { locationKey } from "$lib/mechanics/located";
   import { networkFlowKey, networkRate } from "$lib/mechanics/network";
   import { flowTraceActions, type FlowTraceHandler, type MechanicViewMode } from "$lib/mechanics/workspace";
@@ -231,9 +232,7 @@
     };
   });
 
-  const netPower = $derived(partitionedRows.utilities.reduce(
-    (net, row) => row.flow === "Electricity" ? net + row.amount : net, 0,
-  ));
+  const energy = $derived(summarizeEnergy(partitionedRows.utilities));
 
   // 只对同一地点、品质、温度范围完全一致的流展示净产出，避免误把兼容流当成实测值。
   const targetRows = $derived.by(() => {
@@ -252,38 +251,6 @@
     return (value < 0 ? "−" : "") + networkRate(flow, value, timeScale);
   }
 
-  const utilitySummary = $derived.by(() => {
-    const rows = partitionedRows.utilities;
-    if (rows.length === 0) return "";
-    let netElectricity = 0;
-    let hasElectricity = false;
-    let netHeat = 0;
-    let hasHeat = false;
-    let pollutionCount = 0;
-
-    for (const row of rows) {
-      if (row.flow === "Electricity") {
-        netElectricity += row.amount;
-        hasElectricity = true;
-      } else if (isHeatFlow(row.flow)) {
-        netHeat += row.amount;
-        hasHeat = true;
-      } else if (typeof row.flow !== "string" && "Pollution" in row.flow) {
-        pollutionCount += 1;
-      }
-    }
-
-    const parts: string[] = [];
-    if (hasElectricity && Math.abs(netElectricity) >= 1e-3) {
-      parts.push(
-        `电 ${netElectricity > 0 ? "+" : "-"}${networkRate("Electricity", netElectricity, timeScale)}`,
-      );
-    } else if (hasHeat && Math.abs(netHeat) >= 1e-3) {
-      parts.push(`热 ${netHeat > 0 ? "+" : "-"}${networkRate("Heat", netHeat, timeScale)}`);
-    }
-    if (pollutionCount > 0) parts.push(`污染 ${pollutionCount}`);
-    return parts.join(" · ");
-  });
 
   const flowGroups = $derived(
     [
@@ -302,7 +269,7 @@
       {
         id: "utilities" as const,
         label: "能源与污染",
-        summary: utilitySummary,
+        summary: energy.summary,
         rows: partitionedRows.utilities,
       },
     ].filter((g) => g.rows.length > 0),
@@ -450,9 +417,14 @@
           <span>预计设备</span>
           <strong>{equipment.toLocaleString()} 台</strong>
         </div>
-        <div>
-          <span>{netPower > 0 ? "净供电" : "净用电"}</span>
-          <strong>{networkRate("Electricity", netPower, timeScale)}</strong>
+        <div title="按地点分别统计净供电和净用电，含转换，不含外供与处置。低于 1 mW 的项见极微残差。">
+          {#if energy.supply && energy.demand}
+            <span>净供电 / 净用电</span>
+            <strong>{watts(energy.supply)} / {watts(energy.demand)}</strong>
+          {:else}
+            <span>{energy.supply ? "净供电" : "净用电"}</span>
+            <strong>{watts(energy.supply || energy.demand)}</strong>
+          {/if}
         </div>
       </div>
       {#if budgets.length && budgetUsage.length === budgets.length && !error && !busy && !planning}
@@ -578,7 +550,7 @@
           scope={"universe" in solve
             ? { project: solve.project, factory: solve.universe, kind: "universe" }
             : { project: solve.project, factory: solve.factory }}
-          flows={rawRows}
+          {energy}
           {timeScale}
         />
       </div>
@@ -892,10 +864,12 @@
     font-weight: 650;
   }
   .group-summary {
-    flex: 0 0 auto;
+    min-width: 0;
+    max-width: 55%;
+    overflow-wrap: anywhere;
     color: var(--muted);
     font-size: 11px;
-    white-space: nowrap;
+    text-align: right;
   }
   .count {
     flex: 0 0 auto;

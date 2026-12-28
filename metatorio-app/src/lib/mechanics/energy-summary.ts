@@ -1,0 +1,71 @@
+import type { ExpandedFlow, RowPreview } from '../mechanic-filter';
+import type { SolarBalance } from '../runtime/types';
+import type { ActiveMechanic } from './bom';
+import { isHeatFlow } from '../dual-var.ts';
+import { locationKey } from './located.ts';
+import { networkRate } from './network.ts';
+
+export type EnergySummary = ReturnType<typeof summarizeEnergy>;
+
+export function watts(value: number) {
+  const shown = networkRate('Electricity', value, 'seconds');
+  return value && shown === '0 W' ? `${Math.abs(value).toExponential(3)} W` : shown;
+}
+
+export function signedWatts(value: number) {
+  return (value < 0 ? '−' : value > 0 ? '+' : '') + watts(value);
+}
+
+/** 只读取求解返回的机制净流。转换已入账，采购和处置在交易明细另列。 */
+export function summarizeEnergy(rows: readonly ExpandedFlow[]) {
+  const byPort = new Map<string, ExpandedFlow & {key: string}>();
+  let pollution = 0;
+  for (const {location, flow, amount} of rows) {
+    if (!Number.isFinite(amount) || !amount) continue;
+    if (flow !== 'Electricity' && !isHeatFlow(flow)) {
+      if (typeof flow === 'object' && 'Pollution' in flow) pollution++;
+      continue;
+    }
+    // HeatSupply、Heat 和各 HeatAt 是不同的守恒行。保留原始温度精度。
+    const key = JSON.stringify([locationKey(location), flow]);
+    const existing = byPort.get(key);
+    if (existing) existing.amount += amount;
+    else byPort.set(key, {key, location, flow, amount});
+  }
+  const ports = [...byPort.values()].filter(row => row.amount !== 0);
+  let supply = 0, demand = 0;
+  const electricity: number[] = [], heat: number[] = [];
+  for (const {flow, amount} of ports) {
+    if (flow === 'Electricity') {
+      electricity.push(amount);
+      if (amount > 0) supply += amount;
+      else demand -= amount;
+    } else heat.push(amount);
+  }
+  const parts = [];
+  if (electricity.length) parts.push(electricity.length > 1 ? `电 ${electricity.length} 处` : `电 ${signedWatts(electricity[0])}`);
+  if (heat.length) parts.push(heat.length > 1 ? `热 ${heat.length} 项` : `热 ${signedWatts(heat[0])}`);
+  if (pollution) parts.push(`污染 ${pollution}`);
+  return {ports, supply, demand, summary:parts.join(' · ')};
+}
+
+/** 按本次解的折算用量估计设备功率，与外部边界分开。缺失的预览不等于零。 */
+export function summarizePreviews(entries: readonly ActiveMechanic[], previews: readonly (RowPreview | null)[]) {
+  const solar: Record<number, SolarBalance> = {};
+  let generated = 0, consumed = 0, missing = 0;
+  for (const [i, entry] of entries.entries()) {
+    const preview = previews[i];
+    if (!preview) { missing++; continue; }
+    if (preview.solar) solar[entry.id] = preview.solar;
+    let incomplete = false;
+    for (const {flow, amount} of preview.flows) {
+      if (flow !== 'Electricity') continue;
+      const power = amount * entry.amount;
+      if (!Number.isFinite(power)) incomplete = true;
+      else if (power > 0) generated += power;
+      else consumed -= power;
+    }
+    if (incomplete) missing++;
+  }
+  return {solar, generated, consumed, missing};
+}

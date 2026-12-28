@@ -1,10 +1,10 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { runtime } from "$lib/runtime/store.svelte";
-  import { networkRate } from "$lib/mechanics/network";
-  import { isHeatFlow } from "$lib/dual-var";
-  import { locationKey, locationLabel, transportLabel } from "$lib/mechanics/located";
-  import type { DualVar, Location, SolarBalance, TimeScale } from "$lib/runtime/types";
+  import { signedWatts, summarizePreviews, watts, type EnergySummary } from "$lib/mechanics/energy-summary";
+  import { flowName } from "$lib/display-labels";
+  import { locationLabel, transportLabel } from "$lib/mechanics/located";
+  import type { DualVar, TimeScale } from "$lib/runtime/types";
   import type { MechanicScope } from "$lib/runtime/mechanic-commands";
   import {
     aggregateBomBucket, bomQuantity, groupEntriesByLocation,
@@ -14,61 +14,35 @@
   import LocationIcon from "./LocationIcon.svelte";
   import RichText from "./RichText.svelte";
 
-  let { activeEntries, scope, flows, timeScale }: {
+  let { activeEntries, scope, energy, timeScale }: {
     activeEntries: readonly ActiveMechanic[];
     scope: MechanicScope;
-    flows: readonly { flow: DualVar; location?: Location; amount: number }[];
+    energy: EnergySummary;
     timeScale: TimeScale;
   } = $props();
 
   let groupByLocation = $state(false);
-  let solarBalances = $state<Record<number, SolarBalance | null>>({});
-  let unitElectricity = $state<Record<number, number>>({});
+  let preview = $state.raw<ReturnType<typeof summarizePreviews> | null>(null);
+  const solarBalances = $derived(preview?.solar ?? {});
 
   const universeMode = $derived(scope.kind === "universe");
   const environmentKey = $derived(runtime.mechanicEnvironmentKey(scope));
 
-  // 按需拉取太阳能蓄电器配平与各机制单位电功率（仅限 Tauri 环境且静默容错）。
+  // 一次行预览同时给出功率和太阳能蓄电器配平。
   $effect(() => {
     const address = scope;
     const entries = activeEntries;
     void environmentKey;
     void runtime.flowRevision;
 
-    if (
-      entries.length === 0 ||
-      typeof window === "undefined" ||
-      !("__TAURI_INTERNALS__" in window)
-    ) {
-      solarBalances = {};
-      unitElectricity = {};
-      return;
-    }
+    preview = null;
+    if (!entries.length || typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
 
     let alive = true;
-    const nextSolar: Record<number, SolarBalance | null> = {};
-    const nextElec: Record<number, number> = {};
-    solarBalances = {};
-    unitElectricity = {};
-    // Only solved, positive rows contribute to this bill. A malformed row
-    // does not prevent its neighbours from contributing their power totals.
-    untrack(() => Promise.all(entries.map(async entry => {
-      const [preview, localSolar] = await Promise.all([
-        runtime.loadMechanicPreview(address, entry).catch(() => null),
-        address.kind !== "universe" && entry.mechanic.type === "solar"
-          ? runtime.loadSolarBalance(address, entry).catch(() => null) : null,
-      ]);
-      const solar = preview?.solar ?? localSolar;
-      if (solar) nextSolar[entry.id] = solar;
-      let elec = 0;
-      for (const f of preview?.flows ?? []) {
-        if (f.flow === "Electricity" && Number.isFinite(f.amount)) elec += f.amount;
-      }
-      if (Math.abs(elec) > 1e-9) nextElec[entry.id] = elec;
-    }))).then(() => {
-      if (!alive) return;
-      solarBalances = nextSolar;
-      unitElectricity = nextElec;
+    untrack(() => Promise.all(entries.map(entry =>
+      runtime.loadMechanicPreview(address, entry).catch(() => null),
+    ))).then(rows => {
+      if (alive) preview = summarizePreviews(entries, rows);
     });
 
     return () => {
@@ -93,61 +67,13 @@
       );
   });
 
-  const powerOverview = $derived.by(() => {
-    let flowNetElec = 0;
-    let hasFlowElec = false;
-    let netHeat = 0;
-    let hasFlowHeat = false;
-    const locElec = new Map<string, { location: Location; net: number }>();
-
-    for (const row of flows) {
-      if (!Number.isFinite(row.amount)) continue;
-      if (row.flow === "Electricity") {
-        flowNetElec += row.amount;
-        hasFlowElec = true;
-        if (row.location) {
-          const k = locationKey(row.location);
-          const cur = locElec.get(k);
-          if (cur) cur.net += row.amount;
-          else locElec.set(k, { location: row.location, net: row.amount });
-        }
-      } else if (isHeatFlow(row.flow)) {
-        netHeat += row.amount;
-        hasFlowHeat = true;
-      }
+  function powerLabel(flow: DualVar) {
+    // 避免近似显示把相邻热级写成相同温度。
+    if (typeof flow !== "string" && flow.HeatAt?.temperature != null) {
+      return `热量（${flow.HeatAt.temperature} ℃）`;
     }
-
-    let grossGen = 0;
-    let grossUse = 0;
-    let hasUnitElec = false;
-    for (const entry of activeEntries) {
-      const unit = unitElectricity[entry.id];
-      if (unit == null || !Number.isFinite(unit)) continue;
-      hasUnitElec = true;
-      const total = unit * entry.amount;
-      if (total > 0) grossGen += total;
-      else if (total < 0) grossUse += Math.abs(total);
-    }
-
-    const netElec = hasFlowElec ? flowNetElec : grossGen - grossUse;
-    const perLocation = [...locElec.values()]
-      .filter((item) => Math.abs(item.net) >= 1e-3)
-      .sort((a, b) => Math.abs(b.net) - Math.abs(a.net));
-
-    return {
-      hasPower:
-        hasUnitElec ||
-        (hasFlowElec && Math.abs(flowNetElec) >= 1e-3) ||
-        (hasFlowHeat && Math.abs(netHeat) >= 1e-3),
-      hasUnitElec,
-      grossGen,
-      grossUse,
-      netElec,
-      netHeat,
-      hasHeat: hasFlowHeat && Math.abs(netHeat) >= 1e-3,
-      perLocation,
-    };
-  });
+    return flowName(flow, (kind, name) => runtime.localizedName(kind, name));
+  }
 
   const logisticsSummary = $derived.by(() => {
     const exports = globalBucket.transports.filter((t) => t.transport === "rocket-export");
@@ -172,10 +98,6 @@
   const timeSuffix = $derived(
     timeScale === "hours" ? "/h" : timeScale === "minutes" ? "/min" : "/s",
   );
-
-  function formatWatts(watts: number): string {
-    return networkRate("Electricity", watts, timeScale);
-  }
 </script>
 
 {#snippet moduleList(
@@ -334,61 +256,49 @@
         {@render renderBucket(globalBucket)}
       {/if}
     {/if}
+  {/if}
 
+  {#if activeEntries.length || energy.ports.length}
     <div class="bom-block">
       <div class="bom-head">
         <span>能源与星际物流</span>
       </div>
-      <div class="bom-stats">
-        {#if powerOverview.hasUnitElec && (powerOverview.grossGen > 1e-3 || powerOverview.grossUse > 1e-3)}
+      {#if preview && (preview.generated || preview.consumed)}
+        <div class="bom-stats">
           <div class="bom-stat">
-            <span>总发电</span>
-            <strong class="mono ok">{formatWatts(powerOverview.grossGen)}</strong>
+            <span>设备发电估算</span>
+            <strong class="mono ok">{watts(preview.generated)}</strong>
           </div>
           <div class="bom-stat">
-            <span>总耗电</span>
-            <strong class="mono">{formatWatts(powerOverview.grossUse)}</strong>
+            <span>设备耗电估算</span>
+            <strong class="mono">{watts(preview.consumed)}</strong>
           </div>
-        {/if}
-        {#if powerOverview.hasPower}
-          <div class="bom-stat">
-            <span>净电力</span>
-            <strong
-              class="mono"
-              class:ok={powerOverview.netElec > 1e-3}
-              class:neg={powerOverview.netElec < -1e-3}
-            >
-              {Math.abs(powerOverview.netElec) < 1e-3
-                ? "0 W"
-                : `${powerOverview.netElec > 0 ? "+" : "-"}${formatWatts(powerOverview.netElec)}`}
-            </strong>
-          </div>
-        {:else}
-          <div class="bom-empty-note">当前无净发电或耗电记录。</div>
-        {/if}
-        {#if powerOverview.hasHeat}
-          <div class="bom-stat">
-            <span>净热量</span>
-            <strong class="mono" class:ok={powerOverview.netHeat > 1e-3}>
-              {powerOverview.netHeat > 0 ? "+" : "-"}{networkRate("Heat", powerOverview.netHeat, timeScale)}
-            </strong>
-          </div>
-        {/if}
-      </div>
+        </div>
+        <div class="bom-explanation">设备功率按单行预览和折算用量估算。</div>
+      {/if}
+      {#if preview?.missing}
+        <div class="bom-explanation">{preview.missing} 项预览不可用，设备功率与推荐蓄电器估算可能不完整。</div>
+      {/if}
 
-      {#if universeMode && powerOverview.perLocation.length > 0}
-        <div class="bom-subhead">各地点净电力</div>
-        <div class="bom-rows">
-          {#each powerOverview.perLocation as loc (locationKey(loc.location))}
+      {#if energy.ports.length}
+        <div class="bom-subhead">求解净电力与热量</div>
+        <div class="bom-explanation">正值为净产出，负值为净消耗。已计入资源转换，外供和处置另列。</div>
+        <div class="bom-rows" role="group" aria-label="求解净电力与热量">
+          {#each energy.ports as port (port.key)}
+            {@const label = powerLabel(port.flow)}
             <div class="bom-row">
-              <LocationIcon location={loc.location} size={16} />
-              <span class="bom-name">{locationLabel(loc.location, (k, n) => runtime.localizedName(k, n))}</span>
-              <span class="bom-ceil mono" class:ok={loc.net > 1e-3}>
-                {loc.net > 0 ? "+" : "-"}{formatWatts(loc.net)}
+              {#if port.location}
+                <LocationIcon location={port.location} size={16} />
+              {/if}
+              <span class="bom-name power-label">
+                {port.location ? locationLabel(port.location, (k, n) => runtime.localizedName(k, n)) + " · " + label : label}
               </span>
+              <span class="bom-ceil mono" class:ok={port.amount > 0}>{signedWatts(port.amount)}</span>
             </div>
           {/each}
         </div>
+      {:else}
+        <div class="bom-empty-note">未见显著的净电力或热量。</div>
       {/if}
 
       {#if logisticsSummary.total > 0}
@@ -572,8 +482,10 @@
   .bom-ceil.ok, .bom-stat strong.ok {
     color: var(--ok);
   }
-  .bom-stat strong.neg {
-    color: var(--text);
+  .bom-name.power-label {
+    display: block;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
   .bom-locations {
     display: grid;
