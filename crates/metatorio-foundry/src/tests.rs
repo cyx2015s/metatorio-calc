@@ -1,5 +1,5 @@
 use super::*;
-use metatorio_solver::{Flow, activities::Phase};
+use metatorio_solver::{Sparse, activities::Phase};
 use serde_json::json;
 
 const BRASS: &str = include_str!("../fixtures/brass.json");
@@ -118,7 +118,7 @@ fn stress_dual_changes_sign_of_last_candidate_price() {
     let project = brass();
     let compiled = project.compile().unwrap();
     let program = &compiled.program;
-    let mut prices: Flow<_> = program.rows().keys().map(|r| (r.clone(), 0.0)).collect();
+    let mut prices: Sparse<_> = program.rows().keys().map(|r| (r.clone(), 0.0)).collect();
     let mill = Resource::Stress("mill".into());
     prices[&Resource::Material(project.recipe.output.item.clone())] = 11.25;
     prices[&mill] = -0.5;
@@ -351,7 +351,22 @@ fn two_active_networks_force_three_machine_types_and_priced_imports() {
             })
             .unwrap();
         assert!(plan.pricing_passes >= 6);
-        check(compiled.report(&plan, LpSolver::Highs, true));
+        check(project.report(&plan, &compiled.excluded));
+        let games = App::new()
+            .add(game::install)
+            .try_finish(Games::assemble)
+            .unwrap();
+        let allocation = project
+            .plan_on_demand(
+                &games,
+                None,
+                metatorio_solver::master::GenerationLimits {
+                    max_passes: 16,
+                    batch_size: 1,
+                },
+            )
+            .unwrap();
+        check(allocation.solution().report());
     }
 }
 
@@ -525,7 +540,17 @@ fn check_tiny_case(project: &Project, feasible: bool) {
         check(compiled.solve(solver));
     }
     #[cfg(feature = "highs")]
-    check(compiled.solve_generated());
+    {
+        check(compiled.solve_generated());
+        let games = App::new()
+            .add(game::install)
+            .try_finish(Games::assemble)
+            .unwrap();
+        match project.plan_on_demand(&games, None, Default::default()) {
+            Ok(allocation) => check(Ok(allocation.solution().report())),
+            Err(error) => check(Err(error)),
+        }
+    }
 }
 
 #[test]

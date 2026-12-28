@@ -1,0 +1,480 @@
+//! Host-owned, typed game capabilities registered through CECS application slots.
+//!
+//! A game, a capability contract and the implementations of that contract
+//! can come from three different plugins in any installation order. Only
+//! descriptors cross a wire. The game lends its own frame to the chosen
+//! Rust implementation, with no serialization or global service locator.
+//!
+//! ```
+//! use ecs_app::App;
+//! use metatorio_games::{Capability, Game, Games, Provider, Service};
+//! use std::sync::Arc;
+//!
+//! // In the game's public API. No host crate is needed here.
+//! struct Recipes;
+//! impl Capability for Recipes {
+//!     const GAME: &'static str = "loom";
+//!     const ID: &'static str = "recipes";
+//!     type Provider = dyn for<'a> Fn(&'a [String]) -> Option<&'a str> + Send + Sync;
+//! }
+//!
+//! let mut app = App::new();
+//! app.provide::<Game>(Game::new("loom", "Loom", "Weaving workshop"));
+//! app.provide::<Service>(Service::new::<Recipes>("Recipes", "First match"));
+//! app.provide::<Provider>(Provider::new::<Recipes>(
+//!     "stock", "Stock", "Order by file", Arc::new(|names| names.first().map(String::as_str))
+//! ).preferred());
+//! let games = app.try_finish(Games::assemble)?;
+//! let recipes = games.select::<Recipes>(None)?;
+//! let names = vec!["tapestry".to_owned()];
+//! assert_eq!((recipes.provider)(&names), Some("tapestry"));
+//! # Ok::<(), String>(())
+//! ```
+#![forbid(unsafe_code)]
+
+use ecs_app::{Slot, Slots};
+use serde::Serialize;
+use std::any::{Any, TypeId};
+use std::fmt;
+use std::sync::Arc;
+
+/// A public marker from the game or an extension SDK. Use a trait object
+/// or `dyn Fn` for multiple implementations with the same calling convention.
+/// The two names are stable wire IDs. The marker itself is checked in-process
+/// even when two contracts happen to have identical method signatures.
+pub trait Capability: 'static {
+    const GAME: &'static str;
+    const ID: &'static str;
+    type Provider: ?Sized + Send + Sync + 'static;
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct GameDescriptor {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub capabilities: Vec<CapabilityDescriptor>,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CapabilityDescriptor {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    /// Effective choice in this host. Absent for explicit-only or disabled services.
+    pub default_provider: Option<String>,
+    pub disabled: bool,
+    pub providers: Vec<ProviderDescriptor>,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProviderDescriptor {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+}
+
+/// Selection policy for one host instance. An explicit request can override
+/// a preference, but cannot invoke a disabled service.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Preference {
+    /// Use the installed preferred provider, if any.
+    #[default]
+    Default,
+    Provider(String),
+    Disabled,
+}
+
+#[derive(Clone, Copy)]
+struct Contract {
+    game: &'static str,
+    id: &'static str,
+    marker: TypeId,
+}
+
+impl Contract {
+    fn of<C: Capability>() -> Self {
+        Self {
+            game: C::GAME,
+            id: C::ID,
+            marker: TypeId::of::<C>(),
+        }
+    }
+
+    fn check(self, marker: TypeId) -> Result<(), String> {
+        if self.marker != marker {
+            return Err(format!(
+                "能力 {}/{} 的 Rust 接口类型不匹配",
+                self.game, self.id
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A game can be present even when none of its optional services are installed.
+#[derive(Clone)]
+pub struct Game {
+    id: String,
+    label: String,
+    description: String,
+    services: Vec<Service>,
+}
+
+impl Slot for Game {
+    type Item = Self;
+}
+
+impl Game {
+    pub fn new(
+        id: impl Into<String>,
+        label: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            description: description.into(),
+            services: Vec::new(),
+        }
+    }
+}
+
+/// Declare a capability once, independently of the available implementations.
+#[derive(Clone)]
+pub struct Service {
+    contract: Contract,
+    label: String,
+    description: String,
+    preference: Preference,
+    providers: Vec<Provider>,
+}
+
+impl Slot for Service {
+    type Item = Self;
+}
+
+impl Service {
+    pub fn new<C: Capability>(label: impl Into<String>, description: impl Into<String>) -> Self {
+        Self {
+            contract: Contract::of::<C>(),
+            label: label.into(),
+            description: description.into(),
+            preference: Preference::Default,
+            providers: Vec::new(),
+        }
+    }
+
+    fn default_id(&self) -> Option<&str> {
+        match &self.preference {
+            Preference::Default => self
+                .providers
+                .iter()
+                .find(|p| p.preferred)
+                .map(|p| p.info.id.as_str()),
+            Preference::Provider(id) => Some(id),
+            Preference::Disabled => None,
+        }
+    }
+
+    fn named(&self, id: &str) -> Result<&Provider, String> {
+        self.providers
+            .iter()
+            .find(|p| p.info.id == id)
+            .ok_or_else(|| {
+                format!(
+                    "未安装能力实现 {}/{}/{id}",
+                    self.contract.game, self.contract.id
+                )
+            })
+    }
+
+    fn resolve(&self, requested: Option<&str>) -> Result<&Provider, String> {
+        let Contract { game, id, .. } = self.contract;
+        if self.preference == Preference::Disabled {
+            return Err(format!("能力 {game}/{id} 已禁用"));
+        }
+        if self.providers.is_empty() {
+            return Err(format!("能力 {game}/{id} 未安装任何实现"));
+        }
+        let choice = requested
+            .or_else(|| self.default_id())
+            .ok_or_else(|| format!("能力 {game}/{id} 没有默认实现，请明确选择"))?;
+        self.named(choice)
+    }
+}
+
+/// Per-capability implementation ID. The registry owns the object, but never
+/// takes ownership of the document or plan passed to it by the caller.
+#[derive(Clone)]
+pub struct Provider {
+    contract: Contract,
+    info: ProviderDescriptor,
+    preferred: bool,
+    implementation: Arc<dyn Any + Send + Sync>,
+}
+
+impl Slot for Provider {
+    type Item = Self;
+}
+
+impl Provider {
+    pub fn new<C: Capability>(
+        id: impl Into<String>,
+        label: impl Into<String>,
+        description: impl Into<String>,
+        implementation: Arc<C::Provider>,
+    ) -> Self {
+        Self {
+            contract: Contract::of::<C>(),
+            info: ProviderDescriptor {
+                id: id.into(),
+                label: label.into(),
+                description: description.into(),
+            },
+            preferred: false,
+            // Any requires a sized payload even when the provider is a trait object.
+            implementation: Arc::new(implementation),
+        }
+    }
+
+    /// The host can use this implementation by default. Two preferred
+    /// implementations for one service are an assembly error. Without a
+    /// preference even a lone implementation requires explicit selection.
+    #[must_use]
+    pub fn preferred(mut self) -> Self {
+        self.preferred = true;
+        self
+    }
+
+    fn selected<C: Capability>(&self) -> Selected<'_, C> {
+        let shared = self
+            .implementation
+            .downcast_ref::<Arc<C::Provider>>()
+            .expect("Provider::new seals the implementation to its capability marker");
+        Selected {
+            provider: shared.as_ref(),
+            id: &self.info.id,
+            shared,
+        }
+    }
+}
+
+/// Resolve once per job. A hot loop can borrow the provider directly.
+pub struct Selected<'a, C: Capability> {
+    pub provider: &'a C::Provider,
+    id: &'a str,
+    shared: &'a Arc<C::Provider>,
+}
+
+impl<C: Capability> fmt::Debug for Selected<'_, C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}/{}", C::GAME, C::ID, self.id)
+    }
+}
+
+impl<'a, C: Capability> Selected<'a, C> {
+    pub fn id(&self) -> &'a str {
+        self.id
+    }
+
+    /// Move the selected implementation into a worker without retaining
+    /// the other services.
+    pub fn shared(&self) -> Arc<C::Provider> {
+        self.shared.clone()
+    }
+}
+
+fn validate(id: &str, label: &str, description: &str) -> Result<(), String> {
+    if !id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
+    {
+        return Err(format!("无效的注册 ID {id:?}"));
+    }
+    if [label, description]
+        .into_iter()
+        .any(|s| s.is_empty() || s.trim() != s || s.contains(char::is_control))
+    {
+        return Err(format!("注册项 {id:?} 需要有效的标题和说明"));
+    }
+    Ok(())
+}
+
+/// Cheap immutable snapshots. Policy changes detach only the small registry,
+/// not provider objects. No per-entity or per-column dynamic lookup is needed.
+#[derive(Clone, Default)]
+pub struct Games(Arc<Vec<Game>>);
+
+impl fmt::Debug for Games {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Games").field(&self.descriptors()).finish()
+    }
+}
+
+impl Games {
+    pub fn assemble(slots: &mut Slots<'_>) -> Result<Self, String> {
+        Self::default().extend(slots)
+    }
+
+    /// Add another set of plugins atomically, e.g. a desktop layout provider
+    /// over the services a headless application already installed.
+    pub fn extend(&self, slots: &mut Slots<'_>) -> Result<Self, String> {
+        let games = slots.take::<Game>();
+        let services = slots.take::<Service>();
+        let providers = slots.take::<Provider>();
+        if games.is_empty() && services.is_empty() && providers.is_empty() {
+            return Ok(self.clone());
+        }
+        let mut next = self.clone();
+        let entries = Arc::make_mut(&mut next.0);
+        for game in games {
+            validate(&game.id, &game.label, &game.description)?;
+            if entries.iter().any(|g| g.id == game.id) {
+                return Err(format!("重复注册游戏 {}", game.id));
+            }
+            entries.push(game);
+        }
+        for service in services {
+            let Contract { game, id, .. } = service.contract;
+            validate(id, &service.label, &service.description)?;
+            let owner = entries
+                .iter_mut()
+                .find(|g| g.id == game)
+                .ok_or_else(|| format!("能力 {game}/{id} 缺少对应的游戏"))?;
+            if owner.services.iter().any(|s| s.contract.id == id) {
+                return Err(format!("重复注册能力 {game}/{id}"));
+            }
+            owner.services.push(service);
+        }
+        for provider in providers {
+            let Contract { game, id, marker } = provider.contract;
+            let info = &provider.info;
+            validate(&info.id, &info.label, &info.description)?;
+            let (g, s) = next.locate(game, id)?;
+            let owner = &mut Arc::make_mut(&mut next.0)[g].services[s];
+            owner.contract.check(marker)?;
+            if owner.providers.iter().any(|p| p.info.id == info.id) {
+                return Err(format!("重复注册实现 {game}/{id}/{}", info.id));
+            }
+            if provider.preferred
+                && let Some(previous) = owner.providers.iter().find(|p| p.preferred)
+            {
+                return Err(format!(
+                    "能力 {game}/{id} 同时指定了默认实现 {} 和 {}",
+                    previous.info.id, info.id
+                ));
+            }
+            owner.providers.push(provider);
+        }
+        Ok(next)
+    }
+
+    fn position(&self, game: &str, capability: &str) -> Option<(usize, usize)> {
+        let g = self.0.iter().position(|g| g.id == game)?;
+        let s = self.0[g]
+            .services
+            .iter()
+            .position(|s| s.contract.id == capability)?;
+        Some((g, s))
+    }
+
+    fn locate(&self, game: &str, capability: &str) -> Result<(usize, usize), String> {
+        self.position(game, capability).ok_or_else(|| {
+            if self.0.iter().any(|g| g.id == game) {
+                format!("未注册能力 {game}/{capability}")
+            } else {
+                format!("未注册游戏 {game:?}")
+            }
+        })
+    }
+
+    fn service(&self, game: &str, capability: &str) -> Result<&Service, String> {
+        let (g, s) = self.locate(game, capability)?;
+        Ok(&self.0[g].services[s])
+    }
+
+    /// Resolve an external address without invoking any plugin code.
+    pub fn resolve(
+        &self,
+        game: &str,
+        capability: &str,
+        provider: Option<&str>,
+    ) -> Result<&str, String> {
+        Ok(&self.service(game, capability)?.resolve(provider)?.info.id)
+    }
+
+    pub fn select<C: Capability>(&self, provider: Option<&str>) -> Result<Selected<'_, C>, String> {
+        let service = self.service(C::GAME, C::ID)?;
+        service.contract.check(TypeId::of::<C>())?;
+        Ok(service.resolve(provider)?.selected())
+    }
+
+    /// Probe a genuinely optional default, e.g. an acceleration path.
+    /// Absence, explicit-only and disabled are all `None`. A mismatched SDK
+    /// is still an error. For a user-requested provider use [Self::select].
+    pub fn optional<C: Capability>(&self) -> Result<Option<Selected<'_, C>>, String> {
+        let Some((g, s)) = self.position(C::GAME, C::ID) else {
+            return Ok(None);
+        };
+        let service = &self.0[g].services[s];
+        service.contract.check(TypeId::of::<C>())?;
+        service
+            .default_id()
+            .map(|id| service.named(id).map(Provider::selected))
+            .transpose()
+    }
+
+    /// Change only this host's preference. Validate before detaching so a
+    /// rejected choice, or re-applying the same policy, preserves identity.
+    pub fn set_preference(
+        &mut self,
+        game: &str,
+        capability: &str,
+        preference: Preference,
+    ) -> Result<(), String> {
+        let (g, s) = self.locate(game, capability)?;
+        let service = &self.0[g].services[s];
+        if let Preference::Provider(id) = &preference {
+            service.named(id)?;
+        }
+        if service.preference != preference {
+            Arc::make_mut(&mut self.0)[g].services[s].preference = preference;
+        }
+        Ok(())
+    }
+
+    /// In-process identity of the installation and choices, not a persisted
+    /// revision. Matching wire IDs alone cannot establish this.
+    pub fn same_instance(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Separate discovery from invocation, in per-slot installation order.
+    pub fn descriptors(&self) -> Vec<GameDescriptor> {
+        self.0
+            .iter()
+            .map(|g| GameDescriptor {
+                id: g.id.clone(),
+                label: g.label.clone(),
+                description: g.description.clone(),
+                capabilities: g
+                    .services
+                    .iter()
+                    .map(|s| CapabilityDescriptor {
+                        id: s.contract.id.into(),
+                        label: s.label.clone(),
+                        description: s.description.clone(),
+                        default_provider: s.default_id().map(str::to_owned),
+                        disabled: s.preference == Preference::Disabled,
+                        providers: s.providers.iter().map(|p| p.info.clone()).collect(),
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+}

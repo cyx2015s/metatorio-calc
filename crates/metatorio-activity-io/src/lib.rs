@@ -3,7 +3,7 @@
 //! neither its game data nor any executable part of the adapter.
 
 use metatorio_solver::{
-    ItemIdent, LpSolver,
+    IndexKey, LpSolver,
     activities::{Program, Row},
     lp_model::ResolutionError,
 };
@@ -147,7 +147,7 @@ impl Catalog {
     /// Label native keys with (stable ID, unit). Each key is mapped once. A
     /// collision within either namespace would merge physical quantities on
     /// replay, so reject the export even when the columns happen to be equal.
-    pub fn from_program<I: ItemIdent, A: ItemIdent>(
+    pub fn from_program<I: IndexKey, A: IndexKey>(
         program: &Program<I, A>,
         model: Model,
         row: impl Fn(&I) -> (String, String),

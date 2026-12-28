@@ -5,7 +5,7 @@
 //! [Compiled] borrows the input and checks the plan's origin before joining
 //! its quantities to the project's equipment and stress networks.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU16, NonZeroU32};
 
 use ecs_app::{App, order::Node};
@@ -15,12 +15,14 @@ use metatorio_activity_io::{
     json_record, json_string_enum,
     loaders::{Loader, Loaders},
 };
+use metatorio_games::Games;
 use metatorio_solver::LpSolver;
-use metatorio_solver::activities::{Builder, Plan, Program, Row};
+use metatorio_solver::activities::{Builder, Plan, PlanValues, Program, Row};
 use metatorio_solver::control::check_cancelled;
 use metatorio_solver::lp_model::ResolutionError;
 use serde::{Deserialize, Serialize};
 
+pub mod game;
 mod geometry;
 pub use geometry::{Direction, Layout, Orientation, Port, PortRole};
 
@@ -32,15 +34,33 @@ pub const LOADER_ID: &str = "foundry";
 /// Install the same native compiler used by the standalone command. The
 /// host evaluates the borrowed program and enforces its assumptions.
 pub fn install(app: &mut App) {
+    let games = App::new()
+        .add(game::install)
+        .try_finish(Games::assemble)
+        .expect("the bundled foundry game has one equipment exporter");
+    install_with_games(app, &games);
+}
+
+/// Bind the loader and editor to one installation. A missing or disabled
+/// export service leaves the editor, preview, freeze and solve available.
+pub fn install_with_games(app: &mut App, games: &Games) {
+    let exporter = games.select::<game::Export>(None).map(|s| s.shared());
     app.provide::<Loaders>(Node::new(
         LOADER_ID,
         Loader::native(
             "黄铜混料",
             "读取原生混料工程，按热模式、供料和应力网络编译稳态近似模型。",
-            |input, evaluation| {
+            move |input, evaluation| {
                 let project = parse_project(input)?;
                 let compiled = project.compile().map_err(Failure::invalid)?;
-                evaluation.native(&compiled)
+                evaluation.native_with_export(&compiled, |plan| {
+                    Some(match &exporter {
+                        Ok(render) => compiled.export_with(plan, render.as_ref()),
+                        Err(reason) => NativeExport::Unavailable {
+                            reason: reason.clone(),
+                        },
+                    })
+                })
             },
         )
         .with_revision(&["foundry/1", "oriented-ports/1"])
@@ -309,7 +329,9 @@ pub struct Exclusion<'a> {
 }
 
 impl Machine {
-    fn exclusion(&self, recipe: &Recipe) -> Option<&'static str> {
+    /// Physical compatibility alone, independent of a manual selection,
+    /// supply availability or the network capacity required by an order.
+    pub fn exclusion(&self, recipe: &Recipe) -> Option<&'static str> {
         if !self.heat_modes.contains(&recipe.heat) {
             Some("unsupported heat mode")
         } else if self.footprint.north_inputs.len() < recipe.inputs.len()
@@ -330,6 +352,43 @@ fn valid_name(name: &str) -> bool {
     !name.trim().is_empty()
 }
 
+/// One eligible physical alternative, before choosing column coordinates.
+/// The finite program and on-demand pricing expand the same terms.
+#[derive(Clone, Copy)]
+struct Mixer<'a> {
+    project: &'a Project,
+    machine: &'a Machine,
+    crafts: f64,
+    fuel: f64,
+}
+
+impl<'a> Mixer<'a> {
+    fn terms<I>(
+        self,
+        material: impl Fn(&'a Item) -> I,
+        network: I,
+    ) -> impl Iterator<Item = (I, f64)> {
+        let recipe = &self.project.recipe;
+        let fuel = material(&self.project.fuel.item);
+        let stack = move |s: &'a Stack, sign: f64| {
+            (
+                material(&s.item),
+                sign * self.crafts * f64::from(s.count.get()),
+            )
+        };
+        let tail = [
+            stack(&recipe.output, 1.0),
+            (fuel, -self.fuel),
+            (network, self.machine.stress),
+        ];
+        recipe
+            .inputs
+            .iter()
+            .map(move |s| stack(s, -1.0))
+            .chain(tail)
+    }
+}
+
 impl Project {
     fn check_version(&self) -> Result<(), String> {
         match self.version {
@@ -340,7 +399,7 @@ impl Project {
 
     fn declare_rows(
         &self,
-        builder: &mut Builder<Resource, Activity>,
+        mut row: impl FnMut(Resource, Row) -> Result<(), String>,
     ) -> Result<BTreeSet<&str>, String> {
         self.check_version()?;
         let recipe = &self.recipe;
@@ -356,31 +415,35 @@ impl Project {
         if !self.target_per_second.is_finite() || self.target_per_second <= 0.0 {
             return Err("expected a positive finite target".into());
         }
-        let mut materials: BTreeSet<_> = recipe.inputs.iter().map(|s| &s.item).collect();
-        materials.insert(&self.fuel.item);
-        if materials.contains(&recipe.output.item) {
+        // Keep one balance per native item. Input stacks can repeat and the
+        // same item can also be a fuel, but a purchase ID must be unique.
+        let mut materials: BTreeMap<_, _> =
+            recipe.inputs.iter().map(|s| (&s.item, false)).collect();
+        materials.insert(&self.fuel.item, false);
+        if materials.insert(&recipe.output.item, false).is_some() {
             return Err("self-consuming recipes require a startup model".into());
         }
-        materials.insert(&recipe.output.item);
         for supply in &self.supplies {
             check_cancelled()?;
             if supply.item == recipe.output.item || !nonnegative(supply.cost_per_unit) {
                 return Err(format!("invalid supply for {:?}", supply.item));
             }
-            materials.insert(&supply.item);
+            if materials.insert(&supply.item, true) == Some(true) {
+                return Err(format!("duplicate supply for {:?}", supply.item));
+            }
         }
-        for item in materials.iter().copied().chain([&recipe.installed_tool]) {
+        for item in materials.keys().copied().chain([&recipe.installed_tool]) {
             if !valid_name(&item.id) || !valid_name(&item.variant) {
                 return Err("expected a nonempty item id and variant".into());
             }
         }
-        for item in materials {
+        for item in materials.into_keys() {
             let required = if item == &recipe.output.item {
                 self.target_per_second
             } else {
                 0.0
             };
-            builder.row(Resource::Material(item.clone()), Row::Equal(required))?;
+            row(Resource::Material(item.clone()), Row::Equal(required))?;
         }
         let mut networks = BTreeSet::new();
         for network in &self.networks {
@@ -388,8 +451,10 @@ impl Project {
             if !valid_name(&network.id) || !nonnegative(network.capacity) {
                 return Err(format!("invalid stress network {:?}", network.id));
             }
-            networks.insert(network.id.as_str());
-            builder.row(
+            if !networks.insert(network.id.as_str()) {
+                return Err(format!("duplicate stress network {:?}", network.id));
+            }
+            row(
                 Resource::Stress(network.id.clone()),
                 Row::AtMost(network.capacity),
             )?;
@@ -397,11 +462,11 @@ impl Project {
         Ok(networks)
     }
 
-    /// Freeze eligible machines and explicit supplies into one activity program.
-    pub fn compile(&self) -> Result<Compiled<'_>, String> {
-        check_cancelled()?;
-        let mut builder = Builder::new();
-        let networks = self.declare_rows(&mut builder)?;
+    fn mixers<'a>(
+        &'a self,
+        networks: &BTreeSet<&str>,
+        mut emit: impl FnMut(Mixer<'a>) -> Result<(), String>,
+    ) -> Result<Vec<Exclusion<'a>>, String> {
         let recipe = &self.recipe;
         let selected = self.selected_machine.as_ref();
         let mut excluded = Vec::new();
@@ -441,18 +506,12 @@ impl Project {
                 });
                 continue;
             }
-            let rate = |stack: &Stack, sign: f64| {
-                (
-                    Resource::Material(stack.item.clone()),
-                    sign * crafts * f64::from(stack.count.get()),
-                )
-            };
-            let terms = recipe.inputs.iter().map(|s| rate(s, -1.0)).chain([
-                rate(&recipe.output, 1.0),
-                (Resource::Material(self.fuel.item.clone()), -fuel),
-                (Resource::Stress(machine.network.clone()), machine.stress),
-            ]);
-            builder.activity(Activity::Mix(id.clone()), machine.cost, terms)?;
+            emit(Mixer {
+                project: self,
+                machine,
+                crafts,
+                fuel,
+            })?;
         }
         if let Some(id) = selected
             && !ids.contains(id)
@@ -462,6 +521,22 @@ impl Project {
         if excluded.len() == self.machines.len() {
             return Err("no eligible machine for the requested heat and ports".into());
         }
+        Ok(excluded)
+    }
+
+    /// Freeze eligible machines and explicit supplies into one activity program.
+    pub fn compile(&self) -> Result<Compiled<'_>, String> {
+        check_cancelled()?;
+        let mut builder = Builder::new();
+        let networks = self.declare_rows(|key, bound| builder.row(key, bound))?;
+        let excluded = self.mixers(&networks, |mix| {
+            let machine = mix.machine;
+            let terms = mix.terms(
+                |item| Resource::Material(item.clone()),
+                Resource::Stress(machine.network.clone()),
+            );
+            builder.activity(Activity::Mix(machine.id.clone()), machine.cost, terms)
+        })?;
         for supply in &self.supplies {
             check_cancelled()?;
             builder.activity(
@@ -574,59 +649,12 @@ impl NativeProgram for Compiled<'_> {
         solver: LpSolver,
         cg: bool,
     ) -> Option<NativeExport> {
-        if !self.program.owns_plan(plan) {
-            return Some(NativeExport::Unavailable {
-                reason: "方案来自另一份编译结果，请用当前混料工程重新求解".into(),
-            });
-        }
         if plan.solver != solver || plan.column_generation != cg {
             return Some(NativeExport::Unavailable {
                 reason: "导出的求解器或求解方式与实际方案不符".into(),
             });
         }
-        let report = self.report(plan, solver, cg);
-        let tool = &report.recipe.installed_tool;
-        let mut details = vec![format!(
-            "每台混料机初装 1 件 {}（{}）。按连续负荷计算，未验证整机部署或启动库存。",
-            tool.id, tool.variant,
-        )];
-        for eq in &report.equipment {
-            let machine = &eq.machine;
-            let footprint = &machine.footprint;
-            if let Some(layout) = &eq.layout {
-                details.push(format!(
-                    "{} · {} 台等效负荷 · {} {} × {} 格 · {} 入 {} 出 · 网络 {}",
-                    machine.id,
-                    eq.equivalents,
-                    layout.orientation.label(),
-                    layout.width,
-                    layout.height,
-                    footprint.north_inputs.len(),
-                    footprint.south_outputs.len(),
-                    machine.network
-                ));
-                continue;
-            }
-            details.push(format!(
-                "{} · {} 台等效负荷 · {} × {} 格 · {} 个端口 · 网络 {}",
-                machine.id,
-                eq.equivalents,
-                footprint.width,
-                footprint.height,
-                eq.exterior_tiles.len(),
-                machine.network
-            ));
-        }
-        for load in &report.stress {
-            details.push(format!(
-                "{} · 已用 {} / {} SU",
-                load.network.id, load.used, load.network.capacity
-            ));
-        }
-        for excluded in &report.excluded {
-            details.push(format!("未选入 {} · {}", excluded.machine, excluded.reason));
-        }
-        Some(NativeExport::json("混料设备与端口清单", details, &report))
+        Some(self.export_with(plan, &game::equipment))
     }
 }
 
@@ -673,23 +701,26 @@ impl<'a> Compiled<'a> {
     }
 
     pub fn solve(&self, solver: LpSolver) -> Result<Report<'a>, ResolutionError> {
-        Ok(self.report(&self.program.solve(solver)?, solver, false))
+        let plan = self.program.solve(solver)?;
+        Ok(self.project.report(&plan, &self.excluded))
     }
 
     pub fn solve_generated(&self) -> Result<Report<'a>, ResolutionError> {
-        Ok(self.report(&self.program.solve_generated()?, LpSolver::Highs, true))
+        let plan = self.program.solve_generated()?;
+        Ok(self.project.report(&plan, &self.excluded))
     }
+}
 
-    fn report(
-        &self,
-        plan: &Plan<Resource, Activity>,
-        solver: LpSolver,
-        column_generation: bool,
+impl Project {
+    fn report<'a>(
+        &'a self,
+        plan: &PlanValues<Resource, Activity>,
+        excluded: &[Exclusion<'a>],
     ) -> Report<'a> {
         let mut equipment = Vec::new();
-        for machine in &self.project.machines {
+        for machine in &self.machines {
             if let Some(&equivalents) = plan.amounts.get(&Activity::Mix(machine.id.clone())) {
-                let (exterior_tiles, layout) = machine.footprint.resolve(&self.project.recipe);
+                let (exterior_tiles, layout) = machine.footprint.resolve(&self.recipe);
                 equipment.push(Equipment {
                     machine,
                     equivalents,
@@ -699,13 +730,12 @@ impl<'a> Compiled<'a> {
             }
         }
         let mut imports = Vec::new();
-        for supply in &self.project.supplies {
+        for supply in &self.supplies {
             if let Some(&per_second) = plan.amounts.get(&Activity::Import(supply.item.clone())) {
                 imports.push(Import { supply, per_second });
             }
         }
         let stress = self
-            .project
             .networks
             .iter()
             .map(|network| Load {
@@ -714,14 +744,14 @@ impl<'a> Compiled<'a> {
             })
             .collect();
         Report {
-            version: self.project.version,
-            ticks_per_second: self.project.ticks_per_second,
-            recipe: &self.project.recipe,
-            fuel: &self.project.fuel,
-            selected_machine: self.project.selected_machine.as_deref(),
-            target_per_second: self.project.target_per_second,
-            solver,
-            column_generation,
+            version: self.version,
+            ticks_per_second: self.ticks_per_second,
+            recipe: &self.recipe,
+            fuel: &self.fuel,
+            selected_machine: self.selected_machine.as_deref(),
+            target_per_second: self.target_per_second,
+            solver: plan.solver,
+            column_generation: plan.column_generation,
             submitted: plan.submitted,
             pricing_passes: plan.pricing_passes,
             cost: plan.cost,
@@ -729,7 +759,7 @@ impl<'a> Compiled<'a> {
             equipment,
             imports,
             stress,
-            excluded: self.excluded.clone(),
+            excluded: excluded.to_vec(),
         }
     }
 }

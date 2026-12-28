@@ -2,7 +2,7 @@
 //! Feed the sparse program in the same order as the preview. No expansion
 //! into a second catalog or serialization of the terms is needed to solve.
 use crate::{Failure, Model, Row, check_cancelled};
-use metatorio_solver::{ItemIdent, activities::Program};
+use metatorio_solver::{IndexKey, activities::Program};
 use xxhash_rust::xxh3::Xxh3;
 
 pub(super) struct Revision<'a> {
@@ -33,7 +33,7 @@ impl<'a> Revision<'a> {
         self.bytes(unit.as_ref().as_bytes());
     }
 
-    pub fn verify<'p, I: ItemIdent, A: ItemIdent, S: AsRef<str>>(
+    pub fn verify<'p, I: IndexKey, A: IndexKey, S: AsRef<str>>(
         mut self,
         program: &'p Program<I, A>,
         row: impl Fn(usize, &'p I) -> (S, S),

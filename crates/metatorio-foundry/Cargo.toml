@@ -15,6 +15,7 @@ soplex = ["metatorio-solver/soplex"]
 
 [dependencies]
 ecs-app.workspace = true
+metatorio-games.workspace = true
 metatorio-solver = { path = "../metatorio-solver", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true

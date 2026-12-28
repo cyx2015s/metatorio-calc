@@ -8,7 +8,7 @@ use crate::{
     Usage, check_cancelled, identity,
 };
 use metatorio_solver::{
-    ItemIdent, LpSolver,
+    IndexKey, LpSolver,
     activities::{Builder, Plan, Program},
 };
 use serde::Serialize;
@@ -53,8 +53,8 @@ impl NativeExport {
 /// Labels must be deterministic. A preview reads each key once. Solving can
 /// request it again to avoid keeping display strings for unused activities.
 pub trait NativeProgram {
-    type Resource: ItemIdent;
-    type Activity: ItemIdent;
+    type Resource: IndexKey;
+    type Activity: IndexKey;
 
     fn program(&self) -> &Program<Self::Resource, Self::Activity>;
     fn model(&self) -> Model;
@@ -196,7 +196,22 @@ pub struct NativeRequest<'a>(Evaluation<'a>);
 
 impl<'a> NativeRequest<'a> {
     pub fn native<N: NativeProgram>(self, source: &N) -> Result<Evaluated<'a>, Failure> {
-        self.run(source.model(), |target, export, digest| {
+        self.native_with_export(source, |plan| {
+            source.export(plan, plan.solver, plan.column_generation)
+        })
+    }
+
+    /// A game may select a separate exporter for this request. It borrows
+    /// the original typed solution while the compiler and native source
+    /// are still alive. No callback runs on preview, freeze, declined
+    /// assumptions, stale input, failed solves or a solve without export.
+    pub fn native_with_export<N: NativeProgram>(
+        self,
+        source: &N,
+        export_plan: impl FnOnce(&Plan<N::Resource, N::Activity>) -> Option<NativeExport>,
+    ) -> Result<Evaluated<'a>, Failure> {
+        let export_plan = self.on_export(export_plan);
+        self.run(source.model(), |target, digest| {
             let Target::Report(mode) = target else {
                 let (version, data) = Data::native(source, digest)?;
                 return Ok((version, Output::Compiled(Box::new(data))));
@@ -215,13 +230,7 @@ impl<'a> NativeRequest<'a> {
             let revision = digest.verify(program, rows, activities)?;
             let hasher = RandomState::new();
             check_activity_ids(program, |k| source.activity(k), |id| hasher.hash_one(id))?;
-            let outcome = solve(program, mode, rows, activities, |plan, solver, cg| {
-                if export {
-                    source.export(plan, solver, cg)
-                } else {
-                    None
-                }
-            })?;
+            let outcome = solve(program, mode, rows, activities, export_plan)?;
             Ok((revision, Output::Report(outcome)))
         })
     }
@@ -245,12 +254,8 @@ impl<'a> NativeRequest<'a> {
             mut activities,
         } = catalog;
         check_version(version)?;
-        // An exporter can own a script VM or a large parsed document.
-        // Release it before allocating the program on non-export paths.
-        let export_plan = (self.0.export
-            && !matches!(self.0.target, Target::Report(Mode::Preview)))
-        .then_some(export_plan);
-        self.run(model, |target, _, digest| {
+        let export_plan = self.on_export(export_plan);
+        self.run(model, |target, digest| {
             let (program, revision) = compile(&rows, &mut activities, digest)?;
             let Target::Report(mode) = target else {
                 let data = Data::catalog(program, rows, activities);
@@ -275,17 +280,26 @@ impl<'a> NativeRequest<'a> {
                     std::mem::take(&mut activities[i].unit),
                 )
             };
-            let outcome = solve(&program, mode, row, activity, |plan, _, _| {
-                export_plan.and_then(|render| render(plan))
-            })?;
+            let outcome = solve(&program, mode, row, activity, export_plan)?;
             Ok((revision, Output::Report(outcome)))
         })
+    }
+
+    // Release captured input or a script VM before allocating the program
+    // on paths where the caller did not request a solution export.
+    fn on_export<E>(&self, render: E) -> Option<E> {
+        (self.0.export
+            && !matches!(
+                self.0.target,
+                Target::Compile | Target::Report(Mode::Preview)
+            ))
+        .then_some(render)
     }
 
     fn run(
         self,
         model: Model,
-        work: impl FnOnce(Target<'a>, bool, Revision<'a>) -> Result<(String, Output), Failure>,
+        work: impl FnOnce(Target<'a>, Revision<'a>) -> Result<(String, Output), Failure>,
     ) -> Result<Evaluated<'a>, Failure> {
         check_cancelled()?;
         let result = (|| {
@@ -295,7 +309,7 @@ impl<'a> NativeRequest<'a> {
                 !matches!(self.0.target, Target::Report(Mode::Preview)),
             )?;
             let digest = Revision::new(&model, self.0.expected)?;
-            work(self.0.target, self.0.export, digest)
+            work(self.0.target, digest)
         })();
         check_cancelled()?;
         match result {
@@ -386,7 +400,7 @@ fn compile(
     Ok((program, revision))
 }
 
-fn verify_labels<I: ItemIdent, A: ItemIdent>(
+fn verify_labels<I: IndexKey, A: IndexKey>(
     program: &Program<I, A>,
     rows: &[Constraint],
     activities: &[Activity],
@@ -404,7 +418,7 @@ fn verify_labels<I: ItemIdent, A: ItemIdent>(
 // Keep a fingerprint and a borrowed key per column, no per-term labels.
 // Only a hash collision requires regenerating a label and keeping the extra
 // strings. The catalog path already validates its string keys in Builder.
-fn check_activity_ids<I: ItemIdent, A: ItemIdent>(
+fn check_activity_ids<I: IndexKey, A: IndexKey>(
     program: &Program<I, A>,
     label: impl Fn(&A) -> (String, String),
     fingerprint: impl Fn(&str) -> u64,
@@ -464,7 +478,7 @@ fn distinct<'a>(
     Ok(())
 }
 
-fn constraints<I: ItemIdent, A: ItemIdent>(
+fn constraints<I: IndexKey, A: IndexKey>(
     program: &Program<I, A>,
     mut name: impl FnMut(usize, &I) -> (String, String),
 ) -> Result<Vec<Constraint>, Failure> {
@@ -483,7 +497,7 @@ fn constraints<I: ItemIdent, A: ItemIdent>(
     Ok(rows)
 }
 
-fn catalog_labels<I: ItemIdent, A: ItemIdent>(
+fn catalog_labels<I: IndexKey, A: IndexKey>(
     program: &Program<I, A>,
     row: impl FnMut(usize, &I) -> (String, String),
     mut activity: impl FnMut(usize, &A) -> (String, String),
@@ -511,7 +525,7 @@ fn catalog_labels<I: ItemIdent, A: ItemIdent>(
 
 /// Only a preview or an explicit exchange-file export needs to expand every
 /// coefficient to a string key. Solving a native program skips this path.
-fn fill_terms<I: ItemIdent, A: ItemIdent>(
+fn fill_terms<I: IndexKey, A: IndexKey>(
     program: &Program<I, A>,
     rows: &[Constraint],
     activities: &mut [Activity],
@@ -532,7 +546,7 @@ fn fill_terms<I: ItemIdent, A: ItemIdent>(
     Ok(())
 }
 
-pub(super) fn catalog_parts<I: ItemIdent, A: ItemIdent>(
+pub(super) fn catalog_parts<I: IndexKey, A: IndexKey>(
     program: &Program<I, A>,
     row: impl FnMut(usize, &I) -> (String, String),
     activity: impl FnMut(usize, &A) -> (String, String),
@@ -542,7 +556,7 @@ pub(super) fn catalog_parts<I: ItemIdent, A: ItemIdent>(
     Ok((rows, activities))
 }
 
-fn preview<I: ItemIdent, A: ItemIdent>(
+fn preview<I: IndexKey, A: IndexKey>(
     program: &Program<I, A>,
     rows: Vec<Constraint>,
     mut activities: Vec<Activity>,
@@ -560,12 +574,12 @@ fn preview<I: ItemIdent, A: ItemIdent>(
     })
 }
 
-fn solve<I: ItemIdent, A: ItemIdent>(
+fn solve<I: IndexKey, A: IndexKey>(
     program: &Program<I, A>,
     mode: Mode<'_>,
     row: impl FnMut(usize, &I) -> (String, String),
     mut activity: impl FnMut(usize, &A) -> (String, String),
-    export: impl FnOnce(&Plan<I, A>, LpSolver, bool) -> Option<NativeExport>,
+    export: Option<impl FnOnce(&Plan<I, A>) -> Option<NativeExport>>,
 ) -> Result<Outcome, Failure> {
     let (solver, cg) = match mode {
         Mode::Preview => unreachable!("handled before solving"),
@@ -647,6 +661,6 @@ fn solve<I: ItemIdent, A: ItemIdent>(
         pricing_passes: plan.pricing_passes,
         rows: balances,
         activities: used,
-        export: export(&plan, solver, cg),
+        export: export.and_then(|render| render(&plan)),
     })
 }

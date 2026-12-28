@@ -1,6 +1,8 @@
 # 原生黄铜混料示例
 
-这个示例用自己的数据、合法性规则和设备清单求解一条配方在多台设备上的稳态分配。它可独立运行，也能将加载器与参数编辑器注册到宿主。它依赖求解器、活动目录读写库、`ecs-app`、Serde 和 JSON，不需要 Factorio 原型。尚未接入 Minecraft 游戏。
+这个示例用自己的数据、合法性规则和设备清单求解一条配方在多台设备上的稳态分配。它可独立运行，也能将加载器与参数编辑器注册到宿主。它依赖求解器、活动目录读写库、`metatorio-games`、`ecs-app`、Serde 和 JSON，不需要 Factorio 原型。尚未接入 Minecraft 游戏。
+
+要在独立应用里安装第三方设备推荐、替换导出器或选择 HiGHS 按需定价实现，见[注册游戏与可替换的算法](../../docs/Metatorio-2.0-Games.md) 和 [workshop](examples/workshop/main.rs)。原有 `generated` 命令保留完整目录用于重放。
 
 ## 运行
 

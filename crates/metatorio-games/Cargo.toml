@@ -1,0 +1,14 @@
+[package]
+name = "metatorio-games"
+version = "0.1.0"
+edition = "2024"
+description = "Typed, host-owned game capabilities and provider selection for Metatorio"
+license = "MIT"
+
+[features]
+specta = ["dep:specta"]
+
+[dependencies]
+ecs-app.workspace = true
+serde = { version = "1", features = ["derive"] }
+specta = { workspace = true, optional = true }
