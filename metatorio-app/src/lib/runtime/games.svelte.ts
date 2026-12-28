@@ -10,6 +10,10 @@ export async function discoverGames() {
   installed = await gameCapabilities();
 }
 
+export function nativeGames() {
+  return installed.filter(game => !!game.document);
+}
+
 export function factorioCapability(id: string) {
   return installed.find(game => game.id === "factorio")
     ?.capabilities.find(capability => capability.id === id);

@@ -14,7 +14,11 @@ use std::{
 };
 
 pub mod exchange;
+mod game_document;
 pub mod offline;
+pub use game_document::{
+    Companion, GameDocumentTicket, close_game_document, open_game_document, query_game_document,
+};
 mod quotes;
 pub use quotes::recipe_quote_window;
 pub(crate) use quotes::{PriceMode, Read as QuoteRead, read_quotes};
@@ -22,6 +26,7 @@ pub(crate) use quotes::{PriceMode, Read as QuoteRead, read_quotes};
 #[derive(Default)]
 pub(super) struct AnalysisJobs {
     active: HashMap<String, CancellationToken>,
+    game: Option<game_document::OpenGame>,
     previews: VecDeque<(String, Arc<AnalysisRun>)>,
     quotes: VecDeque<(String, Arc<quotes::Book>)>,
 }
@@ -37,6 +42,9 @@ impl Drop for Running<'_> {
         self.token.cancel();
         if let Ok(mut jobs) = self.state.analyses.lock() {
             jobs.active.remove(self.id);
+            if matches!(&jobs.game, Some(game_document::OpenGame::Opening(id)) if id == self.id) {
+                jobs.game = None;
+            }
         }
     }
 }
@@ -289,15 +297,23 @@ async fn run_read_task<T: Send + 'static, E: std::fmt::Display + Send + 'static>
     run_id: &str,
     task: impl FnOnce() -> Result<T, E> + Send + 'static,
 ) -> Result<T, String> {
-    let running = Running::begin(state, run_id)?;
-    let token = running.token.clone();
-    let result = tokio::task::spawn_blocking(move || token.scope(task))
-        .await
-        .map_err(|e| format!("模型分析线程异常：{e}"))?;
-    if running.token.is_cancelled() {
-        return Err("模型分析已取消".into());
+    Running::begin(state, run_id)?.compute(task).await
+}
+
+impl Running<'_> {
+    async fn compute<T: Send + 'static, E: std::fmt::Display + Send + 'static>(
+        &self,
+        task: impl FnOnce() -> Result<T, E> + Send + 'static,
+    ) -> Result<T, String> {
+        let token = self.token.clone();
+        let result = tokio::task::spawn_blocking(move || token.scope(task))
+            .await
+            .map_err(|e| format!("模型分析线程异常：{e}"))?;
+        if self.token.is_cancelled() {
+            return Err("模型分析已取消".into());
+        }
+        result.map_err(|e| e.to_string())
     }
-    result.map_err(|e| e.to_string())
 }
 
 fn evaluate(

@@ -247,11 +247,67 @@ fn game_capabilities(
 
 #[tauri::command]
 #[specta::specta]
-async fn evaluate_game(
+async fn open_game_document(
     host: HostState<'_>,
-    run: metatorio_shell::app::GameRun,
-) -> Result<metatorio_shell::games::Reply, String> {
-    metatorio_shell::app::evaluate_game(host.state(), run).await
+    run_id: String,
+    game: String,
+    document: String,
+    selection: String,
+) -> Result<Option<metatorio_shell::app::GameDocumentTicket>, String> {
+    let app = host.app.clone();
+    metatorio_shell::app::open_game_document(
+        host.state(),
+        run_id,
+        game,
+        document,
+        selection,
+        move |label| {
+            let Some(picked) = app
+                .dialog()
+                .file()
+                .set_title(format!("选择 {label}"))
+                .blocking_pick_file()
+            else {
+                return Ok(None);
+            };
+            let path = picked.into_path().map_err(|e| e.to_string())?;
+            let name = path
+                .file_name()
+                .ok_or("无效的文件名")?
+                .to_string_lossy()
+                .into_owned();
+            let bytes = std::fs::read(path).map_err(|e| format!("读取 {name} 失败：{e}"))?;
+            Ok(Some(metatorio_shell::app::Companion { name, bytes }))
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn close_game_document(host: HostState<'_>, session: String) -> Result<(), String> {
+    metatorio_shell::app::close_game_document(host.state(), &session)
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn query_game_document(
+    host: HostState<'_>,
+    run_id: String,
+    session: String,
+    capability: Option<String>,
+    provider: Option<String>,
+    input: String,
+) -> Result<String, String> {
+    metatorio_shell::app::query_game_document(
+        host.state(),
+        run_id,
+        session,
+        capability,
+        provider,
+        input,
+    )
+    .await
 }
 
 #[tauri::command]

@@ -4,6 +4,7 @@
   import { getVersion } from "@tauri-apps/api/app";
   import { check as updaterCheck } from "@tauri-apps/plugin-updater";
   import { relaunch } from "@tauri-apps/plugin-process";
+  import { nativeGames } from "$lib/runtime/games.svelte";
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import type {
     ContextInfo,
@@ -30,6 +31,7 @@
     onOpenLoadGame,
     onOpenFontSettings,
     onOpenActivityCatalog,
+    onGameTools,
     onMilestones,
     onNewProject,
     onNewFactory,
@@ -57,6 +59,7 @@
     onOpenLoadGame: () => void;
     onOpenFontSettings: () => void;
     onOpenActivityCatalog: () => void;
+    onGameTools: () => void;
     onMilestones: () => void;
     onNewProject: () => void;
     onNewFactory: () => void;
@@ -260,6 +263,11 @@
           title="从 JSON 预览和求解独立模型，不修改项目"
           onclick={() => { projectMenuOpen = false; onOpenActivityCatalog(); }}
         >外部生产模型…</button>
+        {#if nativeGames().length}
+          <button title="打开独立游戏文档，运行求解或其他扩展功能"
+            onclick={() => { projectMenuOpen = false; onGameTools(); }}
+          >游戏工具…</button>
+        {/if}
         {#if project}
           {@const currentProject = project}
           <div class="menu-sep"></div>

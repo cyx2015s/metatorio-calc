@@ -28,6 +28,7 @@
   import FactoryTargetsPanel from "$lib/ui/FactoryTargetsPanel.svelte";
   import AnalysisModal from "$lib/ui/analysis/AnalysisModal.svelte";
   import MachineReviewDialog, { type ReviewOwner } from "$lib/ui/MachineReviewDialog.svelte";
+  import GameTools from "$lib/ui/analysis/GameTools.svelte";
   import ActivityCatalog from "$lib/ui/analysis/ActivityCatalog.svelte";
   import BlueprintModal from "$lib/ui/BlueprintModal.svelte";
   import SolvePanel, { phaseLabels, type SolvePhase } from "$lib/ui/SolvePanel.svelte";
@@ -387,6 +388,7 @@
     reviewOwner = { project: project.id, target, label: `${project.name} / ${kind} · ${selected.name}` };
   }
   let activityCatalogOpen = $state(false);
+  let gameToolsOpen = $state(false);
   let activeClusterZone = $state<ActiveClusterZone | null>(null);
 
   const solve = $derived(universe ? runtime.universeSolve : runtime.solve);
@@ -1090,6 +1092,7 @@
         blueprintOpen ||
         analysisOpen !== null ||
         reviewOwner ||
+        gameToolsOpen ||
         activityCatalogOpen ||
         selector ||
         flowSelector ||
@@ -1128,7 +1131,7 @@
     const key = event.key.toLowerCase();
 
     // Never send project shortcuts behind an independent file or a pending review.
-    if (activityCatalogOpen || reviewOwner || confirmState) {
+    if (gameToolsOpen || activityCatalogOpen || reviewOwner || confirmState) {
       const history = (reviewOwner || confirmState) && (key === "y" || key === "z");
       if (mod && (key === "s" || key === "k" || history)) event.preventDefault();
       return;
@@ -1254,6 +1257,7 @@
     onOpenLoadGame={() => (loadGameOpen = true)}
     onOpenFontSettings={() => (fontSettingsOpen = true)}
     onOpenActivityCatalog={() => (activityCatalogOpen = true)}
+    onGameTools={() => (gameToolsOpen = true)}
     onNewProject={() => (newProjectOpen = true)}
     onNewFactory={() => promptNewFactory("factory")}
     onNewUniverse={() => promptNewFactory("universe")}
@@ -1757,6 +1761,10 @@
   factoryName={runtime.selectedFactory?.name ?? ""}
   timeScale={project?.settings.time_scale ?? "seconds"}
 />
+
+{#if gameToolsOpen}
+  <GameTools close={() => (gameToolsOpen = false)} />
+{/if}
 
 {#if activityCatalogOpen}
   <ActivityCatalog close={() => (activityCatalogOpen = false)} />

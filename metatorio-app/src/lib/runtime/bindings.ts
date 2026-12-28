@@ -30,7 +30,9 @@ export const commands = {
 	dispatch: (message: AppMessage_Deserialize, expected: DispatchGuard | null) => __TAURI_INVOKE<DispatchResult_Serialize>("dispatch", { message, expected }),
 	parseLinearIndicator: (json: string) => __TAURI_INVOKE<LinearIndicator_Serialize>("parse_linear_indicator", { json }),
 	gameCapabilities: () => __TAURI_INVOKE<GameDescriptor_Serialize[]>("game_capabilities"),
-	evaluateGame: (run: GameRun_Deserialize) => __TAURI_INVOKE<Reply_Serialize>("evaluate_game", { run }),
+	openGameDocument: (runId: string, game: string, document: string, selection: string) => __TAURI_INVOKE<GameDocumentTicket_Serialize | null>("open_game_document", { runId, game, document, selection }),
+	queryGameDocument: (runId: string, session: string, capability: string | null, provider: string | null, input: string) => __TAURI_INVOKE<string>("query_game_document", { runId, session, capability, provider, input }),
+	closeGameDocument: (session: string) => __TAURI_INVOKE<null>("close_game_document", { session }),
 	activityLoaders: () => __TAURI_INVOKE<LoaderDescriptor_Serialize[]>("activity_loaders"),
 	configureActivity: (runId: string, loader: string, json: string, changes: ActivityChange[]) => __TAURI_INVOKE<ActivityConfiguration_Serialize>("configure_activity", { runId, loader, json, changes }),
 	evaluateActivityCatalog: (runId: string, json: string, request: ActivityRequest_Deserialize, loader: string, expectedRevision: string | null) => __TAURI_INVOKE<ActivityReport_Serialize>("evaluate_activity_catalog", { runId, json, request, loader, expectedRevision }),
@@ -2895,38 +2897,16 @@ export type GameDescriptor_Serialize = {
 	capabilities: CapabilityDescriptor_Serialize[],
 };
 
-/**
- *  Read-only, inline input. An IPC or MCP caller cannot provide a file path
- *  or select an installed project to mutate through this command.
- */
-export type GameRun = GameRun_Serialize | GameRun_Deserialize;
+export type GameDocumentTicket = GameDocumentTicket_Serialize | GameDocumentTicket_Deserialize;
 
-/**
- *  Read-only, inline input. An IPC or MCP caller cannot provide a file path
- *  or select an installed project to mutate through this command.
- */
-export type GameRun_Deserialize = {
-	/**  Shared cancellation key, unique among running analyses. */
-	run_id: string,
-	request: Request_Deserialize,
-	/**  Native text, not a JSON object decoded by the host. */
-	document: string,
-	/**  Optional companion file, supplied as inline UTF-8 text. */
-	data?: string | null,
+export type GameDocumentTicket_Deserialize = {
+	session: string,
+	data_name?: string | null,
 };
 
-/**
- *  Read-only, inline input. An IPC or MCP caller cannot provide a file path
- *  or select an installed project to mutate through this command.
- */
-export type GameRun_Serialize = {
-	/**  Shared cancellation key, unique among running analyses. */
-	run_id: string,
-	request: Request_Serialize,
-	/**  Native text, not a JSON object decoded by the host. */
-	document: string,
-	/**  Optional companion file, supplied as inline UTF-8 text. */
-	data: string | null,
+export type GameDocumentTicket_Serialize = {
+	session: string,
+	data_name: string | null,
 };
 
 /**  发电机组件。 */
@@ -5038,62 +5018,6 @@ export type RecipeProductivity_Serialize = {
 };
 
 export type RecipeStatus = "used" | "marginal" | "loss" | "unpriced" | "numerical" | "opportunity" | "missing-price";
-
-export type Reply = Reply_Serialize | Reply_Deserialize;
-
-export type Reply_Deserialize = {
-	game: string,
-	/**  Absent for a basic solve. */
-	capability?: string | null,
-	provider?: string | null,
-	result: Value,
-};
-
-export type Reply_Serialize = {
-	game: string,
-	/**  Absent for a basic solve. */
-	capability: string | null,
-	provider: string | null,
-	result: Value,
-};
-
-/**
- *  Arguments and selection travel as JSON *text*. This preserves exact
- *  numbers and duplicate-key errors across JavaScript and MCP boundaries.
- */
-export type Request = Request_Serialize | Request_Deserialize;
-
-/**
- *  Arguments and selection travel as JSON *text*. This preserves exact
- *  numbers and duplicate-key errors across JavaScript and MCP boundaries.
- */
-export type Request_Deserialize = {
-	game: string,
-	/**  JSON matching the game's selection_schema. Default {}. */
-	selection?: string | null,
-	/**  Omit for basic LP. Only services with an input_schema are callable. */
-	capability?: string | null,
-	/**  Explicit provider ID, otherwise the host's default. */
-	provider?: string | null,
-	/**  JSON matching solve_schema or the selected operation's input_schema. */
-	input?: string | null,
-};
-
-/**
- *  Arguments and selection travel as JSON *text*. This preserves exact
- *  numbers and duplicate-key errors across JavaScript and MCP boundaries.
- */
-export type Request_Serialize = {
-	game: string,
-	/**  JSON matching the game's selection_schema. Default {}. */
-	selection: string | null,
-	/**  Omit for basic LP. Only services with an input_schema are callable. */
-	capability: string | null,
-	/**  Explicit provider ID, otherwise the host's default. */
-	provider: string | null,
-	/**  JSON matching solve_schema or the selected operation's input_schema. */
-	input: string | null,
-};
 
 export type ResearchCalculation = ResearchCalculation_Serialize | ResearchCalculation_Deserialize;
 
