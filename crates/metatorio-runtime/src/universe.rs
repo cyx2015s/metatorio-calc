@@ -12,7 +12,7 @@ mod sites;
 pub(crate) use inputs::UniverseInputs;
 pub use sites::SourceSites;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use metatorio_core::{
     Context, DualVar, Flow, IdWithQuality, LocatedDualVar, LocatedMechanic, Location, Mechanic,
@@ -133,59 +133,6 @@ pub(crate) fn space_source_flows(store: &PrototypeStore) -> Flow {
 
 pub(crate) fn planet_source_flows(store: &PrototypeStore, planet: &str) -> Flow {
     crate::planet::implicit_source_flows(store, planet, None)
-}
-
-fn add_located_conversion_flows(
-    flows: &mut metatorio_core::AIndexMap<UniverseVarId, (SolverFlow<LocatedDualVar>, f64)>,
-    locations: &BTreeSet<Location>,
-    target: &SolverFlow<LocatedDualVar>,
-    sources: &SolverFlow<LocatedDualVar>,
-    store: &PrototypeStore,
-    next_id: &mut u64,
-) {
-    for location in locations {
-        let mut local_flows: metatorio_core::AIndexMap<crate::solve::ExpandedVarId, (Flow, f64)> =
-            metatorio_core::AIndexMap::default();
-        let mut synthetic = 0u64;
-        for (_, (flow, cost)) in flows.iter() {
-            let mut local = Flow::default();
-            for (located, value) in flow {
-                if &located.location == location {
-                    *local.entry(located.flow.clone()).or_insert(0.0) += *value;
-                }
-            }
-            if !local.is_empty() {
-                local_flows.insert(
-                    crate::solve::ExpandedVarId::Mechanic(MechanicId(synthetic)),
-                    (local, *cost),
-                );
-                synthetic += 1;
-            }
-        }
-        let local_target: Flow = target
-            .iter()
-            .filter(|(flow, _)| &flow.location == location)
-            .map(|(flow, value)| (flow.flow.clone(), *value))
-            .collect();
-        let local_sources: Flow = sources
-            .iter()
-            .filter(|(flow, _)| &flow.location == location)
-            .map(|(flow, value)| (flow.flow.clone(), *value))
-            .collect();
-        let before = local_flows.len();
-        crate::solve::add_conversion_flows(&mut local_flows, store, &local_target, &local_sources);
-        let aux: Vec<Flow> = local_flows
-            .iter()
-            .skip(before)
-            .filter(|(id, _)| matches!(id, crate::solve::ExpandedVarId::Conversion(_)))
-            .map(|(_, (flow, _))| flow.clone())
-            .collect();
-        for flow in aux {
-            let id = UniverseVarId(*next_id);
-            *next_id += 1;
-            flows.insert(id, (locate_flow(location, flow), 0.0));
-        }
-    }
 }
 
 /// 只读预览与 LP 求解复用完全相同的逐机制展开实现。
@@ -580,14 +527,11 @@ pub(crate) fn build_universe_problem<'a>(
     )
     .map_err(|e| e.to_string())?;
 
-    add_located_conversion_flows(
-        &mut flows,
-        &locations,
-        &targets.conversions,
-        &sources,
-        store,
-        &mut next_id,
-    );
+    crate::solve::conversion::append(&mut flows, store, &targets.conversions, &sources, || {
+        let id = UniverseVarId(next_id);
+        next_id += 1;
+        id
+    });
 
     let mut problem = BalanceModel::new_simple(targets.direct, flows);
     problem.target.extend(targets.expressions);

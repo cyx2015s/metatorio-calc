@@ -4,6 +4,7 @@
 use super::*;
 use crate::analysis::Indicator;
 use metatorio_core::{Accessibility, Accessible};
+use std::collections::BTreeSet;
 
 /// Distinguish explicit locations from those mentioned only in an indicator.
 /// Only the latter need the research check performed after resolving settings.
