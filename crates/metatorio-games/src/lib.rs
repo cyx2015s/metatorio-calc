@@ -65,7 +65,8 @@ pub struct CapabilityDescriptor {
     pub description: String,
     /// Effective choice in this host. Absent for explicit-only or disabled services.
     pub default_provider: Option<String>,
-    pub disabled: bool,
+    /// A reason is present if even an explicit request would fail.
+    pub unavailable: Option<String>,
     pub providers: Vec<ProviderDescriptor>,
 }
 
@@ -143,12 +144,60 @@ impl Game {
     }
 }
 
+impl Game {
+    // Freeze availability in dependency order. Keep discovery in registration
+    // order. No dependency traversal or code invocation occurs on dispatch.
+    fn check_services(&mut self) -> Result<(), String> {
+        use ecs_app::order::{Node, order};
+        let mut nodes = Vec::with_capacity(self.services.len());
+        for (i, service) in self.services.iter().enumerate() {
+            let mut node = Node::new(service.contract.id, i);
+            for required in &service.requires {
+                if required.game != self.id {
+                    return Err(format!(
+                        "能力 {}/{} 不能依赖其他游戏 {}",
+                        self.id, service.contract.id, required.game
+                    ));
+                }
+                node = node.after_if_present(required.id);
+            }
+            nodes.push(node);
+        }
+        for i in order(nodes).map_err(|e| format!("游戏 {} 的能力依赖无效：{e}", self.id))?
+        {
+            let service = &self.services[i];
+            let mut blocked = None;
+            for required in &service.requires {
+                let reason = match self.services.iter().find(|s| s.contract.id == required.id) {
+                    Some(dep) => {
+                        dep.contract.check(required.marker)?;
+                        dep.resolve(None).err()
+                    }
+                    None => Some(format!("未注册能力 {}/{}", self.id, required.id)),
+                };
+                if blocked.is_none()
+                    && let Some(reason) = reason
+                {
+                    blocked = Some(format!(
+                        "能力 {}/{} 缺少依赖：{reason}",
+                        self.id, service.contract.id
+                    ));
+                }
+            }
+            self.services[i].blocked = blocked;
+        }
+        Ok(())
+    }
+}
+
 /// Declare a capability once, independently of the available implementations.
 #[derive(Clone)]
 pub struct Service {
     contract: Contract,
     label: String,
     description: String,
+    requires: Vec<Contract>,
+    blocked: Option<String>,
     preference: Preference,
     providers: Vec<Provider>,
 }
@@ -163,12 +212,26 @@ impl Service {
             contract: Contract::of::<C>(),
             label: label.into(),
             description: description.into(),
+            requires: Vec::new(),
+            blocked: None,
             preference: Preference::Default,
             providers: Vec::new(),
         }
     }
 
+    /// Every implementation of this service calls the default implementation
+    /// of C in the same game. Optional acceleration (e.g. pricing) does not
+    /// belong here. A host may still install the two services separately.
+    #[must_use]
+    pub fn requires<C: Capability>(mut self) -> Self {
+        self.requires.push(Contract::of::<C>());
+        self
+    }
+
     fn default_id(&self) -> Option<&str> {
+        if self.blocked.is_some() {
+            return None;
+        }
         match &self.preference {
             Preference::Default => self
                 .providers
@@ -196,6 +259,9 @@ impl Service {
         let Contract { game, id, .. } = self.contract;
         if self.preference == Preference::Disabled {
             return Err(format!("能力 {game}/{id} 已禁用"));
+        }
+        if let Some(reason) = &self.blocked {
+            return Err(reason.clone());
         }
         if self.providers.is_empty() {
             return Err(format!("能力 {game}/{id} 未安装任何实现"));
@@ -377,6 +443,9 @@ impl Games {
             }
             owner.providers.push(provider);
         }
+        for game in Arc::make_mut(&mut next.0) {
+            game.check_services()?;
+        }
         Ok(next)
     }
 
@@ -459,7 +528,12 @@ impl Games {
             service.named(id)?;
         }
         if service.preference != preference {
-            Arc::make_mut(&mut self.0)[g].services[s].preference = preference;
+            let entry = &mut Arc::make_mut(&mut self.0)[g];
+            entry.services[s].preference = preference;
+            // The validated graph and marker types have not changed.
+            entry
+                .check_services()
+                .expect("preference cannot add a dependency");
         }
         Ok(())
     }
@@ -486,7 +560,7 @@ impl Games {
                         label: s.label.clone(),
                         description: s.description.clone(),
                         default_provider: s.default_id().map(str::to_owned),
-                        disabled: s.preference == Preference::Disabled,
+                        unavailable: s.check_enabled().err(),
                         providers: s.providers.iter().map(|p| p.info.clone()).collect(),
                     })
                     .collect(),

@@ -112,7 +112,7 @@ fn selection_is_host_local_and_explicit_overrides_are_checked() {
     assert_eq!(tab.default_provider.as_deref(), Some("last"));
     assert_eq!(tab.providers[0].label, "Reverse");
     assert_eq!(tab.providers[1].id, "basic");
-    assert!(!tab.disabled);
+    assert!(tab.unavailable.is_none());
 
     choose(&mut host, Preference::Disabled).unwrap();
     assert!(host.optional::<Catalogue>().unwrap().is_none());
@@ -124,7 +124,7 @@ fn selection_is_host_local_and_explicit_overrides_are_checked() {
     );
     assert!(host.select::<Catalogue>(Some("basic")).is_err());
     let disabled = &host.descriptors()[0].capabilities[0];
-    assert!(disabled.disabled);
+    assert!(disabled.unavailable.as_deref().unwrap().contains("已禁用"));
     assert!(disabled.default_provider.is_none());
     // Previously dispatched workers keep the borrowed implementation alive.
     std::thread::spawn(move || assert_eq!(worker(&names), Some("iron")))
@@ -243,4 +243,73 @@ fn marker_and_registration_faults_fail_closed() {
     let mut app = App::new();
     app.provide::<Game>(Game::new("typo", " ", "Unlabelled"));
     assert!(fail(app).contains("标题"));
+}
+
+struct Printing;
+impl Capability for Printing {
+    const GAME: &'static str = "studio";
+    const ID: &'static str = "print";
+    type Provider = dyn Fn() + Send + Sync;
+}
+
+fn printer(app: &mut App) {
+    app.provide::<Service>(
+        Service::new::<Printing>("Print", "Print the clay list").requires::<Catalogue>(),
+    );
+    app.provide::<Provider>(
+        Provider::new::<Printing>("poster", "Poster", "Poster", Arc::new(|| {})).preferred(),
+    );
+}
+
+#[test]
+fn discovery_and_dispatch_agree_on_required_default_providers() {
+    let absent = App::new()
+        .add(game)
+        .add(printer)
+        .try_finish(Games::assemble)
+        .unwrap();
+    let assert_blocked = |g: &Games| {
+        let discovered = &g.descriptors()[0].capabilities[0];
+        assert_eq!(discovered.id, "print");
+        let reason = discovered.unavailable.as_deref().unwrap();
+        assert!(reason.contains("studio/catalogue"));
+        assert_eq!(g.select::<Printing>(Some("poster")).unwrap_err(), reason);
+        assert_eq!(g.alternatives::<Printing>().unwrap_err(), reason);
+        assert!(discovered.default_provider.is_none());
+        assert!(g.optional::<Printing>().unwrap().is_none());
+    };
+    assert_blocked(&absent);
+    let mut later = App::new();
+    later.provide::<Service>(service());
+    later.provide::<Provider>(provider("later"));
+    let mut host = later.try_finish(|slots| absent.extend(slots)).unwrap();
+    assert_blocked(&host);
+    host.set_preference("studio", "catalogue", Preference::Provider("later".into()))
+        .unwrap();
+    assert_eq!(host.select::<Printing>(None).unwrap().id(), "poster");
+    assert!(host.descriptors()[0].capabilities[0].unavailable.is_none());
+    assert_blocked(&absent);
+    host.set_preference("studio", "catalogue", Preference::Disabled)
+        .unwrap();
+    assert_blocked(&host);
+}
+
+#[test]
+fn broken_capability_graph_is_rejected_even_if_no_providers_are_ready() {
+    let mut cycle = App::new().add(game).add(printer);
+    cycle.provide::<Service>(service().requires::<Printing>());
+    assert!(
+        cycle
+            .try_finish(Games::assemble)
+            .unwrap_err()
+            .contains("cyclic order")
+    );
+    let mut forged = App::new().add(base);
+    forged.provide::<Service>(Service::new::<Printing>("Print", "Print").requires::<Impostor>());
+    assert!(
+        forged
+            .try_finish(Games::assemble)
+            .unwrap_err()
+            .contains("类型不匹配")
+    );
 }
