@@ -1,0 +1,52 @@
+{
+  "schema_version": 2,
+  "projects": [{
+    "id": 1,
+    "name": "比较两条铁板产线",
+    "settings": { "all_accessible": true },
+    "factories": [{
+      "id": 2,
+      "name": "地面压制",
+      "strict_source": true,
+      "strict_sink": true,
+      "mechanics": [{
+        "id": 3,
+        "mechanic": {
+          "type": "recipe",
+          "recipe": { "id": "smelt", "quality": "normal" },
+          "machine": { "id": "press", "quality": "normal" }
+        }
+      }],
+      "targets": [{ "id": 4, "flow": { "Item": { "id": "iron-plate", "quality": "normal" } }, "amount": 10 }],
+      "external_inputs": [
+        { "id": 5, "flow": { "Item": { "id": "iron-ore", "quality": "normal" } }, "penalty": 2 },
+        { "id": 6, "flow": "Electricity", "penalty": 0.25 }
+      ]
+    }],
+    "universes": [{
+      "id": 7,
+      "name": "平台压制",
+      "strict_source": true,
+      "strict_sink": true,
+      "mechanics": [{
+        "id": 8,
+        "mechanic": {
+          "type": "local",
+          "location": { "kind": "space" },
+          "mechanic": {
+            "type": "recipe",
+            "recipe": { "id": "smelt", "quality": "normal" },
+            "machine": { "id": "press", "quality": "normal" }
+          }
+        }
+      }],
+      "targets": [{
+        "id": 9, "flow": { "location": { "kind": "space" }, "flow": { "Item": { "id": "iron-plate", "quality": "normal" } } }, "amount": 10
+      }],
+      "external_inputs": [
+        { "id": 10, "flow": { "location": { "kind": "space" }, "flow": { "Item": { "id": "iron-ore", "quality": "normal" } } }, "penalty": 3 },
+        { "id": 11, "flow": { "location": { "kind": "space" }, "flow": "Electricity" }, "penalty": 0.25 }
+      ]
+    }]
+  }]
+}

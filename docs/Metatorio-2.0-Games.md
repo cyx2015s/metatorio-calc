@@ -28,6 +28,53 @@ cargo run --locked -p metatorio-foundry --example workshop -- game foundry "$ord
 
 社区插件给已有导出能力新增 `reserve`，同时独立定义 `recommend` 及两种实现。推荐借用原文中的设备，不要求已求解。推荐的单台设备符合热模式和端口要求，仍可能无法独立完成订单。基础求解与两类导出都使用连续设备、平均燃料和初装工具充足的稳态假设，省略授权会拒绝求解。这个样本没有模拟 Minecraft 存档、离散时序和三维布线。主程序默认未安装这个社区插件，可通过 `games` 核对各自的实际清单。
 
+## 写一个能撤销的编辑器
+
+保存工程和导出设备清单是两个独立操作。只读游戏实现 `Document` 并通过 `Game::document` 注册。能保存原生文件的游戏再实现 [`Writable`](../crates/metatorio-games/src/document/editing.rs)，改用 `Game::writable` 注册。`games` 中的 `document.writable` 表示宿主能否拿到完整原生副本，关掉所有编辑器也不应改变这个值。导入警告来自 `Document::warnings`，在打开时即可查看，不必先求解或序列化。
+
+以下是从 Bash 对上述样例做一次编辑。`game` 读取表单，`game-edit` 独立打开输入，应用选中的编辑器，只把结果发到标准输出。两个命令都不会改动源文件。
+
+```sh
+order=crates/metatorio-foundry/fixtures/brass-oriented.json
+cargo run --locked -p metatorio-headless -- game foundry "$order" --capability parameters
+cargo run --locked -p metatorio-headless -- game-edit foundry "$order" --capability parameters --input '{"orientation/mixer@1":"mirror-east"}'
+```
+
+结果中的 `changed` 描述是否接受了一次原生编辑。`saved.document` 是新文件文本，`saved.selection` 是重开时使用的 JSON 文本。两者都应原样传回，防止大整数经过前端浮点转换。原型等伴随数据仍由宿主提供。即使 `changed` 为假，导入时也可能发生迁移，先检查 `saved.warnings`。MCP 提供 `game_capabilities`、`evaluate_game`、`edit_game_copy` 与 `cancel_analysis`。传入原文来操作副本，无需授予工具本机写路径。
+
+1. 游戏决定一次编辑能做什么。[Editable::propose](../crates/metatorio-games/src/document/editing.rs) 创建与当前版本绑定的草稿，调用编辑器，最后由游戏验证并冻结提议。游戏可以返回 `Ok(None)` 表示没有修改。即使 LP 完全相同，改变设备朝向也需要一个新版本。
+2. 编辑器实现 `Capability` 和 `Editor`，注册 `Service::editor` 与一个或多个 `Provider`。`schema` 和 `edit` 都拿到本次选定的实现。`edit` 还拿到当前文档的只读借用与游戏借出的草稿，返回 `Result<(), String>`。它必须检查真实输入和权限，不能假定调用方读过表单。用 [Selected::required](../crates/metatorio-games/src/lib.rs) 获取能力声明的依赖，传递时保留同一次安装和同一个实现选择。
+3. [Factorio 班次编辑器](../crates/metatorio-runtime/tests/game_parameters.rs)只装入 `factorio::install_game` 和自己的实现。它先用 `ScopeDraft::dispatch` 写入，再用 `read` 查看更新后的 World。切换工程、文件操作、后台任务、跨厂写入或任一步失败，都会阻止整组发布。已有游戏规则仍可产生联动，例如抬高继承的品质上限。只需改变参数可见性时可以直接替换 [Parameters](../crates/metatorio-runtime/src/factorio/parameters.rs) 的提供方。
+4. [DocumentHost](../crates/metatorio-games/src/host.rs) 在锁外打开、计算和编写提议，应用时重新检查取消状态与会话票据。桌面窗口最多保留 128 个原生版本，每次撤销重做也会换票据。第三方要保持已发布实例不可变，跨版本共享内部可变对象会破坏历史。下载副本不证明已经成功写盘。
+
+### 使用原生面板
+
+桌面应用和原生应用均可用 `--games` 直接打开游戏工具。工具内的历史独立于主工程。只嵌入游戏面板的应用可关闭 `metatorio-native` 默认特性，传入 `Games`、Tokio 工作线程和本地文件选择函数。普通面板不依赖默认游戏或数学后端。需要现成窗口时开启 `desktop` 并调用 `desktop::run_games`。[独立示例](../crates/metatorio-native/examples/workshop.rs)只注册 Foundry。
+
+```sh
+cargo run --locked -p metatorio-native --no-default-features --features desktop,workshop --example workshop
+cargo tree --locked -p metatorio-native --no-default-features --features desktop,workshop -e normal
+```
+
+用上面的黄铜工程打开，选择参数编辑，把混料设备的朝向改为镜像向东。应用后再运行基础求解，勾选允许稳态近似。成本仍是 625。另存到新路径，检查设备朝向。拒绝覆盖源文件属于宿主职责。
+
+原生与 Svelte 入口按字段定义生成表单。字符串枚举可以使用 `enum` 或有 `const` 和 `title` 的 `oneOf`。需要保留精确文本的十进制默认值和标识符请声明为字符串。省略字段、提交空文本、提交布尔假各有含义。嵌套结构可以输入 JSON，复杂根结构保留整份原文。视图只负责辅助输入，插件拥有校验责任。专属图形交互仍需相应的视图代码。
+
+### 例子 · 复核一行设备并关联另一座工厂
+
+[设备复核](../crates/metatorio-insights/src/review.rs) 是独立的编辑器。嵌入时给 `App` 添加 `metatorio_runtime::factorio::install_game` 和 `metatorio_insights::review::install` 即可。全功能宿主已装入。可替换行筛选提供方，范围偏好是可继承的检查字段，标记及关联是显示组件。两者都不改变目标或求解。
+
+```sh
+doc=example/extensions/line-exchange/review.metatorio
+dump=example/extensions/line-exchange/dump.json
+cargo run --locked -p metatorio-headless -- game factorio "$doc" --data "$dump" --capability review --selection '{"project":1,"scope":{"factory":2}}'
+cargo run --locked -p metatorio-headless -- game-edit factorio "$doc" --data "$dump" --capability review --selection '{"project":1,"scope":{"factory":2}}' --input '{"row":"project/1/factory/2/row/3","status":"reviewed","related":"project/1/universe/7/row/8","note":"核对电耗"}'
+```
+
+这个[对照工程](../example/extensions/line-exchange/review.metatorio)的两条线每秒各需 10 单位矿和 40 W，启用或禁用复核插件，地面及平台的成本应分别保持 70 和 80。
+
+从返回的 `result.properties` 读取当前允许的选项。向 `game-edit` 发送 `{"row":"…","status":"reviewed","note":"核对卸货点","related":"…"}`，两个地址分别照抄 `row` 与 `related` 的 `const`。行地址包含项目、工厂类型、工厂号和行号。读者可以修复旧档歧义和超界编号，不能从原文件猜地址。省略 `related` 保留原关联，传空串解除关联。`status` 也可选 `pending` 或 `clear`。清除标记只传地址和操作。用单独一次 `{"include-disabled":"exclude"}` 隐藏停用行，`include` 包含，`inherit` 恢复项目值。提交后重新读取表单。见[双向跨厂、无插件重开和筛选回归](../crates/metatorio-insights/tests/review.rs)。
+
 ## 让自己的应用提供同样的命令
 
 在宿主中为 `metatorio-games` 开启 `cli` 功能，声明 `ecs-app` 与自己的游戏包依赖。一个只提供原生命令的应用只需组装插件。以下是[只安装 Factorio 的宿主](../crates/metatorio-runtime/examples/factorio_lp.rs)。
@@ -108,6 +155,7 @@ fn main() -> Result<(), String> {
 
 ## 宿主和文件边界
 
+- 游戏原型扩展如果要在普通宿主和独立命令里一致运行，用 `Service::prepare` 绑定到安装的能力。文档加载只使用所属游戏的私有导入槽，活动适配器另有宿主槽。Factorio 由 [ProjectLoader](../crates/metatorio-runtime/src/factorio/loader.rs) 一次确定目录、上下文身份和显示字段。调用顺序遵守 `requires`，与发现列表的顺序无关。只给检查器注册的宿主私有处理步骤不会自动跟随游戏能力。装载阶段负责建立目录或附加组件，逐列定价时不再运行这些回调。
 - 用 `games.descriptors()` 做发现。`games.resolve(game, capability, provider)` 检查外部地址并返回实际实现 ID。`games.select::<C>(provider)` 用调用方已知的能力类型取得借用的实现，`.shared()` 可以把选中的实现交给工作线程。只在任务开始时选择一次。
 - 只有本来就可省略的算法才用 `games.optional::<C>()` 探测默认实现。未注册、没有默认实现或已禁用时得到 `None`。标记与已注册的接口类型不匹配会报错。用户明确指定的实现需要用 `select`，不要因查找失败换成其他算法。
 - `games.clone()` 共享当前装配。用 `app.try_finish(|slots| games.extend(slots))` 为新宿主增加能力。失败不会修改旧实例。改变偏好也只影响当前副本。已发出的任务仍持有旧实现。发布结果时可以用 `same_instance` 核对安装身份，并继续核对游戏文档、数据版本与任务身份。插件内部自行维护的可变状态需要游戏自己的版本控制。

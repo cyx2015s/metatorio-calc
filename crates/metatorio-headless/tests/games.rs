@@ -359,3 +359,84 @@ mod factorio {
         }
     }
 }
+
+#[cfg(feature = "highs")]
+#[test]
+fn equipment_review_connects_two_real_lines_without_changing_either_optimum() {
+    let dir = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../example/extensions/line-exchange"
+    );
+    let local = r#"{"project":1,"scope":{"factory":2}}"#;
+    let orbital = r#"{"project":1,"scope":{"universe":7}}"#;
+    let source = include_str!("../../../example/extensions/line-exchange/review.metatorio");
+    let run = |command: &str, selection: &str, extra: &[&str], file: &str, disable: bool| {
+        let mut args = vec![
+            command,
+            "factorio",
+            "-",
+            "--data",
+            "dump.json",
+            "--selection",
+            selection,
+        ];
+        args.extend_from_slice(extra);
+        offline::run_configured(dir, &args, Some(file), |cmd| {
+            if disable {
+                cmd.env(metatorio_games::PROVIDERS, "factorio/review=-");
+            }
+        })
+        .unwrap()
+    };
+    let editor = ["--capability", "review"];
+    let schema = run("game", local, &editor, source, false);
+    let choices = &schema["result"]["properties"];
+    let row = &choices["row"]["oneOf"][0]["const"];
+    let peer = "project/1/universe/7/row/8";
+    assert_eq!(row, "project/1/factory/2/row/3");
+    assert!(
+        choices["related"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|choice| choice["const"] == peer)
+    );
+    let change =
+        serde_json::json!({"row":row,"status":"reviewed","note":"核对电耗","related":peer});
+    let reply = run(
+        "game-edit",
+        local,
+        &["--capability", "review", "--input", &change.to_string()],
+        source,
+        false,
+    );
+    assert_eq!(reply["changed"], true);
+    let saved = reply["saved"]["document"].as_str().unwrap();
+    let open = run(
+        "game",
+        reply["saved"]["selection"].as_str().unwrap(),
+        &editor,
+        saved,
+        false,
+    );
+    let title = open["result"]["properties"]["row"]["oneOf"][0]["title"]
+        .as_str()
+        .unwrap();
+    assert!(
+        title.contains(peer) && title.contains("核对电耗"),
+        "{title}"
+    );
+    for (address, expected) in [(local, 70.), (orbital, 80.)] {
+        let before = run("game", address, &[], source, false);
+        for disabled in [false, true] {
+            let after = run("game", address, &[], saved, disabled);
+            let result = &after["result"]["result"];
+            assert_eq!(before["result"]["result"]["status"], result["status"]);
+            assert_eq!(
+                before["result"]["result"]["report"]["supplies"],
+                result["report"]["supplies"]
+            );
+            assert!((result["status"]["cost"].as_f64().unwrap() - expected).abs() < 1e-8);
+        }
+    }
+}
