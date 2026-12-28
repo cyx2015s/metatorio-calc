@@ -31,6 +31,28 @@ pub struct Project {
 /// A third-party editor can inspect its own pending changes and issue
 /// typed edits to the selected scope. It never owns the installation,
 /// workspace, file path, or undo stack.
+///
+/// A transaction is local to the invocation, even inside nested edits.
+/// A plugin cannot transplant the World from a cached project.
+///
+/// ```compile_fail
+/// use metatorio_games::Editable;
+/// use metatorio_runtime::factorio::{Project,ScopeDraft};
+/// fn replace(current:&mut ScopeDraft<'_>, old:&Project) {
+///     let _ = old.propose(|other| {
+///         std::mem::swap(current, other);
+///         Ok(())
+///     });
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// use metatorio_games::Editable;
+/// use metatorio_runtime::factorio::Project;
+/// fn publish_cached(current:&Project, old:Project) {
+///     let _ = current.propose(|_| Ok(old));
+/// }
+/// ```
 pub struct ScopeDraft<'a> {
     runtime: &'a mut Runtime,
     project: ProjectId,
@@ -203,40 +225,6 @@ impl Project {
         &self.runtime
     }
 
-    /// Apply a single atomic proposal to the selected scope. The normal
-    /// World reducer performs validation, quality adjustments and component
-    /// edits. Effects stay local. The host publishes one version on success.
-    ///
-    /// No-op proposals return None. The initial document and its provider
-    /// installation remain available even on a late failure.
-    pub fn edit_scope(
-        &self,
-        apply: impl FnOnce(&mut ScopeDraft<'_>) -> Result<(), String>,
-    ) -> Result<Option<Self>, String> {
-        let mut runtime = self.runtime.document_branch();
-        let mut draft = ScopeDraft {
-            runtime: &mut runtime,
-            project: self.id,
-            scope: self.scope,
-            failed: false,
-        };
-        apply(&mut draft)?;
-        if draft.failed {
-            return Err("编辑器忽略了失败操作，已放弃整次修改".into());
-        }
-        if runtime.state().revision() == self.runtime.state().revision() {
-            return Ok(None);
-        }
-        runtime.seal_document_branch();
-        Ok(Some(Self {
-            runtime,
-            id: self.id,
-            scope: self.scope,
-            context_id: self.context_id.clone(),
-            notices: self.notices.clone(),
-        }))
-    }
-
     pub fn id(&self) -> ProjectId {
         self.id
     }
@@ -266,6 +254,42 @@ impl Project {
     }
 }
 
+impl metatorio_games::Editable for Project {
+    type Draft<'a> = ScopeDraft<'a>;
+    /// Apply a single atomic proposal to the selected scope. The normal
+    /// World reducer performs validation, quality adjustments and component
+    /// edits. Effects stay local. The host publishes one version on success.
+    ///
+    /// No-op proposals return None. The initial document and its provider
+    /// installation remain available even on a late failure.
+    fn propose(
+        &self,
+        apply: impl FnOnce(&mut ScopeDraft<'_>) -> Result<(), String>,
+    ) -> Result<Option<Self>, String> {
+        let mut runtime = self.runtime.document_branch();
+        let mut draft = ScopeDraft {
+            runtime: &mut runtime,
+            project: self.id,
+            scope: self.scope,
+            failed: false,
+        };
+        apply(&mut draft)?;
+        if draft.failed {
+            return Err("编辑器忽略了失败操作，已放弃整次修改".into());
+        }
+        if runtime.state().revision() == self.runtime.state().revision() {
+            return Ok(None);
+        }
+        runtime.seal_document_branch();
+        Ok(Some(Self {
+            runtime,
+            id: self.id,
+            scope: self.scope,
+            context_id: self.context_id.clone(),
+            notices: self.notices.clone(),
+        }))
+    }
+}
 impl Writable for Project {
     fn save(&self) -> Result<String, String> {
         // The editor owns a selection, but the file may contain other

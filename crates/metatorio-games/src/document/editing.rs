@@ -9,22 +9,38 @@ pub trait Writable: Document {
     fn selection(&self) -> Self::Selection;
 }
 
+/// The game owns draft construction, validation and no-op detection.
+/// A writer used only for file export need not provide a mutable interface.
+/// An editable game can expose a full order or a narrowly scoped transaction.
+pub trait Editable: Writable {
+    type Draft<'a>;
+
+    /// Propose a change to this exact document. Publish only after a successful
+    /// callback and game validation. Return None for a semantic no-op. Two
+    /// distinct native documents can compile to the same optimization model.
+    fn propose(
+        &self,
+        apply: impl FnOnce(&mut Self::Draft<'_>) -> Result<(), String>,
+    ) -> Result<Option<Self>, String>;
+}
+
 /// The ordinary read command returns the current change schema. Reading a
 /// form never applies a change. Dynamic editors may refine it per document.
 /// The provider must validate its own invariants even for direct API clients.
 pub trait Editor: Capability + Sized {
-    type Document: Writable;
+    type Document: Editable;
     type Change: DeserializeOwned + JsonSchema;
     fn schema(_: &Self::Document, _: Selected<'_, Self>) -> Result<Value, String> {
         Ok(schema::<Self::Change>())
     }
-    /// Return None only for a semantic no-op. Two distinct native documents
-    /// can compile to exactly the same optimization model.
+    /// Edit the draft lent by the game. The editor cannot return a cached
+    /// document from another version, installation or session.
     fn edit(
         document: &Self::Document,
-        provider: Selected<'_, Self>,
+        draft: &mut <Self::Document as Editable>::Draft<'_>,
+        selected: Selected<'_, Self>,
         change: Self::Change,
-    ) -> Result<Option<Self::Document>, String>;
+    ) -> Result<(), String>;
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -76,11 +92,10 @@ impl Service {
                 C::schema(typed::<C::Document>(document)?, provider.typed::<C>())
             },
             edit: Some(|document, provider, input| {
-                let edited = C::edit(
-                    typed::<C::Document>(document)?,
-                    provider.typed::<C>(),
-                    arguments(input)?,
-                )?;
+                let document = typed::<C::Document>(document)?;
+                let change = arguments(input)?;
+                let edited = document
+                    .propose(|draft| C::edit(document, draft, provider.typed::<C>(), change))?;
                 Ok(edited.map(Native::new))
             }),
         });

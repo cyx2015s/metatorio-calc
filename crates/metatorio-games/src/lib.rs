@@ -37,8 +37,8 @@ pub mod cli;
 mod document;
 mod preferences;
 pub use document::{
-    Document, DocumentDescriptor, EditReply, EditRequest, Editor, Empty, Operation, Reply, Request,
-    SavedDocument, Session, Source, Writable,
+    Document, DocumentDescriptor, EditReply, EditRequest, Editable, Editor, Empty, Operation,
+    Reply, Request, SavedDocument, Session, Source, Writable,
 };
 pub use preferences::{PROVIDERS, select_providers};
 

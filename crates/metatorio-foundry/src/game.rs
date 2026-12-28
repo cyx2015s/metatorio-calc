@@ -128,6 +128,23 @@ impl metatorio_games::Document for Document {
     }
 }
 
+impl metatorio_games::Editable for Document {
+    // This game permits editors of the whole order, including geometry.
+    // Saving an edited order requires the same checks as opening a new one.
+    type Draft<'a> = Project;
+    fn propose(
+        &self,
+        apply: impl FnOnce(&mut Project) -> Result<(), String>,
+    ) -> Result<Option<Self>, String> {
+        let mut project = self.project.clone();
+        apply(&mut project)?;
+        if project == self.project {
+            return Ok(None);
+        }
+        Self::try_from(project).map(Some)
+    }
+}
+
 impl metatorio_games::Writable for Document {
     fn save(&self) -> Result<String, String> {
         serde_json::to_string_pretty(&self.project).map_err(|e| e.to_string())

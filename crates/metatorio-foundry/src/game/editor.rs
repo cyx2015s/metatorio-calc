@@ -82,19 +82,14 @@ impl Editor for Parameters {
     }
 
     fn edit(
-        document: &Document,
+        _: &Document,
+        draft: &mut Project,
         selected: Selected<'_, Self>,
         change: Self::Change,
-    ) -> Result<Option<Document>, String> {
-        if change.is_empty() {
-            return Ok(None);
+    ) -> Result<(), String> {
+        if !change.is_empty() {
+            resolve(draft, selected.provider, change)?;
         }
-        let mut project = document.project.clone();
-        resolve(&mut project, selected.provider, change)?;
-        // Geometry is part of the native order even when it changes no LP terms.
-        if project == document.project {
-            return Ok(None);
-        }
-        Document::try_from(project).map(Some)
+        Ok(())
     }
 }

@@ -216,25 +216,38 @@ impl Capability for Rename {
     const ID: &'static str = "rename";
     type Provider = ();
 }
+impl metatorio_games::Editable for Note {
+    type Draft<'a> = String;
+    fn propose(
+        &self,
+        apply: impl FnOnce(&mut String) -> Result<(), String>,
+    ) -> Result<Option<Self>, String> {
+        let mut text = self.text.clone();
+        apply(&mut text)?;
+        if text.is_empty() {
+            return Err("empty note".into());
+        }
+        Ok((self.text != text).then(|| Self {
+            text,
+            before_reply: Mutex::new(None),
+        }))
+    }
+}
 impl Editor for Rename {
     type Document = Note;
     type Change = String;
     fn edit(
         d: &Note,
+        text: &mut String,
         _: metatorio_games::Selected<'_, Self>,
         new: String,
-    ) -> Result<Option<Note>, String> {
+    ) -> Result<(), String> {
         let wait = d.before_reply.lock().unwrap().take();
         if let Some(wait) = wait {
             wait();
         }
-        if new.is_empty() {
-            return Err("empty note".into());
-        }
-        Ok((d.text != new).then(|| Note {
-            text: new,
-            before_reply: Mutex::new(None),
-        }))
+        *text = new;
+        Ok(())
     }
 }
 

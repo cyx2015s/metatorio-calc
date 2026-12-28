@@ -279,7 +279,7 @@ fn a_host_can_replace_disable_or_omit_the_editor_without_losing_the_writer() {
 // project nor needs the built-in parameters service or a workspace.
 mod shifts {
     use super::*;
-    use metatorio_games::{Capability, Editor, Service};
+    use metatorio_games::{Capability, Editable, Editor, Service};
     use metatorio_runtime::{
         AppMessage, FactoryAction, ProjectId, RuntimeError, ScopeAction, TableAction, TargetAction,
         UniverseAction, analysis::AnalysisScope,
@@ -302,29 +302,30 @@ mod shifts {
         type Change = Change;
         fn edit(
             source: &Project,
+            draft: &mut factorio::ScopeDraft<'_>,
             rate: metatorio_games::Selected<'_, Self>,
             change: Change,
-        ) -> Result<Option<Project>, String> {
-            source.edit_scope(|draft| {
-                let project = source.id();
-                let scope = source.scope();
-                draft
-                    .dispatch(AppMessage::edit(
-                        project,
-                        scope,
-                        ScopeAction::SetName {
-                            name: change.name.clone(),
-                        },
-                    ))
-                    .map_err(|e| e.to_string())?;
-                // Even after a successful first edit a later failure rolls
-                // back the whole proposal.
-                if draft.read().name() != change.name {
-                    return Err("unexpected pending name".into());
-                }
-                let target = draft.read().target_id(0).ok_or("no order")?;
-                let amount = (rate.provider)(change.batches);
-                let action = match scope {
+        ) -> Result<(), String> {
+            let project = source.id();
+            let scope = source.scope();
+            draft
+                .dispatch(AppMessage::edit(
+                    project,
+                    scope,
+                    ScopeAction::SetName {
+                        name: change.name.clone(),
+                    },
+                ))
+                .map_err(|e| e.to_string())?;
+            // Even after a successful first edit a later failure rolls
+            // back the whole proposal.
+            if draft.read().name() != change.name {
+                return Err("unexpected pending name".into());
+            }
+            let target = draft.read().target_id(0).ok_or("no order")?;
+            let amount = (rate.provider)(change.batches);
+            let action =
+                match scope {
                     AnalysisScope::Factory(factory) => AppMessage::Factory {
                         project,
                         factory,
@@ -340,9 +341,8 @@ mod shifts {
                         )),
                     },
                 };
-                draft.dispatch(action).map_err(|e| e.to_string())?;
-                Ok(())
-            })
+            draft.dispatch(action).map_err(|e| e.to_string())?;
+            Ok(())
         }
     }
 
@@ -450,7 +450,7 @@ mod shifts {
                 ScopeAction::Cleanup(CleanupAction::RemoveUnused),
             ),
         ] {
-            let result = doc.edit_scope(|draft| {
+            let result = doc.propose(|draft| {
                 draft.dispatch(rename(project, scope)).unwrap();
                 draft.dispatch(setting(Some(scope))).unwrap();
                 assert_eq!(

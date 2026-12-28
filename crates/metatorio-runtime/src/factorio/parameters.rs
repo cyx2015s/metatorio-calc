@@ -194,29 +194,28 @@ impl Editor for Parameters {
 
     fn edit(
         document: &Project,
+        draft: &mut super::ScopeDraft<'_>,
         selected: metatorio_games::Selected<'_, Self>,
         mut change: Self::Change,
-    ) -> Result<Option<Project>, String> {
+    ) -> Result<(), String> {
         if change.is_empty() {
-            return Ok(None);
+            return Ok(());
         }
-        document.edit_scope(|draft| {
-            for (key, _, field) in fields(document, selected.provider)? {
-                let Some(value) = change.remove(&key) else {
-                    continue;
-                };
-                let message = field
-                    .command(document, value)
-                    .map_err(|e| format!("{key} — {e}"))?;
-                draft
-                    .dispatch(message)
-                    .map_err(|e| format!("{key} — {e}"))?;
-                if change.is_empty() {
-                    return Ok(());
-                }
+        for (key, _, field) in fields(document, selected.provider)? {
+            let Some(value) = change.remove(&key) else {
+                continue;
+            };
+            let message = field
+                .command(document, value)
+                .map_err(|e| format!("{key} — {e}"))?;
+            draft
+                .dispatch(message)
+                .map_err(|e| format!("{key} — {e}"))?;
+            if change.is_empty() {
+                return Ok(());
             }
-            let key = change.keys().next().expect("unmatched change");
-            Err(format!("当前工厂没有可编辑的参数 {key}"))
-        })
+        }
+        let key = change.keys().next().expect("unmatched change");
+        Err(format!("当前工厂没有可编辑的参数 {key}"))
     }
 }

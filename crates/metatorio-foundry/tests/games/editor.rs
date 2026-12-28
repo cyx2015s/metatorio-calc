@@ -244,18 +244,15 @@ fn a_community_picker_binds_the_same_candidates_for_read_and_edit() {
 
         fn edit(
             order: &Self::Document,
+            project: &mut metatorio_foundry::Project,
             selected: Selected<'_, Self>,
             id: String,
-        ) -> Result<Option<Self::Document>, String> {
+        ) -> Result<(), String> {
             if !choices(order, selected)?.contains(&id.as_str()) {
                 return Err("not on the shortlist".into());
             }
-            if order.project().selected_machine.as_ref() == Some(&id) {
-                return Ok(None);
-            }
-            let mut project = order.project().clone();
             project.selected_machine = Some(id);
-            game::Document::try_from(project).map(Some)
+            Ok(())
         }
     }
 
