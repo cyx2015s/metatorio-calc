@@ -338,8 +338,8 @@ impl<'a> ProductionDemand<'a> {
         }
         let mut cut = ProductionBoundary {
             factory: self.factory.id,
-            planet: self.factory.settings.planet.clone(),
-            surface: self.factory.settings.surface.clone(),
+            planet: self.factory.environment.planet.clone(),
+            surface: self.factory.environment.surface.clone(),
             onsite: Vec::new(),
             offsite: Vec::new(),
             allocated: Vec::new(),

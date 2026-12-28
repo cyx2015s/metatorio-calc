@@ -171,6 +171,7 @@ impl RuntimeState {
     /// owned mechanic rows in place, without detaching their CoW storage.
     pub fn import_projects(&mut self, mut imported: AppDocument) -> Result<(), RuntimeError> {
         imported.check_version()?;
+        let migrate = imported.check_legacy_quality()?;
         if imported.projects.is_empty() {
             return Ok(());
         }
@@ -206,7 +207,9 @@ impl RuntimeState {
                 }
             }
             bindings.rebase(&mut project);
-            project.migrate_major_quality();
+            if migrate {
+                project.migrate_major_quality();
+            }
             let notices = super::import::normalize_flows(&mut project);
             if !notices.is_empty() {
                 edit.notices.push((project.id, notices));

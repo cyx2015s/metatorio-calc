@@ -7,7 +7,7 @@ use metatorio_data::{
     EntityComponent, RecipeComponent,
     store::{PrototypeGroup, PrototypeStore},
 };
-use metatorio_runtime::FactorySettings;
+use metatorio_runtime::FactoryEnvironment;
 
 use crate::{Blueprint, FactoryPlan};
 
@@ -17,7 +17,7 @@ pub(crate) struct Surface<'a> {
 }
 
 impl<'a> Surface<'a> {
-    pub fn of(store: &'a PrototypeStore, settings: &FactorySettings) -> Option<Self> {
+    pub fn of(store: &'a PrototypeStore, settings: &FactoryEnvironment) -> Option<Self> {
         let properties = surface_properties_of(
             store,
             settings.planet.as_deref(),

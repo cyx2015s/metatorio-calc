@@ -42,7 +42,7 @@ impl SourceSites {
             .mechanics
             .iter()
             .map(|e| e.mechanic.location())
-            .chain(&universe.settings.retained)
+            .chain(&universe.environment.retained)
             .chain(universe.external_inputs.iter().map(|e| &e.flow.location))
             .chain(universe.targets.iter().map(|e| &e.flow.location))
             .chain(

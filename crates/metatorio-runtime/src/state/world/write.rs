@@ -156,7 +156,7 @@ impl Edit<'_> {
         let settings = self
             .world
             .w
-            .get_mut::<crate::FactorySettings>(e)
+            .get_mut::<crate::FactoryEnvironment>(e)
             .expect("factory settings");
         let changed = match action {
             FactoryContextAction::SetPlanet { planet } => replace(&mut settings.planet, planet),

@@ -3127,8 +3127,8 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                         lab_properties: cfg.probe.and_then(|_| {
                             metatorio_core::planet::surface_properties_of(
                                 &solved.snapshot.store,
-                                factory.settings.planet.as_deref(),
-                                factory.settings.surface.as_deref(),
+                                factory.environment.planet.as_deref(),
+                                factory.environment.surface.as_deref(),
                             )
                         }),
                         blueprint_string: io_bp_str,

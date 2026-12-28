@@ -4,9 +4,9 @@ use super::{AppState, ensure_context_for_project_offlock, with_runtime};
 use crate::host::Host;
 use metatorio_core::{Accessibility, Context, DualVar, Location};
 use metatorio_runtime::{
-    AppMessage, Diagnostic, EditGuard, FactoryId, MechanicEntry, MechanicId, ProjectId,
-    ProjectSnapshot, ScopeAction, UniverseMechanicEntry, document::FactorySettings,
-    solve::SnapshotTask, state::read::ReadScope, universe,
+    AppMessage, Diagnostic, EditGuard, FactoryEnvironment, FactoryId, MechanicEntry, MechanicId,
+    ProjectId, ProjectSnapshot, ScopeAction, UniverseMechanicEntry, solve::SnapshotTask,
+    state::read::ReadScope, universe,
 };
 use metatorio_runtime::{InputVersion, analysis::AnalysisScope, validate};
 use std::sync::Arc;
@@ -112,7 +112,7 @@ pub async fn mechanic_preview_batch(
                 state,
                 task,
                 move |scope| {
-                    let settings = scope.factory_settings().ok_or("工厂不存在")?.clone();
+                    let settings = scope.factory_environment().ok_or("工厂不存在")?.clone();
                     Ok((
                         settings,
                         select_page(scope, rows, |i| scope.factory_entry(i)),
@@ -333,7 +333,7 @@ pub(super) async fn read_factory_environment<T: Send + 'static>(
     factory: FactoryId,
     read: impl FnOnce(
         &metatorio_data::store::PrototypeStore,
-        &FactorySettings,
+        &FactoryEnvironment,
         ReadScope<'_>,
     ) -> Result<T, String>
     + Send
@@ -342,7 +342,7 @@ pub(super) async fn read_factory_environment<T: Send + 'static>(
     let task = flow_task(state, project, factory).await?;
     tokio::task::spawn_blocking(move || {
         let scope = task.scope().ok_or("工厂不存在")?;
-        let settings = scope.factory_settings().ok_or("工厂不存在")?;
+        let settings = scope.factory_environment().ok_or("工厂不存在")?;
         read(task.store(), settings, scope)
     })
     .await
@@ -361,7 +361,7 @@ pub(crate) async fn factory_row_preview(
         task,
         move |scope| {
             Ok((
-                scope.factory_settings().ok_or("工厂不存在")?.clone(),
+                scope.factory_environment().ok_or("工厂不存在")?.clone(),
                 scope.factory_entry(index).ok_or("机制不存在")?,
             ))
         },
@@ -418,7 +418,7 @@ pub async fn mechanic_columns(
     id: MechanicId,
 ) -> Result<Vec<MechanicColumn>, String> {
     enum Selected {
-        Local(FactorySettings, MechanicEntry),
+        Local(FactoryEnvironment, MechanicEntry),
         Located(UniverseMechanicEntry),
     }
     let state = host.state();
@@ -439,7 +439,7 @@ pub async fn mechanic_columns(
             }
             Ok(match scope {
                 AnalysisScope::Factory(_) => Selected::Local(
-                    rows.factory_settings().ok_or(stale)?.clone(),
+                    rows.factory_environment().ok_or(stale)?.clone(),
                     rows.factory_entry(index).ok_or(stale)?,
                 ),
                 AnalysisScope::Universe(_) => {

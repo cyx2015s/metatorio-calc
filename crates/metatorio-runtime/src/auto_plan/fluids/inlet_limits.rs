@@ -121,7 +121,10 @@ pub(super) fn candidate_limits(
                     ));
                 };
                 if let Some(f) = factory {
-                    add(f.settings.planet.as_deref(), f.settings.surface.as_deref());
+                    add(
+                        f.environment.planet.as_deref(),
+                        f.environment.surface.as_deref(),
+                    );
                 } else {
                     for p in store.group(PrototypeGroup::Planet) {
                         if access.is_accessible(&Accessible::Planet(p.name.clone())) {

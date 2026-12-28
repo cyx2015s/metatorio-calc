@@ -83,26 +83,11 @@ fn unknown(path: &str) -> RuntimeError {
     ))
 }
 
-/// Legacy factory quality is read-only on the wire. Never serialize it
-/// unmigrated, even when a tool supplies an already decoded document.
 fn needs_quality_migration(document: &AppDocument) -> Result<bool, RuntimeError> {
     if document.projects.is_empty() {
         return Err(RuntimeError::DataLoad("工程未包含任何项目".into()));
     }
-    let legacy = document
-        .projects
-        .iter()
-        .flat_map(|p| &p.factories)
-        .any(|f| !f.settings.legacy_major_quality.is_empty());
-    if legacy
-        && (document.schema_version >= SCOPED_SETTINGS_SCHEMA_VERSION
-            || document.required_schema_version() >= SCOPED_SETTINGS_SCHEMA_VERSION)
-    {
-        return Err(RuntimeError::DataLoad(
-            "新版工程不能混用旧工厂字段 settings.major_quality，请改用 overrides".into(),
-        ));
-    }
-    Ok(legacy)
+    document.check_legacy_quality()
 }
 
 impl ProjectImport {

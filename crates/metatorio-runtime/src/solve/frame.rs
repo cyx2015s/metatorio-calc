@@ -2,7 +2,7 @@
 //! hierarchy or unresolved setting layers enter a model. Solvers receive only
 //! the compiled balances. Trials replace a row set without copying the order.
 use crate::{
-    FactoryId, FactorySettings, MechanicEntry, UniverseId, UniverseMechanicEntry,
+    FactoryId, MechanicEntry, UniverseId, UniverseMechanicEntry,
     analysis::Budget,
     document::{ExternalInput, FlowTarget, LocatedExternalInput, MechanicRows, TargetExpression},
 };
@@ -24,7 +24,7 @@ pub struct Requirements<P, F> {
 #[derive(Clone, Debug)]
 pub struct ProductionFrame<I, S, M, P, F> {
     pub id: I,
-    pub settings: S,
+    pub environment: S,
     pub mechanics: MechanicRows<M>,
     pub strict_source: bool,
     pub strict_sink: bool,
@@ -50,7 +50,7 @@ impl<I: Default, S: Default, M, P, F> Default for ProductionFrame<I, S, M, P, F>
     fn default() -> Self {
         Self {
             id: I::default(),
-            settings: S::default(),
+            environment: S::default(),
             mechanics: Vec::new().into(),
             strict_source: false,
             strict_sink: false,
@@ -64,6 +64,14 @@ impl<I: Default, S: Default, M, P, F> Default for ProductionFrame<I, S, M, P, F>
     }
 }
 
+/// Physical inputs of an ordinary factory. File-only legacy preferences
+/// are neither ECS environment data nor part of a numerical cache key.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FactoryEnvironment {
+    pub planet: Option<String>,
+    pub surface: Option<String>,
+}
+
 /// Physical sites that still exist at replay even though their establishing
 /// rows need not appear among the columns being priced (e.g. disabled rows).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -72,7 +80,7 @@ pub struct UniverseEnvironment {
 }
 
 pub type FactoryFrame =
-    ProductionFrame<FactoryId, FactorySettings, MechanicEntry, ExternalInput, DualVar>;
+    ProductionFrame<FactoryId, FactoryEnvironment, MechanicEntry, ExternalInput, DualVar>;
 pub type UniverseFrame = ProductionFrame<
     UniverseId,
     UniverseEnvironment,
@@ -90,19 +98,19 @@ impl UniverseFrame {
         rows: MechanicRows<UniverseMechanicEntry>,
         preserve: bool,
     ) -> Self {
-        let mut settings = UniverseEnvironment::default();
+        let mut environment = UniverseEnvironment::default();
         if preserve {
-            settings.retained.clone_from(&self.settings.retained);
+            environment.retained.clone_from(&self.environment.retained);
             for row in &self.mechanics {
                 let loc = row.mechanic.location();
-                if !settings.retained.contains(loc) {
-                    settings.retained.insert(loc.clone());
+                if !environment.retained.contains(loc) {
+                    environment.retained.insert(loc.clone());
                 }
             }
         }
         Self {
             id: self.id,
-            settings,
+            environment,
             mechanics: rows,
             strict_source: true,
             strict_sink: self.strict_sink,

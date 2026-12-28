@@ -109,11 +109,14 @@ impl RuntimeState {
         registry: crate::settings::InspectionRegistry,
     ) -> Result<Self, RuntimeError> {
         document.check_version()?;
+        let migrate = document.check_legacy_quality()?;
         for p in &mut document.projects {
             p.validate_persisted()?;
             registry.bind_project(p)?;
         }
-        document.migrate_legacy_major_quality();
+        if migrate {
+            document.migrate_legacy_major_quality();
+        }
         let ids = ids::IdSpace::for_document(&mut document);
         let mut import_notices = HashMap::new();
         for project in &mut document.projects {
@@ -1678,7 +1681,7 @@ mod tests {
         assert_eq!(factory.external_input_count(), 0);
         assert_eq!(factory.expression_count(), 0);
         assert_eq!(
-            factory.factory_settings().unwrap().planet.as_deref(),
+            factory.factory_environment().unwrap().planet.as_deref(),
             Some("nauvis")
         );
         assert_ne!(project.0, factory_id.0);

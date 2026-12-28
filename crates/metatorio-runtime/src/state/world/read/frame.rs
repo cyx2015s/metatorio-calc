@@ -88,7 +88,7 @@ pub(in crate::state::world) fn freeze_rows<'a, M: Send + Sync + 'static>(
 impl<'a> ReadScope<'a> {
     fn freeze<I: Key, S, M: Send + Sync + 'static, P: Node<Id = ExternalInputId>, F>(
         self,
-        settings: S,
+        environment: S,
         active_only: bool,
         own: impl Fn(ReadRow<'a>) -> M,
     ) -> Option<ProductionFrame<I, S, M, P, F>>
@@ -106,7 +106,7 @@ impl<'a> ReadScope<'a> {
         };
         Some(ProductionFrame {
             id,
-            settings,
+            environment,
             mechanics,
             requirements: Arc::new(requirements),
             strict_source: self.strict_source(),
@@ -117,7 +117,7 @@ impl<'a> ReadScope<'a> {
     /// Freeze this table for planning, analysis or a physical consumer.
     pub fn factory_frame(self) -> Option<FactoryFrame> {
         self.freeze(
-            self.factory_settings()?.clone(),
+            self.factory_environment()?.clone(),
             false,
             ReadRow::factory_entry,
         )
@@ -133,7 +133,7 @@ impl<'a> ReadScope<'a> {
 
     pub(crate) fn numerical_factory(self) -> FactoryFrame {
         self.freeze(
-            self.factory_settings().expect("factory").clone(),
+            self.factory_environment().expect("factory").clone(),
             true,
             ReadRow::factory_entry,
         )
@@ -155,8 +155,8 @@ impl<'a> ReadScope<'a> {
             for &id in self.rows {
                 if !enabled(id).expect("row state").0 {
                     let loc = location(id).expect("committed location");
-                    if !frame.settings.retained.contains(loc) {
-                        frame.settings.retained.insert(loc.clone());
+                    if !frame.environment.retained.contains(loc) {
+                        frame.environment.retained.insert(loc.clone());
                     }
                 }
             }
@@ -227,7 +227,7 @@ mod tests {
         assert_eq!((local.mechanics.len(), located.mechanics.len()), (1, 1));
         assert!(
             located
-                .settings
+                .environment
                 .retained
                 .contains(&Location::planet("remote"))
         );
@@ -253,13 +253,13 @@ mod tests {
         assert!(Arc::ptr_eq(&trial.requirements, &b.requirements));
         assert!(
             trial
-                .settings
+                .environment
                 .retained
                 .contains(&Location::planet("remote"))
         );
         assert!(
             b.planned(Vec::new().into(), false)
-                .settings
+                .environment
                 .retained
                 .is_empty()
         );

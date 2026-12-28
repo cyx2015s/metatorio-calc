@@ -356,7 +356,7 @@ fn detached_comparison_keeps_exact_rows_terms_and_orbital_roles() {
     };
     assert!(f.current(&rt));
     check(|d| d.id = FactoryId(30));
-    check(|d| d.settings.planet = Some("vulcanus".into()));
+    check(|d| d.environment.planet = Some("vulcanus".into()));
     assert_eq!(f.selected.settings.quality_limit.as_deref(), Some("normal"));
     check(|d| d.mechanics.swap(0, 1));
     check(|d| d.mechanics[1].enabled = false);

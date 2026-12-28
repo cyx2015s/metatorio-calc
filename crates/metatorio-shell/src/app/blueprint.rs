@@ -2,7 +2,7 @@
 use super::{FactoryId, Host, ProjectId, factory_snapshot};
 use metatorio_blueprint::schema::Direction;
 use metatorio_core::Accessibility;
-use metatorio_runtime::{FactorySettings, ProjectSnapshot, SolveSnapshot};
+use metatorio_runtime::{FactoryEnvironment, ProjectSnapshot, SolveSnapshot};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -537,7 +537,7 @@ fn parse_blueprint_resource(raw: &str, force_fluid: bool) -> BlueprintResourceRe
 
 fn logistics(
     snapshot: &ProjectSnapshot,
-    settings: &FactorySettings,
+    settings: &FactoryEnvironment,
     access: &Accessibility,
     mut fluid_ports: metatorio_blueprint::FluidPortRegistry,
     manual: bool,
@@ -563,7 +563,7 @@ pub async fn get_blueprint_logistics_catalog(
     let task = super::flow::flow_task(state, project, factory).await?;
     let worker = host.clone();
     let menu =
-        move |settings: FactorySettings, snapshot: &ProjectSnapshot, access: &Accessibility| {
+        move |settings: FactoryEnvironment, snapshot: &ProjectSnapshot, access: &Accessibility| {
             let planners = super::blueprint_plugins::available(&snapshot.games)?;
             let ports = super::catalog::blueprint_ports(
                 worker.state(), &snapshot.resolved_context_id, &snapshot.store,
@@ -672,7 +672,7 @@ pub async fn get_blueprint_logistics_catalog(
         task,
         |scope| {
             scope
-                .factory_settings()
+                .factory_environment()
                 .cloned()
                 .ok_or_else(|| "工厂不存在".into())
         },
@@ -720,7 +720,7 @@ impl BlueprintGenerateOptions {
         let access = snapshot.resolve_accessibility();
         let (fluid_ports, catalog) = logistics(
             &snapshot,
-            &snapshot.frame().settings,
+            &snapshot.frame().environment,
             &access,
             ports,
             manual,

@@ -126,7 +126,7 @@ fn select<M: Configuration>(
         }
         // An exact ordinary replacement can re-enable drafts in place.
         // Located drafts and partial matches keep their old semantics.
-        if scope.factory_settings().is_some()
+        if scope.factory_environment().is_some()
             && disabled.iter().all(|&i| reserve(scope.row(i)).is_some())
         {
             return Selection::Enable(disabled);

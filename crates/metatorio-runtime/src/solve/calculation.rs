@@ -186,8 +186,8 @@ impl FactoryCalculation {
 
     pub fn solve_with(&self, access: &Accessibility) -> Result<SolveResult, RuntimeError> {
         check_solve_cancelled()?;
-        let settings = &self.table.frame().settings;
-        let game = self.inputs.factory_game_state(settings, access);
+        let environment = &self.table.frame().environment;
+        let game = self.inputs.factory_game_state(environment, access);
         let result = self.table.solve(
             &self.inputs,
             self.factory,

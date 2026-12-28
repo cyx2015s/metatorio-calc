@@ -72,7 +72,7 @@ impl<'a> ReadScope<'a> {
     /// Extract a single committed row when an API needs the owned domain
     /// type rather than the borrowed component roles in ReadScope::row.
     pub fn factory_entry(self, index: usize) -> Option<MechanicEntry> {
-        self.factory_settings()?;
+        self.factory_environment()?;
         Some(MechanicEntry::read(self.w, *self.rows.get(index)?))
     }
 
@@ -118,7 +118,7 @@ impl<'a> ReadScope<'a> {
         ))
     }
 
-    pub fn factory_settings(self) -> Option<&'a crate::document::FactorySettings> {
+    pub fn factory_environment(self) -> Option<&'a crate::FactoryEnvironment> {
         self.w.get(self.id)
     }
 }

@@ -84,12 +84,12 @@ impl<
 
 impl FactoryFrame {
     pub(crate) fn world_values(&self, scope: read::ReadScope<'_>) -> Option<Vec<f64>> {
-        (scope.factory_settings()? == &self.settings).then_some(())?;
+        (scope.factory_environment()? == &self.environment).then_some(())?;
         self.live_values(scope)
     }
 
     pub(crate) fn draft_values(&self, draft: &Self) -> Option<Vec<f64>> {
-        (draft.settings == self.settings).then_some(())?;
+        (draft.environment == self.environment).then_some(())?;
         self.rhs_for(draft)
     }
 }

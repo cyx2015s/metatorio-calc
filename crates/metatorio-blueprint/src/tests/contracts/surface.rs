@@ -82,7 +82,7 @@ fn logistics_and_actual_production_observe_the_selected_surface() {
 
         let scope = metatorio_runtime::analysis::AnalysisScope::Factory(FactoryId(id));
         let task = rt.settings_task(ProjectId(10), Some(scope)).unwrap();
-        let site = task.scope().unwrap().factory_settings().unwrap().clone();
+        let site = task.scope().unwrap().factory_environment().unwrap().clone();
         let inputs = task.resolve().unwrap();
         let mut menu_ports = ports.clone();
         let menu = LogisticsCatalog::for_settings(

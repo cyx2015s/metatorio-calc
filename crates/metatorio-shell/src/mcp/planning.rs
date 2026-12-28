@@ -239,7 +239,7 @@ fn project_summary(project: ReadProject<'_>) -> Value {
 }
 
 fn factory_summary((id, factory): (FactoryId, ReadScope<'_>)) -> Value {
-    let settings = factory.factory_settings().expect("ordinary factory");
+    let settings = factory.factory_environment().expect("ordinary factory");
     let targets: Vec<_> = (0..factory.target_count())
         .map(|index| {
             let (_, flow, amount) = factory.target(index);
@@ -343,7 +343,7 @@ pub(super) fn scope_page(
     let mut value = serde_json::to_value(scope.document_page(window))
         .map_err(|e| McpError::internal_error(format!("工厂序列化失败: {e}"), None))?;
     let document = value.as_object_mut().expect("scope document");
-    let ordinary = scope.factory_settings().is_some();
+    let ordinary = scope.factory_environment().is_some();
     let name = if ordinary {
         "factory_document"
     } else {

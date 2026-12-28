@@ -64,6 +64,25 @@ impl AppDocument {
         Ok(())
     }
 
+    /// The original factory field is read-only. Reject mixed ownership
+    /// before any path can migrate or drop it, including decoded SDK input.
+    pub(crate) fn check_legacy_quality(&self) -> Result<bool, crate::RuntimeError> {
+        let legacy = self
+            .projects
+            .iter()
+            .flat_map(|p| &p.factories)
+            .any(|f| !f.settings.legacy_major_quality.is_empty());
+        if legacy
+            && (self.schema_version >= SCOPED_SETTINGS_SCHEMA_VERSION
+                || self.required_schema_version() >= SCOPED_SETTINGS_SCHEMA_VERSION)
+        {
+            return Err(crate::RuntimeError::DataLoad(
+                "新版工程不能混用旧工厂字段 settings.major_quality，请改用 overrides".into(),
+            ));
+        }
+        Ok(legacy)
+    }
+
     pub fn required_schema_version(&self) -> u32 {
         if self.projects.iter().any(|p| !p.row_annotations.is_empty()) {
             return ROW_ANNOTATIONS_SCHEMA_VERSION;

@@ -33,7 +33,7 @@ fn routed(
     options: &LayoutOptions,
 ) -> Option<Candidate> {
     let (mut factory, status) = scenario("recycler", &[("scrap-recycling", count as f64)]);
-    factory.settings.planet = Some("fulgora".into());
+    factory.environment.planet = Some("fulgora".into());
     let game = Default::default();
     let source = ProductionDemand::extract(&factory, &status, store, ports, &game).unwrap();
     let plan = source.material_plan(&LayoutOptions::default()).unwrap();
@@ -127,7 +127,7 @@ fn an_automatic_inventory_obeys_the_project_even_with_manual_belts() {
     let (store, ports) = &*DATA;
     let options = options();
     let (mut factory, status) = scenario("recycler", &[("scrap-recycling", 4.)]);
-    factory.settings.planet = Some("fulgora".into());
+    factory.environment.planet = Some("fulgora".into());
     let render = |registry: &FluidPortRegistry| {
         crate::dense::build(
             &factory,

@@ -5,7 +5,10 @@ use std::{collections::HashMap, sync::Arc};
 mod access;
 mod calculation;
 mod frame;
-pub use frame::{FactoryFrame, ProductionFrame, Requirements, UniverseEnvironment, UniverseFrame};
+pub use frame::{
+    FactoryEnvironment, FactoryFrame, ProductionFrame, Requirements, UniverseEnvironment,
+    UniverseFrame,
+};
 pub(crate) mod combustion;
 pub(crate) mod conversion;
 use crate::ResolvedSettings;
@@ -1592,17 +1595,17 @@ impl ProjectSnapshot {
     /// contributed by sibling factories. A draft row cannot replace it.
     pub fn factory_game_state(
         &self,
-        settings: &crate::FactorySettings,
+        environment: &FactoryEnvironment,
         access: &Accessibility,
     ) -> GameState {
         let game = self.base_game_state(access);
-        with_factory_environment(&self.store, settings, game)
+        with_factory_environment(&self.store, environment, game)
     }
 }
 
 impl SolveSnapshot {
     pub fn game_state(&self, access: &Accessibility) -> GameState {
-        self.factory_game_state(&self.frame().settings, access)
+        self.factory_game_state(&self.frame().environment, access)
     }
 
     /// Keep the exact inputs used by the LP for a subsequent layout or
@@ -1688,8 +1691,8 @@ pub(crate) fn factory_options(
     accessibility: &Accessibility,
 ) -> crate::auto_plan::EnumerateOptions {
     let mut options = planning_options(game, effective, accessibility);
-    options.planet = factory_doc.settings.planet.clone();
-    options.surface = factory_doc.settings.surface.clone();
+    options.planet = factory_doc.environment.planet.clone();
+    options.surface = factory_doc.environment.surface.clone();
     options
 }
 
@@ -2150,8 +2153,8 @@ pub(crate) fn include_existing_candidates(
 fn existing_recipe_surface_note(store: &PrototypeStore, factory: &FactoryFrame) -> String {
     let Some(properties) = crate::planet::surface_properties_of(
         store,
-        factory.settings.planet.as_deref(),
-        factory.settings.surface.as_deref(),
+        factory.environment.planet.as_deref(),
+        factory.environment.surface.as_deref(),
     ) else {
         return String::new();
     };
@@ -2302,11 +2305,11 @@ fn factory_source_parts(
 ) -> Result<(Flow, Flow), RuntimeError> {
     let explicit = crate::supply::explicit_prices(&factory.external_inputs)?;
     let mut implicit = Flow::default();
-    if let Some(planet) = factory.settings.planet.as_deref() {
+    if let Some(planet) = factory.environment.planet.as_deref() {
         implicit = crate::planet::implicit_source_flows(
             prototype,
             planet,
-            factory.settings.surface.as_deref(),
+            factory.environment.surface.as_deref(),
         );
         for key in explicit.keys() {
             implicit.shift_remove(key);
@@ -2525,22 +2528,16 @@ pub(crate) fn catalog_game(store: &PrototypeStore) -> GameState {
 
 fn with_factory_environment(
     store: &PrototypeStore,
-    settings: &crate::FactorySettings,
+    environment: &FactoryEnvironment,
     mut game: GameState,
 ) -> GameState {
     apply_environment_to_game_state(
         store,
         &mut game,
-        settings.planet.as_deref(),
-        settings.surface.as_deref(),
+        environment.planet.as_deref(),
+        environment.surface.as_deref(),
     );
     game
-}
-
-/// Solar and storage previews only depend on prototype quality order and
-/// the physical environment. Use SolveSnapshot::game_state for production.
-pub fn factory_environment(store: &PrototypeStore, settings: &crate::FactorySettings) -> GameState {
-    with_factory_environment(store, settings, catalog_game(store))
 }
 
 impl ResolvedSettings {
@@ -2867,7 +2864,7 @@ mod tests {
             "surface":{"space-platform":{"type":"surface","name":"space-platform","surface_properties":{"gravity":0}}}
         })).unwrap();
         let mut factory = FactoryFrame::default();
-        factory.settings.planet = Some("nauvis".into());
+        factory.environment.planet = Some("nauvis".into());
         factory.mechanics.push(crate::document::MechanicEntry {
             id: MechanicId(1),
             enabled: true,
@@ -2880,11 +2877,11 @@ mod tests {
         });
         let note = existing_recipe_surface_note(&store, &factory);
         assert!(note.contains("space-only") && note.contains("gravity"));
-        factory.settings.planet = None;
-        factory.settings.surface = Some("space-platform".into());
+        factory.environment.planet = None;
+        factory.environment.surface = Some("space-platform".into());
         assert!(existing_recipe_surface_note(&store, &factory).is_empty());
-        factory.settings.surface = None;
-        factory.settings.planet = Some("nauvis".into());
+        factory.environment.surface = None;
+        factory.environment.planet = Some("nauvis".into());
         factory.mechanics[0].enabled = false;
         assert!(existing_recipe_surface_note(&store, &factory).is_empty());
     }
@@ -4959,7 +4956,7 @@ mod tests {
         assert_eq!(owner.factories().len(), 2);
         for (_, rows) in owner.factories() {
             assert_eq!(
-                rows.factory_settings().unwrap().planet.as_deref(),
+                rows.factory_environment().unwrap().planet.as_deref(),
                 Some("nauvis")
             );
         }

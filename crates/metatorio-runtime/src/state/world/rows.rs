@@ -229,7 +229,7 @@ impl Edit<'_> {
         let w = &mut self.world.w;
         w.insert(
             id,
-            crate::FactorySettings {
+            crate::FactoryEnvironment {
                 planet: Some("nauvis".into()),
                 ..Default::default()
             },
@@ -497,7 +497,7 @@ impl UniverseDocument {
 impl read::ReadScope<'_> {
     pub(crate) fn matches_factory(self, draft: &FactoryFrame) -> bool {
         self.w.get::<FactoryId>(self.id) == Some(&draft.id)
-            && self.factory_settings() == Some(&draft.settings)
+            && self.factory_environment() == Some(&draft.environment)
             && draft.matches(self, |m, row| {
                 m.id == row.id
                     && m.enabled == row.enabled
@@ -596,7 +596,15 @@ impl<'a> TableRead<'a> {
                 .expect("factory settings"),
             inspection_settings: InspectionSettings::read(w, id),
             id: *part(w, id),
-            settings: part::<crate::document::FactorySettings>(w, id).clone(),
+            settings: {
+                let site = part::<crate::FactoryEnvironment>(w, id);
+                crate::FactorySettings {
+                    planet: site.planet.clone(),
+                    surface: site.surface.clone(),
+                    debug: w.get::<LegacyDebug>(id).is_some(),
+                    legacy_major_quality: String::new(),
+                }
+            },
             mechanics: self.mechanics(read::ReadRow::factory_entry),
             external_inputs: self.rows(),
             targets: self.rows(),
@@ -628,13 +636,34 @@ impl<'a> TableRead<'a> {
     }
 }
 
+// A historical display preference, preserved only to round-trip old
+// projects. New factories need no value or column for it.
+#[derive(Clone, Copy)]
+struct LegacyDebug;
+
 impl Node for FactoryDocument {
     type Id = FactoryId;
     fn key(&self) -> Self::Id {
         self.id
     }
     fn put(&self, w: &mut World, id: Entity, parent: Entity, rev: u64) {
-        w.insert(id, self.settings.clone());
+        let crate::FactorySettings {
+            planet,
+            surface,
+            debug,
+            legacy_major_quality,
+        } = &self.settings;
+        debug_assert!(legacy_major_quality.is_empty(), "unmigrated quality");
+        w.insert(
+            id,
+            crate::FactoryEnvironment {
+                planet: planet.clone(),
+                surface: surface.clone(),
+            },
+        );
+        if *debug {
+            w.insert(id, LegacyDebug);
+        }
         self.table_data().install(w, id, parent, rev);
     }
     fn read(w: &World, id: Entity) -> Self {

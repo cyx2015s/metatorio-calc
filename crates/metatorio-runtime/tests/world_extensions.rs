@@ -324,6 +324,93 @@ fn restoring_a_deleted_subtree_rebinds_extension_links_in_every_snapshot() {
 }
 
 #[test]
+fn decoded_imports_cannot_silently_drop_mixed_quality_preferences() {
+    let mut s = session();
+    let base = s.read_snapshot();
+    for (version, overrides) in [
+        (3, json!([])),
+        (2, json!([{"field":"major_quality","value":"normal"}])),
+    ] {
+        let d: AppDocument = serde_json::from_value(json!({
+            "schema_version":version, "projects":[{"id":5,
+            "factories":[{"id":6,"settings":{"major_quality":"rare"},"overrides":overrides}]}]
+        }))
+        .unwrap();
+        for err in [
+            RuntimeState::new(d.clone()).unwrap_err(),
+            s.import_projects(d).unwrap_err(),
+        ] {
+            assert!(err.to_string().contains("settings.major_quality"), "{err}");
+        }
+        assert!(base.is_current(&s));
+        assert_eq!(s.read_snapshot().export_document(), base.export_document());
+    }
+}
+
+#[test]
+fn old_display_flags_and_migrated_preferences_do_not_enter_frozen_environments() {
+    let mut s = RuntimeState::new(
+        serde_json::from_value(json!({
+            "schema_version":2,
+            "projects":[{"id":1,"factories":[
+                {"id":2,"settings":{"planet":"fulgora","surface":"storm",
+                    "debug":true,"major_quality":"rare"}},
+                {"id":3,"settings":{"major_quality":"uncommon"}}
+            ]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let site = FactoryEnvironment {
+        planet: Some("fulgora".into()),
+        surface: Some("storm".into()),
+    };
+    let check = |s: &RuntimeState, key| {
+        let scope = AnalysisScope::Factory(key);
+        let owner = s.scope_entity(P, scope).unwrap();
+        let view = s.read_scope(P, scope).unwrap();
+        assert!(s.world().get::<FactorySettings>(owner).is_none());
+        assert_eq!(s.world().get::<FactoryEnvironment>(owner), Some(&site));
+        assert_eq!(view.factory_environment(), Some(&site));
+        assert_eq!(view.factory_frame().unwrap().environment, site);
+        let exported = s.export_project(P).unwrap();
+        assert_eq!(exported.settings.major_quality, "rare");
+        let f = exported.factories.iter().find(|f| f.id == key).unwrap();
+        assert!(f.settings.debug);
+        let legacy = serde_json::to_value(&f.settings).unwrap();
+        assert_eq!(
+            legacy,
+            json!({"debug":true,"planet":"fulgora","surface":"storm"})
+        );
+        let other = exported
+            .factories
+            .iter()
+            .find(|f| f.id == FactoryId(3))
+            .unwrap();
+        assert!(!other.settings.debug);
+        assert_eq!(
+            serde_json::to_value(&other.overrides).unwrap(),
+            json!([{"field":"major_quality","value":"uncommon"}])
+        );
+    };
+    check(&s, F);
+    let copy = s
+        .dispatch(AppMessage::Project {
+            project: P,
+            action: ProjectAction::CloneFactory { factory: F },
+        })
+        .unwrap()
+        .created
+        .factories[0];
+    check(&s, copy);
+    s.undo().unwrap();
+    check(&s, F);
+    s.redo().unwrap();
+    check(&s, copy);
+    check(&s.clone(), copy);
+}
+
+#[test]
 fn an_extension_does_not_upgrade_or_downgrade_file_metadata() {
     // A header on its own carries no state. Both an inherited value and
     // a genuine local value must survive a session-only edit and replay.

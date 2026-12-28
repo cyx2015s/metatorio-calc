@@ -208,14 +208,20 @@ impl LogisticsCatalog {
         access: &Accessibility,
         manual: bool,
     ) -> Self {
-        Self::for_settings(snapshot, &snapshot.frame().settings, ports, access, manual)
+        Self::for_settings(
+            snapshot,
+            &snapshot.frame().environment,
+            ports,
+            access,
+            manual,
+        )
     }
 
     /// The equipment menu needs the factory environment and effective research,
     /// not its production rows. Both inputs must come from the same read frame.
     pub fn for_settings(
         snapshot: &metatorio_runtime::ProjectSnapshot,
-        settings: &metatorio_runtime::FactorySettings,
+        settings: &metatorio_runtime::FactoryEnvironment,
         ports: &mut FluidPortRegistry,
         access: &Accessibility,
         manual: bool,
