@@ -139,16 +139,34 @@ impl PricingGroup {
         )
     }
 
-    pub(super) fn mark_added(&mut self, idx: usize) {
+    pub(super) fn mark_added(&mut self, idx: usize) -> bool {
         if let Some(added) = self.added.get_mut(idx) {
-            *added = true;
+            !std::mem::replace(added, true)
         } else {
             self.replay
                 .as_mut()
                 .expect("replayed candidate")
                 .added
-                .insert(idx);
+                .insert(idx)
         }
+    }
+
+    /// A successful admission consumes a distinct loadout and yields one
+    /// real column. An invalid offer must not disappear from later scans.
+    pub(super) fn admit(
+        &mut self,
+        idx: usize,
+        ctx: &Context,
+        costs: &crate::document::OrbitalTransportCosts,
+    ) -> Result<(Mechanic, metatorio_core::Flow, f64), String> {
+        control::check_cancelled()?;
+        if !self.mark_added(idx) {
+            return Err("定价未完成：重复提交已进入主问题的配置".into());
+        }
+        let mechanic = self.materialize(idx);
+        let (flow, cost) =
+            physical_column(&mechanic, ctx, costs).ok_or("定价未完成：改善配置未能展开为生产列")?;
+        Ok((mechanic, flow, cost))
     }
 
     pub(super) fn defer_seed(&mut self) {
@@ -879,6 +897,17 @@ fn scan_expanded_prices(
     );
 }
 
+fn physical_column(
+    mechanic: &Mechanic,
+    ctx: &Context,
+    costs: &crate::document::OrbitalTransportCosts,
+) -> Option<(metatorio_core::Flow, f64)> {
+    let exp = metatorio_core::expand::expand([(0usize, mechanic)], ctx);
+    let var = exp.variables.into_iter().next()?;
+    let cost = var.cost + crate::solve::recipe_item_flow_penalty(mechanic, &var.flow, costs);
+    Some((var.flow, cost))
+}
+
 fn price_expanded(
     group: &PricingGroup,
     idx: usize,
@@ -890,10 +919,7 @@ fn price_expanded(
     let (ctx, costs, duals) = (prices.ctx, prices.costs, prices.duals);
     let expand = || {
         let mech = group.materialize_loadout(idx, load);
-        let exp = metatorio_core::expand::expand([(0usize, &mech)], ctx);
-        let var = exp.variables.into_iter().next()?;
-        let cost = var.cost + crate::solve::recipe_item_flow_penalty(&mech, &var.flow, costs);
-        Some((var.flow, cost))
+        physical_column(&mech, ctx, costs)
     };
     let overflow;
     let column = if let Some(slot) = group.expanded.get(idx) {

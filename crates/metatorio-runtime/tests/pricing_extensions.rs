@@ -88,9 +88,14 @@ fn custom(pricer: Arc<dyn Algorithm>) -> Games {
 }
 
 fn fixture(games: Games, cap: bool, pinned: bool) -> Runtime {
+    fixture_slots(games, cap, pinned, 2)
+}
+
+fn fixture_slots(games: Games, cap: bool, pinned: bool, slots: u16) -> Runtime {
+    let boost = 2. / f64::from(slots);
     let craft = |speed, width| {
         json!({
-            "crafting_speed":speed,"crafting_categories":["press"], "module_slots":2,
+            "crafting_speed":speed,"crafting_categories":["press"], "module_slots":slots,
             "allowed_effects":["speed"], "allowed_module_categories":["boost"],
             "energy_source":{"type":"void"}, "collision_box":[[0,0],[width,1]]
         })
@@ -98,7 +103,7 @@ fn fixture(games: Games, cap: bool, pinned: bool) -> Runtime {
     let store = PrototypeStore::load(&json!({
         "planet":{"nauvis":{}}, "quality":{"normal":{"level":0}},
         "item":{"plate":{"stack_size":20}},
-        "module":{"speed":{"stack_size":50,"tier":1,"category":"boost","effect":{"speed":1}}},
+        "module":{"speed":{"stack_size":50,"tier":1,"category":"boost","effect":{"speed":boost}}},
         "assembling-machine":{
             "compact":craft(1,1), "line":craft(4,2),
             "unrelated":{"crafting_speed":100,"crafting_categories":["other"]}
@@ -204,6 +209,124 @@ fn verify(rt: &mut Runtime, machine: &str, expected: f64) {
                 r.cost
             );
         }
+    }
+}
+
+// With one speed module kind, declaration order is 0, 1, …, 128 copies.
+// Every extra module raises throughput by 1/64, so First has one real
+// improvement per page. The optimum meets 12/s on four full presses.
+// With the machine cap even the 127-module column is still infeasible.
+fn check_single_column_pages(universe: bool, cap: bool) {
+    let pricer = Arc::new(First::default());
+    let mut rt = fixture_slots(custom(pricer.clone()), cap, false, 128);
+    PlanMode::Physical.install(&mut rt);
+    let reference = if universe {
+        rt.universe_snapshot_inputs(P, U)
+            .unwrap()
+            .plan(|_| {})
+            .unwrap()
+            .1
+    } else {
+        rt.solve_snapshot_inputs(P, F)
+            .unwrap()
+            .plan(|_| {})
+            .unwrap()
+            .1
+    };
+    assert_eq!(reference.plan.method, solve::PlanMethod::Enumerated);
+    assert_eq!(reference.plan.objective, 4.);
+    assert_eq!(pricer.cost.load(Ordering::SeqCst), 0);
+    assert_eq!(pricer.feasibility.load(Ordering::SeqCst), 0);
+
+    PlanMode::Optimized.install(&mut rt);
+    let (replayed, report) = if universe {
+        let result = rt.auto_plan_universe(P, U).unwrap();
+        let UniverseSolveStatus::Solved { cost, .. } = result.status else {
+            panic!("universe replay failed")
+        };
+        (cost, result.report)
+    } else {
+        let result = rt.auto_plan(P, F).unwrap();
+        let SolveStatus::Solved { cost, .. } = result.status else {
+            panic!("factory replay failed")
+        };
+        (cost, result.report)
+    };
+    let plan = report.plan.as_ref().unwrap();
+    assert_eq!(plan.objective, reference.plan.objective);
+    assert_eq!(replayed, reference.plan.objective);
+    let solve::PlanMethod::ColumnGeneration {
+        pricing,
+        added_columns,
+        phase1_rounds,
+        phase2_rounds,
+    } = &plan.method
+    else {
+        panic!("a budget fallback is not a pricing certificate: {report:?}")
+    };
+    assert_eq!(pricing, "other");
+    assert!(*added_columns >= 128);
+    if cap {
+        assert!(pricer.feasibility.load(Ordering::SeqCst) >= 128);
+        assert!(*phase1_rounds >= 128);
+    } else {
+        assert!(pricer.cost.load(Ordering::SeqCst) >= 128);
+        assert!(*phase2_rounds > 128);
+    }
+}
+
+#[test]
+fn single_column_pages_factory_cost() {
+    check_single_column_pages(false, false);
+}
+
+#[test]
+fn single_column_pages_factory_feasibility() {
+    check_single_column_pages(false, true);
+}
+
+#[test]
+fn single_column_pages_universe_cost() {
+    check_single_column_pages(true, false);
+}
+
+#[test]
+fn single_column_pages_universe_feasibility() {
+    check_single_column_pages(true, true);
+}
+
+#[test]
+fn cancelling_single_column_pages_cannot_publish_or_trigger_a_budget_fallback() {
+    use metatorio_solver::control::CancellationToken;
+
+    #[derive(Default)]
+    struct Cancel {
+        first: First,
+        token: CancellationToken,
+    }
+    impl Algorithm for Cancel {
+        fn price<'a>(&self, round: &'a Round<'_>) -> Result<Decision<'a>, String> {
+            let decision = self.first.price(round)?;
+            if self.first.feasibility.load(Ordering::SeqCst) == 4 {
+                self.token.cancel();
+            }
+            Ok(decision)
+        }
+    }
+    for universe in [false, true] {
+        let pricer = Arc::new(Cancel::default());
+        let mut rt = fixture_slots(custom(pricer.clone()), true, false, 128);
+        let version = rt.state().revision();
+        let error = pricer.token.scope(|| {
+            if universe {
+                rt.auto_plan_universe(P, U).unwrap_err()
+            } else {
+                rt.auto_plan(P, F).unwrap_err()
+            }
+        });
+        assert!(matches!(error, RuntimeError::InvalidOperation("求解已取消，计算未完成")));
+        assert_eq!(pricer.first.feasibility.load(Ordering::SeqCst), 4);
+        assert_eq!(rt.state().revision(), version);
     }
 }
 

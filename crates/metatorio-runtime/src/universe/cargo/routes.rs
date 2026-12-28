@@ -176,15 +176,16 @@ impl CargoRoutes {
 
     /// An explicitly disabled route, or a column already in the master,
     /// must never be proposed by a later pricing pass.
-    pub(crate) fn remove(&mut self, mechanic: &LocatedMechanic) {
+    /// Returns true only for the first exclusion of this route.
+    pub(crate) fn remove(&mut self, mechanic: &LocatedMechanic) -> bool {
         let (by_planet, cargo) = match mechanic {
             LocatedMechanic::OrbitalDrop(c) => (&mut self.drops, c),
             LocatedMechanic::RocketExport(c) => (&mut self.exports, c),
-            _ => return,
+            _ => return false,
         };
         by_planet
             .entry(cargo.location.clone())
             .or_default()
-            .insert(cargo.item.clone());
+            .insert(cargo.item.clone())
     }
 }
