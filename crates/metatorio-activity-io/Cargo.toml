@@ -7,13 +7,14 @@ license = "MIT"
 
 [features]
 default = ["microlp"]
-specta = ["dep:specta", "metatorio-solver/specta"]
+specta = ["dep:specta", "metatorio-forms/specta", "metatorio-solver/specta"]
 clarabel = ["metatorio-solver/clarabel"]
 highs = ["metatorio-solver/highs"]
 microlp = ["metatorio-solver/microlp"]
 soplex = ["metatorio-solver/soplex"]
 
 [dependencies]
+metatorio-forms.workspace = true
 metatorio-tasks.workspace = true
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 metatorio-json.workspace = true

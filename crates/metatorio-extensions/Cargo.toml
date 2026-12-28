@@ -7,9 +7,10 @@ license = "MIT"
 
 [features]
 lua = ["dep:metatorio-lua"]
-specta = ["dep:specta", "metatorio-runtime/specta", "metatorio-activity-io/specta"]
+specta = ["dep:specta", "metatorio-forms/specta", "metatorio-runtime/specta", "metatorio-activity-io/specta"]
 
 [dependencies]
+metatorio-forms.workspace = true
 ecs-app.workspace = true
 metatorio-games.workspace = true
 metatorio-json.workspace = true

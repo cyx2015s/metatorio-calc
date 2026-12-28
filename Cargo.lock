@@ -3440,6 +3440,7 @@ name = "metatorio-activity-io"
 version = "0.1.0"
 dependencies = [
  "ecs-app",
+ "metatorio-forms",
  "metatorio-json",
  "metatorio-solver",
  "metatorio-tasks",
@@ -3572,6 +3573,7 @@ dependencies = [
  "ecs-app",
  "metatorio-activity-io",
  "metatorio-data",
+ "metatorio-forms",
  "metatorio-games",
  "metatorio-json",
  "metatorio-lua",
@@ -3584,11 +3586,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "metatorio-forms"
+version = "0.1.0"
+dependencies = [
+ "metatorio-json",
+ "metatorio-tasks",
+ "serde",
+ "serde_json",
+ "specta",
+]
+
+[[package]]
 name = "metatorio-foundry"
 version = "0.1.0"
 dependencies = [
  "ecs-app",
  "metatorio-activity-io",
+ "metatorio-forms",
  "metatorio-games",
  "metatorio-lua",
  "metatorio-solver",

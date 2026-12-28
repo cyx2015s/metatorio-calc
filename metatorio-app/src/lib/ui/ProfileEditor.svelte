@@ -2,7 +2,7 @@
   import { untrack } from "svelte";
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import { previewProfile } from "$lib/runtime/client";
-  import type { ActivityChange, ProfileOption, ProfilePreview } from "$lib/runtime/bindings";
+  import type { FormChange, ProfileOption, ProfilePreview } from "$lib/runtime/bindings";
   import { ParameterDraft } from "./analysis/ActivityParameters.svelte";
 
   let { initial, input, close }: {
@@ -57,7 +57,7 @@
     draft = makeDraft(view);
   }
 
-  async function preview(change?: ActivityChange | "reset") {
+  async function preview(change?: FormChange | "reset") {
     if (operation) return;
     error = "";
     failedPreview = "";

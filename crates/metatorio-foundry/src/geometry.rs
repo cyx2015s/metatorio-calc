@@ -1,6 +1,6 @@
 //! Port placement is local to one machine. It does not split production
 //! among belts or create additional terms in a recipe.
-use super::{Choice, Failure, Fields, Footprint, Item, Recipe, field_key, json_string_enum};
+use super::{Choice, Fields, Footprint, FormError, Item, Recipe, field_key, json_string_enum};
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
@@ -45,7 +45,7 @@ impl Orientation {
         self.option().2
     }
 
-    pub(super) fn edit(&mut self, fields: &mut Fields, machine: &str) -> Result<(), Failure> {
+    pub(super) fn edit(&mut self, fields: &mut Fields, machine: &str) -> Result<(), FormError> {
         let mut value = self.option().1.to_owned();
         let options = Self::OPTIONS
             .into_iter()
@@ -63,7 +63,7 @@ impl Orientation {
         *self = Self::OPTIONS
             .into_iter()
             .find(|o| o.1 == value)
-            .ok_or_else(|| Failure::invalid("unknown orientation"))?
+            .ok_or_else(|| FormError::invalid("unknown orientation"))?
             .0;
         Ok(())
     }

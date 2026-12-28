@@ -1,18 +1,18 @@
 <script module lang="ts">
-  import type { ActivityChange, ActivityField } from "../../runtime/bindings";
+  import type { FormChange, FormField } from "../../runtime/bindings";
 
   // The owner keeps the draft even while another file's repair form is open.
   // Send strings unchanged so Rust can validate the exact numeric literals.
   export class ParameterDraft {
-    readonly fields: ActivityField[];
+    readonly fields: FormField[];
     values: string[] = $state([]);
 
-    constructor(fields: ActivityField[]) {
+    constructor(fields: FormField[]) {
       this.fields = fields;
       this.values = fields.map(f => f.value);
     }
 
-    get changes(): ActivityChange[] {
+    get changes(): FormChange[] {
       return this.fields.flatMap((f, i) => f.value === this.values[i] ? [] : [{ id: f.id, value: this.values[i] }]);
     }
   }
@@ -22,7 +22,7 @@
   let { draft, disabled, apply, close, repair = false }: {
     draft: ParameterDraft;
     disabled: boolean;
-    apply: (changes: ActivityChange[]) => void;
+    apply: (changes: FormChange[]) => void;
     close: () => void;
     repair?: boolean;
   } = $props();

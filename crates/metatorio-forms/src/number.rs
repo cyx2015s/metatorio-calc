@@ -1,4 +1,4 @@
-use super::{Failure, Fields};
+use super::{Error, Fields};
 
 /// A numeric field must survive a trip through the editor's f64 and
 /// string representations. Preserve the integer subtype where possible
@@ -10,11 +10,11 @@ pub struct Number {
 }
 
 impl Number {
-    pub fn read(id: &str, source: &serde_json::Number) -> Result<Self, Failure> {
+    pub fn read(id: &str, source: &serde_json::Number) -> Result<Self, Error> {
         let value = source
             .as_f64()
             .filter(|_| source.is_f64() || source.as_i64().is_some_and(exact))
-            .ok_or_else(|| Failure::invalid(format!("参数 {id:?} 无法无损转换为 f64")))?;
+            .ok_or_else(|| Error::invalid(format!("参数 {id:?} 无法无损转换为 f64")))?;
         Ok(Self {
             value,
             integer: source.is_i64(),
@@ -31,12 +31,12 @@ impl Number {
         id: &str,
         label: &str,
         unit: &str,
-    ) -> Result<(), Failure> {
+    ) -> Result<(), Error> {
         if let Some(raw) = fields.pending_value(id)
             && !raw.contains(['.', 'e', 'E'])
             && !raw.parse::<i64>().is_ok_and(exact)
         {
-            return Err(Failure::new(
+            return Err(Error::new(
                 "invalid-change",
                 format!("参数 {id:?} 需要能精确表示的 i64 整数"),
             ));

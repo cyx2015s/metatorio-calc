@@ -1,0 +1,16 @@
+[package]
+name = "metatorio-forms"
+version = "0.1.0"
+edition = "2024"
+description = "Checked parameter forms for native drafts, text documents and immutable captures"
+license = "MIT"
+
+[features]
+specta = ["dep:specta"]
+
+[dependencies]
+metatorio-tasks.workspace = true
+metatorio-json.workspace = true
+specta = { workspace = true, optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true

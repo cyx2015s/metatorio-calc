@@ -11,10 +11,11 @@ use std::num::{NonZeroU16, NonZeroU32};
 use ecs_app::{Slots, order::Node};
 use metatorio_activity_io::{
     Catalog, Failure, Fidelity, Model, NativeExport, NativeProgram,
-    editor::{Choice, Editor, Fields},
+    editor::Editor,
     json_record, json_string_enum,
     loaders::{Loader, Loaders},
 };
+use metatorio_forms::{Choice, Error as FormError, Fields};
 use metatorio_games::Games;
 use metatorio_solver::LpSolver;
 use metatorio_solver::activities::{Builder, Plan, PlanValues, Program, Row};
@@ -126,7 +127,7 @@ fn field_key(id: &str) -> String {
     id.replace('%', "%25").replace('=', "%3D")
 }
 
-fn edit_project(project: &mut Project, fields: &mut Fields) -> Result<(), Failure> {
+fn edit_project(project: &mut Project, fields: &mut Fields) -> Result<(), FormError> {
     fields.number(
         "target",
         "目标产量",
@@ -156,7 +157,7 @@ fn edit_project(project: &mut Project, fields: &mut Fields) -> Result<(), Failur
     // Only an absent native selection means automatic. Do not reinterpret
     // an invalid empty machine ID in the source as a form sentinel.
     if project.selected_machine.as_deref() == Some("") {
-        return Err(Failure::invalid("empty selected machine"));
+        return Err(FormError::invalid("empty selected machine"));
     }
     let mut selected = project.selected_machine.take().unwrap_or_default();
     fields.choice("machine", "混料设备", options, &mut selected)?;

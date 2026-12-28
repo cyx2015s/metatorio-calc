@@ -37,10 +37,15 @@ DEFAULTS = packages("bundle insights foundry network recommend") | {"metatorio-b
 # forbidden transitive packages or package/feature pairs. New edges are allowed
 # unless they break one of these boundaries.
 CHECKS = [
-    ("solver", "*", LIBRARY | FACTORIO | ADAPTERS | packages("games production")),
-    ("production", "*", LIBRARY | FACTORIO | ADAPTERS | packages("games")),
+    ("json", "*", LIBRARY | MATH | FACTORIO | ADAPTERS | packages("forms games tasks")),
+    ("tasks", "*", LIBRARY | MATH | FACTORIO | ADAPTERS | packages("forms games json")),
+    ("forms", "*", LIBRARY | MATH | FACTORIO | ADAPTERS | SCRIPTS | packages("games")),
+    ("data", "*", LIBRARY | MATH | ADAPTERS | packages("forms games")),
+    ("icons", "*", LIBRARY | MATH | ADAPTERS | packages("forms games core runtime")),
+    ("solver", "*", LIBRARY | FACTORIO | ADAPTERS | packages("forms games production")),
+    ("production", "*", LIBRARY | FACTORIO | ADAPTERS | packages("forms games")),
     ("core", "*", LIBRARY | MATH | ADAPTERS | packages("games")),
-    ("games", "*", LIBRARY | MATH | FACTORIO | ADAPTERS),
+    ("games", "*", LIBRARY | MATH | FACTORIO | ADAPTERS | packages("forms")),
     ("activity-io", "*", LIBRARY | FACTORIO | packages("foundry lua")),
     ("lua", "", LIBRARY | FACTORIO | MATH | packages("activity-io foundry")),
     ("lua", "*", LIBRARY | FACTORIO | packages("foundry")),

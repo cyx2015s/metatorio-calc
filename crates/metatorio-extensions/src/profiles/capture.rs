@@ -2,9 +2,8 @@
 //! the force, base, source identity and editor. Saved values are inert data.
 //! A recompiled projection is always derived from the original dump.
 use ecs_app::{App, Slot, Slots};
-use metatorio_activity_io::editor::Number;
-use metatorio_activity_io::editor::{Change, Choice, Field, FieldKind, Fields};
 use metatorio_data::profile::{Authoring, Profile, Selection};
+use metatorio_forms::{Change, Choice, Field, FieldKind, Fields, Number};
 use metatorio_json::json_record;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -435,9 +434,7 @@ impl Compilers {
                         result.resolve(fields, id, form)
                     })
                     .and_then(|v| result.append(id, v))
-                    .map_err(|message| {
-                        metatorio_activity_io::Failure::new("profile-error", message)
-                    })?;
+                    .map_err(|message| metatorio_forms::Error::new("profile-error", message))?;
             }
             Ok(())
         })
@@ -524,7 +521,7 @@ impl NumberSpec {
         };
         let mut value = read(&self.value)?;
         check(value.value())?;
-        let captured = metatorio_activity_io::editor::number_text(value.value());
+        let captured = metatorio_forms::number_text(value.value());
         value
             .edit(fields, key, &self.label, &self.unit)
             .map_err(|e| e.to_string())?;

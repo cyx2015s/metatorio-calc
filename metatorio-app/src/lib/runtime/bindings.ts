@@ -9,7 +9,7 @@ export const commands = {
 	loadGameContext: (executablePath: string, modDir: string | null) => __TAURI_INVOKE<ContextInfo_Serialize>("load_game_context", { executablePath, modDir }),
 	loadDump: (path: string) => __TAURI_INVOKE<ContextInfo_Serialize>("load_dump", { path }),
 	installProfile: (base: string, rules: string) => __TAURI_INVOKE<ContextInfo_Serialize>("install_profile", { base, rules }),
-	previewProfile: (base: string, input: string, changes: ActivityChange[]) => __TAURI_INVOKE<ProfilePreview_Serialize>("preview_profile", { base, input, changes }),
+	previewProfile: (base: string, input: string, changes: FormChange[]) => __TAURI_INVOKE<ProfilePreview_Serialize>("preview_profile", { base, input, changes }),
 	profileRules: (context: string) => __TAURI_INVOKE<string>("profile_rules", { context }),
 	listContexts: () => __TAURI_INVOKE<ContextList_Serialize>("list_contexts"),
 	/**  打开系统文件对话框，选择 Factorio 可执行文件（用于导出游戏上下文）。 */
@@ -37,7 +37,7 @@ export const commands = {
 	saveGameDocument: (runId: string, session: string) => __TAURI_INVOKE<SavedDocument>("save_game_document", { runId, session }),
 	closeGameDocument: (session: string) => __TAURI_INVOKE<null>("close_game_document", { session }),
 	activityLoaders: () => __TAURI_INVOKE<LoaderDescriptor_Serialize[]>("activity_loaders"),
-	configureActivity: (runId: string, loader: string, json: string, changes: ActivityChange[]) => __TAURI_INVOKE<ActivityConfiguration_Serialize>("configure_activity", { runId, loader, json, changes }),
+	configureActivity: (runId: string, loader: string, json: string, changes: FormChange[]) => __TAURI_INVOKE<ActivityConfiguration_Serialize>("configure_activity", { runId, loader, json, changes }),
 	evaluateActivityCatalog: (runId: string, json: string, request: ActivityRequest_Deserialize, loader: string, expectedRevision: string | null) => __TAURI_INVOKE<ActivityReport_Serialize>("evaluate_activity_catalog", { runId, json, request, loader, expectedRevision }),
 	prepareActivityFile: (runId: string, loader: string, document: string, expectedRevision: string, output: ActivityFile) => __TAURI_INVOKE<string>("prepare_activity_file", { runId, loader, document, expectedRevision, output }),
 	inspectActivityProject: (runId: string, json: string) => __TAURI_INVOKE<ActivityRecovery_Serialize>("inspect_activity_project", { runId, json }),
@@ -143,16 +143,6 @@ export type ActivityBound_Deserialize = ({ equal: number | null }) & { "at-least
 
 export type ActivityBound_Serialize = ({ equal: number | null }) & { "at-least"?: never; "at-most"?: never } | ({ "at-least": number | null }) & { "at-most"?: never; equal?: never } | ({ "at-most": number | null }) & { "at-least"?: never; equal?: never };
 
-export type ActivityChange = {
-	id: string,
-	value: string,
-};
-
-export type ActivityChoice = {
-	value: string,
-	label: string,
-};
-
 export type ActivityColumn = ActivityColumn_Serialize | ActivityColumn_Deserialize;
 
 export type ActivityColumn_Deserialize = {
@@ -176,13 +166,13 @@ export type ActivityCompatibility =
 export type ActivityConfiguration = ActivityConfiguration_Serialize | ActivityConfiguration_Deserialize;
 
 export type ActivityConfiguration_Deserialize = {
-	fields: ActivityField[],
+	fields: FormField[],
 	document?: string | null,
 	preview?: ActivityReport_Deserialize | null,
 };
 
 export type ActivityConfiguration_Serialize = {
-	fields: ActivityField[],
+	fields: FormField[],
 	document: string | null,
 	preview: ActivityReport_Serialize | null,
 };
@@ -209,19 +199,6 @@ export type ActivityConstraint_Serialize = {
 export type ActivityExport = { status: "ready"; title: string; details: string[]; json: string } | { status: "unavailable"; reason: string };
 
 export type ActivityFidelity = "exact" | "approximate" | "unsupported";
-
-export type ActivityField = {
-	id: string,
-	label: string,
-	value: string,
-	kind: ActivityFieldKind,
-};
-
-export type ActivityFieldKind = ({ number: {
-	unit: string,
-} }) & { choice?: never } | ({ choice: {
-	options: ActivityChoice[],
-} }) & { number?: never };
 
 /**
  *  Both output forms are serialized in Rust. A roundtrip through an
@@ -2746,6 +2723,29 @@ export type FluidHeatMechanic_Serialize = {
 	temperature: number | null,
 };
 
+export type FormChange = {
+	id: string,
+	value: string,
+};
+
+export type FormChoice = {
+	value: string,
+	label: string,
+};
+
+export type FormField = {
+	id: string,
+	label: string,
+	value: string,
+	kind: FormFieldKind,
+};
+
+export type FormFieldKind = ({ number: {
+	unit: string,
+} }) & { choice?: never } | ({ choice: {
+	options: FormChoice[],
+} }) & { number?: never };
+
 export type FrontierReport = FrontierReport_Serialize | FrontierReport_Deserialize;
 
 export type FrontierReport_Deserialize = {
@@ -4333,7 +4333,7 @@ export type ProductivityView_Serialize = {
 };
 
 export type ProfileOption = {
-	field: ActivityField,
+	field: FormField,
 	captured: string,
 	help: string,
 	details: { [key in string]: string },
