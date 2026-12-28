@@ -411,18 +411,21 @@ impl Study {
         }
     }
 
-    /// A tiny negative column times a large coefficient is not usable
-    /// capacity. Check both the submitted row and the physical, nonnegative
-    /// plan, including any paid excess variable. Large totals only receive a
-    /// rounding allowance, not a percentage of a potentially huge budget.
+    // Evaluate reported values and values clipped to actual column bounds.
+    // A tiny excursion weighted by a large coefficient can be material.
+    fn activity(&self, terms: &[(usize, f64)], solution: &LpSolution) -> LimitValue {
+        let mut value = LimitValue::default();
+        for &(i, a) in terms {
+            let x = solution.values[i];
+            let def = &self.base.defs[i];
+            value.add(a, x, x.max(def.get_min()).min(def.get_max()));
+        }
+        value
+    }
+
     fn check_limits(&self, sol: &LpSolution) -> Result<(), Error> {
         for (index, row) in self.base.rows[self.limits_start..].iter().enumerate() {
-            let mut value = LimitValue::default();
-            for &(i, a) in &row.terms {
-                let x = sol.values[i];
-                let def = &self.base.defs[i];
-                value.add(a, x, x.max(def.get_min()).min(def.get_max()));
-            }
+            let value = self.activity(&row.terms, sol);
             let violation = value.excess(row.rhs, 1.).or_else(|| {
                 if row.is_equality {
                     value.excess(row.rhs, -1.)

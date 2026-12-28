@@ -8,7 +8,9 @@ use super::{EditSession, Error, LpSolution, Metric, ParsedRow, Study, Variable, 
 pub struct FrontierOptions {
     /// Maximum LP optimisations including all lexicographic tie-breaks.
     pub budget: usize,
-    /// Allowed support gap relative to the two endpoint spans.
+    /// Positive, finite support gap relative to the two endpoint spans.
+    /// This controls refinement, never the existence of a tradeoff or
+    /// the feasibility tolerance of an equality used for tie-breaking.
     pub tolerance: f64,
 }
 
@@ -62,9 +64,20 @@ impl Study {
         self.validate(x)?;
         self.validate(y)?;
         let FrontierOptions { budget, tolerance } = options;
-        if !(4..=512).contains(&budget) || !(1e-10..=0.05).contains(&tolerance) {
-            return Err(Error::Other("前沿求解预算应在 4–512，容差应在 1e-10–0.05"));
+        if !tolerance.is_finite() || tolerance <= 0. {
+            return Err(Error::Other(
+                "frontier tolerance must be finite and positive",
+            ));
         }
+        if budget < 4 {
+            return Err(Error::Other(
+                "a frontier requires four endpoint optimizations",
+            ));
+        }
+        let pinned = |axis: &Metric, value: f64, solution: &LpSolution| {
+            let actual = self.activity(&axis.terms, solution);
+            actual.excess(value, 1.).is_none() && actual.excess(value, -1.).is_none()
+        };
         // If neither axis is the normal objective, an arbitrary solution at a
         // vertex can contain very costly idle cycles. Reserve one optimisation
         // per returned vertex to make the preview agree with the applied caps.
@@ -106,10 +119,7 @@ impl Study {
                         })?;
                     cancelled()?;
                     for (axis, value) in [(x, p.x), (y, p.y)] {
-                        let actual = axis.internal_value(&sol);
-                        if !actual.is_finite()
-                            || (value - actual).abs() > tolerance.max(1e-7) * value.abs().max(1.)
-                        {
+                        if !pinned(axis, value, &sol) {
                             return Err(Error::Other("折点的成本复算偏离原指标，请检查求解容差"));
                         }
                     }
@@ -179,15 +189,29 @@ impl Study {
         let mut solves = 4;
         let sx = right.x - left.x;
         let sy = left.y - right.y;
-        let tx = tolerance * left.x.abs().max(right.x.abs()).max(1e-9);
-        let ty = tolerance * left.y.abs().max(right.y.abs()).max(1e-9);
-        if sx < -tx || sy < -ty || (left.x - xmin).abs() > tx || (right.y - ymin).abs() > ty {
-            return Err(Error::Other("端点重算超出容差，请检查数值尺度或调整容差"));
+        if !sx.is_finite() || !sy.is_finite() {
+            return Err(Error::Other("frontier span outside floating point range"));
         }
-        if sx <= tx || sy <= ty {
-            // If only one axis is tied, prefer the endpoint optimal on the other.
-            let best = if sx <= tx { right } else { left };
-            return finish(vec![best], solves, 0, &mut progress);
+        if !pinned(x, xmin, &left.solution)
+            || !pinned(y, ymin, &right.solution)
+            || (sx < 0. && !pinned(x, xmin, &right.solution))
+            || (sy < 0. && !pinned(y, ymin, &left.solution))
+        {
+            return Err(Error::Other("端点重算偏离原指标，请检查数值尺度"));
+        }
+        // A common baseline (e.g. an unavoidable cost) cancels from
+        // the support gap. It cannot turn two efficient endpoints into
+        // one. Collapse only when one measured point dominates the other.
+        if sx <= 0. && sy >= 0. {
+            return finish(vec![right], solves, 0, &mut progress);
+        }
+        if sy <= 0. && sx >= 0. {
+            return finish(vec![left], solves, 0, &mut progress);
+        }
+        if sx < 0. || sy < 0. {
+            return Err(Error::Other(
+                "inconsistent lexicographic frontier endpoints",
+            ));
         }
         let mut points = vec![left, right];
         let mut pending = vec![(0usize, 1usize, 1.0f64)];
@@ -209,7 +233,7 @@ impl Study {
             solves += 1;
             let p = query(solves, wx, wy, None)?;
             let gap = wx * (a.x - p.x) + wy * (a.y - p.y);
-            if gap < -tolerance {
+            if !gap.is_finite() || gap < -tolerance {
                 return Err(Error::Other("支撑线最优值劣于已有端点，无法验证该区间"));
             }
             if gap <= tolerance {
@@ -247,7 +271,7 @@ impl Study {
                 let dx = (p.x - a.x) / sx;
                 let dy = (a.y - p.y) / sy;
                 let gap = dy * ((a.x - b.x) / sx) + dx * ((a.y - b.y) / sy);
-                if gap > 1e-11 * (dx + dy) {
+                if gap > tolerance.min(1e-11) * (dx + dy) {
                     break;
                 }
                 vertices.pop();

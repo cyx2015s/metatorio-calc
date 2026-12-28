@@ -306,7 +306,33 @@ impl AnalysisSnapshot {
             Self::Universe(s) => (&s.store, &s.frame().budgets, true),
         };
         let (axes, limits) = match query {
-            AnalysisQuery::Frontier { x, y, budgets, .. } => (Some([x, y]), budgets),
+            AnalysisQuery::Frontier {
+                x,
+                y,
+                budgets,
+                budget,
+                tolerance,
+            } => {
+                // Interactive analysis has a bounded work policy. Check it
+                // before catalog traversal and candidate enumeration.
+                if !(4..=512).contains(budget) || !(1e-10..=0.05).contains(tolerance) {
+                    return Err(RuntimeError::InvalidValue(
+                        "前沿求解预算应在 4–512，容差应在 1e-10–0.05".into(),
+                    ));
+                }
+                if x == y {
+                    return Err(RuntimeError::InvalidValue("请选择两个不同的指标".into()));
+                }
+                if budgets.iter().any(|b| b.penalty.is_some())
+                    && x != &Indicator::Cost
+                    && y != &Indicator::Cost
+                {
+                    return Err(RuntimeError::InvalidValue(
+                        "软预算的罚值计入总成本，请把总成本选为其中一个指标".into(),
+                    ));
+                }
+                (Some([x, y]), budgets)
+            }
             _ => (None, saved),
         };
         let metrics = axes
@@ -523,17 +549,6 @@ fn analyze<K: Key, R: IndexKey>(
             budget,
             tolerance,
         } => {
-            if x == y {
-                return Err(RuntimeError::InvalidValue("请选择两个不同的指标".into()));
-            }
-            if budgets.iter().any(|b| b.penalty.is_some())
-                && x != &Indicator::Cost
-                && y != &Indicator::Cost
-            {
-                return Err(RuntimeError::InvalidValue(
-                    "软预算的罚值计入总成本，请把总成本选为其中一个指标".into(),
-                ));
-            }
             let metrics = columns.constrain(&mut model, budgets)?;
             let x = columns.metric(&model, x)?;
             let y = columns.metric(&model, y)?;
