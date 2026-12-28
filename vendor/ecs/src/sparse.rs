@@ -103,6 +103,10 @@ impl<T> SparseSet<T> {
         self.components.get(self.dense_index(entity)?)
     }
 
+    pub fn len(&self) -> usize {
+        self.entities.len()
+    }
+
     pub fn changed_pages<'a>(
         &'a self,
         earlier: Option<&'a Self>,

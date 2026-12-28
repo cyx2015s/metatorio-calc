@@ -887,3 +887,40 @@ fn explicit_bindings_redirect_external_edges_without_copying_a_parent() {
     assert_eq!(live.get::<u32>(root), Some(&200));
     assert_eq!(source.get::<Link>(leaf), Some(&Link(parent)));
 }
+
+#[test]
+fn equality_of_one_column_respects_membership_and_ignores_dense_order() {
+    for mut w in [World::default(), World::packed()] {
+        let ids: Vec<_> = (0..129)
+            .map(|i| {
+                let e = w.spawn();
+                w.insert(e, i);
+                e
+            })
+            .collect();
+        let mut fork = w.clone();
+        let check = |fork: &World, expected: bool| {
+            assert_eq!(w.same_components::<i32>(fork), expected);
+            assert_eq!(fork.same_components::<i32>(&w), expected);
+        };
+        fork.insert(ids[0], "temporary");
+        check(&fork, true);
+        assert!(!w.same_components::<&str>(&fork));
+        fork.remove::<&str>(ids[0]);
+        assert!(w.same_components::<&str>(&fork));
+        fork.remove::<i32>(ids[128]);
+        check(&fork, false);
+        fork.insert(ids[128], 128i32);
+        fork.remove::<i32>(ids[1]);
+        fork.insert(ids[1], 1i32);
+        check(&fork, true);
+        *fork.get_mut::<i32>(ids[65]).unwrap() = -1;
+        check(&fork, false);
+        fork.insert(ids[65], 65i32);
+        check(&fork, true);
+        assert!(fork.despawn(ids[65]));
+        let other = fork.spawn();
+        fork.insert(other, 65i32);
+        check(&fork, false);
+    }
+}

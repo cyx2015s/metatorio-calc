@@ -98,7 +98,7 @@ impl<F: Clone + PartialEq + Send + Sync + 'static> Leaf for TargetTerm<F> {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Constant(pub(super) f64);
 
 impl read::ReadScope<'_> {

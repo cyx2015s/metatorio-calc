@@ -48,6 +48,13 @@ pub(super) struct Links<K> {
     order: Arc<Vec<Entity>>,
     by_id: Arc<HashMap<K, usize>>,
 }
+impl<K> PartialEq for Links<K> {
+    fn eq(&self, other: &Self) -> bool {
+        // The lookup index is derived from immutable child keys and this order.
+        Arc::ptr_eq(&self.order, &other.order) || self.order == other.order
+    }
+}
+
 impl<K: Key> EntityLinks for Links<K> {
     fn remap(&self, map: &EntityMap) -> Option<Self> {
         let mut result = None;

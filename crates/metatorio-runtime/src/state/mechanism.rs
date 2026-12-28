@@ -106,6 +106,14 @@ macro_rules! columns {
             })
         }
 
+        // Compare the role columns themselves. This also covers the shared
+        // item role on cargo rows, which have no local MechanicKind.
+        pub(super) fn same_columns(a: &World, b: &World) -> bool {
+            a.same_components::<MechanicKind>(b)
+                && a.same_components::<Transport>(b)
+                $(&& a.same_components::<$column>(b))+
+        }
+
         pub(super) fn write(world: &mut World, entity: Entity, value: &Mechanic) {
             let data = value.components();
             let previous = world.get::<MechanicKind>(entity).copied();

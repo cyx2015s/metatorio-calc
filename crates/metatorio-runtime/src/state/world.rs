@@ -12,6 +12,7 @@ pub use annotations::{DisplayAnnotation, RowAnnotation, RowAnnotations};
 pub(super) mod flows;
 mod plan;
 mod production;
+mod proposal;
 pub mod read;
 mod restore;
 mod tree;
@@ -32,7 +33,7 @@ impl EntityLinks for ChildOf {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Title(String);
 
 /// The last revision of the actual value, independent of its position.

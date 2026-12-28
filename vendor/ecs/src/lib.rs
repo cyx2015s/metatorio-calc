@@ -542,6 +542,26 @@ impl World {
         Some(removed)
     }
 
+    /// Compare the Entity -> T maps in two snapshots. Dense storage order,
+    /// registration of an empty column and unrelated components are ignored.
+    /// Shared pages count as identical. On detached pages values are compared
+    /// by PartialEq. A removed and recreated entity has a different key.
+    pub fn same_components<T: PartialEq + Send + Sync + 'static>(&self, other: &Self) -> bool {
+        let a = self.column::<T>();
+        let b = other.column::<T>();
+        // Equal cardinality plus inclusion is equality. In particular we
+        // cannot miss a deletion just because the last page disappeared.
+        if a.map_or(0, SparseSet::len) != b.map_or(0, SparseSet::len) {
+            return false;
+        }
+        let (Some(a), Some(b)) = (a, b) else {
+            return true;
+        };
+        std::ptr::eq(a, b)
+            || a.changed_pages(Some(b))
+                .all(|(key, value)| b.get(key) == Some(value))
+    }
+
     /// Visit rows whose key or value page is not shared with `earlier`.
     /// A candidate may still compare equal. Removed rows can be inspected
     /// by calling this in the other direction.

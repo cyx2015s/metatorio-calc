@@ -307,7 +307,11 @@ impl metatorio_games::Editable for Project {
         if draft.failed {
             return Err("编辑器忽略了失败操作，已放弃整次修改".into());
         }
-        if runtime.state().revision() == self.runtime.state().revision() {
+        if runtime
+            .state()
+            .unchanged_proposal(self.runtime.state(), self.id, self.scope)
+            .map_err(|e| e.to_string())?
+        {
             return Ok(None);
         }
         runtime.seal_document_branch();
