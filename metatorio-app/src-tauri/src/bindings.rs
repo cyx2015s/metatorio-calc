@@ -66,6 +66,7 @@ pub(super) fn builder() -> Builder<tauri::Wry> {
                 dispatch,
                 parse_linear_indicator,
                 game_capabilities,
+                evaluate_game,
                 activity_loaders,
                 configure_activity,
                 evaluate_activity_catalog,

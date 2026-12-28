@@ -191,6 +191,13 @@ struct LocalizedNamesParams {
     context_id: Option<String>,
 }
 
+fn analysis_job(id: &str) -> Result<String, McpError> {
+    if id.trim().is_empty() || id.len() > 124 {
+        return Err(McpError::invalid_params("无效的分析 run_id", None));
+    }
+    Ok(format!("mcp-{id}"))
+}
+
 #[derive(Debug, serde::Deserialize, JsonSchema)]
 struct AnalysisParams {
     /// 每次查询的唯一标识。前沿查询成功后，用同一标识选择折点。
@@ -793,7 +800,7 @@ impl MetatorioMcp {
         Parameters(params): Parameters<AnalysisParams>,
     ) -> Result<CallToolResult, McpError> {
         let page = params.page.resolve();
-        let id = format!("mcp-{}", params.run_id);
+        let id = analysis_job(&params.run_id)?;
         let mut report = if crate::app::PriceMode::for_request(&params.request).is_some() {
             crate::app::read_quotes(
                 &self.host,
@@ -866,7 +873,7 @@ impl MetatorioMcp {
         let page = params.page.resolve();
         let mut point = crate::app::inspect_frontier(
             self.host.state(),
-            &format!("mcp-{}", params.run_id),
+            &analysis_job(&params.run_id)?,
             params.index,
         )
         .map_err(|e| McpError::invalid_params(e, None))?;
@@ -886,7 +893,7 @@ impl MetatorioMcp {
     ) -> Result<CallToolResult, McpError> {
         let result = crate::app::apply_frontier(
             &self.host,
-            &format!("mcp-{}", params.run_id),
+            &analysis_job(&params.run_id)?,
             params.index,
             None,
         )
@@ -897,7 +904,9 @@ impl MetatorioMcp {
         })))
     }
 
-    #[tool(description = "列出当前宿主的游戏和可选功能、实现及选择。禁用的服务不会接受调用。")]
+    #[tool(
+        description = "列出当前宿主的游戏、文档结构、可选功能及实现。只可调用带 input_schema 的功能。"
+    )]
     async fn game_capabilities(&self) -> Result<CallToolResult, McpError> {
         let games = self
             .host
@@ -906,6 +915,24 @@ impl MetatorioMcp {
             .map_err(|e| McpError::internal_error(e, None))?;
         Ok(CallToolResult::structured(
             serde_json::json!({"games": games.descriptors()}),
+        ))
+    }
+
+    #[tool(
+        description = "只读运行一个游戏原生文档。用 game_capabilities 发现参数。document 和 data 只收原文，selection 和 input 传 JSON 字符串。不填 capability 时执行基础求解。任务可以用 cancel_analysis 取消。"
+    )]
+    async fn evaluate_game(
+        &self,
+        Parameters(run): Parameters<crate::app::GameRun>,
+    ) -> Result<CallToolResult, McpError> {
+        let mut run = run;
+        run.run_id = analysis_job(&run.run_id)?;
+        let reply = crate::app::evaluate_game(self.host.state(), run)
+            .await
+            .map_err(|e| McpError::invalid_params(e, None))?;
+        Ok(CallToolResult::structured(
+            serde_json::to_value(reply)
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?,
         ))
     }
 
@@ -974,7 +1001,7 @@ impl MetatorioMcp {
         &self,
         Parameters(params): Parameters<AnalysisCancellation>,
     ) -> Result<CallToolResult, McpError> {
-        crate::app::cancel_analysis(self.host.state(), &format!("mcp-{}", params.run_id))
+        crate::app::cancel_analysis(self.host.state(), &analysis_job(&params.run_id)?)
             .map_err(|e| McpError::internal_error(e, None))?;
         Ok(CallToolResult::structured(
             serde_json::json!({"run_id":params.run_id}),

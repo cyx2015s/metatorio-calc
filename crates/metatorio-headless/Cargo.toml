@@ -9,6 +9,7 @@ description = "切向量化：纯 MCP 服务（无 GUI，不链接 tauri/webview
 
 [features]
 default = ["all-lp"]
+blueprint = ["metatorio-shell/blueprint"]
 all-lp = ["clarabel", "highs", "microlp", "soplex"]
 clarabel = ["metatorio-shell/clarabel"]
 highs = ["metatorio-shell/highs"]

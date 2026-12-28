@@ -18,6 +18,7 @@ pub mod adapt;
 /// 预定义类型：schema 中需要自定义反序列化的类型（codegen 的 custom_type_map 引用）。
 pub mod types;
 
+pub mod dump;
 /// 原型仓库：按 (group, name) 索引的组件化原型记录，支撑整个上层的静态数据查询。
 pub mod store;
 

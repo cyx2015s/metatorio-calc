@@ -31,6 +31,18 @@ impl Annotation for Installed {}
 pub struct CatalogPasses(Arc<[NamedPass]>);
 
 impl CatalogPasses {
+    /// Open a detached document outside any desktop or analysis host.
+    pub fn for_games(games: &metatorio_games::Games) -> Result<Self, String> {
+        ecs_app::App::new().try_finish(|slots| {
+            games.prepare(super::ID, slots)?;
+            let group = Self::assemble(slots)?;
+            if let Some(extra) = slots.unclaimed_names().next() {
+                return Err(format!("未识别的 Factorio 原型扩展 {extra}"));
+            }
+            Ok(group)
+        })
+    }
+
     pub fn assemble(slots: &mut Slots<'_>) -> Result<Self, String> {
         let passes = slots
             .take_ordered_with_ids::<dyn CatalogPass>()

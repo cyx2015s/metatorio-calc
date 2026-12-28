@@ -3,11 +3,15 @@
 use ecs_app::App;
 use metatorio_games::{Game, Games};
 
+mod catalog;
+pub use catalog::{CatalogPass, CatalogPasses};
+mod project;
+pub use project::{Answer, Project, Selection};
+
 pub const ID: &str = "factorio";
 
 pub fn install_game(app: &mut App) {
-    app.provide::<Game>(Game::new(
-        ID,
+    app.provide::<Game>(Game::document::<Project>(
         "Factorio",
         "Factorio production, research and interplanetary logistics",
     ));

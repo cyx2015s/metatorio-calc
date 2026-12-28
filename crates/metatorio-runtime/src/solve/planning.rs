@@ -22,7 +22,7 @@ pub trait Planner: Send + Sync {
 
 pub fn install_service(app: &mut ecs_app::App) {
     app.provide::<Service>(
-        Service::new::<Planning>("自动规划", "在独立快照上选择可行生产方式，核对后一次写入")
+        Service::command::<Planning>("自动规划", "在独立快照上选择可行生产方式，核对后一次写入")
             .requires::<crate::auto_plan::candidates::Candidates>(),
     );
 }
@@ -245,7 +245,7 @@ pub fn check_available(games: &Games) -> Result<(), String> {
 
 pub(super) fn run(
     source: PlanSource<'_>,
-    mut progress: impl FnMut(AutoPlanProgress),
+    progress: impl FnMut(AutoPlanProgress),
 ) -> Result<(ProductionPlan, AutoPlanReport), RuntimeError> {
     check_solve_cancelled()?;
     let (inputs, _) = source.inputs();
@@ -253,8 +253,18 @@ pub(super) fn run(
         .games
         .select::<Planning>(None)
         .map_err(RuntimeError::InvalidValue)?;
+    run_with(source, planner.provider, progress)
+}
+
+fn run_with(
+    source: PlanSource<'_>,
+    planner: &dyn Planner,
+    mut progress: impl FnMut(AutoPlanProgress),
+) -> Result<(ProductionPlan, AutoPlanReport), RuntimeError> {
+    check_solve_cancelled()?;
+    let (inputs, _) = source.inputs();
     let access = inputs.resolve_accessibility();
-    let verified = planner.provider.plan(Job {
+    let verified = planner.plan(Job {
         source,
         access: &access,
         progress: &mut progress,
@@ -269,4 +279,44 @@ pub(super) fn run(
         return Err(RuntimeError::InvalidOperation("规划结果与输入快照不一致"));
     }
     Ok((verified.rows, verified.report))
+}
+
+impl metatorio_games::Operation for Planning {
+    type Document = crate::factorio::Project;
+    type Input = metatorio_games::Empty;
+
+    fn invoke<'a>(
+        document: &'a Self::Document,
+        planner: &'a Self::Provider,
+        _: Self::Input,
+    ) -> Result<impl serde::Serialize + 'a, String> {
+        use crate::analysis::AnalysisSnapshot;
+
+        #[derive(serde::Serialize)]
+        #[serde(untagged)]
+        enum Rows {
+            Factory(Vec<metatorio_core::Mechanic>),
+            Universe(Vec<metatorio_core::LocatedMechanic>),
+        }
+        #[derive(serde::Serialize)]
+        struct Proposal {
+            report: AutoPlanReport,
+            mechanics: Rows,
+        }
+
+        let snapshot = document
+            .runtime()
+            .analysis_snapshot(document.id(), document.scope())
+            .map_err(|e| e.to_string())?;
+        let source = match &snapshot {
+            AnalysisSnapshot::Factory(s) => PlanSource::Factory(s),
+            AnalysisSnapshot::Universe(s) => PlanSource::Universe(s),
+        };
+        let (rows, report) = run_with(source, planner, |_| {}).map_err(|e| e.to_string())?;
+        let mechanics = match rows {
+            ProductionPlan::Factory(_, items) => Rows::Factory(items),
+            ProductionPlan::Universe(_, items) => Rows::Universe(items),
+        };
+        Ok(document.answer(Proposal { report, mechanics }))
+    }
 }

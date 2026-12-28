@@ -17,7 +17,7 @@ pub use service::{
 
 pub fn install_services(app: &mut ecs_app::App) {
     use metatorio_games::Service;
-    app.provide::<Service>(Service::new::<Network>(
+    app.provide::<Service>(Service::command::<Network>(
         "工厂网络分区",
         "按求解后实际启用的生产机制估算功能区与跨区物流",
     ));

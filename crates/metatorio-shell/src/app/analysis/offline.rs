@@ -4,8 +4,9 @@
 use super::{AnalysisReport, AnalysisRequest, AnalysisSnapshot};
 use crate::extensions::Extensions;
 use metatorio_runtime::{
-    Diagnostic, ProjectId, ProjectImport, Runtime,
+    Diagnostic, ProjectImport,
     analysis::{AnalysisQuery, AnalysisScope},
+    factorio::{Project, Selection},
 };
 use serde::Serialize;
 use std::path::Path;
@@ -26,129 +27,43 @@ pub struct Analysis {
     pub report: AnalysisReport,
 }
 
-pub(super) struct Project {
-    pub runtime: Runtime,
-    pub id: ProjectId,
-    pub scope: AnalysisScope,
-    notices: Vec<Diagnostic>,
-    pub context_id: String,
-}
-
-/// File IDs precede session-local collision repair. Locate the exact
-/// object while its file identity is still available. The importer
-/// preserves project and scope order, including for legacy prices.
-fn unique(
-    ids: impl Iterator<Item = u64>,
-    expected: Option<u64>,
-    flag: &str,
-) -> Result<usize, String> {
-    let mut matches = ids
-        .enumerate()
-        .filter(|(_, id)| expected.is_none_or(|v| v == *id));
-    match (matches.next(), matches.next(), expected) {
-        (Some((index, _)), None, _) => Ok(index),
-        (_, _, None) => Err(format!("请用 --{flag} 指定一个文件中的 ID")),
-        (None, _, Some(id)) => Err(format!("工程中找不到 {flag} ID {id}")),
-        (_, Some(_), Some(id)) => Err(format!("工程中存在重复的 {flag} ID {id}，无法唯一定位")),
+pub(super) fn receipt<T>(project: Project, result: T) -> Receipt<T> {
+    Receipt {
+        result,
+        import_notices: project.notices().to_vec(),
     }
 }
 
-impl Project {
-    pub fn read(
-        project_path: &Path,
-        dump_path: &Path,
-        project: Option<u64>,
-        scope: Option<AnalysisScope>,
-    ) -> Result<Self, String> {
-        let providers = Extensions::inspectors(std::iter::empty::<std::path::PathBuf>())?;
-        Self::read_with(project_path, dump_path, project, scope, &providers)
-    }
+pub(super) fn read(
+    project_path: &Path,
+    dump_path: &Path,
+    project: Option<u64>,
+    scope: Option<AnalysisScope>,
+) -> Result<Project, String> {
+    let games = Extensions::configured_games()?;
+    let providers = Extensions::inspectors_for(&games, std::iter::empty::<std::path::PathBuf>())?;
+    read_with(project_path, dump_path, project, scope, games, &providers)
+}
 
-    fn read_with(
-        project_path: &Path,
-        dump_path: &Path,
-        project: Option<u64>,
-        scope: Option<AnalysisScope>,
-        providers: &metatorio_insights::Inspectors,
-    ) -> Result<Self, String> {
-        let file = ProjectImport::read(project_path).map_err(|e| e.to_string())?;
-        let (context_id, store) =
-            crate::app::load_context_dump_with(dump_path, None, providers.catalog_passes())?;
-        let mut runtime = Runtime::with_games(Extensions::configured_games()?);
-        runtime
-            .attach_inspectors(providers.settings())
-            .map_err(|e| e.to_string())?;
-        runtime.install_context(context_id.clone(), store);
-        runtime.set_active_context(Some(context_id.clone()));
-        let (flag, expected) = match scope {
-            Some(AnalysisScope::Universe(id)) => ("universe", Some(id.0)),
-            Some(AnalysisScope::Factory(id)) => ("factory", Some(id.0)),
-            None => ("factory", None),
-        };
-        let universe = matches!(scope, Some(AnalysisScope::Universe(_)));
-        let original = if file.is_legacy() {
-            // Pre-document projects only acquire IDs during migration.
-            runtime
-                .import_project_file(file)
-                .map_err(|e| e.to_string())?;
-            None
-        } else {
-            let doc = file.into_document().map_err(|e| e.to_string())?;
-            let i = unique(doc.projects.iter().map(|p| p.id.0), project, "project")?;
-            let p = &doc.projects[i];
-            let j = if universe {
-                unique(p.universes.iter().map(|u| u.id.0), expected, flag)?
-            } else {
-                unique(p.factories.iter().map(|f| f.id.0), expected, flag)?
-            };
-            runtime.import_projects(doc).map_err(|e| e.to_string())?;
-            Some((i, j))
-        };
-        let view = runtime.state().read_snapshot();
-        let i = match original {
-            Some((i, _)) => i,
-            None => unique(view.projects().map(|(p, _)| p.0), project, "project")?,
-        };
-        let (id, _) = view.projects().nth(i).ok_or("导入后未找到原项目")?;
-        if let Some(expected) = view.project_context(id).map_err(|e| e.to_string())?
-            && expected != context_id
-        {
-            return Err(format!(
-                "工程需要上下文 {expected}，当前文件为 {context_id}"
-            ));
-        }
-        let scopes = || {
-            view.scopes(id).filter_map(|(scope, _)| match scope {
-                AnalysisScope::Factory(f) if !universe => Some((scope, f.0)),
-                AnalysisScope::Universe(u) if universe => Some((scope, u.0)),
-                _ => None,
-            })
-        };
-        let j = match original {
-            Some((_, j)) => j,
-            None => unique(scopes().map(|(_, key)| key), expected, flag)?,
-        };
-        let (selected, _) = scopes().nth(j).ok_or("导入后未找到原工厂")?;
-        let mut notices = runtime.state().import_notices(id).to_vec();
-        if project.is_some_and(|key| key != id.0) || scope.is_some_and(|s| s != selected) {
-            notices.push(Diagnostic::new("remapped-scope",
-                format!("已按文件 ID 定位。导入后项目 ID 为 {}，工厂为 {selected:?}。结果中的行号属于这次载入的工程。",id.0)));
-        }
-        Ok(Self {
-            runtime,
-            id,
-            scope: selected,
-            context_id,
-            notices,
-        })
-    }
-
-    pub fn receipt<T>(self, result: T) -> Receipt<T> {
-        Receipt {
-            result,
-            import_notices: self.notices,
-        }
-    }
+fn read_with(
+    project_path: &Path,
+    dump_path: &Path,
+    project: Option<u64>,
+    scope: Option<AnalysisScope>,
+    games: metatorio_games::Games,
+    providers: &metatorio_insights::Inspectors,
+) -> Result<Project, String> {
+    let file = ProjectImport::read(project_path).map_err(|e| e.to_string())?;
+    let (context_id, store) =
+        crate::app::load_context_dump_with(dump_path, None, providers.catalog_passes())?;
+    Project::from_import(
+        games,
+        file,
+        context_id,
+        store,
+        Selection { project, scope },
+        Some(providers.settings()),
+    )
 }
 
 /// Same analysis and inspectors as the live hosts, without a writable
@@ -183,17 +98,19 @@ pub fn analyze_window(
                 .into(),
         );
     }
-    let inspections = Extensions::configured_inspections()?;
-    let project = Project::read_with(
+    let games = Extensions::configured_games()?;
+    let inspections = Extensions::configured_inspections(&games)?;
+    let project = read_with(
         project_path,
         dump_path,
         Some(request.project.0),
         Some(request.scope),
+        games,
         &inspections,
     )?;
     let snapshot = project
-        .runtime
-        .analysis_task(project.id, project.scope)
+        .runtime()
+        .analysis_task(project.id(), project.scope())
         .and_then(|task| task.resolve())
         .map_err(|e| e.to_string())?;
     let saved = match &*snapshot {
@@ -222,13 +139,16 @@ pub fn analyze_window(
     } else {
         super::evaluate(snapshot, request.clone(), Ok(&inspections), |_, _| {})?.into_report()
     };
-    let context_id = project.context_id.clone();
-    Ok(project.receipt(Analysis {
-        context_id,
-        request,
-        replaces_budgets,
-        report,
-    }))
+    let context_id = project.context_id().to_owned();
+    Ok(receipt(
+        project,
+        Analysis {
+            context_id,
+            request,
+            replaces_budgets,
+            report,
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -271,20 +191,18 @@ mod tests {
         assert!((point["cost"].as_f64().unwrap() - 182.).abs() < 1e-6);
 
         let old = AnalysisScope::Factory(metatorio_runtime::FactoryId(3));
-        let remapped = Project::read(&path, &dump, Some(1), Some(old))
-            .unwrap()
-            .scope;
+        let remapped = read(&path, &dump, Some(1), Some(old)).unwrap().scope();
         assert_ne!(remapped, old);
-        assert!(Project::read(&path, &dump, Some(1), Some(remapped)).is_err());
-        assert!(Project::read(&path, &dump, Some(1), None).is_err());
+        assert!(read(&path, &dump, Some(1), Some(remapped)).is_err());
+        assert!(read(&path, &dump, Some(1), None).is_err());
 
         // Universe and factory IDs live in distinct namespaces.
         doc["projects"][0]["universes"][0]["id"] = json!(3);
         write(&doc);
         let universe = AnalysisScope::Universe(metatorio_runtime::UniverseId(3));
-        let selected = Project::read(&path, &dump, Some(1), Some(universe)).unwrap();
-        assert!(matches!(selected.scope, AnalysisScope::Universe(_)));
-        assert!(Project::read(&path, &dump, Some(1), Some(old)).is_ok());
+        let selected = read(&path, &dump, Some(1), Some(universe)).unwrap();
+        assert!(matches!(selected.scope(), AnalysisScope::Universe(_)));
+        assert!(read(&path, &dump, Some(1), Some(old)).is_ok());
 
         doc["projects"][0]["factories"][0]["id"] = json!(3);
         write(&doc);

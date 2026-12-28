@@ -153,6 +153,38 @@ mod activity_request_wire {
     }
 }
 
+/// Read-only, inline input. An IPC or MCP caller cannot provide a file path
+/// or select an installed project to mutate through this command.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GameRun {
+    /// Shared cancellation key, unique among running analyses.
+    pub run_id: String,
+    pub request: metatorio_games::Request,
+    /// Native text, not a JSON object decoded by the host.
+    pub document: String,
+    /// Optional companion file, supplied as inline UTF-8 text.
+    pub data: Option<String>,
+}
+
+pub async fn evaluate_game(
+    state: &AppState,
+    run: GameRun,
+) -> Result<metatorio_games::Reply, String> {
+    let games = state.games()?;
+    run_read_task(state, &run.run_id, move || {
+        games.execute(
+            metatorio_games::Source {
+                document: &run.document,
+                data: run.data.as_deref().map(str::as_bytes),
+            },
+            &run.request,
+        )
+    })
+    .await
+}
+
 pub fn activity_loaders(
     state: &AppState,
 ) -> Result<Vec<crate::activities::loaders::LoaderDescriptor>, String> {
@@ -179,7 +211,7 @@ pub async fn evaluate_activity_catalog_at(
 ) -> Result<crate::activities::Report, String> {
     use crate::activities::{Evaluation, Mode};
     let loaders = state.activity_request(&loader)?;
-    run_activity_task(state, &run_id, move || {
+    run_read_task(state, &run_id, move || {
         let (mode, allow) = match request {
             ActivityRequest::Preview => (Mode::Preview, false),
             ActivityRequest::Full {
@@ -212,7 +244,7 @@ pub async fn configure_activity(
     changes: Vec<crate::activities::editor::Change>,
 ) -> Result<crate::activities::editor::Configuration, String> {
     let loaders = state.activity_request(&loader)?;
-    run_activity_task(state, &run_id, move || {
+    run_read_task(state, &run_id, move || {
         loaders.configure(&loader, json, changes)
     })
     .await
@@ -227,7 +259,7 @@ pub async fn prepare_activity_file(
     output: crate::activities::project::ActivityFile,
 ) -> Result<String, String> {
     let loaders = state.activity_request(&loader)?;
-    run_activity_task(state, &run_id, move || {
+    run_read_task(state, &run_id, move || {
         crate::activities::project::prepare(
             &loaders,
             &loader,
@@ -246,16 +278,16 @@ pub async fn inspect_activity_project(
 ) -> Result<crate::activities::project::ActivityRecovery, String> {
     // Even a broken optional provider must not prevent read-only recovery.
     let loaders = state.activity_providers().ok().cloned();
-    run_activity_task(state, &run_id, move || {
+    run_read_task(state, &run_id, move || {
         crate::activities::project::read(&json, loaders.as_ref())
     })
     .await
 }
 
-async fn run_activity_task<T: Send + 'static>(
+async fn run_read_task<T: Send + 'static, E: std::fmt::Display + Send + 'static>(
     state: &AppState,
     run_id: &str,
-    task: impl FnOnce() -> Result<T, crate::activities::Failure> + Send + 'static,
+    task: impl FnOnce() -> Result<T, E> + Send + 'static,
 ) -> Result<T, String> {
     let running = Running::begin(state, run_id)?;
     let token = running.token.clone();

@@ -30,6 +30,7 @@ export const commands = {
 	dispatch: (message: AppMessage_Deserialize, expected: DispatchGuard | null) => __TAURI_INVOKE<DispatchResult_Serialize>("dispatch", { message, expected }),
 	parseLinearIndicator: (json: string) => __TAURI_INVOKE<LinearIndicator_Serialize>("parse_linear_indicator", { json }),
 	gameCapabilities: () => __TAURI_INVOKE<GameDescriptor_Serialize[]>("game_capabilities"),
+	evaluateGame: (run: GameRun_Deserialize) => __TAURI_INVOKE<Reply_Serialize>("evaluate_game", { run }),
 	activityLoaders: () => __TAURI_INVOKE<LoaderDescriptor_Serialize[]>("activity_loaders"),
 	configureActivity: (runId: string, loader: string, json: string, changes: ActivityChange[]) => __TAURI_INVOKE<ActivityConfiguration_Serialize>("configure_activity", { runId, loader, json, changes }),
 	evaluateActivityCatalog: (runId: string, json: string, request: ActivityRequest_Deserialize, loader: string, expectedRevision: string | null) => __TAURI_INVOKE<ActivityReport_Serialize>("evaluate_activity_catalog", { runId, json, request, loader, expectedRevision }),
@@ -92,7 +93,7 @@ export const events = {
 /* Constants */
 export const MECHANIC_FLOW_BATCH_LIMIT = 512 as const;
 
-export const SETTINGS_CATALOG = [{"field":"major_quality","group":"品质与求解","impact":"影响求解与自动规划","label":"主品质","planning":false,"toggle":null},{"field":"quality_limit","group":"品质与求解","impact":"影响求解与自动规划","label":"品质上限","planning":false,"toggle":null},{"field":"time_scale","group":"品质与求解","impact":"只影响显示","label":"时间刻度","planning":false,"toggle":null},{"field":"solver","group":"品质与求解","impact":"影响求解与自动规划","label":"线性规划后端","planning":false,"toggle":null},{"field":"all_accessible","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"无视可达性","planning":false,"toggle":{"help":"开启后绕过科技与里程碑限制，并可使用全部品质。已配置的进度会保留。","title":"全部原型可用"}},{"field":"milestones","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"科技里程碑","planning":false,"toggle":null},{"field":"infinite_levels","group":"科技与产能","impact":"影响求解与自动规划","label":"无限科技等级","planning":false,"toggle":null},{"field":"ignore_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"忽略产能加成","planning":false,"toggle":{"help":"手动设置的配方产能、采矿产能与无限科技研究次数仍然生效。","title":"忽略自动推算的产能加成"}},{"field":"mining_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"采矿产能","planning":false,"toggle":null},{"field":"recipe_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"配方产能","planning":false,"toggle":null},{"field":"preserve_existing_mechanics","group":"自动规划","impact":"影响自动规划","label":"保留已有机制","planning":true,"toggle":{"help":"","title":"保留已启用的手动机制并追加规划结果"}},{"field":"ignore_surface_conditions","group":"自动规划","impact":"影响可达性、求解与自动规划","label":"忽略表面条件","planning":true,"toggle":{"help":"放宽表面属性、地砖、种植和抽水限制。地砖流体和植物也会参与可达性推算。保留当地矿藏、供暖、日照、科技依赖和机器兼容性。结果可能无法在当地建造。","title":"放宽地表条件和地格限制"}},{"field":"alternative_count","group":"自动规划","impact":"影响自动规划","label":"备选机器数量","planning":true,"toggle":null},{"field":"machine_preferences","group":"自动规划","impact":"影响自动规划","label":"机器偏好","planning":true,"toggle":null},{"field":"enumerate_modules","group":"自动规划","impact":"影响自动规划","label":"枚举插件","planning":true,"toggle":null},{"field":"enumerate_beacons","group":"自动规划","impact":"影响自动规划","label":"枚举插件塔","planning":true,"toggle":null},{"field":"reactor_neighbours","group":"成本估算","impact":"影响求解与自动规划","label":"反应堆邻接数量","planning":false,"toggle":null},{"field":"orbital_transport_costs","group":"成本估算","impact":"影响求解与自动规划","label":"轨道运输与流速成本","planning":false,"toggle":null}] as const;
+export const SETTINGS_CATALOG = [{"field":"major_quality","group":"品质与求解","impact":"影响求解与自动规划","label":"主品质","planning":false,"toggle":null},{"field":"quality_limit","group":"品质与求解","impact":"影响求解与自动规划","label":"品质上限","planning":false,"toggle":null},{"field":"time_scale","group":"品质与求解","impact":"只影响显示","label":"时间刻度","planning":false,"toggle":null},{"field":"solver","group":"品质与求解","impact":"影响求解与自动规划","label":"线性规划后端","planning":false,"toggle":null},{"field":"all_accessible","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"无视可达性","planning":false,"toggle":{"help":"开启后绕过科技与里程碑限制，并可使用全部品质。已配置的进度会保留。","title":"全部原型可用"}},{"field":"milestones","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"科技里程碑","planning":false,"toggle":null},{"field":"infinite_levels","group":"科技与产能","impact":"影响求解与自动规划","label":"无限科技等级","planning":false,"toggle":null},{"field":"ignore_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"忽略产能加成","planning":false,"toggle":{"help":"手动设置的配方产能、采矿产能与无限科技研究次数仍然生效。","title":"忽略自动推算的产能加成"}},{"field":"mining_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"采矿产能","planning":false,"toggle":null},{"field":"recipe_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"配方产能","planning":false,"toggle":null},{"field":"preserve_existing_mechanics","group":"自动规划","impact":"影响自动规划","label":"保留已有机制","planning":true,"toggle":{"help":"停用的配置不会在原地点重新生成。已有同配置的启用行仍可参与。关闭保留后，规划按候选重新选择。","title":"保留已启用的手动机制并追加规划结果"}},{"field":"ignore_surface_conditions","group":"自动规划","impact":"影响可达性、求解与自动规划","label":"忽略表面条件","planning":true,"toggle":{"help":"放宽表面属性、地砖、种植和抽水限制。地砖流体和植物也会参与可达性推算。保留当地矿藏、供暖、日照、科技依赖和机器兼容性。结果可能无法在当地建造。","title":"放宽地表条件和地格限制"}},{"field":"alternative_count","group":"自动规划","impact":"影响自动规划","label":"备选机器数量","planning":true,"toggle":null},{"field":"machine_preferences","group":"自动规划","impact":"影响自动规划","label":"机器偏好","planning":true,"toggle":null},{"field":"enumerate_modules","group":"自动规划","impact":"影响自动规划","label":"枚举插件","planning":true,"toggle":null},{"field":"enumerate_beacons","group":"自动规划","impact":"影响自动规划","label":"枚举插件塔","planning":true,"toggle":null},{"field":"reactor_neighbours","group":"成本估算","impact":"影响求解与自动规划","label":"反应堆邻接数量","planning":false,"toggle":null},{"field":"orbital_transport_costs","group":"成本估算","impact":"影响求解与自动规划","label":"轨道运输与流速成本","planning":false,"toggle":null}] as const;
 
 /* Types */
 /**
@@ -984,6 +985,8 @@ export type BlueprintExportResult_Deserialize = {
 	verification: BlueprintVerificationDetail_Deserialize,
 	effective_options: BlueprintEffectiveOptions_Deserialize,
 	verification_passed: boolean,
+	covers_all_activities: boolean,
+	assumptions: string[],
 	verification_summary: string,
 	warnings: string[],
 };
@@ -1024,6 +1027,8 @@ export type BlueprintExportResult_Serialize = {
 	verification: BlueprintVerificationDetail_Serialize,
 	effective_options: BlueprintEffectiveOptions_Serialize,
 	verification_passed: boolean,
+	covers_all_activities: boolean,
+	assumptions: string[],
 	verification_summary: string,
 	warnings: string[],
 };
@@ -1516,6 +1521,8 @@ export type CapabilityDescriptor_Deserialize = {
 	default_provider?: string | null,
 	/**  A reason is present if even an explicit request would fail. */
 	unavailable?: string | null,
+	/**  Only explicitly exposed capabilities accept a document command. */
+	input_schema?: Value | null,
 	providers: ProviderDescriptor[],
 };
 
@@ -1527,6 +1534,8 @@ export type CapabilityDescriptor_Serialize = {
 	default_provider: string | null,
 	/**  A reason is present if even an explicit request would fail. */
 	unavailable: string | null,
+	/**  Only explicitly exposed capabilities accept a document command. */
+	input_schema: Value | null,
 	providers: ProviderDescriptor[],
 };
 
@@ -1784,6 +1793,20 @@ export type DocumentChangedEvent_Serialize = number | null;
 export type DocumentCursor = {
 	session: string,
 	revision: number,
+};
+
+export type DocumentDescriptor = DocumentDescriptor_Serialize | DocumentDescriptor_Deserialize;
+
+export type DocumentDescriptor_Deserialize = {
+	data?: string | null,
+	selection_schema: Value,
+	solve_schema: Value,
+};
+
+export type DocumentDescriptor_Serialize = {
+	data: string | null,
+	selection_schema: Value,
+	solve_schema: Value,
 };
 
 export type DocumentSync = DocumentSync_Serialize | DocumentSync_Deserialize;
@@ -2602,6 +2625,11 @@ export type FluidCircuit_Deserialize = {
 	 *  means its members can balance each other at the proposed loads.
 	 */
 	rate: number | null,
+	/**
+	 *  Longest side in tiles, including the attached equipment and the
+	 *  single reserved contact tile (if a hand-off is needed).
+	 */
+	extent: number,
 	entities: number[],
 	links: ([number, number])[],
 	access?: FluidContact | null,
@@ -2614,6 +2642,11 @@ export type FluidCircuit_Serialize = {
 	 *  means its members can balance each other at the proposed loads.
 	 */
 	rate: number | null,
+	/**
+	 *  Longest side in tiles, including the attached equipment and the
+	 *  single reserved contact tile (if a hand-off is needed).
+	 */
+	extent: number,
 	entities: number[],
 	links: ([number, number])[],
 	access: FluidContact | null,
@@ -2832,6 +2865,7 @@ export type GameDescriptor_Deserialize = {
 	id: string,
 	label: string,
 	description: string,
+	document?: DocumentDescriptor_Deserialize | null,
 	capabilities: CapabilityDescriptor_Deserialize[],
 };
 
@@ -2839,7 +2873,42 @@ export type GameDescriptor_Serialize = {
 	id: string,
 	label: string,
 	description: string,
+	document: DocumentDescriptor_Serialize | null,
 	capabilities: CapabilityDescriptor_Serialize[],
+};
+
+/**
+ *  Read-only, inline input. An IPC or MCP caller cannot provide a file path
+ *  or select an installed project to mutate through this command.
+ */
+export type GameRun = GameRun_Serialize | GameRun_Deserialize;
+
+/**
+ *  Read-only, inline input. An IPC or MCP caller cannot provide a file path
+ *  or select an installed project to mutate through this command.
+ */
+export type GameRun_Deserialize = {
+	/**  Shared cancellation key, unique among running analyses. */
+	run_id: string,
+	request: Request_Deserialize,
+	/**  Native text, not a JSON object decoded by the host. */
+	document: string,
+	/**  Optional companion file, supplied as inline UTF-8 text. */
+	data?: string | null,
+};
+
+/**
+ *  Read-only, inline input. An IPC or MCP caller cannot provide a file path
+ *  or select an installed project to mutate through this command.
+ */
+export type GameRun_Serialize = {
+	/**  Shared cancellation key, unique among running analyses. */
+	run_id: string,
+	request: Request_Serialize,
+	/**  Native text, not a JSON object decoded by the host. */
+	document: string,
+	/**  Optional companion file, supplied as inline UTF-8 text. */
+	data: string | null,
 };
 
 /**  发电机组件。 */
@@ -3510,7 +3579,11 @@ export type MechanicOptions = { kind: "machine"; names: string[] } | { kind: "mi
 /**  A field address, independent of the host UI, machine ID and location. */
 export type MechanicPicker = "machine" | "resource" | "module" | { "beacon-module": {
 	beacon: number,
-} } | "fuel" | "working-fluid";
+} } | "fuel" |
+/**  The row's item (including seeds and cargo), never a machine's fuel. */
+"item" |
+/**  Working fluid for a machine or the input of a fluid conversion. */
+"working-fluid";
 
 export type MechanicPreview = MechanicPreview_Serialize | MechanicPreview_Deserialize;
 
@@ -4932,6 +5005,62 @@ export type RecipeProductivity_Serialize = {
 
 export type RecipeStatus = "used" | "marginal" | "loss" | "unpriced" | "numerical" | "opportunity" | "missing-price";
 
+export type Reply = Reply_Serialize | Reply_Deserialize;
+
+export type Reply_Deserialize = {
+	game: string,
+	/**  Absent for a basic solve. */
+	capability?: string | null,
+	provider?: string | null,
+	result: Value,
+};
+
+export type Reply_Serialize = {
+	game: string,
+	/**  Absent for a basic solve. */
+	capability: string | null,
+	provider: string | null,
+	result: Value,
+};
+
+/**
+ *  Arguments and selection travel as JSON *text*. This preserves exact
+ *  numbers and duplicate-key errors across JavaScript and MCP boundaries.
+ */
+export type Request = Request_Serialize | Request_Deserialize;
+
+/**
+ *  Arguments and selection travel as JSON *text*. This preserves exact
+ *  numbers and duplicate-key errors across JavaScript and MCP boundaries.
+ */
+export type Request_Deserialize = {
+	game: string,
+	/**  JSON matching the game's selection_schema. Default {}. */
+	selection?: string | null,
+	/**  Omit for basic LP. Only services with an input_schema are callable. */
+	capability?: string | null,
+	/**  Explicit provider ID, otherwise the host's default. */
+	provider?: string | null,
+	/**  JSON matching solve_schema or the selected operation's input_schema. */
+	input?: string | null,
+};
+
+/**
+ *  Arguments and selection travel as JSON *text*. This preserves exact
+ *  numbers and duplicate-key errors across JavaScript and MCP boundaries.
+ */
+export type Request_Serialize = {
+	game: string,
+	/**  JSON matching the game's selection_schema. Default {}. */
+	selection: string | null,
+	/**  Omit for basic LP. Only services with an input_schema are callable. */
+	capability: string | null,
+	/**  Explicit provider ID, otherwise the host's default. */
+	provider: string | null,
+	/**  JSON matching solve_schema or the selected operation's input_schema. */
+	input: string | null,
+};
+
 export type ResearchCalculation = ResearchCalculation_Serialize | ResearchCalculation_Deserialize;
 
 export type ResearchCalculation_Deserialize = {
@@ -5897,6 +6026,8 @@ export type UniverseSolveStatus = UniverseSolveStatus_Serialize | UniverseSolveS
 export type UniverseSolveStatus_Deserialize = { status: "solved"; cost: number | null; flows: LocatedFlow_Deserialize[]; mechanics: LocatedMechanicSolution_Deserialize[] } | { status: "not-solved"; description: string; no_provider: LocatedDualVar_Deserialize[]; no_consumer: LocatedDualVar_Deserialize[] };
 
 export type UniverseSolveStatus_Serialize = { status: "solved"; cost: number | null; flows: LocatedFlow_Serialize[]; mechanics: LocatedMechanicSolution_Serialize[] } | { status: "not-solved"; description: string; no_provider: LocatedDualVar_Serialize[]; no_consumer: LocatedDualVar_Serialize[] };
+
+export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 
 export type ValueTerm = ValueTerm_Serialize | ValueTerm_Deserialize;
 

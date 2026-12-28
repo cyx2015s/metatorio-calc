@@ -63,6 +63,16 @@ impl SolveSnapshot {
         provider: Option<&str>,
     ) -> Result<(String, FactoryClusterReport), String> {
         let selected = self.games.select::<Network>(provider)?;
+        Ok((
+            selected.id().to_owned(),
+            self.analyze_network(selected.provider)?,
+        ))
+    }
+
+    fn analyze_network(
+        &self,
+        provider: &<Network as Capability>::Provider,
+    ) -> Result<FactoryClusterReport, String> {
         let (solution, game) = self
             .solve_with_environment(&self.resolve_accessibility())
             .map_err(|e| format!("工厂求解失败: {e}"))?;
@@ -72,13 +82,13 @@ impl SolveSnapshot {
                 return Err(format!("工厂未求解成功: {description}"));
             }
         };
-        let report = (selected.provider)(NetworkInput {
+        let report = provider(NetworkInput {
             snapshot: self,
             solution: &solution,
             game: &game,
         })?;
         report.validate(mechanics)?;
-        Ok((selected.id().to_owned(), report))
+        Ok(report)
     }
 }
 
@@ -187,5 +197,24 @@ impl NetworkInput<'_> {
             extra_rounded_machines: partition.extra_rounded_machines,
             cyclic_groups: partition.cyclic_scc_count,
         })
+    }
+}
+
+impl metatorio_games::Operation for Network {
+    type Document = crate::factorio::Project;
+    type Input = metatorio_games::Empty;
+    fn invoke<'a>(
+        document: &'a Self::Document,
+        provider: &'a Self::Provider,
+        _: Self::Input,
+    ) -> Result<impl Serialize + 'a, String> {
+        let crate::analysis::AnalysisScope::Factory(id) = document.scope() else {
+            return Err("当前分区算法仅支持普通工厂".into());
+        };
+        let snapshot = document
+            .runtime()
+            .solve_snapshot_inputs(document.id(), id)
+            .map_err(|e| e.to_string())?;
+        Ok(document.answer(snapshot.analyze_network(provider)?))
     }
 }

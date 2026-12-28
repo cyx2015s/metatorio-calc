@@ -2,7 +2,7 @@
 //! Both sides own their resource identities. A name alone never connects them.
 use super::{
     AppState, Running, ensure_context_for_project_offlock,
-    offline::{Project, Receipt},
+    offline::{self, Receipt},
     with_runtime,
 };
 use crate::{
@@ -146,16 +146,16 @@ pub fn offline(
 ) -> Result<Receipt<Output>, String> {
     use metatorio_runtime::analysis::AnalysisScope;
     let scope = factory.map(|id| AnalysisScope::Factory(FactoryId(id)));
-    let project = Project::read(project_path, dump_path, project, scope)?;
-    let AnalysisScope::Factory(factory) = project.scope else {
+    let project = offline::read(project_path, dump_path, project, scope)?;
+    let AnalysisScope::Factory(factory) = project.scope() else {
         unreachable!()
     };
     let snapshot = project
-        .runtime
-        .solve_snapshot_inputs(project.id, factory)
+        .runtime()
+        .solve_snapshot_inputs(project.id(), factory)
         .map_err(|e| e.to_string())?;
     let output = run(&snapshot, &Extensions::for_loader(&input.loader)?, input)?;
-    Ok(project.receipt(output))
+    Ok(offline::receipt(project, output))
 }
 
 /// Enter the same cancellation queue as the standalone model and frontier.

@@ -11,6 +11,7 @@ mod activities;
 mod analysis;
 mod exchange;
 mod files;
+mod game;
 mod profile;
 
 use std::path::PathBuf;
@@ -33,6 +34,8 @@ const DEFAULT_UPDATE_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1Ymx
 enum Command {
     /// 输出本次启动已注册的游戏、可选功能、提供者及有效选择。
     Games,
+    /// 只读打开游戏原生工程。省略 --capability 运行基础求解。
+    Game(game::Args),
     /// 离线使用已安装的加载器调整、预览或求解独立生产模型。
     Activities(activities::Args),
     /// 离线复算工厂分析请求，并在前沿点上执行已安装的只读检查。
@@ -209,6 +212,7 @@ fn main() {
             Command::Games => metatorio_shell::extensions::Extensions::configured_games()
                 .map(|games| println!("{}", serde_json::json!({"games": games.descriptors()})))
                 .map_err(|error| serde_json::json!({"error": error})),
+            Command::Game(args) => game::run(args),
             Command::Activities(args) => activities::run(args),
             Command::Analyze(args) => analysis::run(args),
             Command::Exchange(args) => exchange::run(args),

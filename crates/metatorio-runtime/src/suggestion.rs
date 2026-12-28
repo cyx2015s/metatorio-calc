@@ -27,9 +27,21 @@ impl metatorio_games::Capability for Recommendations {
         dyn Fn(&PrototypeStore, DualVar) -> Result<Vec<Suggestion>, String> + Send + Sync;
 }
 
+impl metatorio_games::Operation for Recommendations {
+    type Document = crate::factorio::Project;
+    type Input = DualVar;
+    fn invoke<'a>(
+        document: &'a Self::Document,
+        recommend: &'a Self::Provider,
+        flow: DualVar,
+    ) -> Result<impl Serialize + 'a, String> {
+        Ok(document.answer(recommend(document.store(), flow)?))
+    }
+}
+
 pub(crate) fn install_services(app: &mut ecs_app::App) {
     use metatorio_games::Service;
-    app.provide::<Service>(Service::new::<Recommendations>(
+    app.provide::<Service>(Service::command::<Recommendations>(
         "供需推荐",
         "按指定目录中的流查找生产和消耗机制，不修改工厂",
     ));

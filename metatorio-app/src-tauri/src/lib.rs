@@ -247,6 +247,15 @@ fn game_capabilities(
 
 #[tauri::command]
 #[specta::specta]
+async fn evaluate_game(
+    host: HostState<'_>,
+    run: metatorio_shell::app::GameRun,
+) -> Result<metatorio_shell::games::Reply, String> {
+    metatorio_shell::app::evaluate_game(host.state(), run).await
+}
+
+#[tauri::command]
+#[specta::specta]
 fn activity_loaders(
     host: HostState<'_>,
 ) -> Result<Vec<metatorio_shell::activities::loaders::LoaderDescriptor>, String> {

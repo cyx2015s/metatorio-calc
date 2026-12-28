@@ -18,8 +18,33 @@ pub struct Prototype<'a> {
     pub name: &'a str,
 }
 
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Lookup {
+    pub kind: String,
+    pub name: String,
+}
+
+impl metatorio_games::Operation for Browser {
+    type Document = metatorio_runtime::factorio::Project;
+    type Input = Lookup;
+    fn invoke<'a>(
+        document: &'a Self::Document,
+        inspect: &'a Self::Provider,
+        input: Lookup,
+    ) -> Result<impl serde::Serialize + 'a, String> {
+        let details = inspect(Prototype {
+            store: document.store(),
+            locale: &HashMap::new(),
+            kind: &input.kind,
+            name: &input.name,
+        })?;
+        Ok(document.answer(details))
+    }
+}
+
 pub fn install_service(app: &mut App) {
-    app.provide::<Service>(Service::new::<Browser>(
+    app.provide::<Service>(Service::command::<Browser>(
         "原型浏览",
         "查看目录原型的属性和计算依据",
     ));

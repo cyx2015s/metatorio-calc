@@ -115,9 +115,12 @@ impl Default for AppState {
             .as_ref()
             .map_err(Clone::clone)
             .and_then(Extensions::loaders_for_installation);
+        let inspections = Extensions::configured_inspections(
+            games.as_ref().unwrap_or(&metatorio_games::Games::default()),
+        );
         Self {
             compilers: Extensions::configured_profiles(),
-            ..Self::from_plugins(games, loaders, Extensions::configured_inspections())
+            ..Self::from_plugins(games, loaders, inspections)
         }
     }
 }

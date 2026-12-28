@@ -157,14 +157,22 @@ impl Extensions {
     }
 
     /// A broken optional group cannot replace or disable the built-ins.
-    pub(crate) fn configured_inspections() -> Result<Inspectors, String> {
-        Self::inspection_group(configured_paths(LUA_INSPECTORS))
+    pub(crate) fn configured_inspections(games: &Games) -> Result<Inspectors, String> {
+        Self::inspection_group_for(games, configured_paths(LUA_INSPECTORS))
     }
 
+    #[cfg(test)]
     pub(crate) fn inspection_group(
         paths: impl IntoIterator<Item = impl AsRef<Path>>,
     ) -> Result<Inspectors, String> {
-        match Self::inspectors(paths) {
+        Self::inspection_group_for(&Games::default(), paths)
+    }
+
+    fn inspection_group_for(
+        games: &Games,
+        paths: impl IntoIterator<Item = impl AsRef<Path>>,
+    ) -> Result<Inspectors, String> {
+        match Self::inspectors_for(games, paths) {
             Ok(inspections) => Ok(inspections),
             Err(error) => {
                 let mut app = bundled_inspectors()?;
@@ -172,7 +180,7 @@ impl Extensions {
                     "lua:configuration",
                     Box::new(inspection::Rejected(error)),
                 ));
-                finish(app, Inspectors::assemble)
+                Self::finish_inspections(app, games)
             }
         }
     }
@@ -180,6 +188,20 @@ impl Extensions {
     /// Strict assembly for custom hosts. No partially installed group can
     /// escape on a missing manifest, an invalid script or a duplicate ID.
     pub fn inspectors(
+        paths: impl IntoIterator<Item = impl AsRef<Path>>,
+    ) -> Result<Inspectors, String> {
+        Self::inspectors_for(&Games::default(), paths)
+    }
+
+    fn finish_inspections(app: App, games: &Games) -> Result<Inspectors, String> {
+        finish(app, |slots| {
+            games.prepare(metatorio_runtime::factorio::ID, slots)?;
+            Inspectors::assemble(slots)
+        })
+    }
+
+    pub(crate) fn inspectors_for(
+        games: &Games,
         paths: impl IntoIterator<Item = impl AsRef<Path>>,
     ) -> Result<Inspectors, String> {
         let mut app = bundled_inspectors()?;
@@ -191,7 +213,7 @@ impl Extensions {
             inspection::install(&mut app, path)
                 .map_err(|e| format!("Lua 分析插件 {} — {e}", path.display()))?;
         }
-        finish(app, Inspectors::assemble)
+        Self::finish_inspections(app, games)
     }
 
     /// Only the native registration may declare the reserved decoder
@@ -224,8 +246,8 @@ impl Extensions {
     fn from_parts(games: Games, loaders: Loaders) -> Result<Self, String> {
         Ok(Self {
             loaders,
+            inspections: Self::inspectors_for(&games, std::iter::empty::<PathBuf>())?,
             games,
-            inspections: Self::inspectors(std::iter::empty::<PathBuf>())?,
             compilers: Compilers::default(),
         })
     }
@@ -271,6 +293,7 @@ impl Extensions {
         finish(app, |slots| {
             let games = Games::assemble(slots)?;
             games.bind_adapters(slots)?;
+            games.prepare(metatorio_runtime::factorio::ID, slots)?;
             Ok(Self {
                 games,
                 loaders: Loaders::assemble(slots)?,

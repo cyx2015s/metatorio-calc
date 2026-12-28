@@ -13,11 +13,10 @@ use metatorio_runtime::{
     settings::{InspectionRegistry, SettingField},
 };
 
-mod catalog;
 mod equipment;
 mod profile;
-pub use catalog::{CatalogPass, CatalogPasses};
 use metatorio_data::store::PrototypeCatalog;
+pub use metatorio_runtime::factorio::{CatalogPass, CatalogPasses};
 pub use profile::profile_trace;
 mod supply;
 #[cfg(test)]

@@ -82,7 +82,7 @@ pub(super) struct Inspect {
 pub(super) async fn pack(state: &AppState, params: Pack) -> Result<CallToolResult, McpError> {
     let project = app::prepare_activity_file(
         state,
-        job(&params.run_id)?,
+        super::analysis_job(&params.run_id)?,
         params.loader,
         params.document,
         params.expected_revision,
@@ -96,9 +96,10 @@ pub(super) async fn pack(state: &AppState, params: Pack) -> Result<CallToolResul
 }
 
 pub(super) async fn inspect(state: &AppState, params: Inspect) -> Result<CallToolResult, McpError> {
-    let recovery = app::inspect_activity_project(state, job(&params.run_id)?, params.json)
-        .await
-        .map_err(invalid)?;
+    let recovery =
+        app::inspect_activity_project(state, super::analysis_job(&params.run_id)?, params.json)
+            .await
+            .map_err(invalid)?;
     Ok(CallToolResult::structured(json!({
         "run_id": params.run_id, "recovery":recovery,
     })))
@@ -116,13 +117,6 @@ pub(super) struct Exchange {
     expected: Option<metatorio_runtime::EditGuard>,
     #[serde(flatten)]
     page: PageParams,
-}
-
-fn job(id: &str) -> Result<String, McpError> {
-    if id.trim().is_empty() {
-        return Err(invalid("run_id 不能为空"));
-    }
-    Ok(format!("mcp-{id}"))
 }
 
 fn invalid(message: impl Into<String>) -> McpError {
@@ -166,7 +160,7 @@ pub(super) async fn configure(
 ) -> Result<CallToolResult, McpError> {
     let mut config = app::configure_activity(
         state,
-        job(&params.run_id)?,
+        super::analysis_job(&params.run_id)?,
         params.loader.clone(),
         params.json,
         params.changes,
@@ -192,7 +186,7 @@ pub(super) async fn evaluate(
 ) -> Result<CallToolResult, McpError> {
     let report = app::evaluate_activity_catalog_at(
         state,
-        job(&params.run_id)?,
+        super::analysis_job(&params.run_id)?,
         params.json,
         params.request,
         params.loader.clone(),
@@ -213,7 +207,7 @@ pub(super) async fn exchange(
 ) -> Result<CallToolResult, McpError> {
     let mut output = app::exchange::analyze(
         state,
-        job(&params.run_id)?,
+        super::analysis_job(&params.run_id)?,
         params.project,
         params.factory,
         params.input,
