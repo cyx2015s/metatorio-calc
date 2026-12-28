@@ -614,7 +614,7 @@ fn a_disabled_alias_cannot_relabel_the_planet_or_recipe_in_a_solution() {
     close(f.report.budgets[0].value, 2.);
     let snapshot = rt.solve_snapshot_inputs(PROJECT, FACTORY).unwrap();
     let game = snapshot.game_state(&snapshot.resolve_accessibility());
-    let graph = cluster::extract_factory_graph(&snapshot, &f.status, &game, 15.).unwrap();
+    let graph = cluster::extract_factory_graph(&snapshot, &f, &game, 15.).unwrap();
     assert!(
         graph
             .nodes

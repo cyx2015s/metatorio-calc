@@ -670,8 +670,12 @@ pub(crate) fn universe_result(
             sum,
             report,
             cost,
-            ..
-        } => (prim, sum, report, cost),
+            purchases,
+            disposals,
+        } => {
+            let report = origins.diagnostics(report, &prim, purchases, disposals);
+            (prim, sum, report, cost)
+        }
         ProductionSolution::NotSolved {
             reason,
             no_provider,
@@ -732,7 +736,7 @@ pub(crate) fn universe_result(
                 )
                 .collect(),
         },
-        report: origins.diagnostics(report, &prim),
+        report,
     }
 }
 #[cfg(test)]

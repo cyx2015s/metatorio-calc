@@ -1,16 +1,17 @@
 //! 实验性功能：基于有向流图与部分子集节点分裂的工厂自动分区（FAFP-NS）。
 //!
-//! 从已求解的 `SolveSnapshot` + `SolveStatus::Solved` 提取物理物料流图，
+//! 从同一份求解快照、环境和完整结果（含真实激活的转换）提取物理物料流图，
 //! 对比无向 Louvain 社区发现、流归因硬划分与支持部分子集分裂的 FAFP-NS 算法。
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use metatorio_core::{Context, DualVar, GameState, Mechanic, NORMAL_QUALITY};
+use metatorio_core::{DualVar, Mechanic, NORMAL_QUALITY};
 
 use crate::id::MechanicId;
-use crate::solve::{SolveSnapshot, SolveStatus};
 
+mod materials;
 mod service;
+pub use materials::extract_factory_graph;
 pub use service::{
     FactoryClusterMember, FactoryClusterReport, FactoryClusterZone, Network, NetworkInput,
 };
@@ -193,9 +194,6 @@ fn format_dual_key(dual: &DualVar) -> Option<Material> {
             Some((name, FlowKind::Item))
         }
         DualVar::Fluid { name, .. } => Some((name.clone(), FlowKind::Fluid)),
-        DualVar::RocketWeightCapacity => {
-            Some(("rocket-weight-capacity".to_string(), FlowKind::Item))
-        }
         _ => None,
     }
 }
@@ -248,199 +246,35 @@ fn mechanic_display(m: &Mechanic) -> (String, String, bool, f64) {
             false,
             1.5,
         ),
-        other => (format!("{other:?}"), "other".to_string(), true, 0.0),
+        Mechanic::TileDispose(row) => (
+            format!("dispose:{}", row.tile),
+            "disposal".into(),
+            true,
+            0.0,
+        ),
+        Mechanic::ItemFuel(row) => (
+            format!("fuel:{}", row.item.id),
+            "conversion".into(),
+            true,
+            0.0,
+        ),
+        Mechanic::FluidFuel(row) => (
+            format!("fuel:{}", row.fluid),
+            "conversion".into(),
+            true,
+            0.0,
+        ),
+        Mechanic::FluidHeat(row) => (
+            format!("heat:{}", row.fluid),
+            "conversion".into(),
+            true,
+            0.0,
+        ),
+        other => match other.references().machine {
+            Some(machine) => (machine.id.clone(), machine.id.clone(), false, 1.0),
+            None => (format!("{other:?}"), "other".to_string(), true, 0.0),
+        },
     }
-}
-
-/// 使用求解时的原型、有效设置与工厂行抽取带宽加权流图。
-/// 同时需要解和环境时使用 [SolveSnapshot::solve_with_environment]。
-pub fn extract_factory_graph(
-    snapshot: &SolveSnapshot,
-    status: &SolveStatus,
-    game: &GameState,
-    belt_speed: f64,
-) -> Result<FactoryGraph, String> {
-    let factory = snapshot.frame();
-    let store = &snapshot.store;
-    let SolveStatus::Solved { mechanics, .. } = status else {
-        return Err(format!("工厂未求解成功: {status:?}"));
-    };
-    if !belt_speed.is_finite() || belt_speed <= 0.0 {
-        return Err("传送带速率必须为正的有限值".into());
-    }
-    let ctx = Context::new(store, game);
-    let entry_by_id = factory.enabled_by_id().map_err(|e| e.to_string())?;
-
-    let mut nodes: Vec<MechanicNode> = Vec::new();
-    let mut producers: BTreeMap<Material, Vec<(usize, f64)>> = BTreeMap::new();
-    let mut consumers: BTreeMap<Material, Vec<(usize, f64)>> = BTreeMap::new();
-
-    for sol in mechanics {
-        if sol.amount <= 1e-9 {
-            continue;
-        }
-        let Some(&mech) = entry_by_id.get(&sol.mechanic) else {
-            continue;
-        };
-        if matches!(
-            mech,
-            Mechanic::ItemFuel(_)
-                | Mechanic::FluidFuel(_)
-                | Mechanic::FluidHeat(_)
-                | Mechanic::Generator(_)
-                | Mechanic::Boiler(_)
-                | Mechanic::Reactor(_)
-                | Mechanic::FusionReactor(_)
-                | Mechanic::FusionGenerator(_)
-                | Mechanic::Solar(_)
-                | Mechanic::TileDispose(_)
-        ) {
-            continue;
-        }
-
-        let (name, machine, is_terrain_source, setup_complexity) = mechanic_display(mech);
-        let exp = metatorio_core::expand::expand([(0usize, mech)], &ctx);
-
-        let mut in_map: BTreeMap<Material, f64> = BTreeMap::new();
-        let mut out_map: BTreeMap<Material, f64> = BTreeMap::new();
-
-        for v in &exp.variables {
-            for (dual, &r_per_m) in &v.flow {
-                let rate = r_per_m * sol.amount;
-                if rate.abs() <= 1e-9 {
-                    continue;
-                }
-                let Some(key) = format_dual_key(dual) else {
-                    continue;
-                };
-                if rate < 0.0 {
-                    *in_map.entry(key).or_default() += -rate;
-                } else {
-                    *out_map.entry(key).or_default() += rate;
-                }
-            }
-        }
-
-        if in_map.is_empty() && out_map.is_empty() {
-            continue;
-        }
-
-        let id = nodes.len();
-        let distinct_outputs = out_map.len().max(1);
-        nodes.push(MechanicNode {
-            id,
-            mechanic_id: Some(sol.mechanic),
-            name,
-            machine,
-            machines: sol.amount,
-            is_external_source: is_terrain_source,
-            is_target_sink: false,
-            distinct_outputs,
-            setup_complexity,
-        });
-
-        for (k, r) in out_map {
-            producers.entry(k).or_default().push((id, r));
-        }
-        if !is_terrain_source {
-            for (k, r) in in_map {
-                consumers.entry(k).or_default().push((id, r));
-            }
-        }
-    }
-
-    let mut targets = BTreeMap::new();
-    for t in &factory.targets {
-        if t.amount <= 1e-9 {
-            continue;
-        }
-        let Some(key) = format_dual_key(&t.flow) else {
-            continue;
-        };
-        *targets.entry(key).or_insert(0.0) += t.amount;
-    }
-    for (key, rate) in targets {
-        let sink_id = nodes.len();
-        nodes.push(MechanicNode {
-            id: sink_id,
-            mechanic_id: None,
-            name: format!("target:{}", key.0),
-            machine: "target".to_string(),
-            machines: 0.0,
-            is_external_source: false,
-            is_target_sink: true,
-            distinct_outputs: 0,
-            setup_complexity: 0.0,
-        });
-        consumers.entry(key).or_default().push((sink_id, rate));
-    }
-
-    for (key, cons_list) in &consumers {
-        let total_cons: f64 = cons_list.iter().map(|(_, r)| *r).sum();
-        let total_prod: f64 = producers
-            .get(key)
-            .map(|pl| pl.iter().map(|(_, r)| *r).sum())
-            .unwrap_or(0.0);
-        if total_cons > total_prod + 1e-6 {
-            let ext_id = nodes.len();
-            nodes.push(MechanicNode {
-                id: ext_id,
-                mechanic_id: None,
-                name: format!("ext:{}", key.0),
-                machine: "external".to_string(),
-                machines: 0.0,
-                is_external_source: true,
-                is_target_sink: false,
-                distinct_outputs: 1,
-                setup_complexity: 0.0,
-            });
-            producers
-                .entry(key.clone())
-                .or_default()
-                .push((ext_id, total_cons - total_prod));
-        }
-    }
-
-    let mut edges: Vec<FlowEdge> = Vec::new();
-    for (key, cons_list) in &consumers {
-        let (item, kind) = key;
-        let Some(prod_list) = producers.get(key) else {
-            continue;
-        };
-        let total_prod: f64 = prod_list.iter().map(|(_, r)| *r).sum();
-        if total_prod <= 1e-12 {
-            continue;
-        }
-        for &(v, c_rate) in cons_list {
-            for &(u, p_rate) in prod_list {
-                if u == v {
-                    continue;
-                }
-                let flow_rate = c_rate * (p_rate / total_prod);
-                if flow_rate <= 1e-9 {
-                    continue;
-                }
-                let logistics_weight = match kind {
-                    FlowKind::Item => flow_rate / belt_speed,
-                    FlowKind::Fluid => (flow_rate / 1200.0) * 0.25,
-                };
-                edges.push(FlowEdge {
-                    from: u,
-                    to: v,
-                    item: item.clone(),
-                    kind: *kind,
-                    rate: flow_rate,
-                    logistics_weight,
-                });
-            }
-        }
-    }
-
-    Ok(FactoryGraph {
-        name: snapshot.name().to_owned(),
-        nodes,
-        edges,
-    })
 }
 
 /// Baseline A: 标准无向加权 Louvain（仅对内部节点聚类，不允许分裂）
@@ -463,7 +297,7 @@ pub fn louvain_baseline(g: &FactoryGraph, resolution: f64) -> Vec<usize> {
     }
 
     let mut comm: Vec<usize> = (0..n).collect();
-    if two_m <= 1e-12 {
+    if two_m <= 0.0 {
         return comm;
     }
     let mut sigma_tot = k.clone();
@@ -488,7 +322,7 @@ pub fn louvain_baseline(g: &FactoryGraph, resolution: f64) -> Vec<usize> {
             let mut best_gain = 0.0;
             for (&c_new, &w_new) in &neigh_w {
                 let gain = (w_new - w_old) / two_m
-                    - resolution * k_u * (sigma_tot[c_new] - sigma_tot[c_old]) / (two_m * two_m);
+                    - resolution * (k_u / two_m) * ((sigma_tot[c_new] - sigma_tot[c_old]) / two_m);
                 if gain > best_gain + 1e-12 {
                     best_gain = gain;
                     best_c = c_new;
@@ -545,7 +379,7 @@ impl NodePlacement {
             NodePlacement::SingleZone(z) => vec![(Some(*z), 1.0)],
             NodePlacement::SplitAcrossZones { primary, zones } => {
                 let total: f64 = attr_u.iter().sum();
-                if total <= 1e-12 {
+                if total <= 0.0 {
                     return vec![(Some(*primary), 1.0)];
                 }
                 let mut uncovered = 0.0f64;
@@ -802,7 +636,7 @@ fn compute_flow_attribution(
                 })
                 .map(|e| e.logistics_weight)
                 .sum();
-            if total_out <= 1e-12 {
+            if total_out <= 0.0 {
                 continue;
             }
             let mut next_p = vec![0.0f64; k];
@@ -1042,14 +876,14 @@ fn visit_links<'a>(
         _ => None,
     };
     let mut route = |to: Option<usize>, weight: f64| {
+        if weight <= 0.0 {
+            return;
+        }
         if let NodePlacement::SplitAcrossZones { zones, .. } = &placements[u] {
             if to.is_some_and(|z| zones.contains(&z)) {
                 return;
             }
-            if matches!(placements[v], NodePlacement::SplitAcrossZones { .. }) && weight <= 1e-9 {
-                return;
-            }
-        } else if from == to || weight <= 1e-9 {
+        } else if from == to {
             return;
         }
         emit((from, to, e.kind, &e.item), weight);

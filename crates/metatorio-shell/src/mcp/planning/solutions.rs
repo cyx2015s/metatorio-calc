@@ -117,6 +117,8 @@ impl PageReport {
             }
         };
         let (transfers, edges) = page.slice(&report.transfers);
+        let (supplies, sources) = page.slice(&report.supplies);
+        let (disposals, sinks) = page.slice(&report.disposals);
         let (budgets, limits) = page.slice(&report.budgets);
         let report = SolveDiagnostics {
             accessibility_epoch: report.accessibility_epoch,
@@ -128,6 +130,8 @@ impl PageReport {
             planning_notices: report.planning_notices.clone(),
             conversion_witnesses: report.conversion_witnesses,
             transfers,
+            supplies,
+            disposals,
             budgets,
         };
         let mut value = serde_json::to_value(build(status, report))?;
@@ -135,7 +139,12 @@ impl PageReport {
         self.solution_totals(
             &mut value["report"],
             &format!("{path}.report"),
-            &[("transfers", edges), ("budgets", limits)],
+            &[
+                ("transfers", edges),
+                ("supplies", sources),
+                ("disposals", sinks),
+                ("budgets", limits),
+            ],
         );
         Ok(value)
     }

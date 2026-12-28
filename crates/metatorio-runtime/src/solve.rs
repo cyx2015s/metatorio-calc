@@ -139,6 +139,12 @@ pub struct SolveDiagnostics {
     /// private fuel accounting variable. No LP column numbers cross the wire.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transfers: Vec<ResourceTransfer>,
+    /// Actual purchases in this solution. Includes free environment inputs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supplies: Vec<crate::analysis::SupplyUsage>,
+    /// Explicit disposal or sale columns only. Free slack is not a trade.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disposals: Vec<crate::analysis::SupplyUsage>,
     /// 重算时仍需使用的资源转换所依赖的零负荷配置数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversion_witnesses: Option<usize>,
@@ -2452,12 +2458,13 @@ fn factory_result(
             sum,
             cost,
             report,
-            ..
+            purchases,
+            disposals,
         } => SolveResult {
             revision: 0,
             project: project_id,
             factory: factory_id,
-            report: origins.diagnostics(report, &prim),
+            report: origins.diagnostics(report, &prim, purchases, disposals),
             status: SolveStatus::Solved {
                 cost,
                 mechanics: prim

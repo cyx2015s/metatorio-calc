@@ -74,6 +74,40 @@ fn large_ring_cuts_return_flows_and_preserves_target_seeds() {
 }
 
 #[test]
+fn small_return_shipments_are_still_inter_zone_links() {
+    let mut g = ring(8, &[]);
+    for edge in &mut g.edges {
+        edge.rate *= 1e-12;
+        edge.logistics_weight *= 1e-12;
+    }
+    let p = fafp_ns_partition(&g, &SplitCostConfig::default(), false);
+    assert_eq!(p.inter_zone_distinct_links, 2);
+    assert!((p.inter_zone_belt_flow / 1e-12 - 0.2).abs() < 1e-12);
+}
+
+#[test]
+fn trace_ingredients_keep_both_demand_shares() {
+    let mut g = ring(4, &[2, 3]);
+    g.edges.drain(..4);
+    for to in 2..4 {
+        g.edges.push(FlowEdge {
+            from: 0,
+            to,
+            item: "catalyst".into(),
+            kind: FlowKind::Item,
+            rate: 1e-14,
+            logistics_weight: 1e-14,
+        });
+    }
+    let p = fafp_ns_partition(&g, &SplitCostConfig::default(), false);
+    assert_eq!(p.attribution[0], vec![0.5, 0.5]);
+    // The shared source serves both zones (two 0.35 interfaces cost
+    // less than one plus 0.45 impurity for forcing it into one zone).
+    assert_eq!(p.inter_zone_distinct_links, 2);
+    assert_eq!(p.inter_zone_belt_flow, 2e-14);
+}
+
+#[test]
 fn small_feedback_loop_remains_one_unit() {
     let g = ring(4, &[0, 2]);
     let p = fafp_ns_partition(&g, &SplitCostConfig::default(), true);

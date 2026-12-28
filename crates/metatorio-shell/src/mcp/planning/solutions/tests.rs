@@ -5,7 +5,7 @@ use metatorio_core::{DualVar, LocatedDualVar, Location};
 use metatorio_runtime::{
     FactoryId, FlowBalance, LocatedFlow, LocatedMechanicSolution, MechanicId, MechanicSolution,
     ProjectId, SolveStatus, UniverseId, UniverseSolveStatus,
-    analysis::BudgetUsage,
+    analysis::{BudgetUsage, Resource, SupplyUsage},
     solve::SolveDiagnostics,
     solve::{FailureReason, ResourceTransfer},
 };
@@ -42,7 +42,7 @@ fn reference(
             value,
             "/report",
             &format!("{prefix}.report"),
-            &["transfers", "budgets"],
+            &["transfers", "supplies", "disposals", "budgets"],
             page,
         );
     }
@@ -86,6 +86,26 @@ fn factory(n: u64) -> SolveResult {
         },
         report: SolveDiagnostics {
             context_generation: Some(7),
+            supplies: (0..n + 1)
+                .map(|i| SupplyUsage {
+                    resource: Resource {
+                        location: None,
+                        flow: flow(i),
+                    },
+                    amount: 2.,
+                    cost: 0.,
+                })
+                .collect(),
+            disposals: (0..n)
+                .map(|i| SupplyUsage {
+                    resource: Resource {
+                        location: None,
+                        flow: flow(i),
+                    },
+                    amount: 1.,
+                    cost: -2.,
+                })
+                .collect(),
             transfers: (0..n)
                 .map(|i| ResourceTransfer {
                     location: None,

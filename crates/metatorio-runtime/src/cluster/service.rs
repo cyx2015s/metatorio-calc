@@ -127,8 +127,8 @@ impl FactoryClusterReport {
                     || m.share <= 0.0
                     || m.share > 1.0 + 1e-9
                     || !m.machines.is_finite()
-                    || m.machines < 0.0
-                    || (m.machines - expected).abs() > 1e-9 * expected.abs().max(1.0)
+                    || m.machines <= 0.0
+                    || (m.machines - expected).abs() > 1e-9 * expected.abs()
                 {
                     return Err(format!(
                         "网络分区中机制 {} 的分配重复或数量无效",
@@ -156,7 +156,7 @@ impl NetworkInput<'_> {
         config: &SplitCostConfig,
         allow_splitting: bool,
     ) -> Result<FactoryClusterReport, String> {
-        let graph = extract_factory_graph(self.snapshot, &self.solution.status, self.game, 45.0)?;
+        let graph = extract_factory_graph(self.snapshot, self.solution, self.game, 45.0)?;
         let partition = fafp_ns_partition(&graph, config, allow_splitting);
         let mut zones: Vec<_> = partition
             .zone_names

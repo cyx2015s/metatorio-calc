@@ -180,7 +180,9 @@ pub enum PlanColumn {
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Serialize)]
+/// One active external column in native balance units per second (watts
+/// for energy). Cost is the signed total, including zero for free sources.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SupplyUsage {
     pub resource: Resource,
     pub amount: f64,

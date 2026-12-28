@@ -42,12 +42,26 @@ impl<V, O> Default for Origins<V, O> {
 }
 
 impl<V: IndexKey, O> Origins<V, O> {
-    pub fn diagnostics(
+    pub fn diagnostics<K: Key>(
         &self,
         report: metatorio_solver::SolveReport,
         point: &Sparse<V>,
+        purchases: Vec<metatorio_production::Trade<K>>,
+        disposals: Vec<metatorio_production::Trade<K>>,
     ) -> SolveDiagnostics {
         let mut diagnostics = SolveDiagnostics::from_solver(report);
+        let trades = |rows: Vec<metatorio_production::Trade<K>>,
+                      resource: fn(&K) -> crate::analysis::Resource| {
+            rows.into_iter()
+                .map(|trade| crate::analysis::SupplyUsage {
+                    resource: resource(&trade.resource),
+                    amount: trade.amount,
+                    cost: trade.cost,
+                })
+                .collect()
+        };
+        diagnostics.supplies = trades(purchases, K::supply_resource);
+        diagnostics.disposals = trades(disposals, K::resource);
         diagnostics.transfers = self
             .transfers
             .iter()

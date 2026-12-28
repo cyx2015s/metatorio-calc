@@ -151,7 +151,7 @@ fn factory_graph_does_not_invent_an_external_source_for_local_productivity() {
             panic!("{solved:?}")
         };
         assert_eq!(mechanics[0].amount, expected);
-        let graph = extract_factory_graph(snap, &solved.status, &game, 45.).unwrap();
+        let graph = extract_factory_graph(snap, &solved, &game, 45.).unwrap();
         assert_eq!(graph.edges.len(), 1, "{:?}", graph.edges);
         assert_eq!(graph.edges[0].rate, 1.);
         assert_eq!(
