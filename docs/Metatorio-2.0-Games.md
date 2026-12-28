@@ -110,6 +110,43 @@ cargo run --locked -p metatorio-runtime --no-default-features --features microlp
 
 已有 Clap 应用可以像 [headless](../crates/metatorio-headless/src/main.rs) 那样用 `#[command(flatten)]` 嵌入 `metatorio_games::cli::Command`，再把本次装配结果交给 `command.execute(...)`。独立命令 `cli::run` 和 headless 启动时显式使用 `Games::with_provider_env()`。例如 `METATORIO_PROVIDERS=foundry/recommend=fast,foundry/export=-` 让 workshop 默选最快设备，同时禁用导出。`--provider` 能覆盖偏好，无法绕过禁用。拼写错误、同一能力指定两次或选择未安装的实现都会报错。嵌入式客户可直接传 `metatorio_games::select_providers(games, text)`。注册、打开文档和运行命令本身不读取环境。
 
+### 不启动完整工作区的接入方式
+
+如果只需要命令、简单编辑和工具调用，安装 [ecs-app](../vendor/ecs-app) 与 [metatorio-games](../crates/metatorio-games/src/lib.rs) 即可，具体功能按需增加。
+
+| 需求 | 宿主的做法 | 可运行的验证 |
+| --- | --- | --- |
+| 文档与选择 | 在 `App` 注册游戏，只对需要的能力注册 `Service` 和 `Provider` | `cargo test -p metatorio-games --all-features` |
+| 简单参数 | 用 `metatorio_forms::Fields::schema` 生成可提交字符串的对象表单，`edit_draft` 处理私有草稿 | [独立窑炉](../crates/metatorio-forms/tests/kiln.rs) |
+| 自有 UTF-8 编码 | `TextEditor::with_writer` 读原文、重写、验证并核对重开后的字段。未编辑时只声明字段 | `cargo test -p metatorio-forms` |
+| MCP | 将 `metatorio_game_mcp::GameServer::new(games)` 交给 rmcp 传输。已有服务实现 `GameTools` 合并路由，统一取消编号 | [二进制附件与编辑测试](../crates/metatorio-game-mcp/tests/workshop.rs) |
+| 自建 GUI | `games` 开启 `host`，复用 `DocumentHost`。原生面板的 `workshop` 构建不需要 `workspace` | [独立窗口](../crates/metatorio-native/examples/workshop.rs) |
+
+`python scripts/check-architecture.py --standalone` 仅复制这组库和测试，校验脱离产品源码仍能运行。需要 Python 3.11 或以上版本。游戏使用自有算法时无须引入 LP。要复用稀疏线性代数或延迟定价，可单独引入 `metatorio-solver`，再按游戏含义选择是否采用 `metatorio-production` 的进出口政策。
+
+### 组装不同的 Factorio 产品
+
+例如基础 LP 加一个推荐器，无须注册规划、网络和蓝图。选定 LP 后端的 Cargo 特性由宿主开启。
+
+```rust
+use ecs_app::App;
+use metatorio_games::Games;
+use metatorio_runtime::{factorio, suggestion::Recommendations};
+
+fn install() -> Result<Games, String> {
+    let games = App::new()
+        .add(factorio::install_game)
+        .add(metatorio_recommend::install)
+        .try_finish(Games::assemble)?;
+    assert_eq!(games.select::<Recommendations>(None)?.id(), "catalog");
+    Ok(games)
+}
+```
+
+要用自己的实现，把最后一个 `add` 换成 `.add(metatorio_runtime::suggestion::install_service).add(my_recommender)`。参照[第三方推荐回归](../crates/metatorio-runtime/tests/recommendations.rs)注册 `Provider::new::<Recommendations>`，该用例只使用契约和真实工程。按同样方式，`factorio::network::install_service` 与 `metatorio_network::install_providers` 可以分别选择，`metatorio_network::install` 一次安装两者。浏览契约由 `metatorio_browser::install_service` 安装，内置实现另外开启 `details`。蓝图注册见[物理契约](Metatorio-2.0-Blueprint.md)。
+
+需要完整桌面组合时使用 [metatorio_bundle::BUNDLED](../crates/metatorio-bundle/src/lib.rs)。`BUNDLED.install()?` 用编译时的清单，`AppState::configured(BUNDLED)` 读取用户的宿主配置。宿主完全自建时用 `metatorio_extensions::Extensions::assemble(app)?`，`AppState::with_extensions(extensions)` 直接接收结果。读取含规则副本的 dump 要使用该安装的目录步骤，不能把另一个安装缓存的私有列当成本次插件的产物。
+
 ## 编写和组合插件
 
 游戏、能力、实现有三种独立的 [ecs-app 槽位](../vendor/ecs-app/src/lib.rs)。

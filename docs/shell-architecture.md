@@ -7,9 +7,10 @@
 | 入口 | 共享部分 | 宿主自己的职责 |
 | --- | --- | --- |
 | [Tauri 桌面端](../metatorio-app/src-tauri/src/lib.rs) | `TauriHost` 把同一份 `AppState` 交给桌面命令和启用的 MCP 服务。`--headless` 仍使用桌面二进制，跳过建窗 | 窗口、文件选择、系统打开请求、更新器和 [TypeScript 绑定](typed-ipc.md)。Svelte 保留选中对象、草稿与显示缓存 |
+| [独立游戏服务](../crates/metatorio-game-mcp/src/lib.rs) | `GameServer` 提供游戏工具。已有服务可用 `GameTools` 复用相同的发现、执行、另存副本、编辑和取消处理。每次处理调用者提交的原文 | 宿主提供游戏注册和传输，可单独编译，见[第三方接入](Metatorio-2.0-Games.md) |
 | [独立无界面服务](../crates/metatorio-headless/src/main.rs) | 通过 `start_host` 启动与桌面相同的 [MCP 服务](../crates/metatorio-shell/src/mcp.rs)。恢复默认游戏数据时可握手和列工具，实际工具调用等待恢复完成 | `HeadlessHost` 丢弃界面事件，工具调用者读结构化回执。更新用 `--check-update` 或 `--self-update` |
 | [原生实验编辑器](../crates/metatorio-native/src/session.rs) | `NativeHost` 嵌入独立的 Runtime，复用编辑、历史、求解与文件服务。工程以副本导入，另存后才绑定路径 | egui 帧内用 `try_read` 固定只读视图，锁外检索和绘制。锁忙时沿用上一帧并安排重绘。窗口需要 `desktop` feature，`--processes` 可单独打开试算台。见[原生编辑器](native-editor.md) |
-| 无界面单次命令 | `metatorio-headless` 的 `activities` 处理独立模型，`analyze` 做工程分析，`exchange` 联合试算，`profile` 检查和派生游戏数据 | 按子命令读取输入及所需的扩展，完成后退出，跳过 MCP 服务和应用数据恢复 |
+| 无界面单次命令 | `metatorio-headless` 的 `games`、`game`、`game-edit` 和 `game-copy` 处理原生文档，`activities` 处理独立模型，`analyze` 做工程分析，`exchange` 联合试算，`profile` 检查和派生游戏数据 | 按子命令读取输入及所需的扩展，完成后退出，跳过 MCP 服务和应用数据恢复 |
 
 `metatorio-shell`、`metatorio-runtime` 及其领域依赖保持无 GUI。把窗口、WebView、egui 控件和系统对话框留在宿主。检查新的普通依赖时可用 `cargo tree -p metatorio-headless -e normal`，重点查看是否间接引入 Tauri、GTK、WebKit 或 egui。MCP 参数与部署见 [MCP 说明](mcp-design.md)，桌面与独立服务的发布渠道见[更新机制](updates.md)。
 
@@ -17,12 +18,13 @@
 
 | 需求 | 先看这里 |
 | --- | --- |
-| 增加生产机制、改变流量或模型 | [领域展开](../crates/metatorio-core/src/lib.rs)、[求解器](../crates/metatorio-solver/src/lib.rs)和 [Runtime](../crates/metatorio-runtime/src/lib.rs)。手选、自动规划、预览与蓝图都要核对同一生产语义 |
+| 修改 Factorio 生产机制、流量或模型 | [领域展开](../crates/metatorio-core/src/lib.rs)、[求解器](../crates/metatorio-solver/src/lib.rs)和 [Runtime](../crates/metatorio-runtime/src/lib.rs)。手选、自动规划、预览与蓝图都要核对同一生产语义 |
 | 修改工程、撤销、重做 | [AppMessage 与 RuntimeCommand](../crates/metatorio-runtime/src/message.rs)、[状态事务](../crates/metatorio-runtime/src/state.rs)和 [World 中的代际](../crates/metatorio-runtime/src/state/world/guard.rs)。普通与宇宙工厂均需检查[继承与本地覆盖](settings-scopes.md) |
 | 查询游戏、检查设备、批量预览 | [app.rs](../crates/metatorio-shell/src/app.rs) 和 [app/flow.rs](../crates/metatorio-shell/src/app/flow.rs)。使用选定项目的有效上下文与工厂输入，避免从当前窗口的全局选择反推目标 |
 | 调度求解、规划、分析或蓝图 | [solve_jobs.rs](../crates/metatorio-shell/src/solve_jobs.rs)、[app/analysis.rs](../crates/metatorio-shell/src/app/analysis.rs)、[app/blueprint.rs](../crates/metatorio-shell/src/app/blueprint.rs)。长任务读取快照，提交或展示前校验输入 |
 | 导入、迁移、路径归属与保存 | [Runtime 文件解析](../crates/metatorio-runtime/src/solve/files.rs)负责格式与语义。[Shell 文件队列](../crates/metatorio-shell/src/app/project_io.rs)负责来源、保存目的地及磁盘变更检查 |
-| 新游戏、专用参数表单、只读分析插件 | [扩展装配](../crates/metatorio-shell/src/extensions.rs)和[扩展开发指南](extension-development.md)。优先确认是否需要影响现有 Factorio 优化模型 |
+| 安装原生游戏或声明字段 | [游戏 SDK](../crates/metatorio-games/src/lib.rs)、[表单](../crates/metatorio-forms/src/lib.rs)和[产品装配](../crates/metatorio-bundle/src/lib.rs)。独立调用无需引入工作区宿主 |
+| 扩展现有工作区、只读分析插件 | [扩展装配](../crates/metatorio-extensions/src/lib.rs)和[扩展开发指南](extension-development.md)。优先确认是否需要影响现有 Factorio 优化模型 |
 
 ## 写入与回执
 
@@ -51,10 +53,10 @@ Runtime 的 World 持有已提交的工程状态。原生帧直接读取 `ReadSn
 
 [原型目录](../crates/metatorio-shell/src/app/catalog.rs)在运行时锁外读语言表和构建索引。每个宿主缓存一份近期目录，按原型库实例和语言表的注册身份区分，弱引用原型库。MCP 多页共享索引，桌面端保留自己的索引。删除后用相同 ID 重建目录时，旧读取要重新核对身份。这里的本地化文本只用于查询与展示。
 
-[扩展装配](../crates/metatorio-shell/src/extensions.rs)使用 [ecs-app](../vendor/ecs-app/src/lib.rs)。默认 `AppState` 分组读取宿主配置的绝对路径。独立宿主也可用 `Extensions::assemble` 接收注册项，拒绝多余的提供者，再用 `AppState::with_extensions` 或 `from_runtime_with_extensions` 注入。工程和远程请求只能选择已安装的能力。
+[扩展装配](../crates/metatorio-extensions/src/lib.rs)使用 [ecs-app](../vendor/ecs-app/src/lib.rs)。产品入口显式调用 `AppState::configured(metatorio_bundle::BUNDLED)`，分组读取宿主配置的绝对路径。独立宿主用 `Extensions::assemble` 接收注册项，拒绝多余的提供者，再用 `AppState::with_extensions` 注入。已有运行时通过 `with_workspace` 挂载。要读取原型文件，`with_local_dump` 使用当前装配的目录步骤。独立的 `load_context_dump` 只负责裸读，挂载到要求溯源标记的宿主前应改用 `load_context_dump_with` 并传入相应的 `CatalogPasses`。工程和远程请求只能选择已安装的能力。
 
 | 配置 | 作用范围 |
 | --- | --- |
 | `METATORIO_LUA_ADAPTERS` | [独立活动加载器](../crates/metatorio-activity-io/src/loaders.rs)负责原生文档、参数、求解与导出。桌面和原生试算台、`activities` 命令及 [MCP 活动工具](mcp-design.md#独立活动模型)均可使用。与普通工厂联算需显式配置[交换端口](factory-exchange.md)，仅返回报告 |
-| `METATORIO_LUA_INSPECTORS` | [前沿分析器](../crates/metatorio-insights/src/lib.rs)读取已求出的折点。要让指标参与优化，另看[工厂分析的预算](factory-analysis.md) |
+| `METATORIO_LUA_INSPECTORS` | [前沿分析器](../crates/metatorio-extensions/src/inspection.rs)读取已求出的折点。要让指标参与优化，另看[工厂分析的预算](factory-analysis.md) |
 | `METATORIO_LUA_PROFILES` | [规则编译器](factorio-profile-extensions.md)把已确认的选择编译成可重放的规则。MCP 可用 `preview_profile` 和 `publish_profile` 创建独立的游戏数据副本，项目是否绑定由后续编辑决定 |

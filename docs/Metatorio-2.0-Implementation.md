@@ -66,7 +66,7 @@ flowchart TB
 
 阅读本地 `F:/rust-crates/cecs` 的 `abead8bd4d52945176da6881024e746e081623e0`，另外做了独立 World 实验。初版引入 [ecs-app 的装配与排序](../vendor/ecs-app/README.metatorio.md)，后续引入并改造 [ecs 的 World 存储](../vendor/ecs/README.metatorio.md)。两个本地副本均按 MIT 许可分发并关闭包发布。上游调度、绘制和资源系统未引入，未向 CECS 回写。
 
-[Extensions](../crates/metatorio-shell/src/extensions.rs) 是当前组合入口。宿主可以自行传入一套装配，用自己的加载器与只读分析集合启动。装配时用带类型的槽位、稳定名称和显式先后关系处理可选依赖、必需依赖和顺序。缺项、重名、环、未被消费的提供项可定位到配置错误。增加的 `Slots::unclaimed_names` 用于在结束前列出未消费项。装配结束只保留需要的提供者，不向扩展交付全局可写 Runtime 或窗口句柄。
+[Extensions](../crates/metatorio-extensions/src/lib.rs) 是当前组合入口。宿主可以自行传入一套装配，用自己的加载器与只读分析集合启动。装配时用带类型的槽位、稳定名称和显式先后关系处理可选依赖、必需依赖和顺序。缺项、重名、环、未被消费的提供项可定位到配置错误。增加的 `Slots::unclaimed_names` 用于在结束前列出未消费项。装配结束只保留需要的提供者，不向扩展交付全局可写 Runtime 或窗口句柄。
 
 这相当于把组件化用于注册、能力与生命周期。运行期每帧从全局资源表查找系数既没有必要，也会妨碍长期持有连续数组。定价等计算直接借用冻结数据。
 
@@ -179,11 +179,11 @@ flowchart TB
 
 [织带示例](../crates/metatorio-activity-io/examples/weaving.rs)还在独立 Cargo 工作区中验证了一遍。这个宿主只引用 `ecs-app`、`metatorio-activity-io` 和 `metatorio-solver`，自行注册加载器，使用 `ribbon 7` 这样的文本作原生订单。1、3、7、11 米分别花费 1、3、11、19，12 米无解，负数拒绝载入。未安装该扩展的第二个宿主保留了原文并按冻结目录算出 11。
 
-单独看 Cargo 依赖树漏掉了一条实际依赖。只取四个库的 `src` 和清单来构建时，通用加载器的 `include_str!` 仍会访问仓库顶层的洗矿样例，首次构建失败。现在由 [Metatorio 宿主](../crates/metatorio-shell/src/extensions.rs)给通用加载器装配示例，独立库只安装读取器。保留相同输入和裁剪目录后构建通过，另加[独立构建回归](../crates/metatorio-activity-io/check_standalone.py)，直接用指南里的清单和织带程序运行。该验证是源码级复用，未检验外部发布、只用这四个目录能否运行各库全部测试或跨版本兼容。
+单独看 Cargo 依赖树漏掉了一条实际依赖。只取四个库的 `src` 和清单来构建时，通用加载器的 `include_str!` 仍会访问仓库顶层的洗矿样例，首次构建失败。现在由 [Metatorio 产品装配](../crates/metatorio-bundle/src/lib.rs)给通用加载器装配示例，独立库只安装读取器。保留相同输入和裁剪目录后构建通过，另加[独立构建回归](../crates/metatorio-activity-io/check_standalone.py)，直接用指南里的清单和织带程序运行。该验证是源码级复用，未检验外部发布、只用这四个目录能否运行各库全部测试或跨版本兼容。
 
 字段写回也有一条独立的格式依赖。原来的表单会把字符串 `ribbon 8` 再序列化成带引号的 JSON 字符串。现在可由加载器用 [`Editor::with_writer`](../crates/metatorio-activity-io/src/editor.rs) 指定 UTF-8 写法，和普通 JSON 表单共享同一套字段与预览校验。只有用户提交时才编码一次。新文本必须能重新编译，读回同一字段的单位和新值。织带从 7 米改到 8 米得到成本 13。输入 1.5 米会被原生整数格式拒绝。如果写入报错，或者目标字段读回的值和提交值不符，整次修改都会失败。
 
-我另在干净副本中提取织带示例的加载、编辑和注册部分，新建 `ribbon` 库，仅在宿主清单增加依赖，在 `Extensions::loaders` 增加一次注册。命令行与真实 MCP 进程都把 7 米改成 8 米。两端都拒收 1.5 米和旧预览。扣除命令行最后一个换行，产出的[工程包](../example/extensions/weaving.mactivity)逐字节相同。我把这个文件保留下来，作为[不依赖当前写入器的读档测试](../crates/metatorio-headless/tests/activities/project.rs)。将工程交给没有 `ribbon` 的另一个构建，能取回 `ribbon 8` 的原文，冻结目录的全量和列生成仍算出 13。这个实验没有把织带游戏永久装入主程序。内置桌面加载器使用 JSON。最初文件选择和下载也假设原生文件一定是 JSON，导致拿回来的 `ribbon 8` 扩展名错误。这次把导入提示改为模型文本，保留 `.mactivity` 的优先核对。下载原文时检查 JSON 语法仅用于建议后缀，不参与数据编译。
+我另在干净副本中提取织带示例的加载、编辑和注册部分，新建 `ribbon` 库，仅在宿主清单增加依赖，在当时的 `Extensions::loaders` 增加一次注册。命令行与真实 MCP 进程都把 7 米改成 8 米。两端都拒收 1.5 米和旧预览。扣除命令行最后一个换行，产出的[工程包](../example/extensions/weaving.mactivity)逐字节相同。我把这个文件保留下来，作为[不依赖当前写入器的读档测试](../crates/metatorio-headless/tests/activities/project.rs)。将工程交给没有 `ribbon` 的另一个构建，能取回 `ribbon 8` 的原文，冻结目录的全量和列生成仍算出 13。这个实验没有把织带游戏永久装入主程序。内置桌面加载器使用 JSON。最初文件选择和下载也假设原生文件一定是 JSON，导致拿回来的 `ribbon 8` 扩展名错误。这次把导入提示改为模型文本，保留 `.mactivity` 的优先核对。下载原文时检查 JSON 语法仅用于建议后缀，不参与数据编译。
 
 - 没有插件时，[原生界面](../crates/metatorio-native/src/process/tests/bundle.rs)复制原文，[Web](../metatorio-app/tests/activity-project-browser.cjs) 下载为 `.txt`。两端得到 `ribbon 8`，冻结复算为 13，另存的完整工程保持原字节。
 - 浏览器测试另接装有织带插件的真实 CLI，打开 `order.ribbon`，将 7 米改到 8 米，再撤销、重做和打开新包。成本依次是 11、13、11、13。第一次比较重新生成的工程包时失败，原因是命令行在输出后加了一次换行。现在明确检查这一处差异，包内和其余字节必须一致。实际 WebView2 烟测用的是内置与 Lua 加载器。
@@ -414,7 +414,7 @@ Factorio 里有的候选可以由一个配方组加一整张效果模板表达�
 - **文本往返。** `i / 37` 的十万个浮点样本中，旧 JSON 读取有 12,189 个末位变化。两份较大样本各有 1,103 和 967 个变化。启用 `float_roundtrip` 后这三组都为零。带版本的原始文件仍保留原字节。自定义解析器若先把数值截到较短小数，事后不能从版本号恢复精度。
 - **精确输入。** SoPlex 通过 MPS 读取二进制浮点对应的精确分数。小数打印、过短的读行缓冲都可能改变边界，极小数也可能被切断。[读取缓冲](../vendor/soplex-sys/soplex/src/soplex/mpsinput.h)调整至 512 字节。45 组比例等式原先通过 17 组，修正后全部通过。单看读入修正还不够。另两组各 45 例的早期对照中，平行约束仍有 8 例报错，无界方向仍有 8 例被误判为零解。还检查了 65,504 份分数表示、最小正次正规数和 12 个长行样本。精确相对于**当前提交的系数**，不能恢复玩家构造目标时心里的无穷精度实数。
 - **回到物理量检查。** 设 A 的可用量是 `1 − 2⁻²⁴`，剩余只能购买单价 `2²⁶` 的 B。漏掉的量很小，漏掉的成本却是 4。此前 168 个探针中 78 个正确、87 个目标值错误、3 个失败。加入[尺度处理](../crates/metatorio-solver/src/lp/bound_scale.rs)和[解的复核](../crates/metatorio-solver/src/lp/witness.rs)后这批全部通过。不能只用求解器返回的成功标志，也不能把接近零的正数普遍抹掉。一般 LP 的复核不能证明全局最优，通用活动目录还有检验数和对偶间隙检查。
-- **预算参与定价。** 在 `ddf09824` 单独运行 `heat_grades` 时有一条 microlp 用例通过，本轮一度在亏模分析报无界。一个恰好用足的 4 MW 预算行在归一化后右端为 `4 × 2²⁰`。工厂已找到可行解，根据弱对偶，随后构造的对偶不应无界。临时矩阵把预算乘子改回用户声明的单位后成功。现在仅在 microlp 报出这个矛盾、有经过缩放的预算行时重试，连同松弛列一起变换，再还原价格，沿用原来的原始与对偶目标核对。没有改动需求、约束和罚价。[热量测试](../crates/metatorio-runtime/tests/heat_grades.rs)在默认构建中也强制走一次 microlp，4 MW 可解、3 MW 不可解。[独立对偶测试](../crates/metatorio-solver/src/analysis/tests.rs)验证硬上限、昂贵超额和可支付超额的每单位影子价值分别是 3、3 和 2。
+- **预算参与定价。** 在 `ddf09824` 单独运行 `heat_grades` 时有一条 microlp 用例通过，本轮一度在亏模分析报无界。一个恰好用足的 4 MW 预算行在归一化后右端为 `4 × 2²⁰`。工厂已找到可行解，根据弱对偶，随后构造的对偶不应无界。临时矩阵把预算乘子改回用户声明的单位后成功。现在仅在 microlp 报出这个矛盾、有经过缩放的预算行时重试，连同松弛列一起变换，再还原价格，沿用原来的原始与对偶目标核对。没有改动需求、约束和罚价。[热量测试](../crates/metatorio-runtime/tests/heat_grades.rs)在默认构建中也强制走一次 microlp，4 MW 可解、3 MW 不可解。[独立对偶测试](../crates/metatorio-production/src/analysis/tests.rs)验证硬上限、昂贵超额和可支付超额的每单位影子价值分别是 3、3 和 2。
 
 另有两类数值边界。`x = 10⁹` 且 `x − y = 10⁻⁹` 在该量级用两个 `f64` 无法表示，复核不能通过。在较早一轮生成的四份 SE 宇宙档中，分别保存了 83、84、116、163 条机制。把当时的浮点前沿坐标写成硬预算后，改用 SoPlex 精确重解都不可行。独立检查行组合，按 `Ax ≤ b, x ≥ 0` 表示，等式乘子自由，其余乘子非负，得到 `yA ≥ 0` 且 `yb < 0`。按电力归一化的矛盾分别约为 5.02×10⁻¹⁵、1.54×10⁻¹⁴、4.15×10⁻¹⁴、1.99×10⁻¹⁵ MW。这些是特定行组合给出的矛盾量，不能解读为最小松弛量。结论限于当时的活动集和系数，不外推到全候选或 §5.6 后一次生成的四份档（83、82、82、80 条机制）。按默认浮点容差回放成功与这个结论可以同时成立。没有替用户加松弛量。以后若要生成有余量的规划预算，余量应由用户选择并写入预算，另列它对成本的影响。
 
@@ -503,7 +503,7 @@ Windows、Core Ultra 7 155H、Intel Arc、Vulkan，release，1280 × 800 离屏�
 
 交付内容较大。按路径粗分，独立测试文件约 3.25 万新增行，Cargo 锁文件与自动绑定合计约 3,200 新增行。其余还包含重排和拆分文件、模块内测试、文档和样例。没有把改动行数当成功能量。建议按下列顺序阅读。
 
-1. 从 [Extensions](../crates/metatorio-shell/src/extensions.rs) 进入 [ecs-app](../vendor/ecs-app/) 和 [加载器](../crates/metatorio-activity-io/src/loaders.rs)。先看冲突、依赖、可选能力和失败隔离，随后沿[独立游戏的例子](../crates/metatorio-foundry/)看一个插件要实现什么。
+1. 从 [Extensions](../crates/metatorio-extensions/src/lib.rs) 进入 [ecs-app](../vendor/ecs-app/) 和 [加载器](../crates/metatorio-activity-io/src/loaders.rs)。先看冲突、依赖、可选能力和失败隔离，随后沿[独立游戏的例子](../crates/metatorio-foundry/)看一个插件要实现什么。
 2. 从 [Program](../crates/metatorio-solver/src/activities.rs)、[调用与验证](../crates/metatorio-activity-io/src/presentation.rs)、[版本](../crates/metatorio-activity-io/src/revision.rs)、[保存恢复](../crates/metatorio-activity-io/src/project.rs)看同一份编译数据如何被消费。再看 [Lua](../crates/metatorio-lua/) 如何避免在定价热路径执行脚本。
 3. 分开检查设置继承、代际、撤销、导入与冲突处理。相关源码入口是 [settings](../crates/metatorio-runtime/src/settings.rs)、[World guard](../crates/metatorio-runtime/src/state/world/guard.rs) 和 [project_io](../crates/metatorio-shell/src/app/project_io/)。把旧工程另存再打开，确认未误接管原始路径。
 4. 单独审查 [Factorio 的候选和快速报价](../crates/metatorio-runtime/src/column_gen/)、[能源](../crates/metatorio-core/src/energy.rs)、[蓝图](../crates/metatorio-blueprint/src/dense/operating_point.rs)和[列生成回归](../crates/metatorio-runtime/tests/column_gen_bench/)。这组有意修正可能改变旧解，应与编辑重排不改变成本的约束分别验证。
@@ -531,7 +531,7 @@ pnpm --dir metatorio-app check
 pnpm --dir metatorio-app test:desktop
 ```
 
-当前自动规划回归需要 `highs`。仅启用 `microlp` 时仍可检查固定产线和通用分析，但 `auto_fluid_energy` 整组不会编入。以下用例在任务捕获前通过 `factorio/plan` 分别选择优化器与全量物理枚举。首项核对普通工厂预算，第二项覆盖跨星球运输，第三项检查宇宙工厂硬预算下的主问题与定价。两种工厂都可对支持的硬预算使用列生成，软预算等情形仍使用完整模型。详见[第三方候选生成与列定价](Metatorio-2.0-Pricing.md)。
+当前自动规划回归需要 `highs`。仅启用 `microlp` 时仍可检查固定产线和通用分析，但 `auto_fluid_energy` 整组不会编入。以下用例在任务捕获前通过 `factorio/plan` 分别选择优化器与全量物理枚举。首项核对普通工厂预算，第二项覆盖跨星球运输，第三项检查宇宙工厂硬预算下的主问题与定价。这些是早期对照。后续两种工厂都可对支持的硬预算和付费偏差使用列生成，成本下限等情形仍使用完整模型。详见[第三方候选生成与列定价](Metatorio-2.0-Pricing.md)。
 
 ```powershell
 cargo test --locked -p metatorio-runtime --no-default-features --features highs --test column_gen_bench budgets::

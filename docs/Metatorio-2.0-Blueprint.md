@@ -64,7 +64,7 @@
 
 ## 通过游戏命令只读生成
 
-桌面和离线调用都为所选普通工厂构造快照，随后共用求解、布局和验收入口。宿主启用 Factorio 的 `blueprint` 服务时，[原型导入步骤](../crates/metatorio-shell/src/app/blueprint_plugins.rs)从当前 dump 附加设备接口与库存等物理表。项目的星球、地表、科技范围和物流选项只在本次调用生效。桌面缓存命中时仍会检查磁盘数据与已装载目录的身份。离线调用只使用本次提供的工程和原型，不补读桌面活动目录。
+桌面和离线调用都为所选普通工厂构造快照，随后共用求解、布局和验收入口。宿主启用 Factorio 的 `blueprint` 服务时，[原型导入步骤](../crates/metatorio-blueprint/src/plugin.rs)从当前 dump 附加设备接口与库存等物理表。项目的星球、地表、科技范围和物流选项只在本次调用生效。桌面缓存命中时仍会检查磁盘数据与已装载目录的身份。离线调用只使用本次提供的工程和原型，不补读桌面活动目录。
 
 无头程序默认不带蓝图服务。编译启用 `blueprint` 后，可用 `games` 查看当前安装的实现和输入参数。下例选择普通工厂 2 的太阳能阵列，要求工程使用同一份原型数据，且解中确实有太阳能负荷。
 
@@ -80,7 +80,7 @@ cargo run -p metatorio-headless --features blueprint -- game factorio factory.me
 
 - `blueprint_string` 可导入游戏。`boundary` 列出本地、场外和已分摊负荷的来源与流量，`installations` 列出本次独立设备分配。
 - `verification_passed` 说明本次布置的静态核验结论。`covers_all_activities` 还要求没有待交接的场外生产活动。外购供给仍需自行落实。
-- `warnings` 和 `assumptions` 说明未验证项与使用条件。例如同一工厂的太阳能区和待腐区各自布置时，两个结果都留有场外活动。[离线命令回归](../crates/metatorio-shell/src/app/blueprint_plugins/tests.rs)展示了如何从同一只读会话取这两张图。
+- `warnings` 和 `assumptions` 说明未验证项与使用条件。例如同一工厂的太阳能区和待腐区各自布置时，两个结果都留有场外活动。[离线命令回归](../crates/metatorio-blueprint/src/plugin/tests.rs)展示了如何从同一只读会话取这两张图。
 
 ## 开发入口
 
@@ -102,7 +102,7 @@ let result = build_with_planners(
 
 独立试算可将 `FactoryFrame` 和完整 `SolveResult` 交给 `from_result`，逐温级核对转换量和求解净值。仅有 `SolveStatus` 的底层调用方仍可用 `extract`。该路径只能根据流量估计显热差额，会省略 `transfers`。完整结果的空数组则表示没有用到资源转换。
 
-自定义策略实现 `Planner`，以稳定 ID 和名称注册。返回 `Ok(None)` 表示不适用，返回 `Err` 表示布置失败。可以向上述调用传入自己的 `Arc<dyn Planner>` 列表。已选定的单个规划器可直接交给 `build_with_planner`，沿用同一验收。使用共享宿主时，在应用装配阶段调用 [blueprint_plugins::register](../crates/metatorio-shell/src/app/blueprint_plugins.rs)，宿主负责筛选已启用的实现。
+自定义策略实现 `Planner`，以稳定 ID 和名称注册。返回 `Ok(None)` 表示不适用，返回 `Err` 表示布置失败。可以向上述调用传入自己的 `Arc<dyn Planner>` 列表。已选定的单个规划器可直接交给 `build_with_planner`，沿用同一验收。使用共享宿主时，在应用装配阶段调用 [metatorio_blueprint::plugin::register](../crates/metatorio-blueprint/src/plugin.rs)，宿主负责筛选已启用的实现。
 
 - `Proposal::material` 接受原物料计划的另一种布局。公开接口要求保留原覆盖。改变覆盖需要内置搜索器提供的额外复核信息。
 - `Proposal::equipment` 接收独立设备的实体与来源配对，按同种设备均摊。`Proposal::assigned` 允许明确选择布置范围和逐台负荷。两者都由宿主重新核对数量、原型、位置、连接和场外剩余。
@@ -123,5 +123,6 @@ let result = build_with_planners(
 ```sh
 cargo test --offline -p metatorio-blueprint --no-default-features --features highs,specta --test equipment_contract
 cargo test --offline -p metatorio-blueprint --no-default-features --features highs,specta --lib physical::
-cargo test --offline -p metatorio-shell --no-default-features --features highs,specta,blueprint --lib -- app::blueprint_plugins::tests app::catalog::tests::blueprint
+cargo test --offline -p metatorio-blueprint --no-default-features --features highs,specta --lib plugin::
+cargo test --offline -p metatorio-shell --no-default-features --features highs,specta,blueprint --lib app::catalog::tests::blueprint
 ```

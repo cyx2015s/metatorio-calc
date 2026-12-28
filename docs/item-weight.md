@@ -43,7 +43,7 @@ item-weight / stack-weight，以及使用默认火箭运力的 rocket-item-capac
 - `cargo test -p metatorio-data --tests`：公式分支、概率、多产物、排序、循环、定点精度、
   3000 层依赖和两个 assets 数据集的全部物品。
 - `cargo test -p metatorio-core --test mechanic_flows --no-default-features`：整件发射、品质无关与既有机制回归。
-- `cargo test -p metatorio-shell --lib prototype_calculation::tests --no-default-features`：悬停数据与缓存一致。
+- `cargo test -p metatorio-browser --lib prototype_calculation::tests --features details`：悬停数据与缓存一致。
 - `pnpm test:item-weight` / `pnpm test:item-weight-browser`：单位、品质选择、真实 Svelte 悬停排版。
 
 有 Factorio 2.1.28 和对应 DLC 时，可以在仓库根目录通过[实机检查](../tests/factorio/weights.py)分别核对原版、品质及太空时代。请先关闭游戏，将示例中的可执行文件路径替换为实际路径。只测原版可省略 `--extended`。

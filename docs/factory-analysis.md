@@ -79,7 +79,7 @@ HiGHS 使用同一次最优求解返回的行对偶值。其余可用后端通�
 
 上下限均可单独设置，二者相等即固定值。单价留空为硬约束。填写正数后，超出上限或低于下限的部分按单价计入成本。总成本只支持硬预算。存在软预算时总成本只能设上限，且前沿的一条轴须选总成本，避免求解器任意增加松弛量。相同指标的硬区间冲突时，错误会列出对应预算序号。
 
-[前沿算法](../crates/metatorio-solver/src/analysis/frontier.rs)先做四次词典序求解得到两端，再用两个轴的跨度归一化并搜索相邻点的支撑线。优先验证未确认范围最大的区间，合并共线样本。两轴都不含总成本时，每个保留点另做一次固定双指标的最小成本复算。所有求解计入次数上限。两目标同优时只显示一个点。
+[前沿算法](../crates/metatorio-solver/src/study/frontier.rs)先做四次词典序求解得到两端，再用两个轴的跨度归一化并搜索相邻点的支撑线。优先验证未确认范围最大的区间，合并共线样本。两轴都不含总成本时，每个保留点另做一次固定双指标的最小成本复算。所有求解计入次数上限。两目标同优时只显示一个点。
 
 默认最多 48 次求解，相对容差 `1e-6`。次数范围为 4 至 512，两轴都不含成本时最少 6 次。容差范围为 `1e-10` 至 `0.05`。剩余预算不能验证全部区间时，面板明确给出近似状态与待验证区间数。连线只说明连续 LP 的权衡，不代表可直接建造的离散布局。
 
@@ -154,4 +154,4 @@ HiGHS 使用同一次最优求解返回的行对偶值。其余可用后端通�
 
 ## 验证入口
 
-[求解器测试](../crates/metatorio-solver/src/analysis/tests.rs)覆盖三折点、退化、目标表达式、固定活动、回收、负价副产物、预算耗尽、不可行、无界和取消。[运行时测试](../crates/metatorio-runtime/tests/factory_analysis.rs)覆盖试算、重算、软预算、回滚、地点与文档一致性。[表面测试](../crates/metatorio-runtime/tests/enumeration_surfaces.rs)覆盖地砖、平台、种植、抽取和可达性依赖。[太空探索实例](space-exploration-analysis.md)给出真实模组数据的复现命令及结果。
+[求解器测试](../crates/metatorio-production/src/analysis/tests.rs)覆盖三折点、退化、目标表达式、固定活动、回收、负价副产物、预算耗尽、不可行、无界和取消。[运行时测试](../crates/metatorio-runtime/tests/factory_analysis.rs)覆盖试算、重算、软预算、回滚、地点与文档一致性。[表面测试](../crates/metatorio-runtime/tests/enumeration_surfaces.rs)覆盖地砖、平台、种植、抽取和可达性依赖。[太空探索实例](space-exploration-analysis.md)给出真实模组数据的复现命令及结果。

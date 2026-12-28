@@ -66,7 +66,7 @@ metatorio-solver = { path = "../metatorio/crates/metatorio-solver", default-feat
 python -B crates/metatorio-activity-io/check_standalone.py
 ```
 
-`loaders::install` 只装配可读取冻结目录的默认加载器。宿主要附带游戏示例时，可自行注册 `Node::new(loaders::DEFAULT_ID, Loader::catalog().with_example(label, text))`，二者择一。见[内置宿主的做法](../crates/metatorio-shell/src/extensions.rs)。第三方加载器提供示例后，初始选中哪个仍由宿主决定。
+`loaders::install` 只装配可读取冻结目录的默认加载器。宿主要附带游戏示例时，可自行注册 `Node::new(loaders::DEFAULT_ID, Loader::catalog().with_example(label, text))`，二者择一。见[内置宿主的做法](../crates/metatorio-bundle/src/lib.rs)。第三方加载器提供示例后，初始选中哪个仍由宿主决定。
 
 内置加载器和 Lua 适配器使用 JSON。自建 Rust 加载器可以读写其他 UTF-8 文本。命令行 `--set` 和 `--unpack source` 输出原文，不另加一行。`.mactivity` 的外层仍为 JSON。图形界面支持「选择模型…」或「载入模型」。Web 的文件扩展名只用来帮助用户保存与打开文件。以 `.mactivity` 结尾的文件总是先进入工程包核对流程。下载原生文本时用 JSON 语法建议 `.json` 或 `.txt`，不据此改写文件、选择加载器或授权执行。详见[恢复说明](activity-projects.md)。
 
@@ -74,7 +74,7 @@ python -B crates/metatorio-activity-io/check_standalone.py
 
 **跨宿主复核。** 默认应用没有 `weaving`。可以直接打开仓库里的[已保存订单](../example/extensions/weaving.mactivity)，取回 `ribbon 8` 并在冻结模式下复算。若要验证可编辑的一侧，请在另一个工作区副本中准备带织带插件的宿主。
 
-1. 在新库中复用 [weaving.rs](../crates/metatorio-activity-io/examples/weaving.rs) 的类型和 `pub fn install`，省略独立演示入口 `main` 及其属性。用上方清单中的三个依赖，后端由宿主指定。将新库作为路径依赖加入该副本的 `metatorio-shell`，再在 [Extensions::loaders](../crates/metatorio-shell/src/extensions.rs) 中加一次 `.add(ribbon::install)`。
+1. 在新库中复用 [weaving.rs](../crates/metatorio-activity-io/examples/weaving.rs) 的类型和 `pub fn install`，省略独立演示入口 `main` 及其属性。用上方清单中的三个依赖，后端由宿主指定。将新库作为路径依赖加入该副本的 `metatorio-bundle`，再在 [bundled_catalog](../crates/metatorio-bundle/src/lib.rs) 中调用一次 `ribbon::install(app)`。
 2. 在副本中用 `cargo build -p metatorio-headless --no-default-features --features microlp` 构建，首次需要更新该副本的锁文件。运行 `metatorio-headless activities --list-loaders` 核对有 `weaving`。不要用它替换默认程序。
 3. 将 `METATORIO_HEADLESS` 指向常规宿主，将 `METATORIO_WEAVING_HEADLESS` 指向新增插件的宿主。安装 Playwright 和 Chromium 后，在原工程的 `metatorio-app` 中运行 `node tests/activity-project-browser.cjs`。浏览器由测试入口将 IPC 请求交给相应的真实 CLI。附加场景读入 `order.ribbon`，修改需求、撤销、重做，比较重开的成本和工程包字节。常规用例不依赖第二个可执行文件。
 
@@ -114,9 +114,9 @@ pub fn install(app: &mut App) {
 }
 ```
 
-把新 crate 加到工作区并作为组合入口的依赖，在 [Extensions::loaders](../crates/metatorio-shell/src/extensions.rs) 添加 `.add(my_game::install)`。在现有的 `bundled_catalog` 与 `metatorio_foundry::install` 之后追加即可。前者已提供 `catalog`，再次注册 `loaders::install` 会因同名而失败。加载器 ID 以 ASCII 字母或数字开头，后面还可用点、短横线和下划线。每个加载器至多有一个同名编辑器。标题、说明及示例会随加载器列表一起返回。现有字段种类和通用导出足够时，无需调整求解器、Factorio 枚举、命令、生成绑定或任何前端游戏分支。
+自建宿主把加载器注册到 `App`。接入随附程序时，让 [metatorio-bundle](../crates/metatorio-bundle/src/lib.rs) 依赖新库。有限目录加载器注册到 `bundled_catalog`，原生文档、编辑器和能力用 `bundled_games`。游戏自己发布的活动适配器会在 `Games::bind_adapters` 时一起绑定。`bundled_catalog` 已提供 `catalog`，再次注册 `loaders::install` 会因同名而失败。加载器 ID 以 ASCII 字母或数字开头，后面还可用点、短横线和下划线。每个加载器至多有一个同名编辑器。标题、说明及示例会随加载器列表一起返回。现有字段种类和通用导出足够时，无需调整求解器、Factorio 枚举、命令、生成绑定或任何前端游戏分支。
 
-自建宿主可使用 `Extensions::assemble` 和 `AppState::with_extensions`。加载器、编辑器、原型处理和只读检查器各自排序，动态 `Adapter` 按提供顺序接在静态加载器之后。默认 `catalog` 必须来自 `loaders::install` 或 `Loader::catalog()`。它还用于不依赖扩展组的冻结复算。`Loader::native` 的回调拿到 `NativeRequest`，只能为当前调用交付一份程序，不能在回调中改变授权、版本或后端。重复 ID、缺失必需依赖、顺序环、没有对应加载器的编辑器或无人接收的槽都应在启动时给出诊断。依赖关系仅决定安装顺序，不会让两个求解器约束自动合并。注册后的只读服务在每个宿主内独立存在。原生 Rust 扩展与进程具有相同权限，只安装可信代码。
+自建工作区宿主通过 `Extensions::assemble` 取得安装实例。使用 `AppState::with_extensions(extensions)` 创建状态，已有工作区可用 `.with_workspace(runtime)?` 挂载并核对目录来源。加载器、编辑器、原型处理和只读检查器各自排序，动态 `Adapter` 按提供顺序接在静态加载器之后。默认 `catalog` 必须来自 `loaders::install` 或 `Loader::catalog()`。它还用于不依赖扩展组的冻结复算。`Loader::native` 的回调拿到 `NativeRequest`，只能为当前调用交付一份程序，不能在回调中改变授权、版本或后端。重复 ID、缺失必需依赖、顺序环、没有对应加载器的编辑器或无人接收的槽都应在启动时给出诊断。依赖关系仅决定安装顺序，不会让两个求解器约束自动合并。注册后的只读服务在每个宿主内独立存在。原生 Rust 扩展与进程具有相同权限，只安装可信代码。
 
 ## 为现有原型或工程增加一列
 
@@ -127,17 +127,30 @@ pub fn install(app: &mut App) {
 
 ## 写一个只读分析工具
 
-社区插件可以只安装[Lua 清单](lua-inspectors.md)，不需要重新生成 IPC 契约。自建宿主可以用 `Extensions::inspectors` 单独安装，或用 `app.provide::<NamedInspector>` 提供动态命名的检查器。生产加载器与检查器分别注册，独立报告配置错误。两组各自检查名字冲突。内置检查器先执行，运行期检查器随后按安装顺序执行。
+社区插件可以只安装[Lua 清单](lua-inspectors.md)，不需要重新生成 IPC 契约。自建宿主可以用 `Distribution::inspectors` 单独安装，或用 `app.provide::<NamedInspector>` 提供动态命名的检查器。生产加载器与检查器分别注册，独立报告配置错误。两组各自检查名字冲突。内置检查器先执行，运行期检查器随后按安装顺序执行。
 
-实现 [Inspector](../crates/metatorio-insights/src/lib.rs)，在安装函数里调用 `app.provide::<dyn Inspector>(Node::new("my:analysis", Box::new(Analysis)))`。每个前沿点都会借出 `PointViewV1`，包含作用域、候选来源、文档修订、目标值、方案机制和实际外供。候选集中的行 ID 不能用于定位已保存工程的机制。普通工厂与宇宙工厂的地点不能混算。返回 `Ok(None)` 表示不适用，`Ok(Some(Findings { .. }))` 给出带单位的事实和说明，错误会显示给用户。大循环应周期性检查取消令牌。
+实现 [Inspector](../crates/metatorio-runtime/src/analysis/inspection.rs)，在安装函数里调用 `app.provide::<dyn Inspector>(Node::new("my:analysis", Box::new(Analysis)))`。每个前沿点都会借出 `PointViewV1`，包含作用域、候选来源、文档修订、目标值、方案机制和实际外供。候选集中的行 ID 不能用于定位已保存工程的机制。普通工厂与宇宙工厂的地点不能混算。返回 `Ok(None)` 表示不适用，`Ok(Some(Findings { .. }))` 给出带单位的事实和说明，错误会显示给用户。大循环应周期性检查取消令牌。
 
 设备统计会对每项正负荷独立向上取整，整机汇总是估算。SE 工具按实际购买量拆分脚本产物。给工厂添加预算后，预算使用量与工具自定义的观察量可以不同。需要更改最优解时应使用下面的线性指标。
 
 ## 给 Factorio 添加线性指标
 
-[LinearIndicator](../crates/metatorio-runtime/src/analysis/linear.rs) v1 接受现有机器、配方、单列净输入、单列净输出与实际外供的加权和。普通工厂不带地点，宇宙工厂每项都要标注地点。品质、温度以及单位均需写对。净输入按**每列先合并再取负向**计算。它不能恢复被同列产出抵消的催化剂投料。外供也不能用缺口或产物速率反推。
+[LinearIndicator](../crates/metatorio-runtime/src/analysis/linear.rs) v1 接受现有机器、配方、指定机器执行指定配方的联合计量（`Process`）、单列净输入、单列净输出与实际外供的加权和。普通工厂不带地点，宇宙工厂每项都要标注地点。品质、温度以及单位均需写对。净输入按**每列先合并再取负向**计算。它不能恢复被同列产出抵消的催化剂投料。外供也不能用缺口或产物速率反推。
 
-把 JSON 导入前沿分析面板，或把同一指标作为预算或轴交给 Runtime。保存预算时工程会嵌入完整定义，重新打开无需脚本。原生工厂自动规划中，只有能证明新行在候选组内如何变化的情况才使用专用定价。其他情况采用完整建模，正常求解也会保留预算。详细覆盖范围见[实施报告](Metatorio-2.0-Implementation.md)。
+把 JSON 导入前沿分析面板，或把同一指标作为预算或轴交给 Runtime。保存预算时工程会嵌入完整定义，重新打开无需脚本。原生工厂自动规划中，只有能证明新行在候选组内如何变化的情况才使用专用定价。其他情况采用完整建模，正常求解也会保留预算。详细覆盖范围见[候选与定价](Metatorio-2.0-Pricing.md)。
+
+## 仅复用表单或编译规则
+
+[metatorio-forms](../crates/metatorio-forms/src/lib.rs) 只依赖任务、JSON 和序列化库。字段值使用文本。提交同一批变更时，每个目标字段在原文、应用修改和重读后都要有相容的含义。更改产量单位的模式切换与产量编辑若互相影响，应分两次提交。用 `Fields::resolve` 解析不可变采集时，没有原文改写，返回校验后的独立值。修改私有草稿和文本的完整例子见[窑炉](../crates/metatorio-forms/tests/kiln.rs)。
+
+Factorio 规则用 [Compilers::register](../crates/metatorio-extensions/src/profiles/capture.rs) 注册 Rust 编译器。输入为当前来源的采集片段。回调声明字段并调用一次 `resolve`，再用返回值产生规则，空表单传 `[]`。`lookup("choice", "来源/字段")` 只能在完成这一步之后读取 `reads` 声明的字段。修改程序语义或预设数据时必须更新原生版本标识，否则宿主无法可靠检测重放时的变化。
+
+[原生与 Lua 联用](../crates/metatorio-extensions/tests/native_profiles.rs)替换了齿轮许可的上游实现，下游仍为 Lua。工作区的默认发行组合为 `metatorio-extensions` 开启 `lua`。只使用原生编译器的宿主可以省略这个特性。`METATORIO_LUA_PROFILES`、`METATORIO_LUA_ADAPTERS` 和 `METATORIO_LUA_INSPECTORS` 接受宿主指定的绝对路径，未编入脚本支持时显式配置路径会报错。
+
+```sh
+cargo test --locked -p metatorio-extensions --no-default-features --test native_profiles
+cargo test --locked -p metatorio-extensions --features lua
+```
 
 ## Lua、近似和接入边界
 
