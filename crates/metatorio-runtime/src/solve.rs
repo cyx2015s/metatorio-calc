@@ -11,6 +11,7 @@ use calculation::solve_document;
 pub use calculation::{FactoryCalculation, UniverseCalculation};
 use conversion::Origins;
 pub use conversion::{ResourceTransfer, add_conversion_flows};
+pub use metatorio_production::FailureReason;
 mod cleanup;
 mod modules;
 pub use modules::{BestModulesTask, PreparedBestModules};
@@ -161,19 +162,22 @@ impl SolveDiagnostics {
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SolveStatus {
+#[serde(tag = "status", rename_all = "kebab-case")]
+pub enum ProductionStatus<M, F> {
     Solved {
         cost: f64,
-        mechanics: Vec<MechanicSolution>,
-        flows: Vec<FlowBalance>,
+        mechanics: Vec<M>,
+        flows: Vec<ResourceBalance<F>>,
     },
     NotSolved {
-        no_provider: Vec<DualVar>,
-        no_consumer: Vec<DualVar>,
+        reason: FailureReason,
         description: String,
+        no_provider: Vec<F>,
+        no_consumer: Vec<F>,
     },
 }
+
+pub type SolveStatus = ProductionStatus<MechanicSolution, DualVar>;
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -203,10 +207,12 @@ pub struct MechanicSolution {
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct FlowBalance {
-    pub flow: DualVar,
+pub struct ResourceBalance<F> {
+    pub flow: F,
     pub amount: f64,
 }
+
+pub type FlowBalance = ResourceBalance<DualVar>;
 
 /// 执行一个 `RuntimeCommand` 后的结构化产出，供外层（Tauri 的 execute_command
 /// 或未来的 MCP 工具）**统一**消费。MCP 传 `AppMessage` → `dispatch` 得
@@ -1363,7 +1369,7 @@ fn plan_universe(
                 check_solve_cancelled()?;
                 return Err(RuntimeError::InvalidValue(e));
             }
-            Err(crate::column_gen::Failure::Model(description, _))
+            Err(crate::column_gen::Failure::Model { description, .. })
                 if !universe_doc.budgets.is_empty() =>
             {
                 check_solve_cancelled()?;
@@ -1371,12 +1377,18 @@ fn plan_universe(
                     eprintln!("[UNIV-CG] 完整预算模型复核：{description}");
                 }
             }
-            Err(crate::column_gen::Failure::Model(description, no_provider)) => {
-                let mut diagnostic = crate::Diagnostic::new(
-                    "auto-plan-not-solved",
+            Err(crate::column_gen::Failure::Model {
+                reason,
+                description,
+                no_provider,
+                no_consumer,
+            }) => {
+                let mut diagnostic = crate::Diagnostic::failed_plan(
+                    reason,
                     format!("宇宙自动规划未求解：{description}"),
                 );
                 diagnostic.located_no_provider = no_provider;
+                diagnostic.located_no_consumer = no_consumer;
                 return Err(RuntimeError::Diagnostic(Box::new(diagnostic)));
             }
         }
@@ -1411,12 +1423,13 @@ fn plan_universe(
             mechanics, cost, ..
         } => (mechanics, cost),
         crate::universe::UniverseSolveStatus::NotSolved {
+            reason,
             description,
             no_provider,
             no_consumer,
         } => {
-            let mut diagnostic = crate::Diagnostic::new(
-                "auto-plan-not-solved",
+            let mut diagnostic = crate::Diagnostic::failed_plan(
+                reason,
                 crate::auto_plan::with_planning_notices(
                     format!("宇宙自动规划未求解：{description}"),
                     &planning_notices,
@@ -2032,7 +2045,7 @@ fn plan_factory(
                 check_solve_cancelled()?;
                 return Err(RuntimeError::InvalidValue(e));
             }
-            Err(crate::column_gen::Failure::Model(description, _))
+            Err(crate::column_gen::Failure::Model { description, .. })
                 if !factory_doc.budgets.is_empty() =>
             {
                 check_solve_cancelled()?;
@@ -2040,7 +2053,12 @@ fn plan_factory(
                     eprintln!("[CG] 完整预算模型复核：{description}");
                 }
             }
-            Err(crate::column_gen::Failure::Model(description, no_provider)) => {
+            Err(crate::column_gen::Failure::Model {
+                reason,
+                description,
+                no_provider,
+                no_consumer,
+            }) => {
                 let environment_note = if effective.planning.preserve_existing_mechanics
                     || effective.planning.ignore_surface_conditions
                 {
@@ -2048,11 +2066,12 @@ fn plan_factory(
                 } else {
                     existing_recipe_surface_note(store, factory_doc)
                 };
-                let mut diagnostic = crate::Diagnostic::new(
-                    "auto-plan-not-solved",
+                let mut diagnostic = crate::Diagnostic::failed_plan(
+                    reason,
                     format!("自动规划未求解：{description}{environment_note}"),
                 );
                 diagnostic.no_provider = no_provider;
+                diagnostic.no_consumer = no_consumer;
                 return Err(RuntimeError::Diagnostic(Box::new(diagnostic)));
             }
         }
@@ -2109,10 +2128,10 @@ fn plan_factory(
         // 透出求解器给出的 description——区分「真的不可行」与「数值/求解器
         // 失败」是诊断自动规划失败的前提。
         let ProductionSolution::NotSolved {
+            reason,
             no_provider,
             no_consumer,
             description,
-            ..
         } = solution
         else {
             return Err(RuntimeError::InvalidValue("自动规划求解失败".to_string()));
@@ -2124,8 +2143,8 @@ fn plan_factory(
         } else {
             existing_recipe_surface_note(store, factory_doc)
         };
-        let mut diagnostic = crate::Diagnostic::new(
-            "auto-plan-not-solved",
+        let mut diagnostic = crate::Diagnostic::failed_plan(
+            reason,
             crate::auto_plan::with_planning_notices(
                 format!("自动规划未求解：{description}{environment_note}"),
                 &planning_notices,
@@ -2562,6 +2581,7 @@ fn factory_result(
             },
         },
         ProductionSolution::NotSolved {
+            reason,
             no_provider,
             no_consumer,
             description,
@@ -2574,6 +2594,7 @@ fn factory_result(
                 ..SolveDiagnostics::default()
             },
             status: SolveStatus::NotSolved {
+                reason,
                 no_provider,
                 no_consumer,
                 description,
@@ -3000,6 +3021,7 @@ mod tests {
             factory: FactoryId(2),
             report: SolveDiagnostics::default(),
             status: SolveStatus::NotSolved {
+                reason: FailureReason::NotRun,
                 no_provider: vec![],
                 no_consumer: vec![],
                 description: "not solved".to_string(),
@@ -4136,6 +4158,7 @@ mod tests {
             .expect_err("严格供给下缺失原料应让自动规划失败");
         let diagnostic = crate::Diagnostic::from(error.clone());
         assert_eq!(diagnostic.code, "auto-plan-not-solved");
+        assert_eq!(diagnostic.reason, Some(FailureReason::Infeasible));
         assert!(
             diagnostic
                 .no_provider

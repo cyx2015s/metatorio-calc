@@ -37,7 +37,7 @@ fn plain_lp_is_a_game_operation_without_optional_services() {
         (
             r#"{"project":1,"scope":{"factory":2}}"#,
             14.,
-            "/result/status/solved/cost",
+            "/result/status/cost",
         ),
         (r#"{"scope":{"universe":5}}"#, 117., "/result/status/cost"),
     ] {
@@ -69,14 +69,7 @@ fn source_and_selection_are_checked_before_using_a_session() {
     let query = r#"{"scope":{"factory":3}}"#;
     let doc = games.open("factorio", input(&raw), query).unwrap();
     let answer = doc.run(None, None, "{}").unwrap().result;
-    assert!(
-        (answer["result"]["status"]["solved"]["cost"]
-            .as_f64()
-            .unwrap()
-            - 182.)
-            .abs()
-            < 1e-6
-    );
+    assert!((answer["result"]["status"]["cost"].as_f64().unwrap() - 182.).abs() < 1e-6);
     assert_ne!(answer["scope"]["factory"], 3);
     assert!(
         answer["import_notices"]

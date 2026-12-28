@@ -125,20 +125,19 @@ async fn assert_conflict_result(target: AnalysisScope) {
             .unwrap()
             > 0
     );
-    let solved = if target == F {
+    if target == F {
         assert_eq!(name, "solve-result");
         assert_eq!(result["factory"], 3);
         assert!(receipt.universe_solve.is_none());
-        &result["status"]["solved"]
     } else {
         assert_eq!(name, "universe-solve-result");
         assert_eq!(result["universe"], 3);
         let mut expected = serde_json::to_value(receipt.universe_solve.unwrap()).unwrap();
         expected["session"] = session.into();
         assert_eq!(result, &expected);
-        assert_eq!(result["status"]["status"], "solved");
-        &result["status"]
-    };
+    }
+    let solved = &result["status"];
+    assert_eq!(solved["status"], "solved");
     let runtime = host.state.runtime.lock().unwrap();
     let written = runtime.state().read_scope(P, target).unwrap();
     let loads = solved["mechanics"].as_array().unwrap();

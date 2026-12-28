@@ -6079,6 +6079,7 @@ mod tests {
                             factory: FactoryId(2),
                             report: Default::default(),
                             status: SolveStatus::NotSolved {
+                                reason: metatorio_runtime::solve::FailureReason::NotRun,
                                 no_provider: Vec::new(),
                                 no_consumer: Vec::new(),
                                 description: "test".to_string(),

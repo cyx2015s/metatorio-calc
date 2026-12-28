@@ -62,21 +62,22 @@ fn failed(result: CallToolResult) -> Value {
 }
 
 fn assert_line(reply: &Value, target: AnalysisScope) {
-    let (solve, cost) = match target {
+    let solve = match target {
         AnalysisScope::Factory(_) => {
             assert!(reply["universe_solve"].is_null());
             let s = &reply["solve"];
             assert_eq!(s["factory"], F.0);
-            (s, &s["status"]["solved"]["cost"])
+            s
         }
         AnalysisScope::Universe(_) => {
             assert!(reply["solve"].is_null());
             let s = &reply["universe_solve"];
             assert_eq!(s["universe"], 2);
-            assert_eq!(s["status"]["status"], "solved");
-            (s, &s["status"]["cost"])
+            s
         }
     };
+    assert_eq!(solve["status"]["status"], "solved");
+    let cost = &solve["status"]["cost"];
     assert_eq!(solve["project"], P.0);
     assert_eq!(solve["revision"], reply["revision"]);
     assert!(solve["report"]["plan"]["candidates_used"].as_u64().unwrap() > 0);
@@ -209,7 +210,7 @@ async fn background_poll_keeps_its_committed_solution_and_reports_a_save_conflic
             .unwrap()
             > 0
     );
-    assert!((solved["status"]["solved"]["cost"].as_f64().unwrap() - 3.).abs() < 1e-8);
+    assert!((solved["status"]["cost"].as_f64().unwrap() - 3.).abs() < 1e-8);
     assert!(status["diagnostics"].as_array().unwrap().iter().any(|d| {
         d["message"]
             .as_str()

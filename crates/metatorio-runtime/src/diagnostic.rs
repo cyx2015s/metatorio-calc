@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Diagnostic {
+    /// Present only when the operation reached a mathematical model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<crate::solve::FailureReason>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub located_no_provider: Vec<metatorio_core::LocatedDualVar>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -21,8 +24,16 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
+    pub(crate) fn failed_plan(reason: crate::solve::FailureReason, message: String) -> Self {
+        Self {
+            reason: Some(reason),
+            ..Self::new("auto-plan-not-solved", message)
+        }
+    }
+
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
+            reason: None,
             located_no_provider: Vec::new(),
             located_no_consumer: Vec::new(),
             code: code.into(),

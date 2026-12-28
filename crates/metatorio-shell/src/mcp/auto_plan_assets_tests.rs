@@ -1099,14 +1099,14 @@ async fn result_pagination_preserves_totals_and_revision() {
     assert_solved(&mcp, &ids, &full);
     let small = poll(&mcp, &ids, 1, 0).await;
     let second = poll(&mcp, &ids, 1, 1).await;
-    let all = full["auto_plan"]["result"]["status"]["solved"]["mechanics"]
+    let all = full["auto_plan"]["result"]["status"]["mechanics"]
         .as_array()
         .unwrap();
     assert!(all.len() > 1);
     for (page, index) in [(&small, 0), (&second, 1)] {
         assert_eq!(page["auto_plan"]["revision"], full["auto_plan"]["revision"]);
         assert_eq!(
-            page["auto_plan"]["result"]["status"]["solved"]["mechanics"],
+            page["auto_plan"]["result"]["status"]["mechanics"],
             json!([all[index]])
         );
         assert_eq!(page["page"]["totals"]["auto_plan.mechanics"], all.len());

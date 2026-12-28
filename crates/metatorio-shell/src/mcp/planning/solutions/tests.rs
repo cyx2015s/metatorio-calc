@@ -4,7 +4,10 @@ use super::*;
 use metatorio_core::{DualVar, LocatedDualVar, Location};
 use metatorio_runtime::{
     FactoryId, FlowBalance, LocatedFlow, LocatedMechanicSolution, MechanicId, MechanicSolution,
-    ProjectId, UniverseId, analysis::BudgetUsage, solve::SolveDiagnostics,
+    ProjectId, SolveStatus, UniverseId, UniverseSolveStatus,
+    analysis::BudgetUsage,
+    solve::SolveDiagnostics,
+    solve::{FailureReason, ResourceTransfer},
 };
 
 fn reference(
@@ -32,6 +35,16 @@ fn reference(
             }
             report.record(&format!("{prefix}.{key}"), total, kept);
         }
+    }
+    if pointer == "/status" {
+        return reference(
+            report,
+            value,
+            "/report",
+            &format!("{prefix}.report"),
+            &["transfers", "budgets"],
+            page,
+        );
     }
     value
 }
@@ -73,6 +86,15 @@ fn factory(n: u64) -> SolveResult {
         },
         report: SolveDiagnostics {
             context_generation: Some(7),
+            transfers: (0..n)
+                .map(|i| ResourceTransfer {
+                    location: None,
+                    from: flow(i),
+                    to: flow(i + 1),
+                    amount: 1.,
+                    released_heat_watts: 10.,
+                })
+                .collect(),
             planning_notices: vec!["check".into()],
             budgets: vec![BudgetUsage {
                 value: 1.,
@@ -99,6 +121,7 @@ fn factory_recompute_and_poll_preserve_both_namespaces_and_their_order() {
     let solution = factory(3);
     let failed = SolveResult {
         status: SolveStatus::NotSolved {
+            reason: FailureReason::Infeasible,
             no_provider: (0..5).map(flow).collect(),
             no_consumer: vec![DualVar::Heat],
             description: "missing inputs".into(),
@@ -119,23 +142,16 @@ fn factory_recompute_and_poll_preserve_both_namespaces_and_their_order() {
                 .finish_read(value, Some(request.clone()), 43, page)
                 .unwrap();
 
-            let keys = ["mechanics", "flows"];
+            let keys = ["mechanics", "flows", "no_provider", "no_consumer"];
             let plan = reference(
                 &mut old,
                 json!(solution),
-                "/status/solved",
+                "/status",
                 "auto_plan",
                 &keys,
                 page,
             );
-            let solve = reference(
-                &mut old,
-                json!(request),
-                "/status/solved",
-                "solve",
-                &keys,
-                page,
-            );
+            let solve = reference(&mut old, json!(request), "/status", "solve", &keys, page);
             assert_eq!(
                 actual,
                 json!({
@@ -189,6 +205,7 @@ fn universe_pages_include_location_and_infeasibility_windows() {
     };
     let failed = UniverseSolveResult {
         status: UniverseSolveStatus::NotSolved {
+            reason: FailureReason::Infeasible,
             no_provider: (0..5).map(located).collect(),
             no_consumer: Vec::new(),
             description: "missing exports".into(),
@@ -198,7 +215,7 @@ fn universe_pages_include_location_and_infeasibility_windows() {
     for result in [&solved, &failed] {
         for page in windows() {
             let (mut report, mut old) = (PageReport::default(), PageReport::default());
-            let actual = report.universe_solve(result.clone(), page);
+            let actual = report.universe_solve(result, page).unwrap();
             let expected = reference(
                 &mut old,
                 json!(result),
@@ -217,11 +234,13 @@ fn universe_pages_include_location_and_infeasibility_windows() {
 }
 
 #[test]
-fn failed_poll_does_not_trim_unpaged_diagnostics() {
+fn failed_poll_pages_all_flow_diagnostics() {
     let mut error = Diagnostic::new("failed", "unsolved");
+    error.reason = Some(FailureReason::Infeasible);
     error.no_consumer = (0..3).map(flow).collect();
     error.flows = (0..5).map(flow).collect();
     error.located_no_provider = (0..4).map(located).collect();
+    error.located_no_consumer = (0..2).map(located).collect();
     for page in windows() {
         let (mut report, mut old) = (PageReport::default(), PageReport::default());
         let actual = report.plan_failure(&error, page);
@@ -230,7 +249,13 @@ fn failed_poll_does_not_trim_unpaged_diagnostics() {
             json!(error),
             "",
             "auto_plan.diagnostic",
-            &["no_provider", "no_consumer", "flows"],
+            &[
+                "no_provider",
+                "no_consumer",
+                "flows",
+                "located_no_provider",
+                "located_no_consumer",
+            ],
             page,
         );
         assert_eq!(
@@ -257,7 +282,7 @@ fn poll_pages_10k() {
         let expected = reference(
             &mut old,
             json!(solution.as_ref()),
-            "/status/solved",
+            "/status",
             "auto_plan",
             &["mechanics", "flows"],
             page,

@@ -189,7 +189,7 @@ async fn run_case(
         "major_quality":config.major,"target_quality":config.target,"use_best_modules":config.best,
         "layout":config.layout,"arguments":args,"elapsed_ms":begun.elapsed().as_millis(),
         "status":state["auto_plan"]["status"],"error":state["auto_plan"]["error"],"failure_kind":failure_kind,
-        "cost":result["status"]["solved"]["cost"],"report":result["report"]});
+        "cost":result["status"]["cost"],"report":result["report"]});
     writeln!(output, "{row}").unwrap();
     output.flush().unwrap();
     if state["auto_plan"]["status"] == "done" {

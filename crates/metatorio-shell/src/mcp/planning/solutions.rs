@@ -1,12 +1,13 @@
-//! Page the typed rows first. Keep the runtime serializers for both status
-//! encodings and for all unpaged diagnostics. A background solve is shared
-//! across polls, so never mutate it or clone its entire status.
+//! Page before serialization. Both factory kinds and background polls
+//! share the status, diagnostics and pagination rules. Only copy the
+//! requested rows of a snapshot that may be shared by many readers.
 #[cfg(test)]
 mod tests;
 
 use super::{McpError, Page, PageReport};
 use metatorio_runtime::{
-    Diagnostic, SolveResult, SolveStatus, UniverseSolveResult, UniverseSolveStatus,
+    Diagnostic, SolveResult, UniverseSolveResult,
+    solve::{ProductionStatus, SolveDiagnostics},
 };
 use serde_json::{Value, json};
 
@@ -36,74 +37,124 @@ impl PageReport {
         page: Page,
         path: &str,
     ) -> serde_json::Result<Value> {
-        let SolveStatus::Solved {
-            cost,
-            mechanics,
-            flows,
-        } = &result.status
-        else {
-            // Ordinary not-solved lists have always been returned in full.
-            return serde_json::to_value(result);
-        };
-        let (mechanics, mechanic_count) = page.slice(mechanics);
-        let (flows, flow_count) = page.slice(flows);
-        let mut value = serde_json::to_value(SolveResult {
-            revision: result.revision,
-            project: result.project,
-            factory: result.factory,
-            status: SolveStatus::Solved {
-                cost: *cost,
-                mechanics,
-                flows,
-            },
-            report: result.report.clone(),
-        })?;
-        self.solution_totals(
-            &mut value["status"]["solved"],
+        self.solution(
+            &result.status,
+            &result.report,
+            page,
             path,
-            &[("mechanics", mechanic_count), ("flows", flow_count)],
-        );
-        Ok(value)
+            |status, report| SolveResult {
+                revision: result.revision,
+                project: result.project,
+                factory: result.factory,
+                status,
+                report,
+            },
+        )
     }
 
     pub(in crate::mcp) fn universe_solve(
         &mut self,
-        mut result: UniverseSolveResult,
+        result: &UniverseSolveResult,
         page: Page,
-    ) -> Value {
-        let totals = match &mut result.status {
-            UniverseSolveStatus::Solved {
-                mechanics, flows, ..
-            } => [
-                ("mechanics", page.retain_page(mechanics)),
-                ("flows", page.retain_page(flows)),
-            ],
-            UniverseSolveStatus::NotSolved {
+    ) -> serde_json::Result<Value> {
+        self.solution(
+            &result.status,
+            &result.report,
+            page,
+            "solve",
+            |status, report| UniverseSolveResult {
+                revision: result.revision,
+                project: result.project,
+                universe: result.universe,
+                status,
+                report,
+            },
+        )
+    }
+
+    fn solution<M: Clone, F: Clone, R: serde::Serialize>(
+        &mut self,
+        status: &ProductionStatus<M, F>,
+        report: &SolveDiagnostics,
+        page: Page,
+        path: &str,
+        build: impl FnOnce(ProductionStatus<M, F>, SolveDiagnostics) -> R,
+    ) -> serde_json::Result<Value> {
+        let (status, totals) = match status {
+            ProductionStatus::Solved {
+                cost,
+                mechanics,
+                flows,
+            } => {
+                let (mechanics, rows) = page.slice(mechanics);
+                let (flows, balances) = page.slice(flows);
+                (
+                    ProductionStatus::Solved {
+                        cost: *cost,
+                        mechanics,
+                        flows,
+                    },
+                    [("mechanics", rows), ("flows", balances)],
+                )
+            }
+            ProductionStatus::NotSolved {
+                reason,
+                description,
                 no_provider,
                 no_consumer,
-                ..
-            } => [
-                ("no_provider", page.retain_page(no_provider)),
-                ("no_consumer", page.retain_page(no_consumer)),
-            ],
+            } => {
+                let (no_provider, sources) = page.slice(no_provider);
+                let (no_consumer, sinks) = page.slice(no_consumer);
+                (
+                    ProductionStatus::NotSolved {
+                        reason: *reason,
+                        description: description.clone(),
+                        no_provider,
+                        no_consumer,
+                    },
+                    [("no_provider", sources), ("no_consumer", sinks)],
+                )
+            }
         };
-        let mut value = json!(result);
-        self.solution_totals(&mut value["status"], "solve", &totals);
-        value
+        let (transfers, edges) = page.slice(&report.transfers);
+        let (budgets, limits) = page.slice(&report.budgets);
+        let report = SolveDiagnostics {
+            accessibility_epoch: report.accessibility_epoch,
+            context_generation: report.context_generation,
+            solver: report.solver,
+            columns: report.columns,
+            plan: report.plan.clone(),
+            // Always keep limitations and approximation notices visible.
+            planning_notices: report.planning_notices.clone(),
+            conversion_witnesses: report.conversion_witnesses,
+            transfers,
+            budgets,
+        };
+        let mut value = serde_json::to_value(build(status, report))?;
+        self.solution_totals(&mut value["status"], path, &totals);
+        self.solution_totals(
+            &mut value["report"],
+            &format!("{path}.report"),
+            &[("transfers", edges), ("budgets", limits)],
+        );
+        Ok(value)
     }
 
     pub(in crate::mcp) fn plan_failure(&mut self, error: &Diagnostic, page: Page) -> Value {
         let (no_provider, providers) = page.slice(&error.no_provider);
         let (no_consumer, consumers) = page.slice(&error.no_consumer);
         let (flows, flow_count) = page.slice(&error.flows);
+        let (located_no_provider, located_sources) = page.slice(&error.located_no_provider);
+        let (located_no_consumer, located_sinks) = page.slice(&error.located_no_consumer);
         let mut value = json!(Diagnostic {
+            reason: error.reason,
             code: error.code.clone(),
             message: error.message.clone(),
             no_provider,
             no_consumer,
             flows,
-            located_no_provider: error.located_no_provider.clone(),
-            located_no_consumer: error.located_no_consumer.clone(),
+            located_no_provider,
+            located_no_consumer,
         });
         self.solution_totals(
             &mut value,
@@ -112,6 +163,8 @@ impl PageReport {
                 ("no_provider", providers),
                 ("no_consumer", consumers),
                 ("flows", flow_count),
+                ("located_no_provider", located_sources),
+                ("located_no_consumer", located_sinks),
             ],
         );
         value
@@ -120,6 +173,11 @@ impl PageReport {
     fn solution_totals(&mut self, status: &mut Value, path: &str, totals: &[(&str, usize)]) {
         let fields = status.as_object_mut().expect("serialized solution fields");
         for &(key, total) in totals {
+            // An empty page of a non-empty optional collection must keep
+            // the key and its total even when serde skips an empty Vec.
+            if total > 0 && !fields.contains_key(key) {
+                fields.insert(key.into(), Value::Array(vec![]));
+            }
             self.record_key(fields, key, &format!("{path}.{key}"), total);
         }
     }

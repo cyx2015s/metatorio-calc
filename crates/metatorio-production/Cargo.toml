@@ -6,6 +6,7 @@ description = "Resource balance and open-port semantics for production planners"
 license = "MIT"
 
 [features]
+specta = ["dep:specta"]
 default = ["highs"]
 highs = ["metatorio-solver/highs"]
 microlp = ["metatorio-solver/microlp"]
@@ -15,4 +16,5 @@ soplex = ["metatorio-solver/soplex"]
 [dependencies]
 metatorio-solver = { path = "../metatorio-solver", default-features = false }
 serde = { version = "1", features = ["derive"] }
+specta = { workspace = true, optional = true }
 log = "0.4"

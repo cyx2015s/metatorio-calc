@@ -1,6 +1,9 @@
 //! Post-optimal analysis of a production catalogue. Only this adapter knows
 //! that a signed row price can be a material value, a demand, or a budget.
-use crate::balance::{BalanceModel, FlowSpec, ProductionSolution, decode_solution, totals};
+use crate::balance::{
+    BalanceModel, FailureReason, FlowSpec, ProductionSolution, decode_solution, missing_directions,
+    totals,
+};
 use metatorio_solver::lp::{EditSession, LpSolution};
 use metatorio_solver::matrix::Row;
 use metatorio_solver::matrix::{ColumnId, ColumnRange, RowId};
@@ -15,6 +18,8 @@ pub struct Model<I: IndexKey, R: IndexKey> {
     supplies: ColumnRange,
     balances: AIndexMap<I, RowId>,
     targets: Vec<RowId>,
+    no_providers: AIndexSet<I>,
+    no_consumers: AIndexSet<I>,
 }
 
 pub struct Sensitivity<I, R> {
@@ -41,6 +46,8 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
             supplies: built.source_vars,
             balances: built.balances,
             targets: built.targets,
+            no_providers: built.no_providers,
+            no_consumers: built.no_consumers,
             data,
         })
     }
@@ -48,6 +55,14 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
     pub fn data(&self) -> &BalanceModel<I, R> {
         &self.data
     }
+
+    /// For an infeasible solve return (missing providers, missing consumers)
+    /// in assembly order. These are structural hints, not a conflict set:
+    /// unused alternatives can contribute and a budget alone can fail.
+    pub fn into_missing_directions(self, error: &Error) -> (Vec<I>, Vec<I>) {
+        missing_directions(error, self.no_providers, self.no_consumers)
+    }
+
     pub fn size(&self) -> crate::ProblemSize {
         crate::ProblemSize {
             variables: self.study.num_columns(),
@@ -149,6 +164,7 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
     pub fn decode(&self, sol: LpSolution) -> ProductionSolution<I, R> {
         decode_solution(sol, self.activities, &self.data.flows).unwrap_or_else(|error| {
             ProductionSolution::NotSolved {
+                reason: FailureReason::from(&error),
                 no_provider: Vec::new(),
                 no_consumer: Vec::new(),
                 description: error.to_string(),

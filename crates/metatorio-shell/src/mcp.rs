@@ -455,7 +455,9 @@ impl MetatorioMcp {
                 value["universe"] = planning::scope_page(scope, page, &mut report)?;
             }
             if let Some(solve) = solve {
-                value["solve"] = report.universe_solve(solve, page);
+                value["solve"] = report.universe_solve(&solve, page).map_err(|e| {
+                    McpError::internal_error(format!("solve 序列化失败: {e}"), None)
+                })?;
             }
             value["page"] = report.value(page);
             if params.mechanic.is_some() {

@@ -133,7 +133,7 @@ async fn detached_game_commands_cannot_write_or_consult_the_active_workspace() {
             .await
             .unwrap(),
     );
-    assert_eq!(basic["result"]["result"]["status"]["solved"]["cost"], 14.0);
+    assert_eq!(basic["result"]["result"]["status"]["cost"], 14.0);
     assert_ne!(basic["result"]["context_id"], "workshop");
     let wrong = mcp
         .evaluate_game(native_call(project, None, json!({"game":"factorio"})))

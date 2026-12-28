@@ -670,10 +670,12 @@ impl<R: IndexKey> Columns<'_, R> {
             }
             Err(e) => {
                 crate::solve::check_solve_cancelled()?;
+                let (no_provider, no_consumer) = model.into_missing_directions(&e);
                 Ok((
                     ProductionSolution::NotSolved {
-                        no_provider: vec![],
-                        no_consumer: vec![],
+                        reason: (&e).into(),
+                        no_provider,
+                        no_consumer,
                         description: analysis_error(e).to_string(),
                     },
                     vec![],

@@ -4,7 +4,7 @@
 use metatorio_production::TargetSpec;
 #[cfg(feature = "highs")]
 use metatorio_production::column_gen::{HighsColumnGenMaster, MasterSolveState, SideRow};
-use metatorio_production::{BalanceModel, ProductionSolution, analysis::Model};
+use metatorio_production::{BalanceModel, FailureReason, ProductionSolution, analysis::Model};
 #[cfg(feature = "highs")]
 use metatorio_solver::Error;
 use metatorio_solver::LpSolver;
@@ -18,6 +18,7 @@ const SOLVER: LpSolver = if cfg!(feature = "highs") {
 
 fn missing(plan: Data, inputs: &[&str], outputs: &[&str]) {
     let ProductionSolution::NotSolved {
+        reason: FailureReason::Infeasible,
         no_provider,
         no_consumer,
         ..
@@ -236,19 +237,30 @@ fn profitable_resale_is_a_real_direction_of_the_linear_model() {
     assert_eq!(data.clone().solve().get_cost(), Some(9.));
     assert_eq!(optimum(&mut Master::from_seed(&data).unwrap()), 9.);
     data.sources.insert("feed", 2.);
+    // An unused outlet has no provider. It cannot explain the unbounded
+    // direction from buying and selling feed.
+    data.sinks.insert("unused", 1.);
     let mut m = Master::from_seed(&data).unwrap();
     assert!(matches!(
         m.solve_phase2().unwrap(),
         MasterSolveState::Unbounded
     ));
-    assert!(matches!(
-        Model::new(data.clone()).unwrap().solve(None),
-        Err(Error::Unbounded)
-    ));
-    let ProductionSolution::NotSolved { description, .. } = data.solve() else {
+    let model = Model::new(data.clone()).unwrap();
+    let Err(error @ Error::Unbounded) = model.solve(None) else {
+        panic!("the production study must preserve the resale direction")
+    };
+    assert_eq!(model.into_missing_directions(&error), (vec![], vec![]));
+    let ProductionSolution::NotSolved {
+        reason: FailureReason::Unbounded,
+        description,
+        no_provider,
+        no_consumer,
+    } = data.solve()
+    else {
         panic!("arbitrage has no finite optimum")
     };
-    assert!(description.contains("无界"));
+    assert!(description.contains("无界") && description.contains("降低"));
+    assert!(no_provider.is_empty() && no_consumer.is_empty());
 }
 
 #[cfg(feature = "highs")]

@@ -43,28 +43,9 @@ pub struct LocatedMechanicSolution {
     pub cost: f64,
 }
 
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LocatedFlow {
-    pub flow: LocatedDualVar,
-    pub amount: f64,
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "kebab-case")]
-pub enum UniverseSolveStatus {
-    Solved {
-        cost: f64,
-        flows: Vec<LocatedFlow>,
-        mechanics: Vec<LocatedMechanicSolution>,
-    },
-    NotSolved {
-        description: String,
-        no_provider: Vec<LocatedDualVar>,
-        no_consumer: Vec<LocatedDualVar>,
-    },
-}
+pub type LocatedFlow = crate::solve::ResourceBalance<LocatedDualVar>;
+pub type UniverseSolveStatus =
+    crate::solve::ProductionStatus<LocatedMechanicSolution, LocatedDualVar>;
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -751,6 +732,7 @@ pub(crate) fn universe_result(
             ..
         } => (prim, sum, report, cost),
         ProductionSolution::NotSolved {
+            reason,
             no_provider,
             no_consumer,
             description,
@@ -760,6 +742,7 @@ pub(crate) fn universe_result(
                 project,
                 universe,
                 status: UniverseSolveStatus::NotSolved {
+                    reason,
                     description,
                     no_provider,
                     no_consumer,

@@ -135,7 +135,37 @@ where
     pub solver: metatorio_solver::LpSolver,
 }
 
-// TODO: warning: large size difference between variants
+/// Machine-readable status, independent of translated diagnostic text.
+/// Only `Infeasible` reports a conflict in the assembled constraints.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "kebab-case")]
+pub enum FailureReason {
+    #[default]
+    NotRun,
+    NoTarget,
+    Infeasible,
+    Unbounded,
+    InvalidModel,
+    UnsupportedModel,
+    /// A bounded search exhausted its declared iteration or coverage limit.
+    Incomplete,
+    /// No terminal mathematical status was established. This includes
+    /// cancellation, a failed numerical check or a failed result projection.
+    Backend,
+}
+
+impl From<&Error> for FailureReason {
+    fn from(error: &Error) -> Self {
+        match error {
+            Error::Infeasible => Self::Infeasible,
+            Error::Unbounded => Self::Unbounded,
+            Error::UnsupportedModel(_) => Self::UnsupportedModel,
+            Error::Other(_) | Error::Str(_) => Self::Backend,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
 pub enum ProductionSolution<I, R> {
@@ -149,6 +179,7 @@ pub enum ProductionSolution<I, R> {
         report: SolveReport,
     },
     NotSolved {
+        reason: FailureReason,
         /// Structural missing directions, including disconnected single-item
         /// demands. An unused alternative may contribute a hint too.
         no_provider: Vec<I>,
@@ -164,6 +195,7 @@ where
 {
     fn default() -> Self {
         ProductionSolution::NotSolved {
+            reason: FailureReason::NotRun,
             no_provider: vec![],
             no_consumer: vec![],
             description: "未求解".to_string(),
@@ -214,6 +246,23 @@ pub(crate) struct Assembly<I> {
     pub targets: Vec<RowId>,
     pub no_providers: AIndexSet<I>,
     pub no_consumers: AIndexSet<I>,
+}
+
+/// The same structural hints apply with and without additional budget rows.
+/// A failed numerical solve or an unbounded objective establishes no shortage.
+pub(crate) fn missing_directions<I>(
+    error: &Error,
+    providers: AIndexSet<I>,
+    consumers: AIndexSet<I>,
+) -> (Vec<I>, Vec<I>) {
+    if matches!(error, Error::Infeasible) {
+        (
+            providers.into_iter().collect(),
+            consumers.into_iter().collect(),
+        )
+    } else {
+        Default::default()
+    }
 }
 
 struct Balance {
@@ -458,6 +507,7 @@ where
         }
         if self.target.is_empty() {
             return ProductionSolution::NotSolved {
+                reason: FailureReason::NoTarget,
                 no_provider: vec![],
                 no_consumer: vec![],
                 description: "没有目标物品。".to_string(),
@@ -484,7 +534,16 @@ where
         } = match self.assemble(phase) {
             Ok(model) => model,
             Err(error) => {
+                let reason = match FailureReason::from(&error) {
+                    FailureReason::Backend
+                        if metatorio_solver::control::check_cancelled().is_ok() =>
+                    {
+                        FailureReason::InvalidModel
+                    }
+                    other => other,
+                };
                 return ProductionSolution::NotSolved {
+                    reason,
                     no_provider: vec![],
                     no_consumer: vec![],
                     description: error.to_string(),
@@ -520,32 +579,30 @@ where
             }
             Err(err) => {
                 log::error!("求解器：求解失败，错误信息: {:?}", err);
-                let err_string = match err {
-                    metatorio_solver::Error::Unbounded => "求解无界（目标可无限增大）".to_string(),
-                    metatorio_solver::Error::Infeasible => "无可行解（目标不可达）".to_string(),
-                    metatorio_solver::Error::UnsupportedModel(reason) => {
+                let reason = FailureReason::from(&err);
+                let (no_provider, no_consumer) =
+                    missing_directions(&err, no_providers, no_consumers);
+                let mut description = match err {
+                    Error::Unbounded => "求解无界（总成本可无限降低）".to_string(),
+                    Error::Infeasible => "无可行解（目标不可达）".to_string(),
+                    Error::UnsupportedModel(reason) => {
                         format!("当前求解后端不支持此模型（不代表无可行解）：{reason}")
                     }
-                    // 内部数值失败**不等于**无可行解：把二者区分开，界面/agent
-                    // 才不会把求解器算不动说成「配方不可解」。
-                    // 带上 good_lp/后端给的原因（ModelError / PresolveError /
-                    // SolveError / NoSolutionFound …）：否则排查时只看到「内部错误」，
-                    // 不知道是模型构造、预求解还是求解阶段出的问题。
-                    metatorio_solver::Error::Other(reason) => {
+                    // 保留后端诊断，避免把数值错误当成不可行证明。
+                    Error::Other(reason) => {
                         format!("求解器内部错误（不代表问题无可行解，可重试）：{reason}")
                     }
-                    metatorio_solver::Error::Str(s) => {
+                    Error::Str(s) => {
                         format!("求解器内部错误（不代表问题无可行解）：{s}")
                     }
                 };
-                let mut description = err_string;
-                if self.strict_source && !no_providers.is_empty() {
-                    description
-                        .push_str(&format!("，缺少供给的物品或流共 {} 个", no_providers.len()));
+                if self.strict_source && !no_provider.is_empty() {
+                    description.push_str(&format!("，有 {} 个流缺少供给", no_provider.len()));
                 }
                 ProductionSolution::NotSolved {
-                    no_provider: no_providers.iter().cloned().collect(),
-                    no_consumer: no_consumers.iter().cloned().collect(),
+                    reason,
+                    no_provider,
+                    no_consumer,
                     description,
                 }
             }
@@ -634,7 +691,12 @@ mod tests {
             coefficients: [("a", 1.), ("b", -1.)].into_iter().collect(),
             constant: 1e-9,
         });
-        let ProductionSolution::NotSolved { description, .. } = model.solve() else {
+        let ProductionSolution::NotSolved {
+            reason: FailureReason::Backend,
+            description,
+            ..
+        } = model.solve()
+        else {
             panic!("1e9 and 1e9 - 1e-9 are indistinguishable in binary64")
         };
         assert!(description.contains("残差"), "{description}");
@@ -796,7 +858,27 @@ mod tests {
             AIndexMap::default();
         let solution =
             BalanceModel::<&'static str, &'static str>::new_simple(target, flows).solve();
-        assert!(matches!(solution, ProductionSolution::NotSolved { .. }));
+        assert!(matches!(
+            solution,
+            ProductionSolution::NotSolved {
+                reason: FailureReason::Infeasible,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn cancellation_during_assembly_is_not_invalid_input() {
+        let token = metatorio_solver::control::CancellationToken::default();
+        token.cancel();
+        let solution = token.scope(|| smelting_problem().solve());
+        assert!(matches!(
+            solution,
+            ProductionSolution::NotSolved {
+                reason: FailureReason::Backend,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -879,7 +961,13 @@ mod tests {
             AIndexMap::default();
         let solution =
             BalanceModel::<&'static str, &'static str>::new_simple(target, flows).solve();
-        assert!(matches!(solution, ProductionSolution::NotSolved { .. }));
+        assert!(matches!(
+            solution,
+            ProductionSolution::NotSolved {
+                reason: FailureReason::NoTarget,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -1215,7 +1303,13 @@ mod tests {
             exact_balance: AIndexSet::default(),
             solver: metatorio_solver::LpSolver::default(),
         };
-        assert!(matches!(data.solve(), ProductionSolution::NotSolved { .. }));
+        assert!(matches!(
+            data.solve(),
+            ProductionSolution::NotSolved {
+                reason: FailureReason::InvalidModel,
+                ..
+            }
+        ));
     }
 
     #[test]
