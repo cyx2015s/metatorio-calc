@@ -4,7 +4,7 @@
   let { schema, label, changed, disabled = false, edit = false }: {
     schema: Value;
     label: string;
-    changed: () => void;
+    changed: (dirty: boolean) => void;
     disabled?: boolean;
     edit?: boolean;
   } = $props();
@@ -57,9 +57,11 @@
   });
   const empty = $derived(root?.type === "object" && root.additionalProperties === false &&
     !root.properties && !root.anyOf && !root.oneOf && !root.allOf && !root.$ref);
-  let values = $state<string[]>([]);
+  let values = $state<Array<string | undefined>>([]);
   let raw = $state("{}");
   let editingRaw = $state(false);
+
+  const dirty = $derived(raw !== "{}" || values.some(value => value !== undefined));
 
   function build() {
     const entries: string[] = [];
@@ -82,16 +84,20 @@
     return empty ? "{}" : editingRaw || !fields ? raw : build();
   }
 
-  function set(index: number, value: string) {
-    values[index] = value;
-    changed();
+  function set(index: number, value: string | undefined) {
+    const field = fields?.[index];
+    // An empty string may be a real operation such as removing a link.
+    // Only an absent key leaves the value untouched in a patch editor.
+    values[index] = value === field?.initial || (value === "" && field?.kind !== "string")
+      ? undefined : value;
+    changed(dirty);
   }
 
   function switchView() {
     // Keep the form draft and any hand-edited raw input separate. Switching
     // views must not round-trip large integers or erase invalid JSON.
     editingRaw = !editingRaw;
-    changed();
+    changed(dirty);
   }
 </script>
 
@@ -99,43 +105,61 @@
   <fieldset {disabled}>
     <legend>{label}</legend>
     {#if fields}
-      <button type="button" class="btn ghost mode" onclick={switchView}>
+      <button type="button" class="btn ghost mode" disabled={edit && dirty} onclick={switchView}>
         {editingRaw ? "返回表单草稿" : "用独立 JSON 草稿"}
       </button>
+      {#if edit && dirty}
+        <small>请先应用修改或还原草稿，再切换编辑方式。</small>
+      {/if}
     {/if}
     {#if editingRaw || !fields}
       <textarea aria-label={label + " JSON"} rows="4" spellcheck="false" value={raw}
-        oninput={e => { raw = e.currentTarget.value; changed(); }}></textarea>
+        oninput={e => { raw = e.currentTarget.value; changed(dirty); }}></textarea>
+      {#if edit && dirty}
+        <button type="button" class="btn ghost reset" onclick={() => { raw = "{}"; changed(false); }}>还原 JSON 草稿</button>
+      {/if}
     {:else}
       {#each fields as field, i (field.key)}
-        <label data-field={field.key}>
-          {#if field.kind === "boolean" && (field.defaultFalse || field.initial !== undefined)}
-            <span><input type="checkbox" checked={(values[i] ?? field.initial) === "true"}
-              onchange={e => set(i, String(e.currentTarget.checked))} /> {field.label}</span>
-          {:else}
-            <span>{field.label}{field.required ? " *" : ""}</span>
-            {#if field.choices}
-              <select value={values[i] ?? field.initial} onchange={e => set(i, e.currentTarget.value)}>
-                {#if field.initial === undefined && values[i] === undefined}
-                  <option disabled value={undefined}>请选择…</option>
-                {/if}
-                {#each field.choices as choice}
-                  <option value={choice.value}>{choice.label}</option>
-                {/each}
-              </select>
-            {:else if field.kind === "boolean"}
-              <select value={values[i] ?? ""} onchange={e => set(i, e.currentTarget.value)}>
-                <option value="">未指定</option><option value="true">是</option><option value="false">否</option>
-              </select>
+        <div class="entry">
+          <label data-field={field.key}>
+            {#if field.kind === "boolean" && (field.defaultFalse || field.initial !== undefined)}
+              <span><input type="checkbox" checked={(values[i] ?? field.initial) === "true"}
+                onchange={e => set(i, String(e.currentTarget.checked))} /> {field.label}</span>
             {:else}
-              <input type="text" value={values[i] ?? field.initial ?? ""} spellcheck="false"
-                placeholder={field.kind === "string" ? "文本" : field.kind === "integer" ? "整数" :
-                  field.kind === "number" ? "数值" : "JSON"}
-                oninput={e => set(i, e.currentTarget.value)} />
+              <span>{field.label}{field.required ? " *" : ""}</span>
+              {#if field.choices}
+                <select value={values[i] ?? field.initial} onchange={e => set(i, e.currentTarget.value)}>
+                  {#if field.initial === undefined && values[i] === undefined}
+                    <option disabled value={undefined}>请选择…</option>
+                  {/if}
+                  {#each field.choices as choice}
+                    <option value={choice.value}>{choice.label}</option>
+                  {/each}
+                </select>
+              {:else if field.kind === "boolean"}
+                <select value={values[i] ?? ""} onchange={e => set(i, e.currentTarget.value)}>
+                  <option value="">未指定</option><option value="true">是</option><option value="false">否</option>
+                </select>
+              {:else}
+                <input type="text" value={values[i] ?? field.initial ?? ""} spellcheck="false"
+                  placeholder={field.kind === "string" ? "文本" : field.kind === "integer" ? "整数" :
+                    field.kind === "number" ? "数值" : "JSON"}
+                  oninput={e => set(i, e.currentTarget.value)} />
+              {/if}
             {/if}
+            {#if field.note}<small>{field.note}</small>{/if}
+          </label>
+          {#if edit && values[i] !== undefined}
+            <div class="restore">
+              {#if values[i] === "" && !field.choices}<small>将提交空文本</small>{/if}
+              <button type="button" class="btn ghost reset" aria-label={"还原" + field.label}
+                onclick={() => set(i, undefined)}>还原</button>
+            </div>
+          {:else if edit && field.kind === "string" && !field.choices && field.initial === undefined}
+            <button type="button" class="btn ghost reset" aria-label={"清空" + field.label}
+              onclick={() => set(i, "")}>清空</button>
           {/if}
-          {#if field.note}<small>{field.note}</small>{/if}
-        </label>
+        </div>
       {/each}
     {/if}
     <details>
@@ -157,4 +181,7 @@
   small, details { font-size: 12px; color: var(--muted); }
   pre { max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
   .mode { justify-self: start; font-size: 12px; }
+  .entry { min-width: 0; display: grid; gap: 2px; }
+  .restore { display: flex; align-items: center; gap: 8px; justify-content: end; }
+  .reset { font-size: 12px; justify-self: end; padding: 3px 6px; }
 </style>

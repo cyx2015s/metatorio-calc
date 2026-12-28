@@ -415,7 +415,7 @@
             {#if form !== undefined}
               {#key form}
                 <GameArguments edit bind:this={editor} schema={form} label={service.label}
-                  disabled={!!phase} changed={() => { clearResult(); pending = true; }} />
+                  disabled={!!phase} changed={dirty => { clearResult(); pending = dirty; }} />
               {/key}
               <button class="btn primary" disabled={!!phase || !!unavailable} onclick={apply}>应用修改</button>
             {/if}

@@ -58,13 +58,15 @@ async function verifyGameTools(browser, url) {
     if (cmd === 'cancel_analysis') { canceled.push(args.runId); return null; }
     assert.equal(args.session,session);
     const doc = history[cursor];
+    const data = doc.game === 'factorio'
+      ? ['--data', path.join(root, 'example/extensions/purchases/dump.json')] : [];
     if (cmd === 'edit_game_document') {
       const edit = args.edit;
       edits.push(edit);
       if (edit.kind === 'undo') cursor--;
       else if (edit.kind === 'redo') cursor++;
       else {
-        const {saved,changed} = JSON.parse(run(['game-edit',doc.game,'-','--selection',doc.selection,
+        const {saved,changed} = JSON.parse(run(['game-edit',doc.game,'-','--selection',doc.selection,...data,
           '--capability',edit.capability,'--input',edit.input,
           ...(edit.provider ? ['--provider',edit.provider] : [])],doc.document));
         if (!changed) return receipt(false);
@@ -78,7 +80,7 @@ async function verifyGameTools(browser, url) {
     }
     requests.push(args);
     if (doc.game === 'weigh') return '{"id":18446744073709551615}';
-    return run(['game',doc.game,'-','--selection',doc.selection,'--input',args.input,
+    return run(['game',doc.game,'-','--selection',doc.selection,...data,'--input',args.input,
       ...(args.capability ? ['--capability',args.capability] : []),
       ...(args.provider ? ['--provider',args.provider] : [])],doc.document);
   });
@@ -223,11 +225,99 @@ async function verifyGameTools(browser, url) {
   await answer.waitFor();
   assert.equal(requests.at(-1).capability,null);
   assert.equal(requests.at(-1).provider,null);
+  const weighSession = session;
+  await button('更换文档或范围').click();
+  await loader.selectOption('factorio');
+  // A legacy ID exceeds the editor's safe range. Use only addresses
+  // assigned by the reader and keep the input document intact.
+  const source = '{"schema_version":2,"projects":[{"id":1,"factories":[{"id":2,"name":"装配","mechanics":[{"id":9007199254740993,"mechanic":{"type":"generator","temperature":165}}]}],"universes":[{"id":4,"name":"运输","mechanics":[{"id":5,"mechanic":{"type":"rocket-export","location":{"kind":"planet","name":"a"}}}]}]}]}';
+  await file.setInputFiles({name:'review.metatorio',mimeType:'text/plain',buffer:Buffer.from(source)});
+  await dialog.getByText('review.metatorio',{exact:true}).waitFor();
+  await button('选择配套数据并打开…').click();
+  await operation.selectOption('review');
+  const row = fields.locator('[data-field="row"] select');
+  const status = fields.locator('[data-field="status"] select');
+  const related = fields.locator('[data-field="related"] select');
+  const note = fields.locator('[data-field="note"] input');
+  const mode = fields.locator('[data-field="include-disabled"] select');
+  const original = await row.locator('option:not([disabled])').first().getAttribute('value');
+  assert.match(original,/^project\/1\/factory\/2\/row\/\d+$/);
+  assert.doesNotMatch(original,/900719925474099[23]/);
+  assert.equal(opened[2].document,source);
+  const peer = 'project/1/universe/4/row/5';
+  assert.match(await related.locator('option').allTextContents().then(v => v.join(' ')),/运输/);
+  await row.selectOption(original);
+  await status.selectOption('pending');
+  await related.selectOption(peer);
+  await note.fill('复核卸货点');
+  // A scope change is a separate transaction. Recover the full draft
+  // after the provider rejects a mixed submission.
+  await mode.selectOption('exclude');
+  await apply.click();
+  await dialog.getByRole('alert').filter({hasText:'须单独提交'}).waitFor();
+  assert.equal(await note.inputValue(),'复核卸货点');
+  assert.equal(await related.inputValue(),peer);
+  await mode.selectOption('inherit');
+  await apply.click();
+  await dialog.getByText('已应用修改',{exact:true}).waitFor();
+  assert.deepEqual(JSON.parse(edits.at(-1).input),{row:original,status:'pending',note:'复核卸货点',related:peer});
+  const title = () => row.locator('option:not([disabled])').first().textContent({timeout:6000});
+  assert.match(await title(),/待复核.*universe\/4\/row\/5.*复核卸货点/);
+  assert.ok(await fields.evaluate(n => n.scrollWidth <= n.clientWidth + 1));
+  await button('撤销').click();
+  await dialog.getByText('已撤销',{exact:true}).waitFor();
+  assert.match(await title(),/未标记/);
+  await button('重做').click();
+  await dialog.getByText('已重做',{exact:true}).waitFor();
+  assert.match(await title(),/待复核.*复核卸货点/);
+  const [marked] = await Promise.all([page.waitForEvent('download'), download.click()]);
+  assert.equal(marked.suggestedFilename(),'review-copy.metatorio');
+  const project = JSON.parse(await fs.readFile(await marked.path(),'utf8')).projects[0];
+  const mark = project.row_annotations.find(item => item.key === 'review.status@1');
+  assert.deepEqual(JSON.parse(mark.json),{status:'pending',note:'复核卸货点'});
+  assert.deepEqual(mark.links,[{target:{universe:4},mechanic:5,occurrence:0}]);
+
+  // An absent key preserves existing information. An explicitly empty
+  // value requests deletion. The same widget must support both.
+  await related.selectOption('');
+  await note.fill('临时备注');
+  await note.fill('');
+  assert.ok(await download.isDisabled());
+  await button('还原关联行').click();
+  await button('还原复核备注').click();
+  assert.ok(await download.isEnabled());
+  assert.equal(await related.locator('option:checked').textContent(),'请选择…');
+  await button('用独立 JSON 草稿').click();
+  assert.ok(await download.isEnabled());
+  await fields.locator('textarea').fill('{"status":"reviewed","row":');
+  assert.ok(await button('返回表单草稿').isDisabled());
+  await apply.click();
+  await dialog.getByRole('alert').waitFor();
+  assert.equal(await fields.locator('textarea').inputValue(),'{"status":"reviewed","row":');
+  await button('还原 JSON 草稿').click();
+  await button('返回表单草稿').click();
+  assert.ok(await download.isEnabled());
+  await row.selectOption(original);
+  await status.selectOption('reviewed');
+  assert.ok(await button('用独立 JSON 草稿').isDisabled());
+  await apply.click();
+  await dialog.getByText('已应用修改',{exact:true}).waitFor();
+  assert.deepEqual(JSON.parse(edits.at(-1).input),{row:original,status:'reviewed'});
+  assert.match(await title(),/已复核.*universe\/4\/row\/5.*复核卸货点/);
+  await row.selectOption(original);
+  await status.selectOption('pending');
+  await related.selectOption('');
+  await button('清空复核备注').click();
+  await apply.click();
+  await dialog.getByText('已应用修改',{exact:true}).waitFor();
+  assert.deepEqual(JSON.parse(edits.at(-1).input),{row:original,status:'pending',related:'',note:''});
+  assert.doesNotMatch(await title(),/→|复核卸货点/);
   await page.keyboard.press('Escape');
+  await button('放弃修改').click();
   await dialog.waitFor({state:'detached'});
-  await waitFor(()=>released.length===2);
-  assert.deepEqual(released,[editedSession,session]);
-  assert.deepEqual(await page.evaluate(() => window.gameWindow.events), ['listen','unlisten']);
+  await waitFor(()=>released.length===3);
+  assert.deepEqual(released,[editedSession,weighSession,session]);
+  assert.deepEqual(await page.evaluate(() => window.gameWindow.events), ['listen','unlisten','listen','unlisten']);
   assert.deepEqual(errors,[]);
   await page.close();
 }
