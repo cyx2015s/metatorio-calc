@@ -150,7 +150,7 @@ fn expanded_columns_match_the_game_meters() {
     let ctx = Context::new(&store, &game);
     let seconds = run["ticks"].as_f64().unwrap() / 60.;
     let rows = run["rows"].as_object().unwrap();
-    assert_eq!(rows.len(), 100);
+    assert_eq!(rows.len(), 116);
     for (label, r) in rows {
         let (id, quality) = label.rsplit_once('-').unwrap();
         let name = r["first"]["fluid"].as_str().unwrap();
@@ -169,6 +169,26 @@ fn expanded_columns_match_the_game_meters() {
             (r["last"][key].as_f64().unwrap() - r["first"][key].as_f64().unwrap()) / seconds
         };
         let mut actual = column.flow.clone();
+        if rate("output") > 0. {
+            let name = r["last"]["outlet"].as_str().unwrap();
+            let grade =
+                metatorio_core::Temperature::new(r["last"]["spent_temperature"].as_f64().unwrap())
+                    .unwrap();
+            assert!(
+                store.fluid_temperatures()[name].contains(&grade),
+                "{label} {grade}"
+            );
+            let key = DualVar::Fluid {
+                name: name.to_owned(),
+                temperature: grade.point(),
+            };
+            let value = actual.shift_remove(&key).unwrap_or_default();
+            let expected = rate("output");
+            assert!(
+                (value - expected).abs() <= 1e-8 + 1e-6 * expected.abs(),
+                "{label} {key:?} Rust {value} vs meter {expected}"
+            );
+        }
         for (key, expected) in [
             (
                 DualVar::Fluid {
@@ -178,13 +198,6 @@ fn expanded_columns_match_the_game_meters() {
                 rate("remaining") - rate("fed"),
             ),
             (DualVar::Electricity, rate("delivered") + rate("buffer")),
-            (
-                DualVar::Fluid {
-                    name: "water".into(),
-                    temperature: [30.into(); 2],
-                },
-                rate("output"),
-            ),
             (
                 DualVar::Pollution {
                     name: "pollution".into(),

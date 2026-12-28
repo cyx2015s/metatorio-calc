@@ -7,6 +7,13 @@ for name, values in pairs(cases.fluids) do
   f.emissions_multiplier = values[2]
   data:extend{f}
 end
+local function output(name, lo, hi)
+  local f = table.deepcopy(data.raw.fluid.water)
+  f.name, f.default_temperature, f.max_temperature = name, lo, hi
+  data:extend{f}
+end
+output("meter-brine", -5.5, 100)
+output("meter-cold-brine", -8.125, -3.25)
 for _, r in ipairs(cases.rows) do
   local g = table.deepcopy(data.raw.generator["steam-engine"])
   g.name, g.minable, g.fast_replaceable_group, g.next_upgrade = r.name, nil, nil, nil
@@ -23,9 +30,10 @@ for _, r in ipairs(cases.rows) do
     local top = table.remove(g.fluid_box.pipe_connections)
     top.flow_direction = "output"
     g.output_fluid_box = {
-      volume=200, production_type="output", filter="water", pipe_connections={top}
+      volume=200, production_type="output", filter=r.outlet or "water", pipe_connections={top}
     }
-    g.spent_fluid = {name="water", temperature=30, amount=0.5}
+    g.spent_fluid = {name=r.outlet or "water", temperature=30, amount=0.5}
+    if r.outlet then g.spent_fluid.temperature = r.grade end
   end
   data:extend{g}
 end

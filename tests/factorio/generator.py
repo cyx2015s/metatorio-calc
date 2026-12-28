@@ -6,6 +6,13 @@ from pathlib import Path
 
 from sandbox import Game
 
+OUTLETS = {
+    "out-missing": ("meter-brine", 0), "out-zero": ("meter-brine", 0),
+    "out-positive": ("meter-brine", 0.125), "out-negative": ("meter-brine", -0.125),
+    "out-low": ("meter-brine", -5.5), "out-high": ("meter-brine", 100),
+    "out-warm": ("water", 15), "out-cold": ("meter-cold-brine", -3.25),
+}
+
 # Independent normal-quality expectations. Each row is
 # (input/s, output kW, active pollution/min, rated kW, spent/s).
 CASES = {
@@ -32,7 +39,7 @@ CASES = {
     "heat-derived-low": (60, 600, 15, 6000, 0),
     "heat-derived-keep": (0, 0, 0, 6000, 0),
     "heat-derived-destroy": (60, 0, 0, 6000, 0),
-    "burn-spent heat-spent": (40, 2000, 60, 2000, 20),
+    "burn-spent heat-spent " + " ".join(OUTLETS): (40, 2000, 60, 2000, 20),
     "burn-keep burn-keep-hot burn-limited-zero burn-idle heat-keep heat-with-fuel": (0, 0, 0, 2000, 0),
     "burn-destroy burn-destroy-hot burn-destroy-zero heat-destroy": (60, 0, 0, 2000, 0),
     "burn-spent-destroy heat-spent-destroy burn-default heat-default": (60, 0, 0, 2000, 0),
@@ -60,6 +67,10 @@ def verify(run):
                 a, b = row["first"], row["last"]
                 assert a["fluid"] == b["fluid"] and a["temperature"] == b["temperature"]
                 assert min(a["remaining"], b["remaining"]) > 0 and b["delivered"] < 2e9
+                for reading in (a, b):
+                    measured_outlet = (reading.get("outlet"), reading.get("spent_temperature"))
+                    expect = OUTLETS.get(name, ("water", 30)) if normal[-1] else (None, None)
+                    assert measured_outlet == expect, (label, measured_outlet, expect)
                 used = b["fed"] - a["fed"] + a["remaining"] - b["remaining"]
                 energy = b["delivered"] - a["delivered"] + b["buffer"] - a["buffer"]
                 active = b["pollution"] - a["pollution"]

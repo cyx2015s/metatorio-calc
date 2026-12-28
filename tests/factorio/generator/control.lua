@@ -25,7 +25,7 @@ local function sample(c)
     fed=c.fed, remaining=fluid.amount, temperature=fluid.temperature, fluid=fluid.name,
     max=c.g.prototype.get_max_power_output(c.g.quality),
     cloud=c.g.surface.get_total_pollution(),
-    output=c.out, buffer=c.g.energy, delivered=c.load.energy,
+    output=c.out, outlet=c.outlet, spent_temperature=c.grade, buffer=c.g.energy, delivered=c.load.energy,
     pollution=c.g.surface.pollution_statistics.get_input_count(c.g.name)
   }
 end
@@ -50,7 +50,10 @@ script.on_event(defines.events.on_tick, function(event)
     if c.spent then
       local spent = c.g.remove_fluid(2, 100)
       if spent then
-        assert(spent.name == "water")
+        if c.outlet then
+          assert(c.outlet == spent.name and c.grade == spent.temperature, label)
+        end
+        c.outlet, c.grade = spent.name, spent.temperature
         c.out = c.out + spent.amount
       end
     end

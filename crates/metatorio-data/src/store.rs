@@ -837,16 +837,18 @@ impl PrototypeCatalog {
         })
     }
 
-    /// SpentFluidSpecification.temperature defaults to 0 in schema 2.1.22.
-    /// The generated type cannot distinguish an omitted value from explicit
-    /// 0 °C. Keep the existing output-fluid default in this ambiguous case.
+    /// Factorio resolves an omitted spent temperature as zero, then
+    /// clamps to the outlet fluid. This differs from a recipe product.
+    /// Keep the raw grade when a partial dump has no usable fluid range.
     pub fn spent_fluid_temperature(&self, spent: &SpentFluidSpecification) -> f64 {
-        if spent.temperature != 0. {
-            return spent.temperature;
-        }
         self.get(PrototypeGroup::Fluid, &spent.name)
             .and_then(PrototypeRecord::component::<FluidComponent>)
-            .map_or(0., |fluid| fluid.default_temperature)
+            .filter(|f| f.default_temperature <= f.max_temperature())
+            .map_or(spent.temperature, |fluid| {
+                spent
+                    .temperature
+                    .clamp(fluid.default_temperature, fluid.max_temperature())
+            })
     }
 
     /// An unfiltered inlet can draw any compatible fluid. Collect the possible

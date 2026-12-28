@@ -78,6 +78,30 @@ fn generator_and_explicit_fuel_obey_the_same_outlet_and_override_rules() {
             Some(json!({"name":"water"})),
             Some((fluid("water", 15), 1.5)),
         ),
+        (
+            true,
+            true,
+            Some(json!({"name":"coolant"})),
+            Some((fluid("coolant", 0), 1.5)),
+        ),
+        (
+            true,
+            true,
+            Some(json!({"name":"coolant","temperature":0})),
+            Some((fluid("coolant", 0), 1.5)),
+        ),
+        (
+            true,
+            true,
+            Some(json!({"name":"coolant","temperature":-81})),
+            Some((fluid("coolant", -50), 1.5)),
+        ),
+        (
+            true,
+            true,
+            Some(json!({"name":"coolant","temperature":78})),
+            Some((fluid("coolant", 50), 1.5)),
+        ),
         (true, true, Some(json!({"name":"coolant","amount":0})), None),
     ] {
         let (store, source) = devices(outlet, inherited, specified);
@@ -124,6 +148,13 @@ fn generator_and_explicit_fuel_obey_the_same_outlet_and_override_rules() {
         assert_eq!(
             table["coolant"].contains(&fractional),
             direct.contains_key(&fluid("coolant", fractional))
+        );
+        assert_eq!(
+            table["coolant"].contains(&0.into()),
+            direct.contains_key(&fluid("coolant", 0))
+        );
+        assert!(
+            !table["coolant"].contains(&(-81).into()) && !table["coolant"].contains(&78.into())
         );
         if let Some((key, rate)) = expected {
             assert_eq!(direct.get(&key), Some(&rate));

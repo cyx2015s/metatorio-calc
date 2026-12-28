@@ -241,10 +241,6 @@ fn exact_temperature(
     let Some(output) = liquid(store, &spec.name) else {
         return false;
     };
-    // The generated schema folds missing temperature and explicit zero.
-    if spec.temperature == 0. && output.default_temperature < 0. && output.max_temperature() >= 0. {
-        return false;
-    }
     let expected = store.spent_fluid_temperature(spec);
     (output.default_temperature..=output.max_temperature()).contains(&expected)
         && plan

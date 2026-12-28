@@ -141,6 +141,13 @@ fn spent_temperature_must_be_unambiguous_and_representable() {
         .insert("brine".into(), Temperature::from(-15).point());
     assert!(!exact_temperature(&store, &spec, &plan));
     plan.fluid_temperatures
+        .insert("brine".into(), Temperature::from(0).point());
+    assert!(exact_temperature(&store, &spec, &plan));
+    spec.temperature = 152.;
+    plan.fluid_temperatures
+        .insert("brine".into(), Temperature::from(50).point());
+    assert!(exact_temperature(&store, &spec, &plan));
+    plan.fluid_temperatures
         .insert("brine".into(), Temperature::from(12).point());
     spec.temperature = 12.;
     assert!(exact_temperature(&store, &spec, &plan));

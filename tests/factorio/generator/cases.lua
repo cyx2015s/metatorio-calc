@@ -66,4 +66,17 @@ row("burn-idle", "0", 25, true, false, {passive=true})
 row("heat-both", "cold", 35, false, false, {passive=true})
 row("heat-short", "short", 35, false, false, {filter=true, derived=true, top=225})
 row("heat-short-max", "short", 125, false, false, {filter=true, derived=true, top=225})
+-- Distinguish omitted, zero and out-of-range spent temperatures.
+local function outlet(label, fluid, temperature)
+  row("out-"..label, "50", 25, true, false,
+      {spent=true, outlet=fluid, grade=temperature})
+end
+outlet("missing", "meter-brine")
+outlet("zero", "meter-brine", 0)
+outlet("positive", "meter-brine", 0.125)
+outlet("negative", "meter-brine", -0.125)
+outlet("low", "meter-brine", -10)
+outlet("high", "meter-brine", 152)
+outlet("warm", "water", 5)
+outlet("cold", "meter-cold-brine")
 return {fluids=fluids, rows=rows}
