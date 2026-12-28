@@ -125,6 +125,7 @@ fn model(
         std::iter::empty(),
         &crate::auto_plan::Enumeration::Physical,
         Default::default(),
+        None,
     )
     .unwrap()
     .0

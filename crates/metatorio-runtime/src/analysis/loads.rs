@@ -215,7 +215,7 @@ impl<'a> SolvedLoads<'a> {
                     return Err("缺少原始负载".into());
                 };
                 let entries = self.factory.enabled_by_id().map_err(|e| e.to_string())?;
-                let active = mechanics.iter().filter(|r| !r.is_virtual && r.amount != 0.);
+                let active = mechanics.iter().filter(|r| r.amount != 0.);
                 let columns = expand(
                     active.clone().filter_map(|row| {
                         let &m = entries.get(&row.mechanic)?;

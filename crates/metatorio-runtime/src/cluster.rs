@@ -276,7 +276,7 @@ pub fn extract_factory_graph(
     let mut consumers: BTreeMap<Material, Vec<(usize, f64)>> = BTreeMap::new();
 
     for sol in mechanics {
-        if sol.is_virtual || sol.amount <= 1e-9 {
+        if sol.amount <= 1e-9 {
             continue;
         }
         let Some(&mech) = entry_by_id.get(&sol.mechanic) else {

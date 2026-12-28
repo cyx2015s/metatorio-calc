@@ -219,12 +219,13 @@ fn factory(snapshot: &SolveSnapshot) -> Result<(Problem, Vec<[Column; 2]>), Runt
     let game = snapshot.game_state(&access);
     // Only item and electricity ports are admitted: neither introduces a new
     // temperature, fuel category or heat grade into the conversion graph.
-    let (base, _, routing) = solve::build_factory_problem(
+    let (base, routing) = solve::build_factory_problem(
         store,
         &snapshot.selected,
         doc,
         &game,
         solve::inputs::targets(&doc.targets),
+        None,
     )?;
     let flows = base
         .flows

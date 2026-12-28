@@ -128,7 +128,7 @@ fn by_machine(input: NetworkInput<'_>) -> Result<FactoryClusterReport, String> {
     };
     let members = mechanics
         .iter()
-        .filter(|m| !m.is_virtual && m.amount > 0.)
+        .filter(|m| m.amount > 0.)
         .map(|m| FactoryClusterMember {
             mechanic: m.mechanic,
             name: "mill".into(),

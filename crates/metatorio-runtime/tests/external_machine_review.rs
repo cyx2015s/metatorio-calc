@@ -98,18 +98,11 @@ fn disable_only_the_known_fixed_recipe_conflicts() {
         };
         println!(
             "{name}: check {check:?}, commit {commit:?}, disabled {selected:?}, cost {cost:.13}, active {}, flows {}",
-            mechanics
-                .iter()
-                .filter(|m| m.amount > 0. && !m.is_virtual)
-                .count(),
+            mechanics.iter().filter(|m| m.amount > 0.).count(),
             flows.len()
         );
         assert!((cost - expected_cost).abs() < 1e-8);
-        assert!(
-            mechanics
-                .iter()
-                .all(|m| m.is_virtual || !ids.contains(&m.mechanic.0))
-        );
+        assert!(mechanics.iter().all(|m| !ids.contains(&m.mechanic.0)));
         if let Some(dir) = &out {
             let file = dir.join(&filename);
             runtime.save_document_file(p, &file).unwrap();

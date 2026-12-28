@@ -52,21 +52,27 @@ fn a_signed_heat_target_needs_no_idle_reactor_or_external_input() {
                 ))),
             );
         }
-        close(joint_cost(rt.solve_universe(P, U).unwrap().status), 0.);
-        let solved = solve(&mut rt);
+        let joint = rt.solve_universe(P, U).unwrap();
+        let local = rt.solve_factory(P, F).unwrap();
+        close(joint_cost(joint.status), 0.);
         let SolveStatus::Solved {
             mechanics, cost, ..
-        } = solved
+        } = local.status
         else {
-            panic!("{solved:?}")
+            panic!()
         };
         close(cost, 0.);
-        let [step] = mechanics.as_slice() else {
-            panic!("{mechanics:?}")
-        };
-        assert!(step.is_virtual);
-        close(step.amount, 1.);
-        close(step.cost, 0.);
+        assert!(mechanics.is_empty());
+        for (site, report) in [(None, local.report), (Some(home()), joint.report)] {
+            let [step] = report.transfers.as_slice() else {
+                panic!("{report:?}")
+            };
+            assert_eq!(step.location, site);
+            assert_eq!(step.from, heat(500.));
+            assert_eq!(step.to, heat(100.));
+            close(step.amount, MW);
+            close(step.released_heat_watts, 0.);
+        }
     }
 }
 

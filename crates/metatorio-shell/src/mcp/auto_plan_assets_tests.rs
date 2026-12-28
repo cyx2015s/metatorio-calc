@@ -236,9 +236,7 @@ fn assert_solved(mcp: &MetatorioMcp, ids: &Value, state: &Value) -> f64 {
     );
     for mechanic in mechanics {
         assert!(mechanic.amount.is_finite() && mechanic.amount >= -1e-9);
-        if !mechanic.is_virtual {
-            assert!(scope.index(mechanic.mechanic).is_some());
-        }
+        assert!(scope.index(mechanic.mechanic).is_some());
     }
     for flow in flows {
         assert!(flow.amount.is_finite());

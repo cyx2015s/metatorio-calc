@@ -176,7 +176,7 @@ fn check(rt: &Runtime, (f, u): &Pair, generator: &str, fuel: Option<&str>, emitt
         let usage = |id| match scope {
             AnalysisScope::Factory(_) => mechanics
                 .iter()
-                .find(|m| m.mechanic == id && !m.is_virtual)
+                .find(|m| m.mechanic == id)
                 .map(|m| (m.amount, m.fuel_draws.as_deref())),
             AnalysisScope::Universe(_) => u_mechanics
                 .iter()

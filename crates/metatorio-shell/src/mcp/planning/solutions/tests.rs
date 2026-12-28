@@ -62,7 +62,6 @@ fn factory(n: u64) -> SolveResult {
                     mechanic: MechanicId(i + 1),
                     amount: 2.,
                     cost: 3.,
-                    is_virtual: false,
                 })
                 .collect(),
             flows: (0..n + 2)

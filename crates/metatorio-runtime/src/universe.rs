@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::document::{ProjectDocument, UniverseDocument};
 use crate::id::{MechanicId, ProjectId, UniverseId};
-use crate::solve::{SolveDiagnostics, apply_environment_to_game_state};
+use crate::solve::{SolveDiagnostics, apply_environment_to_game_state, conversion::Origins};
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -473,6 +473,7 @@ pub(crate) fn build_universe_problem<'a>(
     metrics: impl IntoIterator<Item = &'a crate::analysis::Indicator>,
     enumeration: &crate::auto_plan::Enumeration,
     restricted: Option<RestrictedSites<'_>>,
+    mut origins: Option<&mut Origins<UniverseVarId, VarOrigin>>,
 ) -> Result<UniverseProblem, String> {
     let (store, project, source, accessibility) = inputs.parts();
     debug_assert_eq!(source.id, universe.id);
@@ -503,6 +504,16 @@ pub(crate) fn build_universe_problem<'a>(
             next_id += 1;
             flows.insert(id, (flow, cost));
             var_to_mechanic.insert(id, mechanic);
+            if let Some(rows) = origins.as_deref_mut() {
+                rows.machines.insert(
+                    id,
+                    VarOrigin {
+                        mechanic,
+                        location: row.location().clone(),
+                        cost,
+                    },
+                );
+            }
             Ok(())
         },
     )
@@ -527,11 +538,18 @@ pub(crate) fn build_universe_problem<'a>(
     )
     .map_err(|e| e.to_string())?;
 
-    crate::solve::conversion::append(&mut flows, store, &targets.conversions, &sources, || {
-        let id = UniverseVarId(next_id);
-        next_id += 1;
-        id
-    });
+    crate::solve::conversion::append(
+        &mut flows,
+        store,
+        &targets.conversions,
+        &sources,
+        origins.map(|o| &mut o.transfers),
+        || {
+            let id = UniverseVarId(next_id);
+            next_id += 1;
+            id
+        },
+    );
 
     let mut problem = BalanceModel::new_simple(targets.direct, flows);
     problem.target.extend(targets.expressions);
@@ -593,7 +611,7 @@ pub(crate) fn solve_universe_inner(
 
 pub(crate) struct PreparedUniverse {
     pub direct: usize,
-    pub origins: HashMap<UniverseVarId, VarOrigin>,
+    pub origins: Origins<UniverseVarId, VarOrigin>,
     pub lp: metatorio_production::PreparedTargets<LocatedDualVar, UniverseVarId>,
 }
 
@@ -628,6 +646,7 @@ fn solve_model(
     crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
     crate::validate::indicators(store, universe.budgets.iter().map(|b| &b.metric), true)
         .map_err(|e| e.to_string())?;
+    let mut origins = Origins::default();
     let (problem, mapping, _, routing) = build_universe_problem(
         inputs,
         universe,
@@ -636,6 +655,7 @@ fn solve_model(
             .as_ref()
             .map_or(&crate::auto_plan::Enumeration::Physical, |(rows, _)| *rows),
         None,
+        Some(&mut origins),
     )?;
     let witnesses = support.map(|(_, ids)| ids);
     let conversions = witnesses
@@ -648,25 +668,6 @@ fn solve_model(
         .transpose()
         .map_err(|e| e.to_string())?;
     let entries = universe.enabled_by_id().map_err(|e| e.to_string())?;
-    let origins: HashMap<_, _> = mapping
-        .iter()
-        .map(|(&id, &mechanic)| {
-            let location = match entries[&mechanic] {
-                LocatedMechanic::Local(local) => local.location.clone(),
-                LocatedMechanic::RocketExport(cargo) | LocatedMechanic::OrbitalDrop(cargo) => {
-                    cargo.location.clone()
-                }
-            };
-            (
-                id,
-                VarOrigin {
-                    mechanic,
-                    location,
-                    cost: problem.flows[&id].cost,
-                },
-            )
-        })
-        .collect();
     crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
     // Explicit fuel outlets can change sign with the target. Keep the
     // entire physical expansion and routing step for those rows.
@@ -735,7 +736,7 @@ fn solve_model(
 
 pub(crate) fn universe_result(
     solution: ProductionSolution<LocatedDualVar, UniverseVarId>,
-    origins: &HashMap<UniverseVarId, VarOrigin>,
+    origins: &Origins<UniverseVarId, VarOrigin>,
     project: ProjectId,
     universe: UniverseId,
     solver: metatorio_solver::LpSolver,
@@ -776,7 +777,7 @@ pub(crate) fn universe_result(
     let mut mechanic_amounts: metatorio_core::AIndexMap<MechanicId, (Location, f64, f64)> =
         Default::default();
     for (id, value) in &prim {
-        if let Some(origin) = origins.get(id) {
+        if let Some(origin) = origins.machines.get(id) {
             let entry = mechanic_amounts
                 .entry(origin.mechanic)
                 .or_insert_with(|| (origin.location.clone(), 0.0, origin.cost));
@@ -807,7 +808,7 @@ pub(crate) fn universe_result(
                 )
                 .collect(),
         },
-        report: SolveDiagnostics::from_solver(report),
+        report: origins.diagnostics(report, &prim),
     }
 }
 #[cfg(test)]
@@ -1192,17 +1193,14 @@ mod tests {
             .unwrap();
         let store = runtime.context_store(ProjectId(1)).unwrap();
         // An iron ore input or an idle machine with "iron" in its name is insufficient.
-        let active_recipes = mechanics
-            .iter()
-            .filter(|m| !m.is_virtual && m.amount > 0.0)
-            .filter_map(|m| {
-                let row = rows.row(rows.index(m.mechanic).unwrap());
-                assert!(row.enabled);
-                let ReadContent::Local(local) = row.content else {
-                    panic!("expected a local row")
-                };
-                local.recipe
-            });
+        let active_recipes = mechanics.iter().filter(|m| m.amount > 0.0).filter_map(|m| {
+            let row = rows.row(rows.index(m.mechanic).unwrap());
+            assert!(row.enabled);
+            let ReadContent::Local(local) = row.content else {
+                panic!("expected a local row")
+            };
+            local.recipe
+        });
         assert!(
             active_recipes
                 .filter_map(|id| store

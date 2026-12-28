@@ -353,27 +353,21 @@ fn a_measured_heat_inlet_is_a_load_option_not_a_source() {
             );
             close(prices(&rt, scope).budgets[0].usage.value, 60.);
         }
+        let result = rt.solve_factory(P, F).unwrap();
         let SolveStatus::Solved {
             cost: replayed,
             mechanics: used,
             ..
-        } = solve(&mut rt)
+        } = result.status
         else {
             panic!()
         };
         close(replayed, cost);
-        // Two physical heat exchangers, and 60 MW on the downward
-        // conversion edge. The latter is not another 60 buildings.
+        // The LP is scaled in MW. The public transfer is measured in watts.
+        close(used.iter().map(|m| m.amount).sum(), 2.);
         close(
-            used.iter()
-                .filter(|m| !m.is_virtual)
-                .map(|m| m.amount)
-                .sum(),
-            2.,
-        );
-        close(
-            used.iter().filter(|m| m.is_virtual).map(|m| m.amount).sum(),
-            60.,
+            result.report.transfers.iter().map(|step| step.amount).sum(),
+            60. * MW,
         );
         close(cost, 60. + 2. * 16.);
     }

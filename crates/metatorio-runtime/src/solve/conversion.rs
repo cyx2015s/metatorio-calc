@@ -1,7 +1,7 @@
 //! A site's conversion graph depends on distinct ports and on the
 //! existence of a heat producer. It does not depend on the number of
 //! columns mentioning a port. Compute the same closure for both scopes.
-use super::ExpandedVarId;
+use super::{ExpandedVarId, SolveDiagnostics};
 use crate::analysis::metrics::Key;
 use metatorio_core::{DualVar, Flow, Location};
 use metatorio_data::{
@@ -9,7 +9,63 @@ use metatorio_data::{
     store::{PrototypeGroup, PrototypeStore},
 };
 use metatorio_solver::{AIndexMap, IndexKey, Sparse};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+
+/// A nonzero transfer of one resource into another at the same site.
+/// Amounts use the native per-second balance units, independent of the
+/// scaling chosen for LP columns. Cooling can additionally release heat.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ResourceTransfer {
+    pub location: Option<Location>,
+    pub from: DualVar,
+    pub to: DualVar,
+    pub amount: f64,
+    pub released_heat_watts: f64,
+}
+
+/// Metadata for decoding a fixed solve or a later change of target amounts.
+/// Analysis, quoting and delayed pricing build no such display tables.
+#[derive(Debug)]
+pub(crate) struct Origins<V, O> {
+    pub machines: HashMap<V, O>,
+    pub transfers: Vec<(V, ResourceTransfer)>,
+}
+
+impl<V, O> Default for Origins<V, O> {
+    fn default() -> Self {
+        Self {
+            machines: HashMap::new(),
+            transfers: Vec::new(),
+        }
+    }
+}
+
+impl<V: IndexKey, O> Origins<V, O> {
+    pub fn diagnostics(
+        &self,
+        report: metatorio_solver::SolveReport,
+        point: &Sparse<V>,
+    ) -> SolveDiagnostics {
+        let mut diagnostics = SolveDiagnostics::from_solver(report);
+        diagnostics.transfers = self
+            .transfers
+            .iter()
+            .filter_map(|(id, unit)| {
+                let &amount = point.get(id)?;
+                if amount == 0. {
+                    return None;
+                }
+                Some(ResourceTransfer {
+                    amount: unit.amount * amount,
+                    released_heat_watts: unit.released_heat_watts * amount,
+                    ..unit.clone()
+                })
+            })
+            .collect();
+        diagnostics
+    }
+}
 
 /// Add zero-cost directional columns without using any physical row ID.
 pub fn add_conversion_flows(
@@ -26,7 +82,7 @@ pub fn add_conversion_flows(
         })
         .max()
         .unwrap_or(0)..;
-    append(flows, prototype, target, sources, || {
+    append(flows, prototype, target, sources, None, || {
         ExpandedVarId::Conversion(next.next().unwrap())
     });
 }
@@ -36,6 +92,7 @@ pub(crate) fn append<K: Key, R: IndexKey>(
     prototype: &PrototypeStore,
     target: &Sparse<K>,
     sources: &Sparse<K>,
+    mut record: Option<&mut Vec<(R, ResourceTransfer)>>,
     mut allocate: impl FnMut() -> R,
 ) {
     let mut sites = BTreeMap::<Option<&Location>, (&K, Ports)>::new();
@@ -56,6 +113,19 @@ pub(crate) fn append<K: Key, R: IndexKey>(
     let mut columns = Vec::new();
     for (site, ports) in sites.into_values() {
         ports.emit(prototype, |from, to, amount, heat| {
+            let id = allocate();
+            if let Some(entries) = record.as_deref_mut() {
+                entries.push((
+                    id.clone(),
+                    ResourceTransfer {
+                        location: site.location().cloned(),
+                        from: from.clone(),
+                        to: to.clone(),
+                        amount,
+                        released_heat_watts: heat.map_or(0., |(_, q)| q),
+                    },
+                ));
+            }
             let mut flow = Sparse::with_capacity_and_hasher(
                 2 + usize::from(heat.is_some()),
                 Default::default(),
@@ -70,12 +140,12 @@ pub(crate) fn append<K: Key, R: IndexKey>(
                     value,
                 );
             }
-            columns.push(flow);
+            columns.push((id, flow));
         });
     }
     flows.reserve(columns.len());
-    for flow in columns {
-        let previous = flows.insert(allocate(), (flow, 0.));
+    for (id, flow) in columns {
+        let previous = flows.insert(id, (flow, 0.));
         assert!(previous.is_none(), "conversion column ID reused");
     }
 }

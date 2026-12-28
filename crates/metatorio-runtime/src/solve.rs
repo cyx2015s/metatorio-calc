@@ -9,7 +9,8 @@ pub(crate) mod conversion;
 use crate::ResolvedSettings;
 use calculation::solve_document;
 pub use calculation::{FactoryCalculation, UniverseCalculation};
-pub use conversion::add_conversion_flows;
+use conversion::Origins;
+pub use conversion::{ResourceTransfer, add_conversion_flows};
 mod cleanup;
 mod modules;
 pub use modules::{BestModulesTask, PreparedBestModules};
@@ -130,6 +131,10 @@ pub struct SolveDiagnostics {
     pub columns: Option<metatorio_solver::ColumnCounts>,
     /// 仅随覆盖同一次规划发布的复算返回。普通求解没有规划记录。
     pub plan: Option<PlanSummary>,
+    /// Activated balance transfers, distinct from any document row or
+    /// private fuel accounting variable. No LP column numbers cross the wire.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transfers: Vec<ResourceTransfer>,
     /// 重算时仍需使用的资源转换所依赖的零负荷配置数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversion_witnesses: Option<usize>,
@@ -194,9 +199,6 @@ pub struct MechanicSolution {
     pub amount: f64,
     /// 单台实例成本（机器碰撞箱面积；无数据时 16.0）。
     pub cost: f64,
-    /// 展开阶段引入的「转换流」辅助变量：`mechanic` 为 `u64::MAX`，
-    /// **不对应文档里的任何机制**，不要拿它去查机制。
-    pub is_virtual: bool,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -2330,7 +2332,7 @@ fn build_autoplan_problem(
 
 /// 一次求解结果里每机制的用量。
 ///
-/// `SolveStatus::Solved.mechanics` 是**所有 LP 变量**（含取值为 0 的），所以每个
+/// `SolveStatus::Solved.mechanics` 只含真实机制（含取值为 0 的），所以每个
 /// 进了 LP 的机制都会有一条记录；没进 LP 的（disabled 等）不出现。清理
 /// （Cleanup）的判据是「用量**恰为 0**」——单纯形后端给顶点解，未用到的变量就是
 /// 精确的 0，不用阈值。
@@ -2413,7 +2415,6 @@ pub fn factory_source_prices(
 
 type FactoryProblem = (
     BalanceModel<DualVar, ExpandedVarId>,
-    HashMap<ExpandedVarId, f64>,
     combustion::Routing<DualVar, ExpandedVarId>,
 );
 
@@ -2423,6 +2424,7 @@ pub(crate) fn build_factory_problem(
     factory: &FactoryDocument,
     game: &GameState,
     target: Flow,
+    origins: Option<&mut Origins<ExpandedVarId, f64>>,
 ) -> Result<FactoryProblem, RuntimeError> {
     build_enumerated_factory_problem(
         prototype,
@@ -2431,6 +2433,7 @@ pub(crate) fn build_factory_problem(
         game,
         target,
         &Enumeration::Physical,
+        origins,
     )
 }
 
@@ -2470,11 +2473,11 @@ pub(crate) fn build_enumerated_factory_problem(
     game: &GameState,
     target: Flow,
     enumeration: &Enumeration,
+    mut origins: Option<&mut Origins<ExpandedVarId, f64>>,
 ) -> Result<FactoryProblem, RuntimeError> {
     crate::validate::factory_profile(prototype, factory, false, &[])?;
     let all_sources = factory_source_prices(prototype, factory)?;
     let mut flows = AIndexMap::default();
-    let mut variable_costs = HashMap::new();
     let mut fuel = combustion::Inputs::default();
     visit_factory_columns(
         &Context::new(prototype, game),
@@ -2484,7 +2487,9 @@ pub(crate) fn build_enumerated_factory_problem(
         |id, mechanism, flow, cost| {
             let flow_id = ExpandedVarId::Mechanic(id);
             fuel.note(prototype, flow_id, mechanism);
-            variable_costs.insert(flow_id, cost);
+            if let Some(rows) = origins.as_deref_mut() {
+                rows.machines.insert(flow_id, cost);
+            }
             flows.insert(flow_id, (flow, cost));
             Ok(())
         },
@@ -2493,25 +2498,32 @@ pub(crate) fn build_enumerated_factory_problem(
     // 零成本转换流（子类型关系，复刻原版 planner.rs:264-316 并扩展）：
     // 温度区间放宽、燃料子类型提升、filter 归并、定点温度互转（FluidHeat 平衡）。
     let targets = inputs::Targets::compile(target, &factory.target_expressions)?;
-    add_conversion_flows(&mut flows, prototype, &targets.conversions, &all_sources);
+    let mut next = 0..;
+    conversion::append(
+        &mut flows,
+        prototype,
+        &targets.conversions,
+        &all_sources,
+        origins.map(|o| &mut o.transfers),
+        || ExpandedVarId::Conversion(next.next().unwrap()),
+    );
     let mut problem = BalanceModel::new_simple(targets.direct, flows);
     problem.sources = all_sources;
     problem.strict_source = factory.strict_source;
     problem.strict_sink = factory.strict_sink;
     problem.solver = project.settings.solver;
     problem.target.extend(targets.expressions);
-    let mut next = problem.flows.len()..;
     let routing = fuel.lower(&mut problem, || {
         ExpandedVarId::Conversion(next.next().unwrap())
     })?;
     classify_balances(&mut problem, |i| i);
 
-    Ok((problem, variable_costs, routing))
+    Ok((problem, routing))
 }
 
 fn factory_result(
     solution: ProductionSolution<DualVar, ExpandedVarId>,
-    variable_costs: &HashMap<ExpandedVarId, f64>,
+    origins: &Origins<ExpandedVarId, f64>,
     project_id: ProjectId,
     factory_id: FactoryId,
     solver: metatorio_solver::LpSolver,
@@ -2528,20 +2540,19 @@ fn factory_result(
             revision: 0,
             project: project_id,
             factory: factory_id,
-            report: SolveDiagnostics::from_solver(report),
+            report: origins.diagnostics(report, &prim),
             status: SolveStatus::Solved {
                 cost,
                 mechanics: prim
                     .into_iter()
-                    .map(|(id, amount)| MechanicSolution {
-                        fuel_draws: id.mechanic().and_then(|m| receipts.remove(&m)),
-                        mechanic: id.mechanic().unwrap_or(MechanicId(u64::MAX)),
-                        amount,
-                        cost: match id {
-                            ExpandedVarId::Mechanic(_) => variable_costs[&id],
-                            ExpandedVarId::Conversion(_) => 0.0,
-                        },
-                        is_virtual: id.mechanic().is_none(),
+                    .filter_map(|(id, amount)| {
+                        let mechanic = id.mechanic()?;
+                        Some(MechanicSolution {
+                            fuel_draws: receipts.remove(&mechanic),
+                            mechanic,
+                            amount,
+                            cost: origins.machines[&id],
+                        })
                     })
                     .collect(),
                 flows: sum
@@ -4619,7 +4630,7 @@ mod tests {
             assert!(solution.amount.is_finite());
             let wire = serde_json::to_value(solution).unwrap();
             assert!(wire.get("rate").is_none() && wire.get("scale").is_none());
-            assert_eq!(solution.is_virtual, solution.mechanic.0 == u64::MAX);
+            assert!(wire.get("is_virtual").is_none());
             assert!(
                 serde_json::to_value(solution)
                     .unwrap()
@@ -4627,10 +4638,7 @@ mod tests {
                     .is_none()
             );
         }
-        assert!(
-            mechanics.iter().any(|solution| !solution.is_virtual),
-            "应有真实机制变量"
-        );
+        assert_eq!(mechanics.len(), 1);
         // Half-speed machine, half-second recipe, two plates per gear.
         let gear = mechanics.iter().find(|m| m.mechanic == mechanic).unwrap();
         assert!((gear.amount - 1.).abs() < 1e-7);

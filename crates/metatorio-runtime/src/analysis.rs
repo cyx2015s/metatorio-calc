@@ -378,8 +378,8 @@ impl AnalysisSnapshot {
                         &game,
                         crate::solve::inputs::targets(&doc.targets),
                         enumeration,
+                        None,
                     )
-                    .map(|(problem, _, routing)| (problem, routing))
                 };
                 let (problem, routing) = build(base)?;
                 let mut report = analyze(
@@ -432,6 +432,7 @@ impl AnalysisSnapshot {
                         doc,
                         metrics.clone(),
                         enumeration,
+                        None,
                         None,
                     )
                     .map_err(RuntimeError::InvalidValue)

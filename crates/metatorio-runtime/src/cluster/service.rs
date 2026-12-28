@@ -104,7 +104,7 @@ impl FactoryClusterReport {
         // machines or double count a solved mechanism in different zones.
         let mut amounts: HashMap<_, _> = solved
             .iter()
-            .filter(|m| !m.is_virtual && m.amount > 0.0)
+            .filter(|m| m.amount > 0.0)
             .map(|m| (m.mechanic, (m.amount, 0.0_f64, None)))
             .collect();
         for (zone, members) in self

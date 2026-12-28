@@ -31,7 +31,7 @@ pub(super) struct Template<D, F: IndexKey, V: IndexKey, O> {
     costs: crate::document::OrbitalTransportCosts,
     solver: metatorio_solver::LpSolver,
     lp: PreparedTargets<F, V>,
-    origins: HashMap<V, O>,
+    origins: Origins<V, O>,
 }
 
 #[derive(Clone)]
@@ -113,7 +113,7 @@ impl<D, F: IndexKey, V: IndexKey, O> Template<D, F, V, O> {
         table: D,
         merged: Option<MergeOrder>,
         lp: PreparedTargets<F, V>,
-        origins: HashMap<V, O>,
+        origins: Origins<V, O>,
     ) {
         let next = Arc::new(Self {
             store: Arc::downgrade(&inputs.store),
@@ -292,7 +292,7 @@ fn solve_cold(
     // Planning checks the eligible prototypes as a set, including candidates
     // that could not be enumerated. A failed replay only checks active rows.
     let replay = witnesses.is_none();
-    let finish = |solution, costs: &HashMap<_, _>, receipts| {
+    let finish = |solution, costs: &Origins<_, _>, receipts| {
         let mut result = factory_result(
             solution,
             costs,
@@ -317,8 +317,15 @@ fn solve_cold(
     crate::validate::indicators(prototype, factory.budgets.iter().map(|b| &b.metric), false)?;
     let target = inputs::targets(&factory.targets);
     let direct = target.len();
-    let (problem, variable_costs, routing) =
-        build_factory_problem(prototype, project, factory, &game, target)?;
+    let mut origins = Origins::default();
+    let (problem, routing) = build_factory_problem(
+        prototype,
+        project,
+        factory,
+        &game,
+        target,
+        Some(&mut origins),
+    )?;
     let conversions = witnesses
         .as_ref()
         .map(|_| {
@@ -346,7 +353,7 @@ fn solve_cold(
     let receipts = routing.decode(&mut solution, |id| {
         id.mechanic().expect("physical fuel row")
     })?;
-    let mut result = finish(solution, &variable_costs, receipts);
+    let mut result = finish(solution, &origins, receipts);
     result.report.budgets = budgets;
     if let (Some(slot), Some(lp)) = (templates, prepared) {
         Template::install(
@@ -369,7 +376,7 @@ fn solve_cold(
             },
             merge_order(&factory.targets, direct),
             lp,
-            variable_costs,
+            origins,
         );
     }
     Ok(result)

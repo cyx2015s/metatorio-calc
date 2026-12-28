@@ -66,11 +66,7 @@ impl ResultView {
                         flows,
                     } => Ok(Readings {
                         cost: *cost,
-                        loads: mechanics
-                            .iter()
-                            .filter(|m| !m.is_virtual)
-                            .map(|m| (m.mechanic, m.amount))
-                            .collect(),
+                        loads: mechanics.iter().map(|m| (m.mechanic, m.amount)).collect(),
                         flows: flows
                             .iter()
                             .map(|b| (format!("{}  {}", label(&b.flow), unit(&b.flow)), b.amount))

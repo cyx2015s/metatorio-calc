@@ -46,16 +46,36 @@ fn cooling_alone_can_supply_named_or_unfiltered_heat() {
     for filter in ["steam", ""] {
         let rt = install(&dump(), cooling(filter, "nauvis"));
         assert!(factory_scope(&rt).is_empty() && universe_scope(&rt).is_empty());
+        let local = rt.solve_factory(P, F).unwrap();
+        let global = rt.solve_universe(P, U).unwrap();
+        let mut normalized = global.report.transfers.clone();
+        for step in &mut normalized {
+            assert_eq!(step.location.take(), Some(Location::planet("nauvis")));
+        }
+        assert_eq!(normalized, local.report.transfers);
+        let release = &normalized[0];
+        assert_eq!(release.from, fluid("steam", 500));
+        assert_eq!(release.to, fluid("steam", 165));
+        close(release.amount, 1.);
+        close(release.released_heat_watts, RELEASED);
+        if filter.is_empty() {
+            let merge = &normalized[1];
+            assert_eq!(merge.from, heat("steam"));
+            assert_eq!(merge.to, heat(""));
+            close(merge.amount, RELEASED);
+            close(merge.released_heat_watts, 0.);
+        }
+        assert_eq!(normalized.len(), 1 + usize::from(filter.is_empty()));
         let SolveStatus::Solved {
             cost,
             mechanics,
             flows,
-        } = rt.solve_factory(P, F).unwrap().status
+        } = local.status
         else {
             panic!("missing cooling route for filter {filter:?}")
         };
         close(cost, 0.);
-        assert!(mechanics.iter().all(|m| m.is_virtual));
+        assert!(mechanics.is_empty());
         close(
             flows
                 .iter()
@@ -69,7 +89,7 @@ fn cooling_alone_can_supply_named_or_unfiltered_heat() {
             cost,
             mechanics,
             flows,
-        } = rt.solve_universe(P, U).unwrap().status
+        } = global.status
         else {
             panic!("missing located cooling route for filter {filter:?}")
         };

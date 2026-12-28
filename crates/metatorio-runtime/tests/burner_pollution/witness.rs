@@ -207,10 +207,7 @@ fn verify_ordinary(rt: &Runtime, result: SolveResult, product: f64, multiplier: 
         panic!("writeback cannot be solved")
     };
     let id = standby(rt, AnalysisScope::Factory(F));
-    let row = mechanics
-        .iter()
-        .find(|r| !r.is_virtual && r.mechanic == id)
-        .unwrap();
+    let row = mechanics.iter().find(|r| r.mechanic == id).unwrap();
     verify(
         product,
         multiplier,

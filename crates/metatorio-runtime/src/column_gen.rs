@@ -721,7 +721,7 @@ pub(crate) fn solve_factory_columns(
             }
             MasterSolveState::Unbounded => {
                 return Err(Failure::Model(
-                    "求解无界（目标可无限增大）".to_string(),
+                    "求解无界（成本可无限降低）".to_string(),
                     Vec::new(),
                 ));
             }
@@ -1343,6 +1343,7 @@ pub(crate) fn plan_universe_selected(
                 planets: pending_planets,
                 emissions,
             }),
+            None,
         )
         .map_err(|e| (e, Vec::new()))?;
     if routing.ambiguous() {
@@ -1695,7 +1696,7 @@ pub(crate) fn plan_universe_selected(
             }
             MasterSolveState::Unbounded => {
                 return Err(Failure::Model(
-                    "求解无界（目标可无限增大）".to_string(),
+                    "求解无界（成本可无限降低）".to_string(),
                     Vec::new(),
                 ));
             }
