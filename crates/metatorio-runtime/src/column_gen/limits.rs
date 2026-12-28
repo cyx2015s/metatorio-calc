@@ -26,7 +26,10 @@ pub(super) fn check(budgets: &[Budget]) -> Result<(), &'static str> {
                 if d.terms.iter().any(|t| {
                     !matches!(
                         t.measure,
-                        Measure::Machine(_) | Measure::Recipe(_) | Measure::Supply(_)
+                        Measure::Machine(_)
+                            | Measure::Recipe(_)
+                            | Measure::Process { .. }
+                            | Measure::Supply(_)
                     )
                 }) {
                     return Err("自定义预算含依赖具体生产流的项，需要完整候选模型");

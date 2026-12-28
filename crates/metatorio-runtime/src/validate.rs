@@ -141,23 +141,24 @@ pub(crate) fn indicators<'a>(
         };
         definition.validate()?;
         definition.validate_scope(located)?;
+        let check = |group, kind, id| {
+            require_id(store, group, kind, id).map_err(|error| {
+                RuntimeError::InvalidValue(format!(
+                    "线性指标“{}”（{}）：{error}",
+                    definition.label, definition.id
+                ))
+            })
+        };
         for term in &definition.terms {
             if let Some(location) = &term.location {
                 validate_location(store, location)?;
             }
             match &term.measure {
-                Measure::Machine(id) | Measure::Recipe(id) => {
-                    let (group, kind) = if matches!(&term.measure, Measure::Machine(_)) {
-                        (PrototypeGroup::Entity, "机器")
-                    } else {
-                        (PrototypeGroup::Recipe, "配方")
-                    };
-                    require_id(store, group, kind, id).map_err(|error| {
-                        RuntimeError::InvalidValue(format!(
-                            "线性指标“{}”（{}）：{error}",
-                            definition.label, definition.id
-                        ))
-                    })?;
+                Measure::Machine(id) => check(PrototypeGroup::Entity, "机器", id)?,
+                Measure::Recipe(id) => check(PrototypeGroup::Recipe, "配方", id)?,
+                Measure::Process { machine, recipe } => {
+                    check(PrototypeGroup::Entity, "机器", machine)?;
+                    check(PrototypeGroup::Recipe, "配方", recipe)?;
                 }
                 Measure::NetInput(flow) | Measure::NetOutput(flow) | Measure::Supply(flow) => {
                     require_flow(store, flow)?;

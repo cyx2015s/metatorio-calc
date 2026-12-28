@@ -3474,6 +3474,8 @@ export type MachineReview_Serialize = {
 };
 
 /**
+ *  Process measures the load of one exact machine and recipe pair, including
+ *  both qualities. Module and beacon variants of the pair contribute together.
  *  Input/output are the absolute negative/positive parts of the *individual*
  *  expanded mechanism column. Do not infer gross catalyst throughput from them.
  *  Energy flows are in MW, other flows in their native units per second.
@@ -3481,18 +3483,28 @@ export type MachineReview_Serialize = {
 export type Measure = Measure_Serialize | Measure_Deserialize;
 
 /**
+ *  Process measures the load of one exact machine and recipe pair, including
+ *  both qualities. Module and beacon variants of the pair contribute together.
  *  Input/output are the absolute negative/positive parts of the *individual*
  *  expanded mechanism column. Do not infer gross catalyst throughput from them.
  *  Energy flows are in MW, other flows in their native units per second.
  */
-export type Measure_Deserialize = ({ machine: IdWithQuality }) & { "net-input"?: never; "net-output"?: never; recipe?: never; supply?: never } | ({ recipe: IdWithQuality }) & { "net-input"?: never; "net-output"?: never; machine?: never; supply?: never } | ({ "net-input": DualVar_Deserialize }) & { "net-output"?: never; machine?: never; recipe?: never; supply?: never } | ({ "net-output": DualVar_Deserialize }) & { "net-input"?: never; machine?: never; recipe?: never; supply?: never } | ({ supply: DualVar_Deserialize }) & { "net-input"?: never; "net-output"?: never; machine?: never; recipe?: never };
+export type Measure_Deserialize = ({ machine: IdWithQuality }) & { "net-input"?: never; "net-output"?: never; process?: never; recipe?: never; supply?: never } | ({ recipe: IdWithQuality }) & { "net-input"?: never; "net-output"?: never; machine?: never; process?: never; supply?: never } | ({ process: {
+	machine: IdWithQuality,
+	recipe: IdWithQuality,
+} }) & { "net-input"?: never; "net-output"?: never; machine?: never; recipe?: never; supply?: never } | ({ "net-input": DualVar_Deserialize }) & { "net-output"?: never; machine?: never; process?: never; recipe?: never; supply?: never } | ({ "net-output": DualVar_Deserialize }) & { "net-input"?: never; machine?: never; process?: never; recipe?: never; supply?: never } | ({ supply: DualVar_Deserialize }) & { "net-input"?: never; "net-output"?: never; machine?: never; process?: never; recipe?: never };
 
 /**
+ *  Process measures the load of one exact machine and recipe pair, including
+ *  both qualities. Module and beacon variants of the pair contribute together.
  *  Input/output are the absolute negative/positive parts of the *individual*
  *  expanded mechanism column. Do not infer gross catalyst throughput from them.
  *  Energy flows are in MW, other flows in their native units per second.
  */
-export type Measure_Serialize = ({ machine: IdWithQuality }) & { "net-input"?: never; "net-output"?: never; recipe?: never; supply?: never } | ({ recipe: IdWithQuality }) & { "net-input"?: never; "net-output"?: never; machine?: never; supply?: never } | ({ "net-input": DualVar_Serialize }) & { "net-output"?: never; machine?: never; recipe?: never; supply?: never } | ({ "net-output": DualVar_Serialize }) & { "net-input"?: never; machine?: never; recipe?: never; supply?: never } | ({ supply: DualVar_Serialize }) & { "net-input"?: never; "net-output"?: never; machine?: never; recipe?: never };
+export type Measure_Serialize = ({ machine: IdWithQuality }) & { "net-input"?: never; "net-output"?: never; process?: never; recipe?: never; supply?: never } | ({ recipe: IdWithQuality }) & { "net-input"?: never; "net-output"?: never; machine?: never; process?: never; supply?: never } | ({ process: {
+	machine: IdWithQuality,
+	recipe: IdWithQuality,
+} }) & { "net-input"?: never; "net-output"?: never; machine?: never; recipe?: never; supply?: never } | ({ "net-input": DualVar_Serialize }) & { "net-output"?: never; machine?: never; process?: never; recipe?: never; supply?: never } | ({ "net-output": DualVar_Serialize }) & { "net-input"?: never; machine?: never; process?: never; recipe?: never; supply?: never } | ({ supply: DualVar_Serialize }) & { "net-input"?: never; "net-output"?: never; machine?: never; process?: never; recipe?: never };
 
 export type Mechanic = Mechanic_Serialize | Mechanic_Deserialize;
 

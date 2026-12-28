@@ -136,7 +136,7 @@ impl<'a> Check<'a> {
             for term in &def.terms {
                 uses_supply |= matches!(term.measure, Measure::Supply(_));
                 can_adjust &= match &term.measure {
-                    Measure::Machine(_) | Measure::Recipe(_) => true,
+                    Measure::Machine(_) | Measure::Recipe(_) | Measure::Process { .. } => true,
                     Measure::NetInput(f) | Measure::NetOutput(f) | Measure::Supply(f) => {
                         material(f)
                     }

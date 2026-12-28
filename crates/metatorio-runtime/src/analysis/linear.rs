@@ -60,6 +60,8 @@ impl Hash for LinearTerm {
     }
 }
 
+/// Process measures the load of one exact machine and recipe pair, including
+/// both qualities. Module and beacon variants of the pair contribute together.
 /// Input/output are the absolute negative/positive parts of the *individual*
 /// expanded mechanism column. Do not infer gross catalyst throughput from them.
 /// Energy flows are in MW, other flows in their native units per second.
@@ -69,6 +71,10 @@ impl Hash for LinearTerm {
 pub enum Measure {
     Machine(IdWithQuality),
     Recipe(IdWithQuality),
+    Process {
+        machine: IdWithQuality,
+        recipe: IdWithQuality,
+    },
     NetInput(DualVar),
     NetOutput(DualVar),
     Supply(DualVar),
@@ -180,17 +186,18 @@ pub(super) fn validate_definitions<'a>(
     Ok(())
 }
 
-type Weights<'a, T> = HashMap<(Option<&'a Location>, &'a T), f64>;
+type Weights<'a, T> = HashMap<(Option<&'a Location>, T), f64>;
 
 /// Index once per query, not once per activity. Large mod tables should
 /// scale with the nonzeros of the actual column, not with the script size.
 #[derive(Default)]
 pub(super) struct WeightsByKind<'a> {
-    machines: Weights<'a, IdWithQuality>,
-    recipes: Weights<'a, IdWithQuality>,
-    inputs: Weights<'a, DualVar>,
-    outputs: Weights<'a, DualVar>,
-    supplies: Weights<'a, DualVar>,
+    machines: Weights<'a, &'a IdWithQuality>,
+    recipes: Weights<'a, &'a IdWithQuality>,
+    processes: Weights<'a, (&'a IdWithQuality, &'a IdWithQuality)>,
+    inputs: Weights<'a, &'a DualVar>,
+    outputs: Weights<'a, &'a DualVar>,
+    supplies: Weights<'a, &'a DualVar>,
 }
 
 fn in_display_units(flow: &DualVar, factor: f64) -> f64 {
@@ -210,6 +217,9 @@ impl<'a> WeightsByKind<'a> {
             match &term.measure {
                 Measure::Machine(m) => weights.machines.insert((loc, m), f),
                 Measure::Recipe(r) => weights.recipes.insert((loc, r), f),
+                Measure::Process { machine, recipe } => {
+                    weights.processes.insert((loc, (machine, recipe)), f)
+                }
                 Measure::NetInput(key) => {
                     weights.inputs.insert((loc, key), in_display_units(key, f))
                 }
@@ -240,6 +250,12 @@ impl<'a> WeightsByKind<'a> {
         if !self.recipes.is_empty()
             && let Some(recipe) = recipe
             && let Some(factor) = self.recipes.get(&(loc, recipe))
+        {
+            result.add(*factor);
+        }
+        if !self.processes.is_empty()
+            && let (Some(machine), Some(recipe)) = (machine, recipe)
+            && let Some(factor) = self.processes.get(&(loc, (machine, recipe)))
         {
             result.add(*factor);
         }

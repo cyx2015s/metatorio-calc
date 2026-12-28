@@ -94,6 +94,11 @@ export function termLabel({ measure: m, factor, location }: LinearTerm, name: Lo
   const weight = `${factor} × `;
   if (m.machine) return weight + place(location, name) + "设备台数 · " + qualityName("machine", m.machine, name);
   if (m.recipe) return weight + place(location, name) + "配方运行台数 · " + qualityName("recipe", m.recipe, name);
+  if (m.process) {
+    const equipment = qualityName("machine", m.process.machine, name);
+    const recipe = qualityName("recipe", m.process.recipe, name);
+    return weight + place(location, name) + equipment + " · " + recipe + " · 台";
+  }
   const flow = m.supply ?? m["net-input"] ?? m["net-output"]!;
   const kind = m.supply ? "外供" : m["net-input"] ? "逐机制净消耗" : "逐机制净产出";
   return weight + kind + " · " + resourceLabel({ location, flow }, name) + (isEnergyFlow(flow) ? " · MW" : " · /s");
